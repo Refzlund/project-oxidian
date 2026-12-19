@@ -43,7 +43,7 @@ const placeKey = '\u0000place'
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** A value as JSON with object keys sorted, so the order fields happen to be in never counts as a change. */
-const canonical = (value: unknown): string =>
+export const canonical = (value: unknown): string =>
 	JSON.stringify(value, (_key, v: unknown) =>
 		isRecord(v)
 			? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))

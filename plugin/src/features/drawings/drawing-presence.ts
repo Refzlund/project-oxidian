@@ -16,7 +16,7 @@ import type { Awareness } from 'y-protocols/awareness'
 import { PeerPlayback, presencePublisher, realPlaybackClock, realPresenceClock, type PlaybackClock, type PresenceClock, type PresencePublisher } from '../../shared/live-presence'
 import type { Peer } from '../../shared/live-view'
 import type { Point } from './geometry'
-import { DraftHandoff, previewsOf, sentBody, type DrawingDraftBody, type Preview } from './live-drafts'
+import { DraftHandoff, previewsOf, sentBody, type HeldDraft, type Preview } from './live-drafts'
 import type { DrawingElement } from './model'
 import { placeOut, playedPeers, worldSpace, type SharedSpace } from './presence'
 
@@ -25,7 +25,7 @@ export interface PresenceView {
 	/** The selected elements' ids. */
 	selected(): Iterable<string>
 	/** What this person has in hand now, in world coordinates (`inHand` in the editor), or null. */
-	inHand(): DrawingDraftBody | null
+	inHand(): HeldDraft | null
 	/** The note's elements as this side has them (never previews): what previews are laid over. */
 	elements(): readonly DrawingElement[]
 }
@@ -105,7 +105,7 @@ export class DrawingPresence {
 	}
 
 	/** @description What was in hand was committed, ending as `final`. */
-	drop(final: DrawingDraftBody): void {
+	drop(final: HeldDraft): void {
 		this.#publisher.drop(sentBody(final, this.space))
 	}
 

@@ -1,4 +1,3 @@
-import { newId } from '@oxidian/drawing/model'
 import type { CoverAnnotation } from '../core/types'
 import { clearAreaToolId, coverAt, redactToolId } from './area-marks'
 import { addToCompanion, areaTool } from './area-tool'
@@ -24,14 +23,14 @@ const holdsToReveal = (tool: string) => ['select', 'hand', clearAreaToolId, reda
 
 /** *Clear area*: covers the dragged rectangle in the paper's colour. */
 function clearAreaTool(ctx: PdfViewContext) {
-	return areaTool(ctx, { id: clearAreaToolId, icon: 'lucide-square-dashed', label: 'Clear area', cursor: 'crosshair' }, async (area, pdf) => {
+	return areaTool(ctx, { id: clearAreaToolId, icon: 'lucide-square-dashed', label: 'Clear area', cursor: 'crosshair' }, 'cover', async (area, pdf, id) => {
 		const paper = await pdf.layer.paperAround(area.page, area.rect).catch((error: unknown) => {
 			// (A page that can't be drawn now still gets cleared, in white.)
 			console.error('[Oxidian] PDFs: couldn’t sample the paper’s colour for a cleared area; it’s white', error)
 			return '#ffffff'
 		})
 		if (ctx.pdf !== pdf) return
-		addToCompanion(ctx, (companion): CoverAnnotation[] => [{ id: newId(), type: 'cover', page: area.page, map: companion.header.pageMap, rect: area.rect, paper }])
+		addToCompanion(ctx, (companion): CoverAnnotation[] => [{ id, type: 'cover', page: area.page, map: companion.header.pageMap, rect: area.rect, paper }])
 	})
 }
 

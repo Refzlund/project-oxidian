@@ -1,7 +1,7 @@
 import type { App, TFile, Vault } from 'obsidian'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { emptyCompanion, findFencedBlocks, holdsOwnText, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, type PartKey } from '../core/companion-parts'
+import { joinCompanion, keepsSplit, layoutCompanion, notesBytes, mainPart, noteWrites, partOfPath, partPath, type PartKey } from '../core/companion-parts'
 import type { Companion } from '../core/types'
 import { downloaded, downloadQueued, isPlaceholder, markUsed } from './on-demand'
 import { moveToTrash } from './vault-trash'
@@ -48,6 +48,31 @@ export class NotesNotHere extends Error {
 		super(`${names.join(', ')} isn’t on this device yet (sync keeps it on demand), and couldn’t be downloaded: its annotations can’t be read or changed until it is, so nothing was done. Try again when you’re online.`)
 		this.name = 'NotesNotHere'
 	}
+}
+
+/** A join elsewhere is half here (`joinUnderWay`): a page tool rewriting the PDF now could cut the main note. */
+export class NotesBeingJoined extends Error {
+	constructor() {
+		super('this PDF’s notes are still being joined on this device; try again once sync is done')
+		this.name = 'NotesBeingJoined'
+	}
+}
+
+/**
+ * Whether a join of a PDF's notes made elsewhere is half here: the main note holds annotations that a part written
+ * before it holds too (the parts' removal hasn't arrived). Laid out by size then, a write splits again and cuts
+ * the main note; the store saves in place for a while instead (`CompanionStore`), and a page tool refuses.
+ * @param notes - the PDF's notes, as read (`readCompanionFiles`)
+ */
+export function joinUnderWay(notes: ReadonlyMap<PartKey, CompanionNoteFile>): boolean {
+	const main = notes.get(mainPart)
+	if (!main) return false
+	const idsOf = (companion: Companion) => [...companion.annotations, ...(companion.unplaced ?? [])].map((a) => a.id)
+	const inMain = new Set(idsOf(main.companion))
+	for (const [key, note] of notes) {
+		if (key !== mainPart && note.file.stat.mtime < main.file.stat.mtime && idsOf(note.companion).some((id) => inMain.has(id))) return true
+	}
+	return false
 }
 
 /**
@@ -157,7 +182,7 @@ export async function writeCompanionFiles(
 	fromText: string | null = null
 ): Promise<void> {
 	const wasSplit = [...before.keys()].some((key) => key !== mainPart)
-	const bytes = before.size ? [...before.values()].reduce((sum, note) => sum + note.text.length, 0) : serializeCompanion(companion).length
+	const bytes = before.size ? notesBytes(before.values()) : serializeCompanion(companion).length
 	const layout = layoutCompanion(companion, keepsSplit(bytes, wasSplit))
 	const texts = new Map([...before].map(([key, note]) => [key, note.text]))
 	const held = new Map([...before].map(([key, note]) => [key, note.companion]))

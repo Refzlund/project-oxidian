@@ -71,6 +71,25 @@ export interface SharedSpace {
 	elementsOut(elements: readonly DrawingElement[]): unknown
 	/** Elements as received, in this device's world (checked after: `isElement` and the caps); null when unreadable. */
 	elementsIn(sent: unknown): DrawingElement[] | null
+	/**
+	 * The others' drafts of the host's own gestures (`DrawingSession.hostDraft`: a PDF's area being dragged, its
+	 * text being marked), as played back now, for the host to draw: given on every frame, an empty list when there
+	 * are none. The host settles a dropped one (`settle`) once it sees its change arrive; until then it stays
+	 * (`lingering`), at most `dropLingerMs`. Optional: without it they show nothing.
+	 */
+	drafts?(frames: readonly HostDraftFrame[], settle: (peer: number, seq: number) => void): void
+}
+
+/** One person's draft of a host gesture, as played back now (`SharedSpace.drafts`). */
+export interface HostDraftFrame {
+	peer: Peer
+	seq: number
+	/** The body shown now (the host's own, as it sent it), and the next to tween towards, `f` of the way. */
+	body: unknown
+	next: unknown | null
+	f: number
+	/** Dropped, waiting for its change to arrive. */
+	lingering: boolean
 }
 
 /** A drawing's own space: world coordinates as they are, a move as an offset. */

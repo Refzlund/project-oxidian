@@ -67,3 +67,27 @@ test("a page's text is read with its glyph boxes: its characters are placed from
 	expect(layer.edgesIfRead(1)).toEqual([[0, 5, 10]])
 	expect(await layer.charEdges(1)).toEqual([[0, 5, 10]])
 })
+
+test('others’ tools in hand are drawn in their colour, the same boxes moved on each frame, and taken away', async () => {
+	const { doc } = await import('../../../testing/obsidian-dom')
+	const layer = new PageLayer({} as never, {} as never, { mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false, mobile: false })
+	const host = doc.createElement('div')
+	layer.mount(host)
+	const marks = (x: number, n = 1) => [{ color: '#ff6633', name: 'Basia', kind: 'cover', boxes: Array.from({ length: n }, (_, i) => ({ x: x + i, y: 20, w: 30, h: 40 })) }]
+	const shown = () => [...host.querySelectorAll<HTMLElement>('.oxidian-pdf-peer-mark')]
+	layer.setPeerMarks(marks(10, 2))
+	const [first, second] = shown()
+	expect(first.style.left).toBe('10px')
+	expect(first.style.getPropertyValue('--oxidian-peer-color')).toBe('#ff6633')
+	expect(first.getAttribute('aria-label')).toBe('Basia (in hand)')
+	// The next frame moves the same boxes; one fewer takes the extra away.
+	layer.setPeerMarks(marks(50, 1))
+	expect(shown()).toEqual([first])
+	expect(first.style.left).toBe('50px')
+	expect(second.isConnected).toBe(false)
+	layer.setPeerMarks([{ ...marks(0)[0], kind: 'highlight' }])
+	expect(shown()[0].classList.contains('is-highlight')).toBe(true)
+	layer.setPeerMarks([])
+	expect(shown()).toEqual([])
+	layer.unmount()
+})

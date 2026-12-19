@@ -68,7 +68,7 @@
 	import { takeRemote } from './remote-rebase'
 	import { worldSpace } from './presence'
 	import { DrawingPresence } from './drawing-presence'
-	import { elementsDraft, heldDraft, moveDraft, withPreviews, type DrawingDraftBody, type Preview } from './live-drafts'
+	import { elementsDraft, heldDraft, moveDraft, withPreviews, type HeldDraft, type Preview } from './live-drafts'
 	import DrawingPeers from './DrawingPeers.svelte'
 	import type { Peer } from '../../shared/live-view'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
@@ -1179,6 +1179,8 @@
 	let peers: Peer[] = $state.raw([])
 	/** This person's presence (pointer, selection, what's in hand) and the others', while bound live. */
 	let presence: DrawingPresence | null = $state.raw(null)
+	/** What the host holds of its own gesture (`DrawingSession.hostDraft`), in its space; null when nothing. */
+	let hostHeld: unknown = null
 	$effect(() => {
 		const live = session.live
 		if (mode !== 'edit' || !live) return
@@ -1196,9 +1198,28 @@
 				)
 		)
 		presence = own
+		// The host's own gestures (a PDF's area being dragged, its text being marked) go through the same presence.
+		session.hostDraft = {
+			hold(body) {
+				const had = hostHeld !== null
+				hostHeld = body ?? null
+				// (A new one goes at once, as a press does; one changing goes with the packets.)
+				if (!had && hostHeld !== null) own.nudge()
+			},
+			drop(body) {
+				hostHeld = null
+				if (!readOnly) own.drop({ g: 'host', host: body })
+			},
+			cancel() {
+				hostHeld = null
+				own.cancel()
+			}
+		}
 		return () => {
 			own.leave()
 			if (presence === own) presence = null
+			session.hostDraft = null
+			hostHeld = null
 			peers = []
 			previews = []
 			pointerClient = null
@@ -1244,9 +1265,11 @@
 	 * What this person has in hand and hasn't committed, as the others are shown it (`live-drafts.ts`): the gesture's
 	 * elements as they are now, the stroke being drawn, the text being typed. Null when nothing (or read only).
 	 */
-	function inHand(): DrawingDraftBody | null {
+	function inHand(): HeldDraft | null {
 		if (readOnly) return null
 		const g = gesture
+		// (A press with a host's tool is a gesture of the editor's too: the host says what it holds.)
+		if (hostHeld !== null && (!g || g.kind === 'host')) return { g: 'host', host: hostHeld }
 		if (g) {
 			switch (g.kind) {
 				case 'move':
@@ -1302,7 +1325,8 @@
 		const final = presence && gesture ? inHand() : null
 		const saved = lastSaved
 		onPointerUp(e)
-		if (!final || !presence) return
+		// (A host's own gesture is dropped or given up by the host: its commits never move `lastSaved`.)
+		if (!final || !presence || final.g === 'host') return
 		if (lastSaved !== saved) presence.drop(final)
 		else presence.cancel()
 	}
@@ -1423,8 +1447,8 @@
 		if (gesture?.kind === 'zoom') releaseZoomCursor()
 		if (gesture && 'before' in gesture) elements = gesture.before
 		const hostPress = gesture?.kind === 'host' ? gesture.tool : null
-		// (What it had in hand, the others are shown no more.)
-		if (gesture) presence?.cancel()
+		// (What it had in hand, the others are shown no more; a host's tool gives up its own, `cancel` below.)
+		if (gesture && gesture.kind !== 'host') presence?.cancel()
 		gesture = null
 		liveStroke = []
 		liveShape = null

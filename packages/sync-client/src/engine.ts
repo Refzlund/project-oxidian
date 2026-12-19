@@ -6,7 +6,7 @@ import { diskState, syncBlob, uploadTogether } from './blob-sync';
 import { Connection } from './connection';
 import { classify, ConflictCapError, willSync, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
-import { EDITED_NOTES, NoteDocs, type LiveNote } from './live-notes';
+import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { brakeTripped } from './planner';
@@ -1886,6 +1886,18 @@ export class SyncEngine {
 			return false;
 		}
 		return true;
+	}
+
+	/**
+	 * Opens a file's presence alone (`LivePresence`): who else has it open and where they are, for a file that isn't
+	 * a note (a PDF). Nothing is read, downloaded or written, and the file isn't held: sync goes on syncing it.
+	 * Null for a file sync doesn't know (not synced yet).
+	 */
+	async openPresence(path: string): Promise<LivePresence | null> {
+		await this.ready;
+		const rec = this.tree.get(path);
+		if (!rec) return null;
+		return this.notes.openPresence(rec.fileId);
 	}
 
 	/** Opens a note for live editing. The editor then owns the disk file until `close()`. */

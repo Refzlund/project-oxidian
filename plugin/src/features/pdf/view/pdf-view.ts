@@ -6,6 +6,7 @@ import { isModifierAlone } from '../../../shared/modifier-keys'
 import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
+import type { LiveHost, LiveLink } from '../../../shared/live-view'
 import { registerScrollSurface } from '../../auto-scroll/surfaces'
 import type { DrawingElement } from '../../drawings/model'
 import type { PaperArea } from '../../drawings/paper-split'
@@ -48,6 +49,7 @@ import { drawnStroke, LineBoxes } from './line-snap'
 import { HiddenMarks } from './hidden-marks.svelte'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
 import { pagesBox, scrollRange } from './page-scroll'
+import { PdfLive, pdfSharedSpace } from './pdf-live'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
@@ -160,6 +162,8 @@ export class PdfEditor extends Component {
 	#nav: CameraNav
 	#find: FindSearch
 	#bridge: EditorBridge
+	/** The others in the PDF, and (the view's) the companion note bound live (`pdf-live.ts`). */
+	#live: PdfLive
 	/** The page sidebar: the view's only. */
 	#sidebar: SidebarBridge | null
 	#pointer: PagePointer
@@ -315,10 +319,14 @@ export class PdfEditor extends Component {
 				const pages = now ? pagesBox(now.arrangement.slots) : null
 				return pages && scrollRange(pages, this.#session.camera.zoom, fitPadding)
 			}
+		// The others in the PDF see this person's pointer and what's in hand in each page's space, not this device's
+		// layout (`pdf-live.ts`).
+		host.shared = pdfSharedSpace(opened)
 		this.#session = new DrawingSession(host, (drawing) => {
 			const now = opened()
 			if (now) this.#bridge.changed(now, drawing)
 		})
+		this.#live = new PdfLive(plugin, this.#session)
 		this.#session.options = this.#options()
 		this.#nav = new CameraNav({
 			opened,
@@ -743,6 +751,7 @@ export class PdfEditor extends Component {
 		this.#session.file = path
 		this.#session.path = path
 		this.#bridge.show(opened)
+		this.#live.shown(file, opened)
 		this.#hideStatus()
 		// The fit (when this device has no view of the PDF, or keeps one) and a link's place, now when the editor
 		// has its size, else on its first `view()`.
@@ -765,7 +774,14 @@ export class PdfEditor extends Component {
 		this.#bridge.forget()
 		this.#controls.saveError = null
 		if (this.#sidebar) this.#sidebar.source.store = null
+		// (Its last changes go live before the store lets the note go.)
+		await this.#live.closed()
 		await opened.store.close(opened.source)
+	}
+
+	/** The others in the PDF, and the companion note's binding (the view is sync's `LiveHost` through it). */
+	get live(): PdfLive {
+		return this.#live
 	}
 
 	/** The PDF's fingerprint, for its companion note; null when only a placeholder of it is here. */
@@ -1214,7 +1230,7 @@ export class PdfEditor extends Component {
 }
 
 /** The PDF view: a pane showing one PDF after another in the editor (`PdfEditor`). */
-export class PdfView extends FileView implements FallbackView {
+export class PdfView extends FileView implements FallbackView, LiveHost {
 	releasedTo: string | null = null
 	navigation = true
 	#editor: PdfEditor
@@ -1318,6 +1334,28 @@ export class PdfView extends FileView implements FallbackView {
 	/** Shows or hides the page sidebar (the top-left button, the command), remembered on this device. */
 	toggleSidebar(): void {
 		this.#editor.toggleSidebar()
+	}
+
+	// ── Bound live to the companion's main note (`LiveHost`, `pdf-live.ts`) ──
+
+	liveFile(): string | null {
+		return this.#editor.live.liveFile()
+	}
+
+	liveText(): string {
+		return this.#editor.live.liveText()
+	}
+
+	liveIncoming(text: string): boolean {
+		return this.#editor.live.liveIncoming(text)
+	}
+
+	liveSent(text: string): void {
+		this.#editor.live.liveSent(text)
+	}
+
+	liveAttach(link: LiveLink | null): void {
+		this.#editor.live.liveAttach(link)
 	}
 }
 

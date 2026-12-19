@@ -1,5 +1,5 @@
-import { companionPathFor, emptyCompanion } from './companion'
-import { sameJson } from './merge'
+import { annotationLine, companionPathFor, emptyCompanion } from './companion'
+import { canonical, sameJson } from './merge'
 import type { Annotation, Companion } from './types'
 
 /*
@@ -30,6 +30,9 @@ import type { Annotation, Companion } from './types'
 	→ GOTCHA: a change made in one note is that note's own change (`withNoteChange`), never the notes joined
 	  again: joined, an annotation also in another note (moved there and not yet emptied here) shadowed an
 	  edit or a deletion made in this one.
+	→ GOTCHA: notes arrive by file sync in any order. A main note trimmed by a split that arrives after its parts
+	  drops every annotation past page 50: taken as deletions, they were gone on that device (701 → 251). A note
+	  that let go of a part's whole range moved what it held there (`withNoteChange`, `others`).
 */
 
 /** Where an annotation's line is kept: the main note (`''`), or a part named by its pages (`'51-100'`). */
@@ -141,6 +144,9 @@ export function joinCompanion(notes: ReadonlyMap<PartKey, Companion>, written: R
 	return joined
 }
 
+/** The note a split companion keeps an annotation in (`layoutCompanion`): comments and *Couldn't place* stay in the main note. */
+const homeOf = (annotation: Annotation): PartKey => (annotation.type === 'comment' || annotation.unplaced ? mainPart : partOfPage(annotation.page))
+
 /**
  * The companion after ONE of its notes changed on disk: that note's own change since `before` (what it added,
  * changed and dropped) made to the whole, wherever those annotations are held now.
@@ -148,21 +154,42 @@ export function joinCompanion(notes: ReadonlyMap<PartKey, Companion>, written: R
  * - Added or changed in the note: the note's version, in place of any copy the whole holds.
  * - Dropped from the note: removed only when the whole holds it as the note had it. One that differs moved on
  *   to another note (and changed there): it stays.
+ * - Dropped from the note, which now holds nothing of the part it belongs in (a split trimmed the note), while
+ *   that part holds it: moved there, not deleted. The part's version stays, the same or not, since the note
+ *   says nothing about that part's pages any more. A note that still holds some of that part's pages (the
+ *   main note after a join) dropped it: deleted, whatever a part not yet emptied still holds.
  * - The main note's header is the whole's; a part's header changes nothing.
  *
  * @param whole - what the notes held together before (as last read or written)
  * @param key - the note that changed
  * @param before - what it held before (an empty companion for a note new to the reader)
  * @param after - what it holds now
+ * @param others - the other notes as held now, by key, never `key` itself (without them, a drop is never taken for a
+ *   move)
  */
-export function withNoteChange(whole: Companion, key: PartKey, before: Companion, after: Companion): Companion {
+export function withNoteChange(whole: Companion, key: PartKey, before: Companion, after: Companion, others: ReadonlyMap<PartKey, Companion> = new Map()): Companion {
 	const had = new Map(allOf(before).map((a) => [a.id, a]))
 	const has = new Map(allOf(after).map((a) => [a.id, a]))
+	const stillHolds = new Set(allOf(after).map(homeOf))
+	// The copy a part it belongs in holds, if this note let go of that part's pages altogether.
+	const movedTo = (annotation: Annotation): Annotation | undefined => {
+		const home = homeOf(annotation)
+		if (stillHolds.has(home)) return undefined
+		return allOf(others.get(home) ?? emptyCompanion()).find((a) => a.id === annotation.id)
+	}
 	const result: Annotation[] = []
 	const kept = new Set<string>()
 	for (const annotation of allOf(whole)) {
 		const old = had.get(annotation.id)
 		const now = has.get(annotation.id)
+		if (old && !now) {
+			const moved = movedTo(old)
+			if (moved) {
+				result.push(moved)
+				kept.add(annotation.id)
+				continue
+			}
+		}
 		if (old && !now && sameJson(annotation, old)) continue
 		// (Unchanged in the note and held as the note has it: the note's own object, so it reads as unchanged there.)
 		const same = old && now && sameJson(now, old)
@@ -182,6 +209,183 @@ export function withNoteChange(whole: Companion, key: PartKey, before: Companion
 		unplaced: result.filter((a) => a.unplaced),
 		broken
 	}
+}
+
+/**
+ * The layout a save writes while a join elsewhere has reached this device one note at a time (the main note joined,
+ * its parts not yet removed): nothing is moved, trimmed or emptied, and no part is written.
+ * - The main note holds what it holds, as the companion has it now (changed, or dropped if gone), and every
+ *   annotation no part holds as the companion has it: one new here, or changed here though only a part held it.
+ * - Every part stays exactly as it is. A part the join is removing that this device never writes has nothing for
+ *   sync to keep, so the removal wins; an edit written into it would have gone with it, or, kept by sync, brought
+ *   back everything the join deleted from it. What the part holds that the companion no longer has stays there too
+ *   (it goes with the part).
+ * → NOTE: laid out by size instead, a device whose parts a join had made stale split again and cut everyone's main
+ *   note, or wrote the stale parts back and so undid the join's deletions.
+ * @param companion - what's shown
+ * @param held - what each note holds now, by key
+ */
+export function layoutInPlace(companion: Companion, held: ReadonlyMap<PartKey, Companion>): Map<PartKey, Companion> {
+	const current = new Map(allOf(companion).map((annotation) => [annotation.id, annotation]))
+	const main = held.get(mainPart) ?? { ...emptyCompanion(), header: companion.header }
+	const inMain = new Set(allOf(main).map((annotation) => annotation.id))
+	// (Held by a part exactly as shown: it stays there alone.)
+	const inParts = new Set(
+		[...held]
+			.filter(([key]) => key !== mainPart)
+			.flatMap(([, note]) => allOf(note).filter((annotation) => current.has(annotation.id) && sameJson(annotation, current.get(annotation.id))))
+			.map((annotation) => annotation.id)
+	)
+	const kept = [
+		...allOf(main).flatMap((annotation) => (current.has(annotation.id) ? [current.get(annotation.id)!] : [])),
+		...allOf(companion).filter((annotation) => !inMain.has(annotation.id) && !inParts.has(annotation.id))
+	]
+	const heldLines = new Set([...held.values()].flatMap((note) => note.broken))
+	const broken = [...main.broken.filter((line) => companion.broken.includes(line)), ...companion.broken.filter((line) => !heldLines.has(line))]
+	const layout = new Map(held)
+	layout.set(mainPart, { ...main, header: companion.header, annotations: kept.filter((a) => !a.unplaced), unplaced: kept.filter((a) => a.unplaced), broken })
+	return layout
+}
+
+/**
+ * Whether a layout moves annotations out of the main note into parts: a split (of a companion in one note, or of
+ * the main note's pages grown past 50 again).
+ * @param held - what each note holds now, by key
+ * @param layout - what each note is to hold
+ */
+export function movesOutOfMain(held: ReadonlyMap<PartKey, Companion>, layout: ReadonlyMap<PartKey, Companion>): boolean {
+	const inMain = new Set(allOf(held.get(mainPart) ?? emptyCompanion()).map((annotation) => annotation.id))
+	for (const [key, note] of layout) if (key !== mainPart && allOf(note).some((annotation) => inMain.has(annotation.id))) return true
+	return false
+}
+
+/**
+ * A note's change moved annotations into it from another note held here (a join elsewhere), each as this device had
+ * seen it (that note's copy as agreed, last read from elsewhere or as made here; or a copy this device wrote into it
+ * itself since, `wrote`), while this device holds it changed since in that note: its change stays, in place of the
+ * moved copy. A moved copy this device never had was changed by whoever moved it, and stands as ever.
+ * → NOTE: without it, an edit made here in a part just before another device's join of it arrived gave way to the
+ *   joiner's older copy, on both devices: a note's added annotation stands over the copy elsewhere. Without `wrote`,
+ *   an edit here that had already synced (and so travelled with the join) hid the newer edit made after it.
+ * @param result - the companion after the change (`withNoteChange`)
+ * @param before - what the changed note held before
+ * @param after - what it holds now
+ * @param others - each other note: what it holds now, what it held as agreed (unknown: nothing kept), and the copies
+ *   this device wrote into it since, by annotation id (`withWritten`)
+ * @returns `result` with those changes kept, and whether any was
+ */
+export function keepEditsOverMoves(
+	result: Companion,
+	before: Companion,
+	after: Companion,
+	others: ReadonlyMap<PartKey, { held: Companion; agreed?: Companion; wrote?: Readonly<Record<string, readonly Annotation[]>> }>
+): { companion: Companion; kept: boolean } {
+	const had = new Set(allOf(before).map((annotation) => annotation.id))
+	const mine = new Map<string, Annotation>()
+	for (const moved of allOf(after)) {
+		if (had.has(moved.id)) continue
+		for (const { held, agreed, wrote } of others.values()) {
+			const agreedCopy = agreed && allOf(agreed).find((annotation) => annotation.id === moved.id)
+			const heldCopy = allOf(held).find((annotation) => annotation.id === moved.id)
+			if (!heldCopy || sameJson(heldCopy, moved)) continue
+			const seen = (agreedCopy && sameJson(moved, agreedCopy)) || !!wrote?.[moved.id]?.some((copy) => sameJson(copy, moved))
+			if (seen) mine.set(moved.id, heldCopy)
+		}
+	}
+	if (!mine.size) return { companion: result, kept: false }
+	const pick = (annotation: Annotation) => mine.get(annotation.id) ?? annotation
+	const all = allOf(result).map(pick)
+	return { companion: { ...result, annotations: all.filter((a) => !a.unplaced), unplaced: all.filter((a) => a.unplaced) }, kept: true }
+}
+
+/** A short fingerprint of an annotation as written, its fields in any order (FNV-1a over its JSON): alike copies print alike. */
+export function annotationPrint(annotation: Annotation): string {
+	const json = canonical(annotation)
+	let hash = 0x811c9dc5
+	for (let i = 0; i < json.length; i++) hash = Math.imul(hash ^ json.charCodeAt(i), 0x01000193) >>> 0
+	return hash.toString(36) + json.length.toString(36)
+}
+
+/**
+ * What a join remembers of a part it empties (`settleReturnedPart`): each annotation the part held that the joined
+ * main note holds, as agreed and as moved. A part emptied for any other reason (its annotations deleted) moves none.
+ * @param part - what the part held
+ * @param agreed - what the part held as agreed (`agreed` of its note); an annotation it didn't hold prints as ''
+ * @param main - what the main note is written with in the join
+ * @returns by annotation id; empty when the part moved nothing into the main note
+ */
+export function joinedCopies(part: Companion, agreed: Companion | undefined, main: Companion): Record<string, JoinedCopy> {
+	const inMain = new Map(allOf(main).map((annotation) => [annotation.id, annotation]))
+	const wasAgreed = new Map((agreed ? allOf(agreed) : []).map((annotation) => [annotation.id, annotationPrint(annotation)]))
+	const copies: Record<string, JoinedCopy> = {}
+	for (const { id } of allOf(part)) {
+		const moved = inMain.get(id)
+		if (moved) copies[id] = { agreed: wasAgreed.get(id) ?? '', held: annotationPrint(moved) }
+	}
+	return copies
+}
+
+/**
+ * The copies this device has written into a note since it was agreed (`keepEditsOverMoves`): `wrote` with the copies
+ * just written that aren't agreed's own added, the last few of each annotation kept.
+ * → NOTE: by object, never by print: it runs on every write of every note, and printing a note of hundreds of
+ *   annotations each time slowed a save enough to change what reached the other device first. A copy alike to one
+ *   kept but another object is kept too, which costs a slot and nothing else.
+ * @param written - what the note was just written with
+ * @param agreed - what the note holds as agreed
+ * @param wrote - the copies written before, by annotation id
+ */
+export function withWritten(written: Companion, agreed: Companion | undefined, wrote: Readonly<Record<string, readonly Annotation[]>> | undefined): Record<string, readonly Annotation[]> {
+	const wasAgreed = new Map((agreed ? allOf(agreed) : []).map((annotation) => [annotation.id, annotation]))
+	const copies: Record<string, readonly Annotation[]> = { ...wrote }
+	for (const annotation of allOf(written)) {
+		const before = copies[annotation.id]
+		if (annotation === wasAgreed.get(annotation.id) || before?.includes(annotation)) continue
+		copies[annotation.id] = [...(before ?? []), annotation].slice(-writtenKept)
+	}
+	return copies
+}
+
+/** How many copies of an annotation `withWritten` keeps: edits this device made and the other devices may have seen. */
+const writtenKept = 8
+
+/** What a join remembered of an annotation in a part it emptied: its print as agreed, and as this device held it. */
+export interface JoinedCopy {
+	/** As the part was agreed (last read from elsewhere, or as made here). */
+	agreed: string
+	/** As this device held it when its join moved it into the main note. */
+	held: string
+}
+
+/**
+ * A part this device's own join emptied has come back (sync kept another device's change to it). For each annotation
+ * the join remembered (`joined`) that the main note holds:
+ * - changed in the main note since the join (its copy isn't the one the join moved): the main note's copy, a change
+ *   the other device can't have seen;
+ * - come back as agreed (the other device didn't change it): the main note's copy, whatever this device made of it
+ *   before or since the join;
+ * - otherwise the part's copy, the other device's change, made after whatever it had seen.
+ * → NOTE: without the first two, a returning part reverted this device's own edits on its pages, on both devices;
+ *   taking the main note's copy whenever both sides differed from agreed replaced the other device's edit made after
+ *   seeing this one's with this one's older copy.
+ * @param result - the companion after the part's change (`withNoteChange`)
+ * @param returned - what the part holds now
+ * @param main - what the main note holds
+ * @param joined - what the join remembered, by annotation id
+ * @returns `result` with those annotations settled, and whether any was
+ */
+export function settleReturnedPart(result: Companion, returned: Companion, main: Companion, joined: Readonly<Record<string, JoinedCopy>>): { companion: Companion; settled: boolean } {
+	const inMain = new Map(allOf(main).map((annotation) => [annotation.id, annotation]))
+	const mains = new Map<string, Annotation>()
+	for (const theirs of allOf(returned)) {
+		const was = joined[theirs.id]
+		const ours = inMain.get(theirs.id)
+		if (!was || !ours || sameJson(theirs, ours)) continue
+		if (annotationPrint(ours) !== was.held || annotationPrint(theirs) === was.agreed) mains.set(theirs.id, ours)
+	}
+	if (!mains.size) return { companion: result, settled: false }
+	const all = allOf(result).map((annotation) => mains.get(annotation.id) ?? annotation)
+	return { companion: { ...result, annotations: all.filter((a) => !a.unplaced), unplaced: all.filter((a) => a.unplaced) }, settled: true }
 }
 
 /** One write of a save: a note, and the companion it is written with. */
@@ -231,9 +435,29 @@ export function noteWrites(held: ReadonlyMap<PartKey, Companion>, layout: Readon
 }
 
 /**
+ * The size of a companion's notes together (for `keepsSplit`), each annotation counted once. One held in two notes
+ * (a join or a split that has reached this device one note at a time) counts in the first only: counted twice, a
+ * joined main note beside parts not yet removed measured as twice its size and was split again.
+ * @param notes - each note's text as last written or read, and what it holds
+ */
+export function notesBytes(notes: Iterable<{ text: string; companion: Companion }>): number {
+	const seen = new Set<string>()
+	let bytes = 0
+	for (const { text, companion } of notes) {
+		bytes += text.length
+		for (const annotation of allOf(companion)) {
+			if (!seen.has(annotation.id)) seen.add(annotation.id)
+			// (Its line as the note holds it, and the line break after it.)
+			else bytes -= annotationLine(annotation).length + 1
+		}
+	}
+	return bytes
+}
+
+/**
  * Whether a companion is kept in parts.
  *
- * @param bytes - the size of its notes as last written (all of them together)
+ * @param bytes - the size of its notes as last written, all of them together (`notesBytes`)
  * @param split - whether it is in parts now
  */
 export const keepsSplit = (bytes: number, split: boolean): boolean => (split ? bytes >= joinBelow : bytes > splitAbove)

@@ -70,7 +70,7 @@ function fakeVault() {
 		}
 	}
 	return {
-		app: { vault, metadataCache: { fileToLinktext: (file: FakeFile) => file.name } },
+		app: { vault, metadataCache: { fileToLinktext: (file: FakeFile) => file.name }, loadLocalStorage: () => null, saveLocalStorage: () => {} },
 		pdf: (path: string) => {
 			const file = new FakeFile(path)
 			files.set(path, file)

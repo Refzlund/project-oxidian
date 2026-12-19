@@ -108,6 +108,49 @@ test("two people typing together for an hour stay within each person's budget", 
 	expect(r.seen.sources).toBeLessThanOrEqual(3);
 }, 90_000);
 
+test("one person working in a PDF for an hour, pointer moving the whole time, stays within the budget", async () => {
+	// A PDF's pointer and what's in hand go through its presence (an awareness with no document): one packet every
+	// 100 ms while the pointer moves (\`packetMs\` in plugin/src/shared/live-presence.ts), each carrying ~6 samples.
+	// A finished annotation is a change to the companion note, bound live: one every 10 s here.
+	laptop.fs.put('Papers/Paper.pdf', new Uint8Array([37, 80, 68, 70, 1]));
+	laptop.fs.put('Papers/Paper.pdf.annotations.md', '```oxidian-pdf\n{"version":1}\n```\n');
+	await world.settle();
+	const presence = (await laptop.engine.openPresence('Papers/Paper.pdf'))!;
+	const theirs = (await basia.engine.openPresence('Papers/Paper.pdf'))!;
+	const note = (await laptop.engine.openNote('Papers/Paper.pdf.annotations.md'))!;
+	await until(() => presence.answered && theirs.answered);
+	const core = world.server.core(world.vault);
+	const before = core.meter.report(1)[0];
+	const started = Date.now();
+	const seconds = 12;
+	let heard = 0;
+	theirs.awareness.on('change', () => heard++);
+	for (let i = 0; i < seconds * 10; i++) {
+		const t = i * 100;
+		const samples = Array.from({ length: 6 }, (_, k) => [t + k * 16, 1, 100 + i + k * 0.2, 200 + i]);
+		// Half the time something is in hand too (an area being dragged with *Clear area*): it rides the same packet.
+		const draft = i % 20 < 10 ? { kind: 'pdf', seq: Math.floor(i / 20), t, at: t, state: 'held', body: { g: 'host', host: { t: 'area', kind: 'cover', id: `a${Math.floor(i / 20)}`, page: 1, rect: [100, 200, 100 + (i % 20) * 10, 260] } } } : null;
+		presence.awareness.setLocalState({ ...presence.awareness.getLocalState(), place: { kind: 'pdf', at: samples.at(-1)!.slice(1), selected: [] }, motion: { seq: 1, at: t, samples }, draft });
+		if (i % 100 === 99) note.text.insert(note.text.length - 4, `{"id":"a${i}","type":"stroke","page":1,"map":0,"x":1,"y":1,"w":1,"h":1,"points":[[0,0,0.5]]}\n`);
+		await Bun.sleep(100);
+	}
+	const elapsed = (Date.now() - started) / 1000;
+	const after = core.meter.report(1)[0];
+	const used = { requests: after.requests - before.requests, messages: after.messages - before.messages, writes: after.writes - before.writes };
+	const perHour = (n: number) => Math.round((n * 3600) / elapsed);
+	const requests = perHour(used.requests + used.messages / 20);
+	console.log(`PDF presence ${elapsed.toFixed(1)} s:`, used, `→ an hour: ${requests} requests, ${perHour(used.writes)} rows written`);
+	// Every packet reached the other device (none coalesced away by the 50 ms awareness throttle).
+	expect(heard).toBeGreaterThanOrEqual(seconds * 10 * 0.9);
+	expect(requests).toBeLessThan(BUDGET.requests);
+	// The pointer writes nothing: what's written is the annotations alone.
+	expect(perHour(used.writes)).toBeLessThan(BUDGET.writes / 4);
+	presence.close();
+	theirs.close();
+	note.close();
+	await world.settle();
+}, 60_000);
+
 test('the meter counts rows written, deletes included', async () => {
 	const core = world.server.core(world.vault);
 	const before = core.meter.report(1)[0].writes;

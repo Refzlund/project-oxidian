@@ -29,9 +29,9 @@ const redactIcon = 'lucide-square-slash'
 
 /** *Redact*: marks the dragged rectangle. */
 function redactTool(ctx: PdfViewContext) {
-	return areaTool(ctx, { id: redactToolId, icon: redactIcon, label: redactLabel, cursor: 'crosshair' }, (area) => {
+	return areaTool(ctx, { id: redactToolId, icon: redactIcon, label: redactLabel, cursor: 'crosshair' }, 'redaction', (area, _pdf, id) => {
 		const look = redactionLook(ctx.plugin.settings.data.pdf)
-		addToCompanion(ctx, (companion): RedactionAnnotation[] => [{ id: newId(), type: 'redaction', page: area.page, map: companion.header.pageMap, rects: [area.rect], ...look }])
+		addToCompanion(ctx, (companion): RedactionAnnotation[] => [{ id, type: 'redaction', page: area.page, map: companion.header.pageMap, rects: [area.rect], ...look }])
 	})
 }
 

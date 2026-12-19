@@ -1557,6 +1557,17 @@ export class VaultCore {
 			this.subs.unregister(conn.principal.device, msg.id);
 			return;
 		}
+		if (msg.presence) {
+			// Presence alone: the file's cursors passed on as a note's are (`frame`), with no document, so any file the
+			// person may read has one (a PDF's pointers, with or without its companion note).
+			const seen = this.visibleFile(reader, msg.file);
+			if (!seen) throw new SyncError('not-found');
+			conn.open.add(msg.file);
+			conn.save();
+			const answer: ServerMessage = { t: 'opened', file: msg.file, update: '', sv: '', level: seen.level === 'edit' ? 'edit' : 'read', layout: 0, keys: [msg.file], presence: true };
+			conn.send(JSON.stringify(answer));
+			return;
+		}
 		const level = this.readable(reader, msg.file);
 		const layout = this.segments.layout(msg.file);
 		conn.open.add(msg.file);
@@ -1606,10 +1617,12 @@ export class VaultCore {
 			}
 			return;
 		}
-		// Cursors: passed on to everyone else who has the note open and may read it. From someone who may only read
-		// it, without what they'd have in hand (`IN_HAND_FIELDS`): they change nothing, so they preview nothing.
-		const level = this.readable(reader, fileId);
-		const payload = level === 'edit' ? frame.payload : withoutFields(frame.payload, IN_HAND_FIELDS);
+		// Cursors: passed on to everyone else who has the note (or a file's presence) open and may read it. From someone
+		// who may only read it, without what they'd have in hand (`IN_HAND_FIELDS`): they change nothing, so they
+		// preview nothing.
+		const seen = this.visibleFile(reader, fileId);
+		if (!seen) throw new SyncError('not-found');
+		const payload = seen.level === 'edit' ? frame.payload : withoutFields(frame.payload, IN_HAND_FIELDS);
 		if (!payload) return;
 		const row = getFile(this.sql, fileId)!;
 		const out = encodeFrame(payload === frame.payload ? frame : { ...frame, payload });
@@ -1776,6 +1789,14 @@ export class VaultCore {
 	private visibleNote(reader: Reader, fileId: string): { row: FileRow; level: Exclude<Level, 'hidden'> } | null {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.kind !== 'note') return null;
+		const level = this.sharing.level(reader, row);
+		return level === 'hidden' ? null : { row, level };
+	}
+
+	/** A file the reader may see, of any kind (a note or one kept whole), with their level; null otherwise. */
+	private visibleFile(reader: Reader, fileId: string): { row: FileRow; level: Exclude<Level, 'hidden'> } | null {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.deleted) return null;
 		const level = this.sharing.level(reader, row);
 		return level === 'hidden' ? null : { row, level };
 	}

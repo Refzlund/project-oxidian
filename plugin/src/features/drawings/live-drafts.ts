@@ -28,7 +28,7 @@
 import { hundredths, lerpValues, type DraftFrame, type PeerFrame } from '../../shared/live-presence'
 import { movingIds, moveBy } from './edit'
 import { isElement, isPath, isStroke, type BoxElement, type DrawingElement } from './model'
-import { placeIn, worldSpace, type SharedSpace } from './presence'
+import { placeIn, worldSpace, type HostDraftFrame, type SharedSpace } from './presence'
 import { keepBound } from './values'
 
 /** The gestures a drawing's draft can come from. */
@@ -53,8 +53,23 @@ export type DrawingDraftBody =
 			gone: string[]
 	  }
 
+/** What the editor sends of what's in hand: a drawing's draft, or a host's own gesture (`HostDraftBody`). */
+export type HeldDraft = DrawingDraftBody | HostDraftBody
+
+/** A host's own gesture in hand (`DrawingSession.hostDraft`): its body, already in the host's space, sent as is. */
+export interface HostDraftBody {
+	g: 'host'
+	host: unknown
+}
+
+/** @description Whether a draft's body (as received) is a host gesture's (`SharedSpace.drafts` draws it). */
+export function isHostBody(body: unknown): body is HostDraftBody {
+	return !!body && typeof body === 'object' && (body as { g?: unknown }).g === 'host' && 'host' in body
+}
+
 /** @description A body as sent through `space`: its elements turned into the space's (`elementsOut`). */
-export function sentBody(body: DrawingDraftBody, space: SharedSpace): unknown {
+export function sentBody(body: HeldDraft, space: SharedSpace): unknown {
+	if (body.g === 'host') return body
 	return 'anchor' in body ? body : { g: body.g, put: space.elementsOut(body.put), gone: body.gone }
 }
 
@@ -287,6 +302,8 @@ export function tweenElement(a: DrawingElement, b: DrawingElement, f: number): D
  */
 export function previewOf(frame: DraftFrame, point: readonly number[] | null, selected: readonly string[], elements: readonly DrawingElement[], space: SharedSpace = worldSpace): Preview | null {
 	if (!frame.draft) return null
+	// (A host's own gesture is the host's to draw: `SharedSpace.drafts`.)
+	if (isHostBody(frame.draft.body)) return null
 	const a = drawingDraftOf(frame.draft.body, space)
 	if (!a) return null
 	const b = frame.next ? drawingDraftOf(frame.next.body, space) : null
@@ -400,6 +417,8 @@ export class DraftHandoff {
 	arrived(peer: number, frame: DraftFrame, elements: readonly DrawingElement[], space: SharedSpace = worldSpace): boolean {
 		const key = `${peer}:${frame.seq}`
 		if (this.#arrived.has(key)) return true
+		// (A host's own gesture is settled by the host, `SharedSpace.drafts`, or ends with the linger.)
+		if (isHostBody(frame.newest.body)) return false
 		const body = drawingDraftOf(frame.newest.body, space)
 		if (!body) return this.#done(key)
 		const byId = new Map(elements.map((el) => [el.id, el]))
@@ -438,10 +457,18 @@ export class DraftHandoff {
 export function previewsOf(frames: readonly PeerFrame[], elements: readonly DrawingElement[], handoff: DraftHandoff, settle: (peer: number, seq: number) => void, space: SharedSpace = worldSpace): Preview[] {
 	const previews: Preview[] = []
 	const shown = new Set<string>()
+	const hosts: HostDraftFrame[] = []
 	for (const frame of frames) {
 		const selected = placeIn(frame.peer.place, space)?.selected ?? []
 		for (const draft of frame.drafts) {
 			if (draft.newest.kind !== space.kind) continue
+			// A host's own gesture: the host draws it and settles it (never taken for elements, which would settle it
+			// at once and let its drop vanish before the change arrived).
+			if (isHostBody(draft.newest.body)) {
+				const now = draft.draft ?? draft.newest
+				hosts.push({ peer: frame.peer, seq: draft.seq, body: isHostBody(now.body) ? now.body.host : null, next: draft.next && isHostBody(draft.next.body) ? draft.next.body.host : null, f: draft.f, lingering: draft.lingering })
+				continue
+			}
 			if (draft.lingering) {
 				const key = `${frame.peer.id}:${draft.seq}`
 				const reached = draft.draft === draft.newest
@@ -456,5 +483,6 @@ export function previewsOf(frames: readonly PeerFrame[], elements: readonly Draw
 		}
 	}
 	handoff.keepOnly(shown)
+	space.drafts?.(hosts, settle)
 	return previews
 }

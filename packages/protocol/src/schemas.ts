@@ -300,7 +300,11 @@ export const ReminderStatusRequest = v.object({ on: v.boolean(), plannedUntil: v
 export const ClientMessage = v.variant('t', [
 	v.object({ t: v.literal('hello'), v: v.number() }),
 	/** `sv`: the first segment's state vector; `svs`: every segment's, by key, for a note in segments. */
-	v.object({ t: v.literal('open'), file: id, sv: b64, svs: v.optional(v.record(segKey, b64)) }),
+	/**
+	 * `presence`: only the file's awareness, no document (a PDF's pointers: any file the person may read). A server
+	 * released before this ignores it and refuses the file unless it's a note.
+	 */
+	v.object({ t: v.literal('open'), file: id, sv: b64, svs: v.optional(v.record(segKey, b64)), presence: v.optional(v.literal(true)) }),
 	v.object({ t: v.literal('close'), file: id }),
 	/** Every live note edit this device made, up to the n-th, has been sent before this message. */
 	v.object({ t: v.literal('mark'), n: count }),
@@ -333,7 +337,7 @@ export type ServerMessage =
 	 * A note opened. One segment: `update` and `sv` as always. In segments: `keys` and each one's `svs`; what
 	 * the device lacks then follows as one update frame per segment.
 	 */
-	| { t: 'opened'; file: string; update: string; sv: string; level: 'read' | 'edit'; layout: number; keys: string[]; svs?: Record<string, string> }
+	| { t: 'opened'; file: string; update: string; sv: string; level: 'read' | 'edit'; layout: number; keys: string[]; svs?: Record<string, string>; presence?: true }
 	/** A note's segments changed (split or joined): updates for the old ones are refused from now on. */
 	| { t: 'layout'; file: string; layout: number; keys: string[] }
 	| { t: 'closed'; file: string; reason: 'hidden' | 'deleted' }

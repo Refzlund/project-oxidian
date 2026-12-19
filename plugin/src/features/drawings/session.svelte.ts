@@ -357,6 +357,16 @@ export interface DrawingBackground {
 	unmount(): void
 }
 
+/** How a host shares its own gesture in hand while the editor is bound live (`DrawingSession.hostDraft`). */
+export interface HostDraftChannel {
+	/** What's in hand now, in the host's space (null: nothing); goes with the next packet (a first one at once). */
+	hold(body: unknown): void
+	/** It was committed, ending as `body`: the others keep it until they see the change arrive. */
+	drop(body: unknown): void
+	/** It was given up: the others' preview goes at once. */
+	cancel(): void
+}
+
 /** A tool a host adds to the editor (`DrawingHost.hostTools`). */
 export interface HostTool {
 	/** Its id: never one of the editor's own tools (`tools.ts`). */
@@ -535,6 +545,13 @@ export class DrawingSession {
 	syncNotice: SyncNotice | null = $state.raw(null)
 	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
 	live: LiveLink | null = $state.raw(null)
+	/**
+	 * While bound live, how a host shares its own gesture in hand (a PDF's area being dragged, its text being
+	 * marked; set by the editor): `hold` it (a body in the host's space, opaque to the editor; null for nothing),
+	 * then `drop` it when it was committed (the others keep it until they see the change), or `cancel` it. Null
+	 * while not bound. Drawn on the other side by `SharedSpace.drafts`.
+	 */
+	hostDraft: HostDraftChannel | null = null
 	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, comments: true, brushes: [] })
 
 	/**

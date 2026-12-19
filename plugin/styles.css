@@ -5892,6 +5892,31 @@ button.oxidian-pdf-cleared-marker.is-active {
 	background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
 }
 
+/* Someone else's PDF tool in hand (an area being dragged, text being selected to mark), in their colour. */
+.oxidian-pdf-peer-mark {
+	position: absolute;
+	pointer-events: none;
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) dashed var(--oxidian-peer-color, var(--text-muted));
+	background: color-mix(in srgb, var(--oxidian-peer-color, var(--text-muted)) 12%, transparent);
+}
+
+.oxidian-pdf-peer-mark.is-highlight {
+	outline: none;
+	background: color-mix(in srgb, var(--oxidian-peer-color, var(--text-muted)) 28%, transparent);
+}
+
+.oxidian-pdf-peer-mark.is-underline,
+.oxidian-pdf-peer-mark.is-strike,
+.oxidian-pdf-peer-mark.is-squiggly {
+	outline: none;
+	background: color-mix(in srgb, var(--oxidian-peer-color, var(--text-muted)) 14%, transparent);
+	border-bottom: calc(2px / var(--oxidian-pdf-zoom, 1)) solid var(--oxidian-peer-color, var(--text-muted));
+}
+
+.oxidian-pdf-peer-mark.is-redaction {
+	background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--oxidian-peer-color, var(--text-muted)) 22%, transparent) 0 4px, transparent 4px 8px);
+}
+
 /* The PDF's own zoom label (100% is actual size) stands in for the editor's. */
 .oxidian-pdf-view .oxidian-drawing-zoom-level:not(.oxidian-pdf-zoom-level) {
 	display: none;
