@@ -12,7 +12,7 @@
     },
     "app": {
       "name": "@oxidian/app",
-      "version": "0.1.20",
+      "version": "0.1.21",
       "dependencies": {
         "@oxidian/calendar": "workspace:*",
         "@oxidian/drawing": "workspace:*",
@@ -133,7 +133,7 @@
     },
     "plugin": {
       "name": "@oxidian/plugin",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "dependencies": {
         "@cantoo/fontkit": "2.0.12",
         "@cantoo/pdf-lib": "2.11.1",
@@ -197,7 +197,7 @@
     },
     "server": {
       "name": "@oxidian/server",
-      "version": "0.1.35",
+      "version": "0.1.36",
       "dependencies": {
         "@oxidian/access": "workspace:*",
         "@oxidian/calendar": "workspace:*",

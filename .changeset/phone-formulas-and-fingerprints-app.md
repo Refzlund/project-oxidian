@@ -1,7 +1,0 @@
----
-"@oxidian/app": patch
----
-
-With a server at 0.1.36 or later, the phone reads a calendar view's formulas. It tells the server which base each view comes from, so the base's formulas work in the view's filter and `this` means that base. It also asks for the formula values the view uses, so a Sort, a Style or reminder rule, Colour by or a chosen Property that reads a formula now works on the phone. When the server can't work a formula out the way Obsidian would for some notes, the warning line says so. An older server can't do this, and the phone still says it can't read the formula.
-
-When your vault is also in Obsidian on the phone, the app now asks the server for a fingerprint of each note's text instead of the text. It uses the fingerprint to tell whether the vault's copy is the server's version. This replaces the guesses by time and by "does it have a body". So an edit made elsewhere to an event's text now shows on its page after the app's next sync, without waiting for Obsidian on the phone to sync it, and a note that is only properties is no longer mistaken for an "On demand" placeholder. Handwriting and Note widget notes now arrive without their texts too. A change to the text alone still reaches the widgets at once, and the app fetches the server's text only for a note whose copy on the phone isn't current yet, and keeps it only until the phone has caught up. With an older server, everything works as before.
