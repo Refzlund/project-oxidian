@@ -80,6 +80,9 @@ async function poolOn(mobile: boolean): Promise<number> {
 		await expect(sync.start()).rejects.toThrow('stop here')
 	} finally {
 		console.error = error
+		// What its start made before the engine's start (the engine, plugin sync, their timers) goes: left running, it
+		// slowed a later file's timing test past its bound in the same run.
+		await sync.stop()
 	}
 	expect(sizes).toHaveLength(1)
 	return sizes[0]
