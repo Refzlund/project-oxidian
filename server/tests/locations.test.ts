@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { addressFingerprint, linkedLocation, locationNames, type LocationLookup, type LocationNote } from '../src/core/locations';
+import { addressFingerprint, linkedLocation, locationNames, propIn, type LocationLookup, type LocationNote } from '../src/core/locations';
 
 /** A lookup over notes by name (the link text), ignoring where the link is from. */
 const lookupOf = (notes: Record<string, Record<string, unknown>>): LocationLookup => ({
@@ -46,4 +46,11 @@ test('without locationProps only Location is read, as before', () => {
 	const plain = linkedLocation({ Location: '[[Work]]' }, 'Calendar/A.md', lookup);
 	expect(plain).toEqual({ place: { address: 'Vestergade 2', coordinates: { lat: 55, lng: 10 } }, via: ['id:Work'] });
 	expect(linkedLocation({ Location: '[[Work]]' }, 'Calendar/A.md', lookup, [])).toEqual(plain);
+});
+
+test('propIn takes the exact key first, then another letter case, as Obsidian does', () => {
+	// Both spellings in one note: Obsidian reads the exact one, whichever comes first in the YAML.
+	expect(propIn({ location: 'lower', Location: 'exact' }, 'Location')).toEqual({ key: 'Location', value: 'exact' });
+	expect(propIn({ location: 'lower' }, 'Location')).toEqual({ key: 'location', value: 'lower' });
+	expect(propIn({ Place: 'x' }, 'Location')).toBeNull();
 });

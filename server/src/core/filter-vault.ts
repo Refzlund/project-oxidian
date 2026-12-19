@@ -28,12 +28,11 @@ interface Seen {
 /**
  * Whether stored facts say which facts reader read them (`reader`, @oxidian/metadata FACTS_READER), so a lenient
  * filter can tell facts from an older reader (`factsCurrent`).
- * → GOTCHA: false until @oxidian/metadata stamps `reader` on every facts it stores (`{ error }` ones included);
- *   meanwhile facts from an older reader are read as current, as before. Flip it in the same change as the
- *   stamp: flipped without it, every note reads as unread, and every lenient answer holds every note its
- *   path-only leaves let through.
+ * → GOTCHA: on since @oxidian/metadata stamps `reader` on every facts it stores (FACTS_READER 3). Turned off,
+ *   facts from an older reader would be read as current; turned on without the stamp, every note would read as
+ *   unread. The router's `{"error":"missing"}` for a missing chunk is left unstamped on purpose: unread is right.
  */
-export const STAMPED_FACTS = false;
+export const STAMPED_FACTS = true;
 
 /**
  * @description Whether a file's kept facts were read by the facts reader this server runs: stamped with its

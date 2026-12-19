@@ -77,6 +77,8 @@ const COORDINATES = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:
 
 /** A property found regardless of capitals: its key in the note and its value. */
 export function propIn(properties: Record<string, unknown>, name: string): { key: string; value: unknown } | null {
+	// Obsidian takes the exact key first, then any spelling in another letter case (its `wr`), as subscriptions do.
+	if (Object.hasOwn(properties, name)) return { key: name, value: properties[name] };
 	const lower = name.toLowerCase();
 	const key = Object.keys(properties).find((k) => k.toLowerCase() === lower);
 	return key === undefined ? null : { key, value: properties[key] };
