@@ -138,7 +138,8 @@ describe('new files in batches', () => {
 		expect(phone.fs.text('data.csv')).toBe('a,b\n');
 
 		// When the delete reaches the phone's disk: how many batches were committed, and whether the scan still ran.
-		let removedAt: { commitsDone: number; scanning: boolean } | null = null;
+		// Typed by a cast: assigned only in the callback, TypeScript would narrow it to `null` for good.
+		let removedAt = null as { commitsDone: number; scanning: boolean } | null;
 		const remove = phone.fs.remove.bind(phone.fs);
 		phone.fs.remove = async (path, trash) => {
 			if (path === 'data.csv') removedAt = { commitsDone, scanning: phone.engine.progress.scan !== null };
