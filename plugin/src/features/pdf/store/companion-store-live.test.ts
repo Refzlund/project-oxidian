@@ -288,15 +288,15 @@ describe('a companion in parts, and live binding', () => {
 	 * merges a save of the main note the server hasn't had (the disk off what it last agreed, `agreed`) into the
 	 * document, as sync's opening does. `docAtLetGo` is what the document held when it was let go.
 	 */
-	async function device(side: DeviceNote, files: Record<string, string>) {
-		const vault = fakeVault()
-		const pdf = vault.pdf('Paper.pdf')
-		for (const [path, text] of Object.entries(files)) vault.put(path, text)
+	async function device(side: DeviceNote, files: Record<string, string>, reopening?: { vault: ReturnType<typeof fakeVault>; state: { agreed: string | null } }) {
+		const vault = reopening?.vault ?? fakeVault()
+		const pdf = reopening ? vault.app.vault.getFileByPath('Paper.pdf') : vault.pdf('Paper.pdf')
+		if (!reopening) for (const [path, text] of Object.entries(files)) vault.put(path, text)
 		const store = CompanionStore.open(vault.app as never, pdf as never, big)
 		await store.ready
 		let live: LiveText | null = null
 		let link: LiveLink | null = null
-		const state = { bound: false, binds: 0, letGo: 0, agreed: files[notePath] ?? null, docAtLetGo: null as string | null, fileAtLetGo: null as string | null }
+		const state = { bound: false, binds: 0, letGo: 0, agreed: reopening ? reopening.state.agreed : (files[notePath] ?? null), docAtLetGo: null as string | null, fileAtLetGo: null as string | null }
 		const bind = () => {
 			sendSave(side, vault, state)
 			const own: LiveLink = { changed: () => live?.changed(), awareness: side.awareness, readOnly: false }
@@ -987,23 +987,31 @@ describe('a companion in parts, and live binding', () => {
 	})
 
 	/**
-	 * B splits the textbook; A gets it all, then (unless `aEdits`) changes nothing of it but deletes most strokes and
-	 * joins (two saves). Before that, B edits `bEdits` in its parts, which A doesn't get before its join.
+	 * One device splits the textbook and the other gets it all; then B edits `bEdits` in its parts (A doesn't get it
+	 * before its join), and A, after editing `aEdits`, deletes most strokes and joins (two saves).
+	 * @param splitter - which device split it (B's parts then made by B, or read from A's by file sync)
+	 * @param reopenB - B closes the PDF and opens it again before editing (its notes read on opening)
 	 */
-	async function joinOfBsSplit(bEdits: string[], aEdits: string[] = []) {
+	async function joinOfBsSplit(bEdits: string[], { aEdits = [] as string[], splitter = 'b' as 'a' | 'b', reopenB = false } = {}) {
 		const text = textbook()
 		const net = twoDevices(text, delayMs)
 		const a = await device(net.a, { [notePath]: text })
-		const b = await device(net.b, { [notePath]: text })
-		b.store.add(inked('new', 70))
-		await b.store.flush()
+		let b = await device(net.b, { [notePath]: text })
+		const [from, to] = splitter === 'b' ? [b, a] : [a, b]
+		from.store.add(inked('new', 70))
+		await from.store.flush()
 		await settled(a, b)
 		await net.quiet()
-		carry(b, a, partPaths)
+		carry(from, to, partPaths)
 		await settled(a, b)
-		carry(b, a, [notePath])
+		carry(from, to, [notePath])
 		await settled(a, b)
-		expect(onDisk(a.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		expect(onDisk(to.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		if (reopenB) {
+			await b.store.close(big)
+			b = await device(net.b, {}, b)
+			expect(b.store.companion.annotations).toHaveLength(701)
+		}
 		for (const id of bEdits) b.store.change(recolour(id, '#00ff00'))
 		await b.store.flush()
 		await settled(b)
@@ -1091,8 +1099,31 @@ describe('a companion in parts, and live binding', () => {
 		}
 	}
 
+	for (const [how, options] of [
+		['parts B read from A’s split by file sync', { splitter: 'a' as const }],
+		['parts B read on opening the PDF again', { reopenB: true }]
+	] as const) {
+		test(`edits B made in ${how} survive a join made elsewhere, on both devices`, async () => {
+			const edited = ['s68', 's108']
+			const { net, a, b, want, changedParts } = await joinOfBsSplit(edited, options)
+			carry(a, b, [notePath])
+			await settled(a, b)
+			b.store.change(recolour('s0', '#ff0000'))
+			await b.store.flush()
+			await settled(a, b)
+			await settleChangedParts(net, a, b, changedParts)
+			for (const side of [a, b]) {
+				const held = byId(side)
+				expect(want.filter((id) => !held.has(id))).toEqual([])
+				for (const id of edited) expect(held.get(id)).toMatchObject({ color: '#00ff00' })
+			}
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+	}
+
 	test('an annotation edited on both sides before a join: on its arrival the joiner’s edit, moved into the joined main note, stands as ever', async () => {
-		const { a, b } = await joinOfBsSplit(['s68'], ['s68'])
+		const { a, b } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
 		expect(byId(b).get('s68')).toMatchObject({ color: '#00ff00' })
 		carry(a, b, [notePath])
 		await settled(a, b)
