@@ -4,9 +4,10 @@ import { columnName, parseRange } from './address'
 import { setInput } from './edit'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
-import type { Spreadsheet } from './model'
+import type { CellValue, Spreadsheet } from './model'
 import { removeDuplicateRows } from './remove-duplicates'
 import type { SheetSession as Session } from './session.svelte'
+import { sortRange } from './sort'
 import { deleteLines, insertLines } from './structure'
 
 /*
@@ -103,12 +104,13 @@ const base = [
 
 /**
  * @description Arm F seed 718's shape: Arthur removes duplicates by qty (b goes; c moves up to row 3), and Basia,
- * having taken that in, changes c's record (`basiaTypes`); Arthur takes her change in, changes the columns (`column`),
- * undoes that (`redone`: then redoes it and undoes it again), then undoes the Remove duplicates; Basia takes that in.
+ * having taken that in, changes c's record (`basiaTypes`); Arthur takes her change in, moves lines (`column`: in 718,
+ * a column), undoes that (`redone`: then redoes it and undoes it again), then undoes the Remove duplicates; Basia takes
+ * that in.
  * @param label - the case's name in the log
  * @param basiaTypes - Basia's change of c's record, made in row 3
- * @param column - Arthur's command inserting or deleting a column
- * @param redone - whether Arthur redoes his column change and undoes it again before the Remove duplicates
+ * @param column - Arthur's command that moves lines: a column or row inserted or deleted, or a sort
+ * @param redone - whether Arthur redoes that command and undoes it again before the Remove duplicates
  * @returns both devices, each after the last take-in
  */
 function undoneAfterOwnColumn(label: string, basiaTypes: (s: Spreadsheet) => Spreadsheet, column: (s: Spreadsheet) => Spreadsheet, redone = false) {
@@ -121,13 +123,13 @@ function undoneAfterOwnColumn(label: string, basiaTypes: (s: Spreadsheet) => Spr
 	receive(arthur, typed, removed)
 	console.log(`${label} | arthur took Basia's change in:`, grid(arthur))
 	arthur.session.apply(column)
-	console.log(`${label} | arthur changed the columns:`, grid(arthur))
+	console.log(`${label} | arthur moved lines:`, grid(arthur))
 	arthur.session.undo()
 	if (redone) {
 		arthur.session.redo()
 		arthur.session.undo()
 	}
-	console.log(`${label} | arthur undid the column change:`, grid(arthur))
+	console.log(`${label} | arthur undid that:`, grid(arthur))
 	arthur.session.undo()
 	console.log(`${label} | arthur undid the Remove duplicates:`, grid(arthur), arthur.notices)
 	receive(basia, arthur.text, typed)
@@ -187,4 +189,49 @@ describe("cells that arrived from elsewhere are taken through this person's own 
 		expect([shown(arthur), arthur.notices]).toEqual([settled, []])
 		expect([shown(basia), basia.notices]).toEqual([settled, []])
 	})
+
+	// (The same through other commands that move lines. On 0.6.0 a row inserted above the record lost the value as the
+	// column did; a sort swapping the record with the one above, noted still at D3, was undone as if it had stood in the
+	// other record, and the Remove duplicates undone then showed it beside a's record. Each also undone, redone and
+	// undone again, where the redo takes the cells through the command as `#travel` always did.)
+	test('a value typed elsewhere where a row is then inserted above its record here and undone comes back with its record when an older step is undone', () => {
+		const { arthur, basia } = undoneAfterOwnColumn('row-above', typesV3, (s) => insertLines(s, 's1', 'row', 2, 1))
+		expect([shown(arthur), arthur.notices]).toEqual([settled, []])
+		expect([shown(basia), basia.notices]).toEqual([settled, []])
+	})
+
+	test('a value typed elsewhere where a row is inserted above its record here, undone, redone and undone again, comes back with its record when an older step is undone', () => {
+		const { arthur, basia } = undoneAfterOwnColumn('row-above-redone', typesV3, (s) => insertLines(s, 's1', 'row', 2, 1), true)
+		expect([shown(arthur), arthur.notices]).toEqual([settled, []])
+		expect([shown(basia), basia.notices]).toEqual([settled, []])
+	})
+
+	test("a value typed elsewhere in a record a sort here then swaps with the one above, undone, comes back with its own record when an older step is undone, never beside the other's", () => {
+		const { arthur, basia } = undoneAfterOwnColumn('sort', typesV3, swapsAandC)
+		expect([shown(arthur), arthur.notices]).toEqual([settled, []])
+		expect([shown(basia), basia.notices]).toEqual([settled, []])
+	})
+
+	test("a value typed elsewhere in a record a sort here swaps with the one above, undone, redone and undone again, comes back with its own record when an older step is undone, never beside the other's", () => {
+		const { arthur, basia } = undoneAfterOwnColumn('sort-redone', typesV3, swapsAandC, true)
+		expect([shown(arthur), arthur.notices]).toEqual([settled, []])
+		expect([shown(basia), basia.notices]).toEqual([settled, []])
+	})
 })
+
+/** Where 718's shape ends when nothing is lost: c's record back in row 4, v3 its price. */
+const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '1', A3: 'b', B3: '1', A4: 'c', B4: '2', C4: 'n', D4: 'v3' }
+
+/** Basia's v3 at D3, c's price, after the Remove duplicates moved c's record up. */
+const typesV3 = (s: Spreadsheet) => setInput(s, 's1', parseRange('D3')!.start, 'v3')
+
+/**
+ * @description Arthur's sort of rows 2 and 3 by tag, descending: a's record and c's (moved up by the Remove duplicates)
+ * swap rows.
+ * @param s - the spreadsheet sorted
+ * @returns it sorted
+ */
+function swapsAandC(s: Spreadsheet): Spreadsheet {
+	const valueAt = (row: number, col: number): CellValue => s.cells.find((cell) => cell.sheet === 's1' && cell.cell === `${columnName(col)}${row + 1}`)?.input ?? ''
+	return sortRange(s, 's1', parseRange('A2:D3')!, [{ col: 0, descending: true }], false, valueAt)
+}
