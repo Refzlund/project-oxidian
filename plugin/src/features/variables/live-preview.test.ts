@@ -1,10 +1,12 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { EditorState, StateField } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
+import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 
 // Obsidian's Live Preview flag, always on. (Bun shares module mocks between test files.)
 const livePreview = StateField.define<boolean>({ create: () => true, update: (v) => v })
 mock.module('obsidian', () => ({
+	...obsidianStandIns,
 	editorLivePreviewField: livePreview,
 	editorInfoField: livePreview,
 	setIcon: () => {},
