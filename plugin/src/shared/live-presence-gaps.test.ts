@@ -3,7 +3,7 @@ import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { handClock } from '../testing/hand-clock'
 import { DRAFT_FIELD, type Draft } from './live-view'
-import { PeerPlayback, playoutMs, PeerTimeline, presencePublisher } from './live-presence'
+import { draftTimeoutMs, PeerPlayback, playoutMs, PeerTimeline, presencePublisher } from './live-presence'
 
 /*
 	Presence behaviour the mutation run on `live/drawings` (116b55ce) found no test of: each case here is the one
@@ -104,6 +104,21 @@ describe('playing back everyone in a note', () => {
 			console.error = log
 		}
 		expect(last).toEqual([2])
+		playback.stop()
+	})
+
+	test('a peer already in the note, holding a draft, is played back from the start, before they send again (M32)', () => {
+		const own = awareness()
+		const other = awareness()
+		const clock = handClock()
+		other.setLocalState({ user: { name: 'Basia', color: '#00ff00' }, [DRAFT_FIELD]: snapshot(3, 0, 0) })
+		arrive(own, other)
+		let last: number[] = []
+		const playback = new PeerPlayback(own, (frames) => (last = frames.flatMap((f) => f.drafts.map((d) => d.seq))), clock)
+		// Nothing more arrives: well within the draft's timeout, it's shown.
+		clock.advance(playoutMs + 50)
+		expect(playoutMs + 50).toBeLessThan(draftTimeoutMs)
+		expect(last).toEqual([3])
 		playback.stop()
 	})
 })
