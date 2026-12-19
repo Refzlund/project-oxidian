@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
-import { Awareness } from 'y-protocols/awareness'
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { handClock } from '../testing/hand-clock'
 import { DRAFT_FIELD, type Draft } from './live-view'
-import { playoutMs, PeerTimeline, presencePublisher } from './live-presence'
+import { PeerPlayback, playoutMs, PeerTimeline, presencePublisher } from './live-presence'
 
 /*
 	Presence behaviour the mutation run on `live/drawings` (116b55ce) found no test of: each case here is the one
@@ -61,5 +61,49 @@ describe('playing back: the clock gap', () => {
 		// 24 slow packets: more than the window (20), so the quick one is forgotten and the gap is 100. At 2450 here
 		// it's 2350 there, and the moment shown is `playoutMs` before that.
 		expect(tl.pointAt(2450)).toEqual([2350 - playoutMs])
+	})
+})
+
+/** A draft snapshot for a timeline. */
+const snapshot = (seq: number, t: number, at: number, state: Draft['state'] = 'held', body: unknown = { t }): Draft => ({ kind: 'test', seq, t, at, state, body })
+/** `from`'s state as `to` receives it. */
+const arrive = (to: Awareness, from: Awareness) => applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [from.clientID]), 'remote')
+
+describe('playing back everyone in a note', () => {
+	test('a peer whose draft the view refused is drawn again once they send something new (M29)', () => {
+		const own = awareness()
+		const bad = awareness()
+		const clock = handClock()
+		let last: number[] = []
+		const playback = new PeerPlayback(
+			own,
+			(frames) => {
+				for (const f of frames) for (const d of f.drafts) if ((d.newest.body as { broken?: boolean }).broken) throw new Error('a view choked on a body')
+				last = frames.flatMap((f) => f.drafts.map((d) => d.seq))
+			},
+			clock
+		)
+		const log = console.error
+		const errors: unknown[] = []
+		console.error = (...args: unknown[]) => errors.push(args)
+		try {
+			bad.setLocalState({ user: { name: 'Bad', color: '#000000' }, [DRAFT_FIELD]: snapshot(1, 0, 0, 'held', { broken: true }) })
+			arrive(own, bad)
+			clock.advance(playoutMs + 50)
+			// (The premise: their draft was refused, and left out.)
+			expect(errors.length).toBeGreaterThan(0)
+			expect(last).toEqual([])
+			// They give it up, then start something the view can draw.
+			bad.setLocalState({ user: { name: 'Bad', color: '#000000' }, [DRAFT_FIELD]: null })
+			arrive(own, bad)
+			clock.advance(100)
+			bad.setLocalState({ user: { name: 'Bad', color: '#000000' }, [DRAFT_FIELD]: snapshot(2, 200, 200) })
+			arrive(own, bad)
+			clock.advance(playoutMs + 50)
+		} finally {
+			console.error = log
+		}
+		expect(last).toEqual([2])
+		playback.stop()
 	})
 })
