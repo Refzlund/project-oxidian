@@ -95,6 +95,18 @@ const snapshot = (seq: number, t: number, at: number, state: Draft['state'] = 'h
 /** `from`'s state as `to` receives it. */
 const arrive = (to: Awareness, from: Awareness) => applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [from.clientID]), 'remote')
 
+describe('playing back: the pointer', () => {
+	test('a new run of motion jumps when its moment comes, however soon after the last (M21)', () => {
+		const tl = new PeerTimeline()
+		// The pointer left and came back elsewhere 100 ms later: well inside the rest that would jump anyway (500 ms).
+		tl.take(0, { motion: { seq: 1, at: 0, samples: [[0, 0]] } })
+		tl.take(100, { motion: { seq: 2, at: 100, samples: [[100, 100]] } })
+		// Halfway between the two moments: still where the first run ended, never on its way across.
+		expect(tl.pointAt(50 + playoutMs)).toEqual([0])
+		expect(tl.pointAt(100 + playoutMs)).toEqual([100])
+	})
+})
+
 describe('playing back everyone in a note', () => {
 	test('a peer whose draft the view refused is drawn again once they send something new (M29)', () => {
 		const own = awareness()
