@@ -987,12 +987,14 @@ describe('a companion in parts, and live binding', () => {
 	})
 
 	/**
-	 * One device splits the textbook and the other gets it all; then B edits `bEdits` in its parts (A doesn't get it
-	 * before its join), and A, after editing `aEdits`, deletes most strokes and joins (two saves).
+	 * One device splits the textbook and the other gets it all; then B edits `bEdits` in its parts to #00ff00 (A doesn't
+	 * get it before its join), and A, after editing `aEdits` to #0000aa, deletes most strokes and joins (two saves),
+	 * then edits `aEditsAfter` to #0000aa in its joined main note.
+	 * @param aSeen - edited by A to #0000aa first, that change synced to B before B's edits (B's then made after seeing it)
 	 * @param splitter - which device split it (B's parts then made by B, or read from A's by file sync)
 	 * @param reopenB - B closes the PDF and opens it again before editing (its notes read on opening)
 	 */
-	async function joinOfBsSplit(bEdits: string[], { aEdits = [] as string[], splitter = 'b' as 'a' | 'b', reopenB = false } = {}) {
+	async function joinOfBsSplit(bEdits: string[], { aEdits = [] as string[], aEditsAfter = [] as string[], aSeen = [] as string[], splitter = 'b' as 'a' | 'b', reopenB = false } = {}) {
 		const text = textbook()
 		const net = twoDevices(text, delayMs)
 		const a = await device(net.a, { [notePath]: text })
@@ -1012,6 +1014,14 @@ describe('a companion in parts, and live binding', () => {
 			b = await device(net.b, {}, b)
 			expect(b.store.companion.annotations).toHaveLength(701)
 		}
+		if (aSeen.length) {
+			for (const id of aSeen) a.store.change(recolour(id, '#0000aa'))
+			await a.store.flush()
+			await settled(a)
+			carry(a, b, partPaths.filter((path) => aSeen.some((id) => readCompanionNote(a.vault.text(path)!).companion.annotations.some((x) => x.id === id))))
+			await settled(a, b)
+			for (const id of aSeen) expect(byId(b).get(id)).toMatchObject({ color: '#0000aa' })
+		}
 		for (const id of bEdits) b.store.change(recolour(id, '#00ff00'))
 		await b.store.flush()
 		await settled(b)
@@ -1025,6 +1035,11 @@ describe('a companion in parts, and live binding', () => {
 		await a.store.flush()
 		await settled(a)
 		expect(partPaths.map((path) => a.vault.text(path))).toEqual([null, null])
+		if (aEditsAfter.length) {
+			for (const id of aEditsAfter) a.store.change(recolour(id, '#0000aa'))
+			await a.store.flush()
+			await settled(a)
+		}
 		await net.quiet()
 		const want = [...kept, 'after'].sort()
 		const stale = new Set(partPaths.flatMap((path) => readCompanionNote(b.vault.text(path)!).companion.annotations.map((x) => x.id)))
@@ -1135,9 +1150,10 @@ describe('a companion in parts, and live binding', () => {
 
 	/**
 	 * B splits; B edits `s68` in its part (`B1`) and that change syncs to A before A's join (A's joined main note
-	 * carries it), A editing `s68` again first if `aEdits` (`A1`). The joined main note then reaches B.
+	 * carries it), A editing `s68` again first if `aEdits` (`A1`). The joined main note then reaches B, after B edits
+	 * `s68` again to #ff00ff (`B2`, not synced to A) if `bAgain`.
 	 */
-	async function joinAfterSyncedEdit(aEdits: boolean) {
+	async function joinAfterSyncedEdit(aEdits: boolean, bAgain = false) {
 		const { net, a, b } = await (async () => {
 			const text = textbook()
 			const net = twoDevices(text, delayMs)
@@ -1171,6 +1187,11 @@ describe('a companion in parts, and live binding', () => {
 		await net.quiet()
 		const want = [...kept, 'after'].sort()
 		const wroteBefore = b.vault.writes.length
+		if (bAgain) {
+			b.store.change(recolour('s68', '#ff00ff'))
+			await b.store.flush()
+			await settled(b)
+		}
 		carry(a, b, [notePath])
 		await settled(a, b)
 		await b.store.flush()
@@ -1214,6 +1235,15 @@ describe('a companion in parts, and live binding', () => {
 		await b.store.close(big)
 	})
 
+	test('T3b: B’s latest edit, made before the join that carried its earlier one reaches B and not synced to A, survives on both devices', async () => {
+		const { net, a, b, wroteBefore } = await joinAfterSyncedEdit(false, true)
+		expect(byId(b).get('s68')).toMatchObject({ color: '#ff00ff' })
+		await partsSettle(net, a, b, wroteBefore)
+		for (const side of [a, b]) expect(byId(side).get('s68')).toMatchObject({ color: '#ff00ff' })
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
 	test('T3: B’s latest edit, made after a join that carried its earlier one, survives on both devices', async () => {
 		const { net, a, b, wroteBefore } = await joinAfterSyncedEdit(false)
 		b.store.change(recolour('s68', '#ff00ff'))
@@ -1225,52 +1255,94 @@ describe('a companion in parts, and live binding', () => {
 		await b.store.close(big)
 	})
 
-	for (const order of ['the joined main note reaches B first', 'B’s changed part reaches A first', 'both cross'] as const) {
-		test(`an annotation edited on both sides before a join ends as the joined main note has it, on both devices (${order}); B writes no part`, async () => {
-			const { net, a, b, want, stale, changedParts } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
-			const wroteBefore = b.vault.writes.length
-			if (order === 'B’s changed part reaches A first') {
-				carry(b, a, changedParts)
-				await settled(a, b)
-				await net.quiet()
-				carry(a, b, [notePath])
-			} else if (order === 'both cross') {
-				carry(b, a, changedParts)
-				carry(a, b, [notePath])
-			} else carry(a, b, [notePath])
+	const orders = ['the joined main note reaches B first', 'B’s changed part reaches A first', 'both cross'] as const
+
+	/**
+	 * After `joinOfBsSplit`: the joined main note reaches B and B's changed parts reach A, in `order`, then sync keeps
+	 * B's changed parts (once) and removes its unchanged ones, and the main notes go round; A, having settled a
+	 * returned part, saves, and its notes reach B. B writes no part on the join's arrival.
+	 * @param returned - checks A as soon as it has taken B's changed parts, before anything of B's main note reaches it
+	 */
+	async function crossAfterJoin(net: ReturnType<typeof twoDevices>, a: Device, b: Device, changedParts: string[], order: (typeof orders)[number], returned: () => void) {
+		const wroteBefore = b.vault.writes.length
+		if (order === 'B’s changed part reaches A first') {
+			carry(b, a, changedParts)
 			await settled(a, b)
-			await b.store.flush()
-			await settled(a, b)
-			expect(b.vault.writes.slice(wroteBefore).filter((path) => partPaths.includes(path))).toEqual([])
-			// Sync keeps B's changed part (once: it reaches A, if it hasn't) and removes its unchanged one; the main
-			// notes go round. Then A, having settled the returned part, writes it, and its notes reach B.
-			if (order === 'the joined main note reaches B first') carry(b, a, changedParts)
-			carry(a, b, partPaths.filter((path) => !changedParts.includes(path)))
-			await settled(a, b)
+			returned()
 			await net.quiet()
-			carry(b, a, [notePath])
+			carry(a, b, [notePath])
+		} else if (order === 'both cross') {
+			carry(b, a, changedParts)
+			carry(a, b, [notePath])
+		} else carry(a, b, [notePath])
+		await settled(a, b)
+		if (order === 'both cross') returned()
+		await b.store.flush()
+		await settled(a, b)
+		expect(b.vault.writes.slice(wroteBefore).filter((path) => partPaths.includes(path))).toEqual([])
+		if (order === 'the joined main note reaches B first') {
+			carry(b, a, changedParts)
 			await settled(a, b)
-			await net.quiet()
-			await a.store.flush()
-			await settled(a, b)
-			await net.quiet()
-			carry(a, b, [notePath, ...partPaths])
-			await settled(a, b)
-			await net.quiet()
-			await settled(a, b)
-			for (const side of [a, b]) {
-				const held = byId(side)
-				expect(held.get('s68')).toMatchObject({ color: '#0000aa' })
-				expect(want.filter((id) => !held.has(id))).toEqual([])
-				expect([...held.keys()].filter((id) => !want.includes(id)).every((id) => stale.has(id))).toBe(true)
-			}
+			returned()
+		}
+		carry(a, b, partPaths.filter((path) => !changedParts.includes(path)))
+		await settled(a, b)
+		await net.quiet()
+		carry(b, a, [notePath])
+		await settled(a, b)
+		await net.quiet()
+		await a.store.flush()
+		await settled(a, b)
+		await net.quiet()
+		carry(a, b, [notePath, ...partPaths])
+		await settled(a, b)
+		await net.quiet()
+		await settled(a, b)
+	}
+
+	/** Both devices hold `want`, and nothing else but what B's stale parts held (the join's deletions there), `colours` as given. */
+	function bothHold(sides: Device[], want: string[], stale: Set<string>, colours: Record<string, string>) {
+		for (const side of sides) {
+			const held = byId(side)
+			for (const [id, color] of Object.entries(colours)) expect({ side: side === sides[0] ? 'A' : 'B', id, ...held.get(id) }).toMatchObject({ id, color })
+			expect(want.filter((id) => !held.has(id))).toEqual([])
+			expect([...held.keys()].filter((id) => !want.includes(id)).every((id) => stale.has(id))).toBe(true)
+		}
+	}
+
+	for (const order of orders) {
+		test(`an annotation B edited before a join and A edited after its join ends as A's edit, on both devices (${order}); B writes no part`, async () => {
+			const { net, a, b, want, stale, changedParts } = await joinOfBsSplit(['s68'], { aEditsAfter: ['s68'] })
+			const colours = { s68: '#0000aa' }
+			await crossAfterJoin(net, a, b, changedParts, order, () => bothHold([a], want, stale, colours))
+			bothHold([a, b], want, stale, colours)
 			await a.store.close(big)
 			await b.store.close(big)
 		})
+
+		test(`Q1c: B's edit made after seeing A's, before A's join, ends as B's edit, on both devices (${order})`, async () => {
+			const { net, a, b, want, stale, changedParts } = await joinOfBsSplit(['s68'], { aSeen: ['s68'] })
+			const colours = { s68: '#00ff00' }
+			await crossAfterJoin(net, a, b, changedParts, order, () => bothHold([a], want, stale, colours))
+			bothHold([a, b], want, stale, colours)
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+
+		for (const when of ['before', 'after'] as const) {
+			test(`Q1${when === 'before' ? 'a' : 'b'}: B edits one annotation of a part, A another ${when} its join: both edits stand, on both devices (${order})`, async () => {
+				const { net, a, b, want, stale, changedParts } = await joinOfBsSplit(['s72'], when === 'before' ? { aEdits: ['s68'] } : { aEditsAfter: ['s68'] })
+				const colours = { s68: '#0000aa', s72: '#00ff00' }
+				await crossAfterJoin(net, a, b, changedParts, order, () => bothHold([a], want, stale, colours))
+				bothHold([a, b], want, stale, colours)
+				await a.store.close(big)
+				await b.store.close(big)
+			})
+		}
 	}
 
-	test('the same with A closing the PDF and opening it again before B’s part comes back: what its join emptied is remembered on the device', async () => {
-		const { net, a: first, b, changedParts } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
+	test('the same with A closing the PDF and opening it again before B’s part comes back: what its join moved is remembered on the device', async () => {
+		const { net, a: first, b, changedParts } = await joinOfBsSplit(['s68'], { aEditsAfter: ['s68'] })
 		carry(first, b, [notePath])
 		await settled(first, b)
 		await first.store.close(big)

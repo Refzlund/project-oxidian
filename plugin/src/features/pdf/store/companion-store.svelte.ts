@@ -4,7 +4,7 @@ import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { isEmptyCompanion, joinCompanion, keepEditsOverMoves, keepsSplit, layoutInPlace, notePrints, settleReturnedPart, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
+import { isEmptyCompanion, joinCompanion, joinedCopies, keepEditsOverMoves, keepsSplit, layoutInPlace, settleReturnedPart, withWritten, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type JoinedCopy, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
@@ -175,6 +175,11 @@ interface KnownNote {
 	 * had of it. This store's own later writes don't move it (`keepEditsOverMoves`). Unknown for a note met unread.
 	 */
 	agreed?: Companion
+	/**
+	 * The copies this store wrote into it since `agreed` (`withWritten`), by annotation id: edits of its own that the
+	 * other devices may have seen, and so may move back in a join (`keepEditsOverMoves`). Kept in memory only.
+	 */
+	wrote?: Record<string, readonly Annotation[]>
 }
 
 /** Whether two companions write the same block. */
@@ -997,7 +1002,7 @@ export class CompanionStore {
 		// A join elsewhere moving annotations this device has changed in a part since: those changes stay (and are saved).
 		const moved =
 			key === mainPart
-				? keepEditsOverMoves(withNoteChange(base, key, had, theirs, others), had, theirs, new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, { held: note.companion, agreed: note.agreed }])))
+				? keepEditsOverMoves(withNoteChange(base, key, had, theirs, others), had, theirs, new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, { held: note.companion, agreed: note.agreed, wrote: note.wrote }])))
 				: this.#returnedPart(key, theirs, withNoteChange(base, key, had, theirs, others))
 		const outside = outsideChange(base, this.companion, moved.companion, this.#pending, this.#sha)
 		const result = moved.kept ? { ...outside, write: true } : outside
@@ -1126,6 +1131,7 @@ export class CompanionStore {
 			}
 			const theirs = await this.#writeNote(key, known, note, linkpath)
 			if (theirs === null) {
+				known.wrote = withWritten(known.companion, known.agreed, known.wrote)
 				this.#wrote(key, splits)
 				continue
 			}
@@ -1245,41 +1251,46 @@ export class CompanionStore {
 		return known
 	}
 
-	/** Device-local storage key of what this device's joins emptied out of the PDF's parts (`#joined`). */
+	/**
+	 * Device-local storage key of what this device's joins moved out of the PDF's parts (`#joined`).
+	 * → NOTE: `joined2`: the first form (`oxidian-pdf-joined:`) held agreed copies only, and isn't read.
+	 */
 	get #joinedKey(): string {
-		return `oxidian-pdf-joined:${this.pdf.path}`
+		return `oxidian-pdf-joined2:${this.pdf.path}`
 	}
 
 	/**
-	 * This device's join empties a part: what it held as agreed is remembered on this device (`notePrints`, kept
-	 * across restarts for 30 days), for when another device's change brings it back (`#returnedPart`). Undefined
-	 * forgets it (this device made the part again itself, or it came back).
+	 * This device's join empties a part: what it moved into the main note is remembered on this device, as agreed and
+	 * as moved (`joinedCopies`, kept across restarts for 30 days), for when another device's change brings the part
+	 * back (`#returnedPart`). Nothing moved (a part emptied as its annotations were deleted), or undefined, forgets it
+	 * (this device made the part again itself, or it came back).
 	 */
-	#joined(key: PartKey, agreed: Companion | undefined): void {
+	#joined(key: PartKey, copies: Record<string, JoinedCopy> | undefined): void {
 		const record = this.#joinedRecord()
-		if (agreed) record[key] = { at: Date.now(), prints: notePrints(agreed) }
+		if (copies && Object.keys(copies).length) record[key] = { at: Date.now(), copies }
 		else if (!(key in record)) return
 		else delete record[key]
 		this.app.saveLocalStorage(this.#joinedKey, Object.keys(record).length ? record : null)
 	}
 
 	/** What `#joined` remembers, but for what's older than 30 days. */
-	#joinedRecord(): Record<PartKey, { at: number; prints: Record<string, string> }> {
-		const saved = this.app.loadLocalStorage(this.#joinedKey) as Record<PartKey, { at: number; prints: Record<string, string> }> | null
+	#joinedRecord(): Record<PartKey, { at: number; copies: Record<string, JoinedCopy> }> {
+		const saved = this.app.loadLocalStorage(this.#joinedKey) as Record<PartKey, { at: number; copies: Record<string, JoinedCopy> }> | null
 		const fresh = Date.now() - 30 * 24 * 60 * 60_000
-		return Object.fromEntries(Object.entries(saved ?? {}).filter(([, part]) => typeof part?.at === 'number' && part.at > fresh && typeof part.prints === 'object'))
+		return Object.fromEntries(Object.entries(saved ?? {}).filter(([, part]) => typeof part?.at === 'number' && part.at > fresh && typeof part.copies === 'object'))
 	}
 
 	/**
 	 * A part arrived from elsewhere: if it is one this device's join emptied, come back with another device's change,
-	 * an annotation changed on both sides takes the main note's copy (`settleReturnedPart`), and that is saved.
+	 * what the join moved is settled between the main note's copy and the part's (`settleReturnedPart`), and saved
+	 * when the main note's copy stands. The record is used up by the part's next arrival, whatever brings it.
 	 */
 	#returnedPart(key: PartKey, theirs: Companion, result: Companion): { companion: Companion; kept: boolean } {
 		const emptied = this.#joinedRecord()[key]
 		const main = this.#notes.get(mainPart)?.companion
 		if (key === mainPart || !emptied || !main) return { companion: result, kept: false }
 		this.#joined(key, undefined)
-		const { companion, settled } = settleReturnedPart(result, theirs, main, emptied.prints)
+		const { companion, settled } = settleReturnedPart(result, theirs, main, emptied.copies)
 		return { companion, kept: settled }
 	}
 
@@ -1352,7 +1363,8 @@ export class CompanionStore {
 	 * Parts the companion no longer uses (it joined, or their annotations went elsewhere): moved to the trash, or,
 	 * holding text of their own (comments, the person's writing), kept with their annotations block emptied
 	 * (said once). A part changed elsewhere since it was read stays as it is: its change is merged when its event
-	 * arrives, and the next save empties it. One that isn't whole here is never touched.
+	 * arrives, and the next save empties it. One that isn't whole here is never touched. What an emptied part moved
+	 * into the main note (a join) is remembered (`#joined`), for if another device's change brings it back.
 	 */
 	async #emptyParts(layout: ReadonlyMap<PartKey, Companion>, linkpath: string): Promise<void> {
 		for (const [key, known] of [...this.#notes]) {
@@ -1369,7 +1381,7 @@ export class CompanionStore {
 			if (this.#notes.get(key) !== known) continue
 			if ((current !== known.text && current !== known.lastWritten) || !wholeHere(key, known.file.path, current)) continue
 			const emptied = writeCompanionNote(current, { ...emptyCompanion(), header: known.companion.header }, linkpath)
-			this.#joined(key, known.agreed)
+			this.#joined(key, joinedCopies(known.companion, known.agreed, this.#notes.get(mainPart)?.companion ?? emptyCompanion()))
 			if (!holdsOwnText(emptied)) {
 				this.#notes.delete(key)
 				await moveToTrash(this.app, known.file)

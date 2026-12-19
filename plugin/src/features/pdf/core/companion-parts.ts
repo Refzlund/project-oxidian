@@ -260,32 +260,36 @@ export function movesOutOfMain(held: ReadonlyMap<PartKey, Companion>, layout: Re
 }
 
 /**
- * A note's change moved annotations into it from another note held here (a join elsewhere), each as that note was
- * agreed (last read from elsewhere, or as made here), while this device has changed them in that note since: its
- * changes stay, in place of the moved copies. A moved copy that differs from the agreed one was changed by whoever
- * moved it, and stands as ever.
+ * A note's change moved annotations into it from another note held here (a join elsewhere), each as this device had
+ * seen it (that note's copy as agreed, last read from elsewhere or as made here; or a copy this device wrote into it
+ * itself since, `wrote`), while this device holds it changed since in that note: its change stays, in place of the
+ * moved copy. A moved copy this device never had was changed by whoever moved it, and stands as ever.
  * → NOTE: without it, an edit made here in a part just before another device's join of it arrived gave way to the
- *   joiner's older copy, on both devices: a note's added annotation stands over the copy elsewhere.
+ *   joiner's older copy, on both devices: a note's added annotation stands over the copy elsewhere. Without `wrote`,
+ *   an edit here that had already synced (and so travelled with the join) hid the newer edit made after it.
  * @param result - the companion after the change (`withNoteChange`)
  * @param before - what the changed note held before
  * @param after - what it holds now
- * @param others - each other note: what it holds now, and what it held as agreed (unknown: nothing kept)
+ * @param others - each other note: what it holds now, what it held as agreed (unknown: nothing kept), and the copies
+ *   this device wrote into it since, by annotation id (`withWritten`)
  * @returns `result` with those changes kept, and whether any was
  */
 export function keepEditsOverMoves(
 	result: Companion,
 	before: Companion,
 	after: Companion,
-	others: ReadonlyMap<PartKey, { held: Companion; agreed?: Companion }>
+	others: ReadonlyMap<PartKey, { held: Companion; agreed?: Companion; wrote?: Readonly<Record<string, readonly Annotation[]>> }>
 ): { companion: Companion; kept: boolean } {
 	const had = new Set(allOf(before).map((annotation) => annotation.id))
 	const mine = new Map<string, Annotation>()
 	for (const moved of allOf(after)) {
 		if (had.has(moved.id)) continue
-		for (const { held, agreed } of others.values()) {
+		for (const { held, agreed, wrote } of others.values()) {
 			const agreedCopy = agreed && allOf(agreed).find((annotation) => annotation.id === moved.id)
 			const heldCopy = allOf(held).find((annotation) => annotation.id === moved.id)
-			if (agreedCopy && heldCopy && sameJson(moved, agreedCopy) && !sameJson(heldCopy, agreedCopy)) mine.set(moved.id, heldCopy)
+			if (!heldCopy || sameJson(heldCopy, moved)) continue
+			const seen = (agreedCopy && sameJson(moved, agreedCopy)) || !!wrote?.[moved.id]?.some((copy) => sameJson(copy, moved))
+			if (seen) mine.set(moved.id, heldCopy)
 		}
 	}
 	if (!mine.size) return { companion: result, kept: false }
@@ -302,29 +306,82 @@ export function annotationPrint(annotation: Annotation): string {
 	return hash.toString(36) + json.length.toString(36)
 }
 
-/** The prints of what a note held, by annotation id (`annotationPrint`). */
-export const notePrints = (note: Companion): Record<string, string> => Object.fromEntries(allOf(note).map((annotation) => [annotation.id, annotationPrint(annotation)]))
+/**
+ * What a join remembers of a part it empties (`settleReturnedPart`): each annotation the part held that the joined
+ * main note holds, as agreed and as moved. A part emptied for any other reason (its annotations deleted) moves none.
+ * @param part - what the part held
+ * @param agreed - what the part held as agreed (`agreed` of its note); an annotation it didn't hold prints as ''
+ * @param main - what the main note is written with in the join
+ * @returns by annotation id; empty when the part moved nothing into the main note
+ */
+export function joinedCopies(part: Companion, agreed: Companion | undefined, main: Companion): Record<string, JoinedCopy> {
+	const inMain = new Map(allOf(main).map((annotation) => [annotation.id, annotation]))
+	const wasAgreed = new Map((agreed ? allOf(agreed) : []).map((annotation) => [annotation.id, annotationPrint(annotation)]))
+	const copies: Record<string, JoinedCopy> = {}
+	for (const { id } of allOf(part)) {
+		const moved = inMain.get(id)
+		if (moved) copies[id] = { agreed: wasAgreed.get(id) ?? '', held: annotationPrint(moved) }
+	}
+	return copies
+}
 
 /**
- * A part this device's own join emptied has come back (sync kept another device's change to it). An annotation that
- * device and this one each changed since the part was agreed (`prints`: its copies then) takes the main note's copy,
- * the one the joined main note gave everyone; any other keeps what the part's change made of it.
- * → NOTE: without it, the other device kept the main note's copy and this one took the part's: each ended with the
- *   other's edit.
+ * The copies this device has written into a note since it was agreed (`keepEditsOverMoves`): `wrote` with the copies
+ * just written that aren't agreed's own added, the last few of each annotation kept.
+ * → NOTE: by object, never by print: it runs on every write of every note, and printing a note of hundreds of
+ *   annotations each time slowed a save enough to change what reached the other device first. A copy alike to one
+ *   kept but another object is kept too, which costs a slot and nothing else.
+ * @param written - what the note was just written with
+ * @param agreed - what the note holds as agreed
+ * @param wrote - the copies written before, by annotation id
+ */
+export function withWritten(written: Companion, agreed: Companion | undefined, wrote: Readonly<Record<string, readonly Annotation[]>> | undefined): Record<string, readonly Annotation[]> {
+	const wasAgreed = new Map((agreed ? allOf(agreed) : []).map((annotation) => [annotation.id, annotation]))
+	const copies: Record<string, readonly Annotation[]> = { ...wrote }
+	for (const annotation of allOf(written)) {
+		const before = copies[annotation.id]
+		if (annotation === wasAgreed.get(annotation.id) || before?.includes(annotation)) continue
+		copies[annotation.id] = [...(before ?? []), annotation].slice(-writtenKept)
+	}
+	return copies
+}
+
+/** How many copies of an annotation `withWritten` keeps: edits this device made and the other devices may have seen. */
+const writtenKept = 8
+
+/** What a join remembered of an annotation in a part it emptied: its print as agreed, and as this device held it. */
+export interface JoinedCopy {
+	/** As the part was agreed (last read from elsewhere, or as made here). */
+	agreed: string
+	/** As this device held it when its join moved it into the main note. */
+	held: string
+}
+
+/**
+ * A part this device's own join emptied has come back (sync kept another device's change to it). For each annotation
+ * the join remembered (`joined`) that the main note holds:
+ * - changed in the main note since the join (its copy isn't the one the join moved): the main note's copy, a change
+ *   the other device can't have seen;
+ * - come back as agreed (the other device didn't change it): the main note's copy, whatever this device made of it
+ *   before or since the join;
+ * - otherwise the part's copy, the other device's change, made after whatever it had seen.
+ * → NOTE: without the first two, a returning part reverted this device's own edits on its pages, on both devices;
+ *   taking the main note's copy whenever both sides differed from agreed replaced the other device's edit made after
+ *   seeing this one's with this one's older copy.
  * @param result - the companion after the part's change (`withNoteChange`)
  * @param returned - what the part holds now
  * @param main - what the main note holds
- * @param prints - the part's copies as agreed when the join emptied it
+ * @param joined - what the join remembered, by annotation id
  * @returns `result` with those annotations settled, and whether any was
  */
-export function settleReturnedPart(result: Companion, returned: Companion, main: Companion, prints: Readonly<Record<string, string>>): { companion: Companion; settled: boolean } {
+export function settleReturnedPart(result: Companion, returned: Companion, main: Companion, joined: Readonly<Record<string, JoinedCopy>>): { companion: Companion; settled: boolean } {
 	const inMain = new Map(allOf(main).map((annotation) => [annotation.id, annotation]))
 	const mains = new Map<string, Annotation>()
 	for (const theirs of allOf(returned)) {
-		const was = prints[theirs.id]
+		const was = joined[theirs.id]
 		const ours = inMain.get(theirs.id)
 		if (!was || !ours || sameJson(theirs, ours)) continue
-		if (annotationPrint(theirs) !== was && annotationPrint(ours) !== was) mains.set(theirs.id, ours)
+		if (annotationPrint(ours) !== was.held || annotationPrint(theirs) === was.agreed) mains.set(theirs.id, ours)
 	}
 	if (!mains.size) return { companion: result, settled: false }
 	const all = allOf(result).map((annotation) => mains.get(annotation.id) ?? annotation)
