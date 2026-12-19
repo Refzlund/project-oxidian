@@ -76,6 +76,6 @@ describe('the scan PDF', () => {
 	})
 
 	test('a scan needs at least one page', async () => {
-		expect(buildScanPdf([])).rejects.toThrow('at least one page')
+		await expect(buildScanPdf([])).rejects.toThrow('at least one page')
 	})
 })

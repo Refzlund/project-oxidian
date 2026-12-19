@@ -24,7 +24,7 @@
 	},
 	"devDependencies": {
 		"devflare": "1.0.0-next.113",
-		"@types/bun": "^1.4.5",
+		"@types/bun": "^1.5.0",
 		"@oxidian/sync-client": "workspace:*"
 	}
 }
