@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Notice } from 'obsidian'
 	import { onMount } from 'svelte'
-	import { LIMITS, olderVersion, type PathSetting, type Person } from '@oxidian/protocol'
+	import { LIMITS, olderVersion, SyncError, type PathSetting, type Person } from '@oxidian/protocol'
 	import { SHARING_SERVER } from './sharing/modal'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
@@ -30,21 +30,22 @@
 	let newcomer = $state<string | null>(null)
 	/**
 	 * How long this person's new empty notes are held from others while they type (ms, one of
-	 * `LIMITS.noteHoldChoices`), as a string for the dropdown; null for a server before it (0.1.35).
+	 * `LIMITS.noteHoldChoices`), as a string for the dropdown; null for a server without the choice.
 	 */
 	let noteHold = $state<string | null>(null)
-	const NOTE_HOLD_SERVER = '0.1.35'
 	const NOTE_HOLD_OPTIONS = LIMITS.noteHoldChoices.map((ms) => ({ value: String(ms), label: ms ? `${ms / 1000} seconds` : 'Off' }))
 
-	/** Reads the person's choice, shown without waiting for the rules (null: a server before it, or unreachable). */
+	/**
+	 * Reads the person's choice, shown without waiting for the rules. Asked of the server rather than judged by its
+	 * version: one without the choice answers `not-found`, and the setting stays hidden.
+	 */
 	async function loadNoteHold() {
 		const engine = sync.engine
 		if (!engine) return
-		const version = engine.serverVersion
-		if (version && olderVersion(version, NOTE_HOLD_SERVER)) return
 		try {
 			noteHold = String(await engine.api.noteHold())
 		} catch (e) {
+			if (e instanceof SyncError && e.code === 'not-found') return
 			// REPORT: the setting stays hidden; the rest of the section works without it.
 			console.error('Oxidian: reading how long new notes are held from others failed', e)
 		}
@@ -135,7 +136,7 @@
 {#if noteHold !== null}
 	<SettingItem
 		name="Hold my new notes from others while I type their name"
-		description="A note you make empty is kept from others this long after your last edit to it, or until you close it, so there's time to add Private: true. Notes made with text, and attachments, are shared after about a second."
+		description="A note you make empty is kept from others this long after you last type in it or rename it (typing its title renames it), or until you close it, so there's time to add Private: true. Switching it to Reading view doesn't end the wait. Notes made with text, and attachments, are shared after about a second."
 	>
 		<Dropdown label="Hold my new notes" value={noteHold} options={NOTE_HOLD_OPTIONS} onchange={setNoteHold} />
 	</SettingItem>

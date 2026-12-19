@@ -283,11 +283,12 @@ export class Files {
 	/**
 	 * How long a new file is held from other people (`hold_ms`), and what it waits for first. Only a note made empty
 	 * is held while typed (its owner's choice, `note_hold`); a note made with its text for `LIMITS.newFileHoldMs`,
-	 * its `Private` having been read from that first upload. An attachment waits first:
+	 * its `Private` having been read from that first upload (made by a device from before `markAfter`:
+	 * `LIMITS.holdMs`, as every new file was, since it doesn't say whether Obsidian made it empty). An attachment waits first:
 	 * - for its device's live edits up to the commit's marker, when the server hadn't had them yet (as before);
 	 * - else, from a device that marks after its commits (`markAfter`), for that next mark, so an image pasted while
 	 *   the commit was on its way waits for the embed its note got meanwhile (which may make it private);
-	 * then `LIMITS.newFileHoldMs`. From a device that does neither (before it marked after commits) it is held
+	 * then `LIMITS.newFileHoldMs`. From a device before `markAfter`, after its marker's edits if ahead, it is held
 	 * `LIMITS.holdMs`, as every new file was, since an embed typed during its commit could still be on its way.
 	 */
 	private holdNew(fileId: string, scope: string, kind: 'empty-note' | 'note' | 'blob', owner: string): void {
@@ -295,7 +296,9 @@ export class Files {
 		const from = this.hold;
 		const waits = kind === 'blob' && !!from && (from.ahead || from.markAfter);
 		const chosen = this.sql.all<{ h: number | null }>('SELECT note_hold AS h FROM people WHERE person_id = ?', owner)[0]?.h;
-		const holdMs = kind === 'empty-note' ? (chosen ?? LIMITS.holdMs) : kind === 'note' || waits ? LIMITS.newFileHoldMs : LIMITS.holdMs;
+		// A device from before it marked after commits (`markAfter`) also sends no `madeEmpty`: its notes are held as before.
+		const older = !!from && !from.markAfter;
+		const holdMs = kind === 'empty-note' ? (chosen ?? LIMITS.holdMs) : !older && (kind === 'note' || waits) ? LIMITS.newFileHoldMs : LIMITS.holdMs;
 		this.sql.run('UPDATE files SET hold_ms = ? WHERE file_id = ?', holdMs, fileId);
 		// A note waits for the edits ahead of it too: they may be its own (typed as it was made).
 		if (from && (from.ahead || waits)) this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ? WHERE file_id = ?', from.device, from.mark, fileId);

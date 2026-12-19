@@ -1176,10 +1176,13 @@ export class VaultCore {
 	 * `marker`: the device's live-edit count when it committed new files (null: none given, as the server's own files
 	 * and older devices' commits with nothing typed yet). Its new files wait for those edits (see `Files.holdNew`).
 	 * `markAfter`: the device sends a mark once this commit is answered, which its new attachments wait for.
+	 * `fromDevice`: a device's own commit (the router's), not a file the server makes itself (a widget's): its new
+	 * files are held as its build allows (see `Files.holdNew`).
 	 */
-	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | null)[] = [], marker: number | null = null, markAfter = false): CommitResult[] {
+	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | null)[] = [], marker: number | null = null, markAfter = false, fromDevice = false): CommitResult[] {
 		const reader = this.people.authorize(p);
-		const hold = marker === null ? null : { device: p.device, mark: marker, ahead: marker > this.appliedMark(p.device), markAfter };
+		const hold =
+			marker === null && !fromDevice ? null : { device: p.device, mark: marker ?? 0, ahead: marker !== null && marker > this.appliedMark(p.device), markAfter };
 		// A note about to be deleted: its text now, kept as a version so its owner can bring it back.
 		const deleting = new Map<string, string>();
 		for (const op of ops) {
@@ -1378,8 +1381,11 @@ export class VaultCore {
 		if (msg.t === 'close') {
 			conn.open.delete(msg.file);
 			conn.save();
-			// A new note of theirs, closed: its hold ends now (see `Sharing.closed`).
-			if (this.sharing.closed(msg.file, conn.principal.person)) this.tick();
+			// A new note of theirs that they left (its editor closed, not let go in Reading view or as sync stopped),
+			// open on none of their other devices: its hold ends now (see `Sharing.closed`).
+			const person = conn.principal.person;
+			const openElsewhere = [...this.options.conns()].some((c) => c !== conn && c.principal.person === person && c.open.has(msg.file));
+			if (msg.left === true && !openElsewhere && this.sharing.closed(msg.file, person)) this.tick();
 			return;
 		}
 		if (msg.t === 'mark') {

@@ -293,6 +293,11 @@ export class Sharing {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.scope === 'person') return [];
 		if (created) this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
+		// Its owner's change (a rename, a move into a folder) to a new file still in its first hold: the hold starts
+		// again, as for typing (`typed`), so typing after it still restarts it.
+		// → GOTCHA: pushing `loosen_at` alone (below) left `created` behind: the next edit found the hold over and
+		//   didn't restart it, and the note went out mid-typing.
+		else if (editor !== null && editor === row.owner) this.typed(row, editor);
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -446,13 +451,16 @@ export class Sharing {
 	 */
 	closed(fileId: string, person: string): boolean {
 		const row = getFile(this.sql, fileId);
+		// Still waiting for its device's edits: those may be its own typing, so a close never skips that wait.
+		// → NOTE: the one guard for it here. Rows waiting have no `loosen_at` yet (`write`), but the queries below
+		//   don't lean on that: a second guard over one hazard would leave neither one testable.
 		if (!row || row.deleted || row.owner !== person || row.wait_device || !this.newFileHeld(row)) return false;
-		const waiting = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM access WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NOT NULL', fileId)[0].n;
+		const waiting = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM access WHERE file_id = ? AND pending IS NOT NULL', fileId)[0].n;
 		if (!waiting) return false;
 		const now = this.now();
 		// Its first hold is over, as if made that long ago (someone invited now isn't held from it either).
 		this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', now - this.holdOf(row), fileId);
-		this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NOT NULL', now, fileId);
+		this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL', now, fileId);
 		return true;
 	}
 

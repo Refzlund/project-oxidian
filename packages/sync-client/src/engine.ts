@@ -2494,8 +2494,10 @@ export class SyncEngine {
 	 *   what was started finishes, and the position stays where it was, so the page is read again
 	 */
 	private async applyPage(entries: LogEntry[], count: PullCount): Promise<void> {
-		const staged = await this.stageCrossingMoves(entries);
+		const staged: Staged[] = [];
 		try {
+			// Inside the try: a failure part-way through staging puts back what it had moved aside.
+			await this.stageCrossingMoves(entries, staged);
 			await this.applyEntries(entries, count);
 		} finally {
 			await this.unstage(staged);
@@ -2508,9 +2510,9 @@ export class SyncEngine {
 	 *   or a chain (x→y, then z→x). Each entry carries its file as it is when the page is read, so applied one by
 	 *   one the first would find its new path still held by the other and make a conflict copy. Staged first, every
 	 *   move of the page finds its path free, in whatever order the page runs them.
-	 * @returns each file staged, with where it was, for `unstage`
+	 * @param staged - each file staged, with where it was, added as it's moved (for `unstage`)
 	 */
-	private async stageCrossingMoves(entries: LogEntry[]): Promise<{ fileId: string; from: string; at: string }[]> {
+	private async stageCrossingMoves(entries: LogEntry[], staged: Staged[]): Promise<void> {
 		// Where the page leaves each file: its last entry's path (null: deleted or hidden there).
 		const target = new Map<string, string | null>();
 		for (const entry of entries) {
@@ -2526,7 +2528,6 @@ export class SyncEngine {
 			if (await this.moveWaiting(fileId)) continue;
 			movers.set(fileId, rec);
 		}
-		const staged: { fileId: string; from: string; at: string }[] = [];
 		for (const [fileId, rec] of movers) {
 			// Staged only when another mover needs its path.
 			const needed = [...movers.keys()].some((other) => other !== fileId && target.get(other)?.toLowerCase() === rec.path.toLowerCase());
@@ -2536,14 +2537,13 @@ export class SyncEngine {
 			await this.tree.set({ ...rec, path: at });
 			staged.push({ fileId, from: rec.path, at });
 		}
-		return staged;
 	}
 
 	/**
 	 * Puts back a staged file its entry didn't move after all (`stageCrossingMoves`): at its old path when that's
 	 * still free, else beside it, looked at again.
 	 */
-	private async unstage(staged: { fileId: string; from: string; at: string }[]): Promise<void> {
+	private async unstage(staged: Staged[]): Promise<void> {
 		for (const { fileId, from, at } of staged) {
 			const rec = this.tree.byFile(fileId);
 			if (rec?.path !== at || !(await this.ports.fs.stat(at))) continue;
@@ -3110,6 +3110,13 @@ export class SyncEngine {
 function transient(e: unknown): boolean {
 	if (!(e instanceof SyncError)) return false;
 	return e.code === 'network' || e.code === 'rate-limited' || e.code === 'server-error' || e.code === 'unauthorized';
+}
+
+/** A file a page moved out of the way for a moment (`stageCrossingMoves`): its id, where it was, where it is. */
+interface Staged {
+	fileId: string;
+	from: string;
+	at: string;
 }
 
 /** A free-looking name beside `path` for a file moved out of the way for a moment (`stageCrossingMoves`). */

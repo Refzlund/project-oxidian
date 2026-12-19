@@ -808,7 +808,8 @@ export class NoteDocs {
 				if (at >= 0) list.splice(at, 1);
 			});
 		};
-		const end = () => {
+		/** `left`: the editor was closed, not let go (see `close` in the protocol's `ClientMessage`). */
+		const end = (left: boolean) => {
 			if (closed) return;
 			closed = true;
 			for (const off of offs) off();
@@ -820,7 +821,7 @@ export class NoteDocs {
 			entry.awareness.destroy();
 			entry.presence.destroy();
 			this.live.delete(fileId);
-			this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
+			this.conn.send(JSON.stringify(left ? { t: 'close', file: fileId, left: true } : { t: 'close', file: fileId }));
 			this.dirty.add(fileId);
 			this.scheduleFlush();
 		};
@@ -845,9 +846,10 @@ export class NoteDocs {
 			},
 			onClosed: (fn) => listen(entry.closed, fn),
 			onLevel: (fn) => listen(entry.levelChanged, fn),
-			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`).
-			close: end,
-			release: end
+			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`). Only a
+			// close tells the server the person left the note: a new note's typing hold ends then, never on a release.
+			close: () => end(true),
+			release: () => end(false)
 		} as LiveNote;
 	}
 
@@ -1136,6 +1138,7 @@ export class NoteDocs {
 			// No socket: every edit went over HTTP and was answered (or was marked to, on disconnecting).
 			const n = this.made;
 			if (this.markingHttp) return;
+			const { markWanted: wanted, markAgain: again } = this;
 			this.markAt = this.clock.now();
 			this.markWanted = false;
 			this.markAgain = false;
@@ -1147,7 +1150,13 @@ export class NoteDocs {
 					for (const [id, made] of this.edited) if (made <= n) this.edited.delete(id);
 					this.saveEdited();
 				})
-				.catch((e: unknown) => this.markFailed(e))
+				.catch((e: unknown) => {
+					// Still owed: a new attachment waits on the server for this mark (`markAfterCommit`), so the next
+					// chance (a reconnect, a catch-up, the engine's next pass) sends it, edit or not.
+					this.markWanted ||= wanted;
+					this.markAgain ||= again;
+					this.markFailed(e);
+				})
 				.finally(() => (this.markingHttp = null));
 			return;
 		}

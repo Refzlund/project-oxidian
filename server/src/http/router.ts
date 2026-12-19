@@ -289,7 +289,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const req = await body<CommitRequest>(CommitRequest);
 		for (const op of req.ops) if (op.op === 'put' && (await contentHash(op.chunks)) !== op.hash) return fail('bad-hash');
 		const facts = await Promise.all(req.ops.map((op) => wholeFileFacts(platform, vaultId, op)));
-		return json({ results: await call('commit', p, req.ops, facts, req.marker ?? null, req.markAfter === true) });
+		return json({ results: await call('commit', p, req.ops, facts, req.marker ?? null, req.markAfter === true, true) });
 	}
 	if (method === 'GET' && rest === 'changes') {
 		const since = Number(url.searchParams.get('since') ?? 0);

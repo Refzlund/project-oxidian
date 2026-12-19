@@ -293,7 +293,12 @@ export const ClientMessage = v.variant('t', [
 	v.object({ t: v.literal('hello'), v: v.number() }),
 	/** `sv`: the first segment's state vector; `svs`: every segment's, by key, for a note in segments. */
 	v.object({ t: v.literal('open'), file: id, sv: b64, svs: v.optional(v.record(segKey, b64)) }),
-	v.object({ t: v.literal('close'), file: id }),
+	/**
+	 * The device stopped having the note open. `left`: because its editor was closed (the person left the note), not
+	 * let go while it stays on screen (Reading view, sync stopping): only that ends a new note's typing hold
+	 * (servers 0.1.35+; a close without it never does).
+	 */
+	v.object({ t: v.literal('close'), file: id, left: v.optional(v.boolean()) }),
 	/** Every live note edit this device made, up to the n-th, has been sent before this message. */
 	v.object({ t: v.literal('mark'), n: count }),
 	v.object({ t: v.literal('subscribe'), sub: SubscriptionSchema }),
