@@ -195,7 +195,10 @@ interface OwnMove extends CellMove {
 	 * change's author. It was put in the first empty row below the change's rows instead (`to`), said.
 	 */
 	movedOff?: string
-	/** What was typed, put below (`movedOff`): the notice quotes it beside `value` where that is it rewritten. */
+	/**
+	 * What was typed, where the edit was put below (`movedOff`) or couldn't be (`unplaced`): the notice quotes it, not
+	 * `value`, which a change before this one in the batch, or this one, may have rewritten.
+	 */
 	typed?: string
 	/**
 	 * Ended on a row an arriving change to the rows discarded, without being put below: a change in the same batch on
@@ -545,7 +548,8 @@ export class OwnChanges {
 			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
 			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
 			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
-			else if (move.unplaced) message = unplacedNotice(move.from, typed)
+			// (Quoted as she typed it, not as `value`: a change before this one in the batch may have rewritten that.)
+			else if (move.unplaced) message = unplacedNotice(move.from, move.typed ?? typed)
 			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
 			// (As typed, its emphasis's Markdown and all, though a sentence may quote it without: pasted into a cell, it is
 			// what the cell held. Formatting alone has no text to offer.)
@@ -690,8 +694,11 @@ export class OwnChanges {
 	#movedOff(at: string, move: OwnMove, op: LineOp, unseen: number, read: Spreadsheet, emptied: Emptied): OwnMove {
 		// (Ended by a `rows` change, it was on one of the rows it discards, within its columns: nothing else ends there.)
 		if (op.kind !== 'rows') return move
+		// (As she typed it, for the notice: the value may be it rewritten, by this change or one before it in the batch.)
+		const typed = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value?.input
+		const asTyped = typed === undefined ? {} : { typed }
 		const known = emptied.known
-		if (!known || !emptied.sure) return { ...move, unplaced: true }
+		if (!known || !emptied.sure) return { ...move, ...asTyped, unplaced: true }
 		const place = parseCell(at)!
 		const last = op.first + op.order.length
 		const inCols = (col: number) => col >= op.cols[0] && col <= op.cols[1]
@@ -718,9 +725,7 @@ export class OwnChanges {
 		const below: LineOp = { ...op, order: op.order.map((to, index) => (op.first + index === place.row ? row : to)) }
 		const taken = move.value ? throughChange(read, { ...move.value, sheet: op.sheet, cell: at }, below, true) : null
 		const value = taken ? { value: taken.cell, ...(taken.apart ? { apart: true as const } : {}) } : {}
-		// (As she typed it, for the notice: the value may be it rewritten.)
-		const typed = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value?.input
-		return { ...move, ...value, ...(typed === undefined ? {} : { typed }), to: formatCell({ row, col: place.col }), expected: null, movedOff: move.from }
+		return { ...move, ...value, ...asTyped, to: formatCell({ row, col: place.col }), expected: null, movedOff: move.from }
 	}
 
 	/**
@@ -1255,7 +1260,8 @@ function movedOffNotice(from: string, to: string, now: string | undefined, apart
  * @description What the person is told of an edit they made in a row an arriving change to the rows discarded, where
  * it couldn't be put below (`OwnMove.unplaced`). Never "deleted": the row is still there.
  * @param from - where it was made
- * @param typed - the text typed, if any (else it set only a style or number format)
+ * @param typed - the text as typed (`OwnMove.typed`), if any (else it set only a style or number format): never as a
+ *   change before this one in the batch rewrote it
  */
 function unplacedNotice(from: string, typed: string | undefined): string {
 	const what = typed ? `what you typed in ${from}, so it wasn't saved: ${quoted(typed)}` : `the formatting you set on ${from}, so it wasn't kept.`
