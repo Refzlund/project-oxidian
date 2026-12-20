@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::folder_tree::FolderTree;
-use crate::join_choices::{Folder, Mode};
+use crate::join_choices::{Folder, Mode, VaultFile};
 use crate::screens::{FoldersForm, NamesForm, Screen};
 use crate::ui::{Finished, Offer, Step, StepState};
 use crate::window::{self, Update};
@@ -225,10 +225,12 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
     ]
 }
 
-/// A vault's folders three levels deep, some open, in every mode (chosen here and followed), a subfolder selected.
+/// A vault's folders three levels deep and a file of its own, some open, in every mode (chosen here and followed),
+/// a subfolder selected.
 fn sample_tree() -> FolderTree {
     let folder = |path: &str, files: u64, bytes: u64| Folder { path: path.into(), files, bytes, more: false };
-    let mut tree = FolderTree::new(&[
+    let files = [VaultFile { path: "Photos/Trips/Lisbon/tickets.pdf".into(), size: 240_000 }, VaultFile { path: "Reading list.pdf".into(), size: 2_100_000 }];
+    let mut tree = FolderTree::with_files(&[
         folder("Archive", 1204, 3_400_000_000),
         folder("Archive/2019", 402, 1_100_000_000),
         folder("Journal", 312, 0),
@@ -238,12 +240,11 @@ fn sample_tree() -> FolderTree {
         folder("Photos/Trips", 52, 380_000_000),
         folder("Photos/Trips/Lisbon", 21, 160_000_000),
         folder("Photos/Trips/Kyoto with a rather long name that cannot fit on its row", 31, 220_000_000),
-        folder("Recipes", 41, 2_100_000),
         // Its subfolders were cut by the server's cap: the row says so.
         Folder { more: true, ..folder("Work", 17, 900_000) },
-    ]);
+    ], &files);
     let at = |tree: &FolderTree, path: &str| (0..tree.len()).find(|&i| tree.node(i).path == path).expect("a sample folder");
-    for (path, mode) in [("Archive", Mode::Skip), ("Photos", Mode::Demand), ("Photos/Trips/Lisbon", Mode::Keep)] {
+    for (path, mode) in [("Archive", Mode::Skip), ("Photos", Mode::Demand), ("Photos/Trips/Lisbon", Mode::Keep), ("Reading list.pdf", Mode::Demand)] {
         let index = at(&tree, path);
         tree.choose(index, mode);
     }

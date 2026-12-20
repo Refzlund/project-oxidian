@@ -547,7 +547,8 @@ impl Ui for Unattended {
     fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
         let answers = unattended_answers(questions, |name| std::env::var(name).ok())?;
         let names: Vec<String> = questions.folders.iter().map(|f| f.path.clone()).collect();
-        self.log("questions", &format!("person name asked: {}, folders: {names:?} → {answers:?}", questions.ask_person));
+        let files: Vec<String> = questions.files.iter().map(|f| f.path.clone()).collect();
+        self.log("questions", &format!("person name asked: {}, folders: {names:?}, files: {files:?} → {answers:?}", questions.ask_person));
         Ok(answers)
     }
 
@@ -591,8 +592,8 @@ impl Ui for Unattended {
 
 /**
  * @description Unattended answers from the environment, for tests: `OXIDIAN_SETUP_PERSON_NAME`,
- *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder path → "keep" | "demand" |
- *   "skip"; a folder not named follows its parent, a top-level one is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
+ *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder or file path → "keep" | "demand" |
+ *   "skip"; a folder or file not named follows its folder, a top-level one is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
  *   nothing is asked, so join.json stays as the server wrote it.
  * @param var - reads one variable
  * @throws when OXIDIAN_SETUP_FOLDERS or OXIDIAN_SETUP_QUIET_DAYS can't be read (a broken test, said loudly)
@@ -608,7 +609,7 @@ fn unattended_answers(questions: &Questions, var: impl Fn(&str) -> Option<String
     };
     // Chosen as the window would, parents first (the tree's order), so a choice that only repeats what its
     // folder follows anyway is dropped, as it is there.
-    let mut tree = crate::folder_tree::FolderTree::new(&questions.folders);
+    let mut tree = crate::folder_tree::FolderTree::with_files(&questions.folders, &questions.files);
     for index in 0..tree.len() {
         let Some(word) = chosen.get(&tree.node(index).path) else { continue };
         tree.choose(index, Mode::from_word(word).ok_or_else(|| fail(format!("OXIDIAN_SETUP_FOLDERS: {word:?} isn't keep, demand or skip")))?);
@@ -803,7 +804,7 @@ mod tests {
 
     fn asked(person: bool) -> Questions {
         let folder = |path: &str| crate::join_choices::Folder { path: path.into(), files: 1, bytes: 0, more: false };
-        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes"), folder("Notes/2024")] }
+        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes"), folder("Notes/2024")], files: vec![] }
     }
 
     #[test]

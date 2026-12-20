@@ -115,7 +115,8 @@ export function vaultSummary(status: Status, synced: string): string {
 /** @description The Updates and about entry's line: the version, whether it is the latest, and "donate" in the free APK. */
 export function aboutSummary(status: Status, update: UpdateInfo | null): string {
 	const parts: (string | null)[] = [`Version ${status.version}`]
-	if (update?.enabled) parts.push(update.latest ? `${update.latest.version} available` : update.checkedAt !== null && !update.error ? 'up to date' : null)
+	// Google Play may not name the newer version (its code didn't decode): then just "update available".
+	if (update?.enabled) parts.push(update.latest ? `${update.latest.version ?? 'update'} available` : update.checkedAt !== null && !update.error ? 'up to date' : null)
 	if (status.flavor === 'direct') parts.push('donate')
 	return parts.filter((part) => part !== null).join(' · ')
 }

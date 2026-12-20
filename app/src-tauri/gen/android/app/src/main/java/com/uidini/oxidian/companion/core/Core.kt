@@ -855,21 +855,28 @@ object Core {
     /** @description The pairing and the device key together, or an error that says the phone isn't paired. */
     private fun credentials(): Pair<Pairing, DeviceKey> {
         val pairing = pairing() ?: throw ApiError("not-paired", 0)
-        val key = try {
+        return pairing to deviceKey()
+    }
+
+    /**
+     * @description The device key from the Keystore-sealed store: slow (a Keystore decryption), so `token` asks for it
+     * only when no session token is in memory (a download makes thousands of calls on one token).
+     */
+    private fun deviceKey(): DeviceKey {
+        return try {
             keys.load()
         } catch (e: GeneralSecurityException) {
             // A backup restored onto another phone: the key can't be read here, so the phone must pair again.
             Log.e(TAG, "[oxidian-companion] the device key can't be decrypted; pair again", e)
             null
         } ?: throw ApiError("not-paired", 0)
-        return pairing to key
     }
 
     /** @description A session token, from memory while it's valid (with 30 s to spare), else by signing in. */
-    private fun token(api: Api, pairing: Pairing, key: DeviceKey): String {
+    private fun token(api: Api, pairing: Pairing, key: () -> DeviceKey): String {
         session?.takeIf { it.deviceId == pairing.deviceId && it.expires - 30_000 > System.currentTimeMillis() }?.let { return it.token }
         val at = System.currentTimeMillis()
-        val signature = key.sign(sessionChallenge(pairing.vaultId, pairing.deviceId, at))
+        val signature = key().sign(sessionChallenge(pairing.vaultId, pairing.deviceId, at))
         val answer = api.call("POST", "session", JSONObject().put("deviceId", pairing.deviceId).put("at", at).put("signature", signature))
         val token = answer.str("token") ?: throw ApiError("server-error", 200)
         session = Session(token, answer.long("expires") ?: (at + 9 * 60_000), pairing.deviceId)
@@ -887,14 +894,15 @@ object Core {
      * signs in once more and tries again.
      */
     private fun <T> authed(block: (Api, String) -> T): T {
-        val (pairing, key) = credentials()
+        // The cached token first: the Keystore key is loaded only to sign in (it was loaded per call before).
+        val pairing = pairing() ?: throw ApiError("not-paired", 0)
         val api = Api(pairing.server, pairing.vaultId)
         return try {
-            block(api, token(api, pairing, key))
+            block(api, token(api, pairing, ::deviceKey))
         } catch (e: ApiError) {
             if (e.code != "unauthorized") throw e
             session = null
-            block(api, token(api, pairing, key))
+            block(api, token(api, pairing, ::deviceKey))
         }
     }
 
@@ -955,7 +963,7 @@ object Core {
     private suspend fun fetchAll() = coroutineScope {
         val zone = ZoneId.systemDefault().id
         // Signed in once, before the requests that share the session (each would otherwise sign in).
-        credentials().let { (pairing, key) -> token(Api(pairing.server, pairing.vaultId), pairing, key) }
+        credentials().let { (pairing, key) -> token(Api(pairing.server, pairing.vaultId), pairing) { key } }
         // The vault on this phone, looked at afresh: linked, the calendar and its views come without texts, with their
         // fingerprints; with a server known to send those (VaultLink.kt), the Ink and Note widget notes too.
         val linked = PhoneVault.state(appContext, fresh = true) == LinkState.LINKED

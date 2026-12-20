@@ -46,6 +46,12 @@ export async function sameAsSynced(ctx: Ctx, path: string): Promise<boolean> {
 
 export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null | undefined, depth = 0): Promise<void> {
 	const rec = ctx.tree.get(path);
+	// A file changed here, over the mobile-data limits: it can only go up (or clash) later, so it waits before being
+	// read whole to hash (a large video, at every pass). Nothing is known from the server here (`remote` undefined).
+	if (remote === undefined) {
+		const stat = await ctx.fs.stat(path);
+		if (stat && !(rec && unchanged(rec, stat))) await ctx.transfers.allow(path, stat.size);
+	}
 	const disk = await diskState(ctx, path, rec);
 	const server = remote === undefined ? await remoteOf(ctx, rec) : remote;
 	// Left by servers before 0.1.11, which sent some files without their chunks: an empty file written here,
@@ -205,6 +211,12 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 	const ready: { path: string; rec: TreeRecord | undefined; op: CommitOp; mtime: number; hash: string; size: number }[] = [];
 	for (const path of paths) {
 		const rec = ctx.tree.get(path);
+		// Over the mobile-data limits: left for its own look, which waits too, before it's read or the server asked.
+		const stat = await ctx.fs.stat(path);
+		if (stat && (await ctx.transfers.waits(path, stat.size))) {
+			rest.push(path);
+			continue;
+		}
 		const disk = await diskState(ctx, path, rec);
 		const step = plan(rec, disk, await remoteOf(ctx, rec));
 		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path)) {
@@ -278,6 +290,9 @@ async function record(ctx: Ctx, path: string, remote: FileMeta, disk: DiskState)
 
 /** Text: three-way merge against the last agreed text. Otherwise, or on a clash: a conflict copy. */
 async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, remote: FileMeta, depth: number): Promise<void> {
+	// Over the mobile-data limits, before any step: refused after the rename, the copy would go unannounced and the
+	// server's file unrecorded here.
+	await ctx.transfers.allow(path, remote.size);
 	if (adopting(ctx, path, rec)) {
 		// Copied, not moved: the file stays in place until the vault's version replaces it (a plugin's code goes
 		// in only with the rest of its files, see `PluginStaging`), so the plugin can always load.

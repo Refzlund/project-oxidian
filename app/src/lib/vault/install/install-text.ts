@@ -10,7 +10,7 @@
 	  it in the notification: the screen shows that same text rather than counting twice.
 */
 
-import type { InstallState } from '../../native/contract'
+import type { InstallState, KeepChoice, KeepMode } from '../../native/contract'
 
 /** The checklist's lines, in order (the owner's words). */
 export const STEP_LABELS = {
@@ -55,6 +55,26 @@ export function typedPath(parent: string | null, name: string): string {
 	return trimmed ? `${parent}/${trimmed}` : parent
 }
 
+/** The modes' words, as the plugin's settings say them. */
+export const KEEP_LABELS: Record<KeepMode, string> = {
+	keep: 'Keep on this device',
+	demand: 'On demand',
+	skip: 'Don’t keep'
+}
+
+/**
+ * @description The confirm screen's line for what this phone keeps: "Everything", or how many choices of which kind.
+ */
+export function keepSummary(keep: readonly KeepChoice[]): string {
+	if (keep.length === 0) return 'Everything'
+	const count = (mode: KeepMode) => keep.filter((k) => k.mode === mode).length
+	const parts: string[] = []
+	if (count('skip')) parts.push(`${count('skip')} not kept`)
+	if (count('demand')) parts.push(`${count('demand')} on demand`)
+	if (count('keep')) parts.push(`${count('keep')} kept inside those`)
+	return `Everything, but ${parts.join(', ')}`
+}
+
 /** One button on the confirm screen. */
 export interface ConfirmButton {
 	/** Its words. */
@@ -67,14 +87,14 @@ export interface ConfirmButton {
 
 /**
  * @description The confirm screen's buttons: Install on an unmetered network; on a metered one "Install on Wi-Fi"
- * (the default, which waits) and "Use mobile data".
+ * (which waits) and "Use mobile data", in the order `choices` gives, its first the default (mobile data first when the
+ * download fits Settings → Mobile data's limits).
  */
 export function confirmButtons(state: Pick<InstallState, 'choices'>): ConfirmButton[] {
 	if (!state.choices.includes('mobile')) return [{ label: 'Install', mobileData: false, main: true }]
-	return [
-		{ label: 'Install on Wi-Fi', mobileData: false, main: true },
-		{ label: 'Use mobile data', mobileData: true, main: false }
-	]
+	return state.choices.map((choice, i) =>
+		choice === 'mobile' ? { label: 'Use mobile data', mobileData: true, main: i === 0 } : { label: 'Install on Wi-Fi', mobileData: false, main: i === 0 }
+	)
 }
 
 /** @description What the install screen's title says for its phase. */

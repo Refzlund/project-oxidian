@@ -11,6 +11,7 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.uidini.oxidian.companion.BuildConfig
 import com.uidini.oxidian.companion.core.Core
+import com.uidini.oxidian.companion.mobiledata.MobileData
 import com.uidini.oxidian.companion.core.Store
 import com.uidini.oxidian.companion.core.long
 import com.uidini.oxidian.companion.work.Background
@@ -153,6 +154,8 @@ class PushService : FirebaseMessagingService() {
         val timing = WakeTiming.record(message.data["sent"]?.toLongOrNull(), received, System.currentTimeMillis(), fetched)
         Core.store.update(Store.STATE) { it.put("lastWake", timing) }
         Core.statusChanged()
+        // The network file after a push (no vault I/O unless it changed).
+        MobileData.noteNetworkQuietly(applicationContext)
         if (!fetched) Background.refreshSoon(applicationContext, expedited = true)
     }
 

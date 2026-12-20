@@ -14,7 +14,7 @@ use ureq::Agent;
 use crate::failure::{Result, fail};
 use crate::http::{self, Downloaded, JsonReply};
 use crate::join::JoinTarget;
-use crate::join_choices::Folder;
+use crate::join_choices::{Folder, Offered, VaultFile};
 use crate::ui::Progress;
 
 /** What a join code is for (`JoinInfo` in packages/protocol/src/types.ts). */
@@ -105,8 +105,11 @@ pub fn code_state(agent: &Agent, target: &JoinTarget) -> Result<CodeState> {
 /** What the server's `/folders` answer means for setup's questions (`JoinFolders` in packages/protocol/src/types.ts). */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderOffer {
-    /** 200: the vault's Oxidian applies choices: ask the names, and about these folders (none: no folder question). */
-    Folders(Vec<Folder>),
+    /**
+     * 200: the vault's Oxidian applies choices: ask the names, and about these folders and files (none: no folder
+     * question).
+     */
+    Folders(Offered),
     /** 403 `forbidden`: a device code made for someone else's device: the names only, no folder question. */
     NamesOnly,
     /**
@@ -118,10 +121,16 @@ pub enum FolderOffer {
     Unusable,
 }
 
-/** The `/folders` answer's body: the folders, or a refusal's reason. */
+/** The `/folders` answer's body: the folders (and files, with `?files=1`), or a refusal's reason. */
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FoldersBody {
     folders: Option<Vec<FolderEntry>>,
+    /** Every file the joiner would get, from a server that knows `?files=1`. */
+    files: Option<Vec<FileEntry>>,
+    /** The vault holds more files than the server lists (`joinFilesMax`): `files` is then not the whole vault. */
+    #[serde(default)]
+    files_truncated: bool,
     error: Option<String>,
 }
 
@@ -137,11 +146,32 @@ struct FolderEntry {
     more: bool,
 }
 
+/** One file of the answer (`?files=1`). */
+#[derive(Deserialize)]
+struct FileEntry {
+    path: String,
+    /** Bytes; a note's is 0 (the server keeps notes as edits). */
+    #[serde(default)]
+    size: u64,
+}
+
+/**
+ * The longest `/folders` answer setup reads: 500 folders and 20,000 files with long paths fit with room to spare
+ * (a typical answer of that size is 2–3 MB). Past it the answer can't be read, and setup asks nothing.
+ */
+const FOLDERS_ANSWER_MAX: u64 = 16 << 20;
+
+/** The most files setup shows (`LIMITS.joinFilesMax`): a server lists no more, and says so (`filesTruncated`). */
+pub const FILES_MAX: usize = 20_000;
+
 /**
  * @description What a `/folders` answer means. Folders whose path the vault's Oxidian would refuse as a choice
  *   (an empty, hidden, `.`/`..` or `\`-holding part: `folder_tree::usable_path`) are left out; at most
  *   `FOLDERS_MAX` are kept, the first ones, which keeps every kept folder's parents (the server lists a parent
- *   before its subfolders).
+ *   before its subfolders). Files are kept only when the server listed every one (no `files`, from a server
+ *   that doesn't know `?files=1`, or `filesTruncated`: none), by the same path rule, at most `FILES_MAX`.
+ *   → NOTE: a partial file list is dropped whole rather than shown: a folder showing some of its files would
+ *     look as if it held only those.
  * @param status - the HTTP status
  * @param body - the answer's body (JSON, or anything for a server that doesn't know the step)
  */
@@ -149,9 +179,9 @@ pub fn folder_offer(status: u16, body: &str) -> FolderOffer {
     let parsed = serde_json::from_str::<FoldersBody>(body).ok();
     let error = parsed.as_ref().and_then(|b| b.error.as_deref());
     match (status, error) {
-        (200, _) => match parsed.and_then(|b| b.folders) {
-            Some(entries) => FolderOffer::Folders(
-                entries
+        (200, _) => match parsed {
+            Some(FoldersBody { folders: Some(entries), files, files_truncated, .. }) => FolderOffer::Folders(Offered {
+                folders: entries
                     .into_iter()
                     // An older server's entry is a top-level folder, so its name must be a single path part.
                     .filter_map(|f| match f.path {
@@ -162,8 +192,14 @@ pub fn folder_offer(status: u16, body: &str) -> FolderOffer {
                     .filter(|f| crate::folder_tree::usable_path(&f.path))
                     .take(crate::join_choices::FOLDERS_MAX)
                     .collect(),
-            ),
-            None => FolderOffer::Nothing,
+                files: if files_truncated { Vec::new() } else { files.unwrap_or_default() }
+                    .into_iter()
+                    .filter(|f| crate::folder_tree::usable_path(&f.path))
+                    .take(FILES_MAX)
+                    .map(|f| VaultFile { path: f.path, size: f.size })
+                    .collect(),
+            }),
+            _ => FolderOffer::Nothing,
         },
         (409, Some("invite-used")) => FolderOffer::Unusable,
         (403, Some("forbidden")) => FolderOffer::NamesOnly,
@@ -172,14 +208,22 @@ pub fn folder_offer(status: u16, body: &str) -> FolderOffer {
 }
 
 /**
- * @description `GET <server>/join/<vault>/<code>/folders?nested=1`: whether to ask the newcomer's questions, and
- *   about which folders (every depth; an older server ignores `nested` and lists the top-level ones). Never fails: a server that can't be reached (or reads it wrong) means asking nothing, as an
- *   older server does; the download that follows reports a real problem.
+ * @description `GET <server>/join/<vault>/<code>/folders?nested=1&files=1`: whether to ask the newcomer's questions,
+ *   and about which folders (every depth; an older server ignores `nested` and lists the top-level ones) and files
+ *   (an older server ignores `files` and lists none). Never fails: a server that can't be reached (or reads it
+ *   wrong) means asking nothing, as an older server does; the download that follows reports a real problem.
  */
 pub fn folders(agent: &Agent, target: &JoinTarget) -> FolderOffer {
     let what = format!("the vault's server ({})", target.server);
-    match http::get_text(agent, &format!("{}/folders?nested=1", target.page_url()), &what) {
-        Ok((status, body)) => folder_offer(status, &body),
+    let started = std::time::Instant::now();
+    match http::get_text(agent, &format!("{}/folders?nested=1&files=1", target.page_url()), &what, FOLDERS_ANSWER_MAX) {
+        Ok((status, body)) => {
+            let offer = folder_offer(status, &body);
+            if let FolderOffer::Folders(offered) = &offer {
+                eprintln!("[oxidian-setup] folder list: {} folders, {} files, {} KB, in {} ms", offered.folders.len(), offered.files.len(), body.len() / 1024, started.elapsed().as_millis());
+            }
+            offer
+        }
         Err(e) => {
             // RECOVER: the questions are a convenience; without them the plugin asks the name itself.
             eprintln!("[oxidian-setup] no folder list: {e}");
@@ -240,16 +284,16 @@ mod tests {
         let ok = r#"{"folders":[{"name":"Archive","files":12,"bytes":3400000},{"name":"Notes","files":2,"bytes":0}]}"#;
         assert_eq!(
             folder_offer(200, ok),
-            FolderOffer::Folders(vec![Folder { path: "Archive".into(), files: 12, bytes: 3_400_000, more: false }, Folder { path: "Notes".into(), files: 2, bytes: 0, more: false }]),
+            FolderOffer::Folders(Offered { folders: vec![Folder { path: "Archive".into(), files: 12, bytes: 3_400_000, more: false }, Folder { path: "Notes".into(), files: 2, bytes: 0, more: false }], files: vec![] }),
             "an older server: top-level names, each its own path"
         );
         let nested = r#"{"folders":[{"path":"Notes","name":"Notes","files":3,"bytes":0},{"path":"Notes/2024","name":"2024","files":2,"bytes":10,"more":true}]}"#;
         assert_eq!(
             folder_offer(200, nested),
-            FolderOffer::Folders(vec![Folder { path: "Notes".into(), files: 3, bytes: 0, more: false }, Folder { path: "Notes/2024".into(), files: 2, bytes: 10, more: true }]),
+            FolderOffer::Folders(Offered { folders: vec![Folder { path: "Notes".into(), files: 3, bytes: 0, more: false }, Folder { path: "Notes/2024".into(), files: 2, bytes: 10, more: true }], files: vec![] }),
             "`more`: its subfolders were cut by the cap"
         );
-        assert_eq!(folder_offer(200, r#"{"folders":[]}"#), FolderOffer::Folders(vec![]), "an empty vault: names only");
+        assert_eq!(folder_offer(200, r#"{"folders":[]}"#), FolderOffer::Folders(Offered::default()), "an empty vault: names only");
         assert_eq!(folder_offer(409, r#"{"error":"invite-used"}"#), FolderOffer::Unusable);
         assert_eq!(folder_offer(409, r#"{"error":"plugin-too-old"}"#), FolderOffer::Nothing, "the vault's Oxidian would ignore the answers");
         assert_eq!(folder_offer(403, r#"{"error":"forbidden"}"#), FolderOffer::NamesOnly);
@@ -264,17 +308,46 @@ mod tests {
     fn a_folder_the_plugin_would_refuse_is_never_offered_and_at_most_500_are() {
         let names = ["", ".obsidian", "a/b", "a\\b", "..", "Fine"];
         let body = serde_json::json!({ "folders": names.iter().map(|n| serde_json::json!({ "name": n, "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
-        let FolderOffer::Folders(kept) = folder_offer(200, &body) else { panic!("200 offers folders") };
+        let FolderOffer::Folders(Offered { folders: kept, .. }) = folder_offer(200, &body) else { panic!("200 offers folders") };
         assert_eq!(kept.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Fine"], "an older server's name with a '/' is no path of two parts");
 
         let paths = ["Fine/.trash", "Fine//x", "/Fine", "Fine/", "Fine/a\\b", "Fine/..", "Fine/Ok"];
         let body = serde_json::json!({ "folders": paths.iter().map(|p| serde_json::json!({ "path": p, "name": "x", "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
-        let FolderOffer::Folders(kept) = folder_offer(200, &body) else { panic!("200 offers folders") };
+        let FolderOffer::Folders(Offered { folders: kept, .. }) = folder_offer(200, &body) else { panic!("200 offers folders") };
         assert_eq!(kept.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Fine/Ok"]);
 
         let many = serde_json::json!({ "folders": (0..600).map(|i| serde_json::json!({ "name": format!("F{i:03}"), "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
-        let FolderOffer::Folders(kept) = folder_offer(200, &many) else { panic!("200 offers folders") };
+        let FolderOffer::Folders(Offered { folders: kept, .. }) = folder_offer(200, &many) else { panic!("200 offers folders") };
         assert_eq!(kept.len(), 500);
+    }
+
+    #[test]
+    fn files_are_offered_only_when_the_server_listed_them_all() {
+        let listed = r#"{"folders":[{"path":"Notes","name":"Notes","files":2,"bytes":5}],"files":[{"path":"Notes/a.md","size":0},{"path":"Notes/pic.png","size":5},{"path":".obsidian/app.json","size":2},{"path":"Notes/.hidden","size":1},{"path":"top.md"}]}"#;
+        let FolderOffer::Folders(offered) = folder_offer(200, listed) else { panic!("200 offers folders") };
+        let files: Vec<(&str, u64)> = offered.files.iter().map(|f| (f.path.as_str(), f.size)).collect();
+        assert_eq!(files, [("Notes/a.md", 0), ("Notes/pic.png", 5), ("top.md", 0)], "a hidden part is never offered, as for folders; a missing size is a note's 0");
+        assert_eq!(offered.folders.len(), 1);
+
+        let truncated = r#"{"folders":[{"path":"Notes","name":"Notes","files":2,"bytes":5}],"files":[{"path":"Notes/a.md","size":0}],"filesTruncated":true}"#;
+        let FolderOffer::Folders(offered) = folder_offer(200, truncated) else { panic!("200 offers folders") };
+        assert!(offered.files.is_empty() && offered.folders.len() == 1, "too many files: folders only, as before");
+
+        let many = serde_json::json!({ "folders": [], "files": (0..FILES_MAX + 5).map(|i| serde_json::json!({ "path": format!("f{i}.md"), "size": 0 })).collect::<Vec<_>>() }).to_string();
+        let FolderOffer::Folders(offered) = folder_offer(200, &many) else { panic!("200 offers folders") };
+        assert_eq!(offered.files.len(), FILES_MAX, "never more than the server's own cap");
+        assert_eq!(folder_offer(200, r#"{"files":[{"path":"a.md","size":0}]}"#), FolderOffer::Nothing, "no folders: not an answer to the step");
+    }
+
+    /** `joinFilesMax` in limits.ts, once the server piece that adds it is on this branch. */
+    #[test]
+    fn the_file_cap_is_the_protocols() {
+        let limits = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../packages/protocol/src/limits.ts")).unwrap();
+        // → NOTE: arrives with the server's `?files=1` (round 2); until then the interface's 20,000 is checked here.
+        match limits.lines().find(|l| l.trim_start().starts_with("joinFilesMax:")) {
+            Some(line) => assert_eq!(line.split(':').nth(1).unwrap().trim().trim_end_matches(',').replace('_', ""), FILES_MAX.to_string()),
+            None => assert_eq!(FILES_MAX, 20_000),
+        }
     }
 
     #[test]

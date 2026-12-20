@@ -127,6 +127,9 @@ android {
         sourceSets.getByName("debug").manifest.srcFile("src/direct/AndroidManifest.xml")
         sourceSets.getByName("release").manifest.srcFile("src/direct/AndroidManifest.xml")
     }
+    // The build's own updater (update/StoreUpdates.kt): one `FlavorUpdates`, from src/direct/java (GitHub releases)
+    // or src/play/java (Google Play's In-App Updates), so the free APK never carries the Play library.
+    sourceSets.getByName("main").java.srcDir("src/$flavorName/java")
     testOptions {
         unitTests.isReturnDefaultValues = false
     }
@@ -186,6 +189,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-base:18.11.1")
     // Ed25519 for the device key (Android's own providers only have it from API 33, and not on every phone).
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    // Google Play's In-App Updates, for the Play build only (src/play/java/…/update/FlavorUpdates.kt).
+    if (flavorName == "play") implementation("com.google.android.play:app-update:2.1.0")
     // Tauri's plugin API (JSObject, Invoke, Plugin); the generated tauri.build.gradle.kts adds it as well.
     implementation(project(":tauri-android"))
 

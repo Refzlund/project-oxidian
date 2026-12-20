@@ -51,6 +51,18 @@ internal class VaultIndex(private val docs: DocumentTree, private val rootId: St
         }
     }
 
+    /** How many documents are listed (for the timing log). */
+    val size: Int get() = entries.size
+
+    /**
+     * @description How many entries are directly in a folder ("" for the vault folder), as listed and kept current.
+     * One pass over the listing: cheap next to a storage query.
+     */
+    fun filesIn(folder: String): Int {
+        val prefix = if (folder.isEmpty()) "" else folder.lowercase() + "/"
+        return entries.keys.count { it.startsWith(prefix) && it.indexOf('/', prefix.length) < 0 }
+    }
+
     /** @description The document at a vault path, in any letter case; null when there is none. */
     operator fun get(path: String): Entry? = entries[path.lowercase()]
 

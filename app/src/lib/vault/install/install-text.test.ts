@@ -24,6 +24,13 @@ test('a metered network offers Wi-Fi first and mobile data; an unmetered one, on
 	])
 })
 
+test('a download within the mobile-data limits makes mobile data the default, Wi-Fi still offered', () => {
+	expect(confirmButtons({ choices: ['mobile', 'wifi'] })).toEqual([
+		{ label: 'Use mobile data', mobileData: true, main: true },
+		{ label: 'Install on Wi-Fi', mobileData: false, main: false }
+	])
+})
+
 test('the checklist has the owner’s four lines, in order', () => {
 	expect(STEP_ORDER.map((key) => STEP_LABELS[key])).toEqual(['Latest version of Obsidian for Android', 'Creating folder', 'Syncing files', 'Linking Oxidian to your vault'])
 })

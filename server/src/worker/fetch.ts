@@ -50,6 +50,13 @@ function platform(env: Env): Platform {
 				const obj = await env.CHUNKS.get(key);
 				// Chunks are at most 16 MB, so reading one whole is fine, and it works through devflare's test bridge.
 				return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+			},
+			async body(key) {
+				// Piped, never read whole: a chunk bundle carries up to 16 MiB (bundle.ts).
+				// → GOTCHA: `obj.body` throws DataCloneError under devflare/test on Bun (Miniflare's proxy can't transfer a
+				//   stream there, oven-sh/bun#11145), so worker.test.ts can't reach this; workerd itself streams it.
+				const obj = await env.CHUNKS.get(key);
+				return obj ? { body: obj.body, size: obj.size } : null;
 			}
 		},
 		vaults: {

@@ -304,12 +304,12 @@ const USED_LINK: &str = "This link has been used or has expired. Join links work
 
 /// The newcomer's questions for this code and the server's `/folders` answer, or None to ask nothing.
 fn questions_for(info: &JoinInfo, offer: FolderOffer, computer: &str) -> Option<Questions> {
-    let folders = match offer {
-        FolderOffer::Folders(folders) => Some(folders),
-        FolderOffer::NamesOnly => Some(Vec::new()),
+    let offered = match offer {
+        FolderOffer::Folders(offered) => Some(offered),
+        FolderOffer::NamesOnly => Some(join_choices::Offered::default()),
         FolderOffer::Nothing | FolderOffer::Unusable => None,
     };
-    join_choices::questions(&info.vault_label(), info.kind == "person", folders, computer)
+    join_choices::questions(&info.vault_label(), info.kind == "person", offered, computer)
 }
 
 /// Who made the link and for whom, from the server's words made dialog-safe (by `join_server::label`).
@@ -693,13 +693,18 @@ mod tests {
     fn the_questions_follow_the_servers_answer_and_the_codes_kind() {
         let person = info("person", "Arthur", "Family", None);
         let folders = vec![join_choices::Folder { path: "Notes".into(), files: 2, bytes: 0, more: false }];
-        let asked = questions_for(&person, FolderOffer::Folders(folders.clone()), "BASIA-PC").expect("200: asked");
-        assert!(asked.ask_person && asked.folders == folders && asked.device_name == "BASIA-PC");
+        let files = vec![join_choices::VaultFile { path: "Notes/a.md".into(), size: 0 }];
+        let offered = join_choices::Offered { folders: folders.clone(), files: files.clone() };
+        let asked = questions_for(&person, FolderOffer::Folders(offered.clone()), "BASIA-PC").expect("200: asked");
+        assert!(asked.ask_person && asked.folders == folders && asked.files == files && asked.device_name == "BASIA-PC");
         assert_eq!(questions_for(&person, FolderOffer::Nothing, "PC"), None, "plugin-too-old, 404, offline: nothing asked");
 
+        // An existing person adding a computer with a device code is asked about the same folders and files.
         let device = info("device", "Arthur", "Family", Some("Basia"));
+        let existing = questions_for(&device, FolderOffer::Folders(offered), "PC").expect("200: asked");
+        assert!(!existing.ask_person && existing.folders == folders && existing.files == files);
         let names_only = questions_for(&device, FolderOffer::NamesOnly, "PC").expect("403: the device name is still asked");
-        assert!(!names_only.ask_person && names_only.folders.is_empty());
+        assert!(!names_only.ask_person && names_only.folders.is_empty() && names_only.files.is_empty());
     }
 
     /// The answers reach the vault's join file; without them it stays as the server wrote it.

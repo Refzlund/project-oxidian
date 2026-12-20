@@ -29,12 +29,22 @@ const val JOIN_FILE = ".oxidian/join.json"
 
 /**
  * @description The join file's bytes as the server's `readyVault` writes them (`JSON.stringify(join, null, '\t')`):
- * the server, the vault, the code and the vault's name.
+ * the server, the vault, the code and the vault's name; and what this phone keeps (`folders`, only settings that
+ * differ from what they inherit) and `quietDays`, when the person chose them.
  * → The code is a secret: these bytes go only into the vault folder, never into a log.
  */
-fun joinFileBytes(server: String, vault: String, code: String, vaultName: String): ByteArray =
-    "{\n\t\"server\": ${jsonText(server)},\n\t\"vault\": ${jsonText(vault)},\n\t\"code\": ${jsonText(code)},\n\t\"vaultName\": ${jsonText(vaultName)}\n}"
-        .toByteArray(Charsets.UTF_8)
+fun joinFileBytes(server: String, vault: String, code: String, vaultName: String, keep: List<ModeSetting> = emptyList(), quietDays: Int? = null): ByteArray {
+    val fields = mutableListOf(
+        "\"server\": ${jsonText(server)}",
+        "\"vault\": ${jsonText(vault)}",
+        "\"code\": ${jsonText(code)}",
+        "\"vaultName\": ${jsonText(vaultName)}",
+    )
+    // What this phone keeps, as the plugin applies it on join (protocol join.ts `folders`, `quietDays`).
+    if (keep.isNotEmpty()) fields += "\"folders\": [" + keep.joinToString(", ") { "{\"path\": ${jsonText(it.path)}, \"mode\": \"${it.mode.word}\"}" } + "]"
+    if (quietDays != null) fields += "\"quietDays\": $quietDays"
+    return fields.joinToString(",\n\t", prefix = "{\n\t", postfix = "\n}").toByteArray(Charsets.UTF_8)
+}
 
 /** Writing the ready vault. */
 internal object ReadyVault {

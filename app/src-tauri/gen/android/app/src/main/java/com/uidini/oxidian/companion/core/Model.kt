@@ -77,6 +77,10 @@ data class Prefs(
     val supporter: Boolean? = null,
     /** Which calendar the phone shows (contract.ts `CalendarPref`). */
     val calendar: CalendarPref = CalendarPref.Auto,
+    /** "Check for update when opening the app" (at most every 20 minutes). */
+    val updateCheck: Boolean = true,
+    /** "Ask to update immediately when opening the app" (off: the update waits in the menu). */
+    val updateAsk: Boolean = true,
 ) {
     /** @description The contract's `Prefs` object; `supporter` only once it has been switched. */
     fun toJson(): JSONObject = JSONObject()
@@ -85,6 +89,8 @@ data class Prefs(
         .put("clock", clock)
         .put("weekStart", weekStart)
         .put("calendar", calendar.toJson())
+        .put("updateCheck", updateCheck)
+        .put("updateAsk", updateAsk)
         .apply { if (supporter != null) put("supporter", supporter) }
 
     /**
@@ -99,6 +105,8 @@ data class Prefs(
         weekStart = patch.long("weekStart")?.toInt()?.takeIf { it == 1 || it == 7 } ?: weekStart,
         supporter = patch.opt("supporter") as? Boolean ?: supporter,
         calendar = CalendarPref.of(patch.opt("calendar")) ?: calendar,
+        updateCheck = patch.opt("updateCheck") as? Boolean ?: updateCheck,
+        updateAsk = patch.opt("updateAsk") as? Boolean ?: updateAsk,
     )
 
     companion object {

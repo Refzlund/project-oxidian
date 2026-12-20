@@ -103,6 +103,20 @@ export const MissingRequest = v.object({
 	hashes: v.pipe(v.array(hash), v.maxLength(LIMITS.missingBatch))
 });
 
+/**
+ * Many chunks in one answer: `POST chunks/bundle` (a full device), or `POST presync/<code>/chunks/bundle` (a phone
+ * holding an unused device code of its person's). The answer is `application/octet-stream`, one frame per hash in
+ * request order: the hash's 32 bytes, a flag byte (1 present, 0 absent), the length as 8 bytes big-endian, then that
+ * many bytes (none when absent). Absent: a chunk the caller may not read, one the vault doesn't hold, or one past the
+ * answer's `LIMITS.chunkBundleBytes` (every hash after the first that didn't fit is absent too). Ask again for the
+ * absent ones until an answer sends none of its hashes: those are not there to read. A server without the route
+ * answers 404 (or 400): read each chunk with `GET chunks/<hash>` then.
+ */
+export const ChunkBundleRequest = v.object({
+	hashes: v.pipe(v.array(hash), v.minLength(1), v.maxLength(LIMITS.chunkBundleMax))
+});
+export type ChunkBundleRequest = v.InferOutput<typeof ChunkBundleRequest>;
+
 export const CommitOpSchema = v.variant('op', [
 	v.object({
 		op: v.literal('put'),

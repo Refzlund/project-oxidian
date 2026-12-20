@@ -52,6 +52,19 @@ import java.util.concurrent.atomic.AtomicReference
 	    it would without the app, never wrongly trusts it.
 	→ KEY: no connection for 5 tries stops the whole run (`InstallOffline`): the job waits for the network and runs
 	  again, resuming. A refusal (401/403/409) stops it too and is the caller's to handle.
+	→ KEY: speed (Batches.kt): one queue of JOBS that `WORKERS` threads take in turn, so one fetches while another
+	  writes: note batches of 500 ids (100 from an older server), BUNDLES of whole small attachments (one request for up
+	  to 32 chunks; single GETs from a server without the route), and large files chunk by chunk. A batch is written
+	  together: its files, then ONE listing of each folder it wrote into (size and time for every line), then its seed
+	  lines in one append, then (part files only) the renames. The seed stays open for the run (SeedFile.kt).
+	→ KEY: in a folder the install created (`direct`), a file at an empty spot is written at its FINAL name, without a
+	  part file or a rename: an intent line names the batch's files first (size, SHA-256, time), and a file no seed line
+	  proves is deleted before the run ends (and at the next run's start, after a crash) when the storage shows it is that
+	  write (Batches.kt `removesBegun`). A file the app can't prove it wrote is never deleted, even if that leaves a file
+	  without a line beside join.json. Anywhere else, and over an existing file, it goes through a part file as before.
+	→ KEY: what the person chose not to keep here (DeviceModes.kt: `demand` and `skip`) never comes down; the plugin
+	  applies the same choice from join.json.
+	→ NOTE: timing per phase is logged (Log.i, counts and milliseconds only), to measure on a real phone.
 */
 
 /** The connection went for good: the job runs again when there is a network, resuming. */
@@ -77,7 +90,22 @@ internal class Presync(
     private val freeBytes: Long?,
     /** Whether the run is to stop (the job was stopped): checked between files and inside a chunk. */
     private val cancelled: () -> Boolean,
+    /** What the person chose to keep on this phone: only `keep` comes down (`installKeeps`). */
+    private val keep: List<ModeSetting> = emptyList(),
+    /** The vault folder is the install's own (made, or empty when chosen): new files go in at their final names. */
+    private val direct: Boolean = false,
 ) {
+    /** Note ids a request asks for: `NOTE_IDS_BATCH`, `NOTE_IDS_OLD` once the server refused that many. */
+    private val noteSize = AtomicInteger(NOTE_IDS_BATCH)
+
+    /** Whether the server has the bundle route (false after a 404 or 400: chunks one request each). */
+    private val bundles = java.util.concurrent.atomic.AtomicBoolean(true)
+
+    /** Paths an intent line named that turned out to hold someone else's file: never deleted by the clean-up. */
+    private val notOurs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Milliseconds spent per kind of job, for the timing log. */
+    private val spent = java.util.concurrent.ConcurrentHashMap<String, AtomicLong>()
     /** The run's seed. */
     private lateinit var seed: SeedFile
 
@@ -96,20 +124,25 @@ internal class Presync(
 
     /**
      * @description Downloads what the phone keeps into the vault folder, writing the seed as it goes. Oxidian's
-     * data.json first (its lines decide what syncs), then notes on one worker and attachments on three, smallest first.
-     * @param files - the snapshot's files
+     * data.json first (its lines decide what syncs), then the jobs on `WORKERS` threads: note batches, bundles of small
+     * attachments (smallest first), large files.
+     * @param all - the snapshot's files (only what this phone keeps comes down)
      * @param header - the seed's header for this install
      * @param resumes - true when an earlier run of this install may have left a seed (same `made`)
      * @param progress - called about twice a second, and at the end
      * @throws InstallOffline, ApiError (a refusal: 401, 403, 409), or IOException/SecurityException (the storage)
      */
-    fun run(files: List<FileMeta>, header: SeedHeader, resumes: Boolean, progress: (FilesProgress) -> Unit): PresyncReport {
+    fun run(all: List<FileMeta>, header: SeedHeader, resumes: Boolean, progress: (FilesProgress) -> Unit): PresyncReport {
+        val started = System.currentTimeMillis()
+        // Only what this phone keeps (the person's choice); the rest is the plugin's, as join.json says.
+        val files = all.filter { installKeeps(it.path, keep) }
         index.load()
         tidyParts()
         seed = SeedFile(docs, index, header)
         val byId = files.filter { !it.deleted }.associateBy { it.fileId }
         val resume = startSeed(byId, header, resumes)
         earlier = resume.earlier
+        timing("listed and resumed", started, "${index.size} entries, ${resume.already.size} done before")
 
         // data.json first: the person's own exclusions and per-device lines.
         val base = PathContext()
@@ -133,7 +166,7 @@ internal class Presync(
             filesTotal = planned.files + if (data != null && data.fileId !in resume.already && !dataPlanned) 1 else 0,
             bytesTotal = planned.blobBytes + if (data != null && data.fileId !in resume.already && !dataPlanned) data.size else 0,
         )
-        val blobs = ConcurrentLinkedDeque<FileMeta>()
+        val blobs = mutableListOf<FileMeta>()
         for (file in planned.blobs + planned.ownCode) {
             when {
                 file.fileId in resume.already -> count(file)
@@ -144,12 +177,360 @@ internal class Presync(
         }
         val notes = planned.notes.filter { it.fileId !in resume.already }
         filesDone.addAndGet(planned.notes.size - notes.size)
+        noteMeta = notes.associateBy { it.fileId }
+
+        // The jobs: notes first (they are what Obsidian opens), then bundles smallest first, then large files.
+        // The plugin list is vetted alone (a YAOS list is never written: `tryBlob`).
+        val (alone, small) = blobs.partition { it.path.equals(PLUGIN_LIST, ignoreCase = true) }
+        val packed = bundleGroups(small)
+        jobs.clear()
+        noteBatches(notes.map { it.fileId }, noteSize.get()).forEach { jobs += Job.Notes(it) }
+        packed.groups.forEach { jobs += Job.Bundle(it) }
+        (alone + packed.single).forEach { jobs += Job.Single(it) }
 
         val report = { PresyncReport(total.copy(filesDone = filesDone.get(), bytesDone = bytesDone.get()), left.get(), notesOnly) }
-        drive(listOf({ notes(notes) }) + List(WORKERS) { { while (!stopping()) blob(blobs.pollFirst() ?: break) } }) { progress(report().progress) }
-        stopped.get()?.let { throw it }
-        if (cancelled()) throw InstallOffline()
+        val downloading = System.currentTimeMillis()
+        try {
+            drive(List(WORKERS) { { while (!stopping()) work(jobs.pollFirst() ?: break) } }) { progress(report().progress) }
+            stopped.get()?.let { throw it }
+            if (cancelled()) throw InstallOffline()
+            timing("downloaded", downloading, "${notes.size} notes, ${blobs.size} attachments, ${bytesDone.get()} bytes, " + spent.entries.joinToString { "${it.key} ${it.value.get()} ms" })
+            val cleaning = System.currentTimeMillis()
+            cleanUpIntents()
+            timing("cleaned up", cleaning, "")
+        } finally {
+            seed.close()
+        }
+        timing("presync", started, "${filesDone.get()} files")
         return report().also { progress(it.progress) }
+    }
+
+    /** @description Logs how long a phase took (counts and times only: never a path, an address or a code). */
+    private fun timing(phase: String, since: Long, what: String) {
+        Log.i(TAG, "[oxidian-companion] install timing: $phase in ${System.currentTimeMillis() - since} ms${if (what.isEmpty()) "" else " ($what)"}")
+    }
+
+    // ── Jobs ──
+
+    /** One piece of work a worker takes from the queue. */
+    private sealed class Job {
+        /** Notes' texts, one request. */
+        class Notes(val ids: List<String>) : Job()
+
+        /** Whole small attachments, one bundle request. */
+        class Bundle(val files: List<FileMeta>) : Job()
+
+        /** One file chunk by chunk, through a part file (large, or the plugin list). */
+        class Single(val file: FileMeta) : Job()
+    }
+
+    /** The jobs still to take: notes batches, bundles, single files. */
+    private val jobs = ConcurrentLinkedDeque<Job>()
+
+    /** The notes still to come, by file id. */
+    private var noteMeta: Map<String, FileMeta> = emptyMap()
+
+    /** @description Runs one job, adding its time to its kind's total. */
+    private fun work(job: Job) {
+        val start = System.currentTimeMillis()
+        val kind = when (job) {
+            is Job.Notes -> { notesJob(job.ids); "notes" }
+            is Job.Bundle -> { bundleJob(job.files); "bundles" }
+            is Job.Single -> { blob(job.file); "single files" }
+        }
+        spent.getOrPut(kind) { AtomicLong() }.addAndGet(System.currentTimeMillis() - start)
+    }
+
+    /** A fetch's end: the answer, a refusal that won't change (the files are the plugin's), or the run stopping. */
+    private sealed class Fetched<out T> {
+        class Got<T>(val value: T) : Fetched<T>()
+        class Refused(val error: ApiError) : Fetched<Nothing>()
+        object Stopped : Fetched<Nothing>()
+    }
+
+    /**
+     * @description Asks the server, trying again with a growing wait up to `TRIES` times. A refusal in
+     * `STOPPING_STATUSES`, or no connection all along, stops the whole run.
+     */
+    private fun <T> fetch(call: () -> T): Fetched<T> {
+        var failures = 0
+        while (true) {
+            if (stopping()) return Fetched.Stopped
+            val error = try {
+                return Fetched.Got(call())
+            } catch (e: ApiError) {
+                e
+            }
+            if (error.status in STOPPING_STATUSES) {
+                stop(error)
+                return Fetched.Stopped
+            }
+            if (!error.retryable) return Fetched.Refused(error)
+            failures++
+            if (failures >= TRIES) {
+                if (error.code == "offline") {
+                    stop(InstallOffline())
+                    return Fetched.Stopped
+                }
+                return Fetched.Refused(error)
+            }
+            pause(failures - 1)
+        }
+    }
+
+    /** @description One notes request and its batch written; an older server's "too many" splits it into 100s. */
+    private fun notesJob(ids: List<String>) {
+        val answer = when (val got = fetch { api.noteTexts(code(), ids) }) {
+            is Fetched.Got -> got.value
+            Fetched.Stopped -> return
+            is Fetched.Refused -> {
+                if (tooManyNotes(got.error.status, ids.size)) {
+                    // An older server: 100 at a time from now on.
+                    noteSize.set(NOTE_IDS_OLD)
+                    noteBatches(ids, NOTE_IDS_OLD).asReversed().forEach { jobs.addFirst(Job.Notes(it)) }
+                    return
+                }
+                ids.forEach { id -> noteMeta[id]?.let { tally(it, giveUp(it, "the server answered ${got.error.code}")) } }
+                return
+            }
+        }
+        // Asked again later (the answer's size cap), and the plugin's: over the per-note cap, or gone.
+        answer.later.filter(noteMeta::containsKey).takeIf { it.isNotEmpty() }?.let { jobs.addFirst(Job.Notes(it)) }
+        for (id in answer.large + answer.missing) noteMeta[id]?.let { tally(it, Outcome.GAVE_UP) }
+        val pending = answer.notes.mapNotNull { note ->
+            val meta = noteMeta[note.fileId] ?: return@mapNotNull null
+            Pending(meta, note.bytes, SeedLine(meta.fileId, meta.path, SeedKind.NOTE, note.version, sha256Hex(note.bytes), 0, 0), counts = false)
+        }
+        writeBatch(pending)
+    }
+
+    /**
+     * @description One bundle of whole small attachments: the chunks in one request (absent ones, and all of them
+     * from a server without the route, one request each), checked, then the files written as one batch.
+     */
+    private fun bundleJob(files: List<FileMeta>) {
+        val usable = files.filter { meta ->
+            val ok = chunksMatch(meta) && meta.chunks.all { isChunkHash(it.hash) }
+            if (!ok) tally(meta, giveUp(meta, "its chunk list doesn't add up to its size and hash"))
+            ok
+        }
+        if (usable.isEmpty()) return
+        val sizes = usable.flatMap { it.chunks }.associate { it.hash to it.size }
+        val chunks = HashMap<String, ByteArray>()
+        // Bundles while they work: the absent ones (past the server's 16 MiB, which answers every hash from the first
+        // that doesn't fit as absent) are asked for again until an answer brings none of them.
+        var remaining = bundleHashes(usable)
+        while (bundles.get() && remaining.isNotEmpty() && !stopping()) {
+            val frames = try {
+                api.bundle(code(), remaining)
+            } catch (e: ApiError) {
+                // Signed out, removed, or the code spent: single requests would be refused too; the run stops.
+                if (e.status in STOPPING_STATUSES) {
+                    stop(e)
+                    return
+                }
+                // RECOVER: ANY other failure (a stream cut off mid-answer, a 5xx, the connection): none of the answer's
+                // frames are used (`readFrames` throws before handing any over), and chunks come one request each
+                // for the rest of the run: the server's streamed path can't be tested locally, so it is never retried.
+                Log.w(TAG, "[oxidian-companion] a bundle failed (${e.code}); chunks one request each from now on")
+                bundles.set(false)
+                break
+            } catch (e: NoBundles) {
+                // RECOVER: an older server (404 or 400): every chunk one request each, from now on.
+                bundles.set(false)
+                break
+            }
+            val brought = frames.count { frame ->
+                val bytes = frame.bytes ?: return@count false
+                val ok = bytes.size.toLong() == sizes[frame.hash] && sha256Hex(bytes) == frame.hash
+                if (ok) chunks[frame.hash] = bytes
+                ok
+            }
+            if (brought == 0) break
+            remaining = remaining.filter { it !in chunks }
+        }
+        // Absent from every bundle (unreadable, or a bundle that brought none), or no bundles: one request each.
+        val failed = HashMap<String, String>()
+        for ((hash, size) in sizes) {
+            if (hash in chunks || stopping()) continue
+            when (val got = fetch { java.io.ByteArrayOutputStream().also { api.chunk(code(), hash, size, it) }.toByteArray() }) {
+                is Fetched.Got -> if (got.value.size.toLong() == size && sha256Hex(got.value) == hash) chunks[hash] = got.value else failed[hash] = "server-error"
+                is Fetched.Refused -> failed[hash] = got.error.code
+                Fetched.Stopped -> return
+            }
+        }
+        val pending = usable.mapNotNull { meta ->
+            val missing = meta.chunks.firstOrNull { it.hash !in chunks }
+            if (missing != null) {
+                tally(meta, giveUp(meta, "the server answered ${failed[missing.hash] ?: "nothing"}"))
+                return@mapNotNull null
+            }
+            val bytes = java.io.ByteArrayOutputStream(meta.size.toInt()).apply { meta.chunks.forEach { write(chunks.getValue(it.hash)) } }.toByteArray()
+            Pending(meta, bytes, SeedLine(meta.fileId, meta.path, SeedKind.BLOB, meta.version, meta.hash, 0, 0), counts = true)
+        }
+        writeBatch(pending)
+    }
+
+    /** A downloaded file to write: its bytes and its seed line (size and time still to read from the storage). */
+    private class Pending(
+        val meta: FileMeta,
+        val bytes: ByteArray,
+        val line: SeedLine,
+        /** Its bytes count towards the progress (attachments; notes count as files only). */
+        val counts: Boolean,
+    )
+
+    /** A file written in a batch: where, and whether at its final name (`direct`) or as a part file. */
+    private class Written(val pending: Pending, val id: String, val folder: String, val name: String, val atFinal: Boolean)
+
+    /**
+     * @description Writes a batch: each file at its final name (an empty spot in the install's own folder, after an
+     * intent line) or as a part file; then ONE listing of each folder written into, for every line's size and time;
+     * then the seed lines in one append; then the parts' renames.
+     */
+    private fun writeBatch(batch: List<Pending>) {
+        if (batch.isEmpty() || stopping()) return
+        // Each file's SHA-256, outside the lock the writers share (only those at final names need it).
+        val sums = if (direct) batch.associateWith { sha256Hex(it.bytes) } else emptyMap()
+        // Where each goes: looked at under the lock, with the intent line for those at their final names.
+        val plans = synchronized(lock) {
+            val placed = batch.mapNotNull { p ->
+                when (spot(p.meta.path)) {
+                    null -> {
+                        tally(p.meta, Outcome.LEFT)
+                        null
+                    }
+                    Spot.EMPTY -> p to direct
+                    Spot.OURS -> p to false
+                }
+            }
+            // What each is to be, and when: the clean-up deletes only a file the storage shows is this write.
+            val at = System.currentTimeMillis()
+            seed.intend(placed.filter { it.second }.map { (p, _) -> Begun(p.meta.path, p.bytes.size.toLong(), sums[p] ?: sha256Hex(p.bytes), at) })
+            placed
+        }
+
+        val written = mutableListOf<Written>()
+        for ((p, atFinal) in plans) {
+            if (stopping()) break
+            val name = p.meta.path.substringAfterLast('/') + if (atFinal) "" else PART
+            try {
+                val folder = index.folderFor(p.meta.path)
+                val id = android.provider.DocumentsContract.getDocumentId(docs.createFile(folder, name))
+                docs.write(id).use { it.write(p.bytes) }
+                written += Written(p, id, folder, name, atFinal)
+            } catch (e: IOException) {
+                tally(p.meta, giveUp(p.meta, e.javaClass.simpleName))
+            }
+        }
+
+        // Every file's name, size and time as the storage keeps them: one listing of a folder, or a query per file in a
+        // large one (listing 10,000 rows for every batch of 32 grows with the square of the folder).
+        val listed = HashMap<String, DocumentTree.Child>()
+        for ((folder, files) in written.groupBy { it.folder }) {
+            if (listsFolder(files.size, index.filesIn(files.first().pending.meta.path.substringBeforeLast('/', "")))) {
+                docs.children(folder).forEach { listed[it.id] = it }
+            } else {
+                for (w in files) docs.stat(w.id)?.let { listed[w.id] = it.copy(id = w.id) }
+            }
+        }
+        val ready = mutableListOf<Pair<Written, SeedLine>>()
+        for (w in written) {
+            val child = listed[w.id]
+            when {
+                // The storage named it otherwise ("x (1)"): something took the name meanwhile, which stays.
+                child == null || child.name != w.name -> {
+                    removePart(w.id)
+                    if (w.atFinal) notOurs += w.pending.meta.path.lowercase()
+                    tally(w.pending.meta, Outcome.LEFT)
+                }
+                child.size != w.pending.bytes.size.toLong() -> {
+                    removePart(w.id)
+                    tally(w.pending.meta, giveUp(w.pending.meta, "the storage kept another size"))
+                }
+                else -> ready += w to w.pending.line.copy(size = child.size, mtime = child.modified)
+            }
+        }
+
+        synchronized(lock) {
+            // The lines in one append; then each part is renamed in (a line whose rename fails is taken back).
+            val replaced = seed.putAll(ready.map { it.second })
+            for ((w, line) in ready) {
+                val outcome = if (w.atFinal) {
+                    index.put(w.pending.meta.path, VaultIndex.Entry(w.id, w.name, false, line.size, line.mtime))
+                    Outcome.HERE
+                } else {
+                    renameIn(w.id, w.pending.meta.path, line, replaced[line].orEmpty())
+                }
+                if (outcome == Outcome.HERE && w.pending.counts) bytesDone.addAndGet(line.size)
+                tally(w.pending.meta, outcome)
+            }
+        }
+    }
+
+    /**
+     * @description Renames a written part into place over an empty spot or the app's own copy, its line already in the
+     * seed (taken back when the rename doesn't happen). Under `lock`.
+     */
+    private fun renameIn(part: String, path: String, line: SeedLine, replaced: List<SeedLine>): Outcome {
+        val spot = spot(path)
+        if (spot == null) {
+            seed.takeBack(line, replaced)
+            removePart(part)
+            return Outcome.LEFT
+        }
+        val name = path.substringAfterLast('/')
+        return try {
+            if (spot == Spot.OURS) index[path]?.let { docs.delete(it.id) }
+            val (id, stored) = docs.rename(part, name)
+            if (stored != name) {
+                docs.delete(id)
+                seed.takeBack(line, replaced)
+                return Outcome.LEFT
+            }
+            index.put(path, VaultIndex.Entry(id, stored, false, line.size, line.mtime))
+            Outcome.HERE
+        } catch (e: IOException) {
+            seed.takeBack(line, replaced)
+            removePart(part)
+            Outcome.GAVE_UP
+        } catch (e: IllegalStateException) {
+            // The storage provider throws this for a rename it refuses.
+            seed.takeBack(line, replaced)
+            removePart(part)
+            Outcome.GAVE_UP
+        }
+    }
+
+    /**
+     * @description Before the run ends (and join.json is written): a file begun at its final name that no seed line
+     * proves is deleted when the storage shows it is the app's own write (`removesBegun`), then the intent lines go.
+     * A file the app can't prove it wrote stays.
+     */
+    private fun cleanUpIntents() {
+        val begun = seed.book.begun
+        if (begun.isEmpty()) return
+        val unproven = unprovenBegun(begun, seed.book.lines) { line ->
+            index[line.path]?.let { it.size == line.size && it.modified == line.mtime } == true
+        }
+        var deleted = 0
+        for (b in unproven) if (removeIfOurs(b)) deleted++
+        seed.clearIntents()
+        if (deleted > 0) Log.w(TAG, "[oxidian-companion] removed $deleted files the install began and couldn't vouch for")
+    }
+
+    /**
+     * @description Deletes the file at a begun path when it is provably the app's own write (`removesBegun`), stat'd
+     * afresh. Only in the install's own folder (`direct`).
+     * @returns whether it was deleted
+     */
+    private fun removeIfOurs(begun: Begun): Boolean {
+        val listed = index[begun.path] ?: return false
+        val now = if (direct) docs.stat(listed.id)?.let { OnDisk(it.size, it.modified, it.isFolder) } else null
+        if (!deletesBegun(direct, begun.path.lowercase() in notOurs, now, begun) { readHash(listed.id) }) return false
+        docs.delete(listed.id)
+        index.remove(begun.path)
+        return true
     }
 
     /** @description Whether the run is stopping: a fatal stop, or the job was stopped. */
@@ -229,7 +610,23 @@ internal class Presync(
                 if (byId.containsKey(line.fileId)) already += line.fileId
             }
         }
+        // An earlier run that stopped mid-batch: what it began at final names, its seed doesn't prove and the storage
+        // shows is its own write goes. One that can't go now keeps its intent line, so a later run tries again.
+        val again = mutableListOf<Begun>()
+        if (direct && earlierSeed != null) {
+            for (b in unprovenBegun(earlierSeed.intents, kept, ::proves)) {
+                try {
+                    removeIfOurs(b)
+                } catch (e: Exception) {
+                    // REPORT: it stays, without a line, until a later run removes it (the plugin meets it as a stranger meanwhile).
+                    Log.e(TAG, "[oxidian-companion] couldn't remove a file an earlier install began", e)
+                    again += b
+                }
+            }
+        }
         seed.start(kept)
+        // One line per batch time, as written: a line's files share its `at`.
+        intentLines(again).forEach(seed::intend)
         return resume.copy(already = already, kept = kept)
     }
 
@@ -413,59 +810,6 @@ internal class Presync(
         }
     }
 
-    /** @description The notes worker: batches of up to 100 ids, one request at a time. */
-    private fun notes(notes: List<FileMeta>) {
-        val byId = notes.associateBy { it.fileId }
-        val queue = ArrayDeque(notes.map { it.fileId })
-        var failures = 0
-        while (queue.isNotEmpty() && !stopping()) {
-            val ids = List(minOf(NOTE_IDS_MAX, queue.size)) { queue.removeFirst() }
-            val answer = try {
-                api.noteTexts(code(), ids)
-            } catch (e: ApiError) {
-                if (e.status in STOPPING_STATUSES) {
-                    stop(e)
-                    return
-                }
-                if (!e.retryable) {
-                    ids.forEach { tally(byId.getValue(it), giveUp(byId.getValue(it), "the server answered ${e.code}")) }
-                    continue
-                }
-                failures++
-                if (failures >= TRIES) {
-                    if (e.code == "offline") stop(InstallOffline()) else ids.forEach { tally(byId.getValue(it), giveUp(byId.getValue(it), "the server answered ${e.code}")) }
-                    if (e.code == "offline") return
-                    failures = 0
-                    continue
-                }
-                ids.asReversed().forEach(queue::addFirst)
-                pause(failures - 1)
-                continue
-            }
-            failures = 0
-            answer.later.asReversed().filter(byId::containsKey).forEach(queue::addFirst)
-            // Over the route's per-note cap, or gone: the plugin's.
-            for (id in answer.large + answer.missing) byId[id]?.let { tally(it, Outcome.GAVE_UP) }
-            for (note in answer.notes) {
-                val meta = byId[note.fileId] ?: continue
-                tally(meta, writeNote(meta, note))
-                if (stopping()) return
-            }
-        }
-    }
-
-    /** @description Writes one note's bytes through a part file, with its seed line. */
-    private fun writeNote(meta: FileMeta, note: NoteText): Outcome {
-        val part = try {
-            index.createPart(meta.path).also { id -> docs.write(id).use { it.write(note.bytes) } }
-        } catch (e: IOException) {
-            return giveUp(meta, e.javaClass.simpleName)
-        }
-        val outcome = finish(part, meta.path, SeedLine(meta.fileId, meta.path, SeedKind.NOTE, note.version, sha256Hex(note.bytes), 0, 0), note.bytes.size.toLong())
-        if (outcome != Outcome.HERE) removePart(part)
-        return outcome
-    }
-
     /** @description Removes a part file that won't be renamed in. */
     private fun removePart(id: String) {
         try {
@@ -594,8 +938,8 @@ internal class Presync(
         /** Refusals that stop the whole run: signed out (401), removed or not allowed (403), the code spent (409). */
         private val STOPPING_STATUSES = setOf(401, 403, 409)
 
-        /** Attachment workers. */
-        private const val WORKERS = 3
+        /** Workers taking jobs (notes batches, bundles, large files): one fetches while others write. */
+        private const val WORKERS = 4
 
         /** Room kept free beyond what the download needs. */
         const val SPARE_BYTES = 256L shl 20

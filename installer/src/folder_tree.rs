@@ -3,41 +3,46 @@
          The folders, as a tree
     ──────────────────────────────
     What the folder question shows and remembers: the vault's folders at every depth (from the server's
-    `/folders?nested=1`), which are open, which row is selected, and what this device keeps of each. Pure,
-    so every rule is tested here; the window (window.rs) draws it and turns clicks and keys into calls.
+    `/folders?nested=1`), and its files under them when the server listed every one (`&files=1`), which are open,
+    which row is selected, and what this device keeps of each. Pure, so every rule is tested here; the window
+    (window.rs) draws it and turns clicks and keys into calls.
 
     → KEY: it behaves as the plugin's Sharing view does (plugin/src/features/sync/sharing): the nearest
-      choice wins (`settingFor`), a folder with no choice of its own follows its parent, and choosing what a
-      folder would follow anyway drops its own choice (`withMode`), so only real exceptions are written.
+      choice wins (`settingFor`), a folder or file with no choice of its own follows its folder, and choosing what
+      it would follow anyway drops its own choice (`withMode`), so only real exceptions are written.
     → KEY: only the person's own choices reach join.json (`choices`), parents before children: an untouched
-      folder is kept, which is the plugin's default, and a subfolder's choice under its parent's is kept.
+      folder is kept, which is the plugin's default, and a subfolder's or file's choice under its folder's is kept.
     → NOTE: a folder whose parent isn't in the list is left out (the server always keeps parents, so only a
-      broken list has one); leaving it out keeps it, the safe default.
+      broken list has one); leaving it out keeps it, the safe default. A file whose folder isn't listed (one the
+      server's folder cap cut, `more`) is left out too: it follows the nearest folder that is.
 */
 
-use crate::join_choices::{Folder, FolderChoice, Mode};
+use crate::join_choices::{Folder, FolderChoice, Mode, VaultFile};
 
-/** One folder of the tree. */
+/** One row of the tree: a folder, or a file in one. */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     /** Its path inside the vault, '/'-separated, exactly as the server sent it: what join.json names. */
     pub path: String,
     /** Its own name (the path's last part), as the server sent it; made safe where it is shown. */
     pub name: String,
-    /** Files in it at any depth that this person would get, and their size (notes not counted). */
+    /** A folder: files in it at any depth that this person would get. A file: 1. */
     pub files: u64,
+    /** Their size (notes not counted: the server knows none). */
     pub bytes: u64,
-    /** 0 for a top-level folder. */
+    /** 0 at the vault's top level. */
     pub depth: usize,
     pub parent: Option<usize>,
     /** One past its last descendant: the nodes are in display order, so a folder's subtree is `index + 1..end`. */
     pub end: usize,
     /** Subfolders of it were left out of the server's list; they follow its choice like any subfolder. */
     pub more: bool,
+    /** A file, not a folder: it holds nothing. */
+    pub file: bool,
 }
 
 impl Node {
-    /** @description Whether it holds folders of its own (only then does it get an expander). */
+    /** @description Whether it holds folders or files of its own (only then does it get an expander). */
     pub fn has_children(&self, index: usize) -> bool {
         self.end > index + 1
     }
@@ -46,11 +51,11 @@ impl Node {
 /** The tree with what the person has done to it so far. */
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FolderTree {
-    /** Every folder in display order: each parent right before its subtree, siblings in the server's order. */
+    /** Every row in display order: each folder right before its subtree, its subfolders before its files, siblings in the server's order. */
     nodes: Vec<Node>,
-    /** The person's own choice per node (None: it follows its parent, else is kept). */
+    /** The person's own choice per node (None: it follows its folder, else is kept). */
     own: Vec<Option<Mode>>,
-    /** Whether each node's subfolders are shown. */
+    /** Whether each node's contents are shown. */
     open: Vec<bool>,
     /** The selected node. */
     pub selected: usize,
@@ -75,8 +80,8 @@ pub enum Key {
 }
 
 /**
- * @description Whether setup offers `path` as a folder to choose for: '/'-separated parts, none empty, hidden
- *   (starting with '.') or holding a '\', at most 1024 UTF-16 units. Stricter than the plugin, whose
+ * @description Whether setup offers `path` as a folder or file to choose for: '/'-separated parts, none empty,
+ *   hidden (starting with '.') or holding a '\', at most 1024 UTF-16 units. Stricter than the plugin, whose
  *   `folderChoice` (`VaultPathSchema`) refuses only a hidden first part, empty, '.' and '..' parts and longer
  *   paths: the server hides hidden folders at any depth, and a `\` would be a second level on Windows.
  */
@@ -84,36 +89,58 @@ pub fn usable_path(path: &str) -> bool {
     path.encode_utf16().count() <= 1024 && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains('\\'))
 }
 
+/** One folder or file on its way into the tree. */
+struct Entry<'a> {
+    path: &'a str,
+    files: u64,
+    bytes: u64,
+    more: bool,
+    file: bool,
+}
+
 impl FolderTree {
-    /**
-     * @description The tree of `folders`, all closed, the first one selected, nothing chosen. Unusable paths,
-     *   repeats (in any letter case, as the plugin matches paths) and folders whose parent isn't listed are
-     *   left out; siblings keep the order they came in.
-     */
+    /** @description `with_files` with no files: a tree of folders only (as an older server's answer makes). */
+    #[cfg(any(test, feature = "screenshots"))]
     pub fn new(folders: &[Folder]) -> FolderTree {
+        FolderTree::with_files(folders, &[])
+    }
+
+    /**
+     * @description The tree of `folders`, with `files` under their folders (after the subfolders), all closed, the
+     *   first row selected, nothing chosen. Unusable paths, repeats (in any letter case, as the plugin matches
+     *   paths; a folder wins over a file of the same name) and entries whose folder isn't listed are left out;
+     *   siblings keep the order they came in.
+     */
+    pub fn with_files(folders: &[Folder], files: &[VaultFile]) -> FolderTree {
         let key = |path: &str| path.to_lowercase();
         let parent_of = |path: &str| path.rsplit_once('/').map(|(parent, _)| parent.to_string());
 
-        // Parents first (by depth, stably), so a folder is taken only once its parent has been.
-        let mut by_depth: Vec<(usize, &Folder)> = folders.iter().enumerate().filter(|(_, f)| usable_path(&f.path)).collect();
-        by_depth.sort_by_key(|(_, f)| f.path.matches('/').count());
+        let entries: Vec<Entry> = folders
+            .iter()
+            .map(|f| Entry { path: &f.path, files: f.files, bytes: f.bytes, more: f.more, file: false })
+            .chain(files.iter().map(|f| Entry { path: &f.path, files: 1, bytes: f.size, more: false, file: true }))
+            .collect();
+        // Folders first, parents before children (by depth, stably), so an entry is taken only once its folder has
+        // been; files after every folder, since none is a parent.
+        let mut by_depth: Vec<(usize, &Entry)> = entries.iter().enumerate().filter(|(_, e)| usable_path(e.path)).collect();
+        by_depth.sort_by_key(|(_, e)| (e.file, e.path.matches('/').count()));
         let mut taken = std::collections::HashSet::new();
-        let mut kept: Vec<(usize, &Folder)> = Vec::new();
-        for (order, folder) in by_depth {
-            let parent_known = parent_of(&folder.path).is_none_or(|parent| taken.contains(&key(&parent)));
-            if parent_known && taken.insert(key(&folder.path)) {
-                kept.push((order, folder));
+        let mut kept: Vec<(usize, &Entry)> = Vec::new();
+        for (order, entry) in by_depth {
+            let parent_known = parent_of(entry.path).is_none_or(|parent| taken.contains(&key(&parent)));
+            if parent_known && taken.insert(key(entry.path)) {
+                kept.push((order, entry));
             }
         }
-        // Back to the order they came in, which is the siblings' order.
+        // Back to the order they came in, which is the siblings' order (and puts every file after the folders).
         kept.sort_by_key(|(order, _)| *order);
-        let kept: Vec<&Folder> = kept.into_iter().map(|(_, folder)| folder).collect();
-        let at: std::collections::HashMap<String, usize> = kept.iter().enumerate().map(|(i, f)| (key(&f.path), i)).collect();
+        let kept: Vec<&Entry> = kept.into_iter().map(|(_, entry)| entry).collect();
+        let at: std::collections::HashMap<String, usize> = kept.iter().enumerate().filter(|(_, e)| !e.file).map(|(i, e)| (key(e.path), i)).collect();
 
         let mut children: Vec<Vec<usize>> = vec![Vec::new(); kept.len()];
         let mut roots = Vec::new();
-        for (index, folder) in kept.iter().enumerate() {
-            match parent_of(&folder.path) {
+        for (index, entry) in kept.iter().enumerate() {
+            match parent_of(entry.path) {
                 Some(parent) => children[at[&key(&parent)]].push(index),
                 None => roots.push(index),
             }
@@ -123,10 +150,10 @@ impl FolderTree {
         // Depth first: (kept index, depth, parent's display index), each folder's children pushed in reverse.
         let mut stack: Vec<(usize, usize, Option<usize>)> = roots.iter().rev().map(|&root| (root, 0, None)).collect();
         while let Some((index, depth, parent)) = stack.pop() {
-            let folder = kept[index];
+            let entry = kept[index];
             let at = nodes.len();
-            let name = folder.path.rsplit('/').next().unwrap_or(&folder.path).to_string();
-            nodes.push(Node { path: folder.path.clone(), name, files: folder.files, bytes: folder.bytes, depth, parent, end: 0, more: folder.more });
+            let name = entry.path.rsplit('/').next().unwrap_or(entry.path).to_string();
+            nodes.push(Node { path: entry.path.to_string(), name, files: entry.files, bytes: entry.bytes, depth, parent, end: 0, more: entry.more, file: entry.file });
             stack.extend(children[index].iter().rev().map(|&child| (child, depth + 1, Some(at))));
         }
         // A subtree ends where the next node at its depth or shallower starts.
@@ -143,7 +170,7 @@ impl FolderTree {
         FolderTree { nodes, own: vec![None; count], open: vec![false; count], selected: 0, scroll: 0 }
     }
 
-    /** @description How many folders the tree holds, at every depth. */
+    /** @description How many rows the tree holds, folders and files, at every depth. */
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -282,10 +309,12 @@ impl FolderTree {
      * @description What a screen reader says for `index`: its name and where it is, what this device keeps of it
      *   and why, and whether its subfolders are shown.
      * @example "2024 in Notes: Don't keep on this device, follows Notes. Has subfolders, closed."
+     * @example "File plan.md in Notes: On demand on this device."
      */
     pub fn describe(&self, index: usize) -> String {
         let node = &self.nodes[index];
         let name = crate::join_server::label(&node.name, "?");
+        let name = if node.file { format!("File {name}") } else { name };
         let place = match node.parent {
             Some(parent) => format!("{name} in {}", crate::join_server::label(&self.nodes[parent].path, "?")),
             None => name,
@@ -294,10 +323,12 @@ impl FolderTree {
             Some(source) if source != index => format!(", follows {}", crate::join_server::label(&self.nodes[source].path, "?")),
             _ => String::new(),
         };
+        // A folder's subfolders come before its files, so its first child says whether it has any.
+        let holds = if self.nodes.get(index + 1).is_some_and(|child| !child.file) { "subfolders" } else { "files" };
         let below = match (node.has_children(index), self.open[index]) {
-            (false, _) => "",
-            (true, true) => " Has subfolders, open.",
-            (true, false) => " Has subfolders, closed.",
+            (false, _) => String::new(),
+            (true, true) => format!(" Has {holds}, open."),
+            (true, false) => format!(" Has {holds}, closed."),
         };
         let unlisted = if node.more { " More folders inside follow it." } else { "" };
         format!("{place}: {}{why}.{below}{unlisted}", self.mode(index).title())
@@ -334,6 +365,68 @@ mod tests {
         // Any order in, the same tree out; siblings keep the order they came in.
         let shuffled = FolderTree::new(&["Notes/2024/Jan", "Photos/Trips", "Notes", "Notes/2024", "Archive", "Notes/2023", "Photos"].map(folder));
         assert_eq!(paths(&shuffled, &(0..shuffled.len()).collect::<Vec<_>>()), ["Notes", "Notes/2024", "Notes/2024/Jan", "Notes/2023", "Archive", "Photos", "Photos/Trips"]);
+    }
+
+    fn file(path: &str, size: u64) -> VaultFile {
+        VaultFile { path: path.into(), size }
+    }
+
+    #[test]
+    fn files_sit_under_their_folders_after_the_subfolders_and_follow_them() {
+        let files = [
+            file("Notes/2024/Jan/plan.md", 0),
+            file("Notes/a.md", 0),
+            file("top.md", 0),
+            file("Photos/Trips/beach.jpg", 3_000),
+            file("Gone/x.md", 0),
+            file("Notes/.hidden.md", 0),
+            file("archive", 5),
+            file("notes/A.md", 0),
+        ];
+        let mut tree = FolderTree::with_files(&["Notes", "Notes/2024", "Notes/2024/Jan", "Notes/2023", "Archive", "Photos", "Photos/Trips"].map(folder), &files);
+        assert_eq!(
+            paths(&tree, &(0..tree.len()).collect::<Vec<_>>()),
+            ["Notes", "Notes/2024", "Notes/2024/Jan", "Notes/2024/Jan/plan.md", "Notes/2023", "Notes/a.md", "Archive", "Photos", "Photos/Trips", "Photos/Trips/beach.jpg", "top.md"],
+            "subfolders before files; an unlisted folder's file, a hidden one, a folder's namesake and a case repeat left out"
+        );
+        let at = |tree: &FolderTree, path: &str| (0..tree.len()).find(|&i| tree.node(i).path == path).unwrap();
+        let (plan, a, beach, top) = (at(&tree, "Notes/2024/Jan/plan.md"), at(&tree, "Notes/a.md"), at(&tree, "Photos/Trips/beach.jpg"), at(&tree, "top.md"));
+        assert!(tree.node(plan).file && !tree.node(plan).has_children(plan) && !tree.node(0).file);
+        assert_eq!((tree.node(beach).bytes, tree.node(beach).depth, tree.node(top).depth), (3_000, 2, 0));
+        assert_eq!(paths(&tree, &tree.rows()), ["Notes", "Archive", "Photos", "top.md"], "everything starts closed; a top-level file is a row of its own");
+
+        // Modes: a file follows its nearest folder, its own choice wins, and repeating its folder's writes nothing.
+        tree.choose(0, Mode::Skip);
+        assert_eq!((tree.mode(a), tree.source(a)), (Mode::Skip, Some(0)));
+        tree.choose(a, Mode::Skip);
+        assert_eq!(tree.own(a), None, "the same as Notes: no exception");
+        tree.choose(plan, Mode::Keep);
+        tree.choose(beach, Mode::Demand);
+        tree.choose(top, Mode::Skip);
+        let written: Vec<(String, Mode)> = tree.choices().into_iter().map(|c| (c.path, c.mode)).collect();
+        assert_eq!(
+            written,
+            [("Notes".into(), Mode::Skip), ("Notes/2024/Jan/plan.md".into(), Mode::Keep), ("Photos/Trips/beach.jpg".into(), Mode::Demand), ("top.md".into(), Mode::Skip)],
+            "files' choices in display order, after their folders'"
+        );
+        assert!(tree.any_on_demand(), "a file on demand asks for the quiet period");
+
+        // A folder holding only files opens onto them, and a screen reader hears which is which.
+        let jan = at(&tree, "Notes/2024/Jan");
+        assert_eq!(tree.describe(jan), "Jan in Notes/2024: Don't keep on this device, follows Notes. Has files, closed.");
+        assert_eq!(tree.describe(plan), "File plan.md in Notes/2024/Jan: Keep on this device.");
+        assert_eq!(tree.describe(a), "File a.md in Notes: Don't keep on this device, follows Notes.");
+        assert_eq!(tree.describe(0), "Notes: Don't keep on this device. Has subfolders, closed.");
+    }
+
+    #[test]
+    fn the_keys_walk_into_files_as_into_subfolders() {
+        let mut tree = FolderTree::with_files(&[folder("Notes")], &[file("Notes/a.md", 0), file("Notes/b.md", 0), file("z.md", 0)]);
+        assert!(tree.key(Key::Right, 5) && tree.is_open(0), "a folder of files opens");
+        assert!(tree.key(Key::Right, 5) && tree.selected == 1, "and Right goes to its first file");
+        assert!(!tree.key(Key::Right, 5), "a file opens onto nothing");
+        assert!(tree.key(Key::End, 5) && tree.selected == 3);
+        assert!(tree.key(Key::Up, 5) && tree.key(Key::Left, 5) && tree.selected == 0, "Left from a file goes to its folder");
     }
 
     #[test]

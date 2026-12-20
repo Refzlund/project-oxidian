@@ -11,7 +11,7 @@
 	import Row from '#lib/components/Row.svelte'
 	import TopBar from '#lib/components/TopBar.svelte'
 	import InstallChecklist from '#lib/vault/install/InstallChecklist.svelte'
-	import { confirmButtons, confirmSentence, guideSteps, leftNotes, phaseTitle, typedPath, waitingLine } from '#lib/vault/install/install-text.ts'
+	import { confirmButtons, confirmSentence, guideSteps, keepSummary, leftNotes, phaseTitle, typedPath, waitingLine } from '#lib/vault/install/install-text.ts'
 	import { install } from '#lib/vault/install/install.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
 
@@ -45,6 +45,11 @@
 		await install.install(mobileData)
 	}
 
+	/** "Choose what to keep": its screen, once the vault's file list could be read. */
+	async function chooseKeep() {
+		if (await install.openChoices()) await goto('/vault/install/keep')
+	}
+
 	/** "Try again" after a failure: checked again, on the network chosen before. */
 	function retry() {
 		if (s) void install.install(s.network === 'mobile')
@@ -71,6 +76,9 @@
 				{#if s.nameWarning}<p class="small" role="note">{s.nameWarning}</p>{/if}
 			{:else}
 				<Field label="Folder name" bind:value={name} error={install.nameError} onchange={() => void install.rename(name)} autocomplete="off" disabled={install.busy} />
+			{/if}
+			{#if !s.olderServer}
+				<Row icon="list" label="What to keep on this phone" detail={keepSummary(s.keep)} onclick={() => void chooseKeep()} />
 			{/if}
 			<p>{confirmSentence(s.size, s.olderServer)}</p>
 			{#if install.block === 'no-lock'}

@@ -22,6 +22,7 @@ import {
 	joinTarget,
 	type JoinFolders,
 	type JoinNestedFolders,
+	type JoinFilesListing,
 	type JoinInfo,
 	LIMITS,
 	MissingRequest,
@@ -37,6 +38,7 @@ import {
 	NoteTextsRequest,
 	ReminderStatusRequest,
 	SessionRequest,
+	ChunkBundleRequest,
 	StepUpKeyRequest,
 	SetupRequest,
 	sessionChallenge,
@@ -53,6 +55,7 @@ import type { CommitOp } from '@oxidian/protocol';
 import type { RpcMethod, RpcReply } from '../core/rpc';
 import { issueToken, verifyToken } from './tokens';
 import { stepUpPassed, stepUpPublicKey } from './step-up';
+import { bundlePlan, bundleResponse, type BlobBody } from './bundle';
 import { setupPage, timingSafeEqual, type ServerSetup } from './claim';
 import { SERVER_VERSION } from '../version';
 import { attachment, deviceFamily, joinPage, readyVault } from './join';
@@ -67,6 +70,8 @@ export interface VaultStub {
 export interface Blobs {
 	put(key: string, bytes: Uint8Array): Promise<void>;
 	get(key: string): Promise<ReadableStream<Uint8Array> | Uint8Array | null>;
+	/** A chunk's bytes with their stored length, for a chunk bundle to pipe (bundle.ts): R2's body is never read whole. */
+	body(key: string): Promise<BlobBody | null>;
 }
 
 /** What the router needs from the platform: Cloudflare (Worker + Durable Object + R2) or the local Bun server. */
@@ -422,12 +427,21 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		await call('setStepUpKey', p, publicKey);
 		return json({ ok: true });
 	}
+	// Many chunks in one answer (bundle.ts), for a full device: what `GET chunks/<hash>` reads one at a time.
+	if (method === 'POST' && rest === 'chunks/bundle') {
+		const req = await body<ChunkBundleRequest>(ChunkBundleRequest);
+		return chunkBundle(platform, vaultId, req.hashes, (await call('bundleChunks', p, req.hashes)) as (number | null)[]);
+	}
 	// What the ordinary snapshot, note texts and chunk routes answer, for a phone holding an unused device code of its
 	// own person's: it downloads the vault the code is for before that vault's Obsidian joins (phone-links.ts).
-	const presync = /^presync\/([A-Za-z0-9_-]{1,64})\/(snapshot|notes\/texts|chunks\/([0-9a-f]{64}))$/.exec(rest);
+	const presync = /^presync\/([A-Za-z0-9_-]{1,64})\/(snapshot|notes\/texts|chunks\/bundle|chunks\/([0-9a-f]{64}))$/.exec(rest);
 	if (presync) {
 		const [, code, what, hash] = presync;
 		if (method === 'GET' && what === 'snapshot') return json(await call('presyncSnapshot', p, code));
+		if (method === 'POST' && what === 'chunks/bundle') {
+			const req = await body<ChunkBundleRequest>(ChunkBundleRequest);
+			return chunkBundle(platform, vaultId, req.hashes, (await call('presyncBundleChunks', p, code, req.hashes)) as (number | null)[]);
+		}
 		if (method === 'POST' && what === 'notes/texts') {
 			const req = await body<NoteTextsRequest>(NoteTextsRequest);
 			return json(await call('presyncNoteTexts', p, code, req.ids));
@@ -468,6 +482,16 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json({ ok: true });
 	}
 	return fail('not-found');
+}
+
+/**
+ * @description A chunk bundle's answer (bundle.ts): what the vault offered, cut to `LIMITS.chunkBundleBytes`, piped
+ *   from the store.
+ * @param sizes - the vault's answer for the request's hashes (`bundleChunks` / `presyncBundleChunks`)
+ */
+function chunkBundle(platform: Platform, vaultId: string, hashes: string[], sizes: (number | null)[]): Response {
+	const plan = bundlePlan(sizes, LIMITS.chunkBundleBytes);
+	return bundleResponse((hash) => platform.blobs.body(`${vaultId}/${hash}`), hashes, plan);
 }
 
 /** Chunks pass through the Worker, which checks the hash before the vault records the chunk. */
@@ -605,10 +629,13 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		if (!version || olderVersion(version, JOIN_CHOICES_PLUGIN)) return fail('plugin-too-old');
 		// Opt-in: setup programs already out read each entry's `name` as a top-level folder, so the tree would show
 		// them `Notes/Deep` as a top-level `Deep`.
-		const nested = new URL(request.url).searchParams.get('nested') === '1';
-		const reply = await vault!.call('joinFolders', [code, nested]);
+		const params = new URL(request.url).searchParams;
+		const nested = params.get('nested') === '1';
+		// Opt-in too (`JoinFilesListing`): only a setup program that offers a mode per file asks for the files.
+		const withFiles = params.get('files') === '1';
+		const reply = await vault!.call('joinFolders', [code, nested, withFiles]);
 		if (!reply.ok && reply.code === 'forbidden') return fail('forbidden');
-		const folders = reply.ok ? (reply.value as JoinFolders | JoinNestedFolders | null) : null;
+		const folders = reply.ok ? (reply.value as (JoinFolders | JoinNestedFolders) & JoinFilesListing | null) : null;
 		if (!folders) return fail('invite-used');
 		// Folder names are the vault's: never kept by a cache between the setup program and the server.
 		const answer = json(folders);

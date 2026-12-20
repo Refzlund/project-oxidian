@@ -31,7 +31,7 @@ import { supporterLook } from './settings/about-taps'
 import { CALENDARS_NOTE } from '@oxidian/calendar'
 
 const EMPTY: Snapshot = { events: [], calendars: null, calendarsFileId: null, notes: {}, updated: null }
-const DEFAULT_PREFS: Prefs = { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1, calendar: 'auto' }
+const DEFAULT_PREFS: Prefs = { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1, calendar: 'auto', updateCheck: true, updateAsk: true }
 const POLL_MS = 5000
 
 /** The app's shared state and the actions that change it. */

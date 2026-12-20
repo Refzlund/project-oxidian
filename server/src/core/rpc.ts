@@ -72,7 +72,9 @@ export const RPC_METHODS = [
 	'setStepUpKey',
 	'presyncSnapshot',
 	'presyncNoteTexts',
-	'presyncCanReadChunk'
+	'presyncCanReadChunk',
+	'bundleChunks',
+	'presyncBundleChunks'
 ] as const;
 
 export type RpcMethod = (typeof RPC_METHODS)[number];
@@ -100,7 +102,8 @@ const WIDGET = new Set<string>([
 	'setStepUpKey',
 	'presyncSnapshot',
 	'presyncNoteTexts',
-	'presyncCanReadChunk'
+	'presyncCanReadChunk',
+	'presyncBundleChunks'
 ]);
 /**
  * The Worker's own upkeep, called with no principal and never on a device's behalf: storing the facts of bases

@@ -15,6 +15,8 @@ import com.uidini.oxidian.companion.core.Pairing
 import com.uidini.oxidian.companion.core.StepUpKey
 import com.uidini.oxidian.companion.core.serverOrigin
 import com.uidini.oxidian.companion.core.vaultFolderName
+import com.uidini.oxidian.companion.mobiledata.MobileData
+import com.uidini.oxidian.companion.mobiledata.installFitsMobileData
 import com.uidini.oxidian.companion.vault.DocumentTree
 import com.uidini.oxidian.companion.vault.Obsidian
 import com.uidini.oxidian.companion.vault.folderLocation
@@ -81,11 +83,18 @@ object InstallFlow {
         Core.installChanged(json(context, load()))
     }
 
-    /** @description The contract's `InstallState`, with what is true of the phone now (Obsidian, the network, the screen lock). */
-    fun json(context: Context, state: InstallState = load()): JSONObject =
-        state.toJson(Obsidian.installed(context), metered(context), Core.pairing()?.vaultName ?: "Vault", StepUpKey.support())
+    /**
+     * @description The contract's `InstallState`, with what is true of the phone now (Obsidian, the network, the screen
+     * lock). On a metered network "Use mobile data" is the default when the download fits the mobile-data limits for
+     * where the phone is (the Store's copy, read without vault I/O; roaming's abroad).
+     */
+    fun json(context: Context, state: InstallState = load()): JSONObject {
+        val roaming = MobileData.network(context)?.roaming == true
+        val fits = installFitsMobileData(MobileData.stored().limitsFor(roaming), state.estimate, state.estimateFiles)
+        return state.toJson(Obsidian.installed(context), metered(context), Core.pairing()?.vaultName ?: "Vault", StepUpKey.support(), fits)
             .put("screenLock", IdentityCheck.hasLock(context))
             .put("nameWarning", inPlaceNameWarning(state.folder, state.inPlace) ?: JSONObject.NULL)
+    }
 
     /**
      * @description Whether the phone's network now costs by the byte, or there is none: not NET_CAPABILITY_NOT_METERED
@@ -130,6 +139,8 @@ object InstallFlow {
         } catch (e: SecurityException) {
             throw CompanionException("vault-write", "The app may not write into that folder. Pick another one, in Documents say.", e)
         } ?: throw CompanionException("no-room", "Every name like “$base” is taken in that folder. Pick another folder.")
+        // Another vault's file list is not this one's.
+        if (!sameInstall) listing = null
         // Going on with the earlier folder keeps what its run did; another folder starts afresh.
         val goesOn = choice.folderId != null && choice.folderId == earlierId
         val state = update(context) {
@@ -148,10 +159,17 @@ object InstallFlow {
                 codeHash = it.codeHash.takeIf { _ -> sameInstall },
                 seedMade = it.seedMade.takeIf { _ -> goesOn },
                 folderDone = goesOn && it.folderDone,
+                freshFolder = goesOn && it.freshFolder,
+                // The choice of what to keep, and a code made for it, are the vault's, not the folder's.
+                keep = if (sameInstall) it.keep else emptyList(),
+                quietDays = it.quietDays.takeIf { _ -> sameInstall },
+                codeMadeAt = it.codeMadeAt.takeIf { _ -> sameInstall },
                 guideSeen = it.guideSeen,
             )
         }
-        if (before.tree != null && before.tree != tree.toString()) releaseWrite(context, before.tree)
+        // The folder picked before gives back its write permission, unless it holds the phone's installed or linked vault,
+        // whose own files (`.oxidian/network.json`) the app keeps writing.
+        if (before.tree != null && before.tree != tree.toString() && !holdsPhoneVault(before)) releaseWrite(context, before.tree)
         return json(context, state)
     }
 
@@ -246,6 +264,9 @@ object InstallFlow {
         return json(context, next)
     }
 
+    /** @description Whether an install's folder holds the phone's vault: the install finished there, or it is the linked one. */
+    private fun holdsPhoneVault(state: InstallState): Boolean = state.phase == InstallPhase.DONE || Core.vaultSetup().linked?.tree == state.tree
+
     /** @description Gives back the permission to write a folder the install no longer needs (reading it may still be the link's). */
     fun releaseWrite(context: Context, tree: String) {
         try {
@@ -267,8 +288,8 @@ object InstallFlow {
         if (state.phase != InstallPhase.CONFIRM || state.estimate != null) return
         val pending = pendingCode() ?: return
         try {
-            val estimate = planInstall(PresyncApi(pairing()).snapshot(pending), PathContext()).blobBytes
-            update(context) { if (it.phase == InstallPhase.CONFIRM) it.copy(estimate = estimate) else it }
+            val files = PresyncApi(pairing()).snapshot(pending)
+            update(context) { if (it.phase == InstallPhase.CONFIRM) it.withEstimate(keptPlan(files, it.keep)) else it }
         } catch (e: Exception) {
             // REPORT: the confirm screen shows no size (an older server, a used code, offline); Install works it out.
             Log.w(TAG, "[oxidian-companion] working out the vault's size with the join link's code failed", e)
@@ -314,31 +335,17 @@ object InstallFlow {
      *   server refused the signature), `offline`, `no-job`
      */
     fun start(context: Context, mobile: Boolean): JSONObject {
-        val stepUp = IdentityCheck.takePass("device") ?: throw CompanionException("identity", "Confirm it’s you first.")
         val before = load()
+        val now = System.currentTimeMillis()
+        // The person is checked as the install starts: a check that passed within RECHECK_MS (for "Choose what to
+        // keep") counts; else a check now. A code still good is used as it is (a local check only, no new invite).
+        val pass = if (before.codeReady(now) && before.checkFresh(now)) null else IdentityCheck.takePass("device") ?: throw CompanionException("identity", "Confirm it’s you first.")
+        val stepUp = pass?.takeIf { !before.codeReady(now) }
         if (busy(before)) throw CompanionException("busy", "Your vault is already being installed.")
         if (before.tree == null || before.phase == InstallPhase.IDLE || before.phase == InstallPhase.DONE) {
             throw CompanionException("no-folder", "Choose where to put the vault first.")
         }
-        val pairing = pairing()
-        val api = PresyncApi(pairing)
-        try {
-            if (!StepUpKey.ensureRegistered()) {
-                update(context) { it.copy(olderServer = true, sealedCode = null, codeHash = null) }
-            } else {
-                val code = api.makeCode(pairing.vaultName, stepUp)
-                val sealed = Core.seal(code.toByteArray(Charsets.UTF_8))
-                val hash = sha256Hex(code.toByteArray(Charsets.UTF_8))
-                // A new code: whatever an earlier run's seed named, its header is rewritten with this one.
-                update(context) { it.copy(sealedCode = sealed, codeHash = hash, olderServer = false) }
-                sizeFor(context, api, code)
-            }
-        } catch (e: OlderServer) {
-            // A server half-way through a deploy (400 to the invite): today's install, with the join link's code.
-            update(context) { it.copy(olderServer = true, sealedCode = null, codeHash = null) }
-        } catch (e: ApiError) {
-            throw CompanionException(e.code, if (e.retryable) "Couldn’t reach the server. Check the connection and try again." else "The server refused the install (${e.code}). Try again later.", e)
-        }
+        if (stepUp != null) makeCode(context, stepUp, sizeIt = true)
         val state = update(context) { it.copy(phase = InstallPhase.WAITING, network = if (mobile) NetworkChoice.MOBILE else NetworkChoice.WIFI, error = null) }
         if (!InstallJobs.schedule(context, state)) {
             update(context) { it.copy(phase = InstallPhase.FAILED, error = "Android didn’t let the app start the install. Try again.") }
@@ -347,11 +354,127 @@ object InstallFlow {
         return json(context, state)
     }
 
+    /**
+     * @description Makes the install's code with a passed check's signature (registering the step-up key the first
+     * time), and keeps it sealed. A server without step-up keys or presync is an older one (`olderServer`).
+     * @param sizeIt - also work out the download's size with it
+     * @returns the code; null for an older server
+     */
+    private fun makeCode(context: Context, stepUp: JSONObject, sizeIt: Boolean): String? {
+        val pairing = pairing()
+        val api = PresyncApi(pairing)
+        try {
+            if (!StepUpKey.ensureRegistered()) {
+                update(context) { it.copy(olderServer = true, sealedCode = null, codeHash = null, codeMadeAt = null) }
+                return null
+            }
+            val code = api.makeCode(pairing.vaultName, stepUp)
+            val sealed = Core.seal(code.toByteArray(Charsets.UTF_8))
+            val hash = sha256Hex(code.toByteArray(Charsets.UTF_8))
+            // A new code: whatever an earlier run's seed named, its header is rewritten with this one.
+            update(context) { it.copy(sealedCode = sealed, codeHash = hash, codeMadeAt = System.currentTimeMillis(), olderServer = false) }
+            if (sizeIt) sizeFor(context, api, code)
+            return code
+        } catch (e: OlderServer) {
+            // A server half-way through a deploy (400 to the invite): today's install, with the join link's code.
+            update(context) { it.copy(olderServer = true, sealedCode = null, codeHash = null, codeMadeAt = null) }
+            return null
+        } catch (e: ApiError) {
+            throw CompanionException(e.code, if (e.retryable) "Couldn’t reach the server. Check the connection and try again." else "The server refused the install (${e.code}). Try again later.", e)
+        }
+    }
+
+    // ── Choose what to keep ──
+
+    /** The vault's file list for "Choose what to keep", read with the install's code; null until read (this process). */
+    @Volatile
+    private var listing: List<FileMeta>? = null
+
+    /**
+     * @description Opens "Choose what to keep": the vault's file list, read with the install's code. Without a code yet,
+     * one is made now (so right after "Confirm it's you" for `device`), and Install then uses it without asking again.
+     * @returns the contract's `InstallState`
+     * @throws CompanionException `identity` (no check just passed and no code kept), `older-server` (only the plugin can
+     *   choose there: it asks when Obsidian opens the vault), `offline` or the server's refusal
+     */
+    fun openChoices(context: Context): JSONObject {
+        val state = load()
+        if (busy(state)) throw CompanionException("busy", "Your vault is already being installed.")
+        files(context)
+        return json(context)
+    }
+
+    /** @description The listing, read now when this process hasn't yet (with the kept code, or a new one after a check). */
+    private fun files(context: Context): List<FileMeta> {
+        listing?.let { return it }
+        val state = load()
+        val code = if (state.codeReady(System.currentTimeMillis())) keptCode() else null
+        val usable = code ?: run {
+            val stepUp = IdentityCheck.takePass("device") ?: throw CompanionException("identity", "Confirm it’s you first.")
+            update(context) { it.copy(checkedAt = System.currentTimeMillis()) }
+            makeCode(context, stepUp, sizeIt = false)
+        } ?: throw CompanionException("older-server", "This server can’t list the vault for the phone yet. Oxidian asks what to keep once Obsidian opens the vault.")
+        val files = try {
+            PresyncApi(pairing()).snapshot(usable)
+        } catch (e: OlderServer) {
+            throw CompanionException("older-server", "This server can’t list the vault for the phone yet. Oxidian asks what to keep once Obsidian opens the vault.", e)
+        } catch (e: ApiError) {
+            throw CompanionException(e.code, if (e.retryable) "Couldn’t reach the server. Check the connection and try again." else "The server refused to list the vault (${e.code}).", e)
+        }
+        listing = files
+        update(context) { it.withEstimate(keptPlan(files, it.keep)) }
+        return files
+    }
+
+    /** @description The bytes the install downloads with a choice: what is kept of the attachments. */
+    private fun keptPlan(files: List<FileMeta>, keep: List<ModeSetting>): InstallPlan = planInstall(files.filter { installKeeps(it.path, keep) }, PathContext())
+
+    /** @description The state with the download size and attachment count of the files the choice keeps (what the confirm screen and the mobile-data default read). */
+    private fun InstallState.withEstimate(plan: InstallPlan): InstallState = copy(estimate = plan.blobBytes, estimateFiles = plan.blobs.size)
+
+    /**
+     * @description One level of the vault's tree (`folder`, "" for the top), or the entries matching `query`.
+     * @returns `{entries: [...], more: boolean}` (KeepTree.kt)
+     */
+    fun tree(context: Context, folder: String, query: String?): JSONObject {
+        val files = files(context)
+        val keep = load().keep
+        val choosable = choosableFiles(files)
+        val entries = if (query.isNullOrBlank()) treeLevel(choosable, folder, keep) else treeSearch(choosable, query, keep, TREE_SEARCH_MAX + 1)
+        val more = !query.isNullOrBlank() && entries.size > TREE_SEARCH_MAX
+        return JSONObject().put("entries", org.json.JSONArray(entries.take(TREE_SEARCH_MAX).map { it.json() })).put("more", more)
+    }
+
+    /**
+     * @description Chooses what this phone keeps of a file or folder (null: follow its folder). Only real exceptions
+     * are kept (`withMode`); the size is worked out again.
+     * @throws CompanionException `busy`, `too-many` (more than join.json carries)
+     */
+    fun setKeep(context: Context, path: String, mode: DeviceMode?): JSONObject {
+        if (busy(load())) throw CompanionException("busy", "What to keep can’t change while your vault is being installed.")
+        val files = listing
+        val next = update(context) { state ->
+            if (busy(state)) throw CompanionException("busy", "What to keep can’t change while your vault is being installed.")
+            val keep = withMode(state.keep, path, mode)
+            if (keep.size > KEEP_CHOICES_MAX) throw CompanionException("too-many", "That’s more choices than the vault can take. Choose for a folder instead of each file.")
+            // Without the file list (the app restarted since it was read) the size is unknown rather than stale.
+            files?.let { state.copy(keep = keep).withEstimate(keptPlan(it, keep)) } ?: state.copy(keep = keep, estimate = null, estimateFiles = null)
+        }
+        return json(context, next)
+    }
+
+    /** @description Days unused before "On demand" files go back to placeholders (null: Oxidian's default). */
+    fun setQuietDays(context: Context, days: Int?): JSONObject {
+        require(days == null || days in 0..QUIET_DAYS_MAX) { "quiet days out of range" }
+        return json(context, update(context) { it.copy(quietDays = days) })
+    }
+
     /** @description Works out the size with the new code (the job's estimated bytes); an older server or a failure leaves it unknown. */
     private fun sizeFor(context: Context, api: PresyncApi, code: String) {
         try {
-            val estimate = planInstall(api.snapshot(code), PathContext()).blobBytes
-            update(context) { it.copy(estimate = estimate) }
+            val files = api.snapshot(code)
+            listing = files
+            update(context) { it.withEstimate(keptPlan(files, it.keep)) }
         } catch (e: OlderServer) {
             update(context) { it.copy(olderServer = true) }
         } catch (e: ApiError) {
@@ -374,15 +497,17 @@ object InstallFlow {
 
     /**
      * @description An unpair: stops the install's job and gives back the permission to write its folder (Core then
-     * clears the stored state). A finished install's folder is the link's, which the unpair handles itself.
+     * clears the stored state), a finished install's too (kept after it for the app's own files in the vault, InstallRun.kt);
+     * reading a finished install's folder is the link's, which the unpair handles itself.
      */
     fun forget(context: Context) {
         InstallJobs.cancel(context)
+        listing = null
         // Ended at once, under the lock, so a run's last-write check (`mayFinish`) sees it before Core clears the store.
         val state = synchronized(lock) {
             load().also { if (busy(it)) Core.store.writeJson(INSTALL_STORE, it.copy(phase = InstallPhase.CONFIRM).toStored()) }
         }
-        if (state.phase != InstallPhase.DONE) state.tree?.let { releaseWrite(context, it) }
+        state.tree?.let { releaseWrite(context, it) }
     }
 
     /** @description Records that the person read the guide to Obsidian's first-run taps (Open Obsidian then opens the vault itself). */

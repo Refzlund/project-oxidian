@@ -1,14 +1,17 @@
 <!--
-	Settings · Updates and about: updates and Donate (the free APK only), then About. Tapping About ten times
-	switches the supporter look (gold horns), paid or not (about-taps.ts).
+	Settings · Updates and about: updates (the free APK's from GitHub, the Play build's from Google Play) with the two
+	"when opening the app" switches, Donate (the free APK only), then About. Tapping About ten times switches the
+	supporter look (gold horns), paid or not (about-taps.ts).
 -->
 <script lang="ts">
 	import Button from '#lib/components/Button.svelte'
+	import Toggle from '#lib/components/Toggle.svelte'
 	import { DONATE_URL } from '#lib/links.ts'
 	import { call } from '#lib/native/index.ts'
 	import { notices } from '#lib/notices.svelte.ts'
 	import { switchedText, tapAbout } from '#lib/settings/about-taps.ts'
 	import { savePrefs } from '#lib/settings/actions.ts'
+	import { updateRowText } from '#lib/settings/update-flow.ts'
 	import { progressText, updateLine } from '#lib/settings/updates.ts'
 	import { updates } from '#lib/settings/updates.svelte.ts'
 	import SettingRow from '#lib/settings/ui/SettingRow.svelte'
@@ -46,7 +49,7 @@
 <SettingsPage title={updates.info?.enabled || status?.flavor === 'direct' ? 'Updates and about' : 'About'}>
 	{#if updates.info?.enabled}
 		{@const info = updates.info}
-		<SettingsGroup title="Updates" footer="Updates come from the app’s releases on GitHub.">
+		<SettingsGroup title="Updates" footer={info.source === 'play' ? 'Updates come from Google Play.' : 'Updates come from the app’s releases on GitHub.'}>
 			<SettingRow icon={update.tone === 'available' ? 'info' : 'refresh'} label="Version {info.current}" detail={update.text} tone={update.tone === 'warning' ? 'warning' : update.tone === 'available' ? 'value' : 'muted'} />
 			{#if info.latest}
 				{@const latest = info.latest}
@@ -56,8 +59,12 @@
 					<p class="note warning">Allow “Install unknown apps” for this app in the screen that opened, then come back and tap Install again.</p>
 				{/if}
 				<div class="buttons">
-					<Button wide disabled={updates.busy} onclick={() => void updates.install()}>{updates.busy ? 'Downloading…' : `Install ${latest.version}`}</Button>
-					<Button wide variant="text" onclick={() => void updates.openPage(latest.page)}>See it on GitHub</Button>
+					<Button wide disabled={updates.busy || info.downloading} onclick={() => void updates.install()}>{updates.busy ? 'Downloading…' : (updateRowText(info, null) ?? 'Install')}</Button>
+					{#if latest.page}<Button wide variant="text" onclick={() => void updates.openPage(latest.page)}>See it on GitHub</Button>{/if}
+				</div>
+			{:else if info.ready}
+				<div class="buttons">
+					<Button wide onclick={() => void updates.install()}>Restart to update</Button>
 				</div>
 			{:else}
 				<div class="buttons">
@@ -65,6 +72,18 @@
 				</div>
 			{/if}
 		</SettingsGroup>
+	{/if}
+
+	<!-- Only where this build can update itself (no Play Store, or a test build without releases: nothing to switch). -->
+	{#if updates.info?.enabled}
+	<SettingsGroup title="When opening the app" footer="The app checks at most every 20 minutes. Without asking, a new version waits in the menu (☰).">
+		<SettingRow label="Check for update when opening the app">
+			{#snippet trailing()}<Toggle checked={app.prefs.updateCheck} label="Check for update when opening the app" onchange={(on) => void savePrefs({ updateCheck: on })} />{/snippet}
+		</SettingRow>
+		<SettingRow label="Ask to update immediately when opening the app" detail={app.prefs.updateCheck ? null : 'Needs the check above'}>
+			{#snippet trailing()}<Toggle checked={app.prefs.updateAsk} disabled={!app.prefs.updateCheck} label="Ask to update immediately when opening the app" onchange={(on) => void savePrefs({ updateAsk: on })} />{/snippet}
+		</SettingRow>
+	</SettingsGroup>
 	{/if}
 
 	{#if status?.flavor === 'direct'}

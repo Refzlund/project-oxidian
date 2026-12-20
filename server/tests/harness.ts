@@ -50,6 +50,9 @@ export interface JoinOptions {
 	/** Files it syncs at once, and the chunk bytes they may hold (`Ports.transfers`, `Ports.transferBytes`). */
 	transfers?: number;
 	transferBytes?: number;
+	/** Its network and mobile-data limits (`Ports.network`, `Ports.mobileData`), for a test of the limits. */
+	network?: Ports['network'];
+	mobileData?: Ports['mobileData'];
 }
 
 export class World {
@@ -101,7 +104,9 @@ export class World {
 			liveBatchMs: this.liveBatchMs,
 			build: this.build,
 			joinChoices,
-			merges: options.merges
+			merges: options.merges,
+			network: options.network,
+			mobileData: options.mobileData
 		});
 		const events: TestDevice['events'] = [];
 		for (const type of ['conflict', 'conflict-cap', 'notice', 'removed', 'plugin-waiting', 'config-adopted', 'file-removed', 'paused', 'refused', 'error', 'unsaved'] as const)

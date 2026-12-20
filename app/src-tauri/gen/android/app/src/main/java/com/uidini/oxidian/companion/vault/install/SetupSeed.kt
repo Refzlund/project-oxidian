@@ -133,13 +133,37 @@ private fun jsonObject(line: String): JSONObject? = try {
 }
 
 /** A seed file read back: its header (null when it isn't the phone's version 2) and every line that could be read. */
-data class ReadSeed(val header: SeedHeader?, val lines: List<SeedLine>)
+data class ReadSeed(
+    val header: SeedHeader?,
+    val lines: List<SeedLine>,
+    /** The files intent lines say were begun at their final names (Batches.kt), to vouch for or delete. */
+    val intents: List<Begun> = emptyList(),
+)
+
+/**
+ * @description The files an intent line names (Batches.kt `intentJson`), or null for any other line. Sizes, hashes
+ * and the time are kept only when the line carries them whole (an older line's files are never deleted).
+ */
+fun begunOf(line: String): List<Begun>? {
+    val json = jsonObject(line) ?: return null
+    val paths = json.optJSONArray("intent") ?: return null
+    val sizes = json.optJSONArray("size")?.takeIf { it.length() == paths.length() }
+    val hashes = json.optJSONArray("sha256")?.takeIf { it.length() == paths.length() }
+    val at = json.long("at")
+    return List(paths.length()) { i ->
+        val path = paths.opt(i) as? String ?: return null
+        val size = sizes?.opt(i)?.let { (it as? Number)?.toLong() }?.takeIf { it >= 0 }
+        val hash = (hashes?.opt(i) as? String)?.takeIf(HEX64::matches)
+        Begun(path, size?.takeIf { hash != null }, hash?.takeIf { size != null }, at)
+    }.filter { it.path.isNotEmpty() }
+}
 
 /** @description Reads a seed file's text (`\n` or `\r\n` lines). */
 fun parseSeed(text: String): ReadSeed {
     val rows = text.split('\n').map { it.removeSuffix("\r") }
     val header = SeedHeader.parse(rows.firstOrNull().orEmpty()) ?: return ReadSeed(null, emptyList())
-    return ReadSeed(header, rows.drop(1).filter { it.isNotBlank() }.mapNotNull(SeedLine::parse))
+    val body = rows.drop(1).filter { it.isNotBlank() }
+    return ReadSeed(header, body.mapNotNull(SeedLine::parse), body.flatMap { begunOf(it).orEmpty() })
 }
 
 /**
@@ -188,9 +212,26 @@ class SeedBook(header: SeedHeader, lines: List<SeedLine> = emptyList()) {
         header = header.copy(code = code)
     }
 
+    /** The intent lines (Batches.kt), one batch each, kept through a rewrite until `clearIntents` after the clean-up. */
+    private val intents = mutableListOf<List<Begun>>()
+
+    /** @description Records an intent line (written by the caller as it is appended). */
+    fun intend(begun: List<Begun>) {
+        intents += begun
+    }
+
+    /** Every file the intent lines say was begun. */
+    val begun: List<Begun> get() = intents.flatten()
+
+    /** @description Forgets the intent lines: their files were vouched for or deleted. */
+    fun clearIntents() {
+        intents.clear()
+    }
+
     /** @description The whole file. */
     fun text(): String = buildString {
         append(header.json()).append('\n')
+        intents.forEach { append(intentJson(it)).append('\n') }
         kept.forEach { append(it.json()).append('\n') }
     }
 }

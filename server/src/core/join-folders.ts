@@ -1,4 +1,4 @@
-import { LIMITS, type JoinFolder, type JoinNestedFolder } from '@oxidian/protocol';
+import { LIMITS, type JoinFilesListing, type JoinFolder, type JoinNestedFolder } from '@oxidian/protocol';
 
 /**
  * @description The top-level folders of a set of files, for the setup program's "what this device keeps" step:
@@ -32,6 +32,27 @@ export function topFolders(files: readonly { path: string; size: number }[]): Jo
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 		.slice(0, LIMITS.joinFoldersMax)
 		.map(([, folder]) => folder);
+}
+
+/**
+ * @description The files themselves, for a setup program that offers a mode per file (`?files=1`,
+ *   `JoinFilesListing`): the same files the folders are counted from, less any in or under a hidden folder (a part
+ *   starting with `.`, or an empty part), as `nestedFolders` leaves those folders out. Ordered part by part, each part
+ *   case-insensitively A to Z, so a folder's files come together and a listing doesn't depend on row order.
+ * @param files - the files the joiner would get (already filtered by what they may see)
+ * @param max - the most files listed (`LIMITS.joinFilesMax`; a test passes a small one)
+ * @returns `files`, the first `max` of them, and `filesTruncated: true` only when more were left out
+ * @example joinFiles([{ path: 'b.md', size: 1 }, { path: 'A/x.png', size: 5 }, { path: '.obsidian/app.json', size: 2 }])
+ *   → { files: [{ path: 'A/x.png', size: 5 }, { path: 'b.md', size: 1 }] }
+ */
+export function joinFiles(files: readonly { path: string; size: number }[], max: number = LIMITS.joinFilesMax): JoinFilesListing {
+	const shown = files
+		.map(({ path, size }) => ({ path, size, keys: path.toLowerCase().split('/') }))
+		.filter((f) => f.keys.every((part) => part !== '' && !part.startsWith('.')))
+		.sort((a, b) => byParts(a.keys, b.keys) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+	const listing: JoinFilesListing = { files: shown.slice(0, max).map(({ path, size }) => ({ path, size })) };
+	if (shown.length > max) listing.filesTruncated = true;
+	return listing;
 }
 
 /** One folder as `nestedFolders` counts it, before its path is spelled out. */
@@ -132,7 +153,12 @@ function wholeLevels(folders: CountedFolder[], max: number): { kept: CountedFold
  *   between `Notes` and `Notes/Deep`, splitting a parent from its children.
  */
 function byPath(a: CountedFolder, b: CountedFolder): number {
-	const shared = Math.min(a.keys.length, b.keys.length);
-	for (let i = 0; i < shared; i++) if (a.keys[i] !== b.keys[i]) return a.keys[i] < b.keys[i] ? -1 : 1;
-	return a.keys.length - b.keys.length;
+	return byParts(a.keys, b.keys);
+}
+
+/** `byPath`'s order for any two paths already split into lower-case parts (0 when the parts are equal). */
+function byParts(a: readonly string[], b: readonly string[]): number {
+	const shared = Math.min(a.length, b.length);
+	for (let i = 0; i < shared; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+	return a.length - b.length;
 }

@@ -122,6 +122,9 @@
 
         <receiver android:name=".work.MidnightReceiver" android:exported="false" />
 
+        <!-- Android wakes the app when a network comes, so the vault's .oxidian/network.json follows it (mobiledata/NetworkWatch.kt). -->
+        <receiver android:name=".mobiledata.NetworkChangeReceiver" android:exported="false" />
+
         <receiver android:name=".work.SystemEventsReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

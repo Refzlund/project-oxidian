@@ -180,7 +180,7 @@ object InstallRun {
             val made = state.seedMade ?: System.currentTimeMillis().also { now -> set { it.copy(seedMade = now) } }
             // From the code itself, never a stored copy: the seed and the join file must name the same one.
             val hash = sha256Hex(code.toByteArray(Charsets.UTF_8))
-            val presync = Presync(docs, index, api, { code }, freeBytes(context, state.path), cancelled)
+            val presync = Presync(docs, index, api, { code }, freeBytes(context, state.path), cancelled, state.keep, state.freshFolder)
             val report = presync.run(files, SeedHeader(server, pairing.vaultId, hash, made), resumes = state.seedMade != null) { progress ->
                 set { it.copy(progress = progress) }
             }
@@ -197,13 +197,13 @@ object InstallRun {
         if (!InstallFlow.mayFinish(pairing.deviceId)) throw InstallOffline()
         index.load()
         alignSeed(docs, index, code)
-        writeJoinFile(docs, index, joinFileBytes(server, pairing.vaultId, code, state.folder ?: "Vault"), code)
+        writeJoinFile(docs, index, joinFileBytes(server, pairing.vaultId, code, state.folder ?: "Vault", state.keep, state.quietDays), code)
         val folder = docs.displayName(folderId) ?: state.folder ?: "Vault"
         val written = VaultInstaller.Written(folder, folderId, state.location ?: folder, state.path)
         if (!InstallFlow.mayFinish(pairing.deviceId)) throw InstallOffline()
         Core.recordInstalledVault(tree, written, server, pairing.vaultId)
-        // Reading the folder is the link's (kept by `recordInstalledVault`); writing it was the install's alone.
-        InstallFlow.releaseWrite(context, tree.toString())
+        // The permission to WRITE the folder is kept too: the app writes its own files into the installed vault
+        // (`.oxidian/mobile-data.json`, `.oxidian/network.json`). A cancel, an unpair or another folder picked gives it back.
     }
 
     /**
@@ -276,6 +276,7 @@ object InstallRun {
                         path = primaryStoragePath(tree.authority, rootId),
                         folderDone = false,
                         seedMade = null,
+                        freshFolder = true,
                     )
                 }
                 return rootId
@@ -294,6 +295,7 @@ object InstallRun {
                 // A new folder: nothing of an earlier run's is in it.
                 folderDone = false,
                 seedMade = null,
+                freshFolder = true,
             )
         }
         return id

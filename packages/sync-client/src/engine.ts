@@ -10,6 +10,7 @@ import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live
 import { NoteMerges } from './note-merges';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
+import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
 import { brakeTripped } from './planner';
 import { realClock, type LocalStore, type Ports, type TraceEvent } from './ports';
 import { KeyedPool } from './pool';
@@ -35,6 +36,20 @@ const REMOVING = 'device-removing';
 const USED = 'device-used';
 const TO_DOWNLOAD = 'device-to-download';
 const STALE_HEADS = 'device-stale-heads';
+/**
+ * Store key: server changes waiting for Wi-Fi (file id → `WaitingRemote`), over the mobile-data limits (see
+ * mobile-data.ts). The size decides, without asking the server, whether one may go yet. A new file of the person's own
+ * over them arrives as a placeholder in `TO_DOWNLOAD` instead.
+ */
+const WAITING_WIFI = 'mobile-waiting';
+
+/** A server change waiting for Wi-Fi, as the server last gave it. */
+interface WaitingRemote {
+	/** The file's size there, in bytes: what the limits are asked about. */
+	size: number;
+	/** Its path there: what the status names while this device has no file for it yet. */
+	path: string;
+}
 /** Store key: placeholders moved in the vault whose rename the server doesn't have yet ({ file id, its path there }). */
 const PLACEHOLDER_MOVES = 'placeholder-moves';
 /** Store key: files deleted here whose path a moved placeholder took before the delete went up ({ file id, base }). */
@@ -193,6 +208,10 @@ export class SyncEngine {
 	private placeholderCheck: (() => void) | null = null;
 	/** Server changes that failed to apply for a reason other than the network or limits, tried again each pass. */
 	private readonly retryRemote = new Map<string, string>();
+	/** The mobile-data limits and their hourly meter (see mobile-data.ts). */
+	private readonly mobile: MobileData;
+	/** Wakes the engine when the hour's mobile data makes room again (null: not armed). */
+	private hourTimer: (() => void) | null = null;
 	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
 	private readonly movesTo = new Map<string, number>();
 	/** Moves queued and not started yet, per source (a folder's ends in `/`): see `Ctx.movingFrom`. */
@@ -296,12 +315,15 @@ export class SyncEngine {
 			this.problem(path, message);
 			this.progressOf.lastError = { message, path, at: clock.now() };
 		});
+		this.mobile = new MobileData(ports.store, clock, ports.network, ports.mobileData, (reason) => {
+			if (reason === 'hour') void this.wakeWhenHourHasRoom();
+		});
 		this.ctx = {
 			api: this.api,
 			fs: ports.fs,
 			store: ports.store,
 			tree: this.tree,
-			transfers: new Transfers(this.api, ports.fs, ports.chunking, this.progressOf),
+			transfers: new Transfers(this.api, ports.fs, ports.chunking, this.progressOf, this.mobile),
 			notes: this.notes,
 			events: this.events,
 			progress: this.progressOf,
@@ -404,6 +426,52 @@ export class SyncEngine {
 		this.trace('nudge', { connected: this.conn.connected });
 		this.conn.nudge();
 		this.readLogQuietly('nudge');
+	}
+
+	/**
+	 * @description The device's network changed (`Ports.network` answers differently now: Wi-Fi back, mobile data,
+	 *   abroad), or the person's mobile-data limits did. Files waiting for Wi-Fi go now, when they may: a pass reads
+	 *   the limits again and looks at each.
+	 */
+	networkChanged(): void {
+		if (!this.started || !this.mobile.waiting.size) return;
+		// Refused under the old network: the pass finds again whatever still waits under the new one.
+		this.mobile.waiting.clear();
+		this.queuePass();
+	}
+
+	/**
+	 * @description The files waiting for Wi-Fi (or for the hour's mobile data to make room), by path, with why: what
+	 *   the plugin's status says. Empty on Wi-Fi once a pass has run.
+	 */
+	waitingForWifi(): ReadonlyMap<string, WaitReason> {
+		return this.mobile.waiting;
+	}
+
+	/** Arms one wake-up for when the hour's mobile data has room again: a pass then sends what waited for it. */
+	private async wakeWhenHourHasRoom(): Promise<void> {
+		if (this.hourTimer) return;
+		// Armed before the store is read, so refusals arriving together arm only one.
+		this.hourTimer = () => {};
+		let at: number | null;
+		try {
+			at = await this.mobile.roomAt();
+		} catch (e) {
+			// REPORT: no wake-up is armed; what waits goes at the next pass, or on Wi-Fi.
+			this.hourTimer = null;
+			this.events.emit('error', { message: `Couldn't read this hour's mobile data: ${e instanceof Error ? e.message : String(e)}` });
+			return;
+		}
+		// Nothing counted, and still refused: the file is larger than a whole hour allows. No hour makes room for it;
+		// it waits for Wi-Fi (`networkChanged`).
+		if (at === null || !this.started) {
+			this.hourTimer = null;
+			return;
+		}
+		this.hourTimer = this.clock().after(Math.max(1_000, at - this.clock().now()), () => {
+			this.hourTimer = null;
+			if (this.started) this.queuePass();
+		});
 	}
 
 	/**
@@ -609,6 +677,8 @@ export class SyncEngine {
 	async stop(): Promise<void> {
 		this.started = false;
 		this.cancelPoll();
+		this.hourTimer?.();
+		this.hourTimer = null;
 		this.placeholderCheck?.();
 		this.placeholderCheck = null;
 		this.burstEnd?.();
@@ -729,8 +799,9 @@ export class SyncEngine {
 			const stat = await this.ports.fs.stat(path);
 			files.push({ path, size: stat?.size ?? 0, mtime: stat?.mtime ?? 0 });
 		}
+		const going = this.newFilesMayGo(files);
 		const { sent, limited } = await this.sendNewFiles(
-			files.filter((f) => f.mtime > 0),
+			going.filter((f) => f.mtime > 0),
 			() => {}
 		);
 		if (limited) {
@@ -739,7 +810,7 @@ export class SyncEngine {
 			return;
 		}
 		await this.lookAll(
-			files.filter((f) => !sent.has(f.path)),
+			going.filter((f) => !sent.has(f.path)),
 			(result) => result.code === 'rate-limited'
 		);
 	}
@@ -921,6 +992,9 @@ export class SyncEngine {
 	 */
 	private async bringDownInPlace(rec: TreeRecord, at: string): Promise<void> {
 		if (await this.ports.fs.stat(rec.path)) return;
+		// Over the mobile-data limits: as offline, nothing is moved, and no request is made (the scan tries again).
+		const why = rec.kind === 'note' || !rec.placeholder ? null : await this.mobile.waitsFor(rec.placeholder.size);
+		if (why) return this.mobile.hold(at, why);
 		// Reachable first: offline nothing is moved (Obsidian reports every rename back, and a move undone and redone
 		// on each report would loop until the network returns).
 		try {
@@ -937,9 +1011,9 @@ export class SyncEngine {
 		try {
 			await this.downloadPlaceholder(rec);
 		} catch (e) {
-			// Offline: left a placeholder, tried again by the scan (see the comment above). Anything else is reported,
-			// so a file that keeps waiting doesn't do so silently.
-			if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path: at });
+			// Offline, or over the mobile-data limits: left a placeholder, tried again by the scan (see the comment
+			// above). Anything else is reported, so a file that keeps waiting doesn't do so silently.
+			if (!transient(e) && !(e instanceof WaitingForWifi)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path: at });
 		} finally {
 			if (!(await this.ports.fs.stat(at))) await this.ports.fs.rename(rec.path, at);
 		}
@@ -1717,7 +1791,8 @@ export class SyncEngine {
 				const rec = this.tree.get(path);
 				if (!rec?.placeholder) return resolve(true);
 				try {
-					await this.downloadPlaceholder(rec);
+					// The person asked for it: the mobile-data limits don't hold it back.
+					await this.mobile.byPerson(() => this.downloadPlaceholder(rec));
 					await this.markUsed(path);
 					resolve(!this.tree.get(path)?.placeholder);
 				} catch (e) {
@@ -1932,6 +2007,15 @@ export class SyncEngine {
 					count.applied(fileId);
 					continue;
 				}
+				// Decided here, from the placeholder's own size: one that may not travel yet costs no request (this runs
+				// after every read of the log, and the list can be long on roaming data). Notes are never limited.
+				const why = rec.kind === 'note' ? null : await this.mobile.waitsFor(rec.placeholder.size);
+				if (why) {
+					this.mobile.hold(rec.path, why);
+					left.push(fileId);
+					count.applied(fileId);
+					continue;
+				}
 				try {
 					await this.downloadPlaceholder(rec);
 				} catch {
@@ -2082,7 +2166,8 @@ export class SyncEngine {
 	 */
 	restoreVersion(fileId: string, version: number): Promise<string> {
 		return new Promise((resolve, reject) =>
-			this.enqueue(async () => {
+			// The person asked for it: the mobile-data limits hold back neither the old version's download nor its upload.
+			this.enqueue(() => this.mobile.byPerson(async () => {
 				try {
 					let rec = this.tree.byFile(fileId);
 					if (rec && rec.kind !== 'blob') throw new SyncError('not-found');
@@ -2103,7 +2188,7 @@ export class SyncEngine {
 				} catch (e) {
 					reject(e);
 				}
-			})
+			}))
 		);
 	}
 
@@ -2372,6 +2457,7 @@ export class SyncEngine {
 		await this.pullNow();
 		await this.catchUpDeviceModes();
 		await this.retryFailedRemote();
+		await this.resumeWaiting();
 		// Plugin files staged before a restart: the log has moved past them, so they're fetched again.
 		for (const path of this.ctx.staging!.takeLeft()) if (!(await this.look(path)).code) await this.ctx.staging!.settled(path);
 		await this.placeStagedPlugins();
@@ -2437,7 +2523,20 @@ export class SyncEngine {
 	private async pullNow(): Promise<void> {
 		// A read the server stopped (its limits, the network) goes on, next time, with the whole list's count it had.
 		const count = this.wholeCount ?? new PullCount();
+		// The limits as they are now, for this read's files and, in a pass, the scan after it.
+		await this.readMobileLimits();
 		return this.counting(count, () => this.readLog(count));
+	}
+
+	/** Reads the person's mobile-data limits again (`Ports.mobileData`). Never throws. */
+	private async readMobileLimits(): Promise<void> {
+		try {
+			await this.mobile.refresh();
+		} catch (e) {
+			// REPORT: the limits read before stay in force (the defaults, until a read works), so nothing goes that
+			// the person's last known limits refuse.
+			this.events.emit('error', { message: `Couldn't read the mobile-data limits: ${e instanceof Error ? e.message : String(e)}` });
+		}
 	}
 
 	/**
@@ -2637,6 +2736,9 @@ export class SyncEngine {
 			}
 		} catch (e) {
 			if (transient(e)) throw e;
+			// Over the mobile-data limits: not a failure. Saved before the position moves past it, so it waits across a
+			// restart too, and goes when it may (`resumeWaiting`).
+			if (e instanceof WaitingForWifi && entry.action !== 'hidden') return this.waitForWifi({ [entry.file.fileId]: { size: entry.file.size, path: entry.file.path } });
 			// A removal that failed here (the file is locked by another program, say) waits on this device
 			// like any other failure; the server already stopped sending it, so nothing else is held up.
 			const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
@@ -2758,9 +2860,77 @@ export class SyncEngine {
 				await this.saveRetries();
 				this.progressOf.failed.delete(path);
 			} catch (e) {
-				this.progressOf.failed.set(path, e instanceof Error ? e.message : String(e));
+				if (!(e instanceof WaitingForWifi)) {
+					this.progressOf.failed.set(path, e instanceof Error ? e.message : String(e));
+					continue;
+				}
+				// Over the mobile-data limits now: waiting, not failing. It moves to the waiting list, which decides by
+				// its size without asking the server (here each pass would ask again).
+				this.retryRemote.delete(fileId);
+				await this.saveRetries();
+				this.progressOf.failed.delete(path);
+				if (file) await this.waitForWifi({ [fileId]: { size: file.size, path: file.path } });
 			}
 		}
+	}
+
+	/**
+	 * Applies again the server's changes that waited for Wi-Fi (`WAITING_WIFI`), as the server has each file now. One
+	 * that still may not travel keeps waiting; one that fails otherwise goes to the retries, which report it.
+	 */
+	private async resumeWaiting(): Promise<void> {
+		const waiting = await this.waitingRemote();
+		const done = new Set<string>();
+		const sizes: Record<string, WaitingRemote> = {};
+		for (const [fileId, last] of Object.entries(waiting)) {
+			if (!this.started) break;
+			// Decided here, from the size the server last gave: a file that still may not travel costs no request
+			// (a long list on roaming data must not cost the server's daily requests at every pass).
+			const why = await this.mobile.waitsFor(last.size);
+			if (why) {
+				this.mobile.hold(this.tree.byFile(fileId)?.path ?? last.path, why);
+				continue;
+			}
+			let file: FileMeta;
+			try {
+				file = await this.api.file(fileId);
+			} catch (e) {
+				// Gone from the server (or from this person's reach): nothing waits any more. Offline: it waits on.
+				if (e instanceof SyncError && e.code === 'not-found') done.add(fileId);
+				continue;
+			}
+			try {
+				await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
+				done.add(fileId);
+			} catch (e) {
+				if (e instanceof WaitingForWifi) sizes[fileId] = { size: file.size, path: file.path };
+				if (e instanceof WaitingForWifi || transient(e)) continue;
+				done.add(fileId);
+				this.retryRemote.set(fileId, file.path);
+				await this.saveRetries();
+				this.progressOf.failed.set(file.path, e instanceof Error ? e.message : String(e));
+			}
+		}
+		if (done.size || Object.keys(sizes).length) await this.waitForWifi(sizes, done);
+	}
+
+	/** The server changes waiting for Wi-Fi (`WAITING_WIFI`), with the size and path each was last refused at. */
+	private async waitingRemote(): Promise<Record<string, WaitingRemote>> {
+		return (await this.ports.store.get<Record<string, WaitingRemote>>(WAITING_WIFI)) ?? {};
+	}
+
+	/**
+	 * Adds (or updates the size of) server changes waiting for Wi-Fi, and drops `done` ones, one change to the list at a
+	 * time (as `addListed`), so a read of the log adding one while a pass resumes others loses neither.
+	 */
+	private waitForWifi(sizes: Record<string, WaitingRemote>, done: ReadonlySet<string> = new Set()): Promise<void> {
+		const run = this.listTurn.then(async () => {
+			const next = { ...(await this.waitingRemote()), ...sizes };
+			for (const fileId of done) delete next[fileId];
+			await this.ports.store.set(WAITING_WIFI, next);
+		});
+		this.listTurn = run.catch(() => undefined);
+		return run;
 	}
 
 	private async apply(entry: LogEntry): Promise<void> {
@@ -2788,6 +2958,17 @@ export class SyncEngine {
 		if (known && file.version < known.version) return;
 		if (file.kind === 'note') return syncNoteRemote(this.ctx, file);
 		const rec = this.tree.byFile(file.fileId);
+		// On mobile data, a new file of the person's own over the limits arrives as a placeholder (the person sees it,
+		// and may open it), which downloads whole once it may (`TO_DOWNLOAD`, each pass). Any other waits in
+		// `WAITING_WIFI` (`applyEntry`), refused by the download itself, and nothing is written meanwhile.
+		// → GOTCHA: never a placeholder for the settings folder or a plugin's files (`ownFile`): an empty one is read as
+		//   empty settings, skips the plugin's staging, and a write into it later replaces the vault's version.
+		const waits = !rec && !file.deleted && ownFile(classify(this.ctx, file.path)) ? await this.mobile.waitsFor(file.size) : null;
+		if (waits && (await this.newPlaceholder(file))) {
+			await this.addListed(TO_DOWNLOAD, [file.fileId]);
+			this.mobile.hold(file.path, waits);
+			return;
+		}
 		if (rec && !file.deleted && rec.path !== file.path) {
 			// Renamed on the server: move the disk file along when the new path is free.
 			// A change of letter case only is the same file on Windows and macOS: never "occupied".
@@ -2934,10 +3115,14 @@ export class SyncEngine {
 		this.scanGone = new Set(gone.filter((r) => r.placeholder).map((r) => r.path));
 		const braked = !this.deletesAllowed && brakeTripped(gone.length, this.tree.size, LIMITS.deleteBrakeShare, LIMITS.deleteBrakeMin);
 		this.deletesAllowed = false;
-		const changed = entries.filter((e) => {
-			const rec = this.tree.get(e.path);
-			return !unchanged(rec, e) && syncs(classify(this.ctx, e.path));
-		});
+		// The pile of new files waiting for Wi-Fi is judged again from what this scan finds.
+		for (const [path, why] of this.mobile.waiting) if (why === 'files') this.mobile.waiting.delete(path);
+		const changed = this.newFilesMayGo(
+			entries.filter((e) => {
+				const rec = this.tree.get(e.path);
+				return !unchanged(rec, e) && syncs(classify(this.ctx, e.path));
+			})
+		);
 		// A failed file that's gone from the disk and was never synced has nothing left to try.
 		for (const path of this.progressOf.failed.keys()) {
 			const waiting = [...this.retryRemote.values()].map((k) => k.replace(/^hidden:/, ''));
@@ -3033,6 +3218,23 @@ export class SyncEngine {
 	}
 
 	/**
+	 * What a scan or a burst of vault events found changed, less the new files (no record, the person's own: `ownFile`) when they and
+	 * the pile already waiting are more than the mobile-data limits let go at once (`waitAboveFiles`): then all of
+	 * them wait for Wi-Fi together, so a pile of pictures dropped in never trickles out over mobile data. Notes go.
+	 * → NOTE: a burst is judged with the pile waiting, not with new files an earlier burst already sent: a pile that
+	 *   arrives slower than a burst gathers (`BURST_MAX_MS`) can send its first files before it is a pile. Each scan
+	 *   judges every new file on disk at once (it forgets the pile first).
+	 */
+	private newFilesMayGo<T extends { path: string }>(changed: T[]): T[] {
+		const fresh = changed.filter((e) => !this.tree.get(e.path) && ownFile(classify(this.ctx, e.path)));
+		const paths = new Set(fresh.map((e) => e.path));
+		const piled = [...this.mobile.waiting].filter(([path, why]) => why === 'files' && !paths.has(path)).length;
+		if (!fresh.length || !this.mobile.newFilesWait(fresh.length + piled)) return changed;
+		for (const e of fresh) this.mobile.hold(e.path, 'files');
+		return changed.filter((e) => !paths.has(e.path));
+	}
+
+	/**
 	 * The new files among `changed` that may go up in batches (`uploadNewFiles`): a pass with many new files then
 	 * costs a request or two per batch rather than two or three per file. A single new file goes the usual way.
 	 * @returns `sent`: the paths sent and recorded (the rest are left for `look`); `limited`: the server's request
@@ -3103,6 +3305,9 @@ export class SyncEngine {
 			await this.syncPath(path, skipUnchanged);
 		} catch (err) {
 			if (err instanceof SyncError && err.code === 'forbidden') return {};
+			// Over the mobile-data limits: not a failure. The disk still differs from the record, so a later pass (on
+			// Wi-Fi, or once the hour has room) sends it.
+			if (err instanceof WaitingForWifi) return {};
 			if (err instanceof ConflictCapError) this.conflictCapped(err);
 			code = err instanceof SyncError ? err.code : 'error';
 			this.events.emit('error', { message: err instanceof Error ? err.message : String(err), path });

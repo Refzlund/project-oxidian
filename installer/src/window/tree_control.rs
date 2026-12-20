@@ -569,8 +569,10 @@ fn menu_shown(hwnd: HWND, popup: HWND) {
 struct Drawn {
     slot: usize,
     depth: usize,
-    /** Has subfolders, and whether they are shown. */
+    /** Has subfolders or files, and whether they are shown. */
     children: bool,
+    /** A file's row (its own icon, never a chevron). */
+    file: bool,
     open: bool,
     mode: Mode,
     selected: bool,
@@ -603,6 +605,7 @@ fn paint(hwnd: HWND) {
                     slot,
                     depth: tree.node(node).depth,
                     children: tree.node(node).has_children(node),
+                    file: tree.node(node).file,
                     open: tree.is_open(node),
                     mode: tree.mode(node),
                     selected: node == tree.selected,
@@ -654,7 +657,12 @@ fn draw_rows(dc: HDC, client: RECT, rows: &[Drawn], palette: &Palette, scale: f3
             canvas.icon(if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, x, y, icon, muted);
         }
         let (x, y) = centre(parts.icon);
-        canvas.icon(if row.open { Icon::FolderOpen } else { Icon::Folder }, x, y, icon, muted);
+        let kind = match (row.file, row.open) {
+            (true, _) => Icon::File,
+            (false, true) => Icon::FolderOpen,
+            (false, false) => Icon::Folder,
+        };
+        canvas.icon(kind, x, y, icon, muted);
         if row.hovered == Some(TreePart::Mode) && !palette.high_contrast {
             hover_box(&mut canvas, parts.mode);
         }

@@ -45,10 +45,16 @@ fun neededNetwork(choice: NetworkChoice): NeededNetwork = if (choice == NetworkC
 
 /**
  * @description The confirm screen's buttons, the default first: on an unmetered network one, Install; on a metered
- * one (or none), "Install on Wi-Fi", which waits, and "Use mobile data".
+ * one (or none), "Install on Wi-Fi", which waits, and "Use mobile data", the default only when the download fits the
+ * mobile-data limits (mobiledata/InstallFit.kt). Either way the person may tap the other.
  * @param metered - the phone's network now is metered, or there is none
+ * @param fitsMobileData - the download fits the mobile-data limits that apply now
  */
-fun confirmChoices(metered: Boolean): List<NetworkChoice> = if (metered) listOf(NetworkChoice.WIFI, NetworkChoice.MOBILE) else listOf(NetworkChoice.WIFI)
+fun confirmChoices(metered: Boolean, fitsMobileData: Boolean = false): List<NetworkChoice> = when {
+    !metered -> listOf(NetworkChoice.WIFI)
+    fitsMobileData -> listOf(NetworkChoice.MOBILE, NetworkChoice.WIFI)
+    else -> listOf(NetworkChoice.WIFI, NetworkChoice.MOBILE)
+}
 
 /**
  * @description Megabytes for people: decimal (as Android's own storage screens count), whole above 10 MB, one decimal

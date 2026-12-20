@@ -39,12 +39,16 @@ import com.uidini.oxidian.companion.core.long
 import com.uidini.oxidian.companion.core.launchOf
 import com.uidini.oxidian.companion.core.makeLink as makeInviteLink
 import com.uidini.oxidian.companion.core.str
+import com.uidini.oxidian.companion.mobiledata.Limits
+import com.uidini.oxidian.companion.mobiledata.MobileData
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
-import com.uidini.oxidian.companion.update.Updater
+import com.uidini.oxidian.companion.update.FlavorUpdates
 import com.uidini.oxidian.companion.vault.EXTERNAL_STORAGE_AUTHORITY
 import com.uidini.oxidian.companion.vault.Obsidian
+import com.uidini.oxidian.companion.vault.install.DeviceMode
 import com.uidini.oxidian.companion.vault.install.InstallFlow
+import com.uidini.oxidian.companion.vault.install.QUIET_DAYS_MAX
 import com.uidini.oxidian.companion.vault.install.InstallJobs
 import com.uidini.oxidian.companion.vault.install.ObsidianWatch
 import com.uidini.oxidian.companion.vault.primaryDocumentId
@@ -258,7 +262,10 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun linkVault(invoke: Invoke) {
-        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        // Writable too: the app keeps the mobile-data files in the vault's `.oxidian/` (PhoneVault.keep).
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+        )
         val start = Core.vaultSetup().installed?.path?.let(::primaryDocumentId) ?: "primary:Documents"
         pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, start))
         activity.runOnUiThread {
@@ -304,6 +311,35 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     /** @description Names the vault folder (the confirm screen's field; `name`), before the install starts. */
     @Command
     fun installName(invoke: Invoke) = run(invoke) { invoke.ok(InstallFlow.rename(activity, invoke.text("name"))) }
+
+    /** @description Opens "Choose what to keep": reads the vault's file list (a code made after a passed check, or the kept one). */
+    @Command
+    fun installChoices(invoke: Invoke) = run(invoke) { invoke.ok(InstallFlow.openChoices(activity)) }
+
+    /** @description One level of the vault's tree (`folder`), or the entries matching `query` (vault/install/KeepTree.kt). */
+    @Command
+    fun installTree(invoke: Invoke) = run(invoke) {
+        val args = invoke.getArgs()
+        invoke.ok(InstallFlow.tree(activity, args.str("folder").orEmpty(), args.str("query")))
+    }
+
+    /** @description What this phone keeps of a file or folder (`mode`: keep, demand, skip; absent: follow its folder). */
+    @Command
+    fun installKeep(invoke: Invoke) = run(invoke) {
+        val args = invoke.getArgs()
+        val word = args.str("mode")
+        val mode = word?.let { DeviceMode.of(it) ?: throw CompanionException("bad-request", "`installKeep` needs a mode: keep, demand or skip.") }
+        invoke.ok(InstallFlow.setKeep(activity, invoke.text("path"), mode))
+    }
+
+    /** @description Days unused before "On demand" files go back to placeholders (`days`, 0 to 90; absent: Oxidian's default). */
+    @Command
+    fun installQuietDays(invoke: Invoke) = run(invoke) {
+        val args = invoke.getArgs()
+        val days = if (args.has("days") && !args.isNull("days")) args.optInt("days", -1) else null
+        if (days != null && days !in 0..QUIET_DAYS_MAX) throw CompanionException("bad-request", "Days must be 0 to $QUIET_DAYS_MAX.")
+        invoke.ok(InstallFlow.setQuietDays(activity, days))
+    }
 
     /**
      * @description Asks for the folder to put the vault in (the picker opens on Documents); resolves with the state
@@ -602,6 +638,22 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun getPrefs(invoke: Invoke) = run(invoke) { invoke.ok(Core.prefs().toJson()) }
 
+    /** @description The mobile-data limits and the network now (contract `MobileDataView`), merged with the vault folders' copies. */
+    @Command
+    fun mobileData(invoke: Invoke) = run(invoke) { invoke.ok(MobileData.json(activity)) }
+
+    /**
+     * @description Saves the mobile-data limits (`home` and `roaming`, each whole) into the Store and every vault folder
+     * the app can write; a field that isn't valid keeps its current value. Resolves with the view as `mobileData`.
+     */
+    @Command
+    fun setMobileData(invoke: Invoke) = run(invoke) {
+        val args = invoke.getArgs()
+        val current = MobileData.current(activity)
+        MobileData.set(activity, Limits.parse(args.optJSONObject("home"), current.home), Limits.parse(args.optJSONObject("roaming"), current.roaming))
+        invoke.ok(MobileData.json(activity))
+    }
+
     /** @description Changes some preferences; resolves with all of them. */
     @Command
     fun setPrefs(invoke: Invoke) = run(invoke) {
@@ -692,33 +744,26 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    // ── Updates (the free APK) ──
+    // ── Updates (this build's updater: update/StoreUpdates.kt) ──
 
     /**
-     * @description What the updater knows (contract `UpdateInfo`); asks GitHub first when `force`, or when
-     * the last check is a day old.
+     * @description What the updater knows (contract `UpdateInfo`); asks its source (GitHub, or Google Play) first
+     * when `force`.
      */
     @Command
     fun checkUpdate(invoke: Invoke) = run(invoke) {
-        invoke.ok(Updater.check(activity, invoke.getArgs().optBoolean("force")))
+        invoke.ok(FlavorUpdates.check(activity, invoke.getArgs().optBoolean("force")))
     }
 
     /**
-     * @description Downloads and checks the newer release, then opens Android's installer on it (`installing`).
-     * When Android doesn't yet allow this app to install, opens that settings page instead (`permission`): the
-     * person allows it there and taps Install again.
+     * @description Installs the newer version with this build's updater (update/StoreUpdates.kt): the free APK
+     * downloads and checks the release, then opens Android's installer (`installing`), or first Android's "Install
+     * unknown apps" page (`permission`); the Play build starts Play's background download (`downloading`, or
+     * `cancelled`) and, once it is ready, installs it and restarts the app (`restarting`).
      */
     @Command
     fun installUpdate(invoke: Invoke) = run(invoke) {
-        if (!Updater.enabled) throw CompanionException("no-update", "This version is updated by Google Play.")
-        if (!Updater.canInstall(activity)) {
-            start(Updater.allowInstallsIntent(activity), "This phone has no setting for installing apps.")
-            invoke.ok(JSONObject().put("state", "permission"))
-            return@run
-        }
-        val apk = Updater.download(activity) { received, total -> Core.updateProgress(received, total) }
-        start(Updater.installIntent(activity, apk), "This phone has no app installer.")
-        invoke.ok(JSONObject().put("state", "installing"))
+        invoke.ok(JSONObject().put("state", FlavorUpdates.install(activity)))
     }
 
     /** @description Starts one of Android's screens (installer, settings), as `open` does for a web page. */

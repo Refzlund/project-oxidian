@@ -193,6 +193,8 @@ pub enum Icon {
     ChevronDown,
     Folder,
     FolderOpen,
+    /** A file in the folder tree. */
+    File,
     /** "Keep on this device". */
     HardDrive,
     /** "On demand on this device". */
@@ -272,6 +274,12 @@ impl Icon {
                 o.to((20.4, 18.5)).bend((20.02, 20.0), (18.45, 20.0)).to((4.0, 20.0)).arc((4.0, 18.0), 2.0, 90.0, 180.0).to((2.0, 5.0));
                 o.arc((4.0, 5.0), 2.0, 180.0, 270.0).to((7.9, 3.0)).arc((7.9, 5.0), 2.0, -90.0, -33.4).to((10.4, 5.1));
                 o.arc((12.07, 4.0), 2.0, 146.6, 90.0).to((18.0, 6.0)).arc((18.0, 8.0), 2.0, -90.0, 0.0).to((20.0, 10.0));
+            }
+            Icon::File => {
+                // M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z; M14 2v4a2 2 0 0 0 2 2h4 (Lucide's `file`)
+                o.start((15.0, 2.0)).to((6.0, 2.0)).arc((6.0, 4.0), 2.0, -90.0, -180.0).to((4.0, 20.0)).arc((6.0, 20.0), 2.0, 180.0, 90.0).to((18.0, 22.0));
+                o.arc((18.0, 20.0), 2.0, 90.0, 0.0).to((20.0, 7.0)).to((15.0, 2.0));
+                o.start((14.0, 2.0)).to((14.0, 6.0)).arc((16.0, 6.0), 2.0, 180.0, 90.0).to((20.0, 8.0));
             }
             Icon::HardDrive => {
                 // line 22,12 → 2,12; M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z; two dots at y 16
@@ -576,7 +584,7 @@ mod tests {
 
     #[test]
     fn each_icon_draws_inside_its_box_and_a_dot_is_a_dot() {
-        for icon in [Icon::ChevronRight, Icon::ChevronDown, Icon::Folder, Icon::FolderOpen, Icon::HardDrive, Icon::Cloud, Icon::CloudOff, Icon::Check] {
+        for icon in [Icon::ChevronRight, Icon::ChevronDown, Icon::Folder, Icon::FolderOpen, Icon::File, Icon::HardDrive, Icon::Cloud, Icon::CloudOff, Icon::Check] {
             let mut canvas = Canvas::new(40, 40, 0xFFFFFF);
             canvas.icon(icon, 8.0, 8.0, 24.0, 0x000000);
             let inked: Vec<(i32, i32)> = (0..40).flat_map(|y| (0..40).map(move |x| (x, y))).filter(|&(x, y)| canvas.at(x, y) != 0xFFFFFF).collect();

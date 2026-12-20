@@ -8,6 +8,7 @@ export { plan, brakeTripped, type DiskState, type Step } from './planner';
 export { REMOTE, type LiveNote, type LivePresence } from './live-notes';
 export { LIVE_OPS_KEY, LiveText, type ArrivedOp, type LiveOp, type LiveTextView } from './live-text';
 export { willSync, type PathScope } from './context';
+export { WaitingForWifi, type NetworkState, type WaitReason } from './mobile-data';
 export { JOINED_CODE_HASH } from './setup-seed';
 export { NoteMerges, type NoteMerge } from './note-merges';
 export type { EngineEvents } from './events';

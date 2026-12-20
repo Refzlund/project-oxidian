@@ -14,7 +14,7 @@
 
 import { call, failureText, listen } from '../../native'
 import type { InstallState } from '../../native/contract'
-import { confirmIdentity } from '../identity'
+import { confirmIdentity, installAsks, startInstall, type IdentityNext } from '../identity'
 
 /** What the screen shows instead of starting, after "Confirm it's you". */
 export type IdentityBlock = 'no-lock' | null
@@ -100,10 +100,17 @@ class InstallScreen {
 	install(mobileData: boolean): Promise<boolean> {
 		return this.act('starting the install', async () => {
 			this.block = null
-			const next = await confirmIdentity('Install your vault', 'device')
+			// Checked as the install starts, unless "Confirm it's you" just passed (for "Choose what to keep"); a skipped
+			// check that went stale meanwhile is asked, once (identity.ts `startInstall`).
+			const next = await startInstall(
+				installAsks(this.state),
+				() => confirmIdentity('Install your vault', 'device'),
+				async () => {
+					this.state = await call('installStart', { mobileData })
+				},
+				() => this.reload()
+			)
 			if (next === 'no-lock') this.block = 'no-lock'
-			if (next !== 'go') return
-			this.state = await call('installStart', { mobileData })
 		})
 	}
 
@@ -143,6 +150,31 @@ class InstallScreen {
 	cancel(): Promise<boolean> {
 		return this.act('cancelling the install', async () => {
 			this.state = await call('installCancel', {})
+		})
+	}
+
+	/**
+	 * @description Opens "Choose what to keep": "Confirm it's you" first while no code is kept (the vault's file list
+	 * needs one), then the file list is read.
+	 * @returns whether the screen may open
+	 */
+	async openChoices(): Promise<boolean> {
+		this.block = null
+		if (!this.state?.codeReady) {
+			let next: IdentityNext
+			try {
+				next = await confirmIdentity('Choose what to keep', 'device')
+			} catch (e) {
+				// REPORT: said on screen, in the native side's words (pair again, or the check failed).
+				console.error('[oxidian-companion] confirming before what to keep failed', e)
+				this.error = failureText(e)
+				return false
+			}
+			if (next === 'no-lock') this.block = 'no-lock'
+			if (next !== 'go') return false
+		}
+		return this.act('opening what to keep', async () => {
+			this.state = await call('installChoices', {})
 		})
 	}
 

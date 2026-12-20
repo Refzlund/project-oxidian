@@ -24,7 +24,12 @@ use crate::failure::{Context, Result};
 
 /** The longest person or device name, in UTF-16 code units after trimming (`LIMITS.nameMax`). */
 pub const NAME_MAX: usize = 80;
-/** Most `folders` choices a join file carries, and most folders setup is offered (`LIMITS.joinFoldersMax`). */
+/**
+ * Most `folders` choices a join file carries (the plugin drops any past it), and most folders setup is offered
+ * (`LIMITS.joinFoldersMax`).
+ * → NOTE: the protocol's `joinChoicesMax` (5000) allows more choices in a join file, but a vault whose copy of
+ *   Oxidian predates it reads only the first 500, so setup keeps to `joinFoldersMax` for the choices it writes too.
+ */
 pub const FOLDERS_MAX: usize = 500;
 /** The quiet period when nobody chose one, in days (`LIMITS.demandDays`). */
 pub const QUIET_DAYS_DEFAULT: u32 = 7;
@@ -94,6 +99,26 @@ pub struct Folder {
     pub more: bool,
 }
 
+/** One file of the vault as the server offered it (`/folders?files=1`): a choice may name it as it names a folder. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultFile {
+    /** Its path inside the vault, '/'-separated, exactly as the server sent it: the `path` written back. */
+    pub path: String,
+    /** Its size in bytes; 0 for a note (the server knows no size for one). */
+    pub size: u64,
+}
+
+/** What the server's `/folders` answer offers to choose for: its folders, and its files when it listed them all. */
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Offered {
+    pub folders: Vec<Folder>,
+    /**
+     * Every file the joiner would get; empty from a server that doesn't list files, or when it listed too many
+     * (`filesTruncated`): then the choice is per folder only, as before.
+     */
+    pub files: Vec<VaultFile>,
+}
+
 /** What setup asks before the long work, built from the code's kind and the server's `/folders` answer. */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Questions {
@@ -105,6 +130,8 @@ pub struct Questions {
     pub device_name: String,
     /** The folders to choose for; empty: no folder question. */
     pub folders: Vec<Folder>,
+    /** The files to choose for, shown under their folders (`Offered::files`). */
+    pub files: Vec<VaultFile>,
 }
 
 /** The answers, as the person gave them (`choices` checks and shapes them). */
@@ -117,7 +144,10 @@ pub struct Answers {
     pub quiet_days: u32,
 }
 
-/** One `folders` entry of a join file. */
+/**
+ * One `folders` entry of a join file. Despite the name, `path` may be a file's: the plugin's `settingFor` takes a
+ * file's own entry before any folder's, and so does `presync::mode_for`.
+ */
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FolderChoice {
     pub path: String,
@@ -146,29 +176,31 @@ pub fn clean_name(text: &str) -> Option<String> {
 /**
  * @description The questions to ask, or None when setup asks nothing (the server didn't offer the step).
  * @param person - a person code (else a device code: no person name is asked)
- * @param folders - None: no step at all; Some(empty): names only
+ * @param offered - None: no step at all; Some with no folders and no files: names only
  * @param computer - this computer's name, offered as the device name when it is a usable name
  */
-pub fn questions(vault: &str, person: bool, folders: Option<Vec<Folder>>, computer: &str) -> Option<Questions> {
-    let folders = folders?;
-    Some(Questions { vault: vault.to_string(), ask_person: person, device_name: clean_name(computer).unwrap_or_default(), folders })
+pub fn questions(vault: &str, person: bool, offered: Option<Offered>, computer: &str) -> Option<Questions> {
+    let Offered { folders, files } = offered?;
+    Some(Questions { vault: vault.to_string(), ask_person: person, device_name: clean_name(computer).unwrap_or_default(), folders, files })
 }
 
 /**
- * @description The join file fields for `answers`: a person name only for a person code, the folder choices
- *   the person made for folders they were asked about (each once, in their order), the quiet period only when
- *   a folder is on demand. A name that isn't usable is left out (the plugin then asks, or uses the computer's
+ * @description The join file fields for `answers`: a person name only for a person code, the choices the person
+ *   made for folders and files they were asked about (each once, in their order), the quiet period only when
+ *   something is on demand. A name that isn't usable is left out (the plugin then asks, or uses the computer's
  *   name).
  */
 pub fn choices(questions: &Questions, answers: &Answers) -> Choices {
     let person_name = if questions.ask_person { answers.person_name.as_deref().and_then(clean_name) } else { None };
+    let offered: std::collections::HashSet<&str> = questions.folders.iter().map(|f| f.path.as_str()).chain(questions.files.iter().map(|f| f.path.as_str())).collect();
     let mut seen = std::collections::HashSet::new();
-    // At most `FOLDERS_MAX`, as there are at most that many folders: the server's offer is cut there
-    // (join_server.rs, `folder_offer`).
+    // → NOTE: at most `FOLDERS_MAX`, the most the plugin reads from a join file. Only exceptions are written
+    //   (`FolderTree::choose` drops a choice its folder already makes), so a person meets the cap only by choosing
+    //   500 rows one by one; past it, the rest follow their folders.
     let folders: Vec<FolderChoice> = answers
         .folders
         .iter()
-        .filter(|choice| questions.folders.iter().any(|folder| folder.path == choice.path) && seen.insert(choice.path.to_lowercase()))
+        .filter(|choice| offered.contains(choice.path.as_str()) && seen.insert(choice.path.to_lowercase()))
         .take(FOLDERS_MAX)
         .cloned()
         .collect();
@@ -273,7 +305,7 @@ mod tests {
 
     #[test]
     fn choices_carry_only_what_was_asked() {
-        let asked = Questions { vault: "Family".into(), ask_person: true, device_name: "PC".into(), folders: vec![folder("Archive"), folder("Archive/2024"), folder("Library")] };
+        let asked = Questions { vault: "Family".into(), ask_person: true, device_name: "PC".into(), folders: vec![folder("Archive"), folder("Archive/2024"), folder("Library")], files: vec![] };
         let answers = Answers { person_name: Some(" Basia ".into()), device_name: Some("".into()), folders: vec![chose("Archive", Mode::Skip), chose("Archive/2024", Mode::Keep)], quiet_days: 3 };
         let chosen = choices(&asked, &answers);
         assert_eq!(chosen.person_name.as_deref(), Some("Basia"));
@@ -294,12 +326,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_server_listed_is_a_choice_like_a_folder() {
+        // Kills: `choices` checking choices against the folders alone (a file's choice silently dropped).
+        let file = |path: &str| VaultFile { path: path.into(), size: 10 };
+        let asked = Questions { vault: "Family".into(), ask_person: false, device_name: "PC".into(), folders: vec![folder("Videos")], files: vec![file("Videos/big.mp4"), file("top.md")] };
+        let answers = Answers {
+            person_name: None,
+            device_name: None,
+            folders: vec![chose("Videos", Mode::Skip), chose("Videos/big.mp4", Mode::Demand), chose("top.md", Mode::Skip), chose("Videos/other.mp4", Mode::Keep)],
+            quiet_days: 3,
+        };
+        let chosen = choices(&asked, &answers);
+        assert_eq!(chosen.folders, answers.folders[..3], "the folder, then the files it was asked about; a file never offered is dropped");
+        assert_eq!(chosen.quiet_days, Some(3), "a file on demand asks for the quiet period too");
+        let file_json = with_choices(SERVER_FILE, &chosen).unwrap();
+        assert!(file_json.contains("\"path\": \"Videos/big.mp4\",\n\t\t\t\"mode\": \"demand\""), "written as a folder's entry is: {file_json}");
+    }
+
+    #[test]
     fn the_step_is_asked_only_when_the_server_offered_it() {
         assert_eq!(questions("Family", true, None, "PC"), None);
-        let names_only = questions("Family", false, Some(vec![]), "BASIA-PC").unwrap();
+        let names_only = questions("Family", false, Some(Offered::default()), "BASIA-PC").unwrap();
         assert!(names_only.folders.is_empty() && !names_only.ask_person);
         assert_eq!(names_only.device_name, "BASIA-PC");
-        assert_eq!(questions("Family", true, Some(vec![]), " ").unwrap().device_name, "", "no usable computer name: an empty field");
+        assert_eq!(questions("Family", true, Some(Offered::default()), " ").unwrap().device_name, "", "no usable computer name: an empty field");
     }
 
     #[test]

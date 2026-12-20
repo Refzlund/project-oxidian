@@ -37,3 +37,43 @@ export async function confirmIdentity(title: string, kind?: 'device' | 'person' 
 	const { state } = await call('confirmIdentity', kind ? { title, kind } : { title })
 	return identityNext(state)
 }
+
+/**
+ * @description Whether a native refusal says "Confirm it's you first" (`identity`): the check the screen skipped had
+ * gone stale (Install skips it only within 5 minutes of one, Kotlin `RECHECK_MS`), so the screen asks and tries again.
+ */
+export function isIdentityRefusal(error: unknown): boolean {
+	const text = error instanceof Error ? error.message : String(error)
+	return /\[identity\]/.test(text)
+}
+
+/**
+ * @description Starts the install, asking "Confirm it's you" first when `asks`. When the native side refuses because
+ * the check skipped here had gone stale (`identity`), reads the state afresh, asks, and tries once more.
+ * @param confirm - asks "Confirm it's you"
+ * @param start - starts the install (`installStart`)
+ * @param reload - reads the install state afresh
+ * @returns how the (last) check ended: `go` when the install was started
+ */
+export async function startInstall(asks: boolean, confirm: () => Promise<IdentityNext>, start: () => Promise<void>, reload: () => Promise<void>): Promise<IdentityNext> {
+	const attempt = async (ask: boolean): Promise<IdentityNext> => {
+		const next = ask ? await confirm() : 'go'
+		if (next === 'go') await start()
+		return next
+	}
+	try {
+		return await attempt(asks)
+	} catch (e) {
+		if (!isIdentityRefusal(e)) throw e
+		await reload()
+		return attempt(true)
+	}
+}
+
+/**
+ * @description Whether Install asks "Confirm it's you" first: unless a code is kept and a check passed within the last
+ * 5 minutes (both as the native state said when last read; a stale answer is refused `identity` and asked again).
+ */
+export function installAsks(state: { codeReady: boolean; checkFresh: boolean } | null): boolean {
+	return !(state?.codeReady && state.checkFresh)
+}

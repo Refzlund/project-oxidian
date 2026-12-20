@@ -350,6 +350,28 @@ export interface JoinNestedFolder extends JoinFolder {
 	more?: true;
 }
 
+/**
+ * What `/join/<vault>/<code>/folders` adds with `&files=1` (to either answer), for a setup program that offers a mode
+ * per file: the files themselves, filtered exactly as the folders are (what both the joiner and the code's maker may
+ * see). Without `files=1` neither field is sent; a server that doesn't know `files=1` sends neither either.
+ */
+export interface JoinFilesListing {
+	/**
+	 * Each such file, ordered part by part as the folders are (case-insensitively A to Z), at most
+	 * `LIMITS.joinFilesMax`. Files in or under a hidden folder (a part starting with `.`) are left out, as the folders
+	 * leave those out; files at the vault's top level are listed.
+	 */
+	files?: JoinListedFile[];
+	/** More files were there than `LIMITS.joinFilesMax`: `files` holds the first of them only. Offer folders only. */
+	filesTruncated?: true;
+}
+
+/** One file of `JoinFilesListing`: its path (as `JoinFolderChoice.path` takes it) and size in bytes. */
+export interface JoinListedFile {
+	path: string;
+	size: number;
+}
+
 /** Who is signed in, as carried in a session token or socket ticket. */
 export interface Principal {
 	vault: VaultId;

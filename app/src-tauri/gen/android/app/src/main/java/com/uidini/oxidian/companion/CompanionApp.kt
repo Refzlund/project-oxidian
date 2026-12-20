@@ -3,6 +3,8 @@ package com.uidini.oxidian.companion
 import android.app.Application
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.StepUpKey
+import com.uidini.oxidian.companion.mobiledata.MobileData
+import com.uidini.oxidian.companion.mobiledata.NetworkWatch
 import com.uidini.oxidian.companion.vault.install.InstallJobs
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.Notifier
@@ -30,6 +32,12 @@ class CompanionApp : Application() {
         if (Core.pairing() != null) scope.launch(Dispatchers.IO) { StepUpKey.registerQuietly() }
         // An install whose job Android dropped (a Force stop): scheduled again where Android allows it from here.
         if (Core.pairing() != null) scope.launch(Dispatchers.IO) { InstallJobs.resumeStranded(this@CompanionApp, inFront = false) }
+        // The vault folders' mobile-data files: brought up to date now, and the network file kept current while the
+        // process lives and, partly, after it is killed (mobiledata/NetworkWatch.kt).
+        scope.launch(Dispatchers.IO) {
+            MobileData.refreshQuietly(this@CompanionApp)
+            NetworkWatch.start(this@CompanionApp)
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

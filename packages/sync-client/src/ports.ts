@@ -1,7 +1,9 @@
 /**
  * The engine talks only to these. The plugin passes Obsidian-backed ones; tests pass in-memory ones.
  */
+import type { MobileDataSettings } from '@oxidian/protocol';
 import type { DeviceModeSetting } from './device-modes';
+import type { NetworkState } from './mobile-data';
 import type { NoteMerges } from './note-merges';
 
 export interface Stat {
@@ -167,4 +169,15 @@ export interface Ports {
 	transferBytes?: number;
 	/** Debug lines with timings (see `TraceEvent`); none: nothing is traced. */
 	trace?: Trace;
+	/**
+	 * The network this device is on now, asked before each file transfer (see mobile-data.ts). None (a desktop):
+	 * never on mobile data. Tell the engine when it changes (`SyncEngine.networkChanged`).
+	 */
+	network?: () => NetworkState;
+	/**
+	 * The person's mobile-data limits as they are now (the plugin reads `MOBILE_DATA_FILE`), read before each batch of
+	 * transfers. None: the defaults (`MOBILE_DATA_DEFAULTS`).
+	 * @throws what reading them throws: the limits read before stay in force, and it is reported
+	 */
+	mobileData?: () => Promise<MobileDataSettings>;
 }

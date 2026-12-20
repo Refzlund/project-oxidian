@@ -153,7 +153,10 @@ export interface InstallState {
 	size: number | null
 	/** The phone's network now costs by the byte (not NET_CAPABILITY_NOT_METERED), or there is none. */
 	metered: boolean
-	/** The confirm screen's buttons, the default first: `wifi` (Install, or Install on Wi-Fi), and `mobile` on a metered network. */
+	/**
+	 * The confirm screen's buttons, the default first: `wifi` (Install, or Install on Wi-Fi), and `mobile` on a metered
+	 * network, first when the download fits the mobile-data limits for where the phone is (`MobileDataSettings`).
+	 */
 	choices: ('wifi' | 'mobile')[]
 	/** The network chosen, once started. */
 	network: 'wifi' | 'mobile' | null
@@ -181,6 +184,36 @@ export interface InstallState {
 	guideSeen: boolean
 	/** The phone has a screen lock now: making links and installing the vault need one ("Confirm it's you"). */
 	screenLock: boolean
+	/** What this phone keeps ("Choose what to keep"): only settings that differ from what they inherit; empty: everything. */
+	keep: KeepChoice[]
+	/** Days unused before "On demand" files go back to placeholders; null: Oxidian's default. */
+	quietDays: number | null
+	/** A code for the vault is kept (made for "Choose what to keep"): Install needs no second "Confirm it's you". */
+	codeReady: boolean
+	/** "Confirm it's you" passed within the last 5 minutes: Install starts without asking again. */
+	checkFresh: boolean
+}
+
+/** What a device keeps of a part of the vault: on it, a placeholder that downloads when used, or nothing. */
+export type KeepMode = 'keep' | 'demand' | 'skip'
+
+/** One choice of what to keep: a folder or a file, and its mode. */
+export interface KeepChoice {
+	path: string
+	mode: KeepMode
+}
+
+/** One row of "Choose what to keep": a folder or a file of the vault, and what this phone does with it. */
+export interface KeepEntry {
+	path: string
+	name: string
+	folder: boolean
+	/** Files in it (a folder), or 1. */
+	files: number
+	size: number
+	/** Its own choice, or the one it inherits from its nearest folder (`own` false: shown dimmed). */
+	mode: KeepMode
+	own: boolean
 }
 
 /**
@@ -408,17 +441,57 @@ export interface Prefs {
 	supporter?: boolean
 	/** Which calendar the phone shows; `auto` until chosen. Change it with `setCalendarView`, which also fetches it. */
 	calendar: CalendarPref
+	/** "Check for update when opening the app" (at most every 20 minutes); on by default. */
+	updateCheck: boolean
+	/** "Ask to update immediately when opening the app" (off: the update waits in the menu); on by default. */
+	updateAsk: boolean
 }
 
-/** What the free APK's updater knows (the Google Play build: `enabled` false, nothing else). */
+/**
+ * One place's mobile-data limits (round-2 contract, section C; Kotlin mobiledata/MobileDataSettings.kt). Bytes are
+ * decimal: 1 MB is 1,000,000.
+ */
+export interface MobileDataLimits {
+	/** The largest attachment that syncs on mobile data: `never` (nothing does), a size, or `always` (any size). */
+	maxFileBytes: number | 'never' | 'always'
+	/** Attachment bytes, up and down together, in a rolling hour. */
+	bytesPerHour: number | 'unlimited'
+	/** More new attachment files than this waiting means waiting for Wi-Fi; `never` never waits. */
+	waitAboveFiles: number | 'never'
+}
+
+/** The vault's `.oxidian/mobile-data.json`, as the app and the plugin both write it; the newer `changedAt` wins. */
+export interface MobileDataSettings {
+	/** When it was last changed, ms since 1970; 0 for the defaults nobody set. */
+	changedAt: number
+	home: MobileDataLimits
+	/** While the phone roams on a foreign network. */
+	roaming: MobileDataLimits
+}
+
+/** Settings → Vault and sync → Mobile data. */
+export interface MobileDataView {
+	settings: MobileDataSettings
+	/** The network now: `wifi` (unmetered), `mobile` (metered, at home), `roaming`, or `offline`. */
+	network: 'wifi' | 'mobile' | 'roaming' | 'offline'
+	/** How many vault folders on this phone the app can write the settings into (0: only the app's own copy). */
+	folders: number
+}
+
+/** What this build's updater knows: the free APK's (GitHub releases) or the Google Play build's (Play's In-App Updates). */
 export interface UpdateInfo {
-	/** This build updates itself (the free APK). */
+	/** This build can update itself here (false: the Play build where Play's updates can't be reached). */
 	enabled: boolean
+	/** Where updates come from. */
+	source: 'github' | 'play'
 	/** This app's version. */
 	current: string
 	/** The newer release on GitHub, or null when this is the latest (or nothing was found yet). */
 	latest: {
-		version: string
+		/** Its version name; null from Google Play, which gives only its code. */
+		version: string | null
+		/** Google Play's version code for it. */
+		versionCode?: number
 		/** What's new, as its release on GitHub describes it (Markdown). */
 		notes: string
 		/** The release's page on GitHub. */
@@ -432,6 +505,10 @@ export interface UpdateInfo {
 	error: string | null
 	/** Android lets this app hand an update to its installer ("Install unknown apps"). */
 	canInstall: boolean
+	/** Google Play is downloading the update in the background. */
+	downloading: boolean
+	/** Google Play has downloaded it: a restart installs it ("Restart to update"). */
+	ready: boolean
 }
 
 /** Every method the Kotlin `CompanionPlugin` implements, with its arguments and result. */
@@ -518,6 +595,18 @@ export interface NativeMethods {
 	 * and keeps its name) or `busy` (installing: the name is fixed), each with words for the screen.
 	 */
 	installName: { args: { name: string }; result: InstallState }
+	/**
+	 * Opens "Choose what to keep": reads the vault's file list with the install's code. Without a code kept, call it
+	 * right after `confirmIdentity` for `device` (a code is made then, and Install uses it without asking again).
+	 * Rejects `identity`, `older-server` (only Oxidian can ask then), `offline`, `busy`.
+	 */
+	installChoices: { args: Record<string, never>; result: InstallState }
+	/** One level of the vault's tree (`folder`, '' for the top), or the entries whose name holds `query` (`more`: narrow it). */
+	installTree: { args: { folder?: string; query?: string }; result: { entries: KeepEntry[]; more: boolean } }
+	/** What this phone keeps of a folder or file; no `mode`: it follows its folder again. Rejects `too-many`, `busy`. */
+	installKeep: { args: { path: string; mode?: KeepMode }; result: InstallState }
+	/** Days unused before "On demand" files go back to placeholders (0 to 90); no `days`: Oxidian's default. */
+	installQuietDays: { args: { days?: number }; result: InstallState }
 	/** Opens Obsidian on Google Play, and watches for it being installed (the checklist's first line, or a notification). */
 	installGetObsidian: { args: Record<string, never>; result: null }
 	/** Opens Obsidian after the install: the first time Obsidian itself (after the guide), then the vault by its name. */
@@ -585,6 +674,13 @@ export interface NativeMethods {
 	/** This app's widgets on the home screen, so Settings can open each one's settings. */
 	placedWidgets: { args: Record<string, never>; result: { widgets: { widgetId: number; kind: WidgetKind }[] } }
 	getPrefs: { args: Record<string, never>; result: Prefs }
+	/** The mobile-data limits (the newest of the app's copy and the vault folders'), and the network now. */
+	mobileData: { args: Record<string, never>; result: MobileDataView }
+	/**
+	 * Saves the mobile-data limits, both places whole, into the app and every vault folder it can write; an invalid
+	 * field keeps its value.
+	 */
+	setMobileData: { args: { home: MobileDataLimits; roaming: MobileDataLimits }; result: MobileDataView }
 	/** Saves prefs; a `calendar` given here is saved too, but fetched only at the next refresh (use `setCalendarView`). */
 	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
 	/**
@@ -613,9 +709,11 @@ export interface NativeMethods {
 	checkUpdate: { args: { force: boolean }; result: UpdateInfo }
 	/**
 	 * Downloads the newer release, checks it, and opens Android's installer (`installing`); or, when Android
-	 * doesn't allow this app to install yet, opens that setting (`permission`).
+	 * doesn't allow this app to install yet, opens that setting (`permission`). The Google Play build: Play's prompt,
+	 * then a download in the background (`downloading`, or `cancelled`); once `ready`, it installs and restarts the
+	 * app (`restarting`).
 	 */
-	installUpdate: { args: Record<string, never>; result: { state: 'installing' | 'permission' } }
+	installUpdate: { args: Record<string, never>; result: { state: 'installing' | 'permission' | 'downloading' | 'restarting' | 'cancelled' } }
 	/** Where the app was opened from (a widget tap or notification), consumed once. */
 	takeLaunch: { args: Record<string, never>; result: Launch | null }
 }

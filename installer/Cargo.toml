@@ -10,8 +10,9 @@ publish = false
 
 [dependencies]
 # HTTPS through Windows' own TLS (SChannel) and certificate store, so a proxy or company root the
-# computer trusts works too; no async runtime.
-ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "json"] }
+# computer trusts works too; no async runtime. `gzip`: answers come compressed when the server offers it (the
+# snapshot and the folder list are large JSON), undone before any size cap is applied.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "json", "gzip"] }
 url = "2.5"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }

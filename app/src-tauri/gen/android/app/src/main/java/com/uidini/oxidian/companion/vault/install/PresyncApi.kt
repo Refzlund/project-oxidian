@@ -77,11 +77,11 @@ class PresyncApi(private val pairing: Pairing) {
     }
 
     /**
-     * @description Up to `NOTE_IDS_MAX` notes' texts (`presync/<code>/notes/texts`).
+     * @description Up to `NOTE_IDS_BATCH` notes' texts (`presync/<code>/notes/texts`).
      * @throws ApiError as `snapshot`
      */
     fun noteTexts(code: String, ids: List<String>): NoteTexts {
-        require(ids.size in 1..NOTE_IDS_MAX) { "1 to $NOTE_IDS_MAX ids a request" }
+        require(ids.size in 1..NOTE_IDS_BATCH) { "1 to $NOTE_IDS_BATCH ids a request" }
         val body = JSONObject().put("ids", JSONArray(ids))
         val json = signed { token -> json(request("POST", "presync/$code/notes/texts", token, body)) }
         return try {
@@ -144,6 +144,23 @@ class PresyncApi(private val pairing: Pairing) {
         return whole.toByteArray()
     }
 
+    /** @description `bundle`'s request and frames, read as they stream in. */
+    internal fun bundleFrames(code: String, hashes: List<String>): List<Frame> {
+        val body = JSONObject().put("hashes", JSONArray(hashes))
+        return signed { token ->
+            val connection = request("POST", "presync/$code/chunks/bundle", token, body)
+            try {
+                connection.inputStream.buffered(64 * 1024).use { readFrames(it, hashes) }
+            } catch (e: MalformedAnswer) {
+                throw ApiError("server-error", 200)
+            } catch (e: IOException) {
+                throw ApiError("offline", 0, cause = IOException(e.javaClass.simpleName))
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
+
     /** @description Runs a signed-in call (Core signs in again once on `unauthorized`). */
     private fun <T> signed(block: (String) -> T): T = Core.signedIn { _, token -> block(token) }
 
@@ -201,6 +218,25 @@ class PresyncApi(private val pairing: Pairing) {
         throw ApiError("server-error", 200)
     } finally {
         connection.disconnect()
+    }
+}
+
+/** The server has no bundle route (an older one answers 404 or 400): chunks come one request each. */
+class NoBundles : Exception("the server sends no bundles")
+
+/**
+ * @description Reads chunks in one request (`POST presync/<code>/chunks/bundle`, Batches.kt): one frame per hash, in
+ * order; an absent one (beyond the server's 16 MiB, or unreadable) is asked for again by the caller.
+ * @param hashes - 1 to `BUNDLE_HASHES` distinct chunk hashes
+ * @throws NoBundles for an older server; ApiError for a refusal, the connection (`offline`) or a malformed answer
+ */
+fun PresyncApi.bundle(code: String, hashes: List<String>): List<Frame> {
+    require(hashes.size in 1..BUNDLE_HASHES && hashes.all(::isChunkHash)) { "1 to $BUNDLE_HASHES chunk hashes" }
+    return try {
+        bundleFrames(code, hashes)
+    } catch (e: ApiError) {
+        if (e.status == 404 || e.status == 400) throw NoBundles()
+        throw e
     }
 }
 

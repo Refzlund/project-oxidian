@@ -73,6 +73,8 @@ describe('the entries’ lines', () => {
 		const latest: UpdateInfo = { enabled: true, current: '0.1.13', latest: null, checkedAt: 1, error: null, canInstall: true } as UpdateInfo
 		expect(aboutSummary(status(), latest)).toBe('Version 0.1.13 · up to date · donate')
 		expect(aboutSummary(status(), { ...latest, latest: { version: '0.1.14', notes: '', page: '', size: 1 } })).toBe('Version 0.1.13 · 0.1.14 available · donate')
+		// Google Play’s newer version without a name: never “null available”.
+		expect(aboutSummary(status(), { ...latest, latest: { version: null, versionCode: 30, notes: '', page: '', size: 0 } })).toBe('Version 0.1.13 · update available · donate')
 		expect(aboutSummary(status({ flavor: 'play' }), { ...latest, enabled: false })).toBe('Version 0.1.13')
 	})
 })

@@ -1303,6 +1303,7 @@ dependencies = [
  "base64 0.23.1",
  "cookie_store",
  "der 0.8.3",
+ "flate2",
  "log",
  "native-tls",
  "percent-encoding",

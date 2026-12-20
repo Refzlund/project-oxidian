@@ -34,6 +34,11 @@
       → GOTCHA: a check and the act after it are two steps: a change in the moment between them (before replacing
         its own copy, before removing an old one) is not seen. The plugin's own writes have the same window.
     → KEY: the seed holds at most one line per file id and per path (in any letter case).
+    → KEY: speed (round 2): notes come 500 to a request (100 from an older server), the next batch fetched while
+      `Tuning::note_writers` threads write the last; attachments come on `Tuning::workers` threads, up to 32 chunks
+      to a request (`chunks/bundle`, several small files at once), each chunk still checked as it streams. Every
+      file is still `sync_all`ed before its line and rename. A bundle that fails in any way gives back all it
+      brought, and its files come one GET per chunk, as everything does from a server without bundles.
     → GOTCHA: Windows compares names without case, the plugin's rules compare them exactly: `.OBSIDIAN/…`,
       `.Oxidian/…` and `…/Project-Oxidian/main.js` are the same files on this disk, so setup compares its own names
       (`.oxidian`, the config folder, Oxidian's code, data.json, the plugin list) without case, and leaves a path
@@ -50,7 +55,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -60,7 +65,7 @@ use sha2::{Digest, Sha256};
 
 use crate::failure::{Context, Result, fail};
 use crate::join_choices::{FolderChoice, Mode};
-use crate::vault_api::{ApiError, ChunkRef, DeviceInfo, FileKind, FileMeta, NOTE_IDS_MAX, NoteTexts, Snapshot, VaultApi};
+use crate::vault_api::{ApiError, BUNDLE_BYTES_MAX, BUNDLE_HASHES_MAX, ChunkRef, DeviceInfo, FileKind, FileMeta, Frames, NOTE_IDS_MAX, NOTE_IDS_OLD, NoteText, NoteTexts, Snapshot, VaultApi};
 
 /** The vault's config folder, as Obsidian names it by default (and the ready vault has it). */
 pub const CONFIG_DIR: &str = ".obsidian";
@@ -698,13 +703,23 @@ fn remove_parts(dir: &Path) -> std::io::Result<()> {
 pub trait Source: Sync {
     /** @description Streams chunk `hash` into `sink`, refusing past `expected` bytes; how many were written. */
     fn chunk(&self, hash: &str, expected: u64, sink: &mut dyn Write) -> std::result::Result<u64, ApiError>;
-    /** @description Up to `NOTE_IDS_MAX` notes' texts. */
+    /**
+     * @description Up to `BUNDLE_HASHES_MAX` chunks in one answer, frame by frame into `frames`
+     *   (`VaultApi::chunk_bundle`).
+     * @throws 404 or 400 from a server without bundles
+     */
+    fn bundle(&self, chunks: &[ChunkRef], frames: &mut dyn Frames) -> std::result::Result<(), ApiError>;
+    /** @description Up to `NOTE_IDS_MAX` notes' texts (a server before round 2 refuses more than `NOTE_IDS_OLD`). */
     fn note_texts(&self, ids: &[String]) -> std::result::Result<NoteTexts, ApiError>;
 }
 
 impl Source for VaultApi {
     fn chunk(&self, hash: &str, expected: u64, sink: &mut dyn Write) -> std::result::Result<u64, ApiError> {
         VaultApi::chunk(self, hash, expected, sink)
+    }
+
+    fn bundle(&self, chunks: &[ChunkRef], frames: &mut dyn Frames) -> std::result::Result<(), ApiError> {
+        VaultApi::chunk_bundle(self, chunks, frames)
     }
 
     fn note_texts(&self, ids: &[String]) -> std::result::Result<NoteTexts, ApiError> {
@@ -721,15 +736,17 @@ pub struct Tuning {
     pub tries: u32,
     /** The whole download stops after this long with no progress. */
     pub stall: Duration,
-    /** Blob workers. */
+    /** Attachment workers, each fetching a bundle of chunks at a time. */
     pub workers: usize,
+    /** Threads writing notes (each `sync_all`s its file, which is what a note's time goes to). */
+    pub note_writers: usize,
     /** Tests only: runs between deciding where a file may go and renaming it there. None in setup. */
     pub before_rename: Option<fn(&Path)>,
 }
 
 impl Default for Tuning {
     fn default() -> Tuning {
-        Tuning { retry_base: Duration::from_secs(1), tries: 5, stall: Duration::from_secs(180), workers: 3, before_rename: None }
+        Tuning { retry_base: Duration::from_secs(1), tries: 5, stall: Duration::from_secs(180), workers: 6, note_writers: 4, before_rename: None }
     }
 }
 
@@ -884,7 +901,21 @@ struct Shared<'a> {
     /** Setup's own earlier lines still matching their file, by lower-cased path (see `start_seed`). */
     earlier: HashMap<String, SeedLine>,
     stop: AtomicBool,
+    /**
+     * No more bundles: the server has no `chunks/bundle` (it answered 404 or 400), or `BUNDLE_FAILURES_MAX` of them
+     * failed. Every chunk comes by itself from then on.
+     */
+    no_bundles: AtomicBool,
+    /** Bundles that failed otherwise (cut off, a 5xx, an answer that broke its framing). */
+    bundle_failures: AtomicUsize,
 }
+
+/**
+ * Bundles that may fail (cut off, 5xx, broken framing) before setup stops asking for them. Each failure already
+ * falls back to single GETs for its own files; this stops a server whose bundles always fail from costing a wasted
+ * request per group.
+ */
+const BUNDLE_FAILURES_MAX: usize = 3;
 
 impl Shared<'_> {
     /** @description Whether the download is stopping (Skip, a stall, a refusal, a seed that can't be written). */
@@ -1001,27 +1032,130 @@ impl Shared<'_> {
         let _ = events.send(event);
     }
 
-    /** @description Downloads one blob, trying a failed chunk up to `Tuning::tries` times. */
+    /** @description Downloads one blob: `blobs` for a group of one. */
     fn blob(&self, meta: &FileMeta, events: &mpsc::Sender<Event>) {
-        let target = on_disk(self.vault, &meta.path);
-        let part = part_of(&target);
-        let outcome = self.try_blob(meta, &target, &part, events);
-        self.report(&meta.file_id, Some(&part), outcome, events);
+        self.blobs(std::slice::from_ref(meta), events);
     }
 
-    /** @description `blob`'s work: checks, streams, vetoes a YAOS plugin list, finishes. */
-    fn try_blob(&self, meta: &FileMeta, target: &Path, part: &Path, events: &mpsc::Sender<Event>) -> Outcome {
+    /**
+     * @description Downloads a group of blobs: each checked and its part opened, then their chunks in bundles (up
+     *   to `BUNDLE_HASHES_MAX` a request), then each finished or, when a bundle couldn't bring the rest of it, its
+     *   remaining chunks one at a time with retries (`stream_chunks`).
+     */
+    fn blobs(&self, group: &[FileMeta], events: &mpsc::Sender<Event>) {
+        let mut writings = Vec::with_capacity(group.len());
+        for meta in group {
+            let target = on_disk(self.vault, &meta.path);
+            let part = part_of(&target);
+            match self.open(meta, &target, &part) {
+                Ok(file) => writings.push(Writing { meta, target, part, file, done: 0, length: 0, next: Next::Bundle }),
+                Err(outcome) => self.report(&meta.file_id, Some(&part), outcome, events),
+            }
+        }
+        // A refusal or Skip ends the whole group: the refusal reported once, the rest only stopped.
+        let mut ended = self.fill(&mut writings, events).err();
+        let stopping = ended.is_some();
+        for writing in writings {
+            let (id, part) = (writing.meta.file_id.clone(), writing.part.clone());
+            let outcome = if stopping { ended.take().unwrap_or(Outcome::Stopped) } else { self.finish_writing(writing, events) };
+            self.report(&id, Some(&part), outcome, events);
+        }
+    }
+
+    /**
+     * @description Before a blob downloads: its chunk list must add up, and its spot must be one setup may fill (so a
+     *   file that stays costs no download); then its part file is made.
+     * @returns the part, open for writing; or how the file ends without a download
+     */
+    fn open(&self, meta: &FileMeta, target: &Path, part: &Path) -> std::result::Result<File, Outcome> {
         if !chunks_match(meta) {
-            return Outcome::GaveUp("its chunk list doesn't add up to its size and hash".into());
+            return Err(Outcome::GaveUp("its chunk list doesn't add up to its size and hash".into()));
         }
-        // Looked at before downloading too, so a file that stays costs no download.
         if self.spot(target, &meta.path).is_none() {
-            return Outcome::Left;
+            return Err(Outcome::Left);
         }
-        match self.stream(meta, part, events) {
-            Outcome::Here => {}
-            other => return other,
+        part.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| File::create(part)).map_err(|e| Outcome::GaveUp(e.to_string()))
+    }
+
+    /**
+     * @description Brings the group's chunks in bundles until none is left to bundle. An absent frame is asked again
+     *   in the next bundle (the server's 16 MiB cap answers the rest absent); a writing whose frame failed its
+     *   check, or whose chunk the server didn't send even first in an answer, goes on one chunk at a time
+     *   (`Next::Single`). Any failed bundle (no route, 400, 5xx, cut off, broken framing) gives back every frame
+     *   it brought (`give_back`) and the whole group goes on one chunk at a time.
+     * @returns Err: the download is stopping (Skip, a stall) or the server refused this device
+     */
+    fn fill(&self, writings: &mut [Writing<'_>], events: &mpsc::Sender<Event>) -> std::result::Result<(), Outcome> {
+        let one_at_a_time = |writings: &mut [Writing<'_>]| writings.iter_mut().filter(|w| matches!(w.next, Next::Bundle)).for_each(|w| w.next = Next::Single);
+        loop {
+            if self.stopping() {
+                return Err(Outcome::Stopped);
+            }
+            if self.no_bundles.load(Ordering::SeqCst) {
+                one_at_a_time(writings);
+                return Ok(());
+            }
+            let (asked, owners) = next_bundle(writings);
+            if asked.is_empty() {
+                return Ok(());
+            }
+            let before: Vec<(usize, u64)> = writings.iter().map(|w| (w.done, w.length)).collect();
+            let halted = vec![false; writings.len()];
+            let mut frames = Bundled { shared: self, events, writings: &mut *writings, owners, halted, current: None, first_absent: None };
+            let answered = self.source.bundle(&asked, &mut frames);
+            frames.abandon();
+            let first_absent = frames.first_absent;
+            match answered {
+                // The server didn't send the first chunk asked, so not for room: one GET says why (or brings it).
+                Ok(()) => {
+                    if let Some(w) = first_absent {
+                        writings[w].next = Next::Single;
+                    }
+                }
+                Err(_) if self.stopping() => return Err(Outcome::Stopped),
+                Err(e) => {
+                    if let Some(refusal) = refusal_of(&e) {
+                        return Err(Outcome::Refused(refusal));
+                    }
+                    // RECOVER: nothing from a failed answer is used (the server's word: a stream that broke off may have
+                    // broken anywhere); its files come one chunk at a time, with retries.
+                    let route_missing = matches!(e.status(), Some(404 | 400));
+                    let failures = if route_missing { BUNDLE_FAILURES_MAX } else { self.bundle_failures.fetch_add(1, Ordering::SeqCst) + 1 };
+                    eprintln!("[oxidian-setup] a chunk bundle failed ({e}): its files go on one chunk at a time");
+                    if failures >= BUNDLE_FAILURES_MAX && !self.no_bundles.swap(true, Ordering::SeqCst) {
+                        eprintln!("[oxidian-setup] no more chunk bundles: every chunk by itself from now on");
+                    }
+                    give_back(writings, &before, events);
+                    return Ok(());
+                }
+            }
         }
+    }
+
+    /** @description A writing after its bundles: the rest of its chunks one at a time if needed, then into place. */
+    fn finish_writing(&self, writing: Writing<'_>, events: &mpsc::Sender<Event>) -> Outcome {
+        let Writing { meta, target, part, mut file, done, next, .. } = writing;
+        let streamed = match next {
+            Next::Over(outcome) => return outcome,
+            Next::Single => self.stream_chunks(meta, &mut file, done, events),
+            Next::Bundle => {
+                debug_assert_eq!(done, meta.chunks.len(), "`fill` ends with every bundled writing whole");
+                match file.sync_all() {
+                    Ok(()) => Outcome::Here,
+                    Err(e) => Outcome::GaveUp(e.to_string()),
+                }
+            }
+        };
+        // Closed before the rename: Windows refuses to move an open file.
+        drop(file);
+        match streamed {
+            Outcome::Here => self.complete(meta, &target, &part),
+            other => other,
+        }
+    }
+
+    /** @description A blob whose part is whole: vetoes a YAOS plugin list, then `finish`. */
+    fn complete(&self, meta: &FileMeta, target: &Path, part: &Path) -> Outcome {
         // The server's plugin list turning on YAOS is never written: the ready vault's stays, and the plugin asks.
         if meta.path.eq_ignore_ascii_case(PLUGIN_LIST) && turns_on_yaos(part) {
             return Outcome::ReadyVaults;
@@ -1029,15 +1163,14 @@ impl Shared<'_> {
         self.finish(part, target, seed_line(meta, SeedKind::Blob, meta.version, meta.hash.clone()), meta.size, meta.mtime)
     }
 
-    /** @description Streams every chunk into `part`, checking each; a failed chunk is cut off and tried again. */
-    fn stream(&self, meta: &FileMeta, part: &Path, events: &mpsc::Sender<Event>) -> Outcome {
-        let opened = part.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| File::create(part));
-        let mut file = match opened {
-            Ok(file) => file,
-            Err(e) => return Outcome::GaveUp(e.to_string()),
-        };
+    /**
+     * @description Streams chunks `from..` into `file` one GET each, checking each; a failed chunk is cut off and
+     *   tried again, up to `Tuning::tries` times. Then the file is `sync_all`ed.
+     * @param file - the part, its first `from` chunks in and checked, positioned at its end
+     */
+    fn stream_chunks(&self, meta: &FileMeta, file: &mut File, from: usize, events: &mpsc::Sender<Event>) -> Outcome {
         let mut failures = 0;
-        for chunk in &meta.chunks {
+        for chunk in &meta.chunks[from..] {
             let start = match file.metadata() {
                 Ok(stat) => stat.len(),
                 Err(e) => return Outcome::GaveUp(e.to_string()),
@@ -1046,7 +1179,7 @@ impl Shared<'_> {
                 if self.stopping() {
                     return Outcome::Stopped;
                 }
-                let mut sink = Hashing { file: &mut file, hasher: Sha256::new(), written: 0, shared: self, events };
+                let mut sink = Hashing { file: &mut *file, hasher: Sha256::new(), written: 0, shared: self, events };
                 let fetched = self.source.chunk(&chunk.hash, chunk.size, &mut sink);
                 let (written, digest) = (sink.written, hex(&sink.hasher.finalize()));
                 let error = match fetched {
@@ -1065,7 +1198,7 @@ impl Shared<'_> {
                     return Outcome::GaveUp(error.to_string());
                 }
                 // Back to where this chunk began: what came before it was checked.
-                if let Err(e) = file.set_len(start).and_then(|()| std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start))) {
+                if let Err(e) = cut_back(file, start) {
                     return Outcome::GaveUp(e.to_string());
                 }
                 self.wait(failures - 1, &error);
@@ -1077,15 +1210,19 @@ impl Shared<'_> {
         }
     }
 
-    /** @description The notes worker: batches of up to 100 ids, one request at a time. */
-    fn notes(&self, notes: &[FileMeta], events: &mpsc::Sender<Event>) {
-        let by_id: HashMap<&str, &FileMeta> = notes.iter().map(|n| (n.file_id.as_str(), n)).collect();
+    /**
+     * @description The notes' fetcher: batches of `NOTE_IDS_MAX` ids (`NOTE_IDS_OLD` from a server that refuses
+     *   more), one request at a time, each answer's texts handed to the writers (`write_notes`) through `texts`, so
+     *   the next batch comes while they write. Returns when every note was asked for, or the download stops.
+     */
+    fn fetch_notes(&self, notes: &[FileMeta], texts: &mpsc::SyncSender<NoteText>, events: &mpsc::Sender<Event>) {
+        let started = Instant::now();
         let mut queue: VecDeque<String> = notes.iter().map(|n| n.file_id.clone()).collect();
-        let mut failures = 0;
-        let mut alone = false;
+        let (mut failures, mut alone, mut batch, mut requests) = (0, false, NOTE_IDS_MAX, 0u32);
         while !queue.is_empty() && !self.stopping() {
-            let take = if alone { 1 } else { NOTE_IDS_MAX.min(queue.len()) };
+            let take = if alone { 1 } else { batch.min(queue.len()) };
             let ids: Vec<String> = queue.drain(..take).collect();
+            requests += 1;
             let answer = match self.source.note_texts(&ids) {
                 Ok(answer) => answer,
                 Err(e) if refusal_of(&e).is_some() => {
@@ -1096,6 +1233,13 @@ impl Shared<'_> {
                     // An older server: the plugin writes every note.
                     let _ = events.send(Event::NoNotesRoute);
                     return;
+                }
+                Err(e) if ids.len() > NOTE_IDS_OLD && matches!(e.status(), Some(400 | 413)) => {
+                    // A server before round 2 refuses more than 100 ids as a bad request: that many from now on.
+                    eprintln!("[oxidian-setup] the server takes {NOTE_IDS_OLD} notes a request ({e})");
+                    batch = NOTE_IDS_OLD;
+                    ids.into_iter().rev().for_each(|id| queue.push_front(id));
+                    continue;
                 }
                 Err(ApiError::TooLarge) if ids.len() > 1 => {
                     // An answer larger than setup reads (a server keeps each under 4 MiB of text): ask one at a time.
@@ -1132,16 +1276,51 @@ impl Shared<'_> {
                 let _ = events.send(Event::Large);
             }
             for note in answer.notes {
-                let Some(meta) = by_id.get(note.file_id.as_str()) else { continue };
-                let target = on_disk(self.vault, &meta.path);
-                let part = part_of(&target);
-                let outcome = self.write_note(meta, note.version, &note.bytes, &target, &part);
-                self.report(&meta.file_id, Some(&part), outcome, events);
-                if self.stopping() {
+                if !self.hand_over(texts, note) {
                     return;
                 }
             }
             // `missing` (gone, hidden, deleted, or not a note now): the plugin's replay handles each.
+        }
+        eprintln!("[oxidian-setup] files: {} notes asked for in {requests} requests, {} ms", notes.len(), started.elapsed().as_millis());
+    }
+
+    /**
+     * @description Gives one note's text to the writers, waiting while they are a batch behind.
+     * @returns false when the download is stopping or no writer is left: the fetcher stops too
+     */
+    fn hand_over(&self, texts: &mpsc::SyncSender<NoteText>, note: NoteText) -> bool {
+        let mut note = note;
+        loop {
+            match texts.try_send(note) {
+                Ok(()) => return true,
+                Err(mpsc::TrySendError::Disconnected(_)) => return false,
+                Err(mpsc::TrySendError::Full(back)) => {
+                    // Polled rather than blocked, so a Skip while every writer is busy still ends the fetcher.
+                    if self.stopping() {
+                        return false;
+                    }
+                    note = back;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+
+    /** @description A notes writer: takes texts the fetcher handed over and writes each, until there are no more. */
+    fn write_notes(&self, by_id: &HashMap<&str, &FileMeta>, texts: &Mutex<mpsc::Receiver<NoteText>>, events: &mpsc::Sender<Event>) {
+        while !self.stopping() {
+            let next = texts.lock().expect("never poisoned: nothing panics holding it").recv_timeout(Duration::from_millis(50));
+            let note = match next {
+                Ok(note) => note,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            let Some(meta) = by_id.get(note.file_id.as_str()) else { continue };
+            let target = on_disk(self.vault, &meta.path);
+            let part = part_of(&target);
+            let outcome = self.write_note(meta, note.version, &note.bytes, &target, &part);
+            self.report(&meta.file_id, Some(&part), outcome, events);
         }
     }
 
@@ -1153,6 +1332,171 @@ impl Shared<'_> {
             return Outcome::GaveUp(e.to_string());
         }
         self.finish(part, target, seed_line(meta, SeedKind::Note, version, sha256_hex(bytes)), bytes.len() as u64, meta.mtime)
+    }
+}
+
+/**
+ * @description Undoes a failed bundle: each writing back to where it was before it (`before`: chunks done, bytes),
+ *   the bytes it brought uncounted, and every writing not already over goes on one chunk at a time.
+ */
+fn give_back(writings: &mut [Writing<'_>], before: &[(usize, u64)], events: &mpsc::Sender<Event>) {
+    for (writing, &(done, length)) in writings.iter_mut().zip(before) {
+        if matches!(writing.next, Next::Over(_)) {
+            continue;
+        }
+        let _ = events.send(Event::Unbytes(writing.length - length));
+        (writing.done, writing.length) = (done, length);
+        writing.next = match cut_back(&mut writing.file, length) {
+            Ok(()) => Next::Single,
+            Err(e) => Next::Over(Outcome::GaveUp(e.to_string())),
+        };
+    }
+}
+
+/** @description Cuts `file` back to `length` bytes and goes there: a chunk that failed its check is undone. */
+fn cut_back(file: &mut File, length: u64) -> std::io::Result<()> {
+    file.set_len(length)?;
+    std::io::Seek::seek(file, std::io::SeekFrom::Start(length)).map(|_| ())
+}
+
+/** A blob on its way in: its part file open, and how far it is. */
+struct Writing<'m> {
+    meta: &'m FileMeta,
+    target: PathBuf,
+    part: PathBuf,
+    file: File,
+    /** How many of its chunks are in the part, each checked. */
+    done: usize,
+    /** Their bytes: the part's length. */
+    length: u64,
+    next: Next,
+}
+
+/** What comes next for a `Writing`. */
+enum Next {
+    /** More of its chunks come in bundles (or none are left). */
+    Bundle,
+    /**
+     * The rest come one GET at a time: the server has no bundles, a bundle failed, one of its frames failed its
+     * check, or the server didn't send its chunk first in a bundle.
+     */
+    Single,
+    /** It ended early (its part couldn't be written): report this. */
+    Over(Outcome),
+}
+
+/**
+ * @description The next bundle to ask for: the writings' remaining chunks in order (each writing's from where it
+ *   is), at most `BUNDLE_HASHES_MAX` of them and `BUNDLE_BYTES_MAX` bytes in all (at least one chunk: none is
+ *   larger than that).
+ * @returns the chunks, and for each the writing it is for; empty when no writing has a chunk left to bundle
+ */
+fn next_bundle(writings: &[Writing<'_>]) -> (Vec<ChunkRef>, Vec<usize>) {
+    let (mut asked, mut owners, mut bytes) = (Vec::new(), Vec::new(), 0u64);
+    for (w, writing) in writings.iter().enumerate().filter(|(_, w)| matches!(w.next, Next::Bundle)) {
+        for chunk in &writing.meta.chunks[writing.done..] {
+            if asked.len() == BUNDLE_HASHES_MAX || (!asked.is_empty() && bytes + chunk.size > BUNDLE_BYTES_MAX) {
+                return (asked, owners);
+            }
+            asked.push(chunk.clone());
+            owners.push(w);
+            bytes += chunk.size;
+        }
+    }
+    (asked, owners)
+}
+
+/**
+ * One bundle's frames going into their writings' parts: each chunk hashed and counted as it streams (as `Hashing`
+ * does), kept when it is the listed one. A writing whose frame was absent or wrong takes no more frames from this
+ * answer, since its next chunks would land out of order.
+ */
+struct Bundled<'r, 'a, 'm> {
+    shared: &'r Shared<'a>,
+    events: &'r mpsc::Sender<Event>,
+    writings: &'r mut [Writing<'m>],
+    /** For each frame asked: the writing it is for. */
+    owners: Vec<usize>,
+    /** Writings that take no more frames from this answer. */
+    halted: Vec<bool>,
+    /** The frame coming in now: its writing, its hash so far, its bytes so far. None: it is skipped. */
+    current: Option<(usize, Sha256, u64)>,
+    /** The answer's first frame was absent: this writing's. */
+    first_absent: Option<usize>,
+}
+
+impl Bundled<'_, '_, '_> {
+    /** @description Undoes a frame the answer stopped inside: its bytes uncounted, its part cut back. */
+    fn abandon(&mut self) {
+        if let Some((w, _, written)) = self.current.take() {
+            let _ = self.events.send(Event::Unbytes(written));
+            self.cut_back(w);
+        }
+    }
+
+    /** @description Cuts writing `w`'s part back to its checked chunks; a part that can't be is given up. */
+    fn cut_back(&mut self, w: usize) {
+        let writing = &mut self.writings[w];
+        if let Err(e) = cut_back(&mut writing.file, writing.length) {
+            writing.next = Next::Over(Outcome::GaveUp(e.to_string()));
+        }
+    }
+}
+
+impl Frames for Bundled<'_, '_, '_> {
+    fn start(&mut self, index: usize, present: bool) {
+        let w = self.owners[index];
+        self.current = None;
+        if self.halted[w] || !matches!(self.writings[w].next, Next::Bundle) {
+            return;
+        }
+        if !present {
+            // Past the answer's 16 MiB (asked again next), or one the server won't send (`first_absent`).
+            self.halted[w] = true;
+            if index == 0 {
+                self.first_absent = Some(w);
+            }
+            return;
+        }
+        self.current = Some((w, Sha256::new(), 0));
+    }
+
+    fn bytes(&mut self, _index: usize, bytes: &[u8]) -> std::io::Result<()> {
+        if self.shared.stopping() {
+            return Err(std::io::Error::other("the download is stopping"));
+        }
+        let Some((w, hasher, written)) = self.current.as_mut() else { return Ok(()) };
+        match self.writings[*w].file.write_all(bytes) {
+            Ok(()) => {
+                hasher.update(bytes);
+                *written += bytes.len() as u64;
+                let _ = self.events.send(Event::Bytes(bytes.len() as u64));
+            }
+            Err(e) => {
+                let (w, written) = (*w, *written);
+                self.current = None;
+                let _ = self.events.send(Event::Unbytes(written));
+                self.halted[w] = true;
+                self.writings[w].next = Next::Over(Outcome::GaveUp(format!("couldn't write it: {e}")));
+            }
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _index: usize) {
+        let Some((w, hasher, written)) = self.current.take() else { return };
+        let writing = &mut self.writings[w];
+        let chunk = &writing.meta.chunks[writing.done];
+        if written == chunk.size && hex(&hasher.finalize()) == chunk.hash {
+            writing.done += 1;
+            writing.length += written;
+            return;
+        }
+        // Not the listed chunk: undone, and tried again by itself (with retries and their waits).
+        let _ = self.events.send(Event::Unbytes(written));
+        self.halted[w] = true;
+        writing.next = Next::Single;
+        self.cut_back(w);
     }
 }
 
@@ -1276,8 +1620,9 @@ fn drive(shared: &Shared, report: &mut Report, jobs: &[Job], progress: &mut dyn 
 
 /**
  * @description The "Files" step: plans, then downloads what this computer keeps, writing the seed as it goes.
- *   Oxidian's data.json comes first (its lines decide what syncs). Notes on one worker, attachments on
- *   `Tuning::workers`, smallest first. Resumes an earlier run's seed, never replacing a file the person changed.
+ *   Oxidian's data.json comes first (its lines decide what syncs). Notes fetched on one worker and written on
+ *   `Tuning::note_writers`; attachments on `Tuning::workers`, smallest first, several small ones to a bundle.
+ *   Resumes an earlier run's seed, never replacing a file the person changed. Each phase's time goes to the log.
  * @param progress - (files done, files total, attachment bytes done, attachment bytes total), at most every 200 ms
  *   and at the end
  * @param skip - asked as often: true stops the download (the person pressed Skip); what is left is the plugin's
@@ -1286,6 +1631,7 @@ fn drive(shared: &Shared, report: &mut Report, jobs: &[Job], progress: &mut dyn 
  *   written or removed is counted and left to the plugin
  */
 pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, progress: &mut dyn FnMut(u64, u64, u64, u64), skip: &dyn Fn() -> bool) -> Result<Report> {
+    let started = Instant::now();
     let by_id: HashMap<&str, &FileMeta> = snapshot.files.iter().filter(|f| !f.deleted).map(|f| (f.file_id.as_str(), f)).collect();
     let header = SeedHeader { v: 1, server: options.device.server.clone(), vault: options.device.vault.clone(), device_id: options.device.device_id.clone(), made: options.now_ms };
     let Started { seed, already, earlier, removed, stuck } = start_seed(options.vault, header, &by_id)?;
@@ -1293,7 +1639,8 @@ pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, pro
     if let Err(e) = remove_parts(options.vault) {
         eprintln!("[oxidian-setup] couldn't tidy earlier part files: {e}");
     }
-    let shared = Shared { source, vault: options.vault, now_ms: options.now_ms, tuning: &options.tuning, seed: Mutex::new(Some(seed)), earlier, stop: AtomicBool::new(false) };
+    let shared = Shared { source, vault: options.vault, now_ms: options.now_ms, tuning: &options.tuning, seed: Mutex::new(Some(seed)), earlier, stop: AtomicBool::new(false), no_bundles: AtomicBool::new(false), bundle_failures: AtomicUsize::new(0) };
+    eprintln!("[oxidian-setup] files: {} listed, {} already here from an earlier run; started in {} ms", by_id.len(), already.len(), started.elapsed().as_millis());
     let seed_failed = |e: String| fail(format!("Couldn't write the list of files setup downloaded: {e}"));
     let mut report = Report {
         files_total: 0,
@@ -1320,9 +1667,11 @@ pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, pro
     if let Some(data) = data.as_ref().filter(|d| !already.contains(&d.file_id)) {
         (report.files_total, report.bytes_total) = (1, data.size);
         let job = |events: &mpsc::Sender<Event>| shared.blob(data, events);
+        let fetching = Instant::now();
         if let Some(e) = drive(&shared, &mut report, &[&job], progress, skip) {
             return Err(seed_failed(e));
         }
+        eprintln!("[oxidian-setup] files: Oxidian's settings in {} ms", fetching.elapsed().as_millis());
     }
     let mut ctx = base;
     if let Some(data) = &data
@@ -1397,22 +1746,79 @@ pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, pro
     }
 
     blobs.sort_by_key(|f| f.size);
+    let blob_bytes: u64 = blobs.iter().fold(0, |sum, f| sum.saturating_add(f.size));
+    eprintln!("[oxidian-setup] files: {} notes and {} attachments ({} KB) to fetch", notes.len(), blobs.len(), blob_bytes / 1024);
     let queue = Mutex::new(VecDeque::from(blobs));
-    let notes_job = |events: &mpsc::Sender<Event>| shared.notes(&notes, events);
-    let blob_job = |events: &mpsc::Sender<Event>| {
-        while !shared.stopping() {
-            let Some(file) = queue.lock().expect("never poisoned").pop_front() else { return };
-            shared.blob(&file, events);
+    let notes_by_id: HashMap<&str, &FileMeta> = notes.iter().map(|n| (n.file_id.as_str(), n)).collect();
+    // One batch ahead: the fetcher asks for the next while the writers write this one.
+    let (texts_in, texts_out) = mpsc::sync_channel::<NoteText>(NOTE_IDS_MAX);
+    let (texts_in, texts_out) = (Mutex::new(Some(texts_in)), Mutex::new(texts_out));
+    let phase = Instant::now();
+    // Each phase logs its end once its last worker is done.
+    let (writers_left, workers_left) = (AtomicUsize::new(options.tuning.note_writers.max(1)), AtomicUsize::new(options.tuning.workers.max(1)));
+    let last_out = |left: &AtomicUsize, what: &str| {
+        if left.fetch_sub(1, Ordering::SeqCst) == 1 {
+            eprintln!("[oxidian-setup] files: {what} done in {} ms", phase.elapsed().as_millis());
         }
     };
-    let mut jobs: Vec<Job> = vec![&notes_job];
+    let fetch_job = |events: &mpsc::Sender<Event>| {
+        // Its sender goes when it returns, so the writers end once they have written what it handed over.
+        let Some(texts) = texts_in.lock().expect("never poisoned").take() else { return };
+        shared.fetch_notes(&notes, &texts, events);
+    };
+    let write_job = |events: &mpsc::Sender<Event>| {
+        shared.write_notes(&notes_by_id, &texts_out, events);
+        last_out(&writers_left, "notes");
+    };
+    let blob_job = |events: &mpsc::Sender<Event>| {
+        while !shared.stopping() {
+            let group = take_group(&queue, shared.no_bundles.load(Ordering::SeqCst));
+            if group.is_empty() {
+                break;
+            }
+            shared.blobs(&group, events);
+        }
+        last_out(&workers_left, "attachments");
+    };
+    let mut jobs: Vec<Job> = vec![&fetch_job];
+    jobs.extend(std::iter::repeat_n(&write_job as Job, options.tuning.note_writers.max(1)));
     jobs.extend(std::iter::repeat_n(&blob_job as Job, options.tuning.workers.max(1)));
     let seed_error = drive(&shared, &mut report, &jobs, progress, skip);
     progress(report.files_done, report.files_total, report.bytes_done, report.bytes_total);
+    eprintln!(
+        "[oxidian-setup] files: {:?} in {} ms: {} of {} files, {} of {} KB",
+        report.ended,
+        started.elapsed().as_millis(),
+        report.files_done,
+        report.files_total,
+        report.bytes_done / 1024,
+        report.bytes_total / 1024
+    );
     match seed_error {
         Some(e) => Err(seed_failed(e)),
         None => Ok(report),
     }
+}
+
+/**
+ * @description The next files one attachment worker takes from the queue (smallest first): the first, and with it
+ *   as many next ones as fit in one bundle with it (`BUNDLE_HASHES_MAX` chunks, `BUNDLE_BYTES_MAX` bytes, and no
+ *   more files than that), so small files come many to a request. One file alone when bundles are off.
+ * @returns empty when the queue is
+ */
+fn take_group(queue: &Mutex<VecDeque<FileMeta>>, single: bool) -> Vec<FileMeta> {
+    let mut queue = queue.lock().expect("never poisoned: nothing panics holding it");
+    let Some(first) = queue.pop_front() else { return Vec::new() };
+    let (mut chunks, mut bytes) = (first.chunks.len(), first.size);
+    let mut group = vec![first];
+    while let Some(next) = queue.front().filter(|_| !single && group.len() < BUNDLE_HASHES_MAX) {
+        if chunks + next.chunks.len() > BUNDLE_HASHES_MAX || bytes.saturating_add(next.size) > BUNDLE_BYTES_MAX {
+            break;
+        }
+        (chunks, bytes) = (chunks + next.chunks.len(), bytes + next.size);
+        group.extend(queue.pop_front());
+    }
+    group
 }
 
 #[cfg(test)]
@@ -1732,6 +2138,18 @@ mod tests {
         refuse_notes: Option<u16>,
         /** Every chunk request is refused as signed out (401). */
         signed_out: bool,
+        /** Answers `chunks/bundle` (else 404, as a server before round 2). */
+        bundles: bool,
+        /** Every bundle request is refused with this status. */
+        bundle_status: Option<u16>,
+        /** A bundle answer carries at most this many chunk bytes; the chunks past it are absent. */
+        bundle_cap: Option<u64>,
+        /** Cut this many bundle answers off in the middle of their second frame. */
+        bundle_cut: AtomicU32,
+        /** The hashes of every bundle asked for. */
+        bundle_calls: Mutex<Vec<Vec<String>>>,
+        /** More note ids than this in one request are refused as a bad request (400), as a server before round 2. */
+        batch_max: Option<usize>,
     }
 
     impl Fake {
@@ -1757,7 +2175,9 @@ mod tests {
             if self.down || self.flaky.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Err(ApiError::Status { status: 503, code: None, retry_after: None });
             }
-            let bytes = &self.chunks[hash];
+            let Some(bytes) = self.chunks.get(hash) else {
+                return Err(ApiError::Status { status: 404, code: Some("not-found".into()), retry_after: None });
+            };
             if bytes.len() as u64 > expected {
                 return Err(ApiError::Malformed("long"));
             }
@@ -1769,9 +2189,51 @@ mod tests {
             Ok(bytes.len() as u64)
         }
 
+        fn bundle(&self, chunks: &[ChunkRef], frames: &mut dyn Frames) -> std::result::Result<(), ApiError> {
+            let status = |status: u16, code: &str| Err(ApiError::Status { status, code: Some(code.into()), retry_after: None });
+            if !self.bundles {
+                return status(404, "not-found");
+            }
+            self.bundle_calls.lock().unwrap().push(chunks.iter().map(|c| c.hash.clone()).collect());
+            self.fetching();
+            std::thread::sleep(self.slow);
+            match (self.bundle_status, self.signed_out, self.revoked, self.down) {
+                (Some(code), ..) => return status(code, "whatever"),
+                (_, true, ..) => return status(401, "unauthorized"),
+                (_, _, true, _) => return status(403, "revoked"),
+                (_, _, _, true) => return status(503, "unavailable"),
+                _ => {}
+            }
+            let mut body = Vec::new();
+            let (mut sent, mut full) = (0u64, false);
+            let mut second = None;
+            for (index, chunk) in chunks.iter().enumerate() {
+                // As the server: the first chunk past the cap and every one after it are absent.
+                full = full || self.chunks.get(&chunk.hash).is_some_and(|bytes| self.bundle_cap.is_some_and(|cap| sent + bytes.len() as u64 > cap));
+                match self.chunks.get(&chunk.hash) {
+                    Some(bytes) if !full => {
+                        sent += bytes.len() as u64;
+                        if index == 1 {
+                            second = Some(body.len());
+                        }
+                        body.extend(crate::vault_api::frame(&chunk.hash, Some(bytes)));
+                    }
+                    _ => body.extend(crate::vault_api::frame(&chunk.hash, None)),
+                }
+            }
+            if let Some(at) = second.filter(|_| self.bundle_cut.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()) {
+                // Inside the second frame's bytes: its head and a byte of it arrive, then the connection drops.
+                body.truncate(at + 41 + 1);
+            }
+            crate::vault_api::read_frames(&mut &body[..], chunks, frames)
+        }
+
         fn note_texts(&self, ids: &[String]) -> std::result::Result<NoteTexts, ApiError> {
             self.note_calls.lock().unwrap().push(ids.to_vec());
             self.fetching();
+            if self.batch_max.is_some_and(|max| ids.len() > max) {
+                return Err(ApiError::Status { status: 400, code: Some("bad-request".into()), retry_after: None });
+            }
             if let Some(status) = self.refuse_notes {
                 return Err(ApiError::Status { status, code: None, retry_after: None });
             }
@@ -1823,7 +2285,7 @@ mod tests {
             settings,
             now_ms: 1_765_584_000_000,
             free_bytes: Some(u64::MAX),
-            tuning: Tuning { retry_base: Duration::from_millis(1), tries: 5, stall: Duration::from_secs(20), workers: 3, before_rename: None },
+            tuning: Tuning { retry_base: Duration::from_millis(1), tries: 5, stall: Duration::from_secs(20), workers: 3, note_writers: 3, before_rename: None },
         }
     }
 
@@ -1929,10 +2391,40 @@ mod tests {
         assert_eq!(report.files_done, 228, "n0 too large, n5 and x missing: the plugin's");
         assert_eq!(report.given_up, 1);
         let calls = fake.note_calls.lock().unwrap();
-        assert_eq!(calls[0].len(), 100);
+        assert_eq!(calls[0].len(), 231, "all of them: fewer than a batch");
         assert_eq!(calls[1], ["n0"], "the too-large first note asked alone");
-        assert!(calls.iter().all(|ids| !ids.is_empty() && ids.len() <= 100));
+        assert!(calls.iter().all(|ids| !ids.is_empty() && ids.len() <= NOTE_IDS_MAX));
         assert_eq!(vault.read("N/229.md").unwrap(), b"text 229");
+    }
+
+    /** @description `count` notes `n0`… at `N/<i>.md`, each with its own text. */
+    fn many_notes(count: usize) -> (Snapshot, Fake) {
+        let notes: Vec<(String, String, String)> = (0..count).map(|i| (format!("n{i}"), format!("N/{i}.md"), format!("text {i}"))).collect();
+        let refs: Vec<(&str, &str, &str)> = notes.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect();
+        world(&[], &refs)
+    }
+
+    #[test]
+    fn notes_come_500_to_a_request_and_100_from_a_server_that_takes_no_more() {
+        // Kills: a batch size kept at 100 (the first request), and no fallback (a server before round 2 would then
+        // leave every note to the plugin).
+        let vault = Vault::new("batch");
+        let (snapshot, fake) = many_notes(1203);
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.given_up), (1203, 0));
+        assert_eq!(fake.note_calls.lock().unwrap()[0].len(), NOTE_IDS_MAX);
+        assert_eq!(NOTE_IDS_MAX, 500);
+
+        let vault = Vault::new("oldbatch");
+        let (snapshot, mut fake) = many_notes(1203);
+        fake.batch_max = Some(NOTE_IDS_OLD);
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.given_up, report.notes_route_missing), (1203, 0, false), "every note still comes");
+        let calls = fake.note_calls.lock().unwrap();
+        assert_eq!((calls[0].len(), calls[1].len()), (NOTE_IDS_MAX, NOTE_IDS_OLD), "refused once, then 100 at a time");
+        assert!(calls[1..].iter().all(|ids| ids.len() <= NOTE_IDS_OLD), "never more than the server takes after it said so");
+        assert_eq!(vault.read("N/1202.md").unwrap(), b"text 1202");
     }
 
     #[test]
@@ -2409,7 +2901,10 @@ mod tests {
         let mut options = options(&vault.0, &device, &[]);
         options.tuning.retry_base = Duration::from_secs(5);
         let started = Instant::now();
-        let report = download(&snapshot, &fake, &options, &mut |_, _, _, _| {}, &|| started.elapsed() > Duration::from_millis(100)).unwrap();
+        // Skip once the first try failed, so it lands in the wait before the retry (a loaded machine can take
+        // longer than any fixed time to reach the first try).
+        let skip = || fake.chunk_calls.load(Ordering::SeqCst) >= 1 && started.elapsed() > Duration::from_millis(100);
+        let report = download(&snapshot, &fake, &options, &mut |_, _, _, _| {}, &skip).unwrap();
         assert_eq!(report.ended, Ended::Skipped);
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), 1, "nothing else was asked for");
@@ -2505,5 +3000,206 @@ mod tests {
         assert_eq!((report.files_done, report.files_total), (2, 2), "data.json and Keep/z.bin");
         assert!(vault.read("Private/x.bin").is_none() && vault.read("Scratch/y.bin").is_none());
         assert_eq!(vault.read(OWN_DATA).unwrap(), data);
+    }
+
+    /*
+        ──────────────────────────────
+             Bundles and file choices
+        ──────────────────────────────
+    */
+
+    /** @description `count` attachments `b0`… at `B/<i>.bin`, `size` bytes each (chunks of 4), all different. */
+    fn many_blobs(count: usize, size: usize) -> Vec<(String, String, Vec<u8>)> {
+        (0..count).map(|i| (format!("b{i}"), format!("B/{i}.bin"), (0..size).map(|at| (i * 31 + at) as u8).collect())).collect()
+    }
+
+    /** @description `world` over owned attachment rows (`many_blobs`) and the given notes, bundles on. */
+    fn bundled_world(blobs: &[(String, String, Vec<u8>)], notes: &[(&str, &str, &str)]) -> (Snapshot, Fake) {
+        let refs: Vec<(&str, &str, &[u8])> = blobs.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_slice())).collect();
+        let (snapshot, mut fake) = world(&refs, notes);
+        fake.bundles = true;
+        (snapshot, fake)
+    }
+
+    #[test]
+    fn small_attachments_come_many_to_a_bundle_byte_for_byte() {
+        // Kills: bundles not used (chunk calls), a group past 32 chunks, frames written to the wrong file or out of
+        // order, a bundled file finished without its seed line or time.
+        let vault = Vault::new("bundled");
+        let blobs = many_blobs(40, 8);
+        let (snapshot, fake) = bundled_world(&blobs, &[("n", "n.md", "note")]);
+        let device = device();
+        let (report, calls) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.given_up, report.bytes_done, report.bytes_total), (41, 0, 320, 320));
+        assert_eq!(calls.last(), Some(&(41, 41, 320, 320)));
+        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), 0, "no chunk came by itself");
+        let bundles = fake.bundle_calls.lock().unwrap();
+        assert!(bundles.iter().all(|hashes| hashes.len() <= BUNDLE_HASHES_MAX) && bundles.len() <= 5, "80 chunks, 32 to a request at most: {}", bundles.len());
+        assert!(bundles.iter().any(|hashes| hashes.len() > 2), "several files to one request");
+        for (id, path, data) in &blobs {
+            assert_eq!(vault.read(path).as_deref(), Some(data.as_slice()), "{id}");
+        }
+        let seed = vault.seed();
+        assert_eq!(seed.len(), 41);
+        for line in &seed {
+            let stat = fs::metadata(on_disk(&vault.0, &line.path)).unwrap();
+            assert_eq!((stat.len(), mtime_ms(stat.modified().unwrap()), line.mtime), (line.size, line.mtime, 1_700_000_000_123), "{}", line.path);
+        }
+    }
+
+    #[test]
+    fn a_large_file_comes_in_several_bundles_and_a_capped_answer_is_asked_again() {
+        // Kills: absent frames past the answer's cap taken as missing (one GET each), or a halted file taking a later
+        // frame out of order.
+        let vault = Vault::new("capped");
+        let blobs = many_blobs(3, 4 * 40);
+        let (snapshot, mut fake) = bundled_world(&blobs, &[]);
+        fake.bundle_cap = Some(4 * 5);
+        let device = device();
+        let mut options = options(&vault.0, &device, &[]);
+        options.tuning.workers = 1;
+        let (report, _) = run(&snapshot, &fake, &options);
+        assert_eq!((report.files_done, report.given_up, report.bytes_done), (3, 0, 480));
+        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), 0, "the rest asked again in a bundle, never one by one");
+        let bundles = fake.bundle_calls.lock().unwrap();
+        assert_eq!(bundles.len(), 120 / 5, "5 chunks an answer");
+        for (_, path, data) in &blobs {
+            assert_eq!(vault.read(path).as_deref(), Some(data.as_slice()), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_chunk_a_bundle_lacks_or_gets_wrong_comes_by_itself() {
+        // Kills: an absent first frame asked again forever, a wrong frame kept, or the whole group given up for one
+        // file's chunk.
+        let vault = Vault::new("lacking");
+        let blobs = many_blobs(6, 8);
+        let (snapshot, mut fake) = bundled_world(&blobs, &[]);
+        // b2's second chunk is gone from the server; b4's first comes back as other bytes.
+        fake.chunks.remove(&snapshot.files[2].chunks[1].hash);
+        fake.chunks.insert(snapshot.files[4].chunks[0].hash.clone(), b"XXXX".to_vec());
+        let device = device();
+        let mut options = options(&vault.0, &device, &[]);
+        options.tuning.workers = 1;
+        let (report, _) = run(&snapshot, &fake, &options);
+        assert_eq!((report.files_done, report.given_up), (4, 2));
+        assert_eq!(report.bytes_done, 4 * 8 + 4, "b2's first chunk came and stays counted, as a single GET's would; b4's wrong one never does");
+        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), 1 + 5, "one GET for the missing chunk (404), five tries for the wrong one");
+        assert!(vault.read("B/2.bin").is_none() && vault.read("B/4.bin").is_none() && vault.read("B/4.bin.oxidian-part").is_none());
+        assert_eq!(vault.read("B/5.bin").as_deref(), Some(blobs[5].2.as_slice()), "the files after them still came in the bundle");
+        assert_eq!(vault.seed().len(), 4);
+    }
+
+    #[test]
+    fn a_server_without_bundles_or_whose_bundles_fail_gets_one_get_per_chunk() {
+        // 404 and 400: no route (bundles stop at once); 5xx: each failure falls back, and after three no more are asked.
+        for status in [404, 400, 503, 500] {
+            let vault = Vault::new(&format!("nobundles{status}"));
+            let blobs = many_blobs(10, 8);
+            let (snapshot, mut fake) = bundled_world(&blobs, &[]);
+            fake.bundle_status = Some(status);
+            let device = device();
+            let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+            assert_eq!((report.files_done, report.given_up), (10, 0), "{status}");
+            assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), 20, "{status}: every chunk by itself");
+            let asked = fake.bundle_calls.lock().unwrap().len();
+            assert!(asked <= BUNDLE_FAILURES_MAX + 2, "{status}: {asked} bundles: a few, then never again");
+        }
+    }
+
+    #[test]
+    fn a_bundle_cut_off_midway_gives_back_all_it_brought() {
+        // Kills: a frame from a broken answer kept (the server says a broken stream may be wrong anywhere), a half
+        // frame left in the part, or its bytes still counted (progress past the total).
+        let vault = Vault::new("bundlecut");
+        let blobs = many_blobs(1, 4 * 6);
+        let (snapshot, mut fake) = bundled_world(&blobs, &[]);
+        fake.bundle_cut = AtomicU32::new(1);
+        let device = device();
+        let (report, calls) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.bytes_done, report.given_up), (1, 24, 0));
+        assert!(calls.iter().all(|(_, _, done, total)| done <= total), "never more bytes than there are");
+        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), 6, "the first chunk came whole, yet all six came again by themselves");
+        assert_eq!(vault.read("B/0.bin").as_deref(), Some(blobs[0].2.as_slice()));
+    }
+
+    #[test]
+    fn a_chunk_a_file_holds_twice_comes_in_a_frame_each_time() {
+        let vault = Vault::new("repeated");
+        let blobs = vec![("r".to_string(), "r.bin".to_string(), b"abcdabcdabcdxy".to_vec())];
+        let (snapshot, fake) = bundled_world(&blobs, &[]);
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.given_up, fake.chunk_calls.load(Ordering::SeqCst)), (1, 0, 0));
+        assert_eq!(fake.bundle_calls.lock().unwrap()[0].len(), 4, "the same hash asked three times, and answered so");
+        assert_eq!(vault.read("r.bin").unwrap(), b"abcdabcdabcdxy");
+    }
+
+    #[test]
+    fn a_removed_device_stops_a_bundled_download_at_once() {
+        let vault = Vault::new("bundlerevoked");
+        let blobs = many_blobs(30, 8);
+        let (snapshot, mut fake) = bundled_world(&blobs, &[]);
+        fake.revoked = true;
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.ended, report.files_done), (Ended::Refused, 0));
+        assert_eq!(report.refusal, Some(Refusal { status: 403, code: Some("revoked".into()) }));
+        assert!(fake.bundle_calls.lock().unwrap().len() <= 3 && fake.chunk_calls.load(Ordering::SeqCst) == 0, "one request per worker");
+        assert!(fs::read_dir(vault.0.join("B")).map_or(true, |mut dir| dir.next().is_none()), "no part file left");
+    }
+
+    #[test]
+    fn a_group_is_as_many_small_files_as_one_bundle_holds() {
+        let file = |id: usize, chunks: usize, size: u64| FileMeta {
+            file_id: id.to_string(),
+            path: format!("{id}.bin"),
+            kind: FileKind::Blob,
+            version: 1,
+            hash: String::new(),
+            size,
+            mtime: 0.0,
+            deleted: false,
+            chunks: vec![ChunkRef { hash: String::new(), size: 0 }; chunks],
+        };
+        let sizes = |group: &[FileMeta]| group.iter().map(|f| f.file_id.parse::<usize>().unwrap()).collect::<Vec<_>>();
+        let queue = Mutex::new(VecDeque::from(vec![file(0, 10, 10), file(1, 20, 10), file(2, 3, 10), file(3, 1, 10), file(4, 0, 0)]));
+        assert_eq!(sizes(&take_group(&queue, false)), [0, 1], "30 chunks; a third file of 3 would pass 32");
+        assert_eq!(sizes(&take_group(&queue, true)), [2], "bundles off: one at a time");
+        assert_eq!(sizes(&take_group(&queue, false)), [3, 4]);
+        assert!(take_group(&queue, false).is_empty());
+
+        let big = Mutex::new(VecDeque::from(vec![file(0, 1, BUNDLE_BYTES_MAX - 5), file(1, 1, 6), file(2, 40, BUNDLE_BYTES_MAX * 2)]));
+        assert_eq!(sizes(&take_group(&big, false)), [0], "16 MiB in all at most");
+        assert_eq!(sizes(&take_group(&big, false)), [1], "a file larger than a bundle goes alone");
+        assert_eq!(sizes(&take_group(&big, false)), [2]);
+        let empties = Mutex::new((0..40).map(|i| file(i, 0, 0)).collect::<VecDeque<_>>());
+        assert_eq!(take_group(&empties, false).len(), BUNDLE_HASHES_MAX, "empty files too, at most 32 to a group");
+    }
+
+    #[test]
+    fn a_files_own_mode_decides_it_whatever_its_folder_says() {
+        // The installer's file rows write file paths into `JoinChoices.folders`; the plan honours them as the plugin
+        // does (`settingFor`: a file's own entry first).
+        let files = [
+            meta("1", "Videos/big.mp4", FileKind::Blob, &[1; 8]),
+            meta("2", "Videos/small.mp4", FileKind::Blob, &[2; 4]),
+            meta("3", "Archive/keep.md", FileKind::Note, b""),
+            meta("4", "Archive/old.md", FileKind::Note, b""),
+            meta("5", "top.md", FileKind::Note, b""),
+            meta("6", "Notes/plan.md", FileKind::Note, b""),
+        ];
+        let settings = [
+            FolderChoice { path: "Videos/big.mp4".into(), mode: Mode::Demand },
+            FolderChoice { path: "Archive".into(), mode: Mode::Skip },
+            FolderChoice { path: "archive/KEEP.md".into(), mode: Mode::Keep },
+            FolderChoice { path: "top.md".into(), mode: Mode::Skip },
+            FolderChoice { path: "Notes/plan.md/x".into(), mode: Mode::Skip },
+        ];
+        let ctx = PathContext { config_dir: ".obsidian".into(), ..PathContext::default() };
+        let plan = plan(&files, &ctx, &settings);
+        let ids = |list: &[FileMeta]| list.iter().map(|f| f.file_id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&plan.blobs), ["2"], "a file on demand stays out; its sibling follows the folder (kept)");
+        assert_eq!(ids(&plan.notes), ["3", "6"], "kept inside a skipped folder; a top-level file skipped; a deeper path never reaches up");
     }
 }

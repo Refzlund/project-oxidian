@@ -45,6 +45,22 @@ data class FilesProgress(
     val bytesTotal: Long = 0,
 )
 
+/** How long a code made for "Choose what to keep" stays good for Install without a new check (codes last 24 h). */
+const val CODE_FRESH_MS = 12 * 3_600_000L
+
+/** @description The stored `keep` choices; an entry that can't be read is dropped. */
+fun keepFrom(array: org.json.JSONArray?): List<ModeSetting> {
+    if (array == null) return emptyList()
+    return List(array.length()) { array.optJSONObject(it) }.mapNotNull { o ->
+        val path = o?.optString("path")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val mode = DeviceMode.of(o.optString("mode")) ?: return@mapNotNull null
+        ModeSetting(path, mode)
+    }
+}
+
+/** How long a passed "Confirm it's you" lets Install start without asking again. */
+const val RECHECK_MS = 5 * 60_000L
+
 /** The install, as stored. */
 data class InstallState(
     val phase: InstallPhase = InstallPhase.IDLE,
@@ -56,6 +72,19 @@ data class InstallState(
     val folderId: String? = null,
     /** The picked folder is the vault itself (it was empty when picked, FolderChoice.kt); false for a state stored before. */
     val inPlace: Boolean = false,
+    /**
+     * The vault folder is the install's own: made by it, or empty when chosen (Presync.kt writes new files there at
+     * their final names, with intent lines); false for a state stored before, which keeps the part files.
+     */
+    val freshFolder: Boolean = false,
+    /** What the person chose to keep on this phone ("Choose what to keep", DeviceModes.kt); empty: everything. */
+    val keep: List<ModeSetting> = emptyList(),
+    /** Days unused before "On demand" files go back to placeholders (join.json `quietDays`); null: the plugin's default. */
+    val quietDays: Int? = null,
+    /** When the kept code was made (ms): a code made for "Choose what to keep" is used by Install within `CODE_FRESH_MS`. */
+    val codeMadeAt: Long? = null,
+    /** When "Confirm it's you" last passed for this install (ms): Install asks again past `RECHECK_MS`. */
+    val checkedAt: Long? = null,
     /** Where the vault folder is, in words (`Documents/Family`). */
     val location: String? = null,
     /** The vault folder's absolute path, or null when the picked folder isn't on the phone's own storage. */
@@ -73,6 +102,8 @@ data class InstallState(
     val seedMade: Long? = null,
     /** The download's size in bytes, once the snapshot was read; null before. */
     val estimate: Long? = null,
+    /** How many attachment files the download brings, worked out with `estimate`; null before (mobile-data's "wait for Wi-Fi" count). */
+    val estimateFiles: Int? = null,
     /** Steps done: the folder (and the ready vault's Oxidian in it), the files, the join file. */
     val folderDone: Boolean = false,
     val filesDone: Boolean = false,
@@ -93,6 +124,19 @@ data class InstallState(
     /** How many runs started (a second one resumes). */
     val runs: Int = 0,
 ) {
+    /**
+     * @description Whether a code is kept that Install may use without asking again: one made within `CODE_FRESH_MS`
+     * (for "Choose what to keep", which needs the vault's file list, so the code and its check, first).
+     */
+    fun codeReady(now: Long): Boolean = sealedCode != null && codeMadeAt != null && now - codeMadeAt in 0 until CODE_FRESH_MS
+
+    /**
+     * @description Whether "Confirm it's you" passed recently enough that Install starts without asking again (the
+     * owner: "when the sync starts, re-verify the phone user"); past `RECHECK_MS` Install asks again, a local check
+     * only: a kept code is still used, no new one is made.
+     */
+    fun checkFresh(now: Long): Boolean = checkedAt != null && now - checkedAt in 0 until RECHECK_MS
+
     /** @description Everything, for the local file. */
     fun toStored(): JSONObject = JSONObject()
         .put("phase", phase.word)
@@ -100,6 +144,11 @@ data class InstallState(
         .putOpt("folder", folder)
         .putOpt("folderId", folderId)
         .put("inPlace", inPlace)
+        .put("freshFolder", freshFolder)
+        .put("keep", org.json.JSONArray(keep.map { JSONObject().put("path", it.path).put("mode", it.mode.word) }))
+        .putOpt("quietDays", quietDays)
+        .putOpt("codeMadeAt", codeMadeAt)
+        .putOpt("checkedAt", checkedAt)
         .putOpt("location", location)
         .putOpt("path", path)
         .putOpt("server", server)
@@ -109,6 +158,7 @@ data class InstallState(
         .putOpt("codeHash", codeHash)
         .putOpt("seedMade", seedMade)
         .putOpt("estimate", estimate)
+        .putOpt("estimateFiles", estimateFiles)
         .put("folderDone", folderDone)
         .put("filesDone", filesDone)
         .put("linkDone", linkDone)
@@ -127,8 +177,9 @@ data class InstallState(
      * @param metered - the phone's network now is metered, or there is none
      * @param vaultName - the vault's name, for a flow not started yet (the pairing's)
      * @param serverReady - the server took this phone's step-up key (true), can't take one (false), or not known (null)
+     * @param fitsMobileData - the download fits the mobile-data limits that apply now: "Use mobile data" is the default
      */
-    fun toJson(obsidian: Boolean, metered: Boolean, vaultName: String, serverReady: Boolean? = null): JSONObject {
+    fun toJson(obsidian: Boolean, metered: Boolean, vaultName: String, serverReady: Boolean? = null, fitsMobileData: Boolean = false): JSONObject {
         val running = phase == InstallPhase.RUNNING || phase == InstallPhase.WAITING
         /** A step's word: done, being done (the first not done while running), or still to do. */
         fun step(done: Boolean, first: Boolean): String = when {
@@ -143,9 +194,13 @@ data class InstallState(
             .put("location", location ?: JSONObject.NULL)
             .put("inPlace", inPlace)
             .put("parent", parentWords(location, folder, inPlace) ?: JSONObject.NULL)
+            .put("keep", org.json.JSONArray(keep.map { JSONObject().put("path", it.path).put("mode", it.mode.word) }))
+            .put("quietDays", quietDays ?: JSONObject.NULL)
+            .put("codeReady", codeReady(System.currentTimeMillis()))
+            .put("checkFresh", checkFresh(System.currentTimeMillis()))
             .put("size", estimate ?: JSONObject.NULL)
             .put("metered", metered)
-            .put("choices", org.json.JSONArray(confirmChoices(metered).map { it.word }))
+            .put("choices", org.json.JSONArray(confirmChoices(metered, fitsMobileData).map { it.word }))
             .put("network", if (phase == InstallPhase.IDLE || phase == InstallPhase.CONFIRM) JSONObject.NULL else network.word)
             .put("obsidian", obsidian)
             .put(
@@ -185,6 +240,11 @@ data class InstallState(
                 folder = json.str("folder"),
                 folderId = json.str("folderId"),
                 inPlace = json.optBoolean("inPlace"),
+                freshFolder = json.optBoolean("freshFolder"),
+                keep = keepFrom(json.optJSONArray("keep")),
+                quietDays = json.long("quietDays")?.toInt(),
+                codeMadeAt = json.long("codeMadeAt"),
+                checkedAt = json.long("checkedAt"),
                 location = json.str("location"),
                 path = json.str("path"),
                 server = json.str("server"),
@@ -194,6 +254,7 @@ data class InstallState(
                 codeHash = json.str("codeHash"),
                 seedMade = json.long("seedMade"),
                 estimate = json.long("estimate"),
+                estimateFiles = json.long("estimateFiles")?.toInt(),
                 folderDone = json.optBoolean("folderDone"),
                 filesDone = json.optBoolean("filesDone"),
                 linkDone = json.optBoolean("linkDone"),

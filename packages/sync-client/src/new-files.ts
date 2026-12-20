@@ -121,6 +121,9 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 			const made = await newNote(ctx, item.path, await ctx.fs.readText(item.path));
 			if (made && made.read.size === stat.size && made.read.mtime === stat.mtime) notes.push({ item, made });
 			else left.push(item.path);
+		} else if (await ctx.transfers.waits(item.path, stat.size)) {
+			// Over the mobile-data limits: handed back unread (its one-by-one look waits the same way, unread too).
+			left.push(item.path);
 		} else blobs.push({ item: { ...item, ...stat }, hashes: (await ctx.transfers.hashFile(item.path)).chunks.map((c) => c.hash) });
 	}
 

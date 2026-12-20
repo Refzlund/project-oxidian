@@ -19,6 +19,7 @@ import {
 	type InviteKind,
 	type JoinFolders,
 	type JoinNestedFolders,
+	type JoinFilesListing,
 	type JoinInfo,
 	type OpenInvite,
 	type CommitResult,
@@ -55,7 +56,8 @@ import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { isPhoneNotice, People, type Joined } from './people';
 import { checkPhoneInvite, lateStepUpKey, presyncReader, storedFolders } from './phone-links';
-import { nestedFolders, topFolders } from './join-folders';
+import { joinFiles, nestedFolders, topFolders } from './join-folders';
+import { readableChunkSizes } from './chunk-bundle';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
 /** How long a `joinFolders` answer is kept for its code and shape (the setup program asks once or twice per install). */
@@ -1272,9 +1274,11 @@ export class VaultCore {
 	 *   never named, at any depth.
 	 * → NOTE: worked out over the whole vault, so an answer is kept for `JOIN_FOLDERS_MS` per code and shape.
 	 * @param nested - true for every depth; anything else (an older Worker sends nothing) for the top level only
+	 * @param withFiles - true to list the files too (`JoinFilesListing`, join-folders.ts `joinFiles`), from the SAME
+	 *   filtered files the folders are counted from; anything else (an older Worker sends nothing) for folders only
 	 * @throws SyncError('forbidden') for a device code made for someone else
 	 */
-	joinFolders(code: string, nested?: unknown): JoinFolders | JoinNestedFolders | null {
+	joinFolders(code: string, nested?: unknown, withFiles?: unknown): ((JoinFolders | JoinNestedFolders) & JoinFilesListing) | null {
 		const info = this.peekInvite(code);
 		const maker = info ? this.people.inviteMaker(code) : null;
 		const makerReader = maker ? this.people.readerFor(maker) : null;
@@ -1284,7 +1288,8 @@ export class VaultCore {
 		const now = this.now();
 		for (const [key, kept] of this.joinFoldersKept) if (kept.until <= now) this.joinFoldersKept.delete(key);
 		const tree = nested === true;
-		const keptKey = `${tree ? 'tree' : 'top'} ${code}`;
+		const listFiles = withFiles === true;
+		const keptKey = `${tree ? 'tree' : 'top'}${listFiles ? '+files' : ''} ${code}`;
 		const kept = this.joinFoldersKept.get(keptKey);
 		if (kept) return kept.answer;
 
@@ -1298,16 +1303,16 @@ export class VaultCore {
 				: this.sql
 						.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND (scope = 'vault' OR owner = ?)", makerReader.person)
 						.filter((row) => this.sharing.level(makerReader, row) !== 'hidden');
-		const answer = { folders: tree ? nestedFolders(seen) : topFolders(seen) };
+		const answer = { folders: tree ? nestedFolders(seen) : topFolders(seen), ...(listFiles ? joinFiles(seen) : {}) };
 		this.joinFoldersKept.set(keptKey, { answer, until: now + JOIN_FOLDERS_MS });
 		return answer;
 	}
 
 	/**
-	 * `joinFolders` answers by shape and code (`top <code>` / `tree <code>`), each until a moment (ms). Memory only:
-	 * a restarted vault works them out again.
+	 * `joinFolders` answers by shape and code (`top <code>` / `tree <code>`, either with `+files`), each until a
+	 * moment (ms). Memory only: a restarted vault works them out again.
 	 */
-	private readonly joinFoldersKept = new Map<string, { answer: JoinFolders | JoinNestedFolders; until: number }>();
+	private readonly joinFoldersKept = new Map<string, { answer: (JoinFolders | JoinNestedFolders) & JoinFilesListing; until: number }>();
 
 	/** Replaces the caller's recovery link with one whose code hashes to `hash` (the Worker makes the code). */
 	setRecovery(p: Principal, hash: string): { created: number } {
@@ -1464,6 +1469,18 @@ export class VaultCore {
 	/** `canReadChunk`, for a phone holding an unused device code of its own person's. */
 	presyncCanReadChunk(p: Principal, code: string, hash: string): boolean {
 		return this.files.canReadChunk(presyncReader(this.people, p, code), hash);
+	}
+
+	// ── Chunk bundles: many chunks in one answer (http/bundle.ts) ──
+
+	/** Each asked chunk's size when the caller may read it and the vault holds it, else null (chunk-bundle.ts). */
+	bundleChunks(p: Principal, hashes: string[]): (number | null)[] {
+		return readableChunkSizes(this.files, this.sql, this.people.authorize(p), hashes);
+	}
+
+	/** `bundleChunks`, for a phone holding an unused device code of its own person's (`presyncReader`). */
+	presyncBundleChunks(p: Principal, code: string, hashes: string[]): (number | null)[] {
+		return readableChunkSizes(this.files, this.sql, presyncReader(this.people, p, code), hashes);
 	}
 
 	// ── Notes ───────────────────────────────────────────────────────────
