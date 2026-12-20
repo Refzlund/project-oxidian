@@ -94,8 +94,8 @@ const meets = (area: CellRange, covered: CellRange) => covered.start.row <= area
  * range over some but not all of the moved cells, or over any cell the paste replaces. Each reference wholly inside the
  * moved cells follows them (`relocateReferences`), and a name over them does too, as the move rewrites the names. For a
  * formula typed elsewhere after the cut was first made, taken through an undo or redo of it (`followedCell`,
- * op-replay.ts): the cut's own rewrite leaves the first kind as written and makes the second `#REF!`, so read where it
- * stands it would show another value, and either way it reads other cells than its typist read.
+ * op-replay.ts): the cut's own rewrite leaves the first kind as written, so read where it stands it would show another
+ * value, and either way it reads other cells than its typist read.
  * @param formulaSheet - the name of the sheet the formula is on, before the move
  * @param move - the move, its sheets by name
  * @param names - the spreadsheet's named ranges, by their names in lower case, each with its sheet (`namedReference`,

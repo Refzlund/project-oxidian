@@ -886,9 +886,11 @@ export class SheetSession {
 		// (A redo keeps on the step it leaves what had arrived, whole, as it was before its op, for that step's undo, as a
 		// command does: `apply`, `Snapshot.arrivedOut`.)
 		// → GOTCHA: whole, those that arrived since the undo it redoes included. Left out, one typed elsewhere between that
-		//   undo and this redo was deleted by the redo, shown again by its undo but no longer among what had arrived, and
-		//   written over by an undo of an older step, on every device (0.6.0 hotfix review, 🔴1). Kept on `current`, whose
-		//   count is this one's, it is never among what its own undo puts in, only what older steps do.
+		//   undo and this redo was no longer among what had arrived once the redo was undone, and an undo of an older step
+		//   wrote over it, on every device (0.6.0 hotfix review, 🔴1, a value in the column the redo deleted: that redo is now
+		//   refused, and the cases kept are a value beside it and one anywhere a cut's redo leaves alone,
+		//   `arrived-follows-commands.test.ts`, `arrived-cut-refs.test.ts`). Kept on `current`, whose count is this one's, it
+		//   is never among what its own undo puts in, only what older steps do.
 		if (!back && relocating && this.#arrived.size) current.arrivedOut = new Map(this.#arrived)
 		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`): through a
 		// structural step or a cut, where their records or cells go. An undo of one takes those that arrived before the step
