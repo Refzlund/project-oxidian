@@ -873,6 +873,35 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 	/** The input a device shows at an address on Sheet 1. */
 	const inputAt = (made: Device, address: string) => made.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === address)?.input
 
+	test('a column deleted here, the #REF! formula typed over elsewhere and that typing undone there: the deletion undone gives the formula back, nobody told', () => {
+		// (Basia's undo puts back the input the deletion made, `=#REF!*10`: it arrives typed, but it is still what the command
+		// made of the step's own. Read by when it last arrived typed (`asMade`, dropped), the formula kept its #REF!.)
+		const start = sheet([
+			['tag', 'h1', 'h2'],
+			['r1', '7', '=B2*10']
+		])
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 1, 1))
+		const deleted = arthur.text
+		receive(basia, deleted, start)
+		basia.session.apply((s) => setInput(s, 's1', parseCell('B2')!, 'hers'))
+		const typed = basia.text
+		receive(arthur, typed, deleted)
+		basia.session.undo()
+		const undone = basia.text
+		receive(arthur, undone, typed)
+		// (The premise: her undo put the #REF! formula back.)
+		expect(shown(arthur).B2).toBe('=#REF!*10')
+		arthur.session.undo()
+		receive(basia, arthur.text, undone)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'C2')).toBe('=B2*10')
+			expect(valueAt(side, 'C2')).toBe(70)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
 	test('a column deleted here, a formula reading it made bold elsewhere since: the deletion undone gives the formula back, bold', () => {
 		// (Deleting column B makes C2's `=B2*10` `=#REF!*10` in B2: the undo's inverse, an insertion, can't give B2 back.)
 		const start = sheet([
@@ -898,9 +927,10 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		expect(basia.text).toBe(arthur.text)
 	})
 
-	test("the guard: Arthur's own value typed over a note after his sort, made bold elsewhere, stays his through both undos", () => {
-		// (The step has an input there, c's note n, but the sort doesn't make 'mine' of it: the value is Arthur's own, typed
-		// after the sort, kept whole as any cell that arrived changed is.)
+	test("Arthur's own value typed over a note after his sort, made bold elsewhere: his typing undone gives the note back inside her bold, and the sort's undo takes it to its record", () => {
+		// (Before O-arrived-undo-noop, Call 1, his typing's undo left 'mine' there, the cell taken whole, and this was the
+		// guard's case: the sort's step has an input there, c's note n, that the sort doesn't make 'mine' of. Now his typing
+		// goes first, part by part (`cellSinceStep`), and the sort's undo meets c's note, which it did make.)
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply(byQty)
 		// (The premise: sorted, c's note is in C2.)
@@ -916,14 +946,16 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		receive(basia, arthur.text, bold)
 		for (const side of [arthur, basia]) {
 			expect(side.notices).toEqual([])
-			expect(inputAt(side, 'C4')).toBe('**mine**')
+			expect(inputAt(side, 'C4')).toBe('**n**')
+			expect(side.session.spreadsheet.cells.some((cell) => cell.input?.includes('mine'))).toBe(false)
 		}
 		expect(basia.text).toBe(arthur.text)
 	})
 
-	test("the guard: Arthur's own formula, typed after his sort and made bold elsewhere, keeps its input through both undos", () => {
-		// (The sort's step has no input at E2: the formula is Arthur's own, typed after it, and the step's input (none) would
-		// erase it. What it reads after the sort's undo is review 1's 🟡1, apart from this.)
+	test("Arthur's own formula typed after his sort into an empty cell, made bold elsewhere: his typing undone leaves the cell empty, and the sort's undo too", () => {
+		// (Before O-arrived-undo-noop, Call 1, his typing's undo left the formula there and this was the guard's other case:
+		// the sort's step has no input at E2. Now his typing goes first, and her bold has no value left to go round: the
+		// coordinator's ruling, the cell empty and nothing said.)
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply(byQty)
 		arthur.session.apply((s) => setInput(s, 's1', parseCell('E2')!, '=B4*10'))
@@ -937,8 +969,76 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		receive(basia, arthur.text, bold)
 		for (const side of [arthur, basia]) {
 			expect(side.notices).toEqual([])
-			expect(inputAt(side, 'E2')).toMatch(/^\*\*=B\d\*10\*\*$/)
+			expect(side.session.spreadsheet.cells.some((cell) => cell.input?.includes('*10'))).toBe(false)
 		}
 		expect(basia.text).toBe(arthur.text)
+	})
+})
+
+describe("the #REF! restore's guard: Basia's typing since the command stays hers through its undo", () => {
+	/**
+	 * @description Devices on one note, each change sent to every other at once: `who` changes (or undoes) and every other
+	 * device takes it in.
+	 * @param devices - the devices, all opened on one text
+	 * @returns how one of them acts
+	 */
+	function room(devices: Device[]) {
+		let shared = devices[0].text
+		return (who: Device, change: ((s: Spreadsheet) => Spreadsheet) | 'undo') => {
+			if (change === 'undo') who.session.undo()
+			else who.session.apply(change)
+			for (const other of devices) if (other !== who) receive(other, who.text, shared)
+			shared = who.text
+		}
+	}
+	const qtyTimes = sheet([
+		['tag', 'h1', 'h2'],
+		['r1', '7', '=B2*10']
+	])
+	const deleteB = (s: Spreadsheet) => deleteLines(s, 's1', 'col', 1, 1)
+	const typeIn = (address: string, input: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(address)!, input)
+	const bold = (address: string) => (s: Spreadsheet) => setEmphasis(s, 's1', [parseRange(address)!], 'bold', true)
+
+	test('sorted here, the note the sort moved retyped elsewhere: the undo takes her note to its record', () => {
+		const devices = [device(threeRecords), device(threeRecords)]
+		const act = room(devices)
+		act(devices[0], byQty)
+		act(devices[1], typeIn('C2', 'n2'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C4).toBe('n2')
+		expect(devices[1].text).toBe(devices[0].text)
+	})
+
+	test('three devices: column B deleted, Carl makes the #REF! cell bold, Basia types over it; the undo keeps hers', () => {
+		const devices = [device(qtyTimes), device(qtyTimes), device(qtyTimes)]
+		const act = room(devices)
+		act(devices[0], deleteB)
+		act(devices[2], bold('B2'))
+		act(devices[1], typeIn('B2', 'hers'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C2).toBe('hers')
+		expect(new Set(devices.map((side) => side.text)).size).toBe(1)
+	})
+
+	test('three devices: column B deleted, Basia types over the #REF! cell, Carl makes it bold; the undo keeps hers, bold', () => {
+		const devices = [device(qtyTimes), device(qtyTimes), device(qtyTimes)]
+		const act = room(devices)
+		act(devices[0], deleteB)
+		act(devices[1], typeIn('B2', 'hers'))
+		act(devices[2], bold('B2'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C2).toBe('**hers**')
+		expect(new Set(devices.map((side) => side.text)).size).toBe(1)
+	})
+
+	test("three devices: sorted, Basia retypes c's note, Carl makes it bold; the undo takes it to c's record", () => {
+		const devices = [device(threeRecords), device(threeRecords), device(threeRecords)]
+		const act = room(devices)
+		act(devices[0], byQty)
+		act(devices[1], typeIn('C2', 'n2'))
+		act(devices[2], bold('C2'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C4).toBe('**n2**')
+		expect(new Set(devices.map((side) => side.text)).size).toBe(1)
 	})
 })

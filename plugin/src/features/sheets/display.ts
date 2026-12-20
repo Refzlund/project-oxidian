@@ -64,7 +64,7 @@ export function literalFormat(input: string): NumberFormat | undefined {
 }
 
 /**
- * The number format a cell shows its value with: its own; else what its typing implies; else what its
+ * The number format a cell shows its value with: its own, if it has a `kind`; else what its typing implies; else what its
  * formula implies (a date function's result is a date; a formula starting with a reference shows the
  * way that cell does, up to a few steps deep).
  *
@@ -72,7 +72,10 @@ export function literalFormat(input: string): NumberFormat | undefined {
  */
 export function effectiveFormat(cell: CellData | undefined, cellOf: (row: number, col: number) => CellData | undefined, depth = 0): NumberFormat | undefined {
 	if (!cell) return undefined
-	if (cell.format) return cell.format
+	// (A format with no `kind`, which a merge could write before `withWholeFormats`, is none: its settings mean
+	// nothing without one, and read as the cell's own it hid what the typing implies, a typed `50%` shown as 0.5
+	// (review 1-noop, F1).)
+	if (cell.format?.kind) return cell.format
 	const input = cell.input
 	if (!input) return undefined
 	const shape = splitInput(input)

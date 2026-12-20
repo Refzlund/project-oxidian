@@ -254,7 +254,8 @@ function decimalsOn(session: SheetSession, next: (now: number) => number) {
 	const ranges = session.targetRanges()
 	session.apply((s) =>
 		setFormat(s, sheetId, ranges, (current, at) => {
-			const shown = current ?? effectiveFormat(session.cellAt(at.row, at.col), (r, c) => session.cellAt(r, c))
+			// (A format with no `kind` is none: "More decimals" goes on from what the cell shows, not from settings it ignores.)
+			const shown = current?.kind ? current : effectiveFormat(session.cellAt(at.row, at.col), (r, c) => session.cellAt(r, c))
 			return withDecimals(shown, session.value(at.row, at.col), next)
 		})
 	)

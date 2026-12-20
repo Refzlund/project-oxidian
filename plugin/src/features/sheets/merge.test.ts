@@ -98,6 +98,42 @@ describe('merging spreadsheets', () => {
 		expect(cellOf(mergeSheets(b, ours, theirs).spreadsheet, 'A3')!.format).toEqual({ kind: 'number', decimals: 0, grouping: false })
 	})
 
+	describe('a format one side took away while the other changed a setting of it: the side with a kind, whole, on both devices (coordinator: F1 (d))', () => {
+		/** The version both start from: a percent on A3. */
+		const start = () => edited(base(), (s) => (cellOf(s, 'A3')!.format = { kind: 'percent' }))
+		/** Arthur's version: A3's format taken away (Automatic). */
+		const cleared = (b: Spreadsheet) => edited(b, (s) => delete cellOf(s, 'A3')!.format)
+		/** Basia's version: 3 decimals on the percent. */
+		const decimals = (b: Spreadsheet) => edited(b, (s) => (cellOf(s, 'A3')!.format = { kind: 'percent', decimals: 3 }))
+		/** A3's format and the whole text of a merge. */
+		const result = (merged: Spreadsheet) => ({ format: cellOf(merged, 'A3')!.format, text: serializeSheet(merged) })
+
+		test('key by key it would have no kind (premise); merged, each device has the percent with 3 decimals', () => {
+			const b = start()
+			// (Premise: no format here, a percent there, 3 decimals added: key by key that is `{decimals: 3}`.)
+			expect(cellOf(cleared(b), 'A3')!.format).toBeUndefined()
+			const arthur = mergeSheets(b, cleared(b), decimals(b))
+			const basia = mergeSheets(b, decimals(b), cleared(b))
+			expect(result(arthur.spreadsheet)).toEqual(result(basia.spreadsheet))
+			expect(cellOf(arthur.spreadsheet, 'A3')!.format).toEqual({ kind: 'percent', decimals: 3 })
+			expect([arthur.conflicts, basia.conflicts]).toEqual([[], []])
+		})
+
+		test("in both arrival orders: one device takes the other's version in, the other then takes in what it made, and they agree", () => {
+			const b = start()
+			for (const [first, second] of [
+				[cleared(b), decimals(b)],
+				[decimals(b), cleared(b)]
+			]) {
+				// The second device takes the first's version in; the first then takes in the second's merged version.
+				const secondNow = mergeSheets(b, second, first).spreadsheet
+				const firstNow = mergeSheets(b, first, secondNow).spreadsheet
+				expect(result(firstNow)).toEqual(result(secondNow))
+				expect(cellOf(firstNow, 'A3')!.format).toEqual({ kind: 'percent', decimals: 3 })
+			}
+		})
+	})
+
 	test('both sides changing one field differently: ours wins, and it is reported', () => {
 		const b = base()
 		const ours = edited(b, (s) => (cellOf(s, 'A1')!.input = 'ours'))

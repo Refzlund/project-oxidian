@@ -40,7 +40,8 @@ import { busyIn, type CellValue, type NumberFormat } from './model'
  */
 export function typesetCell(value: CellValue, shown: ShownText, format: NumberFormat | undefined, mode: TypesetMode): string | null {
 	if (mode === 'never' || shown.written) return null
-	if (format && format.kind !== 'automatic') return null
+	// (A format with no `kind` is none: it shows the value as automatic does.)
+	if (format?.kind && format.kind !== 'automatic') return null
 	// (A value still being worked out anywhere in it shows "working…", never a half-drawn answer.)
 	if (!isRich(value) || busyIn(value) !== null) return null
 

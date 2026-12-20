@@ -4,11 +4,18 @@
 	──────────────────────────────
 	What lets undo and redo keep working after another device's change arrives (`SheetSession.load`): the
 	cells that change touched, and an older version of the spreadsheet with those cells brought up to date.
-	Undo then takes back this person's own steps and never writes an older cell over one someone else changed
-	since. Pure.
+	Undo then takes back this person's own steps and never writes an older part of a cell over one someone else
+	changed since. Pure.
 
-	→ KEY: a cell another device changed takes their version in every undo step, also where this person had
-	  changed it too: undo goes back on this person's work, never on someone else's.
+	→ KEY: undo goes back on this person's work, never on someone else's. In an undo or redo of a step that isn't a
+	  structural change or a cut, each part of a cell another device changed since the step (its input, each style or
+	  number-format key, each comment thread) is theirs, as it is now, and every other part is the step's
+	  (`cellSinceStep`): this person's typing goes back where they only commented or restyled it. A number format changed
+	  since stays whole where the step's would put another `kind` under the other's settings. A structural change's
+	  or a cut's step takes such a cell through whole (`arrivedThrough`), the input the command made `#REF!` put back
+	  (`stepInputsBack`).
+	→ NOTE: before 0.6.1 every step took such a cell whole: an undo of this person's typing did nothing to a cell only
+	  commented, restyled or formatted elsewhere since, and used the step up, unsaid (O-arrived-undo-noop).
 	→ NOTE: only cells. A change to anything else (sheets, named ranges, charts, the header) is reported as
 	  null, and the session then clears its history as before: those are rare, and undoing past them would
 	  need a merge of the whole spreadsheet per step.
@@ -124,6 +131,217 @@ export function commentedCells(before: Spreadsheet, changed: ReadonlyMap<string,
 }
 
 /**
+ * @description The parts of a cell another device can change on their own, each with its value: its input, each key
+ * of its style (`style.bold`) and of its number format (`format.kind`), as `mergeSheets` merges them, and any other
+ * field by its name. Never its address, nor its comments, which go by thread (`threadsChanged`). An empty input is none.
+ * @param cell - the cell (absent or null: it has no parts)
+ * @example cellParts({ sheet: 's1', cell: 'B2', input: 'mine', style: { underline: true } }) // → input: 'mine', style.underline: true
+ */
+export function cellParts(cell: CellData | null | undefined): Map<string, unknown> {
+	const parts = new Map<string, unknown>()
+	if (!cell) return parts
+	for (const [field, value] of Object.entries(cell)) {
+		if (field === 'sheet' || field === 'cell' || field === 'comments' || value === undefined) continue
+		if (field === 'input') {
+			if (value !== '') parts.set(field, value)
+		} else if ((field === 'style' || field === 'format') && isRecord(value)) {
+			for (const [key, inner] of Object.entries(value)) if (inner !== undefined) parts.set(`${field}.${key}`, inner)
+		} else parts.set(field, value)
+	}
+	return parts
+}
+
+/** Whether a value is a plain object (a style, a number format), not a list. */
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * @description Which parts (`cellParts`) of each cell that arrived (`arrivedCells`) arrived changed: those whose value
+ * differs from what was shown there before (`SheetSession`'s `ArrivedCell.partsAt`).
+ * @param before - the spreadsheet shown before another device's change
+ * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
+ * @returns by key, the names of its parts that changed
+ */
+export function changedParts(before: Spreadsheet, changed: ReadonlyMap<string, CellData | null>): Map<string, Set<string>> {
+	const old = byKey(before.cells)
+	const parts = new Map<string, Set<string>>()
+	for (const [key, cell] of changed) {
+		const was = cellParts(old.get(key))
+		const now = cellParts(cell)
+		const names = new Set([...was.keys(), ...now.keys()])
+		parts.set(key, new Set([...names].filter((name) => canonical(was.get(name)) !== canonical(now.get(name)))))
+	}
+	return parts
+}
+
+/**
+ * @description The comment threads another device's change moved: put on a cell, taken off every cell, or moved to
+ * another cell or to another spot on its own. Each with whether it is on a cell after (`SheetSession`'s `#threads`).
+ * @param before - the spreadsheet shown before the change
+ * @param after - the spreadsheet with it
+ */
+export function threadsChanged(before: Spreadsheet, after: Spreadsheet): Map<string, boolean> {
+	const anchors = (spreadsheet: Spreadsheet) =>
+		new Map(spreadsheet.cells.flatMap((cell) => (cell.comments ?? []).map((comment) => [comment.thread, `${cellKey(cell)} ${canonical(comment)}`] as const)))
+	const was = anchors(before)
+	const now = anchors(after)
+	const changed = new Map<string, boolean>()
+	for (const thread of new Set([...was.keys(), ...now.keys()])) if (was.get(thread) !== now.get(thread)) changed.set(thread, now.has(thread))
+	return changed
+}
+
+/** What arrived on one cell since the history began, as `SheetSession` notes it (`ArrivedCell`): enough to put it in part by part. */
+export interface ArrivedParts {
+	/** The cell as it is now; null when it says nothing. */
+	cell: CellData | null
+	/** The count (`SheetSession`'s `#arrivals`) each part (`cellParts`) last arrived changed at. */
+	partsAt: ReadonlyMap<string, number>
+	/** The count its input last arrived typed at (`typedChanged`): changed in what was typed, not only in its emphasis. */
+	typedAt: number
+}
+
+/**
+ * @description One cell changed elsewhere since an undo step that isn't a structural change's or a cut's, as the undo
+ * or redo puts it in: part by part (`cellParts`). A part changed elsewhere since the step is as it is now; every other
+ * part is the step's. A comment thread moved elsewhere since (`threadsChanged`) is where it is now; the others are where
+ * the step has them. An input whose emphasis alone changed elsewhere since is the step's own typed text inside the
+ * emphasis now, as `stepInputsBack` puts it (none where the step had no input: the emphasis has nothing to go round).
+ * A number format is key by key too, but its settings go with its `kind`: where any key of it changed elsewhere since
+ * and the step's `kind` isn't the one now, whichever side changed the kind, the whole format is as it is now.
+ * → KEY: the format's settings (decimals, currency, grouping, a custom code) mean nothing without its `kind`, which
+ *   `formatNumber` reads first. Key by key, his percent undone after her 3 decimals on it left `{"decimals":3}`: no
+ *   `kind`, so a typed `50%` showed 0.5 and a date its serial (R1's F1, review 1-noop; coordinator: F1 (d)). Her
+ *   decimals were set on his kind, so the two stay together and the cell is left as it is (Call 2 says so where the
+ *   format was all the step changed there). Where the kind is the same either way, key by key keeps a kind.
+ * → KEY: whichever side changed the kind (coordinator, ratifying review 1-noop delta's 🟢), and her whole format, not
+ *   her kind alone. His More decimals 1→2 undone after her Percent pick (its decimals still 2, so not a part she
+ *   changed) would, key by key, be his 1 under her percent (R1's C1). Her kind alone, with the step's other settings,
+ *   would put his USD under her percent where his Percent over a USD currency is undone after her decimal (R1's C4).
+ * → KEY: no guard on that emphasis, where `stepInputsBack` has one, and none is wanted. The typed text there now is
+ *   always what this step left. Two facts make it so:
+ *   - The history is one stack: an undo takes the newest step (`History.undo`), and a step made clears what was left to
+ *     redo (`History.push`). So every later step is undone before this one, and every earlier one redone before a redo.
+ *   - The input didn't arrive typed since (`typedAt` ≤ `since`): what arrived changed its emphasis only (`typedChanged`).
+ *   A guard comparing the two could only ever pass (review of 0.6.1, O-arrived-undo-noop). `stepInputsBack`'s exists for
+ *   a formula typed after a structural change or a cut, which this never sees: those steps take such a cell whole.
+ * @param key - its `cellKey`
+ * @param step - the cell in the step (absent: none)
+ * @param arrived - what arrived there
+ * @param threadsAt - by thread, the count it last moved elsewhere at
+ * @param since - the step's count: only what arrived after it is as it is now
+ * @returns the cell, or null where it says nothing
+ * @example cellSinceStep('s1!B2', { sheet: 's1', cell: 'B2', input: 'old' }, { cell: { sheet: 's1', cell: 'B2', input: '**mine**' }, partsAt: new Map([['input', 3]]), typedAt: 0 }, new Map(), 2) // → input '**old**'
+ */
+export function cellSinceStep(key: string, step: CellData | undefined, arrived: ArrivedParts, threadsAt: ReadonlyMap<string, number>, since: number): CellData | null {
+	const theirs = cellParts(arrived.cell)
+	const own = cellParts(step)
+	const changedSince = (part: string) => (arrived.partsAt.get(part) ?? 0) > since
+	const names = new Set([...own.keys(), ...theirs.keys()])
+	const formatTheirs = [...names].some((part) => part.startsWith('format.') && changedSince(part)) && own.get('format.kind') !== theirs.get('format.kind')
+	const parts = new Map<string, unknown>()
+	for (const part of names) {
+		const value = changedSince(part) || (formatTheirs && part.startsWith('format.')) ? theirs.get(part) : own.get(part)
+		if (value !== undefined) parts.set(part, value)
+	}
+
+	if (changedSince('input') && arrived.typedAt <= since) {
+		const typed = typedOf(step?.input)
+		const now = arrived.cell?.input
+		const { start, end } = unwrapEmphasis(now ?? '')
+		if (!typed) parts.delete('input')
+		else parts.set('input', now ? now.slice(0, start) + typed + now.slice(end) : typed)
+	}
+
+	const movedSince = (thread: string) => (threadsAt.get(thread) ?? 0) > since
+	const comments = [...(step?.comments ?? []).filter((comment) => !movedSince(comment.thread)), ...(arrived.cell?.comments ?? []).filter((comment) => movedSince(comment.thread))]
+
+	const cell: CellData = { sheet: key.slice(0, key.lastIndexOf('!')), cell: key.slice(key.lastIndexOf('!') + 1) }
+	const style: Record<string, unknown> = {}
+	const format: Record<string, unknown> = {}
+	for (const [part, value] of parts) {
+		if (part.startsWith('style.')) style[part.slice('style.'.length)] = value
+		else if (part.startsWith('format.')) format[part.slice('format.'.length)] = value
+		else cell[part] = value
+	}
+	if (Object.keys(style).length) cell.style = style as CellData['style']
+	if (Object.keys(format).length) cell.format = format as CellData['format']
+	if (comments.length) cell.comments = comments
+	return contentOf(cell) === null ? null : cell
+}
+
+/**
+ * @description The cells changed elsewhere since an undo step that isn't a structural change's or a cut's, each as
+ * the undo or redo puts it in (`cellSinceStep`), for `withArrivedCells`.
+ * @param arrived - by `cellKey`, what arrived on each cell and the count it last did (`at`)
+ * @param step - the step gone to
+ * @param threadsAt - by thread, the count it last moved elsewhere at
+ * @param since - the step's count: only cells that arrived after it
+ */
+export function cellsSinceStep(arrived: ReadonlyMap<string, ArrivedParts & { at: number }>, step: Spreadsheet, threadsAt: ReadonlyMap<string, number>, since: number): Map<string, CellData | null> {
+	const stepCells = byKey(step.cells)
+	const cells = new Map<string, CellData | null>()
+	for (const [key, entry] of arrived) if (entry.at > since) cells.set(key, cellSinceStep(key, stepCells.get(key), entry, threadsAt, since))
+	return cells
+}
+
+/**
+ * @description The cells a change made here changed (not a structural change nor a cut, whose cells keep no keys): those
+ * whose content differs between the two versions (`contentOf`), by `cellKey`. What its undo or redo would change
+ * (`SheetSession`'s `Snapshot.touched`).
+ * @param before - the spreadsheet before the change
+ * @param after - the spreadsheet with it
+ */
+export function cellsChangedBetween(before: Spreadsheet, after: Spreadsheet): Set<string> {
+	// (Asked on every edit, as `arrivedCells` asks it: one map, one pass, the same cell object first. An edit leaves every
+	// cell it didn't touch as it was; serialising each of them twice cost 14 ms an edit at 5,000 cells and 58 ms at 20,000,
+	// review 1-noop's 🟡3.)
+	const was = byKey(before.cells)
+	const changed = new Set<string>()
+	const seen = new Set<string>()
+	for (const cell of after.cells) {
+		const key = cellKey(cell)
+		if (seen.has(key)) continue
+		seen.add(key)
+		const old = was.get(key)
+		was.delete(key)
+		if (old !== cell && contentOf(old) !== contentOf(cell)) changed.add(key)
+	}
+	for (const [key, old] of was) if (contentOf(old) !== null) changed.add(key)
+	return changed
+}
+
+/**
+ * @description The cells an undo or redo leaves wholly as they are though its step would change them, because every part
+ * of them the step would change was changed elsewhere since (`cellSinceStep`): another device typed over a value this
+ * person typed, say. A cell partly put back is not one of them, nor one the step's change never touched.
+ * @param since - the cells changed elsewhere since the step, as the undo or redo puts them in (`cellsSinceStep`)
+ * @param touched - the cells the step's change changed (`cellsChangedBetween`): the only ones it would change
+ * @param step - the step gone to
+ * @param current - the spreadsheet shown before the undo or redo
+ * @returns their keys
+ */
+export function leftAsTheyAre(since: ReadonlyMap<string, CellData | null>, touched: ReadonlySet<string>, step: Spreadsheet, current: Spreadsheet): string[] {
+	const stepCells = byKey(step.cells)
+	const now = byKey(current.cells)
+	const left = ([key, cell]: [string, CellData | null]) => touched.has(key) && contentOf(stepCells.get(key)) !== contentOf(now.get(key)) && contentOf(cell ?? undefined) === contentOf(now.get(key))
+	return [...since].filter(left).map(([key]) => key)
+}
+
+/**
+ * @description What the person whose undo or redo left cells as they are (`leftAsTheyAre`) is told. The rest of it is
+ * made. An undo's were changed after the change was made, a redo's after it was undone. (O-arrived-undo-noop, Call 2.)
+ * → GOTCHA: never who changed them, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * @param back - an undo (else a redo)
+ * @param cells - each cell, where it is shown (`Sheet 1!B2`)
+ * @example leftAsItIsNotice(true, ['Sheet 1!B2']) // → "Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made."
+ */
+export function leftAsItIsNotice(back: boolean, cells: readonly string[]): string {
+	const step = back ? 'undo' : 'redo'
+	const when = `after the change was ${back ? 'made' : 'undone'}`
+	if (cells.length === 1) return `Your ${step} left ${cells[0]} as it is: it was changed elsewhere ${when}.`
+	return `Your ${step} left ${cells.length} cells as they are: they were changed elsewhere ${when}: ${cells.join('; ')}.`
+}
+
+/**
  * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change or a cut and
  * paste done now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula
  * rewritten. One on a line the change deletes, or where a paste lands, is left out, as the change leaves it out.
@@ -223,9 +441,17 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  * through the inverse doesn't give that input back (a reference the command made `#REF!`): each the step's own input,
  * inside the emphasis that arrived. By their keys in the step.
  * → KEY: the guard. Only where the step holds an input at that place, and the command makes the arrival's typed input
- *   of it (`movedCell`). A formula with no input there in the step was typed after the command, by anyone; its input
- *   is its own, and the step's (none) would erase it (review 1's 🟡1: Arthur's own formula, typed after his sort and
- *   restyled elsewhere).
+ *   of it (`movedCell`). It keeps what another device typed since the command: Basia's value over the `#REF!` cell, or
+ *   over a cell the command moved, stays hers (`arrived-formula-refs.test.ts`, "the #REF! restore's guard"); the
+ *   command never made that input, and the step's would erase it. A cell with no input in the step was typed after the
+ *   command too.
+ * → NOTE: it was written for Arthur's own formula typed after his sort and restyled elsewhere (review 1's 🟡1), kept
+ *   through his own undo. That case is gone: an undo of his typing now takes it back first, part by part
+ *   (`cellSinceStep`), so the command's undo meets what the command made.
+ * → GOTCHA: the guard asks what the command left there, never when the input last arrived typed. Asked by its count
+ *   (`ArrivedCell.typedAt` after the command), as before, her own undo putting back the `#REF!` the command made read
+ *   as fresh typing: Arthur's undo of the deletion then left `=#REF!*10`, on every device, unsaid. And two checks over one
+ *   hazard left neither testable (coordinator, undo-fix Call 1 (a): keep the guard, drop `asMade`).
  * → NOTE: before 0.6.1 such a cell kept the `#REF!` through the undo, on every device, unsaid: a deletion's or a cut's,
  *   made bold or commented elsewhere since (the checked fuzz's comment mode, seeds 386 and 904).
  * @param arrived - by `cellKey` as shown now, each with what it holds now and the count it last arrived at
@@ -234,14 +460,13 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  * @param step - the step undone to
  * @param command - the command, as it was made from the step
  * @param since - the step's count: only what arrived after it
- * @param asMade - whether a cell's input went through the command as made (`SheetSession`'s `follows`, negated)
  * @returns each such cell's input, by its key in the step
  */
-export function stepInputsBack<T extends { cell: CellData | null; at: number }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, inverse: CellChange, step: Spreadsheet, command: CellChange, since: number, asMade: (entry: T) => boolean): Map<string, string> {
+export function stepInputsBack<T extends { cell: CellData | null; at: number }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, inverse: CellChange, step: Spreadsheet, command: CellChange, since: number): Map<string, string> {
 	const stepCells = byKey(step.cells)
 	const back = new Map<string, string>()
 	for (const [key, entry] of arrived) {
-		if (entry.at <= since || !entry.cell?.input || !asMade(entry)) continue
+		if (entry.at <= since || !entry.cell?.input) continue
 		const placed = entryThrough(key, entry, sheets, inverse)
 		if (!placed || placed === readsApart || !placed.input) continue
 		const own = stepCells.get(cellKey(placed))
@@ -252,6 +477,84 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
 		back.set(cellKey(placed), placed.input.slice(0, start) + typedOf(own.input) + placed.input.slice(end))
 	}
 	return back
+}
+
+/**
+ * @description For an undo or redo of a command (a structural change or a cut): the cells that arrived since its step
+ * whose input the command changes (a reference it rewrites, one it makes `#REF!`) and that come out otherwise than the
+ * undo or redo would leave them, changed elsewhere since: the undo doesn't give back what such a cell held before the
+ * command, the redo doesn't make the command's change to it. By their keys as the undo or redo leaves them. Told
+ * (`changesNotMadeNotice`); the rest is made. (O-arrived-undo-noop, Q3.)
+ * → NOTE: never a cell the command only moved (a cut's own cell, a sorted value): it goes where the step has it. Nor one
+ *   only restyled or commented elsewhere: its input comes out as the undo or redo would leave it (`stepInputsBack`), so
+ *   no separate "changed elsewhere" check is asked, which could only agree.
+ * → GOTCHA: that holds only while what the command makes of a cell is judged as the redo judges it. A redo reads it from
+ *   its own step (`step`), which holds what arrived before the command's undo. Re-derived with `movedCell` it was a
+ *   formula typed after a sort or Remove duplicates shifted as copied, where the redo follows its cells instead, so a
+ *   cell only made bold since was named, though the redo made its change (review 1-noop delta, R1 🔴1).
+ * → GOTCHA: a redo names only a cell whose content it leaves as it was. Her formula reading a column it deletes, or a
+ *   cell it cuts, is rewritten by the redo (`#REF!`, or a reference that followed): the redo made its change to it, and
+ *   "didn't make its change" was false (review 1-noop, R1; coordinator). An undo needs no such check: it says what it
+ *   didn't give back, and names only a cell that doesn't hold that, rewritten or not.
+ * @param arrived - by `cellKey` as shown before the undo or redo, each with what it holds now and the count it last
+ *   arrived at
+ * @param sheets - the spreadsheet shown before the undo or redo
+ * @param change - how the undo or redo moves cells: the command's inverse, or the command
+ * @param command - the command, as it was made
+ * @param before - what the command was made from: the step (an undo), or what the command's undo gave (a redo,
+ *   `SheetSession`'s `Snapshot.undoneTo`)
+ * @param back - an undo (else a redo)
+ * @param target - the spreadsheet the undo or redo leaves
+ * @param since - the step's count: only what arrived after it
+ * @param step - the step the undo or redo goes to (`Snapshot.spreadsheet`): for a redo, what the command made, with
+ *   what arrived before its undo
+ * @returns their keys in `target`
+ */
+export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, command: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number, step: Spreadsheet): string[] {
+	const beforeCells = byKey(before.cells)
+	const stepCells = back ? null : byKey(step.cells)
+	const shown = byKey(target.cells)
+	const now = byKey(sheets.cells)
+	const keys: string[] = []
+	for (const [key, entry] of arrived) {
+		if (entry.at <= since) continue
+		const placed = entryThrough(key, entry, sheets, change)
+		if (!placed || placed === readsApart) continue
+		const at = cellKey(placed)
+
+		// (The cell as the command was made from it, and what the command makes of it: only a cell it changes.)
+		const was = beforeCells.get(back ? at : key)
+		if (!was?.input) continue
+		const made = stepCells ? (stepCells.get(at) ?? null) : movedCell(before, was, command)
+		if (typedOf(made?.input) === typedOf(was.input)) continue
+
+		const wanted = back ? was.input : made?.input
+		const after = typedOf(shown.get(at)?.input)
+		if (after === typedOf(wanted)) continue
+		// (A redo names only a cell it left as it was. One it rewrote, a reference made `#REF!` or one that followed, had
+		// its change made: "didn't make its change" would be false.)
+		if (!back && after !== typedOf(now.get(key)?.input)) continue
+		keys.push(at)
+	}
+	return keys
+}
+
+/**
+ * @description What the person whose undo or redo of a command couldn't change some cells as it would (`changesNotMade`)
+ * is told, in the sentences the coordinator approved. The rest of it is made. An undo didn't give back what they held
+ * before the change; a redo didn't make its change to them.
+ * → GOTCHA: never who changed them, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * @param back - an undo (else a redo)
+ * @param cells - each cell, where it is shown after the undo or redo (`Sheet 1!C2`)
+ * @example changesNotMadeNotice(true, ['Sheet 1!C2']) // → "Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made."
+ */
+export function changesNotMadeNotice(back: boolean, cells: readonly string[]): string {
+	const one = cells.length === 1
+	const what = one ? cells[0] : `${cells.length} cells`
+	const was = one ? 'it was' : 'they were'
+	const list = one ? '' : `: ${cells.join('; ')}`
+	if (back) return `Your undo didn't give back what ${what} held before the change: ${was} changed elsewhere after the change was made${list}.`
+	return `Your redo didn't make its change to ${what}: ${was} changed elsewhere after the change was undone${list}.`
 }
 
 /**
