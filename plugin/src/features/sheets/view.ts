@@ -530,15 +530,16 @@ export class SheetView extends TextFileView implements LiveHost {
 	#tellNotSaved() {
 		if (!this.#leaving) return void new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
 		const name = this.file ? `\u201c${this.file.basename}\u201d` : 'This spreadsheet'
-		sheetNotice(`${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note with them, to paste over its text.`, {
+		sheetNotice(`${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note\u2019s text with them in.`, {
 			copy: this.#unsavedText()
 		})
 	}
 
 	/**
 	 * @description The note's text with the spreadsheet as it stands written in, its values section left out (making
-	 * that is what can fail): what the person can paste over the note to get the changes back. Undefined when even that
-	 * can't be made, the cause logged.
+	 * that is what can fail): what the person can take the changes from. Undefined when even that can't be made, the
+	 * cause logged.
+	 * → NOTE: not offered as text to paste over the note: that would write over what other devices changed in it since.
 	 */
 	#unsavedText(): string | undefined {
 		try {

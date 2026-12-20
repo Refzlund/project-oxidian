@@ -505,7 +505,7 @@ describe('a save that throws', () => {
 		Obsidian's own failed write told them.
 	*/
 	const keptHere = 'Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.'
-	const lostOnClose = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note with them, to paste over its text.'
+	const lostOnClose = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note\u2019s text with them in.'
 
 	/*
 		Closing, or another kind of note opened in the pane, the view is gone before its last save runs (`View.close`
