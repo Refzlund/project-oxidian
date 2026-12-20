@@ -255,14 +255,16 @@ describe("an undo of a command that changed a cell another device changed since:
 })
 
 describe("a redo of a command after a cell it changes was changed elsewhere while it was undone: the rest made, the cell named", () => {
-	test('a cut (a cell step) redone after the formula reading the cut cell was retyped: hers follows, told', () => {
+	// (Was "the formula reading the cut cell was retyped: hers follows, told": the redo made its change to her formula,
+	// so "didn't make its change" was false. That case is now below, untold. Coordinator, on R1's finding.)
+	test('a cut (a cell step) redone after the formula reading the cut cell was typed over with a value: hers stays, told', () => {
 		const pair = new Pair(cutFrom)
 		pair.act(pair.arthur, (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!))
 		pair.act(pair.arthur, 'undo')
-		pair.act(pair.basia, typeIn('D2', '=B2*20'))
+		pair.act(pair.basia, typeIn('D2', 'hers'))
 		pair.act(pair.arthur, 'redo')
 		expect(inputAt(pair.arthur, 'F2')).toBe('7')
-		expect(inputAt(pair.arthur, 'D2')).toBe('=F2*20')
+		expect(inputAt(pair.arthur, 'D2')).toBe('hers')
 		pair.told(redoTold('Sheet 1!D2'))
 	})
 
@@ -278,18 +280,69 @@ describe("a redo of a command after a cell it changes was changed elsewhere whil
 
 	test('a row insertion redone after another step of his was undone and redone around her retyping: named as the undo gave it', () => {
 		// (The command's undo keeps what it gave for the redo, `Snapshot.undoneTo`. His own typing undone and redone in
-		// between changes nothing of it: a step of his made meanwhile would have cleared the redo.)
+		// between changes nothing of it: a step of his made meanwhile would have cleared the redo. Hers reads above the
+		// inserted row, so the redo leaves it as it was: was `=B3+1`, which the redo rewrote to `=B4+1`, now untold below.)
 		const pair = new Pair(readsRow3)
 		pair.act(pair.arthur, typeIn('E9', 'older'))
 		pair.act(pair.arthur, (s) => insertLines(s, 's1', 'row', 2, 1))
 		pair.act(pair.arthur, 'undo')
 		pair.act(pair.arthur, 'undo')
-		pair.act(pair.basia, typeIn('C2', '=B3+1'))
+		pair.act(pair.basia, typeIn('C2', '=B2+1'))
 		pair.act(pair.arthur, 'redo')
 		pair.act(pair.arthur, 'redo')
 		expect(inputAt(pair.arthur, 'E10')).toBe('older')
-		expect(inputAt(pair.arthur, 'C2')).toBe('=B4+1')
+		expect(inputAt(pair.arthur, 'C2')).toBe('=B2+1')
 		pair.told(redoTold('Sheet 1!C2'))
+	})
+})
+
+describe('a redo that rewrites a cell changed elsewhere while it was undone made its change there: not named', () => {
+	// ("Didn't make its change" would be false: her formula is rewritten as the command rewrites any formula reading what
+	// it moves or takes away. Review 1-noop, R1; coordinator.)
+	test("a column deleted, undone; she retypes the formula reading the column; redone: hers is made #REF!, nothing said", () => {
+		const pair = new Pair(qtyTimes)
+		pair.act(pair.arthur, (s) => deleteLines(s, 's1', 'col', 1, 1))
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.basia, typeIn('C2', '=B2*20'))
+		pair.act(pair.arthur, 'redo')
+		expect(inputAt(pair.arthur, 'B2')).toBe('=#REF!*20')
+		pair.told()
+	})
+
+	test('the same with a second cell typed over with a value: only that one is named', () => {
+		const pair = new Pair(
+			sheet([
+				['tag', 'qty', 'total'],
+				['a', '7', '=B2*10'],
+				['b', '5', '=B3*10']
+			])
+		)
+		pair.act(pair.arthur, (s) => deleteLines(s, 's1', 'col', 1, 1))
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.basia, (s) => typeIn('C3', 'hers3')(typeIn('C2', '=B2*20')(s)))
+		pair.act(pair.arthur, 'redo')
+		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'B3')]).toEqual(['=#REF!*20', 'hers3'])
+		pair.told(redoTold('Sheet 1!B3'))
+	})
+
+	test('a cut, undone; she retypes the formula reading the cut cell; redone: hers follows, nothing said', () => {
+		const pair = new Pair(cutFrom)
+		pair.act(pair.arthur, (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!))
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.basia, typeIn('D2', '=B2*20'))
+		pair.act(pair.arthur, 'redo')
+		expect(inputAt(pair.arthur, 'D2')).toBe('=F2*20')
+		pair.told()
+	})
+
+	test('a row inserted, undone; she retypes the formula reading below it; redone: hers follows, nothing said', () => {
+		const pair = new Pair(readsRow3)
+		pair.act(pair.arthur, (s) => insertLines(s, 's1', 'row', 2, 1))
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.basia, typeIn('C2', '=B3+1'))
+		pair.act(pair.arthur, 'redo')
+		expect(inputAt(pair.arthur, 'C2')).toBe('=B4+1')
+		pair.told()
 	})
 })
 

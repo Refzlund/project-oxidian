@@ -484,6 +484,10 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  * → NOTE: never a cell the command only moved (a cut's own cell, a sorted value): it goes where the step has it. Nor one
  *   only restyled or commented elsewhere: its input comes out as the undo or redo would leave it (`stepInputsBack`), so
  *   no separate "changed elsewhere" check is asked, which could only agree.
+ * → GOTCHA: a redo names only a cell whose content it leaves as it was. Her formula reading a column it deletes, or a
+ *   cell it cuts, is rewritten by the redo (`#REF!`, or a reference that followed): the redo made its change to it, and
+ *   "didn't make its change" was false (review 1-noop, R1; coordinator). An undo needs no such check: it says what it
+ *   didn't give back, and names only a cell that doesn't hold that, rewritten or not.
  * @param arrived - by `cellKey` as shown before the undo or redo, each with what it holds now and the count it last
  *   arrived at
  * @param sheets - the spreadsheet shown before the undo or redo
@@ -499,6 +503,7 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
 export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, command: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number): string[] {
 	const beforeCells = byKey(before.cells)
 	const shown = byKey(target.cells)
+	const now = byKey(sheets.cells)
 	const keys: string[] = []
 	for (const [key, entry] of arrived) {
 		if (entry.at <= since) continue
@@ -513,7 +518,12 @@ export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | n
 		if (typedOf(made?.input) === typedOf(was.input)) continue
 
 		const wanted = back ? was.input : made?.input
-		if (typedOf(shown.get(at)?.input) !== typedOf(wanted)) keys.push(at)
+		const after = typedOf(shown.get(at)?.input)
+		if (after === typedOf(wanted)) continue
+		// (A redo names only a cell it left as it was. One it rewrote, a reference made `#REF!` or one that followed, had
+		// its change made: "didn't make its change" would be false.)
+		if (!back && after !== typedOf(now.get(key)?.input)) continue
+		keys.push(at)
 	}
 	return keys
 }
