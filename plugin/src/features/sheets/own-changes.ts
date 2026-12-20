@@ -547,7 +547,9 @@ export class OwnChanges {
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
 		for (const move of fix.moves.filter((one) => lost.has(one))) {
-			const typed = move.value?.input
+			// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one
+			// in the batch may have rewritten that.)
+			const typed = (move.unplaced ? move.typed : undefined) ?? move.value?.input
 			// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
 			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
 			if (!tail) continue
@@ -555,11 +557,10 @@ export class OwnChanges {
 			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
 			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
 			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
-			// (Quoted as she typed it, not as `value`: a change before this one in the batch may have rewritten that.)
-			else if (move.unplaced) message = unplacedNotice(move.from, move.typed ?? typed)
+			else if (move.unplaced) message = unplacedNotice(move.from, typed)
 			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
-			// (As typed, its emphasis's Markdown and all, though a sentence may quote it without: pasted into a cell, it is
-			// what the cell held. Formatting alone has no text to offer.)
+			// (What the sentence quotes, its emphasis's Markdown and all, though the sentence may quote it without: pasted
+			// into a cell, it comes back bold or italic as it was. Formatting alone has no text to offer.)
 			notices.push(typed ? { message, copy: typed } : { message })
 		}
 		const placed = new Set<CellMove>(done.moved)

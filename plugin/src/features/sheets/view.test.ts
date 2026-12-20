@@ -2915,11 +2915,15 @@ describe('two people in one spreadsheet, live', () => {
 				expect([arthur, basia]).toEqual([[], ["Oxidian: A change to the rows made at the same moment took the place of the formatting you set on A4, so it wasn't kept."]])
 			})
 
-			test('a formula typed there, a row inserted at the top first and another change still to come in the same frame: quoted as she typed it, not as the insertion rewrote it', async () => {
+			/**
+			 * @description Nobody present: Basia types `=B3*2` (c's qty) in the emptied row's C4; Arthur inserts a row at the
+			 * top, which rewrites it to `=B4*2`, then undoes Remove duplicates as made after that insertion, which takes her
+			 * row, then inserts a row lower down; all three reach her in one frame.
+			 * @returns the two people, where the notices so far end, and each one's notices since
+			 */
+			async function typedThenTakenBelowATopRow() {
 				const { inverseOp } = await import('./line-transform')
 				const { insertLines } = await import('./structure')
-				// (=B3*2 reads c's qty. Arthur inserts a row at the top, which rewrites it to =B4*2, then undoes Remove
-				// duplicates as made after that insertion, which takes her row, then inserts a row lower down: three changes.)
 				const { both, toldBy } = await typedThenStepped((session, start, _removed, removal) => {
 					session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
 					const undo = inverseOp(removal)
@@ -2931,7 +2935,17 @@ describe('two people in one spreadsheet, live', () => {
 				const { arthur, basia } = await inOneFrame(both, toldBy)
 				// (The premise: the duplicate back, in the row her edit was in, and her edit nowhere.)
 				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3' })
+				return { both, toldBy, arthur, basia }
+			}
+
+			test('a formula typed there, a row inserted at the top first and another change still to come in the same frame: quoted as she typed it, not as the insertion rewrote it', async () => {
+				const { arthur, basia } = await typedThenTakenBelowATopRow()
 				expect([arthur, basia]).toEqual([[], ["Oxidian: A change to the rows made at the same moment took the place of what you typed in C4, so it wasn't saved: =B3*2"]])
+			})
+
+			test('the same: offered to copy as the sentence quotes it, as she typed it', async () => {
+				const { toldBy } = await typedThenTakenBelowATopRow()
+				expect(await offered(toldBy)).toEqual([{ who: 'b', message: "Oxidian: A change to the rows made at the same moment took the place of what you typed in C4, so it wasn't saved: =B3*2", copy: '=B3*2' }])
 			})
 
 			test('a sort (not an undo) racing her edit: =B4*C4 moves with its record and reads it, as before; =B2*10 follows a wherever the sort puts it', async () => {
