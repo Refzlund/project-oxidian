@@ -2566,7 +2566,13 @@ describe('two people in one spreadsheet, live', () => {
 				// (Her view after Remove duplicates: a/5 at row 2, c/3 at row 3, row 4 empty.)
 				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C4', '=B3*2']))
 				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C5: '=B4*2' })
-				expect([shown(both, 'C5'), arthur, basia]).toEqual([[6, 6], [], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in C4, so it was put in C5: =B4*2']])
+				expect([shown(both, 'C5'), arthur, basia]).toEqual([[6, 6], [], ['Oxidian: A change to the rows made at the same moment left no place for the formula you typed in C4 (=B3*2), so it was put in C5, rewritten to keep reading the cells you meant: =B4*2']])
+			})
+
+			test("a formula typed in that row reading a's qty, which the undo leaves in place, put below as typed: said as a value is, where it went", async () => {
+				const { both, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C4', '=B2*3']))
+				for (const side of [both.a, both.b]) expect(cells(side).C5).toBe('=B2*3')
+				expect([shown(both, 'C5'), basia]).toEqual([[15, 15], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in C4, so it was put in C5: =B2*3']])
 			})
 
 			test('a record typed into that row whose formula reads its own qty, put below whole, reads its own qty there: 8', async () => {
@@ -3363,7 +3369,7 @@ describe('two people in one spreadsheet, live', () => {
 						test("a formula typed in the row the undo fills reading c's qty, put below, still reads c's qty: 6 on both devices", async () => {
 							const { both, arthur, basia } = await racing(winner, typing(['C4', '=B3*2']))
 							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C5: '=B4*2' })
-							expect([shown(both, 'C5'), arthur, basia]).toEqual([[6, 6], [], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in C4, so it was put in C5: =B4*2']])
+							expect([shown(both, 'C5'), arthur, basia]).toEqual([[6, 6], [], ['Oxidian: A change to the rows made at the same moment left no place for the formula you typed in C4 (=B3*2), so it was put in C5, rewritten to keep reading the cells you meant: =B4*2']])
 						})
 
 						for (const [mark, marked] of [['bold', '**=B2*10**'], ['italic', '*=B2*10*']] as const) {

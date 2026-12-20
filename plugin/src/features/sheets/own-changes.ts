@@ -195,6 +195,8 @@ interface OwnMove extends CellMove {
 	 * change's author. It was put in the first empty row below the change's rows instead (`to`), said.
 	 */
 	movedOff?: string
+	/** What was typed, put below (`movedOff`): the notice quotes it beside `value` where that is it rewritten. */
+	typed?: string
 	/**
 	 * Ended on a row an arriving change to the rows discarded, without being put below: a change in the same batch on
 	 * the sheet wasn't followed here (a race, a gap), or another is still to come, so what the row held at that change's
@@ -554,7 +556,7 @@ export class OwnChanges {
 			if (!move.movedOff || !placed.has(move)) continue
 			const typed = move.value?.input
 			// (Nothing to copy: it was put below, not lost. One kept as typed says so in the same notice, not a second.)
-			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed, !!move.apart) })
+			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed, !!move.apart, move.typed) })
 			// (Typed here, in the cell it is in now: `lostOwn` knows it there.)
 			if (typed) this.#typed.push({ sheet: move.sheet, at: move.to!, input: typed })
 		}
@@ -716,7 +718,9 @@ export class OwnChanges {
 		const below: LineOp = { ...op, order: op.order.map((to, index) => (op.first + index === place.row ? row : to)) }
 		const taken = move.value ? throughChange(read, { ...move.value, sheet: op.sheet, cell: at }, below, true) : null
 		const value = taken ? { value: taken.cell, ...(taken.apart ? { apart: true as const } : {}) } : {}
-		return { ...move, ...value, to: formatCell({ row, col: place.col }), expected: null, movedOff: move.from }
+		// (As she typed it, for the notice: the value may be it rewritten.)
+		const typed = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value?.input
+		return { ...move, ...value, ...(typed === undefined ? {} : { typed }), to: formatCell({ row, col: place.col }), expected: null, movedOff: move.from }
 	}
 
 	/**
@@ -1231,16 +1235,20 @@ function apartNotice(formulas: readonly { input: string; at: string }[]): string
  * @description What the person is told of an edit they made in a row an arriving change emptied (`OwnMove.movedOff`):
  * where it is now, as it is there. Never "deleted": the row is still there, the change put another record in it or left
  * it empty. A formula kept as typed there, its references having nowhere to follow to (`OwnMove.apart`), is said in the
- * same notice, as `apartNotice` says it: one edit, one notice.
+ * same notice, as `apartNotice` says it: one edit, one notice. One rewritten to keep reading its cells is quoted as
+ * typed and as it is now (the coordinator's wording, 2026-12-20).
  * @param from - where it was made
  * @param to - where it is now
- * @param typed - the text there now, its references followed (else it set only a style or number format)
+ * @param now - the text there now, its references followed (else it set only a style or number format)
  * @param apart - its formula is kept as typed, to check
+ * @param typed - the text as typed (`OwnMove.typed`), where known
  */
-function movedOffNotice(from: string, to: string, typed: string | undefined, apart = false): string {
-	if (typed && apart) return `A change to the rows made at the same moment left no place for the formula you typed in ${from}, so it was put in ${to}, but it can't be rewritten to keep reading the cells you meant: that change moved or took away cells it reads. Check it: ${quoted(typed)}`
-	const what = typed ? `what you typed in ${from}, so it was put in ${to}: ${quoted(typed)}` : `the formatting you set on ${from}, so it was put on ${to}.`
-	return `A change to the rows made at the same moment left no place for ${what}`
+function movedOffNotice(from: string, to: string, now: string | undefined, apart = false, typed?: string): string {
+	const lead = 'A change to the rows made at the same moment left no place for'
+	if (now && apart) return `${lead} the formula you typed in ${from}, so it was put in ${to}, but it can't be rewritten to keep reading the cells you meant: that change moved or took away cells it reads. Check it: ${quoted(now)}`
+	if (now && typed !== undefined && typed !== now) return `${lead} the formula you typed in ${from} (${quoted(typed)}), so it was put in ${to}, rewritten to keep reading the cells you meant: ${quoted(now)}`
+	const what = now ? `what you typed in ${from}, so it was put in ${to}: ${quoted(now)}` : `the formatting you set on ${from}, so it was put on ${to}.`
+	return `${lead} ${what}`
 }
 
 /**
