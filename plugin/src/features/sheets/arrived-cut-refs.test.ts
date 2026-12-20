@@ -446,6 +446,27 @@ describe('a comment that arrived on a cell an undo or redo of a cut pastes over'
 		expect([arthur.notices, inputAt(arthur, 'F4'), threadsAt(arthur, 'F4')]).toEqual([[], '2', ['t1']])
 	})
 
+	test('a comment that arrived before the cut on a value where it pastes, that value made bold since its undo: the redo is made, the comment where the cut put it', () => {
+		// (What arrived since is the bold alone: the comment was already where the cut put it, so the redo refuses nothing.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, commented)
+		basia.session.apply((s) => setEmphasis(s, 's1', [parseRange('F3')!], 'bold', true))
+		receive(arthur, basia.text, undone)
+		// (The premise: the bold arrived on the commented value.)
+		expect([inputAt(arthur, 'F3'), threadsAt(arthur, 'F3')]).toEqual(['**old**', ['t1']])
+		arthur.session.redo()
+		expect([arthur.notices, inputAt(arthur, 'F3'), threadsAt(arthur, 'F3')]).toEqual([[], '5', ['t1']])
+	})
+
 	test("an undo with a comment on a cell the cut moved: made, the comment going back with its cell", () => {
 		const { arthur, basia } = cutThenTravel(withOld, 'B2:B4', 'F2', comments('F3'))
 		for (const side of [arthur, basia]) {
