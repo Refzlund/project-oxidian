@@ -459,6 +459,27 @@ describe('a formula there before a command here, changed elsewhere since in its 
 			expect(valueAt(arthur, 'E2')).toBe(12)
 		})
 
+		// (The other way round: typed since the command, then changed in nothing but its look, it still never went through the
+		// command. Its style, format or comment arriving keeps the count its input arrived at, never puts it back to none.)
+		test(`Remove duplicates undone: Basia's =B2*10 in c's price, typed since and then ${how}, still reads a's qty (70) on both devices`, () => {
+			const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+			removesDuplicates(arthur)
+			const removed = arthur.text
+			receive(basia, removed, withDuplicate)
+			basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=B2*10'))
+			const typed = basia.text
+			receive(arthur, typed, removed)
+			basia.session.apply((s) => touch(s, 'D3'))
+			const touched = basia.text
+			receive(arthur, touched, typed)
+			arthur.session.undo()
+			receive(basia, arthur.text, touched)
+			for (const made of [arthur, basia]) {
+				expect([shown(made).A4, shown(made).D4, made.notices]).toEqual(['c', '=B2*10', []])
+				expect(valueAt(made, 'D4')).toBe(70)
+			}
+		})
+
 		// (A cell with no formula reads nothing, so following and shifting it are the same: the redo takes the duplicate's
 		// row away with what changed in it, as a command does, and its undo puts it back so.)
 		test(`Remove duplicates redone after the duplicate's tag was ${how} elsewhere: made, and undone again, the tag comes back so`, () => {
