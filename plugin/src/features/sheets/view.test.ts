@@ -3057,6 +3057,30 @@ describe('two people in one spreadsheet, live', () => {
 					expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: 'Oxidian: A change to the rows made at the same moment left no place for what you typed in A5, so it was put in A6: d' }])
 				})
 
+				test("arthur wins with his undo, her row inserted at the top done again after, a record e below: her text goes below e, not one lower for e's line as her row had moved it", async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					const both = await steppedPair(prices({ A5: 'e' }), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.1, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					seeded(0.9, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					// (Her view: a blank row at 1, the header at 2, a at 3, c at 4, row 5 emptied, e at 6: her row took e's line
+					// there, and the text holds it so until hers is taken out and done again after his undo.)
+					both.b.session.type('A5', 'd')
+					await settle()
+					await drainTold(both)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['lines'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', A6: 'e', A7: 'd' })
+					expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: 'Oxidian: A change to the rows made at the same moment left no place for what you typed in A5, so it was put in A7: d' }])
+				})
+
 				test('arthur wins with his undo and then a row at the top, typing y below the undo between them: her text from the emptied row goes below y, counted where the undo left the rows', async () => {
 					const { inverseOp } = await import('./line-transform')
 					const { insertLines } = await import('./structure')
