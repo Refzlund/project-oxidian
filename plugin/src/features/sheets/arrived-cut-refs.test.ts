@@ -429,6 +429,28 @@ describe('a comment that arrived on a cell an undo or redo of a cut pastes over'
 		refused(travelled, "your redo wasn't made: it would paste over a cell commented after the change was undone: Sheet 1!F4.", 'F4')
 	})
 
+	test('a redo pasting over a cell that had a comment from before the cut, and gained a second while the cut was undone: not made, said', () => {
+		// (The first comment is where the cut put it; the second, on no cell after the redo.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3', 't0'))
+		const first = basia.text
+		receive(arthur, first, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, first)
+		basia.session.apply(comments('F3', 't1'))
+		const second = basia.text
+		receive(arthur, second, undone)
+		arthur.session.redo()
+		expect(arthur.notices).toEqual(["your redo wasn't made: it would paste over a cell commented after the change was undone: Sheet 1!F3."])
+		expect(arthur.text).toBe(second)
+		expect(threadsAt(arthur, 'F3')).toEqual(['t0', 't1'])
+	})
+
 	test('a comment that arrived before the cut where it pastes: its undo and redo are made, the comment where the cut put it', () => {
 		const [arthur, basia] = [device(withOld), device(withOld)]
 		// (Something to undo first, so the comment arrives into a kept history, noted as arrived before the cut.)
