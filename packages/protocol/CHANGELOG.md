@@ -1,5 +1,13 @@
 # @oxidian/protocol
 
+## 0.1.2
+
+### Patch Changes
+
+- aa55014: A vault the phone app downloads before Obsidian opens it is taken as already synced when Oxidian joins with that vault's join code: files changed, moved or deleted elsewhere meanwhile are updated, moved or deleted on the phone, rather than copied or uploaded again. To match the list the phone app writes, Oxidian keeps a fingerprint of the join code it joined with (never the code itself).
+- aa55014: Your phone can now set up a vault for you. A paired phone can make join links: a link for one of your own devices, a link for a new person if you're an admin, or a link that pairs another phone. Each link needs your phone's screen lock or fingerprint, which the server checks with a key your phone registers once. Your other devices are told whenever your phone makes a link for a device or a person. With a device link it just made, the phone can download your vault into a folder before Obsidian opens it, seeing only what you can see; the link stays unused until that vault's Obsidian joins with it.
+- aa55014: When one of your phones makes a join link, or sets up link confirmation long after it was paired, your other devices say so, with how to unpair that phone if it wasn't you. A notice Oxidian doesn't know yet (from a newer server) no longer reads as if your recovery link had been used.
+
 ## 0.1.1
 
 ### Patch Changes

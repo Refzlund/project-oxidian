@@ -1,5 +1,25 @@
 # @oxidian/plugin
 
+## 0.6.2
+
+### Patch Changes
+
+- aa55014: A vault the phone app downloads before Obsidian opens it is taken as already synced when Oxidian joins with that vault's join code: files changed, moved or deleted elsewhere meanwhile are updated, moved or deleted on the phone, rather than copied or uploaded again. To match the list the phone app writes, Oxidian keeps a fingerprint of the join code it joined with (never the code itself).
+- aa55014: When one of your phones makes a join link, or sets up link confirmation long after it was paired, your other devices say so, with how to unpair that phone if it wasn't you. A notice Oxidian doesn't know yet (from a newer server) no longer reads as if your recovery link had been used.
+- Updated dependencies [aa55014]
+- Updated dependencies [aa55014]
+- Updated dependencies [aa55014]
+  - @oxidian/protocol@0.1.2
+  - @oxidian/sync-client@0.1.2
+  - @oxidian/access@0.1.2
+  - @oxidian/content@0.1.2
+  - @oxidian/filters@0.1.2
+  - @oxidian/metadata@0.1.2
+  - @oxidian/notes@0.1.2
+  - @oxidian/paths@0.1.2
+  - @oxidian/calendar@0.1.2
+  - @oxidian/drawing@0.1.2
+
 ## 0.6.1
 
 ### Patch Changes
