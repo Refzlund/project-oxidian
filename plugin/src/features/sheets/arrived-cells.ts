@@ -14,6 +14,7 @@
 	  need a merge of the whole spreadsheet per step.
 */
 
+import { unwrapEmphasis } from './engine/input'
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
 import { followedCell, movedCell, readsApart } from './op-replay'
@@ -65,16 +66,39 @@ export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
 }
 
 /**
- * @description The cells among those that arrived (`arrivedCells`) whose input arrived with them: it differs from the
- * input shown there before. A style, a number format or a comment changed alone leaves a formula as it was, rewritten
- * by whatever moved it before (`SheetSession`'s `typedAt`).
+ * @description Whether a cell's input changed in what was typed: the formula or value inside any emphasis it is wrapped
+ * in. Emphasis doesn't count: bold, italic, strikethrough and highlight are written into the input as Markdown
+ * (`emphasis.ts`: Ctrl/Cmd+B makes `=B2*10` into `**=B2*10**`), and are a look, as a style, a number format or a comment
+ * is, none of which an input holds. So a formula only made bold elsewhere was typed where it was, not anew.
+ * → KEY: one judgement for every path that asks whether a formula arrived typed afresh: an undo or redo's (`typedCells`)
+ *   and a change made at the same moment's. Ask it here; never compare inputs as written.
+ * @param before - the input as it was (undefined: none)
+ * @param after - the input as it is now (undefined: none)
+ * @example typedChanged('=B2*10', '**=B2*10**') // → false
+ * @example typedChanged('**=B2*10**', '*=B3*10*') // → true
+ */
+export function typedChanged(before: string | undefined, after: string | undefined): boolean {
+	return typedOf(before) !== typedOf(after)
+}
+
+/** What was typed in an input: the text inside its emphasis (`unwrapEmphasis`), '' for none. */
+function typedOf(input: string | undefined): string {
+	if (!input) return ''
+	const { start, end } = unwrapEmphasis(input)
+	return input.slice(start, end)
+}
+
+/**
+ * @description The cells among those that arrived (`arrivedCells`) whose input arrived with them: what was typed in it
+ * differs from what was shown there before (`typedChanged`). A style, a number format, a comment or emphasis changed
+ * alone leaves a formula as it was, rewritten by whatever moved it before (`SheetSession`'s `typedAt`).
  * @param before - the spreadsheet shown before another device's change
  * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
  * @returns their keys
  */
 export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, CellData | null>): Set<string> {
 	const old = byKey(before.cells)
-	return new Set([...changed].filter(([key, cell]) => (cell?.input ?? '') !== (old.get(key)?.input ?? '')).map(([key]) => key))
+	return new Set([...changed].filter(([key, cell]) => typedChanged(old.get(key)?.input, cell?.input)).map(([key]) => key))
 }
 
 /**
