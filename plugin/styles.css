@@ -2104,11 +2104,15 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 }
 
 /* A spreadsheet's notice offering text that wasn't saved (`features/sheets/sheet-notice.ts`): its sentence can be
-   selected, which Obsidian's page otherwise forbids (`body { user-select: none }`), and its Copy button sits under it. */
+   selected, which Obsidian's page otherwise forbids (`body { user-select: none }`). Its Copy button comes first, and a
+   long sentence scrolls in its own box: Obsidian's notices sit fixed at the top, at most 300px wide, and can't scroll,
+   so a long text below the button ran off the window with the button. */
 .notice.oxidian-notice-copyable .notice-message {
 	user-select: text;
 	-webkit-user-select: text;
 	cursor: text;
+	max-height: 40vh;
+	overflow-y: auto;
 }
 
 .notice.oxidian-notice-copyable .oxidian-notice-copy {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { formatCell, parseRange, type CellPosition } from './address'
-import { addTab, clearSelection, copySelection, deleteSelectedLines, deleteTab, duplicateTab, fillSelection, fillTyped, insertColumns, insertRows, pasteData, renameTab } from './commands'
+import { addTab, clearSelection, copySelection, deleteSelectedLines, deleteTab, duplicateTab, fillSelection, fillTyped, insertColumns, insertRows, moveSelectedLines, pasteData, renameTab } from './commands'
 import { cellAt, setInput } from './edit'
 import { relativeFormula } from './engine/refs'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -754,6 +754,17 @@ describe('the text that was not saved, carried apart to copy (the real session)'
 			expect(told.map((one) => [one.message.endsWith(`: ${long}`), one.copy])).toEqual([[true, long]])
 		})
 	}
+
+	test('a cell emptied (its text deleted, the edit then ended): told as before, with nothing carried to copy', () => {
+		const told: Told = []
+		const session = typingLong(told)
+		// (Opened on B2's own `old` instead, then cleared: a change, told, with nothing typed to copy.)
+		session.cancelEdit()
+		session.startEdit()
+		session.updateEdit('', 0)
+		deleteTab(session, 's1')
+		expect(told).toEqual([{ message: "The sheet you were typing in was deleted, so your text wasn't saved: ", copy: undefined }])
+	})
 
 	test('a notice about no text lost carries none (the plain newer-format notice)', () => {
 		const told: Told = []
@@ -1580,6 +1591,59 @@ describe("a row or column command from the cell's menu while typing (the real se
 		session.commitEdit('enter')
 		expect([inputAt(session, 'B3'), told]).toEqual(['=Data!B2', []])
 	})
+
+	/*
+		Held back and made later, beside a twin row: the selection Ctrl+Enter fills must go through the command exactly as
+		the edit does (`opShift`). Read by content, it stayed on the row that slid into the edit's place while the edit
+		went with its record, and Ctrl+Enter overwrote rent's 500 (0.6.1 review, 🔴1).
+	*/
+	/** Two `food` rows and rent, typing `25` over food 20's amount (B3), changes of rows held back for the others. */
+	function typingBesideATwin(told: string[], hold: { retry: (() => boolean) | null }): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'Category', B1: 'Amount', A2: 'food', B2: '10', A3: 'food', B3: '20', A4: 'rent', B4: '500' }), true)
+		session.gate = (before, next, retry) => {
+			if (!lineOpBetween(before, next)) return true
+			hold.retry = retry
+			return false
+		}
+		session.select(parseRange('B3')!.start)
+		session.startEdit({ text: '25' })
+		return session
+	}
+
+	test('Move row down held back beside a twin, made later, then Ctrl+Enter: food takes 25, rent keeps 500', () => {
+		const told: string[] = []
+		const hold = { retry: null as (() => boolean) | null }
+		const session = typingBesideATwin(told, hold)
+		moveSelectedLines(session, 'row', 1)
+		// (The premise: held, nothing moved yet.)
+		expect(rowsOf(session, 4)).toEqual(['Category|Amount', 'food|10', 'food|20', 'rent|500'])
+		hold.retry!()
+		session.commitToSelection(fillTyped)
+		expect([rowsOf(session, 4), told]).toEqual([['Category|Amount', 'food|10', 'rent|500', 'food|25'], []])
+	})
+
+	test('Insert row above held back beside a twin, made later, then Ctrl+Enter: the draft goes into its record, the new row left empty', () => {
+		const told: string[] = []
+		const hold = { retry: null as (() => boolean) | null }
+		const session = typingBesideATwin(told, hold)
+		insertRows(session, 'above')
+		hold.retry!()
+		session.commitToSelection(fillTyped)
+		expect([rowsOf(session, 5), told]).toEqual([['Category|Amount', 'food|10', '|', 'food|25', 'rent|500'], []])
+	})
+
+	test('B3:B4 selected for Ctrl+Enter, Move row down held beside a twin, made later: the range the move broke up refuses, nothing written', () => {
+		const told: string[] = []
+		const hold = { retry: null as (() => boolean) | null }
+		const session = typingBesideATwin(told, hold)
+		const range = parseRange('B3:B4')!
+		session.selection = { ranges: [range], active: range.start, focus: range.end }
+		session.apply((s) => moveLines(s, 's1', 'row', 2, 1, 3))
+		hold.retry!()
+		session.commitToSelection(fillTyped)
+		expect([rowsOf(session, 4), told]).toEqual([['Category|Amount', 'food|10', 'rent|500', 'food|20'], ["The sheet changed around the cells you were typing into, so your text wasn't saved: 25"]])
+	})
 })
 
 /*
@@ -1839,6 +1903,27 @@ describe('Undo or Redo pressed while typing (the real session)', () => {
 		expect([session.editing?.row, session.editing?.text]).toEqual([2, 'mine'])
 		session.commitEdit('enter')
 		expect([inputAt(session, 'A2'), inputAt(session, 'B3'), told]).toEqual(['pen', 'mine', []])
+	})
+
+	test('an undo held back and made later beside a twin row, typing meanwhile: the edit follows its record through the undo, not ends', () => {
+		const told: string[] = []
+		const session = sessionTelling(told, { A1: 'Category', B1: 'Amount', A2: 'food', B2: '10', A3: 'food', B3: '20', A4: 'rent', B4: '500' })
+		// (A row inserted above the foods, the step the undo takes back.)
+		session.apply((s) => insertLines(s, 's1', 'row', 1, 1))
+		let retry: (() => boolean) | null = null
+		session.gate = (before, next, again) => {
+			if (!lineOpBetween(before, next)) return true
+			retry = again
+			return false
+		}
+		session.undo()
+		// (Typing 25 over food 20's amount, now B4, while the undo waits.)
+		session.select(parseRange('B4')!.start)
+		session.startEdit({ text: '25' })
+		retry!()
+		session.commitEdit('enter')
+		const rows = [1, 2, 3, 4].map((row) => `${inputAt(session, `A${row}`)}|${inputAt(session, `B${row}`)}`)
+		expect([rows, told]).toEqual([['Category|Amount', 'food|10', 'food|25', 'rent|500'], []])
 	})
 })
 

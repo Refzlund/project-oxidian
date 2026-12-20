@@ -85,6 +85,13 @@ class TextFileViewStandIn {
 		this.contentEl.empty()
 		await this.loadFile(null)
 	}
+	/**
+	 * Obsidian 1.15.1's `View.close`, as a tab closing or `WorkspaceLeaf.open` (another kind of note in the pane) runs
+	 * it: the view detached and unloaded (nothing here to detach), then `onClose`.
+	 */
+	async close() {
+		await this.onClose()
+	}
 	async loadFile(file: TFile | null) {
 		const previous = this.file
 		if (previous === file) return false
@@ -200,7 +207,11 @@ class SessionStandIn {
 	noteClosing() {
 		this.calls.push('noteClosing')
 	}
-	/** The calls made of `commitEdit` and `noteClosing`, in order. */
+	/** As `SheetSession.noteResumed`: input taken in again. Recorded in `calls`. */
+	noteResumed() {
+		this.calls.push('noteResumed')
+	}
+	/** The calls made of `commitEdit`, `noteClosing` and `noteResumed`, in order. */
 	calls: string[] = []
 	/** Run once after the next `commitEdit`, then forgotten: a test's typing begun just after a commit. */
 	afterCommit: (() => void) | null = null
@@ -242,7 +253,10 @@ class NoticeStandIn {
 	containerEl: HTMLElement
 	/** Its sentence's element. */
 	messageEl: HTMLElement
-	constructor(message: string) {
+	/** How long it shows, as given (undefined: Obsidian's 4 s; 0: until dismissed). */
+	duration: number | undefined
+	constructor(message: string, duration?: number) {
+		this.duration = duration
 		notices.push(message)
 		noticesBy.push({ who: acting, message })
 		const document = noticeWindow.document as unknown as Document
@@ -486,6 +500,98 @@ describe('a save that throws', () => {
 		expect(inputIn(vault.disk('Budget'), 'A2')).toBeUndefined()
 		await view.save()
 		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
+	})
+
+	/*
+		During a switch to another note: Obsidian's `loadFile` awaits `onUnloadFile` outside its try, so the switch is
+		cancelled and the pane keeps the note. Input must come back (`noteResumed`), and the person be told, unless
+		Obsidian's own failed write told them.
+	*/
+	const keptHere = 'Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.'
+	const lostOnClose = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note\u2019s text with them in.'
+
+	/*
+		Closing, or another kind of note opened in the pane, the view is gone before its last save runs (`View.close`
+		detaches it first; `WorkspaceLeaf.open` replaces it even when its close fails): the note can't stay open here, so
+		the notice says the changes aren't in it and offers the note with them to copy (0.6.1 review, 3-delta 🟡A).
+	*/
+	for (const [how, leave] of [
+		['the tab closed (onClose)', (view: { onClose(): Promise<void> }) => view.onClose()],
+		['a Markdown note opened in the pane (View.close)', (view: { close(): Promise<void> }) => view.close()]
+	] as const) {
+		test(`${how}, the values section failing: told the changes aren't in the note, offered the note with them to copy`, async () => {
+			const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+			session.type('A2', '2')
+			session.failNextSave = true
+			const from = noticesBy.length
+			await expect(leave(view as never)).rejects.toThrow('Maximum call stack size exceeded')
+			const told = await offered(from)
+			expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => one.message), told.map((one) => inputIn(one.copy ?? '', 'A2'))]).toEqual([undefined, [lostOnClose], ['2']])
+		})
+	}
+
+	test("the tab closed, the note's text not even writable without its values: no Copy clause, no button, kept until dismissed", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		// (A spreadsheet that nothing can write out: the save's text and the text to copy both throw, as `writeSheetNote` would.)
+		session.spreadsheet = { ...session.spreadsheet, cells: null as never }
+		const logged: unknown[][] = []
+		const error = console.error
+		console.error = (...args: unknown[]) => void logged.push(args)
+		const from = noticesBy.length
+		try {
+			await expect(view.onClose()).rejects.toThrow()
+		} finally {
+			console.error = error
+		}
+		const told = await offered(from)
+		const lostOnly = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.'
+		expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => [one.message, one.copy]), noticesShown.at(-1)?.duration, logged.length]).toEqual([undefined, [[lostOnly, undefined]], 0, 1])
+	})
+
+	test('switching to another spreadsheet, the values section failing: told it stays open, nothing to copy', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		const from = noticesBy.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('Maximum call stack size exceeded')
+		const told = await offered(from)
+		expect([view.file?.path, told.map((one) => [one.message, one.copy])]).toEqual(['Budget.md', [[keptHere, undefined]]])
+	})
+
+	test('during a switch, the values section failing: the note stays, input comes back, told; the next save writes it', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		const from = notices.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('Maximum call stack size exceeded')
+		expect([view.file?.path, session.calls.slice(-2), notices.slice(from)]).toEqual(['Budget.md', ['noteClosing', 'noteResumed'], [keptHere]])
+		await view.save()
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
+	})
+
+	test("during a switch, Obsidian's own write failing: input comes back, and Obsidian's notice is left to tell it", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		vault.state.duringWrite = async () => {
+			throw new Error('EBUSY: the file is locked')
+		}
+		const from = notices.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('EBUSY')
+		expect([view.file?.path, session.calls.slice(-2), notices.slice(from)]).toEqual(['Budget.md', ['noteClosing', 'noteResumed'], []])
+	})
+})
+
+describe('an ordinary save', () => {
+	// (Only the last save, as the note is let go, commits what is being typed and stops input: `#saveNow`'s `clear`.)
+	test('a save asked for, or the timer\u2019s, commits nothing being typed and leaves input open', async () => {
+		const { view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		session.typing = { cell: 'A3', text: 'still typing' }
+		await view.save()
+		view.requestSave()
+		await settle()
+		expect([session.calls, session.typing]).toEqual([[], { cell: 'A3', text: 'still typing' }])
 	})
 })
 

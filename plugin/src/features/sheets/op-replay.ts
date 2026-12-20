@@ -22,12 +22,14 @@
 	  as typed: Basia's `=F2*10`, a's qty cut there, read an empty cell once the cut was undone, on every device.
 */
 
+import { formatCell, parseCell, type CellRange } from './address'
 import { followedFormula, namedReference } from './engine/refs'
 import type { ReferenceText } from './engine/reference-text'
 import { cellLine, lineKey, serializeSheet } from './format'
 import type { CellData, Spreadsheet } from './model'
 import { moveCells, placeThrough, relocationOf, type CellsMove } from './move'
 import { readsAcrossMove } from './relocate'
+import type { SheetShift } from './line-shift'
 import type { LineOp } from './sheet-ops'
 import { deleteLines, insertLines, moveLines, reorderRows } from './structure'
 
@@ -86,6 +88,47 @@ export function followedCell(sheets: Spreadsheet, cell: CellData, op: CellChange
 /** Where `op` takes the cell at `address` on `sheet` (null: deleted). */
 export function movedAddress(sheets: Spreadsheet, sheet: string, address: string, op: LineOp): string | null {
 	return movedCell(sheets, { sheet, cell: address }, op)?.cell ?? null
+}
+
+/**
+ * @description What a change of rows or columns this device made (`op`) did to `sheetId`'s cells, as the shape an
+ * arrival's is read in (`cellShift`), but known exactly: a cell goes where `op` takes it, or ends where `op` deleted
+ * it, never by reading where alike content went. A range stays only when `op` moves or deletes none of its cells.
+ * → GOTCHA: read by content instead, beside a twin row, an own Move row down took the edit with its record (by the op)
+ *   while the selection stayed on the row that slid into its place: Ctrl+Enter overwrote that record (0.6.1 review).
+ * @param sheets - the spreadsheet `op` was done on (only its tabs are read)
+ * @param op - the change
+ * @param sheetId - the sheet asked about: another than `op`'s stays whole
+ * @returns the shift, for `followedSelection` and the edit
+ */
+export function opShift(sheets: Spreadsheet, op: LineOp, sheetId: string): SheetShift {
+	if (op.sheet !== sheetId) return { cell: (at) => ({ at }), rangeStays: () => true }
+	return {
+		cell(at) {
+			const moved = movedAddress(sheets, sheetId, formatCell(at), op)
+			const to = moved === null ? null : parseCell(moved)
+			return to ? { at: { row: to.row, col: to.col } } : { ended: true }
+		},
+		rangeStays: (range) => !opTouches(op, range)
+	}
+}
+
+/**
+ * @description Whether `op` moves or deletes any cell of `range` (on `op`'s sheet), worked out from its lines rather
+ * than cell by cell, so a whole column selected costs nothing more.
+ */
+function opTouches(op: LineOp, range: CellRange): boolean {
+	if (op.kind === 'rows') {
+		const [from, to] = op.cols
+		if (range.end.col < from || range.start.col > to) return false
+		// (Every row of `order` that goes elsewhere: one moved into the range moved the range's own row away too.)
+		return op.order.some((target, i) => target !== op.first + i && op.first + i >= range.start.row && op.first + i <= range.end.row)
+	}
+	const [low, high] = op.axis === 'row' ? [range.start.row, range.end.row] : [range.start.col, range.end.col]
+	// (Inserted before `at`, or deleted from it: every line from `at` on moves or goes.)
+	if (op.kind === 'lines') return high >= op.at
+	// (A move swaps places among the lines from the lower of `at` and `to` to the higher's last.)
+	return high >= Math.min(op.at, op.to) && low <= Math.max(op.at, op.to) + op.count - 1
 }
 
 /** Whether two cells (or none) say the same, as their lines in the block do: a cell with nothing in it is none. */

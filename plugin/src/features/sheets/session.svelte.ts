@@ -20,7 +20,7 @@
 import type { LiveLink } from '../../shared/live-view'
 import type { App, PaneType, Scope } from 'obsidian'
 import { formatCell, formatRange, inRange, parseCell, rangeOf, type CellPosition, type CellRange } from './address'
-import { movedAddress } from './op-replay'
+import { movedAddress, opShift } from './op-replay'
 import type { NoticeOptions } from './sheet-notice'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
 import { editQuote, isQuoteCell, storeQuote } from './quote-words'
@@ -510,6 +510,16 @@ export class SheetSession {
 	}
 
 	/**
+	 * @description The note's last save failed: input is taken in again, as before `noteClosing`. Switching to another
+	 * spreadsheet, Obsidian cancels the switch and the pane keeps the note; closing, or opening another kind of note
+	 * there, the view is gone anyway (`SheetView.#tellNotSaved`).
+	 * @sideeffect takes input again
+	 */
+	noteResumed() {
+		this.#closing = false
+	}
+
+	/**
 	 * @description The spreadsheet just read is in a format newer than this version knows, so it is read only from now
 	 * on: told once. Typing, the edit can never be written now, so it ends at once, the notice quoting what was typed
 	 * in place of the plain one.
@@ -536,9 +546,11 @@ export class SheetSession {
 		const shown = this.sheetId
 		const filling = this.#fillingSelection()
 		const shifts = new Map<string, SheetShift>()
+		// (This device's own change is known exactly: the selection goes through it as the edit does, `#editThroughOwn`,
+		// so the two can never part ways beside a twin row.)
 		const shiftOn = (sheetId: string) => {
 			let shift = shifts.get(sheetId)
-			if (!shift) shifts.set(sheetId, (shift = cellShift(before, spreadsheet, sheetId)))
+			if (!shift) shifts.set(sheetId, (shift = own ? opShift(before, own, sheetId) : cellShift(before, spreadsheet, sheetId)))
 			return shift
 		}
 		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's). Typing, the
@@ -700,8 +712,9 @@ export class SheetSession {
 	 */
 	#notSaved(editing: EditState, what: string, tail = ", so your text wasn't saved"): boolean {
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
-		// (The text also apart, so the notice can offer it to copy, whole: `NoticeOptions.copy`.)
-		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`, { copy: editing.text })
+		// (The text also apart, so the notice can offer it to copy, whole: `NoticeOptions.copy`. A cell emptied has nothing
+		// to copy: its notice is an ordinary one, not one kept with an empty Copy.)
+		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`, editing.text ? { copy: editing.text } : undefined)
 		return typed
 	}
 
@@ -911,7 +924,9 @@ export class SheetSession {
 		const before = this.spreadsheet
 		this.historyVersion++
 		this.#setSpreadsheet(target.spreadsheet, false)
-		if (held) this.#followInto(before, target.spreadsheet)
+		// (Held and made later: its lines are known exactly, `op`, so the edit and the selection go through them, as for a
+		// held command, `apply`; read by content, beside a twin row the edit ended for nothing.)
+		if (held) this.#followInto(before, target.spreadsheet, op)
 		else {
 			this.sheetId = target.spreadsheet.sheets.some((s) => s.sheet === target.sheetId) ? target.sheetId : sortedSheets(target.spreadsheet)[0].sheet
 			this.selection = target.selection
