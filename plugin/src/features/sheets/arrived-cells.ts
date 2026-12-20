@@ -277,9 +277,22 @@ export function cellsSinceStep(arrived: ReadonlyMap<string, ArrivedParts & { at:
  * @param after - the spreadsheet with it
  */
 export function cellsChangedBetween(before: Spreadsheet, after: Spreadsheet): Set<string> {
+	// (Asked on every edit, as `arrivedCells` asks it: one map, one pass, the same cell object first. An edit leaves every
+	// cell it didn't touch as it was; serialising each of them twice cost 14 ms an edit at 5,000 cells and 58 ms at 20,000,
+	// review 1-noop's 🟡3.)
 	const was = byKey(before.cells)
-	const now = byKey(after.cells)
-	return new Set([...new Set([...was.keys(), ...now.keys()])].filter((key) => contentOf(was.get(key)) !== contentOf(now.get(key))))
+	const changed = new Set<string>()
+	const seen = new Set<string>()
+	for (const cell of after.cells) {
+		const key = cellKey(cell)
+		if (seen.has(key)) continue
+		seen.add(key)
+		const old = was.get(key)
+		was.delete(key)
+		if (old !== cell && contentOf(old) !== contentOf(cell)) changed.add(key)
+	}
+	for (const [key, old] of was) if (contentOf(old) !== null) changed.add(key)
+	return changed
 }
 
 /**
