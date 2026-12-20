@@ -208,6 +208,28 @@ interface OwnMove extends CellMove {
 	unplaced?: true
 }
 
+/**
+ * One of the texts typed here lately (`OwnChanges.#typed`): what `lostOwn` looks for when another device passes over
+ * one of this device's lines. It holds, and nothing is said, where its cell still has it, or has what it changed.
+ */
+interface TypedHere {
+	sheet: string
+	/** The cell it is in now. */
+	at: string
+	/** The cell's input as the edit left it. */
+	input: string
+	/**
+	 * The edit only restyled the cell (`onlyRestyled`), and this is the cell as restyled: it holds wherever its cell has
+	 * that look, whatever text another change wrote inside it.
+	 */
+	look?: CellData
+	/**
+	 * The edit only changed what was typed in the cell (`onlyRetyped`): it holds wherever its cell has that text, in
+	 * whatever look another change gave it.
+	 */
+	retyped?: true
+}
+
 /** Own changes that lost a race, worked out (`#yieldRun`): what to take out and put back, and what to do again. */
 interface Yielded {
 	/** The sheets the race's changes were on. */
@@ -267,11 +289,9 @@ export class OwnChanges {
 	/**
 	 * Text typed here lately, the newest last (`maxEdits` kept), each in the cell it is in now (followed through every
 	 * structural change, own or arriving): what `lostOwn` knows for this device's own. Apart from `#cells`, which
-	 * forgets an edit another device's structural change moved. `look`: the edit only restyled the cell (what was typed
-	 * in it the same, `typedChanged`), and is this cell as restyled: it holds wherever its cell has that look, whatever
-	 * text another change wrote inside it.
+	 * forgets an edit another device's structural change moved.
 	 */
-	#typed: { sheet: string; at: string; input: string; look?: CellData }[] = []
+	#typed: TypedHere[] = []
 	#order = 0
 	#ops: OwnOp[] = []
 	/** Structural changes made here, and answers to races lost, waiting to go out (`take`). */
@@ -383,13 +403,18 @@ export class OwnChanges {
 		// (Where the race machinery still keeps the edit, its line is the surer place: `#typed` follows the changes as
 		// they arrive, which a race done again reorders.)
 		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)).filter((edit) => !!edit?.line && text.includes(edit.line))
-		// (A restyle holds where its look is on the cell, around another's text: an undo done again after losing a race
-		// writes back what it brought back in her look, `withRestored`. Basia's bold of D1 reading #REF!, his undo of the
-		// delete done again: D1 **=B3*2**, and her `**=#REF!*2**` passed over, though nothing of hers was lost.)
-		const restyledThere = (cell: CellData, look: CellData | undefined) => !!look && !!cell.input && sameCell({ ...inTheirLook(look, cell), sheet: cell.sheet, cell: cell.cell }, cell)
-		const holds = (typed: { sheet: string; at: string; input: string; look?: CellData }) =>
-			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && (cell.input === typed.input || restyledThere(cell, typed.look))) ||
-			kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
+		// (A restyle holds where its look is on the cell, around another's text, and a retyping where its text is, in
+		// another's look: an undo done again after losing a race writes back what it brought back in her look
+		// (`withRestored`), and a look and a text made at the same moment are written together (`lookAndTextMerged`).
+		// Basia's bold of D1 reading #REF!, his undo of the delete done again: D1 **=B3*2**, and her `**=#REF!*2**` passed
+		// over, though nothing of hers was lost.)
+		const keeps = (cell: CellData, typed: TypedHere) => {
+			if (cell.input === typed.input) return true
+			if (!cell.input) return false
+			return (!!typed.look && onlyRetyped(typed.look, cell)) || (!!typed.retyped && !typedChanged(typed.input, cell.input))
+		}
+		const holds = (typed: TypedHere) =>
+			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && keeps(cell, typed)) || kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
 		const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && typed.input === lost.input && !holds(typed))
 		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
 		if (!which) return null
@@ -534,19 +559,21 @@ export class OwnChanges {
 
 	/**
 	 * Writes a fix's moves into what the view is about to show (`placeMoves`), and keeps the moved edits as own edits
-	 * at their new places, to go out with the next send.
+	 * at their new places, to go out with the next send. An own edit of a cell's look alone, or of its text alone, that
+	 * another change made at the same moment the other way is written with it (`lookAndTextMerged`).
 	 * @param next - what the view would show: `fix.theirs`, with its unsent changes merged in
 	 * @returns what to show, and what to tell the person: with the text each edit that ended had typed, to copy
 	 */
 	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
-		const done = placeMoves(next, fix.theirs, fix.moves)
+		const moves = fix.moves.map((move) => lookAndTextMerged(move, fix.theirs))
+		const done = placeMoves(next, fix.theirs, moves)
 		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
 		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value, left.get(move))
 		const notices: OwnNotice[] = fix.notices.map((message) => ({ message }))
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
-		for (const move of fix.moves.filter((one) => lost.has(one))) {
+		for (const move of moves.filter((one) => lost.has(one))) {
 			// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one
 			// in the batch may have rewritten that.)
 			const typed = (move.unplaced ? move.typed : undefined) ?? move.value?.input
@@ -564,7 +591,7 @@ export class OwnChanges {
 			notices.push(typed ? { message, copy: typed } : { message })
 		}
 		const placed = new Set<CellMove>(done.moved)
-		for (const move of fix.moves) {
+		for (const move of moves) {
 			if (!move.movedOff || !placed.has(move)) continue
 			const typed = move.value?.input
 			// (Nothing to copy: it was put below, not lost. One kept as typed says so in the same notice, not a second.)
@@ -574,7 +601,7 @@ export class OwnChanges {
 		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
-		const apart = fix.moves.filter((move) => placed.has(move) && move.apart && !move.movedOff && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
+		const apart = moves.filter((move) => placed.has(move) && move.apart && !move.movedOff && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
 		// (Nothing to copy: each formula is kept, as typed, in its cell.)
 		if (apart.length) notices.push({ message: apartNotice(apart) })
 		return { spreadsheet: done.spreadsheet, notices }
@@ -954,8 +981,8 @@ export class OwnChanges {
 		for (const change of changes) this.#record(change.sheet, change.at, change.original, change.value)
 		for (const { sheet, at, original, value } of changes) {
 			if (!value?.input) continue
-			const restyled = !!original?.input && !typedChanged(original.input, value.input)
-			this.#typed.push({ sheet, at, input: value.input, ...(restyled ? { look: value } : {}) })
+			const how = !original?.input ? {} : onlyRestyled(original, value) ? { look: value } : onlyRetyped(original, value) ? { retyped: true as const } : {}
+			this.#typed.push({ sheet, at, input: value.input, ...how })
 		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
@@ -1079,6 +1106,41 @@ function inTheirLook(there: CellData, cell: CellData): CellData {
 	const look = unwrapEmphasis(there.input!)
 	const typed = unwrapEmphasis(cell.input!)
 	return { ...there, input: `${there.input!.slice(0, look.start)}${cell.input!.slice(typed.start, typed.end)}${there.input!.slice(look.end)}` }
+}
+
+/**
+ * @description An own edit and another change to the same cell, made at the same moment, where one changed only the
+ * cell's look and the other only what was typed in it: the move writing both, the typed text in the other's look
+ * (`inTheirLook`), kept as an own edit. Any other move as it is: `placeMoves` keeps theirs and ends this one, said.
+ * → KEY: the coordinator's ruling (t3, Call 1 (a)): whichever way a race goes, her look goes onto their text. Before,
+ *   one of the two ended, said, and which depended on the race's order: Arthur retyping D1 as Basia made it bold, each
+ *   inserting a row, kept his `=B2*2` when his change to the rows won and her `**=B3*2**` when hers did.
+ * → GOTCHA: "only" is checked on both sides. One that changed both (retyped and made bold) is a typed change whose
+ *   look is lost if the other's text wins, so it ends, said, as before; and a look the other side changed as well is
+ *   never written over.
+ * @param move - an own edit's move, through what arrived
+ * @param theirs - the text's spreadsheet, without the own lines (`Fix.theirs`)
+ */
+function lookAndTextMerged(move: OwnMove, theirs: Spreadsheet): OwnMove {
+	const { expected, value } = move
+	if (move.to === null || !expected?.input || !value?.input) return move
+	const now = theirs.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
+	if (!now?.input || sameCell(now, expected) || sameCell(now, value)) return move
+	const both = onlyRestyled(expected, value) && onlyRetyped(expected, now) ? inTheirLook(value, now) : onlyRetyped(expected, value) && onlyRestyled(expected, now) ? inTheirLook(now, value) : null
+	return both ? { ...move, value: { ...both, sheet: move.sheet, cell: move.to }, expected: now } : move
+}
+
+/** @description Whether `to` differs from `from` in its look alone (emphasis, a style, a number format): what was typed in it the same (`typedChanged`). */
+function onlyRestyled(from: CellData, to: CellData): boolean {
+	return !typedChanged(from.input, to.input)
+}
+
+/**
+ * @description Whether `to` differs from `from` in what was typed in it alone: `to` in the look `from` has
+ * (`inTheirLook`) is `to`. Both must hold an input.
+ */
+function onlyRetyped(from: CellData, to: CellData): boolean {
+	return sameCell({ ...inTheirLook(from, to), sheet: to.sheet, cell: to.cell }, to)
 }
 
 /**

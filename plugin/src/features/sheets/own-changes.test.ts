@@ -336,6 +336,15 @@ describe('the text an own edit lost, carried apart to copy', () => {
 		expect(passedOver('=#REF!*2', '**=#REF!*2**', '=B3*2')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=#REF!*2**", copy: '**=#REF!*2**' })
 	})
 
+	test('text retyped alone passed over, the same text in another look written instead: nothing of it lost, nothing said', () => {
+		// (As a look and a text given one cell at the same moment are written together: `lookAndTextMerged`.)
+		expect(passedOver('=B3*2', '=B3*5', '**=B3*5**')).toBeNull()
+	})
+
+	test('text retyped alone passed over, other text written instead: told', () => {
+		expect(passedOver('=B3*2', '=B3*5', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: =B3*5", copy: '=B3*5' })
+	})
+
 	test('text typed, not a restyle, passed over, in the same look as the text written instead: told', () => {
 		expect(passedOver('=B3*2', '**=B3*5**', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' })
 	})
