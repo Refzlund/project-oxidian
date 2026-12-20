@@ -8,7 +8,7 @@ import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
-import { lineOpBetween, madeBy } from './sheet-ops'
+import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import type { Spreadsheet } from './model'
 import type { Selection } from './selection'
 import { appendLines, readLines } from '@oxidian/comments/section'
@@ -2435,6 +2435,12 @@ describe('two people in one spreadsheet, live', () => {
 				])
 			})
 
+			test('such a formula made bold as she typed it: kept with its Markdown, quoted without it, as its cell shows it', async () => {
+				const { both, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C3', '**=SUM(B2:B3)**']))
+				for (const side of [both.a, both.b]) expect(cells(side).C4).toBe('**=SUM(B2:B3)**')
+				expect(basia).toEqual(["Oxidian: The formula you typed at Sheet 1!C4 (=SUM(B2:B3)) can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells it reads. Check it."])
+			})
+
 			test('two such formulas in one edit: one notice, naming both', async () => {
 				const { both, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C3', '=SUM(B2:B3)'], ['D3', '=MAX(B2:B3)']))
 				// (D is outside the columns Remove duplicates moved: the record's D cell stays in row 3.)
@@ -2464,8 +2470,8 @@ describe('two people in one spreadsheet, live', () => {
 			}
 
 			test('text typed into the row the undo of Remove duplicates fills is put in the first empty row below, said; Arthur takes it in', async () => {
-				const { both, arthur, basia } = await undoneWhileEditing(prices({ A5: 'note' }), await byTag(), typing(['A4', 'd'], ['B4', '4']))
-				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', A5: 'note', A6: 'd', B6: '4' })
+				const { both, arthur, basia } = await undoneWhileEditing(prices({ A5: 'note' }), await byTag(), typing(['A4', 'd'], ['B4', '**4**']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', A5: 'note', A6: 'd', B6: '**4**' })
 				expect([arthur, basia]).toEqual([
 					[],
 					['Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A6: d', 'Oxidian: A change to the rows made at the same moment left no place for what you typed in B4, so it was put in B6: 4']
@@ -2478,35 +2484,88 @@ describe('two people in one spreadsheet, live', () => {
 				expect([arthur, basia]).toEqual([[], ['Oxidian: A change to the rows made at the same moment left no place for the formatting you set on A4, so it was put on A5.']])
 			})
 
-			test('the emptied row, the undo arriving after another change to the sheet in the same frame: not put below (what the row held is not known there), and said truly', async () => {
-				const { inverseOp } = await import('./line-transform')
-				const { insertLines } = await import('./structure')
-				const toldBy = noticesBy.length
-				// (Nobody present: nothing is agreed first, and Arthur's changes reach Basia as they are delivered.)
-				const both = await steppedPair(prices(), [2, 7])
-				const removed = await byTag()
-				const start = both.a.session.spreadsheet
-				both.a.session.apply(removed)
-				await settle()
-				await drain(both)
-				const removal = lineOpBetween(start, both.a.session.spreadsheet)!
-				const afterRemoval = both.a.session.spreadsheet
-				// Basia types d into the emptied row; before it reaches him, Arthur inserts a row lower down, undoes that, and
-				// undoes Remove duplicates. All three reach her in one frame.
-				both.b.session.type('A4', 'd')
-				await settle()
-				both.a.session.apply((s) => insertLines(s, 's1', 'row', 9, 1))
-				const inserted = lineOpBetween(afterRemoval, both.a.session.spreadsheet)!
-				both.a.session.travel((s) => madeBy({ ...afterRemoval }, s, inverseOp(inserted)))
-				both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal)))
-				await settle()
+			/*
+				Nobody present, so nothing is agreed first: Arthur's changes reach Basia as they are delivered, several in one
+				frame. What the emptied row held, and which row below is empty, are read through the frame's earlier changes; with
+				another change to the sheet still to come in the frame, neither is known, and the text ends, said truly.
+			*/
+			/** Everything Arthur sent, handed to Basia in one frame, then the rest delivered: what each was told since `toldBy`. */
+			async function inOneFrame(both: Awaited<ReturnType<typeof steppedPair>>, toldBy: number) {
 				acting = 'b'
 				both.deliver('a', true)
 				await settle()
 				await drainTold(both)
 				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				const told = (who: 'a' | 'b') => noticesBy.slice(toldBy).filter((notice) => notice.who === who).map((notice) => notice.message)
+				return { arthur: told('a'), basia: told('b') }
+			}
+
+			/**
+			 * @description Nobody present: Arthur removes duplicates by tag and Basia has it; she types `**d**` into the emptied
+			 * row (A4), and before it reaches him Arthur takes `steps` through his session.
+			 * @param steps - Arthur's changes: given the spreadsheet before and after Remove duplicates, and its op
+			 * @returns the two people, and where the notices so far end
+			 */
+			async function typedThenStepped(steps: (session: SessionStandIn, start: Spreadsheet, removed: Spreadsheet, removal: LineOp) => void) {
+				const toldBy = noticesBy.length
+				const both = await steppedPair(prices(), [2, 7])
+				const start = both.a.session.spreadsheet
+				both.a.session.apply(await byTag())
+				await settle()
+				await drain(both)
+				const removed = both.a.session.spreadsheet
+				both.b.session.type('A4', '**d**')
+				await settle()
+				steps(both.a.session, start, removed, lineOpBetween(start, removed)!)
+				await settle()
+				return { both, toldBy }
+			}
+
+			test('the emptied row, the undo arriving after other changes to the sheet in the same frame: put below as well, read through them', async () => {
+				const { inverseOp } = await import('./line-transform')
+				const { insertLines } = await import('./structure')
+				// (Arthur inserts a row lower down, undoes that, and undoes Remove duplicates: three changes in one frame.)
+				const { both, toldBy } = await typedThenStepped((session, start, removed, removal) => {
+					session.apply((s) => insertLines(s, 's1', 'row', 9, 1))
+					const inserted = lineOpBetween(removed, session.spreadsheet)!
+					session.travel((s) => madeBy({ ...removed }, s, inverseOp(inserted)))
+					session.travel((s) => madeBy({ ...start }, s, inverseOp(removal)))
+				})
+				const { arthur, basia } = await inOneFrame(both, toldBy)
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', A5: '**d**' })
+				expect([arthur, basia]).toEqual([[], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A5: d']])
+			})
+
+			test('a blank duplicate Remove duplicates removes, after a row inserted above it in the same frame: what the row held is read where the insertion put it', async () => {
+				const { insertLines } = await import('./structure')
+				const { removeDuplicateRows } = await import('./remove-duplicates')
+				const toldBy = noticesBy.length
+				// (Rows 3 and 4 blank: the second is a duplicate of the first. c in row 5.)
+				const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', A2: 'a', B2: '5', A5: 'c', B5: '3' }), [2, 7])
+				both.b.session.type('A4', '**d**')
+				await settle()
+				// (Before it reaches him: a row inserted at the top, then Remove duplicates by tag over A3:C6, where it all went.)
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				const range = { start: { row: 2, col: 0 }, end: { row: 5, col: 2 } }
+				both.a.session.apply((s) => removeDuplicateRows(s, 's1', range, { header: false, columns: [0] }, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? '').spreadsheet)
+				await settle()
+				const { arthur, basia } = await inOneFrame(both, toldBy)
+				// (Read where it was before the insertion, the row would be c's, a record: her text would end with it.)
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', A3: 'a', B3: '5', A5: 'c', B5: '3', A7: '**d**' })
+				expect([arthur, basia]).toEqual([[], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A7: d']])
+			})
+
+			test('the emptied row, another change to the sheet still to come in the same frame: not put below (which row is empty then is not known), and said truly', async () => {
+				const { inverseOp } = await import('./line-transform')
+				const { insertLines } = await import('./structure')
+				// (Arthur undoes Remove duplicates, then inserts a row lower down: two changes in one frame, the undo first.)
+				const { both, toldBy } = await typedThenStepped((session, start, _removed, removal) => {
+					session.travel((s) => madeBy({ ...start }, s, inverseOp(removal)))
+					session.apply((s) => insertLines(s, 's1', 'row', 9, 1))
+				})
+				const { arthur, basia } = await inOneFrame(both, toldBy)
 				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3' })
-				expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: "Oxidian: A change to the rows made at the same moment took the place of what you typed in A4, so it wasn't saved: d" }])
+				expect([arthur, basia]).toEqual([[], ["Oxidian: A change to the rows made at the same moment took the place of what you typed in A4, so it wasn't saved: d"]])
 			})
 
 			test('a sort (not an undo) racing her edit: =B4*C4 moves with its record and reads it, as before; =B2*10 follows a wherever the sort puts it', async () => {
@@ -2542,6 +2601,8 @@ describe('two people in one spreadsheet, live', () => {
 				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'c', B3: '3' })
 				expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: "Oxidian: The row or column of B3 was deleted elsewhere at the same moment, so your text wasn't saved: 8" }])
 			})
+		})
+
 		// (The session refuses an undo or redo once agreed when what arrived meanwhile would read apart through it, and says
 		// so itself (`SheetSession.#travel`, `readsApartNotice`): the view adds nothing, least of all a race that wasn't.)
 		test('an undo held back and agreed, as asked, but not made by the session: only the session says why', async () => {
