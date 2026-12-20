@@ -686,6 +686,29 @@ describe('typing while the sheet changes elsewhere (the real session)', () => {
 			session.commitEdit('enter')
 			expect([inputAt(session, 'B2'), told]).toEqual(['mine', []])
 		})
+
+		/*
+			However the edit ends, what `beforeEditEnds` asked runs first: a cell's editor leaves a maths field with the
+			focus, which writes the field's text into the edit (`FormulaInput.svelte`, `CellTextEditor.leaveField`).
+			Here the listener stands in for that write, so the notice must quote the text it wrote.
+		*/
+		test('the tab typed in deleted, here or on another device: what runs before an edit ends runs first, and the notice quotes what it wrote', () => {
+			const ends = { here: 0, there: 0 }
+			const withField = (place: keyof typeof ends, told: string[]) => {
+				const session = typingOnData(told, { last: null })
+				session.beforeEditEnds(() => {
+					ends[place]++
+					session.updateEdit('mine $x$', 'mine $x$'.length)
+				})
+				return session
+			}
+			const [toldHere, toldThere] = [[] as string[], [] as string[]]
+			deleteTab(withField('here', toldHere), 's2')
+			const there = withField('there', toldThere)
+			there.load(arriving(there, (s) => deleteSheet(s, 's2')), false)
+			const quoted = ["The sheet you were typing in was deleted, so your text wasn't saved: mine $x$"]
+			expect([ends, toldHere, toldThere]).toEqual([{ here: 1, there: 1 }, quoted, quoted])
+		})
 	})
 
 	test('a row deleted above and Fuel typed into the row below, in one arrival (a running total): ended, nothing written', () => {

@@ -474,13 +474,17 @@ export class SheetSession {
 	 *   typed text lost with no notice; unchanged, it showed the tab gone. Ended only as a change arrived, it was told
 	 *   "deleted elsewhere" to the person who had deleted it.
 	 * @param spreadsheet - the spreadsheet just shown
-	 * @sideeffect may end the edit, and tell the person
+	 * @sideeffect may end the edit, and tell the person; runs what `beforeEditEnds` asked first, as every end does
 	 */
 	#endEditOnTabGone(spreadsheet: Spreadsheet) {
 		const editing = this.editing
 		if (!editing || spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) return
+		// (A maths field with the focus writes its text into the edit first, so the notice quotes all that was typed.)
+		this.#editEnding()
+		const ended = this.editing
+		if (!ended) return
 		this.editing = null
-		this.#notSaved(editing, 'The sheet you were typing in was deleted')
+		this.#notSaved(ended, 'The sheet you were typing in was deleted')
 	}
 
 	/**
