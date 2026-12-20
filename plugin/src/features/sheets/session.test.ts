@@ -617,6 +617,75 @@ describe('typing while the sheet changes elsewhere (the real session)', () => {
 			session.load(arriving(session, (s) => deleteSheet(s, 's2')), false)
 			expect([session.editing, session.spreadsheet.sheets.map((sheet) => sheet.name), told]).toEqual([null, ['Sheet 1'], [said]])
 		})
+
+		/*
+			The tab typed in is not always the tab shown, nor the tab deleted. Typing `=` on Data and picking on Sheet 1
+			shows Sheet 1 while the edit stays on Data: deleting Data must end it all the same (an end keyed on the tab
+			SHOWN would leave it on Data gone, and Enter threw). Deleting a third tab must leave it alone (an end on ANY
+			deletion would end it, told a false "was deleted").
+		*/
+
+		/**
+		 * @description `=` typed over Data!B2, then Sheet 1 shown and its B1 picked into it: the edit is on Data, Sheet 1
+		 * the tab shown.
+		 * @param told - the notices shown, in order
+		 * @param saved - the last spreadsheet handed to the host to save
+		 * @returns the session, and the formula as it then stands (`='Sheet 1'!B1`, as picking writes it)
+		 */
+		function pickingOnSheet1(told: string[], saved: { last: Spreadsheet | null }): { session: Session; typed: string } {
+			const session = typingOnData(told, saved, 'unchanged')
+			session.updateEdit('=', 1)
+			session.showSheet('s1')
+			session.pick(parseRange('B1')!.start)
+			return { session, typed: session.editing!.text }
+		}
+
+		test('Data deleted while its edit picks on Sheet 1 (the tab shown not the one deleted): the edit ends, told once', () => {
+			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
+			const { session, typed } = pickingOnSheet1(told, saved)
+			// (The premise: the edit is on Data, picking on the tab shown.)
+			expect([session.editing?.sheetId, session.sheetId, typed]).toEqual(['s2', 's1', "='Sheet 1'!B1"])
+			deleteTab(session, 's2')
+			expect([session.editing, session.sheetId, told]).toEqual([null, 's1', [`The sheet you were typing in was deleted, so your text wasn't saved: ${typed}`]])
+		})
+
+		test('Data deleted while its edit picks on Sheet 1: Enter then throws nothing and writes the formula nowhere', () => {
+			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
+			const { session, typed } = pickingOnSheet1(told, saved)
+			deleteTab(session, 's2')
+			expect(() => session.commitEdit('enter')).not.toThrow()
+			expect([session.sheetId, session.spreadsheet.cells.filter((cell) => cell.input === typed).map((cell) => `${cell.sheet}!${cell.cell}`)]).toEqual(['s1', []])
+		})
+
+		/**
+		 * @description A session on Sheet 1, Data and Other (`old` in Sheet 1!B2), typing `mine` over Sheet 1!B2, the tab
+		 * shown, telling into `told`.
+		 * @param told - the notices shown, in order
+		 * @returns the session, its edit open on Sheet 1!B2
+		 */
+		function typingBesideOther(told: string[]): Session {
+			const host = { openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0]
+			const session = new SheetSession(host)
+			session.load(spreadsheetWith({ A1: 'x', B2: 'old', 'Data!A1': 'd', 'Other!A1': 'o' }, ['Data', 'Other']), true)
+			session.select(parseRange('B2')!.start)
+			session.startEdit({ text: 'mine' })
+			return session
+		}
+
+		test('another tab deleted from its menu while typing: the edit stays open, nothing told', () => {
+			const told: string[] = []
+			const session = typingBesideOther(told)
+			deleteTab(session, 's3')
+			expect([session.spreadsheet.sheets.map((sheet) => sheet.name), session.editing?.sheetId, session.editing?.text, told]).toEqual([['Sheet 1', 'Data'], 's1', 'mine', []])
+		})
+
+		test('another tab deleted from its menu while typing: Enter then writes the text into its own cell', () => {
+			const told: string[] = []
+			const session = typingBesideOther(told)
+			deleteTab(session, 's3')
+			session.commitEdit('enter')
+			expect([inputAt(session, 'B2'), told]).toEqual(['mine', []])
+		})
 	})
 
 	test('a row deleted above and Fuel typed into the row below, in one arrival (a running total): ended, nothing written', () => {
