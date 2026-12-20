@@ -108,9 +108,10 @@ describe('a cell whose format has no kind reads as one with no format', () => {
 	test('charted, its column is shown as the cell with no format shows it', () => {
 		const session = opened()
 		const formatAt = (row: number, col: number) => effectiveFormat(session.cellAt(row, col), (r, c) => session.cellAt(r, c))
-		const table = chartTable([[0.5, 0.5]], (_row, column) => formatAt(1, column + 1))
-		expect(table.format(0.5, 1)).toBe(table.format(0.5, 0))
-		expect(table.format(0.5, 1)).toBe('50%')
+		// (`chartTable` always gives its `format`; the type leaves it optional for tables built elsewhere.)
+		const shown = chartTable([[0.5, 0.5]], (_row, column) => formatAt(1, column + 1)).format!
+		expect(shown(0.5, 1)).toBe(shown(0.5, 0))
+		expect(shown(0.5, 1)).toBe('50%')
 	})
 
 	test('"More decimals" goes on from what it shows, as on the cell with no format: 50% → 50.0%', () => {
