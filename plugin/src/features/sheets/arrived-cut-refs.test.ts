@@ -569,6 +569,25 @@ describe('a comment that arrived on a cell an undo or redo of a cut pastes over'
 		expect(basia.text).toBe(arthur.text)
 	})
 
+	test('a comment taken off elsewhere, then anchored again by Arthur himself: a later step undone keeps it', () => {
+		// (Only a step from before it was taken off leaves it off: Arthur's own anchoring after that is his, as a comment
+		// moved in his comments pane is.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('H2', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		receive(arthur, basia.text, commented)
+		arthur.session.apply(comments('H3', 't0'))
+		arthur.session.apply(types('G9', 'later step'))
+		arthur.session.undo()
+		expect(arthur.notices).toEqual([])
+		expect([inputAt(arthur, 'G9'), threadsAt(arthur, 'H3')]).toEqual([undefined, ['t0']])
+	})
+
 	test("an undo with a comment on a cell the cut moved: made, the comment going back with its cell", () => {
 		const { arthur, basia } = cutThenTravel(withOld, 'B2:B4', 'F2', comments('F3'))
 		for (const side of [arthur, basia]) {
