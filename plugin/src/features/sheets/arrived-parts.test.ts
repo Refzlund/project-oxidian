@@ -213,6 +213,18 @@ describe("Arthur's typing undone after Basia changed the cell only in part", () 
 		pair.agreeUntold()
 	})
 
+	test('she underlined it, then commented it, two changes: his value goes, both of hers stay', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes(styled('B2', { underline: true }))
+		pair.basiaDoes(comment('B2', 't1'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('old')
+		expect(cellAt(pair.arthur, 'B2')?.style).toEqual({ underline: true })
+		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t1'])
+		pair.agreeUntold()
+	})
+
 	test('she gave it a percent format (a format key): his value goes, her format stays', () => {
 		const pair = new Pair(plain)
 		pair.arthurDoes(typeIn('B2', 'mine'))
@@ -436,6 +448,15 @@ describe('an undo or redo that leaves a cell wholly as it is, because everything
 		expect(inputAt(pair.arthur, 'C2')).toBe('hers2')
 		expect(pair.arthur.notices).toEqual(['Your undo left 2 cells as they are: they were changed elsewhere after the change was made: Sheet 1!B2; Sheet 1!C2.'])
 		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('she typed the value from before his back: the undo would change nothing there, nothing said', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes(typeIn('B2', 'old'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('old')
+		pair.agreeUntold()
 	})
 
 	test('a cell his step never touched, typed elsewhere since: not named, as the undo never meant to change it', () => {
