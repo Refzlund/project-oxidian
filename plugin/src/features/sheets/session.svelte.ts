@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, readsApartNotice, takenAwayNotice, takenAwayThrough, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, commentedAwayNotice, commentedAwayThrough, commentedCells, readsApartNotice, takenAwayNotice, takenAwayThrough, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { cellsMoveBetween, inverseMove, type CellsMove } from './move'
@@ -161,6 +161,12 @@ interface ArrivedCell {
 	 *   skipped the duplicate row the undo restored (`arrived-formula-refs.test.ts`).
 	 */
 	typedAt: number
+	/**
+	 * The count when a comment last arrived on it (`commentedCells`: a thread anchored there that wasn't before); 0 when
+	 * none ever did. An undo or redo of a cut that would paste over a cell commented since its step isn't made, said
+	 * (`commentedAwayThrough`).
+	 */
+	commentedAt: number
 }
 
 /** One undo step: the spreadsheet with the tab and selection of that moment. */
@@ -720,11 +726,15 @@ export class SheetSession {
 		if (!changed) return this.#clearHistory()
 		if (!changed.size) return
 		this.#arrivals++
-		// (A style, format or comment alone keeps the count its input arrived at: `ArrivedCell.typedAt`.)
+		// (A style, format or comment alone keeps the count its input arrived at: `ArrivedCell.typedAt`. A comment's own:
+		// `ArrivedCell.commentedAt`.)
 		const typed = typedCells(before, changed)
+		const commented = commentedCells(before, changed)
 		for (const [key, cell] of changed) {
-			const typedAt = typed.has(key) ? this.#arrivals : (this.#arrived.get(key)?.typedAt ?? 0)
-			this.#arrived.set(key, { cell, at: this.#arrivals, typedAt })
+			const was = this.#arrived.get(key)
+			const typedAt = typed.has(key) ? this.#arrivals : (was?.typedAt ?? 0)
+			const commentedAt = commented.has(key) ? this.#arrivals : (was?.commentedAt ?? 0)
+			this.#arrived.set(key, { cell, at: this.#arrivals, typedAt, commentedAt })
 		}
 	}
 
@@ -873,12 +883,18 @@ export class SheetSession {
 		const newer = relocating ? new Map([...this.#arrived].filter(([, { at }]) => at > stepped.arrivals)) : new Map<string, ArrivedCell>()
 		const apart = relocating ? [...apartThrough(newer, this.spreadsheet, relocating, follows)] : []
 		const taken = relocating ? [...takenAwayThrough(newer, this.spreadsheet, relocating, follows)] : []
-		if (apart.length || taken.length) {
+		// (And a cut's undo or redo that would paste over a cell commented since its step: the comment would be left on no
+		// cell, where the cut itself moves a comment onto the cell it pastes there. Not made, said; carrying it as the cut
+		// does is open item O-cut-comment-carry.)
+		const commentedSince = ({ commentedAt }: ArrivedCell) => commentedAt > stepped.arrivals
+		const pastedOver = relocating && !op ? [...commentedAwayThrough(newer, this.spreadsheet, relocating, commentedSince)] : []
+		if (apart.length || taken.length || pastedOver.length) {
 			this.#putBack(back, stepped)
 			const sheetName = (id: string) => this.spreadsheet.sheets.find((sheet) => sheet.sheet === id)?.name ?? id
 			const named = (cells: readonly [string, ArrivedCell][]) => cells.map(([, { cell }]) => ({ value: cell!.input ?? '', at: `${sheetName(cell!.sheet)}!${cell!.cell}` }))
 			if (apart.length) this.host.notify(readsApartNotice(back, named(apart)))
 			if (taken.length) this.host.notify(takenAwayNotice(back, named(taken)))
+			if (pastedOver.length) this.host.notify(commentedAwayNotice(back, named(pastedOver).map(({ at }) => at)))
 			return false
 		}
 		// (Pressed, there is no edit: `undo` and `redo` drop the typing instead of going. Gone later, what was typed

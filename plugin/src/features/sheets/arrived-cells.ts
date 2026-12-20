@@ -104,6 +104,26 @@ export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, Cel
 }
 
 /**
+ * @description The cells among those that arrived (`arrivedCells`) that a comment arrived on: a thread anchored there
+ * that wasn't before (`SheetSession`'s `commentedAt`). A comment taken off, or moved within the cell, arrives as no
+ * comment: it leaves nothing for a paste to put on no cell (`commentedAwayThrough`).
+ * @param before - the spreadsheet shown before another device's change
+ * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
+ * @returns their keys
+ */
+export function commentedCells(before: Spreadsheet, changed: ReadonlyMap<string, CellData | null>): Set<string> {
+	const old = byKey(before.cells)
+	return new Set(
+		[...changed]
+			.filter(([key, cell]) => {
+				const had = new Set(old.get(key)?.comments?.map((comment) => comment.thread))
+				return !!cell?.comments?.some((comment) => !had.has(comment.thread))
+			})
+			.map(([key]) => key)
+	)
+}
+
+/**
  * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change or a cut and
  * paste done now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula
  * rewritten. One on a line the change deletes, or where a paste lands, is left out, as the change leaves it out.
@@ -159,6 +179,22 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
  */
 export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: CellChange, follows: (entry: T) => boolean): Map<string, T> {
 	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.input && follows(entry) && entryThrough(key, entry, sheets, op, true) === null))
+}
+
+/**
+ * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) holding a comment that arrived
+ * since a cut's step (`commented`), where its undo or redo pastes: the cells the cut emptied, its undo putting the moved
+ * cells back there, and those its paste landed on, its redo pasting there again. Each by its key now, as it is shown.
+ * → NOTE: `moveCells` puts a comment on a cell it pastes over onto the cell landing there; an undo or redo here takes
+ *   what arrived since through the move one cell at a time (`entryThrough`), which has no cell landing to put it on, so
+ *   the comment would be left on no cell. Carrying it as the cut does is open item O-cut-comment-carry.
+ * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
+ * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
+ * @param op - the cut, or its undo's inverse (`inverseMove`)
+ * @param commented - whether a comment arrived on the cell since the step
+ */
+export function commentedAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: CellChange, commented: (entry: T) => boolean): Map<string, T> {
+	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.comments?.length && commented(entry) && entryThrough(key, entry, sheets, op) === null))
 }
 
 /**
@@ -218,6 +254,20 @@ export function takenAwayNotice(back: boolean, values: readonly { value: string;
 	const what = values.length === 1 ? 'a value' : `${values.length} values`
 	const which = values.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
 	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} typed after the change was ${back ? 'made' : 'undone'}: ${which}.`
+}
+
+/**
+ * @description What the person whose undo or redo of a cut wasn't made because it would paste over cells commented since
+ * (`commentedAwayThrough`) is told: which cells. Format v1 holds nothing aside, so the step isn't made. An undo's were
+ * commented after the change was made, a redo's after it was undone.
+ * → GOTCHA: never who commented, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * @param back - an undo (else a redo)
+ * @param cells - each cell, where it is shown (`Sheet 1!B3`)
+ * @example commentedAwayNotice(true, ['Sheet 1!B3']) // → "your undo wasn't made: it would paste over a cell commented after the change was made: Sheet 1!B3."
+ */
+export function commentedAwayNotice(back: boolean, cells: readonly string[]): string {
+	const what = cells.length === 1 ? 'a cell' : `${cells.length} cells`
+	return `your ${back ? 'undo' : 'redo'} wasn't made: it would paste over ${what} commented after the change was ${back ? 'made' : 'undone'}: ${cells.join('; ')}.`
 }
 
 /**
