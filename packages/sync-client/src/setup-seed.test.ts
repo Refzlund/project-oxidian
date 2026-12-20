@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { sha256 } from '@oxidian/content';
 import { deviceFilesOf } from '@oxidian/paths';
-import { SETUP_SEED_FILE, utf8, type SetupSeedHeader, type SetupSeedLine } from '@oxidian/protocol';
+import { seedCodeHash, SETUP_SEED_FILE, utf8, type SetupSeedHeaderV1, type SetupSeedHeaderV2, type SetupSeedLine } from '@oxidian/protocol';
 import type { Ctx } from './context';
 import { Emitter } from './events';
 import { MemoryFs, MemoryStore } from './memory';
 import type { DeviceInfo } from './ports';
-import { importSetupSeed, SETUP_SEED_DONE } from './setup-seed';
+import { importSetupSeed, JOINED_CODE_HASH, SETUP_SEED_DONE } from './setup-seed';
 import { TreeStore } from './tree';
 
 /*
@@ -39,10 +39,16 @@ async function wrote(env: Env, path: string, text: string, kind: 'note' | 'blob'
 	return { fileId, path, kind, version: 1, hash: await sha256(utf8.encode(text)), size: stat.size, mtime: stat.mtime };
 }
 
-function seed(env: Env, lines: SetupSeedLine[], header: Partial<SetupSeedHeader> = {}): void {
+function seed(env: Env, lines: SetupSeedLine[], header: Partial<Record<keyof SetupSeedHeaderV1 | keyof SetupSeedHeaderV2, unknown>> = {}): void {
 	const head = { v: 1, server: device.server, vault: device.vault, deviceId: device.deviceId, made: 1, ...header };
 	env.fs.put(SETUP_SEED_FILE, [head, ...lines].map((o) => JSON.stringify(o) + '\n').join(''));
 }
+
+/** The join code this pairing was claimed with, and its hash, as the plugin keeps it and the phone app's list names it. */
+const CODE = 'AbCd1234-_efGH';
+
+/** A version-2 header (the phone app's): the code's hash instead of the device. */
+const v2 = async (header: Partial<SetupSeedHeaderV2> = {}) => ({ v: 2, deviceId: undefined, code: await seedCodeHash(CODE), ...header });
 
 const recorded = (env: Env) => env.tree.all().map((r) => `${r.path}=${r.fileId}`).sort();
 
@@ -79,6 +85,55 @@ describe("the setup program's list, imported", () => {
 			expect(env.fs.files.has(SETUP_SEED_FILE)).toBe(!imports);
 			expect(await env.store.get(SETUP_SEED_DONE)).toBe(imports ? true : undefined);
 		}
+	});
+
+	test("the phone app's list (version 2) is imported when this store was joined with the code it names", async () => {
+		const env = engine();
+		await env.store.set(JOINED_CODE_HASH, await seedCodeHash(CODE));
+		const note = await wrote(env, 'Notes/a.md', 'alpha\n');
+		seed(env, [note], await v2());
+		expect(await importSetupSeed(env.ctx, device)).toBe(1);
+		expect(recorded(env)).toEqual([`Notes/a.md=${note.fileId}`]);
+		expect(env.fs.files.has(SETUP_SEED_FILE)).toBe(false);
+		expect(await env.store.get(SETUP_SEED_DONE)).toBe(true);
+	});
+
+	test('a version-2 list names this pairing only by the code this store holds, and its server and vault', async () => {
+		for (const [joined, header, imports] of [
+			// The control: the same store and list as below, with every field agreeing.
+			[CODE, {}, true],
+			[CODE, { server: 'https://sync.example.com/' }, true],
+			// Joined with another code (by hand, say, after the phone app wrote the list for its own code).
+			['AbCd1234-_efGh', {}, false],
+			// A store without the hash: joined before the plugin kept it, or by the setup program.
+			[null, {}, false],
+			[CODE, { server: 'https://other.example.com' }, false],
+			[CODE, { vault: 'work' }, false]
+		] as const) {
+			const env = engine();
+			if (joined) await env.store.set(JOINED_CODE_HASH, await seedCodeHash(joined));
+			seed(env, [await wrote(env, 'Notes/a.md', 'alpha\n')], await v2(header));
+			expect(await importSetupSeed(env.ctx, device)).toBe(imports ? 1 : 0);
+			expect(env.fs.files.has(SETUP_SEED_FILE)).toBe(!imports);
+			expect(await env.store.get(SETUP_SEED_DONE)).toBe(imports ? true : undefined);
+		}
+	});
+
+	test('a version-2 list is never imported into a store that already took a list, nor replaces a record', async () => {
+		const done = engine();
+		await done.store.set(JOINED_CODE_HASH, await seedCodeHash(CODE));
+		await done.store.set(SETUP_SEED_DONE, true);
+		seed(done, [await wrote(done, 'Notes/a.md', 'alpha\n')], await v2());
+		expect(await importSetupSeed(done.ctx, device)).toBe(0);
+		expect(recorded(done)).toEqual([]);
+
+		const held = engine();
+		await held.store.set(JOINED_CODE_HASH, await seedCodeHash(CODE));
+		const note = await wrote(held, 'Notes/a.md', 'alpha\n');
+		await held.tree.set({ path: 'Notes/a.md', fileId: 'older', kind: 'note', version: 4, hash: note.hash, size: 6, mtime: note.mtime });
+		seed(held, [note], await v2());
+		expect(await importSetupSeed(held.ctx, device)).toBe(0);
+		expect(recorded(held)).toEqual(['Notes/a.md=older']);
 	});
 
 	test('a line the disk no longer proves is ignored: a blob of another size or time, a note of another text', async () => {

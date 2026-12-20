@@ -2,6 +2,8 @@ package com.uidini.oxidian.companion
 
 import android.app.Application
 import com.uidini.oxidian.companion.core.Core
+import com.uidini.oxidian.companion.core.StepUpKey
+import com.uidini.oxidian.companion.vault.install.InstallJobs
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.Notifier
 import com.uidini.oxidian.companion.work.Background
@@ -13,7 +15,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Starts the native side for every entry point (the app, a widget, an alarm, a push, a boot): the local
- * copy, the notification channels, Firebase and the 15-minute refresh.
+ * copy, the notification channels, Firebase and the 15-minute refresh, and the step-up key registered when it isn't yet.
  */
 class CompanionApp : Application() {
     /** @description Sets everything up before any component runs. */
@@ -24,6 +26,10 @@ class CompanionApp : Application() {
         Push.init(this)
         if (Core.pairing() != null) Background.ensurePeriodic(this)
         scope.launch { Widgets.publishPreviews(this@CompanionApp) }
+        // A phone paired before step-up keys registers one now, without waiting for its first link (StepUpKey.kt).
+        if (Core.pairing() != null) scope.launch(Dispatchers.IO) { StepUpKey.registerQuietly() }
+        // An install whose job Android dropped (a Force stop): scheduled again where Android allows it from here.
+        if (Core.pairing() != null) scope.launch(Dispatchers.IO) { InstallJobs.resumeStranded(this@CompanionApp, inFront = false) }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

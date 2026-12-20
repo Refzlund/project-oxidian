@@ -2,16 +2,20 @@ package com.uidini.oxidian.companion
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PersistableBundle
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.FragmentActivity
 import app.tauri.PermissionState
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -23,19 +27,26 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import com.uidini.oxidian.companion.core.ApiError
 import com.uidini.oxidian.companion.core.CompanionException
+import com.uidini.oxidian.companion.core.StepUpKey
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.DeviceState
+import com.uidini.oxidian.companion.core.IdentityCheck
+import com.uidini.oxidian.companion.core.LINK_KINDS
 import com.uidini.oxidian.companion.core.LAUNCH_EXTRA
 import com.uidini.oxidian.companion.core.LaunchInbox
 import com.uidini.oxidian.companion.core.Store
 import com.uidini.oxidian.companion.core.long
 import com.uidini.oxidian.companion.core.launchOf
+import com.uidini.oxidian.companion.core.makeLink as makeInviteLink
 import com.uidini.oxidian.companion.core.str
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
 import com.uidini.oxidian.companion.update.Updater
 import com.uidini.oxidian.companion.vault.EXTERNAL_STORAGE_AUTHORITY
 import com.uidini.oxidian.companion.vault.Obsidian
+import com.uidini.oxidian.companion.vault.install.InstallFlow
+import com.uidini.oxidian.companion.vault.install.InstallJobs
+import com.uidini.oxidian.companion.vault.install.ObsidianWatch
 import com.uidini.oxidian.companion.vault.primaryDocumentId
 import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.CoroutineScope
@@ -273,6 +284,215 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     /** @description Stops reading note texts from the vault folder; resolves with the new status. */
     @Command
     fun unlinkVault(invoke: Invoke) = run(invoke) { invoke.ok(Core.unlinkVault()) }
+
+    // ── Install your vault (vault/install/InstallFlow.kt) and the identity check ──
+
+    /**
+     * @description Where "Install your vault" is (contract `InstallState`). An install whose job Android dropped (a
+     * reboot, a Force stop) is scheduled again first, while the app is in front (InstallJobs.resumeStranded).
+     */
+    @Command
+    fun installState(invoke: Invoke) = run(invoke) {
+        InstallJobs.resumeStranded(activity, inFront = true)
+        invoke.ok(InstallFlow.json(activity))
+    }
+
+    /** @description "Cancel install": stops the job and goes back to the confirm screen, the folder kept. */
+    @Command
+    fun installCancel(invoke: Invoke) = run(invoke) { invoke.ok(InstallFlow.cancel(activity)) }
+
+    /**
+     * @description Asks for the folder to put the vault in (the picker opens on Documents); resolves with the state
+     * once one is picked (its size is then worked out in the background, as `install` events), or as it was when the
+     * picker was closed.
+     */
+    @Command
+    fun installPickFolder(invoke: Invoke) {
+        // Persistable and writable: the job writes into it, and resumes after a restart.
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+        )
+        pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, "primary:Documents"))
+        activity.runOnUiThread {
+            try {
+                startActivityForResult(invoke, pick, "installFolderPicked")
+            } catch (e: ActivityNotFoundException) {
+                invoke.reject("This phone has no folder picker.", "no-app")
+            }
+        }
+    }
+
+    /** @description The folder picker closed: names the vault folder in the picked one, then works out the size. */
+    @ActivityCallback
+    private fun installFolderPicked(invoke: Invoke, result: ActivityResult) = run(invoke) {
+        val tree = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || tree == null) {
+            invoke.ok(InstallFlow.json(activity))
+            return@run
+        }
+        invoke.ok(InstallFlow.folderPicked(activity, tree))
+        InstallFlow.prepare(activity)
+    }
+
+    /**
+     * @description "Confirm it's you" with the phone's lock (core/IdentityCheck.kt); with `kind` (an invite's: `device`,
+     * `person`, `widget`) it also signs that invite with the step-up key. Resolves `{state}`: `passed`, `cancelled`,
+     * `no-lock` (the phone has no screen lock), `key-lost` (pair again) or `failed`. A pass is used up by the action after it.
+     * Rejects `key-conflict` (pair again) before asking, when the server holds another key for this phone.
+     */
+    @Command
+    fun confirmIdentity(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val title = args.str("title") ?: "Confirm it’s you"
+        val answer = { outcome: IdentityCheck.Outcome -> invoke.ok(JSONObject().put("state", outcome.word)) }
+        val pairing = Core.pairing()
+        val kind = args.str("kind")
+        if (kind != null && pairing == null) return answer(IdentityCheck.Outcome.FAILED)
+        // A key the server refused (409) can sign nothing it accepts: "pair again" before any prompt.
+        if (kind != null) {
+            try {
+                StepUpKey.refuseConflict()
+            } catch (e: CompanionException) {
+                return invoke.fail(e)
+            }
+        }
+        val purpose = IdentityCheck.Purpose(kind, pairing?.vaultId.orEmpty(), pairing?.deviceId.orEmpty())
+        activity.runOnUiThread {
+            val host = activity as? FragmentActivity
+            when {
+                !IdentityCheck.hasLock(activity) -> answer(IdentityCheck.Outcome.NO_LOCK)
+                Build.VERSION.SDK_INT >= 30 && host != null -> IdentityCheck.prompt(host, title, purpose, answer)
+                else -> {
+                    val confirm = IdentityCheck.keyguardIntent(activity, title)
+                    if (confirm == null) {
+                        answer(IdentityCheck.Outcome.NO_LOCK)
+                    } else {
+                        pendingPurpose = purpose
+                        startActivityForResult(invoke, confirm, "identityConfirmed")
+                    }
+                }
+            }
+        }
+    }
+
+    /** What the lock's confirm screen (below Android 11) is open for: signed once it is passed. */
+    private var pendingPurpose: IdentityCheck.Purpose? = null
+
+    /** @description The lock's confirm screen closed (below Android 11): signs what it was for when it was passed. */
+    @ActivityCallback
+    private fun identityConfirmed(invoke: Invoke, result: ActivityResult) {
+        val purpose = pendingPurpose
+        pendingPurpose = null
+        val outcome = if (result.resultCode == Activity.RESULT_OK && purpose != null) IdentityCheck.confirmed(purpose) else IdentityCheck.Outcome.CANCELLED
+        invoke.ok(JSONObject().put("state", outcome.word))
+    }
+
+    /** @description Opens the system's screen to set a screen lock; resolves `{locked}` once the person comes back. */
+    @Command
+    fun openLockSettings(invoke: Invoke) {
+        activity.runOnUiThread {
+            val opened = IdentityCheck.lockSettings.any { screen ->
+                try {
+                    startActivityForResult(invoke, screen, "lockSettingsClosed")
+                    true
+                } catch (e: ActivityNotFoundException) {
+                    false
+                }
+            }
+            if (!opened) invoke.reject("This phone has no settings screen for its lock.", "no-app")
+        }
+    }
+
+    /** @description The screen-lock settings closed: whether the phone has a lock now. */
+    @ActivityCallback
+    private fun lockSettingsClosed(invoke: Invoke, @Suppress("UNUSED_PARAMETER") result: ActivityResult) {
+        invoke.ok(JSONObject().put("locked", IdentityCheck.hasLock(activity)))
+    }
+
+    /** @description Starts the install after a passed identity check (`mobileData`: don't wait for Wi-Fi). */
+    @Command
+    fun installStart(invoke: Invoke) = run(invoke) { invoke.ok(InstallFlow.start(activity, invoke.getArgs().optBoolean("mobileData"))) }
+
+    /**
+     * @description Opens Obsidian on Google Play (the Play app, else the page in any app that opens it), from this
+     * screen so Back returns here, and watches for it to be installed.
+     */
+    @Command
+    fun installGetObsidian(invoke: Invoke) {
+        activity.runOnUiThread {
+            val page = Intent(Intent.ACTION_VIEW, Obsidian.storeWeb)
+            val opened = listOf(Intent(page).setPackage("com.android.vending"), page).any { intent ->
+                try {
+                    activity.startActivity(intent)
+                    true
+                } catch (e: ActivityNotFoundException) {
+                    false
+                }
+            }
+            if (!opened) return@runOnUiThread invoke.reject("No app can open Google Play.", "no-app")
+            ObsidianWatch.start(activity)
+            invoke.resolve()
+        }
+    }
+
+    /**
+     * @description Opens Obsidian after the install: the first time Obsidian itself (it doesn't know the vault until
+     * the person opens the folder, as the guide shows), afterwards the vault (`obsidian://open?vault=`).
+     */
+    @Command
+    fun installOpenObsidian(invoke: Invoke) = run(invoke) {
+        val obsidian = Obsidian.launchIntent(activity) ?: throw CompanionException("no-obsidian", "Obsidian isn’t installed on this phone.")
+        val state = InstallFlow.load()
+        val name = state.folder ?: Core.vaultSetup().installed?.folder
+        if (!state.guideSeen || name == null) {
+            InstallFlow.guideSeen(activity)
+            start(obsidian, "Obsidian isn’t installed on this phone.")
+        } else {
+            open(Uri.parse("obsidian://open?vault=${Uri.encode(name)}"), "Obsidian isn’t installed on this phone.")
+        }
+        invoke.resolve()
+    }
+
+    // ── Links (core/Links.kt) ──
+
+    /**
+     * @description Makes a link right after a passed "Confirm it's you" for its `kind` (`device`, `person`, `widget`);
+     * resolves `{kind, url, qr}`: the join page to share, and what the QR code carries.
+     */
+    @Command
+    fun makeLink(invoke: Invoke) = run(invoke) {
+        val kind = invoke.text("kind").takeIf { it in LINK_KINDS } ?: throw CompanionException("bad-request", "`makeLink` needs a kind: device, person or widget.")
+        invoke.ok(makeInviteLink(kind))
+    }
+
+    /** @description Opens Android's share sheet with a text (a link), from this screen. */
+    @Command
+    fun shareText(invoke: Invoke) {
+        val text = invoke.getArgs().str("text") ?: return invoke.reject("`shareText` needs `text`.", "bad-request")
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        invoke.getArgs().str("title")?.let { send.putExtra(Intent.EXTRA_TITLE, it) }
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(Intent.createChooser(send, invoke.getArgs().str("title")))
+                invoke.resolve()
+            } catch (e: ActivityNotFoundException) {
+                invoke.reject("No app can share it.", "no-app")
+            }
+        }
+    }
+
+    /** @description Copies a text (a link) to the clipboard, marked sensitive so Android doesn't show it in its preview. */
+    @Command
+    fun copyText(invoke: Invoke) {
+        val text = invoke.getArgs().str("text") ?: return invoke.reject("`copyText` needs `text`.", "bad-request")
+        activity.runOnUiThread {
+            val clip = ClipData.newPlainText("Oxidian link", text)
+            // A join link is a secret: Android 13+ hides a sensitive clip's text in its copy preview.
+            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+            activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+            invoke.resolve()
+        }
+    }
 
     /** @description One note's text for a screen (`Core.noteText`): `{text}`, null when there's none to show. */
     @Command

@@ -22,7 +22,7 @@
 */
 
 import type { App, DataAdapter } from 'obsidian'
-import { JOIN_FILE, joinFileChoices, joinTarget, parseSetupPending, SETUP_PENDING_FILE, SyncError, type JoinFile, type JoinInfo, type JoinTarget } from '@oxidian/protocol'
+import { JOIN_FILE, joinFileChoices, joinTarget, parseSetupPending, seedCodeHash, SETUP_PENDING_FILE, SyncError, type JoinFile, type JoinInfo, type JoinTarget } from '@oxidian/protocol'
 import type { DeviceInfo, Ports, StoredKeys } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink, type Invite } from './invite'
@@ -274,13 +274,18 @@ export interface JoinPorts {
 	adapter: Pick<DataAdapter, 'exists' | 'read'>
 	/** Claims the code with a new key pair; throws what claiming throws. */
 	claim: (invite: Invite, deviceName: string, personName?: string) => Promise<{ device: DeviceInfo; keys: StoredKeys }>
-	/** Saves the pairing and starts syncing with it. */
-	paired: (state: DeviceState) => Promise<void>
+	/**
+	 * Saves the pairing and starts syncing with it, keeping `joinedCodeHash` in the pairing's new store before the
+	 * engine's first start (sync-client `JOINED_CODE_HASH`).
+	 */
+	paired: (state: DeviceState, joinedCodeHash: string) => Promise<void>
 }
 
 /**
  * @description Joins with an invite: claims its code, then keeps the pairing together with what the join file for
- *   this very code says this device keeps (`joinChoicesFor`), so the engine has the choices from its first start on.
+ *   this very code says this device keeps (`joinChoicesFor`), so the engine has the choices from its first start on,
+ *   and with the code's hash (`seedCodeHash`), so the engine imports a file list the phone app downloaded the vault
+ *   with for this code. Every way of joining with a code (the join file, a join link, the join form) comes here.
  * @param invite - the link's server, vault and code
  * @param deviceName - this device's name
  * @param personName - a new person's name (a person code)
@@ -289,8 +294,10 @@ export interface JoinPorts {
 export async function joinWith(ports: JoinPorts, invite: Invite, deviceName: string, personName?: string): Promise<void> {
 	// Read before the code is used: the join file goes once this device has joined.
 	const joinChoices = await joinChoicesFor(ports, invite)
+	// Before the claim too, so nothing that can fail stands between using the code and keeping the pairing.
+	const joinedCodeHash = await seedCodeHash(invite.code)
 	const { device, keys } = await ports.claim(invite, deviceName, personName)
-	await ports.paired({ device, keys, deviceName, joined: true, ...(joinChoices ? { joinChoices } : {}) })
+	await ports.paired({ device, keys, deviceName, joined: true, ...(joinChoices ? { joinChoices } : {}) }, joinedCodeHash)
 }
 
 /** The join form's first values: a join file's names when it brought any, else empty and this device's own name. */

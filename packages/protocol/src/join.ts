@@ -12,6 +12,7 @@
 	  device's POST to `claim` does (so link previews in chat apps can't spend it).
 */
 import * as v from 'valibot';
+import { toHex, utf8 } from './encoding';
 import { LIMITS } from './limits';
 import { NameSchema, VaultPathSchema } from './schemas';
 import { DEVICE_MODES, type DeviceMode } from './types';
@@ -254,10 +255,14 @@ export function vaultFolderName(name: string): string {
 	    The setup program's files
 	──────────────────────────────
 	The Windows setup program can join a vault and download its files before Obsidian first opens. It leaves two
-	device-local files in the vault (`.oxidian/` never syncs) for the plugin's first start.
+	device-local files in the vault (`.oxidian/` never syncs) for the plugin's first start. The phone app's "Install
+	your vault" downloads a vault the same way and leaves the file list too, but joins nothing: the plugin joins by
+	itself later, with the code in the ready vault's `JOIN_FILE`.
 
 	→ KEY: the setup program (Rust, `installer/`) writes both. Its seed writer's golden,
 	  installer/tests/fixtures/setup-seed.jsonl, is parsed by `join.test.ts` here; change both together.
+	→ KEY: the phone app (Kotlin, `app/`) writes the list with a version-2 header. Its code hash must equal
+	  `seedCodeHash`; `SEED_CODE_HASH_GOLDEN` in `join.test.ts` is the vector both sides check.
 */
 
 /**
@@ -270,6 +275,17 @@ export function vaultFolderName(name: string): string {
  *
  * - The first line names the pairing it was made for (`server` the origin, as the pairing stores it). The engine
  *   imports the file only into that device's empty store, then deletes it.
+ * - Version 2 (the phone app's) names the join code instead of the device, since the list is written before the
+ *   plugin claims the code and gets its device id:
+ *
+ *     {"v":2,"server":"https://sync.example.com","vault":"family","code":"<seedCodeHash of the join code>","made":1765584000123}
+ *
+ *   The plugin keeps the same hash of the code it joined with in its new store (`JOINED_CODE_HASH` in sync-client),
+ *   before the engine's first start, and the engine imports the list only when the two are equal. The file lines
+ *   and every other rule are the same as version 1's.
+ *   → GOTCHA: a plugin from before version 2 reads no version-2 list at all, and treats every file the app wrote as
+ *     a stranger at a synced path (see setup-seed.ts in sync-client). Write one only for a vault whose own copy of
+ *     Oxidian reads it.
  * - Each further line is one file setup wrote, appended (and flushed) just before the file was renamed into place:
  *   `version` and `kind` are the snapshot's; for a blob `hash` is the snapshot's content hash and `size` its size;
  *   for a note `hash` is the SHA-256 (lowercase hex) of the bytes written, which is what the plugin's text hash of
@@ -287,16 +303,33 @@ export function vaultFolderName(name: string): string {
  */
 export const SETUP_SEED_FILE = '.oxidian/setup-seed.jsonl';
 
-/** `SETUP_SEED_FILE`'s first line: whose pairing the list was made for. */
-export interface SetupSeedHeader {
-	v: 1;
+/** What every version of `SETUP_SEED_FILE`'s first line holds: the server and vault, and when the list began. */
+interface SetupSeedHeaderBase {
 	/** The server's origin, as the pairing's `device.server` holds it. */
 	server: string;
 	vault: string;
-	deviceId: string;
-	/** When the setup program started the list, in milliseconds. */
+	/** When the list was started, in milliseconds. */
 	made: number;
 }
+
+/** A version-1 header: the Windows setup program's, which claimed the code itself, so it knows the device. */
+export interface SetupSeedHeaderV1 extends SetupSeedHeaderBase {
+	v: 1;
+	deviceId: string;
+}
+
+/**
+ * A version-2 header: the phone app's, which writes the list before the plugin has claimed the code, so it can't
+ * know the device and names the join code instead.
+ */
+export interface SetupSeedHeaderV2 extends SetupSeedHeaderBase {
+	v: 2;
+	/** `seedCodeHash` of the join code in the vault's `JOIN_FILE` (the code itself is a secret until it is used). */
+	code: string;
+}
+
+/** `SETUP_SEED_FILE`'s first line: whose pairing the list was made for (see `SETUP_SEED_FILE`). */
+export type SetupSeedHeader = SetupSeedHeaderV1 | SetupSeedHeaderV2;
 
 /** One file the setup program wrote (see `SETUP_SEED_FILE` for what each field holds). */
 export interface SetupSeedLine {
@@ -307,6 +340,18 @@ export interface SetupSeedLine {
 	hash: string;
 	size: number;
 	mtime: number;
+}
+
+/**
+ * @description The join code as a version-2 `SETUP_SEED_FILE` header names it: SHA-256 over the UTF-8 bytes of the
+ *   code exactly as `JOIN_FILE` holds it (not trimmed, not decoded), in lowercase hex. A hash, so that the list, which
+ *   outlives the join, never holds a usable code.
+ *   → KEY: the phone app computes the same in Kotlin; `SEED_CODE_HASH_GOLDEN` in join.test.ts is the shared vector.
+ * @param code - the join code
+ * @returns 64 lowercase hex digits
+ */
+export async function seedCodeHash(code: string): Promise<string> {
+	return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(code) as Uint8Array<ArrayBuffer>)));
 }
 
 /** `SETUP_SEED_FILE` read: its header and every line that could be read, in order. */
@@ -345,15 +390,26 @@ function seedLine(raw: Record<string, unknown> | null): SetupSeedLine | null {
 }
 
 /**
- * @description Reads `SETUP_SEED_FILE`. Null when its first line isn't a version-1 header (an unknown version is
- *   never guessed at). File lines that can't be read are skipped, the rest kept in order.
+ * @description `SETUP_SEED_FILE`'s header, checked field by field, or null when it isn't a version-1 or version-2
+ *   header (an unknown version is never guessed at).
+ */
+function seedHeader(head: Record<string, unknown> | null): SetupSeedHeader | null {
+	if (!head || !isText(head.server) || !isText(head.vault) || !isCount(head.made)) return null;
+	const { server, vault, made } = head;
+	if (head.v === 1) return isText(head.deviceId) ? { v: 1, server, vault, deviceId: head.deviceId, made } : null;
+	if (head.v === 2) return typeof head.code === 'string' && HEX64.test(head.code) ? { v: 2, server, vault, code: head.code, made } : null;
+	return null;
+}
+
+/**
+ * @description Reads `SETUP_SEED_FILE`. Null when its first line isn't a version-1 or version-2 header (an unknown
+ *   version is never guessed at). File lines that can't be read are skipped, the rest kept in order.
  * @example parseSetupSeed(SETUP_SEED_GOLDEN.text) → SETUP_SEED_GOLDEN.parsed (join.test.ts)
  */
 export function parseSetupSeed(text: string): SetupSeed | null {
 	const rows = text.split('\n').map((l) => l.replace(/\r$/, ''));
-	const head = jsonObject(rows[0] ?? '');
-	if (!head || head.v !== 1 || !isText(head.server) || !isText(head.vault) || !isText(head.deviceId) || !isCount(head.made)) return null;
-	const header: SetupSeedHeader = { v: 1, server: head.server, vault: head.vault, deviceId: head.deviceId, made: head.made };
+	const header = seedHeader(jsonObject(rows[0] ?? ''));
+	if (!header) return null;
 	const lines = rows.slice(1).flatMap((row) => {
 		const line = row.trim() ? seedLine(jsonObject(row)) : null;
 		return line ? [line] : [];

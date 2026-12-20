@@ -12,6 +12,7 @@ import {
 	parseJoinUrl,
 	parseSetupPending,
 	parseSetupSeed,
+	seedCodeHash,
 	vaultFolderName,
 	type SetupSeed
 } from './join';
@@ -184,6 +185,40 @@ export const SETUP_SEED_GOLDEN: { text: string; parsed: SetupSeed } = {
 	}
 };
 
+/**
+ * A join code and its `seedCodeHash`: SHA-256 over the code's UTF-8 bytes, in lowercase hex (checked here against
+ * the textbook vector too, so it can't be a value the function made up).
+ * → KEY: the phone app (Kotlin, `app/`) hashes the code in `JOIN_FILE` the same way for its version-2 list; its test
+ *   checks this very pair. Change both together.
+ */
+export const SEED_CODE_HASH_GOLDEN = {
+	code: 'AbCd1234-_efGH',
+	hash: '76a0646fe066eae43ff982230d79b9b6ea6348069ce639572de98a9ca6b553f5'
+};
+
+/** The phone app's list: a version-2 header naming `SEED_CODE_HASH_GOLDEN`'s code, then lines as in version 1. */
+export const SETUP_SEED_V2_GOLDEN: { text: string; parsed: SetupSeed } = {
+	text:
+		`{"v":2,"server":"https://sync.example.com","vault":"family","code":"${SEED_CODE_HASH_GOLDEN.hash}","made":1765584000123}\n` +
+		`{"fileId":"f_note-1","path":"Notes/Ł ü 😀.md","kind":"note","version":3,"hash":"${HASH_A}","size":12,"mtime":1765584000000}\n`,
+	parsed: {
+		header: { v: 2, server: 'https://sync.example.com', vault: 'family', code: SEED_CODE_HASH_GOLDEN.hash, made: 1765584000123 },
+		lines: [{ fileId: 'f_note-1', path: 'Notes/Ł ü 😀.md', kind: 'note', version: 3, hash: HASH_A, size: 12, mtime: 1765584000000 }]
+	}
+};
+
+describe("the join code's hash in a version-2 list", () => {
+	test('is SHA-256 of the UTF-8 code, in lowercase hex: the vector the phone app checks', async () => {
+		expect(await seedCodeHash(SEED_CODE_HASH_GOLDEN.code)).toBe(SEED_CODE_HASH_GOLDEN.hash);
+		expect(await seedCodeHash('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+	});
+
+	test('takes the code exactly as written: no trimming, letter case kept', async () => {
+		expect(await seedCodeHash(` ${SEED_CODE_HASH_GOLDEN.code}`)).not.toBe(SEED_CODE_HASH_GOLDEN.hash);
+		expect(await seedCodeHash(SEED_CODE_HASH_GOLDEN.code.toLowerCase())).not.toBe(SEED_CODE_HASH_GOLDEN.hash);
+	});
+});
+
 describe('the setup program\'s file list', () => {
 	const head = SETUP_SEED_GOLDEN.text.split('\n')[0];
 	const line = (fields: Record<string, unknown>) =>
@@ -211,13 +246,42 @@ describe('the setup program\'s file list', () => {
 		expect(parseSetupSeed(SETUP_SEED_GOLDEN.text.replaceAll('\n', '\r\n\r\n'))).toEqual(SETUP_SEED_GOLDEN.parsed);
 	});
 
-	test('without a version-1 header nothing is read', () => {
+	test('without a version-1 or version-2 header nothing is read', () => {
 		expect(parseSetupSeed('')).toBeNull();
 		expect(parseSetupSeed(line({}))).toBeNull();
-		for (const bad of [{ v: 2 }, { v: '1' }, { server: '' }, { vault: 7 }, { deviceId: null }, { made: -1 }, { made: 1.5 }]) {
+		// A version-1 header with a version-2 number has no code, so it is refused, not read as either.
+		for (const bad of [{ v: 2 }, { v: 3 }, { v: 0 }, { v: '1' }, { server: '' }, { vault: 7 }, { deviceId: null }, { made: -1 }, { made: 1.5 }]) {
 			const header = JSON.stringify({ ...JSON.parse(head), ...bad });
 			expect(parseSetupSeed(`${header}\n${line({})}\n`)).toBeNull();
 		}
+	});
+
+	test("the phone app's version-2 list reads exactly, and its form is JSON.stringify per line too", () => {
+		expect(parseSetupSeed(SETUP_SEED_V2_GOLDEN.text)).toEqual(SETUP_SEED_V2_GOLDEN.parsed);
+		const { header, lines } = SETUP_SEED_V2_GOLDEN.parsed;
+		expect([header, ...lines].map((o) => JSON.stringify(o) + '\n').join('')).toBe(SETUP_SEED_V2_GOLDEN.text);
+		// Its header names the code by `seedCodeHash`, never the device.
+		expect(header).not.toHaveProperty('deviceId');
+	});
+
+	test('a version-2 header without a usable code hash, or with an unknown version, is refused', async () => {
+		const v2 = JSON.parse(SETUP_SEED_V2_GOLDEN.text.split('\n')[0]) as Record<string, unknown>;
+		const refused = [
+			{ code: undefined },
+			{ code: '' },
+			{ code: SEED_CODE_HASH_GOLDEN.code },
+			{ code: SEED_CODE_HASH_GOLDEN.hash.toUpperCase() },
+			{ code: SEED_CODE_HASH_GOLDEN.hash.slice(1) },
+			{ code: `${SEED_CODE_HASH_GOLDEN.hash}0` },
+			{ code: 7 },
+			// A device id is version 1's: it doesn't stand in for the code.
+			{ code: undefined, deviceId: 'dQw4w9WgXcQ_device' },
+			{ v: 3 },
+			{ v: '2' },
+			{ server: '' },
+			{ made: 1.5 }
+		];
+		for (const bad of refused) expect(parseSetupSeed(`${JSON.stringify({ ...v2, ...bad })}\n${line({})}\n`)).toBeNull();
 	});
 
 	test('a line that can\'t be used is skipped, never the whole list', () => {

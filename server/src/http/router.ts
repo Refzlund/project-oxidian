@@ -37,6 +37,7 @@ import {
 	NoteTextsRequest,
 	ReminderStatusRequest,
 	SessionRequest,
+	StepUpKeyRequest,
 	SetupRequest,
 	sessionChallenge,
 	statusFor,
@@ -51,6 +52,7 @@ import { classifyPath } from '@oxidian/paths';
 import type { CommitOp } from '@oxidian/protocol';
 import type { RpcMethod, RpcReply } from '../core/rpc';
 import { issueToken, verifyToken } from './tokens';
+import { stepUpPassed, stepUpPublicKey } from './step-up';
 import { setupPage, timingSafeEqual, type ServerSetup } from './claim';
 import { SERVER_VERSION } from '../version';
 import { attachment, deviceFamily, joinPage, readyVault } from './join';
@@ -226,9 +228,15 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'POST' && rest === 'invites') {
 		const req = await body<InviteRequest>(InviteRequest);
-		// `req.folders`, from Obsidian before 0.1.36, is ignored: a phone's key reads what its person may. Passed on all
-		// the same, so a Durable Object from before then, still answering mid-deploy, gets the folders it needs.
-		return json({ code: await call('invite', p, req.kind, req.admin, req.folders, req.personId, req.vaultName) });
+		// A phone's invite needs its step-up (step-up.ts): its signature is checked here against the phone's registered
+		// key, and the vault is given its `at` once it passed (the vault takes each `at` once, newer than the last).
+		// Without one, `false`, which the vault takes from a full device and refuses from a phone.
+		const passed = !!req.stepUp && (await stepUpPassed((await call('stepUpKey', p)) as string | null, vaultId, p.device, req.kind, req.stepUp, Date.now()));
+		const stepUp = passed ? req.stepUp!.at : false;
+		// `req.folders`, from Obsidian before 0.1.36, is ignored from a full device: a phone's key reads what its person
+		// may. Passed on all the same, so a Durable Object from before then, still answering mid-deploy, gets the folders
+		// it needs; from a phone, the vault checks them against its own.
+		return json({ code: await call('invite', p, req.kind, req.admin, req.folders, req.personId, req.vaultName, stepUp) });
 	}
 	if (method === 'GET' && rest === 'invites') return json({ invites: await call('openInvites', p) });
 	if (method === 'POST' && rest === 'invites/cancel') {
@@ -405,6 +413,33 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json({ ok: true });
 	}
 	if (method === 'GET' && rest === 'reminder-status') return json(await call('reminderStatus', p));
+	// ── Installing a vault from the phone ──
+	// The phone's step-up key, once (step-up.ts); the same key again is answered as done.
+	if (method === 'POST' && rest === 'device/step-up-key') {
+		const req = await body<StepUpKeyRequest>(StepUpKeyRequest);
+		const publicKey = await stepUpPublicKey(req.publicKey);
+		if (!publicKey) return fail('bad-request');
+		await call('setStepUpKey', p, publicKey);
+		return json({ ok: true });
+	}
+	// What the ordinary snapshot, note texts and chunk routes answer, for a phone holding an unused device code of its
+	// own person's: it downloads the vault the code is for before that vault's Obsidian joins (phone-links.ts).
+	const presync = /^presync\/([A-Za-z0-9_-]{1,64})\/(snapshot|notes\/texts|chunks\/([0-9a-f]{64}))$/.exec(rest);
+	if (presync) {
+		const [, code, what, hash] = presync;
+		if (method === 'GET' && what === 'snapshot') return json(await call('presyncSnapshot', p, code));
+		if (method === 'POST' && what === 'notes/texts') {
+			const req = await body<NoteTextsRequest>(NoteTextsRequest);
+			return json(await call('presyncNoteTexts', p, code, req.ids));
+		}
+		if (method === 'GET' && hash) {
+			if (!(await call('presyncCanReadChunk', p, code, hash))) return fail('not-found');
+			const data = await platform.blobs.get(`${vaultId}/${hash}`);
+			if (!data) return fail('not-found');
+			return new Response(data as BodyInit, { headers: { 'content-type': 'application/octet-stream' } });
+		}
+		return fail('bad-request');
+	}
 	if (method === 'POST' && rest === 'rules') {
 		const req = await body<{ rules: unknown[] }>(RulesRequest);
 		await call('setRules', p, req.rules);

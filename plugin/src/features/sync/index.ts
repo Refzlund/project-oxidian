@@ -2,6 +2,7 @@ import { Notice, Platform, TFile, TFolder, type TAbstractFile } from 'obsidian'
 import {
 	claimInvite,
 	generateKeys,
+	JOINED_CODE_HASH,
 	keysFrom,
 	NoteMerges,
 	setupVault,
@@ -452,10 +453,10 @@ export class SyncController {
 					const device = await claimInvite(fetch, inv.server, inv.vault, { code: inv.code, personName: person, deviceName: name }, keysFrom(keys))
 					return { device, keys }
 				},
-				paired: (state) => {
+				paired: (state, joinedCodeHash) => {
 					this.pendingInvite = ''
 					this.pendingNames = {}
-					return this.paired(state)
+					return this.paired(state, joinedCodeHash)
 				}
 			},
 			invite,
@@ -815,10 +816,31 @@ export class SyncController {
 		return Platform.isMacOS ? 'Mac' : 'Computer'
 	}
 
-	private async paired(state: DeviceState): Promise<void> {
+	/**
+	 * Saves a new pairing and starts syncing with it.
+	 * @param joinedCodeHash - `seedCodeHash` of the join code the pairing was just claimed with (none for a vault set
+	 *   up here): kept in the pairing's own new database before the engine's first start, so the engine imports a
+	 *   file list the phone app wrote for that code (sync-client `JOINED_CODE_HASH`). Nothing else of the code is kept.
+	 * @throws what saving the pairing, writing that database or starting throws
+	 */
+	private async paired(state: DeviceState, joinedCodeHash?: string): Promise<void> {
 		this.pairedHere = true
-		saveDevice(this.plugin.app, newPairing(state))
+		const pairing = newPairing(state)
+		saveDevice(this.plugin.app, pairing)
+		// After the pairing is saved: a hash in a database no pairing names would be read by nothing. The database is
+		// new (named by the device the claim just made), so no earlier join's hash can be in it.
+		if (joinedCodeHash) await this.keepJoinedCode(storeOf(pairing), joinedCodeHash)
 		await this.start()
+	}
+
+	/** Writes the join code's hash into the engine's database `name`, closing it again before `start` opens it. */
+	private async keepJoinedCode(name: string, joinedCodeHash: string): Promise<void> {
+		const store = this.databases.open(name)
+		try {
+			await store.set(JOINED_CODE_HASH, joinedCodeHash)
+		} finally {
+			await store.close()
+		}
 	}
 
 	private setState(state: SyncState): void {

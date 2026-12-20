@@ -19,6 +19,7 @@ import com.uidini.oxidian.companion.vault.VaultInstaller
 import com.uidini.oxidian.companion.vault.VaultReader
 import com.uidini.oxidian.companion.vault.VaultUnreadable
 import com.uidini.oxidian.companion.vault.folderLocation
+import com.uidini.oxidian.companion.vault.install.InstallFlow
 import com.uidini.oxidian.companion.widgets.DailyNote
 import com.uidini.oxidian.companion.widgets.Widgets
 import com.uidini.oxidian.companion.work.Background
@@ -115,6 +116,18 @@ object Core {
     fun unlisten(listener: (String, JSONObject) -> Unit) {
         listeners.remove(listener)
     }
+
+    /** @description Tells the webview where "Install your vault" is (contract event `install`, vault/install/InstallFlow.kt). */
+    fun installChanged(state: JSONObject) = emit("install", state)
+
+    /** @description Seals a small secret with the Keystore key (`KeyVault.seal`): the install keeps its join code so. */
+    fun seal(secret: ByteArray): JSONObject = keys.seal(secret)
+
+    /**
+     * @description Opens what `seal` made.
+     * @throws GeneralSecurityException when it can't be decrypted (a restored backup on another phone)
+     */
+    fun unseal(sealed: JSONObject): ByteArray = keys.open(sealed)
 
     /** @description Tells the webview how far the update's download has got (contract event `updateProgress`). */
     fun updateProgress(received: Long, total: Long) = emit("updateProgress", JSONObject().put("received", received).put("total", total))
@@ -368,6 +381,8 @@ object Core {
         // The pairing stands even if this first fetch fails; the status says why, and the next refresh retries.
         refreshNow()
         Push.register(appContext)
+        // The step-up key, before anything could register another for this device (StepUpKey.kt).
+        StepUpKey.registerQuietly()
         return status()
     }
 
@@ -406,6 +421,10 @@ object Core {
             }
         }
         session = null
+        // The step-up key was this pairing's: a new pairing registers a fresh one (and a dead one must go).
+        StepUpKey.forget()
+        // An install going on was for this pairing: its job stops (InstallFlow.kt).
+        InstallFlow.forget(appContext)
         ReminderPlanner.cancelAll(appContext)
         // The linked vault folder was trusted for this pairing: its permission goes back (`afterForget` drops it).
         vaultSetup().linked?.let { PhoneVault.release(appContext, it.tree) }
@@ -587,20 +606,31 @@ object Core {
                 throw CompanionException("invite-used", "The code for the vault no longer works: it was used, it expired, or it was cancelled. Ask ${pending.by.ifEmpty { "whoever invited you" }} for a new join link.", e)
             }
             val written = VaultInstaller.install(appContext, tree, link)
-            updateVault { it.installedAt(InstalledVault(written.folder, written.location, written.path, pending.server, pending.vault, System.currentTimeMillis())) }
-            // Its texts are read from it once Oxidian there has joined and says so (VaultLink.kt): nothing changes before.
-            // A folder already linked and in use stays: the new one may never join.
-            val inUse = PhoneVault.state(appContext, fresh = true) == LinkState.LINKED
-            if (!inUse && PhoneVault.keep(appContext, tree)) linkFolder(LinkedVault(tree.toString(), written.folderId, written.folder, written.location, System.currentTimeMillis()))
-            sync.withLock {
-                val paired = pairing()?.takeIf { serverOrigin(it.server) == pending.server && it.vaultId == pending.vault }
-                if (paired != null) store.writeJson(Store.PAIRING, paired.copy(vaultName = written.folder).toStored())
-            }
-            statusChanged()
+            recordInstalledVault(tree, written, pending.server, pending.vault)
             vaultJson()
         } finally {
             installing.set(false)
         }
+    }
+
+    /**
+     * @description Records a vault written into a picked folder (`installVault`, and the install job in
+     * vault/install/InstallRun.kt): where it is (the kept code goes), the folder linked for note texts, and the
+     * pairing's vault name as the folder's, since that is the vault's name in Obsidian on this phone.
+     * @param server - the server origin the vault joins
+     * @param vault - the vault's id there
+     */
+    suspend fun recordInstalledVault(tree: Uri, written: VaultInstaller.Written, server: String, vault: String) {
+        updateVault { it.installedAt(InstalledVault(written.folder, written.location, written.path, server, vault, System.currentTimeMillis())) }
+        // Its texts are read from it once Oxidian there has joined and says so (VaultLink.kt): nothing changes before.
+        // A folder already linked and in use stays: the new one may never join.
+        val inUse = PhoneVault.state(appContext, fresh = true) == LinkState.LINKED
+        if (!inUse && PhoneVault.keep(appContext, tree)) linkFolder(LinkedVault(tree.toString(), written.folderId, written.folder, written.location, System.currentTimeMillis()))
+        sync.withLock {
+            val paired = pairing()?.takeIf { serverOrigin(it.server) == server && it.vaultId == vault }
+            if (paired != null) store.writeJson(Store.PAIRING, paired.copy(vaultName = written.folder).toStored())
+        }
+        statusChanged()
     }
 
     /**
@@ -845,6 +875,12 @@ object Core {
         session = Session(token, answer.long("expires") ?: (at + 9 * 60_000), pairing.deviceId)
         return token
     }
+
+    /**
+     * @description `authed` for calls outside the core (the install's presync routes, vault/install/PresyncApi.kt).
+     * Blocking: the caller runs it on Dispatchers.IO.
+     */
+    fun <T> signedIn(block: (Api, String) -> T): T = authed(block)
 
     /**
      * @description Runs a signed-in call; when the token was refused (expired early, server restarted),

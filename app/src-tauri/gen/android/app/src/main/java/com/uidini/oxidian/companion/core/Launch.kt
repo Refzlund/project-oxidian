@@ -45,6 +45,9 @@ object Launches {
     /** @description Open a note in the app's reader. */
     fun note(fileId: String): JSONObject = JSONObject().put("to", "note").put("fileId", fileId)
 
+    /** @description Open "Install your vault" where it is (its notifications: Obsidian installed, the vault installed). */
+    fun install(): JSONObject = JSONObject().put("to", "install")
+
     /** @description Open the join screen on a join link, rebuilt from its checked fields. */
     fun join(link: JoinLink): JSONObject = JSONObject().put("to", "join").put("link", appJoinLink(link))
 }
@@ -87,6 +90,7 @@ fun parseLaunch(text: String?): JSONObject? {
         "pick-note" -> (json.opt("widgetId") as? Number)?.toInt()?.takeIf { it > 0 }?.let(Launches::pickNote)
         "widget-settings" -> (json.opt("widgetId") as? Number)?.toInt()?.takeIf { it > 0 }?.let(Launches::widgetSettings)
         "note" -> json.str("fileId")?.takeIf(ID::matches)?.let(Launches::note)
+        "install" -> Launches.install()
         else -> null
     }
 }

@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
-import android.provider.DocumentsContract.Document
 import android.util.Log
 import com.uidini.oxidian.companion.core.CompanionException
 import com.uidini.oxidian.companion.core.JoinLink
@@ -81,8 +80,11 @@ object VaultInstaller {
         }
     }
 
-    /** @description Streams the ready vault into a file, refusing one bigger than a ready vault can be. */
-    private fun download(url: String, file: File) {
+    /**
+     * @description Streams the ready vault into a file, refusing one bigger than a ready vault can be.
+     * @throws CompanionException `vault-missing` (404), `server-error`, `vault-corrupt` (too large) or `offline`
+     */
+    internal fun download(url: String, file: File) {
         val connection = try {
             URL(url).openConnection() as HttpURLConnection
         } catch (e: IOException) {
@@ -136,7 +138,7 @@ object VaultInstaller {
         } catch (e: VaultZipException) {
             throw CompanionException("vault-corrupt", e.message ?: "The vault’s download is damaged.", e)
         }
-        val docs = Tree(resolver, tree)
+        val docs = DocumentTree(resolver, tree)
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val base = vaultFolderName(plan.folder)
         // Every listing (the picked folder's, and a same-named folder's to see whether it's empty) may be refused.
@@ -209,54 +211,5 @@ object VaultInstaller {
             location = vaultLocation(tree.authority, rootId, folder),
             path = primaryStoragePath(tree.authority, rootId)?.let { "$it/$folder" },
         )
-    }
-
-    /** The picked folder's documents, through DocumentsContract (no extra library). */
-    private class Tree(private val resolver: ContentResolver, private val tree: Uri) {
-        /** One document in a folder. */
-        data class Child(
-            /** Its document id, for building its address in the tree. */
-            val id: String,
-            /** Its name as the storage shows it. */
-            val name: String,
-            val isFolder: Boolean,
-        )
-
-        /** @description A document's address within the picked tree. */
-        private fun uri(id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-
-        /** @description The documents directly in a folder. */
-        fun children(id: String): List<Child> {
-            val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
-            val cursor = resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null) ?: return emptyList()
-            return cursor.use {
-                buildList {
-                    while (it.moveToNext()) add(Child(it.getString(0), it.getString(1).orEmpty(), it.getString(2) == Document.MIME_TYPE_DIR))
-                }
-            }
-        }
-
-        /** @description Makes a folder; returns its document id. */
-        fun createFolder(parentId: String, name: String): String =
-            DocumentsContract.getDocumentId(create(parentId, Document.MIME_TYPE_DIR, name))
-
-        /**
-         * @description Makes an empty file; returns its address.
-         * → GOTCHA: `application/octet-stream`, because Android's storage provider keeps such a file's name as it
-         *   is; with another type it may add that type's extension (`main.js.txt`).
-         */
-        fun createFile(parentId: String, name: String): Uri = create(parentId, "application/octet-stream", name)
-
-        private fun create(parentId: String, mime: String, name: String): Uri =
-            DocumentsContract.createDocument(resolver, uri(parentId), mime, name) ?: throw IOException("The storage didn't make $name.")
-
-        /** @description A document's name as stored, or null when it can't be read. */
-        fun displayName(id: String): String? =
-            resolver.query(uri(id), arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-
-        /** @description Deletes a document (a folder with everything in it). */
-        fun delete(id: String) {
-            DocumentsContract.deleteDocument(resolver, uri(id))
-        }
     }
 }

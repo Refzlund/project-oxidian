@@ -177,6 +177,8 @@ dependencies {
     // `await()` on Firebase's Tasks.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     implementation("androidx.work:work-runtime-ktx:2.11.2")
+    // "Confirm it's you" before installing the vault or making a join link (core/IdentityCheck.kt).
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.glance:glance-appwidget:1.2.0")
     implementation("androidx.glance:glance-material3:1.2.0")
     implementation("com.google.firebase:firebase-messaging:25.1.3")

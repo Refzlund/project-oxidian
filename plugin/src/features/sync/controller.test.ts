@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { localStoreName, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
-import { PAIRED_FILE } from '@oxidian/protocol'
+import { JOINED_CODE_HASH, localStoreName, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
+import { PAIRED_FILE, seedCodeHash } from '@oxidian/protocol'
 import { loadDevice, type DeviceState } from './device-store'
+import { inviteLink } from './invite'
 import { MarkdownView } from 'obsidian'
 import { EditorState } from '@codemirror/state'
 
@@ -161,6 +162,51 @@ describe("the controller and the engine's database", () => {
 		expect(await store.keys('tree:')).toEqual([])
 		expect(await store.get('store-folder')).toBe('ThisFolder12345')
 		expect(await store.get('device-modes')).toEqual([{ path: 'Archive', mode: 'skip' }])
+	})
+})
+
+describe('joining with a code', () => {
+	test("keeps the code's hash in the pairing's new database before the engine first reads it, and nothing else of the code", async () => {
+		// What the database held when the engine first read it (`claimStore`, the first step of every start).
+		const atFirstRead: string[][] = []
+		class Watched extends StopAt {
+			override async get<T>(key: string): Promise<T | undefined> {
+				if (key === 'store-device' && !atFirstRead.length) atFirstRead.push(await this.keys(''))
+				return super.get<T>(key)
+			}
+		}
+		const db = Object.assign(new Watched(), { close: async () => {} })
+		const { sync, env, opened } = controller(() => db)
+		const code = 'AbCd1234-_efGH'
+		const claims: string[] = []
+		const realFetch = globalThis.fetch
+		// The server's answer to the claim; the engine's own start never reaches the network (`StopAt`).
+		globalThis.fetch = (async (url: string | URL | Request) => {
+			claims.push(String(url))
+			return new Response(JSON.stringify({ personId: device.personId, deviceId: device.deviceId }), { headers: { 'content-type': 'application/json' } })
+		}) as typeof fetch
+		try {
+			// The join form's and a join link's way in; the join file's goes through the same `join` (`joinFilePorts`).
+			const failed = await quietly(() => sync.join(inviteLink(device.server, device.vault, code), 'PC'))
+			expect((failed as Error).message).toBe('stop here')
+		} finally {
+			globalThis.fetch = realFetch
+		}
+		expect(claims).toEqual([`${device.server}/api/vaults/${device.vault}/claim`])
+		expect(atFirstRead).toEqual([[JOINED_CODE_HASH]])
+		expect(await db.get(JOINED_CODE_HASH)).toBe(await seedCodeHash(code))
+		// Written into the pairing's own database, which `start` then opened.
+		expect(opened).toEqual([localStoreName(device), localStoreName(device)])
+		// The code itself is kept nowhere: not in the database, not with the pairing.
+		for (const key of await db.keys('')) expect(JSON.stringify(await db.get(key))).not.toContain(code)
+		expect(JSON.stringify([...env.local.values()])).not.toContain(code)
+	})
+
+	test('a vault set up here (no join code) keeps no hash', async () => {
+		const db = Object.assign(new StopAt(), { close: async () => {} })
+		const { sync } = controller(() => db)
+		await quietly(() => (sync as unknown as { paired(s: DeviceState): Promise<void> }).paired({ device, keys, deviceName: 'PC' }))
+		expect(await db.get(JOINED_CODE_HASH)).toBeUndefined()
 	})
 })
 

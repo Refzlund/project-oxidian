@@ -59,8 +59,24 @@ export const InviteRequest = v.object({
 	/** 'device' and 'widget': whose device it adds. Absent means the caller; someone else needs an admin. */
 	personId: v.optional(id),
 	/** The vault's folder name on the inviting device, offered as the folder name on the new one. */
-	vaultName: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(120)))
+	vaultName: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(120))),
+	/**
+	 * Required from a phone (a widget key), ignored from a full device: proof that its person just passed the
+	 * phone's identity check. `signature` is ECDSA P-256 with SHA-256, by the step-up key the phone registered
+	 * (`StepUpKeyRequest`), over `oxidian/step-up/v1/<vault>/<device>/<kind>/<at>` as UTF-8, as raw r||s (64 bytes,
+	 * IEEE P1363, not DER) in base64url without padding. `at`: ms since the epoch, within 2 minutes of the server's
+	 * clock, and later than the `at` of the phone's last accepted step-up, so each works once.
+	 */
+	stepUp: v.optional(v.object({ at: count, signature: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,128}$/)) }))
 });
+
+/**
+ * A phone's (widget key's) step-up key, once: its EC P-256 public key as SPKI DER (91 bytes, the point
+ * uncompressed) in base64url without padding. A different key once one is registered is refused (`conflict`); the
+ * same key again is answered as done.
+ */
+export const StepUpKeyRequest = v.object({ publicKey: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,256}$/)) });
+export type StepUpKeyRequest = v.InferOutput<typeof StepUpKeyRequest>;
 
 /** Cancels an unused invite: its maker, or an admin. */
 export const CancelInviteRequest = v.object({ code: v.pipe(v.string(), v.minLength(1), v.maxLength(64)) });

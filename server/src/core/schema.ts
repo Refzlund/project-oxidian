@@ -10,7 +10,7 @@ import type { Sql } from './sql';
  * rules: each owner's sharing rules, in order. A rule with a scope came from a removed person and covers only the
  * files handed over from them (files.handed_from, a JSON list: a removed admin's files may have come from others). embeds: what each note embeds, as written (lower case).
  */
-const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
+const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	`
 	CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 	CREATE TABLE people (
@@ -269,6 +269,22 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	(sql) => {
 		addColumn(sql, 'files', 'hold_ms', 'INTEGER');
 		addColumn(sql, 'people', 'note_hold', 'INTEGER');
+	},
+	// 27 and 28 belong to the "Folder sharing and privacy" work on another branch, not merged here yet. These two
+	// places keep 29 its number: `migrate` skips an `undefined` without recording it, so theirs still run once they
+	// land, also on a database that ran 29 first.
+	// → GOTCHA: when that branch merges, its two migrations REPLACE these two `undefined`s; don't add them before
+	//   them, or this one becomes 31 (harmless, as `addColumn` runs again as a no-op, but the numbers would lie).
+	undefined,
+	undefined,
+	// 29 (install your vault): a phone's step-up key (`step_up_key`, SPKI base64url, see http/step-up.ts), set once,
+	// which every join link the phone makes must be signed with, and the `at` of the last step-up it accepted
+	// (`step_up_at`, ms): each later one must be newer, so none is accepted twice. `notices.link`: for a 'phone-link'
+	// notice, the kind of link the phone made ('device' or 'person'). A 'step-up-key' notice needs no column.
+	(sql) => {
+		addColumn(sql, 'devices', 'step_up_key', 'TEXT');
+		addColumn(sql, 'devices', 'step_up_at', 'INTEGER');
+		addColumn(sql, 'notices', 'link', 'TEXT');
 	}
 ];
 
@@ -281,7 +297,8 @@ export function migrate(sql: Sql): void {
 	sql.run('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');
 	const done = new Set(sql.all<{ n: number }>('SELECT n FROM _migrations').map((r) => r.n));
 	MIGRATIONS.forEach((script, n) => {
-		if (done.has(n)) return;
+		// `undefined`: a number held for a migration on another branch (see 27 and 28), neither run nor recorded.
+		if (script === undefined || done.has(n)) return;
 		sql.tx(() => {
 			if (typeof script === 'function') script(sql);
 			else for (const statement of script.split(';').map((s) => s.trim()).filter(Boolean)) sql.run(statement);

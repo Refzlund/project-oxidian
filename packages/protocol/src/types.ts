@@ -212,16 +212,25 @@ export interface FileBuilds {
 
 /**
  * Something a person's devices are told about: a device joined as them with their recovery link
- * ('recovery-used'), or with a join link someone else made for them ('device-joined').
+ * ('recovery-used'), or with a join link someone else made for them ('device-joined'); or one of their phones (a
+ * widget key) made a join link that adds a full device or a person ('phone-link'), or set up its link confirmation
+ * (registered its step-up key) more than 10 minutes after it was paired ('step-up-key'), which someone holding the
+ * phone's leaked key could do first. `deviceId` and `deviceName` are the device that joined, or for 'phone-link'
+ * and 'step-up-key' the phone.
+ * → GOTCHA: only plugins from 0.6.2 show 'phone-link' and 'step-up-key' as themselves; up to 0.6.1 every kind but
+ *   'device-joined' reads as a recovery link used. So the server sends those two only to devices that reported 0.6.2
+ *   or later, and holds them back from older ones (server/src/core/people.ts `showsPhoneNotices`).
  */
 export interface PersonNotice {
 	id: number;
-	kind: 'recovery-used' | 'device-joined';
+	kind: 'recovery-used' | 'device-joined' | 'phone-link' | 'step-up-key';
 	deviceId: DeviceId;
 	deviceName: string;
 	at: number;
 	/** 'device-joined': the name of the person who made the link. */
 	by?: string;
+	/** 'phone-link' only: the kind of link the phone made (a device of the person's own, or a new person). */
+	link?: 'device' | 'person';
 }
 
 /**

@@ -19,6 +19,28 @@ test("a recovery link's notice points at the People list to shut the device out"
 	)
 })
 
+test("a phone's join link names the phone and what the link adds, and how to unpair it", () => {
+	expect(personNoticeText({ id: 5, kind: 'phone-link', deviceId: 'd', deviceName: 'Pixel', at: 0, link: 'device' }, when)).toBe(
+		`Sync: your phone "Pixel" made a join link for setting up another device (yesterday). If this wasn't you, unpair that phone in Settings → Oxidian → Sync → People.`
+	)
+	expect(personNoticeText({ id: 6, kind: 'phone-link', deviceId: 'd', deviceName: 'Pixel', at: 0, link: 'person' }, when)).toBe(
+		`Sync: your phone "Pixel" made an invite link for a new person (yesterday). If this wasn't you, unpair that phone in Settings → Oxidian → Sync → People.`
+	)
+	expect(personNoticeText({ id: 7, kind: 'phone-link', deviceId: 'd', deviceName: 'Pixel', at: 0 }, when)).toContain('"Pixel" made a join link (yesterday)')
+})
+
+test('a phone that set up link confirmation late is named, with how to unpair it', () => {
+	expect(personNoticeText({ id: 10, kind: 'step-up-key', deviceId: 'd', deviceName: 'Pixel', at: 0 }, when)).toBe(
+		`Sync: your phone "Pixel" set up link confirmation (yesterday). If this wasn't you, unpair that phone in Settings → Oxidian → Sync → People.`
+	)
+})
+
+test("a kind this release doesn't know reads neutrally, never as another kind's (a recovery link's, say)", () => {
+	const text = personNoticeText({ id: 8, kind: 'something-new' as never, deviceId: 'd', deviceName: 'Pixel', at: 0 }, when)
+	expect(text).toBe('Sync: there is news about your device "Pixel" (yesterday). See Settings → Oxidian → Sync → People.')
+	for (const kind of ['recovery-used', 'device-joined', 'phone-link', 'step-up-key'] as const) expect(personNoticeText({ id: 9, kind, deviceId: 'd', deviceName: 'Pixel', at: 0 }, when)).not.toBe(text)
+})
+
 test('starting over says nothing was deleted, and why, in plain words', () => {
 	expect(startedOverText({ reason: 'other-folder', files: 9, kept: 1 })).toBe(
 		"Sync: this folder isn't the one this device last synced. Nothing was deleted; the vault's files come down to this device again."

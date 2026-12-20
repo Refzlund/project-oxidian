@@ -1,0 +1,138 @@
+/*
+	──────────────────────────────
+	   Install your vault: the screen's state
+	──────────────────────────────
+	The native install state (Kotlin vault/install/InstallFlow.kt) for the screens, kept current by `install` events,
+	and the actions the screens take: pick the folder, confirm it's you, start, get Obsidian, open it.
+
+	→ KEY: the install runs natively, also while the app is closed: this module only shows it and asks for things.
+	→ KEY: Obsidian may be installed while the app is in the background, so the state is asked for again whenever the
+	  app comes back to the front (the "check on resume"), besides the native PACKAGE_ADDED watch.
+	→ The identity check is native (`confirmIdentity`); `installStart` refuses unless one passed just before, so this
+	  module can't start an install without it.
+*/
+
+import { call, failureText, listen } from '../../native'
+import type { InstallState } from '../../native/contract'
+import { confirmIdentity } from '../identity'
+
+/** What the screen shows instead of starting, after "Confirm it's you". */
+export type IdentityBlock = 'no-lock' | null
+
+/** The install as the screens see it. */
+class InstallScreen {
+	/** The native state; null until the first answer. */
+	state = $state.raw<InstallState | null>(null)
+	/** The last failure, in the native side's words; null when fine. */
+	error = $state<string | null>(null)
+	/** The phone has no screen lock: installing waits until it has one. */
+	block = $state<IdentityBlock>(null)
+	/** An action is running (a button waits). */
+	busy = $state(false)
+
+	/**
+	 * @description Starts following the native state: the first answer, the `install` events, and a fresh answer
+	 * whenever the app comes back to the front.
+	 * @returns a function that stops following
+	 */
+	follow(): () => void {
+		let stopEvents: (() => void) | null = null
+		let stopped = false
+		void listen('install', (next) => (this.state = next)).then((stop) => {
+			if (stopped) stop()
+			else stopEvents = stop
+		})
+		const shown = () => {
+			if (document.visibilityState === 'visible') void this.reload()
+		}
+		document.addEventListener('visibilitychange', shown)
+		void this.reload()
+		return () => {
+			stopped = true
+			stopEvents?.()
+			document.removeEventListener('visibilitychange', shown)
+		}
+	}
+
+	/** @description Asks for the state afresh. */
+	async reload() {
+		try {
+			this.state = await call('installState', {})
+		} catch (e) {
+			// REPORT: said on screen; the next event or return to the front asks again.
+			console.error('[oxidian-companion] reading the install state failed', e)
+			this.error = failureText(e)
+		}
+	}
+
+	/** @description Runs one action, showing its failure on screen. @returns whether it went through */
+	private async act(what: string, action: () => Promise<void>): Promise<boolean> {
+		this.busy = true
+		this.error = null
+		try {
+			await action()
+			return true
+		} catch (e) {
+			// REPORT: said on screen in the native side's words.
+			console.error(`[oxidian-companion] ${what} failed`, e)
+			this.error = failureText(e)
+			return false
+		} finally {
+			this.busy = false
+		}
+	}
+
+	/** @description Opens the folder picker (on Documents); resolves with the folder picked, or as it was. */
+	pickFolder(): Promise<boolean> {
+		return this.act('picking the vault folder', async () => {
+			this.state = await call('installPickFolder', {})
+		})
+	}
+
+	/**
+	 * @description "Confirm it's you", then starts the install. Without a screen lock it doesn't start, and the screen
+	 * offers the lock settings instead.
+	 * @param mobileData - don't wait for Wi-Fi
+	 */
+	install(mobileData: boolean): Promise<boolean> {
+		return this.act('starting the install', async () => {
+			this.block = null
+			const next = await confirmIdentity('Install your vault', 'device')
+			if (next === 'no-lock') this.block = 'no-lock'
+			if (next !== 'go') return
+			this.state = await call('installStart', { mobileData })
+		})
+	}
+
+	/** @description "Cancel install": the job stops, and the screen goes back to the confirm step with the folder kept. */
+	cancel(): Promise<boolean> {
+		return this.act('cancelling the install', async () => {
+			this.state = await call('installCancel', {})
+		})
+	}
+
+	/** @description Opens Android's screen to set a screen lock; the block lifts when the phone has one on return. */
+	setLock(): Promise<boolean> {
+		return this.act('opening the screen-lock settings', async () => {
+			const { locked } = await call('openLockSettings', {})
+			if (locked) this.block = null
+			await this.reload()
+		})
+	}
+
+	/** @description Opens Obsidian on Google Play. */
+	getObsidian(): Promise<boolean> {
+		return this.act('opening Google Play', () => call('installGetObsidian', {}).then(() => undefined))
+	}
+
+	/** @description Opens Obsidian (the first time itself, after the guide; then the vault). */
+	openObsidian(): Promise<boolean> {
+		return this.act('opening Obsidian', async () => {
+			await call('installOpenObsidian', {})
+			await this.reload()
+		})
+	}
+}
+
+/** The one install screen state. */
+export const install = new InstallScreen()
