@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { formatCell, parseRange, type CellPosition } from './address'
-import { clearSelection, copySelection, deleteSelectedLines, fillSelection, fillTyped, insertRows, pasteData, renameTab } from './commands'
+import { clearSelection, copySelection, deleteSelectedLines, deleteTab, fillSelection, fillTyped, insertRows, pasteData, renameTab } from './commands'
 import { cellAt } from './edit'
 import { relativeFormula } from './engine/refs'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -12,6 +12,7 @@ import { parseSheet, serializeSheet } from './format'
 import type { Spreadsheet } from './model'
 import { sortRange } from './sort'
 import { deleteLines, insertLines, moveLines } from './structure'
+import { deleteSheet } from './tabs'
 import type { LiveLink } from '../../shared/live-view'
 import type { SheetSession as Session } from './session.svelte'
 import { lineOpBetween } from './sheet-ops'
@@ -554,6 +555,69 @@ describe('typing while the sheet changes elsewhere (the real session)', () => {
 		session.commitEdit(null)
 		return { session, written: drafts(session), told }
 	}
+
+	/*
+		The tab typed in deleted: the edit ends and the notice shows what was typed, saying the tab "was deleted", never
+		where. It may have been deleted here: a tab's own menu keeps the edit open (its tab's mousedown keeps the focus
+		in the editor, `Tabs.svelte`, and Obsidian's menu keeps it on every press in the menu), so Delete there ends it
+		as the tab goes (`#endEditOnTabGone`). Left open, Enter threw (`setInput: no sheet`) and wrote nothing, the text
+		lost with no notice, or, unchanged, showed the tab gone; and the next change to arrive told the person who had
+		deleted it "deleted elsewhere".
+	*/
+	describe('the tab typed in deleted: the edit ends, said "was deleted", wherever that was done', () => {
+		const said = "The sheet you were typing in was deleted, so your text wasn't saved: mine"
+		/** The cells on Data, as a spreadsheet holds them. */
+		const onData = (s: Spreadsheet | null) => (s?.cells ?? []).filter((cell) => cell.sheet === 's2').map((cell) => `${cell.cell}=${cell.input}`)
+
+		/**
+		 * @description A session on Sheet 1 and Data (`old` in Data!B2), typing over Data!B2, telling into `told` and
+		 * saving into `saved`.
+		 * @param told - the notices shown, in order
+		 * @param saved - the last spreadsheet handed to the host to save
+		 * @param typed - `mine` typed over it, or the edit opened on `old` and left as it was
+		 * @returns the session, its edit open on Data!B2 with Data shown
+		 */
+		function typingOnData(told: string[], saved: { last: Spreadsheet | null }, typed: 'mine' | 'unchanged' = 'mine'): Session {
+			const host = { openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0]
+			const session = new SheetSession(host, (spreadsheet) => (saved.last = spreadsheet))
+			session.load(spreadsheetWith({ A1: 'x', 'Data!A1': 'd', 'Data!B2': 'old' }, ['Data']), true)
+			session.showSheet('s2')
+			session.select(parseRange('B2')!.start)
+			if (typed === 'mine') session.startEdit({ text: 'mine' })
+			else session.startEdit()
+			return session
+		}
+
+		test("deleted here, from the tab's menu while typing: the edit ends as the tab goes, told so, and Enter then writes nowhere", () => {
+			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
+			const session = typingOnData(told, saved)
+			deleteTab(session, 's2')
+			expect([session.editing, session.sheetId, session.spreadsheet.sheets.map((sheet) => sheet.name), told]).toEqual([null, 's1', ['Sheet 1'], [said]])
+			// (Pressed after, Enter has no edit to write: nothing thrown, nothing saved for a tab gone.)
+			expect(() => session.commitEdit('enter')).not.toThrow()
+			// (The deletion was saved, so the save read is a real one: no cell of Data's in it.)
+			expect([session.sheetId, onData(session.spreadsheet), saved.last?.sheets.map((sheet) => sheet.name), onData(saved.last), told]).toEqual(['s1', [], ['Sheet 1'], [], [said]])
+			// (Nor told again as the next change arrives.)
+			session.load(arriving(session, touching('A2', { input: 'theirs' })), false)
+			expect([inputAt(session, 'A2'), told]).toEqual(['theirs', [said]])
+		})
+
+		test('deleted here with nothing typed: the edit ends unsaid, and Enter leaves the tab shown where it is', () => {
+			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
+			const session = typingOnData(told, saved, 'unchanged')
+			deleteTab(session, 's2')
+			expect([session.editing, told]).toEqual([null, []])
+			expect(() => session.commitEdit('enter')).not.toThrow()
+			expect([session.sheetId, onData(session.spreadsheet), told]).toEqual(['s1', [], []])
+		})
+
+		test('deleted on another device: the same sentence, true there too', () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null })
+			session.load(arriving(session, (s) => deleteSheet(s, 's2')), false)
+			expect([session.editing, session.spreadsheet.sheets.map((sheet) => sheet.name), told]).toEqual([null, ['Sheet 1'], [said]])
+		})
+	})
 
 	test('a row deleted above and Fuel typed into the row below, in one arrival (a running total): ended, nothing written', () => {
 		const ledger = { A1: 'What', B1: 'Amount', C1: 'Running', A2: 'Rent', B2: '900', C2: '=B2', A3: 'Food', B3: '40', C3: '=C2+B3' }

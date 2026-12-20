@@ -461,10 +461,26 @@ export class SheetSession {
 			this.selection = keepSelection(followed.selection, this.gridInfo(on))
 		}
 		if (!editing) return
-		if (!spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) {
-			this.editing = null
-			this.#notSaved(editing, 'The sheet you were typing in was deleted elsewhere')
-		} else this.editing = this.#editFollowing(editing, shiftOn(editing.sheetId))
+		this.#endEditOnTabGone(spreadsheet)
+		if (this.editing) this.editing = this.#editFollowing(this.editing, shiftOn(this.editing.sheetId))
+	}
+
+	/**
+	 * @description Ends the edit when `spreadsheet` no longer has the tab it is on, telling what was typed and not saved:
+	 * "The sheet you were typing in was deleted", never where. A change arriving can take that tab away, and so can
+	 * this pane's own Delete in the tab's menu: the menu keeps the edit open (`Tabs.svelte` keeps the focus in the
+	 * editor, and Obsidian's menu takes none).
+	 * → GOTCHA: left open there, the edit stayed on a tab gone: Enter threw (`setInput: no sheet`) and wrote nothing, the
+	 *   typed text lost with no notice; unchanged, it showed the tab gone. Ended only as a change arrived, it was told
+	 *   "deleted elsewhere" to the person who had deleted it.
+	 * @param spreadsheet - the spreadsheet just shown
+	 * @sideeffect may end the edit, and tell the person
+	 */
+	#endEditOnTabGone(spreadsheet: Spreadsheet) {
+		const editing = this.editing
+		if (!editing || spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) return
+		this.editing = null
+		this.#notSaved(editing, 'The sheet you were typing in was deleted')
 	}
 
 	/**
@@ -569,6 +585,8 @@ export class SheetSession {
 		this.#setSpreadsheet(next, false)
 		if (later) this.#followInto(before, next)
 		else {
+			// (This command took away the tab being typed in, its menu keeping the edit open: the edit ends as it does.)
+			this.#endEditOnTabGone(next)
 			if (after.sheetId) this.sheetId = after.sheetId
 			if (after.selection) this.selection = after.selection
 		}
