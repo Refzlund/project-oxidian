@@ -755,6 +755,17 @@ describe('the text that was not saved, carried apart to copy (the real session)'
 		})
 	}
 
+	test('a cell emptied (its text deleted, the edit then ended): told as before, with nothing carried to copy', () => {
+		const told: Told = []
+		const session = typingLong(told)
+		// (Opened on B2's own `old` instead, then cleared: a change, told, with nothing typed to copy.)
+		session.cancelEdit()
+		session.startEdit()
+		session.updateEdit('', 0)
+		deleteTab(session, 's1')
+		expect(told).toEqual([{ message: "The sheet you were typing in was deleted, so your text wasn't saved: ", copy: undefined }])
+	})
+
 	test('a notice about no text lost carries none (the plain newer-format notice)', () => {
 		const told: Told = []
 		const host = { openLink() {}, notify: (message: string, options?: { copy?: string }) => told.push({ message, copy: options?.copy }) }

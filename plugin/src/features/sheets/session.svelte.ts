@@ -711,8 +711,9 @@ export class SheetSession {
 	 */
 	#notSaved(editing: EditState, what: string, tail = ", so your text wasn't saved"): boolean {
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
-		// (The text also apart, so the notice can offer it to copy, whole: `NoticeOptions.copy`.)
-		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`, { copy: editing.text })
+		// (The text also apart, so the notice can offer it to copy, whole: `NoticeOptions.copy`. A cell emptied has nothing
+		// to copy: its notice is an ordinary one, not one kept with an empty Copy.)
+		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`, editing.text ? { copy: editing.text } : undefined)
 		return typed
 	}
 
