@@ -541,6 +541,34 @@ describe('a comment that arrived on a cell an undo or redo of a cut pastes over'
 		expect(basia.text).toBe(arthur.text)
 	})
 
+	test('a comment taken off and put back while the cut was undone, on a cell it leaves alone: the redo keeps it', () => {
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('H2', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, commented)
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		const removed = basia.text
+		receive(arthur, removed, undone)
+		basia.session.apply(comments('H2', 't0'))
+		const back = basia.text
+		receive(arthur, back, removed)
+		arthur.session.redo()
+		receive(basia, arthur.text, back)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(threadsAt(side, 'H2')).toEqual(['t0'])
+			expect(inputAt(side, 'F3')).toBe('5')
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
 	test("an undo with a comment on a cell the cut moved: made, the comment going back with its cell", () => {
 		const { arthur, basia } = cutThenTravel(withOld, 'B2:B4', 'F2', comments('F3'))
 		for (const side of [arthur, basia]) {
