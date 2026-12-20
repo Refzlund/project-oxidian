@@ -1,5 +1,11 @@
 # @oxidian/plugin
 
+## 0.6.1
+
+### Patch Changes
+
+- 738b1b9: Drawings: a text box sized to its text grows with what you type, instead of putting each letter on a line of its own.
+
 ## 0.6.0
 
 ### Minor Changes
