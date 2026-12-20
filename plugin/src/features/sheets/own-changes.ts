@@ -538,14 +538,14 @@ export class OwnChanges {
 		for (const move of fix.moves) {
 			if (!move.movedOff || !placed.has(move)) continue
 			const typed = move.value?.input
-			// (Nothing to copy: it was put below, not lost.)
-			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed) })
+			// (Nothing to copy: it was put below, not lost. One kept as typed says so in the same notice, not a second.)
+			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed, !!move.apart) })
 			// (Typed here, in the cell it is in now: `lostOwn` knows it there.)
 			if (typed) this.#typed.push({ sheet: move.sheet, at: move.to!, input: typed })
 		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
-		const apart = fix.moves.filter((move) => placed.has(move) && move.apart && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
+		const apart = fix.moves.filter((move) => placed.has(move) && move.apart && !move.movedOff && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
 		// (Nothing to copy: each formula is kept, as typed, in its cell.)
 		if (apart.length) notices.push({ message: apartNotice(apart) })
 		return { spreadsheet: done.spreadsheet, notices }
@@ -631,8 +631,12 @@ export class OwnChanges {
 	 * @description An own edit in a row an arriving change emptied and discarded (`rows`, -1: the row an undo of Remove
 	 * duplicates leaves for the duplicate it brings back, or a blank duplicate it removes), which held nothing at the
 	 * change's author but this device's edits they hadn't received: put in the first row below the change's rows that
-	 * holds nothing, here or in the text, those of one row together, and said (`OwnMove.movedOff`). Kept as made: there
-	 * is nothing there to follow.
+	 * holds nothing, here or in the text, those of one row together, and said (`OwnMove.movedOff`).
+	 * → KEY: a formula put below never went through the change (nothing of its row was the author's), so its
+	 *   references follow the cells they read as on the agreed path (`throughChange`), those to its own row to where
+	 *   that row's edits go; where one has nowhere to follow to, it is kept as typed, and both are said in one notice
+	 *   (`OwnMove.apart`). Put below as typed, Basia's `=B3*2` in the row Arthur's undo of Remove duplicates filled,
+	 *   meaning c's qty, read the duplicate a it brought back, on every device, said only to have been put below.
 	 * → GOTCHA: a row that held a record of theirs (a duplicate Remove duplicates deletes) went with that record, and
 	 *   the edit ends with it, said, as before.
 	 * → GOTCHA: what the row held, and which row below is empty, are read from what this device showed before the batch,
@@ -668,7 +672,11 @@ export class OwnChanges {
 			emptied.rows.set(key, row)
 			emptied.taken.add(`${op.sheet}!${row}`)
 		}
-		return { ...move, to: formatCell({ row, col: place.col }), expected: null, movedOff: move.from }
+		// (The change as it takes the row's edits: below its rows instead of discarding them, the rest as it is.)
+		const below: LineOp = { ...op, order: op.order.map((to, index) => (op.first + index === place.row ? row : to)) }
+		const taken = move.value ? throughChange(read, { ...move.value, sheet: op.sheet, cell: at }, below, true) : null
+		const value = taken ? { value: taken.cell, ...(taken.apart ? { apart: true as const } : {}) } : {}
+		return { ...move, ...value, to: formatCell({ row, col: place.col }), expected: null, movedOff: move.from }
 	}
 
 	/**
@@ -1095,12 +1103,16 @@ function apartNotice(formulas: readonly { input: string; at: string }[]): string
 
 /**
  * @description What the person is told of an edit they made in a row an arriving change emptied (`OwnMove.movedOff`):
- * where it is now. Never "deleted": the row is still there, the change put another record in it or left it empty.
+ * where it is now, as it is there. Never "deleted": the row is still there, the change put another record in it or left
+ * it empty. A formula kept as typed there, its references having nowhere to follow to (`OwnMove.apart`), is said in the
+ * same notice, as `apartNotice` says it: one edit, one notice.
  * @param from - where it was made
  * @param to - where it is now
- * @param typed - the text typed, if any (else it set only a style or number format)
+ * @param typed - the text there now, its references followed (else it set only a style or number format)
+ * @param apart - its formula is kept as typed, to check
  */
-function movedOffNotice(from: string, to: string, typed: string | undefined): string {
+function movedOffNotice(from: string, to: string, typed: string | undefined, apart = false): string {
+	if (typed && apart) return `A change to the rows made at the same moment left no place for the formula you typed in ${from}, so it was put in ${to}, but it can't be rewritten to keep reading the cells you meant: that change moved or took away cells it reads. Check it: ${quoted(typed)}`
 	const what = typed ? `what you typed in ${from}, so it was put in ${to}: ${quoted(typed)}` : `the formatting you set on ${from}, so it was put on ${to}.`
 	return `A change to the rows made at the same moment left no place for ${what}`
 }

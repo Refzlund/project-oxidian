@@ -2553,6 +2553,30 @@ describe('two people in one spreadsheet, live', () => {
 				expect([arthur, basia]).toEqual([[], ['Oxidian: A change to the rows made at the same moment left no place for the formatting you set on A4, so it was put on A5.']])
 			})
 
+			// (Put below, a formula typed in that row reads what its typist read: it never went through the undo, as nothing of
+			// its row was his. Put there as typed, Basia's =B3*2, meaning c's qty, read the duplicate a the undo brought back.)
+			test("a formula typed in that row reading c's qty, put below, still reads c's qty: 6 on both devices, said where it went", async () => {
+				// (Her view after Remove duplicates: a/5 at row 2, c/3 at row 3, row 4 empty.)
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C4', '=B3*2']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C5: '=B4*2' })
+				expect([shown(both, 'C5'), arthur, basia]).toEqual([[6, 6], [], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in C4, so it was put in C5: =B4*2']])
+			})
+
+			test('a record typed into that row whose formula reads its own qty, put below whole, reads its own qty there: 8', async () => {
+				const { both, arthur } = await undoneWhileEditing(prices(), await byTag(), typing(['A4', 'd'], ['B4', '4'], ['C4', '=B4*2']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', A5: 'd', B5: '4', C5: '=B5*2' })
+				expect([shown(both, 'C5'), arthur]).toEqual([[8, 8], []])
+			})
+
+			test('a formula typed in that row over rows the undo scatters, put below, is kept as typed, and both said in one notice', async () => {
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C4', '=SUM(B2:B3)']))
+				for (const side of [both.a, both.b]) expect(cells(side).C5).toBe('=SUM(B2:B3)')
+				expect([arthur, basia]).toEqual([
+					[],
+					["Oxidian: A change to the rows made at the same moment left no place for the formula you typed in C4, so it was put in C5, but it can't be rewritten to keep reading the cells you meant: that change moved or took away cells it reads. Check it: =SUM(B2:B3)"]
+				])
+			})
+
 			/*
 				Nobody present, so nothing is agreed first: Arthur's changes reach Basia as they are delivered, several in one
 				frame. What the emptied row held, and which row below is empty, are read through the frame's earlier changes; with
@@ -2931,6 +2955,12 @@ describe('two people in one spreadsheet, live', () => {
 								[],
 								['Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A5: d', 'Oxidian: A change to the rows made at the same moment left no place for what you typed in B4, so it was put in B5: 4']
 							])
+						})
+
+						test("a formula typed in the row the undo fills reading c's qty, put below, still reads c's qty: 6 on both devices", async () => {
+							const { both, arthur, basia } = await racing(winner, typing(['C4', '=B3*2']))
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C5: '=B4*2' })
+							expect([shown(both, 'C5'), arthur, basia]).toEqual([[6, 6], [], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in C4, so it was put in C5: =B4*2']])
 						})
 
 						for (const [mark, marked] of [['bold', '**=B2*10**'], ['italic', '*=B2*10*']] as const) {
