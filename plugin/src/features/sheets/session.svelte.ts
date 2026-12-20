@@ -19,7 +19,7 @@
 
 import type { LiveLink } from '../../shared/live-view'
 import type { App, PaneType, Scope } from 'obsidian'
-import { formatCell, formatRange, parseCell, rangeOf, type CellPosition, type CellRange } from './address'
+import { formatCell, formatRange, inRange, parseCell, rangeOf, type CellPosition, type CellRange } from './address'
 import { movedAddress } from './op-replay'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
 import { editQuote, isQuoteCell, storeQuote } from './quote-words'
@@ -442,6 +442,7 @@ export class SheetSession {
 		// Where cells went (`line-shift.ts`), worked out once per sheet: the edit's is usually the tab shown.
 		const editing = this.editing
 		const shown = this.sheetId
+		const filling = this.#fillingSelection()
 		const shifts = new Map<string, SheetShift>()
 		const shiftOn = (sheetId: string) => {
 			let shift = shifts.get(sheetId)
@@ -470,21 +471,42 @@ export class SheetSession {
 		if (!this.editing) return
 		if (own) this.#editThroughOwn(own, before)
 		else this.#editFollowing(shiftOn(this.editing.sheetId))
-		if (shownGone) this.#selectionBackToEdit()
+		if (!shownGone || !this.editing) return
+		// (The selection Ctrl+Enter was to fill follows the change on the edit's tab strictly, as the else branch's does.)
+		let followedFilling: Selection | null = null
+		if (filling) {
+			const followed = followedSelection(filling, shiftOn(this.editing.sheetId), true)
+			if (followed.collapsed) this.#selectionLost = true
+			followedFilling = keepSelection(followed.selection, this.gridInfo(this.editing.sheetId))
+		}
+		this.#selectionBackToEdit(followedFilling)
 	}
 
 	/**
-	 * @description Typing, the selection put back on the cell being typed in, after a change of tabs forced it away: the
-	 * tab shown deleted (here or elsewhere), or a tab this pane made shown (New sheet, Duplicate). Ctrl+Enter then fills
-	 * that cell, and Enter moves on from it.
+	 * @description Typing, the selection Ctrl+Enter would fill: the selection, unless it is said to be on another tab
+	 * than the edit's (`#selectionElsewhere`: a tab shown without picking). Null when not typing.
+	 */
+	#fillingSelection(): Selection | null {
+		return this.editing && !this.#selectionElsewhere ? this.selection : null
+	}
+
+	/**
+	 * @description Typing, the selection put back on what the edit was filling, after a change of tabs forced it away:
+	 * the tab shown deleted (here or elsewhere), or a tab this pane made shown (New sheet, Duplicate). The selection
+	 * Ctrl+Enter would have filled comes back when it holds the cell being typed in; otherwise the cell alone. Ctrl+Enter
+	 * then fills that, and Enter moves on from the cell.
 	 * → GOTCHA: left from the forced tab's A1, Ctrl+Enter filled the edit's tab at A1, over what was there, unsaid; and
-	 *   Enter wrote the right cell but moved to A2.
+	 *   Enter wrote the right cell but moved to A2. Put back as the cell alone, it filled one cell of C5:C8, unsaid.
+	 * @param filling - the selection Ctrl+Enter would have filled before (`#fillingSelection`, followed through any
+	 * change), or null when there was none on the edit's tab
 	 * @sideeffect sets the selection, and takes back a selection said to be on another tab (`#selectionElsewhere`)
 	 */
-	#selectionBackToEdit() {
+	#selectionBackToEdit(filling: Selection | null) {
 		const editing = this.editing
 		if (!editing) return
-		this.selection = selectCell({ row: editing.row, col: editing.col }, this.gridInfo(editing.sheetId))
+		const cell = { row: editing.row, col: editing.col }
+		const holdsCell = !!filling && filling.ranges.some((range) => inRange(range, cell))
+		this.selection = filling && holdsCell ? filling : selectCell(cell, this.gridInfo(editing.sheetId))
 		this.#selectionElsewhere = false
 	}
 
@@ -653,7 +675,7 @@ export class SheetSession {
 		}
 		if (!next.sheets.some((s) => s.sheet === this.sheetId)) {
 			this.sheetId = sortedSheets(next)[0].sheet
-			this.#selectionBackToEdit()
+			this.#selectionBackToEdit(this.#fillingSelection())
 		}
 		this.onChange(next)
 		return true
@@ -935,7 +957,7 @@ export class SheetSession {
 	 */
 	showMadeSheet(sheetId: string) {
 		this.sheetId = sheetId
-		if (this.editing) this.#selectionBackToEdit()
+		if (this.editing) this.#selectionBackToEdit(this.#fillingSelection())
 		else this.select({ row: 0, col: 0 })
 	}
 

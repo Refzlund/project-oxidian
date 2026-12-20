@@ -1325,11 +1325,13 @@ describe('typing while a change of tabs forces the selection away (the real sess
 	 * @param told - the notices shown, in order
 	 * @param picking - Data shown while picking (`=` typed first, so the selection stays C5), or shown plainly (its
 	 * selection then Data's A1)
+	 * @param to - the selection's far corner, from C5, when a range is selected for Ctrl+Enter to fill (C8: C5:C8)
 	 */
-	function typingWithDataShown(told: string[], picking: boolean): Session {
+	function typingWithDataShown(told: string[], picking: boolean, to = 'C5'): Session {
 		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
 		session.load(spreadsheetWith({ A1: 'What', C5: 'old', 'Data!A1': 'd' }, ['Data']), true)
 		session.select(parseRange('C5')!.start)
+		session.extendSelection(parseRange(to)!.start)
 		session.startEdit({ text: picking ? '=' : 'mine' })
 		session.showSheet('s2')
 		if (picking) session.updateEdit('mine', 4)
@@ -1387,6 +1389,60 @@ describe('typing while a change of tabs forces the selection away (the real sess
 		const session = sessionOn(spreadsheetWith({ A1: 'What', C5: 'old' }), 'C5')
 		addTab(session)
 		expect([session.sheetId === 's1', formatCell(session.selection.active)]).toEqual([false, 'A1'])
+	})
+
+	/*
+		With C5:C8 selected for Ctrl+Enter to fill, the selection put back is that range, as long as Ctrl+Enter would
+		have filled it (it is on the edit's tab) and it holds the cell typed in; otherwise the cell alone.
+	*/
+	/** Sheet 1's C5 to C8, A1, and what was told. */
+	const column = (session: Session, told: string[]) => [['C5', 'C6', 'C7', 'C8'].map((cell) => inputAt(session, cell) ?? ''), inputAt(session, 'A1'), told]
+	const allFour = [['mine', 'mine', 'mine', 'mine'], 'What', []]
+
+	for (const [how, gone] of Object.entries(dataGone)) {
+		test(`C5:C8 selected, Data shown while picking there and deleted (${how}): Ctrl+Enter fills C5:C8`, () => {
+			const told: string[] = []
+			const session = typingWithDataShown(told, true, 'C8')
+			gone(session)
+			session.commitToSelection(fillTyped)
+			expect(column(session, told)).toEqual(allFour)
+		})
+	}
+
+	for (const [how, make] of Object.entries(made)) {
+		test(`C5:C8 selected, ${how} while typing in C5: Ctrl+Enter fills C5:C8`, () => {
+			const told: string[] = []
+			const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+			session.load(spreadsheetWith({ A1: 'What', C5: 'old' }), true)
+			session.select(parseRange('C5')!.start)
+			session.extendSelection(parseRange('C8')!.start)
+			session.startEdit({ text: 'mine' })
+			make(session)
+			session.commitToSelection(fillTyped)
+			expect(column(session, told)).toEqual(allFour)
+		})
+	}
+
+	test('C5:C8 selected, Data then shown plainly and deleted (arriving): Ctrl+Enter fills C5 alone, the range having gone with Data', () => {
+		const told: string[] = []
+		const session = typingWithDataShown(told, false, 'C8')
+		dataGone.arriving(session)
+		session.commitToSelection(fillTyped)
+		expect(column(session, told)).toEqual([['mine', '', '', ''], 'What', []])
+	})
+
+	test('a selection not holding the cell typed in (E5:E6), then New sheet: Ctrl+Enter fills C5 alone, not E5:E6', () => {
+		const told: string[] = []
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'What', C5: 'old' }), true)
+		session.select(parseRange('C5')!.start)
+		session.startEdit({ text: 'mine' })
+		// (Set directly: no command here selects away from the cell typed in, so this grades the guard alone.)
+		const away = parseRange('E5:E6')!
+		session.selection = { ranges: [away], active: away.start, focus: away.end }
+		addTab(session)
+		session.commitToSelection(fillTyped)
+		expect([inputAt(session, 'C5'), inputAt(session, 'E5'), inputAt(session, 'E6'), told]).toEqual(['mine', undefined, undefined, []])
 	})
 })
 
