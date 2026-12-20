@@ -2725,6 +2725,14 @@ describe('two people in one spreadsheet, live', () => {
 						expect([shown(both, 'C5'), await offered(toldBy)]).toEqual([[50, 50], []])
 					})
 
+					// (Typed again, not only made bold: a look and a text made at the same moment, written together
+					// (`lookAndTextMerged`), can't keep it where his line is looked for in the wrong place, as it can the bold.)
+					test("her row at the top racing it, arthur winning: typed again, =B3*20 kept where his undo and her row leave c's price, 100; nobody told", async () => {
+						const { both, toldBy } = await receivedThenRaced(typing(['C4', '=B3*20']), 'arthur', 0)
+						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', C5: '=B3*20' })
+						expect([shown(both, 'C5'), noticesBy.slice(toldBy)]).toEqual([[100, 100], []])
+					})
+
 					/*
 						A cell whose row his undo leaves where it is, its formula rewritten in place: his line for it and hers are in
 						the text at one address, and parsing shows the first. Hers is taken out where his is looked for (`#authorsLines`),
