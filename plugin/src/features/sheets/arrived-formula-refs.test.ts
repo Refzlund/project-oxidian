@@ -898,6 +898,29 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		expect(basia.text).toBe(arthur.text)
 	})
 
+	test("the guard: Arthur's own value typed over a note after his sort, made bold elsewhere, stays his through both undos", () => {
+		// (The step has an input there, c's note n, but the sort doesn't make 'mine' of it: the value is Arthur's own, typed
+		// after the sort, kept whole as any cell that arrived changed is.)
+		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
+		arthur.session.apply(byQty)
+		// (The premise: sorted, c's note is in C2.)
+		expect(shown(arthur).C2).toBe('n')
+		arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
+		const typed = arthur.text
+		receive(basia, typed, threeRecords)
+		basia.session.apply((s) => setEmphasis(s, 's1', [parseRange('C2')!], 'bold', true))
+		const bold = basia.text
+		receive(arthur, bold, typed)
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, bold)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'C4')).toBe('**mine**')
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
 	test("the guard: Arthur's own formula, typed after his sort and made bold elsewhere, keeps its input through both undos", () => {
 		// (The sort's step has no input at E2: the formula is Arthur's own, typed after it, and the step's input (none) would
 		// erase it. What it reads after the sort's undo is review 1's 🟡1, apart from this.)
