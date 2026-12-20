@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { columnName, formatCell, parseCell, parseRange } from './address'
 import { setFormat, setInput, setStyle, updateCells } from './edit'
+import { setEmphasis } from './emphasis'
+import { unwrapEmphasis } from './engine/input'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
 import type { CellValue, Spreadsheet } from './model'
@@ -79,6 +81,15 @@ function receive(to: Device, text: string, base: string) {
 /** The inputs a device shows on Sheet 1, by address. */
 const shown = (made: Device) => Object.fromEntries(made.session.spreadsheet.cells.filter((cell) => cell.sheet === 's1' && cell.input).map((cell) => [cell.cell, cell.input]))
 
+/** What was typed in each cell a device shows on Sheet 1, by address: its input inside any emphasis (`**=B2**` as `=B2`). */
+const typedShown = (made: Device) =>
+	Object.fromEntries(
+		Object.entries(shown(made)).map(([at, input]) => {
+			const { start, end } = unwrapEmphasis(input!)
+			return [at, input!.slice(start, end)]
+		})
+	)
+
 /** The value a device calculates at an address on Sheet 1 (`=B2*10` as 70). */
 const valueAt = (made: Device, address: string) => {
 	const at = parseCell(address)!
@@ -125,11 +136,15 @@ const runningTotals = sheet([
 ])
 
 /**
- * The changes from elsewhere that leave every input as it was, each over cells of one column of Sheet 1: a style, a
- * number format and a comment. Each is a change to the cell, noted as having arrived, as typing is.
+ * The changes from elsewhere that leave what was typed in every cell as it was, each over cells of one column of Sheet 1:
+ * bold and italic as Ctrl+B and Ctrl+I write them (`setEmphasis`, `commands.ts` `toggleEmphasis`: Markdown round the
+ * input, `**=C2+B3**`, or a cell style on an empty cell), an underline (a cell style), a number format and a comment.
+ * Each is a change to the cell, noted as having arrived, as typing is.
  */
 const inputKept = [
-	['made bold', (s: Spreadsheet, range: string) => setStyle(s, 's1', [parseRange(range)!], { bold: true })],
+	['made bold', (s: Spreadsheet, range: string) => setEmphasis(s, 's1', [parseRange(range)!], 'bold', true)],
+	['made italic', (s: Spreadsheet, range: string) => setEmphasis(s, 's1', [parseRange(range)!], 'italic', true)],
+	['underlined', (s: Spreadsheet, range: string) => setStyle(s, 's1', [parseRange(range)!], { underline: true })],
 	['given a number format', (s: Spreadsheet, range: string) => setFormat(s, 's1', [parseRange(range)!], { kind: 'number', decimals: 2 })],
 	[
 		'given a comment',
@@ -566,7 +581,7 @@ describe('a formula there before a command here, changed elsewhere since in its 
 			receive(basia, arthur.text, touched)
 			const settled = { A1: 'tag', B1: 'qty', C1: 'total', A2: 'a', B2: '7', C2: '=B2', A3: 'a', B3: '5', C3: '=C2+B3', A4: 'c', B4: '2', C4: '=C3+B4' }
 			for (const made of [arthur, basia]) {
-				expect([shown(made), made.notices]).toEqual([settled, []])
+				expect([typedShown(made), made.notices]).toEqual([settled, []])
 				expect(valueAt(made, 'C4')).toBe(14)
 			}
 		})
@@ -583,7 +598,7 @@ describe('a formula there before a command here, changed elsewhere since in its 
 			basia.session.apply((s) => touch(s, 'E2'))
 			receive(arthur, basia.text, removed)
 			arthur.session.undo()
-			expect([shown(arthur).E2, shown(arthur).C2, shown(arthur).A3, arthur.notices]).toEqual(['=SUM(B2:B3)', 'mine', 'a', []])
+			expect([typedShown(arthur).E2, shown(arthur).C2, shown(arthur).A3, arthur.notices]).toEqual(['=SUM(B2:B3)', 'mine', 'a', []])
 			expect(valueAt(arthur, 'E2')).toBe(12)
 		})
 
@@ -603,7 +618,7 @@ describe('a formula there before a command here, changed elsewhere since in its 
 			arthur.session.undo()
 			receive(basia, arthur.text, touched)
 			for (const made of [arthur, basia]) {
-				expect([shown(made).A4, shown(made).D4, made.notices]).toEqual(['c', '=B2*10', []])
+				expect([shown(made).A4, typedShown(made).D4, made.notices]).toEqual(['c', '=B2*10', []])
 				expect(valueAt(made, 'D4')).toBe(70)
 			}
 		})
