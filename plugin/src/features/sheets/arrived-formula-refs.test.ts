@@ -551,14 +551,23 @@ describe("a formula typed elsewhere whose cells an undo or redo here scatters: f
 		expect([shown(arthur).C2, shown(arthur).D3, arthur.notices.length]).toEqual(['mine', '=SUM(B2:B3)', 1])
 	})
 
-	// (What is being typed stays when the step isn't made: an undo that goes ends the edit, as it always did.)
-	test('an undo not made leaves what is being typed as it is', () => {
-		const { arthur } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=SUM(B2:B3)')
+	// (What is being typed stays when the step isn't made. Pressed while typing, an undo drops the typing and makes no
+	// step (tab-edit call 6), so this is graded where an edit can be open as the step is tried: held at the gate while the
+	// others agree it, typing begun meanwhile, and the step tried again once they have.)
+	test('an undo held at the gate, not made once agreed, leaves what is being typed as it is', () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		const removed = arthur.text
+		const retry = holdsNextTravel(arthur)
+		arthur.session.undo()
+		receive(basia, removed, withDuplicate)
+		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=SUM(B2:B3)'))
+		receive(arthur, basia.text, removed)
 		arthur.session.startEdit({ text: 'typed' })
 		const editing = arthur.session.editing
 		expect(editing?.text).toBe('typed')
-		arthur.session.undo()
-		expect(arthur.session.editing).toBe(editing)
+		expect(retry()?.()).toBe(false)
+		expect([arthur.session.editing, arthur.session.history.canUndo, arthur.session.history.canRedo, arthur.notices]).toEqual([editing, true, false, [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')]])
 	})
 })
 
@@ -652,18 +661,22 @@ describe("a value typed elsewhere that an undo or redo of Remove duplicates here
 	const takesAway = (step: 'undo' | 'redo', values: readonly string[]) =>
 		`your ${step} wasn't made: it would take away ${values.length === 1 ? 'a value' : `${values.length} values`} typed after the change was ${step === 'undo' ? 'made' : 'undone'}: ${values.join('; ')}.`
 
-	test("Remove duplicates undone: Basia's d in the row it emptied keeps it from being made, said; the step, the redo side and the edit stay", () => {
+	// (The edit kept is graded on the gate's retry: pressed while typing, an undo drops the typing and makes no step,
+	// tab-edit call 6.)
+	test("Remove duplicates undone, held at the gate: Basia's d in the row it emptied keeps it from being made once agreed, said; the step, the redo side and the edit stay", () => {
 		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
 		removesDuplicates(arthur)
 		arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
 		arthur.session.undo()
 		const removed = arthur.text
+		const retry = holdsNextTravel(arthur)
+		arthur.session.undo()
 		receive(basia, removed, withDuplicate)
 		basia.session.apply((s) => setInput(s, 's1', parseCell('A4')!, 'd'))
 		receive(arthur, basia.text, removed)
 		arthur.session.startEdit({ text: 'typed' })
 		const editing = arthur.session.editing
-		arthur.session.undo()
+		expect(retry()?.()).toBe(false)
 		const kept = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '7', A3: 'c', B3: '2', C3: 'n', A4: 'd' }
 		expect([shown(arthur), arthur.notices, arthur.session.editing, arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual([kept, [takesAway('undo', ['d at Sheet 1!A4'])], editing, true, true])
 		arthur.session.cancelEdit()
@@ -840,3 +853,19 @@ describe("a value typed elsewhere in lines an undo of an insertion or a redo of 
 		})
 	}
 })
+
+/**
+ * @description Holds `made`'s next undo or redo at the gate, as the view does while the others agree it, every other
+ * change let through.
+ * @param made - the device whose undo or redo is held
+ * @returns what tries it again once agreed (null until one was held)
+ */
+function holdsNextTravel(made: Device): () => (() => boolean) | null {
+	let retry: (() => boolean) | null = null
+	made.session.gate = (_before, _next, again, travel) => {
+		if (!travel || retry) return true
+		retry = again
+		return false
+	}
+	return () => retry
+}
