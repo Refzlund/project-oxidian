@@ -253,7 +253,10 @@ class NoticeStandIn {
 	containerEl: HTMLElement
 	/** Its sentence's element. */
 	messageEl: HTMLElement
-	constructor(message: string) {
+	/** How long it shows, as given (undefined: Obsidian's 4 s; 0: until dismissed). */
+	duration: number | undefined
+	constructor(message: string, duration?: number) {
+		this.duration = duration
 		notices.push(message)
 		noticesBy.push({ who: acting, message })
 		const document = noticeWindow.document as unknown as Document
@@ -526,6 +529,25 @@ describe('a save that throws', () => {
 			expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => one.message), told.map((one) => inputIn(one.copy ?? '', 'A2'))]).toEqual([undefined, [lostOnClose], ['2']])
 		})
 	}
+
+	test("the tab closed, the note's text not even writable without its values: no Copy clause, no button, kept until dismissed", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		// (A spreadsheet that nothing can write out: the save's text and the text to copy both throw, as `writeSheetNote` would.)
+		session.spreadsheet = { ...session.spreadsheet, cells: null as never }
+		const logged: unknown[][] = []
+		const error = console.error
+		console.error = (...args: unknown[]) => void logged.push(args)
+		const from = noticesBy.length
+		try {
+			await expect(view.onClose()).rejects.toThrow()
+		} finally {
+			console.error = error
+		}
+		const told = await offered(from)
+		const lostOnly = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.'
+		expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => [one.message, one.copy]), noticesShown.at(-1)?.duration, logged.length]).toEqual([undefined, [[lostOnly, undefined]], 0, 1])
+	})
 
 	test('switching to another spreadsheet, the values section failing: told it stays open, nothing to copy', async () => {
 		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')

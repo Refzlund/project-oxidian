@@ -522,17 +522,21 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * Obsidian's write never ran and told nothing. Switching to another spreadsheet, Obsidian cancels the switch and the
 	 * note stays here with the changes. Closing, or opening another kind of note in the pane, the view is gone already
 	 * (`View.close` detaches it before `onClose`; `WorkspaceLeaf.open` replaces it even when its close fails), so the
-	 * changes are lost from it: the note as it would have read is offered to copy.
+	 * changes are lost from it: the note as it would have read is offered to copy, or, when even that can't be made, the
+	 * notice says only that they aren't in the note, and stays until dismissed all the same.
 	 * → GOTCHA: told "stays open here with your changes" on every path, the sentence was false on these two, as the
-	 *   changes were lost (0.6.1 review, 3-delta 🟡A).
+	 *   changes were lost (0.6.1 review, 3-delta 🟡A). And with nothing to copy, its Copy clause was false, and it went
+	 *   after 4 s (3-delta 🟡C).
 	 * @sideeffect tells the person
 	 */
 	#tellNotSaved() {
 		if (!this.#leaving) return void new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
 		const name = this.file ? `\u201c${this.file.basename}\u201d` : 'This spreadsheet'
-		sheetNotice(`${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note\u2019s text with them in.`, {
-			copy: this.#unsavedText()
-		})
+		const lost = `${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.`
+		const copy = this.#unsavedText()
+		if (copy !== undefined) return void sheetNotice(`${lost} Copy gives the note\u2019s text with them in.`, { copy })
+		// (0: kept until dismissed, as a notice of changes lost should be, though there is nothing to copy.)
+		new Notice(`Oxidian: ${lost}`, 0)
 	}
 
 	/**
@@ -545,7 +549,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		try {
 			return writeSheetNote(this.data ?? '', this.#session.spreadsheet, '')
 		} catch (error) {
-			// (The notice is still true without it: offered nothing to copy, said why in the console.)
+			// (The notice then leaves out its Copy clause and offers nothing, `#tellNotSaved`; the cause goes to the console.)
 			console.error('[Oxidian] Could not write out the spreadsheet\u2019s unsaved changes to copy:', error)
 			return undefined
 		}
