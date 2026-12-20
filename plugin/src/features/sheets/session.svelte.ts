@@ -20,7 +20,7 @@
 import type { LiveLink } from '../../shared/live-view'
 import type { App, PaneType, Scope } from 'obsidian'
 import { formatCell, formatRange, inRange, parseCell, rangeOf, type CellPosition, type CellRange } from './address'
-import { movedAddress } from './op-replay'
+import { movedAddress, opShift } from './op-replay'
 import type { NoticeOptions } from './sheet-notice'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
 import { editQuote, isQuoteCell, storeQuote } from './quote-words'
@@ -536,9 +536,11 @@ export class SheetSession {
 		const shown = this.sheetId
 		const filling = this.#fillingSelection()
 		const shifts = new Map<string, SheetShift>()
+		// (This device's own change is known exactly: the selection goes through it as the edit does, `#editThroughOwn`,
+		// so the two can never part ways beside a twin row.)
 		const shiftOn = (sheetId: string) => {
 			let shift = shifts.get(sheetId)
-			if (!shift) shifts.set(sheetId, (shift = cellShift(before, spreadsheet, sheetId)))
+			if (!shift) shifts.set(sheetId, (shift = own ? opShift(before, own, sheetId) : cellShift(before, spreadsheet, sheetId)))
 			return shift
 		}
 		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's). Typing, the
