@@ -328,6 +328,20 @@ describe("Arthur's own look undone after Basia changed another part of the cell"
 describe("a number format's settings go with its kind: where his step changed the kind, a format she changed since stays whole", () => {
 	/** What B2 shows on Arthur's device. */
 	const shownB2 = (pair: Pair) => pair.arthur.session.shown(1, 1)
+	/** What Arthur is told when his undo leaves B2 as it is. */
+	const leftB2 = 'Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'
+
+	test("his percent picked over a USD currency, then her decimal, undone (R1's C4): her whole format, no USD of his under her percent, told", () => {
+		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
+		pair.arthurDoes(formatted('B2', { kind: 'currency', currency: 'USD', decimals: 2 }))
+		pair.arthurDoes(formatted('B2', { kind: 'percent', decimals: 2 }))
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
+		pair.undo()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 3 })
+		expect(shownB2(pair)).toBe('50.000%')
+		expect(pair.arthur.notices).toEqual([leftB2])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
 
 	test('his percent undone after she gave it 3 decimals (R1, F1): her whole format stays, never one with no kind, told', () => {
 		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
