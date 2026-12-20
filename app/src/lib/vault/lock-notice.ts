@@ -5,12 +5,11 @@
 */
 
 import type { Pairing } from '../native/contract'
-
-const KEY = 'oxidian-companion-lock-notice'
+import { flagFor, pairingKey, rememberFlag } from './pairing-flags'
 
 /** @description The pairing a notice is remembered by: its server and vault (a new pairing elsewhere says it again). */
 export function lockNoticeFor(pairing: Pairing): string {
-	return `${pairing.server}|${pairing.vaultId}`
+	return pairingKey(pairing)
 }
 
 /**
@@ -24,12 +23,10 @@ export function lockNoticeDue(pairing: Pairing | null, screenLock: boolean | nul
 
 /** @description The pairing the notice was dismissed for on this phone; null when never (or unreadable). */
 export function lockNoticeSeen(): string | null {
-	if (typeof localStorage === 'undefined') return null
-	return localStorage.getItem(KEY)
+	return flagFor('lockNotice')
 }
 
 /** @description Remembers that the notice was said for this pairing. */
 export function rememberLockNotice(pairing: Pairing) {
-	if (typeof localStorage === 'undefined') return
-	localStorage.setItem(KEY, lockNoticeFor(pairing))
+	rememberFlag('lockNotice', pairing)
 }

@@ -23,6 +23,8 @@
 	  oldserver the server can't make the phone's codes (no "Vault not on your phone" without a join link's code)
 	  nolock    the phone has no screen lock ("Confirm it's you" answers no-lock)
 	  skipped   the server left out a filter of the shown calendar view (its warning line)
+	  dismissed the "Vault not on your phone" card was dismissed: the menu offers the install, with its dot
+	            (`reset` forgets that, and the dot seen, again)
 	A join link to try: `?launch={"to":"join","link":"oxidian://join?s=x&v=y&c=person123&n=Family"}`
 	("person" in the code invites someone new, "expired" in it is refused).
 	`?launch=<json>` hands one Launch to `takeLaunch`.
@@ -52,6 +54,7 @@ import { isJoinLink } from '../join-link'
 import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, InstallState, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultLink, VaultSetup, WidgetKind, WidgetOptions } from './contract'
 import { mockId, seedBases, seedCalendars, seedEvents, seedNotes, seedPeople } from './mock-seed'
 import { DEADLINE_DEFAULTS } from '../settings/widget-options'
+import { PAIRING_FLAGS } from '../vault/pairing-flags'
 
 const STORE = 'oxidian-companion-mock-v1'
 
@@ -136,6 +139,12 @@ function load(): MockState {
 }
 
 let state = load()
+
+// The start screen's per-pairing flags (pairing-flags.ts): `reset` forgets them; `dismissed` dismisses the install card.
+if (typeof localStorage !== 'undefined') {
+	if (switches.has('reset') || switches.has('dismissed')) for (const key of Object.values(PAIRING_FLAGS)) localStorage.removeItem(key)
+	if (switches.has('dismissed')) localStorage.setItem(PAIRING_FLAGS.installOffer, 'https://oxidian-sync.example.workers.dev|vault-demo')
+}
 
 /**
  * The made-up widgets on the mock's home screen, so each kind's settings can be seen: a list widget, a deadline

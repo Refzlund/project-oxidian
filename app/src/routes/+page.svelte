@@ -2,7 +2,8 @@
 	The calendar, the start screen: Month (one continuous scroll of weeks, the tapped day's events
 	below), Week (1/3/5/7 days of hours) or Schedule. The top bar switches views, searches and goes
 	to today; the quick-add bar floats at the bottom. `?day=` (a widget tap) opens that day. Under the
-	switches, the phone's own vault: Install the vault on this phone, or Open Obsidian (`VaultBar`), and a
+	switches, the phone's own vault: Install the vault on this phone, or how far that is (`VaultBar`; Open Obsidian and
+	a dismissed install are in the menu, `VaultMenuRows`), and a
 	line for each thing the calendar view shown can't show as Obsidian would (`CalendarView.warnings`), and the
 	desktop's line about the view's filters and Limit (`viewWarning`).
 -->
@@ -33,6 +34,8 @@
 	import { notices } from '#lib/notices.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
 	import VaultBar from '#lib/vault/VaultBar.svelte'
+	import VaultMenuButton from '#lib/vault/VaultMenuButton.svelte'
+	import VaultMenuRows from '#lib/vault/VaultMenuRows.svelte'
 
 	const VIEWS: { value: CalendarViewKind; label: string }[] = [
 		{ value: 'month', label: 'Month' },
@@ -133,7 +136,7 @@
 			<IconButton label="Today, {app.today}" onclick={today}>
 				<span class="today-box">{+app.today.slice(8)}</span>
 			</IconButton>
-			<IconButton icon="menu" label="Menu" onclick={() => (menuOpen = true)} />
+			<VaultMenuButton onopen={() => (menuOpen = true)} />
 		{/snippet}
 	</TopBar>
 
@@ -181,6 +184,7 @@
 	<Row icon="pen" label="Write on calendar" onclick={() => void goto(`/write?day=${calendarView.selected ?? app.today}`)} />
 	<Row icon="refresh" label="Refresh now" detail={app.status?.lastSync ? `Last synced ${new Date(app.status.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : null} onclick={() => void refresh()} />
 	<Row icon="settings" label="Settings" onclick={() => void goto('/settings')} />
+	<VaultMenuRows onpick={() => (menuOpen = false)} />
 </Sheet>
 
 <ChoiceSheet
