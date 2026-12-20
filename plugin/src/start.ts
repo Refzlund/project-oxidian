@@ -30,6 +30,7 @@ import { registerSync } from './features/sync'
 import { registerUpdates } from './features/updates'
 import { registerVariables } from './features/variables'
 import type OxidianPlugin from './main'
+import { registerOwnTouches } from './shared/own-touches'
 import { sweepPropertyEditors, unmountPropertyEditors } from './shared/property-editors'
 import { OxidianSettingTab } from './settings/setting-tab'
 import { SettingsStore } from './settings/settings-store.svelte'
@@ -73,6 +74,7 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	registerPdfComments(plugin)
 	registerPdf(plugin, variables)
 	registerAutoScroll(plugin)
+	registerOwnTouches(plugin)
 	registerBasesCssClasses(plugin)
 	startSync(plugin, registerSync)
 	plugin.comments = registerComments(plugin)
