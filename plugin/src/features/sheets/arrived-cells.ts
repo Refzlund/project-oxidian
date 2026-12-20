@@ -158,9 +158,9 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  * way it reads apart: a range the step scatters or reorders, a cell it takes away, a named range over rows it moves.
  * → GOTCHA: never where the formulas came from: what arrived since the step is anything changed elsewhere, a formula
  *   another device's sort moved in as well as one typed there. Never "at the same moment": nothing raced.
- * → GOTCHA: no instruction. "Change or clear that formula, then undo again" couldn't be carried out by the one who reads
- *   it: their own change of the formula is a step of theirs, which undoes first and puts the formula back, and the next
- *   undo is refused again; only a change arriving from elsewhere lets it go (review 🔴2, ruled).
+ * → GOTCHA: no instruction. Telling the reader to edit the formula and try again promised what they can't do: their own
+ *   edit of it is a step of theirs, which undoes first and puts the formula back, and the next undo is refused again;
+ *   only a change arriving from elsewhere lets it go (review 🔴2, ruled).
  * @param back - an undo (else a redo)
  * @param formulas - each formula, as typed, and where it is shown (`Sheet 1!D3`)
  */
