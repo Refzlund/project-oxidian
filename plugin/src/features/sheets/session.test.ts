@@ -597,6 +597,57 @@ describe('typing when the note itself goes: told, quoting all that was typed (th
 		session.load(parseSheet(serializeSheet({ ...otherNote(), header: { type: 'oxidian-sheet', version: 2 } })), true)
 		expect(told).toEqual(["The spreadsheet you were typing in was closed, so your text wasn't saved: mine", plainNewer])
 	})
+
+	/*
+		This person's level becomes read only while they type: the view binds a new live link that says so
+		(`SheetView.liveAttach`, when the level comes or changes). The edit ends at once, told with the text. Before, its
+		editors turned read only, Enter cleared it, `apply` refused, and only the "Read only" label said anything.
+	*/
+	const readerSentence = (text: string) => `This spreadsheet became read only for you while you were typing, so your text wasn't saved: ${text}`
+	/** A live link, read only or not, as the view binds one. */
+	const link = (readOnly: boolean) => ({ readOnly, changed() {}, awareness: {} }) as unknown as LiveLink
+
+	test('the live link turning read only while typing: the edit ends at once, told with the text', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.live = link(false)
+		session.live = link(true)
+		expect([session.editing, session.readOnly, told]).toEqual([null, true, [readerSentence('mine')]])
+	})
+
+	test('the live link turning read only while typing, then Enter: nothing written, nothing more told', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.live = link(true)
+		session.commitEdit('enter')
+		expect([inputAt(session, 'B2'), told.length]).toEqual(['old', 1])
+	})
+
+	test('the live link turning read only while typing a long text over two lines: the notice quotes all of it', () => {
+		const told: string[] = []
+		const session = typingInB2(told, long)
+		session.live = link(true)
+		expect(told).toEqual([readerSentence(long)])
+	})
+
+	test('the live link turning read only with no edit, or one left as it was: nothing told', () => {
+		const told: string[] = []
+		const idle = sessionOn(spreadsheetWith({ A1: 'x' }), 'A1')
+		;(idle.host as { notify: (message: string) => void }).notify = (message) => told.push(message)
+		idle.live = link(true)
+		const unchanged = typingInB2(told, null)
+		unchanged.live = link(true)
+		expect([unchanged.editing, told]).toEqual([null, []])
+	})
+
+	test('a new live link that may still write, while typing: the edit stays open, nothing told', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.live = link(false)
+		session.live = link(false)
+		session.live = null
+		expect([session.editing?.text, told]).toEqual(['mine', []])
+	})
 })
 
 describe('a spreadsheet in a newer format (the real session)', () => {

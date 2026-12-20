@@ -266,8 +266,24 @@ export class SheetSession {
 	historyVersion = $state(0)
 	/** Sync needs attention, or runs a big download: shown at the top. */
 	syncNotice: SyncNotice | null = $state.raw(null)
-	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
-	live: LiveLink | null = $state.raw(null)
+	#live: LiveLink | null = $state.raw(null)
+	/** The note's live link while sync has it bound (other people's places, and this one's), or null. Reactive. */
+	get live(): LiveLink | null {
+		return this.#live
+	}
+	/**
+	 * @description Binds the note's live link (`SheetView.liveAttach`; a new one when this person's level came or changed).
+	 * One that makes this person a reader only, while they type, ends the edit at once, told with what was typed: it
+	 * could never be written now.
+	 * → GOTCHA: left open, the edit's editors turned read only, Enter cleared it, `apply` refused, and the text was gone;
+	 *   only the "Read only" label at the top said anything.
+	 * @sideeffect may end the edit and tell the person
+	 */
+	set live(link: LiveLink | null) {
+		this.#live = link
+		// (An edit open under a reader's link was begun before it came: none starts while read only, `startEdit`.)
+		if (link?.readOnly) this.#endEdit('This spreadsheet became read only for you while you were typing')
+	}
 	/**
 	 * This person may only read the note (its live link says so, or it is in a newer format: `newerFormat`): every
 	 * change is refused where they all pass (`apply`, undo and redo), and no cell editor opens (`startEdit`), so
