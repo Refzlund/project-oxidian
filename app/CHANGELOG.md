@@ -1,5 +1,20 @@
 # @oxidian/app
 
+## 0.3.0
+
+### Minor Changes
+
+- d696201: Settings → Vault and sync → Mobile data: how much the vault syncs on mobile data, at home and when travelling abroad (the largest file, a limit per hour, and a file count above which it waits for Wi-Fi), shared with Oxidian's Sync settings in Obsidian. The app tells Oxidian whether the phone is on mobile data or roaming, and "Install your vault" defaults to mobile data when the download fits these limits.
+- d696201: Choose what your phone keeps before it installs your vault. On the install screen, "What to keep on this phone" says "Everything" until you tap it. It then lists your vault's folders and files, with a search box, and you can set each one to "Keep on this device", "On demand" or "Don't keep". A folder's choice applies to everything inside it, unless you choose differently for something inside. Only what you keep is downloaded, and Oxidian follows the same choice when it starts.
+  
+  Installing is also faster. Notes come down in larger batches, several files are written at once, and small attachments arrive many to a request when the server supports it.
+- d696201: The app now looks for an update when you open it, at most every 20 minutes. When there is one, it asks "Update Oxidian from 0.2.2 to 0.3.0", with Install now or Later. Either way, the menu (☰) gets a small dot and a row to update. The free APK downloads the update and opens Android's installer, as before. The Google Play version updates through Google Play: Install now downloads it in the background, and "Restart to update" finishes it. Two new switches in Settings → Updates and about turn off the check, or just the question, when the app opens.
+
+### Patch Changes
+
+- @oxidian/calendar@0.1.3
+  - @oxidian/drawing@0.1.3
+
 ## 0.2.2
 
 ### Patch Changes

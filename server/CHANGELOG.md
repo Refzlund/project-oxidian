@@ -1,5 +1,26 @@
 # @oxidian/server
 
+## 0.3.0
+
+### Minor Changes
+
+- d696201: Setting up a new device downloads a vault faster. Attachments come down up to 32 at a time in one request instead of one request each, and note texts come 500 at a time instead of 100, so a vault with thousands of small files needs far fewer round trips. The Windows setup program can also offer a choice per file, not only per folder: when you join, the server lists the files you're allowed to see (up to 20,000; past that you choose by folder as before).
+
+### Patch Changes
+
+- Updated dependencies [d696201]
+- Updated dependencies [d696201]
+- Updated dependencies [d696201]
+  - @oxidian/protocol@0.1.3
+  - @oxidian/access@0.1.3
+  - @oxidian/content@0.1.3
+  - @oxidian/filters@0.1.3
+  - @oxidian/metadata@0.1.3
+  - @oxidian/notes@0.1.3
+  - @oxidian/paths@0.1.3
+  - @oxidian/calendar@0.1.3
+  - @oxidian/drawing@0.1.3
+
 ## 0.2.0
 
 ### Minor Changes

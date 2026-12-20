@@ -1,5 +1,13 @@
 # @oxidian/protocol
 
+## 0.1.3
+
+### Patch Changes
+
+- d696201: Setting up a new device downloads a vault faster. Attachments come down up to 32 at a time in one request instead of one request each, and note texts come 500 at a time instead of 100, so a vault with thousands of small files needs far fewer round trips. The Windows setup program can also offer a choice per file, not only per folder: when you join, the server lists the files you're allowed to see (up to 20,000; past that you choose by folder as before).
+- d696201: A ready vault's join file may carry up to 5,000 choices of what this device keeps (it was 500), so choices for single files, not just folders, are all kept.
+- d696201: Limits for mobile data on your phone, in Oxidian's Sync settings under "Mobile data" (the Oxidian app has the same settings and shares them). For at home and for when travelling abroad, choose the largest file that syncs over mobile data (from Never to Always), the most it may use in an hour, and how many new files at once wait for Wi-Fi, so a pile of new pictures doesn't use up your data. Notes always sync, and a file you open or restore always comes. Files that wait show as "waiting for Wi-Fi" and go by themselves once you're on Wi-Fi again, or once the hour has room. A new file that waits shows as a placeholder you can still open.
+
 ## 0.1.2
 
 ### Patch Changes

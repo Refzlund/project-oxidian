@@ -1,5 +1,14 @@
 # @oxidian/content
 
+## 0.1.3
+
+### Patch Changes
+
+- Updated dependencies [d696201]
+- Updated dependencies [d696201]
+- Updated dependencies [d696201]
+  - @oxidian/protocol@0.1.3
+
 ## 0.1.2
 
 ### Patch Changes
