@@ -46,7 +46,7 @@ import { sortedSheets } from './tabs'
 import type { CopiedCells } from './copy'
 import type { CellCommenting } from './comment-host'
 import type { FormulaBarChoice } from './formula-bar.svelte'
-import { cellThreadsMoved } from './comment-cells'
+import { cellThreadsMoved, withoutThread } from './comment-cells'
 import { MarkdownCells } from './markdown-cells.svelte'
 import { defaultSheetOptions, type SheetOptions } from './sheet-options'
 import type { SortChoice } from './sort-modal'
@@ -391,6 +391,14 @@ export class SheetSession {
 	 *   (`arrived-follows-commands.test.ts`).
 	 */
 	#arrived = new Map<string, ArrivedCell>()
+	/**
+	 * Per comment thread those changes took off every cell, the count of the last that did (a thread put back since is
+	 * no longer here): every step gone back to leaves it off, as a cell cleared elsewhere stays cleared (`#travel`).
+	 * → GOTCHA: by thread, never by cell. A cut puts a comment on a cell it pastes over onto the cell landing there
+	 *   (`moveCells`), so the step before it has the thread on another cell than the one it was taken off: by cell, a
+	 *   cut's undo or redo brought back a comment taken off since, on every device, unsaid (review 1, 🟡D1).
+	 */
+	#uncommented = new Map<string, number>()
 
 	/**
 	 * The comments host while comments are on (the setting, `options.comments`), else undefined: the toolbar's
@@ -720,6 +728,7 @@ export class SheetSession {
 		// (Nothing to undo: nothing to note, and nothing to compare.)
 		if (!this.history.canUndo && !this.history.canRedo) {
 			this.#arrived.clear()
+			this.#uncommented.clear()
 			return
 		}
 		const changed = arrivedCells(before, after)
@@ -736,12 +745,16 @@ export class SheetSession {
 			const commentedAt = commented.has(key) ? this.#arrivals : (was?.commentedAt ?? 0)
 			this.#arrived.set(key, { cell, at: this.#arrivals, typedAt, commentedAt })
 		}
+		const threads = cellThreadsMoved(before, after)
+		for (const thread of threads.gone) this.#uncommented.set(thread, this.#arrivals)
+		for (const thread of threads.back) this.#uncommented.delete(thread)
 	}
 
 	#clearHistory() {
 		this.history.clear()
 		this.historyVersion++
 		this.#arrived.clear()
+		this.#uncommented.clear()
 	}
 
 	/**
@@ -924,7 +937,9 @@ export class SheetSession {
 		}
 		const since = new Map<string, CellData | null>()
 		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
-		const spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
+		// (And a comment taken off since stays off: `#uncommented`.)
+		let spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
+		for (const [thread, at] of this.#uncommented) if (at > stepped.arrivals) spreadsheet = withoutThread(spreadsheet, thread)
 		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
 		// Held back (agreed with the others first): the step stays where it was, and is gone later if still next.
 		if (op && !held && this.gate && !this.gate(this.spreadsheet, target.spreadsheet, () => this.#travel(back, stepped), true)) {

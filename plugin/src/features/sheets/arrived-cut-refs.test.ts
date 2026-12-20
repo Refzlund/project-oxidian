@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { columnName, parseCell, parseRange } from './address'
-import { withThreadOn } from './comment-cells'
+import { withoutThread, withThreadOn } from './comment-cells'
 import { setInput } from './edit'
 import { setEmphasis } from './emphasis'
 import { unwrapEmphasis } from './engine/input'
@@ -487,6 +487,58 @@ describe('a comment that arrived on a cell an undo or redo of a cut pastes over'
 		expect([inputAt(arthur, 'F3'), threadsAt(arthur, 'F3')]).toEqual(['**old**', ['t1']])
 		arthur.session.redo()
 		expect([arthur.notices, inputAt(arthur, 'F3'), threadsAt(arthur, 'F3')]).toEqual([[], '5', ['t1']])
+	})
+
+	test('a redo pasting over a cell whose comment from before the cut was taken off while the cut was undone: made, the comment staying off', () => {
+		// (Review 1's C1. The cut put t0 on b's qty landing on F3; the redo's step still has it there.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, commented)
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		const removed = basia.text
+		receive(arthur, removed, undone)
+		arthur.session.redo()
+		receive(basia, arthur.text, removed)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect([inputAt(side, 'F3'), threadsAt(side, 'F3')]).toEqual(['5', undefined])
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test("an undo of a cut whose pasted-over cell's comment, carried onto the cell landing there, was taken off since: made, the comment staying off", () => {
+		// (Review 1's C2. The undo's step has t0 on F3's old value, where it was before the cut.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		const cut = arthur.text
+		receive(basia, cut, commented)
+		// (The premise: the cut carried t0 onto b's qty.)
+		expect([inputAt(basia, 'F3'), threadsAt(basia, 'F3')]).toEqual(['5', ['t0']])
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		const removed = basia.text
+		receive(arthur, removed, cut)
+		arthur.session.undo()
+		receive(basia, arthur.text, removed)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect([inputAt(side, 'F3'), threadsAt(side, 'F3')]).toEqual(['old', undefined])
+			expect([inputAt(side, 'B3'), threadsAt(side, 'B3')]).toEqual(['5', undefined])
+		}
+		expect(basia.text).toBe(arthur.text)
 	})
 
 	test("an undo with a comment on a cell the cut moved: made, the comment going back with its cell", () => {
