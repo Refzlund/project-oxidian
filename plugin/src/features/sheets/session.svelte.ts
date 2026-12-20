@@ -1001,7 +1001,7 @@ export class SheetSession {
 		const told = !relocating
 			? leftAsTheyAre(since, stepped.touched ?? new Set(), stepped.spreadsheet, this.spreadsheet)
 			: command && from
-				? changesNotMade(this.#arrived, this.spreadsheet, relocating, command, from, back, target.spreadsheet, stepped.arrivals)
+				? changesNotMade(this.#arrived, this.spreadsheet, relocating, command, from, back, target.spreadsheet, stepped.arrivals, stepped.spreadsheet)
 				: []
 		if (back && relocating) current.undoneTo = target.spreadsheet
 		// Held back (agreed with the others first): the step stays where it was, and is gone later if still next.

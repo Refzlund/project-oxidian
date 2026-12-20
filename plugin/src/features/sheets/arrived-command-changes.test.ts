@@ -365,6 +365,38 @@ describe("what the command's undo gave, kept for its redo, can't go stale as a r
 	})
 })
 
+describe('a redo of a sort, her formula typed after the command and touched only after its undo: the redo makes its change there, nothing said', () => {
+	// (The redo takes her formula through the sort following the cells it reads. What the sort makes of a cell is read
+	// from the redo's own step, never re-derived as copied, which shifted `=E1` to `=E3`: a change the redo never makes,
+	// so her bold alone had the cell named. Review 1-noop delta, R1 🔴1: B1 and B3.)
+	/** The sort, then her `=E1` typed into a's record (D4, empty in every record; E1 a header cell the sort doesn't move), then his undo. */
+	const sortedTypedUndone = () => {
+		const pair = new Pair(records)
+		pair.act(pair.arthur, byQty)
+		expect([inputAt(pair.arthur, 'A4'), inputAt(pair.arthur, 'D4')]).toEqual(['a', ''])
+		pair.act(pair.basia, typeIn('D4', '=E1'))
+		pair.act(pair.arthur, 'undo')
+		expect(inputAt(pair.arthur, 'D2')).toBe('=E1')
+		return pair
+	}
+
+	test('she makes it bold after the undo (B1): redone, it goes back with her bold, nothing said', () => {
+		const pair = sortedTypedUndone()
+		pair.act(pair.basia, (s) => setEmphasis(s, 's1', [parseRange('D2')!], 'bold', true))
+		pair.act(pair.arthur, 'redo')
+		expect(inputAt(pair.arthur, 'D4')).toBe('**=E1**')
+		pair.told()
+	})
+
+	test('she retypes it after the undo (B3), a cell the sort only moves: redone, hers goes with a\'s record, nothing said', () => {
+		const pair = sortedTypedUndone()
+		pair.act(pair.basia, typeIn('D2', '=E1*2'))
+		pair.act(pair.arthur, 'redo')
+		expect(inputAt(pair.arthur, 'D4')).toBe('=E1*2')
+		pair.told()
+	})
+})
+
 describe('nothing said where the command changed nothing there, or the cell comes out as it would', () => {
 	test('a cut moving the formula itself (unchanged by the cut), typed over where it landed: the undo takes hers back, nothing said', () => {
 		const pair = new Pair(cutFrom)
@@ -381,6 +413,16 @@ describe('nothing said where the command changed nothing there, or the cell come
 		pair.act(pair.basia, (s) => setEmphasis(s, 's1', [parseRange('B2')!], 'bold', true))
 		pair.act(pair.arthur, 'undo')
 		expect(inputAt(pair.arthur, 'C2')).toBe('**=B2*10**')
+		pair.told()
+	})
+
+	test('the same on the redo: a column deleted, undone, his formula only made bold elsewhere: redone, it is made #REF! inside her bold, nothing said', () => {
+		const pair = new Pair(qtyTimes)
+		pair.act(pair.arthur, (s) => deleteLines(s, 's1', 'col', 1, 1))
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.basia, (s) => setEmphasis(s, 's1', [parseRange('C2')!], 'bold', true))
+		pair.act(pair.arthur, 'redo')
+		expect(inputAt(pair.arthur, 'B2')).toBe('**=#REF!*10**')
 		pair.told()
 	})
 

@@ -484,6 +484,10 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  * → NOTE: never a cell the command only moved (a cut's own cell, a sorted value): it goes where the step has it. Nor one
  *   only restyled or commented elsewhere: its input comes out as the undo or redo would leave it (`stepInputsBack`), so
  *   no separate "changed elsewhere" check is asked, which could only agree.
+ * → GOTCHA: that holds only while what the command makes of a cell is judged as the redo judges it. A redo reads it from
+ *   its own step (`step`), which holds what arrived before the command's undo. Re-derived with `movedCell` it was a
+ *   formula typed after a sort or Remove duplicates shifted as copied, where the redo follows its cells instead, so a
+ *   cell only made bold since was named, though the redo made its change (review 1-noop delta, R1 🔴1).
  * → GOTCHA: a redo names only a cell whose content it leaves as it was. Her formula reading a column it deletes, or a
  *   cell it cuts, is rewritten by the redo (`#REF!`, or a reference that followed): the redo made its change to it, and
  *   "didn't make its change" was false (review 1-noop, R1; coordinator). An undo needs no such check: it says what it
@@ -498,10 +502,13 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  * @param back - an undo (else a redo)
  * @param target - the spreadsheet the undo or redo leaves
  * @param since - the step's count: only what arrived after it
+ * @param step - the step the undo or redo goes to (`Snapshot.spreadsheet`): for a redo, what the command made, with
+ *   what arrived before its undo
  * @returns their keys in `target`
  */
-export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, command: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number): string[] {
+export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, command: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number, step: Spreadsheet): string[] {
 	const beforeCells = byKey(before.cells)
+	const stepCells = back ? null : byKey(step.cells)
 	const shown = byKey(target.cells)
 	const now = byKey(sheets.cells)
 	const keys: string[] = []
@@ -514,7 +521,7 @@ export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | n
 		// (The cell as the command was made from it, and what the command makes of it: only a cell it changes.)
 		const was = beforeCells.get(back ? at : key)
 		if (!was?.input) continue
-		const made = movedCell(before, was, command)
+		const made = stepCells ? (stepCells.get(at) ?? null) : movedCell(before, was, command)
 		if (typedOf(made?.input) === typedOf(was.input)) continue
 
 		const wanted = back ? was.input : made?.input
