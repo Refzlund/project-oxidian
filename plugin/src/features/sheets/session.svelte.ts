@@ -29,7 +29,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, readsApartNotice, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, readsApartNotice, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
@@ -141,6 +141,22 @@ export interface GridActions {
 	openFilter(): void
 }
 
+/** A cell another device changed, noted for undo and redo (`SheetSession.#arrived`). */
+interface ArrivedCell {
+	/** The cell as it is now; null when it says nothing. */
+	cell: CellData | null
+	/** The count (`SheetSession.#arrivals`) when it last arrived changed in anything: its input, style, format or comments. */
+	at: number
+	/**
+	 * The count when its input last arrived changed (`typedCells`); 0 when only its style, format or comments ever did.
+	 * Decides whether its formula went through a command (`Snapshot.opArrivals`).
+	 * → GOTCHA: not `at`. A formula there before a sort, only made bold since, went through the sort as copied: taken
+	 *   for one typed since, its references followed the cells they read through the undo instead, and a running total
+	 *   skipped the duplicate row the undo restored (`arrived-formula-refs.test.ts`).
+	 */
+	typedAt: number
+}
+
 /** One undo step: the spreadsheet with the tab and selection of that moment. */
 interface Snapshot {
 	spreadsheet: Spreadsheet
@@ -157,9 +173,10 @@ interface Snapshot {
 	/**
 	 * How many changes from other devices had arrived (`arrivals`) when the structural change between this step and the
 	 * next one (`op`) was first made, as a command; absent on the step a command records, whose own count it is. Kept
-	 * on every step an undo or redo of it records afresh at its own count (`#travel`): a cell that arrived after the
-	 * command never went through it, and its references follow the cells they read through every undo and redo of it
-	 * (`arrivedThrough`); one from before has them rewritten as the command did.
+	 * on every step an undo or redo of it records afresh at its own count (`#travel`): a cell whose input arrived after
+	 * the command (`ArrivedCell.typedAt`) never went through it, and its references follow the cells they read through
+	 * every undo and redo of it (`arrivedThrough`); one from before has them rewritten as the command did, made bold or
+	 * given a format or a comment since or not.
 	 * → GOTCHA: not the step's own count. A cell typed elsewhere between the command and its undo is older than the
 	 *   redo's step, and read so, the redo shifted its formula, which the undo had followed, as copied: a later step
 	 *   redone then put it in reading another row (`arrived-formula-refs.test.ts`).
@@ -179,7 +196,7 @@ interface Snapshot {
 	 *   reorder. It costs one map of the cells that arrived per structural step; each step already keeps the
 	 *   spreadsheet's cells.
 	 */
-	arrivedOut?: ReadonlyMap<string, { cell: CellData | null; at: number }>
+	arrivedOut?: ReadonlyMap<string, ArrivedCell>
 }
 
 /** A press on the page, in the window's coordinates, as a mouse or touch event gives them (`clientX`, `clientY`). */
@@ -327,8 +344,8 @@ export class SheetSession {
 	/** Changes from other devices taken in while there was history to keep, counted (`Snapshot.arrivals`). */
 	#arrivals = 0
 	/**
-	 * The cells those changes touched, by `cellKey` in the spreadsheet shown now, each as it is now and the count when it
-	 * last changed.
+	 * The cells those changes touched, by `cellKey` in the spreadsheet shown now, each as it is now, with the count when it
+	 * last changed and the count when its input last did (`ArrivedCell`).
 	 * → GOTCHA: by address, so every change made here that moves lines takes them through its op: a command (`apply`),
 	 *   an undo or a redo (`#travel`). Left where they arrived as a command moved lines, the command's own undo read them
 	 *   one command out of date: one standing where a column went in read as in the column its undo takes away, and was
@@ -336,7 +353,7 @@ export class SheetSession {
 	 *   through that deletion from the column before its own, its formula's references rewritten for it
 	 *   (`arrived-follows-commands.test.ts`).
 	 */
-	#arrived = new Map<string, { cell: CellData | null; at: number }>()
+	#arrived = new Map<string, ArrivedCell>()
 
 	/**
 	 * The comments host while comments are on (the setting, `options.comments`), else undefined: the toolbar's
@@ -532,7 +549,12 @@ export class SheetSession {
 		if (!changed) return this.#clearHistory()
 		if (!changed.size) return
 		this.#arrivals++
-		for (const [key, cell] of changed) this.#arrived.set(key, { cell, at: this.#arrivals })
+		// (A style, format or comment alone keeps the count its input arrived at: `ArrivedCell.typedAt`.)
+		const typed = typedCells(before, changed)
+		for (const [key, cell] of changed) {
+			const typedAt = typed.has(key) ? this.#arrivals : (this.#arrived.get(key)?.typedAt ?? 0)
+			this.#arrived.set(key, { cell, at: this.#arrivals, typedAt })
+		}
 	}
 
 	#clearHistory() {
@@ -643,9 +665,9 @@ export class SheetSession {
 		current.op = stepped.op
 		current.opArrivals = opArrivals
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
-		// (A cell that arrived after the step's command was first made never went through it: its references follow the
-		// cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`.)
-		const follows = ({ at }: { at: number }) => at > opArrivals
+		// (A cell whose input arrived after the step's command was first made never went through it: its references follow
+		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`.)
+		const follows = ({ typedAt }: ArrivedCell) => typedAt > opArrivals
 		// (One arrived since whose formula it would leave nowhere to read the same cells: format v1 holds nothing aside, and
 		// shown, it read other cells, so the step isn't made, said. A range over rows the step scatters, or a cell it takes
 		// away.)

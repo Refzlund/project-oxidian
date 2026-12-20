@@ -65,6 +65,19 @@ export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
 }
 
 /**
+ * @description The cells among those that arrived (`arrivedCells`) whose input arrived with them: it differs from the
+ * input shown there before. A style, a number format or a comment changed alone leaves a formula as it was, rewritten
+ * by whatever moved it before (`SheetSession`'s `typedAt`).
+ * @param before - the spreadsheet shown before another device's change
+ * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
+ * @returns their keys
+ */
+export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, CellData | null>): Set<string> {
+	const old = byKey(before.cells)
+	return new Set([...changed].filter(([key, cell]) => (cell?.input ?? '') !== (old.get(key)?.input ?? '')).map(([key]) => key))
+}
+
+/**
  * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change done
  * now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula rewritten. One on
  * a line the change deletes is left out, as the change leaves it out.

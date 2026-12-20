@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { columnName, parseCell, parseRange } from './address'
-import { setInput } from './edit'
+import { setFormat, setInput, setStyle, updateCells } from './edit'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
 import type { CellValue, Spreadsheet } from './model'
@@ -113,6 +113,31 @@ const threeRecords = sheet([
 	['b', '5', '', ''],
 	['c', '2', 'n', '']
 ])
+
+/** Labels tag, qty and total; a (qty 7), a again (qty 5, a's duplicate by tag) and c (qty 2), each total the one above plus its qty. */
+const runningTotals = sheet([
+	['tag', 'qty', 'total'],
+	['a', '7', '=B2'],
+	['a', '5', '=C2+B3'],
+	['c', '2', '=C3+B4']
+])
+
+/**
+ * The changes from elsewhere that leave every input as it was, each over cells of one column of Sheet 1: a style, a
+ * number format and a comment. Each is a change to the cell, noted as having arrived, as typing is.
+ */
+const inputKept = [
+	['made bold', (s: Spreadsheet, range: string) => setStyle(s, 's1', [parseRange(range)!], { bold: true })],
+	['given a number format', (s: Spreadsheet, range: string) => setFormat(s, 's1', [parseRange(range)!], { kind: 'number', decimals: 2 })],
+	[
+		'given a comment',
+		(s: Spreadsheet, range: string) => {
+			const { start, end } = parseRange(range)!
+			const at = Array.from({ length: end.row - start.row + 1 }, (_, i) => ({ row: start.row + i, col: start.col }))
+			return updateCells(s, 's1', at, (cell) => (cell ? { ...cell, comments: [{ thread: 'k3a9x2m1' }] } : cell))
+		}
+	]
+] as const
 
 /**
  * @description `made`'s Remove duplicates of rows 2 to 4 by tag: the second a goes, c moves up to row 3.
@@ -391,4 +416,65 @@ describe("a formula typed elsewhere whose cells an undo or redo here scatters: f
 		arthur.session.undo()
 		expect(arthur.session.editing).toBe(editing)
 	})
+})
+
+// (Whether a cell follows is decided by when its INPUT arrived: a style, format or comment changed alone leaves a formula
+// as the command rewrote it, so its undo rewrites it back. Decided by when anything arrived, these followed the cells
+// they read instead: a running total skipped the duplicate the undo restored, silently, and a formula beside the table
+// kept the undo from being made.)
+describe('a formula there before a command here, changed elsewhere since in its style, format or comment only, goes through the undo as the command rewrote it', () => {
+	for (const [how, touch] of inputKept) {
+		test(`Remove duplicates undone: the running totals it moved, ${how} elsewhere since, come back as they were on both devices, c's adding the duplicate's qty`, () => {
+			const [arthur, basia] = [device(runningTotals), device(runningTotals)]
+			removesDuplicates(arthur)
+			const removed = arthur.text
+			receive(basia, removed, runningTotals)
+			// (c's total moved up with c, shifted as when copied: the one above plus its own qty.)
+			expect([shown(basia).C3, valueAt(basia, 'C3')]).toEqual(['=C2+B3', 9])
+			basia.session.apply((s) => touch(s, 'C2:C3'))
+			const touched = basia.text
+			receive(arthur, touched, removed)
+			arthur.session.undo()
+			receive(basia, arthur.text, touched)
+			const settled = { A1: 'tag', B1: 'qty', C1: 'total', A2: 'a', B2: '7', C2: '=B2', A3: 'a', B3: '5', C3: '=C2+B3', A4: 'c', B4: '2', C4: '=C3+B4' }
+			for (const made of [arthur, basia]) {
+				expect([shown(made), made.notices]).toEqual([settled, []])
+				expect(valueAt(made, 'C4')).toBe(14)
+			}
+		})
+
+		test(`Remove duplicates undone with a formula beside the table that arrived before it, ${how} elsewhere since: made, the formula as it was`, () => {
+			const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+			arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
+			basia.session.apply((s) => setInput(s, 's1', parseCell('E2')!, '=SUM(B2:B3)'))
+			const typed = basia.text
+			receive(arthur, typed, withDuplicate)
+			removesDuplicates(arthur)
+			const removed = arthur.text
+			receive(basia, removed, typed)
+			basia.session.apply((s) => touch(s, 'E2'))
+			receive(arthur, basia.text, removed)
+			arthur.session.undo()
+			expect([shown(arthur).E2, shown(arthur).C2, shown(arthur).A3, arthur.notices]).toEqual(['=SUM(B2:B3)', 'mine', 'a', []])
+			expect(valueAt(arthur, 'E2')).toBe(12)
+		})
+
+		// (A cell with no formula reads nothing, so following and shifting it are the same: the redo takes the duplicate's
+		// row away with what changed in it, as a command does, and its undo puts it back so.)
+		test(`Remove duplicates redone after the duplicate's tag was ${how} elsewhere: made, and undone again, the tag comes back so`, () => {
+			const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+			removesDuplicates(arthur)
+			arthur.session.undo()
+			const undone = arthur.text
+			receive(basia, undone, withDuplicate)
+			basia.session.apply((s) => touch(s, 'A3'))
+			const touched = basia.text
+			receive(arthur, touched, undone)
+			const marked = arthur.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === 'A3')
+			arthur.session.redo()
+			expect([shown(arthur).A3, arthur.notices, arthur.session.history.canRedo]).toEqual(['c', [], false])
+			arthur.session.undo()
+			expect([arthur.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === 'A3'), arthur.notices]).toEqual([marked, []])
+		})
+	}
 })
