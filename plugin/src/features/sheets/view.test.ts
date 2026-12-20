@@ -2547,6 +2547,13 @@ describe('two people in one spreadsheet, live', () => {
 				])
 			})
 
+			test("a note beside that row, outside the columns Remove duplicates moved, isn't its: the row held nothing of his there, and her text goes below, said", async () => {
+				// (D4's note stays where it is: Remove duplicates, and its undo, move A to C only.)
+				const { both, arthur, basia } = await undoneWhileEditing(prices({ D4: 'note' }), await byTag(), typing(['A4', 'd']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', D4: 'note', A5: 'd' })
+				expect([arthur, basia]).toEqual([[], ['Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A5: d']])
+			})
+
 			test('only bold set on an empty cell of that row: the formatting is put below, said', async () => {
 				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), await marking('A4', 'bold'))
 				for (const side of [both.a, both.b]) expect(side.session.spreadsheet.cells.find((c) => c.cell === 'A5')).toEqual({ sheet: 's1', cell: 'A5', style: { bold: true } })
@@ -3024,6 +3031,75 @@ describe('two people in one spreadsheet, live', () => {
 					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', B6: 'y', A7: 'd' })
 					expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: 'Oxidian: A change to the rows made at the same moment left no place for what you typed in A5, so it was put in A7: d' }])
+				})
+
+				// (Every other race here has the winner insert lower down, which moves nothing ours made: these have the winner's
+				// change move what ours made, and ours lose as a run of two, so what grades the move is a test.)
+				test("basia wins with a row at the top: Arthur's undo, done again after it, takes c's price from before the command where it made it: =B4*10, 70", async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					// (c's price read the second a's qty; Remove duplicates shifted it to =B2*10 with c's row, as copied.)
+					const both = await steppedPair(prices({ C4: '=B3*10' }), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.9, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					seeded(0.1, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					await settle()
+					await drainTold(both)
+					// (Premise: his undo lost, and was done again after her row.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['rows'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', C5: '=B4*10' })
+					expect([shown(both, 'C5'), noticesBy.slice(toldBy)]).toEqual([[70, 70], []])
+				})
+
+				/**
+				 * @description Nobody present: Arthur removes duplicates by tag, and both have it. Then at the same moment, neither
+				 * having the other's, Arthur undoes it and sorts by qty (a run of two changes), and Basia inserts a row lower down
+				 * and types `=B2*10` in c's price, reading a's qty; hers win. His two are done again after hers, on his device.
+				 * @returns the two people, and the notices since
+				 */
+				async function lostAsTwo() {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					const { sortRange } = await import('./sort')
+					const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 2 } }
+					const byQty = (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 1, descending: false }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+					const both = await steppedPair(prices(), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.8, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					seeded(0.9, () => both.a.session.apply(byQty))
+					seeded(0.1, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					both.b.session.type('C3', '=B2*10')
+					await settle()
+					await drainTold(both)
+					// (Premise: both of his lost, and were done again after hers.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['rows', 'rows'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					return { both, told: noticesBy.slice(toldBy) }
+				}
+
+				test("basia wins over Arthur's undo and sort, done again as two: her =B2*10 follows a's qty through both, =B3*10 in c's price, 50", async () => {
+					const { both, told } = await lostAsTwo()
+					// (Sorted by qty: c/3 to row 2, a/5 to row 3, the duplicate a/7 to row 4.)
+					for (const side of [both.a, both.b]) expect([cells(side).A2, cells(side).C2]).toEqual(['c', '=B3*10'])
+					expect([shown(both, 'C2'), told]).toEqual([[50, 50], []])
+				})
+
+				test("basia wins over Arthur's undo and sort, done again as two: the duplicate his undo brought back comes back where his sort put it", async () => {
+					const { both } = await lostAsTwo()
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'c', B2: '3', C2: '=B3*10', A3: 'a', B3: '5', A4: 'a', B4: '7' })
 				})
 
 				test('arthur wins with two changes, a row inserted at the top and Remove duplicates removing the blank row she typed into: what that row held is read where the insertion put it', async () => {

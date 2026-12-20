@@ -172,8 +172,9 @@ interface Emptied {
 	/** The changes in the batch before this one, followed here: `known` is moved through them. */
 	before: LineOp[]
 	/**
-	 * Whether every change in the batch on this change's sheet was followed here, and none is still to come: otherwise
-	 * what its rows held, or which is empty below, isn't known here.
+	 * Whether no other change to this change's sheet is still to come in the batch: one is, and which row below is empty
+	 * once it is done isn't known here. (One not followed here earlier in the batch, a race or a gap, leaves no own edit
+	 * on the sheet to ask: see `OwnChanges.arrived`.)
 	 */
 	sure: boolean
 	/** By `sheet!row` emptied: the row its edits were put in. */
@@ -433,10 +434,14 @@ export class OwnChanges {
 		let yielded: Yielded | null = null
 		// (Own edits moved off rows an arriving change emptied go below its rows, those of one row together: `#movedOff`.)
 		const emptied = { rows: new Map<string, number>(), taken: new Set<string>() }
-		// (The changes followed so far in this batch, and the sheets one wasn't followed on (a race, a gap): `#movedOff`
-		// reads through the former what this device showed, and what each change's author had, by the time of each.)
+		// (The changes followed so far in this batch: `#movedOff` reads through them what this device showed, and what each
+		// change's author had, by the time of each.)
+		// → NOTE: no record is kept of the sheets a change wasn't followed on (a race, a gap): none is followed again in the
+		//   batch. A further change on the sheet of a race settled in it is only told of, and a gap forgets the sheet's own
+		//   edits; so `#movedOff` only asks whether another change to the sheet is still to come (`Emptied.sure`). Such a
+		//   record was kept, and read twice, and nothing could tell it was: every mutant of it lived (review 2). Two races
+		//   lost in one batch, which only a third device brings, aren't worked out (the section's GOTCHA).
 		const followedSoFar: LineOp[] = []
-		const unsure = new Set<string>()
 		for (let i = 0; i < arrivals.length; i++) {
 			const { op, unseen, gap, author } = arrivals[i]
 			if (isRaceAnswer(op)) {
@@ -450,14 +455,14 @@ export class OwnChanges {
 			const name = read.sheets.find((s) => s.sheet === op.sheet)!.name
 			// (On top of a race settled in this same batch, what a further change does can't be worked out here.)
 			if (yielded?.sheets.has(op.sheet)) {
-				unsure.add(op.sheet)
 				notices.push(`Someone changed the ${linesOf(op)} of ${name} at the same moment as you: check that its cells are where they should be.`)
 				continue
 			}
 			const run = this.#run(op, unseen)
 			if (run.length) {
 				// Ours won: its author does theirs again after ours (`redo`), and own edits follow that instead.
-				// (Not unsure: its author takes it out of the text before doing it again, so it moves nothing here.)
+				// (Not followed, and nothing lost by it: its author takes it out of the text before doing it again, so it moves
+				// nothing here.)
 				if (this.#ownWins(run, op, author)) {
 					this.#won.set(author, Math.max(this.#won.get(author) ?? 0, unseen))
 					continue
@@ -469,13 +474,11 @@ export class OwnChanges {
 					i++
 				}
 				const afterWinners = arrivals.slice(i + 1).some((next) => isSheetOp(next.op) && next.op.sheet === op.sheet)
-				yielded = this.#yieldRun(run, winners, unseen, read, text, moves, notices, { ...emptied, known: this.#known, before: [...followedSoFar], sure: !unsure.has(op.sheet) && !afterWinners })
-				for (const sheet of yielded.sheets) unsure.add(sheet)
+				yielded = this.#yieldRun(run, winners, unseen, read, text, moves, notices, { ...emptied, known: this.#known, before: [...followedSoFar], sure: !afterWinners })
 				continue
 			}
 			// What its author's missing changes did is unknown: own edits on the sheet are left as merged.
 			if (gap) {
-				unsure.add(op.sheet)
 				this.#forgetSheet(op.sheet, moves)
 				continue
 			}
@@ -487,7 +490,7 @@ export class OwnChanges {
 			// (Another change to the sheet still to come in this batch moves its rows again: which row below is empty then
 			// isn't known yet.)
 			const later = arrivals.slice(i + 1).some((next) => isSheetOp(next.op) && next.op.sheet === op.sheet)
-			const context = { ...emptied, known: this.#known, before: [...followedSoFar], sure: !unsure.has(op.sheet) && !later }
+			const context = { ...emptied, known: this.#known, before: [...followedSoFar], sure: !later }
 			for (const [key, cell] of this.#cells) this.#follow(key, cell, op, raced, unseen, read, moves, context)
 			followedSoFar.push(op)
 		}
@@ -642,9 +645,9 @@ export class OwnChanges {
 	 * → GOTCHA: a row that held a record of theirs (a duplicate Remove duplicates deletes) went with that record, and
 	 *   the edit ends with it, said, as before.
 	 * → GOTCHA: what the row held, and which row below is empty, are read from what this device showed before the batch,
-	 *   moved through the batch's earlier changes (`Emptied.before`). After one this device didn't follow (a race, a gap),
-	 *   or with another change to the sheet still to come in the batch, neither is known: the edit ends, said truly
-	 *   (`OwnMove.unplaced`), never "deleted".
+	 *   moved through the batch's earlier changes (`Emptied.before`). With another change to the sheet still to come in the
+	 *   batch, which row below is empty isn't known: the edit ends, said truly (`OwnMove.unplaced`), never "deleted". (After
+	 *   one this device didn't follow, a race or a gap, no own edit on the sheet is followed again in the batch.)
 	 * @param at - where the edit was before the change
 	 * @param move - the move through the change, which ended it (`to` null)
 	 * @param unseen - the sends of ours the change's command was first made without (`#neverThrough`)
