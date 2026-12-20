@@ -206,12 +206,16 @@ export interface ArrivedParts {
  * the step has them. An input whose emphasis alone changed elsewhere since is the step's own typed text inside the
  * emphasis now, as `stepInputsBack` puts it (none where the step had no input: the emphasis has nothing to go round).
  * A number format is key by key too, but its settings go with its `kind`: where any key of it changed elsewhere since
- * and the step's `kind` isn't the one now, the whole format is as it is now.
+ * and the step's `kind` isn't the one now, whichever side changed the kind, the whole format is as it is now.
  * → KEY: the format's settings (decimals, currency, grouping, a custom code) mean nothing without its `kind`, which
  *   `formatNumber` reads first. Key by key, his percent undone after her 3 decimals on it left `{"decimals":3}`: no
  *   `kind`, so a typed `50%` showed 0.5 and a date its serial (R1's F1, review 1-noop; coordinator: F1 (d)). Her
  *   decimals were set on his kind, so the two stay together and the cell is left as it is (Call 2 says so where the
  *   format was all the step changed there). Where the kind is the same either way, key by key keeps a kind.
+ * → KEY: whichever side changed the kind (coordinator, ratifying review 1-noop delta's 🟢), and her whole format, not
+ *   her kind alone. His More decimals 1→2 undone after her Percent pick (its decimals still 2, so not a part she
+ *   changed) would, key by key, be his 1 under her percent (R1's C1). Her kind alone, with the step's other settings,
+ *   would put his USD under her percent where his Percent over a USD currency is undone after her decimal (R1's C4).
  * → KEY: no guard on that emphasis, where `stepInputsBack` has one, and none is wanted. The typed text there now is
  *   always what this step left. Two facts make it so:
  *   - The history is one stack: an undo takes the newest step (`History.undo`), and a step made clears what was left to

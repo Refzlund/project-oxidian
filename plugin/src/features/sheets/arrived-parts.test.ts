@@ -325,7 +325,7 @@ describe("Arthur's own look undone after Basia changed another part of the cell"
 	})
 })
 
-describe("a number format's settings go with its kind: where his step changed the kind, a format she changed since stays whole", () => {
+describe("a number format's settings go with its kind: where the step's kind isn't the one now, whichever side changed it, a format she changed since stays whole", () => {
 	/** What B2 shows on Arthur's device. */
 	const shownB2 = (pair: Pair) => pair.arthur.session.shown(1, 1)
 	/** What Arthur is told when his undo leaves B2 as it is. */
@@ -339,6 +339,20 @@ describe("a number format's settings go with its kind: where his step changed th
 		pair.undo()
 		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 3 })
 		expect(shownB2(pair)).toBe('50.000%')
+		expect(pair.arthur.notices).toEqual([leftB2])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test("his More decimals (1 to 2), then her Percent pick, its decimals the same 2, undone (R1's C1): her whole format, not his 1 under her kind, told", () => {
+		// (She changed the kind and not the decimals, which her pick set to what they were: the kinds differ, so the whole
+		// format is hers. Key by key it would be his 1 under her percent. Coordinator: whichever side changed the kind.)
+		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
+		pair.arthurDoes(formatted('B2', { kind: 'number', decimals: 1 }))
+		pair.arthurDoes(formatted('B2', { kind: 'number', decimals: 2 }))
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 2 }))
+		pair.undo()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 2 })
+		expect(shownB2(pair)).toBe('50.00%')
 		expect(pair.arthur.notices).toEqual([leftB2])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
