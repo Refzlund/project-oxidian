@@ -86,6 +86,7 @@ async function copyText(button: HTMLButtonElement, copy: string) {
 	} catch (error) {
 		// (The sentence can still be selected and copied by hand: said on the button, the cause in the console.)
 		console.error('[Oxidian] Could not copy the text that wasn\u2019t saved:', error)
-		button.textContent = 'Couldn\u2019t copy: select the text above'
+		// (Below the button since the sentence follows it: f136c2c3.)
+		button.textContent = 'Couldn\u2019t copy: select the text below'
 	}
 }

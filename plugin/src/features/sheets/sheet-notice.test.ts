@@ -150,6 +150,27 @@ describe('a notice offering text that was not saved', () => {
 		grid.remove()
 	})
 
+	test('it is named Oxidian, as every notice of a spreadsheet is', () => {
+		const { notice } = offering()
+		expect(notice.messageEl.textContent).toBe(`Oxidian: ${sentence}`)
+	})
+
+	test('the clipboard refusing: the button says to select the text below, and the cause goes to the console as an error', async () => {
+		const cause = new Error('not allowed')
+		Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async () => Promise.reject(cause) } })
+		const logged: unknown[][] = []
+		const error = console.error
+		console.error = (...args: unknown[]) => void logged.push(args)
+		try {
+			const { notice, button } = offering()
+			click(button)
+			await Bun.sleep(0)
+			expect([button.textContent, notice.hidden, logged]).toEqual(['Couldn\u2019t copy: select the text below', false, [['[Oxidian] Could not copy the text that wasn\u2019t saved:', cause]]])
+		} finally {
+			console.error = error
+		}
+	})
+
 	/*
 		Obsidian's notices sit fixed at the top, at most 300px wide, and can't scroll (1.15.1's app.css): a text of a few
 		thousand characters below the button ran off the window, button and all. The button comes first, and the
