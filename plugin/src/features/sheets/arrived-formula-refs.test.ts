@@ -312,8 +312,9 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 })
 
 describe("a formula typed elsewhere whose cells an undo or redo here scatters: format v1 holds nothing aside, so it isn't made, said why", () => {
-	/** The notice of an undo (or redo) not made for one formula, as `readsApartNotice` says it. */
-	const refused = (step: 'undo' | 'redo', formula: string, at: string) => `your ${step} wasn't made: it would move or take away cells a formula reads, so it could no longer read the same ones: ${formula} at ${at}. Change or clear that formula, then ${step} again.`
+	/** The notice of an undo (or redo) not made for one formula, written out in full: what `readsApartNotice` must say. */
+	const refused = (step: 'undo' | 'redo', formula: string, at: string) =>
+		`your ${step} wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: ${formula} at ${at}.`
 
 	test("Remove duplicates undone: Basia's =SUM(B2:B3) in c's price, over a's and c's qty, keeps the undo from being made, said; nothing changes on either device", () => {
 		const { arthur, basia, before } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=SUM(B2:B3)')
@@ -453,6 +454,22 @@ describe("a formula typed elsewhere whose cells an undo or redo here scatters: f
 		expect(valueAt(arthur, 'D4')).toBe(20)
 		arthur.session.undo()
 		expect([shown(arthur).C2, shown(arthur).D4, arthur.notices.length, arthur.session.history.canUndo]).toEqual([undefined, '=B4*10', 2, false])
+	})
+
+	// (Why the notice says what to do nowhere: the one who reads it can't make it go. Their own clear of the formula is a
+	// step of theirs, which the next undo takes back first, and the one after is refused again. Nothing is lost on the
+	// way: the formula, the step, and the clear on the redo side.)
+	test("Arthur clears Basia's formula himself after his undo wasn't made: his next undo puts it back, the one after isn't made again, said so, and nothing is lost", () => {
+		const { arthur } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=SUM(B2:B3)')
+		arthur.session.apply((s) => setInput(s, 's1', parseCell('D3')!, undefined))
+		expect(shown(arthur).D3).toBeUndefined()
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).D3]).toEqual(['c', '=SUM(B2:B3)'])
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).D3, valueAt(arthur, 'D3'), arthur.notices]).toEqual(['c', '=SUM(B2:B3)', 9, [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3'), refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')]])
+		expect([arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual([true, true])
+		arthur.session.redo()
+		expect([shown(arthur).A3, shown(arthur).D3]).toEqual(['c', undefined])
 	})
 
 	test('an undo not made leaves the redo side as it was: the step undone before it is redone', () => {

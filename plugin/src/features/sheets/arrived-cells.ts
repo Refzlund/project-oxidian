@@ -132,10 +132,14 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
 
 /**
  * @description What the person whose undo or redo wasn't made because it would leave formulas reading other cells
- * (`apartThrough`) is told: which formulas, where each is, and what to do. Format v1 holds nothing aside, so the step
- * isn't made: shown after it, each would read other cells than it read, and rewritten it would read other cells too.
+ * (`apartThrough`) is told: which formulas, and where each is. Format v1 holds nothing aside, so the step isn't made:
+ * shown after it, each would read other cells than it read, and rewritten it would read other cells too. True whichever
+ * way it reads apart: a range the step scatters or reorders, a cell it takes away, a named range over rows it moves.
  * → GOTCHA: never where the formulas came from: what arrived since the step is anything changed elsewhere, a formula
  *   another device's sort moved in as well as one typed there. Never "at the same moment": nothing raced.
+ * → GOTCHA: no instruction. "Change or clear that formula, then undo again" couldn't be carried out by the one who reads
+ *   it: their own change of the formula is a step of theirs, which undoes first and puts the formula back, and the next
+ *   undo is refused again; only a change arriving from elsewhere lets it go (review 🔴2, ruled).
  * @param back - an undo (else a redo)
  * @param formulas - each formula, as typed, and where it is shown (`Sheet 1!D3`)
  */
@@ -143,7 +147,10 @@ export function readsApartNotice(back: boolean, formulas: readonly { value: stri
 	const step = back ? 'undo' : 'redo'
 	const one = formulas.length === 1
 	const which = formulas.map(({ value, at }) => `${value} at ${at}`).join('; ')
-	return `your ${step} wasn't made: it would move or take away cells ${one ? 'a formula reads' : `${formulas.length} formulas read`}, so ${one ? 'it' : 'they'} could no longer read the same ones: ${which}. Change or clear ${one ? 'that formula' : 'them'}, then ${step} again.`
+	const read = one
+		? "a formula reads, and the formula can't be rewritten to keep reading them as it does now"
+		: `${formulas.length} formulas read, and the formulas can't be rewritten to keep reading them as they do now`
+	return `your ${step} wasn't made: it would move or take away cells ${read}: ${which}.`
 }
 
 /**
