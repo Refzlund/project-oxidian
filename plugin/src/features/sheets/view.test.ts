@@ -3402,6 +3402,58 @@ describe('two people in one spreadsheet, live', () => {
 					return { both, arthur: told('a'), basia: told('b'), arthurMidway }
 				}
 
+				/*
+					Review 2's 🟢, three people: Arthur inserts a row at the top and Carl deletes row 3 at the same moment, their
+					changes racing, while Basia makes name5's B bold; the updates go round in the order below, one of review 2's
+					probe's (its order 1). Her device misjudges where her record went (three devices: the module GOTCHA in
+					`own-changes.ts`): the cell her edit lands on is name6's. Her look went onto its v6 (`lookAndTextMerged`), or,
+					where it was bold already, was taken as placed (`endedNotices`), silently both times. Now neither is: text her
+					device already showed is not taken for her record's, and her look ends, said.
+				*/
+				/**
+				 * @description The race above, from `values` in column B (name1 to name6 in A): everything delivered, in that
+				 * order, then the rest.
+				 * @param values - B1 to B6, B5 plain (`v5`, the one she makes bold)
+				 * @returns the three people and what each was told
+				 */
+				async function lookRaced(values: readonly string[]) {
+					const { insertLines, deleteLines } = await import('./structure')
+					const group = await steppedGroup(noteText(Object.fromEntries(values.flatMap((value, i) => [[`A${i + 1}`, `name${i + 1}`], [`B${i + 1}`, value]]))), [2, 5, 9], false)
+					const { a, b, c } = group.people as Record<'a' | 'b' | 'c', Person>
+					const toldBy = noticesBy.length
+					seeded(0.2578987693414092, () => a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					const bold = await marking('B5', 'bold')
+					bold(b.session)
+					seeded(0.18510598200373352, () => c.session.apply((s) => deleteLines(s, 's1', 'row', 2, 1)))
+					await settle()
+					const order = ['c → server (all)', 'server → a (all)', 'a → server', 'server → c (all)', 'b → server', 'server → b (all)', 'a → server', 'server → b', 'server → a', 'b → server (all)', 'server → a (all)', 'server → c', 'server → c (all)']
+					for (const step of order) {
+						const label = step.replace(' (all)', '')
+						group.hops().find((one) => one.label === label)!.run(step.endsWith(' (all)'))
+						await settle()
+					}
+					await drainGroup(group)
+					// (Premise: all three agree, so what each shows is what all do.)
+					expect(new Set([a, b, c].map((one) => one.ytext.toString())).size).toBe(1)
+					return { people: [a, b, c], told: noticesBy.slice(toldBy) }
+				}
+
+				test("three people, two changes to the rows racing as she makes a cell bold: her bold never goes silently onto another record's text", async () => {
+					const { people, told } = await lookRaced(['v1', 'v2', 'v3', 'v4', 'v5', 'v6'])
+					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: 'v1' }, name2: { B: 'v2' }, name4: { B: 'v4' }, name5: { B: 'v5' }, name6: { B: 'v6' } })
+					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
+					// record has it.)
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!B5 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+				})
+
+				test("three people, two changes to the rows racing as she makes a cell bold: another record's text already bold isn't taken for hers", async () => {
+					const { people, told } = await lookRaced(['**v1**', '**v2**', '**v3**', '**v4**', 'v5', '**v6**'])
+					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: '**v1**' }, name2: { B: '**v2**' }, name4: { B: '**v4**' }, name5: { B: 'v5' }, name6: { B: '**v6**' } })
+					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
+					// record has it.)
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!B5 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+				})
+
 				// (When Basia wins, Arthur's undo is done again on his device on a text that holds her formula, before her device
 				// hears of it: it goes through as on the agreed path there too, so he never shows it reading another record.)
 				for (const [typed, landed] of [['=B2*10', '=B2*10'], ['=SUM(B2:B3)', '=SUM(B2:B3)']] as const) {

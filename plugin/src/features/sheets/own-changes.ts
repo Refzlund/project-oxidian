@@ -596,7 +596,9 @@ export class OwnChanges {
 	 * @returns what to show, and what to tell the person: with the text each edit that ended had typed, to copy
 	 */
 	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
-		const moves = fix.moves.map((move) => lookAndTextMerged(move, fix.theirs))
+		// (What the view showed before this batch: `seen` takes what it shows next only once this returns.)
+		const shown = shownBefore(this.#known)
+		const moves = fix.moves.map((move) => lookAndTextMerged(move, fix.theirs, shown))
 		const done = placeMoves(next, fix.theirs, moves)
 		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
@@ -605,7 +607,7 @@ export class OwnChanges {
 		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
-		notices.push(...endedNotices(moves.filter((one) => lost.has(one)), done.spreadsheet, sheetName))
+		notices.push(...endedNotices(moves.filter((one) => lost.has(one)), done.spreadsheet, sheetName, shown))
 		const placed = new Set<CellMove>(done.moved)
 		for (const move of moves) {
 			if (!move.movedOff || !placed.has(move)) continue
@@ -1130,16 +1132,51 @@ function inTheirLook(there: CellData, cell: CellData): CellData {
  * → GOTCHA: "only" is checked on both sides. One that changed both (retyped and made bold) is a typed change whose
  *   look is lost if the other's text wins, so it ends, said, as before; and a look the other side changed as well is
  *   never written over.
+ * → KEY: the other's text must be new here (`shownBefore`). `placeMoves` writes an edit only where the cell still
+ *   holds what it replaced (`expected`), which proves `to` is the edit's record; written together, the cell holds
+ *   something else, and nothing proves it. Where `to` is misjudged (three devices: the module's GOTCHA), the cell
+ *   is another record's, holding text this device already showed. Review 2's probe (Arthur inserting a row and
+ *   Carl deleting one at the same moment, as Basia made name5's B bold, 300 orders) had her bold go silently onto
+ *   another record's text in 167 orders at d273490d (`**v4**` on name4), and in none with this: it reads order for
+ *   order as with no look and text written together at all. A retype that happens to say what some cell said before
+ *   ends too, said: the safe way to be wrong.
  * @param move - an own edit's move, through what arrived
  * @param theirs - the text's spreadsheet, without the own lines (`Fix.theirs`)
+ * @param shown - whether a cell says what one this device showed before the batch said (`shownBefore`)
  */
-function lookAndTextMerged(move: OwnMove, theirs: Spreadsheet): OwnMove {
+function lookAndTextMerged(move: OwnMove, theirs: Spreadsheet, shown: ShownBefore): OwnMove {
 	const { expected, value } = move
 	if (move.to === null || !expected?.input || !value?.input) return move
 	const now = theirs.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
 	if (!now?.input || sameCell(now, expected) || sameCell(now, value)) return move
 	const both = onlyRestyled(expected, value) && onlyRetyped(expected, now) ? inTheirLook(value, now) : onlyRetyped(expected, value) && onlyRestyled(expected, now) ? inTheirLook(now, value) : null
-	return both ? { ...move, value: { ...both, sheet: move.sheet, cell: move.to }, expected: now } : move
+	if (!both || shown(move.sheet, now)) return move
+	return { ...move, value: { ...both, sheet: move.sheet, cell: move.to }, expected: now }
+}
+
+/**
+ * Whether a cell on `sheet` says what one this device showed before the arriving changes said, wherever it was: text
+ * this device already had, not text changed elsewhere at the same moment.
+ */
+type ShownBefore = (sheet: string, cell: CellData) => boolean
+
+/**
+ * @description Whether a cell says what one this device showed said (`ShownBefore`): where `to` may be another
+ * record's (`lookAndTextMerged`, `endedNotices`). Each sheet's cells are read once, when first asked about.
+ * @param known - what this device showed before the arriving changes (`OwnChanges.#known`); none: nothing was
+ * @returns the test (`ShownBefore`)
+ */
+function shownBefore(known: Spreadsheet | null): ShownBefore {
+	const bySheet = new Map<string, Set<string>>()
+	return (sheet, cell) => {
+		if (!known) return false
+		let contents = bySheet.get(sheet)
+		if (!contents) {
+			contents = new Set(known.cells.filter((there) => there.sheet === sheet).map(contentLine))
+			bySheet.set(sheet, contents)
+		}
+		return contents.has(contentLine(cell))
+	}
 }
 
 /** What of an own edit a cell doesn't have now, by part, each counted only where the edit changed it (`missingOf`). */
@@ -1173,9 +1210,14 @@ function typedPart(cell: CellData | null | undefined): string {
 	return cell.input.slice(start, end)
 }
 
-/** @description Whether two cells say the same, wherever each is: their lines, at one address. */
+/** @description Whether two cells say the same, wherever each is (`contentLine`). */
 function sameContent(a: CellData, b: CellData): boolean {
-	return sameCell({ ...a, sheet: '', cell: 'A1' }, { ...b, sheet: '', cell: 'A1' })
+	return contentLine(a) === contentLine(b)
+}
+
+/** @description What a cell says, wherever it is: its line at one address (`cellLine`); '' for nothing. */
+function contentLine(cell: CellData): string {
+	return cellLine({ ...cell, sheet: '', cell: 'A1' }) ?? ''
 }
 
 /** @description A cell's emphasis: the Markdown round its input's text (`unwrapEmphasis`), before and after; '' for none. */
@@ -1198,16 +1240,23 @@ function stylingPart(cell: CellData | null | undefined): string {
  * → KEY: the coordinator's `place()` lost-look wording (a): a lost look is said as formatting, in that arm with the
  *   approved L1-L3 sentences ("also"), in each other arm with its own formatting tail. The text sentence of the
  *   changed-elsewhere arm keeps "at the same moment", as the live race's do.
+ * → GOTCHA: a cell saying what one this device showed before the batch said is not taken to hold any of the edit: it
+ *   may be another record's, `to` misjudged (`lookAndTextMerged`). Taken as hers, a look alone found on another
+ *   record's text already in that look was called placed (review 2's D2-2), and nobody told: review 2's probe with
+ *   every record but name5 bold already left her bold lost, or her line on another record's row, unsaid in 246 of
+ *   300 orders; with this, in 23, the same orders as at 4c0cfe83, and the same way (the module's GOTCHA).
  * @param ended - the moves `placeMoves` ended
  * @param shown - what the view shows now (`placeMoves`'s spreadsheet)
  * @param sheetName - a sheet's name, by its id
+ * @param before - whether a cell says what one this device showed before the batch said (`shownBefore`)
  */
-function endedNotices(ended: readonly OwnMove[], shown: Spreadsheet, sheetName: (sheet: string) => string): OwnNotice[] {
+function endedNotices(ended: readonly OwnMove[], shown: Spreadsheet, sheetName: (sheet: string) => string, before: ShownBefore): OwnNotice[] {
 	const notices: OwnNotice[] = []
 	const looks: string[] = []
 	for (const move of ended) {
 		if (!move.value || !cellLine(move.value)) continue
-		const now = move.to === null ? null : shown.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
+		const there = move.to === null ? null : shown.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
+		const now = there && !before(move.sheet, there) ? there : null
 		const missing = missingOf(move.expected, move.value, now)
 		if (!missing.text && !missing.emphasis && !missing.styling) continue
 		// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one in
