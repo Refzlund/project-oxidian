@@ -1,5 +1,16 @@
 # @oxidian/plugin
 
+## 0.8.0
+
+### Minor Changes
+
+- 165abf6: A base can have `cssclasses`, as a note can, so a CSS snippet can style one base: at the top of the `.base` file for every view, or inside one view for only that view. They apply in the base's own tab, in `![[x.base]]` embeds and in `base` code blocks, and Obsidian keeps them when you change the base in its toolbar. Turn it off under Settings → Project Oxidian → Other plugins.
+- 2b632d7: PDFs on phones and tablets take a finger as a phone's PDF reader does. With the pointer tool, a finger's drag scrolls the pages, over text, highlights and links too, instead of drawing a selection box, and a quick one flings on and slows to a stop. A long-press on text selects the word, with a handle on each end to drag; moving the finger before letting go extends it, and the selection pop-up opens. A tap follows a link, opens a highlight's pop-up, or lets go of what's selected; a double-tap zooms in, and another zooms back out. With *Select text* or a highlighting tool, a finger's drag selects text, and two fingers pinch. Obsidian's pull-down command palette and side drawers no longer open from a swipe over the pages. A mouse and a pen work as before.
+
+### Patch Changes
+
+- 01de23e: PDFs on phones take the look of Obsidian's own phone app. The page number, find, *Back* and *Show originals* are one small pill in the middle of the top row ("1 / 144") instead of a row of large blocks over the page. The zoom buttons are gone on phones (pinching zooms, and the display menu has the fits), and the zoom shows under the pill for a moment while it changes. The tools are a pill like Obsidian's navigation bar, with 44 px buttons and the tool in use in a circle; opened, every tool is in one strip across the pane. In drawings and on desktop too, the toolbar's buttons have rounded corners that follow the bar's, and the collapsed tools' button is highlighted as a whole. On phones with Obsidian's floating navigation bar, the tools of PDFs and drawings stand clear above the bar.
+
 ## 0.7.0
 
 ### Minor Changes
