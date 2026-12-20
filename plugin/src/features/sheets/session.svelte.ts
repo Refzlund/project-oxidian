@@ -510,6 +510,15 @@ export class SheetSession {
 	}
 
 	/**
+	 * @description The note's last save failed, so the pane keeps it (Obsidian cancels the switch): input is taken in
+	 * again, as before `noteClosing`.
+	 * @sideeffect takes input again
+	 */
+	noteResumed() {
+		this.#closing = false
+	}
+
+	/**
 	 * @description The spreadsheet just read is in a format newer than this version knows, so it is read only from now
 	 * on: told once. Typing, the edit can never be written now, so it ends at once, the notice quoting what was typed
 	 * in place of the plain one.

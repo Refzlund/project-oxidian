@@ -476,16 +476,31 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#session.commitEdit(null)
 			this.#session.noteClosing()
 		}
-		this.#writeData()
-		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
-		const written = this.data
-		if (this.#live) savedHere(this.#live.awareness, written)
-		// Bound live, text written straight into `data` (comments) goes to the live document too.
-		if (this.#live && written !== this.#onDisk) {
-			this.#pending = true
-			this.#live.changed()
+		// (Whether the text to write was made: a failure after that is Obsidian's write, which tells it itself.)
+		let made = false
+		let written = ''
+		try {
+			this.#writeData()
+			made = true
+			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
+			written = this.data
+			if (this.#live) savedHere(this.#live.awareness, written)
+			// Bound live, text written straight into `data` (comments) goes to the live document too.
+			if (this.#live && written !== this.#onDisk) {
+				this.#pending = true
+				this.#live.changed()
+			}
+			await super.save(clear)
+		} catch (error) {
+			// A last save that fails keeps the note here: Obsidian cancels the switch (`loadFile` awaits `onUnloadFile`
+			// outside its try). So the person can go on: input comes back, and they are told, unless Obsidian was.
+			// → GOTCHA: left stopped, every key, change, undo and redo did nothing on the note still shown, unsaid.
+			if (clear) {
+				this.#session.noteResumed()
+				if (!made) new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
+			}
+			throw error
 		}
-		await super.save(clear)
 		// (This view's reads of the file wait for its save, `#serial`: one telling of a change that landed mid-write comes
 		// after this.)
 		this.#diskText = written

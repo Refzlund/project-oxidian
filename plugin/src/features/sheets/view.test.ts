@@ -200,7 +200,11 @@ class SessionStandIn {
 	noteClosing() {
 		this.calls.push('noteClosing')
 	}
-	/** The calls made of `commitEdit` and `noteClosing`, in order. */
+	/** As `SheetSession.noteResumed`: input taken in again. Recorded in `calls`. */
+	noteResumed() {
+		this.calls.push('noteResumed')
+	}
+	/** The calls made of `commitEdit`, `noteClosing` and `noteResumed`, in order. */
 	calls: string[] = []
 	/** Run once after the next `commitEdit`, then forgotten: a test's typing begun just after a commit. */
 	afterCommit: (() => void) | null = null
@@ -486,6 +490,35 @@ describe('a save that throws', () => {
 		expect(inputIn(vault.disk('Budget'), 'A2')).toBeUndefined()
 		await view.save()
 		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
+	})
+
+	/*
+		During a switch to another note: Obsidian's `loadFile` awaits `onUnloadFile` outside its try, so the switch is
+		cancelled and the pane keeps the note. Input must come back (`noteResumed`), and the person be told, unless
+		Obsidian's own failed write told them.
+	*/
+	const keptHere = 'Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.'
+
+	test('during a switch, the values section failing: the note stays, input comes back, told; the next save writes it', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		const from = notices.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('Maximum call stack size exceeded')
+		expect([view.file?.path, session.calls.slice(-2), notices.slice(from)]).toEqual(['Budget.md', ['noteClosing', 'noteResumed'], [keptHere]])
+		await view.save()
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
+	})
+
+	test("during a switch, Obsidian's own write failing: input comes back, and Obsidian's notice is left to tell it", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		vault.state.duringWrite = async () => {
+			throw new Error('EBUSY: the file is locked')
+		}
+		const from = notices.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('EBUSY')
+		expect([view.file?.path, session.calls.slice(-2), notices.slice(from)]).toEqual(['Budget.md', ['noteClosing', 'noteResumed'], []])
 	})
 })
 
