@@ -2718,6 +2718,70 @@ describe('two people in one spreadsheet, live', () => {
 						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', C5: '**=B3*10**' })
 						expect([shown(both, 'C5'), await offered(toldBy)]).toEqual([[50, 50], []])
 					})
+
+					/*
+						A cell whose row his undo leaves where it is, its formula rewritten in place: his line for it and hers are in
+						the text at one address, and parsing shows the first. Hers is taken out where his is looked for (`#authorsLines`),
+						and hers goes through even where his undo left it as it was (`arrived`'s `beside`). Looked for with hers in,
+						his was hidden: her bold `=B3*10` stayed as it was, 70 on both devices (reading the duplicate), unsaid; typed
+						again, it ended "changed elsewhere".
+					*/
+					/**
+					 * @description Nobody present: Arthur removes duplicates; Basia types `=B3*10` in `cell` (c's qty, which his undo
+					 * takes down a row), and he has it; then at the same moment he undoes it (his session following her formula:
+					 * `=B4*10`, in place) and she makes `edit` in `cell`, no change of hers to the rows.
+					 * @param clients - the two devices' client ids: whose line comes first in the text depends on them
+					 */
+					async function rewrittenInPlace(cell: string, edit: (session: SessionStandIn) => void, clients: [number, number]) {
+						const { inverseOp } = await import('./line-transform')
+						const both = await steppedPair(prices(), clients)
+						let made: { from: Spreadsheet; to: Spreadsheet } | null = null
+						const removing = await byTag()
+						both.a.session.apply((s) => {
+							const to = removing(s)
+							made = { from: s, to }
+							return to
+						})
+						await settle()
+						await drain(both)
+						both.b.session.type(cell, '=B3*10')
+						await settle()
+						await drain(both)
+						const { from, to } = made as unknown as { from: Spreadsheet; to: Spreadsheet }
+						const op = lineOpBetween(from, to)!
+						const toldBy = noticesBy.length
+						both.a.session.travel((s) => madeBy(setInput({ ...from }, 's1', parseCell(cell)!, '=B4*10'), s, inverseOp(op)))
+						edit(both.b.session)
+						await settle()
+						await drainTold(both)
+						expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+						// (One line for the cell left in the text: hers written over his, not beside it.)
+						expect(both.a.ytext.toString().split('\n').filter((line) => line.includes(`"cell":"${cell}"`))).toHaveLength(1)
+						return { both, toldBy }
+					}
+
+					// (E2 is outside the columns Remove duplicates moved; C2 is a's price, a row it leaves where it is.)
+					for (const cell of ['E2', 'C2']) {
+						for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+							test(`${cell}, his row left in place (clients ${clients.join('/')}): only made bold, kept bold reading c's qty, 30 on both devices; nobody told, nothing offered`, async () => {
+								const { both, toldBy } = await rewrittenInPlace(cell, await marking(cell, 'bold'), clients)
+								for (const side of [both.a, both.b]) expect(cells(side)[cell]).toBe('**=B4*10**')
+								expect([shown(both, cell), await offered(toldBy)]).toEqual([[30, 30], []])
+							})
+
+							test(`${cell}, his row left in place (clients ${clients.join('/')}): typed again, =B4*20 kept, 60 on both devices; nobody told`, async () => {
+								const { both, toldBy } = await rewrittenInPlace(cell, typing([cell, '=B3*20']), clients)
+								for (const side of [both.a, both.b]) expect(cells(side)[cell]).toBe('=B4*20')
+								expect([shown(both, cell), noticesBy.slice(toldBy)]).toEqual([[60, 60], []])
+							})
+
+							test(`${cell}, his row left in place (clients ${clients.join('/')}): typed again as a number, which no change rewrites, kept, his line gone`, async () => {
+								const { both, toldBy } = await rewrittenInPlace(cell, typing([cell, '7']), clients)
+								for (const side of [both.a, both.b]) expect(cells(side)[cell]).toBe('7')
+								expect(noticesBy.slice(toldBy)).toEqual([])
+							})
+						}
+					}
 				})
 			})
 
