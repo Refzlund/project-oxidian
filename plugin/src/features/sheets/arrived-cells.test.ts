@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { arrivedCells, cellParts, cellSinceStep, changedParts, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
+import { arrivedCells, cellParts, cellsChangedBetween, cellSinceStep, changedParts, leftAsItIsNotice, leftAsTheyAre, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
 import { setEmphasis } from './emphasis'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import type { CellData, Spreadsheet } from './model'
@@ -178,5 +178,33 @@ describe('a cell changed elsewhere, part by part (cellParts, changedParts, threa
 		expect(cellSinceStep('s1!B2', undefined, arrived, new Map(), 2)).toBeNull()
 		// (Typed since: the input as it is now, whole.)
 		expect(cellSinceStep('s1!B2', b2({ input: 'old' }), { ...arrived, typedAt: 3 }, new Map(), 2)?.input).toBe('**mine**')
+	})
+})
+
+describe("cells an undo or redo leaves as they are (cellsChangedBetween, leftAsTheyAre, leftAsItIsNotice)", () => {
+	test("the cells a change changed: those whose content differs, added and emptied too", () => {
+		const before = spreadsheetWith({ A1: "x", A2: "same", A3: "gone" })
+		const after = spreadsheetWith({ A1: "y", A2: "same", B1: "new" })
+		expect(cellsChangedBetween(before, after)).toEqual(new Set(["s1!A1", "s1!A3", "s1!B1"]))
+	})
+
+	test("left as it is: a cell the step touched, would change, and is put in as it is now; never one partly put back or untouched", () => {
+		const step = spreadsheetWith({ A1: "old", A2: "old", A3: "old", A4: "old" })
+		const current = spreadsheetWith({ A1: "hers", A2: "hers", A3: "hers", A4: "old" })
+		const since = new Map<string, CellData | null>([
+			["s1!A1", { sheet: "s1", cell: "A1", input: "hers" }],
+			["s1!A2", { sheet: "s1", cell: "A2", input: "hers", style: { bold: true } }],
+			["s1!A3", { sheet: "s1", cell: "A3", input: "hers" }],
+			["s1!A4", { sheet: "s1", cell: "A4", input: "old" }]
+		])
+		// (A1 left as it is. A2 put in otherwise than shown. A3 never touched by the step. A4 the step wouldn't change.)
+		expect(leftAsTheyAre(since, new Set(["s1!A1", "s1!A2", "s1!A4"]), step, current)).toEqual(["s1!A1"])
+	})
+
+	test("what the person is told: the approved sentences, one cell or several", () => {
+		expect(leftAsItIsNotice(true, ["Sheet 1!B2"])).toBe("Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.")
+		expect(leftAsItIsNotice(false, ["Sheet 1!B2"])).toBe("Your redo left Sheet 1!B2 as it is: it was changed elsewhere after the change was undone.")
+		expect(leftAsItIsNotice(true, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your undo left 2 cells as they are: they were changed elsewhere after the change was made: Sheet 1!B2; Sheet 1!C3.")
+		expect(leftAsItIsNotice(false, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your redo left 2 cells as they are: they were changed elsewhere after the change was undone: Sheet 1!B2; Sheet 1!C3.")
 	})
 })

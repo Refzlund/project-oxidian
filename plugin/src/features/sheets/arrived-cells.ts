@@ -270,18 +270,33 @@ export function cellsSinceStep(arrived: ReadonlyMap<string, ArrivedParts & { at:
 }
 
 /**
+ * @description The cells a change made here changed (not a structural change nor a cut, whose cells keep no keys): those
+ * whose content differs between the two versions (`contentOf`), by `cellKey`. What its undo or redo would change
+ * (`SheetSession`'s `Snapshot.touched`).
+ * @param before - the spreadsheet before the change
+ * @param after - the spreadsheet with it
+ */
+export function cellsChangedBetween(before: Spreadsheet, after: Spreadsheet): Set<string> {
+	const was = byKey(before.cells)
+	const now = byKey(after.cells)
+	return new Set([...new Set([...was.keys(), ...now.keys()])].filter((key) => contentOf(was.get(key)) !== contentOf(now.get(key))))
+}
+
+/**
  * @description The cells an undo or redo leaves wholly as they are though its step would change them, because every part
  * of them the step would change was changed elsewhere since (`cellSinceStep`): another device typed over a value this
- * person typed, say. A cell partly put back is not one of them.
+ * person typed, say. A cell partly put back is not one of them, nor one the step's change never touched.
  * @param since - the cells changed elsewhere since the step, as the undo or redo puts them in (`cellsSinceStep`)
+ * @param touched - the cells the step's change changed (`cellsChangedBetween`): the only ones it would change
  * @param step - the step gone to
  * @param current - the spreadsheet shown before the undo or redo
  * @returns their keys
  */
-export function leftAsTheyAre(since: ReadonlyMap<string, CellData | null>, step: Spreadsheet, current: Spreadsheet): string[] {
+export function leftAsTheyAre(since: ReadonlyMap<string, CellData | null>, touched: ReadonlySet<string>, step: Spreadsheet, current: Spreadsheet): string[] {
 	const stepCells = byKey(step.cells)
 	const now = byKey(current.cells)
-	return [...since].filter(([key, cell]) => contentOf(stepCells.get(key)) !== contentOf(now.get(key)) && contentOf(cell ?? undefined) === contentOf(now.get(key))).map(([key]) => key)
+	const left = ([key, cell]: [string, CellData | null]) => touched.has(key) && contentOf(stepCells.get(key)) !== contentOf(now.get(key)) && contentOf(cell ?? undefined) === contentOf(now.get(key))
+	return [...since].filter(left).map(([key]) => key)
 }
 
 /**

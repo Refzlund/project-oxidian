@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, cellsSinceStep, changedParts, commentedAwayNotice, commentedAwayThrough, commentedCells, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, cellsChangedBetween, cellsSinceStep, changedParts, commentedAwayNotice, commentedAwayThrough, commentedCells, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { cellsMoveBetween, inverseMove, type CellsMove } from './move'
@@ -234,6 +234,15 @@ interface Snapshot {
 	 *   spreadsheet's cells.
 	 */
 	arrivedOut?: ReadonlyMap<string, ArrivedCell>
+	/**
+	 * The cells the change between this step and the next one changed, by `cellKey` (`cellsChangedBetween`), when it was
+	 * neither a structural change nor a cut: those its undo or redo would change. Only they can be left as they are by it,
+	 * said (`leftAsTheyAre`), and kept on every step its undo or redo records afresh, as `op` is.
+	 * → GOTCHA: not every cell the step differs from now in. One typed elsewhere since, which this change never touched, is
+	 *   in the step as it was and now as it is: told as left by an undo of an older step, the person read that the undo
+	 *   meant to change a cell it never did (O-arrived-undo-noop, Call 2).
+	 */
+	touched?: ReadonlySet<string>
 }
 
 /** A press on the page, in the window's coordinates, as a mouse or touch event gives them (`clientX`, `clientY`). */
@@ -825,7 +834,9 @@ export class SheetSession {
 		const relocating = op ?? move
 		// (What had arrived, whole, as it was before the op or the cut: `Snapshot.arrivedOut`.)
 		const arrivedOut = relocating && this.#arrived.size ? new Map(this.#arrived) : undefined
-		this.history.push({ ...this.#snapshot(), op, ...(move && { move }), ...(arrivedOut && { arrivedOut }) })
+		// (The cells any other change touched: `Snapshot.touched`.)
+		const touched = relocating ? undefined : cellsChangedBetween(before, next)
+		this.history.push({ ...this.#snapshot(), op, ...(move && { move }), ...(arrivedOut && { arrivedOut }), ...(touched && { touched }) })
 		if (relocating) this.#arrived = arrivedThrough(this.#arrived, before, relocating)
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
@@ -913,6 +924,7 @@ export class SheetSession {
 		current.op = stepped.op
 		current.move = stepped.move
 		current.opArrivals = opArrivals
+		current.touched = stepped.touched
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
 		// (The step's cut and paste, or its undo: what arrived since goes through it as through `op`, but it is asked of
 		// nobody and goes to the others as cells, so it is never `op`.)
@@ -971,6 +983,8 @@ export class SheetSession {
 		const threadsAt = new Map([...this.#threads].map(([thread, { at }]) => [thread, at]))
 		const since = relocating ? new Map<string, CellData | null>() : cellsSinceStep(arrived, stepped.spreadsheet, threadsAt, stepped.arrivals)
 		if (relocating) for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
+		// (Of those, the cells it leaves wholly as they are though the step would change them: told, the rest made.)
+		const left = relocating ? [] : leftAsTheyAre(since, stepped.touched ?? new Set(), stepped.spreadsheet, this.spreadsheet)
 		// (And a comment taken off since stays off: `#threads`.)
 		let spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
 		for (const [thread, { at, on }] of this.#threads) if (!on && at > stepped.arrivals) spreadsheet = withoutThread(spreadsheet, thread)
@@ -998,6 +1012,13 @@ export class SheetSession {
 		}
 		this.onChange(target.spreadsheet)
 		if (moved && (moved.gone.length || moved.back.length)) this.host.comments?.travelled(moved.gone, moved.back)
+		// (Each cell named with its tab, as the refusals name theirs: `Sheet 1!B2`.)
+		const shownAt = (key: string) => {
+			const sheet = key.slice(0, key.lastIndexOf('!'))
+			const name = target.spreadsheet.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
+			return `${name}!${key.slice(key.lastIndexOf('!') + 1)}`
+		}
+		if (left.length) this.host.notify(leftAsItIsNotice(back, left.map(shownAt)))
 		return true
 	}
 
