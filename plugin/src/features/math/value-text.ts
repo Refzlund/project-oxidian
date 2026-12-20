@@ -166,8 +166,8 @@ export function savedText(value: Scalar): string {
 	the format (or its own part's short form in automatic). Complex numbers keep Sheets' text form.
 */
 
-/** Whether a format leaves a value as it is: none, automatic, or plain text. */
-const isAutomatic = (format: NumberFormat | undefined): boolean => !format || format.kind === 'automatic' || format.kind === 'text'
+/** Whether a format leaves a value as it is: none (or one with no `kind`, which means nothing), automatic, or plain text. */
+const isAutomatic = (format: NumberFormat | undefined): boolean => !format?.kind || format.kind === 'automatic' || format.kind === 'text'
 
 /**
  * What a cell shows for a rich value, and the colour its format's `[Red]`-style section gives it. The
