@@ -696,6 +696,23 @@ describe("a value typed elsewhere that an undo or redo of Remove duplicates here
 		expect([shown(arthur).A3, shown(arthur).C3, shown(arthur).D3, arthur.notices, arthur.session.history.canRedo]).toEqual(['a', 'x', 'y', [takesAway('redo', ['x at Sheet 1!C3', 'y at Sheet 1!D3'])], true])
 	})
 
+	// (A notice is plain text: a formula or value made bold is quoted as typed, never with the `**` Ctrl+B wrote round it.)
+	test("Remove duplicates undone: Basia's bold =SUM(B2:B3) above and bold d in the row it emptied: both quoted without their Markdown", () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		const removed = arthur.text
+		receive(basia, removed, withDuplicate)
+		const typed = setInput(setInput(basia.session.spreadsheet, 's1', parseCell('D3')!, '=SUM(B2:B3)'), 's1', parseCell('A4')!, 'd')
+		basia.session.apply(() => setEmphasis(typed, 's1', [parseRange('D3')!, parseRange('A4')!], 'bold', true))
+		receive(arthur, basia.text, removed)
+		expect([shown(arthur).D3, shown(arthur).A4]).toEqual(['**=SUM(B2:B3)**', '**d**'])
+		arthur.session.undo()
+		expect(arthur.notices).toEqual([
+			"your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM(B2:B3) at Sheet 1!D3.",
+			takesAway('undo', ['d at Sheet 1!A4'])
+		])
+	})
+
 	// (One step, both refusals: each said, the formula's first.)
 	test("Remove duplicates undone: Basia's 9 in the row it emptied and =B4*10 above it, reading that 9: not made, both said", () => {
 		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]

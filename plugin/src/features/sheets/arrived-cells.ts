@@ -186,12 +186,13 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  *   edit of it is a step of theirs, which undoes first and puts the formula back, and the next undo is refused again;
  *   only a change arriving from elsewhere lets it go (review 🔴2, ruled).
  * @param back - an undo (else a redo)
- * @param formulas - each formula, as typed, and where it is shown (`Sheet 1!D3`)
+ * @param formulas - each formula, as typed, and where it is shown (`Sheet 1!D3`); quoted without the Markdown of its
+ *   emphasis (`**=SUM(B2:B3)**` as `=SUM(B2:B3)`, `typedChanged`), as the notice is plain text
  */
 export function readsApartNotice(back: boolean, formulas: readonly { value: string; at: string }[]): string {
 	const step = back ? 'undo' : 'redo'
 	const one = formulas.length === 1
-	const which = formulas.map(({ value, at }) => `${value} at ${at}`).join('; ')
+	const which = formulas.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
 	const read = one
 		? "a formula reads, and the formula can't be rewritten to keep reading them as it does now"
 		: `${formulas.length} formulas read, and the formulas can't be rewritten to keep reading them as they do now`
@@ -204,11 +205,12 @@ export function readsApartNotice(back: boolean, formulas: readonly { value: stri
  * An undo's were typed after the change was made, a redo's after it was undone.
  * → GOTCHA: never where the values came from, nor "at the same moment" (`readsApartNotice`); and no instruction.
  * @param back - an undo (else a redo)
- * @param values - each value, as typed, and where it is shown (`Sheet 1!A4`)
+ * @param values - each value, as typed, and where it is shown (`Sheet 1!A4`); quoted without the Markdown of its emphasis
+ *   (`**d**` as `d`), as `readsApartNotice` quotes a formula
  */
 export function takenAwayNotice(back: boolean, values: readonly { value: string; at: string }[]): string {
 	const what = values.length === 1 ? 'a value' : `${values.length} values`
-	const which = values.map(({ value, at }) => `${value} at ${at}`).join('; ')
+	const which = values.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
 	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} typed after the change was ${back ? 'made' : 'undone'}: ${which}.`
 }
 
