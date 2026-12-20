@@ -990,16 +990,19 @@ export class SheetSession {
 		const threadsAt = new Map([...this.#threads].map(([thread, { at }]) => [thread, at]))
 		const since = relocating ? new Map<string, CellData | null>() : cellsSinceStep(arrived, stepped.spreadsheet, threadsAt, stepped.arrivals)
 		if (relocating) for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
-		// (Of those, the cells it leaves wholly as they are though the step would change them: told, the rest made.)
-		const left = relocating ? [] : leftAsTheyAre(since, stepped.touched ?? new Set(), stepped.spreadsheet, this.spreadsheet)
 		// (And a comment taken off since stays off: `#threads`.)
 		let spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
 		for (const [thread, { at, on }] of this.#threads) if (!on && at > stepped.arrivals) spreadsheet = withoutThread(spreadsheet, thread)
 		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
-		// (A structural change's or a cut's: the cells it changes that come out otherwise, changed elsewhere since, told
-		// instead. Its undo leaves what it gave, for the redo: `Snapshot.undoneTo`.)
+		// (The cells it can't change as it would, changed elsewhere since: told, the rest made. One list for the step, so one
+		// notice: a cell step's, left wholly as they are (`leftAsTheyAre`); a structural change's or a cut's, not changed as
+		// the command would (`changesNotMade`), its redo reading what its undo gave, `Snapshot.undoneTo`.)
 		const from = back ? stepped.spreadsheet : stepped.undoneTo
-		const notMade = relocating && command && from ? changesNotMade(this.#arrived, this.spreadsheet, relocating, command, from, back, target.spreadsheet, stepped.arrivals) : []
+		const told = !relocating
+			? leftAsTheyAre(since, stepped.touched ?? new Set(), stepped.spreadsheet, this.spreadsheet)
+			: command && from
+				? changesNotMade(this.#arrived, this.spreadsheet, relocating, command, from, back, target.spreadsheet, stepped.arrivals)
+				: []
 		if (back && relocating) current.undoneTo = target.spreadsheet
 		// Held back (agreed with the others first): the step stays where it was, and is gone later if still next.
 		if (op && !held && this.gate && !this.gate(this.spreadsheet, target.spreadsheet, () => this.#travel(back, stepped), true)) {
@@ -1030,9 +1033,6 @@ export class SheetSession {
 			const name = target.spreadsheet.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 			return `${name}!${key.slice(key.lastIndexOf('!') + 1)}`
 		}
-		// (One notice for the step: a cell step's cells left as they are, or the cells a structural change or a cut couldn't
-		// change as it would; never both, the two asked of different steps, by `relocating`.)
-		const told = relocating ? notMade : left
 		if (told.length) this.host.notify((relocating ? changesNotMadeNotice : leftAsItIsNotice)(back, told.map(shownAt)))
 		return true
 	}
