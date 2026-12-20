@@ -19,7 +19,7 @@
 import { unwrapEmphasis } from './engine/input'
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
-import { readsApart, type CellChange } from './op-replay'
+import { movedCell, readsApart, type CellChange } from './op-replay'
 import { throughChange } from './own-changes'
 
 /** A cell's key across versions: `sheet!A1`. */
@@ -215,6 +215,43 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
 	const address = key.slice(key.lastIndexOf('!') + 1)
 	const through = throughChange(sheets, entry.cell ?? { sheet, cell: address }, op, follows)
 	return through.apart ? readsApart : through.cell
+}
+
+/**
+ * @description For an undo of a command (a structural change or a cut): the cells that arrived since its step whose
+ * input is still the one the command made of the step's own, only restyled or commented since, where taking them back
+ * through the inverse doesn't give that input back (a reference the command made `#REF!`): each the step's own input,
+ * inside the emphasis that arrived. By their keys in the step.
+ * → KEY: the guard. Only where the step holds an input at that place, and the command makes the arrival's typed input
+ *   of it (`movedCell`). A formula with no input there in the step was typed after the command, by anyone; its input
+ *   is its own, and the step's (none) would erase it (review 1's 🟡1: Arthur's own formula, typed after his sort and
+ *   restyled elsewhere).
+ * → NOTE: before 0.6.1 such a cell kept the `#REF!` through the undo, on every device, unsaid: a deletion's or a cut's,
+ *   made bold or commented elsewhere since (the checked fuzz's comment mode, seeds 386 and 904).
+ * @param arrived - by `cellKey` as shown now, each with what it holds now and the count it last arrived at
+ * @param sheets - the spreadsheet shown now (the inverse is done on it)
+ * @param inverse - the command's inverse, as the undo does it
+ * @param step - the step undone to
+ * @param command - the command, as it was made from the step
+ * @param since - the step's count: only what arrived after it
+ * @param asMade - whether a cell's input went through the command as made (`SheetSession`'s `follows`, negated)
+ * @returns each such cell's input, by its key in the step
+ */
+export function stepInputsBack<T extends { cell: CellData | null; at: number }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, inverse: CellChange, step: Spreadsheet, command: CellChange, since: number, asMade: (entry: T) => boolean): Map<string, string> {
+	const stepCells = byKey(step.cells)
+	const back = new Map<string, string>()
+	for (const [key, entry] of arrived) {
+		if (entry.at <= since || !entry.cell?.input || !asMade(entry)) continue
+		const placed = entryThrough(key, entry, sheets, inverse)
+		if (!placed || placed === readsApart || !placed.input) continue
+		const own = stepCells.get(cellKey(placed))
+		const commanded = own?.input ? movedCell(step, own, command) : null
+		if (!own?.input || !commanded?.input || typedOf(commanded.input) !== typedOf(entry.cell.input)) continue
+		if (typedOf(placed.input) === typedOf(own.input)) continue
+		const { start, end } = unwrapEmphasis(placed.input)
+		back.set(cellKey(placed), placed.input.slice(0, start) + typedOf(own.input) + placed.input.slice(end))
+	}
+	return back
 }
 
 /**

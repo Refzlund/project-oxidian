@@ -499,3 +499,21 @@ describe('a comment that arrived on a cell an undo or redo of a cut pastes over'
 		expect(basia.text).toBe(arthur.text)
 	})
 })
+
+describe('a formula a cut made #REF!, commented elsewhere since, through the cut\'s undo', () => {
+	test('a cut pasted onto the cell a formula reads, the formula commented since: the cut undone gives the formula back', () => {
+		// (The paste onto F2 makes D2's `=F2*10` `=#REF!*10`: the undo's inverse, a cut back, can't give F2 back.)
+		const start = sheet([
+			['tag', 'qty', '', '', '', ''],
+			['a', '7', '', '=F2*10', '', 'old']
+		])
+		const { arthur, basia } = cutThenTravel(start, 'B2', 'F2', (s) => withThreadOn(s, { sheet: 's1', cell: 'D2' }, 't1'))
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'D2')).toBe('=F2*10')
+			expect(side.session.spreadsheet.cells.find((cell) => cell.cell === 'D2')?.comments?.map((comment) => comment.thread)).toEqual(['t1'])
+			expect([inputAt(side, 'B2'), inputAt(side, 'F2')]).toEqual(['7', 'old'])
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+})

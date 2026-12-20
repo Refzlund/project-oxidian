@@ -869,3 +869,53 @@ function holdsNextTravel(made: Device): () => (() => boolean) | null {
 	}
 	return () => retry
 }
+describe("a formula a command made #REF!, restyled elsewhere since, through the command's undo", () => {
+	/** The input a device shows at an address on Sheet 1. */
+	const inputAt = (made: Device, address: string) => made.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === address)?.input
+
+	test('a column deleted here, a formula reading it made bold elsewhere since: the deletion undone gives the formula back, bold', () => {
+		// (Deleting column B makes C2's `=B2*10` `=#REF!*10` in B2: the undo's inverse, an insertion, can't give B2 back.)
+		const start = sheet([
+			['tag', 'h1', 'h2'],
+			['r1', '7', '=B2*10']
+		])
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 1, 1))
+		const deleted = arthur.text
+		receive(basia, deleted, start)
+		// (The premise: the deletion made the formula #REF!.)
+		expect(shown(basia).B2).toBe('=#REF!*10')
+		basia.session.apply((s) => setEmphasis(s, 's1', [parseRange('B2')!], 'bold', true))
+		const bold = basia.text
+		receive(arthur, bold, deleted)
+		arthur.session.undo()
+		receive(basia, arthur.text, bold)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'C2')).toBe('**=B2*10**')
+			expect(valueAt(side, 'C2')).toBe(70)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test("the guard: Arthur's own formula, typed after his sort and made bold elsewhere, keeps its input through both undos", () => {
+		// (The sort's step has no input at E2: the formula is Arthur's own, typed after it, and the step's input (none) would
+		// erase it. What it reads after the sort's undo is review 1's 🟡1, apart from this.)
+		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
+		arthur.session.apply(byQty)
+		arthur.session.apply((s) => setInput(s, 's1', parseCell('E2')!, '=B4*10'))
+		const typed = arthur.text
+		receive(basia, typed, threeRecords)
+		basia.session.apply((s) => setEmphasis(s, 's1', [parseRange('E2')!], 'bold', true))
+		const bold = basia.text
+		receive(arthur, bold, typed)
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, bold)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'E2')).toMatch(/^\*\*=B\d\*10\*\*$/)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+})

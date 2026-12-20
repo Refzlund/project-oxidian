@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, commentedAwayNotice, commentedAwayThrough, commentedCells, readsApartNotice, takenAwayNotice, takenAwayThrough, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, commentedAwayNotice, commentedAwayThrough, commentedCells, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { cellsMoveBetween, inverseMove, type CellsMove } from './move'
@@ -914,6 +914,14 @@ export class SheetSession {
 		// reference it rewrote to #REF! reads its line again, for the steps further back.
 		const through = relocating ? arrivedThrough(this.#arrived, this.spreadsheet, relocating, follows) : this.#arrived
 		const arrived = back && relocating ? new Map([...(stepped.arrivedOut ?? []), ...[...through].filter(([, { at }]) => at > stepped.arrivals)]) : through
+		// (An undo: a cell that arrived since only restyled or commented, its input still the one the command made of the
+		// step's own, gets the step's back where the inverse can't give it, a reference the command made #REF!: `stepInputsBack`.)
+		const command = stepped.op ?? stepped.move
+		const inputsBack = back && relocating && command ? stepInputsBack(this.#arrived, this.spreadsheet, relocating, stepped.spreadsheet, command, stepped.arrivals, (entry) => !follows(entry)) : new Map<string, string>()
+		for (const [key, input] of inputsBack) {
+			const entry = arrived.get(key)
+			if (entry?.cell) arrived.set(key, { ...entry, cell: { ...entry.cell, input } })
+		}
 		const since = new Map<string, CellData | null>()
 		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
 		const spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
