@@ -3331,6 +3331,14 @@ describe('two people in one spreadsheet, live', () => {
 					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('*=B2*2*')
 					expect(told).toEqual([{ who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*2**", copy: '**=B3*2**' }])
 				})
+
+				// (The other half of "only, on both sides" (review 2's D2-1): her retyping is a text alone, his a text and a look,
+				// so nothing is combined. Put into his look, hers took his text's place, and his retyping went unsaid.)
+				test('he retypes it and makes it italic, she retypes it (his is not a look alone): his kept, and she is told', async () => {
+					const { both, told } = await lookAndText(null, [2, 7], '*=B2*2*', typing(['D1', '=B2*5']))
+					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('*=B2*2*')
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: =B2*5", copy: '=B2*5' }])
+				})
 			})
 			/*
 				Nobody present, so nothing is agreed first: Arthur undoes Remove duplicates while Basia inserts a row lower down
