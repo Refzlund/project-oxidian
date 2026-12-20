@@ -605,7 +605,9 @@ export class OwnChanges {
 		// (Done again on what its author had by then: the edit's line went with every other.)
 		const sent = lastSent(cell.edits)
 		const had = !!sent && !this.#raced(sent.send, unseen)
-		const from = started ?? this.#moveOf(cell, first)
+		// (Edited again since, not sent yet: the line in the text is still the one its author had, moved with every other.
+		// Looked for as none, it was never taken out, and the edit ended as "changed elsewhere": 0.6.0 to 0.6.1.)
+		const from = started ?? (had ? { ...this.#moveOf(cell, first), line: sent.line } : this.#moveOf(cell, first))
 		// (Judged against the change as its command was first made: a change done again after ours, on what its author had
 		// by then, was first made without the edits it raced (`raced`), which never went through that command.)
 		const through = (had ? carriedAlong : followed)(from, op, read, this.#neverThrough(cell, raced))
@@ -1043,19 +1045,40 @@ const lastSent = (edits: readonly OwnEdit[]): OwnEdit | undefined => [...edits].
  * formulas and all, as it moved every line), and its record where `op` took it (`followed`).
  * → GOTCHA: where the line went is where its record went (a change done again on what its author had, own edit
  *   included), what the author has there is this edit: nothing else is expected there once its line is out.
- * → NOTE: a change done again by the loser of a race (`#doAgain`) moved a line it received after its change was first
- *   made as on the agreed path (`throughChange`), a loser of an earlier version as copied. Looked for as copied, the
- *   first isn't found but its record's line is there, so the move goes on as written over (`withoutOwnLines`), and
- *   its value, the same, is already there (`placeMoves`); the second is found and put right. Both end the same.
+ * → KEY: the author moved that line as `op` moves the cell (`authorsLine`): as its command moves lines, or following
+ *   what it reads, as an undo or redo takes a cell that arrived after its command was first made, and as a change done
+ *   again by the loser of a race (`#doAgain`) takes one it received after it was first made. A later own edit of it,
+ *   not sent yet, goes the same way: Basia's `=B2*10`, received, then only made bold while Arthur's undo of Remove
+ *   duplicates held, was shifted as copied to read the duplicate a, and, looked for so, never found and ended "changed
+ *   elsewhere": 0.6.0 to 0.6.1.
  * @param follows - the value's formula never went through `op` (`followed`)
  */
 function carriedAlong(move: OwnMove, op: LineOp, read: Spreadsheet, follows = false): OwnMove {
 	const at = move.lineAt ?? move.from
 	const now = movedAddress(read, move.sheet, at, op)
 	const was = move.line ? (JSON.parse(move.line) as CellData) : null
-	const line = now && was ? cellLine(movedCell(read, { ...was, sheet: move.sheet, cell: at }, op) ?? was) : null
-	const carried = { ...followed(move, op, read, follows), lineAt: now ?? at, line }
+	const authors = now && was ? authorsLine(read, { ...was, sheet: move.sheet, cell: at }, op) : null
+	const line = authors && was ? cellLine(authors.cell ?? was) : null
+	const carried = { ...followed(move, op, read, follows || !!authors?.followed), lineAt: now ?? at, line }
 	return now !== null && now === carried.to ? { ...carried, expected: null } : carried
+}
+
+/**
+ * @description How `op`'s author moved a line of ours they had (`carriedAlong`), and what they made of it: as `op`'s
+ * command moves lines (a sort's formulas shifted as when copied), or its formula following the cells it reads, as an
+ * undo or redo takes a cell that arrived after its command was first made (`arrivedThrough`). This device can't tell
+ * which `op` is (a `SheetOp` says neither), so the text decides: followed where it holds the line so there, and the
+ * two differ.
+ * @param read - the text's spreadsheet, `op` done
+ * @param was - the line, at its address before `op`
+ * @returns the line as its author made it (null where `op` deletes it), and whether it followed
+ */
+function authorsLine(read: Spreadsheet, was: CellData, op: LineOp): { cell: CellData | null; followed: boolean } {
+	const copied = movedCell(read, was, op)
+	const through = throughChange(read, was, op, true)
+	const there = copied && read.cells.find((cell) => cell.sheet === copied.sheet && cell.cell === copied.cell)
+	const followedThere = !through.apart && !!through.cell && !sameCell(through.cell, copied) && sameCell(there, through.cell)
+	return followedThere ? { cell: through.cell, followed: true } : { cell: copied, followed: false }
 }
 
 /**

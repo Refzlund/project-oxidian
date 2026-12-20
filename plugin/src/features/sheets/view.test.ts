@@ -2577,6 +2577,73 @@ describe('two people in one spreadsheet, live', () => {
 				])
 			})
 
+			/*
+				An edit of Basia's that Arthur had, edited again while she holds for his change: the line in the text is still the
+				one he had, moved by his change with every other, and her new edit goes where he put it, over it. Looked for as no
+				line at all, it ended "changed elsewhere", false, and was lost (0.6.0 to 0.6.1).
+			*/
+			describe('an edit he had, edited again while she holds', () => {
+				/**
+				 * @description Arthur removes duplicates with Basia present; she types `=B2*10` in c's price (row 3), and he has
+				 * it; then he undoes Remove duplicates as his session does it (her formula, arrived since, following what it
+				 * reads: `=B2*10` in C4), racing `edit` (`racedBy`).
+				 */
+				async function receivedThenUndone(edit: (session: SessionStandIn) => void) {
+					const { inverseOp } = await import('./line-transform')
+					const both = await steppedPair(prices(), [2, 7], true)
+					let made: { from: Spreadsheet; to: Spreadsheet } | null = null
+					const removing = await byTag()
+					both.a.session.apply((s) => {
+						const to = removing(s)
+						made = { from: s, to }
+						return to
+					})
+					await settle()
+					await drain(both)
+					both.b.session.type('C3', '=B2*10')
+					await settle()
+					await drain(both)
+					const { from, to } = made as unknown as { from: Spreadsheet; to: Spreadsheet }
+					const op = lineOpBetween(from, to)!
+					const undo = () => both.a.session.travel((s) => madeBy(setInput({ ...from }, 's1', parseCell('C4')!, '=B2*10'), s, inverseOp(op)))
+					return { both, ...(await racedBy(both, undo, edit)) }
+				}
+
+				test('only made bold: kept bold, following a\'s qty as his undo took it, 50 on both devices; nobody told, nothing offered to copy', async () => {
+					const toldBy = noticesBy.length
+					const { both, arthur, basia } = await receivedThenUndone(await marking('C3', 'bold'))
+					// (His undo took her formula as one that arrived since Remove duplicates: following a's qty, =B2*10 in C4.)
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C4: '**=B2*10**' })
+					expect([shown(both, 'C4'), arthur, basia, await offered(toldBy)]).toEqual([[50, 50], [], [], []])
+				})
+
+				test('typed again: =B2*20 kept, 100 on both devices, nobody told', async () => {
+					const { both, arthur, basia } = await receivedThenUndone(typing(['C3', '=B2*20']))
+					for (const side of [both.a, both.b]) expect(cells(side).C4).toBe('=B2*20')
+					expect([shown(both, 'C4'), arthur, basia]).toEqual([[100, 100], [], []])
+				})
+
+				test('a value typed again while a row is inserted above it: after, in its record, nobody told', async () => {
+					const { insertLines } = await import('./structure')
+					const toldBy = noticesBy.length
+					const both = await steppedPair(records(), [10, 5], true)
+					both.b.session.type('B5', 'before')
+					await settle()
+					await drain(both)
+					both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+					await settle()
+					both.deliver('a', true)
+					await settle()
+					expect(both.b.view.liveAgreeing).toBe(true)
+					both.b.session.type('B5', 'after')
+					await settle()
+					await drainTold(both)
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					for (const side of [both.a, both.b]) expect([cells(side).B6, byRecord(side).name5]).toEqual(['after', { B: 'after' }])
+					expect(noticesBy.slice(toldBy)).toEqual([])
+				})
+			})
+
 			test("text Arthur types in the first empty row below his undo reaches Basia with it: hers from the emptied row goes below his, not beside it (the row is counted in the text)", async () => {
 				const { inverseOp } = await import('./line-transform')
 				const both = await steppedPair(prices(), [2, 7], true)
