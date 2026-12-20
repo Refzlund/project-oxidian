@@ -76,8 +76,8 @@ function receive(to: Device, text: string, base: string) {
 	to.session.load(merged, false)
 }
 
-/** The input a device shows at an address on Sheet 1. */
-const inputAt = (made: Device, address: string) => made.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === address)?.input
+/** The input a device shows at an address on a sheet (Sheet 1 by default). */
+const inputAt = (made: Device, address: string, sheetId = 's1') => made.session.spreadsheet.cells.find((cell) => cell.sheet === sheetId && cell.cell === address)?.input
 
 /** What was typed at an address on Sheet 1: its input inside any emphasis (`**=B2**` as `=B2`). */
 const typedAt = (made: Device, address: string) => {
@@ -86,20 +86,22 @@ const typedAt = (made: Device, address: string) => {
 	return input.slice(start, end)
 }
 
-/** The value a device calculates at an address on Sheet 1. */
-const valueAt = (made: Device, address: string) => {
+/** The value a device calculates at an address on a sheet (Sheet 1 by default). */
+const valueAt = (made: Device, address: string, sheetId = 's1') => {
 	const at = parseCell(address)!
-	return made.session.value(at.row, at.col, 's1')
+	return made.session.value(at.row, at.col, sheetId)
 }
 
 /**
  * @description A note's block holding `rows` on Sheet 1, format v1: each non-empty input a cell by its address.
  * @param rows - the inputs, row by row ('' for none)
+ * @param lines - more of the block's lines, after Sheet 1's (another sheet, a named range)
  */
-function sheet(rows: readonly (readonly string[])[]): string {
+function sheet(rows: readonly (readonly string[])[], lines: readonly string[] = []): string {
 	return [
 		'{"type":"oxidian-sheet","version":1}',
 		'{"sheet":"s1","name":"Sheet 1","order":0}',
+		...lines,
 		...rows.flatMap((row, r) => row.flatMap((input, c) => (input ? [JSON.stringify({ sheet: 's1', cell: `${columnName(c)}${r + 1}`, input })] : [])))
 	].join('\n')
 }
@@ -126,13 +128,14 @@ interface Travelled {
  * in, and redoes it instead. Basia then takes in what Arthur's step wrote.
  * @param start - the note both open
  * @param change - what Basia does, on what she was shown
+ * @param toSheet - the sheet the cut is pasted on, by id (Sheet 1, where it was cut, by default)
  */
-function cutThenTravel(start: string, range: string, to: string, change: (spreadsheet: Spreadsheet) => Spreadsheet, redo = false): Travelled {
+function cutThenTravel(start: string, range: string, to: string, change: (spreadsheet: Spreadsheet) => Spreadsheet, redo = false, toSheet = 's1'): Travelled {
 	const [arthur, basia] = [device(start), device(start)]
 	arthur.session.apply((s) => setInput(s, 's1', parseCell('F9')!, 'older step'))
 	const older = arthur.text
 	receive(basia, older, start)
-	arthur.session.apply((s) => moveCells(s, 's1', parseRange(range)!, 's1', parseCell(to)!))
+	arthur.session.apply((s) => moveCells(s, 's1', parseRange(range)!, toSheet, parseCell(to)!))
 	if (redo) arthur.session.undo()
 	const cut = arthur.text
 	receive(basia, cut, older)
@@ -145,8 +148,8 @@ function cutThenTravel(start: string, range: string, to: string, change: (spread
 	return { arthur, basia, typed }
 }
 
-/** Basia types `input` at `address`. */
-const types = (address: string, input: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(address)!, input)
+/** Basia types `input` at `address` on a sheet (Sheet 1 by default). */
+const types = (address: string, input: string, sheetId = 's1') => (s: Spreadsheet) => setInput(s, sheetId, parseCell(address)!, input)
 
 describe('a formula typed elsewhere, through an undo or redo of a cut here', () => {
 	/** Each: the cut, Basia's formula reading cells it moved, and what it reads once Arthur's step is taken. */
@@ -305,5 +308,81 @@ describe('an undo or redo of a cut that would leave a formula or a value typed e
 		const travelled = cutThenTravel(records, 'B2:B4', 'F2', types('F3', 'x'), true)
 		refused(travelled, "your redo wasn't made: it would take away a value typed after the change was undone: x at Sheet 1!F3.")
 		expect(inputAt(travelled.arthur, 'B3')).toBe('5')
+	})
+})
+
+describe('a cut across sheets, over a named range, or overlapping its own paste', () => {
+	/** `records` with a second sheet, empty. */
+	const twoSheets = sheet(
+		[
+			['tag', 'qty', 'note', 'price'],
+			['a', '7', '', ''],
+			['b', '5', '', ''],
+			['c', '2', 'n', '']
+		],
+		['{"sheet":"s2","name":"Sheet 2","order":1}']
+	)
+	/** `records` with the named range q over `range` on Sheet 1. */
+	const named = (range: string) =>
+		sheet(
+			[
+				['tag', 'qty', 'note', 'price'],
+				['a', '7', '', ''],
+				['b', '5', '', ''],
+				['c', '2', 'n', '']
+			],
+			[`{"name":"q","range":"${range}"}`]
+		)
+
+	test("a cut to another sheet undone: a formula there reading a's qty where the cut put it follows it back, naming its sheet", () => {
+		const { arthur, basia } = cutThenTravel(twoSheets, 'B2:B4', 'F2', types('D2', '=F2*10', 's2'), false, 's2')
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'D2', 's2')).toBe("='Sheet 1'!B2*10")
+			expect(valueAt(side, 'D2', 's2')).toBe(70)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test("a cut to another sheet undone, with a range there over some of the cut cells: not made, said", () => {
+		const travelled = cutThenTravel(twoSheets, 'B2:B4', 'F2', types('D3', '=SUM(F1:F3)', 's2'), false, 's2')
+		expect(travelled.arthur.notices).toEqual(["your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM(F1:F3) at Sheet 2!D3."])
+		expect(travelled.arthur.text).toBe(travelled.typed)
+		expect(travelled.basia.text).toBe(travelled.typed)
+	})
+
+	test('a cut to another sheet redone, with a range on the first sheet over some of the cells its paste lands on: not made, said', () => {
+		const travelled = cutThenTravel(twoSheets, 'B2:B4', 'F2', types('D3', "=SUM('Sheet 2'!F1:F2)"), true, 's2')
+		expect(travelled.arthur.notices).toEqual(["your redo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM('Sheet 2'!F1:F2) at Sheet 1!D3."])
+		expect(travelled.arthur.text).toBe(travelled.typed)
+		expect(travelled.basia.text).toBe(travelled.typed)
+	})
+
+	test('an undo with a named range over some of the cut cells, read by a formula since: not made, said', () => {
+		const travelled = cutThenTravel(named('B1:B3'), 'B2:B4', 'F2', types('D6', '=SUM(q)'))
+		expect(travelled.arthur.notices).toEqual(["your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM(q) at Sheet 1!D6."])
+		expect(travelled.arthur.text).toBe(travelled.typed)
+		expect(travelled.basia.text).toBe(travelled.typed)
+	})
+
+	test('an undo with a named range over all the cut cells: made, the name back over them, the formula reading them', () => {
+		const { arthur, basia } = cutThenTravel(named('B2:B4'), 'B2:B4', 'F2', types('D6', '=SUM(q)'))
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(side.session.spreadsheet.names).toEqual([{ name: 'q', range: 'B2:B4' }])
+			expect(inputAt(side, 'D6')).toBe('=SUM(q)')
+			expect(valueAt(side, 'D6')).toBe(14)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test("a cut overlapping its own paste (B2:B4 to B3) undone: a value typed since over b's moved qty goes back with it", () => {
+		// (B4 is both among the moved cells and where the paste lands: moved wins, as `moveCells` has it.)
+		const { arthur, basia } = cutThenTravel(records, 'B2:B4', 'B3', types('B4', '9'))
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect([inputAt(side, 'B2'), inputAt(side, 'B3'), inputAt(side, 'B4'), inputAt(side, 'B5')]).toEqual(['7', '9', '2', undefined])
+		}
+		expect(basia.text).toBe(arthur.text)
 	})
 })
