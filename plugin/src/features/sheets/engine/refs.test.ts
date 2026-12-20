@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { maxRows } from '../address'
-import { adjustForStructure, followedFormula, formulaRanges, functionAt, normaliseFormula, relativeFormula, renameSheet, shiftFormula, type RowsReordered } from './refs'
+import { adjustForStructure, followedFormula, formulaRanges, functionAt, namedReference, normaliseFormula, relativeFormula, renameSheet, shiftFormula, type RowsReordered } from './refs'
 
 describe('shiftFormula', () => {
 	test('relative parts shift, `$` parts stay', () => {
@@ -114,6 +114,28 @@ describe('followedFormula', () => {
 	test('a range open past the moved rows follows when none of them moved', () => {
 		expect(followedFormula('=SUM(B:B)', 'Sheet 1', { ...reversed, order: [1, 2, 3] })).toBe('=SUM(B:B)')
 		expect(followedFormula('=SUM(E:E)', 'Sheet 1', reversed)).toBe('=SUM(E:E)')
+	})
+
+	test("a named range, never rewritten, has nowhere to follow to over any cell the move moved; over cells it left, it stays", () => {
+		const names = new Map([
+			['qtys', namedReference("'Sheet 1'!B2:B4", 'Sheet 1')!],
+			['crec', namedReference('A3:C3', 'Sheet 1')!],
+			['heads', namedReference('$A$1:$D$1', 'Sheet 1')!],
+			['there', namedReference("'Sheet 2'!B2:B4", 'Sheet 1')!]
+		])
+		expect(followedFormula('=INDEX(qtys,1)', 'Sheet 1', reversed, names)).toBeNull()
+		expect(followedFormula('=COUNTA(CRec)', 'Sheet 1', undone, names)).toBeNull()
+		expect(followedFormula('=COUNTA(heads)+SUM(there)+B2', 'Sheet 1', reversed, names)).toBe('=COUNTA(heads)+SUM(there)+B4')
+		// (A word no name has is left alone: a function's own name, or one a formula gives a value with LET.)
+		expect(followedFormula('=LET(x,B2,x*2)', 'Sheet 1', reversed, names)).toBe('=LET(x,B4,x*2)')
+	})
+})
+
+describe('namedReference', () => {
+	test("a name's range as a formula reads it: its sheet, or the first sheet when it names none; null when it isn't one", () => {
+		expect(namedReference("'Sheet 2'!$B$2:$B$4", 'Sheet 1')).toMatchObject({ sheet: 'Sheet 2', start: { row: 1, col: 1, absRow: true }, end: { row: 3 } })
+		expect(namedReference('B2', 'Sheet 1')).toMatchObject({ sheet: 'Sheet 1', start: { row: 1, col: 1 } })
+		expect([namedReference('#REF!', 'Sheet 1'), namedReference('B2+B3', 'Sheet 1')]).toEqual([null, null])
 	})
 })
 

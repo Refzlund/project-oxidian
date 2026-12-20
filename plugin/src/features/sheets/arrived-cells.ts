@@ -14,6 +14,7 @@
 	  need a merge of the whole spreadsheet per step.
 */
 
+import { unwrapEmphasis } from './engine/input'
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
 import { followedCell, movedCell, readsApart } from './op-replay'
@@ -65,6 +66,42 @@ export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
 }
 
 /**
+ * @description Whether a cell's input changed in what was typed: the formula or value inside any emphasis it is wrapped
+ * in. Emphasis doesn't count: bold, italic, strikethrough and highlight are written into the input as Markdown
+ * (`emphasis.ts`: Ctrl/Cmd+B makes `=B2*10` into `**=B2*10**`), and are a look, as a style, a number format or a comment
+ * is, none of which an input holds. So a formula only made bold elsewhere was typed where it was, not anew.
+ * → KEY: one judgement for every path that asks whether a formula arrived typed afresh: an undo or redo's (`typedCells`)
+ *   and a change made at the same moment's. Ask it here; never compare inputs as written.
+ * @param before - the input as it was (undefined: none)
+ * @param after - the input as it is now (undefined: none)
+ * @example typedChanged('=B2*10', '**=B2*10**') // → false
+ * @example typedChanged('**=B2*10**', '*=B3*10*') // → true
+ */
+export function typedChanged(before: string | undefined, after: string | undefined): boolean {
+	return typedOf(before) !== typedOf(after)
+}
+
+/** What was typed in an input: the text inside its emphasis (`unwrapEmphasis`), '' for none. */
+function typedOf(input: string | undefined): string {
+	if (!input) return ''
+	const { start, end } = unwrapEmphasis(input)
+	return input.slice(start, end)
+}
+
+/**
+ * @description The cells among those that arrived (`arrivedCells`) whose input arrived with them: what was typed in it
+ * differs from what was shown there before (`typedChanged`). A style, a number format, a comment or emphasis changed
+ * alone leaves a formula as it was, rewritten by whatever moved it before (`SheetSession`'s `typedAt`).
+ * @param before - the spreadsheet shown before another device's change
+ * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
+ * @returns their keys
+ */
+export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, CellData | null>): Set<string> {
+	const old = byKey(before.cells)
+	return new Set([...changed].filter(([key, cell]) => typedChanged(old.get(key)?.input, cell?.input)).map(([key]) => key))
+}
+
+/**
  * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change done
  * now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula rewritten. One on
  * a line the change deletes is left out, as the change leaves it out.
@@ -101,6 +138,27 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
 }
 
 /**
+ * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) with an input typed after the
+ * command of `op` was first made that `op`, a sort's or Remove duplicates' done now by an undo or redo, takes away: on a
+ * row it deletes. The rows a Remove duplicates emptied, its undo deleting them to put the duplicates back; a duplicate's
+ * row, its redo removing it again. Each by its key now, as it is shown.
+ * → NOTE: only what was typed. A style, a number format or a comment alone on a cell there goes with its row, as it
+ *   always did; so does any of it the command itself took away (`follows` is false for that: its redo does again what
+ *   the command did).
+ * → NOTE: only a sort's or Remove duplicates' (a `rows` op). An undo or redo of an insertion or deletion of lines takes
+ *   a value typed since in those lines away as it did before, kept to come back with the step's own undo
+ *   (`arrived-follows-commands.test.ts`).
+ * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
+ * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
+ * @param op - the change
+ * @param follows - whether a cell's input arrived after the change's command was first made (`arrivedThrough`)
+ */
+export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
+	if (op.kind !== 'rows') return new Map()
+	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.input && follows(entry) && entryThrough(key, entry, sheets, op, true) === null))
+}
+
+/**
  * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it: a
  * cell gone (null) by its key's address.
  * @param key - its `cellKey`
@@ -119,10 +177,14 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
 
 /**
  * @description What the person whose undo or redo wasn't made because it would leave formulas reading other cells
- * (`apartThrough`) is told: which formulas, where each is, and what to do. Format v1 holds nothing aside, so the step
- * isn't made: shown after it, each would read other cells than it read, and rewritten it would read other cells too.
+ * (`apartThrough`) is told: which formulas, and where each is. Format v1 holds nothing aside, so the step isn't made:
+ * shown after it, each would read other cells than it read, and rewritten it would read other cells too. True whichever
+ * way it reads apart: a range the step scatters or reorders, a cell it takes away, a named range over rows it moves.
  * → GOTCHA: never where the formulas came from: what arrived since the step is anything changed elsewhere, a formula
  *   another device's sort moved in as well as one typed there. Never "at the same moment": nothing raced.
+ * → GOTCHA: no instruction. Telling the reader to edit the formula and try again promised what they can't do: their own
+ *   edit of it is a step of theirs, which undoes first and puts the formula back, and the next undo is refused again;
+ *   only a change arriving from elsewhere lets it go (review 🔴2, ruled).
  * @param back - an undo (else a redo)
  * @param formulas - each formula, as typed, and where it is shown (`Sheet 1!D3`)
  */
@@ -130,7 +192,24 @@ export function readsApartNotice(back: boolean, formulas: readonly { value: stri
 	const step = back ? 'undo' : 'redo'
 	const one = formulas.length === 1
 	const which = formulas.map(({ value, at }) => `${value} at ${at}`).join('; ')
-	return `your ${step} wasn't made: it would move or take away cells ${one ? 'a formula reads' : `${formulas.length} formulas read`}, so ${one ? 'it' : 'they'} could no longer read the same ones: ${which}. Change or clear ${one ? 'that formula' : 'them'}, then ${step} again.`
+	const read = one
+		? "a formula reads, and the formula can't be rewritten to keep reading them as it does now"
+		: `${formulas.length} formulas read, and the formulas can't be rewritten to keep reading them as they do now`
+	return `your ${step} wasn't made: it would move or take away cells ${read}: ${which}.`
+}
+
+/**
+ * @description What the person whose undo or redo wasn't made because it would take away values typed since
+ * (`takenAwayThrough`) is told: which values, and where each is. Format v1 holds nothing aside, so the step isn't made.
+ * An undo's were typed after the change was made, a redo's after it was undone.
+ * → GOTCHA: never where the values came from, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * @param back - an undo (else a redo)
+ * @param values - each value, as typed, and where it is shown (`Sheet 1!A4`)
+ */
+export function takenAwayNotice(back: boolean, values: readonly { value: string; at: string }[]): string {
+	const what = values.length === 1 ? 'a value' : `${values.length} values`
+	const which = values.map(({ value, at }) => `${value} at ${at}`).join('; ')
+	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} typed after the change was ${back ? 'made' : 'undone'}: ${which}.`
 }
 
 /**

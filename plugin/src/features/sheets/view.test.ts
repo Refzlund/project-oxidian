@@ -157,9 +157,17 @@ class SessionStandIn {
 	travel(change: (spreadsheet: Spreadsheet) => Spreadsheet): boolean {
 		const before = this.spreadsheet
 		const next = change(before)
-		if (this.gate && !this.gate(before, next, () => this.apply(change, {}, false), true)) return false
+		// (Once agreed, as `#travel` goes again: refused, it says why itself, as when a formula would read apart.)
+		const again = () => {
+			if (this.refuseAgreedTravel === null) return this.apply(change, {}, false)
+			;(this.host as { notify(message: string): void }).notify(this.refuseAgreedTravel)
+			return false
+		}
+		if (this.gate && !this.gate(before, next, again, true)) return false
 		return this.apply(change, {}, false)
 	}
+	/** What a held undo or redo says, not made once agreed (`travel`), as `SheetSession.#travel` refuses one; null: made. */
+	refuseAgreedTravel: string | null = null
 	/** A change made through the session (a comment's anchor, a structural change), held back as `SheetSession.apply` holds it. */
 	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: unknown = {}, gated = true): boolean {
 		const before = this.spreadsheet
@@ -2534,6 +2542,20 @@ describe('two people in one spreadsheet, live', () => {
 				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'c', B3: '3' })
 				expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: "Oxidian: The row or column of B3 was deleted elsewhere at the same moment, so your text wasn't saved: 8" }])
 			})
+		// (The session refuses an undo or redo once agreed when what arrived meanwhile would read apart through it, and says
+		// so itself (`SheetSession.#travel`, `readsApartNotice`): the view adds nothing, least of all a race that wasn't.)
+		test('an undo held back and agreed, as asked, but not made by the session: only the session says why', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			const why = "your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM(B2:B3) at Sheet 1!D3."
+			both.b.session.refuseAgreedTravel = why
+			both.b.session.travel((s) => insertLines(s, 's1', 'row', 3, 1))
+			await settle()
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(Object.keys(byRecord(both.b))).toEqual(['name1', 'name2', 'name3', 'name4', 'name5', 'name6'])
+			expect(notices.slice(told)).toEqual([`Oxidian: ${why}`])
 		})
 
 		test("answered while its own waited, and its author gone: it still holds for that change rather than going first", async () => {
