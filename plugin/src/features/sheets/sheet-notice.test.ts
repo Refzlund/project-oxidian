@@ -149,6 +149,25 @@ describe('a notice offering text that was not saved', () => {
 		expect([shown, press.defaultPrevented, document.activeElement === grid]).toEqual([true, true, true])
 		grid.remove()
 	})
+
+	/*
+		Obsidian's notices sit fixed at the top, at most 300px wide, and can't scroll (1.15.1's app.css): a text of a few
+		thousand characters below the button ran off the window, button and all. The button comes first, and the
+		sentence scrolls in its own box. happy-dom lays nothing out, so reach is graded by the button's place and the
+		rule that caps the sentence.
+	*/
+	test('a very long text (about 5,000 characters): Copy comes before it, the sentence scrolls in its own box, Copy copies it whole', async () => {
+		const written = stubClipboard()
+		const huge = `${'a cell holding a long note, '.repeat(90)}\n${'and more after the break, '.repeat(95)}`
+		sheetNotice(`The sheet you were typing in was deleted, so your text wasn't saved: ${huge}`, { copy: huge })
+		const notice = NoticeStandIn.made.at(-1)!
+		const button = notice.containerEl.querySelector('button.oxidian-notice-copy') as HTMLButtonElement
+		const css = await Bun.file(new URL('../../../styles.css', import.meta.url)).text()
+		const rule = css.slice(css.indexOf('.notice.oxidian-notice-copyable .notice-message {')).split('}')[0]
+		click(button)
+		await Bun.sleep(0)
+		expect([huge.length > 4900, notice.containerEl.firstElementChild === button, rule.includes('max-height: 40vh;'), rule.includes('overflow-y: auto;'), written]).toEqual([true, true, true, true, [huge]])
+	})
 })
 
 describe('a notice with no text to offer', () => {

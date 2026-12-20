@@ -67,7 +67,8 @@ function offerCopy(notice: Notice, copy: string) {
 		event.stopPropagation()
 		void copyText(button, copy)
 	})
-	containerEl.appendChild(button)
+	// (Before the sentence: a long one scrolls in its own box, `styles.css`, and the button stays in reach above it.)
+	containerEl.insertBefore(button, messageEl)
 }
 
 /**
