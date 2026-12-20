@@ -338,13 +338,19 @@ describe("a formula typed elsewhere whose cells an undo or redo here scatters: f
 	})
 
 	// (Its rows the same as a set, in another order: INDEX, MATCH or LOOKUP over it would read another cell, so the undo
-	// isn't made. Made, each read the qty in the order the undo put back: 7 for 2, 3 for 2, #N/A for 5.)
-	for (const [formula, sorted] of [
-		['=INDEX(B2:B4,1)', 2],
-		['=MATCH(5,B2:B4,0)', 2],
-		['=LOOKUP(5,B2:B4)', 5]
+	// isn't made. Made, each would read the qty in the order the undo puts back, `undone`: a's 7 for c's 2, a's place 1
+	// for 3, #N/A for 5, the qtys no longer ascending.)
+	for (const [formula, sorted, undone] of [
+		['=INDEX(B2:B4,1)', 2, 7],
+		['=MATCH(7,B2:B4,0)', 3, 1],
+		['=LOOKUP(5,B2:B4)', 5, '#N/A']
 	] as const) {
 		test(`a sort undone: Basia's ${formula} in b's price, over every qty, keeps the undo from being made, said`, () => {
+			// (What makes the case: read where it stands over the rows as the undo puts them back, it shows another value.)
+			const unsorted = device(threeRecords)
+			unsorted.session.apply((s) => setInput(s, 's1', parseCell('D3')!, formula))
+			const read = valueAt(unsorted, 'D3')
+			expect(typeof read === 'object' && read !== null && 'error' in read ? read.error : read).toBe(undone)
 			const { arthur, basia, before } = typedThenUndone(threeRecords, (made) => made.session.apply(byQty), 'D3', formula)
 			expect(before).toEqual([sorted, sorted])
 			for (const made of [arthur, basia]) {
@@ -454,6 +460,48 @@ describe("a formula typed elsewhere whose cells an undo or redo here scatters: f
 		expect(valueAt(arthur, 'D4')).toBe(20)
 		arthur.session.undo()
 		expect([shown(arthur).C2, shown(arthur).D4, arthur.notices.length, arthur.session.history.canUndo]).toEqual([undefined, '=B4*10', 2, false])
+	})
+
+	test("Remove duplicates undone: two formulas of Basia's reading apart keep it from being made, both named in one notice", () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		const removed = arthur.text
+		receive(basia, removed, withDuplicate)
+		basia.session.apply((s) => setInput(setInput(s, 's1', parseCell('D2')!, '=INDEX(B2:B4,1)'), 's1', parseCell('D3')!, '=SUM(B2:B3)'))
+		receive(arthur, basia.text, removed)
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).D2, shown(arthur).D3, arthur.session.history.canUndo]).toEqual(['c', '=INDEX(B2:B4,1)', '=SUM(B2:B3)', true])
+		expect(arthur.notices).toEqual([
+			"your undo wasn't made: it would move or take away cells 2 formulas read, and the formulas can't be rewritten to keep reading them as they do now: =INDEX(B2:B4,1) at Sheet 1!D2; =SUM(B2:B3) at Sheet 1!D3."
+		])
+	})
+
+	// (Held back by the gate while the others agree it, the step is asked again once they have (`view.ts` `#make`), and
+	// goes only if it is still the next one. A formula arriving meanwhile that it would leave reading other cells keeps
+	// it from being made then too, said by the session itself, so the view says nothing more; the step stays.)
+	test("an undo held back by the gate, Basia's =SUM(B2:B3) arriving meanwhile: once agreed it isn't made, said; the step stays and goes later", () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		const removed = arthur.text
+		let retry: (() => boolean) | null = null
+		arthur.session.gate = (_before, _next, again) => {
+			retry = again
+			return false
+		}
+		arthur.session.undo()
+		expect([shown(arthur).A3, arthur.notices, arthur.session.history.canUndo, retry === null]).toEqual(['c', [], true, false])
+		receive(basia, removed, withDuplicate)
+		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=SUM(B2:B3)'))
+		const typed = basia.text
+		receive(arthur, typed, removed)
+		expect(retry!()).toBe(false)
+		expect([shown(arthur).A3, shown(arthur).D3, arthur.notices, arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual(['c', '=SUM(B2:B3)', [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')], true, false])
+		// (Basia makes it read c's qty alone, which the undo takes to row 4; let through, it goes.)
+		arthur.session.gate = null
+		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=B3*10'))
+		receive(arthur, basia.text, typed)
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).A4, shown(arthur).D4, arthur.notices.length]).toEqual(['a', 'c', '=B4*10', 1])
 	})
 
 	// (Why the notice says what to do nowhere: the one who reads it can't make it go. Their own clear of the formula is a
