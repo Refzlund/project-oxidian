@@ -1,6 +1,7 @@
 import type { Component } from 'obsidian'
 import { tapReach } from '../../drawings/finger-pan'
 import type { DisplayPoint } from '../core/coords'
+import { onPages } from './on-pages'
 
 /*
 	──────────────────────────────
@@ -12,10 +13,11 @@ import type { DisplayPoint } from '../core/coords'
 
 	→ KEY: a click that ends a drag (moved more than 4 px from its press, a finger's 10 px: `tapReach`) is
 	  nobody's: it was a pan, a marquee or a stroke.
-	→ KEY: a press held still (a mouse's or a pen's: a finger's long press is the editor's menu) may be taken by
-	  a handler until it's let go (holding a cleared area shows its original); the click that ends it is then
-	  nobody's.
-	→ NOTE: the editor's own chrome (bars, buttons, fields, the find bar, the pop-ups) is left alone.
+	→ KEY: a press held still (a mouse's or a pen's: a finger's long press is its own, a word selected on text,
+	  `touch-text.ts`, else the editor's menu) may be taken by a handler until it's let go (holding a cleared area
+	  shows its original); the click that ends it is then nobody's.
+	→ NOTE: only presses on the pages count (`on-pages.ts`): the controls over them (bars, buttons, fields, the
+	  find bar, the pop-ups, the handles) are left alone.
 */
 
 /** Something drawn on the pages that answers hovers and clicks (the view's links, highlights, badges). */
@@ -30,9 +32,6 @@ export interface PagePointerHandler {
 	 */
 	hold?(e: PointerEvent, world: DisplayPoint): (() => void) | null
 }
-
-/** The editor's chrome, which keeps its own presses. */
-const chrome = 'button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup, .oxidian-pdf-handle, .menu'
 
 /** How far a press may move and still end in a click, or be held still (screen pixels); a finger, `tapReach`. */
 const clickSlop = 4
@@ -124,11 +123,9 @@ export class PagePointer {
 		hold?.release?.()
 	}
 
-	/** Whether a pointer event is on the pages (not on the editor's chrome), and where. */
+	/** Whether a pointer event is on the pages (not on a control over them, `onPages`), and where. */
 	#onPages(e: MouseEvent): DisplayPoint | null {
-		const target = e.target as HTMLElement | null
-		if (target?.closest?.(chrome)) return null
-		return this.worldAt(e.clientX, e.clientY)
+		return onPages(e.target) ? this.worldAt(e.clientX, e.clientY) : null
 	}
 
 	#hovering(e: PointerEvent): boolean {

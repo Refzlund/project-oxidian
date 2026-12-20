@@ -56,6 +56,7 @@ import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { controlsPlace } from './controls-place'
 import { SidebarBridge } from './sidebar-bridge'
 import { pointsAtText, TextHover, type TextHoverHost } from './text-hover'
+import { PenWatch } from './pen-watch'
 import { TouchInput } from './touch-input'
 import { TouchText } from './touch-text'
 import { loadMemory, onModeChosen, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
@@ -179,6 +180,8 @@ export class PdfEditor extends Component {
 	#touch: TouchInput
 	/** Text selected with a finger: a long-press, a text tool's drag, its handles (`touch-text.ts`). */
 	#touchText: TouchText
+	/** The pens on the view: palm rejection for both of the above (`pen-watch.ts`). */
+	#pens = new PenWatch(() => this.#session.options.palmRejection)
 	/** Notches of the wheel, gliding (`wheel-scroll.ts`). */
 	#glide: WheelGlide
 	/** The wheel the editor hands over (`DrawingHost.scrollWheel`, `reader-input.ts`). */
@@ -468,7 +471,8 @@ export class PdfEditor extends Component {
 			onText: (e) => pointsAtText(hover, e),
 			holdPopup: (on) => this.#highlighter.holdPopup(on),
 			readSelection: () => this.#highlighter.readSelection(),
-			pan: (dx, dy) => this.#nav.scrollBy(-dx, -dy)
+			pan: (dx, dy) => this.#nav.scrollBy(-dx, -dy),
+			pens: this.#pens
 		})
 		this.#touch = new TouchInput({
 			el: this.#editor,
@@ -481,7 +485,8 @@ export class PdfEditor extends Component {
 			tapTaken: (e) => {
 				const world = this.#nav.worldAt(e.clientX, e.clientY)
 				return this.#pointer.over(e) || (!!world && !!elementAt(this.#shownElements(), world, tapShapeReach / this.#session.camera.zoom))
-			}
+			},
+			pens: this.#pens
 		})
 	}
 
@@ -561,6 +566,7 @@ export class PdfEditor extends Component {
 		this.register(registerScrollSurface(this.#editor, pdfScrollSurface(this.#nav, () => !!this.#opened.current)))
 		this.register(() => this.#glide.stop())
 		// (Before the pages' clicks: the lift after a long-press, and the tap that stops a fling, are nobody's.)
+		this.#pens.listen(this, this.#editor)
 		this.#touchText.listen(this)
 		this.#touch.listen(this)
 		this.#pointer.listen(this)

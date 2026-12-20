@@ -183,7 +183,7 @@ export class Highlighter {
 			}, 0)
 		})
 		owner.registerDomEvent(el.ownerDocument, 'selectionchange', () => this.#selectionChanged())
-		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressed(e), { capture: true })
+		owner.registerDomEvent(el, 'pointerdown', (e) => this.pressed(e), { capture: true })
 		owner.register(keys.add((e, down) => this.key(e, down)))
 		owner.register(pointer.add({ hover: (_e, world) => !!this.#markUnder(world), click: (e, world) => this.#clicked(e, world) }))
 		this.#handles = new MarkHandles({
@@ -218,7 +218,7 @@ export class Highlighter {
 			}
 		})
 		owner.register(this.#areaHandles.listen())
-		// (After `#pressed`, which keeps the area selected for a press on it.)
+		// (After `pressed`, which keeps the area selected for a press on it.)
 		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressedOnArea(e), { capture: true })
 		owner.register(watch(() => session.camera, () => this.#place()))
 		// A selected highlight changed or went elsewhere (undo in another pane, the note edited): the pop-up follows.
@@ -757,11 +757,11 @@ export class Highlighter {
 	}
 
 	/**
-	 * A press away from what's selected (a marquee, a stroke, another tool's press) lets go of it. With Select
-	 * and Shift, the areas selected stay: the press adds to the selection. A finger's with Select or the hand
-	 * doesn't (see inside).
+	 * A press on the element around the editor (heard first, in the capture phase: `listen`). Away from what's
+	 * selected (a marquee, a stroke, another tool's press) it lets go of it. With Select and Shift, the areas
+	 * selected stay: the press adds to the selection. A finger's with Select or the hand doesn't (see inside).
 	 */
-	#pressed(e: PointerEvent): void {
+	pressed(e: PointerEvent): void {
 		// (A finger with the pointer or hand tool pans: the pages move under what's selected, which stays, as on a
 		// phone's pages. Its tap elsewhere lets go, as a click does: `#clicked`.)
 		const tool = this.host.session.activeTool

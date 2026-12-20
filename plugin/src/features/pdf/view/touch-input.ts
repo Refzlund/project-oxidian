@@ -3,7 +3,9 @@ import { tapReach } from '../../drawings/finger-pan'
 import type { DrawingCamera, DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayPoint } from '../core/coords'
 import { selectsText } from './host-tools'
-import { doubleTapCamera, doubleTapTime, flingStep, flingStopped, isDoubleTap, minFlingSpeed, pinchCamera, releaseVelocity, type FingerPair, type MotionSample, type Tap } from './touch-gestures'
+import { onPages } from './on-pages'
+import type { PenWatch } from './pen-watch'
+import { doubleTapCamera, doubleTapTime, flingStep, flingStopped, isDoubleTap, minFlingSpeed, motionWindow, pinchCamera, releaseVelocity, type FingerPair, type MotionSample, type Tap } from './touch-gestures'
 
 /*
 	──────────────────────────────
@@ -18,8 +20,15 @@ import { doubleTapCamera, doubleTapTime, flingStep, flingStopped, isDoubleTap, m
 	  read here, from the moves this element heard on the way to the editor.
 	→ KEY: a fling moves the camera within the limits (`CameraNav.carryBy`), so it stops along an edge it reaches
 	  and carries on along the other; any other move of the camera, or a press, stops it.
-	→ NOTE: a press that stops a fling is no tap: its click is nobody's, as on a phone (a link under it isn't
-	  followed).
+	→ KEY: only fingers on the pages count (`on-pages.ts`): a control over them keeps its own presses, so Undo
+	  tapped twice never zooms, and a tap on a button while the pages fling still presses it.
+	→ NOTE: a tap on the pages that stops a fling does nothing at all, as on a phone: the editor drops it before
+	  it hears the lift (`DrawingSession.cancelPress`; its tap would select a shape, or follow a link in a text
+	  box), and its click is nobody's (a link or a mark on the pages under it isn't followed).
+	→ NOTE: palm rejection as the editor's (`pen-watch.ts`): while a pen is down a finger is left alone (no pinch
+	  under the pen), and once one has been used a finger's double-tap zooms nothing.
+	→ NOTE: the finger left down after a pinch flings only from its own moves, after the pinch: lifting both
+	  fingers of a pinch together never flings the pages the way they spread.
 */
 
 /** What the gestures need from the view. */
@@ -37,7 +46,12 @@ export interface TouchInputHost {
 	viewBox(): DOMRect | null
 	/** Whether a tap here is something's own (a link, a mark, a shape): a double-tap there doesn't zoom. */
 	tapTaken(e: PointerEvent): boolean
+	/** The pens on the view, for palm rejection (shared with `touch-text.ts`). */
+	pens: Pick<PenWatch, 'penDown' | 'fingersOnlyMove'>
 }
+
+/** How long after a tap that stopped a fling its click may still come (ms): later clicks are pressed anew. */
+const clickWithin = 1000
 
 /** How long a double-tap's zoom takes (ms). */
 const zoomTime = 220
@@ -108,6 +122,13 @@ interface Finger {
 	down: MotionSample
 	/** It went past a tap's reach. */
 	moved: boolean
+	/** Another finger was down with it (a pinch, two fingers resting): it's no tap. */
+	paired: boolean
+	/**
+	 * When it became the finger left after a pinch: its speed counts only its moves since, and it doesn't fling
+	 * when let go sooner than `motionWindow` after (the pinch's own end).
+	 */
+	since?: number
 }
 
 /** The most samples kept per finger: a release's speed reads only the last `motionWindow` ms of them. */
@@ -125,8 +146,10 @@ export class TouchInput {
 	#back: { from: number; left: number } | null = null
 	/** A double-tap's zoom going: its frame. */
 	#zooming: number | null = null
-	/** The press now stopped a fling: its click is nobody's. */
-	#stoppedFling = false
+	/** The finger whose press stopped a fling: its tap does nothing (see the file's notes). */
+	#stopper: number | null = null
+	/** Until when (the window's `performance.now()`) the click of a tap that stopped a fling is nobody's. */
+	#swallowUntil = 0
 	/**
 	 * The finger lifted last, kept until the next press: the editor hears a release after this element's window
 	 * does (`panReleased` reads its moves then).
@@ -147,7 +170,7 @@ export class TouchInput {
 		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressed(e), { capture: true })
 		owner.registerDomEvent(el, 'pointermove', (e) => this.#moved(e), { capture: true })
 		owner.registerDomEvent(win, 'pointerup', (e) => this.#released(e), { capture: true })
-		owner.registerDomEvent(win, 'pointercancel', (e) => this.#forget(e.pointerId), { capture: true })
+		owner.registerDomEvent(win, 'pointercancel', (e) => this.#forget(e.pointerId, e.timeStamp), { capture: true })
 		// (Captured, and before the pages' clicks (`page-pointer.ts`).)
 		owner.registerDomEvent(el, 'click', (e) => this.#clicked(e), { capture: true })
 		owner.register(() => this.stop())
@@ -163,19 +186,26 @@ export class TouchInput {
 	panReleased(e: PointerEvent): void {
 		const finger = this.#fingers.get(e.pointerId) ?? (this.#lifted?.pointer === e.pointerId ? this.#lifted.finger : null)
 		if (e.pointerType !== 'touch' || !finger) return
+		// (A pinch's end: both fingers let go together.)
+		if (finger.since !== undefined && e.timeStamp - finger.since < motionWindow) return
 		const velocity = releaseVelocity(finger.samples, e.timeStamp)
 		this.fling.start(velocity)
 	}
 
 	/** A press: what moves the view on its own stops; a finger is followed (its speed, a tap, a pinch). */
 	#pressed(e: PointerEvent): void {
-		// (Any press stops what moves the view on its own, as a finger on a phone's pages does.)
-		this.#stoppedFling = this.fling.running && e.pointerType === 'touch'
+		// (Any press stops what moves the view on its own, as a finger on a phone's pages does; a control's too.)
+		const flinging = this.fling.running
 		this.stop()
 		this.#lifted = null
-		if (e.pointerType !== 'touch') return
+		this.#stopper = null
+		this.#swallowUntil = 0
+		if (e.pointerType !== 'touch' || !onPages(e.target) || this.host.pens.penDown) return
+		if (flinging) this.#stopper = e.pointerId
 		const at = { t: e.timeStamp, x: e.clientX, y: e.clientY }
-		this.#fingers.set(e.pointerId, { samples: [at], down: at, moved: false })
+		const paired = this.#fingers.size > 0
+		for (const finger of this.#fingers.values()) finger.paired = true
+		this.#fingers.set(e.pointerId, { samples: [at], down: at, moved: false, paired })
 		this.#pinchIfTwo()
 	}
 
@@ -192,24 +222,49 @@ export class TouchInput {
 		if (now) this.host.setCamera(pinchCamera(pinch.camera, pinch.began, now))
 	}
 
-	/** A finger lifted: a tap (and a double-tap's zoom), and what it was pinching ends. */
+	/** A finger lifted: a tap (and a double-tap's zoom), unless it stopped a fling; what it was pinching ends. */
 	#released(e: PointerEvent): void {
 		const finger = this.#fingers.get(e.pointerId)
 		if (!finger) return
-		const wasPinch = !!this.#pinch
-		this.#forget(e.pointerId)
+		this.#forget(e.pointerId, e.timeStamp)
 		this.#lifted = { pointer: e.pointerId, finger }
-		if (wasPinch || finger.moved || e.timeStamp - finger.down.t > doubleTapTime || this.#stoppedFling) {
+		if (this.#stopper === e.pointerId) {
+			this.#stopper = null
+			this.#lastTap = null
+			if (!finger.moved) this.#stoppedFling()
+			return
+		}
+		if (finger.paired || finger.moved || e.timeStamp - finger.down.t > doubleTapTime) {
 			this.#lastTap = null
 			return
 		}
 		this.#tapped(e)
 	}
 
-	/** A finger is gone (lifted, or taken by the system), and any pinch it was part of. */
-	#forget(pointer: number): void {
+	/**
+	 * A tap that stopped a fling does nothing: the editor drops the press before it hears the lift (this hears it
+	 * first, in the window's capture phase), and its click is nobody's.
+	 */
+	#stoppedFling(): void {
+		this.host.session.cancelPress?.()
+		const win = this.host.el.ownerDocument.defaultView
+		this.#swallowUntil = (win?.performance.now() ?? 0) + clickWithin
+	}
+
+	/**
+	 * A finger is gone (lifted, or taken by the system), and any pinch it was part of. A finger left alone after
+	 * a pinch counts its speed afresh from now (see the file's notes).
+	 * @param at - when it went (the event's `timeStamp`)
+	 */
+	#forget(pointer: number, at: number): void {
+		const gone = this.#fingers.get(pointer)
 		this.#fingers.delete(pointer)
 		if (this.#pinch?.ids.includes(pointer)) this.#pinch = null
+		const [left] = this.#fingers.values()
+		if (!gone?.paired || this.#fingers.size !== 1 || !left) return
+		const last = left.samples.at(-1)
+		left.samples = last ? [last] : []
+		left.since = at
 	}
 
 	/**
@@ -240,7 +295,8 @@ export class TouchInput {
 		const tool = this.host.session.activeTool
 		const double = isDoubleTap(this.#lastTap, tap)
 		this.#lastTap = double ? null : tap
-		if (!double || (tool !== 'select' && tool !== 'hand') || this.host.tapTaken(e)) return
+		// (Once a pen has been used, a finger's taps may be a resting hand's: they zoom nothing.)
+		if (!double || (tool !== 'select' && tool !== 'hand') || this.host.pens.fingersOnlyMove || this.host.tapTaken(e)) return
 		const box = this.host.viewBox()
 		if (!box) return
 		const camera = this.host.camera()
@@ -274,11 +330,13 @@ export class TouchInput {
 		this.#zooming = null
 	}
 
-	/** The click of the press that stopped a fling goes nowhere (see the file's notes). */
+	/** The click of the tap that stopped a fling goes nowhere (see the file's notes), if it comes soon enough. */
 	#clicked(e: MouseEvent): void {
-		if (!this.#stoppedFling) return
-		this.#stoppedFling = false
+		const now = this.host.el.ownerDocument.defaultView?.performance.now() ?? 0
+		if (now > this.#swallowUntil) return
+		this.#swallowUntil = 0
 		e.preventDefault()
-		e.stopPropagation()
+		// (Immediate: the pages' own click listener, `page-pointer.ts`, is on this element too, after this one.)
+		e.stopImmediatePropagation()
 	}
 }

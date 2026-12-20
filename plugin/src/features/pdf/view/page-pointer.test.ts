@@ -59,6 +59,16 @@ test("a click ending a drag (a pan, a marquee, a stroke) is nobody's, nor is one
 	el.remove()
 })
 
+test('a click on a layer over the pages that no list names (comment pins) is nobody’s: only the pages’ are heard', () => {
+	const { el, pointer, click } = setup()
+	const pin = el.createDiv({ cls: 'oxidian-comments-layer' }).createDiv({ cls: 'oxidian-comment-pin' })
+	const clicks: number[] = []
+	pointer.add({ click: (_e, world) => (clicks.push(world.x), true) })
+	click(pin, [10, 10])
+	expect(clicks).toEqual([])
+	el.remove()
+})
+
 test('a finger’s tap wobbles more than a click and is still one (a link, a mark); past its reach it was a pan', () => {
 	const { el, canvas, pointer, fire } = setup()
 	const clicks: number[] = []

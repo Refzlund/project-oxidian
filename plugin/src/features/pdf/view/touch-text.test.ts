@@ -9,6 +9,7 @@ import type { TextItem } from '../render/pdfjs-types'
 import { corpusFile } from '../testing/corpus'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
 import { placedText, trimmedStretch, type PlacedText, type Stretch } from './mark-ends'
+import { PenWatch } from './pen-watch'
 import { extendedFrom, stretchEnds, TouchText, wordAt } from './touch-text'
 
 /*
@@ -125,7 +126,8 @@ function setup(options: { tool?: string; read?: () => Promise<PageText> } = {}) 
 	const span = layer.createSpan({ text: 'Hello world', attr: { 'data-idx': 0 } })
 	const canvas = el.createDiv({ cls: 'oxidian-drawing-canvas' })
 	const calls = { cancelled: 0, read: 0, held: [] as boolean[] }
-	const session = { activeTool: options.tool ?? 'select', options: { palmRejection: true }, camera: { x: 0, y: 0, zoom: 1 }, cancelPress: () => calls.cancelled++ }
+	const session = { activeTool: options.tool ?? 'select', camera: { x: 0, y: 0, zoom: 1 }, cancelPress: () => calls.cancelled++ }
+	const pens = new PenWatch(() => true)
 	const pdf = { arrangement: { slots: [{ page: { x: 0, y: 0, w: 612, h: 792 } }], matrices: [matrix] }, texts: { placed: options.read ?? (async () => placedPage) } }
 	const text = new TouchText({
 		el,
@@ -139,7 +141,8 @@ function setup(options: { tool?: string; read?: () => Promise<PageText> } = {}) 
 		onText: (e) => session.activeTool === 'select' && e.clientX >= 100 && e.clientX <= 200 && Math.abs(e.clientY - onHello.clientY) < 10,
 		holdPopup: (on) => calls.held.push(on),
 		readSelection: () => calls.read++,
-		pan: () => {}
+		pan: () => {},
+		pens
 	})
 	const disposers: (() => void)[] = []
 	const owner = {
@@ -149,6 +152,7 @@ function setup(options: { tool?: string; read?: () => Promise<PageText> } = {}) 
 		},
 		register: (fn: () => void) => void disposers.push(fn)
 	} as unknown as Component
+	pens.listen(owner, el)
 	text.listen(owner)
 	/** A finger's event on `target` (the canvas: the pointer tool's touches land on it), at a client point. */
 	const finger = (type: string, at: { clientX: number; clientY: number }, target: Element = canvas, pointerType = 'touch') => {
@@ -215,7 +219,7 @@ describe('with the pointer tool, a finger’s long-press on text', () => {
 	})
 
 	test('the lift after it is no tap: its click goes nowhere (a link under it isn’t followed)', async () => {
-		const { finger, menu, canvas, close } = setup()
+		const { el, finger, menu, canvas, close } = setup()
 		finger('pointerdown', onHello)
 		menu(onHello)
 		await settle()
@@ -223,8 +227,23 @@ describe('with the pointer tool, a finger’s long-press on text', () => {
 		const click = new view.PointerEvent('click', { pointerType: 'touch', bubbles: true, cancelable: true, ...onHello })
 		let reached = false
 		canvas.addEventListener('click', () => (reached = true))
+		// (The pages' clicks listen on the editor's element too, after: `page-pointer.ts`, which follows links.)
+		let pagesHeard = false
+		el.addEventListener('click', () => (pagesHeard = true), { capture: true })
 		canvas.dispatchEvent(click)
 		expect(reached).toBe(false)
+		expect(pagesHeard).toBe(false)
+		close()
+	})
+
+	test('on a control over the pages (the pop-up), a long-press is the control’s: no word, no menu kept shut', async () => {
+		const { el, finger, menu, selected, close } = setup()
+		const swatch = el.createDiv({ cls: 'oxidian-pdf-popup' }).createDiv()
+		finger('pointerdown', onHello, swatch)
+		expect(menu(onHello, swatch)).toBe(false)
+		await new Promise((resolve) => setTimeout(resolve, longPressDelay + 30))
+		expect(selected()).toBe('')
+		finger('pointerup', onHello, swatch)
 		close()
 	})
 

@@ -5,6 +5,7 @@ import type { DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayPoint } from '../core/coords'
 import type { UserPoint, UserRect } from '../core/types'
 import { matchRects } from '../render/page-text'
+import { onPages } from './on-pages'
 import type { OpenedPdf } from './opened-pdf.svelte'
 
 /*
@@ -136,15 +137,14 @@ export class TextHover {
 }
 
 /**
- * Whether a pointer event with the pointer tool is over the pages' text, away from shapes and the editor's chrome
+ * Whether a pointer event with the pointer tool is over the pages' text, away from shapes and the controls over them
  * (see the file's notes): where a press selects text. False while the page's text is still being read. A finger's
  * long-press asks it too (`touch-text.ts`), as a finger never hovers.
  */
 export function pointsAtText(host: TextHoverHost, e: PointerEvent): boolean {
 	const opened = host.opened()
 	if (!opened || host.session.activeTool !== 'select') return false
-	const target = e.target as HTMLElement | null
-	if (target?.closest?.('button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-popup, .oxidian-drawing-textbox')) return false
+	if (!onPages(e.target)) return false
 	const world = host.worldAt(e.clientX, e.clientY)
 	const at = world ? host.pageAt(world) : null
 	if (!world || !at || !onText(opened, at.page, at.point)) return false

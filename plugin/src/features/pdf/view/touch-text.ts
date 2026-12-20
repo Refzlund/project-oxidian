@@ -10,6 +10,8 @@ import { canvasBox, fitOverCanvas, handleLayer } from './handle-layer'
 import { selectsText } from './host-tools'
 import { boundaryNear, draggedEnd, endEdge, placedText, trimmedStretch, type MarkEnd, type PlacedText, type Stretch } from './mark-ends'
 import { layerPoint, pagePoint } from './mark-handles'
+import { onPages } from './on-pages'
+import type { PenWatch } from './pen-watch'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import { watch } from './watch.svelte'
 import { domPoint, wordEdge, type SelectionEnds } from './word-select'
@@ -34,13 +36,11 @@ import { domPoint, wordEdge, type SelectionEnds } from './word-select'
 	  long-press fires) or the editor's wait (`longPressDelay`, as iOS sends none). Elsewhere than on text, a
 	  long-press is still the editor's menu.
 	→ NOTE: a finger's selection stays on the page it began on (as a mark does); a mouse's may cross pages.
-	→ NOTE: once palm rejection has seen a pen, fingers only move the view: a resting hand selects nothing.
+	→ NOTE: once palm rejection has seen a pen (`pen-watch.ts`), fingers only move the view: a resting hand
+	  selects nothing.
 	→ GOTCHA: the long-press drops the editor's press (`DrawingSession.cancelPress`): it had begun a pan, which
 	  would otherwise follow the finger extending the selection.
 */
-
-/** The editor's chrome and the view's own, which keep their presses. */
-const chrome = 'button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup, .oxidian-pdf-handles, .menu'
 
 /** How long after a long-press the menu a system sends as it's let go (Windows) is still the long-press's (ms). */
 const menuAfter = 1000
@@ -112,6 +112,8 @@ export interface TouchTextHost {
 	readSelection(): void
 	/** Moves the view by screen pixels, the zoom kept (a finger held near the edge while selecting). */
 	pan(dx: number, dy: number): void
+	/** The pens on the view, for palm rejection (shared with `touch-input.ts`). */
+	pens: Pick<PenWatch, 'fingersOnlyMove'>
 }
 
 /** A page's text as read for a finger's selection. */
@@ -166,10 +168,11 @@ export class TouchText {
 	#drag: Drag | null = null
 	#layer: HTMLDivElement | null = null
 	#handles: Partial<Record<MarkEnd, HTMLDivElement>> = {}
-	/** A pen has been used here: with palm rejection on, fingers only move the view. */
-	#penSeen = false
-	/** The click that may follow lifting a long-press isn't a tap. */
-	#swallowClick = false
+	/**
+	 * Until when (`performance.now()`) the click that may follow lifting a long-press is no tap: while it's held,
+	 * and `menuAfter` after (Android often sends no click at all, and a later one is pressed anew).
+	 */
+	#clickUntil = 0
 	/** Until when a menu is still the last long-press's (a system that sends it as the finger lifts). */
 	#menuUntil = 0
 	/** Setting the selection here: a `selectionchange` told at once (not every browser waits) is ours. */
@@ -221,17 +224,18 @@ export class TouchText {
 	 * the pages starts a drag that selects; a second finger lets go of the first's (a pinch).
 	 */
 	#pressed(e: PointerEvent): void {
-		this.#swallowClick = false
-		if (e.pointerType === 'pen') this.#penSeen = true
+		this.#clickUntil = 0
 		if (e.pointerType !== 'touch') return
 		// (A second finger: a pinch. What this press began is let go.)
 		if (this.#press) {
 			this.#endPress()
 			return
 		}
-		if (this.host.session.options.palmRejection && this.#penSeen) return
-		const target = e.target as Element | null
-		if (target?.closest?.(chrome)) return
+		// (Palm rejection: once a pen has been used, a finger only moves the view, `pen-watch.ts`.)
+		if (this.host.pens.fingersOnlyMove) return
+		// (A control over the pages keeps its own presses: `on-pages.ts`.)
+		if (!onPages(e.target)) return
+		const target = e.target as Element
 		const tool = this.host.session.activeTool
 		const press: Press = { pointer: e.pointerId, x: e.clientX, y: e.clientY, last: { x: e.clientX, y: e.clientY }, kind: 'pointer', event: e, moved: false, long: false, read: null, from: null }
 		if (tool === 'select') {
@@ -243,7 +247,7 @@ export class TouchText {
 			this.#timer = win?.setTimeout(() => this.#longPress(), longPressDelay) ?? null
 			return
 		}
-		if (!selectsText(tool) || !target?.closest?.('.oxidian-drawing-background')) return
+		if (!selectsText(tool) || !target.closest('.oxidian-drawing-background')) return
 		press.kind = 'text'
 		this.#press = press
 		// (A drag quicker than the page's text is read selects once it's read.)
@@ -273,7 +277,7 @@ export class TouchText {
 		if (!press || e.pointerId !== press.pointer) return
 		const selecting = press.long || (press.kind === 'text' && press.moved)
 		this.#endPress()
-		if (press.long) this.#menuUntil = performance.now() + menuAfter
+		if (press.long) this.#menuUntil = this.#clickUntil = performance.now() + menuAfter
 		if (!selecting) return
 		this.#draw()
 		// (A lift is read by the pop-up itself, on the pages; a press the system took isn't.)
@@ -299,7 +303,7 @@ export class TouchText {
 		this.#stopTimer()
 		if (!press || press.long || press.moved || press.kind !== 'pointer' || !this.host.onText(press.event)) return
 		press.long = true
-		this.#swallowClick = true
+		this.#clickUntil = Number.POSITIVE_INFINITY
 		// (The editor began a pan with this press: it would follow the finger extending the word.)
 		this.host.session.cancelPress?.()
 		void this.#read(press).then((read) => {
@@ -339,12 +343,13 @@ export class TouchText {
 		if (this.#press) e.preventDefault()
 	}
 
-	/** The click that may follow lifting a long-press goes nowhere (see `#swallowClick`). */
+	/** The click that may follow lifting a long-press goes nowhere (see `#clickUntil`). */
 	#clickCaptured(e: MouseEvent): void {
-		if (!this.#swallowClick) return
-		this.#swallowClick = false
+		if (performance.now() > this.#clickUntil) return
+		this.#clickUntil = 0
 		e.preventDefault()
-		e.stopPropagation()
+		// (Immediate: the pages' own click listener, `page-pointer.ts`, is on this element too, after this one.)
+		e.stopImmediatePropagation()
 	}
 
 	/**
@@ -352,7 +357,7 @@ export class TouchText {
 	 * closes its pop-up, as a phone's reader does.
 	 */
 	#tappedAway(e: MouseEvent): void {
-		if ((e as PointerEvent).pointerType !== 'touch' || (e.target as Element | null)?.closest?.(chrome)) return
+		if ((e as PointerEvent).pointerType !== 'touch' || !onPages(e.target)) return
 		const native = this.host.el.ownerDocument.getSelection()
 		const pages = this.host.el.querySelector('.oxidian-pdf-pages')
 		if (!native?.rangeCount || native.isCollapsed || !pages?.contains(native.getRangeAt(0).commonAncestorContainer)) return
