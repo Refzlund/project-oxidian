@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { arrivedCells, cellParts, cellsChangedBetween, cellSinceStep, changedParts, leftAsItIsNotice, leftAsTheyAre, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
+import { arrivedCells, cellParts, cellsChangedBetween, cellSinceStep, changedParts, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
 import { setEmphasis } from './emphasis'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import type { CellData, Spreadsheet } from './model'
@@ -206,5 +206,14 @@ describe("cells an undo or redo leaves as they are (cellsChangedBetween, leftAsT
 		expect(leftAsItIsNotice(false, ["Sheet 1!B2"])).toBe("Your redo left Sheet 1!B2 as it is: it was changed elsewhere after the change was undone.")
 		expect(leftAsItIsNotice(true, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your undo left 2 cells as they are: they were changed elsewhere after the change was made: Sheet 1!B2; Sheet 1!C3.")
 		expect(leftAsItIsNotice(false, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your redo left 2 cells as they are: they were changed elsewhere after the change was undone: Sheet 1!B2; Sheet 1!C3.")
+	})
+})
+
+describe("what a command's undo or redo is told of cells it couldn't change as it would (changesNotMadeNotice)", () => {
+	test("the sentences the coordinator approved, word for word, one cell or several", () => {
+		expect(changesNotMadeNotice(true, ["Sheet 1!C2"])).toBe("Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made.")
+		expect(changesNotMadeNotice(true, ["Sheet 1!C2", "Sheet 1!C4"])).toBe("Your undo didn't give back what 2 cells held before the change: they were changed elsewhere after the change was made: Sheet 1!C2; Sheet 1!C4.")
+		expect(changesNotMadeNotice(false, ["Sheet 1!C4"])).toBe("Your redo didn't make its change to Sheet 1!C4: it was changed elsewhere after the change was undone.")
+		expect(changesNotMadeNotice(false, ["Sheet 1!C4", "Sheet 1!C5"])).toBe("Your redo didn't make its change to 2 cells: they were changed elsewhere after the change was undone: Sheet 1!C4; Sheet 1!C5.")
 	})
 })

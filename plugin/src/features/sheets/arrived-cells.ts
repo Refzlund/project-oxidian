@@ -453,6 +453,67 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
 }
 
 /**
+ * @description For an undo or redo of a command (a structural change or a cut): the cells that arrived since its step
+ * whose input the command changes (a reference it rewrites, one it makes `#REF!`) and that come out otherwise than the
+ * undo or redo would leave them, changed elsewhere since: the undo doesn't give back what such a cell held before the
+ * command, the redo doesn't make the command's change to it. By their keys as the undo or redo leaves them. Told
+ * (`changesNotMadeNotice`); the rest is made. (O-arrived-undo-noop, Q3.)
+ * → NOTE: never a cell the command only moved (a cut's own cell, a sorted value): it goes where the step has it. Nor one
+ *   only restyled or commented elsewhere: its input comes out as the undo or redo would leave it (`stepInputsBack`), so
+ *   no separate "changed elsewhere" check is asked, which could only agree.
+ * @param arrived - by `cellKey` as shown before the undo or redo, each with what it holds now and the count it last
+ *   arrived at
+ * @param sheets - the spreadsheet shown before the undo or redo
+ * @param change - how the undo or redo moves cells: the command's inverse, or the command
+ * @param command - the command, as it was made
+ * @param before - what the command was made from: the step (an undo), or what the command's undo gave (a redo,
+ *   `SheetSession`'s `Snapshot.undoneTo`)
+ * @param back - an undo (else a redo)
+ * @param target - the spreadsheet the undo or redo leaves
+ * @param since - the step's count: only what arrived after it
+ * @returns their keys in `target`
+ */
+export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, command: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number): string[] {
+	const beforeCells = byKey(before.cells)
+	const shown = byKey(target.cells)
+	const keys: string[] = []
+	for (const [key, entry] of arrived) {
+		if (entry.at <= since) continue
+		const placed = entryThrough(key, entry, sheets, change)
+		if (!placed || placed === readsApart) continue
+		const at = cellKey(placed)
+
+		// (The cell as the command was made from it, and what the command makes of it: only a cell it changes.)
+		const was = beforeCells.get(back ? at : key)
+		if (!was?.input) continue
+		const made = movedCell(before, was, command)
+		if (typedOf(made?.input) === typedOf(was.input)) continue
+
+		const wanted = back ? was.input : made?.input
+		if (typedOf(shown.get(at)?.input) !== typedOf(wanted)) keys.push(at)
+	}
+	return keys
+}
+
+/**
+ * @description What the person whose undo or redo of a command couldn't change some cells as it would (`changesNotMade`)
+ * is told, in the sentences the coordinator approved. The rest of it is made. An undo didn't give back what they held
+ * before the change; a redo didn't make its change to them.
+ * → GOTCHA: never who changed them, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * @param back - an undo (else a redo)
+ * @param cells - each cell, where it is shown after the undo or redo (`Sheet 1!C2`)
+ * @example changesNotMadeNotice(true, ['Sheet 1!C2']) // → "Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made."
+ */
+export function changesNotMadeNotice(back: boolean, cells: readonly string[]): string {
+	const one = cells.length === 1
+	const what = one ? cells[0] : `${cells.length} cells`
+	const was = one ? 'it was' : 'they were'
+	const list = one ? '' : `: ${cells.join('; ')}`
+	if (back) return `Your undo didn't give back what ${what} held before the change: ${was} changed elsewhere after the change was made${list}.`
+	return `Your redo didn't make its change to ${what}: ${was} changed elsewhere after the change was undone${list}.`
+}
+
+/**
  * @description What the person whose undo or redo wasn't made because it would leave formulas reading other cells
  * (`apartThrough`) is told: which formulas, and where each is. Format v1 holds nothing aside, so the step isn't made:
  * shown after it, each would read other cells than it read, and rewritten it would read other cells too. True whichever

@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, cellsChangedBetween, cellsSinceStep, changedParts, commentedAwayNotice, commentedAwayThrough, commentedCells, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, cellsChangedBetween, cellsSinceStep, changedParts, changesNotMade, changesNotMadeNotice, commentedAwayNotice, commentedAwayThrough, commentedCells, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { cellsMoveBetween, inverseMove, type CellsMove } from './move'
@@ -243,6 +243,13 @@ interface Snapshot {
 	 *   meant to change a cell it never did (O-arrived-undo-noop, Call 2).
 	 */
 	touched?: ReadonlySet<string>
+	/**
+	 * On a step to redo a structural change or a cut: the spreadsheet its undo gave, the cells the command is made from
+	 * again. Its redo names a cell it couldn't make the command's change to, changed elsewhere since (`changesNotMade`).
+	 * Set afresh by every undo of the command; a step made here meanwhile clears what was left to redo, so it never
+	 * outlives the redo it is for.
+	 */
+	undoneTo?: Spreadsheet
 }
 
 /** A press on the page, in the window's coordinates, as a mouse or touch event gives them (`clientX`, `clientY`). */
@@ -989,6 +996,11 @@ export class SheetSession {
 		let spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
 		for (const [thread, { at, on }] of this.#threads) if (!on && at > stepped.arrivals) spreadsheet = withoutThread(spreadsheet, thread)
 		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
+		// (A structural change's or a cut's: the cells it changes that come out otherwise, changed elsewhere since, told
+		// instead. Its undo leaves what it gave, for the redo: `Snapshot.undoneTo`.)
+		const from = back ? stepped.spreadsheet : stepped.undoneTo
+		const notMade = relocating && command && from ? changesNotMade(this.#arrived, this.spreadsheet, relocating, command, from, back, target.spreadsheet, stepped.arrivals) : []
+		if (back && relocating) current.undoneTo = target.spreadsheet
 		// Held back (agreed with the others first): the step stays where it was, and is gone later if still next.
 		if (op && !held && this.gate && !this.gate(this.spreadsheet, target.spreadsheet, () => this.#travel(back, stepped), true)) {
 			this.#putBack(back, stepped)
@@ -1018,7 +1030,10 @@ export class SheetSession {
 			const name = target.spreadsheet.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 			return `${name}!${key.slice(key.lastIndexOf('!') + 1)}`
 		}
-		if (left.length) this.host.notify(leftAsItIsNotice(back, left.map(shownAt)))
+		// (One notice for the step: a cell step's cells left as they are, or the cells a structural change or a cut couldn't
+		// change as it would; never both, the two asked of different steps, by `relocating`.)
+		const told = relocating ? notMade : left
+		if (told.length) this.host.notify((relocating ? changesNotMadeNotice : leftAsItIsNotice)(back, told.map(shownAt)))
 		return true
 	}
 
