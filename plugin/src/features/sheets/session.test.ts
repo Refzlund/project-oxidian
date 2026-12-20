@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { formatCell, parseRange, type CellPosition } from './address'
-import { clearSelection, copySelection, deleteSelectedLines, deleteTab, fillSelection, fillTyped, insertColumns, insertRows, pasteData, renameTab } from './commands'
+import { addTab, clearSelection, copySelection, deleteSelectedLines, deleteTab, duplicateTab, fillSelection, fillTyped, insertColumns, insertRows, pasteData, renameTab } from './commands'
 import { cellAt } from './edit'
 import { relativeFormula } from './engine/refs'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -1295,6 +1295,84 @@ describe("a row or column command from the cell's menu while typing (the real se
 		session.apply((s) => insertLines(s, 's2', 'row', 0, 2))
 		session.commitEdit('enter')
 		expect([inputAt(session, 'B3'), told]).toEqual(['=Data!B2', []])
+	})
+})
+
+/*
+	A change of tabs that forces the selection away from the cell being typed in (review 🟡3): the tab shown deleted, by
+	a change arriving or from this pane's tab menu, or New sheet or Duplicate while typing. The selection goes back to
+	the cell typed in (`#selectionBackToEdit`). Before, it was left at the forced tab's A1: Ctrl+Enter filled A1 of the
+	edit's tab, over "What", unsaid, and Enter wrote C5 but moved to A2.
+*/
+describe('typing while a change of tabs forces the selection away (the real session)', () => {
+	/**
+	 * @description A session on Sheet 1 (`What` in A1, `old` in C5) and Data, typing `mine` into Sheet 1!C5 with Data
+	 * shown, telling into `told`.
+	 * @param told - the notices shown, in order
+	 * @param picking - Data shown while picking (`=` typed first, so the selection stays C5), or shown plainly (its
+	 * selection then Data's A1)
+	 */
+	function typingWithDataShown(told: string[], picking: boolean): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'What', C5: 'old', 'Data!A1': 'd' }, ['Data']), true)
+		session.select(parseRange('C5')!.start)
+		session.startEdit({ text: picking ? '=' : 'mine' })
+		session.showSheet('s2')
+		if (picking) session.updateEdit('mine', 4)
+		return session
+	}
+	/** Ways Data, the tab shown, goes. */
+	const dataGone = {
+		arriving: (session: Session) => session.load(parseSheet(serializeSheet(deleteSheet(session.spreadsheet, 's2'))), false),
+		here: (session: Session) => deleteTab(session, 's2')
+	}
+	/** Sheet 1's A1 and C5, the active cell as an address, and what was told. */
+	const outcome = (session: Session, told: string[]) => [inputAt(session, 'A1'), inputAt(session, 'C5'), formatCell(session.selection.active), told]
+
+	for (const [how, gone] of Object.entries(dataGone)) {
+		for (const picking of [true, false]) {
+			const shown = picking ? 'while picking there' : 'shown plainly'
+			test(`Data, ${shown}, deleted (${how}): Ctrl+Enter fills C5, never A1`, () => {
+				const told: string[] = []
+				const session = typingWithDataShown(told, picking)
+				gone(session)
+				session.commitToSelection(fillTyped)
+				expect(outcome(session, told)).toEqual(['What', 'mine', 'C5', []])
+			})
+			test(`Data, ${shown}, deleted (${how}): Enter writes C5 and moves to C6`, () => {
+				const told: string[] = []
+				const session = typingWithDataShown(told, picking)
+				gone(session)
+				session.commitEdit('enter')
+				expect(outcome(session, told)).toEqual(['What', 'mine', 'C6', []])
+			})
+		}
+	}
+
+	/** Ways this pane shows a tab it made, while typing. */
+	const made = {
+		'New sheet': (session: Session) => addTab(session),
+		Duplicate: (session: Session) => duplicateTab(session, 's1')
+	}
+	for (const [how, make] of Object.entries(made)) {
+		test(`${how} while typing in C5: Ctrl+Enter fills C5, never A1`, () => {
+			const told: string[] = []
+			const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+			session.load(spreadsheetWith({ A1: 'What', C5: 'old' }), true)
+			session.select(parseRange('C5')!.start)
+			session.startEdit({ text: 'mine' })
+			make(session)
+			// (The premise: the tab made is shown.)
+			expect([session.spreadsheet.sheets.length, session.sheetId === 's1']).toEqual([2, false])
+			session.commitToSelection(fillTyped)
+			expect(outcome(session, told)).toEqual(['What', 'mine', 'C5', []])
+		})
+	}
+
+	test('New sheet with nothing being typed: the new tab is shown from its A1', () => {
+		const session = sessionOn(spreadsheetWith({ A1: 'What', C5: 'old' }), 'C5')
+		addTab(session)
+		expect([session.sheetId === 's1', formatCell(session.selection.active)]).toEqual([false, 'A1'])
 	})
 })
 

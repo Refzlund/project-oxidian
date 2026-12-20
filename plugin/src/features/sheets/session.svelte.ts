@@ -448,8 +448,10 @@ export class SheetSession {
 			if (!shift) shifts.set(sheetId, (shift = cellShift(before, spreadsheet, sheetId)))
 			return shift
 		}
-		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's).
-		if (!spreadsheet.sheets.some((s) => s.sheet === shown)) {
+		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's). Typing, the
+		// selection goes back to the cell typed in, once the edit has followed the change (below).
+		const shownGone = !spreadsheet.sheets.some((s) => s.sheet === shown)
+		if (shownGone) {
 			this.sheetId = sortedSheets(spreadsheet)[0].sheet
 			this.selection = selectionAtA1()
 			if (editing) this.#selectionElsewhere = this.sheetId !== editing.sheetId
@@ -468,6 +470,22 @@ export class SheetSession {
 		if (!this.editing) return
 		if (own) this.#editThroughOwn(own, before)
 		else this.editing = this.#editFollowing(this.editing, shiftOn(this.editing.sheetId))
+		if (shownGone) this.#selectionBackToEdit()
+	}
+
+	/**
+	 * @description Typing, the selection put back on the cell being typed in, after a change of tabs forced it away: the
+	 * tab shown deleted (here or elsewhere), or a tab this pane made shown (New sheet, Duplicate). Ctrl+Enter then fills
+	 * that cell, and Enter moves on from it.
+	 * → GOTCHA: left from the forced tab's A1, Ctrl+Enter filled the edit's tab at A1, over what was there, unsaid; and
+	 *   Enter wrote the right cell but moved to A2.
+	 * @sideeffect sets the selection, and takes back a selection said to be on another tab (`#selectionElsewhere`)
+	 */
+	#selectionBackToEdit() {
+		const editing = this.editing
+		if (!editing) return
+		this.selection = selectCell({ row: editing.row, col: editing.col }, this.gridInfo(editing.sheetId))
+		this.#selectionElsewhere = false
 	}
 
 	/**
@@ -635,7 +653,10 @@ export class SheetSession {
 			if (after.sheetId) this.sheetId = after.sheetId
 			if (after.selection) this.selection = after.selection
 		}
-		if (!next.sheets.some((s) => s.sheet === this.sheetId)) this.sheetId = sortedSheets(next)[0].sheet
+		if (!next.sheets.some((s) => s.sheet === this.sheetId)) {
+			this.sheetId = sortedSheets(next)[0].sheet
+			this.#selectionBackToEdit()
+		}
 		this.onChange(next)
 		return true
 	}
@@ -898,6 +919,17 @@ export class SheetSession {
 		       Moving around
 		──────────────────────────────
 	*/
+
+	/**
+	 * @description Shows a tab a command of this pane just made (New sheet, Duplicate), from its A1; while typing, the
+	 * selection stays on the cell being typed in instead (`#selectionBackToEdit`), the new tab shown as picking shows one.
+	 * @param sheetId - the tab made
+	 */
+	showMadeSheet(sheetId: string) {
+		this.sheetId = sheetId
+		if (this.editing) this.#selectionBackToEdit()
+		else this.select({ row: 0, col: 0 })
+	}
 
 	/** Shows another tab (its selection starts at A1). */
 	showSheet(sheetId: string) {
