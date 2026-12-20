@@ -114,6 +114,27 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
 }
 
 /**
+ * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) with an input typed after the
+ * command of `op` was first made that `op`, a sort's or Remove duplicates' done now by an undo or redo, takes away: on a
+ * row it deletes. The rows a Remove duplicates emptied, its undo deleting them to put the duplicates back; a duplicate's
+ * row, its redo removing it again. Each by its key now, as it is shown.
+ * → NOTE: only what was typed. A style, a number format or a comment alone on a cell there goes with its row, as it
+ *   always did; so does any of it the command itself took away (`follows` is false for that: its redo does again what
+ *   the command did).
+ * → NOTE: only a sort's or Remove duplicates' (a `rows` op). An undo or redo of an insertion or deletion of lines takes
+ *   a value typed since in those lines away as it did before, kept to come back with the step's own undo
+ *   (`arrived-follows-commands.test.ts`).
+ * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
+ * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
+ * @param op - the change
+ * @param follows - whether a cell's input arrived after the change's command was first made (`arrivedThrough`)
+ */
+export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
+	if (op.kind !== 'rows') return new Map()
+	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.input && follows(entry) && entryThrough(key, entry, sheets, op, true) === null))
+}
+
+/**
  * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it: a
  * cell gone (null) by its key's address.
  * @param key - its `cellKey`
@@ -151,6 +172,20 @@ export function readsApartNotice(back: boolean, formulas: readonly { value: stri
 		? "a formula reads, and the formula can't be rewritten to keep reading them as it does now"
 		: `${formulas.length} formulas read, and the formulas can't be rewritten to keep reading them as they do now`
 	return `your ${step} wasn't made: it would move or take away cells ${read}: ${which}.`
+}
+
+/**
+ * @description What the person whose undo or redo wasn't made because it would take away values typed since
+ * (`takenAwayThrough`) is told: which values, and where each is. Format v1 holds nothing aside, so the step isn't made.
+ * An undo's were typed after the change was made, a redo's after it was undone.
+ * → GOTCHA: never where the values came from, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * @param back - an undo (else a redo)
+ * @param values - each value, as typed, and where it is shown (`Sheet 1!A4`)
+ */
+export function takenAwayNotice(back: boolean, values: readonly { value: string; at: string }[]): string {
+	const what = values.length === 1 ? 'a value' : `${values.length} values`
+	const which = values.map(({ value, at }) => `${value} at ${at}`).join('; ')
+	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} typed after the change was ${back ? 'made' : 'undone'}: ${which}.`
 }
 
 /**

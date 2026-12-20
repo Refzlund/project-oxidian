@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
-import { columnName, parseCell, parseRange } from './address'
+import { columnName, formatCell, parseCell, parseRange } from './address'
 import { setFormat, setInput, setStyle, updateCells } from './edit'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
@@ -136,7 +136,7 @@ const inputKept = [
 		(s: Spreadsheet, range: string) => {
 			const { start, end } = parseRange(range)!
 			const at = Array.from({ length: end.row - start.row + 1 }, (_, i) => ({ row: start.row + i, col: start.col }))
-			return updateCells(s, 's1', at, (cell) => (cell ? { ...cell, comments: [{ thread: 'k3a9x2m1' }] } : cell))
+			return updateCells(s, 's1', at, (cell, place) => ({ ...(cell ?? { sheet: 's1', cell: formatCell(place) }), comments: [{ thread: 'k3a9x2m1' }] }))
 		}
 	]
 ] as const
@@ -624,6 +624,109 @@ describe('a formula there before a command here, changed elsewhere since in its 
 			expect([shown(arthur).A3, arthur.notices, arthur.session.history.canRedo]).toEqual(['c', [], false])
 			arthur.session.undo()
 			expect([arthur.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === 'A3'), arthur.notices]).toEqual([marked, []])
+		})
+	}
+})
+
+// (A Remove duplicates leaves its last rows empty, and its undo deletes them to put the duplicates back between; its redo
+// takes the duplicates' rows away again. A value typed elsewhere into one since was deleted by it, silently, on every
+// device. Format v1 holds nothing aside, so the step isn't made, said; nothing changes.)
+describe("a value typed elsewhere that an undo or redo of Remove duplicates here would take away: it isn't made, said", () => {
+	/** The notice of an undo or redo not made for values it would take away, written out in full. */
+	const takesAway = (step: 'undo' | 'redo', values: readonly string[]) =>
+		`your ${step} wasn't made: it would take away ${values.length === 1 ? 'a value' : `${values.length} values`} typed after the change was ${step === 'undo' ? 'made' : 'undone'}: ${values.join('; ')}.`
+
+	test("Remove duplicates undone: Basia's d in the row it emptied keeps it from being made, said; the step, the redo side and the edit stay", () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
+		arthur.session.undo()
+		const removed = arthur.text
+		receive(basia, removed, withDuplicate)
+		basia.session.apply((s) => setInput(s, 's1', parseCell('A4')!, 'd'))
+		receive(arthur, basia.text, removed)
+		arthur.session.startEdit({ text: 'typed' })
+		const editing = arthur.session.editing
+		arthur.session.undo()
+		const kept = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '7', A3: 'c', B3: '2', C3: 'n', A4: 'd' }
+		expect([shown(arthur), arthur.notices, arthur.session.editing, arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual([kept, [takesAway('undo', ['d at Sheet 1!A4'])], editing, true, true])
+		arthur.session.cancelEdit()
+		arthur.session.redo()
+		expect([shown(arthur).C2, shown(arthur).A4]).toEqual(['mine', 'd'])
+	})
+
+	test("Remove duplicates undone: Basia's d and 9 in the row it emptied, both named in one notice", () => {
+		const { arthur, basia } = typedThenUndone(withDuplicate, removesDuplicates, 'A4', 'd')
+		expect(arthur.notices).toEqual([takesAway('undo', ['d at Sheet 1!A4'])])
+		basia.session.apply((s) => setInput(s, 's1', parseCell('B4')!, '9'))
+		receive(arthur, basia.text, arthur.text)
+		arthur.session.undo()
+		expect([shown(arthur).A4, shown(arthur).B4, arthur.notices.at(-1)]).toEqual(['d', '9', takesAway('undo', ['d at Sheet 1!A4', '9 at Sheet 1!B4'])])
+	})
+
+	test("Remove duplicates undone: Basia's formula in the row it emptied is a value it would take away too", () => {
+		const { arthur } = typedThenUndone(withDuplicate, removesDuplicates, 'D4', '=B3*10')
+		expect([shown(arthur).D4, arthur.notices]).toEqual(['=B3*10', [takesAway('undo', ['=B3*10 at Sheet 1!D4'])]])
+	})
+
+	test("Remove duplicates redone: Basia's x in the duplicate's note, typed while it was undone, keeps it from being made, said", () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, withDuplicate)
+		basia.session.apply((s) => setInput(setInput(s, 's1', parseCell('C3')!, 'x'), 's1', parseCell('D3')!, 'y'))
+		receive(arthur, basia.text, undone)
+		arthur.session.redo()
+		expect([shown(arthur).A3, shown(arthur).C3, shown(arthur).D3, arthur.notices, arthur.session.history.canRedo]).toEqual(['a', 'x', 'y', [takesAway('redo', ['x at Sheet 1!C3', 'y at Sheet 1!D3'])], true])
+	})
+
+	// (One step, both refusals: each said, the formula's first.)
+	test("Remove duplicates undone: Basia's 9 in the row it emptied and =B4*10 above it, reading that 9: not made, both said", () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		const removed = arthur.text
+		receive(basia, removed, withDuplicate)
+		basia.session.apply((s) => setInput(setInput(s, 's1', parseCell('B4')!, '9'), 's1', parseCell('D2')!, '=B4*10'))
+		receive(arthur, basia.text, removed)
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).B4, valueAt(arthur, 'D2')]).toEqual(['c', '9', 90])
+		expect(arthur.notices).toEqual([
+			"your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =B4*10 at Sheet 1!D2.",
+			takesAway('undo', ['9 at Sheet 1!B4'])
+		])
+	})
+
+	// (Typed there and cleared again, its bold left behind: no value is taken away, and the undo is made.)
+	test('guard: Remove duplicates undone after a value typed elsewhere in the row it emptied was cleared again, its bold kept: made', () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		removesDuplicates(arthur)
+		const removed = arthur.text
+		receive(basia, removed, withDuplicate)
+		basia.session.apply((s) => setStyle(setInput(s, 's1', parseCell('A4')!, 'd'), 's1', [parseRange('A4')!], { bold: true }))
+		const typed = basia.text
+		receive(arthur, typed, removed)
+		basia.session.apply((s) => setInput(s, 's1', parseCell('A4')!, undefined))
+		receive(arthur, basia.text, typed)
+		expect(arthur.session.spreadsheet.cells.filter((cell) => cell.sheet === 's1' && cell.cell === 'A4').map((cell) => [cell.input, cell.style])).toEqual([[undefined, { bold: true }]])
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).A4, arthur.notices]).toEqual(['a', 'c', []])
+	})
+
+	// (Only what was typed: a style, a number format or a comment alone, on a cell of that row with nothing typed in it,
+	// goes with the row, as it did before: the undo is made.)
+	for (const [how, touch] of inputKept) {
+		test(`guard: Remove duplicates undone after an empty cell in the row it emptied was ${how} elsewhere: made`, () => {
+			const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+			removesDuplicates(arthur)
+			const removed = arthur.text
+			receive(basia, removed, withDuplicate)
+			basia.session.apply((s) => touch(s, 'A4'))
+			receive(arthur, basia.text, removed)
+			// (What makes the case: the change arrived, a cell there that says something.)
+			expect(arthur.session.spreadsheet.cells.filter((cell) => cell.sheet === 's1' && cell.cell === 'A4').map((cell) => cell.input)).toEqual([undefined])
+			arthur.session.undo()
+			expect([shown(arthur).A3, shown(arthur).A4, arthur.notices]).toEqual(['a', 'c', []])
 		})
 	}
 })

@@ -29,7 +29,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, readsApartNotice, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, readsApartNotice, takenAwayNotice, takenAwayThrough, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
@@ -668,14 +668,19 @@ export class SheetSession {
 		// (A cell whose input arrived after the step's command was first made never went through it: its references follow
 		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`.)
 		const follows = ({ typedAt }: ArrivedCell) => typedAt > opArrivals
-		// (One arrived since whose formula it would leave nowhere to read the same cells: format v1 holds nothing aside, and
-		// shown, it read other cells, so the step isn't made, said. A range over rows the step scatters, or a cell it takes
-		// away.)
-		const apart = op ? [...apartThrough(this.#arrived, this.spreadsheet, op, follows)].filter(([, { at }]) => at > stepped.arrivals) : []
-		if (apart.length) {
+		// (Of what arrived since the step, which the step takes through its op: one whose formula it would leave nowhere to
+		// read the same cells (a range over rows it scatters, a cell it takes away, a name over rows it moves), and a value
+		// typed after its command that it would take away. Format v1 holds nothing aside, so the step isn't made, said, the
+		// formulas' reason first; nothing changes.)
+		const newer = op ? new Map([...this.#arrived].filter(([, { at }]) => at > stepped.arrivals)) : new Map<string, ArrivedCell>()
+		const apart = op ? [...apartThrough(newer, this.spreadsheet, op, follows)] : []
+		const taken = op ? [...takenAwayThrough(newer, this.spreadsheet, op, follows)] : []
+		if (apart.length || taken.length) {
 			this.#putBack(back, stepped)
 			const sheetName = (id: string) => this.spreadsheet.sheets.find((sheet) => sheet.sheet === id)?.name ?? id
-			this.host.notify(readsApartNotice(back, apart.map(([, { cell }]) => ({ value: cell!.input ?? '', at: `${sheetName(cell!.sheet)}!${cell!.cell}` }))))
+			const named = (cells: readonly [string, ArrivedCell][]) => cells.map(([, { cell }]) => ({ value: cell!.input ?? '', at: `${sheetName(cell!.sheet)}!${cell!.cell}` }))
+			if (apart.length) this.host.notify(readsApartNotice(back, named(apart)))
+			if (taken.length) this.host.notify(takenAwayNotice(back, named(taken)))
 			return false
 		}
 		// (Pressed now, it ends the edit, as it always did; gone later, what was typed meanwhile follows instead. Not when it
