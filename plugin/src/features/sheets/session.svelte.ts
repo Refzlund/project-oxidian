@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, commentedAwayNotice, commentedAwayThrough, commentedCells, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, cellsSinceStep, changedParts, commentedAwayNotice, commentedAwayThrough, commentedCells, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { cellsMoveBetween, inverseMove, type CellsMove } from './move'
@@ -167,6 +167,22 @@ interface ArrivedCell {
 	 * (`commentedAwayThrough`).
 	 */
 	commentedAt: number
+	/**
+	 * The count each part of it (`cellParts`: its input, each style or number-format key, any other field) last arrived
+	 * changed at. An undo or redo of a step that isn't a structural change or a cut puts in the parts changed since the
+	 * step as they are now, and the step's own for the rest (`cellSinceStep`).
+	 * → GOTCHA: not `at`. Taken whole, a cell only commented, restyled or given a format elsewhere kept this person's own
+	 *   value through the undo of their typing, unsaid, the step used up (O-arrived-undo-noop, 0.6.1).
+	 */
+	partsAt: ReadonlyMap<string, number>
+}
+
+/** A comment thread another device's change moved (`threadsChanged`), as `SheetSession.#threads` notes it. */
+interface ThreadMoved {
+	/** The count (`SheetSession.#arrivals`) when it last moved. */
+	at: number
+	/** Whether it was on a cell after: false when it was taken off every cell. */
+	on: boolean
 }
 
 /** One undo step: the spreadsheet with the tab and selection of that moment. */
@@ -392,13 +408,14 @@ export class SheetSession {
 	 */
 	#arrived = new Map<string, ArrivedCell>()
 	/**
-	 * Per comment thread those changes took off every cell, the count of the last that did (a thread put back since is
-	 * no longer here): every step gone back to leaves it off, as a cell cleared elsewhere stays cleared (`#travel`).
+	 * Per comment thread those changes moved (put on a cell, taken off, moved), the count of the last that did, and
+	 * whether it was on a cell after (`ThreadMoved`). One taken off since stays off in every step gone back to, as a cell
+	 * cleared elsewhere stays cleared; one moved since is where it is now in a cell put in part by part (`#travel`).
 	 * → GOTCHA: by thread, never by cell. A cut puts a comment on a cell it pastes over onto the cell landing there
 	 *   (`moveCells`), so the step before it has the thread on another cell than the one it was taken off: by cell, a
 	 *   cut's undo or redo brought back a comment taken off since, on every device, unsaid (review 1, 🟡D1).
 	 */
-	#uncommented = new Map<string, number>()
+	#threads = new Map<string, ThreadMoved>()
 
 	/**
 	 * The comments host while comments are on (the setting, `options.comments`), else undefined: the toolbar's
@@ -741,7 +758,7 @@ export class SheetSession {
 		// (Nothing to undo: nothing to note, and nothing to compare.)
 		if (!this.history.canUndo && !this.history.canRedo) {
 			this.#arrived.clear()
-			this.#uncommented.clear()
+			this.#threads.clear()
 			return
 		}
 		const changed = arrivedCells(before, after)
@@ -749,25 +766,26 @@ export class SheetSession {
 		if (!changed.size) return
 		this.#arrivals++
 		// (A style, format or comment alone keeps the count its input arrived at: `ArrivedCell.typedAt`. A comment's own:
-		// `ArrivedCell.commentedAt`.)
+		// `ArrivedCell.commentedAt`. Each part its own: `ArrivedCell.partsAt`.)
 		const typed = typedCells(before, changed)
 		const commented = commentedCells(before, changed)
+		const parts = changedParts(before, changed)
 		for (const [key, cell] of changed) {
 			const was = this.#arrived.get(key)
 			const typedAt = typed.has(key) ? this.#arrivals : (was?.typedAt ?? 0)
 			const commentedAt = commented.has(key) ? this.#arrivals : (was?.commentedAt ?? 0)
-			this.#arrived.set(key, { cell, at: this.#arrivals, typedAt, commentedAt })
+			const partsAt = new Map(was?.partsAt)
+			for (const part of parts.get(key) ?? []) partsAt.set(part, this.#arrivals)
+			this.#arrived.set(key, { cell, at: this.#arrivals, typedAt, commentedAt, partsAt })
 		}
-		const threads = cellThreadsMoved(before, after)
-		for (const thread of threads.gone) this.#uncommented.set(thread, this.#arrivals)
-		for (const thread of threads.back) this.#uncommented.delete(thread)
+		for (const [thread, on] of threadsChanged(before, after)) this.#threads.set(thread, { at: this.#arrivals, on })
 	}
 
 	#clearHistory() {
 		this.history.clear()
 		this.historyVersion++
 		this.#arrived.clear()
-		this.#uncommented.clear()
+		this.#threads.clear()
 	}
 
 	/**
@@ -948,11 +966,14 @@ export class SheetSession {
 			const entry = arrived.get(key)
 			if (entry?.cell) arrived.set(key, { ...entry, cell: { ...entry.cell, input } })
 		}
-		const since = new Map<string, CellData | null>()
-		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
-		// (And a comment taken off since stays off: `#uncommented`.)
+		// (Any other step's: part by part, those changed since as they are now and the rest the step's, so this person's own
+		// change goes back where another device only commented, restyled or formatted the cell: `cellSinceStep`.)
+		const threadsAt = new Map([...this.#threads].map(([thread, { at }]) => [thread, at]))
+		const since = relocating ? new Map<string, CellData | null>() : cellsSinceStep(arrived, stepped.spreadsheet, threadsAt, stepped.arrivals)
+		if (relocating) for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
+		// (And a comment taken off since stays off: `#threads`.)
 		let spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
-		for (const [thread, at] of this.#uncommented) if (at > stepped.arrivals) spreadsheet = withoutThread(spreadsheet, thread)
+		for (const [thread, { at, on }] of this.#threads) if (!on && at > stepped.arrivals) spreadsheet = withoutThread(spreadsheet, thread)
 		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
 		// Held back (agreed with the others first): the step stays where it was, and is gone later if still next.
 		if (op && !held && this.gate && !this.gate(this.spreadsheet, target.spreadsheet, () => this.#travel(back, stepped), true)) {
@@ -960,6 +981,9 @@ export class SheetSession {
 			return false
 		}
 		if (relocating) this.#arrived = arrived
+		// (Put in part by part, each cell is noted as it is now: left as it arrived, a structural change's or a cut's undo
+		// further back took it through whole and brought back this person's own value just undone.)
+		else for (const [key, cell] of since) this.#arrived.set(key, { ...this.#arrived.get(key)!, cell })
 		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
 		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
 		const before = this.spreadsheet
