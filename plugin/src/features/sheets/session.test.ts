@@ -1893,6 +1893,27 @@ describe('Undo or Redo pressed while typing (the real session)', () => {
 		session.commitEdit('enter')
 		expect([inputAt(session, 'A2'), inputAt(session, 'B3'), told]).toEqual(['pen', 'mine', []])
 	})
+
+	test('an undo held back and made later beside a twin row, typing meanwhile: the edit follows its record through the undo, not ends', () => {
+		const told: string[] = []
+		const session = sessionTelling(told, { A1: 'Category', B1: 'Amount', A2: 'food', B2: '10', A3: 'food', B3: '20', A4: 'rent', B4: '500' })
+		// (A row inserted above the foods, the step the undo takes back.)
+		session.apply((s) => insertLines(s, 's1', 'row', 1, 1))
+		let retry: (() => boolean) | null = null
+		session.gate = (before, next, again) => {
+			if (!lineOpBetween(before, next)) return true
+			retry = again
+			return false
+		}
+		session.undo()
+		// (Typing 25 over food 20's amount, now B4, while the undo waits.)
+		session.select(parseRange('B4')!.start)
+		session.startEdit({ text: '25' })
+		retry!()
+		session.commitEdit('enter')
+		const rows = [1, 2, 3, 4].map((row) => `${inputAt(session, `A${row}`)}|${inputAt(session, `B${row}`)}`)
+		expect([rows, told]).toEqual([['Category|Amount', 'food|10', 'food|25', 'rent|500'], []])
+	})
 })
 
 /*

@@ -922,7 +922,9 @@ export class SheetSession {
 		const before = this.spreadsheet
 		this.historyVersion++
 		this.#setSpreadsheet(target.spreadsheet, false)
-		if (held) this.#followInto(before, target.spreadsheet)
+		// (Held and made later: its lines are known exactly, `op`, so the edit and the selection go through them, as for a
+		// held command, `apply`; read by content, beside a twin row the edit ended for nothing.)
+		if (held) this.#followInto(before, target.spreadsheet, op)
 		else {
 			this.sheetId = target.spreadsheet.sheets.some((s) => s.sheet === target.sheetId) ? target.sheetId : sortedSheets(target.spreadsheet)[0].sheet
 			this.selection = target.selection
