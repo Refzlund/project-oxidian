@@ -574,6 +574,9 @@ export class OwnChanges {
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
 		for (const move of moves.filter((one) => lost.has(one))) {
+			// (A look alone whose look is on the cell now, around another's text: nothing of hers was lost, and her old text,
+			// offered to copy, would paste back what replaced it. Review 2's D2-2.)
+			if (lookAlreadyThere(move, done.spreadsheet)) continue
 			// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one
 			// in the batch may have rewritten that.)
 			const typed = (move.unplaced ? move.typed : undefined) ?? move.value?.input
@@ -1128,6 +1131,19 @@ function lookAndTextMerged(move: OwnMove, theirs: Spreadsheet): OwnMove {
 	if (!now?.input || sameCell(now, expected) || sameCell(now, value)) return move
 	const both = onlyRestyled(expected, value) && onlyRetyped(expected, now) ? inTheirLook(value, now) : onlyRetyped(expected, value) && onlyRestyled(expected, now) ? inTheirLook(now, value) : null
 	return both ? { ...move, value: { ...both, sheet: move.sheet, cell: move.to }, expected: now } : move
+}
+
+/**
+ * @description Whether an own edit that ended (`placeMoves`'s `lost`) changed only the cell's look, and the cell it
+ * would have gone to has that look now, around what someone else typed there: placed, as far as it goes, and untold,
+ * as `lostOwn` holds such a restyle (`TypedHere.look`).
+ * @param move - an edit `placeMoves` ended
+ * @param shown - what the view shows now (`placeMoves`'s spreadsheet)
+ */
+function lookAlreadyThere(move: OwnMove, shown: Spreadsheet): boolean {
+	if (move.to === null || !move.expected?.input || !move.value?.input || !onlyRestyled(move.expected, move.value)) return false
+	const now = shown.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
+	return !!now?.input && onlyRetyped(move.value, now)
 }
 
 /** @description Whether `to` differs from `from` in its look alone (emphasis, a style, a number format): what was typed in it the same (`typedChanged`). */

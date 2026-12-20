@@ -3283,21 +3283,23 @@ describe('two people in one spreadsheet, live', () => {
 			*/
 			describe('nobody present, a look and a text given one cell at the same moment: both kept, whichever way the race goes', () => {
 				/**
-				 * @description Nobody present: D1 reads `=B3*2`. At the same moment Arthur types `his` in D1 and inserts a row
-				 * lower down, and Basia makes `hers` in D1 and, given `winner`, inserts a row lower down too.
+				 * @description Nobody present: D1 reads `=B3*2`. At the same moment Arthur makes `his` in D1 and (unless `hisOp`
+				 * is false) inserts a row lower down, and Basia makes `hers` in D1 and, given `winner`, inserts a row lower down too.
 				 * @param winner - whose change to the rows wins their race, or null: Basia changes no rows, so there is none
 				 * @param clients - the two devices' client ids: whose line comes first in the text depends on them
-				 * @param his - what Arthur types in D1
+				 * @param his - what Arthur types in D1, or his change to it
 				 * @param hers - Basia's change to D1
+				 * @param hisOp - false: Arthur changes no rows, so Basia's row (`winner` 'basia') races nothing
 				 * @returns the two people, and each one's notices, offered to copy
 				 */
-				async function lookAndText(winner: 'arthur' | 'basia' | null, clients: [number, number], his: string, hers: (session: SessionStandIn) => void) {
+				async function lookAndText(winner: 'arthur' | 'basia' | null, clients: [number, number], his: string | ((session: SessionStandIn) => void), hers: (session: SessionStandIn) => void, hisOp = true) {
 					const { insertLines } = await import('./structure')
 					const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', D1: '=B3*2', A2: 'a', B2: '5', A3: 'b', B3: '7' }), clients)
 					const toldBy = noticesBy.length
 					const [arthurId, basiaId] = winner === 'basia' ? [0.9, 0.1] : [0.1, 0.9]
-					both.a.session.type('D1', his)
-					seeded(arthurId, () => both.a.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					if (typeof his === 'string') both.a.session.type('D1', his)
+					else his(both.a.session)
+					if (hisOp) seeded(arthurId, () => both.a.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
 					hers(both.b.session)
 					if (winner) seeded(basiaId, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 10, 1)))
 					await settle()
@@ -3305,7 +3307,7 @@ describe('two people in one spreadsheet, live', () => {
 					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 					// (The premise, where there is a race: it was had, and only the loser's change was done again.)
 					const redone = both.a.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo)
-					expect(redone.length).toBe(winner ? 1 : 0)
+					expect(redone.length).toBe(winner && hisOp ? 1 : 0)
 					return { both, told: await offered(toldBy) }
 				}
 
@@ -3339,6 +3341,18 @@ describe('two people in one spreadsheet, live', () => {
 					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('*=B2*2*')
 					expect(told).toEqual([{ who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: =B2*5", copy: '=B2*5' }])
 				})
+
+				// (Review 2's D2-2: his bold is on her text, so nothing of his was lost. He was told his text wasn't saved, and
+				// offered the formula she had just replaced, to paste back.)
+				for (const [shape, winner, hisOp] of [['her row alone', 'basia', false], ['her row winning the race', 'basia', true]] as const) {
+					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+						test(`he makes it bold, she retypes it and makes it bold, ${shape} (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, nobody told`, async () => {
+							const { both, told } = await lookAndText(winner, clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), hisOp)
+							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('**=B3*3**')
+							expect(told).toEqual([])
+						})
+					}
+				}
 			})
 			/*
 				Nobody present, so nothing is agreed first: Arthur undoes Remove duplicates while Basia inserts a row lower down
