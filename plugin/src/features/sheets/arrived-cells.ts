@@ -10,7 +10,8 @@
 	→ KEY: undo goes back on this person's work, never on someone else's. In an undo or redo of a step that isn't a
 	  structural change or a cut, each part of a cell another device changed since the step (its input, each style or
 	  number-format key, each comment thread) is theirs, as it is now, and every other part is the step's
-	  (`cellSinceStep`): this person's typing goes back where they only commented or restyled it. A structural change's
+	  (`cellSinceStep`): this person's typing goes back where they only commented or restyled it. A number format changed
+	  since stays whole where the step's would put another `kind` under the other's settings. A structural change's
 	  or a cut's step takes such a cell through whole (`arrivedThrough`), the input the command made `#REF!` put back
 	  (`stepInputsBack`).
 	→ NOTE: before 0.6.1 every step took such a cell whole: an undo of this person's typing did nothing to a cell only
@@ -204,6 +205,13 @@ export interface ArrivedParts {
  * part is the step's. A comment thread moved elsewhere since (`threadsChanged`) is where it is now; the others are where
  * the step has them. An input whose emphasis alone changed elsewhere since is the step's own typed text inside the
  * emphasis now, as `stepInputsBack` puts it (none where the step had no input: the emphasis has nothing to go round).
+ * A number format is key by key too, but its settings go with its `kind`: where any key of it changed elsewhere since
+ * and the step's `kind` isn't the one now, the whole format is as it is now.
+ * → KEY: the format's settings (decimals, currency, grouping, a custom code) mean nothing without its `kind`, which
+ *   `formatNumber` reads first. Key by key, his percent undone after her 3 decimals on it left `{"decimals":3}`: no
+ *   `kind`, so a typed `50%` showed 0.5 and a date its serial (R1's F1, review 1-noop; coordinator: F1 (d)). Her
+ *   decimals were set on his kind, so the two stay together and the cell is left as it is (Call 2 says so where the
+ *   format was all the step changed there). Where the kind is the same either way, key by key keeps a kind.
  * → KEY: no guard on that emphasis, where `stepInputsBack` has one, and none is wanted. The typed text there now is
  *   always what this step left. Two facts make it so:
  *   - The history is one stack: an undo takes the newest step (`History.undo`), and a step made clears what was left to
@@ -223,9 +231,11 @@ export function cellSinceStep(key: string, step: CellData | undefined, arrived: 
 	const theirs = cellParts(arrived.cell)
 	const own = cellParts(step)
 	const changedSince = (part: string) => (arrived.partsAt.get(part) ?? 0) > since
+	const names = new Set([...own.keys(), ...theirs.keys()])
+	const formatTheirs = [...names].some((part) => part.startsWith('format.') && changedSince(part)) && own.get('format.kind') !== theirs.get('format.kind')
 	const parts = new Map<string, unknown>()
-	for (const part of new Set([...own.keys(), ...theirs.keys()])) {
-		const value = changedSince(part) ? theirs.get(part) : own.get(part)
+	for (const part of names) {
+		const value = changedSince(part) || (formatTheirs && part.startsWith('format.')) ? theirs.get(part) : own.get(part)
 		if (value !== undefined) parts.set(part, value)
 	}
 

@@ -303,13 +303,16 @@ describe("Arthur's own look undone after Basia changed another part of the cell"
 		pair.agreeUntold()
 	})
 
-	test('format key by key: his kind undone, her decimals on the same format kept', () => {
+	// (Was "format key by key: his kind undone, her decimals on the same format kept", `{ kind: 'number', decimals: 1 }`
+	// untold: her decimals moved onto a kind she never set them on. Coordinator: F1 (d)+(b), with the clause.)
+	test('format, its settings with its kind: his percent undone after she gave it a decimal, her whole format stays, told', () => {
 		const pair = new Pair(sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: '0.5', format: { kind: 'number' } }]))
 		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
 		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 1 }))
 		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'number', decimals: 1 })
-		pair.agreeUntold()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 1 })
+		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
+		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 
 	test('comments thread by thread: his own thread undone, hers anchored on the same cell since kept', () => {
@@ -318,6 +321,56 @@ describe("Arthur's own look undone after Basia changed another part of the cell"
 		pair.basiaDoes(comment('B2', 't2'))
 		pair.undo()
 		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t2'])
+		pair.agreeUntold()
+	})
+})
+
+describe("a number format's settings go with its kind: where his step changed the kind, a format she changed since stays whole", () => {
+	/** What B2 shows on Arthur's device. */
+	const shownB2 = (pair: Pair) => pair.arthur.session.shown(1, 1)
+
+	test('his percent undone after she gave it 3 decimals (R1, F1): her whole format stays, never one with no kind, told', () => {
+		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
+		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
+		pair.undo()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 3 })
+		expect(shownB2(pair)).toBe('50.000%')
+		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('his value and percent in one step, then her 3 decimals, undone: his old value comes back in her whole format, untold', () => {
+		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
+		pair.arthurDoes((s) => formatted('B2', { kind: 'percent' })(typeIn('B2', '0.25')(s)))
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('0.5')
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 3 })
+		expect(shownB2(pair)).toBe('50.000%')
+		// (Not "left as it is": his value went back. The coordinator ruled no notice here.)
+		pair.agreeUntold()
+	})
+
+	test('his percent redone after she gave the number he undid back to a decimal: her whole format stays, told', () => {
+		const pair = new Pair(sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: '0.5', format: { kind: 'number' } }]))
+		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
+		pair.undo()
+		pair.basiaDoes(formatted('B2', { kind: 'number', decimals: 1 }))
+		pair.redo()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'number', decimals: 1 })
+		expect(shownB2(pair)).toBe('0.5')
+		expect(pair.arthur.notices).toEqual(['Your redo left Sheet 1!B2 as it is: it was changed elsewhere after the change was undone.'])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('the kind the same either way: his decimals undone after she turned grouping off, key by key, untold', () => {
+		const pair = new Pair(sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: '1234.5', format: { kind: 'number', decimals: 2 } }]))
+		pair.arthurDoes(formatted('B2', { kind: 'number', decimals: 0 }))
+		pair.basiaDoes(formatted('B2', { kind: 'number', decimals: 0, grouping: false }))
+		pair.undo()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'number', decimals: 2, grouping: false })
+		expect(shownB2(pair)).toBe('1234.50')
 		pair.agreeUntold()
 	})
 })
