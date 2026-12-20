@@ -10,6 +10,7 @@ import { Workbook } from './engine/workbook'
 import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
 import { lineOpBetween, madeBy } from './sheet-ops'
 import type { Spreadsheet } from './model'
+import type { Selection } from './selection'
 import { appendLines, readLines } from '@oxidian/comments/section'
 import type { CommentLine } from '@oxidian/comments/lines'
 import { withThreadOn } from './comment-cells'
@@ -143,6 +144,12 @@ class SessionStandIn {
 	type(cell: string, text: string) {
 		this.spreadsheet = setInput(this.spreadsheet, 's1', parseCell(cell)!, text)
 		this.onChange(this.spreadsheet)
+	}
+	/** Nothing typed in the cell editor: a command acts on the selection (`toggleEmphasis`). */
+	editing = null
+	/** The ranges a command acts on, as `SheetSession.targetRanges` gives them: here the selection's, unclipped. */
+	targetRanges() {
+		return (this.selection as Selection).ranges
 	}
 	/** As `SheetSession.gate`: asked before a change made through `apply` (the view's structural barrier). */
 	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel?: boolean) => boolean) | null = null
@@ -2293,6 +2300,240 @@ describe('two people in one spreadsheet, live', () => {
 				expect(cells(side).A5).toBe('name4')
 			}
 			expect(notices.slice(told)).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
+		})
+
+		/*
+			Edited while holding for a change to the rows: a sort, Remove duplicates, or an undo of one (`own-changes.ts`
+			`followed`, `#movedOff`). Basia's edit reaches Arthur only after his change was made, so her own device puts it
+			where its record went. A formula she typed never went through Arthur's change: shifted as copied, as the change
+			shifts the formulas it moves, `=B2*10` in c's price read the duplicate an undo of Remove duplicates brought back,
+			on both devices and without a word (0.6.0 to 0.6.1). Now its references follow the cells they read; where they
+			can't (a range the change scatters or reorders), it is kept as typed and she is told. A formula only made bold or
+			italic went through the change, and moves as the change moves it. What she typed into the row an undo of Remove
+			duplicates fills is put below, said.
+		*/
+		describe('edited while holding for a change to the rows (a sort, Remove duplicates, an undo of one): a formula follows what it reads, or is kept and said', () => {
+			/** Prices by tag: a twice (5, then 7), c once (3); `extra` cells besides. */
+			const prices = (extra: Record<string, string> = {}) => noteText({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', ...extra })
+			/** The cells' inputs as a spreadsheet holds them, by address. */
+			const inputs = (s: Spreadsheet) => s.cells.filter((c) => c.sheet === 's1').map((c) => `${c.cell}=${c.input ?? ''}`)
+
+			/** Everything both sent, delivered a frame at a time as `drain` does, each notice told to whoever received what set it off. */
+			async function drainTold(both: Awaited<ReturnType<typeof steppedPair>>) {
+				for (let round = 0; round < 50 && (both.queued.a.length || both.queued.b.length); round++) {
+					for (const sender of ['a', 'b'] as const) {
+						if (!both.queued[sender].length) continue
+						acting = sender === 'a' ? 'b' : 'a'
+						both.deliver(sender, true)
+						await settle()
+					}
+				}
+				acting = null
+			}
+
+			/**
+			 * @description Arthur (2) asks for `step`, which waits for Basia's (7) answer; she answers and, holding, makes
+			 * `edit` through her session (`edit` gets it: one change, or a command such as Ctrl+B's); then everything is
+			 * delivered, each device's notices told apart.
+			 * @param step - Arthur's structural change, asked for through his session: false, as it waits
+			 * @returns each one's notices, and what Basia showed right after her edit
+			 */
+			async function racedBy(both: Awaited<ReturnType<typeof steppedPair>>, step: () => boolean, edit: (session: SessionStandIn) => void) {
+				const toldBy = noticesBy.length
+				expect(step()).toBe(false)
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				// (She answered, and holds what she does now.)
+				expect(both.b.view.liveAgreeing).toBe(true)
+				edit(both.b.session)
+				await settle()
+				const typed = inputs(both.b.session.spreadsheet)
+				await drainTold(both)
+				const told = (who: 'a' | 'b') => noticesBy.slice(toldBy).filter((notice) => notice.who === who).map((notice) => notice.message)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) expect(side.view.liveAgreeing).toBe(false)
+				return { arthur: told('a'), basia: told('b'), typed }
+			}
+
+			/**
+			 * @description Arthur makes `command` with Basia present (agreed, made, delivered), then undoes it, racing `edit`
+			 * (`racedBy`).
+			 * @param text - the note both have open
+			 * @param command - Arthur's command, made through the session
+			 * @param edit - what Basia does while holding (`racedBy`)
+			 * @returns the two people, each one's notices, and what Basia showed right after her edit
+			 */
+			async function undoneWhileEditing(text: string, command: (s: Spreadsheet) => Spreadsheet, edit: (session: SessionStandIn) => void) {
+				const { inverseOp } = await import('./line-transform')
+				const both = await steppedPair(text, [2, 7], true)
+				let made: { from: Spreadsheet; to: Spreadsheet } | null = null
+				both.a.session.apply((s) => {
+					const to = command(s)
+					made = { from: s, to }
+					return to
+				})
+				await settle()
+				await drain(both)
+				// (His undo, as `#travel` makes it: the step's spreadsheet, made by the command's inverse.)
+				const { from, to } = made as unknown as { from: Spreadsheet; to: Spreadsheet }
+				const op = lineOpBetween(from, to)!
+				const undo = () => both.a.session.travel((s) => madeBy({ ...from }, s, inverseOp(op)))
+				return { both, ...(await racedBy(both, undo, edit)) }
+			}
+
+			/** A change to what a session shows, made as one edit (as the grid makes one). */
+			const changing = (change: (s: Spreadsheet) => Spreadsheet) => (session: SessionStandIn) => {
+				session.spreadsheet = change(session.spreadsheet)
+				session.onChange(session.spreadsheet)
+			}
+
+			/** Remove duplicates by tag over A2:C4 (the second a goes, and c moves up to row 3). */
+			const byTag = async () => {
+				const { removeDuplicateRows } = await import('./remove-duplicates')
+				const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 2 } }
+				return (s: Spreadsheet) => removeDuplicateRows(s, 's1', range, { header: false, columns: [0] }, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? '').spreadsheet
+			}
+			/** `mark` turned on at `address` as Ctrl/Cmd+B or Ctrl/Cmd+I does it (`toggleStyle`), that cell selected first. */
+			const marking = async (address: string, mark: 'bold' | 'italic') => {
+				const { toggleStyle } = await import('./commands')
+				const at = parseCell(address)!
+				return (session: SessionStandIn) => {
+					session.selection = { ranges: [{ start: at, end: at }], active: at, focus: at }
+					toggleStyle(session as unknown as Parameters<typeof toggleStyle>[0], mark)
+				}
+			}
+			/** `input` typed into `address`, as one edit. */
+			const typing = (...cells: [string, string][]) => changing((s) => cells.reduce((next, [address, input]) => setInput(next, 's1', parseCell(address)!, input), s))
+			/** The value each device shows at `address`. */
+			const shown = (both: { a: { session: SessionStandIn }; b: { session: SessionStandIn } }, address: string) => {
+				const at = parseCell(address)!
+				return [both.a.session.workbook.value('s1', at.row, at.col), both.b.session.workbook.value('s1', at.row, at.col)]
+			}
+
+			test("=B2*10 typed in c's price follows a's qty through the undo: 50 on both devices, nobody told", async () => {
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C3', '=B2*10']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C4: '=B2*10' })
+				expect([shown(both, 'C4'), arthur, basia]).toEqual([[50, 50], [], []])
+			})
+
+			test('=SUM(B2:B3), whose rows the undo scatters, is kept as typed, and Basia is told where; Arthur takes it in', async () => {
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C3', '=SUM(B2:B3)']))
+				for (const side of [both.a, both.b]) expect(cells(side).C4).toBe('=SUM(B2:B3)')
+				expect([shown(both, 'C4'), arthur, basia]).toEqual([
+					[12, 12],
+					[],
+					["Oxidian: The formula you typed at Sheet 1!C4 (=SUM(B2:B3)) can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells it reads. Check it."]
+				])
+			})
+
+			test('two such formulas in one edit: one notice, naming both', async () => {
+				const { both, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C3', '=SUM(B2:B3)'], ['D3', '=MAX(B2:B3)']))
+				// (D is outside the columns Remove duplicates moved: the record's D cell stays in row 3.)
+				for (const side of [both.a, both.b]) expect([cells(side).C4, cells(side).D3]).toEqual(['=SUM(B2:B3)', '=MAX(B2:B3)'])
+				expect(basia).toEqual(["Oxidian: The formulas you typed at Sheet 1!C4 (=SUM(B2:B3)) and Sheet 1!D3 (=MAX(B2:B3)) can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells they read. Check them."])
+			})
+
+			test('a range whose rows the undo of a sort puts back in another order is kept as typed, and said, though its cell stays put', async () => {
+				const { sortRange } = await import('./sort')
+				const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 2 } }
+				const byQty = (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 1, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+				const text = noteText({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'b', B3: '7', A4: 'c', B4: '3' })
+				// (Sorted, b's 7 is first: INDEX reads it. The undo puts a's 5 first again, in the rows the range covers.)
+				const { both, arthur, basia } = await undoneWhileEditing(text, byQty, typing(['C4', '=INDEX(B2:B3,1)']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'b', B3: '7', A4: 'c', B4: '3', C4: '=INDEX(B2:B3,1)' })
+				expect([arthur, basia]).toEqual([[], ["Oxidian: The formula you typed at Sheet 1!C4 (=INDEX(B2:B3,1)) can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells it reads. Check it."]])
+			})
+
+			for (const [mark, marked] of [['bold', '**=B2*10**'], ['italic', '*=B2*10*']] as const) {
+				test(`a formula from before the command, only made ${mark} while holding (its Ctrl/Cmd key), moves as the command moves it: as first typed, nobody told`, async () => {
+					// (c's price read the second a's qty: Remove duplicates shifted it to =B2*10 with c's row, as copied.)
+					const { both, arthur, basia, typed } = await undoneWhileEditing(prices({ C4: '=B3*10' }), await byTag(), await marking('C3', mark))
+					expect(typed).toContain(`C3=${marked}`)
+					for (const side of [both.a, both.b]) expect(cells(side).C4).toBe(marked.replace('B2', 'B3'))
+					expect([shown(both, 'C4'), arthur, basia]).toEqual([[70, 70], [], []])
+				})
+			}
+
+			test('text typed into the row the undo of Remove duplicates fills is put in the first empty row below, said; Arthur takes it in', async () => {
+				const { both, arthur, basia } = await undoneWhileEditing(prices({ A5: 'note' }), await byTag(), typing(['A4', 'd'], ['B4', '4']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', A5: 'note', A6: 'd', B6: '4' })
+				expect([arthur, basia]).toEqual([
+					[],
+					['Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A6: d', 'Oxidian: A change to the rows made at the same moment left no place for what you typed in B4, so it was put in B6: 4']
+				])
+			})
+
+			test('only bold set on an empty cell of that row: the formatting is put below, said', async () => {
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), await marking('A4', 'bold'))
+				for (const side of [both.a, both.b]) expect(side.session.spreadsheet.cells.find((c) => c.cell === 'A5')).toEqual({ sheet: 's1', cell: 'A5', style: { bold: true } })
+				expect([arthur, basia]).toEqual([[], ['Oxidian: A change to the rows made at the same moment left no place for the formatting you set on A4, so it was put on A5.']])
+			})
+
+			test('the emptied row, the undo arriving after another change to the sheet in the same frame: not put below (what the row held is not known there), and said truly', async () => {
+				const { inverseOp } = await import('./line-transform')
+				const { insertLines } = await import('./structure')
+				const toldBy = noticesBy.length
+				// (Nobody present: nothing is agreed first, and Arthur's changes reach Basia as they are delivered.)
+				const both = await steppedPair(prices(), [2, 7])
+				const removed = await byTag()
+				const start = both.a.session.spreadsheet
+				both.a.session.apply(removed)
+				await settle()
+				await drain(both)
+				const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+				const afterRemoval = both.a.session.spreadsheet
+				// Basia types d into the emptied row; before it reaches him, Arthur inserts a row lower down, undoes that, and
+				// undoes Remove duplicates. All three reach her in one frame.
+				both.b.session.type('A4', 'd')
+				await settle()
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 9, 1))
+				const inserted = lineOpBetween(afterRemoval, both.a.session.spreadsheet)!
+				both.a.session.travel((s) => madeBy({ ...afterRemoval }, s, inverseOp(inserted)))
+				both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal)))
+				await settle()
+				acting = 'b'
+				both.deliver('a', true)
+				await settle()
+				await drainTold(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3' })
+				expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: "Oxidian: A change to the rows made at the same moment took the place of what you typed in A4, so it wasn't saved: d" }])
+			})
+
+			test('a sort (not an undo) racing her edit: =B4*C4 moves with its record and reads it, as before; =B2*10 follows a wherever the sort puts it', async () => {
+				const { sortRange } = await import('./sort')
+				const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 4 } }
+				const byQty = (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 1, descending: false }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+				const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' }), [2, 7], true)
+				// (By qty, smallest first: c to row 2, a to row 3, b to row 4. Shifted as copied with c's row, =B2*10 read nothing.)
+				const { arthur, basia } = await racedBy(both, () => both.a.session.apply(byQty), typing(['D4', '=B4*C4'], ['E4', '=B2*10']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'c', B2: '3', C2: '4', D2: '=B2*C2', E2: '=B3*10', A3: 'a', B3: '5', C3: '2', A4: 'b', B4: '7', C4: '3' })
+				expect([shown(both, 'D2'), shown(both, 'E2'), arthur, basia]).toEqual([[12, 12], [50, 50], [], []])
+			})
+
+			test('text typed into a row the undo of an insertion deletes goes with the row, said as before: only a change to the rows empties one', async () => {
+				const { insertLines } = await import('./structure')
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), (s) => insertLines(s, 's1', 'row', 2, 1), typing(['A3', 'x']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3' })
+				expect([arthur, basia]).toEqual([[], ["Oxidian: The row or column of A3 was deleted elsewhere at the same moment, so your text wasn't saved: x"]])
+			})
+
+			test('text typed into a duplicate Remove duplicates deletes goes with it, said as before: the row held a record', async () => {
+				const toldBy = noticesBy.length
+				const both = await steppedPair(prices(), [2, 7], true)
+				both.a.session.apply(await byTag())
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				expect(both.b.view.liveAgreeing).toBe(true)
+				both.b.session.type('B3', '8')
+				await settle()
+				await drainTold(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'c', B3: '3' })
+				expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: "Oxidian: The row or column of B3 was deleted elsewhere at the same moment, so your text wasn't saved: 8" }])
+			})
 		})
 
 		test("answered while its own waited, and its author gone: it still holds for that change rather than going first", async () => {
