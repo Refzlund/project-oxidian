@@ -598,6 +598,71 @@ describe('an undo or redo that leaves a cell wholly as it is, because everything
 	})
 })
 
+describe('the step as last done: a cell its undo or redo left as it is is no part of the step it records, so the next one never names it again', () => {
+	/*
+		The checked fuzz's premise found these at 47089487 (fr 44, f1o 1, fcc 10 notices; coordinator: class A, the step
+		as last done). The first notice is true and stays; the next travel the other way named the cell again after she
+		changed it again, though it would only have put back her own earlier value.
+	*/
+	/** What Arthur's undo is told when it leaves B2 as it is. */
+	const undoLeft = 'Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'
+
+	test('his typing undone past hers (told), redone (her value stays), she types again, undone: hers stays, nothing more said (fr 31, f1o 496)', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes(typeIn('B2', 'hers'))
+		pair.undo()
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		pair.redo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
+		pair.basiaDoes(typeIn('B2', 'hers again'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers again')
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('his typing undone past hers (told), she types again, redone: hers stays, nothing more said (fr 212)', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes(typeIn('B2', 'hers'))
+		pair.undo()
+		pair.basiaDoes(typeIn('B2', 'hers again'))
+		pair.redo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers again')
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('his percent undone past her decimals (told, her whole format), she adds one more, redone: her format stays, nothing more said (fcc 11)', () => {
+		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
+		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
+		pair.undo()
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 4 }))
+		pair.redo()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 4 })
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('guard: a redo that did make his change there again is part of the step it records: her change since, the undo says so', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.undo()
+		pair.redo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
+		pair.basiaDoes(typeIn('B2', 'hers'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+	// (The undo's own side, an undo that gave his old value back recording it for the redo: 'the redo: she typed over
+	// the value his undo gave back', above.)
+})
+
 describe('a cell put back part by part is noted as it is now', () => {
 	/** Labels tag, qty, note and price; a (qty 7), b (qty 5) and c (qty 2, its note n). */
 	const threeRecords = sheet([

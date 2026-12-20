@@ -237,10 +237,15 @@ interface Snapshot {
 	/**
 	 * The cells the change between this step and the next one changed, by `cellKey` (`cellsChangedBetween`), when it was
 	 * neither a structural change nor a cut: those its undo or redo would change. Only they can be left as they are by it,
-	 * said (`leftAsTheyAre`), and kept on every step its undo or redo records afresh, as `op` is.
+	 * said (`leftAsTheyAre`).
 	 * → GOTCHA: not every cell the step differs from now in. One typed elsewhere since, which this change never touched, is
 	 *   in the step as it was and now as it is: told as left by an undo of an older step, the person read that the undo
 	 *   meant to change a cell it never did (O-arrived-undo-noop, Call 2).
+	 * → GOTCHA: the change as last made, never the step's first. An undo or redo records afresh the cells it changed
+	 *   itself, so one it left as they are isn't touched by the step it records. Carried over from the step it went to,
+	 *   a cell the redo had left as hers was named again by the next undo, after she changed it again, though that undo
+	 *   would only have put back her own earlier value (the checked fuzz's premise, 55 notices at 47089487; coordinator:
+	 *   class A, the step as last done).
 	 */
 	touched?: ReadonlySet<string>
 	/**
@@ -931,7 +936,6 @@ export class SheetSession {
 		current.op = stepped.op
 		current.move = stepped.move
 		current.opArrivals = opArrivals
-		current.touched = stepped.touched
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
 		// (The step's cut and paste, or its undo: what arrived since goes through it as through `op`, but it is asked of
 		// nobody and goes to the others as cells, so it is never `op`.)
@@ -1004,6 +1008,9 @@ export class SheetSession {
 				? changesNotMade(this.#arrived, this.spreadsheet, relocating, command, from, back, target.spreadsheet, stepped.arrivals, stepped.spreadsheet)
 				: []
 		if (back && relocating) current.undoneTo = target.spreadsheet
+		// (The cells this undo or redo changes itself, as `apply` notes a change's, never those of the step it went to:
+		// `Snapshot.touched`.)
+		if (!relocating) current.touched = cellsChangedBetween(this.spreadsheet, target.spreadsheet)
 		// Held back (agreed with the others first): the step stays where it was, and is gone later if still next.
 		if (op && !held && this.gate && !this.gate(this.spreadsheet, target.spreadsheet, () => this.#travel(back, stepped), true)) {
 			this.#putBack(back, stepped)
