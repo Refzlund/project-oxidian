@@ -974,3 +974,71 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		expect(basia.text).toBe(arthur.text)
 	})
 })
+
+describe("the #REF! restore's guard: Basia's typing since the command stays hers through its undo", () => {
+	/**
+	 * @description Devices on one note, each change sent to every other at once: `who` changes (or undoes) and every other
+	 * device takes it in.
+	 * @param devices - the devices, all opened on one text
+	 * @returns how one of them acts
+	 */
+	function room(devices: Device[]) {
+		let shared = devices[0].text
+		return (who: Device, change: ((s: Spreadsheet) => Spreadsheet) | 'undo') => {
+			if (change === 'undo') who.session.undo()
+			else who.session.apply(change)
+			for (const other of devices) if (other !== who) receive(other, who.text, shared)
+			shared = who.text
+		}
+	}
+	const qtyTimes = sheet([
+		['tag', 'h1', 'h2'],
+		['r1', '7', '=B2*10']
+	])
+	const deleteB = (s: Spreadsheet) => deleteLines(s, 's1', 'col', 1, 1)
+	const typeIn = (address: string, input: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(address)!, input)
+	const bold = (address: string) => (s: Spreadsheet) => setEmphasis(s, 's1', [parseRange(address)!], 'bold', true)
+
+	test('sorted here, the note the sort moved retyped elsewhere: the undo takes her note to its record', () => {
+		const devices = [device(threeRecords), device(threeRecords)]
+		const act = room(devices)
+		act(devices[0], byQty)
+		act(devices[1], typeIn('C2', 'n2'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C4).toBe('n2')
+		expect(devices[1].text).toBe(devices[0].text)
+	})
+
+	test('three devices: column B deleted, Carl makes the #REF! cell bold, Basia types over it; the undo keeps hers', () => {
+		const devices = [device(qtyTimes), device(qtyTimes), device(qtyTimes)]
+		const act = room(devices)
+		act(devices[0], deleteB)
+		act(devices[2], bold('B2'))
+		act(devices[1], typeIn('B2', 'hers'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C2).toBe('hers')
+		expect(new Set(devices.map((side) => side.text)).size).toBe(1)
+	})
+
+	test('three devices: column B deleted, Basia types over the #REF! cell, Carl makes it bold; the undo keeps hers, bold', () => {
+		const devices = [device(qtyTimes), device(qtyTimes), device(qtyTimes)]
+		const act = room(devices)
+		act(devices[0], deleteB)
+		act(devices[1], typeIn('B2', 'hers'))
+		act(devices[2], bold('B2'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C2).toBe('**hers**')
+		expect(new Set(devices.map((side) => side.text)).size).toBe(1)
+	})
+
+	test("three devices: sorted, Basia retypes c's note, Carl makes it bold; the undo takes it to c's record", () => {
+		const devices = [device(threeRecords), device(threeRecords), device(threeRecords)]
+		const act = room(devices)
+		act(devices[0], byQty)
+		act(devices[1], typeIn('C2', 'n2'))
+		act(devices[2], bold('C2'))
+		act(devices[0], 'undo')
+		for (const side of devices) expect(shown(side).C4).toBe('**n2**')
+		expect(new Set(devices.map((side) => side.text)).size).toBe(1)
+	})
+})

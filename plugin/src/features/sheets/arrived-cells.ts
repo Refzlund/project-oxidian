@@ -414,9 +414,13 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  * through the inverse doesn't give that input back (a reference the command made `#REF!`): each the step's own input,
  * inside the emphasis that arrived. By their keys in the step.
  * → KEY: the guard. Only where the step holds an input at that place, and the command makes the arrival's typed input
- *   of it (`movedCell`). A formula with no input there in the step was typed after the command, by anyone; its input
- *   is its own, and the step's (none) would erase it (review 1's 🟡1: Arthur's own formula, typed after his sort and
- *   restyled elsewhere). Her typing since the command is kept by it too: the command never made that input.
+ *   of it (`movedCell`). It keeps what another device typed since the command: Basia's value over the `#REF!` cell, or
+ *   over a cell the command moved, stays hers (`arrived-formula-refs.test.ts`, "the #REF! restore's guard"); the
+ *   command never made that input, and the step's would erase it. A cell with no input in the step was typed after the
+ *   command too.
+ * → NOTE: it was written for Arthur's own formula typed after his sort and restyled elsewhere (review 1's 🟡1), kept
+ *   through his own undo. That case is gone: an undo of his typing now takes it back first, part by part
+ *   (`cellSinceStep`), so the command's undo meets what the command made.
  * → GOTCHA: the guard asks what the command left there, never when the input last arrived typed. Asked by its count
  *   (`ArrivedCell.typedAt` after the command), as before, her own undo putting back the `#REF!` the command made read
  *   as fresh typing: Arthur's undo of the deletion then left `=#REF!*10`, on every device, unsaid. And two checks over one
