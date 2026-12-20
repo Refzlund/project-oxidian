@@ -59,7 +59,7 @@ import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
 import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
-import { cellLine, findSheetBlocks, parseSheet, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern, writtenLive } from './format'
+import { cellLine, findSheetBlocks, parseSheet, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern, writeSheetNote, writtenLive } from './format'
 import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
 import { mergeAroundSheet } from './around-sheet'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
@@ -217,6 +217,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	#pending = false
 	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
 	#diskText = ''
+	/** The view is closing (`onClose`): already gone from its pane, so a failed last save can't keep the note here. */
+	#leaving = false
 	/** Bound to the note's live document by sync, or null. */
 	#live: LiveLink | null = null
 	/** The spreadsheet changed since `data` was last written from it. */
@@ -408,6 +410,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	async onClose() {
+		// (Obsidian has detached the view already, `View.close`: whatever its last save does, this note won't stay here.)
+		this.#leaving = true
 		this.#unmount?.()
 		this.#unmount = null
 		this.#detachComments?.()
@@ -492,12 +496,13 @@ export class SheetView extends TextFileView implements LiveHost {
 			}
 			await super.save(clear)
 		} catch (error) {
-			// A last save that fails keeps the note here: Obsidian cancels the switch (`loadFile` awaits `onUnloadFile`
-			// outside its try). So the person can go on: input comes back, and they are told, unless Obsidian was.
+			// A last save that fails, switching to another spreadsheet, keeps the note here: Obsidian cancels the switch
+			// (`loadFile` awaits `onUnloadFile` outside its try). So the person can go on: input comes back, and they are
+			// told, unless Obsidian was (`#tellNotSaved`).
 			// → GOTCHA: left stopped, every key, change, undo and redo did nothing on the note still shown, unsaid.
 			if (clear) {
 				this.#session.noteResumed()
-				if (!made) new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
+				if (!made) this.#tellNotSaved()
 			}
 			throw error
 		}
@@ -510,6 +515,39 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#pending = this.#dirty || this.data !== written
 		}
 		this.#comments?.textChanged()
+	}
+
+	/**
+	 * @description The last save, as the note was let go, couldn't make the note's text (`#writeData` threw), so
+	 * Obsidian's write never ran and told nothing. Switching to another spreadsheet, Obsidian cancels the switch and the
+	 * note stays here with the changes. Closing, or opening another kind of note in the pane, the view is gone already
+	 * (`View.close` detaches it before `onClose`; `WorkspaceLeaf.open` replaces it even when its close fails), so the
+	 * changes are lost from it: the note as it would have read is offered to copy.
+	 * → GOTCHA: told "stays open here with your changes" on every path, the sentence was false on these two, as the
+	 *   changes were lost (0.6.1 review, 3-delta 🟡A).
+	 * @sideeffect tells the person
+	 */
+	#tellNotSaved() {
+		if (!this.#leaving) return void new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
+		const name = this.file ? `\u201c${this.file.basename}\u201d` : 'This spreadsheet'
+		sheetNotice(`${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note with them, to paste over its text.`, {
+			copy: this.#unsavedText()
+		})
+	}
+
+	/**
+	 * @description The note's text with the spreadsheet as it stands written in, its values section left out (making
+	 * that is what can fail): what the person can paste over the note to get the changes back. Undefined when even that
+	 * can't be made, the cause logged.
+	 */
+	#unsavedText(): string | undefined {
+		try {
+			return writeSheetNote(this.data ?? '', this.#session.spreadsheet, '')
+		} catch (error) {
+			// (The notice is still true without it: offered nothing to copy, said why in the console.)
+			console.error('[Oxidian] Could not write out the spreadsheet\u2019s unsaved changes to copy:', error)
+			return undefined
+		}
 	}
 
 	/**

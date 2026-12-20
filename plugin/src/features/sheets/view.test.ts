@@ -85,6 +85,13 @@ class TextFileViewStandIn {
 		this.contentEl.empty()
 		await this.loadFile(null)
 	}
+	/**
+	 * Obsidian 1.15.1's `View.close`, as a tab closing or `WorkspaceLeaf.open` (another kind of note in the pane) runs
+	 * it: the view detached and unloaded (nothing here to detach), then `onClose`.
+	 */
+	async close() {
+		await this.onClose()
+	}
 	async loadFile(file: TFile | null) {
 		const previous = this.file
 		if (previous === file) return false
@@ -498,6 +505,37 @@ describe('a save that throws', () => {
 		Obsidian's own failed write told them.
 	*/
 	const keptHere = 'Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.'
+	const lostOnClose = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note with them, to paste over its text.'
+
+	/*
+		Closing, or another kind of note opened in the pane, the view is gone before its last save runs (`View.close`
+		detaches it first; `WorkspaceLeaf.open` replaces it even when its close fails): the note can't stay open here, so
+		the notice says the changes aren't in it and offers the note with them to copy (0.6.1 review, 3-delta 🟡A).
+	*/
+	for (const [how, leave] of [
+		['the tab closed (onClose)', (view: { onClose(): Promise<void> }) => view.onClose()],
+		['a Markdown note opened in the pane (View.close)', (view: { close(): Promise<void> }) => view.close()]
+	] as const) {
+		test(`${how}, the values section failing: told the changes aren't in the note, offered the note with them to copy`, async () => {
+			const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+			session.type('A2', '2')
+			session.failNextSave = true
+			const from = noticesBy.length
+			await expect(leave(view as never)).rejects.toThrow('Maximum call stack size exceeded')
+			const told = await offered(from)
+			expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => one.message), told.map((one) => inputIn(one.copy ?? '', 'A2'))]).toEqual([undefined, [lostOnClose], ['2']])
+		})
+	}
+
+	test('switching to another spreadsheet, the values section failing: told it stays open, nothing to copy', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		const from = noticesBy.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('Maximum call stack size exceeded')
+		const told = await offered(from)
+		expect([view.file?.path, told.map((one) => [one.message, one.copy])]).toEqual(['Budget.md', [[keptHere, undefined]]])
+	})
 
 	test('during a switch, the values section failing: the note stays, input comes back, told; the next save writes it', async () => {
 		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')

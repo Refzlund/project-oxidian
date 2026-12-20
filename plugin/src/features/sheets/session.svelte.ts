@@ -510,8 +510,9 @@ export class SheetSession {
 	}
 
 	/**
-	 * @description The note's last save failed, so the pane keeps it (Obsidian cancels the switch): input is taken in
-	 * again, as before `noteClosing`.
+	 * @description The note's last save failed: input is taken in again, as before `noteClosing`. Switching to another
+	 * spreadsheet, Obsidian cancels the switch and the pane keeps the note; closing, or opening another kind of note
+	 * there, the view is gone anyway (`SheetView.#tellNotSaved`).
 	 * @sideeffect takes input again
 	 */
 	noteResumed() {
