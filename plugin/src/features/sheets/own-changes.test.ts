@@ -341,6 +341,10 @@ describe('the text an own edit lost, carried apart to copy', () => {
 		expect(passedOver('=B3*2', '=B3*5', '**=B3*5**')).toBeNull()
 	})
 
+	test('text retyped and made bold passed over, the same text written in another look: told, its bold lost', () => {
+		expect(passedOver('=B3*2', '**=B3*5**', '=B3*5')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' })
+	})
+
 	test('text retyped alone passed over, other text written instead: told', () => {
 		expect(passedOver('=B3*2', '=B3*5', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: =B3*5", copy: '=B3*5' })
 	})
