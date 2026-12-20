@@ -571,28 +571,10 @@ export class OwnChanges {
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
 		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value, left.get(move))
 		const notices: OwnNotice[] = fix.notices.map((message) => ({ message }))
+		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
-		for (const move of moves.filter((one) => lost.has(one))) {
-			// (A look alone whose look is on the cell now, around another's text: nothing of hers was lost, and her old text,
-			// offered to copy, would paste back what replaced it. Review 2's D2-2.)
-			if (lookAlreadyThere(move, done.spreadsheet)) continue
-			// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one
-			// in the batch may have rewritten that.)
-			const typed = (move.unplaced ? move.typed : undefined) ?? move.value?.input
-			// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
-			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
-			if (!tail) continue
-			let message: string
-			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
-			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
-			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
-			else if (move.unplaced) message = unplacedNotice(move.from, typed)
-			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
-			// (What the sentence quotes, its emphasis's Markdown and all, though the sentence may quote it without: pasted
-			// into a cell, it comes back bold or italic as it was. Formatting alone has no text to offer.)
-			notices.push(typed ? { message, copy: typed } : { message })
-		}
+		notices.push(...endedNotices(moves.filter((one) => lost.has(one)), done.spreadsheet, sheetName))
 		const placed = new Set<CellMove>(done.moved)
 		for (const move of moves) {
 			if (!move.movedOff || !placed.has(move)) continue
@@ -603,7 +585,6 @@ export class OwnChanges {
 			if (typed) this.#typed.push({ sheet: move.sheet, at: move.to!, input: typed })
 		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
-		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 		const apart = moves.filter((move) => placed.has(move) && move.apart && !move.movedOff && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
 		// (Nothing to copy: each formula is kept, as typed, in its cell.)
 		if (apart.length) notices.push({ message: apartNotice(apart) })
@@ -1133,17 +1114,120 @@ function lookAndTextMerged(move: OwnMove, theirs: Spreadsheet): OwnMove {
 	return both ? { ...move, value: { ...both, sheet: move.sheet, cell: move.to }, expected: now } : move
 }
 
+/** What of an own edit a cell doesn't have now, by part, each counted only where the edit changed it (`missingOf`). */
+interface Missing {
+	/** What it typed, inside any emphasis. */
+	text: boolean
+	/** Its emphasis: bold, italic, strikethrough, highlight, Markdown round the input, which Copy carries with the text. */
+	emphasis: boolean
+	/** The rest of its look: a style, a number format (a comment's anchor too), none of which Copy carries. */
+	styling: boolean
+}
+
 /**
- * @description Whether an own edit that ended (`placeMoves`'s `lost`) changed only the cell's look, and the cell it
- * would have gone to has that look now, around what someone else typed there: placed, as far as it goes, and untold,
- * as `lostOwn` holds such a restyle (`TypedHere.look`).
- * @param move - an edit `placeMoves` ended
- * @param shown - what the view shows now (`placeMoves`'s spreadsheet)
+ * @description What of an own edit is missing from a cell now: each part the edit changed (from `before` to `value`)
+ * that the cell doesn't hold as the edit left it. A cell gone (`now` none) holds nothing.
+ * → KEY: one judgement for both ways an own edit is said lost, `place()` and `lostOwn`: a look lost alone is never
+ *   called text (the coordinator's lost-look wording (a)), and an edit missing nothing is never said lost at all.
+ * @param before - what the edit replaced (none: an empty cell)
+ * @param value - the cell as the edit left it
+ * @param now - the cell it would be in, as it is now
  */
-function lookAlreadyThere(move: OwnMove, shown: Spreadsheet): boolean {
-	if (move.to === null || !move.expected?.input || !move.value?.input || !onlyRestyled(move.expected, move.value)) return false
-	const now = shown.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
-	return !!now?.input && onlyRetyped(move.value, now)
+function missingOf(before: CellData | null | undefined, value: CellData, now: CellData | null | undefined): Missing {
+	const lost = (part: (cell: CellData | null | undefined) => string) => part(value) !== part(before) && part(value) !== part(now)
+	return { text: lost(typedPart), emphasis: lost(emphasisPart), styling: lost(stylingPart) }
+}
+
+/** @description What a cell holds typed: its input inside any emphasis (`unwrapEmphasis`); '' for none. */
+function typedPart(cell: CellData | null | undefined): string {
+	if (!cell?.input) return ''
+	const { start, end } = unwrapEmphasis(cell.input)
+	return cell.input.slice(start, end)
+}
+
+/** @description A cell's emphasis: the Markdown round its input's text (`unwrapEmphasis`), before and after; '' for none. */
+function emphasisPart(cell: CellData | null | undefined): string {
+	if (!cell?.input) return ''
+	const { start, end } = unwrapEmphasis(cell.input)
+	return `${cell.input.slice(0, start)}|${cell.input.slice(end)}`
+}
+
+/** @description Everything of a cell's line but its input, as its line writes it (`cellLine`): '' for nothing. */
+function stylingPart(cell: CellData | null | undefined): string {
+	return (cell && cellLine({ ...cell, sheet: '', cell: 'A1', input: undefined })) ?? ''
+}
+
+/**
+ * @description What the person is told of own edits `placeMoves` ended, in their order: one notice for each that lost
+ * text (with the text to copy), and one for all those that lost only a look where their cell was changed elsewhere
+ * (`lostLookNotice`). Nothing for one missing nothing: a look alone already on the cell around another's text (review
+ * 2's D2-2), or nothing set at all.
+ * → KEY: the coordinator's `place()` lost-look wording (a): a lost look is said as formatting, in that arm with the
+ *   approved L1-L3 sentences ("also"), in each other arm with its own formatting tail. The text sentence of the
+ *   changed-elsewhere arm keeps "at the same moment", as the live race's do.
+ * @param ended - the moves `placeMoves` ended
+ * @param shown - what the view shows now (`placeMoves`'s spreadsheet)
+ * @param sheetName - a sheet's name, by its id
+ */
+function endedNotices(ended: readonly OwnMove[], shown: Spreadsheet, sheetName: (sheet: string) => string): OwnNotice[] {
+	const notices: OwnNotice[] = []
+	const looks: string[] = []
+	for (const move of ended) {
+		if (!move.value || !cellLine(move.value)) continue
+		const now = move.to === null ? null : shown.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
+		const missing = missingOf(move.expected, move.value, now)
+		if (!missing.text && !missing.emphasis && !missing.styling) continue
+		// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one in
+		// the batch may have rewritten that.)
+		const typed = (move.unplaced ? move.typed : undefined) ?? move.value.input
+		const textLost = missing.text && !!typed
+		const text = `your text wasn't saved: ${typed}`
+		const tail = textLost ? text : `the formatting you set on ${move.from} wasn't kept`
+		let message: string
+		if (move.to !== null) {
+			const at = `${sheetName(move.sheet)}!${move.to}`
+			if (!textLost) {
+				looks.push(at)
+				continue
+			}
+			message = missing.styling ? lostTextAndLookNotice(at, typed!) : `${move.to} was changed elsewhere at the same moment, so ${text}`
+		} else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
+		else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
+		else if (move.unplaced) message = unplacedNotice(move.from, textLost ? typed : undefined)
+		else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
+		// (What the sentence quotes, its emphasis's Markdown and all, though the sentence may quote it without: pasted into
+		// a cell, it comes back bold or italic as it was. Formatting alone has no text to offer.)
+		notices.push(textLost ? { message, copy: typed } : { message })
+	}
+	if (looks.length) notices.push({ message: lostLookNotice(looks) })
+	return notices
+}
+
+/** At most this many cells are named in one notice; the rest are counted (`lostLookNotice`). */
+const namedCells = 5
+
+/**
+ * @description What the person is told of cells whose look alone they set was lost to another change of those cells
+ * (approved L1, L2): one sentence for all, five named and the rest counted.
+ * @param cells - each cell's address with its sheet's name (`Sheet 1!D1`), in order
+ * @example lostLookNotice(['Sheet 1!D1']) // → "Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept."
+ */
+function lostLookNotice(cells: readonly string[]): string {
+	if (cells.length === 1) return `${cells[0]} was also changed elsewhere, so the formatting you set on it wasn't kept.`
+	const named = cells.slice(0, namedCells)
+	const others = cells.length - named.length
+	const which = others ? `${named.join(', ')} and ${others} other cell${others === 1 ? '' : 's'}` : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`
+	return `${which} were also changed elsewhere, so the formatting you set on them wasn't kept.`
+}
+
+/**
+ * @description What the person is told of a cell where the text they typed was lost, and with it a style or number
+ * format they set, which the text offered to copy doesn't carry (approved L3).
+ * @param at - the cell's address with its sheet's name (`Sheet 1!D1`)
+ * @param typed - the text, as typed
+ */
+function lostTextAndLookNotice(at: string, typed: string): string {
+	return `${at} was also changed elsewhere, so neither your text nor the formatting you set on it was kept: ${typed}`
 }
 
 /** @description Whether `to` differs from `from` in its look alone (emphasis, a style, a number format): what was typed in it the same (`typedChanged`). */

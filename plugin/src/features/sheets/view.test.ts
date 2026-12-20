@@ -3328,10 +3328,11 @@ describe('two people in one spreadsheet, live', () => {
 					expect(told).toEqual([{ who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*3**", copy: '**=B3*3**' }])
 				})
 
-				test('he retypes it and makes it italic, she makes it bold (his look is changed too): his kept, and she is told', async () => {
+				// (Her bold was all she lost: said as formatting, nothing to copy. The coordinator's `place()` lost-look wording (a).)
+				test('he retypes it and makes it italic, she makes it bold (his look is changed too): his kept, and she is told her formatting was not kept', async () => {
 					const { both, told } = await lookAndText(null, [2, 7], '*=B2*2*', await marking('D1', 'bold'))
 					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('*=B2*2*')
-					expect(told).toEqual([{ who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*2**", copy: '**=B3*2**' }])
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept.", copy: undefined }])
 				})
 
 				// (The other half of "only, on both sides" (review 2's D2-1): her retyping is a text alone, his a text and a look,

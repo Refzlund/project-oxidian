@@ -247,13 +247,16 @@ describe('an own edit that ends', () => {
 describe('the text an own edit lost, carried apart to copy', () => {
 	/** About 500 characters over two lines, as a long note typed into a cell. */
 	const long = `${'a long first line, '.repeat(13)}\n${'and a second one after the break, '.repeat(8)}`
-	/** An own edit of B5 ending as `how` says, made in a tracker of names: placed, what the person is told. */
-	function ended(how: Partial<Fix['moves'][number]>, value: Partial<CellData>) {
+	/**
+	 * @description An own edit of B5 ending as `how` says, made in a tracker of names: placed, what the person is told.
+	 * @param there - what someone else wrote in B6, where the record went
+	 */
+	function ended(how: Partial<Fix['moves'][number]>, value: Partial<CellData>, there = "Carl's") {
 		const own = new OwnChanges()
 		const start = names()
 		own.reset(start)
 		// (Someone else's in B6, where the record went: an edit headed there is written over by nobody.)
-		const theirs = setInput(start, 's1', { row: 5, col: 1 }, "Carl's")
+		const theirs = setInput(start, 's1', { row: 5, col: 1 }, there)
 		const move = { sheet: 's1', from: 'B5', line: null, to: null, value: { sheet: 's1', cell: 'B5', ...value }, expected: null, ...how }
 		return own.place({ theirs, moves: [move], notices: [] }, theirs).notices.map(({ message, copy }) => [message, copy])
 	}
@@ -277,6 +280,61 @@ describe('the text an own edit lost, carried apart to copy', () => {
 			expect(ended(move, { style: { bold: true } }).map(([, copy]) => copy)).toEqual([undefined])
 		})
 	}
+
+	/*
+		The coordinator's `place()` lost-look wording (a): an edit that only made a cell with text bold lost its bold alone,
+		and is told so in each way an edit ends, never "your text wasn't saved", nor offered the text to paste back. Each
+		arm on its own, so that one drifting back can't hide behind the others.
+	*/
+	const lookAlone: [string, Partial<Fix['moves'][number]>, string][] = [
+		['its record went where someone else wrote', { to: 'B6' }, "Sheet 1!B6 was also changed elsewhere, so the formatting you set on it wasn't kept."],
+		['someone cleared its line', { cleared: true }, "B5 was cleared elsewhere at the same moment, so the formatting you set on B5 wasn't kept"],
+		['on a row an undone change added', { undone: true }, "B5 was on a row or column your undone change added, so the formatting you set on B5 wasn't kept"],
+		['a change to the rows took its row, nowhere below', { unplaced: true }, "A change to the rows made at the same moment took the place of the formatting you set on B5, so it wasn't kept."],
+		['its row deleted', {}, "The row or column of B5 was deleted elsewhere at the same moment, so the formatting you set on B5 wasn't kept"]
+	]
+	for (const [how, move, said] of lookAlone) {
+		test(`${how}, only made bold where there was text: told its formatting wasn't kept, nothing to copy`, () => {
+			// (Someone else's italic in B6: no look alone there for hers to be combined with, `lookAndTextMerged`.)
+			expect(ended({ ...move, expected: { sheet: 's1', cell: 'B5', input: '=A5*2' } }, { input: '**=A5*2**' }, "*Carl's*")).toEqual([[said, undefined]])
+		})
+	}
+
+	test('its record went where someone else wrote, text lost with a number format (no Copy carries it): told both, the text to copy (approved L3)', () => {
+		expect(ended({ to: 'B6', expected: { sheet: 's1', cell: 'B5', input: '=A5*2' } }, { input: '=A5*3', format: { kind: 'percent' } })).toEqual([
+			["Sheet 1!B6 was also changed elsewhere, so neither your text nor the formatting you set on it was kept: =A5*3", '=A5*3']
+		])
+	})
+
+	test('its record went where someone else wrote, text lost made bold (Copy carries the bold): told its text, as before', () => {
+		expect(ended({ to: 'B6', expected: { sheet: 's1', cell: 'B5', input: '=A5*2' } }, { input: '**=A5*3**' })).toEqual([["B6 was changed elsewhere at the same moment, so your text wasn't saved: **=A5*3**", '**=A5*3**']])
+	})
+
+	/**
+	 * @description `count` own edits, each only making B<n> bold where it read `y`, whose records went to C<n> where
+	 * someone else wrote an italic `x`, from row 6 on: placed together, what the person is told.
+	 */
+	function looksLost(count: number) {
+		const own = new OwnChanges()
+		const start = names()
+		own.reset(start)
+		const rows = Array.from({ length: count }, (_, i) => i + 6)
+		const theirs = rows.reduce((sheet, row) => setInput(sheet, 's1', { row: row - 1, col: 2 }, `*x${row}*`), start)
+		const moves = rows.map((row) => ({ sheet: 's1', from: `B${row}`, line: null, to: `C${row}`, value: { sheet: 's1', cell: `B${row}`, input: '**y**' }, expected: { sheet: 's1', cell: `B${row}`, input: 'y' } }))
+		return own.place({ theirs, moves, notices: [] }, theirs).notices
+	}
+
+	test('several lost a look alone in one go: one notice naming them (approved L2)', () => {
+		expect(looksLost(3)).toEqual([{ message: "Sheet 1!C6, Sheet 1!C7 and Sheet 1!C8 were also changed elsewhere, so the formatting you set on them wasn't kept." }])
+	})
+
+	test('six lost a look alone in one go: five named, the other counted', () => {
+		expect(looksLost(6)).toEqual([{ message: "Sheet 1!C6, Sheet 1!C7, Sheet 1!C8, Sheet 1!C9, Sheet 1!C10 and 1 other cell were also changed elsewhere, so the formatting you set on them wasn't kept." }])
+	})
+
+	test('eight lost a look alone in one go: five named, three counted', () => {
+		expect(looksLost(8)).toEqual([{ message: "Sheet 1!C6, Sheet 1!C7, Sheet 1!C8, Sheet 1!C9, Sheet 1!C10 and 3 other cells were also changed elsewhere, so the formatting you set on them wasn't kept." }])
+	})
 
 	test('the text carried as typed, its emphasis and all, though the sentence quotes it without (pasted into a cell, it is that cell again)', () => {
 		expect(ended({ unplaced: true }, { input: '**d**' })).toEqual([["A change to the rows made at the same moment took the place of what you typed in B5, so it wasn't saved: d", '**d**']])
