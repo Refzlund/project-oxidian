@@ -1375,14 +1375,28 @@ body.theme-dark {
 	width: max-content;
 }
 
-/* (Its content's own width: CodeMirror's content otherwise counts as 0 wide in a box sized to it.) */
+/*
+	(Its content's own width: CodeMirror's content otherwise counts as 0 wide in a box sized to it.)
+	→ GOTCHA: `width` alone wasn't enough in Obsidian: the content still came out 0 wide while typing (Obsidian's
+	  `.markdown-source-view.mod-cm6 .cm-content { width: 0 }`, or a theme's), and with line wrapping on, every
+	  letter went on a line of its own. A minimum width wins over any width, and lines that never wrap can't
+	  stack up however narrow the box is; both reproduced with the content forced to `width: 0 !important`.
+*/
 .oxidian-drawing-textbox.is-auto .oxidian-drawing-md-editor .cm-content {
 	width: max-content;
+	min-width: max-content !important;
+}
+
+.oxidian-drawing-textbox.is-auto .oxidian-drawing-md-editor :is(.cm-content, .cm-line) {
+	white-space: pre !important;
+	overflow-wrap: normal !important;
+	word-break: normal !important;
 }
 
 .oxidian-drawing-textbox.is-auto .oxidian-drawing-textarea {
 	width: auto;
 	min-width: 1ch;
+	white-space: pre;
 }
 
 .oxidian-drawing-textbox.is-label {
