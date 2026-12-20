@@ -214,6 +214,22 @@ describe("Arthur's typing undone after Basia changed the cell only in part", () 
 		pair.agreeUntold()
 	})
 
+	test("she moved her comment's pin within the cell: his value goes, the pin stays where she put it", () => {
+		// (A thread moved on its own cell is a thread moved elsewhere since, as one moved to another cell is: `threadsChanged`.)
+		const pinned = sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: 'old', comments: [{ thread: 't0', x: ['left', 3], y: ['top', 4] }] }])
+		const repin: Change = (s) => ({
+			...s,
+			cells: s.cells.map((cell) => (cell.cell === 'B2' ? { ...cell, comments: cell.comments?.map((k) => (k.thread === 't0' ? { ...k, x: ['left', 9] as ['left', number] } : k)) } : cell))
+		})
+		const pair = new Pair(pinned)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes(repin)
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('old')
+		expect(cellAt(pair.arthur, 'B2')?.comments).toEqual([{ thread: 't0', x: ['left', 9], y: ['top', 4] }])
+		pair.agreeUntold()
+	})
+
 	test('she underlined it, then commented it, two changes: his value goes, both of hers stay', () => {
 		const pair = new Pair(plain)
 		pair.arthurDoes(typeIn('B2', 'mine'))
