@@ -190,7 +190,19 @@ class SessionStandIn {
 		const typing = this.typing
 		this.typing = null
 		if (typing) this.type(typing.cell, typing.text)
+		this.calls.push('commitEdit')
+		const after = this.afterCommit
+		this.afterCommit = null
+		after?.()
 	}
+	/** As `SheetSession.noteClosing`: no more input until the next note loads. Recorded in `calls`. */
+	noteClosing() {
+		this.calls.push('noteClosing')
+	}
+	/** The calls made of `commitEdit` and `noteClosing`, in order. */
+	calls: string[] = []
+	/** Run once after the next `commitEdit`, then forgotten: a test's typing begun just after a commit. */
+	afterCommit: (() => void) | null = null
 	refreshExternal() {
 		this.refreshes++
 	}
@@ -469,6 +481,21 @@ describe('renaming the open note', () => {
 		session.selection = null
 		await view.loadFile(vault.file('Other'))
 		expect(session.selection).toBeNull()
+	})
+})
+
+/*
+	Another note opened in the pane: Obsidian's unload (`onUnloadFile` → `save(true)`). What is typed after the view's
+	own commit, before that save takes the text, goes into the save; nothing after it is taken in
+	(`SheetSession.noteClosing`) until the next note loads.
+*/
+describe('letting a note go while typing', () => {
+	test("typing begun after the unload's commit is saved with the note, and the session takes no more input after", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		// (Typing begun just after `onUnloadFile` commits: Obsidian's save has not taken the text yet.)
+		session.afterCommit = () => (session.typing = { cell: 'B1', text: 'late' })
+		await view.loadFile(vault.file('Other'))
+		expect([inputIn(vault.disk('Budget'), 'B1'), session.calls]).toEqual(['late', ['commitEdit', 'commitEdit', 'noteClosing']])
 	})
 })
 

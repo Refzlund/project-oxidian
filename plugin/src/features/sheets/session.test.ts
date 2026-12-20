@@ -4,14 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { formatCell, parseRange, type CellPosition } from './address'
-import { clearSelection, copySelection, deleteSelectedLines, fillSelection, fillTyped, insertRows, pasteData, renameTab } from './commands'
-import { cellAt } from './edit'
+import { addTab, clearSelection, copySelection, deleteSelectedLines, deleteTab, duplicateTab, fillSelection, fillTyped, insertColumns, insertRows, pasteData, renameTab } from './commands'
+import { cellAt, setInput } from './edit'
 import { relativeFormula } from './engine/refs'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { parseSheet, serializeSheet } from './format'
 import type { Spreadsheet } from './model'
 import { sortRange } from './sort'
 import { deleteLines, insertLines, moveLines } from './structure'
+import { deleteSheet } from './tabs'
 import type { LiveLink } from '../../shared/live-view'
 import type { SheetSession as Session } from './session.svelte'
 import { lineOpBetween } from './sheet-ops'
@@ -493,6 +494,220 @@ describe('undo and redo of a structural change (the real session)', () => {
 	A spreadsheet a newer version of Oxidian saved (its header's `version` above `sheetFormatVersion`): read only,
 	whoever shows it (the view and the inline sheet load it through the session), and the person is told once.
 */
+/*
+	An edit ended because the note itself went or can't be written any more: the notice quotes ALL that was typed, line
+	breaks included, so it can be typed (or copied) again. `#notSaved` and the hosts' `notify` cut nothing.
+*/
+describe('typing when the note itself goes: told, quoting all that was typed (the real session)', () => {
+	/** About 500 characters over two lines, as a long note typed into a cell. */
+	const long = `${'a long first line, '.repeat(13)}\n${'and a second one after the break, '.repeat(8)}`
+
+	/**
+	 * @description A session on `A1: x`, typing `typed` into B2 (or the edit opened on B2's `old` and left so), telling
+	 * into `told`.
+	 * @param told - the notices shown, in order
+	 * @param typed - the text typed, or null to open the edit on `old` and change nothing
+	 */
+	function typingInB2(told: string[], typed: string | null = 'mine'): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'x', B2: 'old' }), true)
+		session.select(parseRange('B2')!.start)
+		if (typed === null) session.startEdit()
+		else session.startEdit({ text: typed })
+		return session
+	}
+	/** Another note, read into this pane. */
+	const otherNote = () => spreadsheetWith({ A1: 'another note' })
+
+	test('another note loaded into the pane while typing: the edit ends, told once that the spreadsheet was closed', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(otherNote(), true)
+		expect([session.editing, told]).toEqual([null, ["The spreadsheet you were typing in was closed, so your text wasn't saved: mine"]])
+	})
+
+	test('closed while typing a long text over two lines: the notice quotes all of it', () => {
+		const told: string[] = []
+		const session = typingInB2(told, long)
+		session.load(otherNote(), true)
+		// (The premise: long, and over a line break.)
+		expect([long.length > 490, long.includes('\n')]).toEqual([true, true])
+		expect(told).toEqual([`The spreadsheet you were typing in was closed, so your text wasn't saved: ${long}`])
+	})
+
+	test('closed while typing: what runs before an edit ends runs first, and the notice quotes what it wrote', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.beforeEditEnds(() => session.updateEdit('mine $x$', 'mine $x$'.length))
+		session.load(otherNote(), true)
+		expect(told).toEqual(["The spreadsheet you were typing in was closed, so your text wasn't saved: mine $x$"])
+	})
+
+	test('another note loaded with no edit open, or one opened and left as it was: nothing told', () => {
+		const told: string[] = []
+		const idle = sessionOn(spreadsheetWith({ A1: 'x' }), 'A1')
+		;(idle.host as { notify: (message: string) => void }).notify = (message) => told.push(message)
+		idle.load(otherNote(), true)
+		const unchanged = typingInB2(told, null)
+		unchanged.load(otherNote(), true)
+		expect([unchanged.editing, told]).toEqual([null, []])
+	})
+
+	/*
+		A newer version of Oxidian saved the note on another device while this one types: it opens read only here. The
+		edit ends at once, told with the text, in place of the plain notice, so Enter can't be what discards it.
+	*/
+	const newerSentence = (text: string) => `A newer version of Oxidian saved this spreadsheet while you were typing, so it opens read only here and your text wasn't saved: ${text}`
+	const plainNewer = 'a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.'
+	/** The spreadsheet as a newer version saves it, with `C3` changed there: what arrives from that device. */
+	const savedNewer = (session: Session) => parseSheet(serializeSheet({ ...session.spreadsheet, header: { type: 'oxidian-sheet', version: 2 }, cells: [...session.spreadsheet.cells, { sheet: 's1', cell: 'C3', input: 'theirs' }] }))
+
+	test('a newer format arriving while typing: the edit ends at once, told with the text in place of the plain notice', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(savedNewer(session), false)
+		expect([session.editing, session.readOnly, told]).toEqual([null, true, [newerSentence('mine')]])
+	})
+
+	test('a newer format arriving while typing, then Enter: nothing written, nothing more told', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(savedNewer(session), false)
+		session.commitEdit('enter')
+		expect([inputAt(session, 'B2'), told.length]).toEqual(['old', 1])
+	})
+
+	test('a newer format arriving while typing a long text over two lines: the notice quotes all of it', () => {
+		const told: string[] = []
+		const session = typingInB2(told, long)
+		session.load(savedNewer(session), false)
+		expect(told).toEqual([newerSentence(long)])
+	})
+
+	test('a newer format arriving with an edit opened and left as it was: it ends, and the plain notice is told', () => {
+		const told: string[] = []
+		const session = typingInB2(told, null)
+		session.load(savedNewer(session), false)
+		expect([session.editing, told]).toEqual([null, [plainNewer]])
+	})
+
+	test('a newer note loaded into the pane while typing in the old one: told it was closed, then the plain notice', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(parseSheet(serializeSheet({ ...otherNote(), header: { type: 'oxidian-sheet', version: 2 } })), true)
+		expect(told).toEqual(["The spreadsheet you were typing in was closed, so your text wasn't saved: mine", plainNewer])
+	})
+
+	/*
+		This person's level becomes read only while they type: the view binds a new live link that says so
+		(`SheetView.liveAttach`, when the level comes or changes). The edit ends at once, told with the text. Before, its
+		editors turned read only, Enter cleared it, `apply` refused, and only the "Read only" label said anything.
+	*/
+	const readerSentence = (text: string) => `This spreadsheet became read only for you while you were typing, so your text wasn't saved: ${text}`
+	/** A live link, read only or not, as the view binds one. */
+	const link = (readOnly: boolean) => ({ readOnly, changed() {}, awareness: {} }) as unknown as LiveLink
+
+	test('the live link turning read only while typing: the edit ends at once, told with the text', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.live = link(false)
+		session.live = link(true)
+		expect([session.editing, session.readOnly, told]).toEqual([null, true, [readerSentence('mine')]])
+	})
+
+	test('the live link turning read only while typing, then Enter: nothing written, nothing more told', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.live = link(true)
+		session.commitEdit('enter')
+		expect([inputAt(session, 'B2'), told.length]).toEqual(['old', 1])
+	})
+
+	test('the live link turning read only while typing a long text over two lines: the notice quotes all of it', () => {
+		const told: string[] = []
+		const session = typingInB2(told, long)
+		session.live = link(true)
+		expect(told).toEqual([readerSentence(long)])
+	})
+
+	test('the live link turning read only with no edit, or one left as it was: nothing told', () => {
+		const told: string[] = []
+		const idle = sessionOn(spreadsheetWith({ A1: 'x' }), 'A1')
+		;(idle.host as { notify: (message: string) => void }).notify = (message) => told.push(message)
+		idle.live = link(true)
+		const unchanged = typingInB2(told, null)
+		unchanged.live = link(true)
+		expect([unchanged.editing, told]).toEqual([null, []])
+	})
+
+	/*
+		The pane letting the note go has taken its text for the last save (`SheetView` saving with `clear`), and calls
+		`noteClosing`: until the next note loads, nothing is taken in, since nothing would be saved. Changes made later
+		for the others' agreement still go.
+	*/
+	/** `input` written into Sheet 1's `address`, as a command's change writes it. */
+	const setInputAt = (s: Spreadsheet, address: string, input: string) => setInput(s, 's1', parseRange(address)!.start, input)
+	/** A session on `A1: x`, B1 `y` written then (one step to undo), its note being let go. */
+	function closing(): Session {
+		const session = sessionOn(spreadsheetWith({ A1: 'x' }), 'B1')
+		session.startEdit({ text: 'y' })
+		session.commitEdit(null)
+		session.noteClosing()
+		return session
+	}
+
+	test('the note let go: typing starts no edit', () => {
+		const session = closing()
+		session.startEdit({ text: 'late' })
+		expect(session.editing).toBeNull()
+	})
+
+	test('the note let go: a change asked here is refused, nothing made', () => {
+		const session = closing()
+		const before = session.spreadsheet
+		expect([session.apply((s) => setInputAt(s, 'C1', 'late')), session.spreadsheet === before]).toEqual([false, true])
+	})
+
+	test('the note let go: Undo and Redo pressed do nothing', () => {
+		const session = sessionOn(spreadsheetWith({ A1: 'x' }), 'B1')
+		session.startEdit({ text: 'y' })
+		session.commitEdit('enter')
+		session.startEdit({ text: 'z' })
+		session.commitEdit(null)
+		// (One step to undo, B1, and one to redo, B2.)
+		session.undo()
+		session.noteClosing()
+		session.undo()
+		session.redo()
+		expect([inputAt(session, 'B1'), inputAt(session, 'B2'), session.history.canUndo, session.history.canRedo]).toEqual(['y', undefined, true, true])
+	})
+
+	test('the note let go: a change made later for the others still goes (not asked here)', () => {
+		const session = closing()
+		expect([session.apply((s) => setInputAt(s, 'C1', 'agreed'), {}, false), inputAt(session, 'C1')]).toEqual([true, 'agreed'])
+	})
+
+	test('the note let go, then the next note loaded: it takes typing and changes as usual', () => {
+		const session = closing()
+		session.load(spreadsheetWith({ A1: 'next note' }), true)
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		session.commitEdit(null)
+		session.undo()
+		session.redo()
+		expect([inputAt(session, 'B2'), session.apply((s) => setInputAt(s, 'C1', 'more')), inputAt(session, 'C1')]).toEqual(['mine', true, 'more'])
+	})
+
+	test('a new live link that may still write, while typing: the edit stays open, nothing told', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.live = link(false)
+		session.live = link(false)
+		session.live = null
+		expect([session.editing?.text, told]).toEqual(['mine', []])
+	})
+})
+
 describe('a spreadsheet in a newer format (the real session)', () => {
 	/** `cells`, saved by format version `version`, as a note read back holds it. */
 	const savedBy = (version: number, cells: Record<string, string>) => parseSheet(serializeSheet({ ...spreadsheetWith(cells), header: { type: 'oxidian-sheet', version } }))
@@ -555,6 +770,183 @@ describe('typing while the sheet changes elsewhere (the real session)', () => {
 		return { session, written: drafts(session), told }
 	}
 
+	/*
+		The tab typed in deleted: the edit ends and the notice shows what was typed, saying the tab "was deleted", never
+		where. It may have been deleted here: a tab's own menu keeps the edit open (its tab's mousedown keeps the focus
+		in the editor, `Tabs.svelte`, and Obsidian's menu keeps it on every press in the menu), so Delete there ends it
+		as the tab goes (`#endEditOnTabGone`). Left open, Enter threw (`setInput: no sheet`) and wrote nothing, the text
+		lost with no notice, or, unchanged, showed the tab gone; and the next change to arrive told the person who had
+		deleted it "deleted elsewhere".
+	*/
+	describe('the tab typed in deleted: the edit ends, said "was deleted", wherever that was done', () => {
+		const said = "The sheet you were typing in was deleted, so your text wasn't saved: mine"
+		/** The cells on Data, as a spreadsheet holds them. */
+		const onData = (s: Spreadsheet | null) => (s?.cells ?? []).filter((cell) => cell.sheet === 's2').map((cell) => `${cell.cell}=${cell.input}`)
+
+		/**
+		 * @description A session on Sheet 1 and Data (`old` in Data!B2), typing over Data!B2, telling into `told` and
+		 * saving into `saved`.
+		 * @param told - the notices shown, in order
+		 * @param saved - the last spreadsheet handed to the host to save
+		 * @param typed - `mine` typed over it, or the edit opened on `old` and left as it was
+		 * @returns the session, its edit open on Data!B2 with Data shown
+		 */
+		function typingOnData(told: string[], saved: { last: Spreadsheet | null }, typed: 'mine' | 'unchanged' = 'mine'): Session {
+			const host = { openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0]
+			const session = new SheetSession(host, (spreadsheet) => (saved.last = spreadsheet))
+			session.load(spreadsheetWith({ A1: 'x', 'Data!A1': 'd', 'Data!B2': 'old' }, ['Data']), true)
+			session.showSheet('s2')
+			session.select(parseRange('B2')!.start)
+			if (typed === 'mine') session.startEdit({ text: 'mine' })
+			else session.startEdit()
+			return session
+		}
+
+		/*
+			Each claim of a Delete from the tab's menu is its own case, none reached only through another's assertion:
+			an edit left open fails the Enter case by Enter's own throw, and one told yet left open fails the arrival case
+			by being told twice.
+		*/
+		test("deleted here, from the tab's menu while typing: the edit ends as the tab goes, told so", () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null })
+			deleteTab(session, 's2')
+			expect([session.editing, session.sheetId, session.spreadsheet.sheets.map((sheet) => sheet.name), told]).toEqual([null, 's1', ['Sheet 1'], [said]])
+		})
+
+		test("deleted here, from the tab's menu while typing: Enter then throws nothing and writes nowhere", () => {
+			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
+			const session = typingOnData(told, saved)
+			deleteTab(session, 's2')
+			expect(() => session.commitEdit('enter')).not.toThrow()
+			// (The deletion was saved, so the save read is a real one: no `mine` in it, and no cell of Data's.)
+			const mine = (s: Spreadsheet | null) => (s?.cells ?? []).filter((cell) => cell.input === 'mine').map((cell) => `${cell.sheet}!${cell.cell}`)
+			expect([session.sheetId, mine(session.spreadsheet), onData(session.spreadsheet), mine(saved.last), onData(saved.last)]).toEqual(['s1', [], [], [], []])
+		})
+
+		test("deleted here, from the tab's menu while typing: nothing told again as the next change arrives", () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null })
+			deleteTab(session, 's2')
+			session.load(arriving(session, touching('A2', { input: 'theirs' })), false)
+			expect([inputAt(session, 'A2'), told]).toEqual(['theirs', [said]])
+		})
+
+		test('deleted here with nothing typed: the edit ends unsaid', () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null }, 'unchanged')
+			deleteTab(session, 's2')
+			expect([session.editing, told]).toEqual([null, []])
+		})
+
+		test('deleted here with nothing typed: Enter then throws nothing and leaves the tab shown where it is', () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null }, 'unchanged')
+			deleteTab(session, 's2')
+			expect(() => session.commitEdit('enter')).not.toThrow()
+			expect([session.sheetId, onData(session.spreadsheet), told]).toEqual(['s1', [], []])
+		})
+
+		test('deleted on another device: the same sentence, true there too', () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null })
+			session.load(arriving(session, (s) => deleteSheet(s, 's2')), false)
+			expect([session.editing, session.spreadsheet.sheets.map((sheet) => sheet.name), told]).toEqual([null, ['Sheet 1'], [said]])
+		})
+
+		/*
+			The tab typed in is not always the tab shown, nor the tab deleted. Typing `=` on Data and picking on Sheet 1
+			shows Sheet 1 while the edit stays on Data: deleting Data must end it all the same (an end keyed on the tab
+			SHOWN would leave it on Data gone, and Enter threw). Deleting a third tab must leave it alone (an end on ANY
+			deletion would end it, told a false "was deleted").
+		*/
+
+		/**
+		 * @description `=` typed over Data!B2, then Sheet 1 shown and its B1 picked into it: the edit is on Data, Sheet 1
+		 * the tab shown.
+		 * @param told - the notices shown, in order
+		 * @param saved - the last spreadsheet handed to the host to save
+		 * @returns the session, and the formula as it then stands (`='Sheet 1'!B1`, as picking writes it)
+		 */
+		function pickingOnSheet1(told: string[], saved: { last: Spreadsheet | null }): { session: Session; typed: string } {
+			const session = typingOnData(told, saved, 'unchanged')
+			session.updateEdit('=', 1)
+			session.showSheet('s1')
+			session.pick(parseRange('B1')!.start)
+			return { session, typed: session.editing!.text }
+		}
+
+		test('Data deleted while its edit picks on Sheet 1 (the tab shown not the one deleted): the edit ends, told once', () => {
+			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
+			const { session, typed } = pickingOnSheet1(told, saved)
+			// (The premise: the edit is on Data, picking on the tab shown.)
+			expect([session.editing?.sheetId, session.sheetId, typed]).toEqual(['s2', 's1', "='Sheet 1'!B1"])
+			deleteTab(session, 's2')
+			expect([session.editing, session.sheetId, told]).toEqual([null, 's1', [`The sheet you were typing in was deleted, so your text wasn't saved: ${typed}`]])
+		})
+
+		test('Data deleted while its edit picks on Sheet 1: Enter then throws nothing and writes the formula nowhere', () => {
+			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
+			const { session, typed } = pickingOnSheet1(told, saved)
+			deleteTab(session, 's2')
+			expect(() => session.commitEdit('enter')).not.toThrow()
+			expect([session.sheetId, session.spreadsheet.cells.filter((cell) => cell.input === typed).map((cell) => `${cell.sheet}!${cell.cell}`)]).toEqual(['s1', []])
+		})
+
+		/**
+		 * @description A session on Sheet 1, Data and Other (`old` in Sheet 1!B2), typing `mine` over Sheet 1!B2, the tab
+		 * shown, telling into `told`.
+		 * @param told - the notices shown, in order
+		 * @returns the session, its edit open on Sheet 1!B2
+		 */
+		function typingBesideOther(told: string[]): Session {
+			const host = { openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0]
+			const session = new SheetSession(host)
+			session.load(spreadsheetWith({ A1: 'x', B2: 'old', 'Data!A1': 'd', 'Other!A1': 'o' }, ['Data', 'Other']), true)
+			session.select(parseRange('B2')!.start)
+			session.startEdit({ text: 'mine' })
+			return session
+		}
+
+		test('another tab deleted from its menu while typing: the edit stays open, nothing told', () => {
+			const told: string[] = []
+			const session = typingBesideOther(told)
+			deleteTab(session, 's3')
+			expect([session.spreadsheet.sheets.map((sheet) => sheet.name), session.editing?.sheetId, session.editing?.text, told]).toEqual([['Sheet 1', 'Data'], 's1', 'mine', []])
+		})
+
+		test('another tab deleted from its menu while typing: Enter then writes the text into its own cell', () => {
+			const told: string[] = []
+			const session = typingBesideOther(told)
+			deleteTab(session, 's3')
+			session.commitEdit('enter')
+			expect([inputAt(session, 'B2'), told]).toEqual(['mine', []])
+		})
+
+		/*
+			However the edit ends, what `beforeEditEnds` asked runs first: a cell's editor leaves a maths field with the
+			focus, which writes the field's text into the edit (`FormulaInput.svelte`, `CellTextEditor.leaveField`).
+			Here the listener stands in for that write, so the notice must quote the text it wrote.
+		*/
+		test('the tab typed in deleted, here or on another device: what runs before an edit ends runs first, and the notice quotes what it wrote', () => {
+			const ends = { here: 0, there: 0 }
+			const withField = (place: keyof typeof ends, told: string[]) => {
+				const session = typingOnData(told, { last: null })
+				session.beforeEditEnds(() => {
+					ends[place]++
+					session.updateEdit('mine $x$', 'mine $x$'.length)
+				})
+				return session
+			}
+			const [toldHere, toldThere] = [[] as string[], [] as string[]]
+			deleteTab(withField('here', toldHere), 's2')
+			const there = withField('there', toldThere)
+			there.load(arriving(there, (s) => deleteSheet(s, 's2')), false)
+			const quoted = ["The sheet you were typing in was deleted, so your text wasn't saved: mine $x$"]
+			expect([ends, toldHere, toldThere]).toEqual([{ here: 1, there: 1 }, quoted, quoted])
+		})
+	})
+
 	test('a row deleted above and Fuel typed into the row below, in one arrival (a running total): ended, nothing written', () => {
 		const ledger = { A1: 'What', B1: 'Amount', C1: 'Running', A2: 'Rent', B2: '900', C2: '=B2', A3: 'Food', B3: '40', C3: '=C2+B3' }
 		const fuel = (s: Spreadsheet) => touching('A3', { input: 'Fuel' })(touching('B3', { input: '60' })(touching('C3', { input: '=C2+B3' })(deleteLines(s, 's1', 'row', 1, 1))))
@@ -594,6 +986,20 @@ describe('typing while the sheet changes elsewhere (the real session)', () => {
 		const rewrite = (s: Spreadsheet) => [4, 5, 6].reduce((sheet, row) => touching(`B${row}`, { input: `new${row}` })(sheet), s)
 		const { written, told } = afterArrivals(expenses, 'D5', rewrite)
 		expect([written, told]).toEqual([[], [ended('D5')]])
+	})
+
+	test('ended by a change arriving: what runs before an edit ends runs first, and the notice quotes what it wrote', () => {
+		const told: string[] = []
+		const session = typingIn(expenses, 'D5', told)
+		let ran = 0
+		// (A stand-in for a maths field's text written into the edit as it ends: `FormulaInput.svelte`.)
+		session.beforeEditEnds(() => {
+			ran++
+			session.updateEdit('mine $x$', 'mine $x$'.length)
+		})
+		const rewrite = (s: Spreadsheet) => [4, 5, 6].reduce((sheet, row) => touching(`B${row}`, { input: `new${row}` })(sheet), s)
+		session.load(arriving(session, rewrite), false)
+		expect([session.editing, ran, told]).toEqual([null, 1, ["The sheet changed around the cell you were typing in (D5), so your text wasn't saved: mine $x$"]])
 	})
 
 	test('rows inserted or deleted above or below, its row unique: it follows (or stays)', () => {
@@ -997,6 +1403,386 @@ describe('typing on one tab, another shown (the real session)', () => {
 		const session = typingThenData('mine', 'D2')
 		session.commitToSelection(fillTyped)
 		expect([written(session, 'mine'), told]).toEqual([[], ["The selected cells are on another tab than the cell you were typing in, so your text wasn't saved: mine"]])
+	})
+})
+
+/*
+	A command of rows or columns from the cell's own menu while typing: a right-press on the row's header moves the focus
+	to the grid, which commits nothing, so the menu runs with the edit open (review 🟡2). The edit goes with its cell
+	through this pane's own change, known exactly (`#editThroughOwn`), or ends, told, where its row or column went.
+	Before, it stayed put: Delete row wrote the draft over cap's 3, and Insert row above into the new empty row.
+*/
+describe("a row or column command from the cell's menu while typing (the real session)", () => {
+	const list = { A1: 'Name', B1: 'Qty', A2: 'pen', B2: '1', A3: 'ink', B3: '2', A4: 'cap', B4: '3' }
+	const rowGone = "The row you were typing in was deleted, so your text wasn't saved: mine"
+	const colGone = "The column you were typing in was deleted, so your text wasn't saved: mine"
+	/** The list's rows as `Name|Qty` (C too, where a column was inserted), from row 1 to `rows`. */
+	const rowsOf = (session: Session, rows: number, cols = 'AB') =>
+		Array.from({ length: rows }, (_, r) => [...cols].map((col) => inputAt(session, `${col}${r + 1}`) ?? '').join('|'))
+	/** Where `mine` was written on Sheet 1. */
+	const mine = (session: Session) => session.spreadsheet.cells.filter((cell) => cell.input === 'mine').map((cell) => `${cell.sheet}!${cell.cell}`)
+
+	/**
+	 * @description A session on the list, typing `mine` over ink's Qty (B3), telling into `told`.
+	 * @param told - the notices shown, in order
+	 * @param hold - when given, a change of rows or columns is held back as the view's agreement does (`gate`), its
+	 * retry kept here to be made later
+	 */
+	function typingInInk(told: string[], hold?: { retry: (() => boolean) | null }): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(list), true)
+		if (hold) {
+			// (As the view's: only a change of rows or columns waits; a cell typed in goes at once.)
+			session.gate = (before, next, retry) => {
+				if (!lineOpBetween(before, next)) return true
+				hold.retry = retry
+				return false
+			}
+		}
+		session.select(parseRange('B3')!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Delete row 3, its own: the edit ends, told the row was deleted', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		deleteSelectedLines(session, 'row')
+		expect([session.editing, told]).toEqual([null, [rowGone]])
+	})
+
+	test("Delete row 3, its own, then Enter: cap's 3 is untouched and the draft is written nowhere", () => {
+		const session = typingInInk([])
+		deleteSelectedLines(session, 'row')
+		session.commitEdit('enter')
+		expect([rowsOf(session, 3), mine(session)]).toEqual([['Name|Qty', 'pen|1', 'cap|3'], []])
+	})
+
+	test("Insert row above, then Enter: the draft goes into ink's row, the new row left empty", () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		insertRows(session, 'above')
+		session.commitEdit('enter')
+		expect([rowsOf(session, 5), told]).toEqual([['Name|Qty', 'pen|1', '|', 'ink|mine', 'cap|3'], []])
+	})
+
+	test('a row deleted above it, then Enter: the draft follows ink up a row', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+		session.commitEdit('enter')
+		expect([rowsOf(session, 3), told]).toEqual([['Name|Qty', 'ink|mine', 'cap|3'], []])
+	})
+
+	test('Insert column left, then Enter: the draft goes into the Qty column, now C, the new column left empty', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		insertColumns(session, 'left')
+		session.commitEdit('enter')
+		expect([rowsOf(session, 4, 'ABC'), told]).toEqual([['Name||Qty', 'pen||1', 'ink||mine', 'cap||3'], []])
+	})
+
+	test('Delete column B, its own: the edit ends, told the column was deleted, and Enter writes nowhere', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		deleteSelectedLines(session, 'col')
+		session.commitEdit('enter')
+		expect([told, rowsOf(session, 4, 'A'), mine(session)]).toEqual([[colGone], ['Name', 'pen', 'ink', 'cap'], []])
+	})
+
+	test('Delete row 3 held back for the others to agree, made later: the same, told the row was deleted', () => {
+		const told: string[] = []
+		const hold = { retry: null as (() => boolean) | null }
+		const session = typingInInk(told, hold)
+		deleteSelectedLines(session, 'row')
+		// (The premise: held, nothing made yet, the edit still open.)
+		expect([rowsOf(session, 4), session.editing?.text]).toEqual([['Name|Qty', 'pen|1', 'ink|2', 'cap|3'], 'mine'])
+		hold.retry!()
+		session.commitEdit('enter')
+		expect([told, rowsOf(session, 3), mine(session)]).toEqual([[rowGone], ['Name|Qty', 'pen|1', 'cap|3'], []])
+	})
+
+	test('Insert row above held back, made later: the draft goes into ink\'s row', () => {
+		const told: string[] = []
+		const hold = { retry: null as (() => boolean) | null }
+		const session = typingInInk(told, hold)
+		insertRows(session, 'above')
+		hold.retry!()
+		session.commitEdit('enter')
+		expect([rowsOf(session, 5), told]).toEqual([['Name|Qty', 'pen|1', '|', 'ink|mine', 'cap|3'], []])
+	})
+
+	test('rows inserted on another tab while picking there: the edit stays on its own cell', () => {
+		const told: string[] = []
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ ...list, 'Data!B2': '5' }, ['Data']), true)
+		session.select(parseRange('B3')!.start)
+		session.startEdit({ text: '=' })
+		session.showSheet('s2')
+		session.pick(parseRange('B2')!.start)
+		session.apply((s) => insertLines(s, 's2', 'row', 0, 2))
+		session.commitEdit('enter')
+		expect([inputAt(session, 'B3'), told]).toEqual(['=Data!B2', []])
+	})
+})
+
+/*
+	A change of tabs that forces the selection away from the cell being typed in (review 🟡3): the tab shown deleted, by
+	a change arriving or from this pane's tab menu, or New sheet or Duplicate while typing. The selection goes back to
+	the cell typed in (`#selectionBackToEdit`). Before, it was left at the forced tab's A1: Ctrl+Enter filled A1 of the
+	edit's tab, over "What", unsaid, and Enter wrote C5 but moved to A2.
+*/
+describe('typing while a change of tabs forces the selection away (the real session)', () => {
+	/**
+	 * @description A session on Sheet 1 (`What` in A1, `old` in C5) and Data, typing `mine` into Sheet 1!C5 with Data
+	 * shown, telling into `told`.
+	 * @param told - the notices shown, in order
+	 * @param picking - Data shown while picking (`=` typed first, so the selection stays C5), or shown plainly (its
+	 * selection then Data's A1)
+	 * @param to - the selection's far corner, from C5, when a range is selected for Ctrl+Enter to fill (C8: C5:C8)
+	 */
+	function typingWithDataShown(told: string[], picking: boolean, to = 'C5'): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'What', C5: 'old', 'Data!A1': 'd' }, ['Data']), true)
+		session.select(parseRange('C5')!.start)
+		session.extendSelection(parseRange(to)!.start)
+		session.startEdit({ text: picking ? '=' : 'mine' })
+		session.showSheet('s2')
+		if (picking) session.updateEdit('mine', 4)
+		return session
+	}
+	/** Ways Data, the tab shown, goes. */
+	const dataGone = {
+		arriving: (session: Session) => session.load(parseSheet(serializeSheet(deleteSheet(session.spreadsheet, 's2'))), false),
+		here: (session: Session) => deleteTab(session, 's2')
+	}
+	/** Sheet 1's A1 and C5, the active cell as an address, and what was told. */
+	const outcome = (session: Session, told: string[]) => [inputAt(session, 'A1'), inputAt(session, 'C5'), formatCell(session.selection.active), told]
+
+	for (const [how, gone] of Object.entries(dataGone)) {
+		for (const picking of [true, false]) {
+			const shown = picking ? 'while picking there' : 'shown plainly'
+			test(`Data, ${shown}, deleted (${how}): Ctrl+Enter fills C5, never A1`, () => {
+				const told: string[] = []
+				const session = typingWithDataShown(told, picking)
+				gone(session)
+				session.commitToSelection(fillTyped)
+				expect(outcome(session, told)).toEqual(['What', 'mine', 'C5', []])
+			})
+			test(`Data, ${shown}, deleted (${how}): Enter writes C5 and moves to C6`, () => {
+				const told: string[] = []
+				const session = typingWithDataShown(told, picking)
+				gone(session)
+				session.commitEdit('enter')
+				expect(outcome(session, told)).toEqual(['What', 'mine', 'C6', []])
+			})
+		}
+	}
+
+	/** Ways this pane shows a tab it made, while typing. */
+	const made = {
+		'New sheet': (session: Session) => addTab(session),
+		Duplicate: (session: Session) => duplicateTab(session, 's1')
+	}
+	for (const [how, make] of Object.entries(made)) {
+		test(`${how} while typing in C5: Ctrl+Enter fills C5, never A1`, () => {
+			const told: string[] = []
+			const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+			session.load(spreadsheetWith({ A1: 'What', C5: 'old' }), true)
+			session.select(parseRange('C5')!.start)
+			session.startEdit({ text: 'mine' })
+			make(session)
+			// (The premise: the tab made is shown.)
+			expect([session.spreadsheet.sheets.length, session.sheetId === 's1']).toEqual([2, false])
+			session.commitToSelection(fillTyped)
+			expect(outcome(session, told)).toEqual(['What', 'mine', 'C5', []])
+		})
+	}
+
+	test('New sheet with nothing being typed: the new tab is shown from its A1', () => {
+		const session = sessionOn(spreadsheetWith({ A1: 'What', C5: 'old' }), 'C5')
+		addTab(session)
+		expect([session.sheetId === 's1', formatCell(session.selection.active)]).toEqual([false, 'A1'])
+	})
+
+	/*
+		With C5:C8 selected for Ctrl+Enter to fill, the selection put back is that range, as long as Ctrl+Enter would
+		have filled it (it is on the edit's tab) and it holds the cell typed in; otherwise the cell alone.
+	*/
+	/** Sheet 1's C5 to C8, A1, and what was told. */
+	const column = (session: Session, told: string[]) => [['C5', 'C6', 'C7', 'C8'].map((cell) => inputAt(session, cell) ?? ''), inputAt(session, 'A1'), told]
+	const allFour = [['mine', 'mine', 'mine', 'mine'], 'What', []]
+
+	for (const [how, gone] of Object.entries(dataGone)) {
+		test(`C5:C8 selected, Data shown while picking there and deleted (${how}): Ctrl+Enter fills C5:C8`, () => {
+			const told: string[] = []
+			const session = typingWithDataShown(told, true, 'C8')
+			gone(session)
+			session.commitToSelection(fillTyped)
+			expect(column(session, told)).toEqual(allFour)
+		})
+	}
+
+	for (const [how, make] of Object.entries(made)) {
+		test(`C5:C8 selected, ${how} while typing in C5: Ctrl+Enter fills C5:C8`, () => {
+			const told: string[] = []
+			const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+			session.load(spreadsheetWith({ A1: 'What', C5: 'old' }), true)
+			session.select(parseRange('C5')!.start)
+			session.extendSelection(parseRange('C8')!.start)
+			session.startEdit({ text: 'mine' })
+			make(session)
+			session.commitToSelection(fillTyped)
+			expect(column(session, told)).toEqual(allFour)
+		})
+	}
+
+	test('C5:C8 selected, Data then shown plainly and deleted (arriving): Ctrl+Enter fills C5 alone, the range having gone with Data', () => {
+		const told: string[] = []
+		const session = typingWithDataShown(told, false, 'C8')
+		dataGone.arriving(session)
+		session.commitToSelection(fillTyped)
+		expect(column(session, told)).toEqual([['mine', '', '', ''], 'What', []])
+	})
+
+	test('a selection not holding the cell typed in (E5:E6), then New sheet: Ctrl+Enter fills C5 alone, not E5:E6', () => {
+		const told: string[] = []
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'What', C5: 'old' }), true)
+		session.select(parseRange('C5')!.start)
+		session.startEdit({ text: 'mine' })
+		// (Set directly: no command here selects away from the cell typed in, so this grades the guard alone.)
+		const away = parseRange('E5:E6')!
+		session.selection = { ranges: [away], active: away.start, focus: away.end }
+		addTab(session)
+		session.commitToSelection(fillTyped)
+		expect([inputAt(session, 'C5'), inputAt(session, 'E5'), inputAt(session, 'E6'), told]).toEqual(['mine', undefined, undefined, []])
+	})
+})
+
+/*
+	Undo or Redo pressed while typing (the toolbar's buttons keep the edit open: their mousedown is prevented,
+	`Sheet.svelte`), review 🟡4. Ruled: it drops only the typing, as Escape does, makes no step, and tells nothing; the
+	next press undoes or redoes as usual. Before, it ended the edit AND made the step: a redo of Delete took the tab
+	being typed in, and what was typed, unsaid. An undo or redo held back for the others and made later still follows
+	the edit, as a change arriving does.
+*/
+describe('Undo or Redo pressed while typing (the real session)', () => {
+	/** A session telling into `told`, its spreadsheet `cells` on Sheet 1 and the tabs `sheets` after it. */
+	function sessionTelling(told: string[], cells: Record<string, string>, sheets: string[] = []): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(cells, sheets), true)
+		return session
+	}
+	/** The tabs' names, in order. */
+	const tabs = (session: Session) => session.spreadsheet.sheets.map((sheet) => sheet.name)
+
+	/**
+	 * @description The review's P5: Data deleted, then undone, then `mine` typed over Data!B2 (`old`), so a redo would
+	 * delete the tab being typed in.
+	 */
+	function typingOnUndeletedData(told: string[]): Session {
+		const session = sessionTelling(told, { A1: 'x', 'Data!B2': 'old' }, ['Data'])
+		deleteTab(session, 's2')
+		session.undo()
+		session.showSheet('s2')
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Redo pressed while typing on a tab its step deletes (P5): only the typing goes, the tab stays, nothing told', () => {
+		const told: string[] = []
+		const session = typingOnUndeletedData(told)
+		session.redo()
+		expect([session.editing, tabs(session), session.sheetId, session.workbook.value('s2', 1, 1), session.history.canRedo, told]).toEqual([null, ['Sheet 1', 'Data'], 's2', 'old', true, []])
+	})
+
+	test('Redo pressed twice while typing on that tab (P5): the second press redoes the deletion', () => {
+		const session = typingOnUndeletedData([])
+		// (The premise: Data is back, being typed in, so the deletion is there to redo.)
+		expect([tabs(session), session.editing?.sheetId]).toEqual([['Sheet 1', 'Data'], 's2'])
+		session.redo()
+		session.redo()
+		expect([session.editing, tabs(session)]).toEqual([null, ['Sheet 1']])
+	})
+
+	/** The review's P6: New sheet made, then `mine` typed into its A1, so an undo would take away the tab being typed in. */
+	function typingInNewSheet(told: string[]): Session {
+		const session = sessionTelling(told, { A1: 'x' })
+		addTab(session)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Undo pressed while typing in a New sheet (P6): only the typing goes, the sheet stays, nothing told', () => {
+		const told: string[] = []
+		const session = typingInNewSheet(told)
+		const made = session.sheetId
+		session.undo()
+		expect([session.editing, tabs(session).length, session.sheetId === made, session.history.canUndo, told]).toEqual([null, 2, true, true, []])
+	})
+
+	test('Undo pressed twice while typing in a New sheet (P6): the second press undoes New sheet', () => {
+		const session = typingInNewSheet([])
+		session.undo()
+		session.undo()
+		expect([session.editing, tabs(session)]).toEqual([null, ['Sheet 1']])
+	})
+
+	/** `x` typed into A1 (a step to undo), then `mine` being typed into B2. */
+	function typingAfterAStep(told: string[]): Session {
+		const session = sessionTelling(told, { A1: 'was' })
+		session.startEdit({ text: 'x' })
+		session.commitEdit(null)
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Undo pressed while typing in another cell: only the typing goes, A1 keeps x, nothing told', () => {
+		const told: string[] = []
+		const session = typingAfterAStep(told)
+		session.undo()
+		expect([session.editing, inputAt(session, 'A1'), inputAt(session, 'B2'), told]).toEqual([null, 'x', undefined, []])
+	})
+
+	test('Undo pressed twice while typing in another cell: the second press undoes A1', () => {
+		const session = typingAfterAStep([])
+		session.undo()
+		session.undo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'B2')]).toEqual(['was', undefined])
+	})
+
+	test('Undo pressed while typing: what runs before an edit ends runs first, once (a maths field leaves its focus)', () => {
+		const session = typingAfterAStep([])
+		let ran = 0
+		session.beforeEditEnds(() => ran++)
+		session.undo()
+		expect([session.editing, ran]).toEqual([null, 1])
+	})
+
+	test('an undo held back for the others and made later, typing meanwhile: the edit follows, not ends', () => {
+		const told: string[] = []
+		const list = { A1: 'Name', B1: 'Qty', A2: 'pen', B2: '1', A3: 'ink', B3: '2', A4: 'cap', B4: '3' }
+		const session = sessionTelling(told, list)
+		session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+		let retry: (() => boolean) | null = null
+		// (As the view's: only a change of rows or columns waits, an undo of one too.)
+		session.gate = (before, next, again) => {
+			if (!lineOpBetween(before, next)) return true
+			retry = again
+			return false
+		}
+		session.undo()
+		// (The premise: held, pen's row not back yet.)
+		expect(inputAt(session, 'A2')).toBe('ink')
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		retry!()
+		expect([session.editing?.row, session.editing?.text]).toEqual([2, 'mine'])
+		session.commitEdit('enter')
+		expect([inputAt(session, 'A2'), inputAt(session, 'B3'), told]).toEqual(['pen', 'mine', []])
 	})
 })
 

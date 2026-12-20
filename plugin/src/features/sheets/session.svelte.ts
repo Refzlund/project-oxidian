@@ -19,7 +19,8 @@
 
 import type { LiveLink } from '../../shared/live-view'
 import type { App, PaneType, Scope } from 'obsidian'
-import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
+import { formatCell, formatRange, inRange, parseCell, rangeOf, type CellPosition, type CellRange } from './address'
+import { movedAddress } from './op-replay'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
 import { editQuote, isQuoteCell, storeQuote } from './quote-words'
 import { editCaret, keepingEmphasis } from './emphasis'
@@ -293,8 +294,24 @@ export class SheetSession {
 	historyVersion = $state(0)
 	/** Sync needs attention, or runs a big download: shown at the top. */
 	syncNotice: SyncNotice | null = $state.raw(null)
-	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
-	live: LiveLink | null = $state.raw(null)
+	#live: LiveLink | null = $state.raw(null)
+	/** The note's live link while sync has it bound (other people's places, and this one's), or null. Reactive. */
+	get live(): LiveLink | null {
+		return this.#live
+	}
+	/**
+	 * @description Binds the note's live link (`SheetView.liveAttach`; a new one when this person's level came or changed).
+	 * One that makes this person a reader only, while they type, ends the edit at once, told with what was typed: it
+	 * could never be written now.
+	 * → GOTCHA: left open, the edit's editors turned read only, Enter cleared it, `apply` refused, and the text was gone;
+	 *   only the "Read only" label at the top said anything.
+	 * @sideeffect may end the edit and tell the person
+	 */
+	set live(link: LiveLink | null) {
+		this.#live = link
+		// (An edit open under a reader's link was begun before it came: none starts while read only, `startEdit`.)
+		if (link?.readOnly) this.#endEdit('This spreadsheet became read only for you while you were typing')
+	}
 	/**
 	 * This person may only read the note (its live link says so, or it is in a newer format: `newerFormat`): every
 	 * change is refused where they all pass (`apply`, undo and redo), and no cell editor opens (`startEdit`), so
@@ -440,11 +457,15 @@ export class SheetSession {
 	 */
 	load(spreadsheet: Spreadsheet, fresh: boolean) {
 		const newer = isNewerFormat(spreadsheet)
-		if (newer && !this.newerFormat) this.host.notify('a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.')
+		// (Another note in this pane: what was being typed was the closed one's. Its pane commits an edit as it lets the
+		// note go, `SheetView.onUnloadFile`, but one begun after that, while the note was being saved, is told.)
+		if (fresh) this.#endEdit('The spreadsheet you were typing in was closed')
+		if (newer && !this.newerFormat) this.#tellNewerFormat()
 		this.newerFormat = newer
 		if (fresh) {
+			// (The note this pane let go is gone: this one takes input as usual, `noteClosing`.)
+			this.#closing = false
 			this.#clearHistory()
-			this.editing = null
 			this.copied = null
 			this.#setSpreadsheet(spreadsheet, true)
 			this.#restoreView()
@@ -457,24 +478,59 @@ export class SheetSession {
 		this.#followInto(before, spreadsheet)
 	}
 
+	/** Set by `noteClosing` until the next note loads: no more input is taken in. */
+	#closing = false
+
+	/**
+	 * @description The pane has taken the note's text for its last save, as it lets the note go (`SheetView` saving
+	 * with `clear`): from now until another note loads here (`load`, fresh), no edit starts, no change is made by this
+	 * person (`apply` asked here, undo and redo pressed), so nothing can be taken in that would never be saved.
+	 * Changes made later for the others' agreement (`apply` not asked here, an undo or redo held back) still go: they
+	 * finish what was agreed.
+	 * → GOTCHA: before, what was typed or changed after that text was taken reached the spreadsheet shown and was then
+	 *   thrown away by the next note's load, unsaid.
+	 * @sideeffect stops taking input until the next fresh `load`
+	 */
+	noteClosing() {
+		this.#closing = true
+	}
+
+	/**
+	 * @description The spreadsheet just read is in a format newer than this version knows, so it is read only from now
+	 * on: told once. Typing, the edit can never be written now, so it ends at once, the notice quoting what was typed
+	 * in place of the plain one.
+	 * → GOTCHA: left open, the edit took Enter and wrote nothing (`apply` refuses while read only), and the plain notice
+	 *   never said the text was lost.
+	 * @sideeffect may end the edit; tells the person
+	 */
+	#tellNewerFormat() {
+		const told = this.#endEdit('A newer version of Oxidian saved this spreadsheet while you were typing, so it opens read only here', " and your text wasn't saved")
+		if (!told) this.host.notify('a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.')
+	}
+
 	/**
 	 * @description The tab, the selection and the cell being typed in, followed from `before` into `spreadsheet` (just
 	 * shown), as a change from elsewhere moves them (see `load`); also for a change of this person's own made later,
 	 * once the others agreed it (`gate`), when they may have selected or begun typing meanwhile.
+	 * @param own - that own change's rows or columns (`lineOpBetween`), when it is one: the edit goes through it exactly
+	 * (`#editThroughOwn`), not by reading where its cell's content went
 	 * @sideeffect may end the edit, telling the person what was typed and not saved
 	 */
-	#followInto(before: Spreadsheet, spreadsheet: Spreadsheet) {
+	#followInto(before: Spreadsheet, spreadsheet: Spreadsheet, own?: LineOp) {
 		// Where cells went (`line-shift.ts`), worked out once per sheet: the edit's is usually the tab shown.
 		const editing = this.editing
 		const shown = this.sheetId
+		const filling = this.#fillingSelection()
 		const shifts = new Map<string, SheetShift>()
 		const shiftOn = (sheetId: string) => {
 			let shift = shifts.get(sheetId)
 			if (!shift) shifts.set(sheetId, (shift = cellShift(before, spreadsheet, sheetId)))
 			return shift
 		}
-		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's).
-		if (!spreadsheet.sheets.some((s) => s.sheet === shown)) {
+		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's). Typing, the
+		// selection goes back to the cell typed in, once the edit has followed the change (below).
+		const shownGone = !spreadsheet.sheets.some((s) => s.sheet === shown)
+		if (shownGone) {
 			this.sheetId = sortedSheets(spreadsheet)[0].sheet
 			this.selection = selectionAtA1()
 			if (editing) this.#selectionElsewhere = this.sheetId !== editing.sheetId
@@ -489,31 +545,124 @@ export class SheetSession {
 			this.selection = keepSelection(followed.selection, this.gridInfo(on))
 		}
 		if (!editing) return
-		if (!spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) {
-			this.editing = null
-			this.#notSaved(editing, 'The sheet you were typing in was deleted elsewhere')
-		} else this.editing = this.#editFollowing(editing, shiftOn(editing.sheetId))
+		this.#endEditOnTabGone(spreadsheet)
+		if (!this.editing) return
+		if (own) this.#editThroughOwn(own, before)
+		else this.#editFollowing(shiftOn(this.editing.sheetId))
+		if (!shownGone || !this.editing) return
+		// (The selection Ctrl+Enter was to fill follows the change on the edit's tab strictly, as the else branch's does.)
+		let followedFilling: Selection | null = null
+		if (filling) {
+			const followed = followedSelection(filling, shiftOn(this.editing.sheetId), true)
+			if (followed.collapsed) this.#selectionLost = true
+			followedFilling = keepSelection(followed.selection, this.gridInfo(this.editing.sheetId))
+		}
+		this.#selectionBackToEdit(followedFilling)
+	}
+
+	/**
+	 * @description Typing, the selection Ctrl+Enter would fill: the selection, unless it is said to be on another tab
+	 * than the edit's (`#selectionElsewhere`: a tab shown without picking). Null when not typing.
+	 */
+	#fillingSelection(): Selection | null {
+		return this.editing && !this.#selectionElsewhere ? this.selection : null
+	}
+
+	/**
+	 * @description Typing, the selection put back on what the edit was filling, after a change of tabs forced it away:
+	 * the tab shown deleted (here or elsewhere), or a tab this pane made shown (New sheet, Duplicate). The selection
+	 * Ctrl+Enter would have filled comes back when it holds the cell being typed in; otherwise the cell alone. Ctrl+Enter
+	 * then fills that, and Enter moves on from the cell.
+	 * → GOTCHA: left from the forced tab's A1, Ctrl+Enter filled the edit's tab at A1, over what was there, unsaid; and
+	 *   Enter wrote the right cell but moved to A2. Put back as the cell alone, it filled one cell of C5:C8, unsaid.
+	 * @param filling - the selection Ctrl+Enter would have filled before (`#fillingSelection`, followed through any
+	 * change), or null when there was none on the edit's tab
+	 * @sideeffect sets the selection, and takes back a selection said to be on another tab (`#selectionElsewhere`)
+	 */
+	#selectionBackToEdit(filling: Selection | null) {
+		const editing = this.editing
+		if (!editing) return
+		const cell = { row: editing.row, col: editing.col }
+		const holdsCell = !!filling && filling.ranges.some((range) => inRange(range, cell))
+		this.selection = filling && holdsCell ? filling : selectCell(cell, this.gridInfo(editing.sheetId))
+		this.#selectionElsewhere = false
+	}
+
+	/**
+	 * @description The edit through a change of rows or columns this pane made itself (`op`). The change is known
+	 * exactly, unlike one arriving (`#editFollowing`), so the edit moves with its cell, or ends, told, when `op`
+	 * deleted its row or column: "The row you were typing in was deleted" (or column).
+	 * → GOTCHA: the cell's own menu keeps the edit open (a right-press on its row's header moves the focus to the grid,
+	 *   which commits nothing), and the edit used to stay where it was: Delete row wrote the draft over the next
+	 *   record's cell, and Insert row above into the new empty row, both without a word.
+	 * @param op - the change, as `lineOpBetween` read it
+	 * @param sheets - the spreadsheet `op` was done on (only its tabs are read)
+	 * @sideeffect may move the edit, or end it and tell the person
+	 */
+	#editThroughOwn(op: LineOp, sheets: Spreadsheet) {
+		const editing = this.editing
+		if (!editing || op.sheet !== editing.sheetId) return
+		const moved = movedAddress(sheets, op.sheet, formatCell(editing), op)
+		const at = moved === null ? null : parseCell(moved)
+		if (!at) {
+			const axis = op.kind === 'rows' ? 'row' : op.axis
+			return this.#endEdit(`The ${axis === 'row' ? 'row' : 'column'} you were typing in was deleted`)
+		}
+		if (at.row === editing.row && at.col === editing.col) return
+		// (Moved: picking cells for a formula starts again from there, as after a change arriving.)
+		this.editing = { ...editing, row: at.row, col: at.col, point: null }
+	}
+
+	/**
+	 * @description Ends the edit without writing it: what `beforeEditEnds` asked runs first (a maths field with the
+	 * focus writes its text into the edit), then what was typed, if anything, is told.
+	 * @param what - why it ended, the notice's start
+	 * @param tail - what joins it to the text quoted (`#notSaved`)
+	 * @returns whether the person was told (not when nothing was open, or nothing typed)
+	 * @sideeffect ends the edit; may tell the person
+	 */
+	#endEdit(what: string, tail?: string): boolean {
+		this.#editEnding()
+		const ended = this.editing
+		if (!ended) return false
+		this.editing = null
+		return this.#notSaved(ended, what, tail)
+	}
+
+	/**
+	 * @description Ends the edit when `spreadsheet` no longer has the tab it is on, telling what was typed and not saved:
+	 * "The sheet you were typing in was deleted", never where. A change arriving can take that tab away, and so can
+	 * this pane's own Delete in the tab's menu: the menu keeps the edit open (`Tabs.svelte` keeps the focus in the
+	 * editor, and Obsidian's menu takes none).
+	 * → GOTCHA: left open there, the edit stayed on a tab gone: Enter threw (`setInput: no sheet`) and wrote nothing, the
+	 *   typed text lost with no notice; unchanged, it showed the tab gone. Ended only as a change arrived, it was told
+	 *   "deleted elsewhere" to the person who had deleted it.
+	 * @param spreadsheet - the spreadsheet just shown
+	 * @sideeffect may end the edit, and tell the person; runs what `beforeEditEnds` asked first, as every end does
+	 */
+	#endEditOnTabGone(spreadsheet: Spreadsheet) {
+		const editing = this.editing
+		if (!editing || spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) return
+		this.#endEdit('The sheet you were typing in was deleted')
 	}
 
 	/**
 	 * @description The cell being typed in, once another device's change has come in: on its own cell for
 	 * certain (`line-shift.ts`, rule v5: it stays, or follows a line found once before and once after), or the
-	 * edit ends. Never written onto a cell that may be another record's.
-	 * @param editing - the edit going on
-	 * @param shift - what the arrival did to the cells of its sheet (`cellShift`)
-	 * @returns the edit to go on with, or null to end it (what was typed, if anything, then shows in a notice)
-	 * @sideeffect may tell the person, through the host, what was typed and not saved
+	 * edit ends, as every edit ends unsaved (`#endEdit`: what `beforeEditEnds` asked runs first). Never written onto a
+	 * cell that may be another record's.
+	 * @param shift - what the arrival did to the cells of the edit's sheet (`cellShift`)
+	 * @sideeffect may move the edit, or end it and tell the person what was typed and not saved
 	 */
-	#editFollowing(editing: EditState, shift: SheetShift): EditState | null {
+	#editFollowing(shift: SheetShift) {
+		const editing = this.editing
+		if (!editing) return
 		const followed = shift.cell({ row: editing.row, col: editing.col })
-		if (!('at' in followed)) {
-			this.#notSaved(editing, `The sheet changed around the cell you were typing in (${formatCell(editing)})`)
-			return null
-		}
+		if (!('at' in followed)) return this.#endEdit(`The sheet changed around the cell you were typing in (${formatCell(editing)})`)
 		const { at } = followed
-		if (at.row === editing.row && at.col === editing.col) return editing
+		if (at.row === editing.row && at.col === editing.col) return
 		// (Moved: picking cells for a formula starts again from there.)
-		return { ...editing, ...at, point: null }
+		this.editing = { ...editing, ...at, point: null }
 	}
 
 	/**
@@ -528,10 +677,17 @@ export class SheetSession {
 	 */
 	#selectionElsewhere = false
 
-	/** An edit ended without being written: what was typed (if anything), shown, so it can be typed again. */
-	#notSaved(editing: EditState, what: string) {
+	/**
+	 * @description An edit ended without being written: what was typed (if anything), told in full, so it can be typed
+	 * again: "<what><tail>: <text>".
+	 * @param what - why it ended
+	 * @param tail - what joins `what` to the text: ", so your text wasn't saved" unless the sentence needs another
+	 * @returns whether the person was told: not when nothing was typed
+	 */
+	#notSaved(editing: EditState, what: string, tail = ", so your text wasn't saved"): boolean {
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
-		if (typed) this.host.notify(`${what}, so your text wasn't saved: ${editing.text}`)
+		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`)
+		return typed
 	}
 
 	/**
@@ -574,6 +730,8 @@ export class SheetSession {
 	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}, gated = true): boolean {
 		// (Every command's change passes here: refusing it here refuses them all, menus and keys alike.)
 		if (this.readOnly) return false
+		// (The note is being let go: nothing asked here now could be saved, `noteClosing`.)
+		if (gated && this.#closing) return false
 		const before = this.spreadsheet
 		const next = change(before)
 		if (next === before) {
@@ -600,12 +758,19 @@ export class SheetSession {
 		if (op) this.#arrived = arrivedThrough(this.#arrived, before, op)
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
-		if (later) this.#followInto(before, next)
+		if (later) this.#followInto(before, next, op)
 		else {
+			// (This command took away the tab being typed in, its menu keeping the edit open: the edit ends as it does.)
+			this.#endEditOnTabGone(next)
+			// (Or its rows or columns, from the cell's menu: the edit goes with its cell, or ends where it was deleted.)
+			if (op) this.#editThroughOwn(op, before)
 			if (after.sheetId) this.sheetId = after.sheetId
 			if (after.selection) this.selection = after.selection
 		}
-		if (!next.sheets.some((s) => s.sheet === this.sheetId)) this.sheetId = sortedSheets(next)[0].sheet
+		if (!next.sheets.some((s) => s.sheet === this.sheetId)) {
+			this.sheetId = sortedSheets(next)[0].sheet
+			this.#selectionBackToEdit(this.#fillingSelection())
+		}
 		this.onChange(next)
 		return true
 	}
@@ -617,11 +782,23 @@ export class SheetSession {
 	 */
 	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel?: boolean) => boolean) | null = null
 
+	/**
+	 * @description Undo, pressed (the toolbar's button; the keys while typing are the cell editor's own). While typing it
+	 * drops only the typing, as Escape does, and makes no step: the next press undoes. Nothing is told: the person asked
+	 * to undo, and the typing is the smallest thing to undo.
+	 * → GOTCHA: it used to end the edit and make the step at once, so a step that took the edit's tab or row away (a
+	 *   redo of Delete) went with what was typed, unsaid.
+	 */
 	undo() {
+		if (this.editing) return this.cancelEdit()
+		if (this.#closing) return
 		this.#travel(true)
 	}
 
+	/** @description Redo, pressed: while typing it drops only the typing, as `undo` does, and makes no step. */
 	redo() {
+		if (this.editing) return this.cancelEdit()
+		if (this.#closing) return
 		this.#travel(false)
 	}
 
@@ -683,9 +860,8 @@ export class SheetSession {
 			if (taken.length) this.host.notify(takenAwayNotice(back, named(taken)))
 			return false
 		}
-		// (Pressed now, it ends the edit, as it always did; gone later, what was typed meanwhile follows instead. Not when it
-		// isn't made: what is being typed stays.)
-		if (!held) this.editing = null
+		// (Pressed, there is no edit: `undo` and `redo` drop the typing instead of going. Gone later, what was typed
+		// meanwhile follows: `#followInto`.)
 		// (A redo keeps on the step it leaves what had arrived, whole, as it was before its op, for that step's undo, as a
 		// command does: `apply`, `Snapshot.arrivedOut`.)
 		// → GOTCHA: whole, those that arrived since the undo it redoes included. Left out, one typed elsewhere between that
@@ -890,6 +1066,17 @@ export class SheetSession {
 		──────────────────────────────
 	*/
 
+	/**
+	 * @description Shows a tab a command of this pane just made (New sheet, Duplicate), from its A1; while typing, the
+	 * selection stays on the cell being typed in instead (`#selectionBackToEdit`), the new tab shown as picking shows one.
+	 * @param sheetId - the tab made
+	 */
+	showMadeSheet(sheetId: string) {
+		this.sheetId = sheetId
+		if (this.editing) this.#selectionBackToEdit(this.#fillingSelection())
+		else this.select({ row: 0, col: 0 })
+	}
+
 	/** Shows another tab (its selection starts at A1). */
 	showSheet(sheetId: string) {
 		if (sheetId === this.sheetId) return
@@ -933,7 +1120,7 @@ export class SheetSession {
 	 * the note is read only: what was typed could never be saved.
 	 */
 	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; press?: PressPoint } = {}) {
-		if (this.readOnly) return
+		if (this.readOnly || this.#closing) return
 		const { row, col } = this.selection.active
 		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.) Its line breaks as
 		// `\n`, as the cell's editor holds them (a CSV from Windows brings `\r\n`: `cell-text-editor.ts`); the cell
@@ -1086,8 +1273,8 @@ export class SheetSession {
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
-		if (this.#selectionLost) return this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
-		if (this.#selectionElsewhere) return this.#notSaved(editing, 'The selected cells are on another tab than the cell you were typing in')
+		if (this.#selectionLost) return void this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
+		if (this.#selectionElsewhere) return void this.#notSaved(editing, 'The selected cells are on another tab than the cell you were typing in')
 		const ranges = this.selection.ranges
 		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
 		const quote = editing.quote !== undefined
