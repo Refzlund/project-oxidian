@@ -81,6 +81,7 @@ import type { CellData, Spreadsheet } from './model'
 import { placeMoves, withoutOwnLines, type CellMove, type Undo } from './op-rebase'
 import { followedCell, linesByRecord, movedAddress, movedCell, readsApart, replayOp, sameCell, sheetHash } from './op-replay'
 import { isRaceAnswer, isSheetOp, lineOpBetween, type LineOp, type RaceAnswer, type SheetOp } from './sheet-ops'
+import type { NoticeOptions } from './sheet-notice'
 import type { LiveArrival } from '../../shared/live-view'
 
 /** Own cell edits kept (the oldest go first). */
@@ -147,8 +148,18 @@ export interface Fix {
 	theirs: Spreadsheet
 	/** Own edits to put where their records went. */
 	moves: OwnMove[]
-	/** What to tell the person besides (a change undone, a sheet to check). */
+	/** What to tell the person besides (a change undone, a sheet to check): none of it loses text. */
 	notices: string[]
+}
+
+/**
+ * Something to tell the person of their own edits (`OwnChanges.place`, `OwnChanges.lostOwn`), and, where it says text
+ * they typed wasn't saved, that text apart (`copy`), whole and as typed, so the notice can offer it to copy
+ * (`sheetNotice`). Formatting lost has no text, and a notice of an edit put elsewhere loses none: neither has it.
+ */
+export interface OwnNotice extends NoticeOptions {
+	/** The sentence, without "Oxidian: ", which the notice adds. */
+	message: string
 }
 
 /**
@@ -352,12 +363,12 @@ export class OwnChanges {
 	 * Another device took `line` out, or wrote over it, as a value that lost to one written at the same moment
 	 * (`LostLine`): when this device typed that text lately on that sheet (`#typed`) and its cell (followed to where
 	 * it is now) no longer holds it in `text` (what this device has, what came with it taken in), what to tell the
-	 * person, once; else null. Of several such, the one in the cell the line names.
+	 * person, once, with that text to copy; else null. Of several such, the one in the cell the line names.
 	 * → GOTCHA: the line names the cell as the other device had it, which a structural change between the two may
 	 *   move (one that reached one of them and not yet the other): so the text decides, and the cell only between
 	 *   several. The same text typed lately in two cells, both since taken out, may name the wrong one of them.
 	 */
-	lostOwn(line: string, text: string): string | null {
+	lostOwn(line: string, text: string): OwnNotice | null {
 		const lost = parseSheet(line).cells[0]
 		if (!lost?.input) return null
 		const cells = readSheetNote(text).spreadsheet.cells
@@ -370,7 +381,7 @@ export class OwnChanges {
 		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
 		if (!which) return null
 		this.#typed.splice(this.#typed.indexOf(which), 1)
-		return `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`
+		return { message: `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`, copy: lost.input }
 	}
 
 	/** Text typed here lately, each where `op` (done on `sheets`) takes its cell: one it deletes is forgotten. */
@@ -498,14 +509,14 @@ export class OwnChanges {
 	 * Writes a fix's moves into what the view is about to show (`placeMoves`), and keeps the moved edits as own edits
 	 * at their new places, to go out with the next send.
 	 * @param next - what the view would show: `fix.theirs`, with its unsent changes merged in
-	 * @returns what to show, and what to tell the person
+	 * @returns what to show, and what to tell the person: with the text each edit that ended had typed, to copy
 	 */
-	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: string[] } {
+	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
 		const done = placeMoves(next, fix.theirs, fix.moves)
 		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
 		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value, left.get(move))
-		const notices = [...fix.notices]
+		const notices: OwnNotice[] = fix.notices.map((message) => ({ message }))
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
 		for (const move of fix.moves.filter((one) => lost.has(one))) {
@@ -513,24 +524,30 @@ export class OwnChanges {
 			// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
 			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
 			if (!tail) continue
-			if (move.to !== null) notices.push(`${move.to} was changed elsewhere at the same moment, so ${tail}`)
-			else if (move.cleared) notices.push(`${move.from} was cleared elsewhere at the same moment, so ${tail}`)
-			else if (move.undone) notices.push(`${move.from} was on a row or column your undone change added, so ${tail}`)
-			else if (move.unplaced) notices.push(unplacedNotice(move.from, typed))
-			else notices.push(`The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`)
+			let message: string
+			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
+			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
+			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
+			else if (move.unplaced) message = unplacedNotice(move.from, typed)
+			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
+			// (As typed, its emphasis's Markdown and all, though a sentence may quote it without: pasted into a cell, it is
+			// what the cell held. Formatting alone has no text to offer.)
+			notices.push(typed ? { message, copy: typed } : { message })
 		}
 		const placed = new Set<CellMove>(done.moved)
 		for (const move of fix.moves) {
 			if (!move.movedOff || !placed.has(move)) continue
 			const typed = move.value?.input
-			notices.push(movedOffNotice(move.movedOff, move.to!, typed))
+			// (Nothing to copy: it was put below, not lost.)
+			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed) })
 			// (Typed here, in the cell it is in now: `lostOwn` knows it there.)
 			if (typed) this.#typed.push({ sheet: move.sheet, at: move.to!, input: typed })
 		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 		const apart = fix.moves.filter((move) => placed.has(move) && move.apart && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
-		if (apart.length) notices.push(apartNotice(apart))
+		// (Nothing to copy: each formula is kept, as typed, in its cell.)
+		if (apart.length) notices.push({ message: apartNotice(apart) })
 		return { spreadsheet: done.spreadsheet, notices }
 	}
 

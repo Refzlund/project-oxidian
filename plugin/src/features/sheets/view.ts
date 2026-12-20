@@ -710,7 +710,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (this.#held || !this.#lostIn.length) return
 		for (const line of this.#lostIn.splice(0)) {
 			const told = this.#own.lostOwn(line, this.data)
-			if (told) new Notice(`Oxidian: ${told}`)
+			if (told) sheetNotice(told.message, { copy: told.copy })
 		}
 	}
 
@@ -1195,7 +1195,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (fix) {
 			const placed = this.#own.place(fix, next)
 			next = placed.spreadsheet
-			for (const message of placed.notices) new Notice(`Oxidian: ${message}`)
+			// (One saying typed text wasn't saved offers that text to copy, and stays until dismissed: `sheetNotice`.)
+			for (const { message, copy } of placed.notices) sheetNotice(message, { copy })
 			// What this device shows now differs from the note's text: it goes out as this device's change.
 			this.#dirty = true
 			this.#pending = true

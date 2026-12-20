@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
@@ -229,17 +230,58 @@ const notices: string[] = []
  */
 const noticesBy: { who: string | null; message: string }[] = []
 let acting: string | null = null
+/** happy-dom's, for the notices' elements alone, which `sheetNotice` adds a Copy button to: no globals are set. */
+const noticeWindow = new Window()
+
+/**
+ * Obsidian's Notice, as far as the view's use it: each one's sentence and who showed it (`notices`, `noticesBy`), and
+ * the elements a notice offering text to copy adds its Copy button to (`sheet-notice.ts`), kept in `noticesShown`.
+ */
+class NoticeStandIn {
+	/** The notice's element, where `sheetNotice` puts a Copy button. */
+	containerEl: HTMLElement
+	/** Its sentence's element. */
+	messageEl: HTMLElement
+	constructor(message: string) {
+		notices.push(message)
+		noticesBy.push({ who: acting, message })
+		const document = noticeWindow.document as unknown as Document
+		this.containerEl = document.createElement('div')
+		this.messageEl = document.createElement('div')
+		this.messageEl.textContent = message
+		this.containerEl.appendChild(this.messageEl)
+		noticesShown.push(this)
+	}
+}
+/** Every notice shown, in the order of `noticesBy`. */
+const noticesShown: NoticeStandIn[] = []
+
+/**
+ * @description What each notice shown since `from` offers to copy, its Copy button pressed: the text it writes to the
+ * clipboard, exactly (`sheet-notice.ts`), or undefined for a notice with no Copy button.
+ * @param from - where the notices begin (`noticesBy.length` before what told them)
+ * @returns each one's sentence, who showed it, and the text it offers
+ */
+async function offered(from: number): Promise<{ who: string | null; message: string; copy: string | undefined }[]> {
+	const told: Awaited<ReturnType<typeof offered>> = []
+	for (const [index, notice] of noticesShown.slice(from).entries()) {
+		const written: string[] = []
+		Object.defineProperty(noticeWindow.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void written.push(text) } })
+		const button = notice.containerEl.querySelector('button.oxidian-notice-copy') as HTMLButtonElement | null
+		button?.click()
+		await Bun.sleep(0)
+		// (A button that wrote nothing offers '', never the text.)
+		told.push({ ...noticesBy[from + index], copy: button ? written.join('') : undefined })
+	}
+	return told
+}
+
 mock.module('obsidian', () => ({
 	...obsidianStandIns,
 	TextFileView: TextFileViewStandIn,
 	Component: class {},
 	Scope: class {},
-	Notice: class {
-		constructor(message: string) {
-			notices.push(message)
-			noticesBy.push({ who: acting, message })
-		}
-	},
+	Notice: NoticeStandIn,
 	MarkdownRenderer: {},
 	Menu: class {},
 	Modal: class {},
@@ -2901,6 +2943,78 @@ describe('two people in one spreadsheet, live', () => {
 						}
 					})
 				}
+			})
+
+			/*
+				A notice of the view's saying text typed here wasn't saved offers that text on its Copy button, whole and as
+				typed (`OwnNotice.copy`, `sheetNotice`), through both ways the view tells of an own edit (`place`, `lostOwn`);
+				one that loses no text offers nothing.
+			*/
+			describe('what a notice says wasn’t saved, offered to copy whole', () => {
+				/** About 500 characters over two lines, as a long note typed into a cell. */
+				const long = `${'a long first line, '.repeat(13)}\n${'and a second one after the break, '.repeat(8)}`
+				/** Nobody present: Arthur undoes Remove duplicates, then inserts a row lower down, before Basia's edit reaches him. */
+				const undoneThenInserted = async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					return (session: SessionStandIn, start: Spreadsheet, _removed: Spreadsheet, removal: LineOp) => {
+						session.travel((s) => madeBy({ ...start }, s, inverseOp(removal)))
+						session.apply((s) => insertLines(s, 's1', 'row', 9, 1))
+					}
+				}
+
+				test('text typed into a duplicate Remove duplicates deletes: offered whole (about 500 characters, a line break in it)', async () => {
+					const toldBy = noticesBy.length
+					const both = await steppedPair(prices(), [2, 7], true)
+					both.a.session.apply(await byTag())
+					await settle()
+					both.deliver('a', true)
+					await settle()
+					both.b.session.type('B3', long)
+					await settle()
+					await drainTold(both)
+					// (The premise: long, and over a line break.)
+					expect([long.length > 490, long.includes('\n')]).toEqual([true, true])
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: The row or column of B3 was deleted elsewhere at the same moment, so your text wasn't saved: ${long}`, copy: long }])
+				})
+
+				test('text typed into the row an undone Remove duplicates takes, no row below it known: offered whole', async () => {
+					const { both, toldBy } = await typedThenStepped(await undoneThenInserted(), typing(['A4', long]))
+					await inOneFrame(both, toldBy)
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: A change to the rows made at the same moment took the place of what you typed in A4, so it wasn't saved: ${long}`, copy: long }])
+				})
+
+				test('typed bold there: offered as typed, its Markdown and all, though the sentence quotes it without', async () => {
+					const { both, toldBy } = await typedThenStepped(await undoneThenInserted())
+					await inOneFrame(both, toldBy)
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: "Oxidian: A change to the rows made at the same moment took the place of what you typed in A4, so it wasn't saved: d", copy: '**d**' }])
+				})
+
+				test('only bold set there: no text lost, none offered', async () => {
+					const { both, toldBy } = await typedThenStepped(await undoneThenInserted(), await marking('A4', 'bold'))
+					await inOneFrame(both, toldBy)
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: "Oxidian: A change to the rows made at the same moment took the place of the formatting you set on A4, so it wasn't kept.", copy: undefined }])
+				})
+
+				test('put in the first empty row below instead: nothing lost, nothing offered', async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { both, toldBy } = await typedThenStepped((session, start, _removed, removal) => session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))), typing(['A4', long]))
+					await inOneFrame(both, toldBy)
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A5: ${long}`, copy: undefined }])
+				})
+
+				test("one typed while another's value for the cell came in, written over hers: offered whole (`lostOwn`)", async () => {
+					const toldBy = noticesBy.length
+					const both = await steppedPair(records(true), [10, 5])
+					both.b.session.type('C2', long)
+					await settle()
+					both.a.session.type('C2', 'arthur')
+					both.deliver('b', true)
+					await settle()
+					await drainTold(both)
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, copy: long }])
+				})
 			})
 		})
 

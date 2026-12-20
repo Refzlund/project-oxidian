@@ -2,9 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { cellLine, serializeSheet, sheetBlock } from './format'
-import type { Spreadsheet } from './model'
+import type { CellData, Spreadsheet } from './model'
 import { movedCell, replayOp, sheetHash } from './op-replay'
-import { OwnChanges } from './own-changes'
+import { OwnChanges, type Fix } from './own-changes'
 import { isSheetOp, lineOpBetween, type SheetOp } from './sheet-ops'
 import { deleteLines, insertLines } from './structure'
 
@@ -169,7 +169,7 @@ describe('two structural changes to one sheet at the same moment', () => {
 		const fix = own.arrived([{ op: sort, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, typed, sorted))!
 		const placed = own.place(fix, fix.theirs)
 		expect(byAddress(placed.spreadsheet)).toEqual(byAddress(sorted))
-		expect(placed.notices).toContain("A3 was on a row or column your undone change added, so your text wasn't saved: new record")
+		expect(placed.notices).toContainEqual({ message: "A3 was on a row or column your undone change added, so your text wasn't saved: new record", copy: 'new record' })
 	})
 
 	test('a further change to the sheet in the batch that settled a race is not worked out, only told of (the documented limit)', () => {
@@ -236,7 +236,80 @@ describe('an own edit that ends', () => {
 		const deleted = deleteLines(start, 's1', 'row', 4, 1)
 		const theirs: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 4, count: -1, id: 'a', before: 'b' }
 		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false, author: 'arthur' }], noteOf(deleted, cellLine(styled.cells.at(-1)!)!))!
-		expect(own.place(fix, fix.theirs).notices).toEqual(["The row or column of B5 was deleted elsewhere at the same moment, so the formatting you set on B5 wasn't kept"])
+		expect(own.place(fix, fix.theirs).notices.map(({ message, copy }) => [message, copy])).toEqual([["The row or column of B5 was deleted elsewhere at the same moment, so the formatting you set on B5 wasn't kept", undefined]])
+	})
+})
+
+/*
+	A notice saying text typed here wasn't saved carries that text apart, whole and as typed (`OwnNotice.copy`), for the
+	notice to offer it to copy (`sheet-notice.ts`); one that loses no text carries none.
+*/
+describe('the text an own edit lost, carried apart to copy', () => {
+	/** About 500 characters over two lines, as a long note typed into a cell. */
+	const long = `${'a long first line, '.repeat(13)}\n${'and a second one after the break, '.repeat(8)}`
+	/** An own edit of B5 ending as `how` says, made in a tracker of names: placed, what the person is told. */
+	function ended(how: Partial<Fix['moves'][number]>, value: Partial<CellData>) {
+		const own = new OwnChanges()
+		const start = names()
+		own.reset(start)
+		// (Someone else's in B6, where the record went: an edit headed there is written over by nobody.)
+		const theirs = setInput(start, 's1', { row: 5, col: 1 }, "Carl's")
+		const move = { sheet: 's1', from: 'B5', line: null, to: null, value: { sheet: 's1', cell: 'B5', ...value }, expected: null, ...how }
+		return own.place({ theirs, moves: [move], notices: [] }, theirs).notices.map(({ message, copy }) => [message, copy])
+	}
+	/** Each way an own edit ends, and what the person is told of it before the text: the move as `place` gets it. */
+	const endings: [string, Partial<Fix['moves'][number]>, string][] = [
+		['its record went where someone else wrote', { to: 'B6' }, "B6 was changed elsewhere at the same moment, so your text wasn't saved"],
+		['someone cleared its line', { cleared: true }, "B5 was cleared elsewhere at the same moment, so your text wasn't saved"],
+		['on a row an undone change added', { undone: true }, "B5 was on a row or column your undone change added, so your text wasn't saved"],
+		['a change to the rows took its row, nowhere below', { unplaced: true }, "A change to the rows made at the same moment took the place of what you typed in B5, so it wasn't saved"],
+		['its row deleted', {}, "The row or column of B5 was deleted elsewhere at the same moment, so your text wasn't saved"]
+	]
+
+	for (const [how, move, said] of endings) {
+		test(`${how}: told, the text carried apart, whole (about 500 characters, a line break in it)`, () => {
+			// (The premise: long, and over a line break.)
+			expect([long.length > 490, long.includes('\n')]).toEqual([true, true])
+			expect(ended(move, { input: long })).toEqual([[`${said}: ${long}`, long]])
+		})
+
+		test(`${how}, only formatting set: no text to carry`, () => {
+			expect(ended(move, { style: { bold: true } }).map(([, copy]) => copy)).toEqual([undefined])
+		})
+	}
+
+	test('the text carried as typed, its emphasis and all, though the sentence quotes it without (pasted into a cell, it is that cell again)', () => {
+		expect(ended({ unplaced: true }, { input: '**d**' })).toEqual([["A change to the rows made at the same moment took the place of what you typed in B5, so it wasn't saved: d", '**d**']])
+	})
+
+	test('put below, or kept as typed to check, an edit loses nothing: neither carries text', () => {
+		const own = new OwnChanges()
+		const start = names()
+		own.reset(start)
+		const value = (input: string) => ({ sheet: 's1', cell: 'B5', input })
+		const moves = [
+			{ sheet: 's1', from: 'B5', line: null, to: 'B7', value: value(long), expected: null, movedOff: 'B5' },
+			{ sheet: 's1', from: 'C5', line: null, to: 'C6', value: { ...value('=B2*10'), cell: 'C5' }, expected: null, apart: true as const }
+		]
+		const told = own.place({ theirs: start, moves, notices: [] }, start).notices
+		// (Both told of, so both could have carried something.)
+		expect(told.map(({ message, copy }) => [message, copy])).toEqual([
+			[`A change to the rows made at the same moment left no place for what you typed in B5, so it was put in B7: ${long}`, undefined],
+			["The formula you typed at Sheet 1!C6 (=B2*10) can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells it reads. Check it.", undefined]
+		])
+	})
+
+	test('one another device passed over (`lostOwn`): told, the text carried apart, whole', () => {
+		const own = new OwnChanges()
+		const start = names()
+		own.reset(start)
+		const edited = setInput(start, 's1', { row: 4, col: 1 }, long)
+		own.changed(edited)
+		own.sent()
+		const line = cellLine(edited.cells.find((c) => c.cell === 'B5')!)!
+		// (What this device has once the other's value for B5 came in: Carl's, not ours.)
+		const told = own.lostOwn(line, noteOf(setInput(start, 's1', { row: 4, col: 1 }, "Carl's")))
+		expect(told && [told.message, told.copy]).toEqual([`B5 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, long])
 	})
 })
 

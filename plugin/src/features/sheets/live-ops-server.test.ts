@@ -77,7 +77,7 @@ class SheetLiveView implements LiveTextView {
 		if (fix) {
 			const placed = this.own.place(fix, next);
 			next = placed.spreadsheet;
-			this.notices.push(...placed.notices);
+			this.notices.push(...placed.notices.map((notice) => notice.message));
 			this.unsent = true;
 		}
 		this.model = next;
