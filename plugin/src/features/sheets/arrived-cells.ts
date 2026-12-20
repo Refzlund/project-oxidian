@@ -416,7 +416,11 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  * → KEY: the guard. Only where the step holds an input at that place, and the command makes the arrival's typed input
  *   of it (`movedCell`). A formula with no input there in the step was typed after the command, by anyone; its input
  *   is its own, and the step's (none) would erase it (review 1's 🟡1: Arthur's own formula, typed after his sort and
- *   restyled elsewhere).
+ *   restyled elsewhere). Her typing since the command is kept by it too: the command never made that input.
+ * → GOTCHA: the guard asks what the command left there, never when the input last arrived typed. Asked by its count
+ *   (`ArrivedCell.typedAt` after the command), as before, her own undo putting back the `#REF!` the command made read
+ *   as fresh typing: Arthur's undo of the deletion then left `=#REF!*10`, on every device, unsaid. And two checks over one
+ *   hazard left neither testable (coordinator, undo-fix Call 1 (a): keep the guard, drop `asMade`).
  * → NOTE: before 0.6.1 such a cell kept the `#REF!` through the undo, on every device, unsaid: a deletion's or a cut's,
  *   made bold or commented elsewhere since (the checked fuzz's comment mode, seeds 386 and 904).
  * @param arrived - by `cellKey` as shown now, each with what it holds now and the count it last arrived at
@@ -425,14 +429,13 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  * @param step - the step undone to
  * @param command - the command, as it was made from the step
  * @param since - the step's count: only what arrived after it
- * @param asMade - whether a cell's input went through the command as made (`SheetSession`'s `follows`, negated)
  * @returns each such cell's input, by its key in the step
  */
-export function stepInputsBack<T extends { cell: CellData | null; at: number }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, inverse: CellChange, step: Spreadsheet, command: CellChange, since: number, asMade: (entry: T) => boolean): Map<string, string> {
+export function stepInputsBack<T extends { cell: CellData | null; at: number }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, inverse: CellChange, step: Spreadsheet, command: CellChange, since: number): Map<string, string> {
 	const stepCells = byKey(step.cells)
 	const back = new Map<string, string>()
 	for (const [key, entry] of arrived) {
-		if (entry.at <= since || !entry.cell?.input || !asMade(entry)) continue
+		if (entry.at <= since || !entry.cell?.input) continue
 		const placed = entryThrough(key, entry, sheets, inverse)
 		if (!placed || placed === readsApart || !placed.input) continue
 		const own = stepCells.get(cellKey(placed))

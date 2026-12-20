@@ -873,6 +873,35 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 	/** The input a device shows at an address on Sheet 1. */
 	const inputAt = (made: Device, address: string) => made.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === address)?.input
 
+	test('a column deleted here, the #REF! formula typed over elsewhere and that typing undone there: the deletion undone gives the formula back, nobody told', () => {
+		// (Basia's undo puts back the input the deletion made, `=#REF!*10`: it arrives typed, but it is still what the command
+		// made of the step's own. Read by when it last arrived typed (`asMade`, dropped), the formula kept its #REF!.)
+		const start = sheet([
+			['tag', 'h1', 'h2'],
+			['r1', '7', '=B2*10']
+		])
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 1, 1))
+		const deleted = arthur.text
+		receive(basia, deleted, start)
+		basia.session.apply((s) => setInput(s, 's1', parseCell('B2')!, 'hers'))
+		const typed = basia.text
+		receive(arthur, typed, deleted)
+		basia.session.undo()
+		const undone = basia.text
+		receive(arthur, undone, typed)
+		// (The premise: her undo put the #REF! formula back.)
+		expect(shown(arthur).B2).toBe('=#REF!*10')
+		arthur.session.undo()
+		receive(basia, arthur.text, undone)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'C2')).toBe('=B2*10')
+			expect(valueAt(side, 'C2')).toBe(70)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
 	test('a column deleted here, a formula reading it made bold elsewhere since: the deletion undone gives the formula back, bold', () => {
 		// (Deleting column B makes C2's `=B2*10` `=#REF!*10` in B2: the undo's inverse, an insertion, can't give B2 back.)
 		const start = sheet([

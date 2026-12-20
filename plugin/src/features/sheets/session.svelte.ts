@@ -973,7 +973,7 @@ export class SheetSession {
 		// (An undo: a cell that arrived since only restyled or commented, its input still the one the command made of the
 		// step's own, gets the step's back where the inverse can't give it, a reference the command made #REF!: `stepInputsBack`.)
 		const command = stepped.op ?? stepped.move
-		const inputsBack = back && relocating && command ? stepInputsBack(this.#arrived, this.spreadsheet, relocating, stepped.spreadsheet, command, stepped.arrivals, (entry) => !follows(entry)) : new Map<string, string>()
+		const inputsBack = back && relocating && command ? stepInputsBack(this.#arrived, this.spreadsheet, relocating, stepped.spreadsheet, command, stepped.arrivals) : new Map<string, string>()
 		for (const [key, input] of inputsBack) {
 			const entry = arrived.get(key)
 			if (entry?.cell) arrived.set(key, { ...entry, cell: { ...entry.cell, input } })
