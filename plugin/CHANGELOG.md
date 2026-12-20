@@ -1,5 +1,11 @@
 # @oxidian/plugin
 
+## 0.6.3
+
+### Patch Changes
+
+- a0af36a: Phones and tablets: drawing, writing or dragging sideways on a drawing, a PDF, a sheet or the calendar's ink pad no longer slides the sidebar out. Only the stroke moves.
+
 ## 0.6.2
 
 ### Patch Changes
