@@ -60,15 +60,20 @@ that syncs with Oxidian, admins' devices install the update and sync brings it t
 `
 	);
 	await $`git add -A`.cwd(dir).quiet();
-	await $`git commit -m ${`Plugin ${version}`}`.cwd(dir).quiet();
+	// → GOTCHA: the Version workflow already writes manifest.json and versions.json on `next` when it raises the
+	//   version, so usually nothing here is new; `git commit` then fails ("nothing to commit"), which stopped the
+	//   0.6.1 release before the GitHub release was made. Commit and push only what changed.
+	const changed = (await $`git status --porcelain`.cwd(dir).text()).trim() !== '';
 	if (init) {
+		await $`git commit -m ${`Plugin ${version}`}`.cwd(dir).quiet();
 		await $`git branch -m main next`.cwd(dir).quiet();
 		await $`git remote add origin ${url}`.cwd(dir).quiet();
 		await $`git push -u origin next`.cwd(dir);
 		await $`gh repo edit ${PLUGIN_REPO} --default-branch next`;
-	} else {
+	} else if (changed) {
+		await $`git commit -m ${`Plugin ${version}`}`.cwd(dir).quiet();
 		await $`git push origin next`.cwd(dir);
-	}
+	} else console.log(`next already holds plugin ${version}'s manifest and versions: nothing to commit.`);
 	// Marked latest outright: devices update from `releases/latest`, and the same repository holds releases that
 	// aren't the plugin's (`ocr-assets-…`, marked not latest), which GitHub's own choice (by date and version) could
 	// otherwise prefer.
