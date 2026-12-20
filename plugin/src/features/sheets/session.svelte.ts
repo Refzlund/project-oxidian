@@ -413,13 +413,13 @@ export class SheetSession {
 	 */
 	load(spreadsheet: Spreadsheet, fresh: boolean) {
 		const newer = isNewerFormat(spreadsheet)
-		if (newer && !this.newerFormat) this.host.notify('a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.')
+		// (Another note in this pane: what was being typed was the closed one's. Its pane commits an edit as it lets the
+		// note go, `SheetView.onUnloadFile`, but one begun after that, while the note was being saved, is told.)
+		if (fresh) this.#endEdit('The spreadsheet you were typing in was closed')
+		if (newer && !this.newerFormat) this.#tellNewerFormat()
 		this.newerFormat = newer
 		if (fresh) {
 			this.#clearHistory()
-			// (Another note in this pane: what was being typed was the closed one's. Its pane commits an edit as it lets
-			// the note go, `SheetView.onUnloadFile`, but one begun after that, while the note was being saved, is told.)
-			this.#endEdit('The spreadsheet you were typing in was closed')
 			this.copied = null
 			this.#setSpreadsheet(spreadsheet, true)
 			this.#restoreView()
@@ -430,6 +430,19 @@ export class SheetSession {
 		this.#keepHistory(before, spreadsheet)
 		this.#setSpreadsheet(spreadsheet, false)
 		this.#followInto(before, spreadsheet)
+	}
+
+	/**
+	 * @description The spreadsheet just read is in a format newer than this version knows, so it is read only from now
+	 * on: told once. Typing, the edit can never be written now, so it ends at once, the notice quoting what was typed
+	 * in place of the plain one.
+	 * → GOTCHA: left open, the edit took Enter and wrote nothing (`apply` refuses while read only), and the plain notice
+	 *   never said the text was lost.
+	 * @sideeffect may end the edit; tells the person
+	 */
+	#tellNewerFormat() {
+		const told = this.#endEdit('A newer version of Oxidian saved this spreadsheet while you were typing, so it opens read only here', " and your text wasn't saved")
+		if (!told) this.host.notify('a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.')
 	}
 
 	/**
@@ -541,14 +554,16 @@ export class SheetSession {
 	 * @description Ends the edit without writing it: what `beforeEditEnds` asked runs first (a maths field with the
 	 * focus writes its text into the edit), then what was typed, if anything, is told.
 	 * @param what - why it ended, the notice's start
+	 * @param tail - what joins it to the text quoted (`#notSaved`)
+	 * @returns whether the person was told (not when nothing was open, or nothing typed)
 	 * @sideeffect ends the edit; may tell the person
 	 */
-	#endEdit(what: string) {
+	#endEdit(what: string, tail?: string): boolean {
 		this.#editEnding()
 		const ended = this.editing
-		if (!ended) return
+		if (!ended) return false
 		this.editing = null
-		this.#notSaved(ended, what)
+		return this.#notSaved(ended, what, tail)
 	}
 
 	/**
@@ -599,10 +614,17 @@ export class SheetSession {
 	 */
 	#selectionElsewhere = false
 
-	/** An edit ended without being written: what was typed (if anything), shown, so it can be typed again. */
-	#notSaved(editing: EditState, what: string) {
+	/**
+	 * @description An edit ended without being written: what was typed (if anything), told in full, so it can be typed
+	 * again: "<what><tail>: <text>".
+	 * @param what - why it ended
+	 * @param tail - what joins `what` to the text: ", so your text wasn't saved" unless the sentence needs another
+	 * @returns whether the person was told: not when nothing was typed
+	 */
+	#notSaved(editing: EditState, what: string, tail = ", so your text wasn't saved"): boolean {
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
-		if (typed) this.host.notify(`${what}, so your text wasn't saved: ${editing.text}`)
+		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`)
+		return typed
 	}
 
 	/**
@@ -1159,8 +1181,8 @@ export class SheetSession {
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
-		if (this.#selectionLost) return this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
-		if (this.#selectionElsewhere) return this.#notSaved(editing, 'The selected cells are on another tab than the cell you were typing in')
+		if (this.#selectionLost) return void this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
+		if (this.#selectionElsewhere) return void this.#notSaved(editing, 'The selected cells are on another tab than the cell you were typing in')
 		const ranges = this.selection.ranges
 		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
 		const quote = editing.quote !== undefined

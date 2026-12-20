@@ -552,6 +552,51 @@ describe('typing when the note itself goes: told, quoting all that was typed (th
 		unchanged.load(otherNote(), true)
 		expect([unchanged.editing, told]).toEqual([null, []])
 	})
+
+	/*
+		A newer version of Oxidian saved the note on another device while this one types: it opens read only here. The
+		edit ends at once, told with the text, in place of the plain notice, so Enter can't be what discards it.
+	*/
+	const newerSentence = (text: string) => `A newer version of Oxidian saved this spreadsheet while you were typing, so it opens read only here and your text wasn't saved: ${text}`
+	const plainNewer = 'a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.'
+	/** The spreadsheet as a newer version saves it, with `C3` changed there: what arrives from that device. */
+	const savedNewer = (session: Session) => parseSheet(serializeSheet({ ...session.spreadsheet, header: { type: 'oxidian-sheet', version: 2 }, cells: [...session.spreadsheet.cells, { sheet: 's1', cell: 'C3', input: 'theirs' }] }))
+
+	test('a newer format arriving while typing: the edit ends at once, told with the text in place of the plain notice', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(savedNewer(session), false)
+		expect([session.editing, session.readOnly, told]).toEqual([null, true, [newerSentence('mine')]])
+	})
+
+	test('a newer format arriving while typing, then Enter: nothing written, nothing more told', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(savedNewer(session), false)
+		session.commitEdit('enter')
+		expect([inputAt(session, 'B2'), told.length]).toEqual(['old', 1])
+	})
+
+	test('a newer format arriving while typing a long text over two lines: the notice quotes all of it', () => {
+		const told: string[] = []
+		const session = typingInB2(told, long)
+		session.load(savedNewer(session), false)
+		expect(told).toEqual([newerSentence(long)])
+	})
+
+	test('a newer format arriving with an edit opened and left as it was: it ends, and the plain notice is told', () => {
+		const told: string[] = []
+		const session = typingInB2(told, null)
+		session.load(savedNewer(session), false)
+		expect([session.editing, told]).toEqual([null, [plainNewer]])
+	})
+
+	test('a newer note loaded into the pane while typing in the old one: told it was closed, then the plain notice', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(parseSheet(serializeSheet({ ...otherNote(), header: { type: 'oxidian-sheet', version: 2 } })), true)
+		expect(told).toEqual(["The spreadsheet you were typing in was closed, so your text wasn't saved: mine", plainNewer])
+	})
 })
 
 describe('a spreadsheet in a newer format (the real session)', () => {
