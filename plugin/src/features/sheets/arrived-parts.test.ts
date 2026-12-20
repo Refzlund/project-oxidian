@@ -195,6 +195,26 @@ describe("Arthur's typing undone after Basia changed the cell only in part", () 
 		pair.agreeUntold()
 	})
 
+	test('she made it italic: the value before his comes back inside her italic', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes((s) => setEmphasis(s, 's1', range('B2'), 'italic', true))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('*old*')
+		pair.agreeUntold()
+	})
+
+	test('his own bold undone after she made it italic: bold and italic are one part, hers, so the cell is left as it is, told', () => {
+		// (Emphasis is written into the input as Markdown, one part with the typed text: `cellParts`.)
+		const pair = new Pair(plain)
+		pair.arthurDoes(bold('B2'))
+		pair.basiaDoes((s) => setEmphasis(s, 's1', range('B2'), 'italic', true))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('***old***')
+		expect(pair.basia.text).toBe(pair.arthur.text)
+		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
+	})
+
 	test('she made it bold: the value before his comes back inside her bold', () => {
 		const pair = new Pair(plain)
 		pair.arthurDoes(typeIn('B2', 'mine'))
