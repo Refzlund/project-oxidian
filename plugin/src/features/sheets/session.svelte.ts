@@ -469,7 +469,7 @@ export class SheetSession {
 		this.#endEditOnTabGone(spreadsheet)
 		if (!this.editing) return
 		if (own) this.#editThroughOwn(own, before)
-		else this.editing = this.#editFollowing(this.editing, shiftOn(this.editing.sheetId))
+		else this.#editFollowing(shiftOn(this.editing.sheetId))
 		if (shownGone) this.#selectionBackToEdit()
 	}
 
@@ -547,22 +547,20 @@ export class SheetSession {
 	/**
 	 * @description The cell being typed in, once another device's change has come in: on its own cell for
 	 * certain (`line-shift.ts`, rule v5: it stays, or follows a line found once before and once after), or the
-	 * edit ends. Never written onto a cell that may be another record's.
-	 * @param editing - the edit going on
-	 * @param shift - what the arrival did to the cells of its sheet (`cellShift`)
-	 * @returns the edit to go on with, or null to end it (what was typed, if anything, then shows in a notice)
-	 * @sideeffect may tell the person, through the host, what was typed and not saved
+	 * edit ends, as every edit ends unsaved (`#endEdit`: what `beforeEditEnds` asked runs first). Never written onto a
+	 * cell that may be another record's.
+	 * @param shift - what the arrival did to the cells of the edit's sheet (`cellShift`)
+	 * @sideeffect may move the edit, or end it and tell the person what was typed and not saved
 	 */
-	#editFollowing(editing: EditState, shift: SheetShift): EditState | null {
+	#editFollowing(shift: SheetShift) {
+		const editing = this.editing
+		if (!editing) return
 		const followed = shift.cell({ row: editing.row, col: editing.col })
-		if (!('at' in followed)) {
-			this.#notSaved(editing, `The sheet changed around the cell you were typing in (${formatCell(editing)})`)
-			return null
-		}
+		if (!('at' in followed)) return this.#endEdit(`The sheet changed around the cell you were typing in (${formatCell(editing)})`)
 		const { at } = followed
-		if (at.row === editing.row && at.col === editing.col) return editing
+		if (at.row === editing.row && at.col === editing.col) return
 		// (Moved: picking cells for a formula starts again from there.)
-		return { ...editing, ...at, point: null }
+		this.editing = { ...editing, ...at, point: null }
 	}
 
 	/**

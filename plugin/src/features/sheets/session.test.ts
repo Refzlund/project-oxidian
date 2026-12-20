@@ -774,6 +774,20 @@ describe('typing while the sheet changes elsewhere (the real session)', () => {
 		expect([written, told]).toEqual([[], [ended('D5')]])
 	})
 
+	test('ended by a change arriving: what runs before an edit ends runs first, and the notice quotes what it wrote', () => {
+		const told: string[] = []
+		const session = typingIn(expenses, 'D5', told)
+		let ran = 0
+		// (A stand-in for a maths field's text written into the edit as it ends: `FormulaInput.svelte`.)
+		session.beforeEditEnds(() => {
+			ran++
+			session.updateEdit('mine $x$', 'mine $x$'.length)
+		})
+		const rewrite = (s: Spreadsheet) => [4, 5, 6].reduce((sheet, row) => touching(`B${row}`, { input: `new${row}` })(sheet), s)
+		session.load(arriving(session, rewrite), false)
+		expect([session.editing, ran, told]).toEqual([null, 1, ["The sheet changed around the cell you were typing in (D5), so your text wasn't saved: mine $x$"]])
+	})
+
 	test('rows inserted or deleted above or below, its row unique: it follows (or stays)', () => {
 		const list = { A1: 'Name', A2: 'ann', A3: 'bob', A4: 'cat' }
 		expect(afterArrivals(list, 'B3', (s) => insertLines(s, 's1', 'row', 1, 1)).written).toEqual(['B4'])
@@ -1468,6 +1482,14 @@ describe('Undo or Redo pressed while typing (the real session)', () => {
 		session.undo()
 		session.undo()
 		expect([inputAt(session, 'A1'), inputAt(session, 'B2')]).toEqual(['was', undefined])
+	})
+
+	test('Undo pressed while typing: what runs before an edit ends runs first, once (a maths field leaves its focus)', () => {
+		const session = typingAfterAStep([])
+		let ran = 0
+		session.beforeEditEnds(() => ran++)
+		session.undo()
+		expect([session.editing, ran]).toEqual([null, 1])
 	})
 
 	test('an undo held back for the others and made later, typing meanwhile: the edit follows, not ends', () => {
