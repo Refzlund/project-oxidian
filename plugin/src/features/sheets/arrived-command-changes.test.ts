@@ -293,6 +293,25 @@ describe("a redo of a command after a cell it changes was changed elsewhere whil
 	})
 })
 
+describe("what the command's undo gave, kept for its redo, can't go stale as a record of what arrived could", () => {
+	// (`Snapshot.undoneTo` is only read, to name cells; nothing is written from it. Review 1-noop asked whether it goes
+	// stale as the records did (🔴1): his own typing of the very cell, undone and redone around her typing over it, then
+	// the command redone.)
+	test('his formula typed, a row inserted, both undone; she types over the cell; both redone: hers stays, each redo told once', () => {
+		const pair = new Pair(sheet([['tag', 'qty', 'f'], ['a', '7'], ['b', '5'], ['c', '2']]))
+		pair.act(pair.arthur, typeIn('C2', '=B3'))
+		pair.act(pair.arthur, (s) => insertLines(s, 's1', 'row', 2, 1))
+		expect(inputAt(pair.arthur, 'C2')).toBe('=B4')
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.basia, typeIn('C2', 'hers'))
+		pair.act(pair.arthur, 'redo')
+		pair.act(pair.arthur, 'redo')
+		expect([inputAt(pair.arthur, 'C2'), inputAt(pair.arthur, 'A4')]).toEqual(['hers', 'b'])
+		pair.told('Your redo left Sheet 1!C2 as it is: it was changed elsewhere after the change was undone.', redoTold('Sheet 1!C2'))
+	})
+})
+
 describe('nothing said where the command changed nothing there, or the cell comes out as it would', () => {
 	test('a cut moving the formula itself (unchanged by the cut), typed over where it landed: the undo takes hers back, nothing said', () => {
 		const pair = new Pair(cutFrom)

@@ -7,6 +7,7 @@ import { setEmphasis } from './emphasis'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
 import type { CellData, CellValue, Spreadsheet } from './model'
+import { moveCells } from './move'
 import type { SheetSession as Session } from './session.svelte'
 import { sortRange } from './sort'
 
@@ -526,6 +527,58 @@ describe('a cell he typed into, empty before, that she then made bold', () => {
 		pair.agreeUntold()
 		pair.redo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('**mine**')
+		pair.agreeUntold()
+	})
+})
+
+describe('his typing undone and redone around her change, then an older cut or sort he had undone redone: his typing stays', () => {
+	// (Every record of what arrived is noted as the step shows it after a part-by-part undo or redo. Noted only where the
+	// undo put a cell in, his redone typing kept the record of its undo, and the cut or sort redone, which takes records
+	// whole, wrote it back over his typing: review 1-noop, 🔴1.)
+
+	/**
+	 * @description Arthur types `mine` at `at`, makes `older` (a cut or a sort) and undoes it; Basia makes `hers`; he
+	 * undoes and redoes his typing, then redoes `older`.
+	 * @returns the two devices, as they meet after it all
+	 */
+	function redoneAround(start: string, at: string, older: Change, hers: Change): Pair {
+		const pair = new Pair(start)
+		pair.arthurDoes(typeIn(at, 'mine'))
+		pair.arthurDoes(older)
+		pair.undo()
+		pair.basiaDoes(hers)
+		pair.undo()
+		pair.redo()
+		pair.redo()
+		return pair
+	}
+
+	test('a cut of other cells redone after her bold: B2 stays his, inside her bold', () => {
+		const start = sheet([['tag'], ['', 'old'], [], [], ['', '', '', '', '', '', '', 'x']])
+		const pair = redoneAround(start, 'B2', (s) => moveCells(s, 's1', parseRange('H5')!, 's1', parseCell('H6')!), bold('B2'))
+		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'H6')]).toEqual(['**mine**', 'x'])
+		pair.agreeUntold()
+	})
+
+	test('a cut of B2 itself redone after her bold: his typing goes with it, inside her bold', () => {
+		const pair = redoneAround(plain, 'B2', (s) => moveCells(s, 's1', parseRange('B2')!, 's1', parseCell('F2')!), bold('B2'))
+		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'F2')]).toEqual(['', '**mine**'])
+		pair.agreeUntold()
+	})
+
+	test('a sort of other rows redone after her underline: D2 stays his, underlined', () => {
+		const start = sheet([
+			['tag', 'qty'],
+			['a', '7', '', 'old'],
+			['b', '5']
+		])
+		const byQty: Change = (s) => {
+			const valueOf = (row: number, col: number): CellValue => Number(s.cells.find((cell) => cell.cell === `${columnName(col)}${row + 1}`)?.input ?? 0)
+			return sortRange(s, 's1', parseRange('A2:B3')!, [{ col: 1, descending: false }], false, valueOf)
+		}
+		const pair = redoneAround(start, 'D2', byQty, styled('D2', { underline: true }))
+		expect([inputAt(pair.arthur, 'D2'), inputAt(pair.arthur, 'A2')]).toEqual(['mine', 'b'])
+		expect(cellAt(pair.arthur, 'D2')?.style).toEqual({ underline: true })
 		pair.agreeUntold()
 	})
 })

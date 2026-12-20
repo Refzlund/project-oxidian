@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, cellsChangedBetween, cellsSinceStep, changedParts, changesNotMade, changesNotMadeNotice, commentedAwayNotice, commentedAwayThrough, commentedCells, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, cellKey, cellsChangedBetween, cellsSinceStep, changedParts, changesNotMade, changesNotMadeNotice, commentedAwayNotice, commentedAwayThrough, commentedCells, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { cellsMoveBetween, inverseMove, type CellsMove } from './move'
@@ -1010,9 +1010,16 @@ export class SheetSession {
 			return false
 		}
 		if (relocating) this.#arrived = arrived
-		// (Put in part by part, each cell is noted as it is now: left as it arrived, a structural change's or a cut's undo
-		// further back took it through whole and brought back this person's own value just undone.)
-		else for (const [key, cell] of since) this.#arrived.set(key, { ...this.#arrived.get(key)!, cell })
+		// (Put in part by part, every cell noted is noted as the step now shows it, its counts kept: `cellSinceStep` reads only
+		// the parts changed since from it, and a structural change's or a cut's undo or redo takes it whole.)
+		// → GOTCHA: every one, not only those put in. Noting only those, his typing redone (a cell not in the redo's `since`)
+		//   kept the record of its undo, `**old**`; a cut he undid before her bold, redone, wrote it back over his redone
+		//   `**mine**`, on every device, unsaid (review 1-noop, 🔴1).
+		else {
+			const shown = new Map<string, CellData>()
+			for (const cell of target.spreadsheet.cells) if (!shown.has(cellKey(cell))) shown.set(cellKey(cell), cell)
+			for (const [key, entry] of this.#arrived) this.#arrived.set(key, { ...entry, cell: shown.get(key) ?? null })
+		}
 		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
 		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
 		const before = this.spreadsheet
