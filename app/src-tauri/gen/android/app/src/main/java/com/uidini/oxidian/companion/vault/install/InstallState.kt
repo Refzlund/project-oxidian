@@ -50,10 +50,12 @@ data class InstallState(
     val phase: InstallPhase = InstallPhase.IDLE,
     /** The picked folder (a persisted SAF tree address); null before one is picked. */
     val tree: String? = null,
-    /** The vault folder's name inside the picked folder (decided when picked; made in the folder step). */
+    /** The vault folder's name: inside the picked folder (decided when picked; made in the folder step), or in place its own. */
     val folder: String? = null,
-    /** The vault folder's document id once it is made. */
+    /** The vault folder's document id once it is made (in place: the picked folder's). */
     val folderId: String? = null,
+    /** The picked folder is the vault itself (it was empty when picked, FolderChoice.kt); false for a state stored before. */
+    val inPlace: Boolean = false,
     /** Where the vault folder is, in words (`Documents/Family`). */
     val location: String? = null,
     /** The vault folder's absolute path, or null when the picked folder isn't on the phone's own storage. */
@@ -97,6 +99,7 @@ data class InstallState(
         .putOpt("tree", tree)
         .putOpt("folder", folder)
         .putOpt("folderId", folderId)
+        .put("inPlace", inPlace)
         .putOpt("location", location)
         .putOpt("path", path)
         .putOpt("server", server)
@@ -138,6 +141,8 @@ data class InstallState(
             .put("phase", phase.word)
             .put("vaultName", folder ?: vaultName)
             .put("location", location ?: JSONObject.NULL)
+            .put("inPlace", inPlace)
+            .put("parent", parentWords(location, folder, inPlace) ?: JSONObject.NULL)
             .put("size", estimate ?: JSONObject.NULL)
             .put("metered", metered)
             .put("choices", org.json.JSONArray(confirmChoices(metered).map { it.word }))
@@ -179,6 +184,7 @@ data class InstallState(
                 tree = json.str("tree"),
                 folder = json.str("folder"),
                 folderId = json.str("folderId"),
+                inPlace = json.optBoolean("inPlace"),
                 location = json.str("location"),
                 path = json.str("path"),
                 server = json.str("server"),

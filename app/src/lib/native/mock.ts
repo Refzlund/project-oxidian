@@ -456,6 +456,9 @@ function idleInstall(): InstallState {
 		phase: 'idle',
 		vaultName: state.vault.pending?.vaultName ?? 'Family',
 		location: null,
+		inPlace: false,
+		parent: null,
+		nameWarning: null,
 		size: null,
 		metered: switches.has('metered'),
 		choices: switches.has('metered') ? ['wifi', 'mobile'] : ['wifi'],
@@ -690,7 +693,10 @@ const handlers: Handlers = {
 	// The browser has no folder picker to stand in for: Documents is "picked", and the size arrives a moment later.
 	installPickFolder: () => {
 		const name = state.vault.pending?.vaultName ?? 'Family'
-		mockInstall = { ...idleInstall(), phase: 'confirm', vaultName: name, location: `Documents/${name}`, guideSeen: mockInstall.guideSeen }
+		// `?mock=emptyfolder`: an empty folder was picked, which is the vault itself.
+		mockInstall = switches.has('emptyfolder')
+			? { ...idleInstall(), phase: 'confirm', vaultName: 'Vault', location: 'Documents/Vault', inPlace: true, guideSeen: mockInstall.guideSeen }
+			: { ...idleInstall(), phase: 'confirm', vaultName: name, location: `Documents/${name}`, parent: 'Documents', guideSeen: mockInstall.guideSeen }
 		setTimeout(() => {
 			if (mockInstall.phase !== 'confirm') return
 			mockInstall = { ...mockInstall, size: 340_000_000 }
@@ -703,6 +709,14 @@ const handlers: Handlers = {
 	installStart: ({ mobileData }) => {
 		mockInstall = { ...mockInstall, phase: 'running', network: mobileData ? 'mobile' : 'wifi', error: null, steps: { ...mockInstall.steps, folder: 'active' } }
 		runMockInstall()
+		return mockInstall
+	},
+	installName: ({ name }) => {
+		const trimmed = name.trim()
+		if (!trimmed) throw new Error('Type a name for the folder.')
+		if (/[<>:"/\\|?*]/.test(trimmed)) throw new Error('That name can’t be a folder on every phone and computer.')
+		if (trimmed.toLowerCase() === 'notes') throw new Error('“Notes” is already a folder with things in it here. Choose another name.')
+		mockInstall = { ...mockInstall, vaultName: trimmed, location: `${mockInstall.parent ?? 'Documents'}/${trimmed}` }
 		return mockInstall
 	},
 	installCancel: () => {

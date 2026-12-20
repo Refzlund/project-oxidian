@@ -7,10 +7,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import Button from '#lib/components/Button.svelte'
+	import Field from '#lib/components/Field.svelte'
 	import Row from '#lib/components/Row.svelte'
 	import TopBar from '#lib/components/TopBar.svelte'
 	import InstallChecklist from '#lib/vault/install/InstallChecklist.svelte'
-	import { confirmButtons, confirmSentence, guideSteps, leftNotes, phaseTitle, waitingLine } from '#lib/vault/install/install-text.ts'
+	import { confirmButtons, confirmSentence, guideSteps, leftNotes, phaseTitle, typedPath, waitingLine } from '#lib/vault/install/install-text.ts'
 	import { install } from '#lib/vault/install/install.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
 
@@ -28,6 +29,20 @@
 			guide = false
 			await app.reload(false)
 		}
+	}
+
+	/** The vault folder's name as typed; it follows the native name whenever that changes (a new pick, a rename). */
+	let name = $state('')
+	const named = $derived(s?.vaultName ?? '')
+	$effect(() => {
+		name = named
+	})
+
+	/** Install: the typed name first (if it changed), then "Confirm it's you" and the start. */
+	async function start(mobileData: boolean) {
+		// Always through `rename`: it waits for a rename still running, and an unchanged name returns at once.
+		if (s && !s.inPlace && !(await install.rename(name))) return
+		await install.install(mobileData)
 	}
 
 	/** "Try again" after a failure: checked again, on the network chosen before. */
@@ -50,14 +65,20 @@
 	{:else if !started}
 		<section>
 			<h2>Your vault goes in</h2>
-			<Row icon="folder" label={s.location ?? s.vaultName} trailing={change} />
+			<Row icon="folder" label={s.inPlace ? (s.location ?? s.vaultName) : s.parent ? typedPath(s.parent, name) : (s.location ?? s.vaultName)} trailing={change} />
+			{#if s.inPlace}
+				<p class="small">Your vault is the folder you chose, “{s.vaultName}”. To use another name, make a new empty folder in the folder picker. If you rename this folder outside the app, choose it again here.</p>
+				{#if s.nameWarning}<p class="small" role="note">{s.nameWarning}</p>{/if}
+			{:else}
+				<Field label="Folder name" bind:value={name} error={install.nameError} onchange={() => void install.rename(name)} autocomplete="off" disabled={install.busy} />
+			{/if}
 			<p>{confirmSentence(s.size, s.olderServer)}</p>
 			{#if install.block === 'no-lock'}
 				<p class="warn" role="alert">This phone has no screen lock. Set one first: installing your vault needs it, so only you can.</p>
 				<Button icon="settings" wide onclick={() => void install.setLock()} disabled={install.busy}>Set a screen lock</Button>
 			{:else}
 				{#each confirmButtons(s) as button (button.label)}
-					<Button variant={button.main ? 'filled' : 'outline'} wide onclick={() => void install.install(button.mobileData)} disabled={install.busy}>{button.label}</Button>
+					<Button variant={button.main ? 'filled' : 'outline'} wide onclick={() => void start(button.mobileData)} disabled={install.busy}>{button.label}</Button>
 				{/each}
 			{/if}
 		</section>

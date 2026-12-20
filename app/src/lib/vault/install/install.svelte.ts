@@ -29,6 +29,8 @@ class InstallScreen {
 	block = $state<IdentityBlock>(null)
 	/** An action is running (a button waits). */
 	busy = $state(false)
+	/** Why the typed folder name can't be used, in the native side's words; null when it can. */
+	nameError = $state<string | null>(null)
 
 	/**
 	 * @description Starts following the native state: the first answer, the `install` events, and a fresh answer
@@ -86,6 +88,7 @@ class InstallScreen {
 	pickFolder(): Promise<boolean> {
 		return this.act('picking the vault folder', async () => {
 			this.state = await call('installPickFolder', {})
+			this.nameError = null
 		})
 	}
 
@@ -102,6 +105,38 @@ class InstallScreen {
 			if (next !== 'go') return
 			this.state = await call('installStart', { mobileData })
 		})
+	}
+
+	/**
+	 * @description Names the vault folder (the confirm screen's field). A refusal (taken, not a name every system takes)
+	 * is shown under the field, not as the screen's error.
+	 * @returns whether the name was taken
+	 */
+	rename(name: string): Promise<boolean> {
+		// One at a time, in order: a rename on leaving the field and the one Install sends must not cross.
+		const next = this.naming.then(() => this.renameNow(name))
+		this.naming = next
+		return next
+	}
+
+	/** Renames still to finish, chained, so each waits for the one before. */
+	private naming: Promise<boolean> = Promise.resolve(true)
+
+	/** @description One rename, the screen's buttons waiting on it. */
+	private async renameNow(name: string): Promise<boolean> {
+		this.busy = true
+		this.nameError = null
+		try {
+			this.state = await call('installName', { name })
+			return true
+		} catch (e) {
+			// REPORT: said under the field, in the native side's words.
+			console.warn('[oxidian-companion] the vault folder name was refused', e)
+			this.nameError = failureText(e)
+			return false
+		} finally {
+			this.busy = false
+		}
 	}
 
 	/** @description "Cancel install": the job stops, and the screen goes back to the confirm step with the folder kept. */

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { confirmButtons, confirmSentence, guideSteps, leftNotes, megabytes, phaseTitle, STEP_LABELS, STEP_ORDER, waitingLine } from './install-text'
+import { confirmButtons, confirmSentence, guideSteps, leftNotes, megabytes, phaseTitle, STEP_LABELS, STEP_ORDER, typedPath, waitingLine } from './install-text'
 
 test('the confirm sentence is the owner’s, with the size once it is known', () => {
 	expect(confirmSentence(null, false)).toBe('This will install the latest version of Obsidian, the plugins in your vault, and sync your files')
@@ -51,4 +51,11 @@ test('the guide names the vault’s own folder', () => {
 	expect(steps[2]).toBe('Pick Documents/Family.')
 	expect(steps[0]).toContain('Use my existing vault')
 	expect(steps[3]).toContain('Trust author and enable plugins')
+})
+
+test('the vault folder’s path follows its name as it is typed', () => {
+	expect(typedPath('Documents', 'Family')).toBe('Documents/Family')
+	expect(typedPath('Documents', '  My vault ')).toBe('Documents/My vault')
+	expect(typedPath('Documents', '')).toBe('Documents')
+	expect(typedPath(null, 'Family')).toBe('Family')
 })

@@ -140,6 +140,15 @@ export interface InstallState {
 	vaultName: string
 	/** Where the vault folder is, in words (`Documents/Family`); null before a folder is picked. */
 	location: string | null
+	/**
+	 * The picked folder IS the vault (it was empty when picked), named by its own name; false when the vault is a folder
+	 * made inside the picked one, whose name the person may change (`installName`).
+	 */
+	inPlace: boolean
+	/** In place, when the folder's own name may not work on every computer: words for the screen (it is used anyway); null otherwise. */
+	nameWarning: string | null
+	/** Where the vault folder's parent is, in words (`Documents`), for showing the path as its name is typed; null in place or when unknown. */
+	parent: string | null
 	/** The download's size in bytes, once the vault's file list was read; null before (or from an older server). */
 	size: number | null
 	/** The phone's network now costs by the byte (not NET_CAPABILITY_NOT_METERED), or there is none. */
@@ -503,6 +512,12 @@ export interface NativeMethods {
 	installStart: { args: { mobileData: boolean }; result: InstallState }
 	/** "Cancel install": stops the install's job and goes back to the confirm step, the folder kept (installing again resumes). */
 	installCancel: { args: Record<string, never>; result: InstallState }
+	/**
+	 * Names the vault folder made inside the picked one, before the install starts. Rejects `bad-name` (not a name every
+	 * system takes), `name-taken` (a file, or a folder with something in it), `in-place` (the vault is the picked folder
+	 * and keeps its name) or `busy` (installing: the name is fixed), each with words for the screen.
+	 */
+	installName: { args: { name: string }; result: InstallState }
 	/** Opens Obsidian on Google Play, and watches for it being installed (the checklist's first line, or a notification). */
 	installGetObsidian: { args: Record<string, never>; result: null }
 	/** Opens Obsidian after the install: the first time Obsidian itself (after the guide), then the vault by its name. */

@@ -17,6 +17,7 @@ import com.uidini.oxidian.companion.core.serverOrigin
 import com.uidini.oxidian.companion.core.vaultFolderName
 import com.uidini.oxidian.companion.vault.DocumentTree
 import com.uidini.oxidian.companion.vault.Obsidian
+import com.uidini.oxidian.companion.vault.folderLocation
 import com.uidini.oxidian.companion.vault.freeFolderName
 import com.uidini.oxidian.companion.vault.primaryStoragePath
 import com.uidini.oxidian.companion.vault.vaultLocation
@@ -84,6 +85,7 @@ object InstallFlow {
     fun json(context: Context, state: InstallState = load()): JSONObject =
         state.toJson(Obsidian.installed(context), metered(context), Core.pairing()?.vaultName ?: "Vault", StepUpKey.support())
             .put("screenLock", IdentityCheck.hasLock(context))
+            .put("nameWarning", inPlaceNameWarning(state.folder, state.inPlace) ?: JSONObject.NULL)
 
     /**
      * @description Whether the phone's network now costs by the byte, or there is none: not NET_CAPABILITY_NOT_METERED
@@ -119,31 +121,129 @@ object InstallFlow {
         }
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val base = vaultFolderName(pairing.vaultName ?: "Vault")
-        val name = try {
-            val docs = DocumentTree(context.contentResolver, tree)
-            val here = docs.children(rootId).associateBy { it.name.lowercase() }
-            freeFolderName(base, { n -> here[n.lowercase()]?.let { !it.isFolder || docs.children(it.id).isNotEmpty() } ?: false })
+        val before = load()
+        val sameInstall = before.server == serverOrigin(pairing.server) && before.vault == pairing.vaultId
+        // The vault folder an earlier run of this install made or used: picking it (or its folder) again goes on with it.
+        val earlierId = before.folderId.takeIf { sameInstall && before.phase != InstallPhase.DONE }
+        val choice = try {
+            chooseFolder(DocumentTree(context.contentResolver, tree), tree, rootId, base, earlierId)
         } catch (e: SecurityException) {
             throw CompanionException("vault-write", "The app may not write into that folder. Pick another one, in Documents say.", e)
         } ?: throw CompanionException("no-room", "Every name like “$base” is taken in that folder. Pick another folder.")
-        val old = load().tree
+        // Going on with the earlier folder keeps what its run did; another folder starts afresh.
+        val goesOn = choice.folderId != null && choice.folderId == earlierId
         val state = update(context) {
             InstallState(
                 phase = InstallPhase.CONFIRM,
                 tree = tree.toString(),
-                folder = name,
-                location = vaultLocation(tree.authority, rootId, name),
-                path = primaryStoragePath(tree.authority, rootId)?.let { "$it/$name" },
+                folder = choice.name,
+                folderId = choice.folderId,
+                inPlace = choice.inPlace,
+                location = choice.location,
+                path = choice.path,
                 server = serverOrigin(pairing.server),
                 vault = pairing.vaultId,
                 // A code made for an earlier pick is still good for this one.
-                sealedCode = it.sealedCode.takeIf { _ -> it.server == serverOrigin(pairing.server) && it.vault == pairing.vaultId },
-                codeHash = it.codeHash.takeIf { _ -> it.server == serverOrigin(pairing.server) && it.vault == pairing.vaultId },
+                sealedCode = it.sealedCode.takeIf { _ -> sameInstall },
+                codeHash = it.codeHash.takeIf { _ -> sameInstall },
+                seedMade = it.seedMade.takeIf { _ -> goesOn },
+                folderDone = goesOn && it.folderDone,
                 guideSeen = it.guideSeen,
             )
         }
-        if (old != null && old != tree.toString()) releaseWrite(context, old)
+        if (before.tree != null && before.tree != tree.toString()) releaseWrite(context, before.tree)
         return json(context, state)
+    }
+
+    /** Where the vault goes in a picked folder: its name, its folder when it is there already, and where that is. */
+    private class FolderChosen(
+        val name: String,
+        /** The vault folder's id when it exists already (in place, or an earlier run's); null when it is made later. */
+        val folderId: String?,
+        val inPlace: Boolean,
+        val location: String,
+        val path: String?,
+    )
+
+    /**
+     * @description Decides where the vault goes in the picked folder (`placement`): the folder itself when it is empty
+     * (or is an earlier run's vault folder), else a vault-named folder in it (an earlier run's, or a free name).
+     * @returns null when every name like `base` is taken
+     */
+    private fun chooseFolder(docs: DocumentTree, tree: Uri, rootId: String, base: String, earlierId: String?): FolderChosen? {
+        val children = docs.children(rootId)
+        if (placement(rootId, children.size, earlierId, isVolumeRoot(rootId)) == Placement.IN_PLACE) {
+            val name = docs.displayName(rootId) ?: rootId.substringAfterLast('/').substringAfterLast(':')
+            return FolderChosen(name, rootId.takeIf { it == earlierId }, true, folderLocation(tree.authority, rootId, name), primaryStoragePath(tree.authority, rootId))
+        }
+        val earlier = children.firstOrNull { it.isFolder && it.id == earlierId }
+        val here = children.associateBy { it.name.lowercase() }
+        val name = earlier?.name ?: freeFolderName(base, { n ->
+            val existing = here[n.lowercase()]
+            nameSlot(existing, existing?.isFolder == true && docs.children(existing.id).isEmpty(), earlierId) == NameSlot.TAKEN
+        }) ?: return null
+        return FolderChosen(name, earlier?.id, false, vaultLocation(tree.authority, rootId, name), primaryStoragePath(tree.authority, rootId)?.let { "$it/$name" })
+    }
+
+    /**
+     * @description Names the vault folder inside the picked one (the confirm screen's field). An earlier run's folder
+     * is renamed with it. In place the name is the picked folder's own and can't change here (FolderChoice.kt's GOTCHA).
+     * @param typed - the name as typed
+     * @returns the contract's `InstallState`
+     * @throws CompanionException `busy` (installing: the name is fixed), `no-folder`, `in-place`, `bad-name` (not a
+     *   name every system takes), `name-taken` (a file, or a folder with something in it), `vault-write`
+     */
+    fun rename(context: Context, typed: String): JSONObject {
+        val state = load()
+        if (busy(state)) throw CompanionException("busy", "The folder’s name can’t change while your vault is being installed.")
+        val treeText = state.tree ?: throw CompanionException("no-folder", "Choose where to put the vault first.")
+        if (state.phase != InstallPhase.CONFIRM && state.phase != InstallPhase.FAILED) throw CompanionException("no-folder", "Choose where to put the vault first.")
+        if (state.inPlace) {
+            throw CompanionException("in-place", "The vault is the folder you chose, so it keeps that folder’s name. To use another name, make a new empty folder in the folder picker. If you rename this folder outside the app, choose it again here.")
+        }
+        val check = folderNameCheck(typed)
+        val name = check.name ?: throw CompanionException("bad-name", check.problem ?: "Type a name for the folder.")
+        if (name == state.folder) return json(context, state)
+        val tree = Uri.parse(treeText)
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        val docs = DocumentTree(context.contentResolver, tree)
+        var stored = name
+        val renamedId = try {
+            val existing = docs.children(rootId).firstOrNull { it.name.equals(name, ignoreCase = true) }
+            val slot = nameSlot(existing, existing?.isFolder == true && docs.children(existing.id).isEmpty(), state.folderId)
+            if (slot == NameSlot.TAKEN) {
+                throw CompanionException("name-taken", if (existing?.isFolder == true) "“$name” is already a folder with things in it here. Choose another name." else "There’s already a file called “$name” here. Choose another name.")
+            }
+            // An earlier run's folder (not one standing in the way: that was TAKEN or EMPTY above) takes the name too.
+            val own = state.folderId?.takeIf { slot != NameSlot.EMPTY_FOLDER && docs.stat(it)?.isFolder == true }
+            own?.let { id ->
+                val (newId, given) = docs.rename(id, name)
+                when {
+                    given == name -> Unit
+                    // Only capitals changed and the storage kept them as they were (it ignores case): that name it is.
+                    given.equals(name, ignoreCase = true) -> stored = given
+                    else -> {
+                        // The storage gave another name (it never overwrites): put the old one back and say so.
+                        docs.rename(newId, state.folder ?: name)
+                        throw CompanionException("name-taken", "The phone wouldn’t name the folder “$name”. Choose another name.")
+                    }
+                }
+                newId
+            }
+        } catch (e: SecurityException) {
+            throw CompanionException("vault-write", "The app may no longer write to the folder you chose. Choose it again.", e)
+        } catch (e: java.io.IOException) {
+            throw CompanionException("vault-write", "The phone wouldn’t rename the folder. Choose another name.", e)
+        }
+        val next = update(context) {
+            // Started, cancelled or picked again while the folder was renamed: this rename is not for that state.
+            if (busy(it) || it.folderId != state.folderId || it.tree != state.tree) {
+                throw CompanionException("busy", "The install changed while the folder was being renamed. Check its name and try again.")
+            }
+            // A rename keeps the earlier run's folder; an empty folder standing at the new name is used instead.
+            renamedState(it, stored, renamedId, vaultLocation(tree.authority, rootId, stored), primaryStoragePath(tree.authority, rootId)?.let { p -> "$p/$stored" })
+        }
+        return json(context, next)
     }
 
     /** @description Gives back the permission to write a folder the install no longer needs (reading it may still be the link's). */

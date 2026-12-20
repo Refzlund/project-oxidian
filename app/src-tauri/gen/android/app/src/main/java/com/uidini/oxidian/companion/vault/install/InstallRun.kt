@@ -12,6 +12,7 @@ import com.uidini.oxidian.companion.core.joinTarget
 import com.uidini.oxidian.companion.core.serverOrigin
 import com.uidini.oxidian.companion.vault.DocumentTree
 import com.uidini.oxidian.companion.vault.VaultInstaller
+import com.uidini.oxidian.companion.vault.folderLocation
 import com.uidini.oxidian.companion.vault.freeFolderName
 import com.uidini.oxidian.companion.vault.primaryStoragePath
 import com.uidini.oxidian.companion.vault.vaultLocation
@@ -250,14 +251,39 @@ object InstallRun {
      */
     private fun folder(docs: DocumentTree, tree: Uri, set: ((InstallState) -> InstallState) -> InstallState): String {
         val state = InstallFlow.load()
-        state.folderId?.let { id -> if (docs.stat(id)?.isFolder == true) return id }
+        val known = state.folderId?.takeIf { id -> docs.stat(id)?.isFolder == true }
         val rootId = DocumentsContract.getTreeDocumentId(tree)
-        val here = docs.children(rootId).associateBy { it.name.lowercase() }
+        // Only read when it matters: a folder inside the picked one.
+        val here = if (known == null && !state.inPlace) docs.children(rootId).associateBy { it.name.lowercase() } else emptyMap()
         val base = state.folder ?: "Vault"
-        val name = freeFolderName(base, { n -> here[n.lowercase()]?.let { !it.isFolder || docs.children(it.id).isNotEmpty() } ?: false })
-            ?: throw Stop("Every name like “$base” is taken in that folder. Choose another folder.")
-        // An empty folder of that name is used as it is (the person may have made it for the vault).
-        val id = here[name.lowercase()]?.id ?: docs.createFolder(rootId, name)
+        val name = if (known == null && !state.inPlace) {
+            freeFolderName(base, { n -> here[n.lowercase()]?.let { !it.isFolder || docs.children(it.id).isNotEmpty() } ?: false })
+                ?: throw Stop("Every name like “$base” is taken in that folder. Choose another folder.")
+        } else {
+            base
+        }
+        val id = when (folderStep(known != null, state.inPlace, here[name.lowercase()] != null)) {
+            FolderStep.REUSE -> return known!!
+            FolderStep.IN_PLACE -> {
+                // The picked folder is the vault (FolderChoice.kt): no folder is made, and its own name is the vault's.
+                if (docs.stat(rootId)?.isFolder != true) throw Stop("The app can’t find the folder you chose any more. Choose it again.")
+                val own = docs.displayName(rootId) ?: base
+                set {
+                    it.copy(
+                        folderId = rootId,
+                        folder = own,
+                        location = folderLocation(tree.authority, rootId, own),
+                        path = primaryStoragePath(tree.authority, rootId),
+                        folderDone = false,
+                        seedMade = null,
+                    )
+                }
+                return rootId
+            }
+            // An empty folder of that name is used as it is (the person may have made it for the vault).
+            FolderStep.USE_EMPTY -> here.getValue(name.lowercase()).id
+            FolderStep.MAKE -> docs.createFolder(rootId, name)
+        }
         val stored = docs.displayName(id) ?: name
         set {
             it.copy(

@@ -45,6 +45,16 @@ export function confirmSentence(size: number | null, olderServer: boolean): stri
 	return `This will install the latest version of Obsidian, the plugins in your vault, and sync your files${about}`
 }
 
+/**
+ * @description The vault folder's path as its name is typed (`Documents/Family`): the name alone when the parent isn't
+ * known, and the parent alone while the field is empty.
+ */
+export function typedPath(parent: string | null, name: string): string {
+	const trimmed = name.trim()
+	if (!parent) return trimmed
+	return trimmed ? `${parent}/${trimmed}` : parent
+}
+
 /** One button on the confirm screen. */
 export interface ConfirmButton {
 	/** Its words. */

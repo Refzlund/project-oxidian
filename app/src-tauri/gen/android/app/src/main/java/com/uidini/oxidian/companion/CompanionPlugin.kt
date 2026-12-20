@@ -301,6 +301,10 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun installCancel(invoke: Invoke) = run(invoke) { invoke.ok(InstallFlow.cancel(activity)) }
 
+    /** @description Names the vault folder (the confirm screen's field; `name`), before the install starts. */
+    @Command
+    fun installName(invoke: Invoke) = run(invoke) { invoke.ok(InstallFlow.rename(activity, invoke.text("name"))) }
+
     /**
      * @description Asks for the folder to put the vault in (the picker opens on Documents); resolves with the state
      * once one is picked (its size is then worked out in the background, as `install` events), or as it was when the
