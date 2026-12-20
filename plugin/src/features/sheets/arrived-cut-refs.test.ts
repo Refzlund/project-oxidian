@@ -8,6 +8,7 @@ import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
 import { moveCells } from './move'
+import { removeDuplicateRows } from './remove-duplicates'
 import type { SheetSession as Session } from './session.svelte'
 
 /*
@@ -177,6 +178,42 @@ describe('a formula typed elsewhere, through an undo or redo of a cut here', () 
 			expect(inputAt(side, 'F9')).toBeUndefined()
 			expect(inputAt(side, 'D2')).toBe('=B2*10')
 			expect(valueAt(side, 'D2')).toBe(70)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test('a formula typed after a Remove duplicates, cut elsewhere and made bold, still follows the rows through both undos', () => {
+		// (Basia's `=B2*10` is c's price reading a's qty, typed after the Remove duplicates took a's duplicate. When it was
+		// typed goes with the cell the cut moves: made bold there, it is still a formula the Remove duplicates never had.)
+		const start = sheet([
+			['tag', 'qty', 'note', 'price'],
+			['a', '7', '', ''],
+			['a', '5', '', ''],
+			['c', '2', 'n', '']
+		])
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => removeDuplicateRows(s, 's1', parseRange('A2:D4')!, { header: false, columns: [0] }, (row, col) => arthur.session.shown(row, col, 's1')).spreadsheet)
+		const removed = arthur.text
+		receive(basia, removed, start)
+		basia.session.apply(types('D3', '=B2*10'))
+		const typed = basia.text
+		receive(arthur, typed, removed)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('D3')!, 's1', parseCell('H3')!))
+		const cut = arthur.text
+		receive(basia, cut, typed)
+		basia.session.apply((s) => setEmphasis(s, 's1', [parseRange('H3')!], 'bold', true))
+		const bold = basia.text
+		receive(arthur, bold, cut)
+		arthur.session.undo()
+		const uncut = arthur.text
+		receive(basia, uncut, bold)
+		arthur.session.undo()
+		receive(basia, arthur.text, uncut)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'A4')).toBe('c')
+			expect(inputAt(side, 'D4')).toBe('**=B2*10**')
+			expect(valueAt(side, 'D4')).toBe(70)
 		}
 		expect(basia.text).toBe(arthur.text)
 	})
