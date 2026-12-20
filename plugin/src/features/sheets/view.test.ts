@@ -2902,6 +2902,35 @@ describe('two people in one spreadsheet, live', () => {
 							})
 						}
 					}
+
+					/*
+						The same, the formula rewritten in place by the change his undo undoes: Arthur deletes b's row, so D1's =B3*2
+						reads #REF!, and both have it. Then at the same moment he undoes the delete, which writes =B3*2 back
+						(`stepInputsBack`), and Basia makes D1 bold, no change of hers to the rows. Her bold was lost, on both
+						devices and without a word (measured at 0a79a561, review 2's T-A2 "no change of hers").
+					*/
+					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+						test(`D1 made #REF! by a delete, made bold by her as his undo of it reaches her (clients ${clients.join('/')}): her bold on the formula it brings back, 14 on both devices; nobody told`, async () => {
+							const { deleteLines } = await import('./structure')
+							const { inverseOp } = await import('./line-transform')
+							const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', C1: 'price', D1: '=B3*2', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' }), clients)
+							const from = both.a.session.spreadsheet
+							both.a.session.apply((s) => deleteLines(s, 's1', 'row', 2, 1))
+							await settle()
+							await drain(both)
+							// (The premise: the delete left D1 reading #REF!, on both devices.)
+							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('=#REF!*2')
+							const op = lineOpBetween(from, both.a.session.spreadsheet)!
+							const toldBy = noticesBy.length
+							both.a.session.travel((s) => madeBy({ ...from }, s, inverseOp(op)))
+							;(await marking('D1', 'bold'))(both.b.session)
+							await settle()
+							await drainTold(both)
+							expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: '**=B3*2**', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
+							expect([shown(both, 'D1'), await offered(toldBy)]).toEqual([[14, 14], []])
+						})
+					}
 				})
 			})
 
