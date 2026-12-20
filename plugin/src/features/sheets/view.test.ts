@@ -2501,12 +2501,13 @@ describe('two people in one spreadsheet, live', () => {
 			}
 
 			/**
-			 * @description Nobody present: Arthur removes duplicates by tag and Basia has it; she types `**d**` into the emptied
+			 * @description Nobody present: Arthur removes duplicates by tag and Basia has it; she makes `edit` in the emptied
 			 * row (A4), and before it reaches him Arthur takes `steps` through his session.
 			 * @param steps - Arthur's changes: given the spreadsheet before and after Remove duplicates, and its op
+			 * @param edit - Basia's edit in A4 (`**d**` typed, unless given)
 			 * @returns the two people, and where the notices so far end
 			 */
-			async function typedThenStepped(steps: (session: SessionStandIn, start: Spreadsheet, removed: Spreadsheet, removal: LineOp) => void) {
+			async function typedThenStepped(steps: (session: SessionStandIn, start: Spreadsheet, removed: Spreadsheet, removal: LineOp) => void, edit = typing(['A4', '**d**'])) {
 				const toldBy = noticesBy.length
 				const both = await steppedPair(prices(), [2, 7])
 				const start = both.a.session.spreadsheet
@@ -2514,7 +2515,7 @@ describe('two people in one spreadsheet, live', () => {
 				await settle()
 				await drain(both)
 				const removed = both.a.session.spreadsheet
-				both.b.session.type('A4', '**d**')
+				edit(both.b.session)
 				await settle()
 				steps(both.a.session, start, removed, lineOpBetween(start, removed)!)
 				await settle()
@@ -2566,6 +2567,18 @@ describe('two people in one spreadsheet, live', () => {
 				const { arthur, basia } = await inOneFrame(both, toldBy)
 				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3' })
 				expect([arthur, basia]).toEqual([[], ["Oxidian: A change to the rows made at the same moment took the place of what you typed in A4, so it wasn't saved: d"]])
+			})
+
+			test('only bold set there, another change to the sheet still to come in the same frame: the formatting is not kept, said truly', async () => {
+				const { inverseOp } = await import('./line-transform')
+				const { insertLines } = await import('./structure')
+				const { both, toldBy } = await typedThenStepped((session, start, _removed, removal) => {
+					session.travel((s) => madeBy({ ...start }, s, inverseOp(removal)))
+					session.apply((s) => insertLines(s, 's1', 'row', 9, 1))
+				}, await marking('A4', 'bold'))
+				const { arthur, basia } = await inOneFrame(both, toldBy)
+				for (const side of [both.a, both.b]) expect(side.session.spreadsheet.cells.some((c) => c.style?.bold)).toBe(false)
+				expect([arthur, basia]).toEqual([[], ["Oxidian: A change to the rows made at the same moment took the place of the formatting you set on A4, so it wasn't kept."]])
 			})
 
 			test('a sort (not an undo) racing her edit: =B4*C4 moves with its record and reads it, as before; =B2*10 follows a wherever the sort puts it', async () => {
