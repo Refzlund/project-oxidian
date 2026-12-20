@@ -189,17 +189,24 @@ export interface RowsReordered {
  *   cells, so the caller holds it aside instead. (Kept to whole shifts, every rewrite is undone exactly by the move's
  *   inverse, so an undo and a redo of it give the formula back as it was typed. A range that kept its cells as a set,
  *   in another order, is held too: INDEX, MATCH or LOOKUP over it would read another cell.)
+ * → KEY: a named range is the spreadsheet's, and nothing rewrites it as rows move (`reorderRows` leaves the names), so a
+ *   formula reading one can't follow the cells it read: one whose name covers any cell the move moved, by any number of
+ *   rows or off the grid, is returned as null too. A name over cells the move left still reads them.
  * @param formulaSheet - the name of the sheet the formula is on (for references without a sheet)
+ * @param names - the spreadsheet's named ranges, by their names in lower case, each where it points (`namedReference`)
  * @returns the formula rewritten; unchanged when it isn't one or nothing it reads moved; null when a reference has
  *   nowhere to follow to
  * @example followedFormula('=B2*10', 'Sheet 1', { sheet: 'Sheet 1', first: 1, cols: [0, 3], order: [3, 2, 1] }) // → '=B4*10'
  */
-export function followedFormula(input: string, formulaSheet: string, moved: RowsReordered): string | null {
+export function followedFormula(input: string, formulaSheet: string, moved: RowsReordered, names: ReadonlyMap<string, ReferenceText> = new Map()): string | null {
 	const tokens = formulaTokens(input)
 	if (!tokens) return input
 	const target = moved.sheet.toLowerCase()
 	let apart = false
 	const followed = rewrite(input, tokens, (token) => {
+		// (A name is never rewritten: it reads the same cells only where none of them moved.)
+		const named = token.kind === 'name' ? names.get(token.name.toLowerCase()) : undefined
+		if (named?.sheet?.toLowerCase() === target && rowsShift(named, moved) !== 0) apart = true
 		if (token.kind !== 'reference' || (token.ref.sheet ?? formulaSheet).toLowerCase() !== target) return null
 		const shift = rowsShift(token.ref, moved)
 		if (shift === null) apart = true
@@ -207,6 +214,20 @@ export function followedFormula(input: string, formulaSheet: string, moved: Rows
 		return formatReference(withAxis(token.ref, 'row', rowShifted(token.ref.start.row, shift), token.ref.end && rowShifted(token.ref.end.row, shift)))
 	})
 	return apart ? null : followed
+}
+
+/**
+ * @description Where a named range points, as a reference with its sheet named (`followedFormula`'s `names`), read as a
+ * formula reads it: a range written without a sheet is on the first sheet, as the workbook resolves it.
+ * @param range - the name's range text (`'Sheet 1'!B2:B4`)
+ * @param firstSheet - the name of the spreadsheet's first sheet, by order
+ * @returns null when the text isn't one reference (a name pointing nowhere, `#REF!`)
+ * @example namedReference('B2:B4', 'Sheet 1') // → B2:B4 on Sheet 1
+ */
+export function namedReference(range: string, firstSheet: string): ReferenceText | null {
+	const tokens = formulaTokens(`=${range}`)
+	const only = tokens?.length === 1 && tokens[0].kind === 'reference' ? tokens[0].ref : null
+	return only && { ...only, sheet: only.sheet ?? firstSheet }
 }
 
 /**

@@ -88,12 +88,14 @@ const valueAt = (made: Device, address: string) => {
 /**
  * @description A note's block holding `rows` on Sheet 1, format v1: each non-empty input a cell by its address.
  * @param rows - the inputs, row by row ('' for none)
+ * @param lines - more of the block's lines, after Sheet 1's (another sheet, a named range)
  * @returns the block
  */
-function sheet(rows: readonly (readonly string[])[]): string {
+function sheet(rows: readonly (readonly string[])[], lines: readonly string[] = []): string {
 	return [
 		'{"type":"oxidian-sheet","version":1}',
 		'{"sheet":"s1","name":"Sheet 1","order":0}',
+		...lines,
 		...rows.flatMap((row, r) => row.flatMap((input, c) => (input ? [JSON.stringify({ sheet: 's1', cell: `${columnName(c)}${r + 1}`, input })] : [])))
 	].join('\n')
 }
@@ -349,6 +351,67 @@ describe("a formula typed elsewhere whose cells an undo or redo here scatters: f
 				expect(valueAt(made, 'D3')).toBe(sorted)
 			}
 			expect([arthur.notices, basia.notices]).toEqual([[refused('undo', formula, 'Sheet 1!D3')], []])
+		})
+	}
+
+	// (A named range is the spreadsheet's, not the formula's: no sort or Remove duplicates, nor its undo, rewrites it, so
+	// a formula reading one can't follow the cells it read. Over rows the undo moves, scattered, reordered or all shifted
+	// by one number, it would read other cells, so the undo isn't made; over cells the undo leaves, it is.)
+	const threeRows = [
+		['tag', 'qty', 'note', 'price'],
+		['a', '7', '', ''],
+		['b', '5', '', ''],
+		['c', '2', 'n', '']
+	]
+	for (const [named, range, formula, sorted] of [
+		['qtys', "'Sheet 1'!B2:B4", '=INDEX(qtys,1)', 2],
+		// (A name without a sheet is on the first one, and a formula may write it in any case.)
+		['Qtys', 'B2:B4', '=INDEX(qtys,1)', 2]
+	] as const) {
+		test(`a sort undone: Basia's ${formula} in b's price, ${named} over every qty (${range}), keeps the undo from being made, said`, () => {
+			const start = sheet(threeRows, [JSON.stringify({ name: named, range })])
+			const { arthur, basia, before } = typedThenUndone(start, (made) => made.session.apply(byQty), 'D3', formula)
+			expect(before).toEqual([sorted, sorted])
+			for (const made of [arthur, basia]) {
+				expect([shown(made).A2, shown(made).D3, made.session.spreadsheet.names]).toEqual(['c', formula, [{ name: named, range }]])
+				expect(valueAt(made, 'D3')).toBe(sorted)
+			}
+			expect([arthur.notices, basia.notices]).toEqual([[refused('undo', formula, 'Sheet 1!D3')], []])
+		})
+	}
+
+	test("Remove duplicates undone: Basia's =COUNTA(crec) in c's price, crec over the row c moved up to, keeps the undo from being made, said", () => {
+		const start = sheet(
+			[
+				['tag', 'qty', 'note', 'price'],
+				['a', '7', '', ''],
+				['a', '5', '', ''],
+				['c', '2', 'n', '']
+			],
+			[JSON.stringify({ name: 'crec', range: "'Sheet 1'!A3:C3" })]
+		)
+		const { arthur, basia, before } = typedThenUndone(start, removesDuplicates, 'D3', '=COUNTA(crec)')
+		// (Made, crec read the restored duplicate's record, which has no note: 2.)
+		expect(before).toEqual([3, 3])
+		for (const made of [arthur, basia]) expect([shown(made).A3, shown(made).D3, valueAt(made, 'D3')]).toEqual(['c', '=COUNTA(crec)', 3])
+		expect([arthur.notices, basia.notices]).toEqual([[refused('undo', '=COUNTA(crec)', 'Sheet 1!D3')], []])
+	})
+
+	/** Sheet 1 second by order, after another sheet listed below it: a name without a sheet is on that one. */
+	const secondOfTwo = (text: string) => text.replace('{"sheet":"s1","name":"Sheet 1","order":0}', '{"sheet":"s1","name":"Sheet 1","order":1}')
+	for (const [named, range, formula, value, lines, arranged] of [
+		['heads', "'Sheet 1'!A1:D1", '=COUNTA(heads)', 4, [], (text: string) => text],
+		['there', "'Sheet 2'!B2:B4", '=COUNTA(there)', 0, ['{"sheet":"s2","name":"Sheet 2","order":1}'], (text: string) => text],
+		['notes', 'B2:B4', '=COUNTA(notes)', 0, ['{"sheet":"s0","name":"Notes","order":0}'], secondOfTwo]
+	] as const) {
+		test(`guard: a sort undone with Basia's ${formula} in b's price, ${named} over cells the undo leaves (${range}): made, the formula as typed`, () => {
+			const start = arranged(sheet(threeRows, [...lines, JSON.stringify({ name: named, range })]))
+			const { arthur, basia, before } = typedThenUndone(start, (made) => made.session.apply(byQty), 'D3', formula)
+			expect(before).toEqual([value, value])
+			for (const made of [arthur, basia]) {
+				expect([shown(made).A2, shown(made).D3, made.notices]).toEqual(['a', formula, []])
+				expect(valueAt(made, 'D3')).toBe(value)
+			}
 		})
 	}
 

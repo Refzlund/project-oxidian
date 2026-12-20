@@ -17,7 +17,8 @@
 	  duplicate a Remove duplicates had taken away once it was undone, on every device: 0.6.0 to 0.6.1, and v2).
 */
 
-import { followedFormula } from './engine/refs'
+import { followedFormula, namedReference } from './engine/refs'
+import type { ReferenceText } from './engine/reference-text'
 import { cellLine, lineKey, serializeSheet } from './format'
 import type { CellData, Spreadsheet } from './model'
 import type { LineOp } from './sheet-ops'
@@ -48,15 +49,17 @@ export const readsApart = 'reads apart'
  * made, and what it makes of it: placed as `movedCell` places it, its formula's references each following the cell it
  * reads. An insertion, deletion or move of lines already rewrites them so; a sort or Remove duplicates would shift them
  * as when copied (see the GOTCHA above), so its references are rewritten by the cells' moves instead (`followedFormula`).
- * @param sheets - the spreadsheet whose sheets (their ids and names) the change is done among; its cells don't matter
+ * @param sheets - the spreadsheet whose sheets (their ids and names) and named ranges the change is done among; its
+ *   cells don't matter
  * @returns the cell; null when `op` deletes it; `readsApart` when a reference has nowhere to follow to (a range whose
- *   rows `op` scatters or reorders, or a cell `op` deletes), which read where it stands would show another value
+ *   rows `op` scatters or reorders, a cell `op` deletes, or a named range over any cell `op` moves), which read where it
+ *   stands would show another value
  */
 export function followedCell(sheets: Spreadsheet, cell: CellData, op: LineOp): CellData | null | typeof readsApart {
 	const placed = movedCell(sheets, cell, op)
 	if (op.kind !== 'rows' || !placed || cell.input === undefined) return placed
 	const name = (sheet: string) => sheets.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
-	const input = followedFormula(cell.input, name(cell.sheet), { sheet: name(op.sheet), first: op.first, cols: op.cols, order: op.order })
+	const input = followedFormula(cell.input, name(cell.sheet), { sheet: name(op.sheet), first: op.first, cols: op.cols, order: op.order }, namedRanges(sheets))
 	if (input === null) return readsApart
 	return input === placed.input ? placed : { ...placed, input }
 }
@@ -97,4 +100,15 @@ export function sheetHash(spreadsheet: Spreadsheet): string {
 	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
 	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
 	return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+/** A spreadsheet's named ranges, by their names in lower case, each where it points (`followedFormula`'s `names`). */
+function namedRanges(spreadsheet: Spreadsheet): Map<string, ReferenceText> {
+	const first = [...spreadsheet.sheets].sort((a, b) => a.order - b.order)[0]?.name ?? ''
+	const named = new Map<string, ReferenceText>()
+	for (const { name, range } of spreadsheet.names) {
+		const ref = namedReference(range, first)
+		if (ref) named.set(name.toLowerCase(), ref)
+	}
+	return named
 }
