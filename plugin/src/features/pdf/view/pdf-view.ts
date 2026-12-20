@@ -7,6 +7,7 @@ import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
 import { registerScrollSurface } from '../../auto-scroll/surfaces'
+import { elementAt } from '../../drawings/geometry'
 import type { DrawingElement } from '../../drawings/model'
 import type { PaperArea } from '../../drawings/paper-split'
 import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
@@ -38,6 +39,7 @@ import { addExtensionItems, showDisplayMenu } from './display-menu'
 import { EditorBridge } from './editor-bridge'
 import { attachView, extensionTargets, giveEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
+import { canvasBox } from './handle-layer'
 import { pdfEditorOptions, pdfHiddenFeatures } from './editor-options'
 import { ClearedMarkers } from './cleared-markers'
 import { Highlighter } from './highlighter'
@@ -53,7 +55,10 @@ import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { controlsPlace } from './controls-place'
 import { SidebarBridge } from './sidebar-bridge'
-import { TextHover } from './text-hover'
+import { pointsAtText, TextHover, type TextHoverHost } from './text-hover'
+import { PenWatch } from './pen-watch'
+import { TouchInput } from './touch-input'
+import { TouchText } from './touch-text'
 import { loadMemory, onModeChosen, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
 import { PageLook } from './page-look'
 import { watch } from './watch.svelte'
@@ -120,6 +125,9 @@ const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'mermaid', 'table', 'im
 /** The pages' paper before a PDF has opened: none, and the same array each time (`DrawingHost.paperAreas`). */
 const noAreas: readonly PaperArea[] = []
 
+/** How near a shape a finger's tap selects it (screen pixels), as the editor picks one; a double-tap there doesn't zoom. */
+const tapShapeReach = 6
+
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
 
@@ -168,6 +176,12 @@ export class PdfEditor extends Component {
 	#host: DrawingHost
 	#highlighter: Highlighter
 	#textHover: TextHover
+	/** A finger's gestures that move the view: a fling, a pinch under the text tools, a double-tap (`touch-input.ts`). */
+	#touch: TouchInput
+	/** Text selected with a finger: a long-press, a text tool's drag, its handles (`touch-text.ts`). */
+	#touchText: TouchText
+	/** The pens on the view: palm rejection for both of the above (`pen-watch.ts`). */
+	#pens = new PenWatch(() => this.#session.options.palmRejection)
 	/** Notches of the wheel, gliding (`wheel-scroll.ts`). */
 	#glide: WheelGlide
 	/** The wheel the editor hands over (`DrawingHost.scrollWheel`, `reader-input.ts`). */
@@ -288,6 +302,9 @@ export class PdfEditor extends Component {
 				return opened()?.layer.paperAreas() ?? noAreas
 			},
 			scrollWheel: (e) => this.#wheel(e),
+			// A finger pans the pages with the pointer tool, as a phone's reader scrolls (design → Phones), and flings.
+			fingerPans: true,
+			panReleased: (e) => this.#touch.panReleased(e),
 			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)
 			drawn: (stroke) => drawnStroke(this.plugin.settings.data.pdf, this.#lines, opened(), stroke),
 			created: (el) => this.#bridge.created(opened(), el),
@@ -331,7 +348,10 @@ export class PdfEditor extends Component {
 			focus: () => (embed?.region ? this.#worldBox(embed.region.page, embed.region.rect) : null),
 			scrolling: embed ? undefined : () => this.#scrolling(),
 			opensAsReader: !embed,
-			jumped: () => this.#glide.stop()
+			jumped: () => {
+				this.#glide.stop()
+				this.#touch.fling.stop()
+			}
 		})
 		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav })
 		this.#bridge = new EditorBridge({
@@ -359,6 +379,10 @@ export class PdfEditor extends Component {
 		// (First in the row that holds the pages: the sidebar's column, or its drawer over them.)
 		this.#sidebarEl = embed ? null : this.contentEl.createDiv()
 		this.#editor = this.contentEl.createDiv({ cls: 'oxidian-pdf-editor' })
+		// A finger's drag on the pages is the view's (design → Phones): Obsidian's phone app would take a quick one as its
+		// own swipe, pulling down its command palette or a side drawer, unless it starts in an element marked so. (Its
+		// other way out, an inline `touch-action: none`, is never set here: the canvas's comes from the style sheet.)
+		this.#editor.dataset.ignoreSwipe = 'true'
 		this.#keys = new KeyCapture(this.#editor)
 		this.#glide = new WheelGlide(
 			() => this.#editor.ownerDocument.defaultView,
@@ -428,12 +452,41 @@ export class PdfEditor extends Component {
 			hides: (mark) => this.#hidden.hides(mark),
 			refused: () => this.#refused()
 		})
-		this.#textHover = new TextHover(this.#editor, {
+		const hover: TextHoverHost = {
 			opened,
 			session: this.#session,
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
 			elements: () => this.#shownElements()
+		}
+		this.#textHover = new TextHover(this.#editor, hover)
+		this.#touchText = new TouchText({
+			el: this.#editor,
+			session: this.#session,
+			opened,
+			camera: () => this.#session.camera,
+			pagesPlaced: () => this.#controls.paper,
+			worldAt: (x, y) => this.#nav.worldAt(x, y),
+			pageAt: (world) => this.#pageAt(world),
+			onText: (e) => pointsAtText(hover, e),
+			holdPopup: (on) => this.#highlighter.holdPopup(on),
+			readSelection: () => this.#highlighter.readSelection(),
+			pan: (dx, dy) => this.#nav.scrollBy(-dx, -dy),
+			pens: this.#pens
+		})
+		this.#touch = new TouchInput({
+			el: this.#editor,
+			session: this.#session,
+			camera: () => this.#nav.camera,
+			setCamera: (camera) => this.#nav.setCamera(camera),
+			carryBy: (dx, dy) => this.#nav.carryBy(dx, dy),
+			viewBox: () => canvasBox(this.#editor),
+			// (A link or a mark under it, or a shape, as the pages' clicks and the editor would take it.)
+			tapTaken: (e) => {
+				const world = this.#nav.worldAt(e.clientX, e.clientY)
+				return this.#pointer.over(e) || (!!world && !!elementAt(this.#shownElements(), world, tapShapeReach / this.#session.camera.zoom))
+			},
+			pens: this.#pens
 		})
 	}
 
@@ -512,6 +565,10 @@ export class PdfEditor extends Component {
 		// The middle button: a drag pans (over the text too), a click or a hold auto-scrolls the pages.
 		this.register(registerScrollSurface(this.#editor, pdfScrollSurface(this.#nav, () => !!this.#opened.current)))
 		this.register(() => this.#glide.stop())
+		// (Before the pages' clicks: the lift after a long-press, and the tap that stops a fling, are nobody's.)
+		this.#pens.listen(this, this.#editor)
+		this.#touchText.listen(this)
+		this.#touch.listen(this)
 		this.#pointer.listen(this)
 		this.#keys.listen(this)
 		this.#highlighter.listen(this, this.#keys, this.#pointer)
