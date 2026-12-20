@@ -534,10 +534,13 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  * → NOTE: never a cell the command only moved (a cut's own cell, a sorted value): it goes where the step has it. Nor one
  *   only restyled or commented elsewhere: its input comes out as the undo or redo would leave it (`stepInputsBack`), so
  *   no separate "changed elsewhere" check is asked, which could only agree.
- * → GOTCHA: that holds only while what the command makes of a cell is judged as the redo judges it. A redo reads it from
- *   its own step (`step`), which holds what arrived before the command's undo. Re-derived with `movedCell` it was a
- *   formula typed after a sort or Remove duplicates shifted as copied, where the redo follows its cells instead, so a
- *   cell only made bold since was named, though the redo made its change (review 1-noop delta, R1 🔴1).
+ * → GOTCHA: that holds only while what the command makes of a cell is judged as the doing judges it. A redo reads it
+ *   from its own step, which holds what arrived before the command's undo; an undo from what the command's last doing
+ *   made (`made`: the command, or its last redo). Re-derived with `movedCell` it was a formula typed after a sort or
+ *   Remove duplicates shifted as copied, where the redo follows its cells instead: so a redo named a cell only made bold
+ *   since, though it made its change (review 1-noop delta, R1 🔴1), and an undo after that redo named her formula the
+ *   redo had only moved, retyped since, as not given back (the checked fuzz, fr seeds 174 and 183 at 47089487;
+ *   coordinator: defect B).
  * → GOTCHA: a redo names only a cell whose content it leaves as it was. Her formula reading a column it deletes, or a
  *   cell it cuts, is rewritten by the redo (`#REF!`, or a reference that followed): the redo made its change to it, and
  *   "didn't make its change" was false (review 1-noop, R1; coordinator). An undo needs no such check: it says what it
@@ -546,19 +549,19 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  *   arrived at
  * @param sheets - the spreadsheet shown before the undo or redo
  * @param change - how the undo or redo moves cells: the command's inverse, or the command
- * @param command - the command, as it was made
  * @param before - what the command was made from: the step (an undo), or what the command's undo gave (a redo,
  *   `SheetSession`'s `Snapshot.undoneTo`)
  * @param back - an undo (else a redo)
  * @param target - the spreadsheet the undo or redo leaves
  * @param since - the step's count: only what arrived after it
- * @param step - the step the undo or redo goes to (`Snapshot.spreadsheet`): for a redo, what the command made, with
- *   what arrived before its undo
+ * @param made - what the command made: for an undo, the spreadsheet its last doing left (`SheetSession`'s
+ *   `Snapshot.madeTo`), by its keys then, which are those shown before the undo; for a redo, the step it goes to
+ *   (`Snapshot.spreadsheet`), what the command made with what arrived before its undo, by its keys after the redo
  * @returns their keys in `target`
  */
-export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, command: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number, step: Spreadsheet): string[] {
+export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number, made: Spreadsheet): string[] {
 	const beforeCells = byKey(before.cells)
-	const stepCells = back ? null : byKey(step.cells)
+	const madeCells = byKey(made.cells)
 	const shown = byKey(target.cells)
 	const now = byKey(sheets.cells)
 	const keys: string[] = []
@@ -571,10 +574,10 @@ export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | n
 		// (The cell as the command was made from it, and what the command makes of it: only a cell it changes.)
 		const was = beforeCells.get(back ? at : key)
 		if (!was?.input) continue
-		const made = stepCells ? (stepCells.get(at) ?? null) : movedCell(before, was, command)
-		if (typedOf(made?.input) === typedOf(was.input)) continue
+		const commanded = madeCells.get(back ? key : at)
+		if (typedOf(commanded?.input) === typedOf(was.input)) continue
 
-		const wanted = back ? was.input : made?.input
+		const wanted = back ? was.input : commanded?.input
 		const after = typedOf(shown.get(at)?.input)
 		if (after === typedOf(wanted)) continue
 		// (A redo names only a cell it left as it was. One it rewrote, a reference made `#REF!` or one that followed, had

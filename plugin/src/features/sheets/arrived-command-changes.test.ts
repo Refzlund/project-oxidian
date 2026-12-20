@@ -397,6 +397,54 @@ describe('a redo of a sort, her formula typed after the command and touched only
 	})
 })
 
+describe("an undo after the command's redo, her formula typed after the command and retyped since the redo: judged by what the redo made of it, nothing said", () => {
+	// (The redo took her formula through the command following the cells it reads, its text as it was. Its undo reads
+	// what the command made of a cell from what its last doing made (`Snapshot.madeTo`), never re-derived as copied,
+	// which shifted `=E1` as the sort moved it: a change neither the command nor its redo made, so her retyping after
+	// the redo had the cell named "didn't give back". The checked fuzz, fr seeds 174 (a sort) and 183 (Remove
+	// duplicates) at 47089487; coordinator: defect B, R1 🔴1's mirror.)
+	test("a sort (fr 174): her `=E1` typed into a's record after the sort, undone, redone, retyped: undone, hers goes back with a's record, nothing said", () => {
+		const pair = new Pair(records)
+		pair.act(pair.arthur, byQty)
+		pair.act(pair.basia, typeIn('D4', '=E1'))
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.arthur, 'redo')
+		expect([inputAt(pair.arthur, 'A4'), inputAt(pair.arthur, 'D4')]).toEqual(['a', '=E1'])
+		pair.act(pair.basia, typeIn('D4', 'hers'))
+		pair.act(pair.arthur, 'undo')
+		expect([inputAt(pair.arthur, 'A2'), inputAt(pair.arthur, 'D2')]).toEqual(['a', 'hers'])
+		pair.told()
+	})
+
+	test("Remove duplicates (fr 183): her `=C1&\"!\"` typed over c's qty after the command, undone, redone, retyped: undone, hers goes back with c's record, nothing said", () => {
+		// (Over c's qty, a value the command only moved: typed over c's formula, which the command rewrote as copied, the
+		// first undo would truly say it didn't give that back.)
+		const pair = new Pair(withDuplicate)
+		pair.act(pair.arthur, dedupe)
+		expect(inputAt(pair.arthur, 'A3')).toBe('c')
+		pair.act(pair.basia, typeIn('B3', '=C1&"!"'))
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.arthur, 'redo')
+		expect([inputAt(pair.arthur, 'A3'), inputAt(pair.arthur, 'B3')]).toEqual(['c', '=C1&"!"'])
+		pair.act(pair.basia, typeIn('B3', 'hers'))
+		pair.act(pair.arthur, 'undo')
+		expect([inputAt(pair.arthur, 'A4'), inputAt(pair.arthur, 'B4')]).toEqual(['c', 'hers'])
+		pair.told()
+	})
+
+	test("guard: a's formula there before the sort, rewritten as copied again by the redo, retyped since: the undo still says it didn't give it back", () => {
+		const pair = new Pair(records)
+		pair.act(pair.arthur, byQty)
+		pair.act(pair.arthur, 'undo')
+		pair.act(pair.arthur, 'redo')
+		expect(inputAt(pair.arthur, 'C4')).toBe('=B5')
+		pair.act(pair.basia, typeIn('C4', '=B2+1'))
+		pair.act(pair.arthur, 'undo')
+		expect(inputAt(pair.arthur, 'C2')).toBe('=B4+1')
+		pair.told(undoTold('Sheet 1!C2'))
+	})
+})
+
 describe('nothing said where the command changed nothing there, or the cell comes out as it would', () => {
 	test('a cut moving the formula itself (unchanged by the cut), typed over where it landed: the undo takes hers back, nothing said', () => {
 		const pair = new Pair(cutFrom)

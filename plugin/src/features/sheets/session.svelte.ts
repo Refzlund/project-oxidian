@@ -250,6 +250,16 @@ interface Snapshot {
 	 */
 	touched?: ReadonlyMap<string, CellData | null>
 	/**
+	 * On a step to undo a structural change or a cut: the spreadsheet the command made when it was made or last redone.
+	 * Its undo names a cell it couldn't give back, changed elsewhere since, only where the command changed that cell's
+	 * input then (`changesNotMade`). Set by the command and afresh by every redo of it, as `undoneTo` is by every undo.
+	 * → GOTCHA: not what `movedCell` re-derives. A redo follows the cells a formula typed after the command reads (a sort
+	 *   or Remove duplicates would shift it as copied: `followedCell`); judged as copied, her formula the redo had only
+	 *   moved, retyped since, was named by the undo as not given back (the checked fuzz, fr seeds 174 and 183 at
+	 *   47089487; coordinator: defect B, 🔴1's mirror).
+	 */
+	madeTo?: Spreadsheet
+	/**
 	 * On a step to redo a structural change or a cut: the spreadsheet its undo gave, the cells the command is made from
 	 * again. Its redo names a cell it couldn't make the command's change to, changed elsewhere since (`changesNotMade`).
 	 * Set afresh by every undo of the command; a step made here meanwhile clears what was left to redo, so it never
@@ -849,7 +859,7 @@ export class SheetSession {
 		const arrivedOut = relocating && this.#arrived.size ? new Map(this.#arrived) : undefined
 		// (The cells any other change touched: `Snapshot.touched`.)
 		const touched = relocating ? undefined : changedCells(before, next)
-		this.history.push({ ...this.#snapshot(), op, ...(move && { move }), ...(arrivedOut && { arrivedOut }), ...(touched && { touched }) })
+		this.history.push({ ...this.#snapshot(), op, ...(move && { move }), ...(arrivedOut && { arrivedOut }), ...(touched && { touched }), ...(relocating && { madeTo: next }) })
 		if (relocating) this.#arrived = arrivedThrough(this.#arrived, before, relocating)
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
@@ -1001,14 +1011,17 @@ export class SheetSession {
 		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
 		// (The cells it can't change as it would, changed elsewhere since: told, the rest made. One list for the step, so one
 		// notice: a cell step's, left wholly as they are (`leftAsTheyAre`); a structural change's or a cut's, not changed as
-		// the command would (`changesNotMade`), its redo reading what its undo gave, `Snapshot.undoneTo`.)
+		// the command would (`changesNotMade`), its redo reading what its undo gave, `Snapshot.undoneTo`, and its undo what
+		// its last doing made, `Snapshot.madeTo`.)
 		const from = back ? stepped.spreadsheet : stepped.undoneTo
+		const made = back ? stepped.madeTo : stepped.spreadsheet
 		const told = !relocating
 			? leftAsTheyAre(since, stepped.touched ?? new Set(), stepped.spreadsheet, this.spreadsheet)
-			: command && from
-				? changesNotMade(this.#arrived, this.spreadsheet, relocating, command, from, back, target.spreadsheet, stepped.arrivals, stepped.spreadsheet)
+			: from && made
+				? changesNotMade(this.#arrived, this.spreadsheet, relocating, from, back, target.spreadsheet, stepped.arrivals, made)
 				: []
 		if (back && relocating) current.undoneTo = target.spreadsheet
+		if (!back && relocating) current.madeTo = target.spreadsheet
 		// (The cells this undo or redo changes itself, as `apply` notes a change's, never those of the step it went to:
 		// `Snapshot.touched`.)
 		if (!relocating) current.touched = changedCells(this.spreadsheet, target.spreadsheet)
