@@ -57,14 +57,20 @@ async function call(phone: Pick<Phone, 'api' | 'info'>, rest: string, body?: unk
 /** The last step-up time each phone signed, so the next is always later. */
 const lastAt = new Map<string, number>();
 
+/** @description A step-up time for this phone later than any it signed before: now, or one more than the last. */
+function nextAt(phone: Phone): number {
+	const at = Math.max(Date.now(), (lastAt.get(phone.info.deviceId) ?? 0) + 1);
+	lastAt.set(phone.info.deviceId, at);
+	return at;
+}
+
 /**
  * The phone's invite, with a step-up it signs now for this kind (or `stepUp` as given).
  * → GOTCHA: the server accepts each phone's `at` once and only rising, and a fast machine makes two invites in one
  *   millisecond (it failed the release build that way), so `at` is the later of now and the last one plus 1.
  */
 async function invite(phone: Phone, body: Record<string, unknown>, stepUp?: { at: number; signature: string } | null) {
-	const at = Math.max(Date.now(), (lastAt.get(phone.info.deviceId) ?? 0) + 1);
-	if (stepUp === undefined) lastAt.set(phone.info.deviceId, at);
+	const at = nextAt(phone);
 	const step = stepUp === undefined ? { at, signature: await phone.sign(challenge(world.vault, phone.info.deviceId, String(body.kind), at)) } : stepUp;
 	return call(phone, 'invites', step ? { ...body, stepUp: step } : body);
 }
@@ -132,7 +138,7 @@ test("a phone's invite needs a fresh step-up, signed by its own key over this va
 	expect(made.body.code).toMatch(/^[A-Za-z0-9_-]{24}$/);
 
 	// The same signature sent twice: the second is refused, and so is a valid one older than the last accepted.
-	const once = await signed(phone, phone.info.deviceId, 'device', Date.now());
+	const once = await signed(phone, phone.info.deviceId, 'device', nextAt(phone));
 	expect((await invite(phone, kind, once)).status).toBe(200);
 	expect(await invite(phone, kind, once)).toEqual(forbidden);
 	expect(await invite(phone, kind, await signed(phone, phone.info.deviceId, 'device', once.at - 1))).toEqual(forbidden);
