@@ -139,22 +139,22 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
 
 /**
  * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) with an input typed after the
- * command of `op` was first made that `op`, a sort's or Remove duplicates' done now by an undo or redo, takes away: on a
- * row it deletes. The rows a Remove duplicates emptied, its undo deleting them to put the duplicates back; a duplicate's
- * row, its redo removing it again. Each by its key now, as it is shown.
- * → NOTE: only what was typed. A style, a number format or a comment alone on a cell there goes with its row, as it
+ * command of `op` was first made that `op`, done now by an undo or redo, takes away: on a line it deletes. The rows a
+ * Remove duplicates emptied, its undo deleting them to put the duplicates back, and a duplicate's row, its redo removing
+ * it again; the lines an insertion added, its undo deleting them, and those a deletion took, its redo deleting them
+ * again. Each by its key now, as it is shown.
+ * → NOTE: only what was typed. A style, a number format or a comment alone on a cell there goes with its line, as it
  *   always did; so does any of it the command itself took away (`follows` is false for that: its redo does again what
  *   the command did).
- * → NOTE: only a sort's or Remove duplicates' (a `rows` op). An undo or redo of an insertion or deletion of lines takes
- *   a value typed since in those lines away as it did before, kept to come back with the step's own undo
- *   (`arrived-follows-commands.test.ts`).
+ * → NOTE: an insertion's undo and a deletion's redo took such a value away too, on every device, with nobody told, until
+ *   the coordinator's ruling of 2026-12-20 (O-insert-delete-typed widened): measured for rows and columns, typed before
+ *   the step or arriving while the gate held it.
  * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
  * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
  * @param op - the change
  * @param follows - whether a cell's input arrived after the change's command was first made (`arrivedThrough`)
  */
 export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
-	if (op.kind !== 'rows') return new Map()
 	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.input && follows(entry) && entryThrough(key, entry, sheets, op, true) === null))
 }
 

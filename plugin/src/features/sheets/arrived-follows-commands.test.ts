@@ -217,10 +217,12 @@ describe("cells that arrived from elsewhere are taken through this person's own 
 		expect([shown(basia), basia.notices]).toEqual([settled, []])
 	})
 
-	// (A value that arrives between an undo and its redo: the redo deletes it with the column, and must note it on the step
-	// it leaves, as one that arrived before the undo is. Left out, the redo's undo showed it again from the step while it
-	// was no longer among what had arrived, and the undo of the older step wrote over it, on every device.)
-	test('a value typed elsewhere in a column whose deletion here was undone, the deletion then redone and undone, stays when an older step is undone', () => {
+	// (A value that arrives between an undo and its redo: the redo would delete it with the column. It deleted it, noted on
+	// the step it left for that step's undo; left out, the redo's undo showed it again from the step while it was no
+	// longer among what had arrived, and the undo of the older step wrote over it, on every device. Now the redo isn't
+	// made, said, nothing taken away (expected outcome changed by the coordinator's ruling of 2026-12-20,
+	// O-insert-delete-typed widened); the value still stays when an older step is undone.)
+	test('a value typed elsewhere in a column whose deletion here was undone: the deletion\'s redo isn\'t made, said, and the value stays when an older step is undone', () => {
 		const start = sheet({ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1' })
 		const [arthur, basia] = [device(start), device(start)]
 		arthur.session.apply((s) => setInput(s, 's1', parseRange('D1')!.start, 'older step'))
@@ -237,7 +239,7 @@ describe("cells that arrived from elsewhere are taken through this person's own 
 		receive(basia, arthur.text, typed)
 		console.log('between undo and redo | arthur:', grid(arthur, 2), arthur.notices, '| basia:', grid(basia, 2), basia.notices)
 		const kept = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'theirs' }
-		expect([shown(arthur), arthur.notices]).toEqual([kept, []])
+		expect([shown(arthur), arthur.notices]).toEqual([kept, ["your redo wasn't made: it would take away a value typed after the change was undone: theirs at Sheet 1!B2."]])
 		expect([shown(basia), basia.notices]).toEqual([kept, []])
 	})
 
@@ -327,7 +329,10 @@ describe("a formula that arrived from elsewhere reading a line this person's own
 describe('a structural undo or redo held for the others to agree, made later', () => {
 	// (The gate holds it (`SheetSession.gate`, the barrier) and makes it later, from what is there then: the same step,
 	// so it keeps and takes what had arrived as one made at once does (`Snapshot.arrivedOut`). The review's gate probes.)
-	test('a redo held while a value arrives in the column it deletes: the value stays when the redo is made, undone, and an older step is undone', () => {
+	// (Once agreed it would delete the value with the column: it isn't made, said, as one made at once isn't (expected
+	// outcome changed by the coordinator's ruling of 2026-12-20, O-insert-delete-typed widened); the value stays when an
+	// older step is undone.)
+	test('a redo held while a value arrives in the column it deletes: once agreed it isn\'t made, said, and the value stays when an older step is undone', () => {
 		const start = sheet({ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1' })
 		const [arthur, basia] = [device(start), device(start)]
 		arthur.session.apply((s) => setInput(s, 's1', parseRange('D1')!.start, 'older step'))
@@ -342,13 +347,13 @@ describe('a structural undo or redo held for the others to agree, made later', (
 		basia.session.apply((s) => setInput(s, 's1', parseRange('B2')!.start, 'theirs'))
 		const typed = basia.text
 		receive(arthur, typed, undone)
-		expect(retry()?.()).toBe(true)
+		expect(retry()?.()).toBe(false)
 		arthur.session.gate = null
 		arthur.session.undo()
 		arthur.session.undo()
 		receive(basia, arthur.text, typed)
 		const kept = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'theirs' }
-		expect([shown(arthur), arthur.notices]).toEqual([kept, []])
+		expect([shown(arthur), arthur.notices]).toEqual([kept, ["your redo wasn't made: it would take away a value typed after the change was undone: theirs at Sheet 1!B2."]])
 		expect([shown(basia), basia.notices]).toEqual([kept, []])
 	})
 

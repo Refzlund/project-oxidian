@@ -10,6 +10,7 @@ import type { CellValue, Spreadsheet } from './model'
 import { removeDuplicateRows } from './remove-duplicates'
 import type { SheetSession as Session } from './session.svelte'
 import { sortRange } from './sort'
+import { deleteLines, insertLines } from './structure'
 
 /*
 	──────────────────────────────
@@ -759,6 +760,83 @@ describe("a value typed elsewhere that an undo or redo of Remove duplicates here
 			expect(arthur.session.spreadsheet.cells.filter((cell) => cell.sheet === 's1' && cell.cell === 'A4').map((cell) => cell.input)).toEqual([undefined])
 			arthur.session.undo()
 			expect([shown(arthur).A3, shown(arthur).A4, arthur.notices]).toEqual(['a', 'c', []])
+		})
+	}
+})
+
+// (An undo of an insertion deletes the lines it added, and a redo of a deletion deletes its lines again: a value typed
+// elsewhere since into one of those lines was deleted with it on every device, and nobody was told (measured, row and
+// column, settled and held). Format v1 holds nothing aside, so the step isn't made, said, as the emptied row's is;
+// nothing changes. Only what was typed: with nothing typed there since, or only a look, the step is made as before.)
+describe("a value typed elsewhere in lines an undo of an insertion or a redo of a deletion here would take away: it isn't made, said", () => {
+	/** The notice of an undo or redo not made for one value it would take away, written out in full. */
+	const takesAway = (step: 'undo' | 'redo', value: string) =>
+		`your ${step} wasn't made: it would take away a value typed after the change was ${step === 'undo' ? 'made' : 'undone'}: ${value}.`
+	/** Labels tag, h1 and h2, and two records, r1 and r2. */
+	const lined = sheet([
+		['tag', 'h1', 'h2'],
+		['r1', '', ''],
+		['r2', '', '']
+	])
+
+	// (`elsewhere`: a cell the lines' coming and going leaves where it is, above the row or left of the column.)
+	for (const [lines, command, at, elsewhere] of [
+		['a row', (s: Spreadsheet) => insertLines(s, 's1', 'row', 2, 1), 'A3', 'E2'],
+		['a column', (s: Spreadsheet) => insertLines(s, 's1', 'col', 1, 1), 'B2', 'A9']
+	] as const) {
+		test(`guard: an undo of ${lines} inserted here, nothing typed in it since: made, nobody told`, () => {
+			const { arthur, basia } = typedThenUndone(lined, (made) => made.session.apply(command), elsewhere, 'elsewhere')
+			const back = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', A3: 'r2', [elsewhere]: 'elsewhere' }
+			for (const made of [arthur, basia]) expect([shown(made), made.notices]).toEqual([back, []])
+		})
+
+		for (const [how, touch] of inputKept)
+			test(`guard: an undo of ${lines} inserted here, a cell in it only ${how} elsewhere since: made, nobody told`, () => {
+				const [arthur, basia] = [device(lined), device(lined)]
+				arthur.session.apply(command)
+				const inserted = arthur.text
+				receive(basia, inserted, lined)
+				basia.session.apply((s) => touch(s, at))
+				receive(arthur, basia.text, inserted)
+				arthur.session.undo()
+				expect([shown(arthur), arthur.notices, arthur.session.history.canRedo]).toEqual([{ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', A3: 'r2' }, [], true])
+			})
+
+		test(`an undo of ${lines} inserted here, x typed in it elsewhere since: not made, said; nothing changes`, () => {
+			const { arthur, basia } = typedThenUndone(lined, (made) => made.session.apply(command), at, 'x')
+			expect([shown(arthur)[at], arthur.notices, arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual(['x', [takesAway('undo', `x at Sheet 1!${at}`)], true, false])
+			expect([shown(basia)[at], basia.notices]).toEqual(['x', []])
+		})
+	}
+
+	for (const [lines, command, at, elsewhere] of [
+		['a row', (s: Spreadsheet) => deleteLines(s, 's1', 'row', 2, 1), 'B3', 'E2'],
+		['a column', (s: Spreadsheet) => deleteLines(s, 's1', 'col', 1, 1), 'B2', 'A9']
+	] as const) {
+		test(`guard: a redo of ${lines} deleted here and undone, nothing typed in it since: made, nobody told`, () => {
+			const [arthur, basia] = [device(lined), device(lined)]
+			arthur.session.apply(command)
+			arthur.session.undo()
+			const undone = arthur.text
+			receive(basia, undone, lined)
+			basia.session.apply((s) => setInput(s, 's1', parseCell(elsewhere)!, 'elsewhere'))
+			receive(arthur, basia.text, undone)
+			arthur.session.redo()
+			expect([shown(arthur)[elsewhere], arthur.notices, arthur.session.history.canRedo]).toEqual(['elsewhere', [], false])
+		})
+
+		test(`a redo of ${lines} deleted here and undone, x typed in it elsewhere since: not made, said; nothing changes`, () => {
+			const [arthur, basia] = [device(lined), device(lined)]
+			arthur.session.apply(command)
+			arthur.session.undo()
+			const undone = arthur.text
+			receive(basia, undone, lined)
+			basia.session.apply((s) => setInput(s, 's1', parseCell(at)!, 'x'))
+			const typed = basia.text
+			receive(arthur, typed, undone)
+			const before = shown(arthur)
+			arthur.session.redo()
+			expect([shown(arthur), arthur.notices, arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual([before, [takesAway('redo', `x at Sheet 1!${at}`)], false, true])
 		})
 	}
 })
