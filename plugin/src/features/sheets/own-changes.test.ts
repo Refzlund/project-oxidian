@@ -311,6 +311,47 @@ describe('the text an own edit lost, carried apart to copy', () => {
 		const told = own.lostOwn(line, noteOf(setInput(start, 's1', { row: 4, col: 1 }, "Carl's")))
 		expect(told && [told.message, told.copy]).toEqual([`B5 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, long])
 	})
+
+	/**
+	 * @description This device edits D1 from `was` to `now`, sends it, and another device's value for D1 comes in
+	 * instead: `then`. What `lostOwn` tells of the line passed over.
+	 */
+	function passedOver(was: string, now: string, then: string) {
+		const own = new OwnChanges()
+		const start = setInput(names(), 's1', { row: 0, col: 3 }, was)
+		own.reset(start)
+		const edited = setInput(start, 's1', { row: 0, col: 3 }, now)
+		own.changed(edited)
+		own.sent()
+		const line = cellLine(edited.cells.find((c) => c.cell === 'D1')!)!
+		return own.lostOwn(line, noteOf(setInput(start, 's1', { row: 0, col: 3 }, then)))
+	}
+
+	test('a restyle passed over (`lostOwn`), its look on the text written instead: nothing of hers lost, nothing said', () => {
+		// (As an undo done again after losing a race writes back the formula it brought back, in her bold.)
+		expect(passedOver('=#REF!*2', '**=#REF!*2**', '**=B3*2**')).toBeNull()
+	})
+
+	test('a restyle passed over, its look not on the text written instead: told', () => {
+		expect(passedOver('=#REF!*2', '**=#REF!*2**', '=B3*2')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=#REF!*2**", copy: '**=#REF!*2**' })
+	})
+
+	test('text retyped alone passed over, the same text in another look written instead: nothing of it lost, nothing said', () => {
+		// (As a look and a text given one cell at the same moment are written together: `lookAndTextMerged`.)
+		expect(passedOver('=B3*2', '=B3*5', '**=B3*5**')).toBeNull()
+	})
+
+	test('text retyped and made bold passed over, the same text written in another look: told, its bold lost', () => {
+		expect(passedOver('=B3*2', '**=B3*5**', '=B3*5')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' })
+	})
+
+	test('text retyped alone passed over, other text written instead: told', () => {
+		expect(passedOver('=B3*2', '=B3*5', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: =B3*5", copy: '=B3*5' })
+	})
+
+	test('text typed, not a restyle, passed over, in the same look as the text written instead: told', () => {
+		expect(passedOver('=B3*2', '**=B3*5**', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' })
+	})
 })
 
 describe('structural changes, named', () => {
@@ -340,4 +381,34 @@ describe('structural changes, named', () => {
 		expect(movedCell(sheets, { sheet: 's1', cell: 'B5', input: '=A5*2' }, { kind: 'lines', sheet: 's1', axis: 'row', at: 2, count: 1 })).toEqual({ sheet: 's1', cell: 'B6', input: '=A6*2' })
 		expect(movedCell(sheets, { sheet: 's1', cell: 'B5', input: '=A5' }, { kind: 'lines', sheet: 's1', axis: 'row', at: 4, count: -1 })).toBeNull()
 	})
+})
+
+describe('an own edit put below a long table', () => {
+	test('the first empty row below 20,000 filled ones is found at once (a timing guard: searched row by row over every cell, it took 6.7 s at 5,000)', () => {
+		const rows = 20_000
+		// (The table runs on below the change's rows, from row 5: A to C filled in each.)
+		const below: CellData[] = Array.from({ length: rows }, (_, index) => ['A', 'B', 'C'].map((col) => ({ sheet: 's1', cell: `${col}${index + 5}`, input: `${col.toLowerCase()}${index}` }))).flat()
+		const withTable = (cells: Record<string, string>) => {
+			const top = spreadsheetWith(cells)
+			return { ...top, cells: [...top.cells, ...below] }
+		}
+		// (Her view after Remove duplicates: a/5 at row 2, c/3 at row 3, row 4 empty; she types d there.)
+		const start = withTable({ A1: 'tag', B1: 'qty', A2: 'a', B2: '5', A3: 'c', B3: '3' })
+		const own = new OwnChanges()
+		own.reset(start)
+		const typed = setInput(start, 's1', { row: 3, col: 0 }, 'd')
+		own.changed(typed)
+		own.sent()
+		// (His undo of it, as it arrives: c back down to row 4, and row 4, which held nothing at his device, discarded.)
+		const undo: SheetOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [1, 3, -1], id: 'a', before: 'b' }
+		const undone = withTable({ A1: 'tag', B1: 'qty', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3' })
+		const began = performance.now()
+		const fix = own.arrived([{ op: undo, unseen: 1, gap: false, author: 'arthur' }], noteOf(undone, cellLine(typed.cells.find((c) => c.cell === 'A4')!)!))!
+		const placed = own.place(fix, fix.theirs)
+		const took = performance.now() - began
+		// (Premise: it was put below the table, past every filled row, so the search walked all of them.)
+		expect(placed.spreadsheet.cells.filter((c) => c.input === 'd').map((c) => c.cell)).toEqual([`A${rows + 5}`])
+		// (Generous, for a loaded machine: about 0.9 s here whole, against 120 s searched row by row.)
+		expect(took).toBeLessThan(10_000)
+	}, 300_000)
 })
