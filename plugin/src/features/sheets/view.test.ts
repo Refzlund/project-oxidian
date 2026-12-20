@@ -2649,6 +2649,76 @@ describe('two people in one spreadsheet, live', () => {
 					for (const side of [both.a, both.b]) expect([cells(side).B6, byRecord(side).name5]).toEqual(['after', { B: 'after' }])
 					expect(noticesBy.slice(toldBy)).toEqual([])
 				})
+
+				/*
+					Nobody present, so his undo isn't agreed first: her edit goes out before it reaches her, and his undo didn't have
+					it. What her edit replaced, he had, and his undo took it as one that arrived after Remove duplicates, following
+					a's qty: her edit is looked for there as that (`authorsLine`), and an edit only restyling it follows the same way.
+					Looked for as copied, it was never found: lost, "changed elsewhere", the notice and its Copy offering
+					`**=B3*10**`, which reads the duplicate a. In a race (her row inserted too), so whichever wins: when hers does, his
+					undo, done again on his device, writes the formula it followed back in her look (`withRestored`).
+				*/
+				describe('nobody present: her edit out before his undo reaches her', () => {
+					/**
+					 * @description As `receivedThenUndone`, nobody present: at the same moment, neither having the other's, Arthur
+					 * undoes Remove duplicates and Basia makes `edit`, first inserting a row at `at` when `winner` is given (whose
+					 * change wins the race, by the ids), else making no change to the rows; then everything is delivered.
+					 * @returns the two people, and the notices since
+					 */
+					async function receivedThenRaced(edit: (session: SessionStandIn) => void, winner: 'arthur' | 'basia' | null, at = 9) {
+						const { inverseOp } = await import('./line-transform')
+						const { insertLines } = await import('./structure')
+						const both = await steppedPair(prices(), [2, 7])
+						let made: { from: Spreadsheet; to: Spreadsheet } | null = null
+						const removing = await byTag()
+						both.a.session.apply((s) => {
+							const to = removing(s)
+							made = { from: s, to }
+							return to
+						})
+						await settle()
+						await drain(both)
+						both.b.session.type('C3', '=B2*10')
+						await settle()
+						await drain(both)
+						const { from, to } = made as unknown as { from: Spreadsheet; to: Spreadsheet }
+						const op = lineOpBetween(from, to)!
+						const toldBy = noticesBy.length
+						const [arthurId, basiaId] = winner === 'arthur' ? [0.1, 0.9] : [0.9, 0.1]
+						seeded(arthurId, () => both.a.session.travel((s) => madeBy(setInput({ ...from }, 's1', parseCell('C4')!, '=B2*10'), s, inverseOp(op))))
+						if (winner) seeded(basiaId, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', at, 1)))
+						edit(both.b.session)
+						await settle()
+						await drainTold(both)
+						// (Premise: raced as asked, the loser's change done again; or, with no change of hers, nothing done again.)
+						const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+						expect(redone.map((entry) => entry.op.kind)).toEqual(winner ? [winner === 'arthur' ? 'lines' : 'rows'] : [])
+						expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+						return { both, toldBy }
+					}
+
+					for (const winner of [null, 'arthur', 'basia'] as const) {
+						const how = winner ? `her row lower down racing it, ${winner} winning` : 'no change of hers to the rows'
+						test(`${how}: only made bold, kept bold, following a's qty, 50 on both devices; nobody told, nothing offered to copy`, async () => {
+							const { both, toldBy } = await receivedThenRaced(await marking('C3', 'bold'), winner)
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C4: '**=B2*10**' })
+							expect([shown(both, 'C4'), await offered(toldBy)]).toEqual([[50, 50], []])
+						})
+
+						test(`${how}: typed again, =B2*20 kept, 100 on both devices; nobody told`, async () => {
+							const { both, toldBy } = await receivedThenRaced(typing(['C3', '=B2*20']), winner)
+							for (const side of [both.a, both.b]) expect(cells(side).C4).toBe('=B2*20')
+							expect([shown(both, 'C4'), noticesBy.slice(toldBy)]).toEqual([[100, 100], []])
+						})
+					}
+
+					test("her row at the top racing it, arthur winning: only made bold, kept bold where his undo and her row leave c's price, 50 (his line looked for where his undo left it, not in the text as merged)", async () => {
+						// (Her row at the top takes everything down one: c's price is C4 in her view as she makes it bold, a's qty B3.)
+						const { both, toldBy } = await receivedThenRaced(await marking('C4', 'bold'), 'arthur', 0)
+						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', C5: '**=B3*10**' })
+						expect([shown(both, 'C5'), await offered(toldBy)]).toEqual([[50, 50], []])
+					})
+				})
 			})
 
 			test("text Arthur types in the first empty row below his undo reaches Basia with it: hers from the emptied row goes below his, not beside it (the row is counted in the text)", async () => {
