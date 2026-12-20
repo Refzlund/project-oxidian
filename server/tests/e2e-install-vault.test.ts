@@ -54,9 +54,17 @@ async function call(phone: Pick<Phone, 'api' | 'info'>, rest: string, body?: unk
 	return { status: res.status, body: await res.json() };
 }
 
-/** The phone's invite, with a step-up it signs now for this kind (or `stepUp` as given). */
+/** The last step-up time each phone signed, so the next is always later. */
+const lastAt = new Map<string, number>();
+
+/**
+ * The phone's invite, with a step-up it signs now for this kind (or `stepUp` as given).
+ * → GOTCHA: the server accepts each phone's `at` once and only rising, and a fast machine makes two invites in one
+ *   millisecond (it failed the release build that way), so `at` is the later of now and the last one plus 1.
+ */
 async function invite(phone: Phone, body: Record<string, unknown>, stepUp?: { at: number; signature: string } | null) {
-	const at = Date.now();
+	const at = Math.max(Date.now(), (lastAt.get(phone.info.deviceId) ?? 0) + 1);
+	if (stepUp === undefined) lastAt.set(phone.info.deviceId, at);
 	const step = stepUp === undefined ? { at, signature: await phone.sign(challenge(world.vault, phone.info.deviceId, String(body.kind), at)) } : stepUp;
 	return call(phone, 'invites', step ? { ...body, stepUp: step } : body);
 }
