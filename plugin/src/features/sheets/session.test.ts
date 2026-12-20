@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { formatCell, parseRange, type CellPosition } from './address'
 import { addTab, clearSelection, copySelection, deleteSelectedLines, deleteTab, duplicateTab, fillSelection, fillTyped, insertColumns, insertRows, pasteData, renameTab } from './commands'
-import { cellAt } from './edit'
+import { cellAt, setInput } from './edit'
 import { relativeFormula } from './engine/refs'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { parseSheet, serializeSheet } from './format'
@@ -638,6 +638,64 @@ describe('typing when the note itself goes: told, quoting all that was typed (th
 		const unchanged = typingInB2(told, null)
 		unchanged.live = link(true)
 		expect([unchanged.editing, told]).toEqual([null, []])
+	})
+
+	/*
+		The pane letting the note go has taken its text for the last save (`SheetView` saving with `clear`), and calls
+		`noteClosing`: until the next note loads, nothing is taken in, since nothing would be saved. Changes made later
+		for the others' agreement still go.
+	*/
+	/** `input` written into Sheet 1's `address`, as a command's change writes it. */
+	const setInputAt = (s: Spreadsheet, address: string, input: string) => setInput(s, 's1', parseRange(address)!.start, input)
+	/** A session on `A1: x`, B1 `y` written then (one step to undo), its note being let go. */
+	function closing(): Session {
+		const session = sessionOn(spreadsheetWith({ A1: 'x' }), 'B1')
+		session.startEdit({ text: 'y' })
+		session.commitEdit(null)
+		session.noteClosing()
+		return session
+	}
+
+	test('the note let go: typing starts no edit', () => {
+		const session = closing()
+		session.startEdit({ text: 'late' })
+		expect(session.editing).toBeNull()
+	})
+
+	test('the note let go: a change asked here is refused, nothing made', () => {
+		const session = closing()
+		const before = session.spreadsheet
+		expect([session.apply((s) => setInputAt(s, 'C1', 'late')), session.spreadsheet === before]).toEqual([false, true])
+	})
+
+	test('the note let go: Undo and Redo pressed do nothing', () => {
+		const session = sessionOn(spreadsheetWith({ A1: 'x' }), 'B1')
+		session.startEdit({ text: 'y' })
+		session.commitEdit('enter')
+		session.startEdit({ text: 'z' })
+		session.commitEdit(null)
+		// (One step to undo, B1, and one to redo, B2.)
+		session.undo()
+		session.noteClosing()
+		session.undo()
+		session.redo()
+		expect([inputAt(session, 'B1'), inputAt(session, 'B2'), session.history.canUndo, session.history.canRedo]).toEqual(['y', undefined, true, true])
+	})
+
+	test('the note let go: a change made later for the others still goes (not asked here)', () => {
+		const session = closing()
+		expect([session.apply((s) => setInputAt(s, 'C1', 'agreed'), {}, false), inputAt(session, 'C1')]).toEqual([true, 'agreed'])
+	})
+
+	test('the note let go, then the next note loaded: it takes typing and changes as usual', () => {
+		const session = closing()
+		session.load(spreadsheetWith({ A1: 'next note' }), true)
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		session.commitEdit(null)
+		session.undo()
+		session.redo()
+		expect([inputAt(session, 'B2'), session.apply((s) => setInputAt(s, 'C1', 'more')), inputAt(session, 'C1')]).toEqual(['mine', true, 'more'])
 	})
 
 	test('a new live link that may still write, while typing: the edit stays open, nothing told', () => {

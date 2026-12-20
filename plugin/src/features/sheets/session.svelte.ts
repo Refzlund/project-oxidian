@@ -435,6 +435,8 @@ export class SheetSession {
 		if (newer && !this.newerFormat) this.#tellNewerFormat()
 		this.newerFormat = newer
 		if (fresh) {
+			// (The note this pane let go is gone: this one takes input as usual, `noteClosing`.)
+			this.#closing = false
 			this.#clearHistory()
 			this.copied = null
 			this.#setSpreadsheet(spreadsheet, true)
@@ -446,6 +448,23 @@ export class SheetSession {
 		this.#keepHistory(before, spreadsheet)
 		this.#setSpreadsheet(spreadsheet, false)
 		this.#followInto(before, spreadsheet)
+	}
+
+	/** Set by `noteClosing` until the next note loads: no more input is taken in. */
+	#closing = false
+
+	/**
+	 * @description The pane has taken the note's text for its last save, as it lets the note go (`SheetView` saving
+	 * with `clear`): from now until another note loads here (`load`, fresh), no edit starts, no change is made by this
+	 * person (`apply` asked here, undo and redo pressed), so nothing can be taken in that would never be saved.
+	 * Changes made later for the others' agreement (`apply` not asked here, an undo or redo held back) still go: they
+	 * finish what was agreed.
+	 * → GOTCHA: before, what was typed or changed after that text was taken reached the spreadsheet shown and was then
+	 *   thrown away by the next note's load, unsaid.
+	 * @sideeffect stops taking input until the next fresh `load`
+	 */
+	noteClosing() {
+		this.#closing = true
 	}
 
 	/**
@@ -678,6 +697,8 @@ export class SheetSession {
 	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}, gated = true): boolean {
 		// (Every command's change passes here: refusing it here refuses them all, menus and keys alike.)
 		if (this.readOnly) return false
+		// (The note is being let go: nothing asked here now could be saved, `noteClosing`.)
+		if (gated && this.#closing) return false
 		const before = this.spreadsheet
 		const next = change(before)
 		if (next === before) {
@@ -737,12 +758,14 @@ export class SheetSession {
 	 */
 	undo() {
 		if (this.editing) return this.cancelEdit()
+		if (this.#closing) return
 		this.#travel(true)
 	}
 
 	/** @description Redo, pressed: while typing it drops only the typing, as `undo` does, and makes no step. */
 	redo() {
 		if (this.editing) return this.cancelEdit()
+		if (this.#closing) return
 		this.#travel(false)
 	}
 
@@ -1044,7 +1067,7 @@ export class SheetSession {
 	 * the note is read only: what was typed could never be saved.
 	 */
 	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; press?: PressPoint } = {}) {
-		if (this.readOnly) return
+		if (this.readOnly || this.#closing) return
 		const { row, col } = this.selection.active
 		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.) Its line breaks as
 		// `\n`, as the cell's editor holds them (a CSV from Windows brings `\r\n`: `cell-text-editor.ts`); the cell

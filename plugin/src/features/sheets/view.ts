@@ -468,6 +468,13 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	/** Saves now; only from inside `#serial`. */
 	async #saveNow(clear?: boolean) {
+		// Obsidian's last save as this view lets the note go (`onUnloadFile`): what is being typed now goes into it,
+		// begun after `onUnloadFile` committed or not, and nothing after it is taken in, as nothing after it would be
+		// saved before the next note loads here (`SheetSession.noteClosing`).
+		if (clear) {
+			this.#session.commitEdit(null)
+			this.#session.noteClosing()
+		}
 		this.#writeData()
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 		const written = this.data
