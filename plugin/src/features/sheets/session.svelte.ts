@@ -417,7 +417,9 @@ export class SheetSession {
 		this.newerFormat = newer
 		if (fresh) {
 			this.#clearHistory()
-			this.editing = null
+			// (Another note in this pane: what was being typed was the closed one's. Its pane commits an edit as it lets
+			// the note go, `SheetView.onUnloadFile`, but one begun after that, while the note was being saved, is told.)
+			this.#endEdit('The spreadsheet you were typing in was closed')
 			this.copied = null
 			this.#setSpreadsheet(spreadsheet, true)
 			this.#restoreView()

@@ -494,6 +494,66 @@ describe('undo and redo of a structural change (the real session)', () => {
 	A spreadsheet a newer version of Oxidian saved (its header's `version` above `sheetFormatVersion`): read only,
 	whoever shows it (the view and the inline sheet load it through the session), and the person is told once.
 */
+/*
+	An edit ended because the note itself went or can't be written any more: the notice quotes ALL that was typed, line
+	breaks included, so it can be typed (or copied) again. `#notSaved` and the hosts' `notify` cut nothing.
+*/
+describe('typing when the note itself goes: told, quoting all that was typed (the real session)', () => {
+	/** About 500 characters over two lines, as a long note typed into a cell. */
+	const long = `${'a long first line, '.repeat(13)}\n${'and a second one after the break, '.repeat(8)}`
+
+	/**
+	 * @description A session on `A1: x`, typing `typed` into B2 (or the edit opened on B2's `old` and left so), telling
+	 * into `told`.
+	 * @param told - the notices shown, in order
+	 * @param typed - the text typed, or null to open the edit on `old` and change nothing
+	 */
+	function typingInB2(told: string[], typed: string | null = 'mine'): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'x', B2: 'old' }), true)
+		session.select(parseRange('B2')!.start)
+		if (typed === null) session.startEdit()
+		else session.startEdit({ text: typed })
+		return session
+	}
+	/** Another note, read into this pane. */
+	const otherNote = () => spreadsheetWith({ A1: 'another note' })
+
+	test('another note loaded into the pane while typing: the edit ends, told once that the spreadsheet was closed', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.load(otherNote(), true)
+		expect([session.editing, told]).toEqual([null, ["The spreadsheet you were typing in was closed, so your text wasn't saved: mine"]])
+	})
+
+	test('closed while typing a long text over two lines: the notice quotes all of it', () => {
+		const told: string[] = []
+		const session = typingInB2(told, long)
+		session.load(otherNote(), true)
+		// (The premise: long, and over a line break.)
+		expect([long.length > 490, long.includes('\n')]).toEqual([true, true])
+		expect(told).toEqual([`The spreadsheet you were typing in was closed, so your text wasn't saved: ${long}`])
+	})
+
+	test('closed while typing: what runs before an edit ends runs first, and the notice quotes what it wrote', () => {
+		const told: string[] = []
+		const session = typingInB2(told)
+		session.beforeEditEnds(() => session.updateEdit('mine $x$', 'mine $x$'.length))
+		session.load(otherNote(), true)
+		expect(told).toEqual(["The spreadsheet you were typing in was closed, so your text wasn't saved: mine $x$"])
+	})
+
+	test('another note loaded with no edit open, or one opened and left as it was: nothing told', () => {
+		const told: string[] = []
+		const idle = sessionOn(spreadsheetWith({ A1: 'x' }), 'A1')
+		;(idle.host as { notify: (message: string) => void }).notify = (message) => told.push(message)
+		idle.load(otherNote(), true)
+		const unchanged = typingInB2(told, null)
+		unchanged.load(otherNote(), true)
+		expect([unchanged.editing, told]).toEqual([null, []])
+	})
+})
+
 describe('a spreadsheet in a newer format (the real session)', () => {
 	/** `cells`, saved by format version `version`, as a note read back holds it. */
 	const savedBy = (version: number, cells: Record<string, string>) => parseSheet(serializeSheet({ ...spreadsheetWith(cells), header: { type: 'oxidian-sheet', version } }))
