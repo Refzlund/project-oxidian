@@ -267,9 +267,11 @@ export class OwnChanges {
 	/**
 	 * Text typed here lately, the newest last (`maxEdits` kept), each in the cell it is in now (followed through every
 	 * structural change, own or arriving): what `lostOwn` knows for this device's own. Apart from `#cells`, which
-	 * forgets an edit another device's structural change moved.
+	 * forgets an edit another device's structural change moved. `look`: the edit only restyled the cell (what was typed
+	 * in it the same, `typedChanged`), and is this cell as restyled: it holds wherever its cell has that look, whatever
+	 * text another change wrote inside it.
 	 */
-	#typed: { sheet: string; at: string; input: string }[] = []
+	#typed: { sheet: string; at: string; input: string; look?: CellData }[] = []
 	#order = 0
 	#ops: OwnOp[] = []
 	/** Structural changes made here, and answers to races lost, waiting to go out (`take`). */
@@ -381,8 +383,13 @@ export class OwnChanges {
 		// (Where the race machinery still keeps the edit, its line is the surer place: `#typed` follows the changes as
 		// they arrive, which a race done again reorders.)
 		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)).filter((edit) => !!edit?.line && text.includes(edit.line))
-		const holds = (typed: { sheet: string; at: string; input: string }) =>
-			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && cell.input === typed.input) || kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
+		// (A restyle holds where its look is on the cell, around another's text: an undo done again after losing a race
+		// writes back what it brought back in her look, `withRestored`. Basia's bold of D1 reading #REF!, his undo of the
+		// delete done again: D1 **=B3*2**, and her `**=#REF!*2**` passed over, though nothing of hers was lost.)
+		const restyledThere = (cell: CellData, look: CellData | undefined) => !!look && !!cell.input && sameCell({ ...inTheirLook(look, cell), sheet: cell.sheet, cell: cell.cell }, cell)
+		const holds = (typed: { sheet: string; at: string; input: string; look?: CellData }) =>
+			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && (cell.input === typed.input || restyledThere(cell, typed.look))) ||
+			kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
 		const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && typed.input === lost.input && !holds(typed))
 		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
 		if (!which) return null
@@ -944,7 +951,11 @@ export class OwnChanges {
 		for (const old of was.values()) if (cellLine(old)) changes.push({ sheet: old.sheet, at: old.cell, original: old, value: null })
 		if (changes.length > maxChanged) return
 		for (const change of changes) this.#record(change.sheet, change.at, change.original, change.value)
-		for (const { sheet, at, value } of changes) if (value?.input) this.#typed.push({ sheet, at, input: value.input })
+		for (const { sheet, at, original, value } of changes) {
+			if (!value?.input) continue
+			const restyled = !!original?.input && !typedChanged(original.input, value.input)
+			this.#typed.push({ sheet, at, input: value.input, ...(restyled ? { look: value } : {}) })
+		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 

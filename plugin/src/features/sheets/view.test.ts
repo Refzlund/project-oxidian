@@ -3058,6 +3058,13 @@ describe('two people in one spreadsheet, live', () => {
 					expect([arthur, basia]).toEqual([[], []])
 				})
 
+				test('Basia made D1 bold meanwhile, where it read #REF!: her bold is on the formula the undo brings back, and she is not told it was lost', async () => {
+					const { deleteLines, insertLines } = await lines()
+					const { both, arthur, basia } = await undoLosing(table({ D1: '=B3*2' }), (s) => deleteLines(s, 's1', 'row', 2, 1), (s) => insertLines(s, 's1', 'row', 9, 1), await marking('D1', 'bold'))
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: '**=B3*2**', A2: 'a', B2: '5', C2: '2', A3: 'a', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
+					expect([arthur, basia]).toEqual([[], []])
+				})
+
 				test('Basia inserted a row above it, winning: the row comes back below hers, where the undo puts it then', async () => {
 					const { deleteLines, insertLines } = await lines()
 					const { both, arthur, basia } = await undoLosing(table(), (s) => deleteLines(s, 's1', 'row', 2, 1), (s) => insertLines(s, 's1', 'row', 1, 1))

@@ -311,6 +311,34 @@ describe('the text an own edit lost, carried apart to copy', () => {
 		const told = own.lostOwn(line, noteOf(setInput(start, 's1', { row: 4, col: 1 }, "Carl's")))
 		expect(told && [told.message, told.copy]).toEqual([`B5 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, long])
 	})
+
+	/**
+	 * @description This device edits D1 from `was` to `now`, sends it, and another device's value for D1 comes in
+	 * instead: `then`. What `lostOwn` tells of the line passed over.
+	 */
+	function passedOver(was: string, now: string, then: string) {
+		const own = new OwnChanges()
+		const start = setInput(names(), 's1', { row: 0, col: 3 }, was)
+		own.reset(start)
+		const edited = setInput(start, 's1', { row: 0, col: 3 }, now)
+		own.changed(edited)
+		own.sent()
+		const line = cellLine(edited.cells.find((c) => c.cell === 'D1')!)!
+		return own.lostOwn(line, noteOf(setInput(start, 's1', { row: 0, col: 3 }, then)))
+	}
+
+	test('a restyle passed over (`lostOwn`), its look on the text written instead: nothing of hers lost, nothing said', () => {
+		// (As an undo done again after losing a race writes back the formula it brought back, in her bold.)
+		expect(passedOver('=#REF!*2', '**=#REF!*2**', '**=B3*2**')).toBeNull()
+	})
+
+	test('a restyle passed over, its look not on the text written instead: told', () => {
+		expect(passedOver('=#REF!*2', '**=#REF!*2**', '=B3*2')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=#REF!*2**", copy: '**=#REF!*2**' })
+	})
+
+	test('text typed, not a restyle, passed over, in the same look as the text written instead: told', () => {
+		expect(passedOver('=B3*2', '**=B3*5**', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' })
+	})
 })
 
 describe('structural changes, named', () => {
