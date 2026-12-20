@@ -1377,6 +1377,124 @@ describe('typing while a change of tabs forces the selection away (the real sess
 })
 
 /*
+	Undo or Redo pressed while typing (the toolbar's buttons keep the edit open: their mousedown is prevented,
+	`Sheet.svelte`), review 🟡4. Ruled: it drops only the typing, as Escape does, makes no step, and tells nothing; the
+	next press undoes or redoes as usual. Before, it ended the edit AND made the step: a redo of Delete took the tab
+	being typed in, and what was typed, unsaid. An undo or redo held back for the others and made later still follows
+	the edit, as a change arriving does.
+*/
+describe('Undo or Redo pressed while typing (the real session)', () => {
+	/** A session telling into `told`, its spreadsheet `cells` on Sheet 1 and the tabs `sheets` after it. */
+	function sessionTelling(told: string[], cells: Record<string, string>, sheets: string[] = []): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(cells, sheets), true)
+		return session
+	}
+	/** The tabs' names, in order. */
+	const tabs = (session: Session) => session.spreadsheet.sheets.map((sheet) => sheet.name)
+
+	/**
+	 * @description The review's P5: Data deleted, then undone, then `mine` typed over Data!B2 (`old`), so a redo would
+	 * delete the tab being typed in.
+	 */
+	function typingOnUndeletedData(told: string[]): Session {
+		const session = sessionTelling(told, { A1: 'x', 'Data!B2': 'old' }, ['Data'])
+		deleteTab(session, 's2')
+		session.undo()
+		session.showSheet('s2')
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Redo pressed while typing on a tab its step deletes (P5): only the typing goes, the tab stays, nothing told', () => {
+		const told: string[] = []
+		const session = typingOnUndeletedData(told)
+		session.redo()
+		expect([session.editing, tabs(session), session.sheetId, session.workbook.value('s2', 1, 1), session.history.canRedo, told]).toEqual([null, ['Sheet 1', 'Data'], 's2', 'old', true, []])
+	})
+
+	test('Redo pressed twice while typing on that tab (P5): the second press redoes the deletion', () => {
+		const session = typingOnUndeletedData([])
+		// (The premise: Data is back, being typed in, so the deletion is there to redo.)
+		expect([tabs(session), session.editing?.sheetId]).toEqual([['Sheet 1', 'Data'], 's2'])
+		session.redo()
+		session.redo()
+		expect([session.editing, tabs(session)]).toEqual([null, ['Sheet 1']])
+	})
+
+	/** The review's P6: New sheet made, then `mine` typed into its A1, so an undo would take away the tab being typed in. */
+	function typingInNewSheet(told: string[]): Session {
+		const session = sessionTelling(told, { A1: 'x' })
+		addTab(session)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Undo pressed while typing in a New sheet (P6): only the typing goes, the sheet stays, nothing told', () => {
+		const told: string[] = []
+		const session = typingInNewSheet(told)
+		const made = session.sheetId
+		session.undo()
+		expect([session.editing, tabs(session).length, session.sheetId === made, session.history.canUndo, told]).toEqual([null, 2, true, true, []])
+	})
+
+	test('Undo pressed twice while typing in a New sheet (P6): the second press undoes New sheet', () => {
+		const session = typingInNewSheet([])
+		session.undo()
+		session.undo()
+		expect([session.editing, tabs(session)]).toEqual([null, ['Sheet 1']])
+	})
+
+	/** `x` typed into A1 (a step to undo), then `mine` being typed into B2. */
+	function typingAfterAStep(told: string[]): Session {
+		const session = sessionTelling(told, { A1: 'was' })
+		session.startEdit({ text: 'x' })
+		session.commitEdit(null)
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Undo pressed while typing in another cell: only the typing goes, A1 keeps x, nothing told', () => {
+		const told: string[] = []
+		const session = typingAfterAStep(told)
+		session.undo()
+		expect([session.editing, inputAt(session, 'A1'), inputAt(session, 'B2'), told]).toEqual([null, 'x', undefined, []])
+	})
+
+	test('Undo pressed twice while typing in another cell: the second press undoes A1', () => {
+		const session = typingAfterAStep([])
+		session.undo()
+		session.undo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'B2')]).toEqual(['was', undefined])
+	})
+
+	test('an undo held back for the others and made later, typing meanwhile: the edit follows, not ends', () => {
+		const told: string[] = []
+		const list = { A1: 'Name', B1: 'Qty', A2: 'pen', B2: '1', A3: 'ink', B3: '2', A4: 'cap', B4: '3' }
+		const session = sessionTelling(told, list)
+		session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+		let retry: (() => boolean) | null = null
+		// (As the view's: only a change of rows or columns waits, an undo of one too.)
+		session.gate = (before, next, again) => {
+			if (!lineOpBetween(before, next)) return true
+			retry = again
+			return false
+		}
+		session.undo()
+		// (The premise: held, pen's row not back yet.)
+		expect(inputAt(session, 'A2')).toBe('ink')
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: 'mine' })
+		retry!()
+		expect([session.editing?.row, session.editing?.text]).toEqual([2, 'mine'])
+		session.commitEdit('enter')
+		expect([inputAt(session, 'A2'), inputAt(session, 'B3'), told]).toEqual(['pen', 'mine', []])
+	})
+})
+
+/*
 	Selections of people NOT typing: nothing can be written through them, so they follow best effort; only one a
 	draft is to fill (Ctrl+Enter) must stay exactly or collapse.
 */

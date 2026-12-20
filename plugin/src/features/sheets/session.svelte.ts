@@ -668,11 +668,21 @@ export class SheetSession {
 	 */
 	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel?: boolean) => boolean) | null = null
 
+	/**
+	 * @description Undo, pressed (the toolbar's button; the keys while typing are the cell editor's own). While typing it
+	 * drops only the typing, as Escape does, and makes no step: the next press undoes. Nothing is told: the person asked
+	 * to undo, and the typing is the smallest thing to undo.
+	 * → GOTCHA: it used to end the edit and make the step at once, so a step that took the edit's tab or row away (a
+	 *   redo of Delete) went with what was typed, unsaid.
+	 */
 	undo() {
+		if (this.editing) return this.cancelEdit()
 		this.#travel(true)
 	}
 
+	/** @description Redo, pressed: while typing it drops only the typing, as `undo` does, and makes no step. */
 	redo() {
+		if (this.editing) return this.cancelEdit()
 		this.#travel(false)
 	}
 
@@ -711,8 +721,8 @@ export class SheetSession {
 			return false
 		}
 		if (!stepped) return false
-		// (Pressed now, it ends the edit, as it always did; gone later, what was typed meanwhile follows instead.)
-		if (!held) this.editing = null
+		// (Pressed, there is no edit: `undo` and `redo` drop the typing instead of going. Gone later, what was typed
+		// meanwhile follows: `#followInto`.)
 		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
 		current.op = stepped.op
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
