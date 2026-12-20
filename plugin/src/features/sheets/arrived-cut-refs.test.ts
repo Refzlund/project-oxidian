@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { columnName, parseCell, parseRange } from './address'
+import { withoutThread, withThreadOn } from './comment-cells'
 import { setInput } from './edit'
 import { setEmphasis } from './emphasis'
 import { unwrapEmphasis } from './engine/input'
@@ -76,8 +77,8 @@ function receive(to: Device, text: string, base: string) {
 	to.session.load(merged, false)
 }
 
-/** The input a device shows at an address on Sheet 1. */
-const inputAt = (made: Device, address: string) => made.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === address)?.input
+/** The input a device shows at an address on a sheet (Sheet 1 by default). */
+const inputAt = (made: Device, address: string, sheetId = 's1') => made.session.spreadsheet.cells.find((cell) => cell.sheet === sheetId && cell.cell === address)?.input
 
 /** What was typed at an address on Sheet 1: its input inside any emphasis (`**=B2**` as `=B2`). */
 const typedAt = (made: Device, address: string) => {
@@ -86,20 +87,22 @@ const typedAt = (made: Device, address: string) => {
 	return input.slice(start, end)
 }
 
-/** The value a device calculates at an address on Sheet 1. */
-const valueAt = (made: Device, address: string) => {
+/** The value a device calculates at an address on a sheet (Sheet 1 by default). */
+const valueAt = (made: Device, address: string, sheetId = 's1') => {
 	const at = parseCell(address)!
-	return made.session.value(at.row, at.col, 's1')
+	return made.session.value(at.row, at.col, sheetId)
 }
 
 /**
  * @description A note's block holding `rows` on Sheet 1, format v1: each non-empty input a cell by its address.
  * @param rows - the inputs, row by row ('' for none)
+ * @param lines - more of the block's lines, after Sheet 1's (another sheet, a named range)
  */
-function sheet(rows: readonly (readonly string[])[]): string {
+function sheet(rows: readonly (readonly string[])[], lines: readonly string[] = []): string {
 	return [
 		'{"type":"oxidian-sheet","version":1}',
 		'{"sheet":"s1","name":"Sheet 1","order":0}',
+		...lines,
 		...rows.flatMap((row, r) => row.flatMap((input, c) => (input ? [JSON.stringify({ sheet: 's1', cell: `${columnName(c)}${r + 1}`, input })] : [])))
 	].join('\n')
 }
@@ -126,13 +129,14 @@ interface Travelled {
  * in, and redoes it instead. Basia then takes in what Arthur's step wrote.
  * @param start - the note both open
  * @param change - what Basia does, on what she was shown
+ * @param toSheet - the sheet the cut is pasted on, by id (Sheet 1, where it was cut, by default)
  */
-function cutThenTravel(start: string, range: string, to: string, change: (spreadsheet: Spreadsheet) => Spreadsheet, redo = false): Travelled {
+function cutThenTravel(start: string, range: string, to: string, change: (spreadsheet: Spreadsheet) => Spreadsheet, redo = false, toSheet = 's1'): Travelled {
 	const [arthur, basia] = [device(start), device(start)]
 	arthur.session.apply((s) => setInput(s, 's1', parseCell('F9')!, 'older step'))
 	const older = arthur.text
 	receive(basia, older, start)
-	arthur.session.apply((s) => moveCells(s, 's1', parseRange(range)!, 's1', parseCell(to)!))
+	arthur.session.apply((s) => moveCells(s, 's1', parseRange(range)!, toSheet, parseCell(to)!))
 	if (redo) arthur.session.undo()
 	const cut = arthur.text
 	receive(basia, cut, older)
@@ -145,8 +149,8 @@ function cutThenTravel(start: string, range: string, to: string, change: (spread
 	return { arthur, basia, typed }
 }
 
-/** Basia types `input` at `address`. */
-const types = (address: string, input: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(address)!, input)
+/** Basia types `input` at `address` on a sheet (Sheet 1 by default). */
+const types = (address: string, input: string, sheetId = 's1') => (s: Spreadsheet) => setInput(s, sheetId, parseCell(address)!, input)
 
 describe('a formula typed elsewhere, through an undo or redo of a cut here', () => {
 	/** Each: the cut, Basia's formula reading cells it moved, and what it reads once Arthur's step is taken. */
@@ -178,6 +182,33 @@ describe('a formula typed elsewhere, through an undo or redo of a cut here', () 
 			expect(inputAt(side, 'F9')).toBeUndefined()
 			expect(inputAt(side, 'D2')).toBe('=B2*10')
 			expect(valueAt(side, 'D2')).toBe(70)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test('a value typed elsewhere while the cut was undone stays through its redo, its undo, and an older step undone', () => {
+		// (The redo keeps what had arrived, whole, on the step it leaves, for that step's undo, as a command does
+		// (`Snapshot.arrivedOut`): left out, the undo after it took H5 from the step, which never had it.)
+		const [arthur, basia] = [device(records), device(records)]
+		arthur.session.apply(types('F9', 'older step'))
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, records)
+		basia.session.apply(types('H5', 'theirs'))
+		const typed = basia.text
+		receive(arthur, typed, undone)
+		arthur.session.redo()
+		// (The premise: the redo was made.)
+		expect(inputAt(arthur, 'F2')).toBe('7')
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, typed)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'H5')).toBe('theirs')
+			expect(inputAt(side, 'F9')).toBeUndefined()
+			expect(inputAt(side, 'B2')).toBe('7')
 		}
 		expect(basia.text).toBe(arthur.text)
 	})
@@ -278,5 +309,310 @@ describe('an undo or redo of a cut that would leave a formula or a value typed e
 		const travelled = cutThenTravel(records, 'B2:B4', 'F2', types('F3', 'x'), true)
 		refused(travelled, "your redo wasn't made: it would take away a value typed after the change was undone: x at Sheet 1!F3.")
 		expect(inputAt(travelled.arthur, 'B3')).toBe('5')
+	})
+})
+
+describe('a cut across sheets, over a named range, or overlapping its own paste', () => {
+	/** `records` with a second sheet, empty. */
+	const twoSheets = sheet(
+		[
+			['tag', 'qty', 'note', 'price'],
+			['a', '7', '', ''],
+			['b', '5', '', ''],
+			['c', '2', 'n', '']
+		],
+		['{"sheet":"s2","name":"Sheet 2","order":1}']
+	)
+	/** `records` with the named range q over `range` on Sheet 1. */
+	const named = (range: string) =>
+		sheet(
+			[
+				['tag', 'qty', 'note', 'price'],
+				['a', '7', '', ''],
+				['b', '5', '', ''],
+				['c', '2', 'n', '']
+			],
+			[`{"name":"q","range":"${range}"}`]
+		)
+
+	test("a cut to another sheet undone: a formula there reading a's qty where the cut put it follows it back, naming its sheet", () => {
+		const { arthur, basia } = cutThenTravel(twoSheets, 'B2:B4', 'F2', types('D2', '=F2*10', 's2'), false, 's2')
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'D2', 's2')).toBe("='Sheet 1'!B2*10")
+			expect(valueAt(side, 'D2', 's2')).toBe(70)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test("a cut to another sheet undone, with a range there over some of the cut cells: not made, said", () => {
+		const travelled = cutThenTravel(twoSheets, 'B2:B4', 'F2', types('D3', '=SUM(F1:F3)', 's2'), false, 's2')
+		expect(travelled.arthur.notices).toEqual(["your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM(F1:F3) at Sheet 2!D3."])
+		expect(travelled.arthur.text).toBe(travelled.typed)
+		expect(travelled.basia.text).toBe(travelled.typed)
+	})
+
+	test('a cut to another sheet redone, with a range on the first sheet over some of the cells its paste lands on: not made, said', () => {
+		const travelled = cutThenTravel(twoSheets, 'B2:B4', 'F2', types('D3', "=SUM('Sheet 2'!F1:F2)"), true, 's2')
+		expect(travelled.arthur.notices).toEqual(["your redo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM('Sheet 2'!F1:F2) at Sheet 1!D3."])
+		expect(travelled.arthur.text).toBe(travelled.typed)
+		expect(travelled.basia.text).toBe(travelled.typed)
+	})
+
+	test('an undo with a named range over some of the cut cells, read by a formula since: not made, said', () => {
+		const travelled = cutThenTravel(named('B1:B3'), 'B2:B4', 'F2', types('D6', '=SUM(q)'))
+		expect(travelled.arthur.notices).toEqual(["your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM(q) at Sheet 1!D6."])
+		expect(travelled.arthur.text).toBe(travelled.typed)
+		expect(travelled.basia.text).toBe(travelled.typed)
+	})
+
+	test('an undo with a named range over all the cut cells: made, the name back over them, the formula reading them', () => {
+		const { arthur, basia } = cutThenTravel(named('B2:B4'), 'B2:B4', 'F2', types('D6', '=SUM(q)'))
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(side.session.spreadsheet.names).toEqual([{ name: 'q', range: 'B2:B4' }])
+			expect(inputAt(side, 'D6')).toBe('=SUM(q)')
+			expect(valueAt(side, 'D6')).toBe(14)
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test("a cut overlapping its own paste (B2:B4 to B3) undone: a value typed since over b's moved qty goes back with it", () => {
+		// (B4 is both among the moved cells and where the paste lands: moved wins, as `moveCells` has it.)
+		const { arthur, basia } = cutThenTravel(records, 'B2:B4', 'B3', types('B4', '9'))
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect([inputAt(side, 'B2'), inputAt(side, 'B3'), inputAt(side, 'B4'), inputAt(side, 'B5')]).toEqual(['7', '9', '2', undefined])
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+})
+
+describe('a comment that arrived on a cell an undo or redo of a cut pastes over', () => {
+	/** `records` with `old` in F3, where the cut's paste lands. */
+	const withOld = sheet([
+		['tag', 'qty', 'note', 'price', '', ''],
+		['a', '7', '', '', '', ''],
+		['b', '5', '', '', '', 'old'],
+		['c', '2', 'n', '', '', '']
+	])
+	/** Basia anchors the thread `thread` on `address`, as `withThreadOn` places a comment. */
+	const comments = (address: string, thread = 't1') => (s: Spreadsheet) => withThreadOn(s, { sheet: 's1', cell: address }, thread)
+	/** The threads anchored on a cell of Sheet 1. */
+	const threadsAt = (made: Device, address: string) => made.session.spreadsheet.cells.find((cell) => cell.sheet === 's1' && cell.cell === address)?.comments?.map((comment) => comment.thread)
+
+	/**
+	 * @description The step wasn't made, said: Arthur's spreadsheet is as it was before it (the comment still on its
+	 * cell), Basia's as she wrote it, Arthur told `notice` and Basia nothing.
+	 */
+	function refused({ arthur, basia, typed }: Travelled, notice: string, address: string) {
+		expect(arthur.notices).toEqual([notice])
+		expect(basia.notices).toEqual([])
+		expect(arthur.text).toBe(typed)
+		expect(basia.text).toBe(typed)
+		expect(threadsAt(arthur, address)).toEqual(['t1'])
+	}
+
+	test('an undo pasting back over a cell the cut emptied, commented since: not made, said', () => {
+		const travelled = cutThenTravel(withOld, 'B2:B4', 'F2', comments('B3'))
+		refused(travelled, "your undo wasn't made: it would paste over a cell commented after the change was made: Sheet 1!B3.", 'B3')
+	})
+
+	test('a redo pasting over a cell holding a value, commented while the cut was undone: not made, said', () => {
+		const travelled = cutThenTravel(withOld, 'B2:B4', 'F2', comments('F3'), true)
+		refused(travelled, "your redo wasn't made: it would paste over a cell commented after the change was undone: Sheet 1!F3.", 'F3')
+		expect(inputAt(travelled.arthur, 'F3')).toBe('old')
+	})
+
+	test('a redo pasting over an empty cell, commented while the cut was undone: not made, said', () => {
+		const travelled = cutThenTravel(withOld, 'B2:B4', 'F2', comments('F4'), true)
+		refused(travelled, "your redo wasn't made: it would paste over a cell commented after the change was undone: Sheet 1!F4.", 'F4')
+	})
+
+	test('a redo pasting over a cell that had a comment from before the cut, and gained a second while the cut was undone: not made, said', () => {
+		// (The first comment is where the cut put it; the second, on no cell after the redo.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3', 't0'))
+		const first = basia.text
+		receive(arthur, first, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, first)
+		basia.session.apply(comments('F3', 't1'))
+		const second = basia.text
+		receive(arthur, second, undone)
+		arthur.session.redo()
+		expect(arthur.notices).toEqual(["your redo wasn't made: it would paste over a cell commented after the change was undone: Sheet 1!F3."])
+		expect(arthur.text).toBe(second)
+		expect(threadsAt(arthur, 'F3')).toEqual(['t0', 't1'])
+	})
+
+	test('a comment that arrived before the cut where it pastes: its undo and redo are made, the comment where the cut put it', () => {
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		// (Something to undo first, so the comment arrives into a kept history, noted as arrived before the cut.)
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F4'))
+		receive(arthur, basia.text, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		// (The premise: the cut put the comment on c's qty, landing there.)
+		expect([inputAt(arthur, 'F4'), threadsAt(arthur, 'F4')]).toEqual(['2', ['t1']])
+		arthur.session.undo()
+		expect([arthur.notices, inputAt(arthur, 'B4'), inputAt(arthur, 'F4'), threadsAt(arthur, 'F4')]).toEqual([[], '2', undefined, ['t1']])
+		arthur.session.redo()
+		expect([arthur.notices, inputAt(arthur, 'F4'), threadsAt(arthur, 'F4')]).toEqual([[], '2', ['t1']])
+	})
+
+	test('a comment that arrived before the cut on a value where it pastes, that value made bold since its undo: the redo is made, the comment where the cut put it', () => {
+		// (What arrived since is the bold alone: the comment was already where the cut put it, so the redo refuses nothing.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, commented)
+		basia.session.apply((s) => setEmphasis(s, 's1', [parseRange('F3')!], 'bold', true))
+		receive(arthur, basia.text, undone)
+		// (The premise: the bold arrived on the commented value.)
+		expect([inputAt(arthur, 'F3'), threadsAt(arthur, 'F3')]).toEqual(['**old**', ['t1']])
+		arthur.session.redo()
+		expect([arthur.notices, inputAt(arthur, 'F3'), threadsAt(arthur, 'F3')]).toEqual([[], '5', ['t1']])
+	})
+
+	test('a redo pasting over a cell whose comment from before the cut was taken off while the cut was undone: made, the comment staying off', () => {
+		// (Review 1's C1. The cut put t0 on b's qty landing on F3; the redo's step still has it there.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, commented)
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		const removed = basia.text
+		receive(arthur, removed, undone)
+		arthur.session.redo()
+		receive(basia, arthur.text, removed)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect([inputAt(side, 'F3'), threadsAt(side, 'F3')]).toEqual(['5', undefined])
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test("an undo of a cut whose pasted-over cell's comment, carried onto the cell landing there, was taken off since: made, the comment staying off", () => {
+		// (Review 1's C2. The undo's step has t0 on F3's old value, where it was before the cut.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('F3', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		const cut = arthur.text
+		receive(basia, cut, commented)
+		// (The premise: the cut carried t0 onto b's qty.)
+		expect([inputAt(basia, 'F3'), threadsAt(basia, 'F3')]).toEqual(['5', ['t0']])
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		const removed = basia.text
+		receive(arthur, removed, cut)
+		arthur.session.undo()
+		receive(basia, arthur.text, removed)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect([inputAt(side, 'F3'), threadsAt(side, 'F3')]).toEqual(['old', undefined])
+			expect([inputAt(side, 'B3'), threadsAt(side, 'B3')]).toEqual(['5', undefined])
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test('a comment taken off and put back while the cut was undone, on a cell it leaves alone: the redo keeps it', () => {
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('H2', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, commented)
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		const removed = basia.text
+		receive(arthur, removed, undone)
+		basia.session.apply(comments('H2', 't0'))
+		const back = basia.text
+		receive(arthur, back, removed)
+		arthur.session.redo()
+		receive(basia, arthur.text, back)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(threadsAt(side, 'H2')).toEqual(['t0'])
+			expect(inputAt(side, 'F3')).toBe('5')
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
+	test('a comment taken off elsewhere, then anchored again by Arthur himself: a later step undone keeps it', () => {
+		// (Only a step from before it was taken off leaves it off: Arthur's own anchoring after that is his, as a comment
+		// moved in his comments pane is.)
+		const [arthur, basia] = [device(withOld), device(withOld)]
+		arthur.session.apply(types('F9', 'older step'))
+		const older = arthur.text
+		receive(basia, older, withOld)
+		basia.session.apply(comments('H2', 't0'))
+		const commented = basia.text
+		receive(arthur, commented, older)
+		basia.session.apply((s) => withoutThread(s, 't0'))
+		receive(arthur, basia.text, commented)
+		arthur.session.apply(comments('H3', 't0'))
+		arthur.session.apply(types('G9', 'later step'))
+		arthur.session.undo()
+		expect(arthur.notices).toEqual([])
+		expect([inputAt(arthur, 'G9'), threadsAt(arthur, 'H3')]).toEqual([undefined, ['t0']])
+	})
+
+	test("an undo with a comment on a cell the cut moved: made, the comment going back with its cell", () => {
+		const { arthur, basia } = cutThenTravel(withOld, 'B2:B4', 'F2', comments('F3'))
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect([inputAt(side, 'B3'), threadsAt(side, 'B3')]).toEqual(['5', ['t1']])
+			expect([inputAt(side, 'F3'), threadsAt(side, 'F3')]).toEqual(['old', undefined])
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+})
+
+describe('a formula a cut made #REF!, commented elsewhere since, through the cut\'s undo', () => {
+	test('a cut pasted onto the cell a formula reads, the formula commented since: the cut undone gives the formula back', () => {
+		// (The paste onto F2 makes D2's `=F2*10` `=#REF!*10`: the undo's inverse, a cut back, can't give F2 back.)
+		const start = sheet([
+			['tag', 'qty', '', '', '', ''],
+			['a', '7', '', '=F2*10', '', 'old']
+		])
+		const { arthur, basia } = cutThenTravel(start, 'B2', 'F2', (s) => withThreadOn(s, { sheet: 's1', cell: 'D2' }, 't1'))
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'D2')).toBe('=F2*10')
+			expect(side.session.spreadsheet.cells.find((cell) => cell.cell === 'D2')?.comments?.map((comment) => comment.thread)).toEqual(['t1'])
+			expect([inputAt(side, 'B2'), inputAt(side, 'F2')]).toEqual(['7', 'old'])
+		}
+		expect(basia.text).toBe(arthur.text)
 	})
 })

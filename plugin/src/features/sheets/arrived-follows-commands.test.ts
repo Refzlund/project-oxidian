@@ -357,6 +357,33 @@ describe('a structural undo or redo held for the others to agree, made later', (
 		expect([shown(basia), basia.notices]).toEqual([kept, []])
 	})
 
+	// (The test above no longer makes its redo, so a redo made once agreed keeping what had arrived, whole, on the step it
+	// leaves (`Snapshot.arrivedOut`) is graded here: by a value beside the column the redo deletes, which it moves.)
+	test('a redo held while a value arrives beside the column it deletes: made once agreed, then undone, then an older step undone, the value stays', () => {
+		const start = sheet({ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1' })
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => setInput(s, 's1', parseRange('D1')!.start, 'older step'))
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 1, 1))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, start)
+		const retry = holdsNextTravel(arthur)
+		arthur.session.redo()
+		basia.session.apply((s) => setInput(s, 's1', parseRange('C2')!.start, 'theirs'))
+		const typed = basia.text
+		receive(arthur, typed, undone)
+		expect(retry()?.()).toBe(true)
+		// (The premise: the redo was made, and moved the value with its column.)
+		expect(shown(arthur)).toMatchObject({ B2: 'theirs' })
+		arthur.session.gate = null
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, typed)
+		const kept = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', C2: 'theirs' }
+		expect([shown(arthur), arthur.notices]).toEqual([kept, []])
+		expect([shown(basia), basia.notices]).toEqual([kept, []])
+	})
+
 	test('an undo held while a formula that arrived is changed again: made later, then an older step undone, the newer value stays', () => {
 		const start = sheet({ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'x' })
 		const [arthur, basia] = [device(start), device(start)]
