@@ -29,7 +29,7 @@ function mounted(open: boolean) {
 	doc.body.appendChild(target)
 	const toggled: boolean[] = []
 	const unmount = component.mount(target, { open, tool: { title: 'Pen (P)', icon: 'lucide-pen-tool' }, ontoggle: (viaKeyboard) => toggled.push(viaKeyboard) })
-	return { buttons: [...target.querySelectorAll('button')], toggled, unmount }
+	return { buttons: [...target.querySelectorAll('button')], target, toggled, unmount }
 }
 
 const click = (detail: number) => new (window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent('click', { bubbles: true, cancelable: true, detail })
@@ -43,6 +43,16 @@ describe('the collapsed toolbar’s toggle', () => {
 		buttons[1].dispatchEvent(click(0))
 		expect(toggled).toEqual([false, true])
 		unmount()
+	})
+
+	test('collapsed, the pair is marked as whole buttons (their corners follow the bar’s), not a tool and its group’s arrow', async () => {
+		const { target, unmount } = mounted(false)
+		expect(target.querySelector('.oxidian-drawing-tool-group.is-collapsed-tools')?.querySelectorAll('button').length).toBe(2)
+		unmount()
+		expect(mounted(true).target.querySelector('.is-collapsed-tools')).toBeNull()
+		// (The rule the mark is for: every corner of both, so the highlighted tool isn't square on its arrow's side.)
+		const css = await Bun.file(new URL('../../../styles.css', import.meta.url)).text()
+		expect(css).toMatch(/\.oxidian-drawing-toolbar \.oxidian-drawing-tool-group\.is-collapsed-tools > \.clickable-icon \{\s*border-radius: var\(--oxidian-tool-radius\);/)
 	})
 
 	test('opened: one arrow, saying the tools are shown, which collapses them', () => {

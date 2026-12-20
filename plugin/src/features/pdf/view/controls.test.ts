@@ -81,6 +81,42 @@ describe('the notice while annotations can’t be changed', () => {
 })
 
 /*
+	A phone has no zoom label (pinch zooms; styles.css hides the zoom group there), so the zoom shows for a moment
+	while it changes. The view sets the zoom on every move of the camera, a pan too, which must not show it.
+*/
+describe('the zoom while it changes', () => {
+	test('a pan (the same zoom) shows nothing; a new zoom shows until a quiet moment passes', async () => {
+		const { controls } = controlsWith(null)
+		controls.zoomShownFor = 30
+		controls.zoom = 1
+		expect(controls.zoomChanging).toBe(false)
+		controls.zoom = 1.25
+		expect(controls.zoomChanging).toBe(true)
+		expect(controls.zoom).toBe(1.25)
+		await Bun.sleep(60)
+		expect(controls.zoomChanging).toBe(false)
+	})
+
+	test('zooming on keeps it shown: the quiet moment counts from the last change', async () => {
+		const { controls } = controlsWith(null)
+		controls.zoomShownFor = 150
+		controls.zoom = 2
+		await Bun.sleep(100)
+		controls.zoom = 2.5
+		await Bun.sleep(100)
+		expect(controls.zoomChanging).toBe(true)
+		await Bun.sleep(150)
+		expect(controls.zoomChanging).toBe(false)
+	})
+
+	test('the markup shows the zoom, as a percentage, while it changes', async () => {
+		const markup = await Bun.file(join(import.meta.dir, 'PdfControls.svelte')).text()
+		expect(markup).toContain("class={['oxidian-pdf-zoom-flash', { 'is-shown': controls.zoomChanging }]}")
+		expect(markup).toContain('{Math.round(controls.zoom * 100)}%</span>')
+	})
+})
+
+/*
 	What only the view and the markup connect: the open PDF's store to the controls, a refused change to the
 	controls' words, and the notice's button to *Try again*. Nothing can open a view here, so this reads their
 	sources: it sees each connection is made, not that it works (the controls' tests above grade that).
