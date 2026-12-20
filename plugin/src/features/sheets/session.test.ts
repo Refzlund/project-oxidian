@@ -708,6 +708,62 @@ describe('typing when the note itself goes: told, quoting all that was typed (th
 	})
 })
 
+/*
+	Every notice telling that typed text wasn't saved carries that text apart, whole (`notify`'s `copy`), so the host's
+	notice can offer it to copy (`sheet-notice.ts`); the other notices carry nothing.
+*/
+describe('the text that was not saved, carried apart to copy (the real session)', () => {
+	/** About 500 characters over two lines. */
+	const long = `${'a long first line, '.repeat(13)}\n${'and a second one after the break, '.repeat(8)}`
+	/** What the host was handed: each notice's sentence and the text it carries to copy, if any. */
+	type Told = { message: string; copy: string | undefined }[]
+
+	/**
+	 * @description A session on Sheet 1 (`old` in B2, a list in A1:A4) and Data, typing `long` over Sheet 1!B2, telling
+	 * into `told` with what each notice carries.
+	 * @param told - each notice's sentence and its `copy`
+	 */
+	function typingLong(told: Told): Session {
+		const host = { openLink() {}, notify: (message: string, options?: { copy?: string }) => told.push({ message, copy: options?.copy }) }
+		const session = new SheetSession(host as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'a', A2: 'b', A3: 'c', A4: 'd', B2: 'old', 'Data!A1': 'x' }, ['Data']), true)
+		session.select(parseRange('B2')!.start)
+		session.startEdit({ text: long })
+		return session
+	}
+	/** Ways an edit ends unsaved, each told. */
+	const endings: Record<string, (session: Session) => void> = {
+		'the tab deleted here': (session) => deleteTab(session, 's1'),
+		'the row deleted': (session) => deleteSelectedLines(session, 'row'),
+		'the column deleted': (session) => deleteSelectedLines(session, 'col'),
+		'another note loaded': (session) => session.load(spreadsheetWith({ A1: 'another note' }), true),
+		'a newer format arriving': (session) => session.load(parseSheet(serializeSheet({ ...session.spreadsheet, header: { type: 'oxidian-sheet', version: 2 } })), false),
+		'the link turning read only': (session) => (session.live = { readOnly: true, changed() {}, awareness: {} } as unknown as LiveLink),
+		'its row and both neighbours rewritten': (session) => session.load(parseSheet(serializeSheet(setInput(setInput(setInput(session.spreadsheet, 's1', { row: 0, col: 0 }, 'A'), 's1', { row: 1, col: 0 }, 'B'), 's1', { row: 2, col: 0 }, 'C'))), false),
+		'Ctrl+Enter with another tab shown': (session) => {
+			session.showSheet('s2')
+			session.commitToSelection(fillTyped)
+		}
+	}
+
+	for (const [how, end] of Object.entries(endings)) {
+		test(`${how}: told once, the text carried apart, whole`, () => {
+			const told: Told = []
+			const session = typingLong(told)
+			end(session)
+			expect(told.map((one) => [one.message.endsWith(`: ${long}`), one.copy])).toEqual([[true, long]])
+		})
+	}
+
+	test('a notice about no text lost carries none (the plain newer-format notice)', () => {
+		const told: Told = []
+		const host = { openLink() {}, notify: (message: string, options?: { copy?: string }) => told.push({ message, copy: options?.copy }) }
+		const session = new SheetSession(host as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(parseSheet(serializeSheet({ ...spreadsheetWith({ A1: '1' }), header: { type: 'oxidian-sheet', version: 2 } })), true)
+		expect(told.map((one) => one.copy)).toEqual([undefined])
+	})
+})
+
 describe('a spreadsheet in a newer format (the real session)', () => {
 	/** `cells`, saved by format version `version`, as a note read back holds it. */
 	const savedBy = (version: number, cells: Record<string, string>) => parseSheet(serializeSheet({ ...spreadsheetWith(cells), header: { type: 'oxidian-sheet', version } }))

@@ -49,6 +49,7 @@
 */
 
 import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
+import { sheetNotice } from './sheet-notice'
 import type OxidianPlugin from '../../main'
 import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
@@ -293,7 +294,7 @@ export class SheetView extends TextFileView implements LiveHost {
 					variable: (name) => this.cells.resolver(path()).variable(name),
 					reference: (raw) => this.cells.resolver(path()).reference(raw)
 				},
-				notify: (message) => new Notice(message.startsWith('Oxidian') ? message : `Oxidian: ${message}`),
+				notify: sheetNotice,
 				app: this.app,
 				colors: pluginColorHost(plugin),
 				// (A getter, read once the grid is drawn: made here, its `$state` would run uncompiled where `view.test.ts`

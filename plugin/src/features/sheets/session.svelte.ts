@@ -21,6 +21,7 @@ import type { LiveLink } from '../../shared/live-view'
 import type { App, PaneType, Scope } from 'obsidian'
 import { formatCell, formatRange, inRange, parseCell, rangeOf, type CellPosition, type CellRange } from './address'
 import { movedAddress } from './op-replay'
+import type { NoticeOptions } from './sheet-notice'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
 import { editQuote, isQuoteCell, storeQuote } from './quote-words'
 import { editCaret, keepingEmphasis } from './emphasis'
@@ -117,8 +118,11 @@ export interface SheetHost {
 	moveToNote?(): void
 	/** Where formulas read `$variables` and `{{…}}` the spreadsheet doesn't define. */
 	external?: ExternalResolver
-	/** A short message for the person (Obsidian's Notice). */
-	notify(message: string): void
+	/**
+	 * A short message for the person (Obsidian's Notice: `sheetNotice`). `options.copy`: text they typed and lost,
+	 * carried apart from the sentence so the notice can offer it whole to copy; a host may leave it unused.
+	 */
+	notify(message: string, options?: NoticeOptions): void
 	/** Obsidian, for the dialogs the cleanup commands open (`cleanup-commands.ts`); absent, they are not offered. */
 	app?: App
 	/** Comments on cells (`comment-host.ts`); absent where none are shown, and then copies carry none. */
@@ -658,7 +662,8 @@ export class SheetSession {
 	 */
 	#notSaved(editing: EditState, what: string, tail = ", so your text wasn't saved"): boolean {
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
-		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`)
+		// (The text also apart, so the notice can offer it to copy, whole: `NoticeOptions.copy`.)
+		if (typed) this.host.notify(`${what}${tail}: ${editing.text}`, { copy: editing.text })
 		return typed
 	}
 

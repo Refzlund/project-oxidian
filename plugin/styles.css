@@ -2103,6 +2103,18 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	display: flex;
 }
 
+/* A spreadsheet's notice offering text that wasn't saved (`features/sheets/sheet-notice.ts`): its sentence can be
+   selected, which Obsidian's page otherwise forbids (`body { user-select: none }`), and its Copy button sits under it. */
+.notice.oxidian-notice-copyable .notice-message {
+	user-select: text;
+	-webkit-user-select: text;
+	cursor: text;
+}
+
+.notice.oxidian-notice-copyable .oxidian-notice-copy {
+	align-self: flex-end;
+}
+
 /* Sync needs attention (`shared/SyncNotice.svelte`): a quiet notice at a view's top middle, under a
    drawing's zoom or over a spreadsheet's column letters (details on hover and for screen readers). */
 .oxidian-sync-notice {
