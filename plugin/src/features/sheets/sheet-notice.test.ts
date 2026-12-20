@@ -53,7 +53,7 @@ class NoticeStandIn {
 	}
 	setAutoHide(ms: number) {
 		if (this.timerId !== -1) {
-			window.clearTimeout(this.timerId)
+			window.clearTimeout(this.timerId as never)
 			this.timerId = -1
 		}
 		this.autoHide = ms > 0
@@ -65,7 +65,7 @@ class NoticeStandIn {
 	}
 	hide() {
 		this.hidden = true
-		if (this.timerId !== -1) window.clearTimeout(this.timerId)
+		if (this.timerId !== -1) window.clearTimeout(this.timerId as never)
 		this.containerEl.remove()
 	}
 }
