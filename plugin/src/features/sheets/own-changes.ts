@@ -670,7 +670,11 @@ export class OwnChanges {
 		const key = `${op.sheet}!${place.row}`
 		let row = emptied.rows.get(key)
 		if (row === undefined) {
-			const filled = (r: number) => emptied.taken.has(`${op.sheet}!${r}`) || [read, shown].some((state) => state.cells.some((cell) => rowOf(cell)?.row === r))
+			// (The rows that hold anything, gathered once: asked of every cell for every row, the search was quadratic, and
+			// it runs as what arrived is taken in: 6.7 s with 5,000 rows below the change's.)
+			const holding = new Set<number>()
+			for (const state of [read, shown]) for (const cell of state.cells) holding.add(rowOf(cell)?.row ?? -1)
+			const filled = (r: number) => emptied.taken.has(`${op.sheet}!${r}`) || holding.has(r)
 			row = last
 			while (filled(row)) row++
 			emptied.rows.set(key, row)

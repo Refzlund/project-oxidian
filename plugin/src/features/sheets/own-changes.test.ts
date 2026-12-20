@@ -341,3 +341,33 @@ describe('structural changes, named', () => {
 		expect(movedCell(sheets, { sheet: 's1', cell: 'B5', input: '=A5' }, { kind: 'lines', sheet: 's1', axis: 'row', at: 4, count: -1 })).toBeNull()
 	})
 })
+
+describe('an own edit put below a long table', () => {
+	test('the first empty row below 20,000 filled ones is found at once (a timing guard: searched row by row over every cell, it took 6.7 s at 5,000)', () => {
+		const rows = 20_000
+		// (The table runs on below the change's rows, from row 5: A to C filled in each.)
+		const below: CellData[] = Array.from({ length: rows }, (_, index) => ['A', 'B', 'C'].map((col) => ({ sheet: 's1', cell: `${col}${index + 5}`, input: `${col.toLowerCase()}${index}` }))).flat()
+		const withTable = (cells: Record<string, string>) => {
+			const top = spreadsheetWith(cells)
+			return { ...top, cells: [...top.cells, ...below] }
+		}
+		// (Her view after Remove duplicates: a/5 at row 2, c/3 at row 3, row 4 empty; she types d there.)
+		const start = withTable({ A1: 'tag', B1: 'qty', A2: 'a', B2: '5', A3: 'c', B3: '3' })
+		const own = new OwnChanges()
+		own.reset(start)
+		const typed = setInput(start, 's1', { row: 3, col: 0 }, 'd')
+		own.changed(typed)
+		own.sent()
+		// (His undo of it, as it arrives: c back down to row 4, and row 4, which held nothing at his device, discarded.)
+		const undo: SheetOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [1, 3, -1], id: 'a', before: 'b' }
+		const undone = withTable({ A1: 'tag', B1: 'qty', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3' })
+		const began = performance.now()
+		const fix = own.arrived([{ op: undo, unseen: 1, gap: false, author: 'arthur' }], noteOf(undone, cellLine(typed.cells.find((c) => c.cell === 'A4')!)!))!
+		const placed = own.place(fix, fix.theirs)
+		const took = performance.now() - began
+		// (Premise: it was put below the table, past every filled row, so the search walked all of them.)
+		expect(placed.spreadsheet.cells.filter((c) => c.input === 'd').map((c) => c.cell)).toEqual([`A${rows + 5}`])
+		// (Generous, for a loaded machine: about 0.9 s here whole, against 120 s searched row by row.)
+		expect(took).toBeLessThan(10_000)
+	}, 300_000)
+})
