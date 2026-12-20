@@ -197,6 +197,28 @@ interface Yielded {
 	undo: Undo
 	/** Ours, done after the winner's (null: there is no exact way, and ours stay undone). */
 	again: LineOp[] | null
+	/** What ours made beyond what their ops say, to be written again once they are done again (`#doAgain`). */
+	restored: Restored[]
+}
+
+/**
+ * One cell an own change made that its op alone doesn't make: an undo brings back what its step had, from history,
+ * never from its op (the row or column a delete took, the duplicate Remove duplicates took, a formula the delete
+ * left reading `#REF!`). Done again after a race it lost (`#doAgain`), replaying the op alone lost it, on every
+ * device and without a word (`beyondOps`).
+ */
+interface Restored {
+	/** The sheet it is on. */
+	sheet: string
+	/** Where it lands once the winner's changes and ours are done again. */
+	at: string
+	/** What the change made there (null: it left nothing there). */
+	cell: CellData | null
+	/**
+	 * What the op alone makes there, moved as the place moved: what is there then unless someone changed it since, in
+	 * which case theirs stays, as a cell changed elsewhere since stays through an undo agreed first (`SheetSession.#travel`).
+	 */
+	plain: CellData | null
 }
 
 /** A new random id. */
@@ -455,7 +477,7 @@ export class OwnChanges {
 		if (!wanted.length && !yielded && !notices.length) return null
 		// (Each moves, its line found or written over; one whose line someone cleared ends, told of: `withoutOwnLines`.)
 		const { spreadsheet, cleared } = withoutOwnLines(text, wanted, yielded?.undo ?? null)
-		const theirs = yielded?.again ? this.#doAgain(yielded.again, spreadsheet) : spreadsheet
+		const theirs = yielded?.again ? this.#doAgain(yielded.again, spreadsheet, yielded.restored) : spreadsheet
 		// (After own changes done again: the winner, holding what arrived until now, then takes all of it in at once.)
 		if (yielded) this.#outbox.push({ kind: 'answer', id: newId(), to: yielded.to })
 		// (Not one written again (`again`): after a race whose later changes weren't followed, its line may be anywhere.)
@@ -716,14 +738,17 @@ export class OwnChanges {
 			notices.push(`Someone changed the ${linesOf(winners[0])} of ${theirsOn} at the same moment, so your change to ${what} was undone.`)
 		}
 		const sheets = new Set([...ours, ...winners].map((op) => op.sheet))
-		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine) }, again: both ? both[0] : null }
+		const restored = both ? beyondOps(run, both[1], read) : []
+		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine) }, again: both ? both[0] : null, restored }
 	}
 
 	/**
 	 * Does own changes again on `spreadsheet` (what the text holds with ours taken out), as new own changes: they go
-	 * out at the next send, and race like any other.
+	 * out at the next send, and race like any other. What they made beyond what their ops say is written again where
+	 * it lands, where nobody changed that place since (`Restored`).
+	 * @param restored - what they made beyond their ops (`beyondOps`)
 	 */
-	#doAgain(ops: readonly LineOp[], spreadsheet: Spreadsheet): Spreadsheet {
+	#doAgain(ops: readonly LineOp[], spreadsheet: Spreadsheet, restored: readonly Restored[]): Spreadsheet {
 		let state = spreadsheet
 		for (const op of ops) {
 			const after = replayOp(state, op)
@@ -732,7 +757,10 @@ export class OwnChanges {
 			this.#ops.push({ op: carried, before: state, after, send: null })
 			state = after
 		}
-		return state
+		const written = withRestored(state, restored)
+		// (What the last of them made, as a later race reads it: what it wrote again included.)
+		if (written !== state && ops.length) this.#ops.at(-1)!.after = written
+		return written
 	}
 
 	/** Own edits on a sheet that can no longer be told apart: forgotten, and not moved. */
@@ -842,6 +870,62 @@ function restoredLines(start: Spreadsheet, winners: readonly SheetOp[], mine: Re
 		if (line) restore.set(key, line)
 	}
 	return restore
+}
+
+/**
+ * @description What own changes made beyond what their ops say (`Restored`), each where it lands once the winner's
+ * changes are done after them: the cells each change's `after` holds otherwise than its op alone makes from its
+ * `before`, moved through the own changes after it and the winner's. One whose place a later change deletes is gone.
+ * → KEY: a redo's content is what its op makes, so it has none of these; an undo's comes from history. Measured at
+ *   7e624b80: an undo of Remove duplicates, of a row delete or of a column delete that lost a race brought nothing
+ *   back, on both devices and without a word; a redo of any kind, or an undo of a sort, lost nothing.
+ * @param run - the own changes, oldest first, each with the spreadsheet it was made from and what it made
+ * @param winners - the winner's changes, as done after ours (`transformRuns`)
+ * @param sheets - the spreadsheet whose sheets (their ids and names) the changes are done among
+ */
+function beyondOps(run: readonly OwnOp[], winners: readonly LineOp[], sheets: Spreadsheet): Restored[] {
+	const restored: Restored[] = []
+	run.forEach((own, index) => {
+		const made = new Map(own.after.cells.map((cell) => [cellKeyOf(cell.sheet, cell.cell), cell]))
+		const alone = new Map(replayOp(own.before, own.op).cells.map((cell) => [cellKeyOf(cell.sheet, cell.cell), cell]))
+		const later = [...run.slice(index + 1).map((next) => next.op), ...winners]
+		for (const key of new Set([...made.keys(), ...alone.keys()])) {
+			const [cell, plain] = [made.get(key) ?? null, alone.get(key) ?? null]
+			// (Only what differs: the rest, written again, would be written over itself.)
+			if (sameCell(cell, plain)) continue
+			const { sheet, cell: at } = cell ?? plain!
+			const landed = later.reduce<Restored | null>((place, op) => place && movedTo(place, op, sheets), { sheet, at, cell, plain })
+			if (landed) restored.push(landed)
+		}
+	})
+	return restored
+}
+
+/**
+ * @description A restored cell (`Restored`) one change further: its place, and both what was made there and what the op
+ * alone makes there, moved and rewritten as the change moves lines; null where it deletes the place.
+ */
+function movedTo(place: Restored, op: LineOp, sheets: Spreadsheet): Restored | null {
+	const at = movedAddress(sheets, place.sheet, place.at, op)
+	if (!at) return null
+	const moved = (cell: CellData | null) => (cell ? movedCell(sheets, { ...cell, sheet: place.sheet, cell: place.at }, op) : null)
+	return { sheet: place.sheet, at, cell: moved(place.cell), plain: moved(place.plain) }
+}
+
+/**
+ * @description `spreadsheet` with what own changes made beyond their ops written again (`Restored`): each where its
+ * place holds what the op alone makes there, so nobody changed it since; elsewhere what is there stays.
+ * @returns the spreadsheet, the same one when nothing was written
+ */
+function withRestored(spreadsheet: Spreadsheet, restored: readonly Restored[]): Spreadsheet {
+	let state = spreadsheet
+	for (const { sheet, at, cell, plain } of restored) {
+		const there = state.cells.find((shown) => shown.sheet === sheet && shown.cell === at) ?? null
+		if (!sameCell(there, plain) || sameCell(there, cell)) continue
+		const others = state.cells.filter((shown) => !(shown.sheet === sheet && shown.cell === at))
+		state = { ...state, cells: cell ? [...others, { ...cell, sheet, cell: at }] : others }
+	}
+	return state
 }
 
 /** Two lists without their common start and end (the same objects in the same places). */
