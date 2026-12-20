@@ -2577,6 +2577,33 @@ describe('two people in one spreadsheet, live', () => {
 				])
 			})
 
+			test("text Arthur types in the first empty row below his undo reaches Basia with it: hers from the emptied row goes below his, not beside it (the row is counted in the text)", async () => {
+				const { inverseOp } = await import('./line-transform')
+				const both = await steppedPair(prices(), [2, 7], true)
+				const start = both.a.session.spreadsheet
+				both.a.session.apply(await byTag())
+				await settle()
+				await drain(both)
+				const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+				const toldBy = noticesBy.length
+				expect(both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal)))).toBe(false)
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				expect(both.b.view.liveAgreeing).toBe(true)
+				both.b.session.type('A4', 'd')
+				await settle()
+				both.deliver('b', true)
+				await settle()
+				// (Her answer made his undo; he types y in the first empty row below it, row 5, before she has either.)
+				both.a.session.type('B5', 'y')
+				await settle()
+				await drainTold(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', B5: 'y', A6: 'd' })
+				expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: 'Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A6: d' }])
+			})
+
 			/*
 				Nobody present, so nothing is agreed first: Arthur's changes reach Basia as they are delivered, several in one
 				frame. What the emptied row held, and which row below is empty, are read through the frame's earlier changes; with
@@ -2906,6 +2933,31 @@ describe('two people in one spreadsheet, live', () => {
 						expect([arthurMidway.C4, arthurMidway.A3, arthur]).toEqual([landed, 'a', []])
 					})
 				}
+
+				test('arthur wins with his undo, then types in the first empty row below it; her row inserted at the top, done again after: hers from the emptied row goes below his, not beside it', async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					const both = await steppedPair(prices(), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.1, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					both.a.session.type('B5', 'y')
+					seeded(0.9, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					// (Her view: a blank row at 1, the header at 2, a at 3, c at 4, and row 5 the one Remove duplicates emptied.)
+					both.b.session.type('A5', 'd')
+					await settle()
+					await drainTold(both)
+					// (Premise: her insertion lost, and was done again, after his undo: his y in B5 is in B6 once it is.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['lines'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', B6: 'y', A7: 'd' })
+					expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: 'Oxidian: A change to the rows made at the same moment left no place for what you typed in A5, so it was put in A7: d' }])
+				})
 
 				test('arthur wins with two changes, a row inserted at the top and Remove duplicates removing the blank row she typed into: what that row held is read where the insertion put it', async () => {
 					const { insertLines } = await import('./structure')

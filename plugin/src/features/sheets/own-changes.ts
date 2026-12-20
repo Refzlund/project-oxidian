@@ -469,7 +469,7 @@ export class OwnChanges {
 					i++
 				}
 				const afterWinners = arrivals.slice(i + 1).some((next) => isSheetOp(next.op) && next.op.sheet === op.sheet)
-				yielded = this.#yieldRun(run, winners, unseen, read, moves, notices, { ...emptied, known: this.#known, before: [...followedSoFar], sure: !unsure.has(op.sheet) && !afterWinners })
+				yielded = this.#yieldRun(run, winners, unseen, read, text, moves, notices, { ...emptied, known: this.#known, before: [...followedSoFar], sure: !unsure.has(op.sheet) && !afterWinners })
 				for (const sheet of yielded.sheets) unsure.add(sheet)
 				continue
 			}
@@ -646,6 +646,8 @@ export class OwnChanges {
 	 * @param at - where the edit was before the change
 	 * @param move - the move through the change, which ended it (`to` null)
 	 * @param unseen - the sends of ours the change's command was first made without (`#neverThrough`)
+	 * @param read - what the text holds in the rows the change leaves, where the row below is counted: the text on the
+	 *   agreed path; in a race this device lost, the text with ours done again after theirs (`#yieldRun`'s `landing`)
 	 * @returns the move below, or `move` as it is when the edit isn't one of these
 	 * @sideeffect takes the row it puts the edits in (`Emptied.taken`)
 	 */
@@ -739,7 +741,7 @@ export class OwnChanges {
 	 * Own changes that lost a race to `winners` (see the section note): what to take out of the text and put back,
 	 * ours again after theirs where there is an exact way, and own edits the winner hadn't received moved there.
 	 */
-	#yieldRun(run: OwnOp[], winners: SheetOp[], unseen: number, read: Spreadsheet, moves: Map<string, OwnMove>, notices: string[], emptied: Emptied): Yielded {
+	#yieldRun(run: OwnOp[], winners: SheetOp[], unseen: number, read: Spreadsheet, text: string, moves: Map<string, OwnMove>, notices: string[], emptied: Emptied): Yielded {
 		const ours = run.map((own) => own.op)
 		const both = transformRuns(ours, winners, false)
 		// Every record ours changed, at our latest line there.
@@ -753,6 +755,7 @@ export class OwnChanges {
 		// through ours (ending in a line ours added) and on through the winner's. Those it had are in what both started from.
 		const back = both ? [] : [...ours].reverse().map(inverseOp)
 		const on = both ? both[1] : winners
+		const racing = new Map<string, number>()
 		for (const [key, cell] of this.#cells) {
 			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
 			if (first === -1) {
@@ -760,6 +763,19 @@ export class OwnChanges {
 				moves.delete(key)
 				continue
 			}
+			racing.set(key, first)
+			// (Its line is taken out as a move; where nothing is left, the winner's goes back.)
+			mine.set(cellRecordKey(cell.sheet, cell.at), null)
+		}
+		const undo = { mine, restore: restoredLines(run[0].before, winners, mine) }
+		// (What the text will hold, ours taken out and done again after theirs (`#doAgain`): the rows the own edits end in
+		// are counted there, as the agreed path counts them in the text. The text as merged holds the winner's lines where
+		// the winner put them, without ours done again: text the winner typed below its rows was looked for a row too high,
+		// and an emptied row's edits were put beside it.)
+		const ownLines = [...racing].map(([key, first]) => this.#moveOf(this.#cells.get(key)!, first))
+		const landing = (both ? both[0] : []).reduce((state, op) => replayOp(state, op), withoutOwnLines(text, ownLines, undo).spreadsheet)
+		for (const [key, first] of racing) {
+			const cell = this.#cells.get(key)!
 			// (Back through ours as ours moved them, as copied; on through the winner's as on the agreed path: a formula the
 			// winner never had follows what it reads, or is kept as typed and said, and what it typed into a row the winner's
 			// change empties goes below, said: `followed`, `#movedOff`, read through what is done before each.)
@@ -768,11 +784,12 @@ export class OwnChanges {
 			const onward = (move: OwnMove, op: LineOp, index: number): OwnMove => {
 				const through = followed(move, op, read, follows)
 				if (through.to !== null || move.to === null) return through
-				return this.#movedOff(move.to, through, op, unseen, read, { ...emptied, before: [...emptied.before, ...back, ...on.slice(0, index)] })
+				// (Another of the winner's changes to the sheet still to come moves its rows again: which row below is empty
+				// then isn't known here, as on the agreed path, and `landing` holds where they end.)
+				const later = on.slice(index + 1).some((next) => next.sheet === op.sheet)
+				return this.#movedOff(move.to, through, op, unseen, landing, { ...emptied, sure: emptied.sure && !later, before: [...emptied.before, ...back, ...on.slice(0, index)] })
 			}
 			moves.set(key, returned.to === null ? { ...returned, undone: true } : on.reduce<OwnMove>(onward, returned))
-			// (Its line is taken out as a move; where nothing is left, the winner's goes back.)
-			mine.set(cellRecordKey(cell.sheet, cell.at), null)
 		}
 		this.#ops = this.#ops.filter((own) => !run.includes(own))
 		if (!both) {
@@ -784,7 +801,7 @@ export class OwnChanges {
 		const sheets = new Set([...ours, ...winners].map((op) => op.sheet))
 		const restored = both ? beyondOps(run, both[1], read) : []
 		const madeFrom = winners.reduce<Spreadsheet>((state, op) => replayOp(state, op), run[0].before)
-		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine) }, again: both ? both[0] : null, restored, madeFrom }
+		return { sheets, to: winners[0].id, undo, again: both ? both[0] : null, restored, madeFrom }
 	}
 
 	/**
