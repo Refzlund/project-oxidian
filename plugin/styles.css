@@ -1773,6 +1773,13 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	--oxidian-drawing-bottom: calc(var(--oxidian-drawing-inset) + max(0px, var(--view-bottom-spacing, 0px)));
 }
 
+/* A floating bar's top, by Obsidian's own sums for it (`.is-floating-nav .mobile-navbar`: its margin is the
+   offset less the keyboard and 2px). `--view-bottom-spacing` leaves out the offset's 12px floor, so with no
+   bottom safe area (three-button navigation) the tools sat 2px into the bar. */
+.is-phone.is-floating-nav .oxidian-drawing-view .oxidian-drawing-editor {
+	--oxidian-drawing-bottom: calc(var(--size-4-2) + max(0px, var(--view-bottom-spacing, 0px), var(--navbar-bottom-offset, 0px) - var(--keyboard-height, 0px) - 2px + var(--navbar-height, 0px)));
+}
+
 .oxidian-drawing-toolbar,
 .oxidian-drawing-values {
 	display: flex;
@@ -1960,7 +1967,14 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	white-space: nowrap;
 }
 
+/* The tools' corners are concentric: a button's radius is the bar's less the bar's padding, so a highlighted
+   tool at the bar's end follows its curve (`--oxidian-toolbar-*`, which a host may set, e.g. the PDF view on
+   phones). Obsidian's own button radius doesn't: on mobile it is 44px, which rounded only the highlight's
+   outer side. */
 .oxidian-drawing-toolbar {
+	--oxidian-toolbar-padding: 6px;
+	--oxidian-toolbar-radius: var(--radius-l);
+	--oxidian-tool-radius: max(2px, calc(var(--oxidian-toolbar-radius) - var(--oxidian-toolbar-padding)));
 	position: absolute;
 	z-index: 3;
 	bottom: var(--oxidian-drawing-bottom);
@@ -1969,14 +1983,28 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	max-width: calc(100% - 2 * var(--oxidian-drawing-inset) - 48px);
 	overflow-x: auto;
 	scrollbar-width: none;
-	padding: 6px;
-	border-radius: var(--radius-l);
+	padding: var(--oxidian-toolbar-padding);
+	border-radius: var(--oxidian-toolbar-radius);
 	box-shadow: var(--shadow-l);
+}
+
+.oxidian-drawing-toolbar .clickable-icon {
+	border-radius: var(--oxidian-tool-radius);
 }
 
 .oxidian-drawing-toolbar .clickable-icon.is-active {
 	background: var(--interactive-accent);
 	color: var(--text-on-accent);
+}
+
+/* Collapsed (`ToolsToggle.svelte`), the arrow opens every tool rather than the tool's group, so the tool in use
+   is a whole highlighted button with every corner concentric, not half of a flush pair. */
+.oxidian-drawing-tool-group.is-collapsed-tools {
+	gap: 2px;
+}
+
+.oxidian-drawing-toolbar .oxidian-drawing-tool-group.is-collapsed-tools > .clickable-icon {
+	border-radius: var(--oxidian-tool-radius);
 }
 
 /* Grouped tools (as Uidini's toolbelt): the tool and its arrow sit flush as one unit; the arrow is thin
@@ -1991,7 +2019,8 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	border-end-end-radius: 0;
 }
 
-.oxidian-drawing-tool-caret {
+/* (Under the toolbar, to outrank its concentric radius above.) */
+.oxidian-drawing-toolbar .oxidian-drawing-tool-caret {
 	align-self: stretch;
 	height: auto;
 	padding: 0 1px;
@@ -5483,6 +5512,8 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 
 .oxidian-pdf-page-label {
 	gap: 4px;
+	/* (`1 / 144` on one line, however narrow the pane: on phones it wrapped.) */
+	white-space: nowrap;
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
 	font-variant-numeric: tabular-nums;
@@ -5533,6 +5564,177 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
 	white-space: nowrap;
+}
+
+/* The zoom while it changes, for phones only (below), which have no zoom label: a pinch zooms. */
+.oxidian-pdf-zoom-flash {
+	display: none;
+}
+
+/* Phones (design → Phones): the controls in Obsidian mobile's own look. Its floating parts (the navigation
+   bar, the header's buttons) are `.mod-raised`: a blurred, see-through pill with touch-sized radii. These
+   borrow that recipe (the same variables, so a theme or "reduce transparency" changes both alike), as the
+   class itself would also restyle them on a desktop. */
+.is-phone .oxidian-pdf-view :is(.oxidian-pdf-nav .oxidian-pdf-controls, .oxidian-pdf-zoom-flash, .oxidian-pdf-nav .oxidian-pdf-find, .oxidian-drawing-toolbar) {
+	background: var(--raised, var(--raised-background));
+	backdrop-filter: var(--raised, var(--raised-blur));
+	box-shadow: var(--raised, var(--raised-shadow));
+	border: none;
+}
+
+/* The page field (with find, *Back* and *Show originals*) is one small pill in the middle of the top row,
+   between undo and redo and the display menu, as Obsidian's header holds its title between its buttons; under
+   the top left's buttons it was a second row of big controls over the page. The zoom's flash, find's bar and
+   the notices hang under it. */
+.is-phone .oxidian-pdf-view .oxidian-drawing-corner > .oxidian-pdf-nav {
+	position: absolute;
+	/* (Centred on the row of 32px buttons it shares.) */
+	top: calc((32px - var(--touch-size-s)) / 2);
+	/* (The corner sits at the inset; `cqw` is the editor's width.) */
+	left: calc(50cqw - var(--oxidian-drawing-inset));
+	width: max-content;
+	transform: translateX(-50%);
+	align-items: center;
+}
+
+/* Pinch zooms, and the display menu has the fits. */
+.is-phone .oxidian-pdf-view .oxidian-pdf-nav .oxidian-drawing-zoom {
+	display: none;
+}
+
+.is-phone .oxidian-pdf-view .oxidian-pdf-nav .oxidian-pdf-controls {
+	flex-wrap: nowrap;
+	height: var(--touch-size-s);
+	/* Clear of the three buttons either side; past that (Back and Show originals both shown, with labels) the
+	   pill scrolls rather than covering them. */
+	max-width: calc(100cqw - 2 * (var(--oxidian-drawing-inset) + 3 * 32px + 8px));
+	overflow-x: auto;
+	scrollbar-width: none;
+	padding-inline: var(--size-4-3) 0;
+	border-radius: var(--touch-radius-s);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-pdf-page-field {
+	/* As wide as the longest page number, not `size`'s wider guess, which left a gap at the pill's start. */
+	width: calc(var(--oxidian-page-chars, 3) * 1ch + 2px);
+	height: 100%;
+	min-width: 1ch;
+	padding: 0;
+	border: none;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-medium);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-pdf-page-field:focus {
+	box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
+/* (The last child's own padding ends the pill when no button follows the page.) */
+.is-phone .oxidian-pdf-view .oxidian-pdf-page-label:last-child {
+	padding-inline-end: var(--size-4-3);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-pdf-controls .clickable-icon {
+	flex: none;
+	min-width: var(--touch-size-s);
+	height: 100%;
+	padding: 0;
+	border-radius: var(--touch-radius-s);
+}
+
+/* (Out of the column's flow, so find's bar under the pill doesn't move down a line for it.) */
+.is-phone .oxidian-pdf-view .oxidian-pdf-zoom-flash {
+	position: absolute;
+	z-index: 1;
+	top: calc(var(--touch-size-s) + 4px);
+	left: 50%;
+	transform: translateX(-50%);
+	display: block;
+	padding: 2px var(--size-4-3);
+	border-radius: var(--touch-radius-xs);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 200ms ease-out;
+}
+
+.is-phone .oxidian-pdf-view .oxidian-pdf-zoom-flash.is-shown {
+	opacity: 1;
+	transition-duration: 80ms;
+}
+
+.is-phone .oxidian-pdf-view .oxidian-pdf-nav .oxidian-pdf-find {
+	border-radius: var(--touch-radius-s);
+}
+
+/* The tools: the navigation bar's pill and sizes (44px buttons, whose corners follow the pill's, so the tool in
+   use is a circle), standing above that bar (`--oxidian-drawing-bottom`). Collapsed, the tool in use and its
+   arrow; open, every tool in one strip across the pane, scrolling sideways, which rises from where it was. */
+.is-phone .oxidian-pdf-view .oxidian-drawing-toolbar {
+	--oxidian-toolbar-padding: 4px;
+	--oxidian-toolbar-radius: calc(var(--touch-size-m) / 2 + var(--oxidian-toolbar-padding));
+	gap: var(--size-2-1);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-drawing-toolbar .clickable-icon {
+	--icon-size: var(--icon-l);
+	min-width: var(--touch-size-m);
+	min-height: var(--touch-size-m);
+}
+
+/* (Narrow, but not under the 24px a finger needs: WCAG 2.5.8.) */
+/* A group's tool is a whole circle too, not half of one flush against its arrow. */
+.is-phone .oxidian-pdf-view .oxidian-drawing-toolbar .oxidian-drawing-tool-group .oxidian-drawing-tool {
+	border-radius: var(--oxidian-tool-radius);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-drawing-toolbar .oxidian-drawing-tool-caret {
+	min-width: 24px;
+	border-radius: var(--oxidian-tool-radius);
+}
+
+/* A group's pop-up: rows a finger can hit. */
+.is-phone .oxidian-pdf-view .oxidian-drawing-tool-menu {
+	border-radius: var(--touch-radius-xxs);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-drawing-tool-menu .oxidian-drawing-tool-item {
+	min-height: var(--touch-size-m);
+	border-radius: calc(var(--touch-radius-xxs) - 5px);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-drawing-toolbar .oxidian-drawing-tool-caret svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+.is-phone .oxidian-pdf-view .oxidian-drawing-toolbar:not(.is-collapsed) {
+	right: var(--oxidian-drawing-inset);
+	max-width: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.is-phone .oxidian-pdf-view .oxidian-drawing-toolbar:not(.is-collapsed) {
+		animation: oxidian-pdf-tools-rise 160ms ease-out;
+	}
+}
+
+@keyframes oxidian-pdf-tools-rise {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+
+/* The style button above the taller tools. */
+.is-phone .oxidian-pdf-view .oxidian-drawing-editor .oxidian-drawing-style-bar {
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--touch-size-m) + 2 * 4px + var(--size-4-2));
 }
 
 /* Reads the theme's colours as concrete values for the pages' filter. */
@@ -5964,6 +6166,12 @@ button.oxidian-pdf-cleared-marker.is-active {
 .oxidian-pdf-editor.is-over-text .oxidian-pdf-text {
 	pointer-events: auto;
 	cursor: text;
+}
+
+/* A text tool's presses reach the pages' text (`view/touch-text.ts`): a finger's drag there selects, and two pinch
+   (`view/touch-input.ts`), so the browser's own panning and zooming mustn't take the touch from the page. */
+.oxidian-pdf-editor .oxidian-drawing-editor.is-pass-through > .oxidian-drawing-background {
+	touch-action: none;
 }
 
 /* Alt held (`view/text-hover.ts`): the canvas takes every press, over text and under a text tool too, so Alt

@@ -2,7 +2,8 @@
 	The PDF view's controls in the editor's top left, under undo and redo and above its zoom
 	(`controls-place.ts`): the page field (`3 / 24`, type a page
 	number and press Enter), find (Ctrl/Cmd+F), whose bar opens below them, *Back* after a zoom to area, *Show
-	originals* when a page has cleared areas, the read-only notice and a failed save's notice. State lives in `controls.svelte.ts`;
+	originals* when a page has cleared areas, the read-only notice and a failed save's notice. On a phone, the zoom while
+	it changes, as a pinch has no label (the zoom group is hidden there; styles.css puts these in the top row's middle). State lives in `controls.svelte.ts`;
 	this is markup and wiring only.
 -->
 <script lang="ts">
@@ -28,7 +29,7 @@
 		if (!editingPage) draft = labelOf(controls.labels, controls.page)
 	})
 
-	/** The page field's width in characters: the longest page number or label (labels kept to a few). */
+	/** The page field's width in characters (its `size`, and `--oxidian-page-chars` for a phone's): the longest page number or label (labels kept to a few). */
 	const fieldSize = $derived(Math.min(8, Math.max(String(controls.pages).length, ...(controls.labels ?? []).map((label) => label.length))))
 
 	$effect(() => {
@@ -75,6 +76,7 @@
 			inputmode={controls.labels ? 'text' : 'numeric'}
 			bind:value={draft}
 			size={fieldSize}
+			style:--oxidian-page-chars={fieldSize}
 			aria-label={`Page ${labelOf(controls.labels, controls.page)} (${controls.page} of ${controls.pages}); type a page number or label to go there`}
 			onfocus={(e) => {
 				editingPage = true
@@ -102,6 +104,9 @@
 		<button type="button" class={['clickable-icon', { 'is-active': controls.uncovered }]} aria-label="Show originals of cleared areas (hold U)" aria-pressed={controls.uncovered} onclick={() => controls.actions.showOriginals(!controls.uncovered)} {@attach icon('lucide-eye')}></button>
 	{/if}
 </div>
+
+<!-- A phone's zoom while it changes (styles.css shows it on phones only): pinch zooms there, with no label. -->
+<span class={['oxidian-pdf-zoom-flash', { 'is-shown': controls.zoomChanging }]} aria-hidden="true">{Math.round(controls.zoom * 100)}%</span>
 
 {#if controls.readOnly}
 	<p class="oxidian-pdf-waiting" role="status">
