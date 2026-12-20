@@ -59,6 +59,20 @@ test("a click ending a drag (a pan, a marquee, a stroke) is nobody's, nor is one
 	el.remove()
 })
 
+test('a finger’s tap wobbles more than a click and is still one (a link, a mark); past its reach it was a pan', () => {
+	const { el, canvas, pointer, fire } = setup()
+	const clicks: number[] = []
+	pointer.add({ click: (_e, world) => (clicks.push(world.x), true) })
+	const tap = (to: number) => {
+		fire(canvas, 'pointerdown', 10, 10, 1, 'touch')
+		canvas.dispatchEvent(new view.MouseEvent('click', { bubbles: true, cancelable: true, clientX: to, clientY: 10 }))
+	}
+	tap(18)
+	tap(21)
+	expect(clicks).toEqual([18])
+	el.remove()
+})
+
 test('hovering something of a handler shows the link pointer, not while a button is held', () => {
 	const { el, canvas, pointer, fire } = setup()
 	pointer.add({ hover: (_e, world) => world.x < 50 })

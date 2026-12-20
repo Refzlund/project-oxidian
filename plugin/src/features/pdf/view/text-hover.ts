@@ -131,13 +131,22 @@ export class TextHover {
 	}
 
 	#overText(e: PointerEvent): boolean {
-		const opened = this.host.opened()
-		if (!opened || this.host.session.activeTool !== 'select') return false
-		const target = e.target as HTMLElement | null
-		if (target?.closest?.('button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-popup, .oxidian-drawing-textbox')) return false
-		const world = this.host.worldAt(e.clientX, e.clientY)
-		const at = world ? this.host.pageAt(world) : null
-		if (!world || !at || !onText(opened, at.page, at.point)) return false
-		return !elementAt(this.host.elements(), world, shapeReach / this.host.session.camera.zoom)
+		return pointsAtText(this.host, e)
 	}
+}
+
+/**
+ * Whether a pointer event with the pointer tool is over the pages' text, away from shapes and the editor's chrome
+ * (see the file's notes): where a press selects text. False while the page's text is still being read. A finger's
+ * long-press asks it too (`touch-text.ts`), as a finger never hovers.
+ */
+export function pointsAtText(host: TextHoverHost, e: PointerEvent): boolean {
+	const opened = host.opened()
+	if (!opened || host.session.activeTool !== 'select') return false
+	const target = e.target as HTMLElement | null
+	if (target?.closest?.('button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-popup, .oxidian-drawing-textbox')) return false
+	const world = host.worldAt(e.clientX, e.clientY)
+	const at = world ? host.pageAt(world) : null
+	if (!world || !at || !onText(opened, at.page, at.point)) return false
+	return !elementAt(host.elements(), world, shapeReach / host.session.camera.zoom)
 }

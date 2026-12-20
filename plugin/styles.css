@@ -5927,6 +5927,12 @@ button.oxidian-pdf-cleared-marker.is-active {
 	cursor: text;
 }
 
+/* A text tool's presses reach the pages' text (`view/touch-text.ts`): a finger's drag there selects, and two pinch
+   (`view/touch-input.ts`), so the browser's own panning and zooming mustn't take the touch from the page. */
+.oxidian-pdf-editor .oxidian-drawing-editor.is-pass-through > .oxidian-drawing-background {
+	touch-action: none;
+}
+
 /* Alt held (`view/text-hover.ts`): the canvas takes every press, over text and under a text tool too, so Alt
    and the middle button zoom it there as anywhere. */
 .oxidian-pdf-editor.is-alt-held .oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas {

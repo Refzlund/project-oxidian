@@ -86,6 +86,25 @@ interface Drag {
 /** A point in the layer's pixels (which lie over the canvas, whose top-left is the camera's origin). */
 type ScreenPoint = DisplayPoint
 
+/**
+ * A point in a page's user space, in a handle layer's pixels (`handle-layer.ts`: the camera's origin at its
+ * top-left); null when the page isn't placed.
+ */
+export function layerPoint(pdf: Pick<OpenedPdf, 'arrangement'>, page: number, point: UserPoint, camera: DrawingCamera): ScreenPoint | null {
+	const slot = pdf.arrangement.slots[page - 1]?.page
+	const matrix = pdf.arrangement.matrices[page - 1]
+	if (!slot || !matrix) return null
+	const shown = toDisplay(matrix, point)
+	return { x: (slot.x + shown.x) * camera.zoom + camera.x, y: (slot.y + shown.y) * camera.zoom + camera.y }
+}
+
+/** A world point in a page's user space, even beside the page (an end dragged off it); null when it isn't placed. */
+export function pagePoint(pdf: Pick<OpenedPdf, 'arrangement'>, page: number, world: DisplayPoint): UserPoint | null {
+	const slot = pdf.arrangement.slots[page - 1]?.page
+	const matrix = pdf.arrangement.matrices[page - 1]
+	return slot && matrix ? toUser(matrix, { x: world.x - slot.x, y: world.y - slot.y }) : null
+}
+
 /** The handles of one view's selected text mark (see the file's notes). */
 export class MarkHandles {
 	#layer: HTMLDivElement | null = null
@@ -245,19 +264,12 @@ export class MarkHandles {
 
 	/** A point in a page's user space, in the layer's pixels; null when the page isn't placed. */
 	#screen(pdf: OpenedPdf, page: number, point: UserPoint): ScreenPoint | null {
-		const slot = pdf.arrangement.slots[page - 1]?.page
-		const matrix = pdf.arrangement.matrices[page - 1]
-		if (!slot || !matrix) return null
-		const { x, y, zoom } = this.host.camera()
-		const shown = toDisplay(matrix, point)
-		return { x: (slot.x + shown.x) * zoom + x, y: (slot.y + shown.y) * zoom + y }
+		return layerPoint(pdf, page, point, this.host.camera())
 	}
 
 	/** A world point in a page's user space, even beside the page (an end dragged off it); null when it isn't placed. */
 	#user(pdf: OpenedPdf, page: number, world: DisplayPoint): UserPoint | null {
-		const slot = pdf.arrangement.slots[page - 1]?.page
-		const matrix = pdf.arrangement.matrices[page - 1]
-		return slot && matrix ? toUser(matrix, { x: world.x - slot.x, y: world.y - slot.y }) : null
+		return pagePoint(pdf, page, world)
 	}
 
 	/* ── Dragging ────────────────────────────────────────────────────────── */

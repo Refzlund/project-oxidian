@@ -1,4 +1,5 @@
 import type { Component } from 'obsidian'
+import { tapReach } from '../../drawings/finger-pan'
 import type { DisplayPoint } from '../core/coords'
 
 /*
@@ -9,8 +10,8 @@ import type { DisplayPoint } from '../core/coords'
 	under the editor's canvas. Their hovers and clicks are heard here, in the capture phase on the element
 	around the editor, before the editor sees them: a click one of them takes never reaches the editor.
 
-	→ KEY: a click that ends a drag (moved more than 4 px from its press) is nobody's: it was a pan, a marquee
-	  or a stroke.
+	→ KEY: a click that ends a drag (moved more than 4 px from its press, a finger's 10 px: `tapReach`) is
+	  nobody's: it was a pan, a marquee or a stroke.
 	→ KEY: a press held still (a mouse's or a pen's: a finger's long press is the editor's menu) may be taken by
 	  a handler until it's let go (holding a cleared area shows its original); the click that ends it is then
 	  nobody's.
@@ -33,7 +34,7 @@ export interface PagePointerHandler {
 /** The editor's chrome, which keeps its own presses. */
 const chrome = 'button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup, .oxidian-pdf-handle, .menu'
 
-/** How far a press may move and still end in a click, or be held still (screen pixels). */
+/** How far a press may move and still end in a click, or be held still (screen pixels); a finger, `tapReach`. */
 const clickSlop = 4
 
 /** How long a press is held still before it's a hold (ms). */
@@ -41,7 +42,7 @@ export const holdFor = 350
 
 export class PagePointer {
 	#handlers: PagePointerHandler[] = []
-	#press: { x: number; y: number } | null = null
+	#press: { x: number; y: number; slop: number } | null = null
 	/** A press waiting to become a hold (its timer), or held (what letting go does); null otherwise. */
 	#hold: { timer: number | null; release: (() => void) | null } | null = null
 	/** The press now was held: the click ending it is nobody's. */
@@ -88,7 +89,8 @@ export class PagePointer {
 	 */
 	#pressed(e: PointerEvent): void {
 		this.#letGo()
-		this.#press = { x: e.clientX, y: e.clientY }
+		// (A finger wobbles more than a mouse: the editor's own tap allows as much, `finger-pan.ts`.)
+		this.#press = { x: e.clientX, y: e.clientY, slop: e.pointerType === 'touch' ? tapReach : clickSlop }
 		this.#held = false
 		if (e.pointerType === 'touch' || e.button !== 0 || !this.#handlers.some((h) => h.hold)) return
 		const world = this.#onPages(e)
@@ -131,7 +133,11 @@ export class PagePointer {
 
 	#hovering(e: PointerEvent): boolean {
 		// (While a button is held the press belongs to whatever it started.)
-		if (e.buttons) return false
+		return !e.buttons && this.over(e)
+	}
+
+	/** Whether a pointer is over something drawn on the pages that answers it (a link, a mark): a finger's tap there is its. */
+	over(e: PointerEvent): boolean {
 		const world = this.#onPages(e)
 		return !!world && this.#handlers.some((h) => h.hover?.(e, world))
 	}
@@ -144,7 +150,7 @@ export class PagePointer {
 			e.stopPropagation()
 			return
 		}
-		if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > clickSlop) return
+		if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > press.slop) return
 		const world = this.#onPages(e)
 		if (!world) return
 		for (const handler of this.#handlers) {

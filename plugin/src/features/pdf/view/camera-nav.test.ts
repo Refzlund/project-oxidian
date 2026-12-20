@@ -329,4 +329,28 @@ describe('the view', () => {
 		camera.goTo(2, null)
 		expect(jumps()).toBe(before + 3)
 	})
+
+	test('a fling’s step carries the pages within the limits, and says which way an edge stopped it; it stops nothing else', async () => {
+		const { camera, moves, report, jumps } = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' } })
+		report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		const before = jumps()
+		// Down the pages, a little across: the pages fit across, so they stay centred and that way stops.
+		expect(camera.carryBy(30, -100)).toEqual({ x: true, y: false })
+		expect(moves.at(-1)).toEqual({ x: 400, y: -400, zoom: 1 })
+		await settled()
+		expect(jumps()).toBe(before)
+		// Past the first page's top: kept at the top (the fits' room above it), and that way stops too.
+		expect(camera.carryBy(0, 5000)).toEqual({ x: false, y: true })
+		expect(pageEdges(moves.at(-1)!).top).toBe(fitPadding)
+		await settled()
+		expect(jumps()).toBe(before)
+
+		// Scrolling freely, nothing stops it.
+		const free = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' }, scrolling: () => 'free' })
+		free.report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		expect(free.camera.carryBy(30, 5000)).toEqual({ x: false, y: false })
+		expect(free.moves.at(-1)).toEqual({ x: 430, y: 4700, zoom: 1 })
+	})
 })

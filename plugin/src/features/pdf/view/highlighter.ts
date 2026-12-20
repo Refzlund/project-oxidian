@@ -264,7 +264,22 @@ export class Highlighter {
 		this.host.session.setCamera?.({ x: x + dx, y: y + dy, zoom })
 	}
 
-	/** A handle is held (the pop-up hides, so it covers no text the end could go to) or let go (it comes back). */
+	/**
+	 * A handle is held (the pop-up hides, so it covers no text the end could go to) or let go (it comes back): a
+	 * mark's, an area's, or a finger's selection's (`touch-text.ts`).
+	 */
+	holdPopup(on: boolean): void {
+		this.#holdPopup(on)
+	}
+
+	/**
+	 * Reads the text selected on the pages, as at the end of a press, and opens the pop-up on it (or marks it, with
+	 * a text-marking tool): a finger's selection, made when no press ended over it (`touch-text.ts`).
+	 */
+	readSelection(): void {
+		void this.#readNative()
+	}
+
 	#holdPopup(on: boolean): void {
 		this.#resizing = on
 		if (on) this.popup.anchor = null
@@ -743,9 +758,14 @@ export class Highlighter {
 
 	/**
 	 * A press away from what's selected (a marquee, a stroke, another tool's press) lets go of it. With Select
-	 * and Shift, the areas selected stay: the press adds to the selection.
+	 * and Shift, the areas selected stay: the press adds to the selection. A finger's with Select or the hand
+	 * doesn't (see inside).
 	 */
 	#pressed(e: PointerEvent): void {
+		// (A finger with the pointer or hand tool pans: the pages move under what's selected, which stays, as on a
+		// phone's pages. Its tap elsewhere lets go, as a click does: `#clicked`.)
+		const tool = this.host.session.activeTool
+		if (e.pointerType === 'touch' && (tool === 'select' || tool === 'hand')) return
 		const clicked = this.popup.area ? [this.popup.area.id] : this.popup.focus.map((mark) => mark.id)
 		if ((!clicked.length && !this.areas.ids.length && !this.#onBareWords) || !pressEndsSelection(e.target)) return
 		if (e.shiftKey && !clicked.length && this.host.session.activeTool === 'select') return

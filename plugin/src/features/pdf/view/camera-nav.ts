@@ -246,6 +246,20 @@ export class CameraNav {
 		this.#move({ zoom, x: x - dx, y: y - dy })
 	}
 
+	/**
+	 * A step of a fling (`touch-input.ts`): the pages carried on by screen pixels the way a finger drew them (the
+	 * camera moves by them), kept within the limits as it goes rather than put back after, so reaching an edge
+	 * stops only that way. Nothing else stops for it (a glide of the wheel goes on).
+	 * @returns which ways the limits stopped it
+	 */
+	carryBy(dx: number, dy: number): { x: boolean; y: boolean } {
+		const { x, y, zoom } = this.#now()
+		const wanted = { zoom, x: x + dx, y: y + dy }
+		const kept = this.size.width && this.host.session.setCamera ? this.#kept(wanted, this.size) : null
+		this.#move(kept ?? wanted)
+		return { x: !!kept && Math.abs(kept.x - wanted.x) >= 0.5, y: !!kept && Math.abs(kept.y - wanted.y) >= 0.5 }
+	}
+
 	/** The directions there is anything to scroll in now (`scrollAxes`). */
 	scrollAxes(): { x: boolean; y: boolean } {
 		return scrollAxes(this.host.scrolling?.() ?? 'free', this.#pages(), this.camera.zoom, this.size.width, fitPadding)
