@@ -762,14 +762,11 @@ export class SheetView extends TextFileView implements LiveHost {
 	/**
 	 * Tells the person of each own value another device said lost (`#lostIn`) that is gone from what this device
 	 * shows, once it took in what arrived: an edit of ours an arriving change moved is written again where its
-	 * record went, and didn't lose.
+	 * record went, and didn't lose. Looks lost alone are told in one notice (`OwnChanges.lostOwn`).
 	 */
 	#tellLost() {
 		if (this.#held || !this.#lostIn.length) return
-		for (const line of this.#lostIn.splice(0)) {
-			const told = this.#own.lostOwn(line, this.data)
-			if (told) sheetNotice(told.message, { copy: told.copy })
-		}
+		for (const { message, copy } of this.#own.lostOwn(this.#lostIn.splice(0), this.data)) sheetNotice(message, { copy })
 	}
 
 	/**

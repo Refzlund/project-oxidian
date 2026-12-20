@@ -2355,7 +2355,7 @@ describe('two people in one spreadsheet, live', () => {
 		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 		// (The values section the two wrote at once is there twice: only the block is graded here.)
 		expect(findSheetBlocks(both.a.ytext.toString())[0].source).not.toContain(lost)
-		expect(notices.slice(told)).toEqual([`Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${lost}`])
+		expect(notices.slice(told)).toEqual([`Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: ${lost}`])
 	})
 
 	test("one typed in a cell while another's value for it came in: his is kept, written over hers, and she is told", async () => {
@@ -2370,7 +2370,7 @@ describe('two people in one spreadsheet, live', () => {
 		await drain(both)
 		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 		for (const side of [both.a, both.b]) expect(cells(side).C2).toBe('arthur')
-		expect(notices.slice(told)).toEqual(["Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: basia"])
+		expect(notices.slice(told)).toEqual(["Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: basia"])
 	})
 
 	describe('with the others present, a structural change is agreed first', () => {
@@ -3715,7 +3715,7 @@ describe('two people in one spreadsheet, live', () => {
 					await settle()
 					await drainTold(both)
 					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
-					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, copy: long }])
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: ${long}`, copy: long }])
 				})
 			})
 		})

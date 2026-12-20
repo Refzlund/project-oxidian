@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { parseCell } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { cellLine, serializeSheet, sheetBlock } from './format'
@@ -366,8 +367,8 @@ describe('the text an own edit lost, carried apart to copy', () => {
 		own.sent()
 		const line = cellLine(edited.cells.find((c) => c.cell === 'B5')!)!
 		// (What this device has once the other's value for B5 came in: Carl's, not ours.)
-		const told = own.lostOwn(line, noteOf(setInput(start, 's1', { row: 4, col: 1 }, "Carl's")))
-		expect(told && [told.message, told.copy]).toEqual([`B5 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, long])
+		const told = own.lostOwn([line], noteOf(setInput(start, 's1', { row: 4, col: 1 }, "Carl's")))
+		expect(told.map(({ message, copy }) => [message, copy])).toEqual([[`Sheet 1!B5 was also changed elsewhere, so your text wasn't saved: ${long}`, long]])
 	})
 
 	/**
@@ -382,33 +383,78 @@ describe('the text an own edit lost, carried apart to copy', () => {
 		own.changed(edited)
 		own.sent()
 		const line = cellLine(edited.cells.find((c) => c.cell === 'D1')!)!
-		return own.lostOwn(line, noteOf(setInput(start, 's1', { row: 0, col: 3 }, then)))
+		return own.lostOwn([line], noteOf(setInput(start, 's1', { row: 0, col: 3 }, then)))
 	}
 
 	test('a restyle passed over (`lostOwn`), its look on the text written instead: nothing of hers lost, nothing said', () => {
 		// (As an undo done again after losing a race writes back the formula it brought back, in her bold.)
-		expect(passedOver('=#REF!*2', '**=#REF!*2**', '**=B3*2**')).toBeNull()
+		expect(passedOver('=#REF!*2', '**=#REF!*2**', '**=B3*2**')).toEqual([])
 	})
 
-	test('a restyle passed over, its look not on the text written instead: told', () => {
-		expect(passedOver('=#REF!*2', '**=#REF!*2**', '=B3*2')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=#REF!*2**", copy: '**=#REF!*2**' })
+	test('a restyle passed over, its look not on the text written instead: told its formatting was not kept, nothing to copy (approved L1)', () => {
+		expect(passedOver('=#REF!*2', '**=#REF!*2**', '=B3*2')).toEqual([{ message: "Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
 	})
 
 	test('text retyped alone passed over, the same text in another look written instead: nothing of it lost, nothing said', () => {
 		// (As a look and a text given one cell at the same moment are written together: `lookAndTextMerged`.)
-		expect(passedOver('=B3*2', '=B3*5', '**=B3*5**')).toBeNull()
+		expect(passedOver('=B3*2', '=B3*5', '**=B3*5**')).toEqual([])
 	})
 
-	test('text retyped and made bold passed over, the same text written in another look: told, its bold lost', () => {
-		expect(passedOver('=B3*2', '**=B3*5**', '=B3*5')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' })
+	test('text retyped and made bold passed over, the same text written in another look: told its formatting was not kept (its text is there)', () => {
+		expect(passedOver('=B3*2', '**=B3*5**', '=B3*5')).toEqual([{ message: "Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
 	})
 
 	test('text retyped alone passed over, other text written instead: told', () => {
-		expect(passedOver('=B3*2', '=B3*5', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: =B3*5", copy: '=B3*5' })
+		expect(passedOver('=B3*2', '=B3*5', '**=B3*7**')).toEqual([{ message: "Sheet 1!D1 was also changed elsewhere, so your text wasn't saved: =B3*5", copy: '=B3*5' }])
+	})
+
+	/**
+	 * @description This device makes each edit `edits` names (one `changed` each, in order), sending each, and the other
+	 * device's values come in instead (`then`): what `lostOwn` tells of the last lines of those cells, passed over at once.
+	 * @param start - the cells before (else a tracker of names)
+	 */
+	function allPassedOver(edits: [string, Partial<CellData>][], then: Record<string, string>, start = names()) {
+		const own = new OwnChanges()
+		own.reset(start)
+		let edited = start
+		for (const [cell, data] of edits) {
+			edited = { ...edited, cells: [...edited.cells.filter((c) => c.cell !== cell), { sheet: 's1', cell, ...data }] }
+			own.changed(edited)
+			own.sent()
+		}
+		const lines = [...new Set(edits.map(([cell]) => cell))].map((cell) => cellLine(edited.cells.find((c) => c.cell === cell)!)!)
+		const theirs = Object.entries(then).reduce((sheet, [cell, input]) => setInput(sheet, 's1', parseCell(cell)!, input), start)
+		return own.lostOwn(lines, noteOf(theirs))
+	}
+
+	test('several passed over in one go, each its look alone lost: one notice naming them (approved L2)', () => {
+		const start = spreadsheetWith({ D1: 'a', D2: 'b', D3: 'c' })
+		const told = allPassedOver([['D1', { input: '**a**' }], ['D2', { input: '**b**' }], ['D3', { input: '**c**' }]], { D1: '*a2*', D2: '*b2*', D3: '*c2*' }, start)
+		expect(told).toEqual([{ message: "Sheet 1!D1, Sheet 1!D2 and Sheet 1!D3 were also changed elsewhere, so the formatting you set on them wasn't kept." }])
+	})
+
+	test('a fill set on an empty cell, passed over: told its formatting was not kept (it was told nothing before)', () => {
+		expect(allPassedOver([['E1', { style: { fill: '#ffff00' } }]], { E1: 'x' })).toEqual([{ message: "Sheet 1!E1 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+	})
+
+	test('a number format set on an empty cell, passed over: told its formatting was not kept', () => {
+		expect(allPassedOver([['E2', { format: { kind: 'percent' } }]], { E2: '7' })).toEqual([{ message: "Sheet 1!E2 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+	})
+
+	test('text retyped with a number format (which no Copy carries), passed over: told both, the text to copy (approved L3)', () => {
+		const start = spreadsheetWith({ D1: '=B3*2' })
+		expect(allPassedOver([['D1', { input: '=B3*5', format: { kind: 'percent' } }]], { D1: '=B3*7' }, start)).toEqual([
+			{ message: 'Sheet 1!D1 was also changed elsewhere, so neither your text nor the formatting you set on it was kept: =B3*5', copy: '=B3*5' }
+		])
+	})
+
+	test('text typed into an empty cell, then made bold, both passed over: told its text, not only its bold', () => {
+		// (Its last edit alone only made the cell bold: what it replaced, its own text, is this device's too.)
+		expect(allPassedOver([['E3', { input: 'x' }], ['E3', { input: '**x**' }]], { E3: 'y' })).toEqual([{ message: "Sheet 1!E3 was also changed elsewhere, so your text wasn't saved: **x**", copy: '**x**' }])
 	})
 
 	test('text typed, not a restyle, passed over, in the same look as the text written instead: told', () => {
-		expect(passedOver('=B3*2', '**=B3*5**', '**=B3*7**')).toEqual({ message: "D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' })
+		expect(passedOver('=B3*2', '**=B3*5**', '**=B3*7**')).toEqual([{ message: "Sheet 1!D1 was also changed elsewhere, so your text wasn't saved: **=B3*5**", copy: '**=B3*5**' }])
 	})
 })
 

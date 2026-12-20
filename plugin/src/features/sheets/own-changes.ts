@@ -216,18 +216,14 @@ interface TypedHere {
 	sheet: string
 	/** The cell it is in now. */
 	at: string
-	/** The cell's input as the edit left it. */
-	input: string
+	/** The cell as the edit left it: what its line, passed over, says (`lostOwn` finds it by this). */
+	value: CellData
 	/**
-	 * The edit only restyled the cell (`onlyRestyled`), and this is the cell as restyled: it holds wherever its cell has
-	 * that look, whatever text another change wrote inside it.
+	 * What the edit replaced (null: an empty cell): what it changed is what `missingOf` looks for, so a restyle holds
+	 * wherever its cell has that look, whatever text another change wrote inside it, and a retyping wherever its text
+	 * is, in whatever look.
 	 */
-	look?: CellData
-	/**
-	 * The edit only changed what was typed in the cell (`onlyRetyped`): it holds wherever its cell has that text, in
-	 * whatever look another change gave it.
-	 */
-	retyped?: true
+	before: CellData | null
 }
 
 /** Own changes that lost a race, worked out (`#yieldRun`): what to take out and put back, and what to do again. */
@@ -388,38 +384,73 @@ export class OwnChanges {
 	}
 
 	/**
-	 * Another device took `line` out, or wrote over it, as a value that lost to one written at the same moment
-	 * (`LostLine`): when this device typed that text lately on that sheet (`#typed`) and its cell (followed to where
-	 * it is now) no longer holds it in `text` (what this device has, what came with it taken in), what to tell the
-	 * person, once, with that text to copy; else null. Of several such, the one in the cell the line names.
-	 * → GOTCHA: the line names the cell as the other device had it, which a structural change between the two may
-	 *   move (one that reached one of them and not yet the other): so the text decides, and the cell only between
-	 *   several. The same text typed lately in two cells, both since taken out, may name the wrong one of them.
+	 * Other devices took `lines` out, or wrote over them, as values that lost to ones written at the same moment
+	 * (`LostLine`): for each this device made lately on that sheet (`#typed`) whose cell (followed to where it is now)
+	 * is missing something of it in `text` (what this device has, what came with it taken in, `missingOf`), what to
+	 * tell the person, once each: lost text with it to copy, one notice each; looks lost alone, one notice for all.
+	 * → KEY: the coordinator's two-lines sentences, Calls 1 and 2 (a): "also changed elsewhere", never "at the same
+	 *   moment" (this device can't know when the other was made: one made offline arrives hours apart), the cell named
+	 *   with its sheet's name, and a look lost alone said as formatting (approved L1-L3), never "your text".
+	 * → GOTCHA: a line names the cell as the other device had it, which a structural change between the two may move
+	 *   (one that reached one of them and not yet the other): so the text decides, and the cell only between several.
+	 *   The same text typed lately in two cells, both since taken out, may name the wrong one of them.
+	 * @returns the notices, in the order the lines name them
 	 */
-	lostOwn(line: string, text: string): OwnNotice | null {
-		const lost = parseSheet(line).cells[0]
-		if (!lost?.input) return null
-		const cells = readSheetNote(text).spreadsheet.cells
+	lostOwn(lines: readonly string[], text: string): OwnNotice[] {
+		const read = readSheetNote(text).spreadsheet
 		// (Where the race machinery still keeps the edit, its line is the surer place: `#typed` follows the changes as
 		// they arrive, which a race done again reorders.)
-		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)).filter((edit) => !!edit?.line && text.includes(edit.line))
-		// (A restyle holds where its look is on the cell, around another's text, and a retyping where its text is, in
-		// another's look: an undo done again after losing a race writes back what it brought back in her look
-		// (`withRestored`), and a look and a text made at the same moment are written together (`lookAndTextMerged`).
-		// Basia's bold of D1 reading #REF!, his undo of the delete done again: D1 **=B3*2**, and her `**=#REF!*2**` passed
-		// over, though nothing of hers was lost.)
-		const keeps = (cell: CellData, typed: TypedHere) => {
-			if (cell.input === typed.input) return true
-			if (!cell.input) return false
-			return (!!typed.look && onlyRetyped(typed.look, cell)) || (!!typed.retyped && !typedChanged(typed.input, cell.input))
+		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)?.value).filter((value): value is CellData => !!value && text.includes(cellLine(value) ?? '\0'))
+		// (Missing nothing: a restyle whose look is on the cell around another's text, a retyping whose text is there in
+		// another's look. An undo done again after losing a race writes back what it brought back in her look
+		// (`withRestored`), and a look and a text made at the same moment are written together (`lookAndTextMerged`):
+		// Basia's bold of D1 reading #REF!, his undo of the delete done again, D1 **=B3*2**, her `**=#REF!*2**` passed over.)
+		const missing = (typed: TypedHere) => missingOf(this.#chainedBefore(typed), typed.value, read.cells.find((cell) => cell.sheet === typed.sheet && cell.cell === typed.at))
+		const holds = (typed: TypedHere) => {
+			const now = missing(typed)
+			return (!now.text && !now.emphasis && !now.styling) || kept.some((value) => value.sheet === typed.sheet && sameContent(value, typed.value))
 		}
-		const holds = (typed: TypedHere) =>
-			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && keeps(cell, typed)) || kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
-		const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && typed.input === lost.input && !holds(typed))
-		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
-		if (!which) return null
-		this.#typed.splice(this.#typed.indexOf(which), 1)
-		return { message: `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`, copy: lost.input }
+		const at = (typed: TypedHere) => `${read.sheets.find((sheet) => sheet.sheet === typed.sheet)?.name ?? typed.sheet}!${typed.at}`
+		const notices: OwnNotice[] = []
+		const looks: string[] = []
+		for (const line of lines) {
+			const lost = parseSheet(line).cells[0]
+			if (!lost) continue
+			const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && sameContent(typed.value, lost) && !holds(typed))
+			const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
+			if (!which) continue
+			// (Before it goes: what it replaced is read back along the edits before it, `#chainedBefore`.)
+			const now = missing(which)
+			this.#typed.splice(this.#typed.indexOf(which), 1)
+			if (!now.text || !lost.input) {
+				looks.push(at(which))
+				continue
+			}
+			const message = now.styling ? lostTextAndLookNotice(at(which), lost.input) : `${at(which)} was also changed elsewhere, so your text wasn't saved: ${lost.input}`
+			notices.push({ message, copy: lost.input })
+		}
+		if (looks.length) notices.push({ message: lostLookNotice(looks) })
+		return notices
+	}
+
+	/**
+	 * @description What this device's edits of `typed`'s cell replaced, from the first of them `#typed` still has that
+	 * the next one was made over: typed text and then made bold, the text is this device's too.
+	 * → GOTCHA: this device can't know which of its edits the other device had. Counted from the first, a look made over
+	 *   text the other device had and replaced may be said lost with that text; counted from the last, text it never had
+	 *   would be lost unsaid. The first errs toward telling.
+	 * @param typed - one of `#typed`
+	 * @returns what the first of the run replaced (null: an empty cell)
+	 */
+	#chainedBefore(typed: TypedHere): CellData | null {
+		let first = typed
+		for (let index = this.#typed.indexOf(typed) - 1; index >= 0; index--) {
+			const earlier = this.#typed[index]
+			if (earlier.sheet !== first.sheet || earlier.at !== first.at) continue
+			if (!first.before || !sameContent(earlier.value, first.before)) break
+			first = earlier
+		}
+		return first.before
 	}
 
 	/** Text typed here lately, each where `op` (done on `sheets`) takes its cell: one it deletes is forgotten. */
@@ -581,8 +612,8 @@ export class OwnChanges {
 			const typed = move.value?.input
 			// (Nothing to copy: it was put below, not lost. One kept as typed says so in the same notice, not a second.)
 			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed, !!move.apart, move.typed) })
-			// (Typed here, in the cell it is in now: `lostOwn` knows it there.)
-			if (typed) this.#typed.push({ sheet: move.sheet, at: move.to!, input: typed })
+			// (Made here, in the cell it is in now, an empty row's: `lostOwn` knows it there.)
+			if (move.value && cellLine(move.value)) this.#typed.push({ sheet: move.sheet, at: move.to!, value: move.value, before: null })
 		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 		const apart = moves.filter((move) => placed.has(move) && move.apart && !move.movedOff && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
@@ -963,11 +994,8 @@ export class OwnChanges {
 		for (const old of was.values()) if (cellLine(old)) changes.push({ sheet: old.sheet, at: old.cell, original: old, value: null })
 		if (changes.length > maxChanged) return
 		for (const change of changes) this.#record(change.sheet, change.at, change.original, change.value)
-		for (const { sheet, at, original, value } of changes) {
-			if (!value?.input) continue
-			const how = !original?.input ? {} : onlyRestyled(original, value) ? { look: value } : onlyRetyped(original, value) ? { retyped: true as const } : {}
-			this.#typed.push({ sheet, at, input: value.input, ...how })
-		}
+		// (A style or number format set on an empty cell too: its line, passed over, loses something, which is said.)
+		for (const { sheet, at, original, value } of changes) if (value && cellLine(value)) this.#typed.push({ sheet, at, value, before: original })
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 
@@ -1143,6 +1171,11 @@ function typedPart(cell: CellData | null | undefined): string {
 	if (!cell?.input) return ''
 	const { start, end } = unwrapEmphasis(cell.input)
 	return cell.input.slice(start, end)
+}
+
+/** @description Whether two cells say the same, wherever each is: their lines, at one address. */
+function sameContent(a: CellData, b: CellData): boolean {
+	return sameCell({ ...a, sheet: '', cell: 'A1' }, { ...b, sheet: '', cell: 'A1' })
 }
 
 /** @description A cell's emphasis: the Markdown round its input's text (`unwrapEmphasis`), before and after; '' for none. */
