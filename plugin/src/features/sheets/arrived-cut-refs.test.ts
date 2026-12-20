@@ -182,6 +182,33 @@ describe('a formula typed elsewhere, through an undo or redo of a cut here', () 
 		expect(basia.text).toBe(arthur.text)
 	})
 
+	test('a value typed elsewhere while the cut was undone stays through its redo, its undo, and an older step undone', () => {
+		// (The redo keeps what had arrived, whole, on the step it leaves, for that step's undo, as a command does
+		// (`Snapshot.arrivedOut`): left out, the undo after it took H5 from the step, which never had it.)
+		const [arthur, basia] = [device(records), device(records)]
+		arthur.session.apply(types('F9', 'older step'))
+		arthur.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, records)
+		basia.session.apply(types('H5', 'theirs'))
+		const typed = basia.text
+		receive(arthur, typed, undone)
+		arthur.session.redo()
+		// (The premise: the redo was made.)
+		expect(inputAt(arthur, 'F2')).toBe('7')
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, typed)
+		for (const side of [arthur, basia]) {
+			expect(side.notices).toEqual([])
+			expect(inputAt(side, 'H5')).toBe('theirs')
+			expect(inputAt(side, 'F9')).toBeUndefined()
+			expect(inputAt(side, 'B2')).toBe('7')
+		}
+		expect(basia.text).toBe(arthur.text)
+	})
+
 	test('a formula typed after a Remove duplicates, cut elsewhere and made bold, still follows the rows through both undos', () => {
 		// (Basia's `=B2*10` is c's price reading a's qty, typed after the Remove duplicates took a's duplicate. When it was
 		// typed goes with the cell the cut moves: made bold there, it is still a formula the Remove duplicates never had.)
