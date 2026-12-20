@@ -588,25 +588,47 @@ describe('typing while the sheet changes elsewhere (the real session)', () => {
 			return session
 		}
 
-		test("deleted here, from the tab's menu while typing: the edit ends as the tab goes, told so, and Enter then writes nowhere", () => {
+		/*
+			Each claim of a Delete from the tab's menu is its own case, none reached only through another's assertion:
+			an edit left open fails the Enter case by Enter's own throw, and one told yet left open fails the arrival case
+			by being told twice.
+		*/
+		test("deleted here, from the tab's menu while typing: the edit ends as the tab goes, told so", () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null })
+			deleteTab(session, 's2')
+			expect([session.editing, session.sheetId, session.spreadsheet.sheets.map((sheet) => sheet.name), told]).toEqual([null, 's1', ['Sheet 1'], [said]])
+		})
+
+		test("deleted here, from the tab's menu while typing: Enter then throws nothing and writes nowhere", () => {
 			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
 			const session = typingOnData(told, saved)
 			deleteTab(session, 's2')
-			expect([session.editing, session.sheetId, session.spreadsheet.sheets.map((sheet) => sheet.name), told]).toEqual([null, 's1', ['Sheet 1'], [said]])
-			// (Pressed after, Enter has no edit to write: nothing thrown, nothing saved for a tab gone.)
 			expect(() => session.commitEdit('enter')).not.toThrow()
-			// (The deletion was saved, so the save read is a real one: no cell of Data's in it.)
-			expect([session.sheetId, onData(session.spreadsheet), saved.last?.sheets.map((sheet) => sheet.name), onData(saved.last), told]).toEqual(['s1', [], ['Sheet 1'], [], [said]])
-			// (Nor told again as the next change arrives.)
+			// (The deletion was saved, so the save read is a real one: no `mine` in it, and no cell of Data's.)
+			const mine = (s: Spreadsheet | null) => (s?.cells ?? []).filter((cell) => cell.input === 'mine').map((cell) => `${cell.sheet}!${cell.cell}`)
+			expect([session.sheetId, mine(session.spreadsheet), onData(session.spreadsheet), mine(saved.last), onData(saved.last)]).toEqual(['s1', [], [], [], []])
+		})
+
+		test("deleted here, from the tab's menu while typing: nothing told again as the next change arrives", () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null })
+			deleteTab(session, 's2')
 			session.load(arriving(session, touching('A2', { input: 'theirs' })), false)
 			expect([inputAt(session, 'A2'), told]).toEqual(['theirs', [said]])
 		})
 
-		test('deleted here with nothing typed: the edit ends unsaid, and Enter leaves the tab shown where it is', () => {
-			const [told, saved] = [[] as string[], { last: null as Spreadsheet | null }]
-			const session = typingOnData(told, saved, 'unchanged')
+		test('deleted here with nothing typed: the edit ends unsaid', () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null }, 'unchanged')
 			deleteTab(session, 's2')
 			expect([session.editing, told]).toEqual([null, []])
+		})
+
+		test('deleted here with nothing typed: Enter then throws nothing and leaves the tab shown where it is', () => {
+			const told: string[] = []
+			const session = typingOnData(told, { last: null }, 'unchanged')
+			deleteTab(session, 's2')
 			expect(() => session.commitEdit('enter')).not.toThrow()
 			expect([session.sheetId, onData(session.spreadsheet), told]).toEqual(['s1', [], []])
 		})
