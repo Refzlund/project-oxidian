@@ -3033,6 +3033,32 @@ describe('two people in one spreadsheet, live', () => {
 					expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: 'Oxidian: A change to the rows made at the same moment left no place for what you typed in A5, so it was put in A7: d' }])
 				})
 
+				test('arthur wins with his undo and then a row at the top, typing y below the undo between them: her text from the emptied row goes below y, counted where the undo left the rows', async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					const both = await steppedPair(prices(), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.1, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					both.a.session.type('B5', 'y')
+					seeded(0.1, () => both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					seeded(0.9, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					both.b.session.type('A4', 'd')
+					await settle()
+					await drainTold(both)
+					// (Premise: both of his won over hers, done again after them.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['lines'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					// (The undo leaves y in row 5 and the first empty row below it 6; his row at the top then takes both down one.)
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', B6: 'y', A7: 'd' })
+					expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: 'Oxidian: A change to the rows made at the same moment left no place for what you typed in A4, so it was put in A7: d' }])
+				})
+
 				// (Every other race here has the winner insert lower down, which moves nothing ours made: these have the winner's
 				// change move what ours made, and ours lose as a run of two, so what grades the move is a test.)
 				test("basia wins with a row at the top: Arthur's undo, done again after it, takes c's price from before the command where it made it: =B4*10, 70", async () => {

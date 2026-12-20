@@ -793,10 +793,10 @@ export class OwnChanges {
 			const onward = (move: OwnMove, op: LineOp, index: number): OwnMove => {
 				const through = followed(move, op, read, follows)
 				if (through.to !== null || move.to === null) return through
-				// (Another of the winner's changes to the sheet still to come moves its rows again: which row below is empty
-				// then isn't known here, as on the agreed path, and `landing` holds where they end.)
-				const later = on.slice(index + 1).some((next) => next.sheet === op.sheet)
-				return this.#movedOff(move.to, through, op, unseen, landing, { ...emptied, sure: emptied.sure && !later, before: [...emptied.before, ...back, ...on.slice(0, index)] })
+				// (`landing` is where all of the winner's changes leave things, and the row is chosen where this one does: the
+				// winner's later ones taken back off it. They then take the edit on from there.)
+				const here = on.slice(index + 1).reverse().map(inverseOp).reduce((state, later) => replayOp(state, later), landing)
+				return this.#movedOff(move.to, through, op, unseen, here, { ...emptied, before: [...emptied.before, ...back, ...on.slice(0, index)] })
 			}
 			moves.set(key, returned.to === null ? { ...returned, undone: true } : on.reduce<OwnMove>(onward, returned))
 		}
