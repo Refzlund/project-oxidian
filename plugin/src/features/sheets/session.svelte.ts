@@ -34,6 +34,7 @@ import { advance, currentRange, extendTo, keepSelection, move, selectCell, type 
 import { apartThrough, arrivedCells, arrivedThrough, readsApartNotice, takenAwayNotice, takenAwayThrough, typedCells, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
+import { cellsMoveBetween, inverseMove, type CellsMove } from './move'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
 import type { ColorHost } from '../../shared/color-tabs'
@@ -176,8 +177,17 @@ interface Snapshot {
 	 */
 	op?: LineOp
 	/**
+	 * The cut and paste between this step and the next one (`cellsMoveBetween`), when that was one, as `op` says a
+	 * structural change: an undo or redo of it takes the cells changed elsewhere since through it (`#travel`), or its
+	 * inverse (`inverseMove`). The step itself carries no op: a cut goes to the others as cells, unasked (`gate`).
+	 * → GOTCHA: before 0.6.1 nothing said so, and those cells were put in where they had arrived, as typed: Basia's
+	 *   `=F2*10`, reading a's qty where Arthur's cut had put it, read an empty cell once he undid the cut, on every
+	 *   device and unsaid (`arrived-cut-refs.test.ts`).
+	 */
+	move?: CellsMove
+	/**
 	 * How many changes from other devices had arrived (`arrivals`) when the structural change between this step and the
-	 * next one (`op`) was first made, as a command; absent on the step a command records, whose own count it is. Kept
+	 * next one (`op`), or the cut (`move`), was first made, as a command; absent on the step a command records, whose own count it is. Kept
 	 * on every step an undo or redo of it records afresh at its own count (`#travel`): a cell whose input arrived after
 	 * the command (`ArrivedCell.typedAt`) never went through it, and its references follow the cells they read through
 	 * every undo and redo of it (`arrivedThrough`); one from before has them rewritten as the command did, made bold or
@@ -189,7 +199,7 @@ interface Snapshot {
 	opArrivals?: number
 	/**
 	 * The cells that arrived from elsewhere (`SheetSession.#arrived`), all of them, as they were when the structural
-	 * change from this step was made (or redone), by `cellKey` as this step has them: when this step is gone back to,
+	 * change or the cut from this step was made (or redone), by `cellKey` as this step has them: when this step is gone back to,
 	 * those that arrived before it are noted from here, not taken through the change's inverse, so a step further back
 	 * puts them in as they were. The inverse can't give back a cell the change took out with the lines it deleted, nor a
 	 * reference into such a line, which the change rewrote to `#REF!` (0.6.0 hotfix review, 🟡1). Only on a step to
@@ -757,10 +767,12 @@ export class SheetSession {
 			if (gone.length) comments.anchorsTaken(gone)
 		}
 		const op = lineOpBetween(before, next) ?? undefined
-		// (What had arrived, whole, as it was before the op: `Snapshot.arrivedOut`.)
-		const arrivedOut = op && this.#arrived.size ? new Map(this.#arrived) : undefined
-		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut && { arrivedOut }) })
-		if (op) this.#arrived = arrivedThrough(this.#arrived, before, op)
+		const move = op ? undefined : (cellsMoveBetween(before, next) ?? undefined)
+		const relocating = op ?? move
+		// (What had arrived, whole, as it was before the op or the cut: `Snapshot.arrivedOut`.)
+		const arrivedOut = relocating && this.#arrived.size ? new Map(this.#arrived) : undefined
+		this.history.push({ ...this.#snapshot(), op, ...(move && { move }), ...(arrivedOut && { arrivedOut }) })
+		if (relocating) this.#arrived = arrivedThrough(this.#arrived, before, relocating)
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
 		if (later) this.#followInto(before, next, op)
@@ -845,18 +857,22 @@ export class SheetSession {
 		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
 		const opArrivals = stepped.opArrivals ?? stepped.arrivals
 		current.op = stepped.op
+		current.move = stepped.move
 		current.opArrivals = opArrivals
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
+		// (The step's cut and paste, or its undo: what arrived since goes through it as through `op`, but it is asked of
+		// nobody and goes to the others as cells, so it is never `op`.)
+		const relocating = op ?? (stepped.move && (back ? inverseMove(stepped.move) : stepped.move))
 		// (A cell whose input arrived after the step's command was first made never went through it: its references follow
 		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`.)
 		const follows = ({ typedAt }: ArrivedCell) => typedAt > opArrivals
 		// (Of what arrived since the step, which the step takes through its op: one whose formula it would leave nowhere to
-		// read the same cells (a range over rows it scatters, a cell it takes away, a name over rows it moves), and a value
-		// typed after its command that it would take away. Format v1 holds nothing aside, so the step isn't made, said, the
-		// formulas' reason first; nothing changes.)
-		const newer = op ? new Map([...this.#arrived].filter(([, { at }]) => at > stepped.arrivals)) : new Map<string, ArrivedCell>()
-		const apart = op ? [...apartThrough(newer, this.spreadsheet, op, follows)] : []
-		const taken = op ? [...takenAwayThrough(newer, this.spreadsheet, op, follows)] : []
+		// read the same cells (a range over rows it scatters, a cell it takes away, a name over rows it moves, a range over
+		// some of the cells a cut moves or any its paste lands on), and a value typed after its command that it would take
+		// away. Format v1 holds nothing aside, so the step isn't made, said, the formulas' reason first; nothing changes.)
+		const newer = relocating ? new Map([...this.#arrived].filter(([, { at }]) => at > stepped.arrivals)) : new Map<string, ArrivedCell>()
+		const apart = relocating ? [...apartThrough(newer, this.spreadsheet, relocating, follows)] : []
+		const taken = relocating ? [...takenAwayThrough(newer, this.spreadsheet, relocating, follows)] : []
 		if (apart.length || taken.length) {
 			this.#putBack(back, stepped)
 			const sheetName = (id: string) => this.spreadsheet.sheets.find((sheet) => sheet.sheet === id)?.name ?? id
@@ -873,13 +889,13 @@ export class SheetSession {
 		//   undo and this redo was deleted by the redo, shown again by its undo but no longer among what had arrived, and
 		//   written over by an undo of an older step, on every device (0.6.0 hotfix review, 🔴1). Kept on `current`, whose
 		//   count is this one's, it is never among what its own undo puts in, only what older steps do.
-		if (!back && op && this.#arrived.size) current.arrivedOut = new Map(this.#arrived)
+		if (!back && relocating && this.#arrived.size) current.arrivedOut = new Map(this.#arrived)
 		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`): through a
-		// structural step, where their records go. An undo of one takes those that arrived before the step as the step
-		// kept them, not through its inverse op: one taken out by the lines it deleted is noted again, and a reference
-		// its op rewrote to #REF! reads its line again, for the steps further back.
-		const through = op ? arrivedThrough(this.#arrived, this.spreadsheet, op, follows) : this.#arrived
-		const arrived = back && op ? new Map([...(stepped.arrivedOut ?? []), ...[...through].filter(([, { at }]) => at > stepped.arrivals)]) : through
+		// structural step or a cut, where their records or cells go. An undo of one takes those that arrived before the step
+		// as the step kept them, not through its inverse: one taken out by the lines it deleted is noted again, and a
+		// reference it rewrote to #REF! reads its line again, for the steps further back.
+		const through = relocating ? arrivedThrough(this.#arrived, this.spreadsheet, relocating, follows) : this.#arrived
+		const arrived = back && relocating ? new Map([...(stepped.arrivedOut ?? []), ...[...through].filter(([, { at }]) => at > stepped.arrivals)]) : through
 		const since = new Map<string, CellData | null>()
 		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
 		const spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
@@ -889,7 +905,7 @@ export class SheetSession {
 			this.#putBack(back, stepped)
 			return false
 		}
-		if (op) this.#arrived = arrived
+		if (relocating) this.#arrived = arrived
 		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
 		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
 		const before = this.spreadsheet

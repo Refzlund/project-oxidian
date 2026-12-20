@@ -15,14 +15,24 @@
 	  along: that one never went through the command, and its references name the cells its typist read. So such a cell
 	  goes through `followedCell`, its references following those cells (Basia's `=B2*10` in c's price read the
 	  duplicate a Remove duplicates had taken away once it was undone, on every device: 0.6.0 to 0.6.1, and v2).
+	→ KEY: a cut and paste (`CellsMove`) takes one cell the same way, for an undo or redo of it here: it is never done
+	  again elsewhere, as it travels as cells (`move.ts`). Its references to the moved cells follow them as every
+	  reference does; one typed elsewhere afterwards that reads past the moved cells, or cells the paste replaces, has
+	  nowhere to follow to (`readsAcrossMove`). Before 0.6.1 an undo or redo of a cut put such cells in where they were,
+	  as typed: Basia's `=F2*10`, a's qty cut there, read an empty cell once the cut was undone, on every device.
 */
 
 import { followedFormula, namedReference } from './engine/refs'
 import type { ReferenceText } from './engine/reference-text'
 import { cellLine, lineKey, serializeSheet } from './format'
 import type { CellData, Spreadsheet } from './model'
+import { moveCells, placeThrough, relocationOf, type CellsMove } from './move'
+import { readsAcrossMove } from './relocate'
 import type { LineOp } from './sheet-ops'
 import { deleteLines, insertLines, moveLines, reorderRows } from './structure'
+
+/** A change one cell is taken through (`movedCell`): a structural change, or a cut and paste. */
+export type CellChange = LineOp | CellsMove
 
 /** `spreadsheet` with `op` done to it, as its author's command did it. Its sheet must be there. */
 export function replayOp(spreadsheet: Spreadsheet, op: LineOp): Spreadsheet {
@@ -33,12 +43,17 @@ export function replayOp(spreadsheet: Spreadsheet, op: LineOp): Spreadsheet {
 
 /**
  * Where `op` takes one cell, and what it makes of it (its formula's references rewritten), or null when it
- * deletes it.
+ * deletes it, or a paste replaces it.
+ * → GOTCHA: a paste replaces a cell but for its comments, kept on a line of their own for the cell landing there
+ *   (`moveCells`). That line is not this cell, so the cell is looked for at its own place (`placeThrough`): one the
+ *   paste replaces is null, as a deleted one is, and an undo or redo asks whether a value typed in it is lost.
  * @param sheets - the spreadsheet whose sheets (their ids and names) the change is done among; its cells don't matter
  */
-export function movedCell(sheets: Spreadsheet, cell: CellData, op: LineOp): CellData | null {
+export function movedCell(sheets: Spreadsheet, cell: CellData, op: CellChange): CellData | null {
 	const alone: Spreadsheet = { ...sheets, cells: [cell], names: [], charts: [], broken: [] }
-	return replayOp(alone, op).cells.find((c) => c.sheet === cell.sheet) ?? null
+	if (op.kind !== 'cells') return replayOp(alone, op).cells.find((c) => c.sheet === cell.sheet) ?? null
+	const place = placeThrough(op, cell.sheet, cell.cell)
+	return place && (moveCells(alone, op.from, op.range, op.to, op.at).cells.find((c) => c.sheet === place.sheet && c.cell === place.cell) ?? null)
 }
 
 /** What `followedCell` says of a formula whose references have nowhere to follow to: the undo or redo isn't made. */
@@ -47,18 +62,22 @@ export const readsApart = 'reads apart'
 /**
  * @description Where `op`, done by an undo or redo, takes a cell that arrived from elsewhere after the command was first
  * made, and what it makes of it: placed as `movedCell` places it, its formula's references each following the cell it
- * reads. An insertion, deletion or move of lines already rewrites them so; a sort or Remove duplicates would shift them
- * as when copied (see the GOTCHA above), so its references are rewritten by the cells' moves instead (`followedFormula`).
+ * reads. An insertion, deletion or move of lines already rewrites them so, and so does a cut and paste, within the
+ * cells it moved; a sort or Remove duplicates would shift them as when copied (see the GOTCHA above), so its references
+ * are rewritten by the cells' moves instead (`followedFormula`).
  * @param sheets - the spreadsheet whose sheets (their ids and names) and named ranges the change is done among; its
  *   cells don't matter
- * @returns the cell; null when `op` deletes it; `readsApart` when a reference has nowhere to follow to (a range whose
- *   rows `op` scatters or reorders, a cell `op` deletes, or a named range over any cell `op` moves), which read where it
- *   stands would show another value
+ * @returns the cell; null when `op` deletes it, or a paste replaces it; `readsApart` when a reference has nowhere to
+ *   follow to (a range whose rows `op` scatters or reorders, a cell `op` deletes, a named range over any cell `op`
+ *   moves, or a range or name over some of the cells a cut moves or any cell its paste replaces: `readsAcrossMove`),
+ *   which read where it stands would show another value
  */
-export function followedCell(sheets: Spreadsheet, cell: CellData, op: LineOp): CellData | null | typeof readsApart {
+export function followedCell(sheets: Spreadsheet, cell: CellData, op: CellChange): CellData | null | typeof readsApart {
 	const placed = movedCell(sheets, cell, op)
-	if (op.kind !== 'rows' || !placed || cell.input === undefined) return placed
+	if (!placed || cell.input === undefined) return placed
 	const name = (sheet: string) => sheets.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
+	if (op.kind === 'cells') return readsAcrossMove(cell.input, name(cell.sheet), relocationOf(op, new Map(sheets.sheets.map((s) => [s.sheet, s.name]))), namedRanges(sheets)) ? readsApart : placed
+	if (op.kind !== 'rows') return placed
 	const input = followedFormula(cell.input, name(cell.sheet), { sheet: name(op.sheet), first: op.first, cols: op.cols, order: op.order }, namedRanges(sheets))
 	if (input === null) return readsApart
 	return input === placed.input ? placed : { ...placed, input }

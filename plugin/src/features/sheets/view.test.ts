@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
 import type { CommentsStore as Store } from '../comments/store.svelte'
-import { formatCell, parseCell } from './address'
+import { formatCell, parseCell, parseRange } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
@@ -4285,6 +4285,67 @@ describe('two people in one spreadsheet, live', () => {
 		await Bun.sleep(40)
 		expect(b.ytext.toString()).toContain('status: done')
 		expect(cells(b).A1).toBe('1')
+	})
+
+	/*
+		Open item O-cut-live, pinned as it is: a formula typed at the same moment as an undo or redo of a cut, reading the
+		cells the cut moved, stays as typed and reads the place they left, on both devices, unsaid. A cut goes to the
+		others as cells, with no op beside the text and no gate, so nothing here judges it (`throughChange` runs for
+		arriving structural changes alone); the merge is the text's. An undo or redo taken after the formula arrived is
+		judged (`arrived-cut-refs.test.ts`). Its fix needs a cut and its undo or redo to carry an op: when it lands, these
+		turn into the cases it must pass.
+	*/
+	describe('O-cut-live (open): a formula typed while a cut is undone or redone', () => {
+		/** Labels tag and qty; a (qty 7), b (qty 5), c (qty 2). Column F is empty. */
+		const start = noteText({ A1: 'tag', B1: 'qty', A2: 'a', B2: '7', A3: 'b', B3: '5', A4: 'c', B4: '2' })
+		/** The value a device calculates at `address`. */
+		const value = (side: { session: SessionStandIn }, address: string) => {
+			const at = parseCell(address)!
+			return new Workbook(side.session.spreadsheet).value('s1', at.row, at.col)
+		}
+
+		/**
+		 * @description Arthur cuts a's, b's and c's qtys to F2:F4, and both have it. Then at the same moment: Arthur's undo
+		 * of it (with `redo`: undone first, both having that, then redone), handed to the view as the session's step over
+		 * cells only hands it, and Basia's `formula` typed at `at`.
+		 * @returns both people once their updates met, and the notices shown meanwhile
+		 */
+		async function travelWhileTyping(at: string, formula: string, redo = false) {
+			const { moveCells } = await import('./move')
+			const { a, b } = await pair(start, 20)
+			const before = a.session.spreadsheet
+			a.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+			await Bun.sleep(100)
+			const after = a.session.spreadsheet
+			if (redo) {
+				a.session.apply(() => before)
+				await Bun.sleep(100)
+			}
+			const told = notices.length
+			a.session.apply(() => (redo ? after : before))
+			b.session.type(at, formula)
+			await Bun.sleep(200)
+			return { a, b, told: notices.slice(told) }
+		}
+
+		const cases = [
+			{ label: 'an undo, a formula reading a cell where the cut put it', at: 'D2', formula: '=F2*10', redo: false, qtyAt: 'B2' },
+			{ label: 'an undo, a range over the cells where the cut put them', at: 'D3', formula: '=SUM(F2:F4)', redo: false, qtyAt: 'B2' },
+			{ label: 'a redo, a formula reading a cell the redo cuts', at: 'D2', formula: '=B2*10', redo: true, qtyAt: 'F2' },
+			{ label: 'a redo, a range over the cells the redo cuts', at: 'D3', formula: '=SUM(B2:B4)', redo: true, qtyAt: 'F2' }
+		]
+		for (const { label, at, formula, redo, qtyAt } of cases) {
+			test(`${label}: kept as typed, reading the emptied place (0), on both devices, unsaid`, async () => {
+				const { a, b, told } = await travelWhileTyping(at, formula, redo)
+				expect(a.ytext.toString()).toBe(b.ytext.toString())
+				for (const side of [a, b]) {
+					expect(cells(side)[at]).toBe(formula)
+					expect(value(side, at)).toBe(0)
+					expect(cells(side)[qtyAt]).toBe('7')
+				}
+				expect(told).toEqual([])
+			})
+		}
 	})
 })
 
