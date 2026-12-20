@@ -19,7 +19,8 @@
 
 import type { LiveLink } from '../../shared/live-view'
 import type { App, PaneType, Scope } from 'obsidian'
-import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
+import { formatCell, formatRange, parseCell, rangeOf, type CellPosition, type CellRange } from './address'
+import { movedAddress } from './op-replay'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
 import { editQuote, isQuoteCell, storeQuote } from './quote-words'
 import { editCaret, keepingEmphasis } from './emphasis'
@@ -433,9 +434,11 @@ export class SheetSession {
 	 * @description The tab, the selection and the cell being typed in, followed from `before` into `spreadsheet` (just
 	 * shown), as a change from elsewhere moves them (see `load`); also for a change of this person's own made later,
 	 * once the others agreed it (`gate`), when they may have selected or begun typing meanwhile.
+	 * @param own - that own change's rows or columns (`lineOpBetween`), when it is one: the edit goes through it exactly
+	 * (`#editThroughOwn`), not by reading where its cell's content went
 	 * @sideeffect may end the edit, telling the person what was typed and not saved
 	 */
-	#followInto(before: Spreadsheet, spreadsheet: Spreadsheet) {
+	#followInto(before: Spreadsheet, spreadsheet: Spreadsheet, own?: LineOp) {
 		// Where cells went (`line-shift.ts`), worked out once per sheet: the edit's is usually the tab shown.
 		const editing = this.editing
 		const shown = this.sheetId
@@ -462,7 +465,48 @@ export class SheetSession {
 		}
 		if (!editing) return
 		this.#endEditOnTabGone(spreadsheet)
-		if (this.editing) this.editing = this.#editFollowing(this.editing, shiftOn(this.editing.sheetId))
+		if (!this.editing) return
+		if (own) this.#editThroughOwn(own, before)
+		else this.editing = this.#editFollowing(this.editing, shiftOn(this.editing.sheetId))
+	}
+
+	/**
+	 * @description The edit through a change of rows or columns this pane made itself (`op`). The change is known
+	 * exactly, unlike one arriving (`#editFollowing`), so the edit moves with its cell, or ends, told, when `op`
+	 * deleted its row or column: "The row you were typing in was deleted" (or column).
+	 * → GOTCHA: the cell's own menu keeps the edit open (a right-press on its row's header moves the focus to the grid,
+	 *   which commits nothing), and the edit used to stay where it was: Delete row wrote the draft over the next
+	 *   record's cell, and Insert row above into the new empty row, both without a word.
+	 * @param op - the change, as `lineOpBetween` read it
+	 * @param sheets - the spreadsheet `op` was done on (only its tabs are read)
+	 * @sideeffect may move the edit, or end it and tell the person
+	 */
+	#editThroughOwn(op: LineOp, sheets: Spreadsheet) {
+		const editing = this.editing
+		if (!editing || op.sheet !== editing.sheetId) return
+		const moved = movedAddress(sheets, op.sheet, formatCell(editing), op)
+		const at = moved === null ? null : parseCell(moved)
+		if (!at) {
+			const axis = op.kind === 'rows' ? 'row' : op.axis
+			return this.#endEdit(`The ${axis === 'row' ? 'row' : 'column'} you were typing in was deleted`)
+		}
+		if (at.row === editing.row && at.col === editing.col) return
+		// (Moved: picking cells for a formula starts again from there, as after a change arriving.)
+		this.editing = { ...editing, row: at.row, col: at.col, point: null }
+	}
+
+	/**
+	 * @description Ends the edit without writing it: what `beforeEditEnds` asked runs first (a maths field with the
+	 * focus writes its text into the edit), then what was typed, if anything, is told.
+	 * @param what - why it ended, the notice's start
+	 * @sideeffect ends the edit; may tell the person
+	 */
+	#endEdit(what: string) {
+		this.#editEnding()
+		const ended = this.editing
+		if (!ended) return
+		this.editing = null
+		this.#notSaved(ended, what)
 	}
 
 	/**
@@ -479,12 +523,7 @@ export class SheetSession {
 	#endEditOnTabGone(spreadsheet: Spreadsheet) {
 		const editing = this.editing
 		if (!editing || spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) return
-		// (A maths field with the focus writes its text into the edit first, so the notice quotes all that was typed.)
-		this.#editEnding()
-		const ended = this.editing
-		if (!ended) return
-		this.editing = null
-		this.#notSaved(ended, 'The sheet you were typing in was deleted')
+		this.#endEdit('The sheet you were typing in was deleted')
 	}
 
 	/**
@@ -587,10 +626,12 @@ export class SheetSession {
 		if (op) this.#arrived = arrivedThrough(this.#arrived, before, op)
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
-		if (later) this.#followInto(before, next)
+		if (later) this.#followInto(before, next, op)
 		else {
 			// (This command took away the tab being typed in, its menu keeping the edit open: the edit ends as it does.)
 			this.#endEditOnTabGone(next)
+			// (Or its rows or columns, from the cell's menu: the edit goes with its cell, or ends where it was deleted.)
+			if (op) this.#editThroughOwn(op, before)
 			if (after.sheetId) this.sheetId = after.sheetId
 			if (after.selection) this.selection = after.selection
 		}

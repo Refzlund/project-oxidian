@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { formatCell, parseRange, type CellPosition } from './address'
-import { clearSelection, copySelection, deleteSelectedLines, deleteTab, fillSelection, fillTyped, insertRows, pasteData, renameTab } from './commands'
+import { clearSelection, copySelection, deleteSelectedLines, deleteTab, fillSelection, fillTyped, insertColumns, insertRows, pasteData, renameTab } from './commands'
 import { cellAt } from './edit'
 import { relativeFormula } from './engine/refs'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -1175,6 +1175,126 @@ describe('typing on one tab, another shown (the real session)', () => {
 		const session = typingThenData('mine', 'D2')
 		session.commitToSelection(fillTyped)
 		expect([written(session, 'mine'), told]).toEqual([[], ["The selected cells are on another tab than the cell you were typing in, so your text wasn't saved: mine"]])
+	})
+})
+
+/*
+	A command of rows or columns from the cell's own menu while typing: a right-press on the row's header moves the focus
+	to the grid, which commits nothing, so the menu runs with the edit open (review 🟡2). The edit goes with its cell
+	through this pane's own change, known exactly (`#editThroughOwn`), or ends, told, where its row or column went.
+	Before, it stayed put: Delete row wrote the draft over cap's 3, and Insert row above into the new empty row.
+*/
+describe("a row or column command from the cell's menu while typing (the real session)", () => {
+	const list = { A1: 'Name', B1: 'Qty', A2: 'pen', B2: '1', A3: 'ink', B3: '2', A4: 'cap', B4: '3' }
+	const rowGone = "The row you were typing in was deleted, so your text wasn't saved: mine"
+	const colGone = "The column you were typing in was deleted, so your text wasn't saved: mine"
+	/** The list's rows as `Name|Qty` (C too, where a column was inserted), from row 1 to `rows`. */
+	const rowsOf = (session: Session, rows: number, cols = 'AB') =>
+		Array.from({ length: rows }, (_, r) => [...cols].map((col) => inputAt(session, `${col}${r + 1}`) ?? '').join('|'))
+	/** Where `mine` was written on Sheet 1. */
+	const mine = (session: Session) => session.spreadsheet.cells.filter((cell) => cell.input === 'mine').map((cell) => `${cell.sheet}!${cell.cell}`)
+
+	/**
+	 * @description A session on the list, typing `mine` over ink's Qty (B3), telling into `told`.
+	 * @param told - the notices shown, in order
+	 * @param hold - when given, a change of rows or columns is held back as the view's agreement does (`gate`), its
+	 * retry kept here to be made later
+	 */
+	function typingInInk(told: string[], hold?: { retry: (() => boolean) | null }): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(list), true)
+		if (hold) {
+			// (As the view's: only a change of rows or columns waits; a cell typed in goes at once.)
+			session.gate = (before, next, retry) => {
+				if (!lineOpBetween(before, next)) return true
+				hold.retry = retry
+				return false
+			}
+		}
+		session.select(parseRange('B3')!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('Delete row 3, its own: the edit ends, told the row was deleted', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		deleteSelectedLines(session, 'row')
+		expect([session.editing, told]).toEqual([null, [rowGone]])
+	})
+
+	test("Delete row 3, its own, then Enter: cap's 3 is untouched and the draft is written nowhere", () => {
+		const session = typingInInk([])
+		deleteSelectedLines(session, 'row')
+		session.commitEdit('enter')
+		expect([rowsOf(session, 3), mine(session)]).toEqual([['Name|Qty', 'pen|1', 'cap|3'], []])
+	})
+
+	test("Insert row above, then Enter: the draft goes into ink's row, the new row left empty", () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		insertRows(session, 'above')
+		session.commitEdit('enter')
+		expect([rowsOf(session, 5), told]).toEqual([['Name|Qty', 'pen|1', '|', 'ink|mine', 'cap|3'], []])
+	})
+
+	test('a row deleted above it, then Enter: the draft follows ink up a row', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+		session.commitEdit('enter')
+		expect([rowsOf(session, 3), told]).toEqual([['Name|Qty', 'ink|mine', 'cap|3'], []])
+	})
+
+	test('Insert column left, then Enter: the draft goes into the Qty column, now C, the new column left empty', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		insertColumns(session, 'left')
+		session.commitEdit('enter')
+		expect([rowsOf(session, 4, 'ABC'), told]).toEqual([['Name||Qty', 'pen||1', 'ink||mine', 'cap||3'], []])
+	})
+
+	test('Delete column B, its own: the edit ends, told the column was deleted, and Enter writes nowhere', () => {
+		const told: string[] = []
+		const session = typingInInk(told)
+		deleteSelectedLines(session, 'col')
+		session.commitEdit('enter')
+		expect([told, rowsOf(session, 4, 'A'), mine(session)]).toEqual([[colGone], ['Name', 'pen', 'ink', 'cap'], []])
+	})
+
+	test('Delete row 3 held back for the others to agree, made later: the same, told the row was deleted', () => {
+		const told: string[] = []
+		const hold = { retry: null as (() => boolean) | null }
+		const session = typingInInk(told, hold)
+		deleteSelectedLines(session, 'row')
+		// (The premise: held, nothing made yet, the edit still open.)
+		expect([rowsOf(session, 4), session.editing?.text]).toEqual([['Name|Qty', 'pen|1', 'ink|2', 'cap|3'], 'mine'])
+		hold.retry!()
+		session.commitEdit('enter')
+		expect([told, rowsOf(session, 3), mine(session)]).toEqual([[rowGone], ['Name|Qty', 'pen|1', 'cap|3'], []])
+	})
+
+	test('Insert row above held back, made later: the draft goes into ink\'s row', () => {
+		const told: string[] = []
+		const hold = { retry: null as (() => boolean) | null }
+		const session = typingInInk(told, hold)
+		insertRows(session, 'above')
+		hold.retry!()
+		session.commitEdit('enter')
+		expect([rowsOf(session, 5), told]).toEqual([['Name|Qty', 'pen|1', '|', 'ink|mine', 'cap|3'], []])
+	})
+
+	test('rows inserted on another tab while picking there: the edit stays on its own cell', () => {
+		const told: string[] = []
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ ...list, 'Data!B2': '5' }, ['Data']), true)
+		session.select(parseRange('B3')!.start)
+		session.startEdit({ text: '=' })
+		session.showSheet('s2')
+		session.pick(parseRange('B2')!.start)
+		session.apply((s) => insertLines(s, 's2', 'row', 0, 2))
+		session.commitEdit('enter')
+		expect([inputAt(session, 'B3'), told]).toEqual(['=Data!B2', []])
 	})
 })
 
