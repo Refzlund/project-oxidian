@@ -522,6 +522,19 @@ describe('a save that throws', () => {
 	})
 })
 
+describe('an ordinary save', () => {
+	// (Only the last save, as the note is let go, commits what is being typed and stops input: `#saveNow`'s `clear`.)
+	test('a save asked for, or the timer\u2019s, commits nothing being typed and leaves input open', async () => {
+		const { view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		session.typing = { cell: 'A3', text: 'still typing' }
+		await view.save()
+		view.requestSave()
+		await settle()
+		expect([session.calls, session.typing]).toEqual([[], { cell: 'A3', text: 'still typing' }])
+	})
+})
+
 describe('closing the view', () => {
 	test('saves what was changed and what is being typed, as Obsidian’s own close does', async () => {
 		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
