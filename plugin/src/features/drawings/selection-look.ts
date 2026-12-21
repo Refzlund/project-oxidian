@@ -1,4 +1,5 @@
-import { hasWords, isImage, isPath, isStroke, type DrawingElement } from './model'
+import { isEmoji } from './icon-search'
+import { hasWords, isIcon, isPath, isStroke, type DrawingElement } from './model'
 import { holdsText } from './text-color'
 
 /*
@@ -10,13 +11,16 @@ import { holdsText } from './text-color'
 /** The style fields a look of several elements gives (the ones `Drawing.svelte` reads of a selected element). */
 export type SharedLook = Partial<Pick<DrawingElement, 'stroke' | 'strokeWidth' | 'strokeStyle' | 'strokeEdges' | 'flow' | 'fill' | 'align' | 'valign'>>
 
-/** Whether an element has a line of its own: a text box's line colour is its text's (`text-color.ts`). */
-const hasLine = (el: DrawingElement) => el.type !== 'text' && !isImage(el)
+/**
+ * Whether an element is drawn with a line of its own to style: shapes, lines, pen strokes and icons. Not a text box
+ * (its line colour is its text's, `text-color.ts`), nor what only holds something: a frame, a picture, a chart, an embed.
+ */
+const hasLine = (el: DrawingElement) => isPath(el) || isStroke(el) || el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond' || (isIcon(el) && !isEmoji(el.icon ?? ''))
 
 /** The look shown for several elements: a text box among shapes says nothing about the shapes' lines, nor they about its text. */
 export function sharedLook(list: readonly DrawingElement[]): SharedLook {
 	const line = list.find(hasLine)
-	const filled = list.find((el) => hasLine(el) && !(isPath(el) && !el.closed) && !(isStroke(el) && el.highlighter))
+	const filled = list.find((el) => hasLine(el) && !isIcon(el) && !(isPath(el) && !el.closed) && !(isStroke(el) && el.highlighter))
 	const text = list.find(holdsText)
 	const { stroke, strokeWidth, strokeStyle, strokeEdges, flow } = line ?? {}
 	return { stroke, strokeWidth, strokeStyle, strokeEdges, flow, fill: filled?.fill, align: text?.align, valign: text?.valign }
@@ -29,8 +33,11 @@ export function agreed<T, V>(list: readonly T[], read: (one: T) => V): V | undef
 	return list.every((one) => read(one) === first) ? first : undefined
 }
 
-/** The line width several elements with lines have; undefined when they differ. */
-export const agreedLineWidth = (list: readonly DrawingElement[]) => agreed(list.filter((el) => hasLine(el) && !isStroke(el)), (el) => el.strokeWidth ?? 2)
+/** The line width the elements with lines have (2 when none has one); undefined when they differ. */
+export function agreedLineWidth(list: readonly DrawingElement[]): number | undefined {
+	const lines = list.filter((el) => hasLine(el) && !isStroke(el))
+	return lines.length ? agreed(lines, (el) => el.strokeWidth ?? 2) : 2
+}
 
 /** The size an element's text is drawn at when it has none: a text box's, or a label's. */
 export const defaultTextSize = (el: DrawingElement) => (el.type === 'text' ? 20 : 16)

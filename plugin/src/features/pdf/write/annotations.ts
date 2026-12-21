@@ -386,6 +386,7 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 	// The editor's ends and corners (`drawings/line-style.ts` `edgeLook`), a square corner cut where SVG cuts it (a
 	// miter limit of 4). Dashes end the same way: a round dot is a dash of next to nothing with round caps.
 	const edges = (square: boolean | undefined, join: 0 | 1 = 1) => (square ? '0 J 0 j 4 M ' : `1 J ${join} j `)
+	// (A line's heads are drawn round whichever its ends are, as in the editor: a pointed one would reach past the tip.)
 	/** How far past its points a line reaches: half its width, or a sharp corner's point, up to the miter limit. */
 	const reach = (width: number, square: boolean | undefined) => width * (square ? 2 : 0.5) + 1
 
@@ -439,7 +440,7 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		const head = lineEnd(end, pts[pts.length - 1], pts[pts.length - 2] ?? pts[0], item.width)
 		const tail = lineEnd(start, pts[0], pts[1] ?? pts[0], item.width)
 		const line = pts.map((p, i) => `${num(p.x)} ${num(p.y)} ${i ? 'l' : 'm'}`).join(' ')
-		const ops = `q ${state(false)}${strokeColor(item.stroke)} ${fillColor(item.stroke)} ${num(item.width)} w ${edges(item.square)}${dash(item.dash)}${line} S [] 0 d ${tail.ops} ${head.ops} Q`
+		const ops = `q ${state(false)}${strokeColor(item.stroke)} ${fillColor(item.stroke)} ${num(item.width)} w ${edges(item.square)}${dash(item.dash)}${line} S [] 0 d ${item.square ? edges(false) : ''}${tail.ops} ${head.ops} Q`
 		return { ops, bounds: around([...pts, ...head.points, ...tail.points], Math.max(item.width + 1, reach(item.width, item.square))), states, fonts, images }
 	}
 

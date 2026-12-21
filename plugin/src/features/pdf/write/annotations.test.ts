@@ -201,6 +201,10 @@ describe('ends and corners', () => {
 		expect(await grey([304, 497, 307, 503])).toBeLessThan(20)
 		expect(await grey([301, 445, 307, 455])).toBeGreaterThan(250)
 		expect(await grey([294, 445, 299, 455])).toBeLessThan(20)
+		// An arrow's head is round on either, its tip half a line past the end: a pointed one would reach 22 past it.
+		const arrow = await exportAnnotations(bytes, await made({ ...line('a', 550, square), type: 'arrow' }), { mode: 'flatten' })
+		expect((await meanColour(arrow.bytes, [313, 549, 318, 551]))[0]).toBeGreaterThan(250)
+		expect((await meanColour(arrow.bytes, [303, 549, 308, 551]))[0]).toBeLessThan(20)
 		// Just inside a corner's point, 8 out from it both ways.
 		expect(await grey([91.5, 291.5, 92.5, 292.5])).toBeGreaterThan(200)
 		expect(await grey([291.5, 291.5, 292.5, 292.5])).toBeLessThan(20)

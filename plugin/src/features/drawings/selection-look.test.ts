@@ -26,6 +26,15 @@ test('a size shows only where all agree on it, each kind with its own default', 
 	expect(agreedLineWidth([line({ strokeWidth: 0.25 }), text()] as DrawingElement[])).toBe(0.25)
 })
 
+test('what only holds something, or is all text, has no line to show', () => {
+	const others = (['frame', 'chart', 'plot', 'embed', 'image', 'pdf', 'quote', 'text'] as const).map((type) => box({ type, stroke: 'red', strokeWidth: 9, fill: 'red' }))
+	const emoji = box({ type: 'icon', icon: '🙂' })
+	expect(sharedLook([...others, emoji, line({ stroke: 'blue', strokeWidth: 4 })])).toMatchObject({ stroke: 'blue', strokeWidth: 4, fill: undefined })
+	expect(agreedLineWidth([...others, emoji, line({ strokeWidth: 4 })])).toBe(4)
+	expect(agreedLineWidth(others)).toBe(2)
+	expect(agreedLineWidth([box({ type: 'icon', icon: 'lucide-star', strokeWidth: 1 }), line({ strokeWidth: 4 })])).toBeUndefined()
+})
+
 test("a highlighter's size is its pen's, both ways", () => {
 	expect([penSizeOf(pen({ size: 16, highlighter: true })), penSizeOf(pen())]).toEqual([4, 4])
 	expect([withPenSize(pen({ highlighter: true }), 1.5).size, withPenSize(pen(), 1.5).size]).toEqual([6, 1.5])

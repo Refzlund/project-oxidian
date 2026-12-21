@@ -111,7 +111,16 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 	// (Typing in the number field, they are the field's: `true` keeps the menu's handlers from them and lets them go on.)
 	const scope = (menu as unknown as { scope?: { keys?: unknown[]; register?(mods: string[], key: string, fn: (e: KeyboardEvent) => boolean | void): unknown } }).scope
 	for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ', 'Delete', 'Backspace', 'Escape']) {
-		const handler = scope?.register?.([], key, (e) => (inNumber() ? true : picture.onKey(e) ? false : undefined))
+		const handler = scope?.register?.([], key, (e) => {
+			if (inNumber()) return true
+			// → GOTCHA: a scope asks only the first handler of a key, whatever it answers, and this one is ahead of the
+			//   menu's own Escape: the menu closes here or not at all.
+			if (key === 'Escape') {
+				menu.hide()
+				return false
+			}
+			return picture.onKey(e) ? false : undefined
+		})
 		const keys = scope?.keys
 		if (handler && keys && keys[keys.length - 1] === handler) keys.unshift(keys.pop())
 	}

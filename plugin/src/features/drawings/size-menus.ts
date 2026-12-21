@@ -19,8 +19,8 @@ import type { StrokeEdges, StrokeElement } from './model'
 export interface SizeMenu {
 	/** The size now; undefined while the things selected have different ones. */
 	value: number | undefined
-	/** Sets it. */
-	pick: (value: number) => void
+	/** Sets it; `again` when it's part of the change just made (`NumberFieldSpec.set`). */
+	pick: (value: number, again?: boolean) => void
 }
 
 /** A ready-made size. */
@@ -68,7 +68,7 @@ const sizeField = (size: () => SizeMenu, choices: readonly number[], range: Numb
 	label,
 	value: () => size().value,
 	isOn: () => size().value !== undefined && !choices.includes(size().value!),
-	set: (value: number) => size().pick(value)
+	set: (value: number, again: boolean) => size().pick(value, again)
 })
 
 /**

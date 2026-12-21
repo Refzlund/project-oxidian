@@ -100,7 +100,7 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			const size = 8 + width * 2
 			const tip = { x: el.x + b[0], y: el.y + b[1] }
 			const side = (s: number) => `${tip.x - size * Math.cos(angle + s)},${tip.y - size * Math.sin(angle + s)}`
-			make(doc, 'polyline', { points: `${side(0.5)} ${tip.x},${tip.y} ${side(-0.5)}`, fill: 'none', stroke, 'stroke-width': width, ...ends }, g)
+			make(doc, 'polyline', { points: `${side(0.5)} ${tip.x},${tip.y} ${side(-0.5)}`, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
 		}
 		return
 	}

@@ -677,6 +677,19 @@
 		historyVersion++
 	}
 
+	/** Set while a change is part of the undo step just taken (`asOneStep`). */
+	let sameStep = false
+
+	/** Runs a change; with `again` it's part of the undo step taken last, not one of its own (a size stepped with the arrows). */
+	function asOneStep(again: boolean, change: () => void) {
+		sameStep = again
+		try {
+			change()
+		} finally {
+			sameStep = false
+		}
+	}
+
 	function commit(next: DrawingElement[], before = elements) {
 		if (readOnly) return
 		// A canvas change between two chart-panel edits ends the panel's undo step, so one undo never takes both.
@@ -685,7 +698,7 @@
 		// (Sticky notes this change touched fit their text: smaller letters, then a taller note, `sticky.ts`.)
 		const after = followTargets(settled(fitStickies(next, before, measureLabelOf)), before)
 		// (A colour picked for a text box being placed is part of placing it: no step of its own.)
-		if (textStep.change(editing, before, after)) historyVersion++
+		if (!sameStep && textStep.change(editing, before, after)) historyVersion++
 		elements = after
 		save()
 		rememberTouchedLine(before, elements)
@@ -3752,7 +3765,7 @@
 			recolour(update(elements, selected, (el) => {
 				// (Images, charts and plots have no line, fill or text to style; icons only a line colour and width.)
 				if (isImage(el) || isGraph(el) || isEmbed(el)) return el
-				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', change) }
+				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', { ...change, ...own?.(el) }) }
 				const next: Record<string, unknown> = { ...el, ...change, ...own?.(el) }
 				// (A line's colour is the shapes' selected: a text box's `stroke` is its text's, which has a menu of its own.)
 				if (el.type === 'text' && 'stroke' in change) next.stroke = el.stroke
@@ -5927,7 +5940,12 @@
 	}
 
 	/** The text sizes, and a field for any other (`size-menus.ts`). */
-	const fontMenu = () => textSizesMenu(() => ({ value: fontValue, pick: (v) => setStyle({ fontSize: v }) }))
+	const fontMenu = () => textSizesMenu(() => ({ value: fontValue, pick: (v, again) => asOneStep(!!again, () => setStyle({ fontSize: v })) }))
+
+	/** The size an element's text starts at: a new text box's, or a label's. */
+	const startingTextSize = (el: DrawingElement) => (el.type === 'text' ? newTextSize : defaultTextSize(el))
+	/** Each selected text back to the size its kind starts at, and the next text box with them. */
+	const clearTextSize = () => setStyle({ fontSize: newTextSize }, (el) => ({ fontSize: startingTextSize(el) }))
 
 	/** The content sizes an embed offers (`embedZooms`), the selected one's ticked. */
 	function embedZoomMenu(): Menu {
@@ -5938,7 +5956,7 @@
 	}
 
 	/** The line widths, or the pen's sizes, and a field for any other. */
-	const widthMenu = () => lineSizeMenu(sizesPen ? 'pen' : 'line', () => ({ value: widthValue, pick: setWidth }))
+	const widthMenu = () => lineSizeMenu(sizesPen ? 'pen' : 'line', () => ({ value: widthValue, pick: (v, again) => asOneStep(!!again, () => setWidth(v)) }))
 
 	/** Sets the width shown: the pen's, the selected pen strokes', or the selected shapes' and lines'. */
 	function setWidth(value: number) {
@@ -6552,7 +6570,6 @@
 	const showText = $derived(styleContext && (tool === 'text' || tool === 'table' || selectedElements.some((el) => el.text !== undefined || holdsText(el))))
 	/** Only text boxes (or the text tool): no line width, line style or line colour, but a text colour. */
 	const textOnly = $derived(selected.size ? selectedElements.every((el) => el.type === 'text' || isImage(el)) : tool === 'text' || tool === 'table')
-	const fontDefault = $derived(single?.type === 'text' || !single ? newTextSize : 16)
 	/** The text size: the selected texts' when they agree on one (else undefined), or the next text's. */
 	const fontValue = $derived(selected.size ? agreedTextSize(selectedElements) : style.fontSize)
 	const alignDefault = $derived(single?.type === 'text' ? 'left' : 'center')
@@ -6604,7 +6621,7 @@
 		textColor: showText && !!textColorValue,
 		textFill: textBoxes.length > 0 && textFillValue !== 'none',
 		textSize: sizableTexts.length > 0 && !autoSizeValue,
-		font: showText && (selected.size ? selectedElements.some((el) => holdsText(el) && (el.fontSize ?? defaultTextSize(el)) !== (el.type === 'text' ? newTextSize : defaultTextSize(el))) : fontValue !== fontDefault),
+		font: showText && (selected.size ? selectedElements.some((el) => holdsText(el) && (el.fontSize ?? defaultTextSize(el)) !== startingTextSize(el)) : fontValue !== newTextSize),
 		align: showText && selected.size > 0 && (alignValue !== alignDefault || (verticalAlign && valignValue !== valignDefault)),
 		label: !!labelTarget?.text && (labelStyleValue !== defaultLabelStyle || !!labelTarget.labelFill),
 		startHead: startHeadValue !== 'none',
@@ -7022,7 +7039,8 @@
 				{/if}
 				{#each el.closed ? [] : [lineEnd(p, line, true), lineEnd(p, line, false)] as end}
 					{#if end}
-						<g transform={end.transform}>
+						<!-- (Heads are round whichever the line's ends are: a pointed tip would reach past where the line ends.) -->
+						<g transform={end.transform} stroke-linecap="round" stroke-linejoin="round">
 							{#each end.parts as part}
 								<path d={part.d} fill={part.fill === 'ink' ? strokeCss(el.stroke) : part.fill === 'paper' ? 'var(--background-primary)' : 'none'} />
 							{/each}
@@ -7848,7 +7866,7 @@
 						{#if sizableTexts.length}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.textSize }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={autoSizeValue ? 'Text box size: auto size' : 'Text box size: fixed width'} {@attach styleButton({ menu: textSizeMenu, clear: () => setTextSizing(true) })} {@attach icon(autoSizeValue ? 'lucide-move-horizontal' : 'lucide-wrap-text')}></button>
 						{/if}
-						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.font }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Text size'} {@attach styleButton({ menu: fontMenu, clear: () => setStyle({ fontSize: fontDefault }) })} {@attach icon('lucide-a-large-small')}></button>
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.font }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Text size'} {@attach styleButton({ menu: fontMenu, clear: clearTextSize })} {@attach icon('lucide-a-large-small')}></button>
 						{#if selected.size}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', 'oxidian-align-button', { 'is-active': changed.align }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Align text'} {@attach styleButton({ menu: alignMenu, clear: () => setStyle({ align: alignDefault, valign: valignDefault }) })} {@attach (b: HTMLElement) => void b.replaceChildren(alignGlyph(alignValue, verticalAlign ? valignValue : null))}></button>
 						{/if}

@@ -14,7 +14,11 @@ describe('a number typed', () => {
 	})
 
 	test('held to the range, and to two decimals', () => {
-		expect(['0', '-4', '9999', '10.666'].map((text) => readNumber(text, range))).toEqual([1, 1, 400, 10.67])
+		expect(['0.5', '9999', '10.6666', '0.125'].map((text) => readNumber(text, range))).toEqual([1, 400, 10.67, 1])
+	})
+
+	test('no size at all, or one that may be thousands, is refused rather than guessed', () => {
+		expect(['0', '-5', '-0.5', '1,000', '1.000', '12,500', '10.666'].map((text) => readNumber(text, range))).toEqual([null, null, null, null, null, null, null])
 	})
 
 	test('a step goes to the next whole step, and stays in the range', () => {
@@ -37,7 +41,7 @@ describe('the field', () => {
 
 	/** A field in the page over `state.now`, and what it did. */
 	function field(now: number | undefined, spec: Partial<NumberFieldSpec> = {}) {
-		const state = { now, set: [] as number[], closed: 0 }
+		const state = { now, set: [] as number[], again: [] as boolean[], closed: 0 }
 		const made = numberField(
 			document,
 			{
@@ -45,8 +49,9 @@ describe('the field', () => {
 				label: 'Size',
 				value: () => state.now,
 				isOn: () => state.now !== 20,
-				set: (value) => {
+				set: (value, again) => {
 					state.set.push(value)
+					state.again.push(again)
 					state.now = value
 				},
 				...spec
@@ -87,6 +92,18 @@ describe('the field', () => {
 		escaped.input.blur()
 		escaped.commit()
 		expect([escaped.state.set, escaped.state.closed, escaped.input.value]).toEqual([[], 1, '20'])
+	})
+
+	test('all a visit sets is one change: every number after the first says so, and the next visit starts anew', () => {
+		const { state, type, press, input } = field(10)
+		input.focus()
+		press('ArrowUp')
+		press('ArrowUp')
+		type('30')
+		input.blur()
+		type('40')
+		input.blur()
+		expect([state.set, state.again]).toEqual([[11, 12, 30, 40], [false, true, true, false]])
 	})
 
 	test('nothing typed, or no number, or the same number, sets nothing', () => {

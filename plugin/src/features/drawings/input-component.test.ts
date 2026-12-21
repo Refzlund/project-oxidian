@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { editorPage } from '../../testing/editor-page'
+import { MenuStandIn } from '../../testing/menu-stand-in'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
 import type { ParsedDrawing } from './format'
@@ -14,6 +15,9 @@ import type { DrawingSession } from './session.svelte'
 */
 
 useTestDom()
+// (Bun shares module stand-ins between test files: every other name keeps the value it had.)
+const standIns = { ...(await import('obsidian')) }
+mock.module('obsidian', () => ({ ...standIns, Menu: MenuStandIn }))
 
 let component: CompiledComponent<Record<string, unknown>>
 beforeAll(async () => {
@@ -345,5 +349,178 @@ describe('the size new text starts at', () => {
 	test("a drawing's 20, or what the host says (a PDF's 12, near what forms are printed in)", async () => {
 		expect(await placed({})).toBe('20px')
 		expect(await placed({ newTextSize: 12 })).toBe('12px')
+	})
+})
+
+describe('the style bar', () => {
+	const globals = globalThis as { activeDocument?: unknown }
+	const had = globals.activeDocument
+	beforeAll(() => void (globals.activeDocument = window.document))
+	afterAll(() => void (globals.activeDocument = had))
+	afterEach(() => {
+		for (const menu of [...MenuStandIn.shown]) menu.hide()
+	})
+
+	type Mounted = ReturnType<typeof mounted>
+	const mouse = (el: Element, type: 'click' | 'contextmenu') => el.dispatchEvent(new (window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent(type, { bubbles: true, cancelable: true }))
+	const button = (m: Mounted, label: string) => m.target.querySelector(`.oxidian-drawing-style-bar button[aria-label="${label}"]`)!
+	/** Opens a style button's menu; returns a part of it by its label. */
+	const opened = async (m: Mounted, label: string) => {
+		for (const menu of [...MenuStandIn.shown]) menu.hide()
+		// (A button's menu closed a moment ago doesn't open again on a click: `StyleMenus`.)
+		await settle(310)
+		mouse(button(m, label), 'click')
+		return MenuStandIn.shown.at(-1)!.items[0].dom
+	}
+	/** Picks a choice in a style button's menu. */
+	const pick = async (m: Mounted, label: string, choice: string) => {
+		mouse((await opened(m, label)).querySelector(`[aria-label="${choice}"]`)!, 'click')
+		await settle()
+	}
+	/** Goes into a style menu's number field: types a number, presses a key, leaves it. */
+	const visit = async (m: Mounted, label: string) => {
+		const input = (await opened(m, label)).querySelector('input')!
+		input.focus()
+		return {
+			type: (text: string) => {
+				input.value = text
+				input.dispatchEvent(new (window as unknown as { Event: typeof Event }).Event('input'))
+			},
+			press: (key: string) => MenuStandIn.shown.at(-1)!.press(key),
+			leave: async () => {
+				input.blur()
+				await settle()
+			}
+		}
+	}
+	const undo = async (m: Mounted) => {
+		m.root.focus()
+		m.key('keydown', 'z', { ctrlKey: true, code: 'KeyZ' })
+		await settle()
+	}
+	const shape = (id: string, over: object = {}) => ({ ...rectangle(id, 100, 100), stroke: 'blue', ...over }) as DrawingElement
+	const text = (id: string, over: object = {}) => ({ id, type: 'text', x: 100, y: 300, w: 80, h: 28, text: 'Words', fontSize: 20, stroke: 'default', ...over }) as unknown as DrawingElement
+
+	/** Places a text with the text tool, and types in it. */
+	const write = async (m: Mounted, words: string) => {
+		m.session.setTool!('text')
+		await settle()
+		m.at('pointerdown', 500, 500)
+		m.at('pointerup', 500, 500)
+		await settle()
+		const area = m.target.querySelector('textarea')!
+		area.value = words
+		area.dispatchEvent(new (window as unknown as { Event: typeof Event }).Event('input', { bubbles: true }))
+		area.dispatchEvent(new (window as unknown as { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+		await settle()
+		return m.saved.at(-1)!.elements.find((el) => el.text === words)!
+	}
+
+	test('a line faded: the text written next is solid, and one selected with it stays as it was', async () => {
+		const m = mounted([line([[0, 0], [100, 60]]), text('t')])
+		m.session.select!(['line', 't'])
+		await settle()
+		await pick(m, 'Line colour', 'Red')
+		await pick(m, 'Line colour', '40% opacity')
+		expect([m.now('line')!.stroke, m.now('t')!.stroke]).toEqual(['red/40', 'default'])
+		m.session.select!([])
+		expect((await write(m, 'Solid')).stroke).toBe('default')
+		m.done()
+	})
+
+	test('a text faded: the shape drawn next is solid, and the next text is as faded as it', async () => {
+		const m = mounted([text('t')])
+		m.session.select!(['t'])
+		await settle()
+		await pick(m, 'Text colour', '40% opacity')
+		expect(m.now('t')!.stroke).toBe('default/40')
+		m.session.setTool!('rectangle')
+		await settle()
+		m.at('pointerdown', 300, 100)
+		m.at('pointermove', 380, 180)
+		m.at('pointerup', 380, 180)
+		await settle()
+		expect(m.saved.at(-1)!.elements.at(-1)).toMatchObject({ type: 'rectangle', stroke: 'default' })
+		expect((await write(m, 'Faded')).stroke).toBe('default/40')
+		m.done()
+	})
+
+	test('several faded at once keep their own colours, an icon too', async () => {
+		const m = mounted([shape('a'), shape('i', { type: 'icon', icon: 'lucide-star', x: 200, stroke: 'red' }), shape('b', { x: 300, stroke: 'green/80' })])
+		m.session.select!(['a', 'i', 'b'])
+		await settle()
+		await pick(m, 'Line colour', '40% opacity')
+		expect(['a', 'i', 'b'].map((id) => m.now(id)!.stroke)).toEqual(['blue/40', 'red/40', 'green/40'])
+		m.done()
+	})
+
+	test('the text size cleared: each text back to where its kind starts, and nothing left marked as changed', async () => {
+		const m = mounted([shape('a', { text: 'A', fontSize: 30 }), shape('b', { x: 200, text: 'B', fontSize: 9 }), text('t', { fontSize: 30 })], {}, { newTextSize: 12 })
+		m.session.select!(['a', 'b', 't'])
+		await settle()
+		expect(button(m, 'Text size').classList.contains('is-active')).toBe(true)
+		mouse(button(m, 'Text size'), 'contextmenu')
+		await settle()
+		expect(['a', 'b', 't'].map((id) => m.now(id)!.fontSize)).toEqual([16, 16, 12])
+		expect(button(m, 'Text size').classList.contains('is-active')).toBe(false)
+
+		// One label: the next text still starts at the host's size, not at the label's.
+		m.session.select!(['a'])
+		await settle()
+		mouse(button(m, 'Text size'), 'contextmenu')
+		await settle()
+		m.session.select!([])
+		expect((await write(m, 'Next')).fontSize).toBe(12)
+		m.done()
+	})
+
+	test('a width typed goes to the shapes and lines selected; with pen strokes alone, it is their pen’s size', async () => {
+		const pen = (id: string, over: object = {}) => ({ id, type: 'stroke', x: 100, y: 300, w: 50, h: 1, points: [[0, 0, 0.5], [50, 0, 0.5]], size: 4, stroke: 'default', ...over }) as unknown as DrawingElement
+		const m = mounted([shape('a'), pen('p'), pen('h', { y: 400, size: 16, highlighter: true })])
+		m.session.select!(['a'])
+		await settle()
+		let field = await visit(m, 'Line width')
+		field.type('0,75')
+		field.press('Enter')
+		await settle()
+		expect(m.now('a')!.strokeWidth).toBe(0.75)
+		expect(MenuStandIn.shown).toHaveLength(0)
+
+		m.session.select!(['p', 'h'])
+		await settle()
+		field = await visit(m, 'Pen size')
+		field.type('1.5')
+		await field.leave()
+		expect([m.now('p')!.size, m.now('h')!.size, m.now('p')!.strokeWidth, m.now('a')!.strokeWidth]).toEqual([1.5, 6, undefined, 0.75])
+		m.done()
+	})
+
+	test('an arrow’s head is drawn round on a square-ended line too: its tip stops where the line does', () => {
+		const m = mounted([{ ...line([[0, 0], [100, 60]]), type: 'arrow', endHead: 'arrow', strokeEdges: 'square' } as DrawingElement])
+		const drawn = m.target.querySelector('[data-id="line"] > g')!
+		const looks = [drawn, drawn.querySelector('g[transform]')!].map((el) => [el.getAttribute('stroke-linecap'), el.getAttribute('stroke-linejoin')])
+		expect(looks).toEqual([['butt', 'miter'], ['round', 'round']])
+		m.done()
+	})
+
+	test('a size stepped with the arrows, however often, is undone in one step', async () => {
+		const m = mounted([text('t')])
+		m.session.select!(['t'])
+		await settle()
+		const field = await visit(m, 'Text size')
+		for (let i = 0; i < 3; i++) field.press('ArrowUp')
+		await field.leave()
+		expect(m.now('t')!.fontSize).toBe(23)
+		// (The next visit is its own step.)
+		const next = await visit(m, 'Text size')
+		next.press('ArrowUp')
+		await next.leave()
+		expect(m.now('t')!.fontSize).toBe(24)
+		MenuStandIn.shown.at(-1)?.hide()
+		await undo(m)
+		expect(m.now('t')!.fontSize).toBe(23)
+		await undo(m)
+		expect(m.now('t')!.fontSize).toBe(20)
+		m.done()
 	})
 })

@@ -97,6 +97,8 @@ export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: rea
 		const edges = edgeLook(el)
 		context.lineCap = edges.cap
 		context.lineJoin = edges.join
+		// (SVG's, which the editor draws with: the canvas's own, 10, would leave a spike on a sharp corner.)
+		context.miterLimit = 4
 		const points = Array.isArray(el.points) ? (el.points as number[][]) : null
 		if (points?.length) {
 			context.beginPath()

@@ -29,8 +29,12 @@ export interface NumberFieldSpec extends NumberRange {
 	value: () => number | undefined
 	/** Whether the number now is one the choices above don't have: the field is then what's chosen, and drawn so. */
 	isOn: () => boolean
-	/** Sets it: called only with a number in the range, and only when it was changed. */
-	set: (value: number) => void
+	/**
+	 * Sets it: called only with a number in the range, and only when it was changed.
+	 * @param again - the field already set one since it got the focus: all of a visit is one change to undo, however
+	 *   often an arrow was pressed
+	 */
+	set: (value: number, again: boolean) => void
 }
 
 /** The field in its menu. */
@@ -46,13 +50,15 @@ export interface NumberField {
 /**
  * The number typed: with a decimal point or comma, spaces and a unit after it ignored, held to the range and rounded
  * to two decimals.
- * @returns null for anything that isn't a number (the field then shows the old one again)
+ * @returns null for what isn't a size (the field then shows the old one again): no number, none above 0, or one that
+ *   reads as thousands (`1,000`, `1.000`), which is 1000 to some and 1 to others
  * @example readNumber('10,5 pt', { min: 1, max: 400, step: 1 }) // 10.5
  */
 export function readNumber(text: string, { min, max }: NumberRange): number | null {
-	const match = /^\s*([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?:pt|px)?\s*$/i.exec(text)
-	if (!match) return null
+	const match = /^\s*(-?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?:pt|px)?\s*$/i.exec(text)
+	if (!match || /^[1-9]\d{0,2}[.,]\d{3}$/.test(match[1])) return null
 	const value = Number(match[1].replace(',', '.'))
+	if (value <= 0) return null
 	return Math.min(max, Math.max(min, Math.round(value * 100) / 100))
 }
 
@@ -87,6 +93,8 @@ export function numberField(doc: Document, spec: NumberFieldSpec, close: () => v
 	el.append(name, input)
 
 	let dirty = false
+	/** Whether it set a number since it got the focus (`set`'s `again`). */
+	let set = false
 	const show = () => {
 		const value = spec.value()
 		dirty = false
@@ -99,7 +107,10 @@ export function numberField(doc: Document, spec: NumberFieldSpec, close: () => v
 	const commit = () => {
 		if (!dirty) return
 		const value = readNumber(input.value, spec)
-		if (value !== null && value !== spec.value()) spec.set(value)
+		if (value !== null && value !== spec.value()) {
+			spec.set(value, set)
+			set = true
+		}
 		show()
 	}
 	const step = (direction: 1 | -1) => {
@@ -132,6 +143,7 @@ export function numberField(doc: Document, spec: NumberFieldSpec, close: () => v
 		}
 	})
 	input.addEventListener('focus', () => {
+		set = false
 		input.select()
 		const win = input.ownerDocument.defaultView
 		const onPress = (e: Event) => {

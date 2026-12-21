@@ -38,6 +38,13 @@ describe('lines and faded texts in an embed', () => {
 		expect(attributes({ type: 'diamond', strokeEdges: 'square' }, ...names)).toEqual(['2', 'butt', 'miter', null])
 	})
 
+	test('an arrow\'s head is round on a square-ended line too, so its tip stops where the line does', () => {
+		const doc = new Window().document as unknown as Document
+		const arrow = { id: 'a', type: 'arrow', x: 0, y: 0, w: 10, h: 0, points: [[0, 0], [10, 0]], strokeEdges: 'square' } as unknown as DrawingElement
+		const drawn = [...drawMarks(doc, { highlights: [], covers: [], elements: [arrow], bookmarks: [] }, options)!.querySelectorAll('polyline')]
+		expect(drawn.map((el) => [el.getAttribute('stroke-linecap'), el.getAttribute('stroke-linejoin')])).toEqual([['butt', 'miter'], ['round', 'round']])
+	})
+
 	test('a faded text is faded as a whole, and a faded shape\'s label isn\'t', () => {
 		const style = (el: object) => drawn({ id: 't', x: 0, y: 0, w: 10, h: 10, text: 'a', ...el } as DrawingElement).div.style
 		expect([style({ type: 'text', stroke: '#112233/40' }).opacity, style({ type: 'rectangle', stroke: '#112233/40' }).opacity]).toEqual(['0.4', ''])
