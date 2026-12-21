@@ -235,6 +235,10 @@ export interface PdfSettings {
 	snippetsFolder: string
 	/** The snippet *Sign* places (a note path); empty for the snippet named "Signature". */
 	signatureSnippet: string
+	/** *Sign* writes today's date beside the signature. */
+	signatureDate: boolean
+	/** How that date is written (`shared/date-format.ts`). */
+	signatureDateFormat: string
 	/** The snippets folders made Private, per sync account, so it's done once per folder (`snippets/sharing.ts`). */
 	snippetsSharing: SharingRecords
 	/**
@@ -481,6 +485,8 @@ export const defaultSettings: OxidianSettings = {
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',
 		signatureSnippet: '',
+		signatureDate: true,
+		signatureDateFormat: 'YYYY-MM-DD',
 		snippetsSharing: {},
 		embedLayers: { region: allEmbedLayers, page: allEmbedLayers, range: allEmbedLayers, whole: allEmbedLayers },
 		ocrLanguages: 'dan,eng',

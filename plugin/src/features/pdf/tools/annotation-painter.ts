@@ -9,13 +9,15 @@
 	→ KEY: an SVG drawn into a canvas as a picture can't see the page's styles, so the overlay is first laid
 	  out in the document, off screen, and every colour, width and opacity it gets from the theme's CSS
 	  (named colours are CSS variables) is written onto its elements before it is serialised.
-	→ GOTCHA: an SVG picture holding `<foreignObject>` (the overlay's text boxes) or a vault image would taint
-	  the canvas, and a tainted canvas can't be saved. Text boxes are redrawn as SVG text, one line per line
-	  of text with no wrapping; images in drawings are left out of pictures.
+	→ GOTCHA: an SVG picture holding `<foreignObject>` (the overlay's text boxes) would taint the canvas, and a
+	  tainted canvas can't be saved: text boxes are redrawn as SVG text, one line per line of text with no
+	  wrapping. And it loads nothing from outside itself, so placed pictures (a photographed signature) are
+	  written into it as `data:` addresses.
 	→ NOTE: pictures use light paper, whatever the theme: a saved page is white like a printed one.
 */
 
-import type { App } from 'obsidian'
+import { arrayBufferToBase64, type App } from 'obsidian'
+import { imageFile } from '../../drawings/media'
 import { readCompanionFiles } from '../store/companion-files'
 import { hasMarks, pageMarks, placedAnnotations, type PageMarks } from '../embed/layers'
 import { drawMarks } from '../embed/overlay'
@@ -35,6 +37,7 @@ export async function paintAnnotations(app: App, context: CanvasRenderingContext
 	const marks = pageMarks(placedAnnotations(companion), target.page, viewportGeometry(target.viewport), paintedLayers)
 	if (!hasMarks(marks)) return
 
+	const images = await imageData(app, marks, target.path)
 	const { under, blended, over } = paintPasses(marks)
 	const passes: [PageMarks, GlobalCompositeOperation][] = [
 		[under, 'source-over'],
@@ -43,7 +46,7 @@ export async function paintAnnotations(app: App, context: CanvasRenderingContext
 	]
 	for (const [pass, blend] of passes) {
 		if (!hasMarks(pass)) continue
-		const picture = await pictureOf(pass, target.viewport, context.canvas.ownerDocument)
+		const picture = await pictureOf(pass, target.viewport, context.canvas.ownerDocument, images)
 		context.save()
 		context.globalCompositeOperation = blend
 		context.drawImage(picture, 0, 0, context.canvas.width, context.canvas.height)
@@ -51,10 +54,24 @@ export async function paintAnnotations(app: App, context: CanvasRenderingContext
 	}
 }
 
+/** The pictures among the marks as `data:` addresses, by their `src`; one whose file isn't in the vault is left out. */
+async function imageData(app: App, marks: PageMarks, pdfPath: string): Promise<Map<string, string>> {
+	const sources = new Set(marks.elements.flatMap((el) => (el.type === 'image' && typeof el.src === 'string' ? [el.src] : [])))
+	const data = new Map<string, string>()
+	for (const src of sources) {
+		const file = imageFile(app, src, pdfPath)
+		if (!file) continue
+		const extension = file.extension.toLowerCase()
+		const type = extension === 'svg' ? 'svg+xml' : extension === 'jpg' ? 'jpeg' : extension
+		data.set(src, `data:image/${type};base64,${arrayBufferToBase64(await app.vault.readBinary(file))}`)
+	}
+	return data
+}
+
 /** Marks drawn by the embeds' overlay and turned into a picture the size of the rendered page. */
-async function pictureOf(marks: PageMarks, viewport: ViewportShape, doc: Document): Promise<HTMLImageElement> {
+async function pictureOf(marks: PageMarks, viewport: ViewportShape, doc: Document, images: ReadonlyMap<string, string>): Promise<HTMLImageElement> {
 	const view = shownBox(viewport)
-	const svg = drawMarks(doc, marks, { view, page: { w: view.w, h: view.h }, paperClass: 'oxidian-on-paper theme-light', filter: 'none', imageUrl: () => null })
+	const svg = drawMarks(doc, marks, { view, page: { w: view.w, h: view.h }, paperClass: 'oxidian-on-paper theme-light', filter: 'none', imageUrl: (src) => images.get(src) ?? null })
 	if (!svg) throw new Error('The overlay drew nothing for marks it was given')
 	svg.setAttribute('width', String(viewport.width))
 	svg.setAttribute('height', String(viewport.height))

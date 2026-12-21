@@ -4,6 +4,7 @@ import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import { arcPathD, isArc } from '../../drawings/ellipse-arc'
 import { highlighterPaint } from '../../drawings/paper'
+import { isInkPicture } from '../../drawings/ink-picture'
 import { closedPathD } from '../../drawings/polygon'
 import { strokePath } from '../../drawings/pen'
 import { isAutoSized } from '../../drawings/text-size'
@@ -120,7 +121,7 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			break
 		case 'image': {
 			const url = typeof el.src === 'string' ? options.imageUrl(el.src) : null
-			if (url) make(doc, 'image', { href: url, ...box, preserveAspectRatio: 'none' }, g)
+			if (url) make(doc, 'image', { href: url, ...box, preserveAspectRatio: 'none', ...(isInkPicture(el) && { class: 'oxidian-ink-picture' }) }, g)
 			break
 		}
 		default:

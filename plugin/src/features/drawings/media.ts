@@ -8,7 +8,7 @@ import { isImagePath } from './images'
 */
 
 /** The file an image element shows: at its path, or (moved or renamed) found by name as a link would be. */
-function imageFile(app: App, src: string, sourcePath: string): TFile | null {
+export function imageFile(app: App, src: string, sourcePath: string): TFile | null {
 	const name = src.slice(src.lastIndexOf('/') + 1)
 	const file = app.vault.getFileByPath(src) ?? app.metadataCache.getFirstLinkpathDest(name, sourcePath)
 	return file && isImagePath(file.path) ? file : null

@@ -12,6 +12,7 @@ import { elementAt } from '../../drawings/geometry'
 import type { DrawingElement } from '../../drawings/model'
 import type { PaperArea } from '../../drawings/paper-split'
 import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
+import { imageUrl } from '../../drawings/media'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
 import { createTextEditor } from '../../drawings/markdown-editor'
@@ -286,6 +287,8 @@ export class PdfEditor extends Component {
 			// The colour menus' tabs and My Palette, as a drawing's.
 			colors: pluginColorHost(this.plugin),
 			openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
+			// (Placed pictures: a photographed signature. Without it each is a "Missing image" box.)
+			imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? ''),
 			loadView: () => this.#nav.savedView(),
 			saveView: (saved) => this.#nav.remember(saved),
 			background,

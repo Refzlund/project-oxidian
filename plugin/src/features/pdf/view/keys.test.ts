@@ -155,12 +155,13 @@ test('an area can be waited for (Sign): the next drag gives it after zooming; an
 	const given = zoom.pick()
 	zoom.cancelPick()
 	expect(await given).toBeNull()
-	// A click is no area: still waiting, until given up.
+	// A click is a place with no size, and zooms to nothing.
+	zoom.back()
 	const clicked = zoom.pick()
 	zoom.tool.down!({ x: 10, y: 10 }, pointer)
 	zoom.tool.up!({ x: 11, y: 11 }, pointer)
-	zoom.cancelPick()
-	expect(await clicked).toBeNull()
+	expect(await clicked).toEqual({ x: 11, y: 11, w: 0, h: 0 })
+	expect(zoom.canGoBack).toBe(false)
 })
 
 /** Whether the view's bare-key test hears a key typed on the canvas (no field), with these modifiers. */

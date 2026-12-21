@@ -96,7 +96,7 @@ export interface PdfViewContext {
 	readonly password: string | null
 	/**
 	 * Lets the person drag an area with *Zoom to area* and zooms to it (*Sign*): resolves with the area in world
-	 * units, or null when they gave up (Escape, another tool). The tool in use before comes back either way.
+	 * units (empty, with no zoom, where they only clicked), or null when they gave up (Escape, another tool). The tool in use before comes back either way.
 	 */
 	pickArea(): Promise<DisplayBox | null>
 	/** Back to the zoom before the last zoom to area; false when there's none. */

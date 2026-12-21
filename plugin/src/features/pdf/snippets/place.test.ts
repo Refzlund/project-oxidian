@@ -131,6 +131,25 @@ describe('signInArea', () => {
 		expect(all.y + all.h).toBeLessThanOrEqual(area.y + area.h)
 	})
 
+	test('a narrower area gets a smaller date, still beside the signature', () => {
+		const area: Box = { x: 0, y: 0, w: 195, h: 53 }
+		const placed = signInArea(sig(), '2026-12-12', area)
+		const date = placed.at(-1)!
+		const signed = boundsOfAll(placed.slice(0, -1))!
+		expect(date.x).toBeGreaterThan(signed.x + signed.w)
+		expect(date.x + date.w).toBeLessThanOrEqual(area.w)
+		expect(date.fontSize).toBeGreaterThanOrEqual(7)
+	})
+
+	test('what’s placed is one group, the date apart from it so it can be left out', () => {
+		const loose = signature().map(({ groups: _, ...el }) => el as DrawingElement)
+		const placed = signInArea(snippet(loose), 'today', { x: 0, y: 0, w: 300, h: 60 })
+		const outer = placed.map((el) => el.groups?.at(-1))
+		expect(outer[0]).toBeDefined()
+		expect(new Set(outer.slice(0, 3)).size).toBe(1)
+		expect(outer[3]).toBeUndefined()
+	})
+
 	test('with no room beside it, the date goes under the signature', () => {
 		const area: Box = { x: 0, y: 0, w: 90, h: 120 }
 		const placed = signInArea(sig(), 'Saturday 12 December 2026', area)
@@ -138,6 +157,11 @@ describe('signInArea', () => {
 		const signed = boundsOfAll(placed.slice(0, -1))!
 		expect(date.y).toBeGreaterThan(signed.y + signed.h)
 		expect(date.x).toBeCloseTo(signed.x)
+	})
+
+	test('with no date the signature has the whole area', () => {
+		const signed = boundsOfAll(signInArea(sig(), '', { x: 0, y: 0, w: 100, h: 400 }))!
+		expect(signed.w).toBeCloseTo(90)
 	})
 
 	test('every element is marked as the signature, and no date places only the signature', () => {
