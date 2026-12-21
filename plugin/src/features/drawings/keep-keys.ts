@@ -1,3 +1,4 @@
+import { followWindow } from '../../shared/follow-window'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { isField } from './fields'
 
@@ -14,6 +15,9 @@ import { isField } from './fields'
 	→ KEY: handed over only when the key has nowhere else to go: nothing has the focus, and the editor's view is the
 	  active one, or the editor (inside a note) had the focus last and nothing outside it was pressed since. Never
 	  from a field, another pane, or while a menu, a modal or a suggestion list is open.
+	→ GOTCHA: having had the focus last isn't enough: going to another tab or pane from the keyboard (Ctrl+Tab) presses and
+	  focuses nothing, and Delete then deleted what was selected in the drawing left behind, out of sight. So the
+	  editor must also be on screen, in the leaf Obsidian has active (`inUse`).
 	→ KEY: also a letter or digit pressed on a button that isn't the editor's but is on its view: a comment card's, which
 	  keeps its keys from the editor, or the page sidebar's. The keys that mean something on a button (Enter, Space,
 	  Tab, Escape, the arrows, Delete) stay the button's.
@@ -39,31 +43,32 @@ const isBareCharacter = (e: KeyboardEvent) => e.key.length === 1 && e.key !== ' 
  * @returns what stops it
  */
 export function keepKeys(root: HTMLElement, host: KeysHost): () => void {
-	const doc = root.ownerDocument
-	const win = doc.defaultView
-	if (!win) return () => {}
 	/** The editor had the focus last, and nothing outside it was pressed since. */
-	let had = root.contains(doc.activeElement)
+	let had = root.contains(root.ownerDocument.activeElement)
 
 	const focused = (e: FocusEvent) => (had = root.contains(e.target as Node))
 	const pressed = (e: Event) => {
 		if (!root.contains(e.target as Node)) had = false
 	}
 
+	/** The editor is on screen, in the active leaf (or in none: a hover pop-up). */
+	const inUse = () => root.getClientRects().length > 0 && (root.closest('.workspace-leaf')?.classList.contains('mod-active') ?? true)
+
 	/** The key again, on the editor itself; whether it was used is told back to the one pressed. */
 	const send = (e: KeyboardEvent) => {
 		const { key, code, location, ctrlKey, shiftKey, altKey, metaKey, repeat } = e
-		const Key = (win as Window & typeof globalThis).KeyboardEvent
+		const Key = (root.ownerDocument.defaultView as Window & typeof globalThis).KeyboardEvent
 		if (!root.dispatchEvent(new Key('keydown', { key, code, location, ctrlKey, shiftKey, altKey, metaKey, repeat, bubbles: true, cancelable: true }))) e.preventDefault()
 	}
 
 	const lost = (e: KeyboardEvent) => {
+		const doc = root.ownerDocument
 		if (e.defaultPrevented || e.isComposing || doc.querySelector(inTheWay)) return
 		const at = e.target as Element | null
 		const view = host.activeView()
 		if (at === doc.body || at === doc.documentElement || !at) {
 			// (Tab goes on from where the person was.)
-			if ((!view && !had) || e.key === 'Tab') return
+			if ((!view && !(had && inUse())) || e.key === 'Tab') return
 			const chord = e.ctrlKey || e.metaKey
 			// (Copying what's selected elsewhere on the page stays that.)
 			if (chord && selectedElsewhere()) return
@@ -77,7 +82,7 @@ export function keepKeys(root: HTMLElement, host: KeysHost): () => void {
 
 	/** Text selected on the page, outside the editor. */
 	const selectedElsewhere = () => {
-		const selection = doc.getSelection()
+		const selection = root.ownerDocument.getSelection()
 		return !!selection && !selection.isCollapsed && !root.contains(selection.anchorNode)
 	}
 
@@ -89,15 +94,21 @@ export function keepKeys(root: HTMLElement, host: KeysHost): () => void {
 		send(e)
 	}
 
-	doc.addEventListener('focusin', focused)
-	doc.addEventListener('pointerdown', pressed, true)
 	root.addEventListener('keydown', onOverlay, true)
-	// (The window, as the key bubbles: after everything that might take it.)
-	win.addEventListener('keydown', lost)
+	const stop = followWindow(root, (win) => {
+		const doc = win.document
+		doc.addEventListener('focusin', focused)
+		doc.addEventListener('pointerdown', pressed, true)
+		// (The window, as the key bubbles: after everything that might take it.)
+		win.addEventListener('keydown', lost)
+		return () => {
+			doc.removeEventListener('focusin', focused)
+			doc.removeEventListener('pointerdown', pressed, true)
+			win.removeEventListener('keydown', lost)
+		}
+	})
 	return () => {
-		doc.removeEventListener('focusin', focused)
-		doc.removeEventListener('pointerdown', pressed, true)
 		root.removeEventListener('keydown', onOverlay, true)
-		win.removeEventListener('keydown', lost)
+		stop()
 	}
 }

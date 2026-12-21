@@ -101,6 +101,77 @@ describe('nothing has the focus', () => {
 	})
 })
 
+describe('another tab or pane, gone to from the keyboard: nothing is pressed or focused', () => {
+	/** Two leaves, an editor in each (in a view of its own, or in a note), the first one having had the focus last. */
+	function leaves(kind: 'view' | 'note') {
+		doc.body.innerHTML = '<div class="workspace-leaf mod-active"><div id="a" tabindex="-1"></div></div><div class="workspace-leaf"><div id="b" tabindex="-1"></div></div>'
+		const heard: string[] = []
+		const stops = ['a', 'b'].map((id) => {
+			const root = doc.getElementById(id)!
+			root.addEventListener('keydown', (e) => {
+				heard.push(`${id} ${e.key}`)
+				e.preventDefault()
+			})
+			const leaf = root.closest<HTMLElement>('.workspace-leaf')!
+			return keepKeys(root, { activeView: () => (kind === 'view' && leaf.classList.contains('mod-active') ? leaf : null) })
+		})
+		stop = () => stops.forEach((off) => off())
+		const a = doc.getElementById('a')!
+		a.focus()
+		/** Ctrl+Tab: the focus dropped, the other leaf made the active one. */
+		const go = () => {
+			;(doc.activeElement as HTMLElement).blur()
+			for (const leaf of doc.querySelectorAll('.workspace-leaf')) leaf.classList.toggle('mod-active')
+		}
+		const press = (key: string) => (doc.activeElement ?? doc.body).dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }) as unknown as Event)
+		return { a, heard, go, press }
+	}
+
+	test('from one drawing to another: the one gone to gets the keys, the one left none', () => {
+		const { heard, go, press } = leaves('view')
+		go()
+		press('Delete')
+		press('t')
+		expect(heard).toEqual(['b Delete', 'b t'])
+	})
+
+	test('from a note whose drawing was being edited: that drawing gets nothing, until its note is come back to', () => {
+		const { heard, go, press } = leaves('note')
+		go()
+		press('Delete')
+		expect(heard).toEqual([])
+		go()
+		press('t')
+		expect(heard).toEqual(['a t'])
+	})
+
+	test('nor does one no longer on screen, its note still the active one (Reading view)', () => {
+		const { a, heard, press } = leaves('note')
+		a.blur()
+		a.getClientRects = () => [] as unknown as DOMRectList
+		press('Delete')
+		expect(heard).toEqual([])
+	})
+})
+
+test('moved to a pop-out window, the editor gets the keys lost there, and none from the window it left', () => {
+	doc.body.innerHTML = '<div id="view"><div id="root" tabindex="-1"></div></div>'
+	const moved = doc.getElementById('view')!
+	const root = doc.getElementById('root')!
+	const heard: string[] = []
+	root.addEventListener('keydown', (e) => heard.push(e.key))
+	stop = keepKeys(root, { activeView: () => moved })
+	const popOut = new Window()
+	const there = popOut.document as unknown as Document
+	there.body.appendChild(there.adoptNode(moved))
+	expect(root.ownerDocument).toBe(there)
+	root.dispatchEvent(new popOut.PointerEvent('pointerover', { bubbles: true }) as unknown as Event)
+	const press = (page: Window, key: string) => (page.document.body as unknown as Element).dispatchEvent(new page.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }) as unknown as Event)
+	press(window, 'x')
+	press(popOut, 't')
+	expect(heard).toEqual(['t'])
+})
+
 describe('something else has the focus', () => {
 	test('a comment card’s button: letters pick tools, once; the button’s own keys stay its', () => {
 		const { el, heard, press } = setup()
