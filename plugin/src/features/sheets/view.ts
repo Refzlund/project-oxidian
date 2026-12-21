@@ -1139,7 +1139,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!live.reread) return
 		// An own value took a record's place: shown, and the values section written again from it.
 		const read = readSheetNote(this.data).spreadsheet
-		this.#session.load(read, false)
+		this.#session.load(read, false, { own: true })
 		this.#own.seen(this.#session.spreadsheet)
 		this.#dirty = true
 		this.#writeData()
@@ -1261,9 +1261,11 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.requestSave()
 		}
 		this.#onDisk = text
+		const ops = (arrived ?? []).map((one) => one.op).filter(isSheetOp)
 		// Only frontmatter or text around the sheet changed (such as the saved `variables`, or a comment
-		// thread's lines): the sheet and its undo history stay as they are.
-		if (serializeSheet(next) !== serializeSheet(ours)) session.load(next, false)
+		// thread's lines): the sheet and its undo history stay as they are. (Not so for a change of rows or columns: of
+		// empty ones, it changes no text, yet may move what an undo would write.)
+		if (ops.length || serializeSheet(next) !== serializeSheet(ours)) session.load(next, false, { ops })
 		this.#own.seen(session.spreadsheet)
 		if (this.#dirty) this.#writeData()
 		this.#comments?.textChanged()

@@ -22,12 +22,17 @@ export interface NoticeOptions {
 	 * the notice is an ordinary one, hiding by itself.
 	 */
 	copy?: string
+	/** It takes the place of the last notice shown with this, so asked for again and again only one stands. */
+	refreshed?: true
 }
+
+/** The notice shown last that the next one takes the place of (`NoticeOptions.refreshed`). */
+let standing: Notice | null = null
 
 /**
  * @description Tells the person `message` in an Obsidian Notice, named "Oxidian: " unless it already is. With
  * `options.copy`, the notice stays until dismissed, its sentence can be selected, and a Copy button puts that text,
- * exactly as given, on the clipboard.
+ * exactly as given, on the clipboard. With `options.refreshed`, the last such notice still shown goes.
  * @param message - the sentence
  * @param options - the lost text to offer, if any (`NoticeOptions`)
  * @returns the notice shown
@@ -36,7 +41,11 @@ export interface NoticeOptions {
  */
 export function sheetNotice(message: string, options: NoticeOptions = {}): Notice {
 	const text = message.startsWith('Oxidian') ? message : `Oxidian: ${message}`
-	const { copy } = options
+	const { copy, refreshed } = options
+	if (refreshed) {
+		standing?.hide()
+		return (standing = new Notice(text))
+	}
 	if (copy === undefined) return new Notice(text)
 	// (0: shown until dismissed, as text to copy can't be read and copied in the seconds a notice usually lasts.)
 	const notice = new Notice(text, 0)
