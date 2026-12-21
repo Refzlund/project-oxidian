@@ -1,4 +1,5 @@
 import { Menu } from 'obsidian'
+import { numberField, type NumberField, type NumberFieldSpec } from './number-field'
 import { pickerTooltips } from './picker-tooltip'
 
 const ns = 'http://www.w3.org/2000/svg'
@@ -70,8 +71,11 @@ let pictures = 0
  * click elsewhere, or the pointer leaving one opened by hovering). Arrow keys move between the parts,
  * Enter or Space picks. `sections` is asked again for each drawing. (An Obsidian menu only shows with an
  * item, so the picture takes the place of its one item.)
+ *
+ * @param field - A number typed under the choices, for one they don't have (`number-field.ts`): Tab, or the down
+ *   arrow on the last row, goes to it.
  */
-export function pickerMenu(label: string, sections: () => PickerSection<unknown>[]): Menu {
+export function pickerMenu(label: string, sections: () => PickerSection<unknown>[], field?: NumberFieldSpec): Menu {
 	const menu = new Menu()
 	let holder: HTMLElement | undefined
 	menu.addItem((item) => {
@@ -99,12 +103,15 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 	//   HTMLElement`: a pop-out's elements are made by its own window's classes.)
 	const focused = activeDocument.activeElement
 	const opener = focused?.namespaceURI === 'http://www.w3.org/1999/xhtml' ? (focused as HTMLElement) : null
-	const picture = drawPicture(host, label, sections, host.ownerDocument.body.classList.contains('is-mobile') ? 1.5 : 1)
+	const number = field && numberField(host.ownerDocument, field, () => menu.hide())
+	const inNumber = () => !!number && host.ownerDocument.activeElement === number.input
+	const picture = drawPicture(host, label, sections, host.ownerDocument.body.classList.contains('is-mobile') ? 1.5 : 1, number)
 	// Obsidian's keymap sees keys first, and a menu's own scope takes arrows and Enter: the picture's go there,
 	// ahead of the menu's own handlers (which would move through its items instead).
+	// (Typing in the number field, they are the field's: `true` keeps the menu's handlers from them and lets them go on.)
 	const scope = (menu as unknown as { scope?: { keys?: unknown[]; register?(mods: string[], key: string, fn: (e: KeyboardEvent) => boolean | void): unknown } }).scope
-	for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ', 'Delete', 'Backspace']) {
-		const handler = scope?.register?.([], key, (e) => (picture.onKey(e) ? false : undefined))
+	for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ', 'Delete', 'Backspace', 'Escape']) {
+		const handler = scope?.register?.([], key, (e) => (inNumber() ? true : picture.onKey(e) ? false : undefined))
 		const keys = scope?.keys
 		if (handler && keys && keys[keys.length - 1] === handler) keys.unshift(keys.pop())
 	}
@@ -119,6 +126,7 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 	// Closed: the focus goes back where it was (a drawing in a note loses its keys when focus leaves it).
 	// (A menu is unloaded when it hides; its \`onHide\` holds one callback, which the style bar uses.)
 	menu.register(() => {
+		number?.commit()
 		const doc = host.ownerDocument
 		const active = doc.activeElement
 		if (opener?.isConnected && (!active || active === doc.body || host.contains(active))) opener.focus({ preventScroll: true })
@@ -157,8 +165,9 @@ interface DrawnCell {
  * @param label - The picture's name for screen readers (and an untitled section's).
  * @param sections - Asked again for each drawing.
  * @param scale - How much bigger than its picker units the picture is drawn (1.5 on phones).
+ * @param below - A number field under the picture; it stays there, showing the number now, as the picture is drawn again.
  */
-export function drawPicture(host: HTMLElement, label: string, sections: () => PickerSection<unknown>[], scale = 1): PickerPicture {
+export function drawPicture(host: HTMLElement, label: string, sections: () => PickerSection<unknown>[], scale = 1, below?: NumberField): PickerPicture {
 	// (`host`'s document is read each time: `pickerMenu` draws it in the main window, then it may move.)
 	const uid = `oxidian-picker-${++pictures}`
 	let cells: DrawnCell[] = []
@@ -169,7 +178,8 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 		const hadFocus = host.contains(host.ownerDocument.activeElement)
 		// (The part it named may be gone or another; the focus, put back below, shows its own.)
 		tooltips.hide()
-		host.replaceChildren()
+		// (The field keeps its place in the page, and so the focus.)
+		host.querySelector(':scope > .oxidian-picker')?.remove()
 		const parts = sections()
 		const rowsOf = (s: PickerSection<unknown>) => Math.max(s.rows ?? 0, Math.ceil(s.options.length / s.columns))
 		const widths = parts.map((s) => s.columns * s.cell.w)
@@ -181,7 +191,9 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 			return top
 		})
 		height += pad - gap
-		const svg = svgEl('svg', { class: 'oxidian-picker', width: width * scale, height: height * scale, viewBox: `0 0 ${width} ${height}`, role: 'group', 'aria-label': label }, host)
+		const svg = svgEl('svg', { class: 'oxidian-picker', width: width * scale, height: height * scale, viewBox: `0 0 ${width} ${height}`, role: 'group', 'aria-label': label })
+		host.prepend(svg)
+		below?.refresh()
 		// → GOTCHA: Obsidian's automatic tooltip throws on an SVG element with an `aria-label` (every part here has
 		//   one, for screen readers): it's turned off for the picture and all in it, and `pickerTooltips` shows
 		//   the names instead (see there).
@@ -240,7 +252,10 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 		target?.el.setAttribute('tabindex', '0')
 		if (focusKey !== null && hadFocus) target?.el.focus()
 	}
+	// (A menu item's own title and icon, in whose place the picture goes.)
+	host.replaceChildren()
 	draw(null)
+	if (below) host.append(below.el)
 
 	const focusedCell = () => cells.find((c) => c.el === host.ownerDocument.activeElement)
 	/** The nearest part in a direction (the picture's parts aren't all in one grid). */
@@ -277,12 +292,16 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 		// The first arrow puts the focus on the current choice.
 		const start = at ?? cells.find((c) => c.el.getAttribute('tabindex') === '0') ?? cells[0]
 		const next = at ? nearest(at, dir[0], dir[1]) : start
-		if (!next) return true
+		if (!next) {
+			if (e.key === 'ArrowDown') below?.input.focus()
+			return true
+		}
 		for (const c of cells) c.el.setAttribute('tabindex', c === next ? '0' : '-1')
 		next.el.focus()
 		return true
 	}
 	host.addEventListener('keydown', (e) => {
+		if (e.target === below?.input) return
 		if (onKey(e)) {
 			e.preventDefault()
 			e.stopPropagation()

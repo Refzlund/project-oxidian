@@ -107,7 +107,7 @@ function replaceTextBoxes(svg: SVGSVGElement, doc: Document): void {
 		text.setAttribute('x', String(align === 'middle' ? x + w / 2 : align === 'end' ? x + w : x))
 		text.setAttribute('y', String(Number(box.getAttribute('y')) + size))
 		text.setAttribute('text-anchor', align)
-		text.setAttribute('style', `fill: ${computed?.color ?? '#000'}; font-size: ${size}px; font-family: ${computed?.fontFamily ?? 'sans-serif'}`)
+		text.setAttribute('style', `fill: ${computed?.color ?? '#000'}; opacity: ${computed?.opacity || '1'}; font-size: ${size}px; font-family: ${computed?.fontFamily ?? 'sans-serif'}`)
 		for (const [i, line] of lines.entries()) {
 			const span = doc.createElementNS('http://www.w3.org/2000/svg', 'tspan')
 			span.setAttribute('x', text.getAttribute('x') ?? '0')

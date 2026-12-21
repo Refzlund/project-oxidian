@@ -3,9 +3,11 @@ import { isPath, isStroke } from '@oxidian/drawing/model'
 import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import { arcPathD, isArc } from '../../drawings/ellipse-arc'
+import { dashArray, edgeLook } from '../../drawings/line-style'
 import { highlighterPaint } from '../../drawings/paper'
 import { closedPathD } from '../../drawings/polygon'
 import { strokePath } from '../../drawings/pen'
+import { textLook } from '../../drawings/text-color'
 import { isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
 import type { PageMarks } from './layers'
@@ -74,6 +76,9 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 	const g = make(doc, 'g', { transform: turn(el), opacity: highlighter?.opacity ?? (el.opacity as number | undefined) ?? undefined }, parent)
 	const stroke = strokeCss(el.stroke)
 	const width = el.strokeWidth ?? 2
+	const edges = edgeLook(el)
+	const ends = { 'stroke-linecap': edges.cap, 'stroke-linejoin': edges.join }
+	const dashes = { 'stroke-dasharray': dashArray(el.strokeStyle, width, el.strokeEdges)?.join(' ') }
 	if (isStroke(el)) {
 		const points = el.points.map((p) => [el.x + p[0], el.y + p[1], ...p.slice(2)] as typeof p)
 		make(doc, 'path', { d: strokePath({ ...el, points }), fill: highlighter?.fill ?? stroke, 'fill-opacity': highlighter?.fillOpacity, class: el.highlighter ? 'is-highlighter' : undefined }, g)
@@ -82,24 +87,24 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 	if (isPath(el) && el.closed) {
 		// A closed line: a polygon, filled by the even-odd rule as the editor fills it (`drawings/polygon.ts`).
 		const corners = el.points.map((p) => ({ x: el.x + p[0], y: el.y + p[1] }))
-		make(doc, 'path', { d: closedPathD(corners), fill: fillCss(el.fill), 'fill-rule': 'evenodd', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+		make(doc, 'path', { d: closedPathD(corners), fill: fillCss(el.fill), 'fill-rule': 'evenodd', stroke, 'stroke-width': width, ...ends, ...dashes }, g)
 		return
 	}
 	if (isPath(el)) {
 		const points = el.points.map((p) => `${el.x + p[0]},${el.y + p[1]}`).join(' ')
-		make(doc, 'polyline', { points, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+		make(doc, 'polyline', { points, fill: 'none', stroke, 'stroke-width': width, ...ends, ...dashes }, g)
 		if (el.type === 'arrow' && el.points.length > 1 && (el.endHead ?? 'arrow') !== 'none') {
 			const [a, b] = el.points.slice(-2)
 			const angle = Math.atan2(b[1] - a[1], b[0] - a[0])
 			const size = 8 + width * 2
 			const tip = { x: el.x + b[0], y: el.y + b[1] }
 			const side = (s: number) => `${tip.x - size * Math.cos(angle + s)},${tip.y - size * Math.sin(angle + s)}`
-			make(doc, 'polyline', { points: `${side(0.5)} ${tip.x},${tip.y} ${side(-0.5)}`, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+			make(doc, 'polyline', { points: `${side(0.5)} ${tip.x},${tip.y} ${side(-0.5)}`, fill: 'none', stroke, 'stroke-width': width, ...ends }, g)
 		}
 		return
 	}
 	const box = { x: el.x, y: el.y, width: Math.max(0, el.w), height: Math.max(0, el.h) }
-	const paint = { fill: fillCss(el.fill), stroke, 'stroke-width': width }
+	const paint = { fill: fillCss(el.fill), stroke, 'stroke-width': width, 'stroke-linecap': edges.cap, ...dashes }
 	switch (el.type) {
 		case 'rectangle': {
 			const corner = Math.min(Number(el.radius ?? 0), box.width / 2, box.height / 2)
@@ -110,13 +115,13 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			// A slice: the editor's own outline (`drawings/ellipse-arc.ts`); an arc, only the curve, is never filled.
 			if (isArc(el)) {
 				const d = arcPathD(el.w, el.h, el.arcFrom ?? 0, el.arcSweep as number, !!el.arcOpen)
-				make(doc, 'path', { d, transform: `translate(${el.x} ${el.y})`, ...paint, fill: el.arcOpen ? 'none' : paint.fill, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+				make(doc, 'path', { d, transform: `translate(${el.x} ${el.y})`, ...paint, fill: el.arcOpen ? 'none' : paint.fill, ...ends }, g)
 				break
 			}
 			make(doc, 'ellipse', { cx: el.x + el.w / 2, cy: el.y + el.h / 2, rx: box.width / 2, ry: box.height / 2, ...paint }, g)
 			break
 		case 'diamond':
-			make(doc, 'polygon', { points: `${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`, ...paint, 'stroke-linejoin': 'round' }, g)
+			make(doc, 'polygon', { points: `${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`, ...paint, ...ends }, g)
 			break
 		case 'image': {
 			const url = typeof el.src === 'string' ? options.imageUrl(el.src) : null
@@ -137,7 +142,9 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		const div = doc.createElement('div')
 		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : ''}`
 		div.style.fontSize = `${el.fontSize ?? (el.type === 'text' ? 20 : 16)}px`
-		div.style.color = el.type === 'text' ? stroke : strokeCss(el.textColor ?? el.stroke)
+		const look = textLook(el)
+		div.style.color = look.css
+		if (look.opacity < 1) div.style.opacity = String(look.opacity)
 		div.textContent = el.text
 		object.appendChild(div)
 	}

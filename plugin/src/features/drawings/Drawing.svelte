@@ -16,7 +16,9 @@
 	import { focusIsText, onFocusLeavingText, type TextEditor } from './markdown-editor'
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
 	import { TableStyleBar } from '../formatting/table-style-bar'
-	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
+	import { fadesText, holdsText, textBackground, textColorOf, textCss, textLook, withTextAlpha, withTextColor } from './text-color'
+	import { agreed, agreedLineWidth, agreedTextSize, defaultTextSize, sharedLook } from './selection-look'
+	import { edgesSection, highlighterWidth, lineSizeMenu, penSizeOf, textSizeMenu as textSizesMenu, withPenSize } from './size-menus'
 	import { fittedSize, fixedByResize, isAutoSized, OwedSizes, pastedTextSize, withSizing, type FittedSize } from './text-size'
 	import { toggleTask } from './tasks'
 	import { drawIcon } from './icon-picker'
@@ -34,7 +36,7 @@
 	import { initialImageSize, isImagePath, isShownImage, pastedImageName } from './images'
 	import { alphaOf, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
 	import { swatchSection } from '../../shared/picker-swatches'
-	import { defaultSwatch, drawingColorSections, sameAsLineSwatch } from './color-menus'
+	import { defaultSwatch, drawingColorSections, sameAsLineSwatch, textOpacitySection } from './color-menus'
 	import {
 		boundsOfAll,
 		bringToFront,
@@ -126,6 +128,7 @@
 		type PathElement,
 		type Route,
 		type StrokeElement,
+		type StrokeEdges,
 		type StrokeStyle,
 		type TextAlign,
 		type VerticalAlign
@@ -204,7 +207,7 @@
 	import { longPressMenu } from '../../shared/long-press'
 	import { iconItem, StyleMenus, swatchItem } from '../../shared/style-menu'
 	import { pickerMenu, section, svgEl, textLines } from '../../shared/visual-picker'
-	import { dashArray, flowCss, flowSpeeds, headParts, headSize, headTypes, strokeStyles } from './line-style'
+	import { dashArray, edgeLook, flowCss, flowSpeeds, hasEdges, headParts, headSize, headTypes, strokeStyles } from './line-style'
 	import { isRouted, routeKey, routeLine, type RoutedLine } from './routing'
 	import { jumpPaths } from './jumps'
 	import { defaultLabelSize, defaultLabelStyle, estimateLabelSize, labelAtOf, labelMaxWidth, labelPadding, labelRect, nearestAlong, pointAlong } from './line-label'
@@ -482,7 +485,8 @@
 	const menus = new StyleMenus(() => session.options.menusOnHover)
 
 	// The style new elements get; changed by the style bar.
-	let style = $state({ stroke: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, flow: 0, route: 'straight' as Route, fontSize: 20, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
+	// (Text has a colour of its own, `textColor`: a line's colour or opacity changed isn't the next text's, nor the reverse.)
+	let style = $state({ stroke: 'default', textColor: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, strokeEdges: 'round' as StrokeEdges, flow: 0, route: 'straight' as Route, fontSize: 20, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
 
 	// (Its undo and redo tell the comments which pins they take away and bring back.)
 	const history = new DrawingHistory(() => host.comments)
@@ -670,6 +674,7 @@
 		for (const key of lineLookKeys) if (key in change) look[key] = change[key]
 		// (Defaults aren't kept, as a line doesn't keep them: solid, still, straight, no end.)
 		if (look.strokeStyle === 'solid') delete look.strokeStyle
+		if (look.strokeEdges === 'round') delete look.strokeEdges
 		if (!look.strokeStyle || look.flow === 0) delete look.flow
 		if (look.route === 'straight') delete look.route
 		for (const key of ['avoid', 'jump'] as const) if (look[key] === false) delete look[key]
@@ -684,13 +689,14 @@
 			stroke: style.stroke,
 			strokeWidth: style.strokeWidth,
 			...(style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
+			...(style.strokeEdges !== 'round' ? { strokeEdges: style.strokeEdges } : {}),
 			...(style.route !== 'straight' ? { route: style.route } : {}),
 			...(kind === 'arrow' ? { endHead: 'arrow' as const } : {})
 		}
 	}
 
 	/** The style bar's line settings from before the line or arrow tool was taken up, given back after it. */
-	let styleBeforeLines: { stroke: string; strokeWidth: number; strokeStyle: StrokeStyle; flow: number; route: Route } | null = null
+	let styleBeforeLines: { stroke: string; strokeWidth: number; strokeStyle: StrokeStyle; strokeEdges: StrokeEdges; flow: number; route: Route } | null = null
 
 	// Taking up the line or arrow tool shows its remembered look in the style bar (which draws the next one);
 	// putting it down gives the other tools their own settings back.
@@ -704,10 +710,11 @@
 			}
 			const look = lineLooks()[kind]
 			if (!look) return
-			styleBeforeLines ??= { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, flow: style.flow, route: style.route }
+			styleBeforeLines ??= { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, strokeEdges: style.strokeEdges, flow: style.flow, route: style.route }
 			style.stroke = look.stroke ?? 'default'
 			style.strokeWidth = look.strokeWidth ?? 2
 			style.strokeStyle = look.strokeStyle ?? 'solid'
+			style.strokeEdges = look.strokeEdges ?? 'round'
 			style.flow = look.flow ?? 0
 			style.route = look.route ?? 'straight'
 		})
@@ -1782,6 +1789,7 @@
 					h: 0,
 					...(tool === 'frame' ? { name: nextFrameName() } : { stroke: style.stroke, fill: style.fill, strokeWidth: style.strokeWidth }),
 					...(tool !== 'frame' && style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
+					...(tool !== 'frame' && style.strokeEdges !== 'round' ? { strokeEdges: style.strokeEdges } : {}),
 					...(tool === 'rectangle' ? { radius: 6 } : {})
 				})
 				gesture = { kind: 'create', before: elements, id: el.id, start }
@@ -1850,7 +1858,7 @@
 			}
 			case 'table': {
 				const at = snapPoint(world, e)
-				const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y, w: 320, h: style.fontSize * 4.5, text: tableTemplate, fontSize: style.fontSize, stroke: style.stroke })
+				const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y, w: 320, h: style.fontSize * 4.5, text: tableTemplate, fontSize: style.fontSize, stroke: style.textColor })
 				remember()
 				elements = [...elements, el]
 				startEditing(el.id, true)
@@ -2321,7 +2329,7 @@
 	const shapeWidthBy = (): WidthSource[] => (style.widthBy.includes('varied') ? ['varied'] : [])
 	/** Highlighters stay clean, flat ink. */
 	const liveBrush = (): Brush => (tool === 'highlighter' ? 'clean' : style.brush)
-	const livePenSize = () => (tool === 'highlighter' ? style.penSize * 4 : style.penSize)
+	const livePenSize = () => (tool === 'highlighter' ? style.penSize * highlighterWidth : style.penSize)
 
 	/**
 	 * The stroke being drawn as the element it's saved as (before the host's `drawn` and `created`): what the pen's
@@ -2592,7 +2600,7 @@
 	 */
 	function placeText(at: Point) {
 		// (Sized to its text as it's typed: `text-size.ts`.)
-		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: style.fontSize, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke, autoSize: true })
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: style.fontSize, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.textColor, autoSize: true })
 		const before = elements
 		elements = [...elements, el]
 		startEditing(el.id, true)
@@ -3066,6 +3074,8 @@
 			})
 			return
 		}
+		// (A size typed in a menu for the text: the menu gives the focus back as it closes.)
+		if ((to as Element | null)?.closest?.('.menu')) return
 		finishEditing()
 	}
 
@@ -3201,8 +3211,10 @@
 	const textColorSource = $derived(formatTarget ?? selectedElements.find(holdsText))
 	/** The line whose label the style bar's label background acts on. */
 	const labelTarget = $derived(formatTarget && isPath(formatTarget) ? formatTarget : null)
+	/** A tool that makes a text box (a table is one). */
+	const textTool = $derived(tool === 'text' || tool === 'table')
 	const textColorValue = $derived(
-		textColorSource ? (textColorOf(textColorSource) ?? '') : tool === 'text' && style.stroke !== 'default' ? style.stroke : ''
+		textColorSource ? (textColorOf(textColorSource) ?? '') : textTool && style.textColor !== 'default' ? style.textColor : ''
 	)
 
 	// ── Formatting without editing ─────────────────────────────────────────────
@@ -3630,7 +3642,11 @@
 		return false
 	}
 
-	function setStyle(change: Partial<DrawingElement>) {
+	/**
+	 * Gives the selected elements a style, and the next ones made.
+	 * @param own - what an element takes of its own instead, where one value isn't right for all (its colour, faded)
+	 */
+	function setStyle(change: Partial<DrawingElement>, own?: (el: DrawingElement) => Partial<DrawingElement>) {
 		for (const [key, value] of Object.entries(change)) if (key in style) (style as Record<string, unknown>)[key] = value
 		if (!selected.size) {
 			rememberToolStyle(change)
@@ -3643,7 +3659,9 @@
 				// (Images, charts and plots have no line, fill or text to style; icons only a line colour and width.)
 				if (isImage(el) || isGraph(el) || isEmbed(el)) return el
 				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', change) }
-				const next: Record<string, unknown> = { ...el, ...change }
+				const next: Record<string, unknown> = { ...el, ...change, ...own?.(el) }
+				// (A line's colour is the shapes' selected: a text box's `stroke` is its text's, which has a menu of its own.)
+				if (el.type === 'text' && 'stroke' in change) next.stroke = el.stroke
 				if (isStroke(el) && 'strokeWidth' in change) {
 					next.size = change.strokeWidth! * 2
 					delete next.strokeWidth
@@ -3654,6 +3672,8 @@
 				if (!isStroke(el)) for (const key of ['widthBy', 'brush']) if (key in change) delete next[key]
 				if (next.brush === 'clean') delete next.brush
 				if (next.strokeStyle === 'solid') delete next.strokeStyle
+				// (Pen strokes end as their ink does; text has no line.)
+				if (next.strokeEdges === 'round' || isStroke(el) || el.type === 'text') delete next.strokeEdges
 				// Dashes only move on dashed lines; heads, routes, avoiding and jumps are for lines.
 				if (next.flow === 0 || !next.strokeStyle || isStroke(el)) delete next.flow
 				if (!isPath(el)) for (const key of ['startHead', 'endHead', 'route', 'avoid', 'jump', 'labelStyle', 'labelFill']) if (key in change) delete next[key]
@@ -5332,7 +5352,7 @@
 		const at = point ?? viewCentre()
 		const gap = style.fontSize * 2
 		const made = perLineLayout(lines, { x: at.x - 120, y: at.y }, gap).map((place, i) =>
-			hostCreated<BoxElement>({ id: newId(), type: 'text', x: place.x, y: place.y, w: 240, h: style.fontSize * 1.5, text: lines[i], fontSize: style.fontSize, stroke: style.stroke })
+			hostCreated<BoxElement>({ id: newId(), type: 'text', x: place.x, y: place.y, w: 240, h: style.fontSize * 1.5, text: lines[i], fontSize: style.fontSize, stroke: style.textColor })
 		)
 		commit([...elements, ...made])
 		selected = new Set(made.map((el) => el.id))
@@ -5362,7 +5382,7 @@
 		if (!text.trim() || !svg) return
 		const at = point ?? viewCentre()
 		const size = pastedTextSize(text.trim(), style.fontSize, measureIdea)
-		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - size.w / 2, y: at.y, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke, ...size })
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - size.w / 2, y: at.y, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.textColor, ...size })
 		commit([...elements, el])
 		selected = new Set([el.id])
 	}
@@ -5407,7 +5427,7 @@
 	const icon = (name: string) => (el: HTMLElement) => setIcon(el, name)
 
 	function dash(el: DrawingElement): string | undefined {
-		return dashArray(el.strokeStyle, el.strokeWidth ?? 2)?.join(' ')
+		return dashArray(el.strokeStyle, el.strokeWidth ?? 2, el.strokeEdges)?.join(' ')
 	}
 
 	/** Dashes moving along the line (`flow`): CSS for the line, or undefined. */
@@ -5728,17 +5748,6 @@
 	// ── The style bar (bottom right; works like the formatting bar in notes) ────────────
 
 	const colorTitle = (c: string) => c[0].toUpperCase() + c.slice(1)
-	const widthChoices = [
-		{ value: 1, label: 'Thin' },
-		{ value: 2, label: 'Medium' },
-		{ value: 4, label: 'Thick' }
-	]
-	const penSizes = [
-		{ value: 2, label: 'Fine' },
-		{ value: 4, label: 'Medium' },
-		{ value: 8, label: 'Thick' },
-		{ value: 14, label: 'Extra thick' }
-	]
 	/** What a pen stroke's width can follow; each switches on and off, and with none it's even. */
 	const penWidthSources: { value: WidthSource; label: string; hint: string }[] = [
 		{ value: 'pressure', label: 'Pressure', hint: 'Pressure: wider where the pen presses harder (pens only)' },
@@ -5756,14 +5765,6 @@
 		{ value: 'dashed', label: 'Dashed' },
 		{ value: 'dotted', label: 'Dotted' }
 	] as const
-	const fontChoices = [
-		{ value: 14, label: 'Small' },
-		// (Labels in shapes start at 16.)
-		{ value: 16, label: 'Normal' },
-		{ value: 20, label: 'Medium' },
-		{ value: 28, label: 'Large' },
-		{ value: 40, label: 'Extra large' }
-	]
 	const alignColumns = [
 		{ value: 'left', label: 'left' },
 		{ value: 'center', label: 'centre' },
@@ -5823,27 +5824,8 @@
 		})
 	}
 
-	/** Letters of each size on one baseline. */
-	function fontMenu(): Menu {
-		const shown: Record<number, number> = { 14: 12, 16: 15, 20: 18, 28: 24, 40: 31 }
-		return pickerMenu('Text size', () => [
-			section({
-				columns: fontChoices.length,
-				cell: { w: 34, h: 46 },
-				backdrop: (g, w, h) => void svgEl('line', { class: 'oxidian-picker-frame', x1: 6, x2: w - 6, y1: h - 13, y2: h - 13 }, g),
-				options: fontChoices.map((c) => ({
-					value: c.value,
-					label: c.label,
-					draw: (g: SVGGElement, w: number, h: number) => {
-						const letter = svgEl('text', { x: w / 2, y: h - 13, 'text-anchor': 'middle', 'font-size': shown[c.value] ?? c.value, class: 'oxidian-picker-letter' }, g)
-						letter.textContent = 'A'
-					}
-				})),
-				isOn: (v) => fontValue === v,
-				pick: (v) => setStyle({ fontSize: v })
-			})
-		])
-	}
+	/** The text sizes, and a field for any other (`size-menus.ts`). */
+	const fontMenu = () => textSizesMenu(() => ({ value: fontValue, pick: (v) => setStyle({ fontSize: v }) }))
 
 	/** The content sizes an embed offers (`embedZooms`), the selected one's ticked. */
 	function embedZoomMenu(): Menu {
@@ -5853,24 +5835,17 @@
 		return menu
 	}
 
-	/** Lines of each thickness, one above the other. */
-	function widthMenu(): Menu {
-		return pickerMenu(penMode ? 'Pen size' : 'Line width', () => {
-			const choices = penMode ? penSizes : widthChoices
-			return [
-				section({
-					columns: 1,
-					cell: { w: 128, h: penMode ? 26 : 24 },
-					options: choices.map((c) => ({
-						value: c.value,
-						label: c.label,
-						draw: (g: SVGGElement, w: number, h: number) => void svgEl('line', { x1: 14, x2: w - 14, y1: h / 2, y2: h / 2, 'stroke-width': penMode ? Math.min(12, c.value) : c.value * 1.5 }, g)
-					})),
-					isOn: (v) => widthValue === v,
-					pick: (v) => (penMode ? (style.penSize = v) : setStyle({ strokeWidth: v }))
-				})
-			]
-		})
+	/** The line widths, or the pen's sizes, and a field for any other. */
+	const widthMenu = () => lineSizeMenu(sizesPen ? 'pen' : 'line', () => ({ value: widthValue, pick: setWidth }))
+
+	/** Sets the width shown: the pen's, the selected pen strokes', or the selected shapes' and lines'. */
+	function setWidth(value: number) {
+		if (!sizesPen) {
+			setStyle({ strokeWidth: value })
+			return
+		}
+		style.penSize = value
+		if (!penMode) commit(update(elements, selected, (el) => (isStroke(el) ? withPenSize(el, value) : el)))
 	}
 
 	/**
@@ -5999,7 +5974,7 @@
 	/** The line patterns; for dashed ones, how fast the dashes move and which way. */
 	function lineStyleMenu(): Menu {
 		return pickerMenu('Line style', () => {
-			// Motion and Direction go on top: the menu grows upwards from its button, so the patterns stay put.
+			// Motion, Direction and the edges go on top: the menu grows upwards from its button, so the patterns stay put.
 			const parts = [
 				section({
 					columns: 2,
@@ -6008,8 +5983,8 @@
 						value: c.value,
 						label: c.label,
 						draw: (g: SVGGElement, w: number, h: number) => {
-							const dashes = dashArray(c.value, 2)
-							svgEl('line', { x1: 10, x2: w - 10, y1: h / 2, y2: h / 2, 'stroke-width': 2.5, ...(dashes ? { 'stroke-dasharray': dashes.join(' ') } : {}) }, g)
+							const dashes = dashArray(c.value, 2, edgesValue)
+							svgEl('line', { x1: 10, x2: w - 10, y1: h / 2, y2: h / 2, 'stroke-width': 2.5, style: `stroke-linecap: ${edgeLook({ strokeEdges: edgesValue }).cap}`, ...(dashes ? { 'stroke-dasharray': dashes.join(' ') } : {}) }, g)
 						}
 					})),
 					isOn: (v) => lineStyle === v,
@@ -6069,6 +6044,7 @@
 					})
 				)
 			}
+			if (showEdges) parts.unshift(edgesSection(() => edgesValue, (v) => setStyle({ strokeEdges: v })))
 			return parts
 		})
 	}
@@ -6450,7 +6426,9 @@
 		})
 	}
 
-	const current: Partial<DrawingElement> = $derived(single ?? { stroke: style.stroke, fill: style.fill, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, flow: style.flow, fontSize: style.fontSize })
+	const current: Partial<DrawingElement> = $derived(
+		single ?? (selected.size ? sharedLook(selectedElements) : { stroke: style.stroke, fill: style.fill, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, strokeEdges: style.strokeEdges, flow: style.flow })
+	)
 	const currentStroke = $derived((current.stroke as string | undefined) ?? 'default')
 	const currentFill = $derived((current.fill as string | undefined) ?? 'none')
 
@@ -6473,7 +6451,8 @@
 	/** Only text boxes (or the text tool): no line width, line style or line colour, but a text colour. */
 	const textOnly = $derived(selected.size ? selectedElements.every((el) => el.type === 'text' || isImage(el)) : tool === 'text' || tool === 'table')
 	const fontDefault = $derived(single?.type === 'text' || !single ? 20 : 16)
-	const fontValue = $derived(current.fontSize ?? fontDefault)
+	/** The text size: the selected texts' when they agree on one (else undefined), or the next text's. */
+	const fontValue = $derived(selected.size ? agreedTextSize(selectedElements) : style.fontSize)
 	const alignDefault = $derived(single?.type === 'text' ? 'left' : 'center')
 	const alignValue = $derived(current.align ?? alignDefault)
 	/** Shapes' labels can sit anywhere in them; text boxes only left, centre or right. */
@@ -6482,14 +6461,22 @@
 	const valignValue = $derived(((current.valign as VerticalAlign | undefined) ?? valignDefault) as VerticalAlign)
 	/** A borderless mind map idea's line width as drawn (its branch's unless set); null for anything else. */
 	const ideaLineWidth = $derived(single && borderless.has(single.id) ? drawnLineWidth(elements, single.id) : null)
-	const widthValue = $derived(penMode ? style.penSize : (ideaLineWidth ?? current.strokeWidth ?? 2))
 	/** The pen strokes selected: they have width sources and a look. */
 	const strokesSelected = $derived(selectedElements.filter(isStroke))
+	/** The width menu is the pen's sizes: a pen in hand, or only its strokes selected. */
+	const sizesPen = $derived(penMode || (strokesSelected.length > 0 && strokesSelected.length === selectedElements.length))
+	/** The width shown; undefined while the things selected have different ones. */
+	const widthValue = $derived(
+		penMode ? style.penSize : sizesPen ? agreed(strokesSelected, penSizeOf) : (ideaLineWidth ?? (selected.size > 1 ? agreedLineWidth(selectedElements) : (current.strokeWidth ?? 2)))
+	)
 	const showPenStyle = $derived(tool === 'pen' || (!penMode && strokesSelected.length > 0))
 	const widthByValue = $derived<WidthSource[]>(tool === 'pen' || !strokesSelected.length ? style.widthBy : widthSourcesOf(strokesSelected[0]))
 	const brushValue = $derived<Brush>(tool === 'pen' || !strokesSelected.length ? style.brush : (strokesSelected[0].brush ?? 'clean'))
 	const lineStyle = $derived(current.strokeStyle ?? 'solid')
 	const flowValue = $derived((current.flow as number | undefined) ?? 0)
+	const edgesValue = $derived<StrokeEdges>(current.strokeEdges ?? 'round')
+	/** Whether the line's ends and corners show: what's selected has some, or the tool in hand makes them. */
+	const showEdges = $derived(selected.size ? selectedElements.some(hasEdges) : ['line', 'arrow', 'diamond'].includes(tool) || lineStyle !== 'solid')
 	const pathSelected = $derived(single && isPath(single) ? single : null)
 	const startHeadValue = $derived<HeadType>(pathSelected?.startHead ?? 'none')
 	const endHeadValue = $derived<HeadType>(pathSelected?.endHead ?? 'none')
@@ -6509,13 +6496,13 @@
 	const changed = $derived({
 		stroke: styleContext && !textOnly && currentStroke !== 'default',
 		fill: showFill && currentFill !== 'none',
-		width: styleContext && !textOnly && (penMode ? style.penSize !== 4 : ideaLineWidth !== null ? !!single?.strokeWidth : widthValue !== 2),
-		lineStyle: styleContext && !textOnly && !penMode && (lineStyle !== 'solid' || !!flowValue),
+		width: styleContext && !textOnly && (sizesPen ? widthValue !== 4 : ideaLineWidth !== null ? !!single?.strokeWidth : widthValue !== 2),
+		lineStyle: styleContext && !textOnly && !penMode && (lineStyle !== 'solid' || !!flowValue || (showEdges && edgesValue !== 'round')),
 		penStyle: showPenStyle && (widthByValue.join() !== 'pressure' || brushValue !== 'clean'),
 		textColor: showText && !!textColorValue,
 		textFill: textBoxes.length > 0 && textFillValue !== 'none',
 		textSize: sizableTexts.length > 0 && !autoSizeValue,
-		font: showText && fontValue !== fontDefault,
+		font: showText && (selected.size ? selectedElements.some((el) => holdsText(el) && (el.fontSize ?? defaultTextSize(el)) !== defaultTextSize(el)) : fontValue !== fontDefault),
 		align: showText && selected.size > 0 && (alignValue !== alignDefault || (verticalAlign && valignValue !== valignDefault)),
 		label: !!labelTarget?.text && (labelStyleValue !== defaultLabelStyle || !!labelTarget.labelFill),
 		startHead: startHeadValue !== 'none',
@@ -6564,12 +6551,33 @@
 
 	/** Sets the text colour of the selected elements with text; undefined goes back to the line's colour. */
 	function setTextColor(color: string | undefined) {
-		// (The text tool with nothing selected: the colour of the next text box, which is its line colour.)
+		restyleText((el) => withTextColor(el, color), color ?? 'default')
+	}
+
+	/** Sets the opacity of the selected texts, each in its own colour (or the next text box's). */
+	function fadeText(alpha: number) {
+		restyleText((el) => withTextAlpha(el, alpha), withAlpha(style.textColor, alpha))
+	}
+
+	/**
+	 * Restyles the selected elements' text. The next text box takes a selected one's colour, as the next shape takes a
+	 * shape's; with none selected (a text tool in hand) it takes `next`. A label's colour stays its shape's.
+	 */
+	function restyleText(change: (el: DrawingElement) => DrawingElement, next: string) {
 		if (!selected.size) {
-			if (tool === 'text') style.stroke = color ?? 'default'
+			if (textTool) style.textColor = next
 			return
 		}
-		commit(update(elements, selected, (el) => withTextColor(el, color)))
+		commit(update(elements, selected, change))
+		const box = selectedElements.find((el) => el.type === 'text')
+		if (box) style.textColor = box.stroke ?? 'default'
+	}
+
+	/** The opacity row for the text shown, where its colours have none of their own (`text-color.ts`). */
+	function textOpacity(words: boolean) {
+		const target = textColorSource
+		const now = textColorValue || (target && target.type !== 'text' ? parseColor(target.stroke || 'default').base : 'default')
+		return textOpacitySection({ now, words, fade: target && !fadesText(target) ? undefined : fadeText })
 	}
 
 	/**
@@ -6589,7 +6597,9 @@
 							applyColor(view, v === 'default' ? null : v)
 							editorVersion++
 						}
-					)
+					),
+					// (A word's colour is a mark in the Markdown, a theme colour's name: only the text has an opacity.)
+					textOpacity(true)
 				]
 			})
 		}
@@ -6598,13 +6608,16 @@
 			// (A text box, or the text tool's next one: their text colour is their line colour.)
 			const ownColor = !target || target.type === 'text'
 			// (A text box's colour is a line colour: unset is 'default'.)
-			return drawingColorSections({
+			const colors = drawingColorSections({
 				host: session.host.colors,
-				unset: target && !ownColor ? sameAsLineSwatch(target.stroke) : defaultSwatch,
+				unset: target && !ownColor ? sameAsLineSwatch(target.stroke && parseColor(target.stroke).base) : defaultSwatch,
 				css: strokeCss,
 				now: textColorValue || (ownColor ? 'default' : ''),
-				pick: (v) => setTextColor(v || undefined)
+				pick: (v) => setTextColor(v || undefined),
+				fade: fadeText
 			})
+			// (Following its line, a text has no colour in the menu, but its opacity can be set all the same.)
+			return textColorValue || ownColor ? colors : [...colors, textOpacity(false)]
 		})
 	}
 
@@ -6673,8 +6686,11 @@
 	/** A line's colour, or a shape's fill: the colour tabs and the opacity (`color-menus.ts`). */
 	function colorMenu(kind: 'stroke' | 'fill'): Menu {
 		const pick = (v: string) => setStyle({ [kind]: v })
+		const none = kind === 'stroke' ? 'default' : 'none'
+		// (Several selected keep their own colours.)
+		const fade = (alpha: number) => setStyle({ [kind]: withAlpha((current[kind] as string | undefined) ?? none, alpha) }, (el) => ({ [kind]: withAlpha((el[kind] as string | undefined) ?? none, alpha) }))
 		if (kind === 'stroke') {
-			return pickerMenu('Line colour', () => drawingColorSections({ host: session.host.colors, unset: defaultSwatch, css: strokeCss, now: currentStroke, pick }))
+			return pickerMenu('Line colour', () => drawingColorSections({ host: session.host.colors, unset: defaultSwatch, css: strokeCss, now: currentStroke, pick, fade }))
 		}
 		return pickerMenu('Fill', () =>
 			drawingColorSections({
@@ -6684,13 +6700,14 @@
 				css: (v) => (v === 'default' ? fillCss(v) : strokeCss(v)),
 				opacityCss: fillCss,
 				now: currentFill,
-				pick
+				pick,
+				fade
 			})
 		)
 	}
 
 	// (A borderless idea's line goes back to its branch's width.)
-	const clearWidth = () => (penMode ? (style.penSize = 4) : ideaLineWidth !== null ? clearIdeaWidth() : setStyle({ strokeWidth: 2 }))
+	const clearWidth = () => (sizesPen ? setWidth(4) : ideaLineWidth !== null ? clearIdeaWidth() : setStyle({ strokeWidth: 2 }))
 
 	/** The selected idea's own line width removed (not through `setStyle`, which would also clear new shapes' width). */
 	function clearIdeaWidth() {
@@ -6755,11 +6772,13 @@
 
 {#snippet labelBox(el: DrawingElement)}
 	{#if el.text && el.id !== editing}
+		{@const look = textLook(el)}
 		<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
 			<div
 				class={['oxidian-drawing-label', `is-${el.align ?? 'center'}`, `is-v-${el.valign ?? 'middle'}`]}
 				style:font-size={`${el.fontSize ?? 16}px`}
-				style:color={textCss(el)}
+				style:color={look.css}
+				style:opacity={look.opacity}
 			>
 				<div class="oxidian-drawing-md" use:markdown={{ text: el.text, id: el.id, version: session.valuesVersion }}></div>
 			</div>
@@ -6788,19 +6807,19 @@
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
 			{@const corner = Math.min(Number(el.radius ?? 0), Math.max(0, el.w) / 2, Math.max(0, el.h) / 2)}
-			<rect x={el.x} y={el.y} width={Math.max(0, el.w)} height={Math.max(0, el.h)} rx={corner} ry={corner} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={drawnBorderless.has(el.id) ? 0 : (el.strokeWidth ?? 2)} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" transform={transformOf(el)} />
+			<rect x={el.x} y={el.y} width={Math.max(0, el.w)} height={Math.max(0, el.h)} rx={corner} ry={corner} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={drawnBorderless.has(el.id) ? 0 : (el.strokeWidth ?? 2)} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} transform={transformOf(el)} />
 			{@render labelBox(el)}
 		{:else if el.type === 'ellipse' && isArc(el)}
 			<!-- A slice of the ellipse: a wedge through its centre, or (open) only its curve (`ellipse-arc.ts`). -->
 			<g transform={transformOf(el)}>
-				<path d={arcPathD(el.w, el.h, el.arcFrom ?? 0, el.arcSweep!, !!el.arcOpen)} transform={`translate(${el.x} ${el.y})`} fill={el.arcOpen ? 'none' : fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" stroke-linejoin="round" />
+				<path d={arcPathD(el.w, el.h, el.arcFrom ?? 0, el.arcSweep!, !!el.arcOpen)} transform={`translate(${el.x} ${el.y})`} fill={el.arcOpen ? 'none' : fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} stroke-linejoin={edgeLook(el).join} />
 			</g>
 			{@render labelBox(el)}
 		{:else if el.type === 'ellipse'}
-			<ellipse cx={el.x + el.w / 2} cy={el.y + el.h / 2} rx={Math.max(0, el.w / 2)} ry={Math.max(0, el.h / 2)} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" transform={transformOf(el)} />
+			<ellipse cx={el.x + el.w / 2} cy={el.y + el.h / 2} rx={Math.max(0, el.w / 2)} ry={Math.max(0, el.h / 2)} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} transform={transformOf(el)} />
 			{@render labelBox(el)}
 		{:else if el.type === 'diamond'}
-			<polygon points={`${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" stroke-linejoin="round" transform={transformOf(el)} />
+			<polygon points={`${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} stroke-linejoin={edgeLook(el).join} transform={transformOf(el)} />
 			{@render labelBox(el)}
 		{:else if el.type === 'frame'}
 			{#if !(frame && frameElement?.id === el.id)}
@@ -6855,13 +6874,14 @@
 			<DrawingEmbed element={el} live={mode !== 'edit' || (tool === 'select' && !cropping)} transform={transformOf(el)} renderEmbed={session.host.renderEmbed} open={openEmbedSource} select={(additive) => selectEmbed(el.id, additive)} release={releaseEmbed} />
 		{:else if el.type === 'text'}
 			{@const background = textBackground(withTypedSize(el))}
+			{@const look = textLook(el)}
 			{#if background}
 				<!-- (Drawn while editing too: the text is edited on its background.) -->
 				<rect x={background.x} y={background.y} width={background.w} height={background.h} rx="4" fill={background.css} transform={transformOf(el)} />
 			{/if}
 			{#if el.id !== editing}
 				<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
-					<div class={['oxidian-drawing-text', `is-${el.align ?? 'left'}`, { 'is-auto': isAutoSized(el) }]} style:font-size={`${el.fontSize ?? 20}px`} style:color={strokeCss(el.stroke)} use:measure={el.id}>
+					<div class={['oxidian-drawing-text', `is-${el.align ?? 'left'}`, { 'is-auto': isAutoSized(el) }]} style:font-size={`${el.fontSize ?? 20}px`} style:color={look.css} style:opacity={look.opacity} use:measure={el.id}>
 						<div class="oxidian-drawing-md" use:markdown={{ text: el.text ?? '', id: el.id, version: session.valuesVersion }}></div>
 					</div>
 				</foreignObject>
@@ -6874,7 +6894,7 @@
 			{@const label = labelLayout(el, line)}
 			{@const labelStyle = el.labelStyle ?? defaultLabelStyle}
 			{@const cut = label && labelStyle === 'cutout' ? `${uid}-cut-${el.id}` : undefined}
-			<g stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} fill="none" stroke-linecap="round" stroke-linejoin="round" transform={transformOf(el)}>
+			<g stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} fill="none" stroke-linecap={edgeLook(el).cap} stroke-linejoin={edgeLook(el).join} transform={transformOf(el)}>
 				{#if label && cut}
 					{@const reach = unionOf([boundsOf(p), label.box])!}
 					{@const room = 40 + (el.strokeWidth ?? 2) * 4}
@@ -6908,6 +6928,7 @@
 					{/if}
 				{/each}
 				{#if label && el.id !== editing}
+					{@const look = textLook(el)}
 					{#if labelStyle === 'solid'}
 						<rect x={label.box.x} y={label.box.y} width={label.box.w} height={label.box.h} rx="4" fill={labelFillCss(el)} stroke="none" />
 					{/if}
@@ -6917,7 +6938,8 @@
 							<div
 								class={['oxidian-drawing-line-label', `is-${el.align ?? 'center'}`]}
 								style:font-size={`${el.fontSize ?? defaultLabelSize}px`}
-								style:color={textCss(el)}
+								style:color={look.css}
+								style:opacity={look.opacity}
 								use:measureLabel={el.id}
 							>
 								<div class="oxidian-drawing-md" use:markdown={{ text: el.text ?? '', id: el.id, version: session.valuesVersion }}></div>
@@ -7316,6 +7338,7 @@
 			{@const tl = onLine ? screen(pointAlong(lineOf(el), labelAtOf(el))) : screen({ x: el.x, y: el.y })}
 			{@const fontSize = el.fontSize ?? (isLabel ? 16 : 20)}
 			{@const auto = isAutoSized(el)}
+			{@const look = textLook(el)}
 			<!-- (Over a host's paper, a PDF's page, in the paper's colours as it's drawn once done (`paperOf`): its
 			     text, caret and selection, readable on white paper in a dark theme. A text sized to its text is as
 			     wide and tall as what's typed, `.is-auto`, and its box follows: `followTypedSize`.) -->
@@ -7334,7 +7357,8 @@
 					<textarea
 						class="oxidian-drawing-textarea"
 						style:font-size={`${fontSize * camera.zoom}px`}
-						style:color={textCss(el)}
+						style:color={look.css}
+						style:opacity={look.opacity}
 						placeholder={isLabel ? 'Label' : 'Text, links and **$x = 1**'}
 						bind:value={editText}
 						onbeforeinput={onFieldBeforeInput}
@@ -7350,7 +7374,8 @@
 						role="presentation"
 						style:font-size={`${fontSize * camera.zoom}px`}
 						style:--font-text-size={`${fontSize * camera.zoom}px`}
-						style:color={textCss(el)}
+						style:color={look.css}
+						style:opacity={look.opacity}
 						onkeydown={(e) => e.stopPropagation()}
 						onkeydowncapture={onIdeaEditorKey}
 						{@attach mountTextEditor}
@@ -7674,12 +7699,12 @@
 						</button>
 					{/if}
 					{#if !textOnly}
-						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.width }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={penMode ? 'Pen size' : 'Line width'} {@attach styleButton({ menu: widthMenu, clear: clearWidth })} {@attach icon('lucide-line-squiggle')}></button>
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.width }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={sizesPen ? 'Pen size' : 'Line width'} {@attach styleButton({ menu: widthMenu, clear: clearWidth })} {@attach icon('lucide-line-squiggle')}></button>
 						{#if showPenStyle}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.penStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Pen style'} {@attach styleButton({ menu: penStyleMenu, clear: () => setStyle({ widthBy: ['pressure'], brush: 'clean' }) })} {@attach icon('lucide-brush')}></button>
 						{/if}
 						{#if !penMode && !iconsOnly}
-							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.lineStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Line style'} {@attach styleButton({ menu: lineStyleMenu, clear: () => setStyle({ strokeStyle: 'solid', flow: 0 }) })} {@attach icon('lucide-square-dashed')}></button>
+							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.lineStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Line style'} {@attach styleButton({ menu: lineStyleMenu, clear: () => setStyle({ strokeStyle: 'solid', strokeEdges: 'round', flow: 0 }) })} {@attach icon('lucide-square-dashed')}></button>
 						{/if}
 					{/if}
 					{#if showText}
@@ -7701,7 +7726,7 @@
 							})}
 						>
 							<span {@attach icon('lucide-baseline')}></span>
-							<span class="oxidian-format-color" style:--oxidian-format-color={textColorSource ? textCss(textColorSource) : strokeCss(style.stroke)}></span>
+							<span class="oxidian-format-color" style:--oxidian-format-color={textColorSource ? textCss(textColorSource) : strokeCss(style.textColor)}></span>
 						</button>
 						{#if textBoxes.length}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.textFill }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Background'} {@attach styleButton({ menu: textFillMenu, clear: () => setTextFill('none') })}>
