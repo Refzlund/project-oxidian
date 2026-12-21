@@ -16,9 +16,8 @@
 	  (`stepInputsBack`).
 	→ NOTE: before 0.6.1 every step took such a cell whole: an undo of this person's typing did nothing to a cell only
 	  commented, restyled or formatted elsewhere since, and used the step up, unsaid (O-arrived-undo-noop).
-	→ NOTE: only cells. A change to anything else (sheets, named ranges, charts, the header) is reported as
-	  null, and the session then clears its history as before: those are rare, and undoing past them would
-	  need a merge of the whole spreadsheet per step.
+	→ NOTE: only cells, by address. What a change to anything else (tabs, named ranges, charts, the header), or one that
+	  moved cells to other rows or columns, does to the history is `undo-past-moves.ts`'s.
 	→ NOTE: imports own-changes.ts for `throughChange`, which imports `typedChanged` from here: a cycle of function
 	  declarations, each called only once both are loaded.
 */
@@ -34,7 +33,7 @@ import { throughChange } from './own-changes'
 export const cellKey = (cell: Pick<CellData, 'sheet' | 'cell'>) => `${cell.sheet}!${cell.cell}`
 
 /** JSON with object keys sorted, so the same cell built in two places (typed here, read from a note) compares equal. */
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
 	return JSON.stringify(value, (_key, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, (v as Record<string, unknown>)[k]])) : v))
 }
 
