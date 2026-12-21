@@ -62,9 +62,6 @@ Object.assign(window.HTMLElement.prototype as unknown as Record<string, unknown>
 	setText(this: HTMLElement, text: string) {
 		this.textContent = text
 	},
-	empty(this: HTMLElement) {
-		this.replaceChildren()
-	},
 	// (As Obsidian's: the properties go onto the inline style, camel-cased, and others are kept.)
 	setCssStyles(this: HTMLElement, styles: Partial<CSSStyleDeclaration>) {
 		Object.assign(this.style, styles)
