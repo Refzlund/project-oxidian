@@ -358,6 +358,18 @@ describe('the text an own edit lost, carried apart to copy', () => {
 		])
 	})
 
+	// (Review 2's optional: put below, an edit is remembered as made in the cell it is in now, a look alone too.
+	// Remembered only with text, it was passed over there unsaid.)
+	test('a look alone put below, then passed over there: told its formatting was not kept', () => {
+		const own = new OwnChanges()
+		const start = names()
+		own.reset(start)
+		const filled = { sheet: 's1', cell: 'B7', style: { fill: '#ffff00' } }
+		own.place({ theirs: start, moves: [{ sheet: 's1', from: 'B5', line: null, to: 'B7', value: filled, expected: null, movedOff: 'B5' }], notices: [] }, start)
+		const told = own.lostOwn([cellLine(filled)!], noteOf(setInput(start, 's1', parseCell('B7')!, 'x')))
+		expect(told).toEqual([{ message: "Sheet 1!B7 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+	})
+
 	test('one another device passed over (`lostOwn`): told, the text carried apart, whole', () => {
 		const own = new OwnChanges()
 		const start = names()
@@ -451,6 +463,25 @@ describe('the text an own edit lost, carried apart to copy', () => {
 	test('text typed into an empty cell, then made bold, both passed over: told its text, not only its bold', () => {
 		// (Its last edit alone only made the cell bold: what it replaced, its own text, is this device's too.)
 		expect(allPassedOver([['E3', { input: 'x' }], ['E3', { input: '**x**' }]], { E3: 'y' })).toEqual([{ message: "Sheet 1!E3 was also changed elsewhere, so your text wasn't saved: **x**", copy: '**x**' }])
+	})
+
+	// (Review 2's R-4: an earlier edit of the cell counts only where the next was made over it. Chained through any, his
+	// bold was taken for text he typed, and Basia's `y` offered to him to paste, as his.)
+	test('text typed, retyped by someone else and taken in, then made bold, passed over: told only its formatting', () => {
+		const own = new OwnChanges()
+		const start = names()
+		const at = parseCell('E3')!
+		own.reset(start)
+		const typed = setInput(start, 's1', at, 'x')
+		own.changed(typed)
+		own.sent()
+		const retyped = setInput(typed, 's1', at, 'y')
+		own.seen(retyped)
+		const bolded = setInput(retyped, 's1', at, '**y**')
+		own.changed(bolded)
+		own.sent()
+		const line = cellLine(bolded.cells.find((c) => c.cell === 'E3')!)!
+		expect(own.lostOwn([line], noteOf(setInput(start, 's1', at, 'z')))).toEqual([{ message: "Sheet 1!E3 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
 	})
 
 	test('text typed, not a restyle, passed over, in the same look as the text written instead: told', () => {
