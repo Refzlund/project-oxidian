@@ -272,6 +272,9 @@ export function carriedThrough(op: LineOp, own: LineOp): LineOp | null {
 	  is a change of cells: taken for a move, it held back the undo after every undo of a cut elsewhere.
 	→ GOTCHA: a part counts only where lines changed places: the line it left holds another's. Alone in another line it is
 	  what a cut and paste of a few cells looks like.
+	→ NOTE: a known limit: a part of one cell is no part. So one column sorted by itself, its rows' other cells left where
+	  they were, reads as typing, and an undo past it is made. Counting one cell would catch it, but held back ordinary
+	  undos where two people each fill a column of a few repeated values down the rows (Yes, No).
 	→ NOTE: a line wholly emptied is not in doubt. It reads the same as the last line deleted, which moves nothing.
 */
 
