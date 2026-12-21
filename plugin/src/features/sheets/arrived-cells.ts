@@ -8,14 +8,16 @@
 	changed since. Pure.
 
 	→ KEY: undo goes back on this person's work, never on someone else's. In an undo or redo of a step that isn't a
-	  structural change or a cut, each part of a cell another device changed since the step (its input, each style or
+	  structural change, each part of a cell another device changed since the step (its input, each style or
 	  number-format key, each comment thread) is theirs, as it is now, and every other part is the step's
 	  (`cellSinceStep`): this person's typing goes back where they only commented or restyled it. A number format changed
 	  since stays whole where the step's would put another `kind` under the other's settings. A structural change's
-	  or a cut's step takes such a cell through whole (`arrivedThrough`), the input the command made `#REF!` put back
+	  step takes such a cell through whole (`arrivedThrough`), the input the command made `#REF!` put back
 	  (`stepInputsBack`).
 	→ NOTE: before 0.6.1 every step took such a cell whole: an undo of this person's typing did nothing to a cell only
 	  commented, restyled or formatted elsewhere since, and used the step up, unsaid (O-arrived-undo-noop).
+	→ NOTE: a cut and paste is a step of cells too, as in 0.8.0: nothing changed elsewhere since is taken through it. What
+	  below takes a cell through a cut (`CellsMove`) is asked by nothing now (op-replay.ts).
 	→ NOTE: only cells. A change to anything else (sheets, named ranges, charts, the header) is reported as
 	  null, and the session then clears its history as before: those are rare, and undoing past them would
 	  need a merge of the whole spreadsheet per step.
@@ -201,7 +203,7 @@ export interface ArrivedParts {
 }
 
 /**
- * @description One cell changed elsewhere since an undo step that isn't a structural change's or a cut's, as the undo
+ * @description One cell changed elsewhere since an undo step that isn't a structural change's, as the undo
  * or redo puts it in: part by part (`cellParts`). A part changed elsewhere since the step is as it is now; every other
  * part is the step's. A comment thread moved elsewhere since (`threadsChanged`) is where it is now; the others are where
  * the step has them. An input whose emphasis alone changed elsewhere since is the step's own typed text in the marks
@@ -225,7 +227,7 @@ export interface ArrivedParts {
  *     redo (`History.push`). So every later step is undone before this one, and every earlier one redone before a redo.
  *   - The input didn't arrive typed since (`typedAt` ≤ `since`): what arrived changed its emphasis only (`typedChanged`).
  *   A guard comparing the two could only ever pass (review of 0.6.1, O-arrived-undo-noop). `stepInputsBack`'s exists for
- *   a formula typed after a structural change or a cut, which this never sees: those steps take such a cell whole.
+ *   a formula typed after a structural change, which this never sees: those steps take such a cell whole.
  * @param key - its `cellKey`
  * @param step - the cell in the step (absent: none)
  * @param arrived - what arrived there
@@ -303,7 +305,7 @@ function inMarksSinceStep(typed: string, step: string | undefined, left: string 
 }
 
 /**
- * @description The cells changed elsewhere since an undo step that isn't a structural change's or a cut's, each as
+ * @description The cells changed elsewhere since an undo step that isn't a structural change's, each as
  * the undo or redo puts it in (`cellSinceStep`), for `withArrivedCells`.
  * @param arrived - by `cellKey`, what arrived on each cell and the count it last did (`at`)
  * @param step - the step gone to
@@ -320,7 +322,7 @@ export function cellsSinceStep(arrived: ReadonlyMap<string, ArrivedParts & { at:
 }
 
 /**
- * @description The cells a change made here changed (not a structural change nor a cut, whose cells keep no keys), each
+ * @description The cells a change made here changed (not a structural change, whose cells keep no keys), each
  * as the change left it: those whose content differs between the two versions (`contentOf`), by `cellKey`, null where it
  * emptied one. What its undo or redo would change, and what an emphasis changed elsewhere since is merged against
  * (`SheetSession`'s `Snapshot.touched`).

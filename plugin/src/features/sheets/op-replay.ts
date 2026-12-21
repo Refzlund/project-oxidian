@@ -18,8 +18,11 @@
 	→ KEY: a cut and paste (`CellsMove`) takes one cell the same way, for an undo or redo of it here: it is never done
 	  again elsewhere, as it travels as cells (`move.ts`). Its references to the moved cells follow them as every
 	  reference does; one typed elsewhere afterwards that reads past the moved cells, or cells the paste replaces, has
-	  nowhere to follow to (`readsAcrossMove`). Before 0.6.1 an undo or redo of a cut put such cells in where they were,
-	  as typed: Basia's `=F2*10`, a's qty cut there, read an empty cell once the cut was undone, on every device.
+	  nowhere to follow to (`readsAcrossMove`).
+	→ NOTE: nothing takes a cell through a cut now. An undo or redo of one is a step of cells, as in 0.8.0 (`Snapshot.touched`,
+	  session.svelte.ts), with the known limits `arrived-cut-refs.test.ts` pins; taking cells through it was built for 0.6.1
+	  and taken out before release, for losing more than it kept. Kept for a later one, with `cellsMoveBetween`,
+	  `inverseMove` (move.ts), `readsAcrossMove` (relocate.ts) and `commentedAwayThrough` (arrived-cells.ts).
 */
 
 import { formatCell, parseCell, type CellRange } from './address'

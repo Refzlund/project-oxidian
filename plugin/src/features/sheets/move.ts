@@ -23,7 +23,7 @@ import { landedRange, qualifyReferences, relocateReferences, rewriteRangeText, w
  * `range` on sheet `from` moved so its top-left cell lands at `at` on sheet `to` (`moveCells`).
  * → NOTE: never carried beside the note's text, as a structural change is (`sheet-ops.ts`): a cut has no op and no
  *   gate there, so a formula typed elsewhere at the same moment as its undo or redo goes through the text merge as
- *   typed (open item O-cut-live).
+ *   typed (open item O-cut-live). Nor does an undo or redo of it take cells through it now (op-replay.ts's NOTE).
  */
 export interface CellsMove {
 	kind: 'cells'

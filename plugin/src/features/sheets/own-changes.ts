@@ -1277,7 +1277,7 @@ function followed(move: OwnMove, op: LineOp, read: Spreadsheet, follows = false,
  * @description Where `op` takes a cell typed elsewhere, and what it makes of it: the one judgement for an own edit an
  * arriving change's author never had (`followed`, on the agreed path and in a race), and for a cell a change done
  * again received after it was first made (`#doAgain`); and, at rest, for a cell that arrived from elsewhere taken
- * through an undo or redo (`entryThrough`, arrived-cells.ts), a cut and paste's included. One that went through the
+ * through an undo or redo (`entryThrough`, arrived-cells.ts). One that went through the
  * change's command (`follows` false) moves as the command moves lines, a sort's formulas shifted as when copied, a
  * cut's references to the moved cells following them (`movedCell`). One that never did has
  * its references follow the cells they read (`followedCell`); where they have nowhere to follow to (a range whose

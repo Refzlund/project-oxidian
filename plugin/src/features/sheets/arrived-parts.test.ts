@@ -15,7 +15,7 @@ import { sortRange } from './sort'
 	──────────────────────────────
 	  This person's own change undone past a cell changed elsewhere in part
 	──────────────────────────────
-	An undo or redo of a step that isn't a structural change or a cut puts in a cell changed elsewhere since part by
+	An undo or redo of a step that isn't a structural change puts in a cell changed elsewhere since part by
 	part (`cellSinceStep`): each part another device changed since (the input, each style or number-format key, each
 	comment thread) as it is now, every other part as the step has it. So this person's typing goes back where another
 	device only commented, restyled or formatted the cell, and their bold goes round the value the undo gives back.
@@ -847,9 +847,11 @@ describe('his typing undone and redone around her change, then an older cut or s
 		pair.agreeUntold()
 	})
 
-	test('a cut of B2 itself redone after her bold: his typing goes with it, inside her bold', () => {
+	// (Her bold was on the cell the redo empties: it has nothing to go round, as for any step of cells. It went with his
+	// typing, `**mine**`, while a redo of a cut took cells through the cut: taken out for 0.6.1, coordinator, 2026-12-22.)
+	test('a cut of B2 itself redone after her bold: his typing goes with it, as it was', () => {
 		const pair = redoneAround(plain, 'B2', (s) => moveCells(s, 's1', parseRange('B2')!, 's1', parseCell('F2')!), bold('B2'))
-		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'F2')]).toEqual(['', '**mine**'])
+		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'F2')]).toEqual(['', 'mine'])
 		pair.agreeUntold()
 	})
 

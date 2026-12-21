@@ -16,11 +16,12 @@ import { deleteLines, insertLines, moveLines } from './structure'
 	──────────────────────────────
 	  A command's change to a cell, undone or redone after that cell was changed elsewhere
 	──────────────────────────────
-	A structural change or a cut rewrites the formulas it moves or reads past (a reference shifted, one made #REF!).
+	A structural change rewrites the formulas it moves or reads past (a reference shifted, one made #REF!).
 	When another device changed such a cell since, its undo can't give back what the cell held before the command, nor its
 	redo make the command's change to it: the other device's content stays, moved or following the cells it reads. The
 	rest is made, and the person is told which cells (`changesNotMade`, `changesNotMadeNotice`). A cell the command only
 	moved, or one only restyled elsewhere, comes out as the undo or redo would leave it, and nothing is said.
+	A cut rewrites formulas too, but its undo or redo is a step of cells: such a cell is left as it is, told (at the end).
 	Drawn by hand with two devices, as `arrived-parts.test.ts` draws its own.
 
 	→ NOTE: before 0.6.1 nothing was said: the formula wasn't given back, on both devices (5a403dc1 and cdaa4eb6 alike,
@@ -227,17 +228,6 @@ describe("an undo of a command that changed a cell another device changed since:
 		pair.told(undoTold('Sheet 1!C4'))
 	})
 
-	test('a cut (a reference to the cut cell rewritten), retyped elsewhere: hers follows back, told', () => {
-		const pair = new Pair(cutFrom)
-		pair.act(pair.arthur, (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!))
-		expect(inputAt(pair.arthur, 'D2')).toBe('=F2*10')
-		pair.act(pair.basia, typeIn('D2', '=F2*20'))
-		pair.act(pair.arthur, 'undo')
-		expect(inputAt(pair.arthur, 'B2')).toBe('7')
-		expect(inputAt(pair.arthur, 'D2')).toBe('=B2*20')
-		pair.told(undoTold('Sheet 1!D2'))
-	})
-
 	test('two such cells in one step: one notice naming both', () => {
 		const pair = new Pair(
 			sheet([
@@ -255,19 +245,6 @@ describe("an undo of a command that changed a cell another device changed since:
 })
 
 describe("a redo of a command after a cell it changes was changed elsewhere while it was undone: the rest made, the cell named", () => {
-	// (Was "the formula reading the cut cell was retyped: hers follows, told": the redo made its change to her formula,
-	// so "didn't make its change" was false. That case is now below, untold. Coordinator, on R1's finding.)
-	test('a cut (a cell step) redone after the formula reading the cut cell was typed over with a value: hers stays, told', () => {
-		const pair = new Pair(cutFrom)
-		pair.act(pair.arthur, (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!))
-		pair.act(pair.arthur, 'undo')
-		pair.act(pair.basia, typeIn('D2', 'hers'))
-		pair.act(pair.arthur, 'redo')
-		expect(inputAt(pair.arthur, 'F2')).toBe('7')
-		expect(inputAt(pair.arthur, 'D2')).toBe('hers')
-		pair.told(redoTold('Sheet 1!D2'))
-	})
-
 	test("a sort (a structural change) redone after a's formula was retyped: hers goes with a's record, told", () => {
 		const pair = new Pair(records)
 		pair.act(pair.arthur, byQty)
@@ -323,16 +300,6 @@ describe('a redo that rewrites a cell changed elsewhere while it was undone made
 		pair.act(pair.arthur, 'redo')
 		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'B3')]).toEqual(['=#REF!*20', 'hers3'])
 		pair.told(redoTold('Sheet 1!B3'))
-	})
-
-	test('a cut, undone; she retypes the formula reading the cut cell; redone: hers follows, nothing said', () => {
-		const pair = new Pair(cutFrom)
-		pair.act(pair.arthur, (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!))
-		pair.act(pair.arthur, 'undo')
-		pair.act(pair.basia, typeIn('D2', '=B2*20'))
-		pair.act(pair.arthur, 'redo')
-		expect(inputAt(pair.arthur, 'D2')).toBe('=F2*20')
-		pair.told()
 	})
 
 	test('a row inserted, undone; she retypes the formula reading below it; redone: hers follows, nothing said', () => {
@@ -446,15 +413,6 @@ describe("an undo after the command's redo, her formula typed after the command 
 })
 
 describe('nothing said where the command changed nothing there, or the cell comes out as it would', () => {
-	test('a cut moving the formula itself (unchanged by the cut), typed over where it landed: the undo takes hers back, nothing said', () => {
-		const pair = new Pair(cutFrom)
-		pair.act(pair.arthur, (s) => moveCells(s, 's1', parseRange('D2:D2')!, 's1', parseCell('F5')!))
-		pair.act(pair.basia, typeIn('F5', 'hers'))
-		pair.act(pair.arthur, 'undo')
-		expect(inputAt(pair.arthur, 'D2')).toBe('hers')
-		pair.told()
-	})
-
 	test('a column deleted, the #REF! cell only made bold elsewhere: the formula comes back bold, nothing said', () => {
 		const pair = new Pair(qtyTimes)
 		pair.act(pair.arthur, (s) => deleteLines(s, 's1', 'col', 1, 1))
@@ -473,13 +431,34 @@ describe('nothing said where the command changed nothing there, or the cell come
 		expect(inputAt(pair.arthur, 'B2')).toBe('**=#REF!*10**')
 		pair.told()
 	})
+})
 
-	test("a cut's undo that would paste over a value typed since: refused, said, and only that", () => {
-		const pair = new Pair(cutFrom)
-		pair.act(pair.arthur, (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!))
-		pair.act(pair.basia, typeIn('B2', 'hers'))
-		pair.act(pair.arthur, 'undo')
-		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
-		pair.told("your undo wasn't made: it would take away a value typed after the change was made: hers at Sheet 1!B2.")
-	})
+// (While an undo or redo of a cut took cells through the cut, 1 followed back to `=B2*20`, 2 was told as a redo that
+// "didn't make its change", 3 followed to `=F2*20`, 4 went back to D2 and 5 was refused. Taken out for 0.6.1, as in 0.8.0:
+// coordinator, 2026-12-22.)
+describe('a cut rewrote or moved the cell, a step of cells: undone or redone, what another device typed there since stays as it is, named', () => {
+	const cutQty: Change = (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!)
+	const cutFormula: Change = (s) => moveCells(s, 's1', parseRange('D2:D2')!, 's1', parseCell('F5')!)
+	const undoLeft = (at: string) => `Your undo left Sheet 1!${at} as it is: it was changed elsewhere after the change was made.`
+	const redoLeft = (at: string) => `Your redo left Sheet 1!${at} as it is: it was changed elsewhere after the change was undone.`
+	const cases: { label: string; cut: Change; types: [at: string, input: string]; redo?: true; stands: Record<string, string | undefined>; told: string }[] = [
+		{ label: 'undone, the formula reading the cut cell retyped: hers as typed, reading the place the qty left', cut: cutQty, types: ['D2', '=F2*20'], stands: { B2: '7', F2: undefined, D2: '=F2*20' }, told: undoLeft('D2') },
+		{ label: 'redone, that formula typed over with a value: hers stays', cut: cutQty, types: ['D2', 'hers'], redo: true, stands: { B2: undefined, F2: '7', D2: 'hers' }, told: redoLeft('D2') },
+		{ label: 'redone, that formula retyped: hers as typed, reading the place the qty left', cut: cutQty, types: ['D2', '=B2*20'], redo: true, stands: { B2: undefined, F2: '7', D2: '=B2*20' }, told: redoLeft('D2') },
+		{ label: 'the formula itself cut, typed over where it landed, undone: hers stays there, his formula back', cut: cutFormula, types: ['F5', 'hers'], stands: { D2: '=B2*10', F5: 'hers' }, told: undoLeft('F5') },
+		{ label: 'undone, a value typed where the cut cell goes back: hers stays, his on no cell', cut: cutQty, types: ['B2', 'hers'], stands: { B2: 'hers', F2: undefined, D2: '=B2*10' }, told: undoLeft('B2') },
+		{ label: 'undone, a value typed over the pasted one: hers stays there, his back where it was cut', cut: cutQty, types: ['F2', '8'], stands: { B2: '7', F2: '8', D2: '=B2*10' }, told: undoLeft('F2') },
+		{ label: 'redone, a value typed over his where it was cut: hers stays there, his where it was pasted', cut: cutQty, types: ['B2', '8'], redo: true, stands: { B2: '8', F2: '7', D2: '=F2*10' }, told: redoLeft('B2') }
+	]
+	for (const { label, cut, types, redo, stands, told } of cases) {
+		test(label, () => {
+			const pair = new Pair(cutFrom)
+			pair.act(pair.arthur, cut)
+			if (redo) pair.act(pair.arthur, 'undo')
+			pair.act(pair.basia, typeIn(...types))
+			pair.act(pair.arthur, redo ? 'redo' : 'undo')
+			expect(Object.fromEntries(Object.keys(stands).map((at) => [at, pair.arthur.session.spreadsheet.cells.find((cell) => cell.cell === at)?.input]))).toEqual(stands)
+			pair.told(told)
+		})
+	}
 })
