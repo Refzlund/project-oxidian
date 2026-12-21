@@ -32,7 +32,7 @@ import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type Shee
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
 import { apartThrough, arrivedCells, arrivedThrough, cellKey, cellsSinceStep, changedCells, changedParts, changesNotMade, changesNotMadeNotice, commentedAwayNotice, commentedAwayThrough, commentedCells, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
-import { beyondCellsNotice, beyondCellsRefusedNotice, besidesCells, carriedThrough, cellsBesides, changedBeyondCells, changedSettings, judgeArrival, movedPast, movedPastNotice, onlyItsCells, reachOf, tabOfKey, type LineFrame, type MoveElsewhere, type StepReach } from './undo-past-moves'
+import { beyondCellsNotice, beyondCellsRefusedNotice, besidesCells, carriedThrough, cellsBesides, changedBeyondCells, changedSettings, filledBeside, filledBesideNotice, judgeArrival, movedPast, movedPastNotice, onlyItsCells, reachOf, tabOfKey, type JudgedMove, type LineFrame, type MoveElsewhere, type StepReach } from './undo-past-moves'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { movedAddress, opShift, replayOp } from './op-replay'
@@ -820,13 +820,14 @@ export class SheetSession {
 		// (What was named is done first: what is left is what else changed.)
 		const named = this.#noteNamed(before, ops)
 		const settings = changedSettings(named, after)
-		const beyond = changedBeyondCells(settings)
-		if (beyond && beyond !== 'settings') return this.#endHistory(beyondCellsNotice(beyond))
 		const changed = arrivedCells({ ...after, cells: named.cells }, after) ?? new Map<string, CellData | null>()
+		const judged = own ? new Map<string, JudgedMove>() : judgeArrival(named, after, changed)
+		const beyond = changedBeyondCells(settings, judged)
+		if (beyond && beyond !== 'settings') return this.#endHistory(beyondCellsNotice(beyond))
 		if (!changed.size && !settings.size) return
 		this.#arrivals++
 		if (settings.size) this.#settingsAt = this.#arrivals
-		if (!own) for (const [sheet, by] of judgeArrival(named, after, changed)) this.#moves.push({ at: this.#arrivals, sheet, by })
+		for (const [sheet, by] of judged) this.#moves.push({ at: this.#arrivals, sheet, by })
 		before = named
 		// (A style, format or comment alone keeps the count its input arrived at: `ArrivedCell.typedAt`. A comment's own:
 		// `ArrivedCell.commentedAt`. Each part its own: `ArrivedCell.partsAt`.)
@@ -1030,6 +1031,15 @@ export class SheetSession {
 		if (past || (settingsSince && reach?.settings.size)) {
 			this.#putBack(back, stepped)
 			this.host.notify(past ? movedPastNotice(back, past) : beyondCellsRefusedNotice(back), { refreshed: true })
+			return false
+		}
+		// (A sort or Remove duplicates, and a column filled in elsewhere beside its rows since: undone or done again, it would
+		// leave that column's values beside other records.)
+		const left = back ? stepped.madeTo : stepped.undoneTo
+		const beside = op && left ? filledBeside(this.spreadsheet, left, op) : []
+		if (op && beside.length) {
+			this.#putBack(back, stepped)
+			this.host.notify(filledBesideNotice(back, beside, this.spreadsheet.sheets.find(({ sheet }) => sheet === op.sheet)!.name), { refreshed: true })
 			return false
 		}
 		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings, moves, this.#frame)

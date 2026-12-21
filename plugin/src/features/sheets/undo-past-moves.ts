@@ -26,7 +26,7 @@
 	  can be made; then this file goes, but for what is told of a change beyond cells.
 */
 
-import { maxCols, maxRows, parseCell } from './address'
+import { columnName, maxCols, maxRows, parseCell, parseRange } from './address'
 import { byKey, canonical, cellKey, changedCells, contentOf, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
 import { formulaRanges, relativeFormula, type FormulaRange } from './engine/refs'
@@ -256,6 +256,39 @@ export function carriedThrough(op: LineOp, own: LineOp): LineOp | null {
 	return op.kind === 'move' ? { ...op, at: op.at + count, to: op.to + count } : { ...op, at: op.at + count }
 }
 
+/**
+ * @description The columns filled elsewhere since beside the rows a sort or Remove duplicates of this device's own would
+ * reorder, undone or done again: it moves the cells of its own columns, so theirs would stay and stand beside other
+ * records. Only on rows it moves, only cells empty when it was last made or undone, and only in a column that touches its
+ * own, or through other filled ones: past an empty column is another table, as where a sort's range is picked
+ * (`dataRegion`).
+ * → NOTE: whether such a column belongs to the rows can't be told (notes do, numbers standing beside the list don't), and
+ *   a guess is never made unsaid: the step isn't made (`filledBesideNotice`).
+ * @param now - the spreadsheet shown
+ * @param made - the spreadsheet as the command left it, or its undo
+ * @param op - what the undo or redo would do
+ * @returns the columns, from the left
+ */
+export function filledBeside(now: Spreadsheet, made: Spreadsheet, op: LineOp): number[] {
+	if (op.kind !== 'rows') return []
+	const [first, last] = [op.first, op.first + op.order.length - 1]
+	const [from, to] = op.cols
+	const had = byKey(made.cells)
+	const filled = new Set<number>()
+	const since = new Set<number>()
+	for (const cell of now.cells) {
+		const at = cell.sheet === op.sheet && cell.input ? parseCell(cell.cell) : null
+		// (The row above them too: a title there joins its column to the table.)
+		if (!at || at.row < first - 1 || at.row > last) continue
+		filled.add(at.col)
+		if (at.row >= first && op.order[at.row - first] !== at.row && !had.get(cellKey(cell))?.input) since.add(at.col)
+	}
+	let [left, right] = [from, to]
+	while (filled.has(left - 1)) left--
+	while (filled.has(right + 1)) right++
+	return [...since].filter((col) => (col >= left && col < from) || (col > to && col <= right)).sort((a, b) => a - b)
+}
+
 /*
 	──────────────────────────────
 	  Lines, judged by content
@@ -460,8 +493,8 @@ export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other'
 
 /** What of a tab, besides its cells, is placed by its rows, or by its columns: moved with them. */
 const placed: Record<Axis, readonly string[]> = {
-	row: ['rows', 'frozenRows', 'hiddenRows', 'filter', 'merges'],
-	col: ['cols', 'frozenCols', 'hiddenCols', 'filter', 'merges']
+	row: ['rows', 'frozenRows', 'hiddenRows', 'filter', 'merges', 'mergesMoved'],
+	col: ['cols', 'frozenCols', 'hiddenCols', 'filter', 'merges', 'mergesMoved']
 }
 
 /** What each part besides cells is told as (`BeyondCells`), by its name in `changedSettings`; any other is `unread`. */
@@ -473,7 +506,8 @@ const partKinds = new Map<string, BeyondCells>([
 
 /**
  * @description What besides cells differs between two versions of a spreadsheet: `tab!part` for a part of a tab, by its
- * id (`added` and `gone` for a tab only one of them has), and `charts`, `names` (`namesGone` too, where one is no
+ * id (`added` and `gone` for a tab only one of them has; `mergesMoved` for merged cells of the same sizes, only
+ * elsewhere), and `charts`, `names` (`namesGone` too, where one is no
  * longer there), `header` or `broken` for the rest.
  */
 export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<string> {
@@ -487,10 +521,19 @@ export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<st
 		const sheet = now.get(was.sheet)
 		now.delete(was.sheet)
 		if (!sheet) changed.add(`${was.sheet}!gone`)
-		else if (sheet !== was) for (const part of new Set([...Object.keys(was), ...Object.keys(sheet)])) if (!sameData(was[part], sheet[part])) changed.add(`${was.sheet}!${part}`)
+		else if (sheet !== was) for (const part of new Set([...Object.keys(was), ...Object.keys(sheet)])) if (!sameData(was[part], sheet[part])) changed.add(`${was.sheet}!${part === 'merges' && mergeSizes(was) === mergeSizes(sheet) ? 'mergesMoved' : part}`)
 	}
 	for (const id of now.keys()) changed.add(`${id}!added`)
 	return changed
+}
+
+/** The sizes of a tab's merged cells, in one text, wherever they are. */
+function mergeSizes({ merges = [] }: SheetData): string {
+	const size = (merge: string) => {
+		const range = parseRange(merge)
+		return range ? `${range.end.row - range.start.row}x${range.end.col - range.start.col}` : merge
+	}
+	return merges.map(size).sort().join()
 }
 
 /** Whether two values of a line are the same data, whatever order their keys are in. */
@@ -500,10 +543,18 @@ const sameData = (a: unknown, b: unknown) => a === b || canonical(a) === canonic
  * @description Which kind of part changed besides cells (`BeyondCells`), or null where none did. Of several, the one
  * told: a tab first, then a part this version can't read (a field of the header or of a tab it doesn't know, a line of a
  * kind it doesn't know, or a damaged one), as each says more than that something besides cells changed.
+ * → NOTE: merged cells that only moved are a setting where the lines show rows or columns of their tab moved (a row
+ *   inserted above them, at rest): nobody changed them, and a step from before is held back by those lines.
  * @param changed - what changed (`changedSettings`)
+ * @param moved - the tabs whose lines moved, by id (`judgeArrival`)
  */
-export function changedBeyondCells(changed: ReadonlySet<string>): BeyondCells | null {
-	const kinds = new Set([...changed].map((part) => partKinds.get(part.slice(part.lastIndexOf('!') + 1)) ?? 'unread'))
+export function changedBeyondCells(changed: ReadonlySet<string>, moved: { has(tab: string): boolean } = new Set<string>()): BeyondCells | null {
+	const kindOf = (key: string): BeyondCells => {
+		const part = key.slice(key.lastIndexOf('!') + 1)
+		if (part === 'mergesMoved') return moved.has(tabOfKey(key)) ? 'settings' : 'tabs'
+		return partKinds.get(part) ?? 'unread'
+	}
+	const kinds = new Set([...changed].map(kindOf))
 	return (['tabs', 'unread', 'other', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
 }
 
@@ -543,6 +594,20 @@ export function movedPastNotice(back: boolean, { by, harms }: MovedPast): string
 	const what = 'count' in by || 'order' in by ? `${line}s were ${doneTo(by)} elsewhere since that change` : told[by.kind]
 	const so = harms === 'values' ? `its values could end up in the wrong ${line}s` : `a ${harms} it brings back could read the wrong ${line}s`
 	return `your ${back ? 'undo' : 'redo'} wasn't made: ${what}, so ${so}.`
+}
+
+/**
+ * @description What the person is told where an undo or redo of a sort or Remove duplicates isn't made because of columns
+ * filled in beside its rows since (`filledBeside`).
+ * @param back - an undo (else a redo)
+ * @param cols - the columns
+ * @param tab - the name of the tab they are on
+ * @example filledBesideNotice(true, [2], 'Sheet 1') // → "your undo wasn't made: column C on “Sheet 1” was filled in since, beside the rows it would reorder, so those values would end up beside other rows."
+ */
+export function filledBesideNotice(back: boolean, cols: readonly number[], tab: string): string {
+	const names = cols.map(columnName)
+	const named = names.length === 1 ? `column ${names[0]} on “${tab}” was` : `columns ${names.slice(0, -1).join(', ')} and ${names.at(-1)} on “${tab}” were`
+	return `your ${back ? 'undo' : 'redo'} wasn't made: ${named} filled in since, beside the rows it would reorder, so those values would end up beside other rows.`
 }
 
 /**

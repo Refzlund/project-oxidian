@@ -223,10 +223,10 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			const ended = had && !history.canUndo && !history.canRedo
 			const ends = to.notices.slice(told).filter((notice) => notice.startsWith("your earlier changes can't be undone any more:"))
 			if (ends.length !== (ended ? 1 : 0)) fault(ended ? 'a history ended unsaid' : 'an end told where nothing ended')
-			// (Merged cells moved with their rows by a change that was named were not changed besides.)
-			const carried = live ? done.ops.reduce(replayOp, before) : before
-			const differs = (['name', 'merges'] as const).some((part) => JSON.stringify(carried.sheets[0][part]) !== JSON.stringify(to.session.spreadsheet.sheets[0][part]))
-			if (ended !== (had && differs)) fault('a history ended, or stood, that should not')
+			// (Merged cells that moved with their rows were not changed besides: at rest that is seen only where a row shows it.)
+			const differs = (from: Spreadsheet) => (['name', 'merges'] as const).some((part) => JSON.stringify(from.sheets[0][part]) !== JSON.stringify(to.session.spreadsheet.sheets[0][part]))
+			const changed = had && differs(done.ops.reduce(replayOp, before))
+			if (ended !== changed && (live || !ended || !differs(before))) fault('a history ended, or stood, that should not')
 			if (to.notices.length > told + ends.length) fault(`told as it arrived: ${to.notices.slice(told).join('; ')}`)
 			const claims = claimsOf(before, to.session.spreadsheet, done)
 			for (const step of [...to.steps, ...to.undone]) for (const claim of claims) step.since.add(claim)

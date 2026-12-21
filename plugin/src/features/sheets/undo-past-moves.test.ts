@@ -1113,3 +1113,108 @@ describe.each([
 		expect(both(pair, (s) => [tabOf(s).cols, inputOf(s, 'C1')])).toEqual([{ '1': 200, '3': 80 }, 'qty'])
 	})
 })
+
+/*
+	──────────────────────────────
+	  A column filled in beside his sort
+	──────────────────────────────
+	His sort moves the cells of its own columns. Notes she types since in the empty column beside them stand beside the
+	records as they are now, so his undo, or his redo, that would reorder those again leaves her notes beside other ones.
+*/
+
+describe.each([
+	['live', true],
+	['at rest', false]
+])('a column filled in elsewhere beside the rows his step reorders, %s', (_label, live) => {
+	const list = spreadsheetWith({ A1: 'name', B1: 'qty', A2: 'a', B2: '9', A3: 'b', B3: '7', A4: 'c', B4: '7', A5: 'd', B5: '3' })
+	const sort = sortBy('A2:B5')
+	const notes = all(typeIn('C2', 'one'), typeIn('C3', 'two'))
+	const filled = (columns: string, step: 'undo' | 'redo' = 'undo') => `your ${step} wasn't made: ${columns} filled in since, beside the rows it would reorder, so those values would end up beside other rows.`
+
+	test('he sorts, she types notes beside: his undo is not made, told, and her notes stay beside the rows she typed them for', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(sort)
+		pair.basiaDoes(notes)
+		isRefused(pair, 'undo', filled('column C on “Sheet 1” was'))
+		expect([his(pair, 'A2'), his(pair, 'C2')]).toEqual(['d', 'one'])
+	})
+
+	test('he undid a sort, she types notes beside, in two columns: his redo is not made, told', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(sort)
+		pair.arthurDoes('undo')
+		pair.basiaDoes(all(notes, typeIn('D5', 'three')))
+		isRefused(pair, 'redo', filled('columns C and D on “Sheet 1” were', 'redo'))
+	})
+
+	test('Remove duplicates, notes typed beside since: his undo, and his redo, are not made, told', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(removeDuplicatesIn('A2:B5'))
+		pair.basiaDoes(typeIn('C4', 'one'))
+		isRefused(pair, 'undo', filled('column C on “Sheet 1” was'))
+		const redone = new Pair(list, live)
+		redone.arthurDoes(removeDuplicatesIn('A2:B5'))
+		redone.arthurDoes('undo')
+		redone.basiaDoes(typeIn('C5', 'one'))
+		isRefused(redone, 'redo', filled('column C on “Sheet 1” was', 'redo'))
+	})
+
+	test('a row he moved takes her notes along: his undo is made, each beside its record', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes((s) => moveLines(s, 's1', 'row', 1, 1, 3))
+		pair.basiaDoes(typeIn('C4', 'for a'))
+		isMade(pair, 'undo')
+		expect([his(pair, 'A2'), his(pair, 'C2')]).toEqual(['a', 'for a'])
+	})
+
+	test('her notes cleared again: his undo is made', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(sort)
+		pair.basiaDoes(typeIn('C2', 'one'))
+		pair.basiaDoes(typeIn('C2', ''))
+		isMade(pair, 'undo')
+	})
+
+	test('made, as it leaves nothing beside another record: past an empty column, on a row it leaves where it was, below the rows, and a cell filled before his sort and changed since', () => {
+		for (const [start, cell] of [
+			[list, 'D2'],
+			[list, 'C6'],
+			[list, 'C3'],
+			[typeIn('C3', 'was here')(list), 'C3']
+		] as const) {
+			const pair = new Pair(start, live)
+			pair.arthurDoes(sort)
+			pair.basiaDoes(typeIn(cell, 'hers'))
+			isMade(pair, 'undo')
+			expect(his(pair, cell)).toBe('hers')
+		}
+	})
+})
+
+describe('at rest, merged cells that moved with their rows', () => {
+	const merged = mergeCells(typeIn('A7', 'total')(spreadsheetWith(records)), 's1', [parseRange('A7:C7')!])
+
+	test('a row inserted above them: his history stays, and his undo is not made, told the rows moved', () => {
+		const pair = new Pair(merged, false)
+		pair.arthurDoes(typeIn('C3', 'mine'))
+		pair.basiaDoes(insertRow(2))
+		expect(pair.arthur.notices).toEqual([])
+		isRefused(pair, 'undo', refused('undo', inAnother('row'), 'rows'))
+		pair.arthur.notices.length = 0
+		pair.arthurDoes(typeIn('C4', 'after'))
+		isMade(pair, 'undo')
+		expect(pair.arthur.session.spreadsheet.sheets[0].merges).toEqual(['A8:C8'])
+	})
+
+	test('merged elsewhere, or moved with no row of them seen to move: his history ends, told', () => {
+		for (const hers of [
+			(s: Spreadsheet) => mergeCells(s, 's1', [parseRange('A9:C9')!]),
+			(s: Spreadsheet) => updateSheet(s, 's1', (sheet) => ({ ...sheet, merges: ['A9:C9'] }))
+		]) {
+			const pair = new Pair(merged, false)
+			pair.arthurDoes(typeIn('C3', 'mine'))
+			pair.basiaDoes(hers)
+			expect(pair.arthur.notices).toEqual([ended("in its tabs' names, its tabs or its merged cells")])
+		}
+	})
+})
