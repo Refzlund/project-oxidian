@@ -234,6 +234,7 @@
 	import { ToolsHover } from './tools-hover'
 	import { ToolMenuHover } from './tool-menu-hover'
 	import { keepKeys } from './keep-keys'
+	import { followWindow } from '../../shared/follow-window'
 	import { drawingPlot } from './plot-element'
 	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
@@ -1578,14 +1579,15 @@
 	}
 	// (On the window, before anything stops the key: Shift alone is nobody's shortcut.)
 	$effect(() => {
-		const win = root?.ownerDocument.defaultView
-		if (!win) return
-		win.addEventListener('keydown', shiftChanged, true)
-		win.addEventListener('keyup', shiftChanged, true)
-		return () => {
-			win.removeEventListener('keydown', shiftChanged, true)
-			win.removeEventListener('keyup', shiftChanged, true)
-		}
+		if (!root) return
+		return followWindow(root, (win) => {
+			win.addEventListener('keydown', shiftChanged, true)
+			win.addEventListener('keyup', shiftChanged, true)
+			return () => {
+				win.removeEventListener('keydown', shiftChanged, true)
+				win.removeEventListener('keyup', shiftChanged, true)
+			}
+		})
 	})
 
 	/** Several shapes turning together: their box turns with them until the drag ends. */
