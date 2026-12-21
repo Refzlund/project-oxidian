@@ -32,6 +32,11 @@ export interface OcrWord {
 	confidence: number
 	/** Its line, counting from 0 in reading order: the words of one line share it and follow each other. */
 	line: number
+	/**
+	 * Where its characters begin and end across the picture (x, one more than `text.length`, never running back):
+	 * absent when the recogniser gave no box for each.
+	 */
+	edges?: number[]
 }
 
 /** Reads the words of one picture (a PNG). */
@@ -44,7 +49,7 @@ export interface TesseractBlock {
 			bbox: PixelBox
 			/** From (x0, y0) to (x1, y1); absent when Tesseract found none. */
 			baseline?: { x0: number; y0: number; x1: number; y1: number } | null
-			words: { text: string; confidence: number; bbox: PixelBox }[]
+			words: { text: string; confidence: number; bbox: PixelBox; symbols?: { text: string; bbox: PixelBox }[] | null }[]
 		}[]
 	}[]
 }
@@ -53,6 +58,26 @@ export interface TesseractBlock {
 function baselineAt(baseline: { x0: number; y0: number; x1: number; y1: number }, x: number): number {
 	const run = baseline.x1 - baseline.x0
 	return run ? baseline.y0 + ((baseline.y1 - baseline.y0) * (x - baseline.x0)) / run : baseline.y0
+}
+
+/**
+ * Where a word's characters begin and end, from its symbols' boxes: a box is only a letter's ink, so two letters
+ * meet halfway between theirs, and the word begins and ends where its own box does.
+ * @returns undefined when the symbols don't spell the word (Tesseract sometimes splits or merges letters)
+ */
+function characterEdges(word: { text: string; bbox: PixelBox; symbols?: { text: string; bbox: PixelBox }[] | null }): number[] | undefined {
+	const symbols = word.symbols?.filter((symbol) => symbol.text) ?? []
+	if (!symbols.length || symbols.map((symbol) => symbol.text).join('') !== word.text) return undefined
+
+	const edges: number[] = [word.bbox.x0]
+	for (const [i, { text, bbox }] of symbols.entries()) {
+		const from = edges[edges.length - 1]
+		const next = symbols[i + 1]
+		const to = Math.max(from, next ? (bbox.x1 + next.bbox.x0) / 2 : word.bbox.x1)
+		// (A symbol of several characters, a ligature or a letter written as two units, shares its width.)
+		for (let k = 1; k <= text.length; k++) edges.push(from + ((to - from) * k) / text.length)
+	}
+	return edges
 }
 
 /**
@@ -75,7 +100,8 @@ export function wordsFromBlocks(blocks: readonly TesseractBlock[] | null): OcrWo
 					const middle = (word.bbox.x0 + word.bbox.x1) / 2
 					// Without a baseline, descenders are taken as a fifth of the line, as in most Latin type.
 					const baseline = row.baseline ? baselineAt(row.baseline, middle) : row.bbox.y1 - lineHeight / 5
-					words.push({ text, box: { ...word.bbox }, baseline, lineHeight, confidence: word.confidence, line })
+					const edges = characterEdges({ ...word, text })
+					words.push({ text, box: { ...word.bbox }, baseline, lineHeight, confidence: word.confidence, line, ...(edges ? { edges } : {}) })
 					wrote = true
 				}
 				if (wrote) line++

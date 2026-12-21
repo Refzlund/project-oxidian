@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PageGeometry } from '../core/types'
+import type { RecognisedText } from '../ocr/text-content'
 import { PageLayer } from './page-layer'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
@@ -90,4 +91,104 @@ test('others’ tools in hand are drawn in their colour, the same boxes moved on
 	layer.setPeerMarks([])
 	expect(shown()).toEqual([])
 	layer.unmount()
+})
+
+/** A layer over one page whose own text is `own`, the words recognised on it given by `recognised` as they stand. */
+function layerOfScan(own: string[]) {
+	const state = { recognised: null as RecognisedText | null, asked: 0, drawings: 0 }
+	const item = (str: string) => ({ str, dir: 'ltr', transform: [10, 0, 0, 10, 0, 0], width: 10, height: 10, fontName: 'f', hasEOL: false })
+	const page = {
+		view: [0, 0, 612, 792],
+		getTextContent: async () => ({ items: own.map(item), styles: {} }),
+		// One picture over the whole page: a scan.
+		getOperatorList: async () => (state.drawings++, { fnArray: [1], argsArray: [[612, 0, 0, 792, 0, 0]] }),
+		commonObjs: { get: () => undefined }
+	}
+	const theme = { dark: false, background: [255, 255, 255] as [number, number, number], text: [0, 0, 0] as [number, number, number] }
+	const layer = new PageLayer({ OPS: {} } as never, { getPage: async () => page } as never, { mode: 'original', theme, keepPictures: false, mobile: false, recognised: async () => (state.asked++, state.recognised) })
+	const words = (str: string): RecognisedText => ({ content: { items: [item(str)], styles: {}, recognised: true }, edges: [[0, 5, 10]] })
+	return { layer, state, words }
+}
+
+test('a page without text gives the words recognised on it, once told they came, with where their characters are', async () => {
+	const { layer, state, words } = layerOfScan([])
+	expect((await layer.textContent(1)).items).toEqual([])
+	state.recognised = words('ab')
+	// (Read once: the page isn't asked about again until it's told.)
+	expect((await layer.textContent(1)).items).toEqual([])
+	expect(state.asked).toBe(1)
+	layer.textChanged(1)
+	expect(await layer.textContent(1)).toBe(state.recognised.content)
+	expect(layer.edgesIfRead(1)).toEqual([[0, 5, 10]])
+	expect(await layer.charEdges(1)).toEqual([[0, 5, 10]])
+	// The PDF itself still has none.
+	expect(await layer.hasOwnText(1)).toBe(false)
+})
+
+test('a page with text of its own, however little, is left as it is', async () => {
+	const { layer, state, words } = layerOfScan(['7'])
+	state.recognised = words('ab')
+	expect((await layer.textContent(1)).recognised).toBeUndefined()
+	expect([state.asked, await layer.hasOwnText(1)]).toEqual([0, true])
+	// White space alone is no text.
+	const blank = layerOfScan([' '])
+	blank.state.recognised = blank.words('ab')
+	expect((await blank.layer.textContent(1)).recognised).toBe(true)
+})
+
+test('a page shown when its words come gets a text layer of them in place of its empty one', async () => {
+	const { doc } = await import('../../../testing/obsidian-dom')
+	const { state, words } = layerOfScan([])
+	const cancelled: string[] = []
+	/** PDF.js's text layer, reduced to a span a run. */
+	class TextLayer {
+		textDivs: HTMLElement[] = []
+		#text: string
+		constructor({ textContentSource, container }: { textContentSource: { items: { str: string }[] }; container: HTMLElement }) {
+			this.#text = textContentSource.items.map((item) => item.str).join('|')
+			for (const { str } of textContentSource.items) this.textDivs.push(container.createSpan({ text: str }))
+		}
+		async render() {}
+		cancel() {
+			cancelled.push(this.#text)
+		}
+	}
+	const page = {
+		view: [0, 0, 612, 792],
+		rotate: 0,
+		getViewport: () => ({ width: 612, height: 792, rawDims: { pageWidth: 612, pageHeight: 792, pageX: 0, pageY: 0 } }),
+		getAnnotations: async () => [],
+		getTextContent: async () => ({ items: [], styles: {} }),
+		getOperatorList: async () => ({ fnArray: [], argsArray: [] }),
+		// (Its canvas is never done: only its text is looked at.)
+		render: () => ({ promise: new Promise(() => {}), cancel: () => {} })
+	}
+	const theme = { dark: false, background: [255, 255, 255] as [number, number, number], text: [0, 0, 0] as [number, number, number] }
+	const layer = new PageLayer({ OPS: {}, TextLayer } as never, { getPage: async () => page } as never, { mode: 'original', theme, keepPictures: false, mobile: false, recognised: async () => state.recognised })
+	// (The layer's timers are the window's; put back at the end, as the test files share the process.)
+	const globals = globalThis as unknown as { window?: unknown }
+	const before = globals.window
+	globals.window = doc.defaultView
+	const host = doc.createElement('div')
+	doc.body.appendChild(host)
+	layer.mount(host)
+	layer.setLayout([{ x: 0, y: 0, w: 612, h: 792 }], [0], [letter])
+	layer.view({ x: 0, y: 0, zoom: 1 }, { width: 800, height: 600 })
+	const layers = () => [...host.querySelectorAll('.oxidian-pdf-text')].map((el) => el.textContent)
+	await Bun.sleep(5)
+	expect(layers()).toEqual([''])
+	state.recognised = words('ab')
+	layer.textChanged(1)
+	await Bun.sleep(5)
+	expect([layers(), cancelled]).toEqual([['ab'], ['']])
+	expect(host.querySelector('.oxidian-pdf-text [data-idx="0"]')?.textContent).toBe('ab')
+	// Twice in a row, before the first is made: one layer, of the last.
+	state.recognised = words('cd')
+	layer.textChanged(1)
+	layer.textChanged(1)
+	await Bun.sleep(5)
+	expect(layers()).toEqual(['cd'])
+	layer.unmount()
+	host.remove()
+	globals.window = before
 })

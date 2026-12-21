@@ -928,7 +928,8 @@ export class CompanionStore {
 		const placeOf = (match: QuoteMatch): FoundPlace => {
 			const page = pages[match.page - 1]
 			if (!page) return {}
-			const selection = selectionOf(page, match.start, match.end)
+			// (Recognised words' numbers are this device's alone: `text-selection.ts` `PdfSelectionPart`.)
+			const selection = page.recognised ? null : selectionOf(page, match.start, match.end)
 			return { quads: matchRects(page, match.start, match.end), ...(selection ? { selection } : {}) }
 		}
 		return { prepared, placeOf }

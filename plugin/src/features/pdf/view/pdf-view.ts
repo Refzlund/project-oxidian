@@ -44,6 +44,7 @@ import { canvasBox } from './handle-layer'
 import { pdfEditorOptions, pdfHiddenFeatures } from './editor-options'
 import { ClearedMarkers } from './cleared-markers'
 import { Highlighter } from './highlighter'
+import { RecognitionView } from './recognition-view'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, registerViewKeys } from './keys'
 import { KeyCapture } from './keys-capture'
@@ -176,6 +177,8 @@ export class PdfEditor extends Component {
 	#sidebar: SidebarBridge | null
 	#pointer: PagePointer
 	#keys: KeyCapture
+	/** Offers to recognise the text of pages that have none, and gives those pages their words (`recognition.svelte.ts`). */
+	#recognition: RecognitionView
 	/** What the editor is given (its tools are set when it mounts). */
 	#host: DrawingHost
 	#highlighter: Highlighter
@@ -325,7 +328,10 @@ export class PdfEditor extends Component {
 			hides: (el) => this.#hidden.hides(el),
 			// Cleared areas, selected beside the elements (`highlighter.ts`).
 			marks: {
-				marqueed: (box, add) => this.#highlighter.marqueed(box, add),
+				marqueed: (box, add) => {
+					this.#highlighter.marqueed(box, add)
+					this.#recognition.marqueed(box)
+				},
 				selected: () => this.#highlighter.areas.ids.length > 0,
 				deleteSelected: () => this.#highlighter.deleteAreas()
 			}
@@ -366,7 +372,7 @@ export class PdfEditor extends Component {
 				this.#touch.fling.stop()
 			}
 		})
-		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav })
+		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav, foundNoText: () => this.#recognition.foundNoText() })
 		this.#bridge = new EditorBridge({
 			session: this.#session,
 			pagesChanged: () => this.#controls.paper++,
@@ -464,6 +470,23 @@ export class PdfEditor extends Component {
 			elements: () => this.#shownElements(),
 			hides: (mark) => this.#hidden.hides(mark),
 			refused: () => this.#refused()
+		})
+		this.#recognition = new RecognitionView({
+			app: this.app,
+			el: this.#editor,
+			session: this.#session,
+			opened,
+			pageInView: () => this.#controls.page,
+			worldAt: (x, y) => this.#nav.worldAt(x, y),
+			pageAt: (world) => this.#pageAt(world),
+			worldBox: (page, rect) => this.#worldBox(page, rect),
+			elements: () => this.#shownElements(),
+			fingersOnlyMove: () => this.#pens.fingersOnlyMove,
+			textRead: (page) => {
+				const now = opened()
+				if (now) this.#lines.forget(now, page)
+				this.#find.textChanged(page).catch((error: unknown) => console.error(`[Oxidian] PDFs: page ${page}’s recognised words could not be searched`, error))
+			}
 		})
 		const hover: TextHoverHost = {
 			opened,
@@ -586,6 +609,7 @@ export class PdfEditor extends Component {
 		this.#keys.listen(this)
 		this.#highlighter.listen(this, this.#keys, this.#pointer)
 		this.#textHover.listen(this)
+		this.#recognition.listen(this)
 		// Each cleared area's marker beside the pages (the view only: an embed has no gutter).
 		if (!embed) this.#clearedMarkers().listen(this)
 		// A highlighter press reads its page's text lines, so the stroke can snap to one when it ends.
@@ -731,6 +755,8 @@ export class PdfEditor extends Component {
 	/** Puts an opened document under the editor, and its companion note's annotations on it. */
 	async #show(lib: PdfJsLib, doc: PdfDocument, key: string, file: TFile): Promise<void> {
 		await this.#close()
+		// (A page with no text of its own gets the words this device recognised on it before, if any.)
+		const recognition = this.#recognition.prepare(file, () => this.#fingerprint(file), passwords.has(file.path))
 		const layer = new PageLayer(lib, doc, {
 			mode: this.#mode(),
 			theme: this.#theme(),
@@ -739,7 +765,8 @@ export class PdfEditor extends Component {
 			onPage: (page) => {
 				this.#controls.page = page
 				if (this.#sidebar) this.#sidebar.source.currentPage = page
-			}
+			},
+			recognised: recognition.recognised
 		})
 		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
 		const source: CompanionSource = {
@@ -814,6 +841,7 @@ export class PdfEditor extends Component {
 		this.#session.path = path
 		this.#bridge.show(opened)
 		this.#live.shown(file, opened)
+		this.#recognition.opened(opened, recognition)
 		this.#hideStatus()
 		// The fit (when this device has no view of the PDF, or keeps one) and a link's place, now when the editor
 		// has its size, else on its first `view()`.
@@ -827,6 +855,7 @@ export class PdfEditor extends Component {
 		// (While the PDF is still open, so the editor's last change reaches its note.)
 		this.#session.finishTyping?.()
 		this.#highlighter.close()
+		this.#recognition.closed()
 		this.#opened.current = null
 		opened.unfollow()
 		opened.stopGeometry()

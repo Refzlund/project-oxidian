@@ -17,6 +17,8 @@
 	  matter, as headings.
 */
 
+import { regionOf } from '../core/coords'
+import { writeTarget } from '../core/link'
 import { breakBraces, entityStart, escapeAssignments, nonJoinersAsReferences, tagStart } from '../core/markdown-escape'
 import type { HighlightAnnotation, PageNumber, UserPoint } from '../core/types'
 import { bandBlocks, type Block, dropRepeatedRows, endsSentence, joinPieces, layoutPage, measureText, type PageImage, type TextBlock } from './markdown-layout'
@@ -265,13 +267,17 @@ function inline(pieces: readonly Piece[]): string {
 	return written
 }
 
-/** The default annotation link: `[[file#page=N&selection=…|p. N]]`, or plain `p. N` without a file. */
+/**
+ * The default annotation link: `[[file#page=N&selection=…|p. N]]`, or plain `p. N` without a file. A highlight
+ * without `selection=` numbers (words recognised on a page without text) is linked by the box around it.
+ */
 function defaultLink(annotation: HighlightAnnotation | CommentThread, file: string | undefined): string {
 	const page = annotation.page
 	if (file === undefined) return `p. ${page}`
 	// (A comment thread has no `type`: only a highlight carries a text selection to link to.)
-	const selection = 'type' in annotation && annotation.type === 'highlight' && annotation.selection ? `&selection=${annotation.selection.join(',')}` : ''
-	return `[[${file}#page=${page}${selection}|p. ${page}]]`
+	const highlight = 'type' in annotation && annotation.type === 'highlight' ? annotation : null
+	const rect = highlight && !highlight.selection ? regionOf(highlight.quads) : null
+	return `[[${file}${writeTarget({ page, ...(highlight?.selection ? { selection: highlight.selection } : {}), ...(rect ? { rect } : {}) })}|p. ${page}]]`
 }
 
 /** The top edge of a highlight's first line, for reading order on its page. */

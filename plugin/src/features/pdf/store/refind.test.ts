@@ -29,6 +29,16 @@ test('only highlights and quotes are searched for, and those not found last time
 	expect(searchedFor({ ...companion, unplaced: [lost, deleted] }).map((a) => a.id)).toEqual(['h1', 'h2', 'lost'])
 })
 
+test('a mark on recognised words stays on its page while the changed PDF has no text there to look in, to be checked; one with numbers is gone', () => {
+	const scanned = { ...companion, annotations: [highlight('read', 2, 'Gravity bends light', '', ''), { ...highlight('typed', 2, 'Gravity bends light', '', ''), selection: [0, 0, 0, 5] } as Annotation] }
+	const next = placeAgain(scanned, preparePages(['A new title page.', '']), { id: 'r1', sha256: 'new', size: 120, count: 2 })
+	expect(next.annotations).toMatchObject([{ id: 'read', page: 2, map: 1, quads: [[72, 640, 410, 652]], unverified: true }])
+	expect(next.unplaced).toMatchObject([{ id: 'typed', unplaced: 'not-found' }])
+	// Once the page has text it can be looked in, and it isn't there: gone, as any mark's words are.
+	const read = placeAgain(scanned, preparePages(['A new title page.', 'Other words.']), { id: 'r1', sha256: 'new', size: 120, count: 2 })
+	expect(read.annotations).toEqual([])
+})
+
 test('a page inserted at the front: quotes are found one page on, and drawings follow the shift they agree on', () => {
 	const newPages = ['A new title page.', ...oldPages]
 	const next = placeAgain(companion, preparePages(newPages), { id: 'r1', sha256: 'new', size: 120, count: 3 }, () => ({ quads: [[1, 2, 3, 4]] }))
