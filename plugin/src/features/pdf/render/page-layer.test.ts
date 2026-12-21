@@ -91,3 +91,101 @@ test('others’ tools in hand are drawn in their colour, the same boxes moved on
 	expect(shown()).toEqual([])
 	layer.unmount()
 })
+
+/**
+ * A mounted layer with one page, 595.32 × 841.92 pt at (-297.66, 7.92), whose canvases draw nothing: `renders` lists
+ * the scale of each render asked for, `finish` ends the ones waiting.
+ * @param slow - renders wait for `finish` (else each is done at once)
+ */
+async function drawingLayer({ slow = false } = {}) {
+	const { doc } = await import('../../../testing/obsidian-dom')
+	const proto = Object.getPrototypeOf(doc.createElement('canvas')) as HTMLCanvasElement
+	const ownContext = proto.getContext
+	const outside = globalThis as { window?: unknown }
+	const ownWindow = outside.window
+	const renders: number[] = []
+	const waiting: (() => void)[] = []
+	outside.window ??= globalThis
+	proto.getContext = (() => ({})) as never
+	const page = {
+		rotate: 0,
+		getViewport: ({ scale }: { scale: number }) => ({ width: 595.32 * scale, height: 841.92 * scale, scale }),
+		render: ({ viewport }: { viewport: { scale: number } }) => {
+			renders.push(viewport.scale)
+			return { promise: slow ? new Promise<void>((done) => waiting.push(done)) : Promise.resolve(), cancel() {} }
+		},
+		// (Its links never come, so its text layer isn't made.)
+		getAnnotations: () => new Promise(() => {})
+	}
+	const layer = new PageLayer({ OPS: {} } as never, { getPage: async () => page } as never, { mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false, mobile: false })
+	const host = doc.createElement('div')
+	const canvases = () => [...host.querySelectorAll<HTMLCanvasElement>('.oxidian-pdf-canvas')]
+	const zoomTo = (zoom: number) => layer.view({ x: 10.3, y: 20.7, zoom }, { width: 800, height: 600 })
+	layer.setLayout([{ x: -297.66, y: 7.92, w: 595.32, h: 841.92 }], [0], [letter])
+	layer.mount(host)
+	return {
+		layer,
+		host,
+		renders,
+		zoomTo,
+		finish: () => waiting.splice(0).forEach((done) => done()),
+		/** Zooms, waits for the drawing at that zoom alone to show, and returns its canvases. */
+		async drawn(zoom: number) {
+			zoomTo(zoom)
+			const settled = () => canvases().length > 0 && canvases().every((c) => c.style.transform.startsWith(`scale(${1 / zoom})`))
+			for (let i = 0; i < 200 && !settled(); i++) await Bun.sleep(10)
+			expect(settled()).toBe(true)
+			return canvases()
+		},
+		close() {
+			layer.unmount()
+			proto.getContext = ownContext
+			if (ownWindow === undefined) delete outside.window
+		}
+	}
+}
+
+test('a page and the canvases drawn on it are placed by transforms at their own pixels, never stretched or moved by left and top', async () => {
+	const { layer, host, drawn, close } = await drawingLayer()
+	try {
+		const [whole] = await drawn(0.9)
+		// 595.32 × 841.92 pt at 90% is 535.79 × 757.73 px: the canvas is whole pixels, and shown as them.
+		expect([whole.width, whole.height]).toEqual([536, 758])
+		expect([whole.style.width, whole.style.height, whole.style.left, whole.style.top]).toEqual(['536px', '758px', '', ''])
+		expect(whole.style.transform).toBe(`scale(${1 / 0.9}) translate(0px, 0px)`)
+		const shown = host.querySelector<HTMLElement>('.oxidian-pdf-page')!
+		expect([shown.style.transform, shown.style.left, shown.style.top]).toEqual(['translate(-297.66px, 7.92px)', '', ''])
+
+		const tiles = await drawn(2.2)
+		expect(tiles.map((c) => c.style.transform)).toContain(`scale(${1 / 2.2}) translate(1024px, 0px)`)
+		for (const tile of tiles) expect([tile.style.width, tile.style.height]).toEqual([`${tile.width}px`, `${tile.height}px`])
+
+		// Moved to another place in the layout, it goes there the same way.
+		layer.setLayout([{ x: 0.5, y: 0.25, w: 595.32, h: 841.92 }], [0], [letter])
+		expect(shown.style.transform).toBe('translate(0.5px, 0.25px)')
+	} finally {
+		close()
+	}
+})
+
+test('while the view is still zooming, a drawing that ends starts no other', async () => {
+	const { renders, zoomTo, finish, close } = await drawingLayer({ slow: true })
+	try {
+		zoomTo(0.9)
+		for (let i = 0; i < 100 && !renders.length; i++) await Bun.sleep(10)
+		expect(renders).toHaveLength(1)
+		// A pinch: a step each frame, the first drawing ending in the middle of it.
+		for (let step = 1; step <= 10; step++) {
+			zoomTo(0.9 + step / 100)
+			if (step === 3) finish()
+			await Bun.sleep(16)
+		}
+		expect(renders).toHaveLength(1)
+		// Still again: drawn once, at the zoom it ended on.
+		for (let i = 0; i < 100 && renders.length < 2; i++) await Bun.sleep(10)
+		expect(renders).toEqual([0.9, 1])
+	} finally {
+		finish()
+		close()
+	}
+})
