@@ -14,8 +14,7 @@
 	  takes such a cell through (`arrivedThrough`), the input the command made `#REF!` put back (`stepInputsBack`).
 	→ NOTE: putting such a cell in part by part, what they changed as it is now and the rest the step's, was built for 0.6.1
 	  and taken out before release (coordinator, 2026-12-22): left whole and told, it needs no rule of which parts go together.
-	→ NOTE: a cut and paste is a step of cells too, as in 0.8.0: nothing changed elsewhere since is taken through it. What
-	  below takes a cell through a cut (`CellsMove`) is asked by nothing now (op-replay.ts).
+	→ NOTE: a cut and paste is a step of cells too, as in 0.8.0: nothing changed elsewhere since is taken through it.
 	→ NOTE: only cells. A change to anything else (sheets, named ranges, charts, the header) is reported as
 	  null, and the session then clears its history as before: those are rare, and undoing past them would
 	  need a merge of the whole spreadsheet per step.
@@ -26,8 +25,9 @@
 import { unwrapEmphasis } from './engine/input'
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
-import { movedCell, readsApart, type CellChange } from './op-replay'
+import { movedCell, readsApart } from './op-replay'
 import { throughChange } from './own-changes'
+import type { LineOp } from './sheet-ops'
 
 /** A cell's key across versions: `sheet!A1`. */
 export const cellKey = (cell: Pick<CellData, 'sheet' | 'cell'>) => `${cell.sheet}!${cell.cell}`
@@ -211,9 +211,9 @@ export function leftAsItIsNotice(back: boolean, cells: readonly string[]): strin
 }
 
 /**
- * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change or a cut and
- * paste done now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula
- * rewritten. One on a line the change deletes, or where a paste lands, is left out, as the change leaves it out.
+ * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change done
+ * now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula rewritten. One on
+ * a line the change deletes is left out, as the change leaves it out.
  * → KEY: a cell the change's command moved as it was made has its formula rewritten as the command did it (a sort's
  *   shifted as when copied); one that arrived after the command was first made (`follows`) never went through it, and
  *   its references follow the cells they read (`followedCell`). One of those whose references have nowhere to follow
@@ -223,7 +223,7 @@ export function leftAsItIsNotice(back: boolean, cells: readonly string[]): strin
  * @param op - the change
  * @param follows - whether a cell arrived after the change's command was first made; none did for the command itself
  */
-export function arrivedThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: CellChange, follows: (entry: T) => boolean = () => false): Map<string, T> {
+export function arrivedThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean = () => false): Map<string, T> {
 	const through = new Map<string, T>()
 	for (const [key, entry] of arrived) {
 		const moved = entryThrough(key, entry, sheets, op, follows(entry))
@@ -242,7 +242,7 @@ export function arrivedThrough<T extends { cell: CellData | null }>(arrived: Rea
  * @param op - the change
  * @param follows - whether a cell arrived after the change's command was first made (`arrivedThrough`)
  */
-export function apartThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: CellChange, follows: (entry: T) => boolean): Map<string, T> {
+export function apartThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
 	return new Map([...arrived].filter(([key, entry]) => follows(entry) && entryThrough(key, entry, sheets, op, true) === readsApart))
 }
 
@@ -251,8 +251,7 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
  * command of `op` was first made that `op`, done now by an undo or redo, takes away: on a line it deletes. The rows a
  * Remove duplicates emptied, its undo deleting them to put the duplicates back, and a duplicate's row, its redo removing
  * it again; the lines an insertion added, its undo deleting them, and those a deletion took, its redo deleting them
- * again; the cells a cut emptied, its undo putting the moved cells back there, and those its paste landed on, its redo
- * pasting there again. Each by its key now, as it is shown.
+ * again. Each by its key now, as it is shown.
  * → NOTE: only what was typed. A style, a number format or a comment alone on a cell there goes with its line, as it
  *   always did; so does any of it the command itself took away (`follows` is false for that: its redo does again what
  *   the command did).
@@ -264,29 +263,13 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
  * @param op - the change
  * @param follows - whether a cell's input arrived after the change's command was first made (`arrivedThrough`)
  */
-export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: CellChange, follows: (entry: T) => boolean): Map<string, T> {
+export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
 	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.input && follows(entry) && entryThrough(key, entry, sheets, op, true) === null))
 }
 
 /**
- * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) holding a comment that arrived
- * since a cut's step (`commented`), where its undo or redo pastes: the cells the cut emptied, its undo putting the moved
- * cells back there, and those its paste landed on, its redo pasting there again. Each by its key now, as it is shown.
- * → NOTE: `moveCells` puts a comment on a cell it pastes over onto the cell landing there; an undo or redo here takes
- *   what arrived since through the move one cell at a time (`entryThrough`), which has no cell landing to put it on, so
- *   the comment would be left on no cell. Carrying it as the cut does is open item O-cut-comment-carry.
- * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
- * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
- * @param op - the cut, or its undo's inverse (`inverseMove`)
- * @param commented - whether a comment arrived on the cell since the step
- */
-export function commentedAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: CellChange, commented: (entry: T) => boolean): Map<string, T> {
-	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.comments?.length && commented(entry) && entryThrough(key, entry, sheets, op) === null))
-}
-
-/**
- * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it or a
- * paste replaces it: a cell gone (null) by its key's address.
+ * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it: a
+ * cell gone (null) by its key's address.
  * → KEY: the one judgement the live and race paths make of a cell typed elsewhere (`throughChange`, own-changes.ts),
  *   here for an undo or redo at rest; never a second one beside it. Format v1 holds nothing aside, so where that keeps
  *   a formula as typed, the caller doesn't make the step (`apartThrough`).
@@ -297,7 +280,7 @@ export function commentedAwayThrough<T extends { cell: CellData | null }>(arrive
  * @param follows - its references follow the cells they read (`followedCell`), else are rewritten as the command did
  * @returns `readsApart` where a reference has nowhere to follow to
  */
-function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spreadsheet, op: CellChange, follows = false): CellData | null | typeof readsApart {
+function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spreadsheet, op: LineOp, follows = false): CellData | null | typeof readsApart {
 	const sheet = key.slice(0, key.lastIndexOf('!'))
 	const address = key.slice(key.lastIndexOf('!') + 1)
 	const through = throughChange(sheets, entry.cell ?? { sheet, cell: address }, op, follows)
@@ -305,7 +288,7 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
 }
 
 /**
- * @description For an undo of a command (a structural change or a cut): the cells that arrived since its step whose
+ * @description For an undo of a command (a structural change): the cells that arrived since its step whose
  * input is still the one the command made of the step's own, only restyled or commented since, where taking them back
  * through the inverse doesn't give that input back (a reference the command made `#REF!`): each the step's own input,
  * inside the emphasis that arrived. By their keys in the step.
@@ -320,7 +303,7 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  *   (`ArrivedCell.typedAt` after the command), as before, her own undo putting back the `#REF!` the command made read
  *   as fresh typing: Arthur's undo of the deletion then left `=#REF!*10`, on every device, unsaid. And two checks over one
  *   hazard left neither testable (coordinator, undo-fix Call 1 (a): keep the guard, drop `asMade`).
- * → NOTE: before 0.6.1 such a cell kept the `#REF!` through the undo, on every device, unsaid: a deletion's or a cut's,
+ * → NOTE: before 0.6.1 such a cell kept the `#REF!` through the undo, on every device, unsaid: one
  *   made bold or commented elsewhere since (the checked fuzz's comment mode, seeds 386 and 904).
  * @param arrived - by `cellKey` as shown now, each with what it holds now and the count it last arrived at
  * @param sheets - the spreadsheet shown now (the inverse is done on it)
@@ -330,7 +313,7 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  * @param since - the step's count: only what arrived after it
  * @returns each such cell's input, by its key in the step
  */
-export function stepInputsBack<T extends { cell: CellData | null; at: number }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, inverse: CellChange, step: Spreadsheet, command: CellChange, since: number): Map<string, string> {
+export function stepInputsBack<T extends { cell: CellData | null; at: number }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, inverse: LineOp, step: Spreadsheet, command: LineOp, since: number): Map<string, string> {
 	const stepCells = byKey(step.cells)
 	const back = new Map<string, string>()
 	for (const [key, entry] of arrived) {
@@ -348,12 +331,12 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
 }
 
 /**
- * @description For an undo or redo of a command (a structural change or a cut): the cells that arrived since its step
+ * @description For an undo or redo of a command (a structural change): the cells that arrived since its step
  * whose input the command changes (a reference it rewrites, one it makes `#REF!`) and that come out otherwise than the
  * undo or redo would leave them, changed elsewhere since: the undo doesn't give back what such a cell held before the
  * command, the redo doesn't make the command's change to it. By their keys as the undo or redo leaves them. Told
  * (`changesNotMadeNotice`); the rest is made. (O-arrived-undo-noop, Q3.)
- * → NOTE: never a cell the command only moved (a cut's own cell, a sorted value): it goes where the step has it. Nor one
+ * → NOTE: never a cell the command only moved (a sorted value): it goes where the step has it. Nor one
  *   only restyled or commented elsewhere: its input comes out as the undo or redo would leave it (`stepInputsBack`), so
  *   no separate "changed elsewhere" check is asked, which could only agree.
  * → GOTCHA: that holds only while what the command makes of a cell is judged as the doing judges it. A redo reads it
@@ -364,7 +347,7 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  *   redo had only moved, retyped since, as not given back (the checked fuzz, fr seeds 174 and 183 at 47089487;
  *   coordinator: defect B).
  * → GOTCHA: a redo names only a cell whose content it leaves as it was. Her formula reading a column it deletes, or a
- *   cell it cuts, is rewritten by the redo (`#REF!`, or a reference that followed): the redo made its change to it, and
+ *   row it moves, is rewritten by the redo (`#REF!`, or a reference that followed): the redo made its change to it, and
  *   "didn't make its change" was false (review 1-noop, R1; coordinator). An undo needs no such check: it says what it
  *   didn't give back, and names only a cell that doesn't hold that, rewritten or not.
  * @param arrived - by `cellKey` as shown before the undo or redo, each with what it holds now and the count it last
@@ -381,7 +364,7 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  *   (`Snapshot.spreadsheet`), what the command made with what arrived before its undo, by its keys after the redo
  * @returns their keys in `target`
  */
-export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: CellChange, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number, made: Spreadsheet): string[] {
+export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | null; at: number }>, sheets: Spreadsheet, change: LineOp, before: Spreadsheet, back: boolean, target: Spreadsheet, since: number, made: Spreadsheet): string[] {
 	const beforeCells = byKey(before.cells)
 	const madeCells = byKey(made.cells)
 	const shown = byKey(target.cells)
@@ -465,20 +448,6 @@ export function takenAwayNotice(back: boolean, values: readonly { value: string;
 	const what = values.length === 1 ? 'a value' : `${values.length} values`
 	const which = values.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
 	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} typed after the change was ${back ? 'made' : 'undone'}: ${which}.`
-}
-
-/**
- * @description What the person whose undo or redo of a cut wasn't made because it would paste over cells commented since
- * (`commentedAwayThrough`) is told: which cells. Format v1 holds nothing aside, so the step isn't made. An undo's were
- * commented after the change was made, a redo's after it was undone.
- * → GOTCHA: never who commented, nor "at the same moment" (`readsApartNotice`); and no instruction.
- * @param back - an undo (else a redo)
- * @param cells - each cell, where it is shown (`Sheet 1!B3`)
- * @example commentedAwayNotice(true, ['Sheet 1!B3']) // → "your undo wasn't made: it would paste over a cell commented after the change was made: Sheet 1!B3."
- */
-export function commentedAwayNotice(back: boolean, cells: readonly string[]): string {
-	const what = cells.length === 1 ? 'a cell' : `${cells.length} cells`
-	return `your ${back ? 'undo' : 'redo'} wasn't made: it would paste over ${what} commented after the change was ${back ? 'made' : 'undone'}: ${cells.join('; ')}.`
 }
 
 /**
