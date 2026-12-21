@@ -127,6 +127,33 @@ export class ObsidianVaultFs implements VaultFs {
 		else await this.adapter.write(path, text)
 	}
 
+	/**
+	 * → KEY: `process` reads and writes in one step of Obsidian's file queue (1.15.1, desktop and phone), so nothing
+	 *   that writes through Obsidian (an editor, another plugin) comes in between.
+	 * → GOTCHA: another program can, in the moment between that read and that write, and so can anything between the look
+	 *   for a file that must not be there and its making: what it wrote then is still lost.
+	 */
+	async replaceText(path: string, expected: string | null, text: string): Promise<boolean> {
+		if (expected === null) {
+			if (await this.adapter.exists(path)) return false
+			await this.writeText(path, text)
+			return true
+		}
+		let same = false
+		const swap = (now: string) => ((same = now === expected) ? text : now)
+		const file = this.app.vault.getFileByPath(path)
+		try {
+			// Through the vault for notes Obsidian knows (see `writeText`).
+			if (file) await this.app.vault.process(file, swap)
+			else await this.adapter.process(path, swap)
+		} catch (e) {
+			// Deleted or moved since it was read.
+			if (!(await this.adapter.exists(path))) return false
+			throw e
+		}
+		return same
+	}
+
 	async rename(from: string, to: string): Promise<void> {
 		await this.ensureFolder(to)
 		const file = this.app.vault.getAbstractFileByPath(from)

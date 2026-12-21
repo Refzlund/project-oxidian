@@ -55,6 +55,13 @@ function fakeApp(files: Record<string, string>, before: (call: string) => void =
 			calls.push(`write ${p}`)
 			store.set(p, new TextEncoder().encode(text))
 		},
+		async process(p: string, change: (text: string) => string) {
+			calls.push(`process ${p}`)
+			if (!store.has(p)) throw new Error('ENOENT')
+			const text = change(new TextDecoder().decode(store.get(p)))
+			store.set(p, new TextEncoder().encode(text))
+			return text
+		},
 		async writeBinary(p: string, data: ArrayBuffer) {
 			calls.push(`writeBinary ${p}`)
 			store.set(p, new Uint8Array(data))
@@ -86,8 +93,18 @@ function fakeApp(files: Record<string, string>, before: (call: string) => void =
 			calls.push(`mkdir ${p}`)
 		}
 	}
-	const app = { vault: { adapter, getFileByPath: () => null, getAbstractFileByPath: () => null } }
-	return { app: app as never, store, calls }
+	const vault = {
+		adapter,
+		/** Files Obsidian knows: those outside hidden folders, where `known` says so. */
+		known: false,
+		getFileByPath: (p: string) => (vault.known && store.has(p) ? { path: p } : null),
+		getAbstractFileByPath: () => null,
+		async process(file: { path: string }, change: (text: string) => string) {
+			calls.push(`vault.process ${file.path}`)
+			return adapter.process(file.path, change)
+		}
+	}
+	return { app: { vault } as never, vault, store, calls }
 }
 
 async function* pieces(...parts: string[]) {
@@ -215,6 +232,47 @@ describe('ObsidianVaultFs', () => {
 			const write = new ObsidianVaultFs(made.app, false).write('Board.canvas', pieces(...NEW), async () => ({ path: 'Board.canvas', over: null }))
 			await expect(write).rejects.toThrow('kept changing')
 			expect([...made.store.keys()]).toEqual(['Board.canvas'])
+		})
+	})
+
+	describe('a text is replaced only while the file still holds what was read', () => {
+		const read = (store: Map<string, Uint8Array>, p: string) => (store.has(p) ? new TextDecoder().decode(store.get(p)) : null)
+
+		for (const known of [true, false]) {
+			test(`in one step, ${known ? "through the vault for a note Obsidian knows, so open editors follow" : 'through the adapter for a hidden file'}`, async () => {
+				const { app, vault, store, calls } = fakeApp({ 'a.md': 'read' })
+				vault.known = known
+				expect(await new ObsidianVaultFs(app, false).replaceText('a.md', 'read', 'new')).toBe(true)
+				expect(read(store, 'a.md')).toBe('new')
+				expect(calls).toEqual(known ? ['vault.process a.md', 'process a.md'] : ['process a.md'])
+			})
+		}
+
+		test('saved since: it stays as it was saved', async () => {
+			const { app, store } = fakeApp({ 'a.md': 'her save' })
+			expect(await new ObsidianVaultFs(app, false).replaceText('a.md', 'read', 'new')).toBe(false)
+			expect(read(store, 'a.md')).toBe('her save')
+		})
+
+		test('deleted since: it is not brought back', async () => {
+			const { app, store } = fakeApp({})
+			expect(await new ObsidianVaultFs(app, false).replaceText('a.md', 'read', 'new')).toBe(false)
+			expect(read(store, 'a.md')).toBeNull()
+		})
+
+		test('where there was none: only while there still is none', async () => {
+			const { app, store } = fakeApp({ 'made.md': 'her note' })
+			const fs = new ObsidianVaultFs(app, false)
+			expect([await fs.replaceText('made.md', null, 'new'), await fs.replaceText('b.md', null, 'new')]).toEqual([false, true])
+			expect([read(store, 'made.md'), read(store, 'b.md')]).toEqual(['her note', 'new'])
+		})
+
+		test('a file that is there and cannot be written fails, rather than reading as changed', async () => {
+			const { app, vault } = fakeApp({ 'a.md': 'read' })
+			vault.adapter.process = async () => {
+				throw new Error('EBUSY')
+			}
+			await expect(new ObsidianVaultFs(app, false).replaceText('a.md', 'read', 'new')).rejects.toThrow('EBUSY')
 		})
 	})
 

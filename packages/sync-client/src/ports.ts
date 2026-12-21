@@ -44,6 +44,14 @@ export interface VaultFs {
 	 */
 	write(path: string, pieces: AsyncIterable<Uint8Array>, where?: () => Promise<Landing | null>): Promise<string | null>;
 	writeText(path: string, text: string): Promise<void>;
+	/**
+	 * Writes `text` only if the file still holds `expected` (null: only if there is no file), so a change made since it
+	 * was read is never written over.
+	 * → KEY: the look and the write must be as near one step as the vault allows; a `readText` before a `writeText` is
+	 *   the gap this is for.
+	 * @returns false when nothing was written: the file was changed, made or removed meanwhile
+	 */
+	replaceText(path: string, expected: string | null, text: string): Promise<boolean>;
 	rename(from: string, to: string): Promise<void>;
 	/** `trash`: to the vault's trash (a normal delete); otherwise gone at once (lost access). */
 	remove(path: string, trash: boolean): Promise<void>;

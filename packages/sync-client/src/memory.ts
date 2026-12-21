@@ -88,6 +88,12 @@ export class MemoryFs implements VaultFs {
 	async writeText(path: string, text: string): Promise<void> {
 		this.set(path, new TextEncoder().encode(text));
 	}
+	async replaceText(path: string, expected: string | null, text: string): Promise<boolean> {
+		const now = this.get(path) ? await this.readText(path) : null;
+		if (now !== expected) return false;
+		await this.writeText(path, text);
+		return true;
+	}
 	async rename(from: string, to: string): Promise<void> {
 		const key = this.key(from);
 		const f = this.files.get(key);

@@ -10,13 +10,23 @@ import { unchanged, type TreeRecord } from './tree';
  */
 const agreed = (ctx: Ctx, fileId: string) => ctx.store.get<string>(`text:${fileId}`);
 
-async function agree(ctx: Ctx, path: string, fileId: string, version: number, text: string): Promise<void> {
-	const stat = await ctx.fs.stat(path);
+/**
+ * How often a note is written to a file that was saved again since it was read, before it's left for a later look. Each
+ * try takes milliseconds and has the later save in it, so more than one or two means a program that never stops.
+ */
+const WRITE_TRIES = 5;
+
+/**
+ * Records `text` as what the note's document and its file last agreed on.
+ * @param onDisk - false when the file was saved again since: it holds something later, still to be read in
+ */
+async function agree(ctx: Ctx, path: string, fileId: string, version: number, text: string, onDisk = true): Promise<void> {
+	const stat = onDisk ? await ctx.fs.stat(path) : null;
 	// The edit just put into the document is listed as not sent (`EDITED_NOTES`) before it's agreed: a crash in
 	// between must never leave an agreed edit the list doesn't name (a start over would read it as sent).
 	await ctx.notes.saved();
 	await ctx.store.set(`text:${fileId}`, text);
-	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? 0 });
+	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? (onDisk ? 0 : -1) });
 }
 
 /** The disk changed (or might have): bring the change into the note's document. */
@@ -51,23 +61,50 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		return;
 	}
 	// The document moved on too (the server's changes not yet written): merge both into it.
-	await mergeIntoDoc(ctx, path, rec, texts, last, text, current);
+	if (!(await mergeIntoDoc(ctx, path, rec, texts, last, text, current))) await writeNote(ctx, rec.fileId);
 }
 
-async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Text[], last: string, disk: string, current: string): Promise<void> {
+/**
+ * Merges what the file held (`disk`) into the note's document, and writes the result to the file; a clash keeps the
+ * file's text as a conflict copy.
+ * @returns false when the file was saved again since `disk` was read: the document has `disk`, and the file still has
+ *   to be read again and written (`writeNote`)
+ */
+async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Text[], last: string, disk: string, current: string): Promise<boolean> {
+	const held = ctx.held.has(rec.fileId);
 	const merged = ctx.merges.merge(path, last, disk, current);
 	if ('text' in merged) {
 		setSegmentsText(texts, merged.text, 'disk');
-		if (merged.text !== disk && !ctx.held.has(rec.fileId)) await ctx.fs.writeText(path, merged.text);
-		await agree(ctx, path, rec.fileId, rec.version, merged.text);
-		return;
+		const written = merged.text === disk || held || (await ctx.fs.replaceText(path, disk, merged.text));
+		// Not written: the document and the file still have `disk` in common, and the later save is a change to that.
+		await agree(ctx, path, rec.fileId, rec.version, written ? merged.text : disk, written);
+		return written;
 	}
 	const copy = await conflictPath(ctx, path);
 	await ctx.fs.writeText(copy, disk);
-	if (!ctx.held.has(rec.fileId)) await ctx.fs.writeText(path, current);
-	await agree(ctx, path, rec.fileId, rec.version, current);
+	const written = held || (await writeOver(ctx, path, copy, disk, current));
+	if (written) await agree(ctx, path, rec.fileId, rec.version, current);
 	ctx.events.emit('conflict', { path, copy });
 	ctx.again(copy);
+	return written;
+}
+
+/**
+ * @description Writes `text` over the file at `path`, whose own text the conflict copy `copy` keeps. A save made since
+ *   it was read goes into that same copy first: it's the same person's text, a moment later, and a second copy would
+ *   have them compare two of their own.
+ * @param kept - what the copy holds: the file's text as it was read
+ * @returns false when it wasn't written: the file is gone, or was saved again at every try
+ */
+async function writeOver(ctx: Ctx, path: string, copy: string, kept: string, text: string): Promise<boolean> {
+	for (let i = 0; i < WRITE_TRIES; i++) {
+		if (await ctx.fs.replaceText(path, kept, text)) return true;
+		if (!(await ctx.fs.stat(path))) return false;
+		const later = await ctx.fs.readText(path);
+		if (!(await ctx.fs.replaceText(copy, kept, later))) return false;
+		kept = later;
+	}
+	return false;
 }
 
 async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
@@ -153,7 +190,8 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 			await ctx.fs.writeText(copy, text);
 			ctx.events.emit('conflict', { path, copy });
 			ctx.again(copy);
-			await ctx.fs.writeText(path, theirText);
+			// Not recorded as theirs while the file holds something else: looked at again, as a note of its own.
+			if (!(await writeOver(ctx, path, copy, text, theirText))) return ctx.again(path);
 		}
 		await agree(ctx, path, result.current.fileId, result.current.version, theirText);
 		return;
@@ -239,50 +277,61 @@ export interface WriteHow {
 	base?: string;
 }
 
-/** Writes a note's document to the disk, merging any disk edit not yet read in (see `WriteHow`). */
+/**
+ * Writes a note's document to the disk, merging any disk edit not yet read in (see `WriteHow`). A save that lands while
+ * it does is read in and merged too, never written over.
+ */
 export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
+	let next: WriteHow | null = how;
+	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);
+	const path = ctx.tree.byFile(fileId)?.path ?? file?.path;
+	if (next && path) await lookAgain(ctx, path);
+}
+
+/** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
+async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
 	const { docWins = false, leaving = false, base } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
-	if (!path || ctx.held.has(fileId)) return;
+	if (!path || ctx.held.has(fileId)) return null;
 	const version = file?.version ?? rec?.version ?? 1;
 	const texts = await ctx.notes.texts(fileId);
 	const current = joinTexts(texts);
 	const stat = await ctx.fs.stat(path);
 	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back.
-	if (!stat && leaving) return;
+	if (!stat && leaving) return null;
 	// Nor one whose file was moved in the vault, with the move queued behind this: written back here, it would stay
 	// next to the moved file. The move's own change, read back from the server's log, writes it where it went.
-	if (!stat && rec && ctx.movingFrom(path)) return;
+	if (!stat && rec && ctx.movingFrom(path)) return null;
 	const disk = stat ? await ctx.fs.readText(path) : null;
 	// Already the same text: no write, so a note that was only looked at keeps its modified time (and its place
 	// in "recently changed" lists). Closing an editor lands here for every note opened without editing.
 	if (disk === current) {
 		await agree(ctx, path, fileId, version, current);
-		return;
+		return null;
 	}
-	if (disk === null || docWins) {
+	if (docWins) {
 		await ctx.fs.writeText(path, current);
 		await agree(ctx, path, fileId, version, current);
-		return;
+		return null;
 	}
-	const diskHash = await textHash(disk);
-	if (rec && diskHash === rec.hash) {
-		await ctx.fs.writeText(path, current);
+	if (disk === null || (rec && (await textHash(disk)) === rec.hash)) {
+		if (!(await ctx.fs.replaceText(path, disk, current))) return how;
 		await agree(ctx, path, fileId, version, current);
-		return;
+		return null;
 	}
 	if (!rec) {
 		// An untracked file already sits where this note goes: it's kept as a copy.
 		const copy = await conflictPath(ctx, path);
 		await ctx.fs.rename(path, copy);
-		await ctx.fs.writeText(path, current);
-		await agree(ctx, path, fileId, version, current);
 		ctx.events.emit('conflict', { path, copy });
 		ctx.again(copy);
-		return;
+		if (!(await ctx.fs.replaceText(path, null, current))) return how;
+		await agree(ctx, path, fileId, version, current);
+		return null;
 	}
-	await mergeIntoDoc(ctx, path, { ...rec, version }, texts, base ?? (await agreed(ctx, fileId)) ?? '', disk, current);
+	// Tried again, it merges against what this try took into the document, no longer against `base`.
+	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, base ?? (await agreed(ctx, fileId)) ?? '', disk, current)) ? null : { ...how, base: undefined };
 }
 
 /** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */
