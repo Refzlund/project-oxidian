@@ -27,7 +27,7 @@
 */
 
 import { maxCols, maxRows, parseCell } from './address'
-import { canonical, cellKey, changedCells, contentOf, withArrivedCells } from './arrived-cells'
+import { byKey, canonical, cellKey, changedCells, contentOf, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
 import { formulaRanges, relativeFormula, type FormulaRange } from './engine/refs'
 import type { CellData, SheetData, Spreadsheet } from './model'
@@ -68,8 +68,11 @@ export interface MoveElsewhere {
 /** The change that keeps a step from being gone to (`movedPast`). */
 export interface MovedPast {
 	by: LineOp | JudgedMove
-	/** It moved nothing the step writes, only lines a formula it brings back reads, on another tab. */
-	readsOnly: boolean
+	/**
+	 * What of the step it leaves out of place: its values; or, where it moved nothing the step writes, only lines on another
+	 * tab, a formula or a chart the step brings back that reads them.
+	 */
+	harms: 'values' | 'formula' | 'chart'
 }
 
 /** What going to a step changes, as `movedPast` reads it (`reachOf`). */
@@ -153,14 +156,16 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 		return firstMoving(ops, 'row', last.row) ?? firstMoving(ops, 'col', last.col)
 	}
 	for (const sheet of tabs) {
-		const by = step.tabs.has(sheet) || moves.some((move) => move.sheet === sheet && !known(move) && placedByLines(settings, move)) ? moving(sheet, true) : null
-		if (by) return { by, readsOnly: false }
+		const by = step.tabs.has(sheet) ? moving(sheet, true) : null
+		if (by) return { by, harms: 'values' }
 	}
 	for (const sheet of tabs) {
 		const by = moving(sheet, false)
-		if (by) return { by, readsOnly: true }
+		if (by) return { by, harms: 'formula' }
 	}
-	return null
+	// (Something besides cells that lines place goes through theirs where they are known: `besidesCells`.)
+	const lost = moves.find((move) => !known(move) && placedByLines(settings, move))
+	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : 'values' } : null
 }
 
 /**
@@ -396,8 +401,8 @@ const holds = (line: LineContent | undefined, part: LineContent) => !!line && [.
  * @param besides - everything besides its cells, as it is to be (`besidesCells`)
  */
 export function onlyItsCells(now: Spreadsheet, step: Spreadsheet, touched: Iterable<string>, since: ReadonlyMap<string, CellData | null>, besides: Spreadsheet): Spreadsheet {
-	const had = new Map(step.cells.map((cell) => [cellKey(cell), cell]))
-	const cells = new Map<string, CellData | null>(now.cells.map((cell) => [cellKey(cell), cell]))
+	const had = byKey(step.cells)
+	const cells = new Map<string, CellData | null>(byKey(now.cells))
 	for (const key of touched) cells.set(key, (since.has(key) ? since.get(key) : had.get(key)) ?? null)
 	// (Onto none: a cell typed elsewhere on a tab the step hasn't got brings its tab back, as it does for any step.)
 	return withArrivedCells({ ...besides, cells: [] }, cells, now)
@@ -411,7 +416,7 @@ export function onlyItsCells(now: Spreadsheet, step: Spreadsheet, touched: Itera
 export function cellsBesides(now: Spreadsheet, step: Spreadsheet, tabs: ReadonlySet<string>): Map<string, CellData | null> {
 	const cells = new Map<string, CellData | null>()
 	for (const cell of step.cells) if (!tabs.has(cell.sheet)) cells.set(cellKey(cell), null)
-	for (const cell of now.cells) if (!tabs.has(cell.sheet)) cells.set(cellKey(cell), cell)
+	for (const [key, cell] of byKey(now.cells)) if (!tabs.has(cell.sheet)) cells.set(key, cell)
 	return cells
 }
 
@@ -523,9 +528,9 @@ function doneTo(op: LineOp): string {
  * the step (`movedPast`), or that may have been.
  * @param back - an undo (else a redo)
  * @param past - the change
- * @example movedPastNotice(true, { by: { kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1 }, readsOnly: false }) // → "your undo wasn't made: rows were inserted elsewhere since that change, so its values could end up in the wrong rows."
+ * @example movedPastNotice(true, { by: { kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1 }, harms: 'values' }) // → "your undo wasn't made: rows were inserted elsewhere since that change, so its values could end up in the wrong rows."
  */
-export function movedPastNotice(back: boolean, { by, readsOnly }: MovedPast): string {
+export function movedPastNotice(back: boolean, { by, harms }: MovedPast): string {
 	const [line, across] = axisOf(by) === 'row' ? ['row', 'columns'] : ['column', 'rows']
 	const told = {
 		whole: `what one ${line} of this spreadsheet held is in another ${line} after a change made elsewhere`,
@@ -533,7 +538,7 @@ export function movedPastNotice(back: boolean, { by, readsOnly }: MovedPast): st
 		doubt: `every cell of a ${line} of this spreadsheet was changed elsewhere at once`
 	}
 	const what = 'count' in by || 'order' in by ? `${line}s were ${doneTo(by)} elsewhere since that change` : told[by.kind]
-	const so = readsOnly ? `a formula it brings back could read the wrong ${line}s` : `its values could end up in the wrong ${line}s`
+	const so = harms === 'values' ? `its values could end up in the wrong ${line}s` : `a ${harms} it brings back could read the wrong ${line}s`
 	return `your ${back ? 'undo' : 'redo'} wasn't made: ${what}, so ${so}.`
 }
 

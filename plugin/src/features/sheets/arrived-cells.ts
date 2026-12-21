@@ -49,7 +49,7 @@ export function contentOf(cell: CellData | undefined): string | null {
 }
 
 /** Cells by key, the first of a repeated key kept (as reading a note keeps it). */
-function byKey(cells: readonly CellData[]): Map<string, CellData> {
+export function byKey(cells: readonly CellData[]): Map<string, CellData> {
 	const map = new Map<string, CellData>()
 	for (const cell of cells) if (!map.has(cellKey(cell))) map.set(cellKey(cell), cell)
 	return map
