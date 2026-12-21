@@ -1037,9 +1037,9 @@ export class SheetSession {
 		// leave that column's values beside other records.)
 		const left = back ? stepped.madeTo : stepped.undoneTo
 		const beside = op && left ? filledBeside(this.spreadsheet, left, op) : []
-		if (op && beside.length) {
+		if (stepped.op && beside.length) {
 			this.#putBack(back, stepped)
-			this.host.notify(filledBesideNotice(back, beside, this.spreadsheet.sheets.find(({ sheet }) => sheet === op.sheet)!.name), { refreshed: true })
+			this.host.notify(filledBesideNotice(back, beside, this.spreadsheet.sheets.find(({ sheet }) => sheet === op!.sheet)!.name, stepped.op), { refreshed: true })
 			return false
 		}
 		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings, moves, this.#frame)

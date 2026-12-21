@@ -487,9 +487,9 @@ export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | 
 /**
  * Which part of a spreadsheet besides its cells changed: `settings`, which a step can be gone past; or one that ends the
  * history, as `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read,
- * or any other.
+ * any other, or merged cells that only moved.
  */
-export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other'
+export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other' | 'mergesMoved'
 
 /** What of a tab, besides its cells, is placed by its rows, or by its columns: moved with them. */
 const placed: Record<Axis, readonly string[]> = {
@@ -545,17 +545,19 @@ const sameData = (a: unknown, b: unknown) => a === b || canonical(a) === canonic
  * kind it doesn't know, or a damaged one), as each says more than that something besides cells changed.
  * → NOTE: merged cells that only moved are a setting where the lines show rows or columns of their tab moved (a row
  *   inserted above them, at rest): nobody changed them, and a step from before is held back by those lines.
+ * → NOTE: a known limit: where no line shows it (nothing typed on the lines that moved, or rows alike in every cell), the
+ *   history ends, told only that they are in another place: whether somebody moved them or their rows can't be told.
  * @param changed - what changed (`changedSettings`)
  * @param moved - the tabs whose lines moved, by id (`judgeArrival`)
  */
 export function changedBeyondCells(changed: ReadonlySet<string>, moved: { has(tab: string): boolean } = new Set<string>()): BeyondCells | null {
 	const kindOf = (key: string): BeyondCells => {
 		const part = key.slice(key.lastIndexOf('!') + 1)
-		if (part === 'mergesMoved') return moved.has(tabOfKey(key)) ? 'settings' : 'tabs'
+		if (part === 'mergesMoved') return moved.has(tabOfKey(key)) ? 'settings' : 'mergesMoved'
 		return partKinds.get(part) ?? 'unread'
 	}
 	const kinds = new Set([...changed].map(kindOf))
-	return (['tabs', 'unread', 'other', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
+	return (['tabs', 'unread', 'other', 'mergesMoved', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
 }
 
 /** Whether something of `settings` (`changedSettings`) is placed by the lines `move` moved, or reads cells by them. */
@@ -602,12 +604,13 @@ export function movedPastNotice(back: boolean, { by, harms }: MovedPast): string
  * @param back - an undo (else a redo)
  * @param cols - the columns
  * @param tab - the name of the tab they are on
- * @example filledBesideNotice(true, [2], 'Sheet 1') // → "your undo wasn't made: column C on “Sheet 1” was filled in since, beside the rows it would reorder, so those values would end up beside other rows."
+ * @param command - what is undone or done again: a sort reorders the rows, Remove duplicates moves them
+ * @example filledBesideNotice(true, [2], 'Sheet 1', { kind: 'rows', sheet: 's1', first: 1, cols: [0, 1], order: [2, 1] }) // → "your undo wasn't made: column C on “Sheet 1” was filled in since, beside the rows it would reorder, so those values would end up beside other rows."
  */
-export function filledBesideNotice(back: boolean, cols: readonly number[], tab: string): string {
+export function filledBesideNotice(back: boolean, cols: readonly number[], tab: string, command: LineOp): string {
 	const names = cols.map(columnName)
 	const named = names.length === 1 ? `column ${names[0]} on “${tab}” was` : `columns ${names.slice(0, -1).join(', ')} and ${names.at(-1)} on “${tab}” were`
-	return `your ${back ? 'undo' : 'redo'} wasn't made: ${named} filled in since, beside the rows it would reorder, so those values would end up beside other rows.`
+	return `your ${back ? 'undo' : 'redo'} wasn't made: ${named} filled in since, beside the rows it would ${doneTo(command) === 'removed' ? 'move' : 'reorder'}, so those values would end up beside other rows.`
 }
 
 /**
@@ -626,6 +629,12 @@ export function beyondCellsRefusedNotice(back: boolean): string {
  * @example beyondCellsNotice('other') // → "your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in more than its cells."
  */
 export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>): string {
-	const where = { tabs: "in its tabs' names, its tabs or its merged cells", unread: "in a part this version of Oxidian can't read", other: 'in more than its cells' }
-	return `your earlier changes can't be undone any more: this spreadsheet was changed elsewhere ${where[what]}.`
+	const changed = 'this spreadsheet was changed elsewhere'
+	const told = {
+		tabs: `${changed} in its tabs' names, its tabs or its merged cells`,
+		unread: `${changed} in a part this version of Oxidian can't read`,
+		other: `${changed} in more than its cells`,
+		mergesMoved: 'merged cells of this spreadsheet are in another place after a change made elsewhere'
+	}
+	return `your earlier changes can't be undone any more: ${told[what]}.`
 }
