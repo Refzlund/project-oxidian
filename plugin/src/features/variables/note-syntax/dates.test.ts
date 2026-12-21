@@ -57,3 +57,12 @@ describe('dates in calculations', () => {
 		expect(value('2026-13-45 - 1')).toBe(String(2026 - 13 - 45 - 1))
 	})
 })
+
+describe('TODAY and NOW with a format', () => {
+	test('are the date as text, in a calculation, an assignment and between braces', () => {
+		expect(value('TODAY("DD-MM-YYYY")')).toBe('12-12-2026')
+		expect(value('TODAY("dd-mm-yyyy")')).toContain('"DD-MM-YYYY"')
+		const resolver = { variable: () => ({ error: 'none' }), reference: () => ({ error: 'none' }) }
+		expect(evaluateFormula('=TODAY("D/M YYYY")', resolver)).toEqual({ value: '12/12 2026' })
+	})
+})

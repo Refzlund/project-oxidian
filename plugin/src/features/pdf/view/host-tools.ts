@@ -81,10 +81,15 @@ export class ZoomArea {
 			if (!from) return
 			const area = boxBetween(from, p)
 			const zoom = this.host.camera().zoom
-			if (area.w * zoom < minDrag && area.h * zoom < minDrag) return
+			const picked = this.#picking
+			if (area.w * zoom < minDrag && area.h * zoom < minDrag) {
+				// (A click: nothing to zoom to, but a place all the same for whoever waits for one.)
+				this.#picking = null
+				picked?.({ ...p, w: 0, h: 0 })
+				return
+			}
 			this.#remember()
 			this.host.fit(area)
-			const picked = this.#picking
 			this.#picking = null
 			picked?.(area)
 		},
@@ -110,7 +115,7 @@ export class ZoomArea {
 
 	/**
 	 * Waits for the next area dragged with the tool (the caller picks the tool): resolves with it once the view
-	 * has zoomed to it, or with null when given up (`cancelPick`). Asking again gives up the earlier wait.
+	 * has zoomed to it, with an empty box where it was only clicked (no zoom), or with null when given up (`cancelPick`). Asking again gives up the earlier wait.
 	 */
 	pick(): Promise<DisplayBox | null> {
 		this.cancelPick()

@@ -40,6 +40,10 @@ describe('a PDF’s text boxes are typed as a drawing’s are', () => {
 	})
 })
 
+test('pictures placed on the pages (a photographed signature) are shown, as a drawing’s are', async () => {
+	expect(await pdfHost()).toContain("imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? '')")
+})
+
 describe('a double-click in a PDF', () => {
 	test('never places a text box: the PDF’s host turns it off, a drawing’s leaves it on', async () => {
 		expect(await pdfHost()).toContain('textOnDoubleClick: false')

@@ -1,4 +1,4 @@
-import { copies, boundsOfAll } from '../../drawings/edit'
+import { boundsOfAll, copies, group } from '../../drawings/edit'
 import { newId, type DrawingElement } from '../../drawings/model'
 import type { DrawingCamera } from '../../drawings/session.svelte'
 import type { Snippet } from './model'
@@ -15,6 +15,7 @@ import type { Snippet } from './model'
 	  (`write/copy.ts`) reads it to keep or leave out placed snippets as one choice.
 	→ KEY: sizes that are lengths scale with it (stroke widths, a pen's size, font sizes, corner radii), so a
 	  signature placed at half size looks like the same signature, smaller.
+	→ KEY: what's placed is one group, so a signature of five strokes is picked, moved and resized as one.
 	→ NOTE: bound settings (`bind`, from a drawing's values) are dropped: the values they read belong to the
 	  snippet's note, and a page has none.
 */
@@ -65,13 +66,15 @@ export function placeSnippet(snippet: Placeable, at: Point, scale: number, optio
 	// Its box's top-left goes where centring the scaled box on `at` puts it.
 	const dx = at.x - (bounds.w * scale) / 2 - origin.x
 	const dy = at.y - (bounds.h * scale) / 2 - origin.y
-	return copied.map((el) => {
+	const placed = copied.map((el) => {
 		const moved = scaled(el, origin, scale)
 		const out: Record<string, unknown> = { ...moved, x: moved.x + dx, y: moved.y + dy, snippet: snippet.path }
 		delete out.bind
 		if (options.text && typeof out.text === 'string') out.text = options.text(out.text)
 		return out as DrawingElement
 	})
+	const together = placed.every((el) => el.groups?.length && el.groups.at(-1) === placed[0].groups?.at(-1))
+	return together ? placed : group(placed, new Set(placed.map((el) => el.id)), newId(options.random))
 }
 
 /** The scale that fits a snippet into a box (never enlarging past `most`). */
@@ -120,6 +123,9 @@ export function textElement(text: string, at: Point, fontSize: number, random?: 
 	return { id: newId(random), type: 'text', x: at.x, y: at.y, w: Math.max(fontSize, text.length * fontSize * 0.56), h: fontSize * 1.4, text, fontSize, stroke: 'default' } as DrawingElement
 }
 
+/** The smallest a date is written to fit beside its signature, in points. */
+const smallestDate = 7
+
 /** How much of a signing area the signature may take across, leaving the rest for the date. */
 const signatureShare = 0.65
 
@@ -127,12 +133,14 @@ const signatureShare = 0.65
  * *Sign*'s elements for an area the person chose: the signature as large as fits its left part, and the date
  * beside it, or under the signature when there's no room beside it. The date is marked as part of the
  * signature (`snippet`), so *Save a copy* keeps or leaves out both together.
+ * @param area - an empty one is a click: the signature goes there at its default size
  * @param date - the date as written (`resolveSnippetText('{{date}}', …)`); `''` for none
  * @param options.text - works out a text signature's variables
  */
 export function signInArea(signature: Placeable, date: string, area: Box, options: { text?: (text: string) => string; random?: () => number } = {}): DrawingElement[] {
+	if (!area.w && !area.h) return signAt(signature, date, area, options)
 	const pad = Math.min(area.w, area.h) * 0.05
-	const room = { w: area.w * signatureShare - 2 * pad, h: area.h - 2 * pad }
+	const room = { w: area.w * (date ? signatureShare : 1) - 2 * pad, h: area.h - 2 * pad }
 	const scale = fitScale(signature.elements, room)
 	const bounds = boundsOfAll(signature.elements)
 	const placedW = (bounds?.w ?? 0) * scale
@@ -140,12 +148,23 @@ export function signInArea(signature: Placeable, date: string, area: Box, option
 	const placed = placeSnippet(signature, { x: area.x + pad + placedW / 2, y: area.y + area.h / 2 }, scale, options)
 	if (!date) return placed
 
-	const fontSize = Math.min(14, Math.max(6, area.h * 0.3))
-	const dateBox = textElement(date, { x: 0, y: 0 }, fontSize, options.random)
 	const beside = area.x + pad + placedW + pad
-	const fits = beside + dateBox.w <= area.x + area.w - pad
+	const largest = Math.min(14, Math.max(6, area.h * 0.3))
+	// Smaller if that's what it takes to stay beside the signature, as long as it can be read.
+	const fitting = largest * Math.min(1, (area.x + area.w - pad - beside) / textElement(date, { x: 0, y: 0 }, largest, options.random).w)
+	const dateBox = textElement(date, { x: 0, y: 0 }, fitting >= smallestDate ? fitting : largest, options.random)
+	const fits = fitting >= smallestDate
 	const at = fits ? { x: beside, y: area.y + area.h / 2 - dateBox.h / 2 } : { x: area.x + pad, y: area.y + area.h / 2 + placedH / 2 + pad }
 	return [...placed, { ...dateBox, ...at, snippet: signature.path }]
+}
+
+/** The signature at its default size centred where the person clicked, the date (if any) beside it. */
+function signAt(signature: Placeable, date: string, at: Point, options: { text?: (text: string) => string; random?: () => number }): DrawingElement[] {
+	const placed = placeSnippet(signature, at, defaultScale(signature), options)
+	const bounds = boundsOfAll(placed)
+	if (!date || !bounds) return placed
+	const dateBox = textElement(date, { x: 0, y: 0 }, dropFontSize, options.random)
+	return [...placed, { ...dateBox, x: bounds.x + bounds.w + dropFontSize, y: at.y - dateBox.h / 2, snippet: signature.path }]
 }
 
 /**

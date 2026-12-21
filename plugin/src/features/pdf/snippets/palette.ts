@@ -1,10 +1,11 @@
 import type { App } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import type { DrawingElement } from '../../drawings/model'
-import type { Snippet, SnippetKind } from './model'
+import type { Snippet } from './model'
 import { pictureHost } from './picture'
 import { dropSnippet, type Point } from './place'
 import SnippetPalette from './SnippetPalette.svelte'
+import type { NewSnippet } from './register'
 import type { SnippetStore } from './store.svelte'
 import { resolveSnippetText, type SnippetTextContext } from './text'
 
@@ -23,8 +24,8 @@ export interface PaletteView {
 	place(elements: DrawingElement[]): void
 	/** For texts' variables: now, and the PDF's companion note's properties (`snippetTextContext`). */
 	text(): SnippetTextContext
-	/** Starts *Sign* in this view (`SnippetsApi.sign`). */
-	sign(): void
+	/** Starts *Sign* in this view (`SnippetsApi.sign`), with the default signature or the one given. */
+	sign(using?: Snippet): void
 }
 
 /** What the palette shows and does besides the view. */
@@ -33,7 +34,11 @@ export interface PaletteOptions {
 	store: SnippetStore
 	view: PaletteView
 	/** *New snippet* (`SnippetsApi.newSnippet`). */
-	onNew: (kind: SnippetKind) => void
+	onNew: (kind: NewSnippet) => void
+	/** Shows *Sign*'s menu (which signature, the date); `signWith` signs with the one picked. */
+	signMenu: (at: MouseEvent, signWith: (snippet: Snippet) => void) => void
+	/** Shows a snippet's own menu. */
+	snippetMenu: (at: MouseEvent, snippet: Snippet) => void
 }
 
 /**
@@ -52,6 +57,8 @@ export function mountSnippetPalette(target: HTMLElement, options: PaletteOptions
 			host: (snippet: Snippet) => pictureHost(app, snippet),
 			onplace: (snippet: Snippet, at: { clientX: number; clientY: number } | null) => placeInView(view, snippet, at),
 			onsign: () => view.sign(),
+			onsignmenu: (at: MouseEvent) => options.signMenu(at, (snippet) => view.sign(snippet)),
+			onmenu: options.snippetMenu,
 			onnew: options.onNew
 		}
 	})

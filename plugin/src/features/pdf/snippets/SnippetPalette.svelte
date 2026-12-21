@@ -1,14 +1,16 @@
 <!--
 	The snippets palette above the PDF view's tools (design → Snippets and signatures): *Sign* first, then
 	every snippet as a small picture, and *New snippet*. Tap a snippet to place it in the middle of the view,
-	or drag it onto the page. Markup and wiring only: the snippets come from `store.svelte.ts`, and placing
+	or drag it onto the page; its right-click menu (a long press) replaces it or makes it the signature. Markup and wiring only: the snippets come from `store.svelte.ts`, and placing
 	is the view's (`palette.ts`).
 -->
 <script lang="ts">
 	import { Menu, setIcon } from 'obsidian'
 	import { mount, unmount } from 'svelte'
 	import type { DrawingHost } from '../../drawings/session.svelte'
-	import type { Snippet, SnippetKind } from './model'
+	import { longPressMenu } from '../../../shared/long-press'
+	import type { Snippet } from './model'
+	import type { NewSnippet } from './register'
 	import SnippetThumb from './SnippetThumb.svelte'
 
 	let {
@@ -16,6 +18,8 @@
 		host,
 		onplace,
 		onsign,
+		onsignmenu,
+		onmenu,
 		onnew
 	}: {
 		snippets: readonly Snippet[]
@@ -24,7 +28,11 @@
 		/** Places a snippet: where it was dropped (client coordinates), or null for a tap (the middle of the view). */
 		onplace: (snippet: Snippet, at: { clientX: number; clientY: number } | null) => void
 		onsign: () => void
-		onnew: (kind: SnippetKind) => void
+		/** Shows *Sign*'s menu: which signature, and the date. */
+		onsignmenu: (at: MouseEvent) => void
+		/** Shows a snippet's own menu. */
+		onmenu: (at: MouseEvent, snippet: Snippet) => void
+		onnew: (kind: NewSnippet) => void
 	} = $props()
 
 	/** A press must move this far (CSS pixels) to be a drag rather than a tap. */
@@ -101,18 +109,22 @@
 		if (!onPalette) onplace(ended.snippet, { clientX: e.clientX, clientY: e.clientY })
 	}
 
-	/** *New snippet*'s menu: draw, type or photograph one. */
+	/** *New snippet*'s menu: a signature, or draw, type or photograph anything else. */
 	function newMenu(e: MouseEvent) {
 		const menu = new Menu()
+		menu.addItem((item) => item.setTitle('Signature…').setIcon('lucide-signature').onClick(() => onnew('signature')))
+		menu.addSeparator()
 		menu.addItem((item) => item.setTitle('Draw a snippet').setIcon('lucide-pen-tool').onClick(() => onnew('drawn')))
 		menu.addItem((item) => item.setTitle('Text snippet (a stamp, a date)').setIcon('lucide-type').onClick(() => onnew('text')))
-		menu.addItem((item) => item.setTitle('Snippet from a photo').setIcon('lucide-image').onClick(() => onnew('image')))
+		menu.addItem((item) => item.setTitle('Picture from this device').setIcon('lucide-image-up').onClick(() => onnew('image')))
+		menu.addItem((item) => item.setTitle('Picture from the vault').setIcon('lucide-image').onClick(() => onnew('vault-image')))
 		menu.showAtMouseEvent(e)
 	}
 </script>
 
 <div class="oxidian-pdf-snippets" bind:this={palette} role="toolbar" aria-label="Snippets">
-	<button type="button" class="clickable-icon" aria-label="Sign: drag the area to sign in" onclick={() => onsign()} {@attach icon('lucide-signature')}></button>
+	<button type="button" class="clickable-icon" aria-label="Sign: drag over the place to sign, or click it" onclick={() => onsign()} oncontextmenu={onsignmenu} {@attach longPressMenu()} {@attach icon('lucide-signature')}></button>
+	<button type="button" class="clickable-icon oxidian-pdf-sign-menu" aria-label="Signature and date" aria-haspopup="menu" onclick={onsignmenu} {@attach icon('lucide-chevron-down')}></button>
 	{#each snippets as snippet (snippet.path)}
 		<button
 			type="button"
@@ -122,6 +134,11 @@
 			onpointermove={move}
 			onpointerup={release}
 			onpointercancel={cancel}
+			oncontextmenu={(e) => {
+				cancel()
+				onmenu(e, snippet)
+			}}
+			{@attach longPressMenu()}
 			onkeydown={(e) => {
 				if (e.key !== 'Enter' && e.key !== ' ') return
 				e.preventDefault()

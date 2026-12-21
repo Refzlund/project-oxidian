@@ -227,7 +227,7 @@ export const textFunctions: FunctionDefinition[] = [
 	})),
 	define('Text', 'FIND(search_for, text_to_search, [starting_at])', 'Returns the position of text within a string, case-sensitive.', finder('FIND')),
 	define('Text', 'SEARCH(search_for, text_to_search, [starting_at])', 'Returns the position of text within a string, ignoring case and allowing * and ? wildcards.', finder('SEARCH')),
-	define('Text', 'TEXT(number, format)', 'Converts a number to text with a format pattern such as "0.00", "#,##0" or "yyyy-mm-dd".', text),
+	define('Text', 'TEXT(number, format)', 'Converts a number to text with a format pattern such as "0.00", "#,##0" or "yyyy-mm-dd" (for today’s date, TODAY("DD-MM-YYYY") does it too).', text),
 	define('Text', 'VALUE(text)', 'Converts text that reads as a number, percent, date or time to a number.', lifted(([value]) => {
 		if (isCellError(value) || typeof value === 'number') return value
 		if (value === null) return 0

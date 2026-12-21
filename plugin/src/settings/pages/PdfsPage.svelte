@@ -18,6 +18,8 @@
 	import { embedKindNames, layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
 	import { inFolder } from '../../features/pdf/snippets/model'
+	import { defaultDateFormat } from '../../features/pdf/snippets/text'
+	import { formatDate, formatProblem } from '../../shared/date-format'
 	import { folderSuggest, noteSuggest } from '../../shared/path-suggest'
 	import { wheelSteps, type PdfLayout, type PdfScrolling, type PdfSettings, type PdfThemeMode } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
@@ -211,6 +213,21 @@
 			{/if}
 		</div>
 	</SettingItem>
+
+	<SettingItem name="Date with the signature" description="Sign writes today’s date beside the signature. It’s a text of its own, so you can move or delete it.">
+		<Toggle label="Date with the signature" checked={pdf.signatureDate} onchange={(on) => setPdf('signatureDate', on)} />
+	</SettingItem>
+	{#if pdf.signatureDate}
+		{@const problem = formatProblem(pdf.signatureDateFormat)}
+		<SettingItem name="Date format" description={`DD-MM-YYYY or D MMMM YYYY, as in daily notes. Today: ${formatDate(new Date(), pdf.signatureDateFormat.trim() || defaultDateFormat)}`}>
+			<div class="oxidian-pdf-field">
+				<TextInput label="Date format" placeholder={defaultDateFormat} value={pdf.signatureDateFormat} onchange={(v) => setPdf('signatureDateFormat', v)} />
+				{#if problem}
+					<p class="oxidian-pdf-problems" role="status">{problem}</p>
+				{/if}
+			</div>
+		</SettingItem>
+	{/if}
 
 	<SettingItem name="Redaction" heading />
 

@@ -134,6 +134,7 @@
 	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
 	import { pressPan, tapReach } from './finger-pan'
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
+	import { isInkPicture } from './ink-picture'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { CanvasFeature, DrawingSession, HostTool, PinEditing } from './session.svelte'
 	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
@@ -6916,11 +6917,11 @@
 				{@const whole = wholePictureRect(el)}
 				<g transform={transformOf(el)}>
 					<svg x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} class="oxidian-drawing-cropped">
-						<image href={url} x={whole.x - el.x} y={whole.y - el.y} width={Math.max(1, whole.w)} height={Math.max(1, whole.h)} preserveAspectRatio="none" />
+						<image class={{ 'oxidian-ink-picture': isInkPicture(el) }} href={url} x={whole.x - el.x} y={whole.y - el.y} width={Math.max(1, whole.w)} height={Math.max(1, whole.h)} preserveAspectRatio="none" />
 					</svg>
 				</g>
 			{:else if url}
-				<image href={url} x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} preserveAspectRatio="none" transform={transformOf(el)} />
+				<image class={{ 'oxidian-ink-picture': isInkPicture(el) }} href={url} x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} preserveAspectRatio="none" transform={transformOf(el)} />
 			{:else}
 				<!-- Its file isn't in the vault (deleted, or not synced yet): where it was, and what it was. -->
 				<g transform={transformOf(el)} class="oxidian-drawing-missing-image">
