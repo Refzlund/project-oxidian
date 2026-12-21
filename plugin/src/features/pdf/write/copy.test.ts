@@ -158,7 +158,7 @@ describe('what to include', () => {
 		const { bytes } = await corpusFile('text')
 		const missing = { ...annotations[9], src: 'missing.png' } as Annotation
 		const result = await buildCopy(bytes, companion([missing]), options(only('shapes')), deps)
-		expect(result.notes).toEqual(["Page 1: a picture is left out: its file couldn't be read"])
+		expect(result.notes).toEqual(["Page 1: a picture (missing.png) is left out: its file isn't in the vault, or can't be read"])
 	})
 })
 

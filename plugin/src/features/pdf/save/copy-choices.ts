@@ -155,6 +155,12 @@ export function freePath(folder: string, fileName: string, exists: (path: string
 	}
 }
 
+/** What to say before printing: the marks the paper won't have. Null when nothing is left out (how others look on paper isn't worth stopping for). */
+export function printNotice(notes: readonly string[]): string | null {
+	const missing = notes.filter((note) => note.includes('is left out'))
+	return missing.length ? ['Not on the printed pages:', ...missing].join('\n') : null
+}
+
 /*
 	──────────────────────────────
 	       The check, in words

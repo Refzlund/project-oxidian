@@ -1,5 +1,6 @@
 import { Platform, TFile, type App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
+import { imageUrl } from '../../drawings/media'
 import { pdfPathForCompanion } from '../core/companion'
 import { companionFiles, companionStamp, readCompanionFiles } from '../store/companion-files'
 import { downloadQueued, isPlaceholder } from '../store/on-demand'
@@ -150,8 +151,7 @@ export class PdfEmbeds {
 
 	/** Where a vault image is shown from (image annotations, snippets); null when it isn't in the vault. */
 	imageUrl(src: string): string | null {
-		const file = this.app.vault.getFileByPath(src)
-		return file ? this.app.vault.getResourcePath(file) : null
+		return imageUrl(this.app, src, '')
 	}
 
 	/**

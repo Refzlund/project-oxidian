@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { RedactionCheck } from '../write/redact-check'
-import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, passwordProblem } from './copy-choices'
+import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, passwordProblem, printNotice } from './copy-choices'
 
 describe('defaults', () => {
 	test('a copy includes everything but comments, as the design says', () => {
@@ -90,6 +90,12 @@ describe('the file name', () => {
 		expect(freePath('/', 'Paper.pdf', () => false)).toBe('Paper.pdf')
 		expect(freePath('', 'Paper.pdf', (p) => p === 'Paper.pdf')).toBe('Paper 2.pdf')
 	})
+})
+
+test('printing says what the pages won’t have, and nothing about how the rest looks', () => {
+	const missing = "Page 1: a picture (Signature.png) is left out: its file isn't in the vault, or can't be read"
+	expect(printNotice(['Page 2: a rectangle has square corners in the copy', missing])).toBe(`Not on the printed pages:\n${missing}`)
+	expect(printNotice(['Page 2: a rectangle has square corners in the copy'])).toBeNull()
 })
 
 test('the check report: only the parts that passed are listed as done; the rest with why', () => {
