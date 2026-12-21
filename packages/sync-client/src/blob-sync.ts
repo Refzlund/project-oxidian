@@ -410,10 +410,11 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 	if (rec && isText(cls, path) && remote.size <= BASE_TEXT_MAX) {
 		const base = await ctx.store.get<string>(`base:${rec.fileId}`);
 		if (base !== undefined) {
-			const ours = await ctx.fs.readText(path);
+			// → KEY: ours is read last: theirs takes a request, and a save made here during it would be written over.
 			const theirs = await ctx.transfers.text(remote);
-			const merged = merge3(base, ours, theirs);
-			if ('text' in merged && checkStructured(path, merged.text)) {
+			const ours = (await ctx.fs.stat(path)) ? await ctx.fs.readText(path) : null;
+			const merged = ours === null ? null : merge3(base, ours, theirs);
+			if (merged && 'text' in merged && checkStructured(path, merged.text)) {
 				await ctx.fs.writeText(path, merged.text);
 				await ctx.tree.set({ ...rec, version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
 				await ctx.store.set(`base:${rec.fileId}`, theirs);
