@@ -539,9 +539,11 @@
 	const propertiesId = `oxidian-drawing-properties-${Math.random().toString(36).slice(2, 8)}`
 	const menus = new StyleMenus(() => session.options.menusOnHover)
 
+	/** The size new text boxes start at, and go back to when their size is cleared. */
+	const newTextSize = untrack(() => host.newTextSize) ?? 20
 	// The style new elements get; changed by the style bar.
 	// (Text has a colour of its own, `textColor`: a line's colour or opacity changed isn't the next text's, nor the reverse.)
-	let style = $state({ stroke: 'default', textColor: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, strokeEdges: 'round' as StrokeEdges, flow: 0, route: 'straight' as Route, fontSize: 20, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
+	let style = $state({ stroke: 'default', textColor: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, strokeEdges: 'round' as StrokeEdges, flow: 0, route: 'straight' as Route, fontSize: newTextSize, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
 
 	// (Its undo and redo tell the comments which pins they take away and bring back.)
 	const history = new DrawingHistory(() => host.comments)
@@ -6550,7 +6552,7 @@
 	const showText = $derived(styleContext && (tool === 'text' || tool === 'table' || selectedElements.some((el) => el.text !== undefined || holdsText(el))))
 	/** Only text boxes (or the text tool): no line width, line style or line colour, but a text colour. */
 	const textOnly = $derived(selected.size ? selectedElements.every((el) => el.type === 'text' || isImage(el)) : tool === 'text' || tool === 'table')
-	const fontDefault = $derived(single?.type === 'text' || !single ? 20 : 16)
+	const fontDefault = $derived(single?.type === 'text' || !single ? newTextSize : 16)
 	/** The text size: the selected texts' when they agree on one (else undefined), or the next text's. */
 	const fontValue = $derived(selected.size ? agreedTextSize(selectedElements) : style.fontSize)
 	const alignDefault = $derived(single?.type === 'text' ? 'left' : 'center')
@@ -6602,7 +6604,7 @@
 		textColor: showText && !!textColorValue,
 		textFill: textBoxes.length > 0 && textFillValue !== 'none',
 		textSize: sizableTexts.length > 0 && !autoSizeValue,
-		font: showText && (selected.size ? selectedElements.some((el) => holdsText(el) && (el.fontSize ?? defaultTextSize(el)) !== defaultTextSize(el)) : fontValue !== fontDefault),
+		font: showText && (selected.size ? selectedElements.some((el) => holdsText(el) && (el.fontSize ?? defaultTextSize(el)) !== (el.type === 'text' ? newTextSize : defaultTextSize(el))) : fontValue !== fontDefault),
 		align: showText && selected.size > 0 && (alignValue !== alignDefault || (verticalAlign && valignValue !== valignDefault)),
 		label: !!labelTarget?.text && (labelStyleValue !== defaultLabelStyle || !!labelTarget.labelFill),
 		startHead: startHeadValue !== 'none',

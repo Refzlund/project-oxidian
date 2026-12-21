@@ -277,6 +277,8 @@ export class PdfEditor extends Component {
 			plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(this.plugin.settings.data)),
 			// (A double-click that misses a word meant to be selected mustn't leave a text box: the Text tool places one.)
 			textOnDoubleClick: false,
+			// (Points, as a form's own text is: 8 to 12. A drawing's 20 stands out of the line it's written on.)
+			newTextSize: 12,
 			// (Not an embed's: the active view is the note around it.)
 			activeView: () => {
 				const view = embed ? null : this.app.workspace.activeLeaf?.view.containerEl

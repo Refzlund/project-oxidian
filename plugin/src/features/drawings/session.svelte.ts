@@ -112,6 +112,8 @@ export interface DrawingHost {
 	 * was pressed since it had the focus.
 	 */
 	activeView?(): HTMLElement | null
+	/** The size new text boxes start at, in the drawing's units. Missing: 20. */
+	newTextSize?: number
 
 	/*
 		What a host running the editor over something else gives it (a PDF's pages, `PDFs (design).md` →

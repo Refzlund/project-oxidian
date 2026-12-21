@@ -28,13 +28,13 @@ const line = (points: [number, number][]) => ({ id: 'line', type: 'line', x: 300
 /** Lets Svelte run its effects after an event, and this many milliseconds pass. */
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function mounted(elements: DrawingElement[] = [], options: { grid?: boolean; collapseTools?: boolean; menusOnHover?: boolean } = {}) {
+function mounted(elements: DrawingElement[] = [], options: { grid?: boolean; collapseTools?: boolean; menusOnHover?: boolean } = {}, host: object = {}) {
 	const doc = window.document as unknown as Document
 	const target = doc.createElement('div')
 	doc.body.appendChild(target)
 	const saved: ParsedDrawing[] = []
 	const session = {
-		host: { renderText: () => () => {}, openLink: () => {}, activeView: () => target },
+		host: { renderText: () => () => {}, openLink: () => {}, activeView: () => target, ...host },
 		onChange: (drawing: ParsedDrawing) => saved.push(drawing),
 		drawing: { version: 1, elements },
 		file: 'Drawing.md',
@@ -324,5 +324,26 @@ describe('keys', () => {
 		await settle()
 		expect(m.root.classList.contains('is-tool-text')).toBe(true)
 		m.done()
+	})
+})
+
+describe('the size new text starts at', () => {
+	const placed = async (host: object) => {
+		const m = mounted([], {}, host)
+		m.root.focus()
+		m.key('keydown', 't')
+		await settle()
+		m.at('pointerdown', 100, 100)
+		m.at('pointerup', 100, 100)
+		await settle()
+		const area = m.target.querySelector('textarea')!
+		const size = area.style.fontSize
+		m.done()
+		return size
+	}
+
+	test("a drawing's 20, or what the host says (a PDF's 12, near what forms are printed in)", async () => {
+		expect(await placed({})).toBe('20px')
+		expect(await placed({ newTextSize: 12 })).toBe('12px')
 	})
 })
