@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { findInTextBoxes } from '../core/find'
 import type { Annotation } from '../core/types'
+import { pageText, PageTexts } from '../render/page-text'
 import { FindSearch, textBoxesOf, type FindHost } from './find-search'
 
 test("find searches the companion's placed text boxes as they read, and nothing else", () => {
@@ -45,4 +46,63 @@ test('find, as the view runs it, lists a text box’s match after the pages’ a
 	expect([controls.matches, controls.current, controls.searching]).toEqual([1, 0, false])
 	expect(marked.at(-1)).toEqual([{ page: 1, rects: [[72, 600, 272, 624]], current: true }])
 	expect(revealed).toEqual([{ x: 72, y: 624 }])
+})
+
+/** Find over a PDF whose pages hold `pages`' words (changed as a test goes), in the view at `inView`. */
+function overPages(pages: string[], inView = 1) {
+	const page = (str: string) => ({ items: str ? [{ str, dir: 'ltr', transform: [12, 0, 0, 12, 72, 700], width: str.length * 6, height: 12, fontName: 'f', hasEOL: false }] : [], styles: {} })
+	const texts = new PageTexts(pages.length, async (n) => pageText(page(pages[n - 1])))
+	let marks: { page: number; current: boolean }[] = []
+	const asked = { noText: 0, revealed: 0 }
+	const opened = {
+		doc: { numPages: pages.length },
+		texts,
+		layer: { setMarks: (now: typeof marks) => (marks = now), worldPoint: (_page: number, x: number, y: number) => ({ x, y }) },
+		arrangement: { slots: pages.map(() => ({ page: { x: 0, y: 0, w: 612, h: 792 } })) },
+		store: { companion: { annotations: [{ id: 't', type: 'text', page: 1, map: 0, x: 0, y: 0, w: 9, h: 9, text: 'My gravity note' }] } }
+	}
+	const controls = { query: '', matches: 0, current: -1, searching: false, page: inView }
+	const find = new FindSearch({ opened: () => opened, controls, nav: { reveal: () => asked.revealed++ }, foundNoText: () => asked.noText++ } as unknown as FindHost)
+	/** A page's words recognised, as the view tells find. */
+	const recognise = async (n: number, words: string) => {
+		pages[n - 1] = words
+		texts.forget(n)
+		await find.textChanged(n)
+	}
+	return { find, controls, asked, recognise, shown: () => marks.map((mark) => `${mark.page}${mark.current ? '*' : ''}`) }
+}
+
+test('a search of a PDF with no text anywhere says so once it is over; one page with text, or an empty search, doesn’t', async () => {
+	const { find, asked } = overPages(['', '', ''])
+	await find.search('')
+	expect(asked.noText).toBe(0)
+	await find.search('gravity')
+	expect(asked.noText).toBe(1)
+	const some = overPages(['', 'Other words', ''])
+	await some.find.search('gravity')
+	expect(some.asked.noText).toBe(0)
+})
+
+test('pages recognised while a search is on screen add their matches where it would have found them, the current one kept', async () => {
+	const { find, controls, asked, recognise, shown } = overPages(['', '', '', ''], 3)
+	await find.search('gravity')
+	// Only the text box, which is listed after every page's.
+	expect(shown()).toEqual(['1*'])
+	await recognise(1, 'gravity here')
+	await recognise(4, 'gravity and gravity')
+	await recognise(3, 'nothing')
+	// (From page 3 on, then round to page 1.)
+	expect(shown()).toEqual(['4', '4', '1', '1*'])
+	expect([controls.matches, controls.current, asked.revealed]).toEqual([4, 3, 1])
+	await find.search('')
+	await recognise(2, 'gravity')
+	expect([shown(), controls.matches]).toEqual([[], 0])
+})
+
+test('the first match found by recognising a page is brought into view', async () => {
+	const { find, controls, asked, recognise } = overPages(['', ''])
+	await find.search('weather')
+	expect(controls.current).toBe(-1)
+	await recognise(2, 'The weather')
+	expect([controls.current, controls.matches, asked.revealed]).toEqual([0, 1, 1])
 })

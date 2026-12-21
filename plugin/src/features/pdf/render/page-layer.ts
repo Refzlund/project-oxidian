@@ -11,6 +11,7 @@ import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import { charsEdges, pageEdges, runBox, withoutChars } from './glyph-edges'
 import type { PageEdges } from './page-text'
+import type { RecognisedText } from '../ocr/text-content'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
@@ -59,6 +60,12 @@ export interface PageLayerOptions {
 	mobile: boolean
 	/** The page in view changed (1-based). */
 	onPage?(page: number): void
+	/**
+	 * The words recognised on a page (1-based) that has no text of its own, when this device has them
+	 * (`view/recognition.svelte.ts`): they become its text (`textContent`). Null when there are none; asked again
+	 * after `textChanged`.
+	 */
+	recognised?(page: number, pdfPage: PdfPage): Promise<RecognisedText | null>
 }
 
 /** A find match to mark: a 1-based page and its rectangles in user space. */
@@ -80,6 +87,8 @@ interface ShownPage {
 	/** Drawn canvases by `scale:tile`, each with its picture overlay when it has one. */
 	canvases: Map<string, { canvas: HTMLCanvasElement; pictures: HTMLCanvasElement | null; scale: number; tile: Tile | null }>
 	text: { el: HTMLDivElement; task: TextLayerTask } | null
+	/** Counts the times its text layer was asked for, so one made from text since replaced is dropped (`textChanged`). */
+	textReads: number
 	/** The companion note's highlights and cleared areas, over the canvases. */
 	annotations: HTMLDivElement
 	/** Find's matches and a link's target flashing, over those. */
@@ -154,6 +163,8 @@ export class PageLayer implements DrawingBackground {
 	#size = { width: 0, height: 0 }
 	#shown = new Map<number, ShownPage>()
 	#pages = new Map<number, Promise<PdfPage>>()
+	/** Each page's text as the PDF has it, and as the view has it (its recognised words where it has none). */
+	#ownTexts = new Map<number, Promise<TextContent>>()
 	#texts = new Map<number, Promise<TextContent>>()
 	/** Where each page's characters sit (`charEdges`), read once; and those read already, by page index. */
 	#edges = new Map<number, Promise<PageEdges>>()
@@ -398,10 +409,62 @@ export class PageLayer implements DrawingBackground {
 	 * A page's text (read once, then kept): for find, and its text layer. Read with its glyphs' boxes where PDF.js
 	 * gives them (Obsidian's, `glyph-edges.ts` `charsEdges`): its characters' places are taken from them at once,
 	 * and the boxes dropped, so the text kept is as small as without them and its page's drawing is never read again.
+	 *
+	 * A page with no text of its own (a scan, letters drawn as shapes) gives the words recognised on it, once this
+	 * device has them (`PageLayerOptions.recognised`): the same shape of content, marked `recognised`, its
+	 * characters' places with it. Everything that reads a page's text reads it here, so nothing else tells them apart.
 	 */
 	textContent(page: number): Promise<TextContent> {
 		const index = page - 1
 		let text = this.#texts.get(index)
+		if (!text) {
+			text = this.#withRecognised(index)
+			this.#texts.set(index, text)
+		}
+		return text
+	}
+
+	/** Whether a page has text of its own: words in the PDF, not ones recognised from its picture. */
+	async hasOwnText(page: number): Promise<boolean> {
+		return hasWords(await this.#ownText(page - 1))
+	}
+
+	/**
+	 * A page's text changed under the view (its words were recognised): it's read again when next asked for, and its
+	 * text layer, when it's shown, is made again from it now.
+	 */
+	textChanged(page: number): void {
+		const index = page - 1
+		for (const kept of [this.#texts, this.#edges, this.#edgesRead]) kept.delete(index)
+		const shown = this.#shown.get(index)
+		if (!shown) return
+		shown.text?.task.cancel()
+		shown.text?.el.remove()
+		shown.text = null
+		this.#prepareShown(index, shown)
+	}
+
+	/** A page's own text, or the words recognised on it when it has none. */
+	async #withRecognised(index: number): Promise<TextContent> {
+		const own = await this.#ownText(index)
+		if (!this.options.recognised || hasWords(own)) return own
+		let found: RecognisedText | null
+		try {
+			found = await this.options.recognised(index + 1, await this.#page(index))
+		} catch (error) {
+			// (Recovered: the page has no text, as before it was recognised.)
+			console.error(`[Oxidian] PDFs: the words recognised on page ${index + 1} couldn't be read`, error)
+			return own
+		}
+		if (!found?.content.items.length) return own
+		this.#edgesRead.set(index, found.edges)
+		this.#edges.set(index, Promise.resolve(found.edges))
+		return found.content
+	}
+
+	/** A page's text as the PDF has it, read once (see `textContent`). */
+	#ownText(index: number): Promise<TextContent> {
+		let text = this.#ownTexts.get(index)
 		if (!text) {
 			text = this.#page(index).then(async (p) => {
 				const content = await p.getTextContent({ includeChars: true })
@@ -412,7 +475,7 @@ export class PageLayer implements DrawingBackground {
 				}
 				return withoutChars(content)
 			})
-			this.#texts.set(index, text)
+			this.#ownTexts.set(index, text)
 		}
 		return text
 	}
@@ -604,24 +667,33 @@ export class PageLayer implements DrawingBackground {
 		if (!this.#world || !slot) return
 		const el = this.#world.createDiv({ cls: 'oxidian-pdf-page', attr: { 'data-page': String(index + 1) } })
 		Object.assign(el.style, { left: `${slot.x}px`, top: `${slot.y}px`, width: `${slot.w}px`, height: `${slot.h}px` })
-		const shown: ShownPage = { el, canvases: new Map(), text: null, annotations: el.createDiv({ cls: 'oxidian-pdf-annotations' }), marks: el.createDiv({ cls: 'oxidian-pdf-marks' }) }
+		const shown: ShownPage = { el, canvases: new Map(), text: null, textReads: 0, annotations: el.createDiv({ cls: 'oxidian-pdf-annotations' }), marks: el.createDiv({ cls: 'oxidian-pdf-marks' }) }
 		this.#shown.set(index, shown)
 		this.#drawAnnotations(index, shown)
 		this.#drawMarks(index, shown)
-		this.#prepare(index, shown).catch((error: unknown) => {
-			// A page that left while it was being prepared cancels its text layer: expected.
-			if (this.#shown.get(index) === shown) console.error(`[Oxidian] PDFs: page ${index + 1}'s text and links could not be read`, error)
+		this.#prepareShown(index, shown)
+	}
+
+	/** Reads a shown page's links and makes its text layer; a failure is reported. */
+	#prepareShown(index: number, shown: ShownPage): void {
+		const read = ++shown.textReads
+		this.#prepare(index, shown, read).catch((error: unknown) => {
+			// A page that left, or whose text changed, while it was being prepared cancels its text layer: expected.
+			if (this.#shown.get(index) === shown && shown.textReads === read) console.error(`[Oxidian] PDFs: page ${index + 1}'s text and links could not be read`, error)
 		})
 	}
 
-	/** Once the page is loaded: its links and text layer (at scale 1: world units). */
-	async #prepare(index: number, shown: ShownPage): Promise<void> {
+	/**
+	 * Once the page is loaded: its links and text layer (at scale 1: world units).
+	 * @param read - which reading of its text this is (`ShownPage.textReads`): a later one takes over from it
+	 */
+	async #prepare(index: number, shown: ShownPage, read: number): Promise<void> {
 		const page = await this.#page(index)
 		if (this.#shown.get(index) !== shown) return
 		const viewport = page.getViewport({ scale: 1, rotation: this.#rotationOf(page, index) })
 		if (!this.#links.has(index)) this.#links.set(index, linksOf(await page.getAnnotations({ intent: 'display' })))
 		const content = await this.textContent(index + 1)
-		if (this.#shown.get(index) !== shown || shown.text) return
+		if (this.#shown.get(index) !== shown || shown.text || shown.textReads !== read) return
 		const el = shown.el.createDiv({ cls: 'textLayer oxidian-pdf-text' })
 		const task = new this.lib.TextLayer({ textContentSource: content, container: el, viewport })
 		shown.text = { el, task }
@@ -641,6 +713,8 @@ export class PageLayer implements DrawingBackground {
 	 * @param divs - the layer's spans, one per text run (PDF.js's `textDivs`)
 	 */
 	async #fitText(index: number, shown: ShownPage, content: TextContent, viewport: PageViewport, divs: readonly HTMLElement[]): Promise<void> {
+		// (The layer made for this text: another takes its place when the page's text changes.)
+		const text = shown.text
 		let edges: PageEdges
 		try {
 			edges = await this.charEdges(index + 1)
@@ -648,7 +722,7 @@ export class PageLayer implements DrawingBackground {
 			if (this.#shown.get(index) === shown) console.error(`[Oxidian] PDFs: page ${index + 1}'s characters couldn't be placed on their glyphs; its text keeps PDF.js's layout`, error)
 			return
 		}
-		if (this.#shown.get(index) !== shown) return
+		if (this.#shown.get(index) !== shown || shown.text !== text) return
 		const letters = lettersFor(shown.el.ownerDocument)
 		const { pageWidth, pageHeight, pageX, pageY } = viewport.rawDims
 		const layer = { width: pageWidth, height: pageHeight, x: pageX, y: pageY }
@@ -659,7 +733,7 @@ export class PageLayer implements DrawingBackground {
 			edges,
 			fit: (span, item, found) => fitRun(span, item, found, runBox(content.styles[item.fontName]), layer, letters),
 			// (Gone meanwhile: what's left isn't laid out.)
-			alive: () => this.#shown.get(index) === shown,
+			alive: () => this.#shown.get(index) === shown && shown.text === text,
 			pause: () => idle(view),
 			slice: fitSlice
 		})
@@ -836,7 +910,8 @@ export class PageLayer implements DrawingBackground {
 	#factsOf(index: number, page: PdfPage): Promise<PageFacts> {
 		let facts = this.#facts.get(index)
 		if (!facts) {
-			facts = Promise.all([page.getOperatorList(), this.textContent(index + 1)]).then(([ops, text]) => {
+			// (Its own text: a scan stays a scan once its words are recognised, and is coloured as one.)
+			facts = Promise.all([page.getOperatorList(), this.#ownText(index)]).then(([ops, text]) => {
 				const pictures = pictureRects(ops.fnArray, ops.argsArray, this.lib.OPS)
 				const [x1, y1, x2, y2] = page.view
 				const pageArea = Math.abs((x2 - x1) * (y2 - y1))
@@ -952,6 +1027,9 @@ export class PageLayer implements DrawingBackground {
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
 }
+
+/** Whether a page's text has any words (a scan's, or a page of drawn letters, has none). */
+const hasWords = (content: TextContent) => content.items.some((item) => isTextItem(item) && item.str.trim() !== '')
 
 /** Places a div at a box in its page's display space (points); returns it. */
 function at(el: HTMLDivElement, box: DisplayBox): HTMLDivElement {

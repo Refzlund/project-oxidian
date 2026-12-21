@@ -152,6 +152,11 @@ export interface TextContent {
 	/** Text runs, and marked-content markers (which have no `str`). */
 	items: (TextItem | { type: string })[]
 	styles: Record<string, unknown>
+	/**
+	 * Oxidian's own: the words were read from a picture of a page with no text (`ocr/text-content.ts`), so its runs
+	 * are only this device's reading of it, and their numbers mean nothing to another reader (`selection=`).
+	 */
+	recognised?: boolean
 }
 
 /** An annotation as PDF.js reads it; only links' fields are used. */

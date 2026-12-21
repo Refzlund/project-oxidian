@@ -43,6 +43,18 @@ test('Copy quote is a quote callout whose last line is the source link, read bac
 	expect(labelFor({ ...source, author: undefined, title: undefined }, 5)).toBe('*Physics*, p. 5')
 })
 
+test('a passage of recognised words is linked by the box around its lines, not by numbers only this device has', () => {
+	const { selection: _numbers, ...read } = part
+	const lines = { ...read, quads: [[72.4, 697, 282, 712.2], [72, 683, 108, 698]] as [number, number, number, number][] }
+	expect(passageTarget(lines, 'q7')).toEqual({ page: 3, rect: [72, 683, 282, 713], id: 'q7' })
+	expect(passageTarget(lines, null)).toEqual({ page: 3, rect: [72, 683, 282, 713] })
+	expect(passageTarget(part, null)).toEqual({ page: 3, selection: [12, 0, 14, 30] })
+	// The link reads back, and its anchor keeps the lines without the numbers.
+	const markdown = quoteMarkdown({ ...selection, parts: [lines] }, passageTarget(lines, 'q7'), source)
+	expect(parseQuoteFooter(markdown.split('\n'))?.target).toEqual({ page: 3, rect: [72, 683, 282, 713], id: 'q7' })
+	expect('selection' in anchorFor(emptyCompanion(), lines, () => 'q7').companion.annotations[0]).toBe(false)
+})
+
 test('a page with a label of the PDF’s own reads as it: p. ii, not p. 2; a page without one by its number', () => {
 	const labelled = { ...source, author: undefined, title: undefined, labels: ['i', 'ii', '1'] }
 	expect([labelFor(labelled, 2), labelFor(labelled, 5)]).toEqual(['*Physics*, p. ii', '*Physics*, p. 5'])

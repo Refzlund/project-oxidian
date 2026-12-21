@@ -6151,6 +6151,65 @@ button.oxidian-pdf-cleared-marker.is-active {
 	text-align: center;
 }
 
+/* Recognising the text of pages that have none (`view/RecognitionBar.svelte`): the offer, how far it is, a problem.
+   Over the pages' top, in the middle, beside the page field and find in the top left. */
+.oxidian-pdf-recognition {
+	position: absolute;
+	z-index: 4;
+	top: 8px;
+	left: 50%;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	box-sizing: border-box;
+	width: max-content;
+	max-width: min(560px, 100% - 16px);
+	padding: 6px 6px 6px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	line-height: var(--line-height-tight);
+	transform: translateX(-50%);
+}
+
+.oxidian-pdf-recognition-text {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.oxidian-pdf-recognition :is(button, progress, .oxidian-pdf-recognition-count) {
+	flex: none;
+}
+
+.oxidian-pdf-recognition .clickable-icon {
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+.oxidian-pdf-recognition progress {
+	width: 80px;
+}
+
+.oxidian-pdf-recognition-count {
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Where the top middle is taken: a phone's page field, an embed's zoom. A narrow pane has no room beside the top
+   corners either (`view/controls-place.ts`). */
+:is(.is-phone .oxidian-pdf-view, .oxidian-pdf-embed-view) .oxidian-pdf-recognition {
+	top: 52px;
+}
+
+.is-phone .oxidian-pdf-recognition {
+	width: calc(100% - 16px);
+}
+
 /* *Try again* when notes sync keeps on demand couldn't be downloaded: beside the sentence, not under it. */
 .oxidian-pdf-waiting button {
 	margin-left: 8px;

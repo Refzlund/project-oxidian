@@ -42,6 +42,8 @@ export interface PageText {
 	text: string
 	/** In page order. */
 	runs: PageRun[]
+	/** Read from a picture of the page (`TextContent.recognised`): its runs' numbers are only this device's. */
+	recognised?: boolean
 }
 
 /** Joins a page's text runs: a line break after each run that ends a line. */
@@ -54,7 +56,7 @@ export function pageText(content: TextContent): PageText {
 		text += item.str
 		if (item.hasEOL) text += '\n'
 	}
-	return { text, runs }
+	return { text, runs, ...(content.recognised ? { recognised: true } : {}) }
 }
 
 /**
@@ -151,7 +153,7 @@ export type PageEdges = readonly (readonly number[] | null)[]
  */
 export function placeRuns(text: PageText, edges: PageEdges): PageText {
 	return {
-		text: text.text,
+		...text,
 		runs: text.runs.map((run, i) => {
 			const found = edges[i]
 			return found?.length === run.item.str.length + 1 ? { ...run, edges: found } : run
@@ -201,7 +203,8 @@ export class PageTexts {
 	}
 
 	async #place(page: number): Promise<PageText> {
-		const text = await this.text(page)
+		const reading = this.text(page)
+		const text = await reading
 		if (!this.edges) return text
 		let edges: PageEdges
 		try {
@@ -212,8 +215,18 @@ export class PageTexts {
 			return text
 		}
 		const placed = placeRuns(text, edges)
-		this.#placedNow.set(page, placed)
+		// (Read again meanwhile, `forget`: this was the text before.)
+		if (this.#read.get(page) === reading) this.#placedNow.set(page, placed)
 		return placed
+	}
+
+	/**
+	 * A page has other text now (its words were recognised): it's read again the next time it's asked for. Text
+	 * already handed out stays as it was with whoever holds it.
+	 */
+	forget(page: number): void {
+		for (const kept of [this.#read, this.#placed, this.#placedNow, this.#single]) kept.delete(page)
+		this.#all = null
 	}
 
 	/**
@@ -248,8 +261,9 @@ export class PageTexts {
 	async prepared(page: number): Promise<PreparedPages> {
 		const known = this.#single.get(page)
 		if (known) return known
-		const prepared = preparePages([(await this.text(page)).text])
-		this.#single.set(page, prepared)
+		const reading = this.text(page)
+		const prepared = preparePages([(await reading).text])
+		if (this.#read.get(page) === reading) this.#single.set(page, prepared)
 		return prepared
 	}
 
@@ -260,8 +274,12 @@ export class PageTexts {
 
 	/** Every page's text prepared, index 0 = page 1 (reads every page: for re-placing quotes). */
 	all(): Promise<PreparedPages> {
-		this.#all ??= this.pages().then((pages) => preparePages(pages.map((p) => p.text)))
-		this.#all.catch(() => (this.#all = null))
-		return this.#all
+		if (this.#all) return this.#all
+		const all = this.pages().then((pages) => preparePages(pages.map((p) => p.text)))
+		this.#all = all
+		all.catch(() => {
+			if (this.#all === all) this.#all = null
+		})
+		return all
 	}
 }

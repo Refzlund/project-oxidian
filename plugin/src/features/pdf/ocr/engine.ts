@@ -23,7 +23,8 @@
 	→ GOTCHA: Obsidian's desktop app turns on `nodeIntegrationInWorker` (seen in 1.15.1's `app.asar`), so
 	  this worker has a Node `process`, and the engine script (Emscripten) then runs in its NODE mode
 	  (`require('fs')` rather than `fetch`). Its WASM is inside the script, so nothing should be read from
-	  disk either way, but that mode is untested here: check it on desktop before relying on it.
+	  disk either way. In Obsidian 1.15.1 on Windows the worker and the SIMD engine start from these blobs in
+	  about 0.2 s (2026-12-21, with an empty model: no page was read).
 	→ NOTE: never run in tests: Bun has no Web Worker that can load these scripts. `engine.test.ts` checks
 	  the bootstrap and the options tesseract.js is given; `real-engine.test.ts` runs the release's engine
 	  itself (without this worker) on a rendered page, when it is given the release's English model.

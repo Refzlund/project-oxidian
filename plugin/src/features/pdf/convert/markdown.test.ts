@@ -533,7 +533,7 @@ First **thought**.
 
 Later thought.
 
-> [!quote] [[P.pdf#page=3|p. 3]]
+> [!quote] [[P.pdf#page=3&rect=72,500,200,512|p. 3]]
 > second \\$quote
 
 > [!note] [[P.pdf#page=2|p. 2]]

@@ -68,6 +68,12 @@ export function normalizeRect([x1, y1, x2, y2]: UserRect): UserRect {
 	return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]
 }
 
+/** The box around a page part's lines, rounded outwards to whole points: a passage as a `rect=`. Null for no lines. */
+export function regionOf(quads: readonly UserRect[]): UserRect | null {
+	if (!quads.length) return null
+	return [Math.floor(Math.min(...quads.map((q) => q[0]))), Math.floor(Math.min(...quads.map((q) => q[1]))), Math.ceil(Math.max(...quads.map((q) => q[2]))), Math.ceil(Math.max(...quads.map((q) => q[3])))]
+}
+
 /**
  * The part of the page that is shown: the crop box clipped to the media box (as PDF.js shows it). A crop box
  * entirely outside the media box shows the media box.

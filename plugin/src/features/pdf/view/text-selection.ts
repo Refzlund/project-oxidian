@@ -19,7 +19,9 @@ export interface PdfSelectionPart {
 	page: number
 	/**
 	 * Obsidian's `selection=` numbers: begin span, begin offset, end span, end offset (its text layer's spans);
-	 * absent for a highlight stored without them.
+	 * absent for a highlight stored without them, and for words recognised on a page without text
+	 * (`PageText.recognised`): they count this device's reading of it, and another device, or Obsidian's own viewer,
+	 * has no such spans. Its `quads` say where it is everywhere (`quote-text.ts` `passageTarget`).
 	 */
 	selection?: [number, number, number, number]
 	/** Where the part is in the page's text (`render/page-text.ts` `pageText`); absent for a highlight clicked. */
@@ -139,7 +141,7 @@ export function selectionPart(page: number, text: PageText, begin: SpanPoint, en
 	if (stop <= start) return null
 	return {
 		page,
-		selection: [begin.run, begin.offset, end.run, end.offset],
+		...(text.recognised ? {} : { selection: [begin.run, begin.offset, end.run, end.offset] as [number, number, number, number] }),
 		start,
 		end: stop,
 		quads: lineQuads(matchRects(text, start, stop)),

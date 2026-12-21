@@ -48,7 +48,7 @@ function anchored(selection: PdfTextSelection, ctx: PdfViewContext): { target: P
 		return made?.companion ?? companion
 	})
 	if (!accepted) new Notice('These annotations wait for the new version of this PDF: the link was copied without its anchor.')
-	const target: PdfTarget = accepted && id ? passageTarget(part, id) : { page: part.page, ...(part.selection ? { selection: part.selection } : {}) }
+	const target: PdfTarget = passageTarget(part, accepted ? id : null)
 	return { target, file }
 }
 

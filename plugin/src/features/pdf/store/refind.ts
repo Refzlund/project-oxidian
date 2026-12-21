@@ -14,6 +14,9 @@ import type { Annotation, Companion, CompanionHeader, PageNumber, TextQuote } fr
 
 	→ KEY: nothing is moved silently: what wasn't found is *Couldn't place* (`unplaced: 'not-found'`), what was
 	  found only approximately is *Check this* (`unverified`); `problemsOf` lists both for the Notes tab.
+	→ KEY: a mark on words recognised on a page without text (`ocr/`, told by its having no `selection=` numbers)
+	  can't be looked for while the changed PDF's page has no text here either: the new file hasn't been recognised
+	  yet. Its words aren't gone, so it follows its page as a drawing does, and is *Check this*.
 	→ NOTE: the Notes tab acts on them one at a time with the same rules: *Search for its quote again*
 	  (`placeOneAgain`, the PDF as it is now), *It's right* (`confirmPlaced`) and *Go to its old page*
 	  (`oldPageOf`).
@@ -43,11 +46,15 @@ const usable = ({ quads, selection }: FoundPlace): FoundPlace => ({ ...(quads?.l
  */
 export function placeAgain(companion: Companion, pages: PreparedPages, step: Omit<RemapStep, 'pages' | 'replaced'> & { count: number }, placeOf: (match: QuoteMatch) => FoundPlace = () => ({})): Companion {
 	const refound = new Map<string, Refinding>()
+	const unread = new Set<string>()
 	for (const annotation of searchedFor(companion)) {
 		const match = findQuote(annotation.quote, pages, annotation.page)
-		refound.set(annotation.id, { match, ...(match ? usable(placeOf(match)) : {}) })
+		if (!match && !annotation.unplaced && !(annotation as { selection?: unknown }).selection && !pages.texts[annotation.page - 1]?.trim()) unread.add(annotation.id)
+		else refound.set(annotation.id, { match, ...(match ? usable(placeOf(match)) : {}) })
 	}
-	return recordReplacement(companion, refound, step)
+	const placed = recordReplacement(companion, refound, step)
+	if (!unread.size) return placed
+	return { ...placed, annotations: placed.annotations.map((a) => (unread.has(a.id) ? ({ ...a, unverified: true } as Annotation) : a)) }
 }
 
 /** What needs a look in the Notes tab: *Couldn't place* (unplaced, any reason) and *Check this* (fuzzy matches). */

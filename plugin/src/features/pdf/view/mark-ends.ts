@@ -214,9 +214,10 @@ export function endEdge(placed: PlacedText, stretch: Stretch, which: MarkEnd): {
 export function markResized(mark: HighlightAnnotation, text: PageText, stretch: Stretch): HighlightAnnotation | null {
 	const numbers = selectionOf(text, stretch.start, stretch.end)
 	const part = numbers ? selectionPart(mark.page, text, { run: numbers[0], offset: numbers[1] }, { run: numbers[2], offset: numbers[3] }) : null
-	if (!part?.selection || !part.quads.length) return null
-	const { unverified: _placedByHand, ...kept } = mark
-	return { ...kept, quads: part.quads, quote: part.quote, selection: part.selection }
+	if (!part?.quads.length) return null
+	// (Recognised words have no numbers: the mark's old ones, for other words, mustn't stay.)
+	const { unverified: _placedByHand, selection: _old, ...kept } = mark
+	return { ...kept, quads: part.quads, quote: part.quote, ...(part.selection ? { selection: part.selection } : {}) }
 }
 
 /**

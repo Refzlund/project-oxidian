@@ -49,6 +49,9 @@ export interface TextHoverHost {
 /** Each page's text runs as rectangles (user space), worked out once per open PDF. */
 const runBoxes = new WeakMap<OpenedPdf, Map<number, UserRect[] | 'reading'>>()
 
+/** Forgets where a page's text was: its words were recognised, and it's read again on the next hover. */
+export const forgetTextBoxes = (opened: OpenedPdf, page: number): void => void runBoxes.get(opened)?.delete(page)
+
 /** Whether a user-space point is on one of a page's text runs; null while the page's text is still being read. */
 function onText(opened: OpenedPdf, page: number, point: UserPoint): boolean | null {
 	let pages = runBoxes.get(opened)
