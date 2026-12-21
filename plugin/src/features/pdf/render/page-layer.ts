@@ -1,11 +1,12 @@
 import type { PdfThemeMode } from '../../../settings/settings'
 import { strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
-import type { DrawingElement } from '../../drawings/model'
+import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import type { PaperArea } from '../../drawings/paper-split'
-import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
+import { displayMatrix, multiplyMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
 import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion } from '../core/paper'
+import { mappedRect, pieceMatrix, placedPieces, placeShown, redactedInSource, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
 import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
@@ -19,6 +20,8 @@ import { pointViewport } from './point-viewport'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
 import { fitLayer, fitRun, lettersFor } from './text-fit'
 import { drawThumbnailMarks } from './thumbnail-marks'
+import { drawPiecesOnto, PiecePicture } from './piece-picture'
+import { ShownText } from './piece-text'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, slotTransform, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
 
@@ -54,6 +57,9 @@ import { currentSlot, pagesIn, renderScale, slotAt, slotTransform, tileAboveZoom
 	  readable: only a redacted copy removes it.
 	→ KEY: the text layer's spans carry Obsidian's numbering (`data-idx`: their index among PDF.js's text
 	  runs, empty runs counted though they have no span), so a selection reads as Obsidian's `selection=`.
+	→ KEY: where parts of the pages were moved (`setPieces`, `core/pieces.ts`), the text layer has the text as it's
+	  shown (`shownText`): a part's words are where it is now, and gone from its covered original. `textContent`
+	  stays the PDF's own.
 	→ KEY: once a page's glyphs are read for where its characters sit (`charEdges`, `glyph-edges.ts`), its text
 	  layer is laid out again on those glyphs (`text-fit.ts`), so a selection covers the letters drawn.
 */
@@ -95,7 +101,7 @@ interface ShownPage {
 	/** Drawn canvases by `scale:tile`, each with its picture overlay when it has one. */
 	canvases: Map<string, { canvas: HTMLCanvasElement; pictures: HTMLCanvasElement | null; scale: number; tile: Tile | null }>
 	text: { el: HTMLDivElement; task: TextLayerTask } | null
-	/** Counts the times its text layer was asked for, so one made from text since replaced is dropped (`textChanged`). */
+	/** Counts the times its text layer was asked for, so one made from text since replaced is dropped (`#renewTextLayer`). */
 	textReads: number
 	/** The companion note's highlights and cleared areas, over the canvases. */
 	annotations: HTMLDivElement
@@ -177,6 +183,9 @@ export class PageLayer implements DrawingBackground {
 	/** Where each page's characters sit (`charEdges`), read once; and those read already, by page index. */
 	#edges = new Map<number, Promise<PageEdges>>()
 	#edgesRead = new Map<number, PageEdges>()
+	/** The parts of the pages moved elsewhere, as shown (`setPieces`), and the pages' text with them. */
+	#pieces: readonly PieceAnnotation[] = []
+	#shownText = new ShownText({ text: (page) => this.textContent(page), edges: (page) => this.charEdges(page) })
 	#links = new Map<number, PdfLink[]>()
 	#facts = new Map<number, Promise<PageFacts>>()
 	/** Each shown page's picture mask (`picture-outline.ts`), by `index:rotation`; dropped when the page goes. */
@@ -223,6 +232,20 @@ export class PageLayer implements DrawingBackground {
 	setAnnotations(annotations: readonly Annotation[]): void {
 		this.#annotations = annotations
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/**
+	 * The parts of the pages moved elsewhere, as the view shows them (none while hidden): the pages' text and links
+	 * follow them (`shownText`, `linkAt`). Their originals are covered with the cleared areas (`setAnnotations`), and
+	 * the parts themselves are drawn by the editor (`view/pieces.ts`), over the marks, as every element of the person's.
+	 * @param annotations - the companion's: the cleared areas within a part count for its text too
+	 * @returns the pages (1-based) whose text changed: their text layers are made again from it
+	 */
+	setPieces(pieces: readonly PieceAnnotation[], annotations: readonly Annotation[]): number[] {
+		this.#pieces = pieces
+		const changed = this.#shownText.set(pieces, annotations)
+		for (const page of changed) this.#renewTextLayer(page)
+		return changed
 	}
 
 	/**
@@ -387,16 +410,19 @@ export class PageLayer implements DrawingBackground {
 		return this.#areas!.areas
 	}
 
-	/** The PDF link under a world point, on a page whose links have been read (every page near the view). */
+	/**
+	 * The PDF link under a world point, on a page whose links have been read (every page near the view): moved with the
+	 * part of the page it's on (`setPieces`), and none where that covers it.
+	 */
 	linkAt(x: number, y: number): PageLink | null {
 		const index = slotAt(this.#slots, x, y)
-		const links = this.#links.get(index)
 		const matrix = index >= 0 ? this.matrixOf(index + 1) : null
-		if (!links || !matrix) return null
+		if (!matrix) return null
 		const slot = this.#slots[index]
-		const user = toUser(matrix, { x: x - slot.x, y: y - slot.y })
-		const link = linkAt(links, user.x, user.y)
-		return link ? { page: index + 1, link } : null
+		const shown = placeShown(this.#pieces, index + 1, toUser(matrix, { x: x - slot.x, y: y - slot.y }))
+		const links = shown && this.#links.get(shown.page - 1)
+		const link = links && linkAt(links, shown.point.x, shown.point.y)
+		return link ? { page: shown.page, link } : null
 	}
 
 	/** A user-space point on a page, in world units (for moving the view to a destination). */
@@ -438,18 +464,23 @@ export class PageLayer implements DrawingBackground {
 	}
 
 	/**
-	 * A page's text changed under the view (its words were recognised): it's read again when next asked for, and its
-	 * text layer, when it's shown, is made again from it now.
+	 * A page's text changed under the view (its words were recognised): it's read again when next asked for, and the
+	 * text layers of the pages it shows on (`pagesShowing`), when they're shown, are made again from it now.
 	 */
 	textChanged(page: number): void {
 		const index = page - 1
 		for (const kept of [this.#texts, this.#edges, this.#edgesRead]) kept.delete(index)
-		const shown = this.#shown.get(index)
+		for (const on of this.pagesShowing(page)) this.#renewTextLayer(on)
+	}
+
+	/** Makes a page's text layer again, when the page is shown, from the text it shows now. */
+	#renewTextLayer(page: number): void {
+		const shown = this.#shown.get(page - 1)
 		if (!shown) return
 		shown.text?.task.cancel()
 		shown.text?.el.remove()
 		shown.text = null
-		this.#prepareShown(index, shown)
+		this.#prepareShown(page - 1, shown)
 	}
 
 	/** A page's own text, or the words recognised on it when it has none. */
@@ -520,6 +551,41 @@ export class PageLayer implements DrawingBackground {
 		return this.#edgesRead.get(page - 1) ?? null
 	}
 
+	/** A page's text as it's shown: its own (`textContent`), but for the parts moved from it and to it (`setPieces`). */
+	async shownText(page: number): Promise<TextContent> {
+		return (await this.#shownText.of(page))?.content ?? this.textContent(page)
+	}
+
+	/** Where the characters of `shownText` sit, as `charEdges` has them for the page's own. */
+	async shownEdges(page: number): Promise<PageEdges> {
+		return (await this.#shownText.of(page))?.edges ?? this.charEdges(page)
+	}
+
+	/** Where the characters of `shownText` sit if that's been read already, else null: nothing is read. */
+	shownEdgesIfRead(page: number): PageEdges | null {
+		return this.#shownText.differs(page) ? this.#shownText.edgesIfMade(page) : this.edgesIfRead(page)
+	}
+
+	/** The pages a page's own text shows on: itself, and those holding a part moved from it. */
+	pagesShowing(page: number): number[] {
+		return this.#shownText.shownOn(page)
+	}
+
+	/** A moved part of a page, to be drawn at the sizes it's shown at (`piece-picture.ts`), in the page's own colours. */
+	async piecePicture(source: PieceSource, doc: Document): Promise<PiecePicture> {
+		const page = await this.#page(source.page - 1)
+		return new PiecePicture(page, source, () => this.#factsOf(source.page - 1, page), doc, this.options.mobile)
+	}
+
+	/**
+	 * The pages' look now, as CSS filters for what's drawn in a page's own colours: for a page's paper and ink, and
+	 * for its pictures, which keep their colours in Theme mode when that's chosen.
+	 */
+	get look(): { filter: string; pictures: string } {
+		const filter = this.#filter && paperFilter(this.options.mode, this.options.theme) ? `url(#${this.#filterId})` : 'none'
+		return { filter, pictures: redrawsPictures(this.options.mode, this.options.keepPictures) ? 'none' : filter }
+	}
+
 	/**
 	 * Where a page's pictures are (user space, `pictures.ts`), read once with its other facts: for the *Region*
 	 * tool's *Copy image* and *Save image* (`region/`). A scan's whole-page picture is among them.
@@ -585,8 +651,8 @@ export class PageLayer implements DrawingBackground {
 	}
 
 	/**
-	 * Draws a page's thumbnail (the sidebar's): the page in the current look, its highlights and cleared areas,
-	 * and its ink as thin outlines. Sizes the canvas: `cssWidth` times the device pixel ratio (1 on phones).
+	 * Draws a page's thumbnail (the sidebar's): the page in the current look, its highlights and cleared areas, the parts
+	 * moved onto it, and its ink as thin outlines. Sizes the canvas: `cssWidth` times the device pixel ratio (1 on phones).
 	 * @param ink - the page's drawing elements in its display space (origin at its shown top-left)
 	 */
 	async renderThumbnail(page: number, canvas: HTMLCanvasElement, cssWidth: number, ink: readonly DrawingElement[]): Promise<void> {
@@ -608,7 +674,7 @@ export class PageLayer implements DrawingBackground {
 		const context = canvas.getContext('2d')
 		if (!context) throw new Error('No 2D canvas context')
 		// The page's look (the same SVG filter as the pages), then the annotations in world units.
-		const filter = this.#filter && paperFilter(this.options.mode, this.options.theme) ? `url(#${this.#filterId})` : 'none'
+		const { filter } = this.look
 		context.filter = filter
 		context.drawImage(drawn, 0, 0)
 		drawn.width = drawn.height = 0
@@ -616,8 +682,14 @@ export class PageLayer implements DrawingBackground {
 		context.scale(scale, scale)
 		const matrix = this.matrixOf(page)
 		if (!matrix) return
-		const redactions = redactionMarks(this.#annotations, page, matrix).map((mark) => mark.box)
-		drawThumbnailMarks(context, pageMarkShapes(this.#annotations, page, matrix), ink, filter, highlightPaperOf(this.options.mode, this.options.theme.dark), redactions)
+		const annotations = this.#annotations
+		const pieces = placedPieces(annotations).filter((piece) => piece.page === page)
+		// (What's marked for redaction in a moved part is outlined where the part is, as on the page.)
+		const inPieces = pieces.flatMap((piece) => redactedInSource(piece, annotations).map(({ rect }) => rectToDisplay(matrix, mappedRect(pieceMatrix(piece), rect))))
+		const redactions = [...redactionMarks(annotations, page, matrix).map((mark) => mark.box), ...inPieces]
+		drawThumbnailMarks(context, pageMarkShapes(annotations, page, matrix), ink.filter((el) => !isPiece(el)), filter, highlightPaperOf(this.options.mode, this.options.theme.dark), redactions)
+		const toCanvas = multiplyMatrix({ a: scale, b: 0, c: 0, d: scale, e: 0, f: 0 }, matrix)
+		await drawPiecesOnto(context, pieces, annotations, toCanvas, (source) => this.piecePicture(source, canvas.ownerDocument), { on: paperOf(this.options.mode, this.options.theme.dark), ...this.look })
 	}
 
 	/** Drawing settings for this device. */
@@ -700,7 +772,12 @@ export class PageLayer implements DrawingBackground {
 		if (this.#shown.get(index) !== shown) return
 		const viewport = page.getViewport({ scale: 1, rotation: this.#rotationOf(page, index) })
 		if (!this.#links.has(index)) this.#links.set(index, linksOf(await page.getAnnotations({ intent: 'display' })))
-		const content = await this.textContent(index + 1)
+		// (And the links of the pages the parts on this one came from, which may never have been shown.)
+		for (const { page: on, from } of this.#pieces) {
+			if (on !== index + 1 || this.#links.has(from.page - 1)) continue
+			this.#links.set(from.page - 1, linksOf(await (await this.#page(from.page - 1)).getAnnotations({ intent: 'display' })))
+		}
+		const content = await this.shownText(index + 1)
 		if (this.#shown.get(index) !== shown || shown.text || shown.textReads !== read) return
 		const el = shown.el.createDiv({ cls: 'textLayer oxidian-pdf-text' })
 		const task = new this.lib.TextLayer({ textContentSource: content, container: el, viewport })
@@ -709,7 +786,7 @@ export class PageLayer implements DrawingBackground {
 		// Obsidian's numbering for `selection=`: each text run's index among PDF.js's runs (see the file's notes).
 		const divs = (task as TextLayerTask & { textDivs?: readonly HTMLElement[] }).textDivs
 		divs?.forEach((span, i) => span.setAttribute('data-idx', String(i)))
-		if (divs?.length) await this.#fitText(index, shown, content, viewport, divs)
+		if (divs?.length && shown.text?.task === task) await this.#fitText(index, shown, content, viewport, divs)
 	}
 
 	/**
@@ -725,7 +802,7 @@ export class PageLayer implements DrawingBackground {
 		const text = shown.text
 		let edges: PageEdges
 		try {
-			edges = await this.charEdges(index + 1)
+			edges = await this.shownEdges(index + 1)
 		} catch (error) {
 			if (this.#shown.get(index) === shown) console.error(`[Oxidian] PDFs: page ${index + 1}'s characters couldn't be placed on their glyphs; its text keeps PDF.js's layout`, error)
 			return

@@ -52,6 +52,7 @@ import { KeyCapture } from './keys-capture'
 import { drawnStroke, LineBoxes } from './line-snap'
 import { HiddenMarks } from './hidden-marks.svelte'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
+import { followPieces, pdfPieces, withoutOpenPieces } from './pieces'
 import { pagesBox, scrollRange } from './page-scroll'
 import { PdfLive, pdfSharedSpace } from './pdf-live'
 import { PagePointer } from './page-pointer'
@@ -59,7 +60,7 @@ import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { controlsPlace } from './controls-place'
 import { SidebarBridge } from './sidebar-bridge'
-import { pointsAtText, TextHover, type TextHoverHost } from './text-hover'
+import { forgetTextBoxes, pointsAtText, TextHover, type TextHoverHost } from './text-hover'
 import { PenWatch } from './pen-watch'
 import { TouchInput } from './touch-input'
 import { TouchText } from './touch-text'
@@ -489,8 +490,10 @@ export class PdfEditor extends Component {
 			fingersOnlyMove: () => this.#pens.fingersOnlyMove,
 			textRead: (page) => {
 				const now = opened()
-				if (now) this.#lines.forget(now, page)
-				this.#find.textChanged(page).catch((error: unknown) => console.error(`[Oxidian] PDFs: page ${page}’s recognised words could not be searched`, error))
+				if (!now) return
+				now.source.texts()?.forget(page)
+				// (On each page showing them: its own, and those its parts were moved to.)
+				for (const on of now.layer.pagesShowing(page)) this.#textChanged(now, on)
 			}
 		})
 		const hover: TextHoverHost = {
@@ -498,7 +501,7 @@ export class PdfEditor extends Component {
 			session: this.#session,
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
-			elements: () => this.#shownElements()
+			elements: () => withoutOpenPieces(this.#shownElements(), this.#session.selectedIds)
 		}
 		this.#textHover = new TextHover(this.#editor, hover)
 		this.#touchText = new TouchText({
@@ -572,6 +575,7 @@ export class PdfEditor extends Component {
 		this.#host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
 		// (The comments adapter's: the editor's own Comment tool and Shift+C, and a layer over it for pins and cards.)
 		giveEditorComments(this.#host, this.#context)
+		this.#host.pieces = pdfPieces(this.#context)
 		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit', embed ? { height: embed.height } : {})
 		this.#placeControls()
 		if (this.#sidebar && this.#sidebarEl) this.#sidebar.mount(this.#sidebarEl, this.contentEl)
@@ -586,6 +590,14 @@ export class PdfEditor extends Component {
 					if (tool !== this.#zoomArea.tool.id) this.#zoomArea.cancelPick()
 				}
 			)
+		)
+		// Parts of the pages moved elsewhere: their originals covered, the pages' text with them.
+		this.register(
+			followPieces({
+				opened: () => this.#opened.current,
+				hides: (annotation) => this.#hidden.hides(annotation),
+				textChanged: (opened, page) => this.#textChanged(opened, page)
+			})
 		)
 		// A failed save of the companion note shows until a save works (the store tries again).
 		this.register(watch(() => this.#opened.current?.store.error ?? null, (error) => (this.#controls.saveError = error)))
@@ -773,11 +785,22 @@ export class PdfEditor extends Component {
 			},
 			recognised: recognition.recognised
 		})
-		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
+		// The pages' text twice: the PDF's own, which the note's quotes are found in when the PDF changes and *Redact every
+		// match* searches, and as it's shown, with the parts moved elsewhere where they are now (the same where none are).
+		const ownTexts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
+		const texts = new PageTexts(
+			doc.numPages,
+			async (page) => {
+				const shown = await layer.shownText(page)
+				return shown === (await layer.textContent(page)) ? ownTexts.text(page) : pageText(shown)
+			},
+			(page) => layer.shownEdges(page),
+			(page) => layer.shownEdgesIfRead(page)
+		)
 		const source: CompanionSource = {
 			fingerprint: () => this.#fingerprint(file),
 			pageCount: () => doc.numPages,
-			texts: () => texts,
+			texts: () => ownTexts,
 			say: (message) => new Notice(message),
 			// What this device kept while the PDF had no note goes into the first one made (design → A PDF without a companion note).
 			deviceChoices: () => ({ room: this.#memory?.roomToWrite, look: this.#memory?.mode })
@@ -966,6 +989,14 @@ export class PdfEditor extends Component {
 	/** The store's status changed: the editor looks read-only while it waits (for the PDF, or for its notes). */
 	#statusChanged(status: CompanionStore['status']): void {
 		this.contentEl.toggleClass('is-read-only', status === 'waiting')
+	}
+
+	/** A page's text as it's shown changed: what was read of it is read again, and find marks what it holds now. */
+	#textChanged(opened: OpenedPdf, page: number): void {
+		opened.texts.forget(page)
+		forgetTextBoxes(opened, page)
+		this.#lines.forget(opened, page)
+		this.#find.textChanged(page).catch((error: unknown) => console.error(`[Oxidian] PDFs: page ${page}’s text could not be searched again`, error))
 	}
 
 	/** Reads the text lines of the page under a highlighter press (`line-snap.ts`), once per page. */

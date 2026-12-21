@@ -23,6 +23,8 @@ export interface PageImage {
 	/** Its left edge and width in user space, which decide its column on a two-column page. */
 	x?: number
 	width?: number
+	/** Its height, for whoever moves it (`tools/markdown-pieces.ts`); the layout doesn't need it. */
+	height?: number
 }
 
 /** Document-wide measures every page is judged against. */

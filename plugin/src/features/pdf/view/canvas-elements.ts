@@ -18,6 +18,8 @@ import { isPdfKind, type Annotation, type InkAnnotation, type PageGeometry } fro
 	→ KEY: a new element belongs to the page whose slot is nearest where it started; an element keeps its page
 	  through every later change, except a MOVE that puts its centre on another page, which moves it there.
 	  (Recolouring a note written beside page 2 that overhangs page 3 never moves it to page 3.)
+	→ KEY: one deleted and brought back (undo) has the page it had when it went (`gone`). Its own `page` is only the
+	  one it was made on, which it may have left since.
 	→ NOTE: elements on pages the PDF doesn't have (an older numbering, a page since deleted) aren't given to
 	  the editor, and are kept as they are.
 */
@@ -180,8 +182,9 @@ function pinOf(el: DrawingElement, before: Shown | undefined, slots: readonly Pa
  * @param previous - the companion's placed annotations the editor's elements were made from
  * @param shown - what the editor was given (`inkOnCanvas`), updated in place with what it has now
  * @param pageMap - the companion's current numbering, stamped on elements given a page here
+ * @param gone - the elements deleted before, as they were last, updated in place: one that returns keeps its page
  */
-export function storedFrom(elements: readonly DrawingElement[], previous: readonly Annotation[], shown: Map<string, Shown>, arrangement: Arrangement, pageMap: number): Annotation[] {
+export function storedFrom(elements: readonly DrawingElement[], previous: readonly Annotation[], shown: Map<string, Shown>, arrangement: Arrangement, pageMap: number, gone = new Map<string, Shown>()): Annotation[] {
 	const givenBefore = new Set(shown.keys())
 	const ink: InkAnnotation[] = []
 	const now = new Map<string, Shown>()
@@ -192,13 +195,16 @@ export function storedFrom(elements: readonly DrawingElement[], previous: readon
 			now.set(el.id, before)
 			continue
 		}
-		const pin = pinOf(el, before, arrangement.slots, pageMap)
+		const last = gone.get(el.id)
+		// (Of pages numbered otherwise since, its page says nothing.)
+		const pin = pinOf(el, before ?? (last?.stored.map === pageMap ? last : undefined), arrangement.slots, pageMap)
 		if (!pin) continue
 		const i = pin.page - 1
 		const stored = { ...elementToUser(el, arrangement.slots[i].page, arrangement.matrices[i]), page: pin.page, map: pin.map } as InkAnnotation
 		ink.push(stored)
 		now.set(el.id, { canvas: el, stored })
 	}
+	for (const [id, entry] of shown) if (!now.has(id)) gone.set(id, entry)
 	shown.clear()
 	for (const [id, entry] of now) shown.set(id, entry)
 

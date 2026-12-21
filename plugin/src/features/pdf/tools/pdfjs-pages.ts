@@ -43,8 +43,9 @@ export async function openPreview(bytes: Uint8Array, password?: string): Promise
  *
  * @param context - the canvas the page was rendered into
  * @param viewport - PDF.js's viewport the page was rendered with (user space to the canvas)
+ * @param doc - the PDF it's a page of, for the parts of its pages moved onto this one
  */
-export type AnnotationPainter = (context: CanvasRenderingContext2D, page: { path: string; page: number; viewport: PageViewport }) => Promise<void>
+export type AnnotationPainter = (context: CanvasRenderingContext2D, page: { path: string; page: number; viewport: PageViewport; doc: PdfDocument }) => Promise<void>
 
 let painter: AnnotationPainter | null = null
 
@@ -105,7 +106,7 @@ export async function renderPage(doc: PdfDocument, pageNumber: number, options: 
 	const params = { canvasContext: context, viewport, annotationMode: options.annotations ? annotationMode.shown : annotationMode.off }
 	try {
 		await page.render(params as Parameters<PdfPage['render']>[0]).promise
-		if (options.annotations && options.path && painter) await painter(context, { path: options.path, page: pageNumber, viewport })
+		if (options.annotations && options.path && painter) await painter(context, { path: options.path, page: pageNumber, viewport, doc })
 	} catch (error) {
 		// (Its memory is given back now, not when it's collected: a page that can't be drawn may be a huge one.)
 		canvas.width = canvas.height = 0

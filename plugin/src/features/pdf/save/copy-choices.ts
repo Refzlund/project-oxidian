@@ -29,6 +29,7 @@ export const includeChoices: readonly { key: keyof CopyInclude; name: string; de
 	{ key: 'snippets', name: 'Snippets', description: 'Signatures, stamps and other placed snippets.' },
 	{ key: 'fields', name: 'Form values', description: 'What you typed into the PDF’s own form.' },
 	{ key: 'covers', name: 'Cleared areas' },
+	{ key: 'pieces', name: 'Moved parts of pages', description: 'Where you put them. Their originals are painted over; the text underneath stays in the file and can be copied out.' },
 	{ key: 'redactions', name: 'Redactions', description: 'Removed from the copy, which is checked before it is written.' }
 ]
 

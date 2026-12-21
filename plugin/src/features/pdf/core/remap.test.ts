@@ -130,6 +130,20 @@ describe('bringing annotations forward', () => {
 		expect(applyRemaps(a, remaps, 2).annotation).toBe(a)
 	})
 
+	test('a moved part of a page follows both its pages, each from its own numbering; without either it can’t be placed', () => {
+		const piece = (page: number, map: number, from: number, fromMap: number) => ({ id: 'p', type: 'piece', page, map, x: 0, y: 0, w: 10, h: 10, from: { page: from, map: fromMap, rect: [0, 0, 10, 10] }, paper: '#ffffff' }) as unknown as Annotation
+		expect(applyRemaps(piece(2, 0, 4, 0), remaps, 2)).toEqual({ annotation: piece(1, 2, 2, 2), status: 'placed' })
+		// Moved to another page after the first remap: the two are in different numberings.
+		expect(applyRemaps(piece(3, 1, 2, 0), remaps, 2)).toEqual({ annotation: piece(2, 2, 1, 2), status: 'placed' })
+		// Its own page is up to date, only its source isn't.
+		expect(applyRemaps(piece(2, 2, 4, 0), remaps, 2)).toEqual({ annotation: piece(2, 2, 2, 2), status: 'placed' })
+		const sourceGone = piece(2, 0, 3, 0)
+		expect(applyRemaps(sourceGone, remaps, 2)).toEqual({ annotation: sourceGone, status: 'page-deleted' })
+		expect(applyRemaps(piece(3, 0, 2, 0), remaps, 2).status).toBe('page-deleted')
+		const upToDate = piece(1, 2, 2, 2)
+		expect(applyRemaps(upToDate, remaps, 2).annotation).toBe(upToDate)
+	})
+
 	test('crops follow their pages; a deleted page loses its crop', () => {
 		expect(remapCrops({ '1': [0, 0, 1, 1], '3': [0, 0, 2, 2], '4': [0, 0, 3, 3] }, remaps, 0, 1)).toEqual({ '2': [0, 0, 1, 1], '3': [0, 0, 3, 3] })
 		expect(remapCrops(undefined, remaps, 0, 1)).toBeUndefined()

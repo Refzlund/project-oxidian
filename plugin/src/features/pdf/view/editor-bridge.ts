@@ -3,6 +3,7 @@ import type { ParsedDrawing } from '../../drawings/format'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { rectToDisplay } from '../core/coords'
+import { placedPieces } from '../core/pieces'
 import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation } from '../core/types'
 import { hasCovers } from '../render/page-marks'
 import type { PageSlot } from '../core/layout'
@@ -58,6 +59,8 @@ export interface EditorBridgeHost {
 export class EditorBridge {
 	/** What the editor was given for each ink annotation (`canvas-elements.ts`). */
 	#shown = new Map<string, Shown>()
+	/** The ink deleted in the editor since the PDF was opened, as it was last: undo brings it back on the page it had. */
+	#gone = new Map<string, Shown>()
 
 	constructor(private host: EditorBridgeHost) {}
 
@@ -82,6 +85,7 @@ export class EditorBridge {
 	/** The PDF closed: what the editor was given is forgotten. */
 	forget(): void {
 		this.#shown = new Map()
+		this.#gone.clear()
 	}
 
 	/** The companion changed elsewhere (on disk, another pane, a tool): the pages and the editor follow. */
@@ -111,9 +115,10 @@ export class EditorBridge {
 			return
 		}
 		const { store } = opened
+		const pieces = placedPieces(store.companion.annotations)
 		// (What this device kept while the PDF had no note goes into the first one the store makes: `deviceChoices`.)
 		const accepted = store.change((companion) => {
-			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, companion.header.pageMap)
+			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, companion.header.pageMap, this.#gone)
 			return { ...companion, annotations }
 		}, opened)
 		if (!accepted) {
@@ -122,6 +127,9 @@ export class EditorBridge {
 			this.host.refused('waiting')
 			return
 		}
+		// A part of a page moved, or put back: the pages cover its original, or show it again.
+		const now = placedPieces(store.companion.annotations)
+		if (now.length !== pieces.length || now.some((piece, i) => piece !== pieces[i])) this.#showPageMarks(opened, store.companion)
 		// Writing beside a page may have grown its slot: neighbours make room, and the editor's elements move with them.
 		const placed = this.arrange(opened)
 		if (placed) this.#relocate(opened, placed)

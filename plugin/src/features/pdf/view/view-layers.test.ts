@@ -1,15 +1,16 @@
 import { describe, expect, test } from 'bun:test'
 import { tools } from '../../drawings/tools'
-import { clearAreaToolId, redactToolId } from './area-marks'
+import { clearAreaToolId, movePartToolId, redactToolId } from './area-marks'
 import { markTools, selectTextTool } from './host-tools'
 import type { DrawingElement } from '../../drawings/model'
 import type { Annotation } from '../core/types'
 import { hiddenClass, layerOfMark, layerOfTool, readHidden, toggled, viewLayers } from './view-layers'
 
 describe('the tools that draw on each layer', () => {
-	test('marking text draws highlights, Clear area cleared areas, and every editor tool but the pointers ink', () => {
+	test('marking text draws highlights, Clear area and Move part of the page cleared areas and moved parts, and every editor tool but the pointers ink', () => {
 		for (const mark of markTools) expect(layerOfTool(mark.id)).toBe('highlights')
 		expect(layerOfTool(clearAreaToolId)).toBe('covers')
+		expect(layerOfTool(movePartToolId)).toBe('covers')
 		const drawing = tools.filter((tool) => tool.id !== 'select' && tool.id !== 'hand')
 		// (The eraser among them: it changes ink, so it must never work on ink that can't be seen.)
 		expect(drawing.map((tool) => tool.id)).toContain('eraser')
@@ -24,10 +25,12 @@ describe('the tools that draw on each layer', () => {
 })
 
 describe('the layer each mark is on', () => {
-	test('highlights (every style), cleared areas, and every drawing element as ink; the PDF’s other kinds on none', () => {
+	test('highlights (every style), cleared areas with moved parts, and every other drawing element as ink; the PDF’s other kinds on none', () => {
 		const mark = (type: string) => ({ id: type, type }) as unknown as Annotation
 		expect(layerOfMark({ ...mark('highlight'), style: 'squiggly' } as Annotation)).toBe('highlights')
 		expect(layerOfMark(mark('cover'))).toBe('covers')
+		// (A moved part is a drawing element, but it's the page's content: hidden, the page is as it was.)
+		expect(layerOfMark(mark('piece'))).toBe('covers')
 		for (const type of ['stroke', 'rectangle', 'text', 'image', 'arrow']) expect(layerOfMark({ id: type, type } as unknown as DrawingElement)).toBe('ink')
 		// (Redaction marks stay clickable whatever is hidden: no toggle hides them.)
 		for (const type of ['redaction', 'bookmark', 'quote', 'field']) expect(layerOfMark(mark(type))).toBeNull()

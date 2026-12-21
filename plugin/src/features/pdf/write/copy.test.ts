@@ -52,7 +52,7 @@ const deps: CopyDeps = {
 
 /** Every flag off, then the given ones on. */
 const only = (...flags: (keyof CopyInclude)[]): CopyInclude => {
-	const include: CopyInclude = { highlights: false, ink: false, shapes: false, text: false, comments: false, bookmarks: false, snippets: false, fields: false, covers: false, redactions: false }
+	const include: CopyInclude = { highlights: false, ink: false, shapes: false, text: false, comments: false, bookmarks: false, snippets: false, fields: false, covers: false, pieces: false, redactions: false }
 	for (const flag of flags) include[flag] = true
 	return include
 }

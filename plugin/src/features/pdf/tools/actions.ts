@@ -30,11 +30,13 @@ import { joinFollowed, showFollowNotice, type FollowResult } from './links'
 import type { PageMap } from './map'
 import { mainPart } from '../core/companion-parts'
 import * as engine from './engine'
+import { paintMovedParts, storedAnnotations } from './annotation-painter'
 import { extractPdf, maxPictures, savedOnce, type ExtractedPdf, type ReadScan, type SavePicture } from './markdown-extract'
 import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
 import { formatSize } from './options'
 import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
 import { markdownComments } from './markdown-comments'
+import { pictureShown, withMovedParts } from './markdown-pieces'
 import { canvasReencoder } from './reencode'
 import type { InputPdf } from './session.svelte'
 import { besideOf, ensureFolder, freePath, openResult, readCompanion, sha256Hex, writeNewFile } from './vault-io'
@@ -425,6 +427,8 @@ const pictureDpi = 150
  */
 export async function markdownAction(app: App, input: InputPdf, choices: MarkdownChoices, progress: (text: string) => void): Promise<TFile> {
 	const annotations = await markdownAnnotations(app, input.file, choices)
+	// (For the parts of pages moved elsewhere: the note says what the pages show, whatever else was chosen.)
+	const onPages = await storedAnnotations(app, input.file.path)
 	const { folder, base } = besideOf(input.file)
 	const notePath = freePath(app, folder, base, 'md')
 	const lib = await loadPdfLib()
@@ -444,15 +448,19 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 		// Each page is rendered once, however many pictures are cropped from it (they come page by page).
 		let rendered: { page: number; result: ReturnType<typeof renderPage> } | null = null
 		const savePicture: SavePicture = async (page, rect, index) => {
+			if (rect && !pictureShown(page, rect, onPages)) return null
 			if (rendered?.page !== page) rendered = { page, result: renderPage(preview.doc, page, { scale: pictureDpi / 72, turn: 0, annotations: false }) }
 			const { canvas: whole, viewport } = await rendered.result
 			const canvas = rect ? cropCanvas(whole, viewport.convertToViewportRectangle(rect)) : whole
+			// (A page saved whole is its only picture, so painting on it changes no other.)
+			const context = rect ? null : whole.getContext('2d')
+			if (context) await paintMovedParts(context, onPages, { page, viewport, doc: preview.doc })
 			const bytes = await canvasBytes(canvas, rect ? 'image/png' : 'image/jpeg', 0.85)
 			return write(bytes, `${base} p${page}${rect ? ` ${index + 1}` : ''}.${rect ? 'png' : 'jpg'}`)
 		}
 		const extracted = await extractPdf(preview.doc, lib.OPS, choices.pictures ? savePicture : undefined, (page, of) => progress(`Reading page ${page} of ${of}`), scans?.read)
 		const file = app.metadataCache.fileToLinktext(input.file, notePath, false)
-		const text = pdfToMarkdown(extracted.pages, { file, pageLinks: choices.pageLinks, fonts: extracted.fonts, ...(annotations ? { annotations } : {}) })
+		const text = pdfToMarkdown(withMovedParts(extracted.pages, onPages), { file, pageLinks: choices.pageLinks, fonts: extracted.fonts, ...(annotations ? { annotations } : {}) })
 		const note = await app.vault.create(notePath, text)
 		openResult(app, note)
 		new Notice(markdownOutcome(note.name, extracted, scans?.problem()), extracted.recognised.length ? 10_000 : undefined)

@@ -60,7 +60,7 @@ describe('a pin is a PDF kind, never ink', () => {
 
 	test('an embed draws no pin, and a copy writes none as ink', async () => {
 		expect(layerOf(pin('p1', 't', 10, 20))).toBeNull()
-		const options = { include: { highlights: true, ink: true, shapes: true, text: true, comments: true, bookmarks: true, snippets: true, fields: true, covers: true, redactions: true }, mode: 'editable', outside: 'leave', covers: 'paint' } as const
+		const options = { include: { highlights: true, ink: true, shapes: true, text: true, comments: true, bookmarks: true, snippets: true, fields: true, covers: true, pieces: true, redactions: true }, mode: 'editable', outside: 'leave', covers: 'paint' } as const
 		const plan = await planCopy(companionOf(pin('p1', 't', 10, 20), highlight('n1', 'none')), options, { colour: (c: string) => c } as never)
 		expect(plan.items).toEqual([])
 		// (A highlight with no colour, made to hold a comment, isn't drawn in a copy either; a coloured one is.)

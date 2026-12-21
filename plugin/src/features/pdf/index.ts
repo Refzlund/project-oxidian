@@ -10,6 +10,7 @@ import { openAnnotationPage } from './store/companion-store.svelte'
 import { setOnDemandFiles } from './store/on-demand'
 import { registerCompanionNotes } from './store/pair'
 import { clearAreaExtension } from './view/clear-area'
+import { piecesExtension } from './view/pieces'
 import { registerPdfViewExtension } from './view/extensions'
 import { mountPdfEditor, PdfView, pdfViewType } from './view/pdf-view'
 import { registerPageMenuItems } from './view/page-menu-items'
@@ -73,8 +74,10 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	plugin.register(registerPdfViewExtension(saveExtension))
 	// *Clear area* and *Redact* (their tools, holding a cleared area, the pop-up's Redact, the redact-pdf command).
 	plugin.register(registerPdfViewExtension(clearAreaExtension))
+	// *Move part of the page*, its pop-up, and what a moved part answers.
+	plugin.register(registerPdfViewExtension(piecesExtension))
 	registerRedact(plugin)
-	// The display menu's *Show* toggles for highlights, ink, cleared areas and form fields (placing a snippet is ink).
+	// The display menu's *Show* toggles for highlights, ink, cleared areas (and moved parts) and form fields (placing a snippet is ink).
 	registerLayerToggles(plugin, [snippetsTool.id])
 	// The PDF tools: their page, ribbon icon and commands, the view's *PDF tools* button, and how the tools that
 	// work in the view (*Sign*, *Redact*, *Save a copy*, *Print*) run there.

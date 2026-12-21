@@ -120,6 +120,24 @@ describe('the editor’s changes back to the note', () => {
 		expect(there).toMatchObject({ page: 3, map: 4 })
 		expect(there.x).toBeCloseTo(100)
 	})
+
+	test('one made on page 1, moved to page 3, deleted and brought back is on page 3', () => {
+		// (As the editor makes one: stamped with the page it started on, which its copies keep.)
+		const made = { ...inkOnCanvas([stroke('s', 1, 300, 400)], layout).elements[0], page: 1, map: 4 } as DrawingElement
+		const shown = new Map<string, Shown>()
+		const gone = new Map<string, Shown>()
+		const p3 = pageBox(layout, 3)
+		const moved = { ...made, x: p3.x + 100, y: p3.y + 100 }
+		const after = (elements: DrawingElement[]) => storedFrom(elements, [], shown, layout, 4, gone) as InkAnnotation[]
+		after([made])
+		const [there] = after([moved])
+		expect(there.page).toBe(3)
+		expect(after([])).toEqual([])
+		expect(after([moved])).toEqual([there])
+		// Brought back where it was before the move (the steps undone further): page 1 again.
+		after([])
+		expect(after([made])[0].page).toBe(1)
+	})
 })
 
 describe('only some pages shown (an embed edited in place)', () => {

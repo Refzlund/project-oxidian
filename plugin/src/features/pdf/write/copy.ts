@@ -12,17 +12,21 @@
 	  our own annotations rather than the original's content.
 	→ KEY: so nothing written after the check may put a redacted phrase back: a text box, comment or
 	  bookmark whose words hold one is left out with a note, and form values are left out (a redacted copy
-	  has no form fields).
+	  has no form fields). A part of a page moved elsewhere is made from the checked pages, so it holds
+	  only what they do; a mark lying over one is applied to the page it's from as well (`planCopy`).
 	→ KEY: the password choice is the ORIGINAL's and is applied once, at the end: every step in between
 	  works on open bytes.
 */
 
+import { isPiece } from '@oxidian/drawing/model'
+import { markedThroughPiece, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/types'
 import { isPdfKind, isShownHighlight } from '../core/types'
 import { companionToExport, exportAnnotations, type ExportComment, type ExportItem, type ExportOptions } from './annotations'
 import { drawingItems, type DrawingItemDeps } from './drawing-items'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type Passwords } from './encrypt'
 import { readEncryption } from './load'
+import { pieceItems } from './pieces'
 import { pictureEngine, saveRedactedCopy, type RedactEngine, type RedactionArea } from './redact'
 import { squeeze, type RedactionCheck, type RenderArea } from './redact-check'
 import type { RenderPage } from './render'
@@ -53,6 +57,8 @@ export interface CopyInclude {
 	fields: boolean
 	/** Cleared areas, painted over or redacted (`CopyOptions.covers`). */
 	covers: boolean
+	/** Parts of pages moved elsewhere: drawn where they are now, their originals painted over (`pieces.ts`). */
+	pieces: boolean
 	/** Redaction marks: applied, and the copy checked. */
 	redactions: boolean
 }
@@ -122,6 +128,7 @@ export interface CopyPlan {
 /** The include flag a drawing element falls under. */
 function flagOf(el: InkAnnotation): keyof CopyInclude {
 	if (el.snippet !== undefined) return 'snippets'
+	if (isPiece(el)) return 'pieces'
 	if (el.type === 'stroke') return 'ink'
 	if (el.type === 'text') return 'text'
 	return 'shapes'
@@ -131,7 +138,7 @@ function flagOf(el: InkAnnotation): keyof CopyInclude {
 function describeItem(item: ExportItem): string {
 	if (item.kind === 'field') return `The form value of "${item.name}"`
 	if (item.kind === 'bookmark') return `The bookmark "${item.name}"`
-	const names: Record<ExportItem['kind'], string> = { markup: 'highlight', ink: 'pen stroke', shape: 'shape', line: 'line', text: 'text box', comment: 'comment', image: 'picture', cover: 'cleared area', bookmark: 'bookmark', field: 'form value' }
+	const names: Record<ExportItem['kind'], string> = { markup: 'highlight', ink: 'pen stroke', shape: 'shape', line: 'line', text: 'text box', comment: 'comment', image: 'picture', cover: 'cleared area', piece: 'moved part of a page', bookmark: 'bookmark', field: 'form value' }
 	return `Page ${item.page}: a ${names[item.kind]}`
 }
 
@@ -147,10 +154,21 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 	const phrases: string[] = []
 	const own: Parameters<typeof companionToExport>[0] = []
 
+	// (Without the cleared areas in the copy, nothing is cleared in the parts moved either.)
+	const inCopy = (companion.annotations as Annotation[]).filter((a) => a.type !== 'cover' || include.covers)
 	for (const annotation of companion.annotations as Annotation[]) {
 		if (annotation.unplaced) continue
+		// What's marked on a moved part is removed where it's from, whether the part itself is in the copy or not.
+		if (isPiece(annotation) && include.redactions) {
+			const { from } = annotation
+			for (const { rect, mark } of markedThroughPiece(annotation as PieceAnnotation, companion.annotations)) marks.push({ page: from.page, rect, color: mark.color })
+		}
 		if (!isPdfKind(annotation)) {
 			if (!include[flagOf(annotation)]) continue
+			if (isPiece(annotation)) {
+				items.push(...pieceItems(annotation as PieceAnnotation, inCopy))
+				continue
+			}
 			const mapped = await drawingItems(annotation, deps)
 			items.push(...mapped.items)
 			notes.push(...mapped.notes)
@@ -277,6 +295,7 @@ function exportNotes(exported: Awaited<ReturnType<typeof exportAnnotations>>, de
 	const name = (id: string) => described.get(id) ?? `An annotation (${id})`
 	const why = outside === 'leave' ? "it lies outside its page, or its page isn't in the PDF" : "its page isn't in the PDF"
 	const notes = exported.leftOut.map((id) => (described.get(id)?.startsWith('The form value') ? `${name(id)} is left out: the PDF has no such field` : `${name(id)} is left out: ${why}`))
+	notes.push(...exported.unreadable.map((id) => `${name(id)} is left out, and its original shows: the content of the page it's from can't be read`))
 	notes.push(...exported.pictured.map((id) => `${name(id)} is written as a picture: the font lacks some of its letters`))
 	notes.push(...exported.unshowable.map((id) => `${name(id)} has letters no font here can show; they are missing`))
 	const grown = Object.keys(exported.grown).map(Number) as PageNumber[]

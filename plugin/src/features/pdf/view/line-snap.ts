@@ -186,7 +186,7 @@ export class LineBoxes {
 		return Array.isArray(known) ? known : null
 	}
 
-	/** Forgets a page's lines: its words were recognised, and they're read again for the next stroke. */
+	/** Forgets a page's lines: its text changed, and they're read again for the next stroke. */
 	forget(opened: OpenedPdf, page: number): void {
 		this.#pages(opened).delete(page)
 	}

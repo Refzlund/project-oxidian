@@ -165,7 +165,7 @@ describe("an embed's layer menu", () => {
 			['Text and snippets', false],
 			['Comments', false],
 			['Bookmarks', false],
-			['Cleared areas', false]
+			['Cleared areas and moved parts', false]
 		])
 	})
 

@@ -19,7 +19,6 @@ import type { OpenedPdf } from './opened-pdf.svelte'
 import { Recognition, type RecognitionHost } from './recognition.svelte'
 import RecognitionBar from './RecognitionBar.svelte'
 import { TextAsks } from './text-asks'
-import { forgetTextBoxes } from './text-hover'
 
 /*
 	Text recognition as a PDF view has it (`recognition.svelte.ts` holds the rules): its bar over the pages, what
@@ -41,7 +40,7 @@ export interface RecognitionViewHost {
 	/** The editor's elements as it shows them (world units). */
 	elements(): readonly DrawingElement[]
 	fingersOnlyMove(): boolean
-	/** A page has other text: what else the view keeps of its old one is let go. */
+	/** A page has other text: what the view keeps of its old one is let go. */
 	textRead(page: number): void
 }
 
@@ -107,13 +106,7 @@ export class RecognitionView {
 			},
 			picture: async (doc, page) => (await import('../ocr/run')).pagePicture(doc, page),
 			rows: rowsShown,
-			textRead: (page) => {
-				const pdf = host.opened()
-				if (!pdf) return
-				pdf.texts.forget(page)
-				forgetTextBoxes(pdf, page)
-				host.textRead(page)
-			},
+			textRead: (page) => host.textRead(page),
 			say: (message) => new Notice(message)
 		}
 		this.#recognition = new Recognition(recognitionHost, keptText)

@@ -5932,6 +5932,57 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
 }
 
+/* A part of a page moved elsewhere (`drawings/DrawingPiece.svelte`, `view/piece-view.ts`): its canvases fill a sheet
+   put exactly at its box. Nothing here may be clipped or cut to whole points: a part put back where it came from has to
+   lie exactly on its original. */
+.oxidian-drawing-piece-paper,
+.oxidian-drawing-piece-over {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+
+.oxidian-drawing-el foreignObject:has(> .oxidian-drawing-piece-paper, > .oxidian-drawing-piece-over) {
+	overflow: visible;
+}
+
+/* (Placed by `render/exact-box.ts`.) */
+.oxidian-pdf-piece-sheet {
+	position: absolute;
+}
+
+.oxidian-pdf-piece-sheet canvas {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	max-width: none;
+}
+
+/* (Its light paper was made white: over its own paper, where it's drawn whole, that multiplies back to it.) */
+.oxidian-drawing-piece-paper canvas {
+	mix-blend-mode: multiply;
+}
+
+.oxidian-pdf-piece-marks {
+	position: absolute;
+	inset: 0;
+}
+
+/* A part that can't be drawn, or whose pages aren't here: where it is. */
+.oxidian-drawing-piece-paper.is-failed {
+	outline: 1px dashed var(--text-error);
+	outline-offset: -1px;
+}
+
+.oxidian-drawing-piece-missing {
+	fill: none;
+	stroke: var(--text-faint);
+	stroke-dasharray: 4 3;
+}
+
 /* Cleared areas' markers beside the pages (`view/cleared-markers.ts`): a layer over the editor's canvas,
    taking no presses itself; each marker is a small round button in the comment pins' manner. */
 .oxidian-pdf-cleared-markers {
@@ -6402,6 +6453,35 @@ button.oxidian-pdf-cleared-marker.is-active {
 	height: 3px;
 	border-radius: 2px;
 	background: var(--oxidian-pdf-swatch);
+}
+
+/* A choice in a pop-up, said in words (a moved part's *Show the original too*). */
+.oxidian-pdf-popup button.oxidian-pdf-popup-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-4-1);
+	height: auto;
+	min-height: 28px;
+	padding: 0 var(--size-4-2) 0 var(--size-4-1);
+	border-radius: var(--radius-s);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+}
+
+.oxidian-pdf-popup button.oxidian-pdf-popup-toggle:hover {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-popup button.oxidian-pdf-popup-toggle.is-active {
+	color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-popup-toggle-icon {
+	display: inline-flex;
 }
 
 .oxidian-pdf-popup-divider {

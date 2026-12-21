@@ -113,6 +113,7 @@
 		isIcon,
 		isPath,
 		isPdf,
+		isPiece,
 		isPlot,
 		isQuote,
 		isStroke,
@@ -146,6 +147,8 @@
 	import { splitOf, themeOf, type PaperPart } from './paper-split'
 	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
 	import DrawingPdf from './DrawingPdf.svelte'
+	import DrawingPiece from './DrawingPiece.svelte'
+	import { copiedPieces, pastedPieces } from './piece-element'
 	import DrawingScrollbars from './DrawingScrollbars.svelte'
 	import DrawingMinimap from './DrawingMinimap.svelte'
 	import DrawingFind from './DrawingFind.svelte'
@@ -1209,6 +1212,7 @@
 		session.select = hostSelect
 		session.relocate = hostRelocate
 		session.insert = hostInsert
+		session.edit = hostEdit
 		session.recordStep = hostRecordStep
 		session.cancelPress = cancelGesture
 		return () => {
@@ -1218,6 +1222,7 @@
 			if (session.select === hostSelect) session.select = null
 			if (session.relocate === hostRelocate) session.relocate = null
 			if (session.insert === hostInsert) session.insert = null
+			if (session.edit === hostEdit) session.edit = null
 			if (session.recordStep === hostRecordStep) session.recordStep = null
 			if (session.cancelPress === cancelGesture) session.cancelPress = null
 		}
@@ -1231,6 +1236,21 @@
 		const made = added.map((el) => hostCreated(el))
 		commit([...elements, ...made])
 		if (options?.select) selected = new Set(made.map((el) => el.id))
+	}
+
+	/** `DrawingSession.edit`: elements changed or deleted for the host, as one undoable step. */
+	function hostEdit(ids: readonly string[], change: (el: DrawingElement) => DrawingElement | null) {
+		if (!ids.length || readOnly) return
+		if (gesture) cancelGesture()
+		if (editing) finishEditing()
+		const gone = new Set<string>()
+		const changed = update(elements, new Set(ids), (el) => {
+			const next = change(el)
+			if (!next) gone.add(el.id)
+			return next ?? el
+		})
+		commit(gone.size ? remove(changed, gone) : changed)
+		if (gone.size) selected = new Set([...selected].filter((id) => !gone.has(id)))
 	}
 
 	/**
@@ -1248,6 +1268,9 @@
 	})
 	$effect(() => {
 		if (mode === 'edit') session.activeTool = tool
+	})
+	$effect(() => {
+		if (mode === 'edit') session.selectedIds = selected
 	})
 
 	// ── Others in the drawing (`presence.ts`), while the note is bound live ─────────────────────────
@@ -1979,7 +2002,7 @@
 			}
 			case 'text': {
 				const hit = pickAt(world, tolerance)
-				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit) && !isEmbed(hit) && !isPdfPart(hit)))) {
+				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit) && !isEmbed(hit) && !isPdfPart(hit) && !isPiece(hit)))) {
 					startEditing(hit.id, false, e)
 					return
 				}
@@ -2183,10 +2206,10 @@
 				const c = center(g.box)
 				const q = rotate(world, c, -(g.box.angle ?? 0))
 				const at = rotate({ x: q.x - g.grab.x, y: q.y - g.grab.y }, c, g.box.angle ?? 0)
-				// (Pictures and icons keep their shape; Shift lets them stretch.)
+				// (Pictures, icons and moved parts of a page keep their shape; Shift lets them stretch.)
 				const pictures = g.ids.every((id) => {
 					const type = shownById.get(id)?.type
-					return type === 'image' || type === 'icon'
+					return type === 'image' || type === 'icon' || type === 'piece'
 				})
 				const box = resizeBox(g.box, g.handle, at, pictures ? !e.shiftKey : e.shiftKey)
 				const target = snapping(e) && !g.box.angle ? snapRect(box, g.handle) : box
@@ -2562,7 +2585,7 @@
 				startCrop(hit.id)
 				return
 			}
-			if (isIcon(hit)) return
+			if (isIcon(hit) || isPiece(hit)) return
 			if (hit.type === 'frame') {
 				renameFrame(hit.id)
 				return
@@ -3564,6 +3587,9 @@
 		return copiedElements(elements, withIdeas(elements, selected))
 	}
 
+	/** What a copy or a cut puts on the clipboard: `selectionWithIdeas`, moved parts of a page with a link to their source. */
+	const copiedSelection = () => copiedPieces(selectionWithIdeas(), host.pieces)
+
 	function duplicateSelected() {
 		if (!selected.size) return
 		const source = selectionWithIdeas()
@@ -3766,7 +3792,7 @@
 		commit(
 			recolour(update(elements, selected, (el) => {
 				// (Images, charts and plots have no line, fill or text to style; icons only a line colour and width.)
-				if (isImage(el) || isGraph(el) || isEmbed(el)) return el
+				if (isImage(el) || isGraph(el) || isEmbed(el) || isPiece(el)) return el
 				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', { ...change, ...own?.(el) }) }
 				const next: Record<string, unknown> = { ...el, ...change, ...own?.(el) }
 				// (A line's colour is the shapes' selected: a text box's `stroke` is its text's, which has a menu of its own.)
@@ -4153,7 +4179,7 @@
 			e.preventDefault()
 			if (cropping) endCrop()
 			else startCrop(single.id)
-		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single) && !isPdfPart(single)) {
+		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single) && !isPdfPart(single) && !isPiece(single)) {
 			e.preventDefault()
 			if (single.type === 'frame') renameFrame(single.id)
 			else startEditing(single.id)
@@ -4290,6 +4316,10 @@
 			const smaller = embedZooms[step - 1]
 			if (larger) menu.addItem((i) => i.setTitle(`Larger content (${Math.round(larger * 100)}%)`).setIcon('lucide-zoom-in').onClick(() => setEmbedZoom(larger)))
 			if (smaller) menu.addItem((i) => i.setTitle(`Smaller content (${Math.round(smaller * 100)}%)`).setIcon('lucide-zoom-out').onClick(() => setEmbedZoom(smaller)))
+		}
+		if (host.pieces && selectedElements.some(isPiece)) {
+			menu.addSeparator()
+			host.pieces.menu(menu, selectedElements)
 		}
 		if (singleIdea) {
 			const idea = singleIdea
@@ -4750,7 +4780,7 @@
 			root?.ownerDocument.execCommand('copy')
 		} finally {
 			if (!copiedByEvent) {
-				const copied = selectionWithIdeas()
+				const copied = copiedSelection()
 				void navigator.clipboard.writeText(copyText(copied, markdownLinks, commentsOf(copied, cutting)))
 			}
 		}
@@ -4783,7 +4813,7 @@
 	function onCopy(e: ClipboardEvent, cut = false) {
 		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target) || copiesBackgroundText()) return
 		e.preventDefault()
-		const copied = selectionWithIdeas()
+		const copied = copiedSelection()
 		const comments = commentsOf(copied, cut || cutting)
 		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks, comments))
 		e.clipboardData?.setData(drawingClipboardType, toClipboard(copied, comments))
@@ -5382,7 +5412,7 @@
 
 	/** Shapes copied from a drawing, a spreadsheet's chart, or plain text as a text box; `point` (world) is where they go. */
 	function pasteText(text: string, point?: Point, own?: string) {
-		const pasted = pastedFrom(text, own)
+		const pasted = pastedPieces(pastedFrom(text, own), host.pieces)
 		// With one idea selected, pasted ideas branch from it (as in other mind map apps).
 		const into = singleIdea?.id ?? null
 		if (pasted) {
@@ -6554,8 +6584,8 @@
 	const currentStroke = $derived((current.stroke as string | undefined) ?? 'default')
 	const currentFill = $derived((current.fill as string | undefined) ?? 'none')
 
-	/** Only images (or emojis) selected: nothing to style (they have no line, fill or text of their own). */
-	const imagesOnly = $derived(selected.size > 0 && selectedElements.every((el) => isImage(el) || (isIcon(el) && isEmoji(el.icon ?? ''))))
+	/** Only images (or emojis, or moved parts of a page) selected: nothing to style (they have no line, fill or text of their own). */
+	const imagesOnly = $derived(selected.size > 0 && selectedElements.every((el) => isImage(el) || isPiece(el) || (isIcon(el) && isEmoji(el.icon ?? ''))))
 	/** Only embeds selected: the style bar holds their own look (title bar, border, caption, content size). */
 	const embedsOnly = $derived(selected.size > 0 && selectedElements.every(isEmbed))
 	/** The first selected embed, whose look the embed buttons show. */
@@ -6568,7 +6598,7 @@
 	const penMode = $derived(tool === 'pen' || tool === 'highlighter')
 	// (Pen strokes can be filled once drawn; new ones aren't, so the pen tool has no fill.)
 	// (A closed line is a polygon, filled as a shape is.)
-	const showFill = $derived(styleContext && !selectedElements.some((el) => (isStroke(el) && el.highlighter) || (isPath(el) && !el.closed) || el.type === 'text' || isImage(el) || isIcon(el)) && !['pen', 'highlighter', 'line', 'arrow', 'text', 'table'].includes(tool))
+	const showFill = $derived(styleContext && !selectedElements.some((el) => (isStroke(el) && el.highlighter) || (isPath(el) && !el.closed) || el.type === 'text' || isImage(el) || isIcon(el) || isPiece(el)) && !['pen', 'highlighter', 'line', 'arrow', 'text', 'table'].includes(tool))
 	const showText = $derived(styleContext && (tool === 'text' || tool === 'table' || selectedElements.some((el) => el.text !== undefined || holdsText(el))))
 	/** Only text boxes (or the text tool): no line width, line style or line colour, but a text colour. */
 	const textOnly = $derived(selected.size ? selectedElements.every((el) => el.type === 'text' || isImage(el)) : tool === 'text' || tool === 'table')
@@ -6917,8 +6947,8 @@
 	{@const clip = part && !part.whole ? `url(#${uid}-paper-${partId(el.id, part)})` : undefined}
 	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.)
 	     (A part's clip is on the group, but a highlighter's is on its own path: a clipped group would keep its
-	     blend from reaching the page.) -->
-	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1} clip-path={highlighter ? undefined : clip}>
+	     blend from reaching the page. So would an opacity: a moved part of a page has its own, `DrawingPiece`.) -->
+	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? (isPiece(el) ? 1 : (el.opacity ?? 1))} clip-path={highlighter ? undefined : clip}>
 		{#if clip && part}
 			<clipPath id={`${uid}-paper-${partId(el.id, part)}`} clipPathUnits="userSpaceOnUse">
 				<path d={part.clip} clip-rule="evenodd" transform={highlighter ? untransformOf(el) : undefined} />
@@ -6983,6 +7013,9 @@
 		{:else if isPdf(el)}
 			<!-- A region or page of a PDF, drawn from the PDF at the density it's shown at. -->
 			<DrawingPdf element={el} sourcePath={session.path ?? ''} zoom={mode === 'edit' ? camera.zoom : 1} transform={transformOf(el)} />
+		{:else if isPiece(el)}
+			<!-- A part of the host's page, moved: drawn by the host. -->
+			<DrawingPiece element={el} pieces={session.host.pieces} zoom={mode === 'edit' ? camera.zoom : 1} transform={transformOf(el)} />
 		{:else if isQuote(el)}
 			<!-- A quote: its words as a text box shows them, and its source in a muted line under them. -->
 			<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>

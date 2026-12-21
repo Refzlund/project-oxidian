@@ -1,5 +1,6 @@
 import type { DrawingElement } from '@oxidian/drawing/model'
-import { isPath, isStroke } from '@oxidian/drawing/model'
+import type { PieceHolders } from '../../drawings/piece-element'
+import { isPath, isPiece, isStroke, type PieceElement } from '@oxidian/drawing/model'
 import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import { arcPathD, isArc } from '../../drawings/ellipse-arc'
@@ -44,6 +45,11 @@ export interface OverlayOptions {
 	filter: string
 	/** Where an image element's vault file is shown from; null when it isn't in the vault. */
 	imageUrl(src: string): string | null
+	/**
+	 * Draws a moved part of a page into the divs over its place (`embed/pieces.ts`; `group` holds the one that is
+	 * blended). Without it, moved parts are left out (a picture made of the marks alone has none of the PDF).
+	 */
+	piece?(el: PieceElement, holders: PieceHolders & { group: SVGGElement }): void
 	/** Whether a group for the comments system's pins is wanted (then the SVG is made even with no marks). */
 	comments?: boolean
 }
@@ -70,8 +76,30 @@ function wave(x: number, y: number, w: number, amplitude: number): string {
 /** The paper an overlay's highlights are drawn for: as it's given, else the one its class names. */
 const paperIn = (options: Pick<OverlayOptions, 'paperClass' | 'highlightPaper'>): HighlightPaper => options.highlightPaper ?? (/\btheme-dark\b/.test(options.paperClass) ? 'dark' : 'light')
 
+/**
+ * The place of a moved part of a page: two divs filling its box, one over the other, as the editor has them
+ * (`drawings/DrawingPiece.svelte`): placed by transforms, which aren't rounded, and nothing isolating the blended one.
+ */
+function pieceHolders(doc: Document, el: PieceElement, parent: SVGGElement): PieceHolders & { group: SVGGElement } {
+	const holder = (cls: string) => {
+		const group = make(doc, 'g', { transform: turn(el), opacity: el.opacity }, parent)
+		const at = make(doc, 'g', { transform: `translate(${el.x} ${el.y})` }, group)
+		const object = make(doc, 'foreignObject', { x: 0, y: 0, width: Math.max(1, el.w), height: Math.max(1, el.h), overflow: 'visible' }, at)
+		const div = doc.createElement('div')
+		div.className = cls
+		object.appendChild(div)
+		return { group, div }
+	}
+	const paper = holder('oxidian-drawing-piece-paper')
+	return { group: paper.group, paper: paper.div, over: holder('oxidian-drawing-piece-over').div }
+}
+
 /** One drawing element (display space). */
 function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, options: OverlayOptions): void {
+	if (isPiece(el)) {
+		options.piece?.(el, pieceHolders(doc, el, parent))
+		return
+	}
 	// (A highlighter's paint follows the paper, as in the view: its opacity is its fill's, `drawings/paper.ts`.)
 	const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, paperIn(options)) : null
 	const g = make(doc, 'g', { transform: turn(el), opacity: highlighter?.opacity ?? (el.opacity as number | undefined) ?? undefined }, parent)

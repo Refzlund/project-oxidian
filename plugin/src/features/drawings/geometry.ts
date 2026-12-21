@@ -156,8 +156,8 @@ export function hits(el: DrawingElement, p: Point, tolerance = 6): boolean {
 		for (let i = 1; i < points.length; i++) if (distanceToSegment(p, points[i - 1], points[i]) <= reach) return true
 		return false
 	}
-	// (Text, images, icons, charts, plots, embeds and PDF parts are picked anywhere on them, not by an outline they don't draw.)
-	if (el.type === 'text' || el.type === 'image' || el.type === 'icon' || el.type === 'chart' || el.type === 'plot' || el.type === 'embed' || el.type === 'pdf' || el.type === 'quote') return insideShape(el, p) || nearOutline(el, p, tolerance)
+	// (Text, images, icons, charts, plots, embeds, PDF parts and moved parts of a page are picked anywhere on them, not by an outline they don't draw.)
+	if (el.type === 'text' || el.type === 'image' || el.type === 'icon' || el.type === 'chart' || el.type === 'plot' || el.type === 'embed' || el.type === 'pdf' || el.type === 'quote' || el.type === 'piece') return insideShape(el, p) || nearOutline(el, p, tolerance)
 	if (el.type === 'frame') {
 		// A frame is picked by its outline or its name above it, so clicks inside reach what's in it.
 		const q = local(el, p)

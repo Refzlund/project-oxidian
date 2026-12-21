@@ -93,6 +93,39 @@ test('others’ tools in hand are drawn in their colour, the same boxes moved on
 	layer.unmount()
 })
 
+test('a part of a page moved to another: its words are there, gone from its covered original, and it says which pages’ text changed', async () => {
+	const run = (str: string, y: number) => ({ str, dir: 'ltr', transform: [10, 0, 0, 10, 72, y], width: str.length * 5, height: 10, fontName: 'f', hasEOL: true })
+	const pages = [[run('Moved words', 700), run('Others', 600)], [run('Second page', 700)]]
+	const page = (index: number) => ({
+		view: [0, 0, 612, 792],
+		rotate: 0,
+		getTextContent: async () => ({ items: pages[index], styles: {} }),
+		getOperatorList: async () => ({ fnArray: [], argsArray: [] }),
+		commonObjs: { get: () => undefined }
+	})
+	const layer = new PageLayer({ OPS: {} } as never, { numPages: 2, getPage: async (number: number) => page(number - 1) } as never, { mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false, mobile: false })
+	const words = async (number: number) => (await layer.shownText(number)).items.map((item) => (item as { str: string }).str)
+	const own = await layer.textContent(1)
+	// (No part moved: the page's own text, the same object.)
+	expect(await layer.shownText(1)).toBe(own)
+
+	const part = { id: 'p1', type: 'piece' as const, page: 2, map: 0, x: 72, y: 300, w: 200, h: 20, from: { page: 1, map: 0, rect: [70, 695, 270, 715] as [number, number, number, number] }, paper: '#ffffff' }
+	expect(layer.setPieces([part], [part] as never).sort()).toEqual([1, 2])
+	expect(await words(1)).toEqual(['', 'Others'])
+	expect(await words(2)).toEqual(['Second page', 'Moved words'])
+	expect(layer.pagesShowing(1)).toEqual([1, 2])
+	expect((await layer.shownEdges(2)).length).toBe(2)
+	expect(await layer.textContent(1)).toBe(own)
+
+	// Shown again as nothing changed: no page's text did. Its original showing too: the page it's from has it back.
+	expect(layer.setPieces([part], [part] as never)).toEqual([])
+	expect(layer.setPieces([{ ...part, original: true }], [part] as never)).toEqual([1])
+	expect(await words(1)).toEqual(['Moved words', 'Others'])
+	// Deleted (or hidden): the page it was on is as it was too.
+	expect(layer.setPieces([], [])).toEqual([2])
+	expect(await layer.shownText(2)).toBe(await layer.textContent(2))
+})
+
 /** A layer over one page whose own text is `own`, the words recognised on it given by `recognised` as they stand. */
 function layerOfScan(own: string[]) {
 	const state = { recognised: null as RecognisedText | null, asked: 0, drawings: 0 }
@@ -123,6 +156,22 @@ test('a page without text gives the words recognised on it, once told they came,
 	expect(await layer.charEdges(1)).toEqual([[0, 5, 10]])
 	// The PDF itself still has none.
 	expect(await layer.hasOwnText(1)).toBe(false)
+})
+
+test('a part moved from a page without text has its words once they’re recognised, where the part is', async () => {
+	const { layer, state, words } = layerOfScan([])
+	const part = { id: 'p1', type: 'piece' as const, page: 2, map: 0, x: 100, y: 300, w: 20, h: 20, from: { page: 1, map: 0, rect: [-5, -5, 15, 15] as [number, number, number, number] }, paper: '#ffffff' }
+	layer.setPieces([part], [part] as never)
+	expect((await layer.shownText(1)).items).toEqual([])
+	state.recognised = words('ab')
+	layer.textChanged(1)
+	// (Both pages show it: the one it's gone from, and the one it's on.)
+	expect(layer.pagesShowing(1)).toEqual([1, 2])
+	expect((await layer.shownText(1)).items).toMatchObject([{ str: '' }])
+	const there = await layer.shownText(2)
+	expect(there.items.at(-1)).toMatchObject({ str: 'ab', transform: [10, 0, 0, 10, 105, 305] })
+	expect(there.recognised).toBe(true)
+	expect((await layer.shownEdges(2)).at(-1)).toEqual([0, 5, 10])
 })
 
 test('a page with text of its own, however little, is left as it is', async () => {

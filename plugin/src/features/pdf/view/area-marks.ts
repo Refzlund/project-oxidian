@@ -24,6 +24,9 @@ export const clearAreaToolId = 'pdf-clear-area'
 /** *Redact*'s tool id. */
 export const redactToolId = 'pdf-redact'
 
+/** *Move part of the page*'s tool id (`pieces.ts`). */
+export const movePartToolId = 'pdf-move-part'
+
 /** An area on one page: the 1-based page, and the rectangle in its user space. */
 export interface PageArea {
 	page: number

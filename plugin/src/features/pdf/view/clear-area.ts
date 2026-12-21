@@ -1,5 +1,5 @@
 import type { CoverAnnotation } from '../core/types'
-import { clearAreaToolId, coverAt, redactToolId } from './area-marks'
+import { clearAreaToolId, coverAt, movePartToolId, redactToolId } from './area-marks'
 import { addToCompanion, areaTool } from './area-tool'
 import type { PdfViewContext, PdfViewExtension } from './extensions'
 import { selectsText } from './host-tools'
@@ -19,7 +19,7 @@ import { selectsText } from './host-tools'
 */
 
 /** Tools a press with which may be held to see what a cleared area covers (they don't draw where pressed). */
-const holdsToReveal = (tool: string) => ['select', 'hand', clearAreaToolId, redactToolId].includes(tool) || selectsText(tool)
+export const holdsToReveal = (tool: string) => ['select', 'hand', clearAreaToolId, redactToolId, movePartToolId].includes(tool) || selectsText(tool)
 
 /** *Clear area*: covers the dragged rectangle in the paper's colour. */
 function clearAreaTool(ctx: PdfViewContext) {

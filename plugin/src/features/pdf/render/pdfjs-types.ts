@@ -111,6 +111,8 @@ export interface RenderParams {
 	background?: string
 	/** `display` draws annotations' appearances (Acrobat's comments and stamps), as Obsidian's viewer does. */
 	intent?: string
+	/** PDF.js's `AnnotationMode`: none (0), all (1, when left out), or all but form fields (2). */
+	annotationMode?: number
 }
 
 export interface RenderTask {

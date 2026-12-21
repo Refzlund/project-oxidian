@@ -34,6 +34,7 @@ test('find, as the view runs it, lists a text box’s match after the pages’ a
 	const marked: unknown[] = []
 	const revealed: unknown[] = []
 	const opened = {
+		source: { texts: () => null },
 		doc: { numPages: 1 },
 		texts: { text: async () => ({ items: [] }), prepared: async () => [''], placedIfKnown: (_page: number, text: unknown) => text },
 		layer: { setMarks: (marks: unknown) => marked.push(marks), worldPoint: (page: number, x: number, y: number) => ({ x, y }) },
@@ -48,6 +49,61 @@ test('find, as the view runs it, lists a text box’s match after the pages’ a
 	expect(revealed).toEqual([{ x: 72, y: 624 }])
 })
 
+/** Find in a document of pages that say `words`, started from page `from`, and what it shows; `words` may change. */
+function findIn(words: string[], from = 1) {
+	const revealed: unknown[] = []
+	const marked: { page: number; current: boolean }[][] = []
+	const opened = {
+		source: { texts: () => null },
+		doc: { numPages: words.length },
+		texts: { text: async (page: number) => ({ text: words[page - 1], runs: [] }), prepared: async (page: number) => [words[page - 1]], placedIfKnown: (_page: number, text: unknown) => text },
+		layer: { setMarks: (marks: { page: number; current: boolean }[]) => marked.push(marks), worldPoint: () => ({ x: 0, y: 0 }) },
+		arrangement: { slots: words.map(() => ({ page: { x: 0, y: 0, w: 612, h: 792 } })) },
+		store: { companion: { annotations: [] } }
+	}
+	const controls = { query: '', matches: 0, current: -1, searching: false, page: from }
+	const search = new FindSearch({ opened: () => opened, controls, nav: { reveal: (spot: unknown) => revealed.push(spot) } } as unknown as FindHost)
+	/** The page of each match in order, and the current one's place among them. */
+	const shown = () => ({ matches: controls.matches, current: controls.current, page: marked.at(-1)?.find((mark) => mark.current)?.page })
+	return { search, controls, shown, revealed }
+}
+
+test('a part of a page moved while find is open: the pages’ matches follow, the current one stays, and the view doesn’t move', async () => {
+	const words = ['gravity here', 'gravity, gravity', 'nothing']
+	const { search, shown, revealed } = findIn(words, 2)
+	await search.search('gravity')
+	// (From page 2: its two, then page 1's.)
+	search.step(1)
+	expect(shown()).toEqual({ matches: 3, current: 1, page: 2 })
+	const views = revealed.length
+
+	// Page 2's first goes to page 3: the current one is page 2's only one now, and page 3's comes after it.
+	words[1] = '        gravity'
+	words[2] = 'nothing gravity'
+	await search.textChanged(2)
+	await search.textChanged(3)
+	expect(shown()).toEqual({ matches: 3, current: 0, page: 2 })
+	expect(revealed).toHaveLength(views)
+	search.step(1)
+	expect(shown()).toMatchObject({ current: 1, page: 3 })
+	search.step(1)
+	expect(shown()).toMatchObject({ current: 2, page: 1 })
+})
+
+test('the only match moved to another page is found there; with no search, or none left, there is nothing', async () => {
+	const words = ['gravity', 'nothing']
+	const { search, controls, shown } = findIn(words)
+	await search.textChanged(1)
+	expect(controls.matches).toBe(0)
+	await search.search('gravity')
+	words[0] = ''
+	await search.textChanged(1)
+	expect(shown()).toEqual({ matches: 0, current: -1, page: undefined })
+	words[1] = 'nothing gravity'
+	await search.textChanged(2)
+	expect(shown()).toEqual({ matches: 1, current: 0, page: 2 })
+})
+
 /** Find over a PDF whose pages hold `pages`' words (changed as a test goes), in the view at `inView`. */
 function overPages(pages: string[], inView = 1) {
 	const page = (str: string) => ({ items: str ? [{ str, dir: 'ltr', transform: [12, 0, 0, 12, 72, 700], width: str.length * 6, height: 12, fontName: 'f', hasEOL: false }] : [], styles: {} })
@@ -55,6 +111,7 @@ function overPages(pages: string[], inView = 1) {
 	let marks: { page: number; current: boolean }[] = []
 	const asked = { textless: [] as (readonly number[])[], revealed: 0 }
 	const opened = {
+		source: { texts: () => null },
 		doc: { numPages: pages.length },
 		texts,
 		layer: { setMarks: (now: typeof marks) => (marks = now), worldPoint: (_page: number, x: number, y: number) => ({ x, y }) },
@@ -108,4 +165,16 @@ test('the first match found by recognising a page is brought into view', async (
 	expect(controls.current).toBe(-1)
 	await recognise(2, 'The weather')
 	expect([controls.current, controls.matches, asked.revealed]).toEqual([0, 1, 1])
+})
+
+test('whether a page has text is asked of the page itself, not of what was moved away from it or onto it', async () => {
+	const own = ['All moved away', '']
+	const shown = ['', 'All moved away']
+	const texts = (words: string[]) => ({ text: async (page: number) => ({ text: words[page - 1], runs: [] }), prepared: async (page: number) => [words[page - 1]], placedIfKnown: (_page: number, text: unknown) => text })
+	const found: (readonly number[])[] = []
+	const opened = { doc: { numPages: 2 }, texts: texts(shown), source: { texts: () => texts(own) }, layer: { setMarks() {}, worldPoint: () => null }, arrangement: { slots: [] }, store: { companion: { annotations: [] } } }
+	const controls = { query: '', matches: 0, current: -1, searching: false, page: 1 }
+	await new FindSearch({ opened: () => opened, controls, nav: { reveal() {} }, foundTextless: (pages: readonly number[]) => found.push(pages) } as unknown as FindHost).search('moved')
+	expect(controls.matches).toBe(1)
+	expect(found).toEqual([[2]])
 })

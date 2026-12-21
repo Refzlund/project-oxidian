@@ -90,6 +90,17 @@ describe('the block', () => {
 		expect(serializeCompanion(c).split('\n').slice(2)).toEqual(c.broken)
 	})
 
+	test('a moved part of a page is read as it was written; one that says too little to draw it is kept verbatim', () => {
+		// (To an older Oxidian the kind is unknown, as `stamp` above: it keeps the line, and the part comes back here.)
+		const line = '{"id":"p1","type":"piece","page":2,"map":0,"x":72,"y":500,"w":200,"h":40,"from":{"page":1,"map":0,"rect":[72,600,272,640]},"paper":"#ffffff"}'
+		const without = '{"id":"p2","type":"piece","page":2,"map":0,"x":72,"y":500,"w":200,"h":40,"paper":"#ffffff"}'
+		const source = `{"version":1,"pageMap":0,"remaps":[]}\n${line}\n${without}`
+		const c = parseCompanion(source)
+		expect(c.annotations.map((a) => a.id)).toEqual(['p1'])
+		expect(c.broken).toEqual([without])
+		expect(serializeCompanion(c)).toBe(source)
+	})
+
 	test('keeps unknown fields on annotations and on the header', () => {
 		const c = parseCompanion('{"version":1,"pageMap":0,"remaps":[],"future":{"a":1}}\n{"id":"b1","type":"bookmark","page":1,"map":0,"y":5,"name":"A","colour":"blue"}')
 		expect(c.header.future).toEqual({ a: 1 })

@@ -43,13 +43,16 @@ describe('paint passes', () => {
 		const stroke = { id: 's', type: 'stroke', x: 0, y: 0, w: 1, h: 1, points: [] } as unknown as DrawingElement
 		const marker = { ...stroke, id: 'm', highlighter: true } as unknown as DrawingElement
 		const box = { id: 'r', type: 'rectangle', x: 0, y: 0, w: 1, h: 1 } as unknown as DrawingElement
+		const part = { id: 'p', type: 'piece', x: 0, y: 0, w: 1, h: 1, from: { page: 1, map: 0, rect: [0, 0, 1, 1] }, paper: '#ffffff' } as unknown as DrawingElement
 		const marks: PageMarks = {
 			highlights: [{ id: 'h', box: { x: 0, y: 0, w: 1, h: 1 }, color: 'yellow', style: 'highlight' }],
 			covers: [{ id: 'c', box: { x: 0, y: 0, w: 1, h: 1 }, paper: '#fff' }],
-			elements: [stroke, marker, box],
+			elements: [stroke, marker, part, box],
 			bookmarks: [{ id: 'b', name: 'B', edge: 'right', at: 3 }]
 		}
 		const passes = paintPasses(marks)
+		// (A moved part is drawn from the PDF, so it's no mark in any pass.)
+		expect(passes.pieces as DrawingElement[]).toEqual([part])
 		expect(passes.under).toEqual({ highlights: [], covers: marks.covers, elements: [], bookmarks: [] })
 		expect(passes.blended).toEqual({ highlights: marks.highlights, covers: [], elements: [marker], bookmarks: [] })
 		expect(passes.over).toEqual({ highlights: [], covers: [], elements: [stroke, box], bookmarks: [] })

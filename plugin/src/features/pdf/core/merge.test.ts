@@ -67,6 +67,21 @@ describe('the phone and the desktop', () => {
 		}
 	})
 
+	test('a moved part of a page: where it was dragged on one device and where its pages went on the other are both kept', () => {
+		const piece = (extra: object = {}) => ({ id: 'p', type: 'piece', page: 5, map: 0, x: 72, y: 500, w: 200, h: 40, from: { page: 3, map: 0, rect: [72, 600, 272, 640] }, paper: '#ffffff', ...extra }) as unknown as Annotation
+		const before = stored({ ...base, annotations: [piece()] })
+		const organised = stored(recordRemap(before, { id: 'r1', pages: makeRemap(5, [{ op: 'delete', at: 2 }]).pages, sha256: 'v2', count: 4 }))
+		const dragged = stored({ ...before, annotations: [piece({ y: 100, original: true })] })
+		for (const [ours, theirs] of [
+			[organised, dragged],
+			[dragged, organised]
+		]) {
+			const { companion, conflicts } = mergeAnnotations(before, ours, theirs)
+			expect(conflicts).toEqual([])
+			expect(companion.annotations).toEqual([piece({ y: 100, original: true, page: 4, map: 1, from: { page: 2, map: 1, rect: [72, 600, 272, 640] } })])
+		}
+	})
+
 	test('page and map merge as one field: a move in the old numbering is not a conflict', () => {
 		// The phone moves h2 from page 3 to page 4 (old numbering) while the desktop renumbers.
 		const phone = stored({ ...base, annotations: [base.annotations[0], highlight('h2', 4, 0)] })

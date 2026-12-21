@@ -44,6 +44,18 @@ test('only this page, only placed ones, covers under highlights; other kinds are
 	expect(hasCovers([highlight(1, [[0, 0, 1, 1]])])).toBe(false)
 })
 
+test('a moved part of a page covers its original, on the page it came from, unless that shows too', () => {
+	const piece = { id: 'p1', type: 'piece', page: 2, map: 0, x: 0, y: 0, w: 100, h: 50, from: { page: 1, map: 0, rect: [100, 100, 200, 150] }, paper: '#fffef0' } as unknown as Annotation
+	const matrix = displayMatrix(letter)
+	expect(pageMarkShapes([highlight(1, [[0, 0, 10, 10]]), piece], 1, matrix)[0]).toEqual({ kind: 'cover', id: 'p1', box: { x: 100, y: 642, w: 100, h: 50 }, paper: '#fffef0' })
+	expect(pageMarkShapes([piece], 2, matrix)).toEqual([])
+	expect(hasCovers([piece])).toBe(true)
+	const both = { ...piece, original: true } as Annotation
+	expect(pageMarkShapes([both], 1, matrix)).toEqual([])
+	expect(hasCovers([both])).toBe(false)
+	expect(pageMarkShapes([{ ...piece, unplaced: 'page-deleted' } as Annotation], 1, matrix)).toEqual([])
+})
+
 test('every line of a multi-line highlight gets its own box, keeping its style', () => {
 	const marks = pageMarkShapes([highlight(1, [[72, 640, 410, 652], [72, 626, 300, 638]], { style: 'underline', unverified: true })], 1, displayMatrix(letter))
 	expect(marks).toHaveLength(2)

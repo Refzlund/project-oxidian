@@ -3,7 +3,7 @@ import { mount, unmount } from 'svelte'
 import { newId } from '@oxidian/drawing/model'
 import type { HostStep } from '../../drawings/edit'
 import { elementAt } from '../../drawings/geometry'
-import type { DrawingElement } from '../../drawings/model'
+import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
 import type { Annotation, Companion, CoverAnnotation, HighlightAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
@@ -765,12 +765,14 @@ export class Highlighter {
 	#markUnder(world: DisplayPoint): HighlightAnnotation | AreaAnnotation | null {
 		const tool = this.host.session.activeTool
 		if (tool !== 'select' && tool !== 'hand' && tool !== clearAreaToolId && tool !== redactToolId && !selectsText(tool)) return null
-		if (tool === 'select' && elementAt(this.host.elements(), world, shapeReach / this.host.session.camera.zoom)) return null
+		const over = tool === 'select' ? elementAt(this.host.elements(), world, shapeReach / this.host.session.camera.zoom) : null
+		// (A moved part of a page is words as the page's are: a highlight on them is clicked through it, an area isn't.)
+		if (over && !isPiece(over)) return null
 		const at = this.host.context.pageAt(world)
 		const opened = this.host.opened()
 		if (!at || !opened) return null
 		const annotations = opened.store.companion.annotations.filter((a) => !this.host.hides(a))
-		return highlightAt(annotations, at.page, at.point) ?? areaAt(annotations, at.page, at.point)
+		return highlightAt(annotations, at.page, at.point) ?? (over ? null : areaAt(annotations, at.page, at.point))
 	}
 
 	/**

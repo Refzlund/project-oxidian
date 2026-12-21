@@ -24,6 +24,7 @@ import type { BookmarkAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnn
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
 import { openForWrite } from './load'
 import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineToWrite } from './objects'
+import { drawPiece, type PieceItem } from './pieces'
 
 /*
 	──────────────────────────────
@@ -99,7 +100,10 @@ export type ExportItem =
 	  })
 	| (Placed & { kind: 'comment'; at: UserPoint; text: string; time: string; author?: string; replies?: { text: string; time: string; author?: string }[]; resolved?: boolean; color?: string })
 	| (Placed & { kind: 'image'; rect: UserRect; bytes: Uint8Array })
-	| (Placed & { kind: 'cover'; rect: UserRect; color: string })
+	/** `of`: the moved part this covers the original of; left out when that part can't be written. */
+	| (Placed & { kind: 'cover'; rect: UserRect; color: string; of?: string })
+	/** A part of a page moved elsewhere (`pieces.ts`). */
+	| PieceItem
 	| { kind: 'bookmark'; id: string; page: PageNumber; y: number; name: string; order?: number }
 	| { kind: 'field'; id: string; name: string; value: string | boolean | string[] }
 
@@ -135,6 +139,8 @@ export interface ExportResult {
 	grown: Record<PageNumber, UserRect>
 	/** Items left out: off their page (with `leave-out`), on a page that isn't there, or a missing field. */
 	leftOut: string[]
+	/** Moved parts left out because the content of the page they're from can't be read: their originals aren't covered. */
+	unreadable: string[]
 	/** Items whose text was drawn as a picture, or couldn't be shown (no `pictureText`). */
 	pictured: string[]
 	unshowable: string[]
@@ -200,9 +206,10 @@ interface Appearance {
 	ops: string
 	bounds: UserRect
 	/** Opacity/blend states and fonts/pictures the operators name, by resource name. */
-	states: Record<string, { opacity: number; multiply: boolean }>
+	states: Record<string, { opacity: number; multiply: boolean; blend?: string }>
 	fonts: Record<string, PDFFont>
-	images: Record<string, PDFImage>
+	/** Pictures, and a moved part's form. */
+	images: Record<string, Pick<PDFImage, 'ref'>>
 }
 
 const num = (n: number) => String(Math.round(n * 1000) / 1000)
@@ -348,6 +355,8 @@ interface DrawContext {
 	font: PDFFont
 	picture: (item: ExportItem & { kind: 'text' }) => Promise<PDFImage | undefined>
 	images: (bytes: Uint8Array) => Promise<PDFImage>
+	/** What draws a moved part; null when its source page isn't there, or can't be read. */
+	piece: (item: PieceItem) => ReturnType<typeof drawPiece>
 	/** Called when text couldn't be shown with the font. */
 	onText: (id: string, how: 'pictured' | 'unshowable') => void
 }
@@ -483,6 +492,15 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		return { ops: `q ${state(false)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Img Do Q`, bounds: item.rect, states, fonts, images }
 	}
 
+	if (item.kind === 'piece') {
+		const drawn = ctx.piece(item)
+		if (!drawn) return undefined
+		states.GS0 = { opacity, multiply: false, blend: drawn.blend }
+		states.GS1 = { opacity, multiply: false }
+		images.Part = { ref: drawn.part }
+		return { ops: drawn.ops, bounds: drawn.bounds, states, fonts, images }
+	}
+
 	if (item.kind === 'cover') {
 		const [l, b, r, t] = item.rect
 		return { ops: `q ${fillColor(item.color)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f Q`, bounds: item.rect, states, fonts, images }
@@ -504,12 +522,12 @@ function resourcesFor(doc: PDFDocument, appearance: Appearance, prefix: string):
 	const names = new Map<string, string>()
 	for (const [name, s] of Object.entries(appearance.states)) {
 		names.set(name, `${prefix}${name}`)
-		ext[`${prefix}${name}`] = dictOf(doc, { Type: 'ExtGState', CA: s.opacity, ca: s.opacity, ...(s.multiply ? { BM: 'Multiply' } : {}) })
+		ext[`${prefix}${name}`] = dictOf(doc, { Type: 'ExtGState', CA: s.opacity, ca: s.opacity, ...(s.multiply ? { BM: 'Multiply' } : s.blend ? { BM: s.blend } : {}) })
 	}
 	for (const [name, font] of Object.entries(appearance.fonts)) (names.set(name, `${prefix}${name}`), (fonts[`${prefix}${name}`] = font.ref))
 	for (const [name, image] of Object.entries(appearance.images)) (names.set(name, `${prefix}${name}`), (xobjects[`${prefix}${name}`] = image.ref))
 	const dict = dictOf(doc, { ExtGState: ext, Font: fonts, XObject: xobjects })
-	const rename = (ops: string) => ops.replace(/\/(GS0|F0|Txt|Img)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
+	const rename = (ops: string) => ops.replace(/\/(GS0|GS1|F0|Txt|Img|Part)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
 	return { dict, rename }
 }
 
@@ -798,7 +816,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 	requirePasswordChoice(encryption, options)
 	const pages = doc.getPages()
 	const font = await loadFont(doc, options.font)
-	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], pictured: [], unshowable: [] }
+	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], unreadable: [], pictured: [], unshowable: [] }
 	const imageCache = new Map<Uint8Array, PDFImage>()
 	const ctx: DrawContext = {
 		font,
@@ -815,6 +833,10 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, width: r - l, height: t - b })
 			return png ? doc.embedPng(png) : undefined
 		},
+		piece: (item) => {
+			const source = pages[item.from.page - 1]
+			return source ? drawPiece(doc, source, item) : null
+		},
 		onText: (id, how) => (how === 'pictured' ? result.pictured : result.unshowable).push(id)
 	}
 
@@ -828,11 +850,12 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		}
 		const appearance = await appearanceOf(item, ctx)
 		if (appearance) drawn.push({ item, appearance })
+		else if (item.kind === 'piece') result.unreadable.push(item.id)
 	}
 
 	// Writing beside pages: grow them, or leave such items out.
 	const needed = new Map<number, UserRect>()
-	const kept = drawn.filter(({ item, appearance }) => {
+	const placed = drawn.filter(({ item, appearance }) => {
 		const page = pages[item.page - 1]
 		const { x, y, width, height } = page.getCropBox()
 		const crop: UserRect = [x, y, x + width, y + height]
@@ -842,10 +865,16 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 			needed.set(item.page, union(needed.get(item.page) ?? crop, appearance.bounds))
 			return true
 		}
+		// (A moved part left out leaves its original as it was, below: it can't be nowhere.)
 		const touches = appearance.bounds[2] > crop[0] && appearance.bounds[0] < crop[2] && appearance.bounds[3] > crop[1] && appearance.bounds[1] < crop[3]
 		if (!touches) result.leftOut.push(item.id)
 		return touches
 	})
+	// Covers go on the page itself, under everything drawn on it: a box written on a cleared area is over it, and a part
+	// moved there too. The original of a part that isn't written stays uncovered.
+	const missing = new Set([...result.leftOut, ...result.unreadable])
+	const covers = placed.filter(({ item }) => item.kind === 'cover' && !(item.of && missing.has(item.of)))
+	const kept = [...covers, ...placed.filter(({ item }) => item.kind !== 'cover')]
 	for (const [number, box] of needed) {
 		const page = pages[number - 1]
 		const margin = 4
@@ -861,7 +890,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 	const prefixes = new Map<PDFPage, () => string>()
 	kept.forEach(({ item, appearance }) => {
 		const page = pages[item.page - 1]
-		const flatten = options.mode === 'flatten' || item.kind === 'image' || item.kind === 'cover'
+		const flatten = options.mode === 'flatten' || item.kind === 'image' || item.kind === 'cover' || item.kind === 'piece'
 		// Flattened items name their resources in the page's own: never a name the page already uses
 		// (an earlier export's would be overwritten, changing how its drawing looks).
 		if (!prefixes.has(page)) prefixes.set(page, freePrefixes(page))

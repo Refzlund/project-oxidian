@@ -221,7 +221,8 @@ export class PageTexts {
 	}
 
 	/**
-	 * A page has other text now (its words were recognised): it's read again the next time it's asked for. Text
+	 * A page has other text now (its words were recognised, or a part of it was moved): it's read again the next time
+	 * it's asked for. Text
 	 * already handed out stays as it was with whoever holds it.
 	 */
 	forget(page: number): void {

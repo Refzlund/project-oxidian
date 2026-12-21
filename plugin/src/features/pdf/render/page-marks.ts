@@ -1,4 +1,6 @@
+import { isPiece } from '@oxidian/drawing/model'
 import { rectToDisplay, toDisplay, type DisplayBox, type Matrix } from '../core/coords'
+import { coversOriginal } from '../core/pieces'
 import { isShownHighlight, type Annotation, type CoverAnnotation, type HighlightAnnotation, type QuoteAnnotation, type RedactionAnnotation, type TextMarkStyle, type UserRect } from '../core/types'
 
 /*
@@ -7,8 +9,8 @@ import { isShownHighlight, type Annotation, type CoverAnnotation, type Highlight
 	──────────────────────────────
 	The companion note's own kinds that the page layer draws (`page-layer.ts`), as boxes in a page's display
 	space: highlights (one box per line of text, and for underlines, strikethroughs and squiggles the line
-	itself), cleared areas, passages quoted in notes (a faint underline, and a *quoted in* badge beside the
-	page), and areas marked for redaction (hatched outlines over the content, which stays readable). The
+	itself), cleared areas (and the covered originals of parts moved elsewhere, `core/pieces.ts`, drawn the same),
+	passages quoted in notes (a faint underline, and a *quoted in* badge beside the page), and areas marked for redaction (hatched outlines over the content, which stays readable). The
 	drawing editor draws ink; bookmarks and form values have no look here.
 
 	→ KEY: a text line's rectangle (`render/page-text.ts` `matchRects`) runs from its font's descent to its
@@ -46,9 +48,13 @@ export interface QuoteMark {
 	line: MarkLine
 }
 
-/** A cleared area: drawn in the paper colour it was made on, which the page's look then recolours. */
+/**
+ * A cleared area, or the covered original of a part moved elsewhere: drawn in the paper colour it was made on,
+ * which the page's look then recolours.
+ */
 export interface CoverMark {
 	kind: 'cover'
+	/** The cleared area's; for a moved part's original, the part's. */
 	id: string
 	box: DisplayBox
 	/** `#rrggbb`. */
@@ -121,7 +127,10 @@ export function pageMarkShapes(annotations: readonly Annotation[], page: number,
 	const highlights: HighlightMark[] = []
 	const lines: HighlightMark[] = []
 	for (const annotation of annotations) {
-		if (annotation.page !== page || annotation.unplaced) continue
+		if (annotation.unplaced) continue
+		// (A moved part covers its original on the page it came from, whichever page it's on now.)
+		if (isPiece(annotation) && annotation.from.page === page && coversOriginal(annotation)) covers.push({ kind: 'cover', id: annotation.id, box: rectToDisplay(matrix, annotation.from.rect), paper: annotation.paper })
+		if (annotation.page !== page) continue
 		if (annotation.type === 'cover') {
 			const cover = annotation as CoverAnnotation
 			covers.push({ kind: 'cover', id: cover.id, box: rectToDisplay(matrix, cover.rect), paper: cover.paper })
@@ -199,5 +208,5 @@ export function quoteBadges(annotations: readonly Annotation[], page: number, ma
 	return placed
 }
 
-/** Whether any placed annotation clears an area (the *Show originals* button and the held U appear then). */
-export const hasCovers = (annotations: readonly Annotation[]): boolean => annotations.some((a) => a.type === 'cover' && !a.unplaced)
+/** Whether any placed annotation covers a part of a page (the *Show originals* button and the held U appear then). */
+export const hasCovers = (annotations: readonly Annotation[]): boolean => annotations.some((a) => !a.unplaced && (a.type === 'cover' || (isPiece(a) && coversOriginal(a))))

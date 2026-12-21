@@ -11,6 +11,7 @@ import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type P
 import type { PageMarks } from './layers'
 import { paperCss, paperOfLook, type EmbedLook } from './look'
 import { drawMarks } from './overlay'
+import { EmbedPiece } from './pieces'
 import { canvasPlan, regionBox, type CanvasPlan } from './plan'
 
 /*
@@ -53,7 +54,7 @@ export const isCancelled = (error: unknown) => (error as { name?: string } | nul
 /** A page's facts read once: where its photos are and whether it's a scan (then the whole page takes the theme). */
 const factsByPage = new WeakMap<PdfPage, Promise<{ pictures: UserRect[]; scanned: boolean }>>()
 
-function factsOf(lib: PdfJsLib, page: PdfPage): Promise<{ pictures: UserRect[]; scanned: boolean }> {
+export function factsOf(lib: PdfJsLib, page: PdfPage): Promise<{ pictures: UserRect[]; scanned: boolean }> {
 	let facts = factsByPage.get(page)
 	if (!facts) {
 		facts = Promise.all([page.getOperatorList(), page.getTextContent()]).then(([ops, text]) => {
@@ -89,6 +90,8 @@ export class PagePicture {
 	/** The canvas whose photos were last looked for: Theme mode coming looks again only for a newer one. */
 	#photosTried: HTMLCanvasElement | null = null
 	#marks: SVGSVGElement | null = null
+	/** The parts of the PDF's pages moved onto this one, over it with the marks (`pieces.ts`). */
+	#pieces: EmbedPiece[] = []
 	#running: RenderTask | null = null
 	/** The density last drawn at (device pixels per point), so a resize that changes nothing renders nothing. */
 	#drawnAt = 0
@@ -185,6 +188,7 @@ export class PagePicture {
 		this.#drawnAt = plan.scale
 		this.el.insertBefore(canvas, this.el.firstChild)
 		if (photos) canvas.after(photos)
+		for (const piece of this.#pieces) piece.draw(plan.scale, box)
 		this.setLook(look)
 	}
 
@@ -257,6 +261,12 @@ export class PagePicture {
 			const covers = this.#marks.querySelector<SVGGElement>('.oxidian-pdf-embed-covers')
 			if (covers) covers.style.filter = this.options.filter(look)
 		}
+		this.#lookOfPieces(look)
+	}
+
+	#lookOfPieces(look: EmbedLook): void {
+		const filter = this.options.filter(look)
+		for (const piece of this.#pieces) piece.look({ paper: paperOfLook(look), filter, pictures: redrawsPictures(look.mode, look.keepPictures) ? 'none' : filter })
 	}
 
 	/** Draws the page's annotations over it (replacing what was there). */
@@ -271,8 +281,14 @@ export class PagePicture {
 			highlightPaper: highlightPaperOf(look.mode, look.theme.dark),
 			filter: this.options.filter(look),
 			imageUrl: (src) => this.options.imageUrl(src),
+			piece: (el, holders) => {
+				const source = marks.pieces?.get(el.id)
+				if (source) this.#pieces.push(new EmbedPiece(el, source, holders, this.doc, (page) => factsOf(this.lib, page)))
+			},
 			comments
 		})
+		if (this.#drawnAt) for (const piece of this.#pieces) piece.draw(this.#drawnAt, this.#box)
+		this.#lookOfPieces(look)
 		if (!this.#marks) return
 		this.el.appendChild(this.#marks)
 		const group = this.#marks.querySelector<SVGGElement>('.oxidian-pdf-embed-comments')
@@ -284,6 +300,7 @@ export class PagePicture {
 	#removeMarks(): void {
 		this.#commentsCleanup?.()
 		this.#commentsCleanup = null
+		for (const piece of this.#pieces.splice(0)) piece.destroy()
 		this.#marks?.remove()
 		this.#marks = null
 	}
@@ -294,6 +311,7 @@ export class PagePicture {
 		this.#renders++
 		release(this.#canvas)
 		release(this.#photos)
+		for (const piece of this.#pieces) piece.clear()
 		this.#canvas = this.#photos = null
 		this.#plan = null
 		this.#drawnAt = 0

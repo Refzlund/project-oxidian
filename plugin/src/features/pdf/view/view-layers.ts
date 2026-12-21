@@ -1,6 +1,7 @@
 import { tools } from '../../drawings/tools'
 import { isPdfKind } from '../core/types'
-import { clearAreaToolId } from './area-marks'
+import { isPiece } from '../../drawings/model'
+import { clearAreaToolId, movePartToolId } from './area-marks'
 import type { HideableMark } from './hidden-marks.svelte'
 import { markTools } from './host-tools'
 
@@ -30,7 +31,7 @@ export type ViewLayer = (typeof viewLayers)[number]
 export const layerNames: Record<ViewLayer, string> = {
 	highlights: 'highlights',
 	ink: 'ink, shapes and text boxes',
-	covers: 'cleared areas',
+	covers: 'cleared areas and moved parts',
 	forms: 'form fields as filled in'
 }
 
@@ -44,19 +45,19 @@ const pointerTools = new Set(['select', 'hand'])
  */
 export function layerOfTool(tool: string, moreInk: readonly string[] = []): ViewLayer | null {
 	if (markTools.some((mark) => mark.id === tool)) return 'highlights'
-	if (tool === clearAreaToolId) return 'covers'
+	if (tool === clearAreaToolId || tool === movePartToolId) return 'covers'
 	if (moreInk.includes(tool) || tools.some((own) => own.id === tool && !pointerTools.has(own.id))) return 'ink'
 	return null
 }
 
 /**
- * The layer a mark is on: a highlight (or underline, strikethrough, squiggle), a cleared area, or the ink of a
- * drawing element; null for the PDF's other kinds (redaction marks, bookmarks, quotes, form values), which no
+ * The layer a mark is on: a highlight (or underline, strikethrough, squiggle), a cleared area or a part of a page
+ * moved elsewhere (hidden, its original shows again), or the ink of a drawing element; null for the PDF's other kinds (redaction marks, bookmarks, quotes, form values), which no
  * toggle hides.
  */
 export function layerOfMark(mark: HideableMark): ViewLayer | null {
 	if (mark.type === 'highlight') return 'highlights'
-	if (mark.type === 'cover') return 'covers'
+	if (mark.type === 'cover' || isPiece(mark)) return 'covers'
 	return isPdfKind(mark) ? null : 'ink'
 }
 
