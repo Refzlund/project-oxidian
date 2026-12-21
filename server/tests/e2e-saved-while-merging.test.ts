@@ -40,6 +40,17 @@ test('a card she changes while his version is fetched for the merge is in it', a
 	}
 });
 
+test('saved each time his version is fetched: it is fetched once, however slow the network', async () => {
+	let n = 0;
+	await bothChanged(() => {
+		const save = () => (n < 20 ? basia.fs.put(BOARD, canvas({ ...CARDS, c: 'hers', e: `hers ${n++}` })) : undefined);
+		net.watch(save);
+		save();
+	});
+	expect(n).toBe(1);
+	for (const d of [arthur, basia]) expect(cardsOf(d, BOARD)).toEqual({ ...CARDS, a: 'his', c: 'hers', e: 'hers 0' });
+});
+
 test('the card he changed, changed by her while his version is fetched: both are kept, and she is told', async () => {
 	await bothChanged(() => basia.fs.put(BOARD, canvas({ ...CARDS, a: 'hers just now', c: 'hers' })));
 	for (const d of [arthur, basia]) {
@@ -55,4 +66,5 @@ test('the file deleted while his version is fetched: his comes back, as the newe
 		expect(cardsOf(d, BOARD)).toEqual({ ...CARDS, a: 'his' });
 		expect(copies(d)).toEqual([]);
 	}
+	expect(basia.events.filter((e) => e.type === 'error')).toEqual([]);
 });
