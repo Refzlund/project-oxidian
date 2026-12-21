@@ -3290,11 +3290,12 @@ describe('two people in one spreadsheet, live', () => {
 				 * @param his - what Arthur types in D1, or his change to it
 				 * @param hers - Basia's change to D1
 				 * @param hisOp - false: Arthur changes no rows, so Basia's row (`winner` 'basia') races nothing
+				 * @param others - cells the note holds besides, by address
 				 * @returns the two people, and each one's notices, offered to copy
 				 */
-				async function lookAndText(winner: 'arthur' | 'basia' | null, clients: [number, number], his: string | ((session: SessionStandIn) => void), hers: (session: SessionStandIn) => void, hisOp = true) {
+				async function lookAndText(winner: 'arthur' | 'basia' | null, clients: [number, number], his: string | ((session: SessionStandIn) => void), hers: (session: SessionStandIn) => void, hisOp = true, others: Record<string, string> = {}) {
 					const { insertLines } = await import('./structure')
-					const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', D1: '=B3*2', A2: 'a', B2: '5', A3: 'b', B3: '7' }), clients)
+					const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', D1: '=B3*2', A2: 'a', B2: '5', A3: 'b', B3: '7', ...others }), clients)
 					const toldBy = noticesBy.length
 					const [arthurId, basiaId] = winner === 'basia' ? [0.9, 0.1] : [0.1, 0.9]
 					if (typeof his === 'string') both.a.session.type('D1', his)
@@ -3350,6 +3351,28 @@ describe('two people in one spreadsheet, live', () => {
 						test(`he makes it bold, she retypes it and makes it bold, ${shape} (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, nobody told`, async () => {
 							const { both, told } = await lookAndText(winner, clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), hisOp)
 							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('**=B3*3**')
+							expect(told).toEqual([])
+						})
+					}
+				}
+
+				/*
+					Review 2's R-2 and R-3: what the other side made says what another cell says, so it was taken for text this
+					device already had, as another record's untouched text is where `to` is misjudged (`shownBefore`). One more
+					cell says it than before, so it was made at the same moment, and is hers: written with his, or holding his
+					look. Before, his retyping ended (told), or his bold, on her text, was said not kept.
+				*/
+				for (const [shape, hisOp] of [['her row alone', false], ['her row winning the race', true]] as const) {
+					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+						test(`he retypes No as Yes, she makes it bold, D2 showing **No**, ${shape} (clients ${clients.join('/')}): **Yes** on both devices, nobody told`, async () => {
+							const { both, told } = await lookAndText('basia', clients, 'Yes', await marking('D1', 'bold'), hisOp, { D1: 'No', D2: '**No**' })
+							for (const side of [both.a, both.b]) expect([cells(side).D1, cells(side).D2]).toEqual(['**Yes**', '**No**'])
+							expect(told).toEqual([])
+						})
+
+						test(`he makes it bold, she retypes it and makes it bold as D2 shows it, ${shape} (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, nobody told`, async () => {
+							const { both, told } = await lookAndText('basia', clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), hisOp, { D2: '**=B3*3**' })
+							for (const side of [both.a, both.b]) expect([cells(side).D1, cells(side).D2]).toEqual(['**=B3*3**', '**=B3*3**'])
 							expect(told).toEqual([])
 						})
 					}

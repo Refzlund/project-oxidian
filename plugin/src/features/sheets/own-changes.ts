@@ -597,7 +597,7 @@ export class OwnChanges {
 	 */
 	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
 		// (What the view showed before this batch: `seen` takes what it shows next only once this returns.)
-		const shown = shownBefore(this.#known)
+		const shown = shownBefore(this.#known, fix.theirs)
 		const moves = fix.moves.map((move) => lookAndTextMerged(move, fix.theirs, shown))
 		const done = placeMoves(next, fix.theirs, moves)
 		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
@@ -1138,8 +1138,11 @@ function inTheirLook(there: CellData, cell: CellData): CellData {
  *   is another record's, holding text this device already showed. Review 2's probe (Arthur inserting a row and
  *   Carl deleting one at the same moment, as Basia made name5's B bold, 300 orders) had her bold go silently onto
  *   another record's text in 167 orders at d273490d (`**v4**` on name4), and in none with this: it reads order for
- *   order as with no look and text written together at all. A retype that happens to say what some cell said before
- *   ends too, said: the safe way to be wrong.
+ *   order as with no look and text written together at all. The cost: what the other side made, retyped or only
+ *   restyled, that says what some cell said before, in no more cells than before (counted in what arrived, the own
+ *   lines left out: one that said it was cleared, retyped or deleted with its row in the same batch), is taken for
+ *   another record's too. Nothing is combined, and the edit here ends, said, its text or its look lost: the safe way
+ *   to be wrong (review 2's R-2).
  * @param move - an own edit's move, through what arrived
  * @param theirs - the text's spreadsheet, without the own lines (`Fix.theirs`)
  * @param shown - whether a cell says what one this device showed before the batch said (`shownBefore`)
@@ -1155,28 +1158,48 @@ function lookAndTextMerged(move: OwnMove, theirs: Spreadsheet, shown: ShownBefor
 }
 
 /**
- * Whether a cell on `sheet` says what one this device showed before the arriving changes said, wherever it was: text
- * this device already had, not text changed elsewhere at the same moment.
+ * Whether a cell on `sheet` says what one this device showed before the arriving changes said, wherever it was, and
+ * no more cells say it now than then: text this device already had, not text changed elsewhere at the same moment.
  */
 type ShownBefore = (sheet: string, cell: CellData) => boolean
 
 /**
- * @description Whether a cell says what one this device showed said (`ShownBefore`): where `to` may be another
- * record's (`lookAndTextMerged`, `endedNotices`). Each sheet's cells are read once, when first asked about.
+ * @description Whether a cell says what one this device showed said, and says it in no more cells now (`ShownBefore`):
+ * where `to` may be another record's (`lookAndTextMerged`, `endedNotices`). Each sheet's cells are counted once, when
+ * first asked about.
+ * → KEY: counted, not only looked for (review 2's R-2, R-3). Another record's cell, its text untouched, says it in as
+ *   many cells as before. Text typed or restyled elsewhere at the same moment that happens to say what another cell
+ *   says is one more: Basia's bold `No`, where D2 showed `**No**`, isn't another record's, and is written with
+ *   Arthur's retyping. Taken as shown, it ended his text (told); and his bold, on her `**=B3*3**` where D2 showed it,
+ *   was said not kept.
  * @param known - what this device showed before the arriving changes (`OwnChanges.#known`); none: nothing was
+ * @param now - what arrived, without the own lines (`Fix.theirs`)
  * @returns the test (`ShownBefore`)
  */
-function shownBefore(known: Spreadsheet | null): ShownBefore {
-	const bySheet = new Map<string, Set<string>>()
+function shownBefore(known: Spreadsheet | null, now: Spreadsheet): ShownBefore {
+	const bySheet = new Map<string, { before: Map<string, number>; now: Map<string, number> }>()
 	return (sheet, cell) => {
 		if (!known) return false
-		let contents = bySheet.get(sheet)
-		if (!contents) {
-			contents = new Set(known.cells.filter((there) => there.sheet === sheet).map(contentLine))
-			bySheet.set(sheet, contents)
+		let counts = bySheet.get(sheet)
+		if (!counts) {
+			counts = { before: contentCounts(known, sheet), now: contentCounts(now, sheet) }
+			bySheet.set(sheet, counts)
 		}
-		return contents.has(contentLine(cell))
+		const line = contentLine(cell)
+		const before = counts.before.get(line) ?? 0
+		return before > 0 && (counts.now.get(line) ?? 0) <= before
 	}
+}
+
+/** @description How many cells on `sheet` say each thing (`contentLine`), wherever each is. */
+function contentCounts(spreadsheet: Spreadsheet, sheet: string): Map<string, number> {
+	const counts = new Map<string, number>()
+	for (const cell of spreadsheet.cells) {
+		if (cell.sheet !== sheet) continue
+		const line = contentLine(cell)
+		counts.set(line, (counts.get(line) ?? 0) + 1)
+	}
+	return counts
 }
 
 /** What of an own edit a cell doesn't have now, by part, each counted only where the edit changed it (`missingOf`). */
@@ -1240,11 +1263,12 @@ function stylingPart(cell: CellData | null | undefined): string {
  * → KEY: the coordinator's `place()` lost-look wording (a): a lost look is said as formatting, in that arm with the
  *   approved L1-L3 sentences ("also"), in each other arm with its own formatting tail. The text sentence of the
  *   changed-elsewhere arm keeps "at the same moment", as the live race's do.
- * → GOTCHA: a cell saying what one this device showed before the batch said is not taken to hold any of the edit: it
- *   may be another record's, `to` misjudged (`lookAndTextMerged`). Taken as hers, a look alone found on another
- *   record's text already in that look was called placed (review 2's D2-2), and nobody told: review 2's probe with
- *   every record but name5 bold already left her bold lost, or her line on another record's row, unsaid in 246 of
- *   300 orders; with this, in 23, the same orders as at 4c0cfe83, and the same way (the module's GOTCHA).
+ * → GOTCHA: a cell saying what one this device showed before the batch said, in no more cells (`shownBefore`), is not
+ *   taken to hold any of the edit: it may be another record's, `to` misjudged (`lookAndTextMerged`). Taken as hers, a
+ *   look alone found on another record's text already in that look was called placed (review 2's D2-2), and nobody
+ *   told: review 2's probe with every record but name5 bold already left her bold lost, or her line on another
+ *   record's row, unsaid in 246 of 300 orders; with this, in 23, the same orders as at 4c0cfe83, and the same way
+ *   (the module's GOTCHA).
  * @param ended - the moves `placeMoves` ended
  * @param shown - what the view shows now (`placeMoves`'s spreadsheet)
  * @param sheetName - a sheet's name, by its id
