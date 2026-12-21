@@ -103,8 +103,14 @@ export async function renderPage(doc: PdfDocument, pageNumber: number, options: 
 	context.fillRect(0, 0, canvas.width, canvas.height)
 	// `annotationMode` isn't in the hand-written params type: PDF.js reads it from the render parameters.
 	const params = { canvasContext: context, viewport, annotationMode: options.annotations ? annotationMode.shown : annotationMode.off }
-	await page.render(params as Parameters<PdfPage['render']>[0]).promise
-	if (options.annotations && options.path && painter) await painter(context, { path: options.path, page: pageNumber, viewport })
+	try {
+		await page.render(params as Parameters<PdfPage['render']>[0]).promise
+		if (options.annotations && options.path && painter) await painter(context, { path: options.path, page: pageNumber, viewport })
+	} catch (error) {
+		// (Its memory is given back now, not when it's collected: a page that can't be drawn may be a huge one.)
+		canvas.width = canvas.height = 0
+		throw error
+	}
 	page.cleanup()
 	return { canvas, viewport }
 }

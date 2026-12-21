@@ -6,8 +6,9 @@ import type { DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
 import type { UserPoint, UserRect } from '../core/types'
 import { assetsNeeded, ocrAvailable, readLanguages, wasmSimd } from '../ocr/assets'
-import { ocrFolder } from '../ocr/download'
+import { missingAssets, ocrFolder } from '../ocr/download'
 import { keptText, type KeptPdf } from '../ocr/kept-text'
+import { placeOf } from '../ocr/kept-text-files'
 import { letterRows, letterScale, type LetterRow } from '../ocr/letters'
 import { pictureOnPage } from '../ocr/placement'
 import { ocrPlace } from '../ocr/place'
@@ -53,16 +54,17 @@ const overlap = (a: DisplayBox, b: DisplayBox) => a.x < b.x + b.w && a.x + a.w >
 /** The languages the *Languages* setting names; none while it can't be read (starting then says why). */
 const languagesNow = () => readLanguages(ocrPlace()?.languages ?? '').value ?? []
 
-/** What a first run would download, in words; null when every file is in the plugin's folder (checked when it starts). */
+/**
+ * What a run would download, in words; null when every file it needs is in this vault's plugin folder, each the pinned
+ * one (hashed: the engine would download any other again).
+ */
 async function toDownload(app: App): Promise<string | null> {
 	const place = ocrPlace()
 	if (!place) return null
-	const { worker, core, languages } = assetsNeeded(languagesNow(), wasmSimd())
-	let bytes = 0
-	for (const asset of [worker, core, ...Object.values(languages)]) if (!(await app.vault.adapter.exists(`${ocrFolder(place.pluginDir)}/${asset.name}`))) bytes += asset.size
-	if (!bytes) return null
+	const missing = await missingAssets(app.vault.adapter, ocrFolder(place.pluginDir), assetsNeeded(languagesNow(), wasmSimd()))
+	if (!missing.length) return null
 	const { formatSize } = await import('../tools/options')
-	return formatSize(bytes)
+	return formatSize(missing.reduce((sum, asset) => sum + asset.size, 0))
 }
 
 /** The rows of letters a page shows, their boxes in its user space (`letterRows` on a small picture of it). */
@@ -145,7 +147,7 @@ export class RecognitionView {
 			const found = await fingerprint()
 			// (The file changed under the open document: the hash is the new file's, the pages shown the old one's.)
 			if (!found || file.stat.size !== size || file.stat.mtime !== mtime) return null
-			return { sha256: found.sha256, size, languages: languagesNow(), ...(locked ? { sessionOnly: true } : {}) }
+			return { sha256: found.sha256, size, languages: languagesNow(), place: placeOf(this.host.app, file.path), ...(locked ? { sessionOnly: true } : {}) }
 		}
 		return { size, kept, recognised: (page, pdfPage) => this.#recognition.recognised({ size, kept }, page, geometryOf(pdfPage)) }
 	}
@@ -165,9 +167,9 @@ export class RecognitionView {
 		this.#asks.marqueed(box)
 	}
 
-	/** Find went through the PDF and no page had any text. */
-	foundNoText(): void {
-		this.#report(this.#recognition.searched())
+	/** Find went through the PDF, and these pages had no text to search. */
+	foundTextless(pages: readonly number[]): void {
+		this.#report(this.#recognition.searched(pages))
 	}
 
 	/** Whether a marquee's box touches a shape or a cleared area. */

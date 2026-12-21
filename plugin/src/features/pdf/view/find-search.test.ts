@@ -53,7 +53,7 @@ function overPages(pages: string[], inView = 1) {
 	const page = (str: string) => ({ items: str ? [{ str, dir: 'ltr', transform: [12, 0, 0, 12, 72, 700], width: str.length * 6, height: 12, fontName: 'f', hasEOL: false }] : [], styles: {} })
 	const texts = new PageTexts(pages.length, async (n) => pageText(page(pages[n - 1])))
 	let marks: { page: number; current: boolean }[] = []
-	const asked = { noText: 0, revealed: 0 }
+	const asked = { textless: [] as (readonly number[])[], revealed: 0 }
 	const opened = {
 		doc: { numPages: pages.length },
 		texts,
@@ -62,7 +62,7 @@ function overPages(pages: string[], inView = 1) {
 		store: { companion: { annotations: [{ id: 't', type: 'text', page: 1, map: 0, x: 0, y: 0, w: 9, h: 9, text: 'My gravity note' }] } }
 	}
 	const controls = { query: '', matches: 0, current: -1, searching: false, page: inView }
-	const find = new FindSearch({ opened: () => opened, controls, nav: { reveal: () => asked.revealed++ }, foundNoText: () => asked.noText++ } as unknown as FindHost)
+	const find = new FindSearch({ opened: () => opened, controls, nav: { reveal: () => asked.revealed++ }, foundTextless: (found: readonly number[]) => asked.textless.push(found) } as unknown as FindHost)
 	/** A page's words recognised, as the view tells find. */
 	const recognise = async (n: number, words: string) => {
 		pages[n - 1] = words
@@ -72,15 +72,18 @@ function overPages(pages: string[], inView = 1) {
 	return { find, controls, asked, recognise, shown: () => marks.map((mark) => `${mark.page}${mark.current ? '*' : ''}`) }
 }
 
-test('a search of a PDF with no text anywhere says so once it is over; one page with text, or an empty search, doesn’t', async () => {
-	const { find, asked } = overPages(['', '', ''])
+test('a search tells which pages had no text to search once it is over, from the one in view on; an empty search, or one that saw text everywhere, tells nothing', async () => {
+	const { find, asked, recognise } = overPages(['', 'A typed cover: gravity', ''], 2)
 	await find.search('')
-	expect(asked.noText).toBe(0)
+	expect(asked.textless).toEqual([])
 	await find.search('gravity')
-	expect(asked.noText).toBe(1)
-	const some = overPages(['', 'Other words', ''])
-	await some.find.search('gravity')
-	expect(some.asked.noText).toBe(0)
+	expect(asked.textless).toEqual([[3, 1]])
+	await recognise(3, 'read')
+	await find.search('gravity')
+	expect(asked.textless).toEqual([[3, 1], [1]])
+	await recognise(1, 'read')
+	await find.search('gravity')
+	expect(asked.textless).toHaveLength(2)
 })
 
 test('pages recognised while a search is on screen add their matches where it would have found them, the current one kept', async () => {

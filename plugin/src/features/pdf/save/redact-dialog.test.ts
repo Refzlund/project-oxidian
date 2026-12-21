@@ -1,10 +1,22 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { emptyCompanion } from '../core/companion'
 import type { Companion } from '../core/types'
 import type { PageText } from '../render/page-text'
 import type * as Dialog from './redact-dialog.svelte'
 import type { SaveContext, SaveStore } from './save-context'
+
+/** The notices shown: their words, and how long they stay (0: until they're clicked away). */
+const notices: [string, number | undefined][] = []
+mock.module('obsidian', () => ({
+	...obsidianStandIns,
+	Notice: class {
+		constructor(text: string, stay?: number) {
+			notices.push([text, stay])
+		}
+	}
+}))
 
 let runes: CompiledRunes
 let dialog: typeof Dialog
@@ -85,5 +97,40 @@ describe('Redact every match: one undo step in the pane', () => {
 		expect(store.companion.annotations.map((a) => a.type)).toEqual(['redaction'])
 		expect(history.undo('ink')).toBe('ink')
 		expect(store.companion.annotations).toEqual([])
+	})
+})
+
+describe('Redact every match says what it can’t have seen', () => {
+	const read = (text: string, recognised = false): PageText => ({ text, runs: [], ...(recognised ? { recognised: true } : {}) })
+	/** The dialog over these pages. */
+	function over(pages: PageText[]) {
+		const { model, store } = pane()
+		model.pages = pages
+		return { model, store }
+	}
+
+	test('nothing on a PDF whose every page has text of its own', () => {
+		expect(over([page, page]).model.unsure).toBeNull()
+	})
+
+	test('pages without text, which the search never saw, beside those whose words were recognised', () => {
+		const half = over([read('Jane Doe', true), read('Jane Doe', true), read(''), read('  '), read(''), page]).model.unsure!
+		expect(half).toContain('Pages 3–5 have no text, so they weren’t searched')
+		expect(half).toContain('The text on pages 1–2 was recognised from a picture, so words may be misread or missing.')
+		expect(half).toContain('Check those pages yourself.')
+		expect(over([page, read('')]).model.unsure).toBe('Page 2 has no text, so it wasn’t searched: anything you see there isn’t marked. Check that page yourself.')
+	})
+
+	test('the notice after marking says it too, and stays; without anything to say it is as before', () => {
+		notices.length = 0
+		const sure = pane().model
+		sure.mark()
+		const { model } = pane()
+		model.pages = [page, read(''), read('Secret', true)]
+		model.mark()
+		expect(notices).toEqual([
+			['Marked 1 match for redaction. Save a redacted copy to apply them.', undefined],
+			['Marked 1 match for redaction. Page 2 has no text, so it wasn’t searched: anything you see there isn’t marked. The text on page 3 was recognised from a picture, so words may be misread or missing. Check those pages yourself. Save a redacted copy to apply them.', 0]
+		])
 	})
 })

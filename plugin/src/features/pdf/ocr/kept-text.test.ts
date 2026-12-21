@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test'
-import { entriesToDrop, KeptText, readPage, samePdf, writePage, type KeptEntry, type KeptPdf, type KeptTextStorage, type ReadPage } from './kept-text'
+import { entriesToDrop, KeptText, placeIn, readPage, samePdf, writePage, type KeptEntry, type KeptPdf, type KeptTextStorage, type ReadPage } from './kept-text'
 
 /** The storage in memory, counting what's asked of it. */
 class Memory implements KeptTextStorage {
@@ -163,4 +163,69 @@ test('views hear of each page kept, whichever view read it, until they stop', as
 	stop()
 	await kept.keep(pdf('a'), 5, read('Hello'))
 	expect(heard).toEqual([['a', 4]])
+})
+
+describe('it goes with its PDF', () => {
+	const at = (path: string, vault = 'v') => placeIn(vault, path)
+
+	test('dropped when the file it was read from is gone, in whichever languages; another PDF’s stays', async () => {
+		const { kept, storage } = setup()
+		await kept.keep(pdf('a', { place: at('Scans/A.pdf') }), 1, read('Hello'))
+		await kept.keep(pdf('a', { place: at('Scans/A.pdf'), languages: ['eng'] }), 1, read('Hello'))
+		await kept.keep(pdf('b', { place: at('B.pdf') }), 1, read('Hello'))
+		expect([await kept.holds(at('Scans/A.pdf')), await kept.holds(at('Scans')), await kept.holds(at('Scan'))]).toEqual([true, true, false])
+		await kept.left(at('Scans/A.pdf'))
+		expect([...storage.pages.keys()].map((key) => key[0])).toEqual(['b'])
+	})
+
+	test('kept while another file has the same bytes, here or in another vault, and gone with the last', async () => {
+		const { kept, open, storage } = setup()
+		await kept.keep(pdf('a', { place: at('A.pdf') }), 1, read('Hello'))
+		// The copy was never read itself: its text was there when it was opened.
+		await open().read(pdf('a', { place: at('A.pdf', 'other') }), 1)
+		await Bun.sleep(1)
+		await kept.left(at('A.pdf'))
+		expect(storage.pages.size).toBe(1)
+		await kept.left(at('A.pdf', 'other'))
+		expect(storage.pages.size).toBe(0)
+	})
+
+	test('dropped when the file holds other bytes, not when it was written again as it was', async () => {
+		const { kept, storage } = setup()
+		await kept.keep(pdf('a', { place: at('A.pdf') }), 1, read('Hello'))
+		await kept.left(at('A.pdf'), 'a')
+		expect(storage.pages.size).toBe(1)
+		await kept.left(at('A.pdf'), 'redacted')
+		expect(storage.pages.size).toBe(0)
+	})
+
+	test('it follows the file, or the folder it is in, when it’s renamed', async () => {
+		const { kept, storage } = setup()
+		await kept.keep(pdf('a', { place: at('Scans/A.pdf') }), 1, read('Hello'))
+		await kept.moved(at('Scans'), at('Old/Scans'))
+		await kept.left(at('Scans/A.pdf'))
+		expect(storage.pages.size).toBe(1)
+		await kept.left(at('Old'))
+		expect(storage.pages.size).toBe(0)
+	})
+
+	test('text kept for the session goes with its file too', async () => {
+		const { kept } = setup()
+		const locked = pdf('a', { sessionOnly: true, place: at('Locked.pdf') })
+		await kept.keep(locked, 1, read('Secret'))
+		await kept.left(at('Locked.pdf'))
+		expect(await kept.read(locked, 1)).toBeNull()
+	})
+})
+
+test('how much is kept is told, and Clear drops all of it, the session’s included', async () => {
+	const { kept, storage } = setup()
+	expect(await kept.total()).toEqual({ pdfs: 0, size: 0 })
+	const size = writePage(read('Hello')).length
+	await kept.keep(pdf('a'), 1, read('Hello'))
+	await kept.keep(pdf('b', { sessionOnly: true }), 1, read('Hello'))
+	expect(await kept.total()).toEqual({ pdfs: 2, size: size * 2 })
+	await kept.clear()
+	expect([await kept.total(), storage.pages.size]).toEqual([{ pdfs: 0, size: 0 }, 0])
+	expect([await kept.read(pdf('a'), 1), await kept.read(pdf('b', { sessionOnly: true }), 1)]).toEqual([null, null])
 })

@@ -1,5 +1,6 @@
 import { Notice } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
+import { pagesInWords } from '../core/link'
 import type { Companion } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { marksFor, previewLine, searchPages, type RedactSearch, type RedactSearchResult } from './redact-search'
@@ -85,6 +86,23 @@ export class RedactDialogModel {
 		return this.result.stopped === 'limit' ? `${line} (stopped at ${this.result.matches.length})` : line
 	}
 
+	/**
+	 * What the search can't have seen, in words, however many matches it shows: pages with no text (a scan not read, or
+	 * not read to its end), and pages whose text was recognised, where a word may be misread or missing. Null when
+	 * every page has text of its own.
+	 */
+	get unsure(): string | null {
+		const pages = this.pages ?? []
+		const of = (test: (page: PageText) => boolean) => pages.flatMap((page, i) => (test(page) ? [i + 1] : []))
+		const textless = of((page) => !page.text.trim())
+		const recognised = of((page) => !!page.recognised && !!page.text.trim())
+		const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+		const said: string[] = []
+		if (textless.length) said.push(`${capital(pagesInWords(textless))} ${textless.length === 1 ? 'has no text, so it wasn’t' : 'have no text, so they weren’t'} searched: anything you see there isn’t marked.`)
+		if (recognised.length) said.push(`The text on ${pagesInWords(recognised)} was recognised from a picture, so words may be misread or missing.`)
+		return said.length ? `${said.join(' ')} Check ${textless.length + recognised.length === 1 ? 'that page' : 'those pages'} yourself.` : null
+	}
+
 	/** Why Mark can't run, in words; null when it can. */
 	get blocked(): string | null {
 		if (this.problem) return this.problem
@@ -109,7 +127,10 @@ export class RedactDialogModel {
 			this.problem = 'The annotations can’t be changed right now.'
 			return
 		}
-		new Notice(marks.length ? `Marked ${marks.length} ${marks.length === 1 ? 'match' : 'matches'} for redaction. Save a redacted copy to apply them.` : 'Every match was already marked.')
+		const { unsure } = this
+		const done = marks.length ? `Marked ${marks.length} ${marks.length === 1 ? 'match' : 'matches'} for redaction.` : 'Every match found was already marked.'
+		// (What wasn't searched comes before what to do next, and stays until it's clicked away: missed, a name is published.)
+		new Notice([done, ...(unsure ? [unsure] : []), ...(marks.length ? ['Save a redacted copy to apply them.'] : [])].join(' '), unsure ? 0 : undefined)
 		this.close()
 	}
 

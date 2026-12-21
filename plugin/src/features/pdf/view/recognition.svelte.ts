@@ -2,7 +2,9 @@ import { showsWriting, type LetterRow } from '../ocr/letters'
 import { samePdf, type KeptPdf, type KeptText } from '../ocr/kept-text'
 import type { OcrSession } from '../ocr/run'
 import type { PagePicture } from '../ocr/searchable'
+import type { OcrWord } from '../ocr/words'
 import { recognisedText, type RecognisedText } from '../ocr/text-content'
+import { pagesInWords } from '../core/link'
 import type { PageGeometry, UserRect } from '../core/types'
 import type { PageLayer } from '../render/page-layer'
 import type { PdfDocument } from '../render/pdfjs-types'
@@ -17,7 +19,7 @@ import type { PdfDocument } from '../render/pdfjs-types'
 	(`PageLayer.textContent`), and are kept (`ocr/kept-text.ts`), so the PDF opened again simply has its text.
 
 	When it's offered (`tried`, `searched`): the person tried to select text on a page that has none, or searched a
-	PDF that has none anywhere. Never for opening a file, drawing on it, or a page that has some text; nor for one
+	PDF some of whose pages have none, so weren't searched. Never for opening a file, drawing on it, or a page that has some text; nor for one
 	that shows no writing (`ocr/letters.ts`: a blank page, a photo); nor again in that PDF this session once
 	dismissed.
 
@@ -27,16 +29,18 @@ import type { PdfDocument } from '../render/pdfjs-types'
 	→ KEY: nothing is downloaded or read before the person says yes. The first time, the engine's files are
 	  downloaded by `startOcr` with its own rules (it asks again on a connection paid by the byte).
 	→ KEY: a PDF closed before it was all read is carried on without asking again, the next time text is wanted on a
-	  page still to read. Not on opening it: reading is heavy, and a device it's too much for would never get past
-	  opening the file.
+	  page still to read, but only when the engine's files are all here (`toDownload`): that yes may have been given
+	  in another vault, whose files aren't this one's. Not on opening it: reading is heavy.
+	→ KEY: the mark for that is made once a run has read a page, and taken away as the next one starts. So a device
+	  the reading is too much for is asked again, rather than starting what stopped it by itself each time.
 	→ NOTE: two panes on one PDF hear of each other's pages through the kept text, and a page one has read isn't
 	  read again by the other.
 */
 
 /** What the bar over the pages shows; null when there's none. */
 export type RecognitionBar =
-	/** The offer. `size`: what has to be downloaded first, in words (`8.8 MB`); null when it's all here. */
-	| { kind: 'offer'; why: 'select' | 'find'; size: string | null }
+	/** The offer. `why`: a page with no text, a PDF with none (`find`), or some pages with none. `size`: what has to be downloaded first, in words (`8.8 MB`); null when it's all here. */
+	| { kind: 'offer'; why: 'select' | 'find' | 'find-some'; size: string | null }
 	/** Reading: the stage in words, and pages done of all. */
 	| { kind: 'reading'; stage: string; done: number; pages: number }
 	/** It stopped on a problem, said in words. */
@@ -60,7 +64,7 @@ export interface RecognitionHost {
 	pageInView(): number
 	/** Whether text can be recognised at all (`ocrAvailable`). */
 	available(): boolean
-	/** What a first run would download, in words; null when everything is here. */
+	/** What a run would download into this vault, in words; null when every file it needs is here, as it should be. */
 	toDownload(): Promise<string | null>
 	/** Starts the engine (`startOcr`); null when the person declined its download. */
 	engine(progress: (stage: string) => void): Promise<OcrSession | null>
@@ -80,8 +84,11 @@ const dismissed = new Set<string>()
 /** Forgets the dismissed offers (tests). */
 export const forgetDismissed = () => dismissed.clear()
 
-/** How many pages near the one in view are looked at for writing when find finds no text in a PDF. */
-const pagesLookedAt = 5
+/** How many pages without text, nearest the one in view, are looked at for writing after a search. */
+const pagesLookedAt = 12
+
+/** How often the engine may fail on a page before it's left out (its text is then said not to have been read). */
+const mostFailures = 2
 
 /**
  * @description The page to read next: the one nearest the page in view, the later of two as near.
@@ -118,6 +125,8 @@ export class Recognition {
 	#asked: number | null = null
 	/** Each page's rows of letters, looked at once. */
 	#rows = new Map<number, Promise<LetterRow[]>>()
+	/** How often the engine failed on a page: *Try again* starts with it, and leaves it out if it fails again. */
+	#failures = new Map<number, number>()
 
 	constructor(
 		private host: RecognitionHost,
@@ -139,6 +148,7 @@ export class Recognition {
 		this.#unlisten = null
 		this.#run?.end()
 		this.#rows.clear()
+		this.#failures.clear()
 		this.#asked = null
 		this.bar = null
 	}
@@ -169,17 +179,23 @@ export class Recognition {
 		await this.#offer(pdf, page, 'select')
 	}
 
-	/** The person searched the PDF and no page of it has any text: recognising it is offered when a page near shows writing. */
-	async searched(): Promise<void> {
+	/**
+	 * The person searched the PDF, and these pages had no text to search: recognising it is offered when one of them,
+	 * near the page in view, shows writing.
+	 */
+	async searched(textless: readonly number[]): Promise<void> {
 		const pdf = this.#wanted()
 		if (!pdf) return
-		const left = new Set(Array.from({ length: pdf.doc.numPages }, (_, i) => i + 1))
-		for (let looked = 0; looked < pagesLookedAt; looked++) {
+		const left = new Set(textless)
+		for (let looked = 0; looked < pagesLookedAt; ) {
 			const page = nextPage(left, this.host.pageInView())
 			if (page === null) return
 			left.delete(page)
-			if ((await this.#wasRead(pdf, page)) || !showsWriting(await this.#rowsOf(pdf, page))) continue
-			await this.#offer(pdf, page, 'find')
+			// (Read already, with nothing on it.)
+			if (await this.#wasRead(pdf, page)) continue
+			looked++
+			if (!showsWriting(await this.#rowsOf(pdf, page))) continue
+			await this.#offer(pdf, page, textless.length < pdf.doc.numPages ? 'find-some' : 'find')
 			return
 		}
 	}
@@ -221,14 +237,18 @@ export class Recognition {
 			// (Stopped while it started, perhaps in the middle of a download: it's let go once it's there.)
 			if (!session) void starting.then((late) => late?.stop(), () => {})
 			if (run.over || !session) return
-			await this.#remember(key, true)
+			// (Made again once this run has read a page: see the file's notes.)
+			await this.#remember(key, false)
 
-			const words = await this.#readPages(pdf, key, run, session, stage)
+			const { words, unread } = await this.#readPages(pdf, key, run, session, stage)
 			if (run.over) return
 			await this.#remember(key, false)
-			if (!words) this.host.say('No text was found in this PDF.')
+			if (unread.length) this.host.say(`The text on ${pagesInWords(unread.sort((a, b) => a - b))} couldn’t be read.`)
+			else if (!words) this.host.say('No text was found in this PDF.')
 		} catch (error) {
 			console.error('[Oxidian] PDFs: text recognition stopped', error)
+			const key = await pdf.kept().catch(() => null)
+			if (key && !run.over) await this.#remember(key, false)
 			if (!run.over) this.bar = { kind: 'failed', problem: error instanceof Error ? error.message : String(error) }
 		} finally {
 			run.over = true
@@ -239,43 +259,64 @@ export class Recognition {
 		}
 	}
 
-	/** Reads each page without text, nearest first. @returns 0 when the PDF turned out to have no words at all */
-	async #readPages(pdf: RecognisedPdf, key: KeptPdf, run: Run, session: OcrSession, stage: (text: string) => void): Promise<number> {
+	/**
+	 * Reads each page without text, nearest first.
+	 * @returns `words`: 0 when the pages read have none, nor any page text of its own; `unread`: the pages that
+	 *   couldn't be read (not drawn, or the engine failed on them time and again)
+	 */
+	async #readPages(pdf: RecognisedPdf, key: KeptPdf, run: Run, session: OcrSession, stage: (text: string) => void): Promise<{ words: number; unread: number[] }> {
 		const pages = pdf.doc.numPages
 		const left = new Set(Array.from({ length: pages }, (_, i) => i + 1))
 		let words = 0
+		const unread: number[] = []
+		let marked = false
 		// (The page asked about first, wherever the person has scrolled to since.)
 		let first = this.#asked
 		for (;;) {
 			const page = first ?? nextPage(left, this.host.pageInView())
 			first = null
-			if (page === null || run.over) return words
+			if (page === null || run.over) return { words, unread }
 			left.delete(page)
 			const own = await pdf.layer.hasOwnText(page)
 			const before = own ? null : await this.kept.read(key, page)
 			if (own) words++
 			else if (before) words += before.words.length
+			else if ((this.#failures.get(page) ?? 0) >= mostFailures) unread.push(page)
 			else {
 				stage(`Reading page ${page}`)
-				const picture = await until(run, this.#pictureOf(pdf, page))
-				if (run.over) return words
-				const read = picture && (await until(run, session.recognise(picture.png)))
-				if (run.over) return words
+				const picture = await until(run, this.#pictureOf(pdf, page, run))
+				if (run.over) return { words, unread }
+				const read = picture && (await until(run, this.#recognise(session, picture, page)))
+				if (run.over) return { words, unread }
 				if (picture && read) {
 					await this.kept.keep(key, page, { words: read, picture: { width: picture.width, height: picture.height } })
 					words += read.length
-				}
+					if (!marked && !run.over && left.size) await this.#remember(key, true)
+					marked = true
+				} else unread.push(page)
 			}
 			if (!run.over && this.bar?.kind === 'reading') this.bar = { ...this.bar, done: pages - left.size }
 		}
 	}
 
+	/** A picture's words. A failure ends the run, and is counted against its page: *Try again* starts with that one. */
+	async #recognise(session: OcrSession, picture: PagePicture, page: number): Promise<OcrWord[]> {
+		try {
+			return await session.recognise(picture.png)
+		} catch (error) {
+			this.#failures.set(page, (this.#failures.get(page) ?? 0) + 1)
+			this.#asked = page
+			throw error
+		}
+	}
+
 	/** A page's picture; null (reported) for one that can't be drawn: the others are read without it. */
-	async #pictureOf(pdf: RecognisedPdf, page: number): Promise<PagePicture | null> {
+	async #pictureOf(pdf: RecognisedPdf, page: number, run: Run): Promise<PagePicture | null> {
 		try {
 			return await this.host.picture(pdf.doc, page)
 		} catch (error) {
-			console.error(`[Oxidian] PDFs: page ${page} couldn't be drawn to recognise its text`, error)
+			// (A PDF closed while a page of it is drawn fails so: nobody waits for it.)
+			if (!run.over) console.error(`[Oxidian] PDFs: page ${page} couldn't be drawn to recognise its text`, error)
 			return null
 		}
 	}
@@ -306,15 +347,18 @@ export class Recognition {
 		return !!key && (await this.kept.read(key, page)) !== null
 	}
 
-	/** Makes the offer; a PDF the person already asked for, closed before it was all read, is carried on instead. */
-	async #offer(pdf: RecognisedPdf, page: number, why: 'select' | 'find'): Promise<void> {
+	/**
+	 * Makes the offer; a PDF the person already asked for, closed before it was all read, is carried on instead, when
+	 * nothing has to be downloaded for it (see the file's notes).
+	 */
+	async #offer(pdf: RecognisedPdf, page: number, why: 'select' | 'find' | 'find-some'): Promise<void> {
 		const key = (await this.kept.mayHold(pdf.size)) ? await pdf.kept() : null
 		const unfinished = !!key && (await this.kept.unfinished(key))
-		const size = unfinished ? null : await this.host.toDownload()
+		const size = await this.host.toDownload()
 		// (Something else came of it while that was found out.)
 		if (this.#wanted() !== pdf) return
 		this.#asked = page
-		if (unfinished) await this.start()
+		if (unfinished && size === null) await this.start()
 		else this.bar = { kind: 'offer', why, size }
 	}
 
