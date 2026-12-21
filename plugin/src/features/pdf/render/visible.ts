@@ -132,10 +132,3 @@ export function tilesFor(page: Box, scale: number, range: Box, size = tileSize):
 
 /** The CSS transform putting a page at its slot in the world (a transform, as `page-layer.ts` explains). */
 export const slotTransform = (slot: Pick<Box, 'x' | 'y'>) => `translate(${slot.x}px, ${slot.y}px)`
-
-/**
- * The CSS transform putting a canvas laid out at its own pixels (one CSS pixel each, at its page's corner) on
- * its page: pixel (px, py) of a canvas drawn at `scale` lands at exactly ((tile.x + px) / scale, …) points.
- * @param tile - the tile it holds; null for the whole page
- */
-export const canvasTransform = (tile: Pick<Tile, 'x' | 'y'> | null, scale: number) => `scale(${1 / scale}) translate(${tile?.x ?? 0}px, ${tile?.y ?? 0}px)`

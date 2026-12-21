@@ -6,6 +6,7 @@ import { pageGeometry } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib, PdfPage, RenderTask } from '../render/pdfjs-types'
 import { isScannedPage } from '../core/paper'
 import { pictureRects, sizeOf } from '../render/pictures'
+import { pointViewport } from '../render/point-viewport'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from '../render/picture-outline'
 import type { PageMarks } from './layers'
 import { paperCss, paperOfLook, type EmbedLook } from './look'
@@ -152,7 +153,7 @@ export class PagePicture {
 		canvas.height = plan.height
 		const context = canvas.getContext('2d', { alpha: false })
 		if (!context) throw new Error('No 2D canvas context')
-		const viewport = page.getViewport({ scale: plan.scale })
+		const viewport = pointViewport(page, { scale: plan.scale })
 		const task = page.render({ canvasContext: context, viewport, transform: plan.transform, background: 'white', intent: 'display' })
 		this.#running = task
 		try {
@@ -213,7 +214,7 @@ export class PagePicture {
 		const mask = await this.#mask
 		// (Its canvas was given back meanwhile.)
 		if (!canvas.width) return null
-		const viewport = page.getViewport({ scale: plan.scale })
+		const viewport = pointViewport(page, { scale: plan.scale })
 		const [, , , , dx, dy] = plan.transform
 		const boxes = facts.pictures.map((rect) => {
 			const box = viewportBox(viewport, rect)

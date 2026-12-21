@@ -14,11 +14,13 @@ import type { PageEdges } from './page-text'
 import type { RecognisedText } from '../ocr/text-content'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
+import { canvasBox, placeExactly } from './exact-box'
+import { pointViewport } from './point-viewport'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
 import { fitLayer, fitRun, lettersFor } from './text-fit'
 import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
-import { canvasTransform, currentSlot, pagesIn, renderScale, slotAt, slotTransform, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
+import { currentSlot, pagesIn, renderScale, slotAt, slotTransform, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
 
 /*
 	──────────────────────────────
@@ -31,11 +33,9 @@ import { canvasTransform, currentSlot, pagesIn, renderScale, slotAt, slotTransfo
 
 	→ KEY: world units are PDF points (pdf-core's convention); the camera maps them to the screen as
 	  screen = world · zoom + (x, y). One world div carries that transform, so panning never touches a page.
-	→ KEY: pages and their canvases are placed by CSS transforms, never by left, top or a stretched size. The
-	  browser moves a canvas's or a background's box to whole CSS pixels BEFORE the world's scale: here to whole
-	  points, so a page's drawing sat up to 2 px from the marks over it, by another amount at each zoom
-	  and in each tile. A canvas is also laid out at exactly its own pixels: they are whole, a page's size at a
-	  zoom isn't, and stretching one to the other shifted the page's foot. The marks are vectors, placed exactly.
+	→ KEY: everything on a page is placed by CSS transforms (`slotTransform`, and `placeExactly` in `exact-box.ts`),
+	  never by left, top or a fraction of a point's size: the browser moves such a box to whole points BEFORE the
+	  world's scale, so pages sat up to 2 px off the marks over them, by another amount at each zoom and in each tile.
 	→ NOTE: a picture in the page can still sit up to 0.7 px off: PDF.js puts each on whole pixels of the canvas, at
 	  least one thick (ruled lines made of thin pictures, as "Microsoft Print to PDF" writes them). Drawing twice as
 	  fine and shrinking barely helped them (0.6 to 0.4 px) and put thin vector lines, exact now, 0.25 px off.
@@ -288,7 +288,7 @@ export class PageLayer implements DrawingBackground {
 		if (!area) return '#ffffff'
 
 		const pdfPage = await this.#page(page - 1)
-		const viewport = pdfPage.getViewport({ scale: sampleScale, rotation: this.#rotationOf(pdfPage, page - 1) })
+		const viewport = pointViewport(pdfPage, { scale: sampleScale, rotation: this.#rotationOf(pdfPage, page - 1) })
 		const canvas = doc.createElement('canvas')
 		canvas.width = area.region.w
 		canvas.height = area.region.h
@@ -319,7 +319,7 @@ export class PageLayer implements DrawingBackground {
 		}
 		if (!this.#world) return
 		this.#marquee ??= this.#world.createDiv({ cls: 'oxidian-pdf-marquee' })
-		Object.assign(this.#marquee.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
+		at(this.#marquee, box)
 	}
 
 	/**
@@ -338,7 +338,7 @@ export class PageLayer implements DrawingBackground {
 					el.className = `oxidian-pdf-peer-mark is-${mark.kind}`
 					el.setAttribute('aria-label', `${mark.name} (in hand)`)
 					el.style.setProperty('--oxidian-peer-color', mark.color)
-					Object.assign(el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
+					at(el, box)
 				}
 			}
 		}
@@ -592,10 +592,10 @@ export class PageLayer implements DrawingBackground {
 	async renderThumbnail(page: number, canvas: HTMLCanvasElement, cssWidth: number, ink: readonly DrawingElement[]): Promise<void> {
 		const pdfPage = await this.#page(page - 1)
 		const rotation = this.#rotationOf(pdfPage, page - 1)
-		const base = pdfPage.getViewport({ scale: 1, rotation })
+		const base = pointViewport(pdfPage, { scale: 1, rotation })
 		const ratio = this.options.mobile ? 1 : (canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1)
 		const scale = (cssWidth * ratio) / base.width
-		const viewport = pdfPage.getViewport({ scale, rotation })
+		const viewport = pointViewport(pdfPage, { scale, rotation })
 		const drawn = canvas.ownerDocument.createElement('canvas')
 		drawn.width = Math.ceil(viewport.width)
 		drawn.height = Math.ceil(viewport.height)
@@ -822,7 +822,7 @@ export class PageLayer implements DrawingBackground {
 		const page = await this.#page(job.index)
 		const shown = this.#shown.get(job.index)
 		if (!shown || shown.canvases.has(job.key)) return
-		const viewport = page.getViewport({ scale: job.scale, rotation: this.#rotationOf(page, job.index) })
+		const viewport = pointViewport(page, { scale: job.scale, rotation: this.#rotationOf(page, job.index) })
 		const canvas = (this.#root?.ownerDocument ?? document).createElement('canvas')
 		canvas.width = job.tile ? job.tile.w : Math.ceil(viewport.width)
 		canvas.height = job.tile ? job.tile.h : Math.ceil(viewport.height)
@@ -901,7 +901,7 @@ export class PageLayer implements DrawingBackground {
 			const page = await this.#page(index)
 			for (const drawn of shown.canvases.values()) {
 				if (drawn.pictures || this.#shown.get(index) !== shown) continue
-				const viewport = page.getViewport({ scale: drawn.scale, rotation: this.#rotationOf(page, index) })
+				const viewport = pointViewport(page, { scale: drawn.scale, rotation: this.#rotationOf(page, index) })
 				const pictures = await this.#pictureOverlay(page, { index, scale: drawn.scale, tile: drawn.tile }, viewport, drawn.canvas)
 				// (Gone meanwhile, or drawn again: a drawing replaced since has its own.)
 				if (!pictures) continue
@@ -1041,14 +1041,11 @@ export class PageLayer implements DrawingBackground {
 const hasWords = (content: TextContent) => content.items.some((item) => isTextItem(item) && item.str.trim() !== '')
 
 /** Places a div at a box in its page's display space (points); returns it. */
-function at(el: HTMLDivElement, box: DisplayBox): HTMLDivElement {
-	Object.assign(el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
-	return el
-}
+const at = (el: HTMLDivElement, box: DisplayBox): HTMLDivElement => placeExactly(el, box)
 
 /** Puts a canvas (drawn, so with its size) at its place on its page: the whole page, or its tile. */
 function place(canvas: HTMLCanvasElement, job: Pick<Job, 'tile' | 'scale'>): void {
-	Object.assign(canvas.style, { width: `${canvas.width}px`, height: `${canvas.height}px`, transform: canvasTransform(job.tile, job.scale) })
+	placeExactly(canvas, canvasBox(canvas, job.tile, job.scale))
 }
 
 /** Removes canvases and gives their memory back at once (a detached canvas keeps it until collected). */
