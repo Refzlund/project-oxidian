@@ -111,26 +111,38 @@ export function conflictCopies(ctx: Ctx): number {
 	return n;
 }
 
-/** A free name for a conflict copy of `path`. Throws `ConflictCapError` past a cap. */
-export async function conflictPath(ctx: Ctx, path: string): Promise<string> {
+/**
+ * Whether `path` may have another conflict copy now, asked before work a refusal would waste (a large download).
+ * Throws `ConflictCapError` past a cap, unless the person allowed one more.
+ */
+export function mayConflict(ctx: Ctx, path: string): void {
 	if (ctx.conflicts >= LIMITS.conflictsPerPass) throw new ConflictCapError('pass', path);
+	const over = overCap(ctx, path);
+	if (over && !ctx.conflictAllowed.has(path)) throw new ConflictCapError(over, path);
+}
+
+/** The cap another conflict copy of `path` would go past, or null. */
+function overCap(ctx: Ctx, path: string): 'file' | 'vault' | null {
 	const now = ctx.clock.now();
 	ctx.conflictLog = ctx.conflictLog.filter((c) => now - c.at < DAY_MS);
-	const over =
-		ctx.conflictLog.filter((c) => c.path === path).length >= LIMITS.conflictsPerFileDay
-			? 'file'
-			: conflictCopies(ctx) >= LIMITS.conflictsInVault
-				? 'vault'
-				: null;
-	if (over) {
-		if (!ctx.conflictAllowed.delete(path)) throw new ConflictCapError(over, path);
-	}
+	if (ctx.conflictLog.filter((c) => c.path === path).length >= LIMITS.conflictsPerFileDay) return 'file';
+	return conflictCopies(ctx) >= LIMITS.conflictsInVault ? 'vault' : null;
+}
+
+/**
+ * A free name for a conflict copy of `path`, counted towards the caps. Throws `ConflictCapError` past one.
+ * @param whose - whose version the copy holds, as its name says: this device's, unless given
+ */
+export async function conflictPath(ctx: Ctx, path: string, whose = ctx.label): Promise<string> {
+	mayConflict(ctx, path);
+	if (overCap(ctx, path)) ctx.conflictAllowed.delete(path);
+	const now = ctx.clock.now();
 	ctx.conflicts++;
 	ctx.conflictLog.push({ path, at: now });
 	await ctx.saveConflictLog();
-	let name = conflictName(path, ctx.label, '', now);
+	let name = conflictName(path, whose, '', now);
 	for (let i = 2; (await ctx.fs.stat(name)) || ctx.tree.get(name); i++) {
-		name = conflictName(path, `${ctx.label} ${i}`, '', now);
+		name = conflictName(path, `${whose} ${i}`, '', now);
 	}
 	return name;
 }

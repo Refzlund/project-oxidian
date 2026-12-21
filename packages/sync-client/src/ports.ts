@@ -15,6 +15,16 @@ export interface Entry extends Stat {
 	path: string;
 }
 
+/** Where a file goes once all of it has arrived (see `VaultFs.write`). */
+export interface Landing {
+	path: string;
+	/**
+	 * The file it replaces there, as last looked at: only that one is replaced. Null: it replaces nothing, and any file
+	 * there by then stays.
+	 */
+	over: Stat | null;
+}
+
 export interface VaultFs {
 	/** Every file in the vault, hidden folders included, but nothing inside a git repository or node_modules. */
 	list(): Promise<Entry[]>;
@@ -24,8 +34,15 @@ export interface VaultFs {
 	/** The file in pieces, so large files are never held whole. */
 	read(path: string): AsyncIterable<Uint8Array>;
 	readText(path: string): Promise<string>;
-	/** Writes to a temporary file, then renames it into place; creates parent folders. */
-	write(path: string, pieces: AsyncIterable<Uint8Array>): Promise<void>;
+	/**
+	 * Writes to a temporary file, then puts it in place, over whatever is at `path`; creates parent folders.
+	 * → KEY: pieces that come over the network take as long as the network does, and the file at `path` may be saved
+	 *   meanwhile. `where` is for those: asked once they have all arrived, and again whenever the file it named is no
+	 *   longer as it said just before being replaced. An implementation that didn't ask would write over that save.
+	 * @param where - where the arrived file goes; null drops it
+	 * @returns where it went (`path` without `where`), or null when it was dropped
+	 */
+	write(path: string, pieces: AsyncIterable<Uint8Array>, where?: () => Promise<Landing | null>): Promise<string | null>;
 	writeText(path: string, text: string): Promise<void>;
 	rename(from: string, to: string): Promise<void>;
 	/** `trash`: to the vault's trash (a normal delete); otherwise gone at once (lost access). */
