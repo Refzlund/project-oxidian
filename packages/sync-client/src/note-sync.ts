@@ -1,7 +1,7 @@
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
-import { conflictPath, freePath, textHash, type Ctx } from './context';
+import { conflictPath, freePath, lookAgain, textHash, type Ctx } from './context';
 import { unchanged, type TreeRecord } from './tree';
 
 /**
@@ -129,12 +129,8 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 		} else ctx.notes.adopt(result.fileId, docs[0]);
 		await agree(ctx, path, result.fileId, result.version, text);
 		const now = await ctx.fs.stat(path);
-		if (now && (now.size !== made.read.size || now.mtime !== made.read.mtime)) {
-			// Written into since it was read: the record must not say this disk state is synced (`unchanged`).
-			const rec = ctx.tree.get(path);
-			if (rec) await ctx.tree.set({ ...rec, mtime: -1 });
-			ctx.again(path);
-		}
+		// Written into since it was read: the record must not say this disk state is synced.
+		if (now && (now.size !== made.read.size || now.mtime !== made.read.mtime)) await lookAgain(ctx, path);
 		// An editor that already shows this new note can now bind to it live.
 		ctx.events.emit('note-created', { path });
 		return;

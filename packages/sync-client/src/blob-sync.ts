@@ -1,7 +1,7 @@
 import { checkStructured, merge3 } from '@oxidian/content';
 import { adminOnly, isText } from '@oxidian/paths';
 import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, lookAgain, type Ctx } from './context';
 import { plan, type DiskState, type Step } from './planner';
 import { RACY_MS, unchanged, type TreeRecord } from './tree';
 
@@ -264,15 +264,7 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	if (rec && rec.fileId !== remote.fileId) await ctx.tree.delete(path);
 	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
 	const now = await ctx.fs.stat(path);
-	if (seen.exists ? !now || now.mtime !== seen.mtime || now.size !== seen.size : !!now) {
-		// The record is now behind the server, and the log is read past this change: it must never pass as synced
-		// (`unchanged`, `sameAsSynced`), even if this look is lost (the app closed) and the disk is put back to the
-		// recorded time and bytes (a backup restore). A time no file has makes the next look read it and ask the server.
-		const stale = ctx.tree.get(path);
-		if (stale) await ctx.tree.set({ ...stale, mtime: -1 });
-		ctx.again(path);
-		return;
-	}
+	if (seen.exists ? !now || now.mtime !== seen.mtime || now.size !== seen.size : !!now) return lookAgain(ctx, path);
 	if (ctx.staging?.wants(path)) return ctx.staging.stage(path, remote, seen);
 	await ctx.transfers.download(remote, path);
 	ctx.progress.downloaded.files++;

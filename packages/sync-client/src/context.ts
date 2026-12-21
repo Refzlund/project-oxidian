@@ -135,6 +135,19 @@ export async function conflictPath(ctx: Ctx, path: string): Promise<string> {
 	return name;
 }
 
+/**
+ * @description Has the file at `path` looked at again after this step, by its content: it changed while the step was at it,
+ *   so nothing was written over it.
+ * → KEY: its record may now be behind the server, and the log is read past that change: it must never pass as synced
+ *   (`unchanged`, `sameAsSynced`), even if this look is lost (the app closed) and the disk is put back to the recorded
+ *   time and bytes (a backup restore). A time no file has makes the next look read it and ask the server.
+ */
+export async function lookAgain(ctx: Ctx, path: string): Promise<void> {
+	const rec = ctx.tree.get(path);
+	if (rec) await ctx.tree.set({ ...rec, mtime: -1 });
+	ctx.again(path);
+}
+
 /** Another free name, for a file whose path someone else's hidden file already holds. */
 export async function freePath(ctx: Ctx, path: string): Promise<string> {
 	const dot = path.lastIndexOf('.');
