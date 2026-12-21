@@ -1,3 +1,5 @@
+import { formatDate } from '../../../shared/date-format'
+
 /*
 	──────────────────────────────
 	   A text snippet, worked out
@@ -27,70 +29,6 @@ export interface SnippetTextContext {
 /** The format `{{date}}` and `{{time}}` use without one. */
 export const defaultDateFormat = 'YYYY-MM-DD'
 export const defaultTimeFormat = 'HH:mm'
-
-/** The tokens a format understands, longest first (Moment.js's names, which Obsidian's own dates use). */
-const tokens = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DDDD|DD|D|dddd|ddd|HH|H|hh|h|mm|m|ss|s|A|a/g
-
-/** Two digits. */
-const pad = (n: number) => String(n).padStart(2, '0')
-
-/**
- * A date written in a Moment-style format: `YYYY` `YY` `MMMM` `MMM` `MM` `M` `DD` `D` `dddd` `ddd` `HH` `H` `hh`
- * `h` `mm` `m` `ss` `s` `A` `a`, and `[text]` kept as written.
- * @example formatDate(new Date(2026, 11, 12, 9, 5), 'D MMMM YYYY, HH:mm', 'en') === '12 December 2026, 09:05'
- */
-export function formatDate(date: Date, format: string, locale?: string): string {
-	const name = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, options).format(date)
-	const hours12 = date.getHours() % 12 || 12
-	return format.replace(tokens, (token, literal: string | undefined) => {
-		if (literal !== undefined) return literal
-		switch (token) {
-			case 'YYYY':
-				return String(date.getFullYear())
-			case 'YY':
-				return pad(date.getFullYear() % 100)
-			case 'MMMM':
-				return name({ month: 'long' })
-			case 'MMM':
-				return name({ month: 'short' })
-			case 'MM':
-				return pad(date.getMonth() + 1)
-			case 'M':
-				return String(date.getMonth() + 1)
-			case 'DD':
-				return pad(date.getDate())
-			case 'D':
-				return String(date.getDate())
-			case 'dddd':
-				return name({ weekday: 'long' })
-			case 'ddd':
-				return name({ weekday: 'short' })
-			case 'HH':
-				return pad(date.getHours())
-			case 'H':
-				return String(date.getHours())
-			case 'hh':
-				return pad(hours12)
-			case 'h':
-				return String(hours12)
-			case 'mm':
-				return pad(date.getMinutes())
-			case 'm':
-				return String(date.getMinutes())
-			case 'ss':
-				return pad(date.getSeconds())
-			case 's':
-				return String(date.getSeconds())
-			case 'A':
-				return date.getHours() < 12 ? 'AM' : 'PM'
-			case 'a':
-				return date.getHours() < 12 ? 'am' : 'pm'
-			default:
-				// (`DDDD`, day of the year, isn't supported: kept as written rather than guessed.)
-				return token
-		}
-	})
-}
 
 /** A property's value as text: lists joined with commas, links without their brackets. */
 function propertyText(value: unknown): string | null {

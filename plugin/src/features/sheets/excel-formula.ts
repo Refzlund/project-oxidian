@@ -29,6 +29,7 @@
 	  references that both hold text goes out as `+`.
 */
 
+import { formatDate, formatParts, formatProblem } from '../../shared/date-format'
 import { readDate } from '../math/kinds/date'
 import { writtenFraction, type WrittenFraction } from '../variables/note-syntax/fractions'
 import { dateParts } from './engine/dates'
@@ -251,7 +252,7 @@ class ExcelPrinter {
 		// (So is a bare `pi`, in any case, as `PI()`.)
 		if (node.type === 'name' && node.name.toLowerCase() === 'pi' && !this.options.hasNamedRange?.(node.name)) return { text: 'PI()', level: level.primary }
 		const written = this.text.slice(node.start, node.end)
-		if (this.readsTheSame(node, written)) return { text: written, level: isWrapped(written) ? level.primary : nodeLevel(node) }
+		if (!holdsFormattedClock(node) && this.readsTheSame(node, written)) return { text: written, level: isWrapped(written) ? level.primary : nodeLevel(node) }
 		return this.rebuild(node)
 	}
 
@@ -282,7 +283,7 @@ class ExcelPrinter {
 			case 'number':
 				return numberText(node.value)
 			case 'string':
-				return { text: `"${node.value.replace(/"/g, '""')}"`, level: level.primary }
+				return { text: textLiteral(node.value), level: level.primary }
 			case 'boolean':
 				return { text: node.value ? 'TRUE' : 'FALSE', level: level.primary }
 			case 'error':
@@ -315,6 +316,7 @@ class ExcelPrinter {
 
 	/** A call, by its name; `π` as `PI()` and `e` as `EXP(1)`. Any other call not written as its name has no Excel formula (`c₀`). */
 	private call(node: Extract<Node, { type: 'call' }>): Printed {
+		if (isFormattedClock(node)) return this.formattedClock(node)
 		// A named range called as the constant is written (`pi`, `e`) wins over it (rule 8, `evaluate.ts`), and Excel reads the name.
 		if (node.symbol !== undefined && this.options.hasNamedRange?.(node.symbol)) return { text: node.symbol, level: level.primary }
 		const written = this.text.slice(node.start, node.end).replace(/^[\s(]+/, '')
@@ -325,6 +327,26 @@ class ExcelPrinter {
 		const [arg] = node.args
 		if (node.name === 'EXP' && node.args.length === 1 && arg.type === 'number' && arg.value === 1) return { text: 'EXP(1)', level: level.primary }
 		throw new NoExcelFormula()
+	}
+
+	/**
+	 * `TODAY("DD-MM-YYYY")` in functions Excel has, its parts joined: `TEXT(DAY(TODAY()),"00")&"-"&…`.
+	 * → NOTE: not `TEXT(TODAY(),"dd-mm-yyyy")`: Excel reads those letters in its own language, so a Danish Excel
+	 *   (`dd-mm-åååå`) would show `21-12-yyyy`. Names are listed for the same reason: they stay in the language they had here.
+	 * A format that isn't written there (a cell's, a value worked out) has no Excel formula.
+	 */
+	private formattedClock(node: Extract<Node, { type: 'call' }>): Printed {
+		const [format] = node.args
+		if (format.type !== 'string' || formatProblem(format.value) !== null) throw new NoExcelFormula()
+		if (!format.value.trim()) return { text: `${node.name}()`, level: level.primary }
+		const parts = formatParts(format.value).map((part) => {
+			if ('text' in part) return textLiteral(part.text)
+			const excel = excelDateParts[part.token]
+			if (!excel) throw new NoExcelFormula()
+			return excel()
+		})
+		// (One part alone may be a number, `DAY(TODAY())`: joined with nothing it's the text it is here.)
+		return { text: (parts.length > 1 ? parts : ['""', ...parts]).join('&'), level: level.join }
 	}
 
 	/** An operation between two operands, its operator in Excel's spelling and brackets where Excel would group differently. */
@@ -387,6 +409,48 @@ class ExcelPrinter {
 		const printed = this.print(node)
 		return printed.level >= atLeast ? printed.text : `(${printed.text})`
 	}
+}
+
+/** Whether a node is TODAY or NOW with a format, which Excel's don't take. */
+const isFormattedClock = (node: Node): boolean => node.type === 'call' && (node.name === 'TODAY' || node.name === 'NOW') && node.args.length > 0
+
+/** Whether a tree holds one, so it can't go out as written though Sheets' grammar reads it. */
+const holdsFormattedClock = (node: Node): boolean => isFormattedClock(node) || childNodes(node).some(holdsFormattedClock)
+
+/** Text as a formula writes it: in quotes, a quote in it doubled. */
+const textLiteral = (text: string) => `"${text.replace(/"/g, '""')}"`
+
+/** A name picked by its number: the names of `count` days from `first` (a Sunday, or the months' firsts), in a format's token. */
+const chosenName = (number: string, count: number, day: (i: number) => Date, token: string) =>
+	`CHOOSE(${number},${Array.from({ length: count }, (_, i) => textLiteral(formatDate(day(i), token))).join(',')})`
+const monthName = (token: string) => chosenName('MONTH(TODAY())', 12, (i) => new Date(2026, i, 1), token)
+// (4 January 2026 is a Sunday, WEEKDAY's 1.)
+const weekdayName = (token: string) => chosenName('WEEKDAY(TODAY())', 7, (i) => new Date(2026, 0, 4 + i), token)
+const twoDigits = (number: string) => `TEXT(${number},"00")`
+const hour12 = 'MOD(HOUR(NOW())+11,12)+1'
+
+/** What each token of a date's format (`shared/date-format.ts`) is in Excel's functions, for the moment it's calculated. */
+const excelDateParts: Readonly<Record<string, () => string>> = {
+	YYYY: () => 'YEAR(TODAY())',
+	YY: () => 'RIGHT(YEAR(TODAY()),2)',
+	MMMM: () => monthName('MMMM'),
+	MMM: () => monthName('MMM'),
+	MM: () => twoDigits('MONTH(TODAY())'),
+	M: () => 'MONTH(TODAY())',
+	DD: () => twoDigits('DAY(TODAY())'),
+	D: () => 'DAY(TODAY())',
+	dddd: () => weekdayName('dddd'),
+	ddd: () => weekdayName('ddd'),
+	HH: () => twoDigits('HOUR(NOW())'),
+	H: () => 'HOUR(NOW())',
+	hh: () => twoDigits(hour12),
+	h: () => `(${hour12})`,
+	mm: () => twoDigits('MINUTE(NOW())'),
+	m: () => 'MINUTE(NOW())',
+	ss: () => twoDigits('SECOND(NOW())'),
+	s: () => 'SECOND(NOW())',
+	A: () => 'IF(HOUR(NOW())<12,"AM","PM")',
+	a: () => 'IF(HOUR(NOW())<12,"am","pm")'
 }
 
 /** A set fraction as Excel text: `(1/2)`, and `(1+1/2)` when mixed. */
