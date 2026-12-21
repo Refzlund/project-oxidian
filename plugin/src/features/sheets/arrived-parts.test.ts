@@ -753,6 +753,19 @@ describe('an emphasis changed elsewhere since is merged mark by mark against the
 		expect(inputAt(pair.arthur, 'B2')).toContain('__old__')
 		pair.agreeUntold()
 	})
+
+	test('his italic undone after she took it off and made the cell bold: the marks come out as they are now, so the cell is left as it is, told', () => {
+		// (A notice needed where only the marks differ: his undo would have taken his italic off, and she already had. The
+		// checked fuzz grades the notices given, never one missing. Review 1-undotruth, L1.)
+		const pair = new Pair(plain)
+		pair.arthurDoes(marked('italic'))
+		pair.basiaDoes((s) => marked('bold')(marked('italic', false)(s)))
+		expect(inputAt(pair.arthur, 'B2')).toBe('**old**')
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('**old**')
+		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
 })
 
 describe('a cell put back part by part is noted as it is now', () => {
