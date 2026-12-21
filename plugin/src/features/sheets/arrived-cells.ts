@@ -358,9 +358,11 @@ export function cellsChangedBetween(before: Spreadsheet, after: Spreadsheet): Se
 /**
  * @description The cells an undo or redo leaves wholly as they are though its step would change them, because every part
  * of them the step would change was changed elsewhere since (`cellSinceStep`): another device typed over a value this
- * person typed, say. A cell partly put back is not one of them, nor one the step's change never touched.
+ * person typed, say. A cell partly put back is not one of them, nor one the change it goes back over never touched.
  * @param since - the cells changed elsewhere since the step, as the undo or redo puts them in (`cellsSinceStep`)
- * @param touched - the cells the step's change changed (`changedCells`): the only ones it would change
+ * @param touched - the cells changed by the change this undo or redo goes back over, as last done (`changedCells`): the
+ *   command itself, or the undo or redo that did it last (`SheetSession`'s `Snapshot.touched`), never the command's
+ *   first doing once it was redone. The only ones it would change
  * @param step - the step gone to
  * @param current - the spreadsheet shown before the undo or redo
  * @returns their keys
