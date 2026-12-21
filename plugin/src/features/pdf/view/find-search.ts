@@ -46,8 +46,8 @@ export interface FindHost {
 	opened(): OpenedPdf | null
 	controls: PdfControls
 	nav: CameraNav
-	/** A search went through every page and none of them had any text (scans, letters drawn as shapes). */
-	foundNoText?(): void
+	/** A search went through every page, and these had no text to search (scans, letters drawn as shapes, blank ones). */
+	foundTextless?(pages: readonly number[]): void
 }
 
 /** A place the query was found. */
@@ -85,13 +85,13 @@ export class FindSearch {
 		const start = controls.page
 		const count = opened.doc.numPages
 		this.#start = start
-		let hasText = false
+		const textless: number[] = []
 		for (let k = 0; k < count; k++) {
 			const page = ((start - 1 + k) % count) + 1
 			// (Each page's text and its prepared forms are kept, so typing on searches them again cheaply.)
 			const [text, prepared] = await Promise.all([opened.texts.text(page), opened.texts.prepared(page)])
 			if (search !== this.#searches || this.host.opened() !== opened) return
-			hasText ||= !!text.text?.trim()
+			if (!text.text?.trim()) textless.push(page)
 			// (On its glyphs where the page's are known already, as they are with its text in Obsidian's PDF.js: reading
 			// every page's drawing for find, with a PDF.js without glyph boxes, would cost too much.)
 			const placed = opened.texts.placedIfKnown(page, text)
@@ -105,7 +105,7 @@ export class FindSearch {
 		if (controls.current < 0 && this.#matches.length) this.#select(0)
 		controls.searching = false
 		this.#mark()
-		if (!hasText) this.host.foundNoText?.()
+		if (textless.length) this.host.foundTextless?.(textless)
 	}
 
 	/**

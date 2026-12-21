@@ -377,7 +377,7 @@ export class PdfEditor extends Component {
 				this.#touch.fling.stop()
 			}
 		})
-		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav, foundNoText: () => this.#recognition.foundNoText() })
+		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav, foundTextless: (pages) => this.#recognition.foundTextless(pages) })
 		this.#bridge = new EditorBridge({
 			session: this.#session,
 			pagesChanged: () => this.#controls.paper++,

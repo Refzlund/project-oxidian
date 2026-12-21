@@ -57,6 +57,12 @@ interface Setup {
 	/** What the engine gives (null: the download was declined). */
 	engine?: () => Promise<OcrSession | null>
 	recognise?: (png: Uint8Array) => Promise<OcrWord[]>
+	/** What a run would download here; nothing by default. */
+	download?: string | null
+	/** Pages that can't be drawn. */
+	undrawable?: number[]
+	/** Draws a page, in place of a drawing that works at once. */
+	picture?: () => Promise<never>
 	sha256?: string
 	path?: string
 }
@@ -78,12 +84,16 @@ function setup(options: Setup = {}) {
 	const host: RecognitionHost = {
 		pageInView: () => inView,
 		available: () => true,
-		toDownload: async () => '8.8 MB',
+		toDownload: async () => options.download ?? null,
 		engine: async () => {
 			log.started++
 			return options.engine ? options.engine() : session()
 		},
-		picture: async (_doc, page) => ({ png: Uint8Array.of(page), width: 2550, height: 3300 }),
+		picture: async (_doc, page) => {
+			if (options.picture) return options.picture()
+			if (options.undrawable?.includes(page)) throw new Error('Out of canvas memory')
+			return { png: Uint8Array.of(page), width: 2550, height: 3300 }
+		},
 		rows: async (_doc, page) => row(letters[page] ?? 20),
 		textRead: (page) => log.shown.push(page),
 		say: (message) => log.said.push(message)
@@ -109,7 +119,7 @@ beforeEach(() => forgetDismissed())
 
 describe('when recognising is offered', () => {
 	test('trying to select on a page that shows letters and has no text, with what it downloads; nothing starts by itself', async () => {
-		const { recognition, log } = setup()
+		const { recognition, log } = setup({ download: '8.8 MB' })
 		expect(recognition.bar).toBeNull()
 		await recognition.tried(2)
 		expect(recognition.bar).toEqual({ kind: 'offer', why: 'select', size: '8.8 MB' })
@@ -136,7 +146,7 @@ describe('when recognising is offered', () => {
 		recognition.dismiss()
 		expect(recognition.bar).toBeNull()
 		await recognition.tried(2)
-		await recognition.searched()
+		await recognition.searched([1, 2, 3])
 		expect(recognition.bar).toBeNull()
 		const again = setup()
 		await again.recognition.tried(1)
@@ -155,14 +165,27 @@ describe('when recognising is offered', () => {
 		expect(recognition.bar?.kind).toBe('offer')
 	})
 
-	test('a search that found no text anywhere offers it when a page near the one in view shows letters, and only then', async () => {
+	test('a search offers it for pages it couldn’t search when one of them near the page in view shows letters, and only then', async () => {
+		const all = Array.from({ length: 40 }, (_, i) => i + 1)
 		const { recognition, look } = setup({ pages: 40, letters: { 20: 0, 21: 0 } })
 		look(20)
-		await recognition.searched()
+		await recognition.searched(all)
 		expect(recognition.bar).toMatchObject({ kind: 'offer', why: 'find' })
 		const pictures = setup({ pages: 3, letters: { 1: 0, 2: 0, 3: 0 }, path: 'Photos.pdf' })
-		await pictures.recognition.searched()
+		await pictures.recognition.searched([1, 2, 3])
 		expect(pictures.recognition.bar).toBeNull()
+	})
+
+	test('a typed cover, or a scan half read, has pages a search missed: offered as such, however many were read', async () => {
+		const { recognition, kept, key } = setup({ pages: 30, withText: [1] })
+		// The pages up to 25 were read; those with nothing on them have no text still.
+		for (let page = 2; page <= 25; page++) await kept.keep(key, page, { words: [], picture: { width: 1, height: 1 } })
+		await recognition.searched(Array.from({ length: 29 }, (_, i) => i + 2))
+		expect(recognition.bar).toMatchObject({ kind: 'offer', why: 'find-some' })
+		// The rest a photo and a blank page: nothing to offer.
+		const done = setup({ pages: 3, withText: [1], letters: { 2: 0, 3: 3 }, path: 'Report.pdf' })
+		await done.recognition.searched([2, 3])
+		expect(done.recognition.bar).toBeNull()
 	})
 })
 
@@ -219,6 +242,45 @@ describe('reading', () => {
 		expect(log.said).toEqual(['No text was found in this PDF.'])
 	})
 
+	test('pages that couldn’t be drawn are named, never called empty; the others are read', async () => {
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		const none = setup({ undrawable: [1, 2, 3] })
+		await none.recognition.start()
+		expect(none.log.said).toEqual(['The text on pages 1–3 couldn’t be read.'])
+		const one = setup({ undrawable: [2] })
+		await one.recognition.start()
+		expect([one.log.said, one.log.changed]).toEqual([['The text on page 2 couldn’t be read.'], [1, 3]])
+		// Not taken as read: it's offered again there.
+		await one.recognition.tried(2)
+		expect(one.recognition.bar?.kind).toBe('offer')
+		logged.mockRestore()
+	})
+
+	test('a page the engine fails on twice is left out and named, the rest read', async () => {
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		const { recognition, log } = setup({ recognise: async (png) => (png[0] === 1 ? Promise.reject(new Error('Bad page')) : [])})
+		await recognition.start()
+		await recognition.start()
+		expect([log.recognised, recognition.bar?.kind]).toEqual([[1, 1], 'failed'])
+		await recognition.start()
+		expect([log.recognised, recognition.bar, log.said]).toEqual([[1, 1, 2, 3], null, ['The text on page 1 couldn’t be read.']])
+		logged.mockRestore()
+	})
+
+	test('a PDF closed while a page is drawn is no error', async () => {
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		const drawing = gate<never>()
+		const { recognition } = setup({ picture: () => drawing.waiting.then(() => Promise.reject(new Error('The document was destroyed'))) })
+		const reading = recognition.start()
+		await Bun.sleep(2)
+		recognition.closed()
+		drawing.open(undefined as never)
+		await reading
+		await Bun.sleep(1)
+		expect(logged).not.toHaveBeenCalled()
+		logged.mockRestore()
+	})
+
 	test('a download declined leaves everything as it was, and the offer can be made again', async () => {
 		const { recognition, log } = setup({ engine: async () => null })
 		await recognition.start()
@@ -273,20 +335,50 @@ describe('stopping', () => {
 		expect([log.stopped, log.recognised]).toEqual([1, []])
 	})
 
-	test('closed before it was all read, it goes on without asking when text is wanted again, not on opening', async () => {
+	/** A PDF of which page 1 was read before it was closed, in the storage given back. */
+	async function halfRead(): Promise<KeptTextStorage> {
 		const { recognition, log, storage } = setup({ recognise: async (png) => (png[0] === 1 ? [] : new Promise<never>(() => {})) })
 		const reading = recognition.start()
 		while (log.recognised.length < 2) await Bun.sleep(1)
 		recognition.closed()
 		await reading
 		expect([recognition.bar, log.stopped]).toEqual([null, 1])
+		return storage
+	}
 
-		const later = setup({ storage })
+	test('closed before it was all read, it goes on without asking when text is wanted again, not on opening', async () => {
+		const later = setup({ storage: await halfRead() })
 		await Bun.sleep(1)
 		expect(later.log.started).toBe(0)
 		await later.recognition.tried(3)
 		// Page 3, asked about, first; page 1 was read already.
 		expect(later.log.recognised).toEqual([3, 2])
+	})
+
+	test('it asks after all where the engine isn’t (another vault, the files removed): nothing is downloaded without a yes', async () => {
+		const elsewhere = setup({ storage: await halfRead(), download: '8.8 MB' })
+		await elsewhere.recognition.tried(3)
+		expect(elsewhere.recognition.bar).toEqual({ kind: 'offer', why: 'select', size: '8.8 MB' })
+		await Bun.sleep(1)
+		expect(elsewhere.log.started).toBe(0)
+	})
+
+	test('a run that stopped before reading a page, or on a failure, isn’t started again by itself', async () => {
+		const storage = await halfRead()
+		// Carried on, and the app went away while it read its first page.
+		const killed = setup({ storage, recognise: () => new Promise<never>(() => {}) })
+		void killed.recognition.tried(3)
+		while (!killed.log.recognised.length) await Bun.sleep(1)
+		const after = setup({ storage })
+		await after.recognition.tried(3)
+		expect([after.recognition.bar?.kind, after.log.started]).toEqual(['offer', 0])
+
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		const failing = setup({ storage: await halfRead(), recognise: async (png) => (png[0] === 2 ? Promise.reject(new Error('Out of memory')) : []) })
+		await failing.recognition.tried(3)
+		expect(failing.recognition.bar?.kind).toBe('failed')
+		expect(await failing.kept.unfinished(failing.key)).toBe(false)
+		logged.mockRestore()
 	})
 })
 

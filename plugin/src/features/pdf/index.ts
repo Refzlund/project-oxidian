@@ -23,6 +23,7 @@ import { registerPdfTools } from './tools/register'
 import { registerToolViewActions, toolsExtension } from './view/tools-wiring'
 import type { VariablesService } from '../variables/service'
 import { registerMemoryStore } from './view/view-memory'
+import { registerKeptText } from './ocr/kept-text-files'
 
 /**
  * PDFs (the PDFs epic): `.pdf` files open in Oxidian's PDF view, the drawing editor over the pages, while
@@ -98,6 +99,7 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	const switcher = modes
 	registerCompanionNotes(plugin, pdfViewType, enabled)
 	registerMemoryStore(plugin)
+	registerKeptText(plugin)
 	// `![[x.pdf…]]` embeds, quote footers, and PDF parts in drawings and spreadsheets.
 	const embeds = registerPdfEmbeds(plugin)
 	// An embed's pencil: the view's editor in its place, limited to its pages.

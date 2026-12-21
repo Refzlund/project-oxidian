@@ -44,6 +44,9 @@ test('the offer says what’s wrong, that it stays on the device, and what it do
 	expect(find.words()).toContain('This PDF has no text to search')
 	expect(find.words()).not.toContain('downloads')
 	find.end()
+	const some = shown({ kind: 'offer', why: 'find-some', size: null })
+	expect(some.words()).toContain('Some pages of this PDF weren’t searched, as they have no text')
+	some.end()
 })
 
 test('reading shows how far it is, in words as well as the bar, and can be stopped; a problem can be tried again', () => {
