@@ -1621,6 +1621,50 @@ body.theme-dark {
 	opacity: 0;
 }
 
+/* A number typed under the choices (`shared/number-field.ts`); in the accent colour while it holds what's chosen. */
+.oxidian-picker-field {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 4px 8px 6px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	cursor: text;
+}
+
+.oxidian-picker-field input[type='text'] {
+	width: 64px;
+	height: 26px;
+	padding: 0 8px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-picker-field.is-on input[type='text'] {
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+}
+
+.is-mobile .oxidian-picker-field {
+	padding: 8px 12px 10px;
+	font-size: var(--font-ui-medium);
+}
+
+.is-mobile .oxidian-picker-field input[type='text'] {
+	width: 88px;
+	height: 40px;
+}
+
+/* A choice's number, under or beside its picture. */
+.oxidian-picker-number {
+	fill: currentColor;
+	stroke: none;
+	font-family: var(--font-interface);
+	font-size: 10px;
+	font-variant-numeric: tabular-nums;
+}
+
 /* Tabs over colour swatches (`shared/color-tabs.ts`): a line under them all, a bar under the open one. */
 .oxidian-picker-tab-line {
 	stroke: var(--background-modifier-border);

@@ -51,6 +51,14 @@ describe('the block', () => {
 		expect(serializeCompanion(c)).toBe(designBlock)
 	})
 
+	test('a text of any size, and a faded hairline with square ends, are read and written back as they were', () => {
+		const lines = ['{"id":"t","type":"text","page":1,"map":0,"x":1,"y":2,"w":3,"h":4,"text":"a","fontSize":9.5,"stroke":"red/40"}', '{"id":"l","type":"line","page":1,"map":0,"x":1,"y":2,"w":3,"h":0,"points":[[0,0],[3,0]],"strokeWidth":0.25,"strokeEdges":"square"}']
+		const block = [designBlock, ...lines].join('\n')
+		const c = parseCompanion(block)
+		expect(c.broken).toEqual([])
+		expect(serializeCompanion(c)).toBe(block)
+	})
+
 	test('a comment line from before comments moved is not a kind any more: kept verbatim as a broken line', () => {
 		const c = parseCompanion(`${designBlock}\n${oldComment}`)
 		expect(c.annotations.map((a) => a.id)).toEqual(['h1', 's4', 't2', 'b1'])

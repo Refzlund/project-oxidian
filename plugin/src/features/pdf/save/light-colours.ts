@@ -9,7 +9,8 @@
 	→ KEY: the palette is READ from the running theme in its light mode (`theme-palette.ts`), so a custom
 	  theme's own red is the red in the copy. `fallbackPalette` is only for when that can't be read.
 	→ NOTE: an opacity is mixed into white (the paper), because a PDF colour has no alpha: what was
-	  see-through on screen is lighter on paper, as it would be printed.
+	  see-through on screen is lighter on paper, as it would be printed. Only where one item has two paints:
+	  anything with one colour is written see-through instead (`write/drawing-items.ts`).
 */
 
 import { colorNames, parseColor, type ColorName } from '../../../shared/colors'

@@ -23,6 +23,8 @@ export const bindableKeys = ['x', 'y', 'w', 'h', 'angle', 'stroke', 'fill'] as c
 export type BindableKey = (typeof bindableKeys)[number];
 
 export type StrokeStyle = 'solid' | 'dashed' | 'dashed-short' | 'dashed-long' | 'dashed-wide' | 'dash-dot' | 'dotted' | 'dotted-wide';
+/** Whether a line's ends and corners are rounded, or square: cut straight at its end points, its corners pointed. */
+export type StrokeEdges = 'round' | 'square';
 /** How a line's end looks (`line-style.ts`): arrows, shapes, and relationship-diagram ends. */
 export type HeadType =
 	| 'none'
@@ -62,6 +64,11 @@ interface Base {
 	fill?: string;
 	strokeWidth?: number;
 	strokeStyle?: StrokeStyle;
+	/**
+	 * The ends and corners of its line, when square; rounded when missing. A line's square ends stop at its end points
+	 * (a round one reaches half its width further), and dots are square dots. Readers that don't know it draw them round.
+	 */
+	strokeEdges?: StrokeEdges;
 	/** Dashes moving along the line: 1–3 for slow to fast, negative to run backwards. */
 	flow?: number;
 	opacity?: number;

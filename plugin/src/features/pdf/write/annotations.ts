@@ -79,8 +79,10 @@ export type ExportItem =
 			fill?: string
 			width: number
 			dash?: number[]
+			/** Square ends and corners; round ones when not given. */
+			square?: boolean
 	  })
-	| (Placed & { kind: 'line'; points: UserPoint[]; stroke: string; width: number; dash?: number[]; ends?: [start: LineEnd, end: LineEnd] })
+	| (Placed & { kind: 'line'; points: UserPoint[]; stroke: string; width: number; dash?: number[]; square?: boolean; ends?: [start: LineEnd, end: LineEnd] })
 	| (Placed & {
 			kind: 'text'
 			rect: UserRect
@@ -381,6 +383,12 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 	}
 	const dash = (pattern?: number[]) => (pattern?.length ? `[${pattern.map(num).join(' ')}] 0 d ` : '')
 
+	// The editor's ends and corners (`drawings/line-style.ts` `edgeLook`), a square corner cut where SVG cuts it (a
+	// miter limit of 4). Dashes end the same way: a round dot is a dash of next to nothing with round caps.
+	const edges = (square: boolean | undefined, join: 0 | 1 = 1) => (square ? '0 J 0 j 4 M ' : `1 J ${join} j `)
+	/** How far past its points a line reaches: half its width, or a sharp corner's point, up to the miter limit. */
+	const reach = (width: number, square: boolean | undefined) => width * (square ? 2 : 0.5) + 1
+
 	if (item.kind === 'markup') {
 		const parts: string[] = []
 		for (const [l, b, r, t] of item.quads) {
@@ -420,10 +428,9 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		const rule = item.shape === 'polygon' ? '*' : ''
 		const paint = fill && item.stroke ? `B${rule}` : fill ? `f${rule}` : item.stroke ? 'S' : 'n'
 		const colours = `${fill ? fillColor(fill) : ''} ${item.stroke ? strokeColor(item.stroke) : ''}`
-		// (Slices and closed lines have the editor's round ends and corners; their dots are kept as its 0.1 dashes,
-		// which round caps draw as dots: `dashes` in `drawing-items.ts`.)
-		const round = item.shape === 'curve' || item.shape === 'polygon' ? '1 J 1 j ' : ''
-		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${round}${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, item.width / 2 + 1), states, fonts, images }
+		// (A rectangle's corners are square either way, as the editor draws them.)
+		const ends = edges(item.square, item.shape === 'rectangle' ? 0 : 1)
+		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${ends}${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, reach(item.width, item.square)), states, fonts, images }
 	}
 
 	if (item.kind === 'line') {
@@ -432,8 +439,8 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		const head = lineEnd(end, pts[pts.length - 1], pts[pts.length - 2] ?? pts[0], item.width)
 		const tail = lineEnd(start, pts[0], pts[1] ?? pts[0], item.width)
 		const line = pts.map((p, i) => `${num(p.x)} ${num(p.y)} ${i ? 'l' : 'm'}`).join(' ')
-		const ops = `q ${state(false)}${strokeColor(item.stroke)} ${fillColor(item.stroke)} ${num(item.width)} w 1 J 1 j ${dash(item.dash)}${line} S [] 0 d ${tail.ops} ${head.ops} Q`
-		return { ops, bounds: around([...pts, ...head.points, ...tail.points], item.width + 1), states, fonts, images }
+		const ops = `q ${state(false)}${strokeColor(item.stroke)} ${fillColor(item.stroke)} ${num(item.width)} w ${edges(item.square)}${dash(item.dash)}${line} S [] 0 d ${tail.ops} ${head.ops} Q`
+		return { ops, bounds: around([...pts, ...head.points, ...tail.points], Math.max(item.width + 1, reach(item.width, item.square))), states, fonts, images }
 	}
 
 	if (item.kind === 'text') {

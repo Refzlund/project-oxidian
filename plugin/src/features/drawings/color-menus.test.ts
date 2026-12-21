@@ -3,7 +3,7 @@ import { fillCss, strokeCss } from '../../shared/colors'
 import type { ColorTab } from '../../shared/color-tabs'
 import { fakeColorHost } from '../../shared/color-tabs-fixture'
 import type { PickerSection } from '../../shared/visual-picker'
-import { defaultSwatch, drawingColorSections, sameAsLineSwatch, type DrawingColorMenu } from './color-menus'
+import { defaultSwatch, drawingColorSections, sameAsLineSwatch, textOpacitySection, type DrawingColorMenu } from './color-menus'
 
 /*
 	The drawing editor's colour menus (`color-menus.ts`), as `Drawing.svelte` opens them: the colour tabs, the
@@ -103,6 +103,24 @@ describe("the drawing's colour menus", () => {
 		expect(state.picked).toEqual(['red/60'])
 	})
 
+	test('with several things styled, an opacity picked is each one\'s own colour faded, not the menu\'s', () => {
+		const faded: number[] = []
+		const { sections, state } = colorMenu({ now: 'red' }, { fade: (alpha) => void faded.push(alpha) })
+		sections()[2].pick(40)
+		expect([faded, state.picked]).toEqual([[40], []])
+	})
+
+	test('a text following its line, or some of its words, still has the whole text\'s opacity; a colour with no name has none', () => {
+		const faded: number[] = []
+		const words = textOpacitySection({ now: 'red/60', words: true, fade: (alpha) => void faded.push(alpha) })
+		expect(words.title).toBe('Opacity of the whole text')
+		expect(words.options.filter((o) => words.isOn(o.value)).map((o) => o.label)).toEqual(['60% opacity'])
+		words.pick(20)
+		expect(faded).toEqual([20])
+		expect(textOpacitySection({ now: 'red', fade: () => {} }).title).toBe('Opacity')
+		expect(textOpacitySection({ now: 'red' }).disabled).toBe(true)
+	})
+
 	// Mutants killed: "Same as the line" stored as a colour; drawn in no colour.
 	test('"Same as the line" is picked as none of its own, and drawn in the line\'s colour', () => {
 		const { sections, state } = colorMenu({ now: 'blue/50' }, { unset: sameAsLineSwatch('red') })
@@ -131,4 +149,16 @@ test("Drawing.svelte opens its six colour menus here, each with the plugin's col
 	expect(source.match(/drawingColorSections\(\{/g)).toHaveLength(6)
 	expect(source.match(/drawingColorSections\(\{\s*host: session\.host\.colors,/g)).toHaveLength(6)
 	expect(source).not.toContain('type="color"')
+})
+
+// Read from the source too (the editor can't be mounted): a line faded gave the next text its opacity while both came
+// from `style.stroke`, and a colour picked for shapes went to a text box selected with them.
+test("Drawing.svelte keeps the next text's colour apart from the next line's", async () => {
+	const source = (await Bun.file(new URL('./Drawing.svelte', import.meta.url)).text()).replace(/\r\n/g, '\n')
+	const texts = [...source.matchAll(/hostCreated(?:<BoxElement>)?\(\{ id: newId\(\), type: 'text'.*/g)].map((m) => m[0])
+	expect(texts).toHaveLength(4)
+	for (const made of texts) expect(made).toMatch(/stroke: style\.textColor\b/)
+	expect(source).toContain("if (el.type === 'text' && 'stroke' in change) next.stroke = el.stroke")
+	// (Only a text colour picked sets it.)
+	expect([...source.matchAll(/style\.textColor = /g)]).toHaveLength(2)
 })
