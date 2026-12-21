@@ -152,6 +152,27 @@ describe("cells an undo or redo leaves as they are (cellsChangedBetween, leftAsT
 	})
 })
 
+describe('many cells in one notice: five named, then a count', () => {
+	/** B2 and the cells below it, as a notice names them. */
+	const column = (count: number) => Array.from({ length: count }, (_, i) => `Sheet 1!B${i + 2}`)
+	const five = 'Sheet 1!B2; Sheet 1!B3; Sheet 1!B4; Sheet 1!B5; Sheet 1!B6'
+
+	test('the sentence the coordinator approved, word for word: 100 cells left as they are', () => {
+		expect(leftAsItIsNotice(true, column(100))).toBe(`Your undo left 100 cells as they are: they were changed elsewhere after the change was made: ${five}; and 95 other cells.`)
+	})
+
+	test('five are each named, a sixth is one other cell', () => {
+		expect(leftAsItIsNotice(true, column(5))).toBe(`Your undo left 5 cells as they are: they were changed elsewhere after the change was made: ${five}.`)
+		expect(leftAsItIsNotice(true, column(6))).toBe(`Your undo left 6 cells as they are: they were changed elsewhere after the change was made: ${five}; and 1 other cell.`)
+	})
+
+	test('the same for a redo, for "didn\'t give back" and for "didn\'t make its change"', () => {
+		expect(leftAsItIsNotice(false, column(7))).toBe(`Your redo left 7 cells as they are: they were changed elsewhere after the change was undone: ${five}; and 2 other cells.`)
+		expect(changesNotMadeNotice(true, column(7))).toBe(`Your undo didn't give back what 7 cells held before the change: they were changed elsewhere after the change was made: ${five}; and 2 other cells.`)
+		expect(changesNotMadeNotice(false, column(7))).toBe(`Your redo didn't make its change to 7 cells: they were changed elsewhere after the change was undone: ${five}; and 2 other cells.`)
+	})
+})
+
 describe("what a command's undo or redo is told of cells it couldn't change as it would (changesNotMadeNotice)", () => {
 	test("the sentences the coordinator approved, word for word, one cell or several", () => {
 		expect(changesNotMadeNotice(true, ["Sheet 1!C2"])).toBe("Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made.")

@@ -180,6 +180,21 @@ export function leftAsTheyAre(since: ReadonlyMap<string, CellData | null>, touch
 	return [...since].filter(left).map(([key]) => key)
 }
 
+/** How many cells a notice names one by one; any more are counted (`cellList`). */
+const mostNamed = 5
+
+/**
+ * @description The cells a notice is about, as its end lists them: each of them, or the first five and how many others,
+ * so an undo of a large paste can't fill the screen.
+ * @param cells - each cell, where it is shown (`Sheet 1!B2`)
+ * @example cellList(['Sheet 1!B2', 'Sheet 1!B3']) // → 'Sheet 1!B2; Sheet 1!B3'
+ */
+function cellList(cells: readonly string[]): string {
+	const others = cells.length - mostNamed
+	if (others <= 0) return cells.join('; ')
+	return `${cells.slice(0, mostNamed).join('; ')}; and ${others} other ${others === 1 ? 'cell' : 'cells'}`
+}
+
 /**
  * @description What the person whose undo or redo left cells as they are (`leftAsTheyAre`) is told. The rest of it is
  * made. An undo's were changed after the change was made, a redo's after it was undone. (O-arrived-undo-noop, Call 2.)
@@ -192,7 +207,7 @@ export function leftAsItIsNotice(back: boolean, cells: readonly string[]): strin
 	const step = back ? 'undo' : 'redo'
 	const when = `after the change was ${back ? 'made' : 'undone'}`
 	if (cells.length === 1) return `Your ${step} left ${cells[0]} as it is: it was changed elsewhere ${when}.`
-	return `Your ${step} left ${cells.length} cells as they are: they were changed elsewhere ${when}: ${cells.join('; ')}.`
+	return `Your ${step} left ${cells.length} cells as they are: they were changed elsewhere ${when}: ${cellList(cells)}.`
 }
 
 /**
@@ -408,7 +423,7 @@ export function changesNotMadeNotice(back: boolean, cells: readonly string[]): s
 	const one = cells.length === 1
 	const what = one ? cells[0] : `${cells.length} cells`
 	const was = one ? 'it was' : 'they were'
-	const list = one ? '' : `: ${cells.join('; ')}`
+	const list = one ? '' : `: ${cellList(cells)}`
 	if (back) return `Your undo didn't give back what ${what} held before the change: ${was} changed elsewhere after the change was made${list}.`
 	return `Your redo didn't make its change to ${what}: ${was} changed elsewhere after the change was undone${list}.`
 }
