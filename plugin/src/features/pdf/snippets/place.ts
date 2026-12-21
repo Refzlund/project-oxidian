@@ -129,16 +129,26 @@ const smallestDate = 7
 /** How much of a signing area the signature may take across, leaving the rest for the date. */
 const signatureShare = 0.65
 
+/** Under this many points in a direction, a dragged area is a line in the other (or, in both, a click). */
+const slimmest = 12
+/** The most room up from a line a signature signed along it takes, in points: about an inch. */
+const aboveLine = 72
+
 /**
  * *Sign*'s elements for an area the person chose: the signature as large as fits its left part, and the date
  * beside it, or under the signature when there's no room beside it. The date is marked as part of the
  * signature (`snippet`), so *Save a copy* keeps or leaves out both together.
- * @param area - an empty one is a click: the signature goes there at its default size
+ * @param area - one hardly there is a click: the signature goes there at its default size. One dragged along a line (a
+ *   signature line, level) has no height to fill: the signature takes the line's length and stands on it. One dragged
+ *   straight down has no width: the signature takes its height.
  * @param date - the date as written (`resolveSnippetText('{{date}}', …)`); `''` for none
  * @param options.text - works out a text signature's variables
  */
 export function signInArea(signature: Placeable, date: string, area: Box, options: { text?: (text: string) => string; random?: () => number } = {}): DrawingElement[] {
-	if (!area.w && !area.h) return signAt(signature, date, area, options)
+	if (Math.max(area.w, area.h) < slimmest) return signAt(signature, date, { x: area.x + area.w / 2, y: area.y + area.h / 2 }, options)
+	if (area.h < slimmest) return signOnLine(signature, date, area, options)
+	// (Wide enough for the height dragged, within the room a dropped signature gets twice over.)
+	if (area.w < slimmest) return signInArea(signature, date, { ...area, w: Math.min(2 * dropRoom.w, area.h * proportion(signature)) / (date ? signatureShare : 1) }, options)
 	const pad = Math.min(area.w, area.h) * 0.05
 	const room = { w: area.w * (date ? signatureShare : 1) - 2 * pad, h: area.h - 2 * pad }
 	const scale = fitScale(signature.elements, room)
@@ -156,6 +166,28 @@ export function signInArea(signature: Placeable, date: string, area: Box, option
 	const fits = fitting >= smallestDate
 	const at = fits ? { x: beside, y: area.y + area.h / 2 - dateBox.h / 2 } : { x: area.x + pad, y: area.y + area.h / 2 + placedH / 2 + pad }
 	return [...placed, { ...dateBox, ...at, snippet: signature.path }]
+}
+
+/** A signature's width over its height, 1 for one that has no height (a single level stroke). */
+function proportion(signature: Placeable): number {
+	const bounds = boundsOfAll(signature.elements)
+	return bounds && bounds.h > 0 ? Math.max(1, bounds.w / bounds.h) : 1
+}
+
+/** The signature along a line the person dragged, in its own proportions with its foot on the line, the date (if any) after it. */
+function signOnLine(signature: Placeable, date: string, line: Box, options: { text?: (text: string) => string; random?: () => number }): DrawingElement[] {
+	const foot = line.y + line.h
+	const scale = fitScale(signature.elements, { w: line.w * (date ? signatureShare : 1), h: aboveLine })
+	const bounds = boundsOfAll(signature.elements)
+	const w = (bounds?.w ?? 0) * scale
+	const h = (bounds?.h ?? 0) * scale
+	const placed = placeSnippet(signature, { x: line.x + w / 2, y: foot - h / 2 }, scale, options)
+	if (!date) return placed
+
+	const beside = line.x + w + dropFontSize / 2
+	const fitting = dropFontSize * Math.min(1, (line.x + line.w - beside) / textElement(date, { x: 0, y: 0 }, dropFontSize, options.random).w)
+	const dateBox = textElement(date, { x: 0, y: 0 }, Math.max(smallestDate, fitting), options.random)
+	return [...placed, { ...dateBox, x: beside, y: foot - dateBox.h, snippet: signature.path }]
 }
 
 /** The signature at its default size centred where the person clicked, the date (if any) beside it. */

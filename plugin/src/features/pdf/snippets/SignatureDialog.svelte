@@ -13,7 +13,7 @@
 	import { pickPicture, pickSystemFiles } from '../tools/pick'
 	import type { Snippet } from './model'
 	import type { MadeSnippet, SnippetWay } from './create'
-	import { PictureChoice } from './picture-choice.svelte'
+	import { PickedPicture } from './picture-choice.svelte'
 	import { onCanvas, readPicture } from './picture-file'
 	import SignaturePad from './SignaturePad.svelte'
 
@@ -50,30 +50,12 @@
 	let named = $state(name ?? '')
 	let strokes: StrokeElement[] = $state.raw([])
 	let text = $state('')
-	let choice: PictureChoice | null = $state.raw(null)
-	let reading = $state(false)
-	let error = $state('')
+	const picked = new PickedPicture()
 
-	const ready = $derived(way === 'draw' ? strokes.length > 0 : way === 'type' ? text.trim() !== '' : choice !== null && !reading)
+	const ready = $derived(way === 'draw' ? strokes.length > 0 : way === 'type' ? text.trim() !== '' : picked.choice !== null && !picked.reading)
 
 	/** An attachment drawing an Obsidian icon into its element. */
 	const icon = (id: string) => (el: HTMLElement) => setIcon(el, id)
-
-	/** Reads a picture and shows it; says why when it can't be. */
-	async function use(file: Blob, fileName: string) {
-		reading = true
-		error = ''
-		try {
-			const pixels = await readPicture(file, fileName)
-			choice = new PictureChoice(pixels)
-		} catch (failure) {
-			console.error('[Oxidian] PDF snippets: the picture could not be read', failure)
-			choice = null
-			error = failure instanceof Error ? failure.message : String(failure)
-		} finally {
-			reading = false
-		}
-	}
 
 	/** Changes how it's made; a picture asks for its file (nothing changes when none is picked). */
 	async function go(to: SnippetWay) {
@@ -81,21 +63,21 @@
 			const [file] = await pickSystemFiles('image/*', false)
 			if (!file) return
 			way = to
-			await use(file, file.name)
+			await picked.use(readPicture(file, file.name))
 		} else if (to === 'vault') {
 			const file = await pickPicture(app, 'Pick the picture of your signature')
 			if (!file) return
 			way = to
 			const type = file.extension.toLowerCase() === 'svg' ? 'image/svg+xml' : ''
-			await use(new Blob([await app.vault.readBinary(file)], { type }), file.name)
+			await picked.use(app.vault.readBinary(file).then((bytes) => readPicture(new Blob([bytes], { type }), file.name)))
 		} else {
 			way = to
-			error = ''
+			picked.error = ''
 		}
 	}
 
 	// svelte-ignore state_referenced_locally
-	if (picture) void use(picture, picture.name)
+	if (picture) void picked.use(readPicture(picture, picture.name))
 	// svelte-ignore state_referenced_locally
 	else if (start === 'vault') void go('vault')
 
@@ -105,12 +87,12 @@
 		const as = named.trim()
 		if (way === 'draw') finish({ name: as, elements: strokes })
 		else if (way === 'type') finish({ name: as, text: text.trim() })
-		else if (choice) finish({ name: as, picture: choice.result() })
+		else if (picked.choice) finish({ name: as, picture: picked.choice.result() })
 	}
 
 	/** Draws the preview as it changes. */
 	const shown = (canvas: HTMLCanvasElement) => {
-		if (choice) onCanvas(choice.preview, canvas)
+		if (picked.choice) onCanvas(picked.choice.preview, canvas)
 	}
 </script>
 
@@ -128,8 +110,8 @@
 		{/each}
 	</div>
 
-	{#if error}
-		<p class="oxidian-pdf-tool-error" role="alert">{error}</p>
+	{#if picked.error}
+		<p class="oxidian-pdf-tool-error" role="alert">{picked.error}</p>
 	{/if}
 
 	{#if way === 'draw'}
@@ -138,22 +120,22 @@
 		<SettingItem name="Text" description="Your name, or your initials.">
 			<TextInput label="Text" value={text} onchange={(value) => (text = value)} />
 		</SettingItem>
-	{:else if reading}
+	{:else if picked.reading}
 		<p class="oxidian-pdf-tool-progress" aria-live="polite">Reading the picture…</p>
-	{:else if choice}
-		{@const picked = choice}
+	{:else if picked.choice}
+		{@const choice = picked.choice}
 		<div class="oxidian-pdf-signature-preview" role="img" aria-label="How it will look on a page">
 			<canvas {@attach shown}></canvas>
 		</div>
 		<SettingItem
 			name="Remove the paper"
-			description={picked.found ? 'Keeps only the ink. Turn it off to keep the picture as it is.' : 'No ink stands out from its paper in this picture, so it’s kept as it is.'}
+			description={choice.found ? 'Keeps only the ink. Turn it off to keep the picture as it is.' : 'No ink stands out from its paper in this picture, so it’s kept as it is.'}
 		>
-			<Toggle label="Remove the paper" checked={picked.removePaper} onchange={(on) => (picked.removePaper = on)} />
+			<Toggle label="Remove the paper" checked={choice.removePaper} onchange={(on) => (choice.removePaper = on)} />
 		</SettingItem>
-		{#if picked.removePaper}
+		{#if choice.removePaper}
 			<SettingItem name="Strength" description="Higher keeps fainter ink, lower leaves out more of the paper.">
-				<Slider label="Strength" value={Math.round(picked.strength * 100)} min={0} max={100} step={5} onchange={(value) => (picked.strength = value / 100)} />
+				<Slider label="Strength" value={Math.round(choice.strength * 100)} min={0} max={100} step={5} onchange={(value) => (choice.strength = value / 100)} />
 			</SettingItem>
 		{/if}
 	{/if}

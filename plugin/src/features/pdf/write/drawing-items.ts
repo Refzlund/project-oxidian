@@ -303,7 +303,8 @@ function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps
 async function pictureItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): Promise<ExportItem | undefined> {
 	const bytes = el.type === 'image' ? (el.src ? await deps.imageBytes?.(el.src) : undefined) : await deps.picture?.(el)
 	if (!bytes) {
-		notes.push(`${describe(el)} is left out: ${el.type === 'image' ? 'its file couldn\'t be read' : 'the copy can\'t draw it'}`)
+		const name = el.type === 'image' && el.src ? ` (${el.src.slice(el.src.lastIndexOf('/') + 1)})` : ''
+		notes.push(`${describe(el)}${name} is left out: ${el.type === 'image' ? "its file isn't in the vault, or can't be read" : "the copy can't draw it"}`)
 		return undefined
 	}
 	if (el.angle) notes.push(`${describe(el)} is written upright`)

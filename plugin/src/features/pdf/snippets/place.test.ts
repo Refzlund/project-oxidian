@@ -159,6 +159,46 @@ describe('signInArea', () => {
 		expect(date.x).toBeCloseTo(signed.x)
 	})
 
+	/** The signature (a picture of one) and the date of what's placed, and the signature's own proportions. */
+	const parts = (area: Box, date = '2026-12-12') => {
+		const picture = [{ id: 'p', type: 'image', x: 5, y: 7, w: 240, h: 90, src: 'a.png' } as DrawingElement]
+		const placed = signInArea(snippet(picture), date, area)
+		const own = boundsOfAll(picture)!
+		return { signed: boundsOfAll(date ? placed.slice(0, -1) : placed)!, date: date ? placed.at(-1)! : null, ratio: own.w / own.h }
+	}
+
+	test.each([0, 1, 3, 11])('dragged along a line, %d points high: as long as the line lets it, standing on it', (h) => {
+		const line: Box = { x: 100, y: 500, w: 200, h }
+		const { signed, date, ratio } = parts(line)
+		expect(signed.w).toBeGreaterThan(100)
+		expect(signed.w / signed.h).toBeCloseTo(ratio)
+		expect(signed.y + signed.h).toBeCloseTo(500 + h)
+		expect(signed.x).toBeCloseTo(100)
+		expect(date!.y + date!.h).toBeCloseTo(500 + h)
+		expect(date!.x).toBeGreaterThan(signed.x + signed.w)
+		expect(date!.x + date!.w).toBeLessThanOrEqual(300 + 1e-6)
+		// With no date it has the whole line, up to an inch above it.
+		const alone = parts({ ...line, w: 150 }, '').signed
+		expect(alone.w).toBeCloseTo(150)
+		expect(parts({ ...line, w: 2000 }, '').signed.h).toBeCloseTo(72)
+	})
+
+	test.each([0, 5])('dragged straight down, %d points wide: as high as was dragged, in its own proportions', (w) => {
+		const { signed, ratio } = parts({ x: 100, y: 300, w, h: 60 })
+		expect(signed.h).toBeGreaterThan(40)
+		expect(signed.w / signed.h).toBeCloseTo(ratio)
+		expect(signed.y).toBeGreaterThanOrEqual(300)
+		expect(signed.y + signed.h).toBeLessThanOrEqual(360)
+		// (A long one doesn't send it off the page.)
+		expect(parts({ x: 100, y: 0, w, h: 700 }).signed.w).toBeLessThanOrEqual(288)
+	})
+
+	test('a drag too small to be an area is a click there', () => {
+		const { signed } = parts({ x: 100, y: 300, w: 4, h: 3 })
+		expect(signed.w).toBeGreaterThan(60)
+		expect(signed.x + signed.w / 2).toBeCloseTo(102)
+	})
+
 	test('with no date the signature has the whole area', () => {
 		const signed = boundsOfAll(signInArea(sig(), '', { x: 0, y: 0, w: 100, h: 400 }))!
 		expect(signed.w).toBeCloseTo(90)

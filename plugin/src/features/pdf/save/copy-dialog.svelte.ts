@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian'
 import type { CopyInclude } from '../write/copy'
 import { isOwnerPassword, openForWrite, PasswordError, readEncryption } from '../write/load'
-import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, type CopyChoices, type CopyKind } from './copy-choices'
+import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, type CopyChoices, type CopyKind } from './copy-choices'
 import { copyRuntime } from './copy-deps'
 import { sortPasswords } from './copy-passwords'
 import type { SaveContext } from './save-context'
@@ -144,6 +144,9 @@ export class CopyDialogModel {
 				}
 				if (this.kind === 'print') {
 					const { printPages } = await import('./print')
+					// (The dialog closes on printing: what the paper won't have, a signature say, is said before it's printed.)
+					const missing = printNotice(notes)
+					if (missing) new Notice(missing, 0)
 					await printPages(result.bytes)
 					this.close()
 					return

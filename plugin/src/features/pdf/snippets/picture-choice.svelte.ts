@@ -28,9 +28,14 @@ export class PictureChoice {
 	/** The small picture's ink at this strength; null when none stands out. */
 	#ink = $derived.by(() => extractInk(this.#small, { strength: this.strength }))
 
-	constructor(picture: RgbaImage) {
+	/**
+	 * @param small - the picture as previewed (tests give their own)
+	 * @throws when there's nothing in the picture: it would sign invisibly
+	 */
+	constructor(picture: RgbaImage, small = atMost(picture, mostPreviewed)) {
+		if (!inkBounds(picture, 8)) throw new Error('This picture is clear all through: there’s nothing in it to see.')
 		this.#picture = picture
-		this.#small = atMost(picture, mostPreviewed)
+		this.#small = small
 		this.removePaper = this.#ink !== null
 	}
 
@@ -46,8 +51,37 @@ export class PictureChoice {
 
 	/** What the snippet will be, at the size it's saved. */
 	result(): SnippetPicture {
-		const ink = this.removePaper ? extractInk(this.#picture, { strength: this.strength }) : null
+		// (What the preview showed is what's saved: its ink, smaller, where the full picture is judged otherwise.)
+		const shown = this.removePaper ? this.#ink : null
+		const ink = shown && (extractInk(this.#picture, { strength: this.strength }) ?? shown)
 		return ink ? { image: atMost(ink.image, mostSaved), ink: true } : { image: atMost(whole(this.#picture), mostSaved), ink: isCutOut(this.#picture) }
+	}
+}
+
+/** The picture the dialog shows: the last one picked, being read, read, or why it couldn't be. */
+export class PickedPicture {
+	choice: PictureChoice | null = $state.raw(null)
+	reading = $state(false)
+	/** Why the picture can't be used, for the person; `''` for nothing wrong. */
+	error = $state('')
+	#picks = 0
+
+	/** Shows a picture once it's read. One picked later wins, however long this one takes. */
+	async use(read: Promise<RgbaImage>): Promise<void> {
+		const pick = ++this.#picks
+		this.reading = true
+		this.error = ''
+		try {
+			const picture = await read
+			if (pick === this.#picks) this.choice = new PictureChoice(picture)
+		} catch (failure) {
+			if (pick !== this.#picks) return
+			console.error('[Oxidian] PDF snippets: the picture could not be used', failure)
+			this.choice = null
+			this.error = failure instanceof Error ? failure.message : String(failure)
+		} finally {
+			if (pick === this.#picks) this.reading = false
+		}
 	}
 }
 
