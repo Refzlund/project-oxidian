@@ -190,6 +190,18 @@ describe('a value or formula typed elsewhere, through an undo or redo of a cut h
 		expect([inputAt(redone, 'F3'), inputAt(redone, 'B3')]).toEqual(['x', '5'])
 	})
 
+	test('a value typed over the pasted one: the undo leaves it, told; the redo cuts his own value again, with nowhere to paste it, unsaid; undone, it is back', () => {
+		// (A known limit, in 0.8.0 too: the redo goes back to what stood before the undo, hers over his. Left for round 3c.)
+		const { arthur } = cutThenTravel(records, 'B3', 'F3', types('F3', '8'))
+		const stands = () => [inputAt(arthur, 'B3'), inputAt(arthur, 'F3')]
+		expect(stands()).toEqual(['5', '8'])
+		arthur.session.redo()
+		expect(stands()).toEqual([undefined, '8'])
+		expect(arthur.notices).toEqual(['Your undo left Sheet 1!F3 as it is: it was changed elsewhere after the change was made.'])
+		arthur.session.undo()
+		expect(stands()).toEqual(['5', '8'])
+	})
+
 	test('a value typed elsewhere while the cut was undone stays through its redo, its undo, and an older step undone', () => {
 		const [arthur, basia] = [device(records), device(records)]
 		arthur.session.apply(types('F9', 'older step'))
