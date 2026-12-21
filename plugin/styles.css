@@ -5417,8 +5417,12 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	transform-origin: 0 0;
 }
 
+/* (Placed by transforms from their parent's corner, `slotTransform` and `canvasTransform` in `render/visible.ts`.) */
 .oxidian-pdf-page {
 	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
 	background: var(--oxidian-pdf-paper);
 	box-shadow: 0 0 0 1px var(--background-modifier-border), var(--shadow-s);
 }
@@ -5426,6 +5430,10 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 .oxidian-pdf-canvas,
 .oxidian-pdf-pictures {
 	position: absolute;
+	top: 0;
+	left: 0;
+	max-width: none;
+	transform-origin: 0 0;
 	display: block;
 }
 

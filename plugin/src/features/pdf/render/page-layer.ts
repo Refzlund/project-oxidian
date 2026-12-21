@@ -18,7 +18,7 @@ import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type P
 import { fitLayer, fitRun, lettersFor } from './text-fit'
 import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
-import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
+import { canvasTransform, currentSlot, pagesIn, renderScale, slotAt, slotTransform, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
 
 /*
 	──────────────────────────────
@@ -31,6 +31,14 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 
 	→ KEY: world units are PDF points (pdf-core's convention); the camera maps them to the screen as
 	  screen = world · zoom + (x, y). One world div carries that transform, so panning never touches a page.
+	→ KEY: pages and their canvases are placed by CSS transforms, never by left, top or a stretched size. The
+	  browser moves a canvas's or a background's box to whole CSS pixels BEFORE the world's scale: here to whole
+	  points, so a page's drawing sat up to 2 px from the marks over it, by another amount at each zoom
+	  and in each tile. A canvas is also laid out at exactly its own pixels: they are whole, a page's size at a
+	  zoom isn't, and stretching one to the other shifted the page's foot. The marks are vectors, placed exactly.
+	→ NOTE: a picture in the page can still sit up to 0.7 px off: PDF.js puts each on whole pixels of the canvas, at
+	  least one thick (ruled lines made of thin pictures, as "Microsoft Print to PDF" writes them). Drawing twice as
+	  fine and shrinking barely helped them (0.6 to 0.4 px) and put thin vector lines, exact now, 0.25 px off.
 	→ KEY: pages are rendered in their original colours. The mode (Theme, Sepia) is one SVG filter on the
 	  canvases (`paper.ts`): switching modes or themes never renders a page again. In Theme mode with photos
 	  kept, pictures are also drawn again, unfiltered, over their areas (`picture-outline.ts`): made only then,
@@ -206,7 +214,7 @@ export class PageLayer implements DrawingBackground {
 		if (resized) for (const index of [...this.#shown.keys()]) this.#hide(index)
 		for (const [index, shown] of this.#shown) {
 			const slot = this.#slots[index]
-			if (slot) Object.assign(shown.el.style, { left: `${slot.x}px`, top: `${slot.y}px` })
+			if (slot) shown.el.style.transform = slotTransform(slot)
 		}
 		this.#update(true)
 	}
@@ -666,7 +674,7 @@ export class PageLayer implements DrawingBackground {
 		const slot = this.#slots[index]
 		if (!this.#world || !slot) return
 		const el = this.#world.createDiv({ cls: 'oxidian-pdf-page', attr: { 'data-page': String(index + 1) } })
-		Object.assign(el.style, { left: `${slot.x}px`, top: `${slot.y}px`, width: `${slot.w}px`, height: `${slot.h}px` })
+		Object.assign(el.style, { transform: slotTransform(slot), width: `${slot.w}px`, height: `${slot.h}px` })
 		const shown: ShownPage = { el, canvases: new Map(), text: null, textReads: 0, annotations: el.createDiv({ cls: 'oxidian-pdf-annotations' }), marks: el.createDiv({ cls: 'oxidian-pdf-marks' }) }
 		this.#shown.set(index, shown)
 		this.#drawAnnotations(index, shown)
@@ -805,7 +813,8 @@ export class PageLayer implements DrawingBackground {
 			.finally(() => {
 				this.#drawing = false
 				this.#running = null
-				this.#pump()
+				// (The camera moved since: its timer draws what's missing once it's still, not mid-pinch.)
+				if (this.#timer === null) this.#pump()
 			})
 	}
 
@@ -1037,14 +1046,9 @@ function at(el: HTMLDivElement, box: DisplayBox): HTMLDivElement {
 	return el
 }
 
-/** Puts a canvas at its place on its page: the whole page, or its tile (world units). */
+/** Puts a canvas (drawn, so with its size) at its place on its page: the whole page, or its tile. */
 function place(canvas: HTMLCanvasElement, job: Pick<Job, 'tile' | 'scale'>): void {
-	if (!job.tile) {
-		Object.assign(canvas.style, { left: '0', top: '0', width: '100%', height: '100%' })
-		return
-	}
-	const { x, y, w, h } = job.tile
-	Object.assign(canvas.style, { left: `${x / job.scale}px`, top: `${y / job.scale}px`, width: `${w / job.scale}px`, height: `${h / job.scale}px` })
+	Object.assign(canvas.style, { width: `${canvas.width}px`, height: `${canvas.height}px`, transform: canvasTransform(job.tile, job.scale) })
 }
 
 /** Removes canvases and gives their memory back at once (a detached canvas keeps it until collected). */
