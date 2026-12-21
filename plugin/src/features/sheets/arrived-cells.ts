@@ -7,15 +7,13 @@
 	Undo then takes back this person's own steps and never writes an older part of a cell over one someone else
 	changed since. Pure.
 
-	→ KEY: undo goes back on this person's work, never on someone else's. In an undo or redo of a step that isn't a
-	  structural change, each part of a cell another device changed since the step (its input, each style or
-	  number-format key, each comment thread) is theirs, as it is now, and every other part is the step's
-	  (`cellSinceStep`): this person's typing goes back where they only commented or restyled it. A number format changed
-	  since stays whole where the step's would put another `kind` under the other's settings. A structural change's
-	  step takes such a cell through whole (`arrivedThrough`), the input the command made `#REF!` put back
-	  (`stepInputsBack`).
-	→ NOTE: before 0.6.1 every step took such a cell whole: an undo of this person's typing did nothing to a cell only
-	  commented, restyled or formatted elsewhere since, and used the step up, unsaid (O-arrived-undo-noop).
+	→ KEY: undo goes back on this person's work, never on someone else's: a cell another device changed since the step is
+	  as it is now, whole, whatever changed of it. In an undo or redo of a step that isn't a structural change, one the step
+	  would change is left as it is, told (`leftAsTheyAre`), what this person did there included: their value goes on
+	  standing where the other only commented or styled it, as in 0.8.0, which said nothing. A structural change's step
+	  takes such a cell through (`arrivedThrough`), the input the command made `#REF!` put back (`stepInputsBack`).
+	→ NOTE: putting such a cell in part by part, what they changed as it is now and the rest the step's, was built for 0.6.1
+	  and taken out before release (coordinator, 2026-12-22): left whole and told, it needs no rule of which parts go together.
 	→ NOTE: a cut and paste is a step of cells too, as in 0.8.0: nothing changed elsewhere since is taken through it. What
 	  below takes a cell through a cut (`CellsMove`) is asked by nothing now (op-replay.ts).
 	→ NOTE: only cells. A change to anything else (sheets, named ranges, charts, the header) is reported as
@@ -25,8 +23,7 @@
 	  declarations, each called only once both are loaded.
 */
 
-import { emphasisLayers, emphasisOf, wrapInEmphasis, type Emphasis } from './emphasis'
-import { unwrapEmphasis, type EmphasisMark } from './engine/input'
+import { unwrapEmphasis } from './engine/input'
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
 import { movedCell, readsApart, type CellChange } from './op-replay'
@@ -114,69 +111,6 @@ export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, Cel
 }
 
 /**
- * @description The cells among those that arrived (`arrivedCells`) that a comment arrived on: a thread anchored there
- * that wasn't before (`SheetSession`'s `commentedAt`). A comment taken off, or moved within the cell, arrives as no
- * comment: it leaves nothing for a paste to put on no cell (`commentedAwayThrough`).
- * @param before - the spreadsheet shown before another device's change
- * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
- * @returns their keys
- */
-export function commentedCells(before: Spreadsheet, changed: ReadonlyMap<string, CellData | null>): Set<string> {
-	const old = byKey(before.cells)
-	return new Set(
-		[...changed]
-			.filter(([key, cell]) => {
-				const had = new Set(old.get(key)?.comments?.map((comment) => comment.thread))
-				return !!cell?.comments?.some((comment) => !had.has(comment.thread))
-			})
-			.map(([key]) => key)
-	)
-}
-
-/**
- * @description The parts of a cell another device can change on their own, each with its value: its input, each key
- * of its style (`style.bold`) and of its number format (`format.kind`), as `mergeSheets` merges them, and any other
- * field by its name. Never its address, nor its comments, which go by thread (`threadsChanged`). An empty input is none.
- * @param cell - the cell (absent or null: it has no parts)
- * @example cellParts({ sheet: 's1', cell: 'B2', input: 'mine', style: { underline: true } }) // → input: 'mine', style.underline: true
- */
-export function cellParts(cell: CellData | null | undefined): Map<string, unknown> {
-	const parts = new Map<string, unknown>()
-	if (!cell) return parts
-	for (const [field, value] of Object.entries(cell)) {
-		if (field === 'sheet' || field === 'cell' || field === 'comments' || value === undefined) continue
-		if (field === 'input') {
-			if (value !== '') parts.set(field, value)
-		} else if ((field === 'style' || field === 'format') && isRecord(value)) {
-			for (const [key, inner] of Object.entries(value)) if (inner !== undefined) parts.set(`${field}.${key}`, inner)
-		} else parts.set(field, value)
-	}
-	return parts
-}
-
-/** Whether a value is a plain object (a style, a number format), not a list. */
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-/**
- * @description Which parts (`cellParts`) of each cell that arrived (`arrivedCells`) arrived changed: those whose value
- * differs from what was shown there before (`SheetSession`'s `ArrivedCell.partsAt`).
- * @param before - the spreadsheet shown before another device's change
- * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
- * @returns by key, the names of its parts that changed
- */
-export function changedParts(before: Spreadsheet, changed: ReadonlyMap<string, CellData | null>): Map<string, Set<string>> {
-	const old = byKey(before.cells)
-	const parts = new Map<string, Set<string>>()
-	for (const [key, cell] of changed) {
-		const was = cellParts(old.get(key))
-		const now = cellParts(cell)
-		const names = new Set([...was.keys(), ...now.keys()])
-		parts.set(key, new Set([...names].filter((name) => canonical(was.get(name)) !== canonical(now.get(name)))))
-	}
-	return parts
-}
-
-/**
  * @description The comment threads another device's change moved: put on a cell, taken off every cell, or moved to
  * another cell or to another spot on its own. Each with whether it is on a cell after (`SheetSession`'s `#threads`).
  * @param before - the spreadsheet shown before the change
@@ -192,140 +126,10 @@ export function threadsChanged(before: Spreadsheet, after: Spreadsheet): Map<str
 	return changed
 }
 
-/** What arrived on one cell since the history began, as `SheetSession` notes it (`ArrivedCell`): enough to put it in part by part. */
-export interface ArrivedParts {
-	/** The cell as it is now; null when it says nothing. */
-	cell: CellData | null
-	/** The count (`SheetSession`'s `#arrivals`) each part (`cellParts`) last arrived changed at. */
-	partsAt: ReadonlyMap<string, number>
-	/** The count its input last arrived typed at (`typedChanged`): changed in what was typed, not only in its emphasis. */
-	typedAt: number
-}
-
-/**
- * @description One cell changed elsewhere since an undo step that isn't a structural change's, as the undo
- * or redo puts it in: part by part (`cellParts`). A part changed elsewhere since the step is as it is now; every other
- * part is the step's. A comment thread moved elsewhere since (`threadsChanged`) is where it is now; the others are where
- * the step has them. An input whose emphasis alone changed elsewhere since is the step's own typed text in the marks
- * merged three ways (`inMarksSinceStep`): a mark the cell gained since the change from the step left it is on, one it
- * lost since is off, every other is the step's own (none where the step had no input: the emphasis has nothing to go
- * round).
- * A number format is key by key too, but its settings go with its `kind`: where any key of it changed elsewhere since
- * and the step's `kind` isn't the one now, whichever side changed the kind, the whole format is as it is now.
- * → KEY: the format's settings (decimals, currency, grouping, a custom code) mean nothing without its `kind`, which
- *   `formatNumber` reads first. Key by key, his percent undone after her 3 decimals on it left `{"decimals":3}`: no
- *   `kind`, so a typed `50%` showed 0.5 and a date its serial (R1's F1, review 1-noop; coordinator: F1 (d)). Her
- *   decimals were set on his kind, so the two stay together and the cell is left as it is (Call 2 says so where the
- *   format was all the step changed there). Where the kind is the same either way, key by key keeps a kind.
- * → KEY: whichever side changed the kind (coordinator, ratifying review 1-noop delta's 🟢), and her whole format, not
- *   her kind alone. His More decimals 1→2 undone after her Percent pick (its decimals still 2, so not a part she
- *   changed) would, key by key, be his 1 under her percent (R1's C1). Her kind alone, with the step's other settings,
- *   would put his USD under her percent where his Percent over a USD currency is undone after her decimal (R1's C4).
- * → KEY: no guard on that emphasis, where `stepInputsBack` has one, and none is wanted. The typed text there now is
- *   always what this step left. Two facts make it so:
- *   - The history is one stack: an undo takes the newest step (`History.undo`), and a step made clears what was left to
- *     redo (`History.push`). So every later step is undone before this one, and every earlier one redone before a redo.
- *   - The input didn't arrive typed since (`typedAt` ≤ `since`): what arrived changed its emphasis only (`typedChanged`).
- *   A guard comparing the two could only ever pass (review of 0.6.1, O-arrived-undo-noop). `stepInputsBack`'s exists for
- *   a formula typed after a structural change, which this never sees: those steps take such a cell whole.
- * @param key - its `cellKey`
- * @param step - the cell in the step (absent: none)
- * @param arrived - what arrived there
- * @param threadsAt - by thread, the count it last moved elsewhere at
- * @param since - the step's count: only what arrived after it is as it is now
- * @param left - the cell as the change between the step and now left it, where that change touched it: the step's own
- *   change for an undo, the undo's for a redo (`SheetSession`'s `Snapshot.touched`; null: it emptied the cell). Absent:
- *   that change left the cell as the step has it.
- * @returns the cell, or null where it says nothing
- * @example cellSinceStep('s1!B2', { sheet: 's1', cell: 'B2', input: 'old' }, { cell: { sheet: 's1', cell: 'B2', input: '**mine**' }, partsAt: new Map([['input', 3]]), typedAt: 0 }, new Map(), 2) // → input '**old**'
- */
-export function cellSinceStep(key: string, step: CellData | undefined, arrived: ArrivedParts, threadsAt: ReadonlyMap<string, number>, since: number, left?: CellData | null): CellData | null {
-	const theirs = cellParts(arrived.cell)
-	const own = cellParts(step)
-	const changedSince = (part: string) => (arrived.partsAt.get(part) ?? 0) > since
-	const names = new Set([...own.keys(), ...theirs.keys()])
-	const formatTheirs = [...names].some((part) => part.startsWith('format.') && changedSince(part)) && own.get('format.kind') !== theirs.get('format.kind')
-	const parts = new Map<string, unknown>()
-	for (const part of names) {
-		const value = changedSince(part) || (formatTheirs && part.startsWith('format.')) ? theirs.get(part) : own.get(part)
-		if (value !== undefined) parts.set(part, value)
-	}
-
-	if (changedSince('input') && arrived.typedAt <= since) {
-		const typed = typedOf(step?.input)
-		if (!typed) parts.delete('input')
-		else parts.set('input', inMarksSinceStep(typed, step?.input, left === undefined ? step?.input : left?.input, arrived.cell?.input))
-	}
-
-	const movedSince = (thread: string) => (threadsAt.get(thread) ?? 0) > since
-	const comments = [...(step?.comments ?? []).filter((comment) => !movedSince(comment.thread)), ...(arrived.cell?.comments ?? []).filter((comment) => movedSince(comment.thread))]
-
-	const cell: CellData = { sheet: key.slice(0, key.lastIndexOf('!')), cell: key.slice(key.lastIndexOf('!') + 1) }
-	const style: Record<string, unknown> = {}
-	const format: Record<string, unknown> = {}
-	for (const [part, value] of parts) {
-		if (part.startsWith('style.')) style[part.slice('style.'.length)] = value
-		else if (part.startsWith('format.')) format[part.slice('format.'.length)] = value
-		else cell[part] = value
-	}
-	if (Object.keys(style).length) cell.style = style as CellData['style']
-	if (Object.keys(format).length) cell.format = format as CellData['format']
-	if (comments.length) cell.comments = comments
-	return contentOf(cell) === null ? null : cell
-}
-
-/**
- * @description The step's typed text in the marks an undo or redo gives it where the cell's emphasis alone changed
- * elsewhere since (`cellSinceStep`): merged three ways, mark by mark, against the cell as the change from the step left
- * it. A mark the cell gained since is on, one it lost since is off, and every other is the step's own (coordinator,
- * Call 2 (a)). Written round the way it is now wherever the marks come out as they are now, so markers of hers (`__`
- * for bold, say) stay as she wrote them.
- * → GOTCHA: neither side alone. In the marks now only, her italic was lost where his typing over had dropped it (a cell
- *   opened on its input, its asterisks deleted) and she then made his value bold: the undo gave back her value bold, not
- *   italic, on every device (the checked fuzz, fr seed 929 at 47089487). In the step's marks with those now, a mark she
- *   took off his value since came back: typed over (`keepingEmphasis`), her `*x*` became his `*a3*`, she took the italic
- *   off, and the undo would have given back `*x*`.
- * @param typed - the step's typed text, inside no emphasis
- * @param step - the step's input
- * @param left - the input the change from the step left there (the step's own where it didn't touch the cell)
- * @param now - the input there now
- * @returns the input
- * @example inMarksSinceStep('x', '*x*', 'a3', '**a3**') // → '***x***': her italic, his typing having dropped it, and her bold since
- */
-function inMarksSinceStep(typed: string, step: string | undefined, left: string | undefined, now: string | undefined): string {
-	const [own, base, current] = [emphasisOf(step), emphasisOf(left), emphasisOf(now)]
-	const marks: Emphasis = {}
-	for (const mark of new Set([...Object.keys(own), ...Object.keys(base), ...Object.keys(current)]) as Set<EmphasisMark>) {
-		const on = current[mark] !== base[mark] ? current[mark] : own[mark]
-		if (on) marks[mark] = true
-	}
-	if (!now || emphasisLayers(marks).join() !== emphasisLayers(current).join()) return wrapInEmphasis(typed, marks)
-	const { start, end } = unwrapEmphasis(now)
-	return now.slice(0, start) + typed + now.slice(end)
-}
-
-/**
- * @description The cells changed elsewhere since an undo step that isn't a structural change's, each as
- * the undo or redo puts it in (`cellSinceStep`), for `withArrivedCells`.
- * @param arrived - by `cellKey`, what arrived on each cell and the count it last did (`at`)
- * @param step - the step gone to
- * @param threadsAt - by thread, the count it last moved elsewhere at
- * @param since - the step's count: only cells that arrived after it
- * @param left - the cells the change between the step and now changed, each as it left them (`changedCells`,
- *   `SheetSession`'s `Snapshot.touched`): the base an emphasis is merged against
- */
-export function cellsSinceStep(arrived: ReadonlyMap<string, ArrivedParts & { at: number }>, step: Spreadsheet, threadsAt: ReadonlyMap<string, number>, since: number, left?: ReadonlyMap<string, CellData | null>): Map<string, CellData | null> {
-	const stepCells = byKey(step.cells)
-	const cells = new Map<string, CellData | null>()
-	for (const [key, entry] of arrived) if (entry.at > since) cells.set(key, cellSinceStep(key, stepCells.get(key), entry, threadsAt, since, left?.has(key) ? (left.get(key) ?? null) : undefined))
-	return cells
-}
-
 /**
  * @description The cells a change made here changed (not a structural change, whose cells keep no keys), each
  * as the change left it: those whose content differs between the two versions (`contentOf`), by `cellKey`, null where it
- * emptied one. What its undo or redo would change, and what an emphasis changed elsewhere since is merged against
- * (`SheetSession`'s `Snapshot.touched`).
+ * emptied one. What its undo or redo would change (`SheetSession`'s `Snapshot.touched`).
  * @param before - the spreadsheet before the change
  * @param after - the spreadsheet with it
  */
@@ -358,10 +162,10 @@ export function cellsChangedBetween(before: Spreadsheet, after: Spreadsheet): Se
 }
 
 /**
- * @description The cells an undo or redo leaves wholly as they are though its step would change them, because every part
- * of them the step would change was changed elsewhere since (`cellSinceStep`): another device typed over a value this
- * person typed, say. A cell partly put back is not one of them, nor one the change it goes back over never touched.
- * @param since - the cells changed elsewhere since the step, as the undo or redo puts them in (`cellsSinceStep`)
+ * @description The cells an undo or redo leaves as they are though its step would change them, because they were changed
+ * elsewhere since: another device typed over a value this person typed, or commented on it, say. One the change it goes
+ * back over never touched is not one of them.
+ * @param since - the cells changed elsewhere since the step, as the undo or redo puts them in
  * @param touched - the cells changed by the change this undo or redo goes back over, as last done (`changedCells`): the
  *   command itself, or the undo or redo that did it last (`SheetSession`'s `Snapshot.touched`), never the command's
  *   first doing once it was redone. The only ones it would change
@@ -495,9 +299,8 @@ function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spr
  *   over a cell the command moved, stays hers (`arrived-formula-refs.test.ts`, "the #REF! restore's guard"); the
  *   command never made that input, and the step's would erase it. A cell with no input in the step was typed after the
  *   command too.
- * → NOTE: it was written for Arthur's own formula typed after his sort and restyled elsewhere (review 1's 🟡1), kept
- *   through his own undo. That case is gone: an undo of his typing now takes it back first, part by part
- *   (`cellSinceStep`), so the command's undo meets what the command made.
+ *   So was Arthur's own formula typed after his sort and restyled elsewhere (review 1's 🟡1): his typing's undo leaves it,
+ *   told, so the sort's undo meets it.
  * → GOTCHA: the guard asks what the command left there, never when the input last arrived typed. Asked by its count
  *   (`ArrivedCell.typedAt` after the command), as before, her own undo putting back the `#REF!` the command made read
  *   as fresh typing: Arthur's undo of the deletion then left `=#REF!*10`, on every device, unsaid. And two checks over one

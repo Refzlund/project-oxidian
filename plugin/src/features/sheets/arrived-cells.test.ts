@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { arrivedCells, cellParts, cellsChangedBetween, cellSinceStep, changedParts, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
+import { arrivedCells, cellsChangedBetween, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
 import { setEmphasis } from './emphasis'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import type { CellData, Spreadsheet } from './model'
@@ -103,37 +103,9 @@ describe('an undo step brought up to date (withArrivedCells)', () => {
 	})
 })
 
-describe('a cell changed elsewhere, part by part (cellParts, changedParts, threadsChanged, cellSinceStep)', () => {
+describe('the comment threads another device moved (threadsChanged)', () => {
 	/** A cell on Sheet 1 at B2 with these fields. */
 	const b2 = (fields: Partial<CellData> = {}): CellData => ({ sheet: 's1', cell: 'B2', ...fields })
-
-	test('its parts: the input, each style and number-format key, any other field; never its address or comments', () => {
-		const parts = cellParts(b2({ input: 'x', style: { bold: true, italic: true }, format: { kind: 'percent', decimals: 1 }, note: 'kept', comments: [{ thread: 't1' }] }))
-		expect([...parts]).toEqual([
-			['input', 'x'],
-			['style.bold', true],
-			['style.italic', true],
-			['format.kind', 'percent'],
-			['format.decimals', 1],
-			['note', 'kept']
-		])
-		expect(cellParts(b2({ input: '' })).size).toBe(0)
-		expect(cellParts(null).size).toBe(0)
-	})
-
-	test('the parts that arrived changed, by key: a style key changed alone is that key alone', () => {
-		const before = withCells(spreadsheetWith({}), [b2({ input: 'x', style: { bold: true } })])
-		const changed = new Map<string, CellData | null>([
-			['s1!B2', b2({ input: 'x', style: { bold: true, italic: true } })],
-			['s1!C3', { sheet: 's1', cell: 'C3', input: 'new' }]
-		])
-		expect(changedParts(before, changed)).toEqual(
-			new Map([
-				['s1!B2', new Set(['style.italic'])],
-				['s1!C3', new Set(['input'])]
-			])
-		)
-	})
 
 	test('the threads a change moved: put on, taken off, to another cell or another spot; each with whether it is on a cell after', () => {
 		const before = withCells(spreadsheetWith({}), [b2({ comments: [{ thread: 'off' }, { thread: 'moves' }, { thread: 'pin' }, { thread: 'same' }] })])
@@ -149,35 +121,6 @@ describe('a cell changed elsewhere, part by part (cellParts, changedParts, threa
 				['new', true]
 			])
 		)
-	})
-
-	test("put in for a step: the parts changed since as they are now, the rest the step's", () => {
-		const step = b2({ input: 'old', style: { underline: true }, format: { kind: 'number' }, comments: [{ thread: 'mine' }, { thread: 'gone' }] })
-		const arrived = {
-			cell: b2({ input: 'new', style: { underline: true, italic: true }, format: { kind: 'number', decimals: 2 }, comments: [{ thread: 'mine' }, { thread: 'hers' }] }),
-			partsAt: new Map([
-				['input', 1],
-				['style.italic', 3],
-				['format.decimals', 3]
-			]),
-			typedAt: 1
-		}
-		const threadsAt = new Map([
-			['gone', 3],
-			['hers', 3]
-		])
-		// (The input arrived before the step, at 1: the step's. Italic, decimals and both threads after it, at 3.)
-		expect(cellSinceStep('s1!B2', step, arrived, threadsAt, 2)).toEqual(
-			b2({ input: 'old', style: { underline: true, italic: true }, format: { kind: 'number', decimals: 2 }, comments: [{ thread: 'mine' }, { thread: 'hers' }] })
-		)
-	})
-
-	test("an input changed since in its emphasis only: the step's typed text inside the emphasis now; none where the step had none", () => {
-		const arrived = { cell: b2({ input: '**mine**' }), partsAt: new Map([['input', 3]]), typedAt: 0 }
-		expect(cellSinceStep('s1!B2', b2({ input: '*old*' }), arrived, new Map(), 2)?.input).toBe('**old**')
-		expect(cellSinceStep('s1!B2', undefined, arrived, new Map(), 2)).toBeNull()
-		// (Typed since: the input as it is now, whole.)
-		expect(cellSinceStep('s1!B2', b2({ input: 'old' }), { ...arrived, typedAt: 3 }, new Map(), 2)?.input).toBe('**mine**')
 	})
 })
 
