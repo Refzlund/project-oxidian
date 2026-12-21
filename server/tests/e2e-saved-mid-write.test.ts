@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { offline, online, type TestDevice, type World } from './harness';
+import { offline, online, until, type TestDevice, type World } from './harness';
 import { canvas, cardsOf, copies, sharing as share, told, type WatchedNet } from './saved-meanwhile';
 
 /**
@@ -86,6 +86,29 @@ describe('a note saved here as his change is written into it', () => {
 		for (const d of [arthur, basia]) expect(texts(d)).toContain(last);
 		expect(saves()).toBeGreaterThan(5);
 	});
+
+	test('and she goes on for longer than sync tries: it is merged as soon as she stops, not at the next pass', async () => {
+		await sharing(NOTE, note('100'));
+		const saves = asSyncWrites(basia, (p) => p === NOTE, (n) => (n < 7 ? basia.fs.put(NOTE, note('100', String(n))) : undefined));
+		arthur.fs.put(NOTE, note('40'));
+		// (Only his device looks at its files: hers hears of the change from the server.)
+		await arthur.engine.syncNow();
+		await until(() => basia.fs.text(NOTE) === note('40', '6'));
+		expect(saves()).toBe(8);
+	});
+
+	test('a note an editor let go of, its line saved twice: merged from the first save, not from before both', async () => {
+		await sharing(NOTE, note('100'));
+		const open = (await basia.engine.openNote(NOTE))!;
+		arthur.fs.put(NOTE, note('40'));
+		await arthur.engine.syncNow();
+		await until(() => String(open.text).includes('40'));
+		basia.fs.put(NOTE, note('100', '25'));
+		saving(note('100', '26'));
+		open.release(note('100'));
+		await world.settle();
+		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('40', '26')]);
+	});
 });
 
 describe('a clash, and saved again while the conflict copy is made', () => {
@@ -100,6 +123,15 @@ describe('a clash, and saved again while the conflict copy is made', () => {
 	});
 });
 
+test('a clash, and the note deleted while the conflict copy is made: his is the note, hers is kept, and she is told', async () => {
+	await sharing(NOTE, note('100'));
+	asSyncWrites(basia, (p) => p === NOTE, (n) => (n === 0 ? basia.fs.put(NOTE, note('25')) : n === 1 ? void basia.fs.remove(NOTE, true) : undefined));
+	arthur.fs.put(NOTE, note('40'));
+	await world.settle();
+	for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('40'), note('25')]);
+	expect(told(basia)).toEqual([{ path: NOTE, copy: copies(basia)[0] }]);
+});
+
 describe('a note that is new to this device', () => {
 	test('and a file of its name made here as it is written: both are kept, and she is told', async () => {
 		await sharing('Other.md', 'x\n');
@@ -110,7 +142,8 @@ describe('a note that is new to this device', () => {
 		expect(told(basia)).toHaveLength(1);
 	});
 
-	test('made on both, and saved again here while hers was sent: one copy, with what she saved last', async () => {
+	/** She makes the note too, before she hears of his, and saves it again as it's sent. */
+	async function madeOnBoth(watch: () => void = () => {}): Promise<void> {
 		await sharing('Other.md', 'x\n');
 		await offline(basia);
 		arthur.fs.put(NOTE, 'his\n');
@@ -124,31 +157,69 @@ describe('a note that is new to this device', () => {
 			basia.fs.put(NOTE, 'hers, and more\n');
 		};
 		basia.fs.put(NOTE, 'hers\n');
+		watch();
 		await online(basia);
 		await basia.engine.syncNow();
 		delete (pull as { pullNow?: unknown }).pullNow;
 		await world.settle();
 		expect(saved).toBe(true);
+	}
+
+	test('made on both, and saved again here while hers was sent: one copy, with what she saved last', async () => {
+		await madeOnBoth();
 		for (const d of [arthur, basia]) expect(texts(d)).toEqual(['his\n', 'hers, and more\n']);
 		expect(told(basia)).toHaveLength(1);
+	});
+
+	test('made on both, and saved here at every write for a while: his is kept, and so is her last save', async () => {
+		let saves = () => 0;
+		await madeOnBoth(() => (saves = asSyncWrites(basia, (p) => p === NOTE, (n) => (n < 7 ? basia.fs.put(NOTE, `hers ${n}\n`) : undefined))));
+		await world.settle(6);
+		expect(saves()).toBeGreaterThan(7);
+		for (const d of [arthur, basia]) {
+			expect(texts(d)).toContain('his\n');
+			expect(texts(d)).toContain('hers 6\n');
+		}
 	});
 });
 
 test('a change that waited for a locked file, merged as she saves twice: all three are in it', async () => {
 	await sharing(NOTE, note('100'));
 	const fs = basia.fs;
-	const [write, replace] = [fs.writeText, (fs as { replaceText?: unknown }).replaceText];
+	const write = fs.writeText;
 	fs.writeText = async () => {
 		throw new Error('EBUSY');
 	};
 	arthur.fs.put(NOTE, note('40'));
 	await world.settle();
 	expect(fs.text(NOTE)).toBe(note('100'));
-	Object.assign(fs, { writeText: write, replaceText: replace });
+	fs.writeText = write;
 	fs.put(NOTE, note('100', '25'));
 	saving(note('100', '25', 'a cat'));
+	// Obsidian tells of her first save; the second is found without waiting for the next pass.
+	basia.engine.fileChanged(NOTE);
+	await until(() => basia.fs.text(NOTE) === note('40', '25', 'a cat'));
 	await world.settle();
 	for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('40', '25', 'a cat')]);
+});
+
+test('a change that waited for a locked file, in which hers is already, and she saves once more: it is written, not left for the next pass', async () => {
+	await sharing(NOTE, note('100'));
+	const fs = basia.fs;
+	const write = fs.writeText;
+	fs.writeText = async () => {
+		throw new Error('EBUSY');
+	};
+	arthur.fs.put(NOTE, note('40', '9'));
+	await world.settle();
+	fs.writeText = write;
+	// The rent as he has it: nothing of hers to send, so nothing comes back from the server either.
+	fs.put(NOTE, note('40'));
+	saving(note('40', '7', 'a cat'));
+	basia.engine.fileChanged(NOTE);
+	await until(() => basia.fs.text(NOTE) === note('40', '9', 'a cat'));
+	await world.settle();
+	for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('40', '9', 'a cat')]);
 });
 
 test('a canvas both changed, saved here as the merge is written: all of it is in it', async () => {

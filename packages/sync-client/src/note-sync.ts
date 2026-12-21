@@ -11,8 +11,10 @@ import { unchanged, type TreeRecord } from './tree';
 const agreed = (ctx: Ctx, fileId: string) => ctx.store.get<string>(`text:${fileId}`);
 
 /**
- * How often a note is written to a file that was saved again since it was read, before it's left for a later look. Each
- * try takes milliseconds and has the later save in it, so more than one or two means a program that never stops.
+ * How often a note is written to a file that was saved again since it was read. Each try takes milliseconds and has the
+ * later save in it, so more than one or two means a program that never stops. Then the file is left as it was saved, and
+ * recorded as holding something later (`agree`): what was merged so far comes back from the server as any change does,
+ * and is written then.
  */
 const WRITE_TRIES = 5;
 
@@ -284,8 +286,6 @@ export interface WriteHow {
 export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
 	let next: WriteHow | null = how;
 	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);
-	const path = ctx.tree.byFile(fileId)?.path ?? file?.path;
-	if (next && path) await lookAgain(ctx, path);
 }
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
