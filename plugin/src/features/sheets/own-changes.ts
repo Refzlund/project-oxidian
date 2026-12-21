@@ -403,8 +403,7 @@ export class OwnChanges {
 		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)?.value).filter((value): value is CellData => !!value && text.includes(cellLine(value) ?? '\0'))
 		// (Missing nothing: a restyle whose look is on the cell around another's text, a retyping whose text is there in
 		// another's look. An undo done again after losing a race writes back what it brought back in her look
-		// (`withRestored`), and a look and a text made at the same moment are written together (`lookAndTextMerged`):
-		// Basia's bold of D1 reading #REF!, his undo of the delete done again, D1 **=B3*2**, her `**=#REF!*2**` passed over.)
+		// (`withRestored`): Basia's bold of D1 reading #REF!, his undo of the delete done again, D1 **=B3*2**, her `**=#REF!*2**` passed over.)
 		const missing = (typed: TypedHere) => missingOf(this.#chainedBefore(typed), typed.value, read.cells.find((cell) => cell.sheet === typed.sheet && cell.cell === typed.at))
 		const holds = (typed: TypedHere) => {
 			const now = missing(typed)
@@ -590,15 +589,14 @@ export class OwnChanges {
 
 	/**
 	 * Writes a fix's moves into what the view is about to show (`placeMoves`), and keeps the moved edits as own edits
-	 * at their new places, to go out with the next send. An own edit of a cell's look alone, or of its text alone, that
-	 * another change made at the same moment the other way is written with it (`lookAndTextMerged`).
+	 * at their new places, to go out with the next send.
 	 * @param next - what the view would show: `fix.theirs`, with its unsent changes merged in
 	 * @returns what to show, and what to tell the person: with the text each edit that ended had typed, to copy
 	 */
 	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
 		// (What the view showed before this batch: `seen` takes what it shows next only once this returns.)
 		const shown = shownBefore(this.#known, fix.theirs)
-		const moves = fix.moves.map((move) => lookAndTextMerged(move, fix.theirs, shown))
+		const { moves } = fix
 		const done = placeMoves(next, fix.theirs, moves)
 		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
@@ -1123,41 +1121,6 @@ function inTheirLook(there: CellData, cell: CellData): CellData {
 }
 
 /**
- * @description An own edit and another change to the same cell, made at the same moment, where one changed only the
- * cell's look and the other only what was typed in it: the move writing both, the typed text in the other's look
- * (`inTheirLook`), kept as an own edit. Any other move as it is: `placeMoves` keeps theirs and ends this one, said.
- * → KEY: the coordinator's ruling (t3, Call 1 (a)): whichever way a race goes, her look goes onto their text. Before,
- *   one of the two ended, said, and which depended on the race's order: Arthur retyping D1 as Basia made it bold, each
- *   inserting a row, kept his `=B2*2` when his change to the rows won and her `**=B3*2**` when hers did.
- * → GOTCHA: "only" is checked on both sides. One that changed both (retyped and made bold) is a typed change whose
- *   look is lost if the other's text wins, so it ends, said, as before; and a look the other side changed as well is
- *   never written over.
- * → KEY: the other's text must be new here (`shownBefore`). `placeMoves` writes an edit only where the cell still
- *   holds what it replaced (`expected`), which proves `to` is the edit's record; written together, the cell holds
- *   something else, and nothing proves it. Where `to` is misjudged (three devices: the module's GOTCHA), the cell
- *   is another record's, holding text this device already showed. Review 2's probe (Arthur inserting a row and
- *   Carl deleting one at the same moment, as Basia made name5's B bold, 300 orders) had her bold go silently onto
- *   another record's text in 167 orders at d273490d (`**v4**` on name4), and in none with this: it reads order for
- *   order as with no look and text written together at all. The cost: what the other side made, retyped or only
- *   restyled, that says what some cell said before, in no more cells than before (counted in what arrived, the own
- *   lines left out: one that said it was cleared, retyped or deleted with its row in the same batch), is taken for
- *   another record's too. Nothing is combined, and the edit here ends, said, its text or its look lost: the safe way
- *   to be wrong (review 2's R-2).
- * @param move - an own edit's move, through what arrived
- * @param theirs - the text's spreadsheet, without the own lines (`Fix.theirs`)
- * @param shown - whether a cell says what one this device showed before the batch said (`shownBefore`)
- */
-function lookAndTextMerged(move: OwnMove, theirs: Spreadsheet, shown: ShownBefore): OwnMove {
-	const { expected, value } = move
-	if (move.to === null || !expected?.input || !value?.input) return move
-	const now = theirs.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
-	if (!now?.input || sameCell(now, expected) || sameCell(now, value)) return move
-	const both = onlyRestyled(expected, value) && onlyRetyped(expected, now) ? inTheirLook(value, now) : onlyRetyped(expected, value) && onlyRestyled(expected, now) ? inTheirLook(now, value) : null
-	if (!both || shown(move.sheet, now)) return move
-	return { ...move, value: { ...both, sheet: move.sheet, cell: move.to }, expected: now }
-}
-
-/**
  * Whether a cell on `sheet` says what one this device showed before the arriving changes said, wherever it was, and
  * no more cells say it now than then: text this device already had, not text changed elsewhere at the same moment.
  */
@@ -1165,7 +1128,7 @@ type ShownBefore = (sheet: string, cell: CellData) => boolean
 
 /**
  * @description Whether a cell says what one this device showed said, and says it in no more cells now (`ShownBefore`):
- * where `to` may be another record's (`lookAndTextMerged`, `endedNotices`). Each sheet's cells are counted once, when
+ * where `to` may be another record's (`endedNotices`). Each sheet's cells are counted once, when
  * first asked about.
  * → KEY: counted, not only looked for (review 2's R-2, R-3). Another record's cell, its text untouched, says it in as
  *   many cells as before. Text typed or restyled elsewhere at the same moment that happens to say what another cell
@@ -1264,7 +1227,7 @@ function stylingPart(cell: CellData | null | undefined): string {
  *   approved L1-L3 sentences ("also"), in each other arm with its own formatting tail. The text sentence of the
  *   changed-elsewhere arm keeps "at the same moment", as the live race's do.
  * → GOTCHA: a cell saying what one this device showed before the batch said, in no more cells (`shownBefore`), is not
- *   taken to hold any of the edit: it may be another record's, `to` misjudged (`lookAndTextMerged`). Taken as hers, a
+ *   taken to hold any of the edit: it may be another record's, `to` misjudged (the module's GOTCHA). Taken as hers, a
  *   look alone found on another record's text already in that look was called placed (review 2's D2-2), and nobody
  *   told: review 2's probe with every record but name5 bold already left her bold lost, or her line on another
  *   record's row, unsaid in 246 of 300 orders; with this, in 23, the same orders as at 4c0cfe83, and the same way
@@ -1334,19 +1297,6 @@ function lostLookNotice(cells: readonly string[]): string {
  */
 function lostTextAndLookNotice(at: string, typed: string): string {
 	return `${at} was also changed elsewhere, so neither your text nor the formatting you set on it was kept: ${typed}`
-}
-
-/** @description Whether `to` differs from `from` in its look alone (emphasis, a style, a number format): what was typed in it the same (`typedChanged`). */
-function onlyRestyled(from: CellData, to: CellData): boolean {
-	return !typedChanged(from.input, to.input)
-}
-
-/**
- * @description Whether `to` differs from `from` in what was typed in it alone: `to` in the look `from` has
- * (`inTheirLook`) is `to`. Both must hold an input.
- */
-function onlyRetyped(from: CellData, to: CellData): boolean {
-	return sameCell({ ...inTheirLook(from, to), sheet: to.sheet, cell: to.cell }, to)
 }
 
 /**

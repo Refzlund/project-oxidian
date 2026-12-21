@@ -296,7 +296,6 @@ describe('the text an own edit lost, carried apart to copy', () => {
 	]
 	for (const [how, move, said] of lookAlone) {
 		test(`${how}, only made bold where there was text: told its formatting wasn't kept, nothing to copy`, () => {
-			// (Someone else's italic in B6: no look alone there for hers to be combined with, `lookAndTextMerged`.)
 			expect(ended({ ...move, expected: { sheet: 's1', cell: 'B5', input: '=A5*2' } }, { input: '**=A5*2**' }, "*Carl's*")).toEqual([[said, undefined]])
 		})
 	}
@@ -408,7 +407,6 @@ describe('the text an own edit lost, carried apart to copy', () => {
 	})
 
 	test('text retyped alone passed over, the same text in another look written instead: nothing of it lost, nothing said', () => {
-		// (As a look and a text given one cell at the same moment are written together: `lookAndTextMerged`.)
 		expect(passedOver('=B3*2', '=B3*5', '**=B3*5**')).toEqual([])
 	})
 
