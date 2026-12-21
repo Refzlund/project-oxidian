@@ -144,6 +144,29 @@ class Pair {
 		this.#send(this.basia, this.arthur)
 	}
 
+	/**
+	 * Arthur types over a cell as the grid does, a key pressed on it (`startEdit` with the text, then Enter): the cell
+	 * keeps its emphasis (`keepingEmphasis`). A step of his; Basia takes it in.
+	 */
+	arthurTypesOver(address: string, text: string) {
+		this.arthur.session.select(parseCell(address)!)
+		this.arthur.session.startEdit({ text })
+		this.arthur.session.commitEdit('enter')
+		this.#send(this.arthur, this.basia)
+	}
+
+	/**
+	 * Arthur opens a cell on its input (F2), which shows its emphasis as Markdown, replaces all of it with `text` and
+	 * enters it: written as it stands, so the asterisks he deleted take the emphasis off. A step of his; Basia takes it in.
+	 */
+	arthurRetypes(address: string, text: string) {
+		this.arthur.session.select(parseCell(address)!)
+		this.arthur.session.startEdit()
+		this.arthur.session.updateEdit(text, text.length)
+		this.arthur.session.commitEdit('enter')
+		this.#send(this.arthur, this.basia)
+	}
+
 	/** Arthur undoes; Basia takes it in. */
 	undo() {
 		this.arthur.session.undo()
@@ -204,15 +227,17 @@ describe("Arthur's typing undone after Basia changed the cell only in part", () 
 		pair.agreeUntold()
 	})
 
-	test('his own bold undone after she made it italic: bold and italic are one part, hers, so the cell is left as it is, told', () => {
-		// (Emphasis is written into the input as Markdown, one part with the typed text: `cellParts`.)
+	test('his own bold undone after she made it italic: his bold goes, her italic stays, mark by mark, untold', () => {
+		// (Emphasis is written into the input as Markdown, one part with the typed text (`cellParts`), but merged mark by
+		// mark against the cell as his step left it (`inMarksSinceStep`). Before that ruling the two marks were one part,
+		// hers, and the cell was left `***old***`, told. Coordinator, Call 2 (a): the step's marks, plus those added
+		// since, minus those taken off since.)
 		const pair = new Pair(plain)
 		pair.arthurDoes(bold('B2'))
 		pair.basiaDoes((s) => setEmphasis(s, 's1', range('B2'), 'italic', true))
 		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('***old***')
-		expect(pair.basia.text).toBe(pair.arthur.text)
-		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
+		expect(inputAt(pair.arthur, 'B2')).toBe('*old*')
+		pair.agreeUntold()
 	})
 
 	test('she made it bold: the value before his comes back inside her bold', () => {
@@ -594,6 +619,138 @@ describe('an undo or redo that leaves a cell wholly as it is, because everything
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
 		expect(cellAt(pair.arthur, 'B2')?.style).toBeUndefined()
+		pair.agreeUntold()
+	})
+})
+
+describe('the step as last done: a cell its undo or redo left as it is is no part of the step it records, so the next one never names it again', () => {
+	/*
+		The checked fuzz's premise found these at 47089487 (fr 44, f1o 1, fcc 10 notices; coordinator: class A, the step
+		as last done). The first notice is true and stays; the next travel the other way named the cell again after she
+		changed it again, though it would only have put back her own earlier value.
+	*/
+	/** What Arthur's undo is told when it leaves B2 as it is. */
+	const undoLeft = 'Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'
+
+	test('his typing undone past hers (told), redone (her value stays), she types again, undone: hers stays, nothing more said (fr 31, f1o 496)', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes(typeIn('B2', 'hers'))
+		pair.undo()
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		pair.redo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
+		pair.basiaDoes(typeIn('B2', 'hers again'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers again')
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('his typing undone past hers (told), she types again, redone: hers stays, nothing more said (fr 212)', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.basiaDoes(typeIn('B2', 'hers'))
+		pair.undo()
+		pair.basiaDoes(typeIn('B2', 'hers again'))
+		pair.redo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers again')
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('his percent undone past her decimals (told, her whole format), she adds one more, redone: her format stays, nothing more said (fcc 11)', () => {
+		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
+		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
+		pair.undo()
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 4 }))
+		pair.redo()
+		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 4 })
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('guard: a redo that did make his change there again is part of the step it records: her change since, the undo says so', () => {
+		const pair = new Pair(plain)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		pair.undo()
+		pair.redo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
+		pair.basiaDoes(typeIn('B2', 'hers'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
+		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+	// (The undo's own side, an undo that gave his old value back recording it for the redo: 'the redo: she typed over
+	// the value his undo gave back', above.)
+})
+
+describe('an emphasis changed elsewhere since is merged mark by mark against the cell as the change left it: the step\'s marks, plus those added since, minus those taken off since', () => {
+	/*
+		Coordinator, Call 2 (a). The checked fuzz found the first at 47089487 (fr seed 929): her italic, dropped by his
+		writing over it as it stands (a cell opened on its input, its asterisks deleted), then her bold on his value; his
+		undo gave her value back bold only, on both devices, unsaid.
+	*/
+	/** B2 holding her italic `*old*`. */
+	const italicOld = sheet([['tag'], ['', '*old*']])
+	/** Turns a mark on B2 on, or off. */
+	const marked =
+		(mark: 'bold' | 'italic', on = true): Change =>
+		(s) =>
+			setEmphasis(s, 's1', range('B2'), mark, on)
+
+	test('fr 929: her italic dropped by his writing over it, her bold on his value since, his writing undone: her old value bold and italic', () => {
+		const pair = new Pair(italicOld)
+		pair.arthurDoes(typeIn('B2', 'mine'))
+		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
+		pair.basiaDoes(marked('bold'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('***old***')
+		pair.agreeUntold()
+	})
+
+	test('the same through F2: he opens it on `*old*`, replaces it all with his, she makes it bold, undone: bold and italic', () => {
+		const pair = new Pair(italicOld)
+		pair.arthurRetypes('B2', 'mine')
+		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
+		pair.basiaDoes(marked('bold'))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('***old***')
+		pair.agreeUntold()
+	})
+
+	test('typed over, her italic kept on his value, she takes it off, undone: her old value without it, as she left the look', () => {
+		const pair = new Pair(italicOld)
+		pair.arthurTypesOver('B2', 'a3')
+		expect(inputAt(pair.arthur, 'B2')).toBe('*a3*')
+		pair.basiaDoes(marked('italic', false))
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('old')
+		pair.agreeUntold()
+	})
+
+	test('the redo, against the cell as the undo left it: his F2 retype undone (her italic back), she makes it bold, redone: his value bold, without the italic he took off', () => {
+		const pair = new Pair(italicOld)
+		pair.arthurRetypes('B2', 'mine')
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('*old*')
+		pair.basiaDoes(marked('bold'))
+		pair.redo()
+		expect(inputAt(pair.arthur, 'B2')).toBe('**mine**')
+		pair.agreeUntold()
+	})
+
+	test('where the marks come out as they are now, her own markers stay as she wrote them', () => {
+		const pair = new Pair(sheet([['tag'], ['', '__old__']]))
+		pair.arthurTypesOver('B2', 'a3')
+		pair.basiaDoes(marked('italic'))
+		const hers = inputAt(pair.arthur, 'B2')
+		pair.undo()
+		expect(inputAt(pair.arthur, 'B2')).toBe(hers.replace('a3', 'old'))
+		expect(inputAt(pair.arthur, 'B2')).toContain('__old__')
 		pair.agreeUntold()
 	})
 })
