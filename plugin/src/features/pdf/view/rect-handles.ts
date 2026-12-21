@@ -1,6 +1,7 @@
 import type { DrawingCamera } from '../../drawings/session.svelte'
 import { rectToDisplay, rectToUser, type DisplayBox, type DisplayPoint, type Matrix } from '../core/coords'
 import type { UserRect } from '../core/types'
+import { keepToRay, rayLine, type Ray } from '../../../shared/axis-lock'
 import { EdgeScroll } from './edge-scroll'
 import { canvasBox, fitOverCanvas, handleLayer } from './handle-layer'
 import { watch } from './watch.svelte'
@@ -24,6 +25,8 @@ import { watch } from './watch.svelte'
 	  tool and a double-click all stay the editor's. A click inside still selects what's there, and pressing and
 	  holding a cleared area still shows what it covers: it moves only once the press has moved more than a
 	  click may, and the click that ends a move is nobody's.
+	→ KEY: Shift held while the inside moves keeps it to one of eight lines out of where it was, a dashed line showing
+	  which, as the editor's own drags (`shared/axis-lock.ts`); at the page's edge it stops on that line.
 	→ GOTCHA: a second finger down while the inside is moved calls the move off (the area stays): it is a pinch.
 	  The editor didn't hear the first finger, so that pinch doesn't zoom; lifting both and pinching again does.
 	→ NOTE: a corner or side is named as the screen shows it (`nw` is top left on screen), whatever the page's
@@ -72,6 +75,19 @@ export function draggedBox(box: DisplayBox, grip: RectGrip, dx: number, dy: numb
 	const [x, w] = along(box.x, box.w, dx, sides.x, bounds.x, bounds.w)
 	const [y, h] = along(box.y, box.h, dy, sides.y, bounds.y, bounds.h)
 	return { x, y, w, h }
+}
+
+/**
+ * @description A move of a box shortened so the box stays inside `bounds`, its direction kept: moved along a line
+ *   (Shift), it stops at the edge rather than sliding along it.
+ */
+export function moveWithin(box: DisplayBox, dx: number, dy: number, bounds: DisplayBox): { dx: number; dy: number } {
+	const share = (start: number, size: number, by: number, from: number, room: number) => {
+		const most = by > 0 ? from + room - size - start : from - start
+		return by === 0 ? 1 : Math.min(1, Math.max(0, most / by))
+	}
+	const part = Math.min(share(box.x, box.w, dx, bounds.x, bounds.w), share(box.y, box.h, dy, bounds.y, bounds.h))
+	return { dx: dx * part, dy: dy * part }
 }
 
 /** Rounds to a hundredth of a point, so stored rectangles stay short (as `area-marks.ts` stores them). */
@@ -140,6 +156,11 @@ interface Drag {
 	moving: boolean
 	/** The area now, while moving. */
 	rect: UserRect | null
+	/** The pointer's last place (client pixels), and whether Shift is held, for either changing without the other. */
+	at: DisplayPoint
+	shift: boolean
+	/** The line Shift keeps the move to; null while it's free. */
+	ray: Ray | null
 	/** Stops hearing the pointer (the window's listeners). */
 	stop: () => void
 }
@@ -151,6 +172,8 @@ const clickWait = 400
 export class RectHandles {
 	#layer: HTMLDivElement | null = null
 	#knobs = new Map<RectGrip, HTMLDivElement>()
+	/** The dashed line a move is kept to, while it is. */
+	#axis: HTMLDivElement | null = null
 	#drag: Drag | null = null
 	#edge: EdgeScroll
 
@@ -170,6 +193,7 @@ export class RectHandles {
 	listen(): () => void {
 		const { layer, remove } = handleLayer(this.host.el, ['is-rect'])
 		this.#layer = layer
+		this.#axis = layer.createDiv({ cls: ['oxidian-pdf-axis', 'is-hidden'] })
 		for (const grip of knobs) {
 			const knob = layer.createDiv({ cls: ['oxidian-pdf-handle', 'is-rect', `is-${grip}`] })
 			knob.addEventListener('pointerdown', (e) => this.#pressedKnob(grip, knob, e))
@@ -188,6 +212,7 @@ export class RectHandles {
 			this.cancel()
 			remove()
 			this.#layer = null
+			this.#axis = null
 			this.#knobs.clear()
 		}
 	}
@@ -250,6 +275,7 @@ export class RectHandles {
 		if (!layer || !shown || !fitOverCanvas(layer, this.host.el)) return void layer?.removeClass('is-shown')
 		layer.addClass('is-shown')
 		const box = this.#screen(shown.box)
+		this.#drawAxis()
 		for (const [grip, knob] of this.#knobs) {
 			const sides = sidesOf(grip)
 			const x = box.x + (sides.x === -1 ? 0 : sides.x === 1 ? box.w : box.w / 2)
@@ -257,6 +283,17 @@ export class RectHandles {
 			Object.assign(knob.style, { left: `${x}px`, top: `${y}px` })
 			knob.toggleClass('is-dragging', drag?.grip === grip && drag.moving)
 		}
+	}
+
+	/** Draws the line a move is kept to, through the middle of where the area was, or takes it away. */
+	#drawAxis(): void {
+		const drag = this.#drag
+		const { x, y, w, h } = drag?.ray ? this.#screen(drag.box) : { x: 0, y: 0, w: 0, h: 0 }
+		this.#axis?.toggleClass('is-hidden', !drag?.ray)
+		if (!drag?.ray || !this.#axis || !this.#layer) return
+		const line = rayLine({ x: x + w / 2, y: y + h / 2 }, drag.ray, { w: this.#layer.offsetWidth, h: this.#layer.offsetHeight })
+		const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1)
+		Object.assign(this.#axis.style, { left: `${line.x1}px`, top: `${line.y1}px`, width: `${length}px`, transform: `rotate(${Math.atan2(drag.ray.y, drag.ray.x)}rad)` })
 	}
 
 	/**
@@ -295,17 +332,28 @@ export class RectHandles {
 		const another = (event: PointerEvent) => {
 			if (event.pointerId !== pointer) this.cancel()
 		}
+		// (Shift pressed or let go with the pointer still answers at once.)
+		const shifted = (event: KeyboardEvent) => {
+			const drag = this.#drag
+			if (event.key !== 'Shift' || !drag || drag.shift === event.shiftKey) return
+			drag.shift = event.shiftKey
+			if (drag.moving) this.#follow(drag.at.x, drag.at.y)
+		}
+		win.addEventListener('keydown', shifted, true)
+		win.addEventListener('keyup', shifted, true)
 		win.addEventListener('pointermove', moved, true)
 		win.addEventListener('pointerup', released, true)
 		win.addEventListener('pointercancel', called, true)
 		win.addEventListener('pointerdown', another, true)
 		const stop = () => {
+			win.removeEventListener('keydown', shifted, true)
+			win.removeEventListener('keyup', shifted, true)
 			win.removeEventListener('pointermove', moved, true)
 			win.removeEventListener('pointerup', released, true)
 			win.removeEventListener('pointercancel', called, true)
 			win.removeEventListener('pointerdown', another, true)
 		}
-		this.#drag = { grip, pointer, target: shown.target, box: shown.box, page, from: { x: e.clientX, y: e.clientY }, world, moving: grip !== 'move', rect: null, stop }
+		this.#drag = { grip, pointer, target: shown.target, box: shown.box, page, from: { x: e.clientX, y: e.clientY }, world, moving: grip !== 'move', rect: null, at: { x: e.clientX, y: e.clientY }, shift: e.shiftKey, ray: null, stop }
 		this.#layer?.addClass('is-dragging')
 		return true
 	}
@@ -313,6 +361,7 @@ export class RectHandles {
 	#moved(e: PointerEvent): void {
 		const drag = this.#drag
 		if (!drag) return
+		drag.shift = e.shiftKey
 		if (!drag.moving && Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) <= clickSlop) return
 		this.#follow(e.clientX, e.clientY)
 		this.#edge.moved(e.clientX, e.clientY)
@@ -325,10 +374,15 @@ export class RectHandles {
 		const world = this.host.worldAt(clientX, clientY)
 		if (!world) return
 		drag.moving = true
-		const least = leastSize / this.host.camera().zoom
-		const box = draggedBox(drag.box, drag.grip, world.x - drag.world.x, world.y - drag.world.y, drag.page.slot, least)
+		drag.at = { x: clientX, y: clientY }
+		const { zoom } = this.host.camera()
+		const kept = keepToRay(drag.world, world, drag.shift && drag.grip === 'move', drag.ray, zoom)
+		drag.ray = kept.ray
+		const free = { dx: kept.at.x - drag.world.x, dy: kept.at.y - drag.world.y }
+		const { dx, dy } = kept.ray ? moveWithin(drag.box, free.dx, free.dy, drag.page.slot) : free
+		const box = draggedBox(drag.box, drag.grip, dx, dy, drag.page.slot, leastSize / zoom)
 		const rect = boxToUser(box, drag.page.slot, drag.page.matrix)
-		if (drag.rect?.every((n, i) => n === rect[i])) return
+		if (drag.rect?.every((n, i) => n === rect[i])) return void this.#drawAxis()
 		drag.rect = rect
 		this.host.preview(drag.target, rect)
 		this.#draw()

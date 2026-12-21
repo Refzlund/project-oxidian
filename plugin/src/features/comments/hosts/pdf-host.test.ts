@@ -200,6 +200,15 @@ describe('placing a comment', () => {
 		expect(notices).toEqual(['A comment goes on a page.'])
 	})
 
+	test('placed, the tool goes back to Select; beside the pages, where nothing is, it stays', () => {
+		const { host, calls } = setup({ annotations: [] })
+		host.view([], { x: 0, y: 0, zoom: 1 })
+		host.place({ x: 20, y: 240 }, { x: 20, y: 240 })
+		expect(calls).not.toContain('tool select')
+		host.place({ x: 300, y: 240 }, { x: 300, y: 240 })
+		expect(calls).toContain('tool select')
+	})
+
 	test('sending the first message writes the pin and the thread; Ctrl+Z takes both back, Ctrl+Shift+Z brings both', async () => {
 		const { host, store, drafts } = setup({ annotations: [highlight('h1')] })
 		host.view([], { x: 0, y: 0, zoom: 1 })

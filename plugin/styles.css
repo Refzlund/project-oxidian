@@ -1350,6 +1350,14 @@ body.theme-dark {
 	pointer-events: none;
 }
 
+/* The line Shift keeps a drag to (`shared/axis-lock.ts`). */
+.oxidian-drawing-axis {
+	stroke: var(--color-cyan);
+	stroke-width: 1;
+	stroke-dasharray: 6 4;
+	pointer-events: none;
+}
+
 /* Text being edited: the same box, padding and alignment as when it's shown, so it stays put. */
 /* Around what's being edited (the shape, the text box or the line's label), not just its text. */
 .oxidian-drawing-textbox {
@@ -2043,6 +2051,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	position: absolute;
 	inset: 0;
 	z-index: 4;
+}
+
+/* (Over the backdrop: another tool, or another group's arrow, takes its own press.) */
+.oxidian-drawing-toolbar.has-menu {
+	z-index: 5;
 }
 
 /* The group's pop-up, above it. */
@@ -5927,6 +5940,19 @@ button.oxidian-pdf-cleared-marker.is-active {
 }
 
 .oxidian-pdf-handle.is-hidden {
+	display: none;
+}
+
+/* The line Shift keeps a move to, as the editor's (`.oxidian-drawing-axis`). */
+.oxidian-pdf-axis {
+	position: absolute;
+	height: 0;
+	transform-origin: 0 0;
+	border-top: 1px dashed var(--color-cyan);
+	pointer-events: none;
+}
+
+.oxidian-pdf-axis.is-hidden {
 	display: none;
 }
 

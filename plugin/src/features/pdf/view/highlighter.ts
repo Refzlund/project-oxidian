@@ -340,13 +340,14 @@ export class Highlighter {
 	}
 
 	/**
-	 * A press with Select on the editor's canvas over the area clicked (not on a shape over it, nor with Shift,
-	 * which adds to the selection): the area's handles take it, to move it, and the editor never hears it.
+	 * A press with Select on the editor's canvas over the area clicked (not on a shape over it): the area's handles
+	 * take it, to move it (with Shift, along a line), and the editor never hears it. A click, Shift's too, is still
+	 * the pages' (`#clicked`).
 	 */
 	#pressedOnArea(e: PointerEvent): void {
 		const target = this.#movableArea()
 		const onCanvas = (e.target as Element | null)?.closest?.('.oxidian-drawing-canvas, .oxidian-drawing-background')
-		if (!target || !onCanvas || e.shiftKey || this.host.session.activeTool !== 'select') return
+		if (!target || !onCanvas || this.host.session.activeTool !== 'select') return
 		const world = this.host.context.worldAt(e.clientX, e.clientY)
 		if (!world || this.#markUnder(world)?.id !== target.id) return
 		if (this.#areaHandles?.pressInside(e)) e.stopPropagation()

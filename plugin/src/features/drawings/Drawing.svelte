@@ -23,6 +23,8 @@
 	import { iconStyle, isEmoji } from './icon-search'
 	import { selectedByBox } from './marquee'
 	import { lassoSelects, simplifyLasso } from './lasso'
+	import { gridAlong, keepToRay, rayLine, type Ray } from '../../shared/axis-lock'
+	import { placeMove, shiftClicked, shiftDragged } from './shift-axis'
 	import { arcAngleAt, arcHandles, arcPathD, isArc, withArcEnd } from './ellipse-arc'
 	import { closedPathD, closePath, openPath } from './polygon'
 	import { fitStickies, newSticky, type MeasureLabel } from './sticky'
@@ -89,7 +91,6 @@
 		resizeBox,
 		rotate,
 		snap,
-		snapToOthers,
 		targetShape,
 		turned,
 		withTargetsBelow,
@@ -227,6 +228,8 @@
 	import CommentButton from '../comments/components/CommentButton.svelte'
 	import ToolsToggle from './ToolsToggle.svelte'
 	import { ToolsHover } from './tools-hover'
+	import { ToolMenuHover } from './tool-menu-hover'
+	import { keepKeys } from './keep-keys'
 	import { drawingPlot } from './plot-element'
 	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
@@ -283,25 +286,74 @@
 	const shownHostTools = $derived(readOnly ? [] : hostTools)
 	/** The bottom bar (`toolbarWith`). */
 	const toolbar = $derived(toolbarWith(shownHostTools, hiddenTools))
-	let toolMenu: { group: string; left: number; bottom: number } | null = $state(null)
+	/** The open group's menu of tools; `kept` once a click or a key opened it, or kept the one hover opened (`tool-menu-hover.ts`). */
+	let toolMenu: { group: string; left: number; bottom: number; kept: boolean } | null = $state(null)
 	/** The arrow that opened the pop-up: focus goes back to it when the pop-up closes with Escape. */
 	let toolMenuOpener: HTMLElement | null = null
 	let toolMenuEl: HTMLElement | undefined = $state()
 
-	function openToolMenu(group: string, caret: HTMLElement, viaKeyboard: boolean) {
-		if (toolMenu?.group === group) {
-			toolMenu = null
-			return
-		}
+	/** A group's arrow pressed: its menu opens in place of any other, and closes when it was already open on purpose. */
+	function toggleToolMenu(group: string, caret: HTMLElement, viaKeyboard: boolean) {
+		toolMenuHover.settled()
+		if (toolMenu?.group === group && toolMenu.kept) toolMenu = null
+		else openToolMenu(group, caret, viaKeyboard, true)
+	}
+
+	function openToolMenu(group: string, caret: HTMLElement, viaKeyboard: boolean, kept: boolean) {
 		toolMenuOpener = caret
 		const box = root!.getBoundingClientRect()
 		const at = (caret.parentElement ?? caret).getBoundingClientRect()
 		// Above the group, its first item level with the tool (the pop-up's padding pulled back), kept inside.
-		toolMenu = { group, left: Math.max(8, Math.min(at.left - box.left - 5, box.width - 208)), bottom: box.bottom - at.top + 6 }
+		toolMenu = { group, left: Math.max(8, Math.min(at.left - box.left - 5, box.width - 208)), bottom: box.bottom - at.top + 6, kept }
 		if (viaKeyboard) {
 			requestAnimationFrame(() => (toolMenuEl?.querySelector<HTMLElement>('[aria-checked="true"]') ?? toolMenuEl?.querySelector<HTMLElement>('[role="menuitemradio"]'))?.focus())
 		}
 	}
+
+	/** A group's menu opens while a mouse points at the group, and closes a moment after it leaves both (`tool-menu-hover.ts`). */
+	const toolMenuHover = new ToolMenuHover(
+		{
+			enabled: () => session.options.menusOnHover,
+			shown: () => toolMenu,
+			open: (group) => {
+				const caret = toolbarEl?.querySelector<HTMLElement>(`[data-tool-group="${group}"] .oxidian-drawing-tool-caret`)
+				if (caret) openToolMenu(group, caret, false, false)
+			},
+			close: () => (toolMenu = null)
+		},
+		{ set: (fn, ms) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id) }
+	)
+	onDestroy(() => toolMenuHover.settled())
+	/** An attachment on a group of tools (its name), or on the open menu (null): what the pointer on it does to the menu. */
+	const hoverOpensMenu = (group: string | null) => (el: HTMLElement) => {
+		const enter = (e: PointerEvent) => {
+			if (group !== null) return toolMenuHover.enter(e, group)
+			toolMenuHover.enterMenu(e)
+			// (The menu is the toolbar's: tools that hover opened stay while the pointer is on it.)
+			if (toolsOpen) toolsHover.enter(e)
+		}
+		const leave = (e: PointerEvent) => {
+			toolMenuHover.leave(e)
+			if (group === null && toolsOpen) toolsHover.leave(e)
+		}
+		el.addEventListener('pointerenter', enter)
+		el.addEventListener('pointerleave', leave)
+		return () => {
+			el.removeEventListener('pointerenter', enter)
+			el.removeEventListener('pointerleave', leave)
+		}
+	}
+	// A menu hover opened has nothing behind it to take a press elsewhere: the press closes it, and does what it does.
+	$effect(() => {
+		if (!toolMenu || toolMenu.kept || !root) return
+		const doc = root.ownerDocument
+		const away = (e: PointerEvent) => {
+			const at = e.target as Node | null
+			if (!at || !(toolbarEl?.contains(at) || toolMenuEl?.contains(at))) toolMenu = null
+		}
+		doc.addEventListener('pointerdown', away, true)
+		return () => doc.removeEventListener('pointerdown', away, true)
+	})
 
 	/**
 	 * The collapsed toolbar is open (`DrawingOptions.collapseTools`): every tool shows until one is picked, a press
@@ -368,6 +420,7 @@
 	function toggleTools(viaKeyboard: boolean) {
 		if (!toolsOpen) return openTools(viaKeyboard)
 		toolsOpen = false
+		toolMenu = null
 		root?.focus({ preventScroll: true })
 	}
 
@@ -384,6 +437,7 @@
 	function pickTool(next: string) {
 		toolMenu = null
 		toolsOpen = false
+		toolMenuHover.settled()
 		if (readOnly && !looksOnly(next)) return
 		root?.focus({ preventScroll: true })
 		// (Not a tool to draw with: it asks for an image, and puts it in the middle of the view.)
@@ -1422,15 +1476,18 @@
 		/** `tap`: a finger's press that is a tap until it moves (`DrawingHost.fingerPans`), where it was pressed (world). */
 		| { kind: 'pan'; start: Point; camera: { x: number; y: number }; tap?: { at: Point; moved: boolean } }
 		| { kind: 'zoom'; anchor: Point }
-		/** `snaps`: to other shapes and the grid (not ideas their map places); `edit`: an idea, edited if it was just clicked. */
-		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: { at: Point; before: Set<string> } | null }
+		/**
+		 * `snaps`: to other shapes and the grid (not ideas their map places); `edit`: an idea, edited if it was just clicked;
+		 * `shift`: pressed with Shift, what's selected once it's known to be a click or a drag (`shift-axis.ts`).
+		 */
+		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: { at: Point; before: Set<string> } | null; shift: { clicked: Set<string>; dragged: Set<string> } | null }
 		| { kind: 'marquee'; start: Point; add: boolean; lasso: boolean }
 		| { kind: 'arc'; before: DrawingElement[]; base: BoxElement; which: 'from' | 'to' }
 		| { kind: 'resize'; handle: Handle; before: DrawingElement[]; box: Rect & { angle?: number }; ids: string[]; grab: Point }
 		| { kind: 'rotate'; before: DrawingElement[]; ids: string[]; center: Point; start: number; box: Rect; angle: number }
 		| { kind: 'create'; before: DrawingElement[]; id: string; start: Point }
 		| { kind: 'path'; before: DrawingElement[]; id: string; start: Point }
-		| { kind: 'point'; before: DrawingElement[]; id: string; index: number }
+		| { kind: 'point'; before: DrawingElement[]; id: string; index: number; start: Point }
 		| { kind: 'label'; before: DrawingElement[]; id: string }
 		| { kind: 'stroke'; pointerId: number }
 		| { kind: 'erase'; before: DrawingElement[]; changed: boolean; last?: Point }
@@ -1440,8 +1497,14 @@
 		| { kind: 'crop'; before: DrawingElement[]; base: BoxElement; handle: CropHandle; from: Point; start: Rect; whole: Rect }
 
 	let gesture: Gesture | null = null
+	/** The line Shift keeps the drag in hand to (`shared/axis-lock.ts`), and a point on it (world), for the dashed guide; null while it's free. */
+	let axis: { ray: Ray; through: Point } | null = $state.raw(null)
+	/** The last move of the pointer pressing now, for Shift pressed or let go with the pointer still (`shiftChanged`). */
+	let lastMove: PointerEvent | null = null
 	/** The last press was a finger: the selection's grab areas are bigger. */
 	let coarse = $state(false)
+	/** How far a press moves before it's a drag (screen pixels): a finger wobbles more than a mouse, and a tap on a link shouldn't become a tiny move. */
+	const dragReach = () => (coarse ? 8 : 3)
 	const pointers = new Map<number, { x: number; y: number; type: string }>()
 	let pinch: { distance: number; mid: Point; camera: { x: number; y: number; zoom: number } } | null = null
 
@@ -1462,6 +1525,7 @@
 		lasso = null
 		attachMark = null
 		guides = []
+		axis = null
 		turning = null
 		iconDraft = null
 		mindHeld = new Set()
@@ -1469,6 +1533,37 @@
 		// (Last, with the gesture gone: a host starting something from it isn't cancelled along with it.)
 		hostPress?.cancel?.()
 	}
+
+	/**
+	 * A line's point kept to one of the eight lines out of `from` while Shift is held, and on the grid along it; as the
+	 * pointer has it otherwise (null: the caller snaps it as ever).
+	 * @param pressed - where the drag began when that is `from` too: nothing is kept to a line within a click's reach of it
+	 */
+	function pointOnAxis(from: Point, world: Point, e: PointerEvent, pressed?: Point): Point | null {
+		const travelled = !pressed || Math.hypot(world.x - pressed.x, world.y - pressed.y) * camera.zoom >= dragReach()
+		const { at, ray } = keepToRay(from, world, e.shiftKey && (travelled || !!axis), axis?.ray ?? null, camera.zoom)
+		axis = ray && { ray, through: from }
+		return ray && gridAlong(at, ray, snapping(e) ? gridSize : 0)
+	}
+
+	/** Shift pressed or let go during a drag, the pointer still: the drag answers at once, as if the pointer had moved. */
+	function shiftChanged(e: KeyboardEvent) {
+		if (e.key !== 'Shift' || !lastMove || !gesture || !['move', 'path', 'point'].includes(gesture.kind)) return
+		if (lastMove.shiftKey === e.shiftKey) return
+		const { pointerId, pointerType, clientX, clientY, altKey, ctrlKey, metaKey } = lastMove
+		onPointerMove(new PointerEvent('pointermove', { pointerId, pointerType, clientX, clientY, altKey, ctrlKey, metaKey, shiftKey: e.shiftKey }))
+	}
+	// (On the window, before anything stops the key: Shift alone is nobody's shortcut.)
+	$effect(() => {
+		const win = root?.ownerDocument.defaultView
+		if (!win) return
+		win.addEventListener('keydown', shiftChanged, true)
+		win.addEventListener('keyup', shiftChanged, true)
+		return () => {
+			win.removeEventListener('keydown', shiftChanged, true)
+			win.removeEventListener('keyup', shiftChanged, true)
+		}
+	})
 
 	/** Several shapes turning together: their box turns with them until the drag ends. */
 	let turning: { box: Rect; angle: number } | null = $state(null)
@@ -1555,6 +1650,7 @@
 		const role = palm.down(e.pointerId, e.pointerType)
 		if (role === 'ignore') return
 		coarse = e.pointerType === 'touch'
+		lastMove = null
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
 		try {
 			svg!.setPointerCapture(e.pointerId)
@@ -1685,7 +1781,7 @@
 				}
 				if (handle?.startsWith('point-')) {
 					const id = [...selected][0]
-					gesture = { kind: 'point', before: elements, id, index: Number(handle.slice(6)) }
+					gesture = { kind: 'point', before: elements, id, index: Number(handle.slice(6)), start: world }
 					return
 				}
 				const hit = pickAt(world, tolerance)
@@ -1716,14 +1812,13 @@
 				if (hit) {
 					const group = selectionFor(elements, hit)
 					const wasSelected = selected.size === 1 && selected.has(hit.id)
-					if (e.shiftKey) {
-						const next = new Set(selected)
-						const has = [...group].every((id) => next.has(id))
-						for (const id of group) has ? next.delete(id) : next.add(id)
-						selected = next
-					} else if (!selected.has(hit.id)) selected = group
-					if ((e.ctrlKey || e.metaKey) && hit.text) return
-					const ids = movingIds(elements, selected)
+					const onText = (e.ctrlKey || e.metaKey) && !!hit.text
+					// (With Shift, a click changes the selection and a drag keeps to a line: which it is, the release or the drag says.)
+					const shift = e.shiftKey ? { clicked: shiftClicked(selected, group), dragged: shiftDragged(selected, group, hit.id) } : null
+					if (shift && onText) selected = shift.clicked
+					else if (!shift && !selected.has(hit.id)) selected = group
+					if (onText) return
+					const ids = movingIds(elements, shift?.dragged ?? selected)
 					// Ideas their map lays out go where it puts them: dragging them snaps to nothing.
 					const trees = mindTrees(elements)
 					const placed = [...ids].some((id) => {
@@ -1737,7 +1832,7 @@
 					// (Alt-click, released without moving, picks what's stacked under the pointer: `onPointerUp`. Alt-drag
 					// still moves, without snapping.)
 					const cycle = e.altKey && !e.shiftKey ? { at: world, before: selectedBefore } : null
-					gesture = { kind: 'move', start: world, before: elements, ids, moved: false, snaps: !placed, edit, cycle }
+					gesture = { kind: 'move', start: world, before: elements, ids, moved: false, snaps: !placed, edit, cycle, shift }
 					mindHeld = ids
 				} else {
 					if (!e.shiftKey) selected = new Set()
@@ -1904,12 +1999,8 @@
 			return
 		}
 		const group = selectionFor(elements, hit)
-		if (e.shiftKey) {
-			const next = new Set(selected)
-			const has = [...group].every((id) => next.has(id))
-			for (const id of group) has ? next.delete(id) : next.add(id)
-			selected = next
-		} else if (!selected.has(hit.id)) selected = group
+		if (e.shiftKey) selected = shiftClicked(selected, group)
+		else if (!selected.has(hit.id)) selected = group
 	}
 
 	function onPointerMove(e: PointerEvent) {
@@ -1932,6 +2023,7 @@
 			return
 		}
 		if (!gesture) return
+		lastMove = e
 		const world = toWorld(e.clientX, e.clientY)
 
 		switch (gesture.kind) {
@@ -1955,30 +2047,20 @@
 				camera = { ...camera, x: gesture.camera.x + e.clientX - gesture.start.x, y: gesture.camera.y + e.clientY - gesture.start.y }
 				return
 			case 'move': {
-				let dx = world.x - gesture.start.x
-				let dy = world.y - gesture.start.y
-				// (A finger wobbles more than a mouse: a tap on a link, say, shouldn't become a tiny move.)
-				if (!gesture.moved && Math.hypot(dx, dy) * camera.zoom < (coarse ? 8 : 3)) return
+				const start = gesture.start
+				if (!gesture.moved && Math.hypot(world.x - start.x, world.y - start.y) * camera.zoom < dragReach()) return
+				if (!gesture.moved && gesture.shift) selected = gesture.shift.dragged
 				gesture.moved = true
 				// (Shapes only, both moving and lined up with: `moveSnapping`.)
-				const snapping = moveSnapping(gesture.before, gesture.ids)
-				const box = boundsOfAll(snapping.moving)
-				if (box && !e.altKey && gesture.snaps) {
-					const target = { ...box, x: box.x + dx, y: box.y + dy }
-					const others = snapping.others
-					const s = snapToOthers(target, others, 6 / camera.zoom)
-					if (s.guides.length) {
-						dx += s.dx
-						dy += s.dy
-						guides = s.guides
-					} else {
-						guides = []
-						if (session.options.grid) {
-							dx = snap(box.x + dx, gridSize) - box.x
-							dy = snap(box.y + dy, gridSize) - box.y
-						}
-					}
-				}
+				const { moving, others } = moveSnapping(gesture.before, gesture.ids)
+				const box = boundsOfAll(moving)
+				const { at, ray } = keepToRay(start, world, e.shiftKey, axis?.ray ?? null, camera.zoom)
+				// (The guide runs through the middle of what moves, which stays on it.)
+				axis = ray && { ray, through: box ? center(box) : start }
+				const snaps = !e.altKey && gesture.snaps ? { others, reach: 6 / camera.zoom, grid: session.options.grid ? gridSize : 0 } : null
+				const placed = placeMove({ dx: at.x - start.x, dy: at.y - start.y }, ray, box, snaps)
+				const { dx, dy } = placed
+				guides = placed.guides
 				moveShift = { dx, dy }
 				const before = gesture.before
 				const moved = moveBy(before, gesture.ids, dx, dy)
@@ -2014,8 +2096,10 @@
 				const id = gesture.id
 				const el = elements.find((x) => x.id === id) as PathElement
 				const target = attachableAt(withTargets(shown), world, id, 8 / camera.zoom)
-				let end = target ? world : snapPoint(world, e)
-				if (e.shiftKey && !target) end = snapAngle(gesture.start, end)
+				// (Held at a place on a shape or line, the line starts there rather than where it was pressed.)
+				const from = el.start?.at || el.start?.along !== undefined ? absolutePoints(el)[0] : gesture.start
+				if (target) axis = null
+				const end = target ? world : (pointOnAxis(from, world, e) ?? snapPoint(world, e))
 				let next: PathElement = withPoints(el, [gesture.start, end])
 				next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
 				elements = reroute(elements.map((x) => (x.id === id ? clean(next) : x)))
@@ -2038,9 +2122,14 @@
 				// (A closed line's first and last points are corners like any other: they never attach.)
 				const isEnd = !el.closed && (index === 0 || index === points.length - 1)
 				const target = isEnd ? attachableAt(withTargets(shown), world, id, 8 / camera.zoom) : null
+				// With Shift, an end keeps to the lines out of the point before it, a bend to those out of where it was.
+				const neighbour = isEnd ? points[index === 0 ? 1 : index - 1] : null
+				const was = index === -1 ? { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 } : points[index]
+				if (target) axis = null
+				const place = target ? world : (pointOnAxis(neighbour ?? was, world, e, neighbour ? undefined : gesture.start) ?? snapPoint(world, e))
 				// The middle handle of a straight line adds a bend there.
-				if (index === -1) points.splice(1, 0, snapPoint(world, e))
-				else points[index] = target ? world : snapPoint(world, e)
+				if (index === -1) points.splice(1, 0, place)
+				else points[index] = place
 				let next: PathElement = withPoints(el, points)
 				if (index === 0 && !el.closed) next = target ? { ...next, start: attachmentAt(target, world, attachSnap()) } : { ...next, start: undefined }
 				if (index > 0 && index === points.length - 1 && !el.closed) next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
@@ -2168,6 +2257,7 @@
 		const g = gesture
 		gesture = null
 		guides = []
+		axis = null
 		attachMark = null
 
 		switch (g.kind) {
@@ -2183,6 +2273,7 @@
 				mindDrop = null
 				mindHeld = new Set()
 				if (g.moved) commit(dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
+				else if (g.shift) selected = g.shift.clicked
 				// Alt-click: the next of what's stacked under the pointer, below what's selected there (`stackAt`).
 				else if (g.cycle) {
 					const stacked = nextInStack(stackAt(pickable, g.cycle.at, 6 / camera.zoom), g.cycle.before)
@@ -3705,6 +3796,15 @@
 		renaming = id
 		renameText = typeof el.name === 'string' ? el.name : ''
 	}
+	/**
+	 * The name's field takes the focus as it opens, its text selected.
+	 * → GOTCHA: `autofocus` does nothing for a field added after the page loaded (as for `focusField`): the name
+	 *   couldn't be typed, and every key was dead, as the editor leaves its keys to the field while it's open.
+	 */
+	const takeFocus = (field: HTMLInputElement) => {
+		field.focus({ preventScroll: true })
+		field.select()
+	}
 	function finishRename() {
 		const id = renaming
 		renaming = null
@@ -3723,12 +3823,6 @@
 		const before = typeof el.name === 'string' ? el.name.trim() : ''
 		commit(update(elements, new Set([id]), (x) => ({ ...x, name })))
 		if (before && before.toLowerCase() !== name.toLowerCase()) session.host.frameRenamed?.(before, name)
-	}
-
-	function snapAngle(from: Point, to: Point): Point {
-		const angle = Math.round(Math.atan2(to.y - from.y, to.x - from.x) / (Math.PI / 4)) * (Math.PI / 4)
-		const length = Math.hypot(to.x - from.x, to.y - from.y)
-		return { x: from.x + Math.cos(angle) * length, y: from.y + Math.sin(angle) * length }
 	}
 
 	function snapRect(box: Rect, handle: Handle): Rect {
@@ -3913,6 +4007,11 @@
 
 	/** Zen: the corners, tools and style bar hidden, the drawing alone (Alt+Z; the button left in their place, or Escape, ends it). */
 	let zen = $state(false)
+
+	// The keys stay the editor's when the focus was dropped from it (`keep-keys.ts`).
+	$effect(() => {
+		if (mode === 'edit' && root) return keepKeys(root, { activeView: () => host.activeView?.() ?? null })
+	})
 
 	$effect(() => {
 		if (mode !== 'edit') return
@@ -7160,6 +7259,10 @@
 				{#if guide.y !== undefined}<line class="oxidian-drawing-guide" y1={guide.y * camera.zoom + camera.y} y2={guide.y * camera.zoom + camera.y} x1="0" x2="100%" />{/if}
 			{/each}
 
+			{#if axis}
+				<!-- The line Shift keeps the drag to: dashed, as nothing to take hold of, and not the guides' colour, as both can show. -->
+				<line class="oxidian-drawing-axis" {...rayLine(screen(axis.through), axis.ray, size)} />
+			{/if}
 			{#if attachMark}
 				{@const a = screen(attachMark.at)}
 				<circle class={['oxidian-drawing-attach-mark', { 'is-middle': attachMark.middle }]} cx={a.x} cy={a.y} r="5" />
@@ -7363,7 +7466,6 @@
 			{@const el = shownById.get(renaming)}
 			{#if el}
 				{@const tl = screen({ x: el.x, y: el.y })}
-				<!-- svelte-ignore a11y_autofocus -->
 				<input
 					class="oxidian-drawing-rename"
 					style:left={`${tl.x}px`}
@@ -7371,10 +7473,12 @@
 					bind:value={renameText}
 					onkeydown={(e) => {
 						e.stopPropagation()
-						if (e.key === 'Enter' || e.key === 'Escape') finishRename()
+						if (e.key !== 'Enter' && e.key !== 'Escape') return
+						finishRename()
+						root?.focus({ preventScroll: true })
 					}}
 					onblur={finishRename}
-					autofocus
+					{@attach takeFocus}
 				/>
 			{/if}
 		{/if}
@@ -7459,7 +7563,7 @@
 		</div>
 
 		<div
-			class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed }]}
+			class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed, 'has-menu': !!toolMenu }]}
 			bind:this={toolbarEl}
 			role="toolbar"
 			aria-labelledby={`${uid}-tools`}
@@ -7473,7 +7577,7 @@
 					{#if 'group' in slot}
 						{@const shownTool = slot.tools.includes(tool) ? tool : slot.tools[0]}
 						{@const t = toolById.get(shownTool)!}
-						<div class="oxidian-drawing-tool-group">
+						<div class="oxidian-drawing-tool-group" data-tool-group={slot.group} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} {@attach hoverOpensMenu(slot.group)}>
 							<button
 								type="button"
 								class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === shownTool }]}
@@ -7490,7 +7594,7 @@
 								aria-haspopup="menu"
 								aria-expanded={toolMenu?.group === slot.group}
 								data-tooltip-position="top"
-								onclick={(e) => openToolMenu(slot.group, e.currentTarget, e.detail === 0)}
+								onclick={(e) => toggleToolMenu(slot.group, e.currentTarget, e.detail === 0)}
 								{@attach icon('lucide-chevron-up')}
 							></button>
 						</div>
@@ -7527,8 +7631,11 @@
 
 		{#if toolMenu}
 			{@const slot = toolbar.find((s) => 'group' in s && s.group === toolMenu!.group)}
-			<!-- A press anywhere else closes the pop-up (as Uidini's backdrop does). -->
-			<div class="oxidian-drawing-tool-backdrop" role="presentation" onpointerdown={() => (toolMenu = null)} onwheel={() => (toolMenu = null)}></div>
+			{#if toolMenu.kept}
+				<!-- A press anywhere else closes the pop-up (as Uidini's backdrop does); the toolbar is above it, so another
+				     group's arrow opens that one's at once. -->
+				<div class="oxidian-drawing-tool-backdrop" role="presentation" onpointerdown={() => (toolMenu = null)} onwheel={() => (toolMenu = null)}></div>
+			{/if}
 			{#if slot && 'group' in slot}
 				<div
 					bind:this={toolMenuEl}
@@ -7539,6 +7646,7 @@
 					style:left={`${toolMenu.left}px`}
 					style:bottom={`${toolMenu.bottom}px`}
 					onkeydown={onToolMenuKey}
+					{@attach hoverOpensMenu(null)}
 				>
 					{#each slot.tools as id (id)}
 						{@const t = toolById.get(id)!}

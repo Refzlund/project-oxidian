@@ -273,6 +273,11 @@ export class PdfEditor extends Component {
 			plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(this.plugin.settings.data)),
 			// (A double-click that misses a word meant to be selected mustn't leave a text box: the Text tool places one.)
 			textOnDoubleClick: false,
+			// (Not an embed's: the active view is the note around it.)
+			activeView: () => {
+				const view = embed ? null : this.app.workspace.activeLeaf?.view.containerEl
+				return view?.contains(this.contentEl) ? view : null
+			},
 			// The embed tools (B and W): links are read from the companion note, as text boxes' are.
 			renderEmbed: (el, link) => renderVaultEmbed(this.app, el, link, this.#notePath()),
 			pickEmbed: () => pickEmbedTarget(this.app, this.#notePath()),

@@ -106,6 +106,12 @@ export interface DrawingHost {
 	moveToNote?(): void
 	/** Ends editing in place (embeds and blocks). */
 	done?(): void
+	/**
+	 * The view the editor fills, all of it, while it's the active one; null otherwise. Keys pressed with nothing focused
+	 * are the editor's then (`keep-keys.ts`). Missing for an editor inside a note, which has them only while nothing else
+	 * was pressed since it had the focus.
+	 */
+	activeView?(): HTMLElement | null
 
 	/*
 		What a host running the editor over something else gives it (a PDF's pages, `PDFs (design).md` →

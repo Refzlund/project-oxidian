@@ -266,6 +266,9 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		const draft: Draft = { at: this.#toContent(screen), spot: at }
 		const picking = this.#picking
 		this.#picking = null
+		// (Placed, the tool goes back to Select, as in a drawing: the next press would otherwise start another thread,
+		// whose box takes the keys.)
+		this.#deps.session().setTool?.('select')
 		if (picking) picking(draft)
 		else this.#deps.ui()?.draft(this, draft)
 	}
