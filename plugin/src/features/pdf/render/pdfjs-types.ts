@@ -72,6 +72,8 @@ export interface PdfPage {
 	rotate: number
 	/** The visible box (crop box, clipped to the media box) in user space: x1, y1, x2, y2. */
 	view: number[]
+	/** The page's `/UserUnit`: how many points its unit is (1 nearly always). `getViewport` multiplies by it (`point-viewport.ts`). */
+	userUnit?: number
 	getViewport(options: { scale: number; rotation?: number; offsetX?: number; offsetY?: number; dontFlip?: boolean }): PageViewport
 	render(params: RenderParams): RenderTask
 	/**

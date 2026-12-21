@@ -4,6 +4,7 @@ import type { UserRect } from '../core/types'
 import { canvasBudget, canvasPlan, regionBox } from '../embed/plan'
 import { pageGeometry } from '../render/pdfjs'
 import type { PdfDocument } from '../render/pdfjs-types'
+import { pointViewport } from '../render/point-viewport'
 import { canvasBytes } from '../tools/pdfjs-pages'
 
 /*
@@ -38,7 +39,7 @@ export async function regionPng(doc: PdfDocument, page: number, rect: UserRect):
 	canvas.height = plan.height
 	const context = canvas.getContext('2d', { alpha: false })
 	if (!context) throw new Error('No 2D canvas context')
-	await pdfPage.render({ canvasContext: context, viewport: pdfPage.getViewport({ scale: plan.scale }), transform: plan.transform, background: 'white', intent: 'display' }).promise
+	await pdfPage.render({ canvasContext: context, viewport: pointViewport(pdfPage, { scale: plan.scale }), transform: plan.transform, background: 'white', intent: 'display' }).promise
 	try {
 		return await canvasBytes(canvas, 'image/png')
 	} finally {

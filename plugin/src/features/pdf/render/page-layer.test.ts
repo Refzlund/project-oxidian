@@ -78,13 +78,13 @@ test('others’ tools in hand are drawn in their colour, the same boxes moved on
 	const shown = () => [...host.querySelectorAll<HTMLElement>('.oxidian-pdf-peer-mark')]
 	layer.setPeerMarks(marks(10, 2))
 	const [first, second] = shown()
-	expect(first.style.left).toBe('10px')
+	expect(first.style.transform).toStartWith('translate(10px, 20px)')
 	expect(first.style.getPropertyValue('--oxidian-peer-color')).toBe('#ff6633')
 	expect(first.getAttribute('aria-label')).toBe('Basia (in hand)')
 	// The next frame moves the same boxes; one fewer takes the extra away.
 	layer.setPeerMarks(marks(50, 1))
 	expect(shown()).toEqual([first])
-	expect(first.style.left).toBe('50px')
+	expect(first.style.transform).toStartWith('translate(50px, 20px)')
 	expect(second.isConnected).toBe(false)
 	layer.setPeerMarks([{ ...marks(0)[0], kind: 'highlight' }])
 	expect(shown()[0].classList.contains('is-highlight')).toBe(true)
@@ -193,12 +193,19 @@ test('a page shown when its words come gets a text layer of them in place of its
 	globals.window = before
 })
 
+/** The size an element is shown at on its page (points): as laid out, times its own scale. */
+function shownSize(el: HTMLElement): { w: number; h: number } {
+	const [, across, down] = /scale\(([\d.]+), ([\d.]+)\)/.exec(el.style.transform)!.map(Number)
+	return { w: parseFloat(el.style.width) * across, h: parseFloat(el.style.height) * down }
+}
+
 /**
  * A mounted layer with one page, 595.32 × 841.92 pt at (-297.66, 7.92), whose canvases draw nothing: `renders` lists
  * the scale of each render asked for, `finish` ends the ones waiting.
  * @param slow - renders wait for `finish` (else each is done at once)
+ * @param unit - the page's `/UserUnit`, which PDF.js multiplies its viewports by
  */
-async function drawingLayer({ slow = false } = {}) {
+async function drawingLayer({ slow = false, unit = 1 } = {}) {
 	const { doc } = await import('../../../testing/obsidian-dom')
 	const proto = Object.getPrototypeOf(doc.createElement('canvas')) as HTMLCanvasElement
 	const ownContext = proto.getContext
@@ -210,7 +217,8 @@ async function drawingLayer({ slow = false } = {}) {
 	proto.getContext = (() => ({})) as never
 	const page = {
 		rotate: 0,
-		getViewport: ({ scale }: { scale: number }) => ({ width: 595.32 * scale, height: 841.92 * scale, scale }),
+		userUnit: unit,
+		getViewport: ({ scale }: { scale: number }) => ({ width: 595.32 * scale * unit, height: 841.92 * scale * unit, scale: scale * unit }),
 		render: ({ viewport }: { viewport: { scale: number } }) => {
 			renders.push(viewport.scale)
 			return { promise: slow ? new Promise<void>((done) => waiting.push(done)) : Promise.resolve(), cancel() {} }
@@ -233,7 +241,7 @@ async function drawingLayer({ slow = false } = {}) {
 		/** Zooms, waits for the drawing at that zoom alone to show, and returns its canvases. */
 		async drawn(zoom: number) {
 			zoomTo(zoom)
-			const settled = () => canvases().length > 0 && canvases().every((c) => c.style.transform.startsWith(`scale(${1 / zoom})`))
+			const settled = () => canvases().length > 0 && canvases().every((c) => Math.abs(shownSize(c).w * zoom - c.width) < 0.01)
 			for (let i = 0; i < 200 && !settled(); i++) await Bun.sleep(10)
 			expect(settled()).toBe(true)
 			return canvases()
@@ -246,24 +254,70 @@ async function drawingLayer({ slow = false } = {}) {
 	}
 }
 
-test('a page and the canvases drawn on it are placed by transforms at their own pixels, never stretched or moved by left and top', async () => {
+test('a page and the canvases drawn on it are placed by transforms, at exactly the size their pixels make', async () => {
 	const { layer, host, drawn, close } = await drawingLayer()
 	try {
 		const [whole] = await drawn(0.9)
 		// 595.32 × 841.92 pt at 90% is 535.79 × 757.73 px: the canvas is whole pixels, and shown as them.
 		expect([whole.width, whole.height]).toEqual([536, 758])
-		expect([whole.style.width, whole.style.height, whole.style.left, whole.style.top]).toEqual(['536px', '758px', '', ''])
-		expect(whole.style.transform).toBe(`scale(${1 / 0.9}) translate(0px, 0px)`)
+		expect(shownSize(whole).w * 0.9).toBeCloseTo(536, 6)
+		expect(shownSize(whole).h * 0.9).toBeCloseTo(758, 6)
 		const shown = host.querySelector<HTMLElement>('.oxidian-pdf-page')!
 		expect([shown.style.transform, shown.style.left, shown.style.top]).toEqual(['translate(-297.66px, 7.92px)', '', ''])
 
 		const tiles = await drawn(2.2)
-		expect(tiles.map((c) => c.style.transform)).toContain(`scale(${1 / 2.2}) translate(1024px, 0px)`)
-		for (const tile of tiles) expect([tile.style.width, tile.style.height]).toEqual([`${tile.width}px`, `${tile.height}px`])
+		expect(tiles.some((c) => c.style.transform.startsWith(`translate(${1024 / 2.2}px, 0px)`))).toBe(true)
 
 		// Moved to another place in the layout, it goes there the same way.
 		layer.setLayout([{ x: 0.5, y: 0.25, w: 595.32, h: 841.92 }], [0], [letter])
 		expect(shown.style.transform).toBe('translate(0.5px, 0.25px)')
+	} finally {
+		close()
+	}
+})
+
+test('a page with a /UserUnit is drawn at its size in points, whole and in tiles, and so is its thumbnail', async () => {
+	const { layer, renders, drawn, close } = await drawingLayer({ unit: 2 })
+	try {
+		const [whole] = await drawn(0.9)
+		expect([whole.width, whole.height, renders]).toEqual([536, 758, [0.9]])
+		const tiles = await drawn(2.2)
+		expect(Math.max(...tiles.map((c) => c.width))).toBe(1025)
+		expect(new Set(renders.slice(1))).toEqual(new Set([2.2]))
+
+		// The thumbnail's marks are placed in points: they're scaled by what its page is, not by half that.
+		const scales: number[] = []
+		const canvas = whole.ownerDocument.createElement('canvas')
+		const context = { canvas, drawImage() {}, scale: (by: number) => scales.push(by), save() {}, restore() {}, beginPath() {} }
+		canvas.getContext = (() => context) as never
+		await layer.renderThumbnail(1, canvas, 59.532, [])
+		expect([canvas.width, renders.at(-1)!.toFixed(6), scales[0].toFixed(6)]).toEqual([60, '0.100000', '0.100000'])
+	} finally {
+		close()
+	}
+})
+
+test('highlights, cleared areas, redaction marks and find matches are shown at exactly their place and size', async () => {
+	const { layer, host, drawn, close } = await drawingLayer()
+	try {
+		await drawn(1)
+		// User space of a 612 × 792 page, y up: shown from (10.5, 100.3), 49.9 × 20.1.
+		const rect = [10.5, 792 - 120.4, 60.4, 792 - 100.3]
+		const quote = { exact: 'a', prefix: '', suffix: '' }
+		layer.setAnnotations([
+			{ id: 'h', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [rect], quote },
+			{ id: 'c', type: 'cover', page: 1, map: 0, rect, paper: '#ffffff' },
+			{ id: 'r', type: 'redaction', page: 1, map: 0, rects: [rect] }
+		] as never)
+		layer.setMarks([{ page: 1, rects: [rect] as never, current: true }])
+		for (const cls of ['highlight', 'cover', 'redaction', 'mark']) {
+			const el = host.querySelector<HTMLElement>(`.oxidian-pdf-${cls}`)!
+			const [x, y] = /translate\(([\d.]+)px, ([\d.]+)px\)/.exec(el.style.transform)!.slice(1).map(Number)
+			const { w, h } = shownSize(el)
+			expect([cls, ...[x, y, w, h].map((n) => n.toFixed(6))]).toEqual([cls, '10.500000', '100.300000', '49.900000', '20.100000'])
+			// Laid out at whole points: there's nothing for the browser to round.
+			expect([el.style.left, el.style.top, el.style.width, el.style.height]).toEqual(['0px', '0px', '50px', '20px'])
+		}
 	} finally {
 		close()
 	}

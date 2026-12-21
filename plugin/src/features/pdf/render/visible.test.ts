@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { canvasTransform, currentSlot, pagesIn, renderScale, slotAt, slotTransform, tilesFor, viewRange, type Box, type Camera } from './visible'
+import { currentSlot, pagesIn, renderScale, slotAt, tilesFor, viewRange, type Box } from './visible'
 
 /** A column of letter pages, 16 pt apart. */
 const column = (count: number): Box[] => Array.from({ length: count }, (_, i) => ({ x: 0, y: i * 808, w: 612, h: 792 }))
@@ -59,36 +59,4 @@ test('a tile reaches a pixel into the next, so the paper never shows between the
 	const page = { x: 0, y: 0, w: 612, h: 792 }
 	const [first, second] = tilesFor(page, 2.0625, { x: 0, y: 0, w: 612, h: 100 })
 	expect([first.x, first.w, second.x, second.w]).toEqual([0, 1025, 1024, Math.ceil(612 * 2.0625) - 1024])
-})
-
-/** Where a CSS `translate(…) scale(…)` list puts a point. */
-function transformed(css: string, x: number, y: number): { x: number; y: number } {
-	for (const [, name, args] of [...css.matchAll(/(\w+)\(([^)]*)\)/g)].reverse()) {
-		const [a, b = a] = args.split(',').map(parseFloat)
-		if (name === 'scale') [x, y] = [x * a, y * b]
-		else [x, y] = [x + a, y + b]
-	}
-	return { x, y }
-}
-
-test('a point drawn on a canvas is shown where a mark at that point is, at every zoom, in every tile', () => {
-	const slot = { x: -297.66, y: 857.92, w: 595.32, h: 841.92 }
-	for (let zoom = 0.4; zoom <= 5.4; zoom += 0.173) {
-		for (const ratio of [1, 1.25, 1.5, 3]) {
-			const camera: Camera = { x: 600.37, y: -1000.61 * zoom, zoom }
-			const scale = renderScale(zoom, ratio, slot, 16_777_216)
-			const tiles = zoom > 2 ? tilesFor(slot, scale, slot) : [null]
-			for (const tile of tiles) {
-				// A corner and the far end of what the canvas holds, as pixels of it.
-				for (const [px, py] of [[0, 0], [tile?.w ?? slot.w * scale, tile?.h ?? slot.h * scale]]) {
-					const onPage = transformed(canvasTransform(tile, scale), px, py)
-					const world = transformed(slotTransform(slot), onPage.x, onPage.y)
-					// The mark: the page's point under that pixel (PDF.js draws point p at pixel p · scale), by the camera.
-					const point = { x: ((tile?.x ?? 0) + px) / scale, y: ((tile?.y ?? 0) + py) / scale }
-					expect((world.x - slot.x - point.x) * camera.zoom * ratio).toBeCloseTo(0, 6)
-					expect((world.y - slot.y - point.y) * camera.zoom * ratio).toBeCloseTo(0, 6)
-				}
-			}
-		}
-	}
 })
