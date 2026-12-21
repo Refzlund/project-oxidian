@@ -2905,11 +2905,12 @@ describe('two people in one spreadsheet, live', () => {
 					/*
 						The same, the formula rewritten in place by the change his undo undoes: Arthur deletes b's row, so D1's =B3*2
 						reads #REF!, and both have it. Then at the same moment he undoes the delete, which writes =B3*2 back
-						(`stepInputsBack`), and Basia makes D1 bold, no change of hers to the rows. Her bold was lost, on both
-						devices and without a word (measured at 0a79a561, review 2's T-A2 "no change of hers").
+						(`stepInputsBack`), and Basia makes D1 bold, no change of hers to the rows. The formula he brought back stands,
+						and her bold doesn't: she is told. (0.8.0 told nobody, and with her line read first, D1 stayed `**=#REF!*2**` on
+						both devices. Her bold isn't written onto his formula: with three people, that could put it on another record.)
 					*/
 					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
-						test(`D1 made #REF! by a delete, made bold by her as his undo of it reaches her (clients ${clients.join('/')}): her bold on the formula it brings back, 14 on both devices; nobody told`, async () => {
+						test(`D1 made #REF! by a delete, made bold by her as his undo of it reaches her (clients ${clients.join('/')}): the formula it brings back, 14 on both devices; she is told her bold wasn't kept`, async () => {
 							const { deleteLines } = await import('./structure')
 							const { inverseOp } = await import('./line-transform')
 							const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', C1: 'price', D1: '=B3*2', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' }), clients)
@@ -2926,8 +2927,8 @@ describe('two people in one spreadsheet, live', () => {
 							await settle()
 							await drainTold(both)
 							expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
-							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: '**=B3*2**', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
-							expect([shown(both, 'D1'), await offered(toldBy)]).toEqual([[14, 14], []])
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: '=B3*2', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
+							expect([shown(both, 'D1'), await offered(toldBy)]).toEqual([[14, 14], [{ who: 'b', message: "Oxidian: Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept.", copy: undefined }]])
 						})
 					}
 				})
