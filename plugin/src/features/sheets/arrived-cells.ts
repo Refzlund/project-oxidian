@@ -153,15 +153,6 @@ export function changedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
 }
 
 /**
- * @description The keys of the cells a change made here changed (`changedCells`).
- * @param before - the spreadsheet before the change
- * @param after - the spreadsheet with it
- */
-export function cellsChangedBetween(before: Spreadsheet, after: Spreadsheet): Set<string> {
-	return new Set(changedCells(before, after).keys())
-}
-
-/**
  * @description The cells an undo or redo leaves as they are though its step would change them, because they were changed
  * elsewhere since: another device typed over a value this person typed, or commented on it, say. One the change it goes
  * back over never touched is not one of them.
