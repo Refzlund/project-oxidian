@@ -265,6 +265,51 @@ describe('a change nobody named, judged by what the lines hold', () => {
 		expect(judged(shown, cut('A3:C3', 'A8'))).toEqual({ kind: 'whole', axis: 'row' })
 	})
 
+	/** `rows` records under a title: a tag, a number, a word and a formula, each the same in every row where `alike`. */
+	const long = (rows: number, alike: boolean) => {
+		const cells = Array.from({ length: rows }, (_, i) => [`A${i + 2}`, `B${i + 2}`, `C${i + 2}`, `D${i + 2}`].map((cell, col) => ({ sheet: 's1', cell, input: ['r', '7', 'open', `=B${i + 2}*2`][col] + (alike || col > 1 ? '' : i) })))
+		return { ...spreadsheetWith({ A1: 'tag' }), cells: [{ sheet: 's1', cell: 'A1', input: 'tag' }, ...cells.flat()] }
+	}
+	/** Column `col` of every row from the second to `last` holding `input` (null: nothing), whatever it held. */
+	const column =
+		(col: string, last: number, input: ((row: number) => string) | null): Change =>
+		(s) => {
+			const kept = s.cells.filter(({ cell }) => cell === `${col}1` || !cell.startsWith(col))
+			return { ...s, cells: [...kept, ...(input ? Array.from({ length: last - 1 }, (_, i) => ({ sheet: 's1', cell: `${col}${i + 2}`, input: input(i + 2) })) : [])] }
+		}
+
+	test.each<[string, (rows: number) => Change]>([
+		['filled', (rows) => column('E', rows + 1, () => 'done')],
+		['typed over', (rows) => column('B', rows + 1, (row) => `x${row}`)],
+		['typed over with one value', (rows) => column('B', rows + 1, () => 'x')],
+		['emptied', (rows) => column('B', rows + 1, null)],
+		['typed over with what every other row held', (rows) => column('A', rows + 1, (row) => (row % 2 ? 'r' : 'r0'))]
+	])('a column %s down a long table is taken in by looking up each row, never each against every other', (_what, change) => {
+		// (Counted, not timed: a fill down 5,000 rows once compared 25 million pairs of rows, 30 s of a frozen app.)
+		const lookups = (rows: number, alike: boolean) => {
+			const before = long(rows, alike)
+			const after = change(rows)(before)
+			const changed = arrivedCells(before, after)!
+			const { get } = Map.prototype
+			let count = 0
+			Map.prototype.get = function (this: Map<unknown, unknown>, key: unknown) {
+				count++
+				return get.call(this, key)
+			}
+			try {
+				judgeArrival(before, after, changed)
+			} finally {
+				Map.prototype.get = get
+			}
+			return count
+		}
+		for (const alike of [true, false]) {
+			const [some, twice] = [lookups(400, alike), lookups(800, alike)]
+			expect(some).toBeGreaterThan(400)
+			expect(twice / some).toBeLessThan(2.2)
+		}
+	})
+
 	test('a cut put back beside what stayed on its line is cells', () => {
 		const taken = cut('B3', 'E8')(shown)
 		expect(judged(taken, cut('E8', 'B3'))).toBeNull()

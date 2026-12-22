@@ -314,6 +314,9 @@ export function filledBeside(now: Spreadsheet, made: Spreadsheet, op: LineOp): n
 /** What one line's filled cells hold, comparable wherever the line is, each by its place across the line. */
 type LineContent = Map<number, string>
 
+/** What the changed lines of a tab hold, by index: one holding nothing typed isn't there. */
+type LineContents = ReadonlyMap<number, LineContent>
+
 /**
  * @description Judges whether a change made elsewhere moved lines, from the lines its changed cells are on.
  * @param before - the spreadsheet shown before it, with what was named of it already done
@@ -328,7 +331,8 @@ export function judgeArrival(before: Spreadsheet, after: Spreadsheet, changed: R
 	for (const [sheet, lines] of linesOf(changed.keys())) {
 		const found = (['row', 'col'] as const).flatMap((axis) => {
 			const across = lines[axis === 'row' ? 'col' : 'row']
-			return judgeLines(lineContents(before, sheet, axis, lines[axis]), lineContents(after, sheet, axis, lines[axis]), across).map((kind) => ({ kind, axis }))
+			const [was, now] = [before, after].map((one) => lineContents(one, sheet, axis, lines[axis]))
+			return [...movedLines(was, now, across), ...(inDoubt(was, now) ? (['doubt'] as const) : [])].map((kind) => ({ kind, axis }))
 		})
 		const worst = (['whole', 'part', 'doubt'] as const).flatMap((kind) => found.filter((one) => one.kind === kind))[0]
 		if (worst) judged.set(sheet, worst)
@@ -337,41 +341,67 @@ export function judgeArrival(before: Spreadsheet, after: Spreadsheet, changed: R
 }
 
 /**
- * @description What one tab's changed rows (or columns) say (`JudgedMove`), from what each held and holds.
+ * @description What of one tab's changed rows (or columns) is found in another line, whole or in part (`JudgedMove`).
+ * → GOTCHA: asked on every arrival, so never each line against every other: a column filled down 5,000 rows took 30 s so.
+ *   Only a line whose own content left it, or that had none, can have received another's, and of those only the ones that
+ *   hold the rarest thing in it are compared.
  * @param was - what they held, by index
  * @param now - what they hold
  * @param across - the columns (rows) that changed: the part of a line that could have moved without the rest
  */
-function judgeLines(was: ReadonlyMap<number, LineContent>, now: ReadonlyMap<number, LineContent>, across: ReadonlySet<number>): JudgedMove['kind'][] {
-	const kinds: JudgedMove['kind'][] = []
+function movedLines(was: LineContents, now: LineContents, across: ReadonlySet<number>): ('whole' | 'part')[] {
+	const kinds: ('whole' | 'part')[] = []
 	const part = (line: LineContent | undefined): LineContent => new Map([...(line ?? [])].filter(([place]) => across.has(place)))
 	const parts = { was: byText([...was].map(([index, line]) => [index, part(line)])), now: byText([...now].map(([index, line]) => [index, part(line)])) }
+	const receivers = new Map<string, number[]>()
+	for (const [index, received] of now) {
+		const theirs = was.get(index)
+		if (theirs && holds(received, theirs)) continue
+		for (const one of received) addTo(receivers, String(one), index)
+	}
+	// (By what it held: lines that held the same are found in the same places, the line itself never among them.)
+	const found = new Set<string>()
 	for (const [index, old] of was) {
 		const fresh = now.get(index)
 		if (fresh && sameContent(old, fresh)) continue
-		for (const [other, received] of now) {
-			if (other === index || !holds(received, old)) continue
-			const theirs = was.get(other)
-			if (!holds(theirs, old) && (!theirs || !holds(received, theirs))) return ['whole']
+		const held = textOf(old)
+		if (!found.has(held)) {
+			found.add(held)
+			const rarest = [...old].map((one) => receivers.get(String(one)) ?? []).reduce((few, some) => (some.length < few.length ? some : few))
+			if (rarest.some((other) => holds(now.get(other), old) && !holds(was.get(other), old))) return ['whole']
 		}
 		const [oldPart, freshPart] = [part(old), part(fresh)]
 		const text = textOf(oldPart)
 		const elsewhere = (lines: ReadonlyMap<string, readonly number[]>, of: string) => (lines.get(of) ?? []).some((other) => other !== index)
 		const changedPlaces = oldPart.size >= 2 && text !== textOf(freshPart) && elsewhere(parts.now, text) && freshPart.size >= 2 && elsewhere(parts.was, textOf(freshPart))
 		if (changedPlaces) kinds.push('part')
-		if (old.size >= 2 && fresh && [...old].every(([place, content]) => fresh.get(place) !== content)) kinds.push('doubt')
 	}
 	return kinds
+}
+
+/**
+ * @description Whether a changed line may have moved, though its content is found nowhere: every cell of one of two or
+ * more changed, and some of it is still filled.
+ */
+function inDoubt(was: LineContents, now: LineContents): boolean {
+	return [...was].some(([index, old]) => {
+		const fresh = now.get(index)
+		return old.size >= 2 && !!fresh && [...old].every(([place, content]) => fresh.get(place) !== content)
+	})
 }
 
 /** Lines by what they hold (`textOf`), each with the indexes of those holding just that. */
 function byText(lines: readonly (readonly [number, LineContent])[]): Map<string, number[]> {
 	const indexes = new Map<string, number[]>()
-	for (const [index, line] of lines) {
-		const text = textOf(line)
-		indexes.set(text, [...(indexes.get(text) ?? []), index])
-	}
+	for (const [index, line] of lines) addTo(indexes, textOf(line), index)
 	return indexes
+}
+
+/** Adds `index` to the ones listed under `key`, in place: copied for each, a list of 10,000 alike lines took 50 million copies. */
+function addTo(lists: Map<string, number[]>, key: string, index: number) {
+	const list = lists.get(key)
+	if (list) list.push(index)
+	else lists.set(key, [index])
 }
 
 /** What a line holds, as one text: the same for two lines holding the same, cell for cell. */
@@ -395,8 +425,8 @@ function linesOf(keys: Iterable<string>): Map<string, Record<Axis, Set<number>>>
 /** The tab a cell is on, by its `cellKey`. */
 export const tabOfKey = (key: string) => key.slice(0, key.lastIndexOf('!'))
 
-/** What the lines `indexes` of `sheet` hold, by index: a line holding nothing typed isn't there. */
-function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, indexes: ReadonlySet<number>): Map<number, LineContent> {
+/** What the lines `indexes` of `sheet` hold. */
+function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, indexes: ReadonlySet<number>): LineContents {
 	const lines = new Map<number, LineContent>()
 	for (const cell of spreadsheet.cells) {
 		if (cell.sheet !== sheet || !cell.input) continue
