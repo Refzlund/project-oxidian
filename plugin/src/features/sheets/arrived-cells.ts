@@ -22,7 +22,7 @@
 import { unwrapEmphasis } from './engine/input'
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
-import { followedCell, movedCell, readsApart } from './op-replay'
+import { movedCell } from './op-replay'
 import type { LineOp } from './sheet-ops'
 
 /** A cell's key across versions: `sheet!A1`. */
@@ -87,8 +87,8 @@ export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
  * in. Emphasis doesn't count: bold, italic, strikethrough and highlight are written into the input as Markdown
  * (`emphasis.ts`: Ctrl/Cmd+B makes `=B2*10` into `**=B2*10**`), and are a look, as a style, a number format or a comment
  * is, none of which an input holds. So a formula only made bold elsewhere was typed where it was, not anew.
- * → KEY: one judgement for every path that asks whether a formula arrived typed afresh: an undo or redo's (`typedCells`)
- *   and a change made at the same moment's. Ask it here; never compare inputs as written.
+ * → KEY: one judgement for whoever asks whether an input arrived typed afresh (`typedCells`, `leftByCommand`). Ask it
+ *   here; never compare inputs as written.
  * @param before - the input as it was (undefined: none)
  * @param after - the input as it is now (undefined: none)
  * @example typedChanged('=B2*10', '**=B2*10**') // → false
@@ -107,8 +107,8 @@ function typedOf(input: string | undefined): string {
 
 /**
  * @description The cells among those that arrived (`arrivedCells`) whose input arrived with them: what was typed in it
- * differs from what was shown there before (`typedChanged`). A style, a number format, a comment or emphasis changed
- * alone leaves a formula as it was, rewritten by whatever moved it before (`SheetSession`'s `typedAt`).
+ * differs from what was shown there before (`typedChanged`), not only a style, a number format, a comment or emphasis
+ * (`SheetSession`'s `typedAt`).
  * @param before - the spreadsheet shown before another device's change
  * @param changed - the cells that change touched, by `cellKey` (null: it says nothing now)
  * @returns their keys
@@ -210,7 +210,7 @@ function cellList(cells: readonly string[]): string {
 /**
  * @description What the person whose undo or redo left cells as they are (`leftAsTheyAre`) is told. The rest of it is
  * made. An undo's were changed after the change was made, a redo's after it was undone. (O-arrived-undo-noop, Call 2.)
- * → GOTCHA: never who changed them, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * → GOTCHA: never who changed them, nor "at the same moment" (`takenAwayNotice`); and no instruction.
  * @param back - an undo (else a redo)
  * @param cells - each cell, where it is shown (`Sheet 1!B2`)
  * @example leftAsItIsNotice(true, ['Sheet 1!B2']) // → "Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made."
@@ -226,36 +226,22 @@ export function leftAsItIsNotice(back: boolean, cells: readonly string[]): strin
  * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change done
  * now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula rewritten. One on
  * a line the change deletes is left out, as the change leaves it out.
- * → KEY: a cell the change's command moved as it was made has its formula rewritten as the command did it (a sort's
- *   shifted as when copied); one that arrived after the command was first made (`follows`) never went through it, and
- *   its references follow the cells they read (`followedCell`). One of those whose references have nowhere to follow
- *   to is left out too: the caller doesn't make the change (`apartThrough`).
+ * → GOTCHA: a known limit, as in 0.8.0: a formula typed elsewhere after a sort or Remove duplicates is shifted with its
+ *   row by the undo of it, as the command shifts those it moves, and may read another record then, nobody told. Letting
+ *   it follow the cells it reads was built for 0.6.1 and taken out: it held only for a formula whose author had the sort,
+ *   and nothing that arrives says whether they had. Where they hadn't, the undo had been right, and following made it
+ *   wrong, unsaid (seeds 1025, 1678 and 194, `arrived-formula-refs.test.ts`; kept: `fix/sheets-races-later`).
  * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
  * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
  * @param op - the change
- * @param follows - whether a cell arrived after the change's command was first made; none did for the command itself
  */
-export function arrivedThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean = () => false): Map<string, T> {
+export function arrivedThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp): Map<string, T> {
 	const through = new Map<string, T>()
 	for (const [key, entry] of arrived) {
-		const moved = entryThrough(key, entry, sheets, op, follows(entry))
-		if (moved && moved !== readsApart) through.set(cellKey(moved), { ...entry, cell: entry.cell ? moved : null })
+		const moved = entryThrough(key, entry, sheets, op)
+		if (moved) through.set(cellKey(moved), { ...entry, cell: entry.cell ? moved : null })
 	}
 	return through
-}
-
-/**
- * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) after the command of `op` was
- * first made whose formulas `op`, done now by an undo or redo, leaves nowhere to read the cells they read
- * (`followedCell`): the ones `arrivedThrough` leaves out though `op` keeps their places. Each by its key now, as it is
- * shown, its formula as typed.
- * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
- * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
- * @param op - the change
- * @param follows - whether a cell arrived after the change's command was first made (`arrivedThrough`)
- */
-export function apartThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
-	return new Map([...arrived].filter(([key, entry]) => follows(entry) && entryThrough(key, entry, sheets, op, true) === readsApart))
 }
 
 /**
@@ -265,7 +251,7 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
  * it again; the lines an insertion added, its undo deleting them, and those a deletion took, its redo deleting them
  * again. Each by its key now, as it is shown.
  * → NOTE: only what was typed. A style, a number format or a comment alone on a cell there goes with its line, as it
- *   always did; so does any of it the command itself took away (`follows` is false for that: its redo does again what
+ *   always did; so does any of it the command itself took away (`typedSince` is false for that: its redo does again what
  *   the command did).
  * → NOTE: an insertion's undo and a deletion's redo took such a value away too, on every device, with nobody told, until
  *   the coordinator's ruling of 2026-12-20 (O-insert-delete-typed widened): measured for rows and columns, typed before
@@ -273,21 +259,19 @@ export function apartThrough<T extends { cell: CellData | null }>(arrived: Reado
  * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
  * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
  * @param op - the change
- * @param follows - whether a cell's input arrived after the change's command was first made (`arrivedThrough`)
+ * @param typedSince - whether a cell's input arrived after the step the undo or redo goes to
  */
-export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
-	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.input && follows(entry) && entryThrough(key, entry, sheets, op, true) === null))
+export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, typedSince: (entry: T) => boolean): Map<string, T> {
+	return new Map([...arrived].filter(([key, entry]) => !!entry.cell?.input && typedSince(entry) && entryThrough(key, entry, sheets, op) === null))
 }
 
 /**
  * @description For an undo or redo of a command (a structural change): whether a cell that arrived holds what the
- * command, or its undo, last left there, as the command made it: his formula, which a sort shifted as when copied, cleared
- * elsewhere and put back. Nothing in it is anybody else's, so it goes through the undo or redo as if it had never been
- * changed (`arrivedThrough`'s `follows` is false for it). What was typed is asked, never how it came to be there: the
- * same typed again by hand counts, as in 0.8.0; and emphasis alone is no difference (`typedChanged`).
- * → GOTCHA: that the command made it is asked too, not only that it is what was left there. A formula typed after a sort
- *   follows its cells through the sort's undo and redo, so it is what the redo left there and the sort never shifted it:
- *   undone as copied, it read another row (`arrived-taken-back.test.ts`, the last two guards).
+ * command, or its undo, last left there, as the command made it: his own value, cleared elsewhere and put back. Nothing
+ * in it is anybody else's, so an undo or redo may take it away with its line, as if it had never been changed
+ * (`takenAwayThrough`'s `typedSince` is false for it). What was typed is asked, never how it came to be there: the same
+ * typed again by hand counts, as in 0.8.0; and emphasis alone is no difference (`typedChanged`).
+ * → GOTCHA: that the command made it is asked too, not only that it is what was left there.
  * @param sheets - the spreadsheet shown now (the undo or redo is done on it)
  * @param change - what the undo or redo does: the command, or its inverse
  * @param command - the command, as it was made
@@ -313,20 +297,15 @@ export function leftByCommand(sheets: Spreadsheet, change: LineOp, command: Line
 /**
  * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it: a
  * cell gone (null) by its key's address.
- * → NOTE: only here, on this person's own history. A formula typed while somebody else changes the rows moves as the
- *   change moves every line (own-changes.ts), as in 0.8.0.
  * @param key - its `cellKey`
  * @param entry - what arrived there
  * @param sheets - the spreadsheet the change is done on
  * @param op - the change
- * @param follows - its references follow the cells they read (`followedCell`), else are rewritten as the command did
- * @returns `readsApart` where a reference has nowhere to follow to
  */
-function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spreadsheet, op: LineOp, follows = false): CellData | null | typeof readsApart {
+function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spreadsheet, op: LineOp): CellData | null {
 	const sheet = key.slice(0, key.lastIndexOf('!'))
 	const address = key.slice(key.lastIndexOf('!') + 1)
-	const cell = entry.cell ?? { sheet, cell: address }
-	return follows ? followedCell(sheets, cell, op) : movedCell(sheets, cell, op)
+	return movedCell(sheets, entry.cell ?? { sheet, cell: address }, op)
 }
 
 /**
@@ -361,7 +340,7 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
 	for (const [key, entry] of arrived) {
 		if (entry.at <= since || !entry.cell?.input) continue
 		const placed = entryThrough(key, entry, sheets, inverse)
-		if (!placed || placed === readsApart || !placed.input) continue
+		if (!placed?.input) continue
 		const own = stepCells.get(cellKey(placed))
 		const commanded = own?.input ? movedCell(step, own, command) : null
 		if (!own?.input || !commanded?.input || typedOf(commanded.input) !== typedOf(entry.cell.input)) continue
@@ -383,11 +362,7 @@ export function stepInputsBack<T extends { cell: CellData | null; at: number }>(
  *   no separate "changed elsewhere" check is asked, which could only agree.
  * → GOTCHA: that holds only while what the command makes of a cell is judged as the doing judges it. A redo reads it
  *   from its own step, which holds what arrived before the command's undo; an undo from what the command's last doing
- *   made (`made`: the command, or its last redo). Re-derived with `movedCell` it was a formula typed after a sort or
- *   Remove duplicates shifted as copied, where the redo follows its cells instead: so a redo named a cell only made bold
- *   since, though it made its change (review 1-noop delta, R1 🔴1), and an undo after that redo named her formula the
- *   redo had only moved, retyped since, as not given back (the checked fuzz, fr seeds 174 and 183 at 47089487;
- *   coordinator: defect B).
+ *   made (`made`: the command, or its last redo).
  * → GOTCHA: a redo names only a cell whose content it leaves as it was. Her formula reading a column it deletes, or a
  *   row it moves, is rewritten by the redo (`#REF!`, or a reference that followed): the redo made its change to it, and
  *   "didn't make its change" was false (review 1-noop, R1; coordinator). An undo needs no such check: it says what it
@@ -415,7 +390,7 @@ export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | n
 	for (const [key, entry] of arrived) {
 		if (entry.at <= since) continue
 		const placed = entryThrough(key, entry, sheets, change)
-		if (!placed || placed === readsApart) continue
+		if (!placed) continue
 		const at = cellKey(placed)
 
 		// (The cell as the command was made from it, and what the command makes of it: only a cell it changes.)
@@ -439,7 +414,7 @@ export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | n
  * @description What the person whose undo or redo of a command couldn't change some cells as it would (`changesNotMade`)
  * is told, in the sentences the coordinator approved. The rest of it is made. An undo didn't give back what they held
  * before the change; a redo didn't make its change to them.
- * → GOTCHA: never who changed them, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * → GOTCHA: never who changed them, nor "at the same moment" (`takenAwayNotice`); and no instruction.
  * @param back - an undo (else a redo)
  * @param cells - each cell, where it is shown after the undo or redo (`Sheet 1!C2`)
  * @example changesNotMadeNotice(true, ['Sheet 1!C2']) // → "Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made."
@@ -454,39 +429,19 @@ export function changesNotMadeNotice(back: boolean, cells: readonly string[]): s
 }
 
 /**
- * @description What the person whose undo or redo wasn't made because it would leave formulas reading other cells
- * (`apartThrough`) is told: which formulas, and where each is. Format v1 holds nothing aside, so the step isn't made:
- * shown after it, each would read other cells than it read, and rewritten it would read other cells too. True whichever
- * way it reads apart: a range the step scatters or reorders, a cell it takes away, a named range over rows it moves.
- * → GOTCHA: never where the formulas came from: what arrived since the step is anything changed elsewhere, a formula
- *   another device's sort moved in as well as one typed there. Never "at the same moment": nothing raced.
- * → GOTCHA: no instruction. Telling the reader to edit the formula and try again promised what they can't do: their own
- *   edit of it is a step of theirs, which undoes first and puts the formula back, and the next undo is refused again;
- *   only a change arriving from elsewhere lets it go (review 🔴2, ruled).
- * @param back - an undo (else a redo)
- * @param formulas - each formula, as typed, and where it is shown (`Sheet 1!D3`); quoted without the Markdown of its
- *   emphasis (`**=SUM(B2:B3)**` as `=SUM(B2:B3)`, `typedChanged`), as the notice is plain text
- */
-export function readsApartNotice(back: boolean, formulas: readonly { value: string; at: string }[]): string {
-	const step = back ? 'undo' : 'redo'
-	const one = formulas.length === 1
-	const which = formulas.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
-	const read = one
-		? "a formula reads, and the formula can't be rewritten to keep reading them as it does now"
-		: `${formulas.length} formulas read, and the formulas can't be rewritten to keep reading them as they do now`
-	return `your ${step} wasn't made: it would move or take away cells ${read}: ${which}.`
-}
-
-/**
  * @description What the person whose undo or redo wasn't made because it would take away values put in those cells since
  * (`takenAwayThrough`) is told: which values, and where each is. Format v1 holds nothing aside, so the step isn't made.
  * An undo's came after the change was made, a redo's after it was undone.
- * → GOTCHA: never where the values came from, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * → GOTCHA: never where the values came from: what arrived since the step is anything changed elsewhere, a value another
+ *   device's sort moved in as well as one typed there. Never "at the same moment": nothing raced.
+ * → GOTCHA: no instruction. Telling the reader to edit the cell and try again promised what they can't do: their own edit of
+ *   it is a step of theirs, which undoes first and puts it back, and the next undo is refused again; only a change
+ *   arriving from elsewhere lets it go (review 🔴2, ruled).
  * → GOTCHA: never "typed" since. At rest a value may have come there with its record, rows deleted above it elsewhere, and
  *   was typed long before (the designer's comparison).
  * @param back - an undo (else a redo)
  * @param values - each value, as typed, and where it is shown (`Sheet 1!A4`); quoted without the Markdown of its emphasis
- *   (`**d**` as `d`), as `readsApartNotice` quotes a formula
+ *   (`**d**` as `d`), as the notice is plain text
  */
 export function takenAwayNotice(back: boolean, values: readonly { value: string; at: string }[]): string {
 	const what = values.length === 1 ? 'a value put in this cell' : `${values.length} values put in these cells`

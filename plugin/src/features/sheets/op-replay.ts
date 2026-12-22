@@ -10,16 +10,9 @@
 	  here reads only the cell's own address and formula and the sheets' names (`changeLines`, `moveCells`,
 	  `reorderRows`). The one difference: a row moved onto a cell holding comments gives the moved cell those
 	  comments too (`moveCells`), which alone it can't.
-	→ GOTCHA: a sort or Remove duplicates shifts a formula with its row as when copied, as Sheets does; right for the
-	  cells the command moved as it was made, wrong for one typed elsewhere afterwards that an undo or redo of it takes
-	  along: that one never went through the command, and its references name the cells its typist read. So such a cell
-	  goes through `followedCell`, its references following those cells (Basia's `=B2*10` in c's price read the
-	  duplicate a Remove duplicates had taken away once it was undone, on every device: 0.6.0 to 0.6.1, and v2).
 */
 
 import { formatCell, parseCell, type CellRange } from './address'
-import { followedFormula, namedReference } from './engine/refs'
-import type { ReferenceText } from './engine/reference-text'
 import { cellLine, lineKey, serializeSheet } from './format'
 import type { CellData, Spreadsheet } from './model'
 import type { SheetShift } from './line-shift'
@@ -41,30 +34,6 @@ export function replayOp(spreadsheet: Spreadsheet, op: LineOp): Spreadsheet {
 export function movedCell(sheets: Spreadsheet, cell: CellData, op: LineOp): CellData | null {
 	const alone: Spreadsheet = { ...sheets, cells: [cell], names: [], charts: [], broken: [] }
 	return replayOp(alone, op).cells.find((c) => c.sheet === cell.sheet) ?? null
-}
-
-/** What `followedCell` says of a formula whose references have nowhere to follow to: the undo or redo isn't made. */
-export const readsApart = 'reads apart'
-
-/**
- * @description Where `op`, done by an undo or redo, takes a cell that arrived from elsewhere after the command was first
- * made, and what it makes of it: placed as `movedCell` places it, its formula's references each following the cell it
- * reads. An insertion, deletion or move of lines already rewrites them so; a sort or Remove duplicates would shift them
- * as when copied (see the GOTCHA above), so its references are rewritten by the cells' moves instead (`followedFormula`).
- * @param sheets - the spreadsheet whose sheets (their ids and names) and named ranges the change is done among; its
- *   cells don't matter
- * @returns the cell; null when `op` deletes it; `readsApart` when a reference has nowhere to follow to (a range whose
- *   rows `op` scatters or reorders, a cell `op` deletes, or a named range over any cell `op` moves), which read where it
- *   stands would show another value
- */
-export function followedCell(sheets: Spreadsheet, cell: CellData, op: LineOp): CellData | null | typeof readsApart {
-	const placed = movedCell(sheets, cell, op)
-	if (!placed || cell.input === undefined) return placed
-	const name = (sheet: string) => sheets.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
-	if (op.kind !== 'rows') return placed
-	const input = followedFormula(cell.input, name(cell.sheet), { sheet: name(op.sheet), first: op.first, cols: op.cols, order: op.order }, namedRanges(sheets))
-	if (input === null) return readsApart
-	return input === placed.input ? placed : { ...placed, input }
 }
 
 /** Where `op` takes the cell at `address` on `sheet` (null: deleted). */
@@ -144,15 +113,4 @@ export function sheetHash(spreadsheet: Spreadsheet): string {
 	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
 	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
 	return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
-}
-
-/** A spreadsheet's named ranges, by their names in lower case, each where it points (`followedFormula`'s `names`). */
-function namedRanges(spreadsheet: Spreadsheet): Map<string, ReferenceText> {
-	const first = [...spreadsheet.sheets].sort((a, b) => a.order - b.order)[0]?.name ?? ''
-	const named = new Map<string, ReferenceText>()
-	for (const { name, range } of spreadsheet.names) {
-		const ref = namedReference(range, first)
-		if (ref) named.set(name.toLowerCase(), ref)
-	}
-	return named
 }

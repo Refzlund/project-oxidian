@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, changedCells, changesNotMade, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, leftByCommand, readsApartNotice, sameBesidesCells, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
+import { arrivedCells, arrivedThrough, changedCells, changesNotMade, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, leftByCommand, sameBesidesCells, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
 import { beyondCellsNotice, besidesCells, besidesCellsNotice, carriedThrough, cellsBesides, changedBeyondCells, changedSettings, filledBeside, filledBesideNotice, judgeArrival, movedPast, movedPastNotice, onlyItsCells, reachOf, tabOfKey, type JudgedMove, type LineFrame, type MoveElsewhere, type StepReach } from './undo-past-moves'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
@@ -170,10 +170,8 @@ interface ArrivedCell {
 	at: number
 	/**
 	 * The count when its input last arrived changed (`typedCells`); 0 when only its style, format or comments ever did.
-	 * Decides whether its formula went through a command (`Snapshot.opArrivals`).
-	 * → GOTCHA: not `at`. A formula there before a sort, only made bold since, went through the sort as copied: taken
-	 *   for one typed since, its references followed the cells they read through the undo instead, and a running total
-	 *   skipped the duplicate row the undo restored (`arrived-formula-refs.test.ts`).
+	 * An undo or redo isn't made when it would take away one typed since its step (`takenAwayThrough`).
+	 * → GOTCHA: not `at`. A value of the step's own, only coloured elsewhere since, goes with its line as it always did.
 	 */
 	typedAt: number
 }
@@ -199,18 +197,6 @@ interface Snapshot {
 	 * change of their own (`#travel`).
 	 */
 	op?: LineOp
-	/**
-	 * How many changes from other devices had arrived (`arrivals`) when the structural change between this step and the
-	 * next one (`op`) was first made, as a command; absent on the step a command records, whose own count it is. Kept
-	 * on every step an undo or redo of it records afresh at its own count (`#travel`): a cell whose input arrived after
-	 * the command (`ArrivedCell.typedAt`) never went through it, and its references follow the cells they read through
-	 * every undo and redo of it (`arrivedThrough`); one from before has them rewritten as the command did, made bold or
-	 * given a format or a comment since or not.
-	 * → GOTCHA: not the step's own count. A cell typed elsewhere between the command and its undo is older than the
-	 *   redo's step, and read so, the redo shifted its formula, which the undo had followed, as copied: a later step
-	 *   redone then put it in reading another row (`arrived-formula-refs.test.ts`).
-	 */
-	opArrivals?: number
 	/**
 	 * The cells that arrived from elsewhere (`SheetSession.#arrived`), all of them, as they were when the structural
 	 * change from this step was made (or redone), by `cellKey` as this step has them: when this step is gone back to,
@@ -248,10 +234,6 @@ interface Snapshot {
 	 * On a step to undo a structural change: the spreadsheet the command made when it was made or last redone.
 	 * Its undo names a cell it couldn't give back, changed elsewhere since, only where the command changed that cell's
 	 * input then (`changesNotMade`). Set by the command and afresh by every redo of it, as `undoneTo` is by every undo.
-	 * → GOTCHA: not what `movedCell` re-derives. A redo follows the cells a formula typed after the command reads (a sort
-	 *   or Remove duplicates would shift it as copied: `followedCell`); judged as copied, her formula the redo had only
-	 *   moved, retyped since, was named by the undo as not given back (the checked fuzz, fr seeds 174 and 183 at
-	 *   47089487; coordinator: defect B, 🔴1's mirror).
 	 */
 	madeTo?: Spreadsheet
 	/**
@@ -986,9 +968,7 @@ export class SheetSession {
 		}
 		if (!stepped) return false
 		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
-		const opArrivals = stepped.opArrivals ?? stepped.arrivals
 		current.op = stepped.op
-		current.opArrivals = opArrivals
 		current.settings = stepped.settings
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
 		// (Rows or columns moved elsewhere since: gone to only where it puts nothing beside another record, and changed
@@ -1013,26 +993,18 @@ export class SheetSession {
 			return false
 		}
 		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings)
-		// (A cell whose input arrived after the step's command was first made never went through it: its references follow
-		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`. But one that
-		// holds again what the command left there, cleared elsewhere and put back, goes back as the command took it.)
+		// (A value typed elsewhere since the step that the undo or redo would take away: format v1 holds nothing aside, so the
+		// step isn't made, said; nothing changes. But one that holds again what the command left there, cleared elsewhere and
+		// put back, goes as the command took it.)
 		const from = back ? stepped.spreadsheet : stepped.undoneTo
 		const made = back ? stepped.madeTo : stepped.spreadsheet
 		const asLeft = op && stepped.op && from && made ? leftByCommand(this.spreadsheet, op, stepped.op, back, from, made) : () => false
-		const follows = ({ typedAt, cell }: ArrivedCell) => typedAt > opArrivals && !(cell && asLeft(cell))
-		// (Of what arrived since the step, which the step takes through its op: one whose formula it would leave nowhere to
-		// read the same cells (a range over rows it scatters, a cell it takes away, a name over rows it moves), and a value
-		// typed after its command that it would take away. Format v1 holds nothing aside, so the step isn't made, said, the
-		// formulas' reason first; nothing changes.)
-		const newer = op ? new Map([...this.#arrived].filter(([, { at }]) => at > stepped.arrivals)) : new Map<string, ArrivedCell>()
-		const apart = op ? [...apartThrough(newer, this.spreadsheet, op, follows)] : []
-		const taken = op ? [...takenAwayThrough(newer, this.spreadsheet, op, follows)] : []
-		if (apart.length || taken.length) {
+		const typedSince = ({ typedAt, cell }: ArrivedCell) => typedAt > stepped.arrivals && !(cell && asLeft(cell))
+		const taken = op ? [...takenAwayThrough(this.#arrived, this.spreadsheet, op, typedSince)] : []
+		if (taken.length) {
 			this.#putBack(back, stepped)
 			const sheetName = (id: string) => this.spreadsheet.sheets.find((sheet) => sheet.sheet === id)?.name ?? id
-			const named = (cells: readonly [string, ArrivedCell][]) => cells.map(([, { cell }]) => ({ value: cell!.input ?? '', at: `${sheetName(cell!.sheet)}!${cell!.cell}` }))
-			if (apart.length) this.host.notify(readsApartNotice(back, named(apart)))
-			if (taken.length) this.host.notify(takenAwayNotice(back, named(taken)))
+			this.host.notify(takenAwayNotice(back, taken.map(([, { cell }]) => ({ value: cell!.input ?? '', at: `${sheetName(cell!.sheet)}!${cell!.cell}` }))))
 			return false
 		}
 		// (Pressed, there is no edit: `undo` and `redo` drop the typing instead of going. Gone later, what was typed
@@ -1049,7 +1021,7 @@ export class SheetSession {
 		// structural step, where their records go. An undo of one takes those that arrived before the step as the step kept
 		// them, not through its inverse: one taken out by the lines it deleted is noted again, and a reference it rewrote to
 		// #REF! reads its line again, for the steps further back.
-		const through = op ? arrivedThrough(this.#arrived, this.spreadsheet, op, follows) : this.#arrived
+		const through = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived
 		const arrived = back && op ? new Map([...(stepped.arrivedOut ?? []), ...[...through].filter(([, { at }]) => at > stepped.arrivals)]) : through
 		// (An undo: a cell that arrived since only restyled or commented, its input still the one the command made of the
 		// step's own, gets the step's back where the inverse can't give it, a reference the command made #REF!: `stepInputsBack`.)

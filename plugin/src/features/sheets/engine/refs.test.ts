@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { maxRows } from '../address'
-import { adjustForStructure, followedFormula, formulaRanges, formulaShape, functionAt, namedReference, normaliseFormula, relativeFormula, renameSheet, shiftFormula, type RowsReordered } from './refs'
+import { adjustForStructure, formulaRanges, formulaShape, functionAt, normaliseFormula, relativeFormula, renameSheet, shiftFormula } from './refs'
 
 describe('shiftFormula', () => {
 	test('relative parts shift, `$` parts stay', () => {
@@ -90,70 +90,6 @@ describe('adjustForStructure', () => {
 	test('columns', () => {
 		expect(adjustForStructure('=SUM(A:C)+D1', { sheet: 'Sheet 1', axis: 'col', at: 1, count: 1 }, 'Sheet 1')).toBe('=SUM(A:D)+E1')
 		expect(adjustForStructure('=B1+C1', { sheet: 'Sheet 1', axis: 'col', at: 1, count: -1 }, 'Sheet 1')).toBe('=#REF!+B1')
-	})
-})
-
-describe('followedFormula', () => {
-	/** Remove duplicates undone on Sheet 1, rows 2 to 4, columns A to D: row 2 stays, row 3 goes to row 4, row 4 goes. */
-	const undone: RowsReordered = { sheet: 'Sheet 1', first: 1, cols: [0, 3], order: [1, 3, -1] }
-	/** A sort of rows 2 to 4, columns A to D, reversing them. */
-	const reversed: RowsReordered = { sheet: 'Sheet 1', first: 1, cols: [0, 3], order: [3, 2, 1] }
-
-	test('each reference names the cell it read where that cell went; `$` parts too, as the cells themselves moved', () => {
-		expect(followedFormula('=B2*10', 'Sheet 1', reversed)).toBe('=B4*10')
-		expect(followedFormula('=$B$2+B$4+$C3', 'Sheet 1', reversed)).toBe('=$B$4+B$2+$C3')
-		expect(followedFormula('=B3*10', 'Sheet 1', undone)).toBe('=B4*10')
-		expect(followedFormula("='Sheet 1'!B2", 'Sheet 2', reversed)).toBe("='Sheet 1'!B4")
-	})
-
-	test("what the move left where it was stays as written: other rows, other columns, other sheets, the formula's own sheet named otherwise", () => {
-		expect(followedFormula('=B1+B5+E3+Data!B2', 'Sheet 1', reversed)).toBe('=B1+B5+E3+Data!B2')
-		expect(followedFormula('=B2', 'Sheet 2', reversed)).toBe('=B2')
-		expect(followedFormula('=B2', 'sheet 1', reversed)).toBe('=B4')
-		expect(followedFormula('plain', 'Sheet 1', reversed)).toBe('plain')
-	})
-
-	test('a range follows when every cell it covers moved by one number of rows, none taken away', () => {
-		expect(followedFormula('=SUM(A3:C3)', 'Sheet 1', undone)).toBe('=SUM(A4:C4)')
-		expect(followedFormula('=SUM(B1:B2)', 'Sheet 1', undone)).toBe('=SUM(B1:B2)')
-		expect(followedFormula('=SUM(B5:B9)+SUM(E2:E4)', 'Sheet 1', reversed)).toBe('=SUM(B5:B9)+SUM(E2:E4)')
-	})
-
-	test('anything else has nowhere to follow to: scattered, reordered, split by the columns, open-ended, or a cell taken away', () => {
-		expect(followedFormula('=SUM(B2:B3)', 'Sheet 1', undone)).toBeNull()
-		expect(followedFormula('=SUM(B2:B4)', 'Sheet 1', reversed)).toBeNull()
-		expect(followedFormula('=SUM(B3:E3)', 'Sheet 1', undone)).toBeNull()
-		expect(followedFormula('=SUM(B:B)', 'Sheet 1', reversed)).toBeNull()
-		expect(followedFormula('=SUM(3:3)', 'Sheet 1', undone)).toBeNull()
-		expect(followedFormula('=B4*10', 'Sheet 1', undone)).toBeNull()
-		expect(followedFormula('=SUM(B2:B5)', 'Sheet 1', undone)).toBeNull()
-	})
-
-	test('a range open past the moved rows follows when none of them moved', () => {
-		expect(followedFormula('=SUM(B:B)', 'Sheet 1', { ...reversed, order: [1, 2, 3] })).toBe('=SUM(B:B)')
-		expect(followedFormula('=SUM(E:E)', 'Sheet 1', reversed)).toBe('=SUM(E:E)')
-	})
-
-	test("a named range, never rewritten, has nowhere to follow to over any cell the move moved; over cells it left, it stays", () => {
-		const names = new Map([
-			['qtys', namedReference("'Sheet 1'!B2:B4", 'Sheet 1')!],
-			['crec', namedReference('A3:C3', 'Sheet 1')!],
-			['heads', namedReference('$A$1:$D$1', 'Sheet 1')!],
-			['there', namedReference("'Sheet 2'!B2:B4", 'Sheet 1')!]
-		])
-		expect(followedFormula('=INDEX(qtys,1)', 'Sheet 1', reversed, names)).toBeNull()
-		expect(followedFormula('=COUNTA(CRec)', 'Sheet 1', undone, names)).toBeNull()
-		expect(followedFormula('=COUNTA(heads)+SUM(there)+B2', 'Sheet 1', reversed, names)).toBe('=COUNTA(heads)+SUM(there)+B4')
-		// (A word no name has is left alone: a function's own name, or one a formula gives a value with LET.)
-		expect(followedFormula('=LET(x,B2,x*2)', 'Sheet 1', reversed, names)).toBe('=LET(x,B4,x*2)')
-	})
-})
-
-describe('namedReference', () => {
-	test("a name's range as a formula reads it: its sheet, or the first sheet when it names none; null when it isn't one", () => {
-		expect(namedReference("'Sheet 2'!$B$2:$B$4", 'Sheet 1')).toMatchObject({ sheet: 'Sheet 2', start: { row: 1, col: 1, absRow: true }, end: { row: 3 } })
-		expect(namedReference('B2', 'Sheet 1')).toMatchObject({ sheet: 'Sheet 1', start: { row: 1, col: 1 } })
-		expect([namedReference('#REF!', 'Sheet 1'), namedReference('B2+B3', 'Sheet 1')]).toEqual([null, null])
 	})
 })
 
