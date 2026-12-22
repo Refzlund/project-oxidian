@@ -371,8 +371,8 @@ export const LaneTakeRequest = v.object({ paths: lanePaths, remove: v.optional(v
 /**
  * `POST lanes/<id>/merge`. No `paths`: everything. `keep`: for conflicts, whose version stands.
  * `seen`: the `version` of each file as it was shown. Only a file named here that is still that version is merged (or, by
- * `keep`, dropped); any other, one that came since included, answers in `changed`. Whoever merges what an agent proposes
- * sends it for every file they were shown; left out, everything is merged as it is now, for an agent's own lane.
+ * `keep`, dropped); any other, one that came since included, answers in `changed`. A person must send it, for every file they
+ * were shown (`bad-request` without it); only an agent merging its own lane may leave it out: everything as it is now.
  */
 export const LaneMergeRequest = v.object({
 	paths: v.optional(lanePaths),

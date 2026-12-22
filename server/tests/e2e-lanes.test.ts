@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { AgentApi } from '@oxidian/sync-client';
 import { contentHash, hashChunk } from '@oxidian/content';
-import { utf8, type AgentFolder, type LaneDiff } from '@oxidian/protocol';
+import { utf8, type AgentFolder, type LaneDiff, type LaneMergeRequest } from '@oxidian/protocol';
 import type { FileRow } from '../src/core/rows';
 import type { Sql } from '../src/core/sql';
 import { joinAgent, makeAgent, rawAs, type AgentDevice } from './agent-harness';
@@ -54,6 +54,12 @@ async function write(d: TestDevice, files: Record<string, string | Uint8Array | 
 	await d.engine.syncNow();
 	await d.engine.syncNow();
 	world.server.advance(FIRST_WAIT);
+}
+
+/** A person looks at a lane, and merges what they saw. */
+async function accept(d: TestDevice, laneId: string, more: Pick<LaneMergeRequest, 'keep'> = {}) {
+	const seen = Object.fromEntries((await as(d).laneDiff(laneId)).files.map((f) => [f.path, f.version]));
+	return as(d).laneMerge(laneId, { ...more, seen });
 }
 
 /** Everything the vault holds under a folder, as it's stored: id, version, and a note's text or a file's hash. */
@@ -143,7 +149,7 @@ test('an agent that may only read the base changes nothing in it, whatever it as
 	expect(stored('Site')).toEqual(base);
 	expect(contents(LANE)).toEqual(lane);
 
-	const merged = await as(laptop).laneMerge(laneId, { keep: { 'about.md': 'lane' } });
+	const merged = await accept(laptop, laneId, { keep: { 'about.md': 'lane' } });
 	expect(merged).toMatchObject({ merged: all, conflicts: [], refused: [], lane: { state: 'merged' } });
 	expect(contents('Site')).toMatchObject({ 'Site/pages/home.md': '1\nTwo\nThree\nFour\n5\n', 'Site/pages/new.md': 'New\n', 'Site/about.md': 'About Claude\n' });
 	expect(Object.keys(contents('Site'))).not.toContain('Site/pages/old.md');
@@ -394,7 +400,7 @@ test('where a lane may not be', async () => {
 	expect(await open('Diary', 'Site/Lanes', 'b')).toBe('bad-request');
 	await write(laptop, { 'Site/Lanes/a/Lanes/a/x.md': 'x\n' });
 	expect(states(await calls.laneDiff(lane.laneId))).toContain('Lanes/a/x.md: new conflict');
-	expect((await calls.laneMerge(lane.laneId, { keep: { 'Lanes/a/x.md': 'lane' } })).conflicts).toHaveLength(1);
+	expect((await accept(laptop, lane.laneId, { keep: { 'Lanes/a/x.md': 'lane' } })).conflicts).toHaveLength(1);
 });
 
 test('what an agent’s machine wrote while its lane was being merged isn’t lost', async () => {
@@ -407,7 +413,7 @@ test('what an agent’s machine wrote while its lane was being merged isn’t lo
 	await offline(agent);
 	agent.fs.put(`${LANE}/pages/home.md`, HOME.replace('Five', '5').replace('Three', 'late words'));
 	agent.fs.put(`${LANE}/data.csv`, 'late\n');
-	expect((await as(laptop).laneMerge(laneId)).lane.state).toBe('merged');
+	expect((await accept(laptop, laneId)).lane.state).toBe('merged');
 	await online(agent);
 	await world.settle(4);
 
@@ -451,6 +457,11 @@ test('a merge is of what was looked at: a file changed since, on either side, st
 	await agent.calls.laneTake(laneId, ['pages/old.md'], true);
 	await agent.engine.syncNow();
 	await write(agent, { [`${LANE}/pages/home.md`]: HOME.replace('Five', '5'), [`${LANE}/about.md`]: 'About, more\n', [`${LANE}/data.csv`]: '1\n', [`${LANE}/new.md`]: 'New\n' });
+	// Without saying what they saw, a person merges nothing.
+	const site = stored('Site');
+	for (const req of [{}, { paths: ['new.md'] }, { keep: { 'about.md': 'base' as const } }]) expect(await codeOf(person.laneMerge(laneId, req))).toBe('bad-request');
+	expect(stored('Site')).toEqual(site);
+
 	const look = async () => Object.fromEntries((await person.laneDiff(laneId)).files.map((f) => [f.path, f.version]));
 	const seen = await look();
 	// Looking twice, or at one file's texts, says the same.
@@ -518,7 +529,7 @@ test('a claimed base refuses another agent’s merge, and a person’s rename ta
 	expect((await as(laptop).lanes())[0].base).toBe('Site');
 	folderState.folderMoved('Site', 'Web', laptop.info.personId);
 	expect((await as(laptop).lanes())[0].base).toBe('Web');
-	expect(await as(laptop).laneMerge(laneId)).toMatchObject({ merged: ['about.md', 'data.csv', 'new.md'], lane: { state: 'merged' } });
+	expect(await accept(laptop, laneId)).toMatchObject({ merged: ['about.md', 'data.csv', 'new.md'], lane: { state: 'merged' } });
 	expect(contents('Web')['Web/about.md']).toBe('lane\n');
 });
 
