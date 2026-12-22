@@ -81,6 +81,8 @@ interface Change {
 	held?: Held;
 	/** What its key held before: may still be on its way to a file, but has got there once this change's turn comes. */
 	old?: Held;
+	/** Done only once a power cut couldn't take it either (`LocalStore.set`). */
+	sure?: boolean;
 	done: () => void;
 	failed: (e: unknown) => void;
 }
@@ -177,12 +179,12 @@ export class FileStore implements LocalStore {
 		}
 	}
 
-	set(key: string, value: unknown): Promise<void> {
+	set(key: string, value: unknown, sure = false): Promise<void> {
 		const text = encodeValue(value);
 		const old = this.held.get(key);
 		const held: Held = { text };
 		this.held.set(key, held);
-		return this.queue({ record: { k: key, t: text }, held }, old);
+		return this.queue({ record: { k: key, t: text }, held, sure }, old);
 	}
 
 	delete(key: string): Promise<void> {
@@ -201,7 +203,7 @@ export class FileStore implements LocalStore {
 		return [...this.held.keys()].filter((k) => k.startsWith(prefix));
 	}
 
-	private queue(change: Pick<Change, 'record' | 'held'>, old: Held | undefined): Promise<void> {
+	private queue(change: Pick<Change, 'record' | 'held' | 'sure'>, old: Held | undefined): Promise<void> {
 		if (this.broken) return Promise.reject(this.broken);
 		return new Promise((done, failed) => {
 			this.waiting.push({ ...change, old, done, failed });
@@ -221,6 +223,8 @@ export class FileStore implements LocalStore {
 				for (const c of changes) text.push(line(await this.placed(c)));
 				const bytes = Buffer.from(text.join(''));
 				for (let at = 0; at < bytes.length; ) at += (await this.file.write(bytes, at, bytes.length - at, this.end + at)).bytesWritten;
+				// A kill loses nothing that was written; a power cut may, until the disk itself has it.
+				if (changes.some((c) => c.sure)) await this.file.datasync();
 				this.end += bytes.length;
 				this.lines += changes.length;
 			} catch (e) {

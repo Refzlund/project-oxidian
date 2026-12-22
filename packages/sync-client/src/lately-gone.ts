@@ -18,7 +18,7 @@
 	→ KEY: the order doesn't decide: what went missing is remembered after its delete went up and over a restart, and a file made here
 	  shortly before may be the missing one too (`sent`).
 	→ NOTE: an agent's machine only. A copy made while the original is there, and stays, is a new file like any other. So is what was
-	  put into a file that is in the vault already, and a file moved after the program was killed between writing it and its record.
+	  put into a file that is in the vault already, and one that had just come down for the first time when the program was killed.
 */
 import { within } from './device-modes';
 import { KnownTexts } from './known-texts';
@@ -69,6 +69,8 @@ interface Gone extends Held {
 	left: number;
 	/** What an earlier version of it held, which was missing here too; null: not known. */
 	was?: string | null;
+	/** What was being written into it when the program ended: it may have held that by then; null: not known. */
+	next?: string | null;
 	/** Something is at its path all the same: this program put it `back`, or it's an`other` text now. */
 	here?: 'back' | 'other';
 	/** The vault doesn't give it to this workspace any more: it's deleted there, or closed to it. */
@@ -121,7 +123,7 @@ export interface GonePorts {
 
 export class LatelyGone {
 	private readonly gone = new Map<string, Gone>();
-	/** Their texts, each by its file's id, and what it `was` by that id with a `~`. */
+	/** Their texts, each by its file's id, what it `was` by that id with a `~`, and what came `next` by that with a `+`. */
 	private texts = new KnownTexts();
 	/** What new files may be, by path, until they go up. */
 	private readonly doubts = new Map<string, Doubt>();
@@ -205,6 +207,11 @@ export class LatelyGone {
 		return this.remember(recs, { here: 'back' });
 	}
 
+	/** The program ended while it wrote another version of a file here (`TreeRecord.swap`), and that one is missing: it may hold either. */
+	async cutShort({ swap, ...rec }: TreeRecord): Promise<void> {
+		if (swap && !(await this.ports.fs.stat(rec.path).catch(() => null))) await this.remember([rec], { here: 'back', next: rec.kind === 'note' ? swap.text : null });
+	}
+
 	/**
 	 * The vault no longer gives a file to this workspace, whether it's here or missing.
 	 * @param copiesToo - what was copied from it while it was here counts too: it's closed now, rather than deleted
@@ -251,10 +258,12 @@ export class LatelyGone {
 		for (const g of gone.values()) {
 			if (g.fileId === own) continue;
 			if (g.text !== null && typeof now === 'object') {
-				const [is, was] = [like.get(g.fileId), like.get(`${g.fileId}~`)];
+				const [held, next, was] = ['', '+', '~'].map((which) => like.get(g.fileId + which));
+				const shares = [held, next].filter((share) => typeof share === 'number');
+				const is = shares.length ? Math.max(...shares) : (held ?? next);
 				// More like what it was before others changed it: taken for it now, it would undo their change.
 				if (typeof is === 'number' && !(typeof was === 'number' && was >= is)) same.push([g.fileId, is]);
-				else if (is || was || g.was === null) part.push(g.fileId);
+				else if (is || was || g.was === null || g.next === null) part.push(g.fileId);
 			} else if (g.size === file.size && now !== 'unread' && (await (hash ??= this.ports.hashOf(file.path))) === g.hash) same.push([g.fileId, 1]);
 			else if (!toldApart(g, file, now) && (this.ports.now() - g.at < REMEMBERED_MS || this.ports.waits(g.fileId) || doubted.includes(g.fileId))) unknown.push(g.fileId);
 		}
@@ -328,7 +337,7 @@ export class LatelyGone {
 		const now = await this.read({ path: to, size: rec.size, mtime: 0 });
 		const was = this.gone.get(rec.fileId)?.text;
 		const like = typeof now === 'object' && was ? this.texts.like(now.text, was) : null;
-		return new Set(others.filter((id) => !like || !this.gone.get(id)?.text || like.has(id) || like.has(`${id}~`)));
+		return new Set(others.filter((id) => !like || !this.gone.get(id)?.text || ['', '~', '+'].some((which) => like.has(id + which))));
 	}
 
 	/**
@@ -414,17 +423,13 @@ export class LatelyGone {
 
 	/** Of these missing files, those that hold a new one back. */
 	private closed(ids: readonly string[]): string[] {
-		return this.ports.oneAudience() ? ids.filter((id) => this.holdsAnyway(id)) : [...ids];
-	}
-
-	private holdsAnyway(id: string): boolean {
-		return this.ports.waits(id) || !!this.gone.get(id)?.taken;
+		return this.ports.oneAudience() ? ids.filter((id) => this.gone.get(id)?.taken) : [...ids];
 	}
 
 	/** `LIKE_MAX` of these at most, first those that hold a new file back whatever the server says. */
 	private first<T>(all: readonly T[], idOf: (one: T) => string): T[] {
 		if (all.length <= LIKE_MAX) return [...all];
-		const anyway = new Set(all.filter((one) => this.holdsAnyway(idOf(one))));
+		const anyway = new Set(all.filter((one) => this.gone.get(idOf(one))?.taken));
 		return [...anyway, ...all.filter((one) => !anyway.has(one))].slice(0, LIKE_MAX);
 	}
 
@@ -433,8 +438,8 @@ export class LatelyGone {
 	 * @param how - why they count though they may be there
 	 * @param held - what they held, where that is known already
 	 */
-	private async remember(recs: Iterable<TreeRecord>, how: Pick<Gone, 'here' | 'taken'> = {}, held?: ReadonlyMap<TreeRecord, Held>): Promise<void> {
-		let kept = [...this.gone.values()].reduce((n, g) => n + (g.text?.length ?? 0) + (g.was?.length ?? 0), 0);
+	private async remember(recs: Iterable<TreeRecord>, how: Pick<Gone, 'here' | 'taken' | 'next'> = {}, held?: ReadonlyMap<TreeRecord, Held>): Promise<void> {
+		let kept = [...this.gone.values()].reduce((n, g) => n + (g.text?.length ?? 0) + (g.was?.length ?? 0) + (g.next?.length ?? 0), 0);
 		const asks = { left: ASKED_MAX };
 		const changed: Gone[] = [];
 		let compared = false;
@@ -443,7 +448,7 @@ export class LatelyGone {
 			const { fileId, path, size, hash } = rec;
 			const now = this.ports.now();
 			const known = this.gone.get(fileId);
-			if (known?.hash === hash) {
+			if (known?.hash === hash && how.next === undefined) {
 				known.left = now;
 				if ((how.here && !known.here) || (how.taken && !known.taken)) changed.push(Object.assign(known, how));
 				continue;
@@ -480,13 +485,13 @@ export class LatelyGone {
 	private compareWith(g: Gone): void {
 		if (g.text !== null) this.texts.add(g.fileId, g.text);
 		if (g.was) this.texts.add(`${g.fileId}~`, g.was);
+		if (g.next) this.texts.add(`${g.fileId}+`, g.next);
 	}
 
 	private forget(fileId: string): void {
 		this.gone.delete(fileId);
 		this.listed?.gone.delete(fileId);
-		this.texts.drop(fileId);
-		this.texts.drop(`${fileId}~`);
+		for (const which of ['', '~', '+']) this.texts.drop(fileId + which);
 	}
 
 	/**

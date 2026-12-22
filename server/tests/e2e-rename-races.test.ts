@@ -97,3 +97,46 @@ for (const [what, at, move] of [
 		}
 	}, 60_000);
 }
+
+/*
+	A file renamed just as a pass is asked for (one runs each minute, and whenever Obsidian is back in front): the pass
+	is ahead of the rename in the queue, and its scan finds the new name before the rename has run. That is the file
+	being moved, not a new one beside a deleted one.
+*/
+for (const [what, from, to, before, after] of [
+	['a note', 'Notes/n.md', 'Notes/m.md', 'one\n', 'one\nfrom the laptop\n'],
+	['a canvas', 'Notes/n.canvas', 'Notes/m.canvas', '{"nodes":[]}', '{"nodes":[{"id":"a"}]}']
+] as const) {
+	for (const edited of [true, false])
+		for (const others of [0, 3])
+			test(`${what} renamed just after a pass was asked for, ${edited ? 'as an edit from another device is on its way' : 'with nothing else going on'}${others ? ', beside new files' : ''}: one file, everywhere`, async () => {
+				world = new World();
+				const laptop = await world.setup('Arthur');
+				laptop.fs.put(from, before);
+				// (More than one file known, or the scan takes the vault for one that was emptied.)
+				laptop.fs.put('Notes/other.md', 'x\n');
+				await online(laptop);
+				const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+				await online(phone);
+				await world.settle();
+				const fileId = phone.engine.fileIdOf(from);
+				expect(fileId).not.toBeNull();
+
+				if (edited) laptop.fs.put(from, after);
+				await laptop.engine.syncNow();
+				const pass = phone.engine.syncNow();
+				await phone.fs.rename(from, to);
+				phone.engine.fileRenamed(from, to);
+				for (let i = 0; i < others; i++) phone.fs.put(`Notes/new ${i}.md`, `new ${i}\n`);
+				await pass;
+				await world.settle(6);
+
+				for (const device of [phone, laptop]) {
+					expect([...device.fs.files.keys()].filter((p) => /^Notes\/[nm]\b/.test(p))).toEqual([to]);
+					expect(device.fs.text(to)).toBe(edited ? after : before);
+					expect(device.engine.fileIdOf(to)).toBe(fileId);
+					expect(device.fs.text('Notes/new 1.md')).toBe(others ? 'new 1\n' : undefined);
+					expect(conflicts(device)).toEqual([]);
+				}
+			}, 60_000);
+}

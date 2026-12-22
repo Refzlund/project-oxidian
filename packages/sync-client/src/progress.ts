@@ -120,16 +120,19 @@ export class Progress {
 	lastError: SyncProgress['lastError'] = null;
 	paused = false;
 	readonly failed = new Map<string, string>();
+	/** The notes whose changes this device's store refuses (it's full, say): in sync or not, a restart would lose them here. */
+	unkept: () => { path: string; message: string }[] = () => [];
 	notTried = 0;
 	/** Why the last read of the server's changes failed, until one succeeds. */
 	pullFailed: string | null = null;
 	conflictCap: SyncProgress['conflictCap'] = null;
 
 	get complete(): boolean {
-		return this.failed.size === 0 && this.notTried === 0 && this.pullFailed === null;
+		return this.failed.size === 0 && !this.unkept().length && this.notTried === 0 && this.pullFailed === null;
 	}
 
 	snapshot(connected: boolean, busy: boolean, synced: number): SyncProgress {
+		const failing = new Map([...this.unkept().map(({ path, message }) => [path, message] as const), ...this.failed]);
 		return {
 			connected,
 			state: this.paused ? 'paused' : !connected ? 'offline' : busy ? 'syncing' : this.complete ? 'idle' : 'incomplete',
@@ -144,9 +147,9 @@ export class Progress {
 			lastSynced: this.lastSynced,
 			lastError: this.lastError && { ...this.lastError },
 			incomplete: {
-				failed: this.failed.size,
+				failed: failing.size,
 				notTried: this.notTried,
-				sample: [...this.failed].slice(0, 3).map(([path, message]) => ({ path, message })),
+				sample: [...failing].slice(0, 3).map(([path, message]) => ({ path, message })),
 				pullFailed: this.pullFailed
 			},
 			conflictCap: this.conflictCap && { ...this.conflictCap, paths: [...this.conflictCap.paths] }

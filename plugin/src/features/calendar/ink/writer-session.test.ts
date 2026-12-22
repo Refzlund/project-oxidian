@@ -142,3 +142,25 @@ describe('the one-day writer reopening writing taller than the screen', () => {
 		expect(session.pan.y).toBeCloseTo(0, 9)
 	})
 })
+
+describe('the pen, as it writes', () => {
+	/** The numbers of SVG path data, as points. */
+	const pointsOf = (d: string) => {
+		const n = (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number)
+		return Array.from({ length: n.length / 2 }, (_, i) => [n[2 * i], n[2 * i + 1]])
+	}
+
+	test('the ink shown while writing is the ink kept when the pen lifts', () => {
+		const session = new InkSession('2026-12-16', new Map(), new Map(), '2026-12-16')
+		session.layout(1000, 600)
+		// Small loops, a few pixels across (10 px a unit here).
+		session.penDown(20, 20, 0.3, 0)
+		for (let i = 1; i < 120; i++) session.penMove(20 + i * 0.05 + Math.sin(i / 4) * 0.8, 20 + Math.cos(i / 4) * 0.8, 0.3 + 0.1 * Math.sin(i / 10), i * 8)
+		const shown = pointsOf(session.livePath())
+		session.penUp()
+		const { stroke } = session.page[0]
+		const kept = pointsOf(session.pathOf(stroke)).map(([x, y]) => [x + stroke.x, y + stroke.y])
+		expect(shown.length).toBeGreaterThan(50)
+		for (const p of kept) expect(Math.min(...shown.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1]))) * session.scale).toBeLessThan(3)
+	})
+})

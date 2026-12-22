@@ -7,7 +7,8 @@ import { offline, online, snapshot, World, type JoinOptions, type TestDevice } f
 /**
  * An agent's program killed just before or after it writes a change to a note of its owner's own folder, and the note moved before it
  * starts again: it's still that note, or it waits, and nobody else gets a word of it.
- * → NOTE: told by what the note held before. One that its owner wrote anew, or that came down for the first time, isn't covered yet.
+ * → NOTE: told by what the note held before, and by what was being written (`TreeRecord.swap`). One that had only just come down for
+ *   the first time has no record yet, and isn't covered.
  */
 let world: World;
 afterEach(() => world.stop());
@@ -16,7 +17,8 @@ const FOLDERS = [{ path: 'Work', level: 'edit' as const }];
 const BRAKE = { share: LIMITS.agentDeleteBrakeShare, min: LIMITS.agentDeleteBrakeMin, max: LIMITS.agentDeleteBrakeMax };
 const NOTE = 'Work/Quiet/plan.md';
 const TEXT = 'the zebra plan\nfor the winter\nwith the old boat and two oars\n';
-const LATER = `${TEXT}and for the spring\n`;
+/** What its owner made of it. */
+const CHANGES = { 'a change to the note': `${TEXT}and for the spring\n`, 'another text in the note': '# The zebra again\n\nNothing of it stays as it was: the coast, a tent, and two weeks in June.\n' };
 const ids = async (d: TestDevice) => Object.fromEntries((await d.engine.api.snapshot()).files.map((f) => [f.path, f.fileId]).sort());
 
 /** What was done with the note while the program was off. */
@@ -98,9 +100,8 @@ async function settled(ada: TestDevice, basia: TestDevice, agent: AgentDevice): 
 }
 
 for (const [how, then] of Object.entries(THEN)) {
-	for (const when of ['before', 'after'] as const)
-		for (const meanwhile of ['', ', and deleted by its owner meanwhile'])
-			test(`killed just ${when} a change to the note was written, then ${how}${meanwhile}`, async () => {
+	for (const [when, what, meanwhile] of (['before', 'after'] as const).flatMap((when) => Object.keys(CHANGES).flatMap((what) => ['', ', and deleted by its owner meanwhile'].map((also) => [when, what as keyof typeof CHANGES, also] as const))))
+			test(`killed just ${when} ${what} was written, then ${how}${meanwhile}`, async () => {
 				const { ada, basia, join } = await vault();
 				ada.fs.put(NOTE, TEXT);
 				await world.settle(2);
@@ -109,7 +110,7 @@ for (const [how, then] of Object.entries(THEN)) {
 				expect(first.fs.text(NOTE)).toBe(TEXT);
 				const before = await ids(ada);
 				const killed = killedAt(first, when);
-				ada.fs.put(NOTE, LATER);
+				ada.fs.put(NOTE, CHANGES[what]);
 				await ada.engine.syncNow();
 				world.server.advance(31_000);
 				await first.engine.syncNow();
@@ -129,6 +130,6 @@ for (const [how, then] of Object.entries(THEN)) {
 				// It is the same note, moved; or, where that isn't sure, it's where it was, and the other one waits. Nothing is new.
 				if (at in after) expect(after).toEqual({ 'Work/keep.md': before['Work/keep.md'], [at]: before[NOTE] });
 				else expect([after, waiting]).toEqual([before, [at]]);
-				if (at in after && !how.includes('half')) expect(ada.fs.text(at)?.startsWith(TEXT)).toBe(true);
+				if (at in after && what === 'a change to the note' && !how.includes('half')) expect(ada.fs.text(at)?.startsWith(TEXT)).toBe(true);
 			}, 40_000);
 }

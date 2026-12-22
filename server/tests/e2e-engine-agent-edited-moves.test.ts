@@ -402,6 +402,21 @@ test('moved away with another text in its place, as its owner writes to it too, 
 	expect(await leaked(at)).toBe(false);
 }, 30_000);
 
+test('told of what was written in its place first, a file moved away is still that one', async () => {
+	const at = await place({ 'Work/Own/letter.md': LETTER });
+	const before = await ids(at.laptop);
+	const sh = shell(at);
+	await sh.mv('Work/Own/letter.md', 'Work/out.md');
+	sh.write('Work/Own/letter.md', 'Moved to out.md\n');
+	at.agent.engine.fileChanged('Work/Own/letter.md');
+	await at.agent.engine.idle();
+	at.agent.engine.fileChanged('Work/out.md');
+	await at.agent.engine.idle();
+	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/out.md'] });
+	expect(await leaked(at)).toBe(false);
+	expect(await ids(at.laptop)).toEqual(before);
+}, 30_000);
+
 test('files written to where they are hold nothing back but what was in them', async () => {
 	const at = await place({ 'Work/letter.md': LETTER, 'Work/Own/cow.png': '\u0000PNG a zebra' });
 	await does(at, (sh) => {

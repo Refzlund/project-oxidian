@@ -10,7 +10,6 @@
 		"./format": "./src/format.ts",
 		"./merge": "./src/merge.ts",
 		"./ink": "./src/ink.ts",
-		"./curve-fit": "./src/curve-fit.ts",
 		"./chart": "./src/chart.ts",
 		"./mind": "./src/mind.ts",
 		"./ink-day": "./src/ink-day.ts"
