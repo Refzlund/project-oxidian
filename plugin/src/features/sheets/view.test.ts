@@ -953,6 +953,9 @@ describe('two people in one spreadsheet, live', () => {
 		who.live.close()
 	}
 
+	/** Updates of the latest `pair` sent and not delivered yet (`atRest`); those held back while offline aren't on the way. */
+	let onTheWay = 0
+
 	/**
 	 * Two people with the same starting document (the server's), whose updates reach each other after `ms`. While
 	 * `offline()`, each one's updates wait, in order, until `online()`.
@@ -960,6 +963,7 @@ describe('two people in one spreadsheet, live', () => {
 	 *   moment, Yjs orders them by these
 	 */
 	async function pair(text: string, ms = 3, devices: { a?: Device; b?: Device } = {}, clients?: [number, number]) {
+		onTheWay = 0
 		const first = new Y.Doc()
 		if (clients) first.clientID = clients[0]
 		first.getText('content').insert(0, text)
@@ -971,7 +975,13 @@ describe('two people in one spreadsheet, live', () => {
 		const relay = (from: InstanceType<typeof Y.Doc>, to: InstanceType<typeof Y.Doc>) =>
 			from.on('update', (update: Uint8Array, origin: unknown) => {
 				if (origin === 'net') return
-				const deliver = () => setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				const deliver = () => {
+					onTheWay++
+					setTimeout(() => {
+						onTheWay--
+						Y.applyUpdate(to, update, 'net')
+					}, ms)
+				}
 				if (away) held.push(deliver)
 				else deliver()
 			})
@@ -1042,23 +1052,34 @@ describe('two people in one spreadsheet, live', () => {
 	type Person = Awaited<ReturnType<typeof pair>>['a']
 
 	/**
-	 * @description Waits until both have everything: neither text changes, nor is anything told, for 20 turns of 20 ms.
-	 * (Turns, not a time: a machine under load does less in each, and a fixed wait compared the texts before they had
-	 * met.)
-	 * → NOTE: whether the two then agree is for the test to say.
-	 * @throws where they still change after 200 turns
+	 * @description Waits until both are at rest: nothing on the way between them, neither view holding anything back
+	 * (`liveHeld`), and neither text changing nor anything told, for 20 turns of 20 ms. (Turns, not a time: a machine
+	 * under load does less in each, and a fixed wait compared the texts before they had met.)
+	 * → KEY: whether the two agree is never asked here: two that stay apart come to rest too, and the test says so.
+	 * @throws where they aren't at rest after four seconds, with both texts
 	 */
 	async function atRest({ a, b }: { a: Person; b: Person }): Promise<void> {
+		const until = Date.now() + 4000
+		const texts = () => [a.ytext.toString(), b.ytext.toString()]
 		let last = ''
-		for (let turn = 0, still = 0; turn < 200; turn++) {
+		for (let still = 0; still < 20; ) {
 			await Bun.sleep(20)
-			const now = [a.ytext.toString(), b.ytext.toString(), notices.length].join('\0')
-			still = now === last ? still + 1 : 0
+			const now = [...texts(), notices.length].join('\0')
+			const moving = onTheWay > 0 || a.view.liveHeld() || b.view.liveHeld() || now !== last
+			still = moving ? 0 : still + 1
 			last = now
-			if (still === 20) return
+			if (Date.now() > until) throw new Error(`not at rest: ${onTheWay} on the way, held by a ${a.view.liveHeld()}, by b ${b.view.liveHeld()}\n\na has\n${texts().join('\n\nb has\n')}`)
 		}
-		throw new Error('the two devices did not come to rest')
 	}
+
+	test('waiting for rest never waits for two devices to agree: one update lost, they come to rest apart (guard: of every test that compares after it)', async () => {
+		const people = await pair(records(), 20)
+		people.offline()
+		people.a.session.type('B5', 'never arrives')
+		await atRest(people)
+		expect(people.a.ytext.toString()).toContain('never arrives')
+		expect(people.b.ytext.toString()).not.toContain('never arrives')
+	})
 
 	/** Arthur's change and Basia's at the same moment; then their updates meet. Both end with the same text. */
 	async function race(start: string, arthur: (a: Person) => void, basia: (b: Person) => void, devices: { a?: Device; b?: Device } = {}) {
@@ -1127,7 +1148,7 @@ describe('two people in one spreadsheet, live', () => {
 		b.session.type('B5', 'yes')
 		await Bun.sleep(80)
 		a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-		await Bun.sleep(150)
+		await atRest({ a, b })
 		expect(a.ytext.toString()).toBe(b.ytext.toString())
 		for (const side of [a, b]) expect(byRecord(side)).toMatchObject({ name4: { B: 'yes' }, name5: { B: 'yes' } })
 	})
@@ -1179,7 +1200,7 @@ describe('two people in one spreadsheet, live', () => {
 			const both = await pair(start, 20)
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1199,7 +1220,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('B6', 'by Arthur')
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
 			both.b.session.type('C4', 'by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1219,7 +1240,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('B3', 'new by Arthur')
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 2))
 			both.b.session.type('B4', 'new by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1239,7 +1260,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('B5', 'by Arthur')
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.type('C6', 'by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1265,7 +1286,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply((s) => insertLines(s, 's1', 'col', 5, 1))
 			await Bun.sleep(10)
 			both.online()
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1287,7 +1308,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('D1', 'note by Arthur')
 			both.b.session.apply(sortBy(1, false))
 			both.b.session.type('D2', 'note by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1306,7 +1327,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
 			both.a.session.type('C5', 'note for name5')
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1323,7 +1344,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.a.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1346,7 +1367,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 5, 1))
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 		} finally {
 			Math.random = random
 		}
@@ -1369,11 +1390,11 @@ describe('two people in one spreadsheet, live', () => {
 			await Bun.sleep(80)
 			const before = both.a.ytext.toString()
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 20, 1))
-			await Bun.sleep(80)
+			await atRest(both)
 			expect(both.a.ytext.toString()).toBe(before)
 			both.a.session.type('B5', 'for name5')
 			both.b.session.apply(theirs)
-			await Bun.sleep(200)
+			await atRest(both)
 			return both
 		})
 	}
@@ -1422,7 +1443,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply(theirs === 'a sort' ? sorted : (s) => insertLines(s, 's1', 'row', 4, 1))
 			await Bun.sleep(ms)
 			both.a.session.type(`C${rowOf(both.a, 'name5')}`, 'by Arthur')
-			await Bun.sleep(400)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1448,7 +1469,7 @@ describe('two people in one spreadsheet, live', () => {
 			const both = await pair(`---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith(start, ['Data']))}\n`, 20)
 			both.a.session.apply((s) => insertLines(s, 's2', 'row', 2, 1))
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1481,7 +1502,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply(sorted)
 			await Bun.sleep(10)
 			both.online()
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1503,7 +1524,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => deleteLines(s, 's1', 'col', 2, 1))
 			both.b.session.apply((s) => moveLines(s, 's1', 'col', 1, 1, 2))
 			both.b.session.type(`C${rowOf(both.b, 'name5')}`, 'second')
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1547,7 +1568,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.type(`C${rowOf(both.b, 'name4')}`, 'by Basia')
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1582,7 +1603,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.type('B5', '=Data!A5')
 			both.b.session.apply((s) => insertLines(s, 's2', 'row', 2, 1))
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1614,7 +1635,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.type(`C${rowOf(both.b, 'name5')}`, 'by Basia')
 			await Bun.sleep(40)
 			both.a.session.type(`C${rowOf(both.a, 'name5')}`, 'by Arthur')
-			await Bun.sleep(400)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1631,7 +1652,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
 			both.a.session.type('B2', '')
 			both.b.session.apply(sorted)
-			await Bun.sleep(400)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -4962,7 +4983,7 @@ describe('two people in one spreadsheet, live', () => {
 		a.session.type('A2', 'Arthur')
 		b.session.type('B5', 'Basia')
 		a.session.type('A3', 'Arthur again')
-		await Bun.sleep(150)
+		await atRest({ a, b })
 		expect(cells(a)).toMatchObject({ A1: '1', A2: 'Arthur', A3: 'Arthur again', B5: 'Basia' })
 		expect(cells(b)).toEqual(cells(a))
 		expect(a.ytext.toString()).toBe(b.ytext.toString())
@@ -4978,13 +4999,13 @@ describe('two people in one spreadsheet, live', () => {
 			const { a, b } = await pair(noteText({ A1: '40' }), 20, {}, [first, second])
 			a.session.type('A1', '25')
 			b.session.type('A1', '70')
-			await Bun.sleep(150)
+			await atRest({ a, b })
 			expect(['25', '70']).toContain(cells(a).A1!)
 			expect(cells(b).A1).toBe(cells(a).A1)
 			// The one whose line is read takes the other out when it next writes (the other keeps it: see the view).
 			a.session.type('C1', 'later')
 			b.session.type('D1', 'later too')
-			await Bun.sleep(80)
+			await atRest({ a, b })
 			for (const side of [a, b]) expect(side.ytext.toString().split('\n').filter((l) => l.includes('"cell":"A1"')).length).toBe(1)
 		}
 	)
@@ -5050,7 +5071,7 @@ describe('two people in one spreadsheet, live', () => {
 			const told = notices.length
 			a.session.apply(() => (redo ? after : before))
 			b.session.type(at, formula)
-			await Bun.sleep(200)
+			await atRest({ a, b })
 			return { a, b, told: notices.slice(told) }
 		}
 
