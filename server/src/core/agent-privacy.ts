@@ -4,7 +4,7 @@ import { isPrivate } from '@oxidian/metadata';
 import { LIMITS } from '@oxidian/protocol';
 import { editorOf } from './access';
 import type { AgentReader, Agents } from './agents';
-import type { Files } from './files';
+import { embedsOf, type Files } from './files';
 import { getFile, pathKey, type FileRow } from './rows';
 import { factsOf, normaliseTarget, type Sharing } from './sharing';
 import type { Sql } from './sql';
@@ -74,12 +74,22 @@ export class AgentPrivacy {
 
 	// ── Which notes embed a picture ──
 
-	/** Every embed in the vault by the file name it ends in. Memory only, read when asked for; see `forgetEmbeds`. */
-	private byName: Map<string, { noteId: string; target: string }[]> | null = null;
+	/** Every embed in the vault by the file name it ends in. Memory only, read when first asked for, then kept up (`embedsChanged`). */
+	private byName: Map<string, Named[]> | null = null;
 
-	/** The embeds changed, or may have been put back as they were (a transaction undone). */
+	/** The embeds may have been put back as they were (a transaction undone): read again when asked for. */
 	forgetEmbeds(): void {
 		this.byName = null;
+	}
+
+	/** A note's embeds are about to be these. Kept up here, as a vault's first sync would read all of them again for each note. */
+	embedsChanged(noteId: string, now: readonly string[]): void {
+		if (!this.byName) return;
+		for (const target of this.embedsIn(noteId)) {
+			const name = baseName(plain(target));
+			this.byName.set(name, (this.byName.get(name) ?? []).filter((e) => e.noteId !== noteId));
+		}
+		for (const target of now) addTo(this.byName, noteId, target);
 	}
 
 	/**
@@ -90,12 +100,7 @@ export class AgentPrivacy {
 	private notesNaming(row: FileRow): { note: FileRow; target: string }[] {
 		if (!this.byName) {
 			this.byName = new Map();
-			for (const { note_id, target } of this.sql.all<{ note_id: string; target: string }>('SELECT note_id, target FROM embeds')) {
-				const spelled = plain(target);
-				const list = this.byName.get(baseName(spelled));
-				if (list) list.push({ noteId: note_id, target: spelled });
-				else this.byName.set(baseName(spelled), [{ noteId: note_id, target: spelled }]);
-			}
+			for (const { note_id, target } of this.sql.all<{ note_id: string; target: string }>('SELECT note_id, target FROM embeds')) addTo(this.byName, note_id, target);
 		}
 		const path = plain(row.path);
 		return (this.byName.get(baseName(path)) ?? []).flatMap(({ noteId, target }) => {
@@ -119,8 +124,8 @@ export class AgentPrivacy {
 		return this.sql.all<{ path: string }>("SELECT path FROM files WHERE deleted = 0 AND scope = 'vault'").filter((f) => endsIn(plain(f.path), target)).length === 1;
 	}
 
-	/** The attachments of `owner` these embeds (as a note's facts hold them) may mean, by file name alone. */
-	picturesFor(owner: string, embeds: readonly string[]): string[] {
+	/** The attachments of `owner` these embeds (as a note's facts hold them) may mean, by file name alone. Reads all of them. */
+	private picturesFor(owner: string, embeds: readonly string[]): string[] {
 		const names = new Set(embeds.map((embed) => baseName(plain(normaliseTarget(embed)))));
 		if (!names.size) return [];
 		return this.sql
@@ -129,9 +134,26 @@ export class AgentPrivacy {
 			.map((f) => f.file_id);
 	}
 
-	/** The attachments a note's embeds may mean now. */
-	picturesOf(note: Pick<FileRow, 'file_id' | 'owner'>): string[] {
-		return this.picturesFor(note.owner, this.embedsIn(note.file_id));
+	/**
+	 * The attachments a note's embeds may mean, for `telling`: those it has now, and those it's about to have.
+	 * @param next - what its new facts say it embeds
+	 */
+	picturesOf(note: Pick<FileRow, 'file_id' | 'owner'>, next: readonly string[] = []): string[] {
+		// Without an agent to tell, all that's noted down is what a note lets go of (`private_pictures`).
+		return this.picturesFor(note.owner, [...this.embedsIn(note.file_id), ...(next.length && this.toTell().length ? next : [])]);
+	}
+
+	/** The files a note's new facts can make Private for agents or stop it: none when it's as Private as before and embeds the same. */
+	touchedBy(note: FileRow, facts: string): string[] {
+		const after = { ...note, facts };
+		const [had, next] = [note, after].map((row) => (row.facts ? embedsOf(row.facts) : []));
+		if (standing(note) === standing(after) && had.join('\n') === next.join('\n')) return [];
+		return [note.file_id, ...this.picturesOf(note, next)];
+	}
+
+	/** The agents working now that don't see Private files: the ones there is something to tell. */
+	private toTell(): AgentReader[] {
+		return this.agents.working().filter((reader) => !reader.agent.includePrivate);
 	}
 
 	private embedsIn(noteId: string): string[] {
@@ -160,7 +182,7 @@ export class AgentPrivacy {
 		const ids = this.watched ? [] : [...new Set(files)];
 		if (!ids.length) return change();
 		const rows = () => ids.map((id) => getFile(this.sql, id));
-		const agents = this.agents.working().filter((reader) => !reader.agent.includePrivate);
+		const agents = this.toTell();
 		const before = agents.map((reader) => rows().map((row) => this.stands(reader, row)));
 		const embedded = rows().filter((row): row is FileRow => !!row && !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, ''));
 		this.watched = true;
@@ -196,7 +218,7 @@ export class AgentPrivacy {
 	 * picture a note in it embeds. Not worked out file by file, as a folder can hold a whole vault.
 	 */
 	tellUnder(owner: string, folder: string): void {
-		const agents = this.agents.working().filter((reader) => reader.person === owner && !reader.agent.includePrivate);
+		const agents = this.toTell().filter((reader) => reader.person === owner);
 		if (!agents.length) return;
 		const rows = this.sharing.ownFilesIn(owner, folder.replace(/\/+$/, ''));
 		const pictures = this.picturesFor(owner, rows.flatMap((row) => (this.isNote(row) ? this.embedsIn(row.file_id) : [])));
@@ -208,7 +230,7 @@ export class AgentPrivacy {
 
 	/** A person made a file: their agents are told of it when its first hold ends (`tick`), as the log's own entry tells them nothing. */
 	awaitHold(row: Pick<FileRow, 'file_id' | 'owner'>): void {
-		if (!this.agents.working().some((reader) => reader.person === row.owner && !reader.agent.includePrivate)) return;
+		if (!this.toTell().some((reader) => reader.person === row.owner)) return;
 		this.sql.run('INSERT OR IGNORE INTO agent_waits (file_id) VALUES (?)', row.file_id);
 	}
 
@@ -251,6 +273,25 @@ export class AgentPrivacy {
 			)[0]?.t ?? null
 		);
 	}
+}
+
+/** An embed as it's looked up: its note, and what it says, spelled as `plain` does. */
+interface Named {
+	noteId: string;
+	target: string;
+}
+
+function addTo(byName: Map<string, Named[]>, noteId: string, target: string): void {
+	const spelled = plain(target);
+	const list = byName.get(baseName(spelled));
+	if (list) list.push({ noteId, target: spelled });
+	else byName.set(baseName(spelled), [{ noteId, target: spelled }]);
+}
+
+/** What a note's own facts say of its being Private. */
+function standing(note: FileRow): 'unread' | 'private' | 'open' {
+	const facts = factsOf(note);
+	return 'error' in facts ? 'unread' : isPrivate(facts.properties) ? 'private' : 'open';
 }
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);

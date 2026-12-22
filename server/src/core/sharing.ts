@@ -579,15 +579,15 @@ export class Sharing {
 	 */
 	setEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const note = getFile(this.sql, noteId);
-		const pictures = note ? [...this.agentPrivacy.picturesOf(note), ...this.agentPrivacy.picturesFor(note.owner, embeds)] : [];
-		this.agentPrivacy.telling(pictures, () => this.storeEmbeds(noteId, embeds, editor));
+		this.agentPrivacy.telling(note ? this.agentPrivacy.picturesOf(note, embeds) : [], () => this.storeEmbeds(noteId, embeds, editor));
 	}
 
 	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const before = this.embeddedByIds(noteId);
+		const targets = [...new Set(embeds.map(normaliseTarget))];
+		this.agentPrivacy.embedsChanged(noteId, targets);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
-		for (const target of new Set(embeds.map(normaliseTarget))) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
-		this.agentPrivacy.forgetEmbeds();
+		for (const target of targets) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
 		const after = this.embeddedByIds(noteId);
 		for (const id of after) this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ?', id);
 		for (const id of new Set([...before, ...after])) this.recompute(id, editor);

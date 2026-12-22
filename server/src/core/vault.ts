@@ -1918,7 +1918,7 @@ export class VaultCore {
 		const embedsBefore = embedsOf(row.facts ?? '{}');
 		const embeds = embedsOf(facts.facts);
 		// Private or not now, for agents too: the note, and the pictures it embedded and embeds.
-		this.agentPrivacy.telling([row.file_id, ...this.agentPrivacy.picturesOf(row), ...this.agentPrivacy.picturesFor(row.owner, embeds)], () => {
+		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts), () => {
 			this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
 			this.sharing.recompute(row.file_id, editor);
 			if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, editor);

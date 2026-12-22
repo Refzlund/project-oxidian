@@ -455,10 +455,10 @@ export class Files {
 	 */
 	private mayOpenOrHide(op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
 		const row = op.op !== 'note' && op.op !== 'folder' && op.fileId ? getFile(this.sql, op.fileId) : null;
-		if (!row || (op.op === 'put' && !(facts && 'facts' in facts))) return [];
+		if (!row) return [];
 		const privacy = this.sharing.agentPrivacy;
-		const read = facts && 'facts' in facts ? privacy.picturesFor(row.owner, embedsOf(facts.facts)) : [];
-		return [row.file_id, ...privacy.picturesOf(row), ...read];
+		if (op.op === 'put') return facts && 'facts' in facts ? privacy.touchedBy(row, facts.facts) : [];
+		return [row.file_id, ...privacy.picturesOf(row)];
 	}
 
 	private applyOne(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
