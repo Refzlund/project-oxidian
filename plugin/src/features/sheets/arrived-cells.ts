@@ -52,13 +52,25 @@ export function byKey(cells: readonly CellData[]): Map<string, CellData> {
 }
 
 /**
+ * @description Whether two versions of a spreadsheet are the same in everything besides their cells, as the file writes
+ * it: its tabs with their sizes, hidden and frozen lines, filters and merged cells, its named ranges and charts, and what
+ * this version can't read.
+ * → KEY: 0.8.0 ended the undo history at every arriving change where they aren't, and nowhere else. An undo or redo from
+ *   before such a change isn't made (`SheetSession.#settingsAt`), so none can go wrong there that 0.8.0 didn't make: only
+ *   while this stays that comparison, whole. Never a list of what counts.
+ */
+export function sameBesidesCells(before: Spreadsheet, after: Spreadsheet): boolean {
+	return serializeSheet({ ...before, cells: [] }) === serializeSheet({ ...after, cells: [] })
+}
+
+/**
  * @description The cells that differ between two versions of a spreadsheet, by `cellKey`, each with its
- * new line (null: it says nothing now). Null when anything besides cells differs, as the file writes it.
+ * new line (null: it says nothing now). Null when anything besides cells differs (`sameBesidesCells`).
  * @param before - the spreadsheet shown before another device's change
  * @param after - the spreadsheet with it
  */
 export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<string, CellData | null> | null {
-	if (serializeSheet({ ...before, cells: [] }) !== serializeSheet({ ...after, cells: [] })) return null
+	if (!sameBesidesCells(before, after)) return null
 	const old = byKey(before.cells)
 	const changed = new Map<string, CellData | null>()
 	for (const [key, cell] of byKey(after.cells)) {
@@ -107,18 +119,31 @@ export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, Cel
 }
 
 /**
- * @description The comment threads another device's change moved: put on a cell, taken off every cell, or moved to
- * another cell or to another spot on its own. Each with whether it is on a cell after (`SheetSession`'s `#threads`).
+ * @description The comment threads another device's change moved: put on a cell, moved to another cell or to another spot
+ * on its own, or gone from every cell. Each with false where it was taken off (`SheetSession`'s `#threads`), else true.
+ * → KEY: one that is gone was taken off only where its cell still says the same but for its comments. Else it went with
+ *   its cell, cleared or on a row deleted, and comes back with it: his undo of a cut gave back the value without the
+ *   comment, unsaid, where 0.8.0 gave back both (the coordinator's ruling, 2026-12-22).
+ * → NOTE: where the two look alike, a cell that held only the comment counts as taken off, and one whose text was changed
+ *   as well, in the same change, as gone with its cell: the comment is back after an undo then, as in 0.8.0.
  * @param before - the spreadsheet shown before the change
  * @param after - the spreadsheet with it
  */
 export function threadsChanged(before: Spreadsheet, after: Spreadsheet): Map<string, boolean> {
 	const anchors = (spreadsheet: Spreadsheet) =>
-		new Map(spreadsheet.cells.flatMap((cell) => (cell.comments ?? []).map((comment) => [comment.thread, `${cellKey(cell)} ${canonical(comment)}`] as const)))
+		new Map(spreadsheet.cells.flatMap((cell) => (cell.comments ?? []).map((comment) => [comment.thread, { cell, as: `${cellKey(cell)} ${canonical(comment)}` }] as const)))
 	const was = anchors(before)
 	const now = anchors(after)
+
+	const besideComments = (cell: CellData | undefined) => contentOf(cell && { ...cell, comments: undefined })
+	let left: Map<string, CellData> | undefined
+	const takenOff = (cell: CellData) => {
+		left ??= byKey(after.cells)
+		return besideComments(left.get(cellKey(cell))) === besideComments(cell)
+	}
+
 	const changed = new Map<string, boolean>()
-	for (const thread of new Set([...was.keys(), ...now.keys()])) if (was.get(thread) !== now.get(thread)) changed.set(thread, now.has(thread))
+	for (const thread of new Set([...was.keys(), ...now.keys()])) if (was.get(thread)?.as !== now.get(thread)?.as) changed.set(thread, now.has(thread) || !takenOff(was.get(thread)!.cell))
 	return changed
 }
 

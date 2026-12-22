@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { arrivedCells, changedCells, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
+import { arrivedCells, changedCells, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, sameBesidesCells, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
 import { setEmphasis } from './emphasis'
 import { spreadsheetWith } from './engine/workbook-fixture'
+import { serializeSheet } from './format'
 import type { CellData, Spreadsheet } from './model'
 
 /*
@@ -36,6 +37,46 @@ describe('the cells another device changed (arrivedCells)', () => {
 		const before = spreadsheetWith({ A1: '1' })
 		expect(arrivedCells(before, { ...before, sheets: [{ ...before.sheets[0], name: 'Renamed' }] })).toBeNull()
 		expect(arrivedCells(before, { ...before, names: [{ name: 'Total', range: "'Sheet 1'!A1" }] })).toBeNull()
+	})
+})
+
+describe('what is the same besides cells (sameBesidesCells): as 0.8.0 compared it, whatever the difference', () => {
+	/** 0.8.0's own comparison, word for word (`arrivedCells` at 71b8964a). */
+	const sameIn080 = (before: Spreadsheet, after: Spreadsheet) => serializeSheet({ ...before, cells: [] }) === serializeSheet({ ...after, cells: [] })
+	const start = spreadsheetWith({ A1: '1' })
+	/** The start, its tab with `parts` as well. */
+	const tab = (parts: object): Spreadsheet => ({ ...start, sheets: [{ ...start.sheets[0], ...parts }] })
+	const filter = { range: 'A1:C5' }
+
+	test('the same: cells apart, and the keys of a tab in another order', () => {
+		for (const other of [withCells(start, []), { ...start, sheets: start.sheets.map(({ order, name, sheet }) => ({ order, name, sheet })) }]) expect([sameBesidesCells(start, other), sameIn080(start, other)]).toEqual([true, true])
+	})
+
+	test.each<[string, Spreadsheet, Spreadsheet]>([
+		['a filter with no choice in it, and one without the part', tab({ filter: { ...filter, columns: {} } }), tab({ filter })],
+		['no width in the widths, and no widths', tab({ cols: {} }), start],
+		['no height in the heights, and no heights', tab({ rows: {} }), start],
+		['a filter, and none', tab({ filter: { ...filter, columns: {} } }), start],
+		['a filter with one choice, and with none', tab({ filter: { ...filter, columns: { '0': { hidden: ['a'] } } } }), tab({ filter: { ...filter, columns: {} } })],
+		['a filter with one choice, and without the part', tab({ filter: { ...filter, columns: { '0': { hidden: ['a'] } } } }), tab({ filter })],
+		['a filter whose one choice hides nothing, and with none', tab({ filter: { ...filter, columns: { '0': {} } } }), tab({ filter: { ...filter, columns: {} } })],
+		['a filter over another range', tab({ filter: { ...filter, columns: {} } }), tab({ filter: { range: 'A1:C6', columns: {} } })],
+		['a width, and none', tab({ cols: { '1': 90 } }), start],
+		['a width, and another', tab({ cols: { '1': 90 } }), tab({ cols: { '1': 91 } })],
+		['a width more', tab({ cols: { '1': 90 } }), tab({ cols: { '1': 90, '2': 90 } })],
+		['a height of its own, and none', tab({ rows: { '3': 60 } }), start],
+		['a height, and an empty part', tab({ rows: { '3': 60 } }), tab({ rows: {} })],
+		['an empty list of hidden rows, and none', tab({ hiddenRows: [] }), start],
+		['an empty part this version does not know, and none', tab({ theme: {} }), start],
+		['the same parts written in another order', tab({ filter: { range: 'A1:C5', by: 1, columns: {} } }), tab({ filter: { by: 1, range: 'A1:C5', columns: {} } })],
+		['a filter that is no filter, and none', tab({ filter: 'x' }), start]
+	])('not the same, as in 0.8.0: %s', (_what, one, other) => {
+		expect([sameBesidesCells(one, other), sameBesidesCells(other, one), sameIn080(one, other)]).toEqual([false, false, false])
+	})
+
+	test('a width set and taken away again: two changes, each one', () => {
+		const wide = tab({ cols: { '1': 90 } })
+		expect([sameBesidesCells(start, wide), sameBesidesCells(wide, tab({ cols: {} })), sameBesidesCells(wide, start)]).toEqual([false, false, false])
 	})
 })
 
@@ -121,6 +162,13 @@ describe('the comment threads another device moved (threadsChanged)', () => {
 				['new', true]
 			])
 		)
+	})
+
+	test('one gone with its cell, cleared or another cell’s content there now, isn’t taken off; one gone from a cell that says the same is, and from one that held nothing else', () => {
+		const before = withCells(spreadsheetWith({}), [b2({ input: 'x', style: { bold: true }, comments: [{ thread: 't' }] })])
+		const off = (after: CellData[], from = before) => threadsChanged(from, withCells(before, after)).get('t')
+		expect([off([]), off([b2({ input: 'y' })]), off([b2({ input: 'x' })])]).toEqual([true, true, true])
+		expect([off([b2({ style: { bold: true }, input: 'x' })]), off([], withCells(before, [b2({ comments: [{ thread: 't' }] })]))]).toEqual([false, false])
 	})
 })
 

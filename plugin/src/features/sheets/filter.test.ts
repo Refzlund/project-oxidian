@@ -21,7 +21,7 @@ import {
 } from './filter'
 import { mergeSheets } from './merge'
 import type { ColumnFilter, Spreadsheet } from './model'
-import { deleteLines, insertLines } from './structure'
+import { deleteLines, insertLines, moveLines } from './structure'
 import { displayText } from './note-values'
 
 const range = (text: string) => parseRange(text)!
@@ -171,6 +171,18 @@ describe('making and changing a filter', () => {
 		expect(s.sheets[0].filter).toEqual({ range: 'A1:C6', columns: {} })
 	})
 
+	test('a filter without its columns, as a merge once left it in a note: columns and rows are inserted, deleted and moved as ever', () => {
+		const s = fruit()
+		const without: Spreadsheet = { ...s, sheets: [{ ...s.sheets[0], filter: { range: 'A1:C6' } as never }] }
+		for (const [axis, wider, back] of [['col', 'A1:D6', 'A1:C6'], ['row', 'A1:C7', 'A1:C6']] as const) {
+			const inserted = insertLines(without, 's1', axis, 1, 1)
+			expect(inserted.sheets[0].filter?.range).toBe(wider)
+			expect(deleteLines(inserted, 's1', axis, 1, 1).sheets[0].filter?.range).toBe(back)
+			expect(moveLines(without, 's1', axis, 1, 1, 3).sheets[0].filter).toBeDefined()
+		}
+		expect(setColumnFilter(insertLines(without, 's1', 'col', 1, 1), 's1', 2, { hidden: ['3'] }).sheets[0].filter).toEqual({ range: 'A1:D6', columns: { '2': { hidden: ['3'] } } })
+	})
+
 	test('inserting rows inside the range grows it', () => {
 		const s = insertLines(fruit(), 's1', 'row', 3, 2)
 		expect(s.sheets[0].filter?.range).toBe('A1:C8')
@@ -185,6 +197,17 @@ describe('filters merge column by column', () => {
 		const merged = mergeSheets(base, ours, theirs)
 		expect(merged.spreadsheet.sheets[0].filter).toEqual({ range: 'A1:C6', columns: { '0': { hidden: ['Apple'] }, '2': { condition: { op: 'not-empty' } } } })
 		expect(merged.conflicts).toEqual([])
+	})
+
+	test('a filter made on one side alone, no choice in it yet, stays as it was made; made on both, it has the choices of both', () => {
+		const [base, made] = [removeFilter(fruit(), 's1'), fruit()]
+		for (const merged of [mergeSheets(base, made, setInput(base, 's1', { row: 1, col: 3 }, 'x')), mergeSheets(base, setInput(base, 's1', { row: 1, col: 3 }, 'x'), made)]) {
+			expect(merged.spreadsheet.sheets[0]).toEqual(made.sheets[0])
+			expect([merged.conflicts, merged.spreadsheet.cells.length]).toEqual([[], base.cells.length + 1])
+		}
+		const both = mergeSheets(base, setColumnFilter(made, 's1', 0, { hidden: ['Apple'] }), setColumnFilter(made, 's1', 2, { hidden: ['no'] }))
+		expect(both.spreadsheet.sheets[0].filter).toEqual({ range: 'A1:C6', columns: { '0': { hidden: ['Apple'] }, '2': { hidden: ['no'] } } })
+		expect(mergeSheets(base, made, made).spreadsheet.sheets[0].filter).toEqual({ range: 'A1:C6', columns: {} })
 	})
 
 	test('a filter removed on one side and untouched on the other is gone', () => {

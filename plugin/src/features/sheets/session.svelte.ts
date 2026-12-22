@@ -31,8 +31,8 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, changedCells, changesNotMade, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, leftByCommand, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
-import { beyondCellsNotice, beyondCellsRefusedNotice, besidesCells, carriedThrough, cellsBesides, changedBeyondCells, changedSettings, filledBeside, filledBesideNotice, judgeArrival, movedPast, movedPastNotice, onlyItsCells, reachOf, tabOfKey, type JudgedMove, type LineFrame, type MoveElsewhere, type StepReach } from './undo-past-moves'
+import { apartThrough, arrivedCells, arrivedThrough, changedCells, changesNotMade, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, leftByCommand, readsApartNotice, sameBesidesCells, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
+import { beyondCellsNotice, besidesCells, besidesCellsNotice, carriedThrough, cellsBesides, changedBeyondCells, changedSettings, filledBeside, filledBesideNotice, judgeArrival, movedPast, movedPastNotice, onlyItsCells, reachOf, tabOfKey, type JudgedMove, type LineFrame, type MoveElsewhere, type StepReach } from './undo-past-moves'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { movedAddress, opShift, replayOp } from './op-replay'
@@ -182,7 +182,7 @@ interface ArrivedCell {
 interface ThreadMoved {
 	/** The count (`SheetSession.#arrivals`) when it last moved. */
 	at: number
-	/** Whether it was on a cell after: false when it was taken off every cell. */
+	/** False when it was taken off; true where it is on a cell, or went with the whole cell it was on. */
 	on: boolean
 }
 
@@ -265,14 +265,6 @@ interface Snapshot {
 	frame: LineFrame
 	/** What the change between this step and the next one changed besides cells (`changedSettings`); absent: nothing. */
 	settings?: ReadonlySet<string>
-	/**
-	 * With `settings`: the spreadsheet as that change, or its undo or redo, last left it. Where everything besides cells is
-	 * still so, or is again, nothing made elsewhere since would be taken back with it: a width she changed and put back.
-	 * → GOTCHA: only where no lines moved since either. The step's settings are taken through those moves
-	 *   (`besidesCells`), and a named range that loses a row to a deletion doesn't grow back as the row is put in again: his
-	 *   undo of a tab's colour left the range `#REF!`, unsaid, after she deleted a column and undid that.
-	 */
-	settingsLeft?: Spreadsheet
 }
 
 /** A press on the page, in the window's coordinates, as a mouse or touch event gives them (`clientX`, `clientY`). */
@@ -448,8 +440,8 @@ export class SheetSession {
 	#arrived = new Map<string, ArrivedCell>()
 	/**
 	 * Per comment thread those changes moved (put on a cell, taken off, moved), the count of the last that did, and
-	 * whether it was on a cell after (`ThreadMoved`). One taken off since stays off in every step gone back to, as a cell
-	 * cleared elsewhere stays cleared (`#travel`).
+	 * whether it was taken off (`ThreadMoved`). One taken off since stays off in every step gone back to, as a cell
+	 * cleared elsewhere stays cleared (`#travel`); one that went with its cell comes back with it.
 	 * → GOTCHA: by thread, never by cell. A cut puts a comment on a cell it pastes over onto the cell landing there
 	 *   (`moveCells`), so the step before it has the thread on another cell than the one it was taken off: by cell, a
 	 *   cut's undo or redo brought back a comment taken off since, on every device, unsaid (review 1, 🟡D1).
@@ -457,7 +449,10 @@ export class SheetSession {
 	#threads = new Map<string, ThreadMoved>()
 	/** Those changes that moved rows or columns, or may have, oldest first: they decide whether a step can be gone to (`movedPast`). */
 	#moves: MoveElsewhere[] = []
-	/** The count when anything besides cells last arrived changed (`changedSettings`), but by a change of lines named. */
+	/**
+	 * The count when anything besides cells last arrived changed (`sameBesidesCells`), by whatever change: rows inserted
+	 * above a chart move it. No step from before it is gone to (`#travel`).
+	 */
 	#settingsAt = 0
 	/** Where the lines stand, for reading `#moves`: another once this device changes them itself, and back once that is undone. */
 	#frame: LineFrame = {}
@@ -797,23 +792,24 @@ export class SheetSession {
 
 	/**
 	 * Another device's change, from `before` to `after`, is being taken in. The cells it changed are noted, to be put
-	 * into any step gone back to (`#travel`), and the rows and columns it moved, or may have, to hold back a step from
-	 * before them (`undo-past-moves.ts`). The history ends, told, only for a change besides cells that no step can be
-	 * gone past (`BeyondCells`).
+	 * into any step gone back to (`#travel`); the rows and columns it moved, or may have, and whether it changed anything
+	 * besides cells, to hold back a step from before it (`undo-past-moves.ts`). The history ends, told, only for a tab, a
+	 * named range or merged cells gone, renamed or changed, or a part this version can't read (`BeyondCells`).
 	 */
 	#keepHistory(before: Spreadsheet, after: Spreadsheet, { ops = [], own = false }: Arrival) {
 		// (Nothing to undo: nothing to note, and nothing to compare.)
 		if (!this.history.canUndo && !this.history.canRedo) return this.#forgetArrived()
 		// (What was named is done first: what is left is what else changed.)
 		const named = this.#noteNamed(before, ops)
-		const settings = changedSettings(named, after)
 		const changed = arrivedCells({ ...after, cells: named.cells }, after) ?? new Map<string, CellData | null>()
 		const judged = own ? new Map<string, JudgedMove>() : judgeArrival(named, after, changed)
-		const beyond = changedBeyondCells(settings, judged)
+		// (Of the whole arrival, what was named included: a chart that moved with rows inserted above it counts.)
+		const besides = !sameBesidesCells(before, after)
+		const beyond = besides ? changedBeyondCells(changedSettings(named, after), judged) : null
 		if (beyond && beyond !== 'settings') return this.#endHistory(beyondCellsNotice(beyond, !this.history.canUndo))
-		if (!changed.size && !settings.size) return
+		if (!changed.size && !besides) return
 		this.#arrivals++
-		if (settings.size) this.#settingsAt = this.#arrivals
+		if (besides) this.#settingsAt = this.#arrivals
 		for (const [sheet, by] of judged) this.#moves.push({ at: this.#arrivals, sheet, by })
 		before = named
 		// (A style, format or comment alone keeps the count its input arrived at: `ArrivedCell.typedAt`.)
@@ -903,7 +899,7 @@ export class SheetSession {
 		// (The cells any other change touched: `Snapshot.touched`.)
 		const touched = op ? undefined : changedCells(before, next)
 		const settings = changedSettings(before, next)
-		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut && { arrivedOut }), ...(touched && { touched }), ...(op && { madeTo: next }), ...(settings.size && { settings, settingsLeft: next }) })
+		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut && { arrivedOut }), ...(touched && { touched }), ...(op && { madeTo: next }), ...(settings.size && { settings }) })
 		if (op) this.#frame = {}
 		if (op) this.#arrived = arrivedThrough(this.#arrived, before, op)
 		this.historyVersion++
@@ -995,16 +991,16 @@ export class SheetSession {
 		current.opArrivals = opArrivals
 		current.settings = stepped.settings
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
-		// (Rows or columns moved elsewhere since, or something besides cells changed: gone to only where it takes nothing of
-		// that back and puts nothing beside another record, else said, and it stays for later: `undo-past-moves.ts`.)
+		// (Rows or columns moved elsewhere since: gone to only where it puts nothing beside another record, and changed
+		// nothing besides cells that they place. Anything besides cells changed elsewhere since: never. Else said, and it
+		// stays for later: `undo-past-moves.ts`. Of both reasons the rows are told, as they say more.)
 		const moves = this.#moves.filter(({ at }) => at > stepped.arrivals)
-		const settingsBack = !moves.length && !!stepped.settingsLeft && !changedSettings(stepped.settingsLeft, this.spreadsheet).size
-		const settingsSince = this.#settingsAt > stepped.arrivals && !settingsBack
+		const settingsSince = this.#settingsAt > stepped.arrivals
 		const reach = moves.length || settingsSince ? this.#reachOf(stepped, back, op) : null
 		const past = reach && movedPast(reach, moves, this.#frame)
-		if (past || (settingsSince && reach?.settings.size)) {
+		if (reach && (past || settingsSince)) {
 			this.#putBack(back, stepped)
-			this.host.notify(past ? movedPastNotice(back, past) : beyondCellsRefusedNotice(back), { refreshed: true })
+			this.host.notify(past ? movedPastNotice(back, past) : besidesCellsNotice(back, reach.typed), { refreshed: true })
 			return false
 		}
 		// (A sort or Remove duplicates, and a column filled in elsewhere beside its rows since: undone or done again, it would
@@ -1016,7 +1012,7 @@ export class SheetSession {
 			this.host.notify(filledBesideNotice(back, beside, this.spreadsheet.sheets.find(({ sheet }) => sheet === op!.sheet)!.name, stepped.op), { refreshed: true })
 			return false
 		}
-		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings, moves, this.#frame)
+		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings)
 		// (A cell whose input arrived after the step's command was first made never went through it: its references follow
 		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`. But one that
 		// holds again what the command left there, cleared elsewhere and put back, goes back as the command took it.)
@@ -1066,8 +1062,8 @@ export class SheetSession {
 		// too, told below.)
 		const since = new Map<string, CellData | null>()
 		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
-		// (Past lines moved, or settings changed, elsewhere: a step of cells puts back its own cells alone, and any other
-		// leaves the tabs it doesn't write on as they are now.)
+		// (Past lines moved elsewhere: a step of cells puts back its own cells alone, and any other leaves the tabs it doesn't
+		// write on as they are now.)
 		if (op && reach) for (const [key, cell] of cellsBesides(this.spreadsheet, stepped.spreadsheet, reach.tabs)) since.set(key, cell)
 		let spreadsheet =
 			besides && !op
@@ -1087,7 +1083,7 @@ export class SheetSession {
 			: from && made
 				? changesNotMade(this.#arrived, this.spreadsheet, op, from, back, target.spreadsheet, stepped.arrivals, made)
 				: []
-		if (stepped.settings) current.settingsLeft = target.spreadsheet
+
 		if (back && op) current.undoneTo = target.spreadsheet
 		if (!back && op) current.madeTo = target.spreadsheet
 		// (The cells this undo or redo changes itself, as `apply` notes a change's, never those of the step it went to:

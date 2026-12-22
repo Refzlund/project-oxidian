@@ -165,7 +165,8 @@ function changeSheetLine(sheet: SheetData, change: StructureChange, moveIndex: (
 		const range = adjust(sheet.filter.range)
 		if (range === null) delete next.filter
 		else {
-			const columns = change.axis === 'col' ? moveKeys(sheet.filter.columns, moveIndex) : sheet.filter.columns
+			// (A note a merge once wrote may have a filter without them (`mergeFields`): read as none.)
+			const columns = change.axis === 'col' ? moveKeys(sheet.filter.columns ?? {}, moveIndex) : sheet.filter.columns
 			next.filter = { ...sheet.filter, range, columns }
 		}
 	}

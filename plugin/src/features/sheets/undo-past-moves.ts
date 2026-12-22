@@ -11,10 +11,18 @@
 
 	→ KEY: the history stays. The step is refused when it is asked for, said, and waits where it was, the older ones
 	  behind it: each is judged only by what came after it, so the steps made since undo as ever.
+	→ KEY: past anything besides cells changed elsewhere (`SheetSession.#settingsAt`) no step is gone to, whatever it or
+	  that change is: 0.8.0 had ended the history there, so nothing can go wrong there that didn't then.
+	→ GOTCHA: each narrower rule let one more through (the coordinator's ruling, 2026-12-22). As a file, a last row deleted
+	  reads as that row emptied, and another record typed there next as that row typed over: his value came back beside
+	  hers, unsaid. The rules tried: only a step that changed something besides cells itself; an empty row too; a row that
+	  no longer holds what it did too, past which a formula he brought back still read her record.
 	→ KEY: refused unless nothing moved, proved line by line (`movedPast`). Bound live, the changes of rows and columns
 	  are known; at rest, or where one came without being named, they are judged from what the lines hold
 	  (`judgeArrival`). So is every arrival: named changes never prove nothing else moved.
-	→ KEY: past any such change, a step of cells puts back the cells it changed and nothing else (`onlyItsCells`).
+	→ KEY: past a change of rows or columns, a step puts back what it changed and nothing else: its cells (`onlyItsCells`),
+	  and of what there is besides cells only the parts it changed itself (`besidesCells`). Where lines place such a part
+	  (`placed`) and any were changed elsewhere since, it isn't gone to, even where they were put back.
 	→ KEY: every sentence is true on the device that shows it. It names what changed elsewhere, never who changed it nor
 	  "at the same moment", which this device can't tell; and where a row's content was, never where it is: what a change
 	  did elsewhere may have been taken back since.
@@ -31,6 +39,7 @@ import { columnName, maxCols, maxRows, parseCell, parseRange } from './address'
 import { byKey, canonical, cellKey, changedCells, contentOf, typedCells, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
 import { formulaRanges, formulaShape, relativeFormula, type FormulaRange } from './engine/refs'
+import { isValuesLine, knowsLine } from './format'
 import type { CellData, SheetData, Spreadsheet } from './model'
 import { replayOp } from './op-replay'
 import type { LineOp } from './sheet-ops'
@@ -130,8 +139,14 @@ export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: L
  * of a tab the step writes on, else one of lines that the formulas it brings back read on another. None where every
  * line up to the last the spreadsheet had anything on, or read, is where it was: nothing was changed but beyond it, or
  * each change was taken back exactly. A change on a tab the step neither writes on nor reads keeps it from nothing.
+ * But one that changed something besides cells that lines place is kept by any change of those, taken back or not
+ * (`placedByLines`; ruling, 2026-12-22).
  * → GOTCHA: "taken back" is every line in its place, never as many lines as before: a block moved down and up again by
  *   other bounds leaves two rows swapped.
+ * → GOTCHA: what lines place is not back once they are: a named range or a filter that lost its last row to a deletion
+ *   doesn't grow again as the row is put in. Taken through her deletion and her undo of it, which had come as one
+ *   arrival, his undo of a frozen row left a range a row short and its sum wrong, on both devices, unsaid (review of
+ *   67e177f1, 🔴1). Only her own undo knows how to give that back.
  * @param step - the step
  * @param moves - the changes since it, oldest first
  * @param frame - where the lines stand now: the changes are read as they are in it
@@ -141,12 +156,8 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 	const tabs = [...new Set(moves.map((move) => move.sheet))]
 	const { own, settings } = step
 	const written = step.typed ? 'values' : 'changes'
-	// (A change named, as it reads here, where that is known: and, where the step's own change of lines takes back
-	// something placed by lines besides cells, as it reads on the other side of it too.)
-	const known = ({ by }: MoveElsewhere) => {
-		const op = by instanceof Map ? by.get(frame) : undefined
-		return op && own && settings.size && !carriedThrough(op, own) ? undefined : op
-	}
+	// (A change named, as it reads here, where that is known.)
+	const known = ({ by }: MoveElsewhere) => (by instanceof Map ? by.get(frame) : undefined)
 	const moving = (sheet: string, writes: boolean): LineOp | JudgedMove | null => {
 		const last = { row: -1, col: -1 }
 		for (const axis of ['row', 'col'] as const) last[axis] = lastReached(writes ? step.held : step.back, step.sheets, sheet, axis, writes)
@@ -169,9 +180,8 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 		const by = moving(sheet, false)
 		if (by) return { by, harms: 'formula' }
 	}
-	// (Something besides cells that lines place goes through theirs where they are known: `besidesCells`.)
-	const lost = moves.find((move) => !known(move) && placedByLines(settings, move))
-	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : written } : null
+	const lost = moves.find((move) => placedByLines(settings, move))
+	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : 'changes' } : null
 }
 
 /**
@@ -472,13 +482,13 @@ const holds = (line: LineContent | undefined, part: LineContent) => !!line && [.
 	──────────────────────────────
 	    Gone to, all the same
 	──────────────────────────────
-	Where nothing of a step moved, yet lines or settings changed elsewhere since, the spreadsheet the step has isn't put
-	back whole: what it never changed stays as it is now.
+	Where nothing of a step moved, yet lines did elsewhere since, the spreadsheet the step has isn't put back whole: what
+	it never changed stays as it is now.
 */
 
 /**
- * @description The spreadsheet a step of cells gives past changes made elsewhere of lines or of anything besides cells:
- * the one shown now, with the cells the step changed put back and nothing else.
+ * @description The spreadsheet a step of cells gives past changes of lines made elsewhere: the one shown now, with the
+ * cells the step changed put back and nothing else.
  * @param now - the spreadsheet shown
  * @param step - the spreadsheet the step has
  * @param touched - the cells the step's change touched, by `cellKey` (`Snapshot.touched`)
@@ -506,20 +516,43 @@ export function cellsBesides(now: Spreadsheet, step: Spreadsheet, tabs: Readonly
 }
 
 /**
- * @description Everything besides cells as a step gives it past changes made elsewhere: as it is now, taken through the
- * step's own change of lines; or, where the step's change changed some of it, as the step has it, taken through theirs.
+ * @description Everything besides cells as a step gives it past changes of lines made elsewhere: as it is now, taken
+ * through the step's own change of lines, with only the parts the step's change changed itself as the step has them. None
+ * of those is placed by lines changed since, nor changed elsewhere since (else the step isn't gone to: `movedPast`,
+ * `SheetSession.#settingsAt`), so the step's are right as they are.
  * @param now - the spreadsheet shown
  * @param step - the spreadsheet the step has
  * @param own - the change of lines going to the step makes, if it is one
  * @param settings - what the step's change changed besides cells (`changedSettings`)
- * @param moves - the changes of lines made elsewhere since the step, none keeping it from being gone to (`movedPast`)
- * @param frame - where the lines stand now
  */
-export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | undefined, settings: ReadonlySet<string>, moves: readonly MoveElsewhere[], frame: LineFrame): Spreadsheet {
-	const through = (spreadsheet: Spreadsheet, op: LineOp | null | undefined) => (op && spreadsheet.sheets.some(({ sheet }) => sheet === op.sheet) ? replayOp(spreadsheet, op) : spreadsheet)
-	if (!settings.size) return through({ ...now, cells: [] }, own)
-	const theirs = moves.map(({ by }) => (by instanceof Map ? by.get(frame) : undefined)).map((op) => (op && own ? carriedThrough(op, own) : op))
-	return theirs.reduce<Spreadsheet>(through, { ...step, cells: [] })
+export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | undefined, settings: ReadonlySet<string>): Spreadsheet {
+	const besides = { ...now, cells: [] }
+	const kept = own && now.sheets.some(({ sheet }) => sheet === own.sheet) ? replayOp(besides, own) : besides
+	const given = { ...kept }
+	if (settings.has('charts')) given.charts = step.charts
+	if (settings.has('names')) given.names = step.names
+
+	const tabs = new Map(kept.sheets.map((tab) => [tab.sheet, tab]))
+	const stepTabs = new Map(step.sheets.map((tab) => [tab.sheet, tab]))
+	for (const key of settings) {
+		if (!key.includes('!')) continue
+		const id = tabOfKey(key)
+		const [tab, has] = [tabs.get(id), stepTabs.get(id)]
+		const part = partOfKey(key)
+		// (A tab the step's change added or took away: with the step's own, whole, or not at all.)
+		if (!has) tabs.delete(id)
+		else if (!tab || part === 'added' || part === 'gone') tabs.set(id, has)
+		else tabs.set(id, withPart(tab, has, part === 'mergesMoved' ? 'merges' : part))
+	}
+	// (The step's order of them, any other after: written, they stand by their `order`.)
+	const ids = [...stepTabs.keys(), ...[...tabs.keys()].filter((id) => !stepTabs.has(id))]
+	return { ...given, sheets: ids.flatMap((id) => tabs.get(id) ?? []) }
+}
+
+/** `tab` with its `part` as `from` has it, or without where that has none. */
+function withPart(tab: SheetData, from: SheetData, part: string): SheetData {
+	const { [part]: _was, ...rest } = tab
+	return { ...rest, ...(part in from && { [part]: from[part] }) } as SheetData
 }
 
 /*
@@ -527,18 +560,18 @@ export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | 
 	        Beyond cells
 	──────────────────────────────
 	Besides its cells, a spreadsheet has tabs, their settings (sizes, hidden and frozen lines, a filter), charts and
-	named ranges. Changed elsewhere, settings stay as they are now whichever step is gone to (`besidesCells`), but where
-	the step changed some itself: then it isn't made, told. A tab gone or renamed, merged cells, a named range gone or
-	renamed, or a part this version can't read can leave a step's cells or formulas nowhere to go: those end the history,
-	told.
+	named ranges. Any of them changed elsewhere, no step from before is gone to (`SheetSession.#settingsAt`). Settings keep
+	the history all the same: each step says so when it is asked for (`besidesCellsNotice`). A tab gone or renamed, merged
+	cells, a named range gone or renamed, a part this version can't read, or lines of the values section left among the
+	sheet's own end it, told at once (`beyondCellsNotice`).
 */
 
 /**
- * Which part of a spreadsheet besides its cells changed: `settings`, which a step can be gone past; or one that ends the
- * history, as `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read,
- * any other, or merged cells that only moved.
+ * Which part of a spreadsheet besides its cells changed: `settings`, which keeps the history; or one that ends it, as
+ * `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read, any other,
+ * merged cells that only moved, or two changes combined as one piece of text (`changedLinesApart`).
  */
-export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other' | 'mergesMoved'
+export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other' | 'mergesMoved' | 'combined'
 
 /** What of a tab, besides its cells, is placed by its rows, or by its columns: moved with them. */
 const placed: Record<Axis, readonly string[]> = {
@@ -548,20 +581,22 @@ const placed: Record<Axis, readonly string[]> = {
 
 /** What each part besides cells is told as (`BeyondCells`), by its name in `changedSettings`; any other is `unread`. */
 const partKinds = new Map<string, BeyondCells>([
-	...['added', 'order', 'color', 'gridlines', 'headings', 'charts', 'names', ...placed.row, ...placed.col].map((part) => [part, 'settings'] as const),
+	...['added', 'order', 'color', 'gridlines', 'headings', 'charts', 'names', 'spareLines', ...placed.row, ...placed.col].map((part) => [part, 'settings'] as const),
 	...['gone', 'name', 'merges'].map((part) => [part, 'tabs'] as const),
-	['namesGone', 'other']
+	['namesGone', 'other'],
+	['valuesLines', 'combined']
 ])
 
 /**
  * @description What besides cells differs between two versions of a spreadsheet: `tab!part` for a part of a tab, by its
  * id (`added` and `gone` for a tab only one of them has; `mergesMoved` for merged cells of the same sizes, only
  * elsewhere), and `charts`, `names` (`namesGone` too, where one is no
- * longer there), `header` or `broken` for the rest.
+ * longer there), `header` and what `changedLinesApart` finds for the rest.
  */
 export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<string> {
 	const changed = new Set<string>()
-	for (const part of ['charts', 'names', 'header', 'broken'] as const) if (!sameData(before[part], after[part])) changed.add(part)
+	for (const part of ['charts', 'names', 'header'] as const) if (!sameData(before[part], after[part])) changed.add(part)
+	if (!sameData(before.broken, after.broken)) for (const part of changedLinesApart(before.broken, after.broken)) changed.add(part)
 	const names = new Set(after.names.map(({ name }) => name.toLowerCase()))
 	if (before.names.some(({ name }) => !names.has(name.toLowerCase()))) changed.add('namesGone')
 	if (before.sheets === after.sheets) return changed
@@ -574,6 +609,40 @@ export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<st
 	}
 	for (const id of now.keys()) changed.add(`${id}!added`)
 	return changed
+}
+
+/**
+ * @description What differs among the lines `parseSheet` keeps apart (`Spreadsheet.broken`), which are not all ones this
+ * version can't read. By what came or went, one or more of:
+ * - `spareLines`: lines of a kind it knows (`knowsLine`). Two people changing something of one tab at the same moment, each
+ *   a width, leave two lines for it, and the second is kept here: something besides cells changed, nothing unreadable. The
+ *   same lines in another order too.
+ * - `valuesLines`: lines of the values section under the sheet added (`isValuesLine`). Nobody's version writes one among the
+ *   sheet's own, but Oxidian's merge of two texts does: a change of more lines than it compares one by one
+ *   (`MAX_LINE_EDITS` in the notes package's `segments.ts`) goes in as one piece, from the first line it changed down into
+ *   that section, and someone else's line there, changed at the same time, then stands among the sheet's: a sort of 140
+ *   rows, and one value typed. Of a sheet of more than `defaultMaxCells` that is no row of a table but `D71: hers`.
+ * - `broken`: any other, and such lines only taken away: somebody cleaned the note by hand, and nothing was combined.
+ *
+ * → KEY: each is told in a sentence of its own (`partKinds`). Told as a part this version can't read, the first two were
+ *   untrue: Oxidian wrote those lines itself.
+ */
+function changedLinesApart(before: readonly string[], after: readonly string[]): Set<string> {
+	const [was, now] = [countOf(before), countOf(after)]
+	const changed = [...new Set([...before, ...after])].filter((line) => was.get(line) !== now.get(line))
+	const values = changed.filter((line) => isValuesLine(line))
+	const valuesAdded = values.some((line) => (now.get(line) ?? 0) > (was.get(line) ?? 0))
+	const parts = new Set<string>()
+	if (values.length) parts.add(valuesAdded ? 'valuesLines' : 'broken')
+	for (const line of changed) if (!isValuesLine(line)) parts.add(knowsLine(line) ? 'spareLines' : 'broken')
+	return parts.size ? parts : new Set(['spareLines'])
+}
+
+/** How often each line is among `lines`. */
+function countOf(lines: readonly string[]): Map<string, number> {
+	const count = new Map<string, number>()
+	for (const line of lines) count.set(line, (count.get(line) ?? 0) + 1)
+	return count
 }
 
 /** The sizes of a tab's merged cells, in one text, wherever they are. */
@@ -593,7 +662,7 @@ const sameData = (a: unknown, b: unknown) => a === b || canonical(a) === canonic
  * told: a tab first, then a part this version can't read (a field of the header or of a tab it doesn't know, a line of a
  * kind it doesn't know, or a damaged one), as each says more than that something besides cells changed.
  * → NOTE: merged cells that only moved are a setting where the lines show rows or columns of their tab moved (a row
- *   inserted above them, at rest): nobody changed them, and a step from before is held back by those lines.
+ *   inserted above them, at rest): nobody changed them, and the steps from before wait, held back by those lines.
  * → NOTE: a known limit: where no line shows it (nothing typed on the lines that moved, or rows alike in every cell), the
  *   history ends, told only that they are in another place: whether somebody moved them or their rows can't be told.
  * @param changed - what changed (`changedSettings`)
@@ -601,13 +670,16 @@ const sameData = (a: unknown, b: unknown) => a === b || canonical(a) === canonic
  */
 export function changedBeyondCells(changed: ReadonlySet<string>, moved: { has(tab: string): boolean } = new Set<string>()): BeyondCells | null {
 	const kindOf = (key: string): BeyondCells => {
-		const part = key.slice(key.lastIndexOf('!') + 1)
+		const part = partOfKey(key)
 		if (part === 'mergesMoved') return moved.has(tabOfKey(key)) ? 'settings' : 'mergesMoved'
 		return partKinds.get(part) ?? 'unread'
 	}
 	const kinds = new Set([...changed].map(kindOf))
-	return (['tabs', 'unread', 'other', 'mergesMoved', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
+	return (['tabs', 'unread', 'other', 'mergesMoved', 'combined', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
 }
+
+/** The part of a tab, or of the spreadsheet, that `key` of `changedSettings` names. */
+const partOfKey = (key: string) => key.slice(key.lastIndexOf('!') + 1)
 
 /** Whether something of `settings` (`changedSettings`) is placed by the lines `move` moved, or reads cells by them. */
 function placedByLines(settings: ReadonlySet<string>, { sheet, by }: MoveElsewhere): boolean {
@@ -663,15 +735,14 @@ export function filledBesideNotice(back: boolean, cols: readonly number[], tab: 
 }
 
 /**
- * @description What the person is told where an undo or redo isn't made because its step changed more than cells and so
- * did another device since: the step would write its own over what is there now.
- * → GOTCHA: rows and columns are named, since nobody need have changed a setting. As a file, a column put in before one
- *   with a width of its own moves that width to another column, and that is all that shows here.
+ * @description What the person is told where an undo or redo isn't made because anything besides cells was changed
+ * elsewhere since (`SheetSession.#settingsAt`).
  * @param back - an undo (else a redo)
+ * @param typed - whether anything typed is among what the step changes (`StepReach.typed`): only then has it values
+ * @example besidesCellsNotice(true, true) // → "your undo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its values belong."
  */
-export function beyondCellsRefusedNotice(back: boolean): string {
-	const [step, doing] = back ? ['undo', 'undoing'] : ['redo', 'redoing']
-	return `your ${step} wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns, and ${doing} it would take some of that back too.`
+export function besidesCellsNotice(back: boolean, typed: boolean): string {
+	return `your ${back ? 'undo' : 'redo'} wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its ${typed ? 'values' : 'changes'} belong.`
 }
 
 /**
@@ -688,7 +759,8 @@ export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>, undone
 		tabs: `${changed} in its tabs' names, its tabs or its merged cells`,
 		unread: `${changed} in a part this version of Oxidian can't read`,
 		other: `${changed} in more than its cells`,
-		mergesMoved: 'merged cells of this spreadsheet are in another place after a change made elsewhere'
+		mergesMoved: 'merged cells of this spreadsheet are in another place after a change made elsewhere',
+		combined: 'a change that touched many cells of this spreadsheet was combined with another one'
 	}
 	return `${undone ? "your undone changes can't be made again" : "your earlier changes can't be undone"} any more: ${told[what]}.`
 }

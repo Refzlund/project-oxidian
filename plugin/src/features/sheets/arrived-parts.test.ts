@@ -10,6 +10,7 @@ import type { CellData, CellValue, Spreadsheet } from './model'
 import { moveCells } from './move'
 import type { SheetSession as Session } from './session.svelte'
 import { sortRange } from './sort'
+import { deleteLines } from './structure'
 
 /*
 	──────────────────────────────
@@ -324,6 +325,31 @@ describe('a comment she had on the cell taken off again since', () => {
 		expect(cellAt(pair.arthur, 'B2')).toEqual({ sheet: 's1', cell: 'B2', input: 'old' })
 		pair.agreeUntold()
 	})
+})
+
+describe('a comment on a cell he cut, gone from where he put it: with its cell it comes back with it, taken off alone it stays off', () => {
+	/** Two records, thread t0 on the first one's note in C2. */
+	const start = sheet([['tag', 'qty', 'note'], ['a', '7'], ['b', '5', 'm']], [{ sheet: 's1', cell: 'C2', input: 'n', comments: [{ thread: 't0' }] }])
+	const without = (address: string): Change => (s) => ({ ...s, cells: s.cells.filter(({ cell }) => cell !== address) })
+	const cases: [string, Change, string[]][] = [
+		['she clears the cell, the comment with it', without('C7'), ['t0']],
+		['she deletes its row, come as text alone', (s) => deleteLines(s, 's1', 'row', 6, 1), ['t0']],
+		['she takes the comment off and the value stays', uncomment('t0'), []]
+	]
+	for (const [label, hers, threads] of cases) {
+		test(label, () => {
+			const pair = new Pair(start)
+			pair.arthurDoes((s) => moveCells(s, 's1', parseRange('C2')!, 's1', parseCell('C7')!))
+			expect([inputAt(pair.arthur, 'C7'), threadsAt(pair.arthur, 'C7')]).toEqual(['n', ['t0']])
+			pair.basiaDoes(hers)
+			pair.undo()
+			expect([inputAt(pair.arthur, 'C2'), threadsAt(pair.arthur, 'C2')]).toEqual(['n', threads])
+			expect(threadsAt(pair.arthur, 'C7')).toEqual([])
+			// (Where the value stood on, she changed that cell since his cut: it stays, told, as ever.)
+			if (threads.length) pair.agreeUntold()
+			else pair.agreeTold(undoLeft('C7'))
+		})
+	}
 })
 
 describe('guards: the undo of a cell nobody changed since', () => {
