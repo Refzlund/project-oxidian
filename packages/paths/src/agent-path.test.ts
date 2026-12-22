@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentNameProblem, agentPathProblem, foldPath, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn } from './agent-path';
+import { agentNameProblem, agentPathProblem, foldPath, foldPathWidely, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn } from './agent-path';
 
 test('files that hold logins are known by name, in any capitals, and notes about secrets are not', () => {
 	for (const path of ['.env', 'app/.env.local', 'prod.env', 'Keys/ID_RSA', 'a/server.pem', 'vault.kdbx', '.npmrc', 'x/client_secret_1.json', 'secrets.yaml']) {
@@ -93,4 +93,10 @@ test('a text holding a login is refused by its shape, and named without being re
 	expect(secretIn(['AKIA', 'IOSFODNN7EXAMPLE'].join(''))).toBeNull();
 	expect(secretsIn([['AKIA', 'IOSFODNN7EXAMPLE'].join(''), ['AKIA', 'ABCDEFGHIJKLMNOP'].join('')].join(' '))).toEqual([{ kind: 'an AWS access key', secret: ['AKIA', 'ABCDEFGHIJKLMNOP'].join('') }]);
 	expect(secretIn('The key oxw1.short.nope, sk-learn, AKIA and npm_install are words.')).toBeNull();
+});
+
+test('letters some disk takes for another are one when that may only take access away', () => {
+	for (const [odd, plain] of [['Site/ſecret', 'site/SECRET'], ['Οδός', 'οδόσ'], ['Maße', 'masse'], ['Café', 'CAFÉ']]) expect([odd, foldPathWidely(odd)]).toEqual([odd, foldPathWidely(plain)]);
+	expect(foldPath('Site/ſecret')).not.toBe(foldPath('Site/Secret'));
+	expect(foldPathWidely('Site/Secrets')).not.toBe(foldPathWidely('Site/Secret'));
 });

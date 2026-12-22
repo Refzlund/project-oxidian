@@ -372,11 +372,15 @@ export class Files {
 		return true;
 	}
 
-	/** Whether any live shared file, whoever's, is in a folder or below it. */
-	holdsFiles(folder: string): boolean {
-		const prefix = pathKey(folder, 'vault', '') + '/';
+	/** Every live shared file in a folder or below it, whoever's. */
+	private filesIn(folder: string, limit = -1): FileRow[] {
+		const prefix = pathKey(folder.replace(/\/+$/, ''), 'vault', '') + '/';
 		// Every key starting with `prefix`: from it up to the same text with its last character ('/') raised by one.
-		return this.sql.all("SELECT 1 FROM files WHERE deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ? LIMIT 1", prefix, prefix.slice(0, -1) + '0').length > 0;
+		return this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ? LIMIT ?", prefix, prefix.slice(0, -1) + '0', limit);
+	}
+
+	private holdsFiles(folder: string): boolean {
+		return this.filesIn(folder, 1).length > 0;
 	}
 
 	/** Every file a reader may see, for a first sync. */
@@ -479,10 +483,23 @@ export class Files {
 				// Not a file: moves the caller's folder marks (see Sharing.moveFolder). No file id or version to report.
 				this.sharing.moveFolder(reader.person, op.from, op.to);
 				// Their agents' folders go along, before the files do; what was at the new place already is the agents' now, or Private.
-				for (const agentId of this.agents.moveFolder(reader.person, op.from, op.to)) this.rescope(agentId);
+				for (const agentId of this.agents.moveFolder(reader.person, op.from, op.to, this.renameOf(reader, op.from, op.to))) this.rescope(agentId);
 				this.sharing.agentPrivacy.tellUnder(reader.person, op.to);
 				return { ok: true, fileId: '', version: 0 };
 		}
+	}
+
+	/**
+	 * What `Agents.moveFolder` asks of a rename by someone who isn't an agent's person. It counts when they can move a file of
+	 * that folder, and to a place that is new: into one that is there already, each file they move is held back by itself
+	 * (`AgentPrivacy.moved`), and the rest of it is none of theirs to hide.
+	 */
+	private renameOf(reader: Reader, from: string, to: string): { moves: () => boolean; holds: (owner: string, folder: string) => boolean } {
+		let moves: boolean | null = null;
+		return {
+			moves: () => (moves ??= !this.holdsFiles(to) && this.filesIn(from).some((row) => this.sharing.level(reader, row) === 'edit')),
+			holds: (owner, folder) => this.sharing.ownFilesIn(owner, folder).length > 0
+		};
 	}
 
 	/** @param known - see `mayWritePath` */
@@ -724,6 +741,7 @@ export class Files {
 		const key = pathKey(op.to, row.scope, row.owner);
 		if (key !== row.path_key) this.taken(reader, key, op.to);
 		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];
+		this.sharing.agentPrivacy.moved(reader, row, op.to);
 		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
 		this.log(row.file_id, 'rename', op.to, row.path);
 		if (key !== row.path_key) {

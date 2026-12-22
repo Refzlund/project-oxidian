@@ -91,6 +91,12 @@ export function agentNameProblem(part: string): string | null {
 export const foldPath = (path: string): string => path.normalize('NFC').toLowerCase();
 
 /**
+ * A path as widely as any disk takes two names for one: a Mac opens `Secret` by `ſecret` (a long s), and takes the Greek
+ * `ς` for `σ`. It joins names that are two folders elsewhere (`Maße` and `Masse`), so it may only ever take access away.
+ */
+export const foldPathWidely = (path: string): string => foldPath(path).toUpperCase();
+
+/**
  * @description Why an agent may not make a file at `path`, or null when it may (its folders still decide). Stricter than
  *   for a person's device: a name that one of the vault's computers can't hold is refused at once, where an agent can
  *   simply pick another, rather than failing on that computer later.

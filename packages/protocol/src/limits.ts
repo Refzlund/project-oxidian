@@ -171,10 +171,13 @@ export const LIMITS = {
 	 */
 	agentRequestsHour: 6_000,
 	/**
-	 * The same for all agents of a vault together in a day (UTC, as Cloudflare counts): under half of the 100,000 requests its
-	 * free plan gives a server, so an agent in a loop all night never stops people's own devices from syncing.
+	 * The same for all agents of a vault together in a day (UTC, as Cloudflare counts), and the most rows the database may
+	 * write for them: each at most half of the 100,000 its free plan gives a server, so agents in a loop all night leave
+	 * people's own devices the other half. A note added writes about 17 rows, and one changed after a while as many, so the
+	 * rows are some 2,900 notes a day. The last request before the limit may go over it by what one can write.
 	 */
 	agentRequestsDay: 40_000,
+	agentRowsDay: 50_000,
 	/** Files one workspace may delete in an hour before its deletes are refused (`delete-brake`) until its person allows them. */
 	agentDeletesHour: 100,
 	/** The program's own brake, stricter than a person's: a pass deleting this many and this share, or more than `max`, stops. */

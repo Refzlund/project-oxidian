@@ -62,7 +62,8 @@ const ADVICE: Partial<Record<ErrorCode, string>> = {
 	changed: CHANGED,
 	'too-large': 'That is too large for these tools: split it into smaller files.',
 	'delete-brake': 'You deleted many files in a short time, so deleting is stopped. Tell the person you work for: they can allow more in the settings of Oxidian.',
-	'rate-limited': 'This workspace has made too many requests: wait for the next hour, then go on with fewer calls. Refused still, all agents of this vault together have made too many today: go on after midnight UTC.'
+	'history-full': 'You replaced or deleted so much of what others wrote that no more of it can be kept for them, so this was refused. Tell the person you work for; the files you made yourself you can still change.',
+	'rate-limited': 'This workspace has made too many requests: wait for the next hour, then go on with fewer calls. Refused still, all agents of this vault together have asked for or changed too much today: go on after midnight UTC.'
 };
 const BROKEN = 'The server had a problem. Try again in a minute.';
 

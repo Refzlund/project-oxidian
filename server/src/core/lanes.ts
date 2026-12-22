@@ -1,4 +1,5 @@
 import { agentFolderLevel, agentMayWrite, agentSees } from '@oxidian/access';
+import { foldPath } from '@oxidian/paths';
 import { layoutText, textOf, Y } from '@oxidian/notes';
 import {
 	LEVEL_ORDER,
@@ -104,7 +105,7 @@ const FOLDER_TRIES = 5;
 /** Longest path the protocol takes (`VaultPathSchema`). */
 const PATH_MAX = 1024;
 /** Refusals that say the caller may not change the file, or not now; anything else is something in the way. */
-const REFUSED: ReadonlySet<ErrorCode> = new Set<ErrorCode>(['forbidden', 'claimed', 'delete-brake', 'not-found']);
+const REFUSED: ReadonlySet<ErrorCode> = new Set<ErrorCode>(['forbidden', 'claimed', 'delete-brake', 'history-full', 'not-found']);
 
 /** Lanes over the vault's folders. */
 export class Lanes {
@@ -134,7 +135,7 @@ export class Lanes {
 		if (reader.agent && req.folder !== undefined) throw new SyncError('bad-request');
 		const all = sql
 			.all<LaneRow>('SELECT * FROM lanes WHERE person_id = ? AND agent_id IS ? ORDER BY created DESC, rowid DESC', reader.person, agentId);
-		const mine = all.filter((lane) => lane.name.toLowerCase() === req.name.toLowerCase() && lane.base.toLowerCase() === req.base.toLowerCase());
+		const mine = all.filter((lane) => lane.name.toLowerCase() === req.name.toLowerCase() && foldPath(lane.base) === foldPath(req.base));
 		const open = mine.find((lane) => lane.state === 'open');
 		if (open && this.visible(reader, open)) return this.view(reader, open);
 
@@ -284,7 +285,7 @@ export class Lanes {
 		if (taken && holds(this.content(row), taken)) return true;
 		if (unseen && this.writtenByPerson(row)) return false;
 		if (taken) return people.agents.touched(lane.agent_id, file.file_id);
-		return sql.all('SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ? AND made = 1', lane.agent_id, file.file_id).length > 0;
+		return people.agents.made(lane.agent_id, file.file_id);
 	}
 
 	/** Whether the last to change a file is known, and is a person. */
@@ -356,7 +357,7 @@ export class Lanes {
 		// Asked before anyone is held: a file held from someone is held from newcomers too, only not once they are gone.
 		const level = this.openedToComing(base, copy);
 		for (const who of opened) sql.run("INSERT OR REPLACE INTO access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, 'hidden', NULL, NULL, 1)", copyId, who);
-		if (level) sharing.keptClosed.set(copyId, { level, says: null, was: null });
+		if (level) sharing.keptClosed.set(copyId, { level, says: null, was: null, until: null });
 	}
 
 	/**
@@ -408,8 +409,7 @@ export class Lanes {
 		const conflict: LaneFile = { ...now.file, state: 'conflict' };
 		if (!plan) return conflict;
 
-		if (base && plan.write !== 'delete') this.keepBefore(p, reader, base.row, chosen);
-		const code = this.write(p, lane, entry, base, plan);
+		const code = this.write(p, lane, entry, base, plan, () => base && plan.write !== 'delete' && this.keepBefore(p, reader, base.row, chosen));
 		if (code) return REFUSED.has(code) ? 'refused' : conflict;
 		// Left behind when it can't be deleted now; it then says what the base does (`same`), and leaves with a later merge.
 		if (plan.write === 'move') this.forgetTaken(lane.lane_id, entry.key);
@@ -437,11 +437,12 @@ export class Lanes {
 		return base.row.kind === getFile(this.host.sql, entry.file.file_id)!.kind ? { state: 'ready', write: 'lane' } : null;
 	}
 
-	/** Changes the base as the caller. @returns the refusal, or null when it's done */
-	private write(p: Principal, lane: LaneRow, entry: Entry, base: BaseSide | null, plan: Ready): ErrorCode | null {
+	/** Changes the base as the caller, once `first` is done. @returns the refusal of either, or null when it's done */
+	private write(p: Principal, lane: LaneRow, entry: Entry, base: BaseSide | null, plan: Ready, first: () => void): ErrorCode | null {
 		const { sql, segments } = this.host;
 		const file = entry.file && getFile(sql, entry.file.file_id)!;
 		try {
+			first();
 			if (plan.write === 'move') {
 				const to = `${lane.base}/${entry.path}`;
 				if (to.length > PATH_MAX) return 'bad-request';
@@ -515,14 +516,16 @@ export class Lanes {
 	private compare(reader: Reader, lane: LaneRow, entry: Entry): Compared {
 		const base = this.baseOf(reader, lane, entry);
 		const path = base?.row.path ?? `${lane.base}/${entry.path}`;
+		// What is at a place an agent may not see isn't said: merging into it is refused, as it would be with nothing there.
+		const mayKnow = !reader.agent || agentSees(path, reader.agent.folders) !== 'hidden';
 		const ours = entry.file && this.content(getFile(this.host.sql, entry.file.file_id)!);
 		const theirs = base && { path, content: this.content(base.row), is: base.is };
 		// A lane inside the base isn't part of the base: nothing is merged into one.
-		const judged: Verdict = this.inALane(path)
+		const judged: Verdict = mayKnow && this.inALane(path)
 			? { state: 'conflict' }
-			: judge({ path, lane: ours, base: theirs, taken: this.takenOf(lane.lane_id, entry.taken), byLine: !inExactFolder(this.host.sql, path) });
+			: judge({ path, lane: ours, base: theirs, taken: this.takenOf(lane.lane_id, entry.taken), byLine: !(mayKnow && inExactFolder(this.host.sql, path)) });
 		// `FolderState.beforeWrite` refuses it too; said here, so nobody is offered a merge or a choice that can't be made.
-		const blocked = !base && !!ours?.note && inExactFolder(this.host.sql, path) && !inExactFolder(this.host.sql, entry.file!.path);
+		const blocked = mayKnow && !base && !!ours?.note && inExactFolder(this.host.sql, path) && !inExactFolder(this.host.sql, entry.file!.path);
 		const verdict: Verdict = blocked && judged.state === 'ready' ? { state: 'conflict' } : judged;
 		const file: LaneFile = { path: entry.path, change: this.changeOf(entry, base), state: verdict.state, version: versionOf(ours, theirs, verdict) };
 		return { base, verdict, file: blocked && verdict.state === 'conflict' ? { ...file, blocked: 'exact-folder' } : file };
@@ -635,7 +638,7 @@ export class Lanes {
 		const free = (folder: string) =>
 			!inFolder(req.base, folder) &&
 			!others.some((lane) => overlap(folder, lane.folder) || inFolder(lane.base, folder)) &&
-			(folder.toLowerCase() === before?.toLowerCase() || !(req.folder === undefined ? filesIn(this.host.sql, folder, 1).length : seesFilesIn(this.host, reader, folder)));
+			((before !== null && foldPath(folder) === foldPath(before)) || !(req.folder === undefined ? filesIn(this.host.sql, folder, 1).length : seesFilesIn(this.host, reader, folder)));
 		const mayWrite = (folder: string) =>
 			`${folder}/note.md`.length <= PATH_MAX && (reader.agent ? agentMayWrite(`${folder}/note.md`, reader.agent.folders) : isVaultFolder(folder, this.host.configDir));
 

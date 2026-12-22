@@ -114,6 +114,9 @@ test('every kind of thing written down has a sentence, and none shows undefined'
 	for (const kind of kinds) expect(logLine({ at: NOW, kind })).toMatch(/^[^<>]+\.$/)
 	expect(logLine({ at: NOW, kind: 'joined', detail: 'cloud-1 (DE)' })).toBe('A new computer joined: cloud-1 (DE).')
 	expect(logLine({ at: NOW, kind: 'refused', detail: '3' })).toBe('It tried something it may not do, 3 times in an hour. Nothing happened.')
+	// Two brakes under one name: only one of them ends by itself within the hour.
+	expect(logLine({ at: NOW, kind: 'limited', detail: 'history' })).toContain('no more of it could be kept for you')
+	expect(logLine({ at: NOW, kind: 'limited' })).toContain('made to wait')
 })
 
 test('a changed file says where it is and where it was', () => {

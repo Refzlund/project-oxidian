@@ -581,7 +581,8 @@ export class People {
 	 */
 	applyMark(deviceId: string, n: number): void {
 		const table = this.device(deviceId) ? 'devices' : 'agent_machines';
-		this.sql.run(`UPDATE ${table} SET applied_mark = MAX(applied_mark, ?) WHERE device_id = ?`, n, deviceId);
+		// One said before writes nothing: a mark comes after every pause in typing.
+		this.sql.run(`UPDATE ${table} SET applied_mark = ? WHERE device_id = ? AND applied_mark < ?`, n, deviceId, n);
 	}
 
 	appliedMark(deviceId: string): number {

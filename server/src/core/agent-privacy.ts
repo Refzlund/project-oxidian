@@ -1,11 +1,12 @@
 import { agentSees } from '@oxidian/access';
 import { classifyPath } from '@oxidian/paths';
 import { isPrivate } from '@oxidian/metadata';
-import { LIMITS, stricter } from '@oxidian/protocol';
-import { AGENT_EDITOR, editorOf } from './access';
+import { LIMITS } from '@oxidian/protocol';
+import { AGENT_EDITOR, editorOf, type Reader } from './access';
 import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
-import { keepClosed, type Standing } from './kept-closed';
+import { inFolder, relativeTo } from './folder-state';
+import { keepClosed, UNTIL_READ, type Change, type Standing } from './kept-closed';
 import { getFile, pathKey, type FileRow } from './rows';
 import { factsOf, normaliseTarget, REREAD, type Editor, type Sharing } from './sharing';
 import type { Sql } from './sql';
@@ -63,21 +64,26 @@ export class AgentPrivacy {
 	 * note let go of), except to an agent that made or changed the file itself (`Agents.touched`).
 	 */
 	private saysItself(row: FileRow, agentId: string): boolean {
-		if (this.marked(row)) return true;
-		if (this.isNote(row)) {
-			const facts = factsOf(row);
-			return 'error' in facts ? !this.agents.touched(agentId, row.file_id) : isPrivate(facts.properties);
-		}
-		const naming = this.notesNaming(row);
-		if (!naming.length) return this.wasPrivate(row.file_id) && !this.agents.touched(agentId, row.file_id);
-		const open = naming.filter(({ note }) => !this.saysPrivate(note, agentId));
-		if (open.length === naming.length) return false;
-		return !open.some(({ target }) => this.surelyMeans(target, row));
+		const says = this.itself(row, agentId);
+		return says === 'unread' ? !this.agents.touched(agentId, row.file_id) : says === 'private';
 	}
 
-	/** Whether a Private mark covers a file. Only a mark that hides: one that shares it says nothing of the sort. */
+	/** `saysItself`, as `Standing` tells the three apart. `agentId`: for the notes that embed a picture. */
+	private itself(row: FileRow, agentId: string): Standing['says'] {
+		if (this.marked(row)) return 'private';
+		if (this.isNote(row)) return saysOf(row);
+		const naming = this.notesNaming(row);
+		if (!naming.length) return this.wasPrivate(row.file_id) ? 'unread' : 'open';
+		const open = naming.filter(({ note }) => !this.saysPrivate(note, agentId));
+		return open.length === naming.length || open.some(({ target }) => this.surelyMeans(target, row)) ? 'open' : 'private';
+	}
+
+	/**
+	 * Whether a Private mark covers a file, or did until a moment ago (`KeptClosed.lift`). Only a mark that hides: one that
+	 * shares it says nothing of the sort.
+	 */
 	private marked(row: FileRow): boolean {
-		return this.sharing.settingsCovering(row).some((mark) => mark.level === 'hidden');
+		return this.sharing.settingsCovering(row).some((mark) => mark.level === 'hidden') || this.sharing.keptClosed.inLifted(row.owner, row.path);
 	}
 
 	private isNote(row: FileRow): boolean {
@@ -202,52 +208,77 @@ export class AgentPrivacy {
 
 	// ── Telling their machines ──
 
-	/** Inside a change `telling` watches already: what it watches holds everything a change within it can. */
-	private watched = false;
+	/** The change being made, and what is watched for it (`telling`). */
+	private watch: Watch | null = null;
 
 	/**
 	 * @description Makes a change that can turn files Private or stop it, and tells the machines of every agent for whom one of
 	 *   them appeared or went by it (`Files.rescope`). The log says nothing of it to them: what changed is the reading of a
 	 *   file, not the file. A file that came into an agent's folders or left them is told by the log itself, and an agent
-	 *   that may see Private notes has nothing to be told. What someone other than the owner opened up by it stays closed
-	 *   (kept-closed.ts).
+	 *   that may see Private notes has nothing to be told. What someone other than the owner opened up by it stays closed, and
+	 *   what the owner did waits (kept-closed.ts).
+	 * → KEY: within another `telling`, the files it names are watched along with the other's, from here on. A new note's
+	 *   embeds are only known once it's stored, and skipping them there let a note open the Private pictures it named.
 	 * @param files - ids of all the change can affect: the note or picture itself, and the pictures the note embeds, before
 	 *   and after
 	 * @param editor - who makes the change
 	 */
 	telling<T>(files: Iterable<string>, editor: Editor, change: () => T): T {
-		const ids = this.watched ? [] : [...new Set(files)];
-		if (!ids.length) return change();
-		const rows = () => ids.map((id) => getFile(this.sql, id));
-		const agents = this.toTell();
-		const before = agents.map((reader) => rows().map((row) => this.seenBy(reader, row)));
-		const embedded = rows().filter((row): row is FileRow => !!row && !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, ''));
-		const stood = new Map<string, Standing>();
-		for (const row of rows()) {
-			// A note nobody ever read before says nothing of what its person wants: it goes by its first reading.
-			if (row && byOthers(row, editor) && !(editor === REREAD && !row.facts)) stood.set(row.file_id, this.stands(row));
-		}
-		this.watched = true;
-		let result: T;
+		const outer = this.watch;
+		const watch = outer ?? { agents: null, files: new Map() };
+		this.watch = watch;
 		try {
-			result = change();
+			for (const id of files) if (!watch.files.has(id)) watch.files.set(id, this.lookAt(id, editor, (watch.agents ??= this.toTell())));
+			const result = change();
+			if (!outer) this.settle(watch);
+			return result;
 		} finally {
-			this.watched = false;
+			this.watch = outer;
 		}
-		for (const { file_id } of embedded) {
-			const row = getFile(this.sql, file_id);
-			if (row && !row.deleted && !this.notesNaming(row).length) this.sql.run('INSERT OR IGNORE INTO private_pictures (file_id) VALUES (?)', file_id);
+	}
+
+	/** How a file stands before a change to it. */
+	private lookAt(id: string, editor: Editor, agents: readonly AgentReader[]): Watched {
+		const row = getFile(this.sql, id);
+		const seen = agents.map((reader) => this.seenBy(reader, row));
+		if (!row) return { by: 'system', stood: null, seen, embedded: false };
+		// A note nobody ever read before says nothing of what its person wants: it goes by its first reading.
+		const by = editor === null || (editor === REREAD && !row.facts) ? 'system' : byOthers(row, editor) ? 'other' : 'owner';
+		// What someone invited would get matters only when it isn't its owner's change.
+		const stood: Standing = by === 'other' ? this.standing(row, by) : { says: this.itself(row, ''), level: 'edit' };
+		return { by, stood, seen, embedded: !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, '') };
+	}
+
+	/** Once a change is made: what it opened up is kept closed or waits, and who gained or lost a file by it is told. */
+	private settle({ agents, files }: Watch): void {
+		const now = new Map([...files.keys()].map((id) => [id, getFile(this.sql, id)]));
+		for (const [id, { embedded }] of files) {
+			const row = now.get(id);
+			if (embedded && row && !row.deleted && !this.notesNaming(row).length) this.sql.run('INSERT OR IGNORE INTO private_pictures (file_id) VALUES (?)', id);
 		}
-		this.keepClosed(rows(), stood, editor);
-		agents.forEach((reader, i) => {
-			const flipped = rows().some((row, j) => {
-				const was = before[i][j];
-				const is = this.seenBy(reader, row);
-				return was !== is && was !== 'outside' && is !== 'outside';
+		const live = [...now.values()].filter((row): row is FileRow => !!row && !row.deleted && row.scope === 'vault');
+		// Notes first: a picture goes by the notes that embed it, and by what is kept of those.
+		for (const row of [...live.filter((r) => this.isNote(r)), ...live.filter((r) => !this.isNote(r))]) this.keep(row, files.get(row.file_id)!);
+		agents?.forEach((reader, i) => {
+			const flipped = [...files].some(([id, { seen }]) => {
+				const is = this.seenBy(reader, now.get(id) ?? null);
+				return seen[i] !== is && seen[i] !== 'outside' && is !== 'outside';
 			});
 			if (flipped) this.files.rescope(reader.agent.agentId);
 		});
-		return result;
+	}
+
+	private keep(row: FileRow, { by, stood }: Watched): void {
+		const { keptClosed } = this.sharing;
+		const had = keptClosed.of(row.file_id);
+		// Nothing was kept, and nothing its owner may not open at once was there: most changes are this one.
+		if (!stood || (!had && (by === 'system' || (by === 'owner' && stood.says !== 'private')))) return;
+		keptClosed.set(row.file_id, keepClosed(had, { by, stood, now: this.standing(row, by), until: this.quietUntil(row) }));
+	}
+
+	/** Its owner's own opening of a file waits this long from now: for its agents as for people, once it can be read. */
+	private quietUntil(row: FileRow): number {
+		return this.isNote(row) && saysOf(row) === 'unread' ? UNTIL_READ : this.now() + LIMITS.loosenQuietMs;
 	}
 
 	/** How a file stands to an agent: not in its folders, kept from it there, or there for it to see. */
@@ -256,30 +287,64 @@ export class AgentPrivacy {
 		return this.sharing.level(reader, row) === 'hidden' ? 'kept' : 'seen';
 	}
 
-	/** How a file stands by itself. */
-	private standing(row: FileRow): Standing {
-		const unread = this.isNote(row) && saysOf(row) === 'unread' && !this.marked(row);
-		return { says: unread ? 'unread' : this.saysItself(row, '') ? 'private' : 'open', level: this.sharing.newcomerSays(row) };
+	/**
+	 * How a file stands by itself. A picture its Private note let go of is as good as Private, unless its owner did that: an agent
+	 * that worked on it before then sees it again, only not while they may just be moving the embed. By anyone else's change it
+	 * isn't held up as something to share: a trusted agent swapping a picture would fill that list.
+	 */
+	private standing(row: FileRow, by: Change['by']): Standing {
+		const says = this.itself(row, '');
+		return { says: says === 'unread' && by !== 'owner' && !this.isNote(row) ? 'private' : says, level: this.sharing.newcomerSays(row) };
 	}
 
-	/** How a file stands, what is kept of it included. */
-	private stands(row: FileRow): Standing {
-		const kept = this.sharing.keptClosed.of(row.file_id);
-		const { says, level } = this.standing(row);
-		if (says === 'unread' && kept?.was) return { says: 'open', level: kept.was };
-		return { says: says === 'private' ? says : (kept?.says ?? says), level: stricter(level, kept?.level ?? 'edit') };
-	}
-
-	/** Keeps closed what a change opened up that wasn't its owner's to make, and lets go of what is as strict again by itself. */
-	private keepClosed(rows: (FileRow | null)[], stood: ReadonlyMap<string, Standing>, editor: Editor): void {
-		const { keptClosed } = this.sharing;
-		const live = rows.filter((row): row is FileRow => !!row && !row.deleted && row.scope === 'vault');
-		// Notes first: a picture goes by the notes that embed it, and by what is kept of those.
-		for (const row of [...live.filter((r) => this.isNote(r)), ...live.filter((r) => !this.isNote(r))]) {
-			const had = keptClosed.of(row.file_id);
-			const before = stood.get(row.file_id) ?? null;
-			if (had || before) keptClosed.set(row.file_id, keepClosed(had, before, this.standing(row)));
+	/**
+	 * @description A file is about to be moved: when that isn't its owner's doing, it is held back from every agent it would come
+	 *   into the folders of, as a lane's copy is (`Lanes.guard`), until its owner shares it: they may have meant to keep that
+	 *   agent from it. Moved out of an agent's folders, by anyone, there is nothing left to hold.
+	 */
+	moved(mover: Reader, row: FileRow, to: string): void {
+		const mine = mover.agent?.agentId;
+		const from = editorOf(mover) === row.owner ? null : this.keptAt(mover, row);
+		for (const { agent } of this.agents.working()) {
+			const who = AGENT_EDITOR + agent.agentId;
+			if (agentSees(to, agent.folders) === 'hidden') this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', row.file_id, who);
+			else if (from !== null && agent.agentId !== mine && agentSees(from, agent.folders) === 'hidden')
+				this.sql.run("INSERT OR REPLACE INTO access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, 'hidden', NULL, NULL, 1)", row.file_id, who);
 		}
+	}
+
+	/**
+	 * The place a file is judged by when someone moves it (`moved`): where it is, or for a lane's copy, its original. Null for one
+	 * the moving agent made itself, which was never kept from anyone.
+	 */
+	private keptAt(mover: Reader, row: FileRow): string | null {
+		for (const lane of this.sql.all<{ lane_id: string; folder: string }>("SELECT lane_id, folder FROM lanes WHERE state = 'open'")) {
+			if (!inFolder(row.path, lane.folder)) continue;
+			const key = relativeTo(row.path, lane.folder).toLowerCase();
+			const original = this.sql.all<{ path: string }>('SELECT f.path FROM lane_files t JOIN files f ON f.file_id = t.base_file_id WHERE t.lane_id = ? AND t.path_key = ?', lane.lane_id, key)[0];
+			if (original) return original.path;
+		}
+		return mover.agent && this.agents.made(mover.agent.agentId, row.file_id) ? null : row.path;
+	}
+
+	/** An edit to a file, whoever's, that may have changed nothing `telling` looks at: its owner's own wait starts again. */
+	edited(fileId: string): void {
+		const { keptClosed } = this.sharing;
+		const kept = keptClosed.of(fileId);
+		if (kept?.until && kept.until !== UNTIL_READ) keptClosed.set(fileId, { ...kept, until: this.now() + LIMITS.loosenQuietMs });
+	}
+
+	/**
+	 * `telling` for a folder whose Private mark its owner sets or takes off. Set, it holds at once; taken off, its files wait as
+	 * one does that says Private no more, and agents are told once that is over (`tick`).
+	 */
+	markFolder(owner: string, folder: string, change: () => void): void {
+		const key = folder.replace(/\/+$/, '').toLowerCase();
+		const isMarked = () => this.sharing.pathSettings(owner).some((mark) => mark.kind === 'folder' && mark.target.toLowerCase() === key);
+		const was = isMarked();
+		change();
+		if (was && !isMarked()) this.sharing.keptClosed.lift(owner, key, this.now() + LIMITS.loosenQuietMs);
+		else this.tellUnder(owner, folder);
 	}
 
 	/**
@@ -299,10 +364,12 @@ export class AgentPrivacy {
 
 	/**
 	 * A file was made: its person's agents are told of it when its first hold ends (`tick`), as the log's own entry tells them
-	 * nothing. One an agent uploads halfway through writing its frontmatter was never Private: it opens once it's whole.
+	 * nothing. One an agent uploads halfway through writing its frontmatter was never Private: it opens once it's whole. One
+	 * its owner made may say anything: it waits for that as if it were Private until now.
 	 */
 	made(row: FileRow, editor: Editor): void {
-		if (byOthers(row, editor) && this.isNote(row) && saysOf(row) === 'unread') this.sharing.keptClosed.set(row.file_id, { level: null, says: null, was: 'edit' });
+		if (this.isNote(row) && saysOf(row) === 'unread')
+			this.sharing.keptClosed.set(row.file_id, byOthers(row, editor) ? { level: null, says: null, was: 'edit', until: null } : { level: null, says: 'private', was: null, until: UNTIL_READ });
 		if (!this.toTell().some((reader) => reader.person === row.owner)) return;
 		this.sql.run('INSERT OR IGNORE INTO agent_waits (file_id) VALUES (?)', row.file_id);
 	}
@@ -318,8 +385,12 @@ export class AgentPrivacy {
 		);
 	}
 
-	/** Tells agents of the files whose hold is over and that they may see. Returns whether any was: the caller announces the head. */
+	/**
+	 * Lets go of what its owner opened up and left quiet since, and tells agents of the new files whose hold is over and that
+	 * they may see. Returns whether any of those was: the caller announces the head.
+	 */
 	tick(): boolean {
+		this.letGo();
 		const waiting = this.sql.all<{ file_id: string }>('SELECT file_id FROM agent_waits').map((w) => getFile(this.sql, w.file_id) ?? w.file_id);
 		let told = false;
 		for (const row of waiting) {
@@ -336,16 +407,60 @@ export class AgentPrivacy {
 		return told;
 	}
 
-	/** When the next of those holds ends; one waiting for its device's edits ends when they arrive, not at a time. */
-	nextDue(): number | null {
-		return (
-			this.sql.all<{ t: number | null }>(
-				`SELECT MIN(f.created + COALESCE(f.hold_ms, ?)) AS t FROM agent_waits w JOIN files f ON f.file_id = w.file_id
-				 WHERE f.wait_device IS NULL AND f.deleted = 0`,
-				LIMITS.holdMs
-			)[0]?.t ?? null
-		);
+	/** Ends its owner's own waits that are due (`Kept.until`, `KeptClosed.lift`). */
+	private letGo(): void {
+		const { keptClosed } = this.sharing;
+		const due = keptClosed.due(this.now());
+		if (due.length) {
+			const pictures = due.flatMap((id) => {
+				const row = getFile(this.sql, id);
+				return row && this.isNote(row) ? this.picturesOf(row, null) : [];
+			});
+			this.telling([...due, ...pictures], null, () => {
+				for (const id of due) {
+					const { level } = keptClosed.of(id)!;
+					keptClosed.set(id, level === null ? null : { level, says: null, was: null, until: null });
+				}
+			});
+		}
+		for (const { owner, folder } of keptClosed.settleLifted(this.now())) {
+			// What can't be read may say Private itself: now that no mark says so, it waits to be read.
+			for (const row of this.sharing.ownFilesIn(owner, folder)) {
+				const had = keptClosed.of(row.file_id);
+				if (this.isNote(row) && this.itself(row, '') === 'unread' && !had?.says) keptClosed.set(row.file_id, { level: had?.level ?? null, says: 'private', was: null, until: UNTIL_READ });
+			}
+			this.tellUnder(owner, folder);
+		}
 	}
+
+	/** When the next hold or wait ends; one waiting for its device's edits ends when they arrive, not at a time. */
+	nextDue(): number | null {
+		const hold = this.sql.all<{ t: number | null }>(
+			`SELECT MIN(f.created + COALESCE(f.hold_ms, ?)) AS t FROM agent_waits w JOIN files f ON f.file_id = w.file_id
+			 WHERE f.wait_device IS NULL AND f.deleted = 0`,
+			LIMITS.holdMs
+		)[0]?.t;
+		const times = [hold ?? null, this.sharing.keptClosed.nextDue()].filter((t): t is number => t !== null);
+		return times.length ? Math.min(...times) : null;
+	}
+}
+
+/** A change being made, and how the files it can affect stood before it. */
+interface Watch {
+	/** The agents there is something to tell, from when the first file was named; null: none was yet. */
+	agents: AgentReader[] | null;
+	files: Map<string, Watched>;
+}
+
+/** A file as a change found it. */
+interface Watched {
+	by: Change['by'];
+	/** Null: there was no such file. */
+	stood: Standing | null;
+	/** To each of `Watch.agents`. */
+	seen: ('outside' | 'kept' | 'seen')[];
+	/** A picture only Private notes embedded. */
+	embedded: boolean;
 }
 
 /** An embed as it's looked up: its note, and what it says, spelled as `plain` does. */

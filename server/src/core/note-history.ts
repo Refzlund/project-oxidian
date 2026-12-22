@@ -1,4 +1,5 @@
-import { utf8 } from '@oxidian/protocol';
+import { SyncError, utf8 } from '@oxidian/protocol';
+import { AGENT_EDITOR } from './access';
 import type { Sql } from './sql';
 
 /** A note's text is kept at most this often while it's being edited: the text from before each editing stretch. */
@@ -17,10 +18,27 @@ export const NOTE_CUT_ALWAYS = 1000;
 /** At most this many versions per note, and this many bytes of them; the oldest go first. */
 export const NOTE_VERSIONS_MAX = 100;
 export const NOTE_HISTORY_BYTES_MAX = 64 * 1024 * 1024;
-/** All notes' history together stays under this (a Durable Object holds 10 GB); the oldest go first. */
+/** All notes' history together stays under this (a Durable Object holds 10 GB); the oldest go first. What agents' changes keep is apart: */
 export const VAULT_HISTORY_BYTES_MAX = 2 * 1024 * 1024 * 1024;
+/**
+ * …one workspace's changes may have this much kept, and all of them together this much. Past it a workspace's own earlier texts
+ * go, and once only others' are left its change is refused (`history-full`): what a person wrote is never dropped for it.
+ */
+export const AGENT_HISTORY_BYTES_MAX = 256 * 1024 * 1024;
+export const AGENTS_HISTORY_BYTES_MAX = 2 * 1024 * 1024 * 1024;
 /** Kept in parts no larger than this (a large note can be 16 MB; one SQLite value stays small). */
 const PART = 1024 * 1024;
+/** SQL: a version kept because an agent changed the note. */
+const BY_AGENT = `by_person LIKE '${AGENT_EDITOR}%'`;
+
+const isAgent = (by: string | null | undefined): boolean => !!by?.startsWith(AGENT_EDITOR);
+
+/** Where a note's last change came from. `by`: who made it (`editorOf`); null from before that was kept. */
+interface Source {
+	source: string;
+	at: number;
+	by: string | null;
+}
 
 export interface NoteVersion {
 	n: number;
@@ -38,7 +56,9 @@ export interface NoteVersion {
 export class NoteHistory {
 	constructor(
 		private readonly sql: Sql,
-		private readonly now: () => number
+		private readonly now: () => number,
+		/** Bytes: of what people's changes keep, one workspace's, and all of theirs together. Smaller only in tests. */
+		readonly limits = { vault: VAULT_HISTORY_BYTES_MAX, agent: AGENT_HISTORY_BYTES_MAX, agents: AGENTS_HISTORY_BYTES_MAX }
 	) {}
 
 	/**
@@ -66,33 +86,50 @@ export class NoteHistory {
 	 * Remembers where the note's last change came from. A change of source is stored at once (so an eviction can't
 	 * lose it), but at most one every half minute: two people typing together switch every batch, and those switches
 	 * are kept in memory until the next write. The same source is stored again at most every half minute.
+	 * → KEY: that an agent's writing isn't the last any more is stored at once: until then what a person just wrote would count
+	 *   as the agent's own, which it may push out (`keep`).
+	 * @param by - who made it (`editorOf`)
 	 */
-	changedBy(fileId: string, source: string): void {
+	changedBy(fileId: string, source: string, by: string | null): void {
 		const now = this.now();
-		const stored = this.sql.all<{ source: string; at: number }>('SELECT source, at FROM note_sources WHERE file_id = ?', fileId)[0];
+		const stored = this.stored(fileId);
 		const last = this.recent.get(fileId) ?? stored;
-		let write = !stored || now - stored.at >= SOURCE_WRITE_MS;
+		let write = !stored || now - stored.at >= SOURCE_WRITE_MS || (isAgent(stored.by) && stored.by !== by);
 		if (!write && last && last.source !== source) {
 			const switched = this.switchedAt.get(fileId);
 			write = switched === undefined || now - switched >= SOURCE_WRITE_MS;
 			if (write) this.switchedAt.set(fileId, now);
 		}
 		if (!write) {
-			if (this.recent.has(fileId) || stored?.source !== source) this.recent.set(fileId, { source, at: now });
+			if (this.recent.has(fileId) || stored?.source !== source) this.recent.set(fileId, { source, at: now, by });
 			return;
 		}
 		this.recent.delete(fileId);
-		this.sql.run('INSERT OR REPLACE INTO note_sources (file_id, source, at) VALUES (?, ?, ?)', fileId, source, now);
+		this.sql.run('INSERT OR REPLACE INTO note_sources (file_id, source, at, by_person) VALUES (?, ?, ?, ?)', fileId, source, now, by);
+	}
+
+	/**
+	 * A change `changedBy` isn't told of (a restore, a text written anew) made a note someone's. Written down only when that
+	 * was an agent's until now: whose a text is matters for nothing else.
+	 */
+	takenOver(fileId: string, by: string): void {
+		const last = this.lastSource(fileId);
+		const agents = last ? isAgent(last.by) : this.sql.all('SELECT 1 FROM agent_files WHERE file_id = ? AND made = 1', fileId).length > 0;
+		if (agents && last?.by !== by) this.changedBy(fileId, last?.source ?? 'server', by);
 	}
 
 	/** When each note's source last switched and was stored (see `changedBy`). */
 	private readonly switchedAt = new Map<string, number>();
 
 	/** Changes not stored yet (see `changedBy`). */
-	private readonly recent = new Map<string, { source: string; at: number }>();
+	private readonly recent = new Map<string, Source>();
 
-	private lastSource(fileId: string): { source: string; at: number } | undefined {
-		return this.recent.get(fileId) ?? this.sql.all<{ source: string; at: number }>('SELECT source, at FROM note_sources WHERE file_id = ?', fileId)[0];
+	private lastSource(fileId: string): Source | undefined {
+		return this.recent.get(fileId) ?? this.stored(fileId);
+	}
+
+	private stored(fileId: string): Source | undefined {
+		return this.sql.all<Source>('SELECT source, at, by_person AS by FROM note_sources WHERE file_id = ?', fileId)[0];
 	}
 
 	/**
@@ -108,19 +145,41 @@ export class NoteHistory {
 	 */
 	keepOthers(fileId: string, text: string, device: string, by: string | null): number | null {
 		const last = this.lastDevice(fileId);
-		if (last !== null && (last.device === device || last.agent)) return null;
+		if (last !== null && (last.agent || (last.device === device && !this.lastSource(fileId)?.by))) return null;
 		return this.keep(fileId, text, by);
 	}
 
 	/** The device or machine that changed a note last, and whether it is an agent's; null when that isn't known. */
 	lastDevice(fileId: string): { device: string; agent: boolean } | null {
 		// A source is a device and what it did: `<device>:live`, `<device>:sync`, `widget:<device>`.
-		const device = this.lastSource(fileId)?.source.replace(/^widget:/, '').split(':')[0];
-		return device === undefined ? null : { device, agent: this.sql.all('SELECT 1 FROM agent_machines WHERE device_id = ?', device).length > 0 };
+		const last = this.lastSource(fileId);
+		if (!last) return null;
+		const device = last.source.replace(/^widget:/, '').split(':')[0];
+		return { device, agent: last.by === null ? this.sql.all('SELECT 1 FROM agent_machines WHERE device_id = ?', device).length > 0 : isAgent(last.by) };
 	}
 
-	/** Keeps `text` as a version, unless it's the same as the newest kept one. Returns its number, or null. */
+	/** Whether the text a note has now is a workspace's own: it wrote last, or made the note and nobody wrote in it since. */
+	private isOwn(fileId: string, agent: string): boolean {
+		const last = this.lastSource(fileId);
+		if (last) return last.by === agent;
+		return this.sql.all('SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ? AND made = 1', agent.slice(AGENT_EDITOR.length), fileId).length > 0;
+	}
+
+	/**
+	 * @description Keeps `text` as a version, unless it's the same as the newest kept one. What is over the limits then goes, the
+	 *   oldest first: of what people's changes keep, for a person's; of the workspace's own earlier texts, for an agent's.
+	 * → KEY: an agent's change never drops anything else, in this note or another. Deleted notes are only here, so whoever can
+	 *   fill the history could otherwise erase what a person deleted or wrote before.
+	 * @param by - who is about to replace or delete it (`editorOf`); null: the server, or a restore
+	 * @returns its number, or null
+	 * @throws history-full for an agent, when only others' texts are left to drop: its change must not be made then
+	 */
 	keep(fileId: string, text: string, by: string | null): number | null {
+		// Whole or not at all: a text left behind by a refused change would say there is a fresh one, and let the next through (`due`).
+		return this.sql.tx(() => this.store(fileId, text, by));
+	}
+
+	private store(fileId: string, text: string, by: string | null): number | null {
 		const latest = this.sql.all<{ n: number }>('SELECT MAX(n) AS n FROM note_versions WHERE file_id = ?', fileId)[0]?.n ?? null;
 		if (latest !== null && this.text(fileId, latest) === text) return null;
 		// Numbers never come back once versions expire: a list left open never restores the wrong text.
@@ -129,25 +188,67 @@ export class NoteHistory {
 		this.sql.run('INSERT OR REPLACE INTO note_version_next (file_id, next) VALUES (?, ?)', fileId, n + 1);
 		const bytes = utf8.encode(text);
 		const parts = Math.max(1, Math.ceil(bytes.length / PART));
-		this.sql.run('INSERT INTO note_versions (file_id, n, created, size, by_person, parts) VALUES (?, ?, ?, ?, ?, ?)', fileId, n, this.now(), bytes.length, by, parts);
+		const agent = isAgent(by) ? by : null;
+		this.sql.run(
+			'INSERT INTO note_versions (file_id, n, created, size, by_person, parts, own) VALUES (?, ?, ?, ?, ?, ?, ?)',
+			fileId,
+			n,
+			this.now(),
+			bytes.length,
+			by,
+			parts,
+			agent && this.isOwn(fileId, agent) ? 1 : 0
+		);
 		for (let i = 0; i < parts; i++)
 			this.sql.run('INSERT INTO note_version_parts (file_id, n, part, data) VALUES (?, ?, ?, ?)', fileId, n, i, bytes.slice(i * PART, (i + 1) * PART));
-		const extra = this.sql.all<{ n: number }>('SELECT n FROM note_versions WHERE file_id = ? ORDER BY n DESC LIMIT -1 OFFSET ?', fileId, NOTE_VERSIONS_MAX);
-		for (const e of extra) this.drop(fileId, e.n);
-		// By size: the newest is always kept, then as many as fit, newest first.
-		let total = 0;
-		for (const v of this.sql.all<{ n: number; size: number }>('SELECT n, size FROM note_versions WHERE file_id = ? ORDER BY n DESC', fileId)) {
-			total += v.size;
-			if (v.n !== n && total > NOTE_HISTORY_BYTES_MAX) this.drop(fileId, v.n);
+		if (agent) {
+			this.dropOver(fileId, n, 'by_person = ? AND own = 1', agent);
+			this.fitAgent(agent, fileId, n);
+		} else {
+			this.dropOver(fileId, n, `(by_person IS NULL OR NOT ${BY_AGENT})`);
+			this.fitVault(fileId, n);
 		}
-		let vault = this.sql.all<{ s: number | null }>('SELECT SUM(size) AS s FROM note_versions')[0]?.s ?? 0;
-		while (vault > VAULT_HISTORY_BYTES_MAX) {
-			const oldest = this.sql.all<{ file_id: string; n: number; size: number }>('SELECT file_id, n, size FROM note_versions ORDER BY created LIMIT 1')[0];
+		return n;
+	}
+
+	/** Of a note's versions that `which` names, drops those over the limits of one note; `n`, just kept, always stays. */
+	private dropOver(fileId: string, n: number, which: string, ...params: string[]): void {
+		let count = 0;
+		let total = 0;
+		for (const v of this.sql.all<{ n: number; size: number }>(`SELECT n, size FROM note_versions WHERE file_id = ? AND ${which} ORDER BY n DESC`, fileId, ...params)) {
+			count++;
+			total += v.size;
+			if (v.n !== n && (count > NOTE_VERSIONS_MAX || total > NOTE_HISTORY_BYTES_MAX)) this.drop(fileId, v.n);
+		}
+	}
+
+	/** The history of the vault within its limit, what agents' changes keep left out of it. */
+	private fitVault(fileId: string, n: number): void {
+		const kept = `(by_person IS NULL OR NOT ${BY_AGENT})`;
+		let vault = this.sql.all<{ s: number | null }>(`SELECT SUM(size) AS s FROM note_versions WHERE ${kept}`)[0]?.s ?? 0;
+		while (vault > this.limits.vault) {
+			const oldest = this.sql.all<{ file_id: string; n: number; size: number }>(`SELECT file_id, n, size FROM note_versions WHERE ${kept} ORDER BY created LIMIT 1`)[0];
 			if (!oldest || (oldest.file_id === fileId && oldest.n === n)) break;
 			this.drop(oldest.file_id, oldest.n);
 			vault -= oldest.size;
 		}
-		return n;
+	}
+
+	/** What a workspace's changes keep, within its share and that of all of them, by dropping its own earlier texts. @throws history-full */
+	private fitAgent(agent: string, fileId: string, n: number): void {
+		const sums = this.sql.all<{ mine: number | null; all_: number | null }>(`SELECT SUM(CASE WHEN by_person = ? THEN size END) AS mine, SUM(size) AS all_ FROM note_versions WHERE ${BY_AGENT}`, agent)[0];
+		let over = Math.max((sums?.mine ?? 0) - this.limits.agent, (sums?.all_ ?? 0) - this.limits.agents);
+		while (over > 0) {
+			const oldest = this.sql.all<{ file_id: string; n: number; size: number }>(
+				'SELECT file_id, n, size FROM note_versions WHERE by_person = ? AND own = 1 AND NOT (file_id = ? AND n = ?) ORDER BY created LIMIT 1',
+				agent,
+				fileId,
+				n
+			)[0];
+			if (!oldest) throw new SyncError('history-full');
+			this.drop(oldest.file_id, oldest.n);
+			over -= oldest.size;
+		}
 	}
 
 	list(fileId: string): NoteVersion[] {

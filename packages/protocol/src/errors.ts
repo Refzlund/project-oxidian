@@ -28,6 +28,8 @@ export const ERROR_MESSAGES = {
 	'too-many': 'Too many of these are open already. Merge or discard one first.',
 	/** An agent deleted more than `LIMITS.agentDeletesHour`; nothing more is deleted until its person allows it. */
 	'delete-brake': 'Too many files deleted in a short time. The person this workspace works for must allow more.',
+	/** An agent replaced or deleted as much of what others wrote as its changes may have kept (server `AGENT_HISTORY_BYTES_MAX`). */
+	'history-full': 'This workspace replaced or deleted as much of what others wrote as can be kept for them. It may again as those texts pass 30 days.',
 	// Never sent by the server: what the client calls an answer without a code of ours (Cloudflare's own pages).
 	'rate-limited': "The server is over its request limit (on Cloudflare's free plan, about 100,000 a day). Sync carries on when the limit resets.",
 	'server-error': 'The server had a problem. Sync tries again shortly.',
@@ -64,6 +66,7 @@ export function statusFor(code: ErrorCode): number {
 		case 'plugin-too-old':
 		case 'claimed':
 		case 'delete-brake':
+		case 'history-full':
 		case 'exact-folder':
 		case 'too-many':
 			return 409;

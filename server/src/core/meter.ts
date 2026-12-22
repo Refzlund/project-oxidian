@@ -29,6 +29,8 @@ export class Meter {
 	private hour = -1;
 	private counts = { requests: 0, messages: 0, writes: 0 };
 	private flushedAt = 0;
+	/** Rows written since the vault woke, for what one call wrote: the difference (`VaultCore.countAgent`). */
+	rows = 0;
 
 	constructor(
 		private readonly sql: Sql,
@@ -48,6 +50,7 @@ export class Meter {
 	}
 
 	write(rows = 1): void {
+		this.rows += rows;
 		this.counts.writes += rows;
 	}
 

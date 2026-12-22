@@ -84,7 +84,7 @@ export function agentLine(agent: Agent, now: number): string {
 	if (state === 'expired') return `Ran out ${formatAgo(agent.expires, now)}. Change it to give it more time.`
 	const parts: string[] = []
 	if (state === 'deletes-held') parts.push('Its deletes are stopped')
-	else if (state === 'limited') parts.push('Made to wait: too many requests')
+	else if (state === 'limited') parts.push('Made to wait: it asked for or changed too much')
 	else if (state === 'working') parts.push(`Working in ${listed(agent.working.map((w) => folderName(w.folder)), 2)}`)
 	const last = lastThere(agent, now)
 	if (last === null) parts.push(parts.length ? '' : 'Not joined yet: give it its instruction')
@@ -181,13 +181,15 @@ export function logLine(entry: AgentLogEntry): string {
 		case 'deletes-held':
 			return `It deleted ${LIMITS.agentDeletesHour} files in an hour, so its deletes were stopped.`
 		case 'limited':
-			return 'It made too many requests, so it was made to wait.'
+			return detail === 'history'
+				? "It replaced or deleted so much of what others wrote that no more of it could be kept for you, so it was refused. It can still change what it made itself."
+				: 'It asked for or changed too much in a short time, so it was made to wait.'
 	}
 }
 
 export const DELETES_HELD = `It deleted ${LIMITS.agentDeletesHour} files in an hour, so the server stopped its deletes. If that's what you wanted, let it go on for another hour. Everything it deleted is under Recently deleted for 30 days.`
 export const limitedText = (until: number) =>
-	`It made more than ${LIMITS.agentRequestsHour.toLocaleString('en-US')} requests in an hour, or your agents together more than ${LIMITS.agentRequestsDay.toLocaleString('en-US')} today, so the server makes it wait until ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It goes on by itself then.`
+	`It made more than ${LIMITS.agentRequestsHour.toLocaleString('en-US')} requests in an hour, or your agents together used up their half of what your server can do in a day, so the server makes it wait until ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It goes on by itself then.`
 
 // ── The form ──
 

@@ -93,13 +93,25 @@ export function failureOf(e: unknown, server = 'of this workspace', about?: stri
 			return new Failure(EXIT.refused, e.code, claimedBy(e.detail), 'Work in another folder, or try again later.');
 		case 'delete-brake':
 			return new Failure(EXIT.refused, e.code, 'The server stopped this workspace\'s deletes: more than 100 files in an hour. What wasn\'t deleted by then is still in the vault.', 'Ask the person you work for to allow more (Settings → Sync → Agents), or wait an hour.');
+		case 'history-full':
+			return new Failure(
+				EXIT.refused,
+				e.code,
+				'This workspace replaced or deleted so much of what others wrote (256 MB in 30 days) that no more of it can be kept for them, so the server refuses it.',
+				'Tell the person you work for. New files, and the files you made yourself, can still be changed.'
+			);
 		case 'conflict':
 		case 'changed':
 			return new Failure(EXIT.refused, e.code, `${it} changed in the vault meanwhile.`, 'Look at it as it is now, then try again.');
 		case 'path-taken':
 			return new Failure(EXIT.refused, e.code, `${about ? it : 'That name'} is taken.`, 'Pick another name.');
 		case 'rate-limited':
-			return new Failure(EXIT.failed, e.code, 'The server is over its request limit, or this workspace made more than 6,000 requests this hour.', 'Wait until the next hour, then run the command again. If you run it in a loop, run it less often.');
+			return new Failure(
+				EXIT.failed,
+				e.code,
+				'The server is over its request limit, or this workspace made more than 6,000 requests this hour, or all agents of the vault together did too much today (40,000 requests, or about 2,900 notes added or changed).',
+				'Wait until the next hour, then run the command again. Refused still, wait until after midnight UTC. If you run it in a loop, run it less often.'
+			);
 		case 'outdated-client':
 			return new Failure(EXIT.failed, e.code, 'This program is too old for the server.', 'Fetch the program from the server again (the first line you were given), then run the command again.');
 		case 'server-error':
