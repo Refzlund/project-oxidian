@@ -19,7 +19,11 @@ const SOON = 120_000;
 let world: World;
 const boxes: Box[] = [];
 const fronts: { stop(): Promise<void> }[] = [];
+/** Ends what a test has writing on and on, also when it failed before it did so itself. */
+let stopWriting: (() => Promise<void>) | null = null;
 afterEach(async () => {
+	await stopWriting?.();
+	stopWriting = null;
 	for (const box of boxes.splice(0)) await box.destroy();
 	for (const f of fronts.splice(0)) await f.stop();
 	await world?.stop();
@@ -191,20 +195,20 @@ describe.each(RUNTIMES)('under %s', (runtime) => {
 					last = performance.now();
 				}
 			})();
+			stopWriting = () => ((writing = false), writer);
 			const soon = await b.ask('flush', '--wait', '4');
-			expect(soon).toMatchObject({ code: 5, json: { ok: false, exit: 5, code: 'not-sent', waiting: [{ path: 'Site/Claude/run.log', why: expect.any(String) }], refused: [], hint: expect.stringContaining('`oxidian flush`') } });
+			expect(soon).toMatchObject({ code: 5, json: { ok: false, exit: 5, code: 'not-sent', waiting: [{ path: 'Site/Claude/run.log', why: expect.any(String) }], refused: [], hint: expect.stringContaining(`\`${runtime} oxidian.mjs flush\``) } });
 			expect(laptop.fs.text('Site/Claude/run.log')).toBeUndefined();
 			const patient = b.ask('flush', '--wait', '300').then((ran) => ({ ran, at: performance.now() }));
 			await Bun.sleep(12_000);
-			writing = false;
-			await writer;
+			await stopWriting();
 			const { ran, at } = await patient;
 			expect(ran).toMatchObject({ code: 0, json: { ok: true, exit: 0, waiting: [] } });
 			expect(at).toBeGreaterThan(last);
 			await has(laptop, 'Site/Claude/run.log', text);
 
 			await b.put('Site/Claude/.env', 'TOKEN=x\n');
-			expect(await b.ask('flush')).toMatchObject({ code: 5, json: { exit: 5, refused: [{ path: 'Site/Claude/.env', why: expect.stringContaining('.oxidianignore') }], hint: expect.stringContaining('`oxidian flush`') } });
+			expect(await b.ask('flush')).toMatchObject({ code: 5, json: { exit: 5, refused: [{ path: 'Site/Claude/.env', why: expect.stringContaining('.oxidianignore') }], hint: expect.stringContaining(`\`${runtime} oxidian.mjs flush\``) } });
 			const words = await b.run(['flush']);
 			expect([words.code, words.out]).toEqual([5, expect.stringContaining('Site/Claude/.env: Its name says it holds a login')]);
 			await rm(b.at('Site/Claude/.env'));
@@ -212,7 +216,7 @@ describe.each(RUNTIMES)('under %s', (runtime) => {
 
 			await new AgentApi(laptop.engine.api).end(made.agent.agentId);
 			await b.put('Site/Claude/late.md', 'late\n');
-			expect(await b.ask('flush')).toMatchObject({ code: 4, json: { ok: false, exit: 4, code: 'agent-ended', message: expect.any(String), hint: expect.stringContaining('`oxidian join') } });
+			expect(await b.ask('flush')).toMatchObject({ code: 4, json: { ok: false, exit: 4, code: 'agent-ended', message: expect.any(String), hint: expect.stringContaining(`\`${runtime} oxidian.mjs join`) } });
 
 			const c = await box(runtime);
 			await paste(c, other);

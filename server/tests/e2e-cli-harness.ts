@@ -142,7 +142,9 @@ export class Box {
 	/** The process that has the folder open, as it wrote itself down; null when none has. */
 	async holder(): Promise<{ pid: number; kind: string } | null> {
 		const at = (await this.files(this.state)).find((p) => p.endsWith('/process.json'));
-		return at ? JSON.parse(await readFile(join(this.state, at), 'utf8')) : null;
+		// (Gone since it was listed: that process has just ended.)
+		const text = at && (await readFile(join(this.state, at), 'utf8').catch(() => null));
+		return text ? JSON.parse(text) : null;
 	}
 	/** The background processes of this program that run now, whatever `process.json` says (one box at a time: they share it). */
 	async running(): Promise<number[]> {
