@@ -268,6 +268,9 @@ interface Snapshot {
 	/**
 	 * With `settings`: the spreadsheet as that change, or its undo or redo, last left it. Where everything besides cells is
 	 * still so, or is again, nothing made elsewhere since would be taken back with it: a width she changed and put back.
+	 * → GOTCHA: only where no lines moved since either. The step's settings are taken through those moves
+	 *   (`besidesCells`), and a named range that loses a row to a deletion doesn't grow back as the row is put in again: his
+	 *   undo of a tab's colour left the range `#REF!`, unsaid, after she deleted a column and undid that.
 	 */
 	settingsLeft?: Spreadsheet
 }
@@ -995,7 +998,8 @@ export class SheetSession {
 		// (Rows or columns moved elsewhere since, or something besides cells changed: gone to only where it takes nothing of
 		// that back and puts nothing beside another record, else said, and it stays for later: `undo-past-moves.ts`.)
 		const moves = this.#moves.filter(({ at }) => at > stepped.arrivals)
-		const settingsSince = this.#settingsAt > stepped.arrivals && !(stepped.settingsLeft && !changedSettings(stepped.settingsLeft, this.spreadsheet).size)
+		const settingsBack = !moves.length && !!stepped.settingsLeft && !changedSettings(stepped.settingsLeft, this.spreadsheet).size
+		const settingsSince = this.#settingsAt > stepped.arrivals && !settingsBack
 		const reach = moves.length || settingsSince ? this.#reachOf(stepped, back, op) : null
 		const past = reach && movedPast(reach, moves, this.#frame)
 		if (past || (settingsSince && reach?.settings.size)) {

@@ -1247,6 +1247,31 @@ describe('a change besides cells made elsewhere', () => {
 		}
 	})
 
+	test.each<[string, Change, (string | null)[]]>([
+		['a column deleted', (s) => deleteLines(s, 's1', 'col', 1, 1), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
+		['the first row deleted', deleteRow(1), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
+		['the last row of the ranges deleted', deleteRow(3), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
+		['a row with a height of its own deleted', deleteRow(2), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]]
+	])('his colour of a tab, and %s elsewhere and that undone, live: the named ranges and heights stay as they are, his undo not made, told', (_what, hers, ranges) => {
+		const start = setSizes(spreadsheetWith(records, [], [{ name: 'Area', range: "'Sheet 1'!A1:B3" }, { name: 'Sums', range: "'Sheet 1'!B1:B3" }]), 's1', 'row', [1], 60)
+		const pair = new Pair(start, true)
+		pair.arthurDoes((s) => setSheetColor(s, 's1', 'red'))
+		pair.basiaDoes(hers)
+		pair.basiaDoes('undo')
+		const { spreadsheet } = pair.arthur.session
+		expect([spreadsheet.names.map(({ range }) => range), sizes(pair).rows]).toEqual([ranges, { '1': 60 }])
+		isRefused(pair, 'undo', beyondRefused)
+	})
+
+	test('his colour of a tab, and a row put in elsewhere and that undone, live: his undo is made', () => {
+		const pair = new Pair(spreadsheetWith(records, [], [{ name: 'Sums', range: "'Sheet 1'!B1:B3" }]), true)
+		pair.arthurDoes((s) => setSheetColor(s, 's1', 'red'))
+		pair.basiaDoes(insertRow(2))
+		pair.basiaDoes('undo')
+		isMade(pair, 'undo')
+		expect(pair.arthur.session.spreadsheet.names.map(({ range }) => range)).toEqual(["'Sheet 1'!B1:B3"])
+	})
+
 	test('at rest, his colour of a tab, a column put in elsewhere before one with a width: not made, told in words that are true of columns too', () => {
 		const pair = new Pair(setSizes(spreadsheetWith(records), 's1', 'col', [1], 200), false)
 		pair.arthurDoes((s) => setSheetColor(s, 's1', 'red'))
