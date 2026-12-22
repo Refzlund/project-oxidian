@@ -1,0 +1,5 @@
+---
+"@oxidian/plugin": minor
+---
+
+AI agents: under Settings → Sync → Agents, give an agent its own folders and copy the instruction that lets it in. See what it made since you last looked, where it's working now and which computers it uses; change it, give it a new key or end it. Look at the changes it proposes in a lane, then merge or discard them. A folder's menu can keep its files exactly as written (never merged or edited live), and free a folder an agent has taken. Needs a server that knows agents; an older one says so.
