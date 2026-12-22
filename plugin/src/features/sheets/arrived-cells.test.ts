@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { arrivedCells, changedCells, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, sameBesidesCells, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
+import { arrivedCells, changedCells, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, sameBesidesCells, takenAwayNotice, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
 import { setEmphasis } from './emphasis'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { serializeSheet } from './format'
@@ -219,6 +219,21 @@ describe('many cells in one notice: five named, then a count', () => {
 		expect(leftAsItIsNotice(false, column(7))).toBe(`Your redo left 7 cells as they are: they were changed elsewhere after the change was undone: ${five}; and 2 other cells.`)
 		expect(changesNotMadeNotice(true, column(7))).toBe(`Your undo didn't give back what 7 cells held before the change: they were changed elsewhere after the change was made: ${five}; and 2 other cells.`)
 		expect(changesNotMadeNotice(false, column(7))).toBe(`Your redo didn't make its change to 7 cells: they were changed elsewhere after the change was undone: ${five}; and 2 other cells.`)
+	})
+
+	test('the same for an undo or redo not made: five values, or five formulas, each quoted, then a count', () => {
+		/** `count` cells down column A from A4, each holding `value`. */
+		const holding = (value: string, count: number) => Array.from({ length: count }, (_, i) => ({ value, at: `Sheet 1!A${i + 4}` }))
+		const [xs, sums] = ['x', '=SUM(B2:B3)'].map((value) => holding(value, 5).map(({ at }) => `${value} at ${at}`).join('; '))
+		expect(takenAwayNotice(true, holding('x', 100))).toBe(`your undo wasn't made: it would take away 100 values put in these cells after the change was made: ${xs}; and 95 other values.`)
+		expect(takenAwayNotice(false, holding('x', 6))).toBe(`your redo wasn't made: it would take away 6 values put in these cells after the change was undone: ${xs}; and 1 other value.`)
+		expect(takenAwayNotice(true, holding('x', 5))).toBe(`your undo wasn't made: it would take away 5 values put in these cells after the change was made: ${xs}.`)
+		const reads = (count: number) => `it would move or take away cells ${count} formulas read, and the formulas can't be rewritten to keep reading them as they do now`
+		expect(readsApartNotice(true, holding('=SUM(B2:B3)', 100))).toBe(`your undo wasn't made: ${reads(100)}: ${sums}; and 95 other formulas.`)
+		expect(readsApartNotice(false, holding('=SUM(B2:B3)', 6))).toBe(`your redo wasn't made: ${reads(6)}: ${sums}; and 1 other formula.`)
+		expect(readsApartNotice(true, holding('=SUM(B2:B3)', 5))).toBe(`your undo wasn't made: ${reads(5)}: ${sums}.`)
+		// (Not taller than the window: an ordinary notice is 300 pixels wide and can't scroll, `sheet-notice.test.ts`.)
+		expect(Math.max(takenAwayNotice(true, holding('x', 700)).length, readsApartNotice(true, holding('=SUM(B2:B3)', 700)).length)).toBeLessThan(400)
 	})
 })
 

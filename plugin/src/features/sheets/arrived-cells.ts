@@ -201,13 +201,14 @@ const mostNamed = 5
 /**
  * @description The cells a notice is about, as its end lists them: each of them, or the first five and how many others,
  * so an undo of a large paste can't fill the screen.
- * @param cells - each cell, where it is shown (`Sheet 1!B2`)
+ * @param cells - each cell, where it is shown (`Sheet 1!B2`), after what it holds where the notice quotes that
+ * @param what - what one of the others is counted as
  * @example cellList(['Sheet 1!B2', 'Sheet 1!B3']) // → 'Sheet 1!B2; Sheet 1!B3'
  */
-function cellList(cells: readonly string[]): string {
+function cellList(cells: readonly string[], what: 'cell' | 'formula' | 'value' = 'cell'): string {
 	const others = cells.length - mostNamed
 	if (others <= 0) return cells.join('; ')
-	return `${cells.slice(0, mostNamed).join('; ')}; and ${others} other ${others === 1 ? 'cell' : 'cells'}`
+	return `${cells.slice(0, mostNamed).join('; ')}; and ${others} other ${others === 1 ? what : `${what}s`}`
 }
 
 /**
@@ -474,7 +475,7 @@ export function changesNotMadeNotice(back: boolean, cells: readonly string[]): s
 export function readsApartNotice(back: boolean, formulas: readonly { value: string; at: string }[]): string {
 	const step = back ? 'undo' : 'redo'
 	const one = formulas.length === 1
-	const which = formulas.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
+	const which = cellList(formulas.map(({ value, at }) => `${typedOf(value)} at ${at}`), 'formula')
 	const read = one
 		? "a formula reads, and the formula can't be rewritten to keep reading them as it does now"
 		: `${formulas.length} formulas read, and the formulas can't be rewritten to keep reading them as they do now`
@@ -494,7 +495,7 @@ export function readsApartNotice(back: boolean, formulas: readonly { value: stri
  */
 export function takenAwayNotice(back: boolean, values: readonly { value: string; at: string }[]): string {
 	const what = values.length === 1 ? 'a value put in this cell' : `${values.length} values put in these cells`
-	const which = values.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
+	const which = cellList(values.map(({ value, at }) => `${typedOf(value)} at ${at}`), 'value')
 	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} after the change was ${back ? 'made' : 'undone'}: ${which}.`
 }
 
