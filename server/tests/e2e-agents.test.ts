@@ -195,6 +195,8 @@ test('its key: a wrong one, a new one, and the end', async () => {
 	const calls = new AgentApi(laptop.engine.api);
 	const made = await makeAgent(laptop, 'Claude', FOLDERS);
 	const agent = await joinAgent(world, made, ['Site']);
+	// Its first pass is over before its key goes.
+	await agent.engine.syncNow();
 	const login = { server: world.server.url, vault: world.vault, key: made.key };
 	const join = (key = made.key) => joinWorkspace(fetch, { ...login, key }, { name: 'box' }).then(() => 'joined', (e: { code: string }) => e.code);
 

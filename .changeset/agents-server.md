@@ -11,5 +11,6 @@ AI agents can work in your vault, held by the server to the folders you give the
 - **Exact files:** a folder can hold files that are never merged or edited live, notes included.
 - **Claims:** an agent can take a folder, so no other agent writes there meanwhile. People always can.
 - **Lanes** keep an agent's changes to a folder apart until they're merged, file by file, or discarded.
+- **Nothing you wrote is lost:** your last text stays in a note's history when an agent writes over it.
 
 Also: a file someone moves out of your sight no longer tells your devices its new name. A file whose name some computer would open as a hidden folder (`OBSIDI~1` is `.obsidian` on Windows) no longer syncs. Requests with a body without an end are cut off.

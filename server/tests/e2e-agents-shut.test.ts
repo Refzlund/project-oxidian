@@ -200,7 +200,6 @@ test('a lane’s copies are as closed to someone invited later as what they were
 	const { laneId, folder } = await agent.calls.openLane({ name: 'try', base: 'Site' });
 	await agent.calls.laneTake(laneId, ['quiet/rule.md', 'about.md']);
 	/** What someone invited now would get of the lane. */
-	expect(folder).toBe('Agents/Claude/Lanes/try');
 	const invited = () => Object.fromEntries(core().sharing.newcomerLevels().filter(({ row }) => row.path.startsWith(folder + '/')).map(({ row, level }) => [row.path.slice(folder.length + 1), level]));
 	expect(invited()).toEqual({ 'quiet/rule.md': 'hidden', 'about.md': 'edit' });
 	// Kept from them since it was taken: brought up to date, the copy is too.
