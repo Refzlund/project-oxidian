@@ -1259,7 +1259,7 @@ describe('a change besides cells made elsewhere', () => {
 		}
 	})
 
-	test.each<[string, Change, (string | null)[]]>([
+	test.each<[string, Change, string[]]>([
 		['a column deleted', (s) => deleteLines(s, 's1', 'col', 1, 1), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
 		['the first row deleted', deleteRow(1), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
 		['the last row of the ranges deleted', deleteRow(3), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
