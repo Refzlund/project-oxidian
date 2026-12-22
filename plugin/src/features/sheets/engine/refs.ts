@@ -105,6 +105,19 @@ export function relativeFormula(input: string, row: number, col: number, otherSh
 }
 
 /**
+ * @description A formula with every reference left out, `#` in its place, whatever sheet it names: what stays the same
+ * however lines move, wherever the lines it reads go. A sum under a column keeps the rows it reads as an empty row goes in
+ * above it, so its references relative to its own cell change (`relativeFormula`) though it only moved. A reference that
+ * lost its cells (`#REF!`) counts as one. Everything else, numbers too, is kept as written, and so is an input that isn't a
+ * formula.
+ * @example formulaShape('=B5*2+SUM(Data!A:A)') // → '=#*2+SUM(#)'
+ */
+export function formulaShape(input: string): string {
+	const tokens = formulaTokens(input)
+	return tokens ? rewrite(input, tokens, (token) => (token.kind === 'reference' || (token.kind === 'error' && token.code === '#REF!') ? '#' : null)) : input
+}
+
+/**
  * A formula after rows or columns were inserted or deleted on a sheet, as Sheets rewrites it:
  * references past the change move, ranges spanning it grow or shrink, and references to deleted
  * cells become `#REF!`. `$` doesn't matter here: the cells themselves moved.

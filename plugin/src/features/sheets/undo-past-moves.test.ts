@@ -244,6 +244,34 @@ describe('a change nobody named, judged by what the lines hold', () => {
 		expect(judged(alone, insertRow(2))).toEqual({ kind: 'whole', axis: 'row' })
 	})
 
+	test('a row moved past what its formula reads is found by the rest of the formula: an empty row put in, a row above taken out, a column', () => {
+		const list = spreadsheetWith({ A1: 'item', B1: 'price', A2: 'Milk', B2: '5', A3: 'Eggs', B3: '7', A4: 'Total', B4: '=SUM(B2:B3)' })
+		// (The formula reads the same rows after it, so relative to its own cell it reads others.)
+		expect(inputOf(insertRow(4)(list), 'B5')).toBe('=SUM(B2:B3)')
+		expect(judged(list, insertRow(4))).toEqual({ kind: 'whole', axis: 'row' })
+		// (One reference moves with its row, the other doesn't; one loses its cells.)
+		const mixed = spreadsheetWith({ A1: 'a', B1: '1', A2: 'b', B2: '=B1+B3', A3: 'c', B3: '3', A4: 'd', B4: '=B1*B2' })
+		expect(judged(mixed, insertRow(3))).toEqual({ kind: 'whole', axis: 'row' })
+		expect(inputOf(deleteRow(1)(mixed), 'B3')).toBe('=#REF!*B1')
+		expect(judged(mixed, deleteRow(1))).toEqual({ kind: 'whole', axis: 'row' })
+		// (Columns the same: a total to the right of the months it adds up.)
+		const months = spreadsheetWith({ A1: 'jan', B1: 'feb', C1: 'sum', A2: '1', B2: '2', C2: '=SUM(A2:B2)' })
+		expect(judged(months, (s) => insertLines(s, 's1', 'col', 2, 1))).toEqual({ kind: 'whole', axis: 'col' })
+	})
+
+	test('rows of nothing but lookups, alike but for what they read, are still told apart', () => {
+		const lookups = spreadsheetWith({ A1: '=Data!A1', B1: '=Data!B1', A2: '=Data!A2', B2: '=Data!B2', A3: '=Data!A3', B3: '=Data!B3', 'Data!A1': 'x' }, ['Data'])
+		expect(judged(lookups, (s) => moveLines(s, 's1', 'row', 0, 1, 2))).toEqual({ kind: 'whole', axis: 'row' })
+	})
+
+	test('a line emptied while an empty one is filled is in doubt: it may be the same one, typed in as it moved', () => {
+		expect(judged(shown, all(insertRow(5), typeIn('A6', ''), typeIn('B6', '40'), typeIn('A5', 'new')))).toEqual({ kind: 'doubt', axis: 'row' })
+		expect(judged(shown, all(typeIn('A5', ''), typeIn('B5', ''), typeIn('C5', ''), typeIn('A7', 'e')))).toEqual({ kind: 'doubt', axis: 'row' })
+		// (Emptied alone, or filled alone, it moved nothing.)
+		expect(judged(shown, all(typeIn('A5', ''), typeIn('B5', ''), typeIn('C5', '')))).toBeNull()
+		expect(judged(shown, all(typeIn('A6', 'e'), typeIn('B6', '0')))).toBeNull()
+	})
+
 	test('a line whose every cell changed, some still filled, is in doubt: a row, a column', () => {
 		expect(judged(shown, all(typeIn('A3', 'x'), typeIn('B3', '9'), typeIn('C3', 'y')))).toEqual({ kind: 'doubt', axis: 'row' })
 		const column = all(...[1, 2, 3, 4, 5].map((row) => typeIn(`C${row}`, `new${row}`)))
@@ -1022,7 +1050,42 @@ test('at rest, a record that came up into the row his Remove duplicates emptied,
 	pair.arthurDoes(removeDuplicatesIn('A2:B4'))
 	expect([his(pair, 'A3'), his(pair, 'A4')]).toEqual(['b', ''])
 	pair.basiaDoes(all((s) => deleteLines(s, 's1', 'row', 3, 4), typeIn('B4', '33')))
+	// (Row 8, emptied, held x and 3; row 4, filled, held nothing.)
+	isRefused(pair, 'undo', refused('undo', doubted('row'), 'rows'))
+})
+
+test('at rest, one cell of a record put into the row his Remove duplicates emptied: his undo is not made, told what it would take away and never that it was typed', () => {
+	const pair = new Pair(spreadsheetWith({ A2: 'a', B2: '1', A3: 'a', B3: '1', A4: 'b', B4: '2', A8: 'x', B8: '3' }), false)
+	pair.arthurDoes(removeDuplicatesIn('A2:B4'))
+	pair.basiaDoes(all(cut('A8', 'A4'), typeIn('B4', '33')))
+	expect([his(pair, 'A8'), his(pair, 'B8')]).toEqual(['', '3'])
 	isRefused(pair, 'undo', "your undo wasn't made: it would take away 2 values put in these cells after the change was made: x at Sheet 1!A4; 33 at Sheet 1!B4.")
+})
+
+describe.each([
+	['live', true],
+	['at rest', false]
+])('a total under a list, an empty row put in above it elsewhere, %s: his undo is not made, told', (_label, live) => {
+	const list = spreadsheetWith({ A1: 'item', B1: 'price', C1: 'note', A2: 'Milk', B2: '5', A3: 'Eggs', B3: '7', A4: 'Total', B4: '=SUM(B2:B3)', C4: 'incl. VAT' })
+	const right = spreadsheetWith({ A1: 'item', B1: 'jan', C1: 'feb', D1: 'sum', A2: 'Milk', B2: '5', C2: '6', D2: '=SUM(B2:C2)', D3: 'net' })
+	test.each<[string, Change]>([
+		['of clearing the note beside it', typeIn('C4', '')],
+		['of clearing the total itself', typeIn('B4', '')],
+		['of deleting its row', deleteRow(4)]
+	])('%s', (_what, own) => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(own)
+		// (Its row deleted, the empty one goes in above the record before it.)
+		pair.basiaDoes(insertRow(his(pair, 'A4') ? 4 : 3))
+		isRefused(pair, 'undo', refused('undo', live ? named('inserted') : inAnother('row'), 'rows'))
+	})
+
+	test('a total to the right of its months, an empty column put in before it', () => {
+		const pair = new Pair(right, live)
+		pair.arthurDoes(typeIn('D3', ''))
+		pair.basiaDoes((s) => insertLines(s, 's1', 'col', 3, 1))
+		isRefused(pair, 'undo', refused('undo', live ? named('inserted', 'columns') : inAnother('column'), 'columns'))
+	})
 })
 
 test('at rest, a sort that leaves his new column out and one row where it was: part of a row is in another, told', () => {

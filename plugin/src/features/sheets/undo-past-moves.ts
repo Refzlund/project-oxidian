@@ -30,7 +30,7 @@
 import { columnName, maxCols, maxRows, parseCell, parseRange } from './address'
 import { byKey, canonical, cellKey, changedCells, contentOf, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
-import { formulaRanges, relativeFormula, type FormulaRange } from './engine/refs'
+import { formulaRanges, formulaShape, relativeFormula, type FormulaRange } from './engine/refs'
 import type { CellData, SheetData, Spreadsheet } from './model'
 import { replayOp } from './op-replay'
 import type { LineOp } from './sheet-ops'
@@ -299,8 +299,10 @@ export function filledBeside(now: Spreadsheet, made: Spreadsheet, op: LineOp): n
 	changed and some still filled, is in doubt: a row inserted, deleted or sorted whose cells were also rewritten looks
 	exactly so.
 
-	→ GOTCHA: a formula moved with its line is rewritten by the move, so formulas are compared as their relative form
-	  (`relativeFormula`); a value as it was typed, inside any emphasis.
+	→ GOTCHA: a formula moved with its line is rewritten by the move, so lines are compared twice: with formulas in their
+	  relative form (`relativeFormula`), and with every reference left out (`formulaShape`), for one that reads lines that
+	  stayed: a total moved down by an empty row put in above it. Neither alone sees every move: with the references left
+	  out, rows of nothing but lookups are all alike. A value is compared as it was typed, inside any emphasis.
 	→ GOTCHA: the receiving line's own content must have left it. A cut undone, put back beside what stayed on its line,
 	  is a change of cells: taken for a move, it held back the undo after every undo of a cut elsewhere.
 	→ GOTCHA: a part counts only where lines changed places: the line it left holds another's. Alone in another line it is
@@ -308,7 +310,8 @@ export function filledBeside(now: Spreadsheet, made: Spreadsheet, op: LineOp): n
 	→ NOTE: a known limit: a part of one cell is no part. So one column sorted by itself, its rows' other cells left where
 	  they were, reads as typing, and an undo past it is made. Counting one cell would catch it, but held back ordinary
 	  undos where two people each fill a column of a few repeated values down the rows (Yes, No).
-	→ NOTE: a line wholly emptied is not in doubt. It reads the same as the last line deleted, which moves nothing.
+	→ NOTE: a line wholly emptied is not in doubt by itself. It reads the same as the last line deleted, which moves nothing.
+	  With an empty line filled at once it is: a line moved and typed in looks so.
 */
 
 /** What one line's filled cells hold, comparable wherever the line is, each by its place across the line. */
@@ -316,6 +319,9 @@ type LineContent = Map<number, string>
 
 /** What the changed lines of a tab hold, by index: one holding nothing typed isn't there. */
 type LineContents = ReadonlyMap<number, LineContent>
+
+/** How a formula at a row and column is written to be compared with one elsewhere. */
+type ReadFormula = (input: string, row: number, col: number) => string
 
 /**
  * @description Judges whether a change made elsewhere moved lines, from the lines its changed cells are on.
@@ -331,8 +337,9 @@ export function judgeArrival(before: Spreadsheet, after: Spreadsheet, changed: R
 	for (const [sheet, lines] of linesOf(changed.keys())) {
 		const found = (['row', 'col'] as const).flatMap((axis) => {
 			const across = lines[axis === 'row' ? 'col' : 'row']
-			const [was, now] = [before, after].map((one) => lineContents(one, sheet, axis, lines[axis]))
-			return [...movedLines(was, now, across), ...(inDoubt(was, now) ? (['doubt'] as const) : [])].map((kind) => ({ kind, axis }))
+			const read = (as: ReadFormula) => [before, after].map((one) => lineContents(one, sheet, axis, lines[axis], as)) as [LineContents, LineContents]
+			const [was, now] = read(relativeFormula)
+			return [...movedLines(was, now, across), ...movedLines(...read(formulaShape), across), ...(inDoubt(was, now) ? (['doubt'] as const) : [])].map((kind) => ({ kind, axis }))
 		})
 		const worst = (['whole', 'part', 'doubt'] as const).flatMap((kind) => found.filter((one) => one.kind === kind))[0]
 		if (worst) judged.set(sheet, worst)
@@ -381,13 +388,14 @@ function movedLines(was: LineContents, now: LineContents, across: ReadonlySet<nu
 
 /**
  * @description Whether a changed line may have moved, though its content is found nowhere: every cell of one of two or
- * more changed, and some of it is still filled.
+ * more changed and some of it is still filled, or one was emptied whole while an empty one was filled.
  */
 function inDoubt(was: LineContents, now: LineContents): boolean {
-	return [...was].some(([index, old]) => {
+	const overwritten = ([index, old]: [number, LineContent]) => {
 		const fresh = now.get(index)
 		return old.size >= 2 && !!fresh && [...old].every(([place, content]) => fresh.get(place) !== content)
-	})
+	}
+	return [...was].some(overwritten) || ([...was.keys()].some((index) => !now.has(index)) && [...now.keys()].some((index) => !was.has(index)))
 }
 
 /** Lines by what they hold (`textOf`), each with the indexes of those holding just that. */
@@ -425,8 +433,8 @@ function linesOf(keys: Iterable<string>): Map<string, Record<Axis, Set<number>>>
 /** The tab a cell is on, by its `cellKey`. */
 export const tabOfKey = (key: string) => key.slice(0, key.lastIndexOf('!'))
 
-/** What the lines `indexes` of `sheet` hold. */
-function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, indexes: ReadonlySet<number>): LineContents {
+/** What the lines `indexes` of `sheet` hold, their formulas written by `read`. */
+function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, indexes: ReadonlySet<number>, read: ReadFormula): LineContents {
 	const lines = new Map<number, LineContent>()
 	for (const cell of spreadsheet.cells) {
 		if (cell.sheet !== sheet || !cell.input) continue
@@ -437,7 +445,7 @@ function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, index
 		if (!typed) continue
 		const line = lines.get(at[axis]) ?? new Map<number, string>()
 		// (A value comes back as typed, and never reads as a formula: only a formula begins with `=`.)
-		line.set(axis === 'row' ? at.col : at.row, relativeFormula(typed, at.row, at.col))
+		line.set(axis === 'row' ? at.col : at.row, read(typed, at.row, at.col))
 		lines.set(at[axis], line)
 	}
 	return lines
