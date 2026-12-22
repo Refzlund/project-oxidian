@@ -6,7 +6,7 @@ import { online, until, World, type JoinOptions, type TestDevice } from './harne
 
 /**
  * What the built program asks the server for besides syncing: lists without downloading, claims, lanes, and the tools over
- * MCP. (The syncing itself, and how the program fails, are in e2e-cli.test.ts.)
+ * MCP. (The syncing itself, and how the program fails, are in e2e-cli.test.ts and e2e-cli-safety.test.ts.)
  */
 const LONG = 600_000;
 let world: World;
