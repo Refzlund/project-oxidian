@@ -14,22 +14,21 @@ import { deleteLines, insertLines } from './structure'
 
 /*
 	──────────────────────────────
-	  A formula typed elsewhere, through an undo of rows moved here
+	  What was typed elsewhere, through an undo of rows moved here
 	──────────────────────────────
 	A sort or a Remove duplicates moves rows within some columns (`reorderRows`): a formula moving with its row has its
 	relative references shifted, as when copied, as Sheets does. An undo or redo of one takes the cells that arrived from
-	elsewhere since through its op (`arrivedThrough`), but such a cell never went through the command: the person who
-	typed it read the rows as they stood then. So each of its references follows the cell it reads, as an insertion or a
-	deletion of lines takes it; a range whose rows the op scatters has nowhere to follow to.
+	elsewhere since through its op (`arrivedThrough`), a formula typed there among them, shifted the same. A step that would
+	take away a value typed elsewhere since isn't made, said (`takenAwayNotice`).
 	Drawn by hand with two devices: real sessions (`SheetSession`, compiled for bun) whose saves are written over their
 	own text, versions meeting as the view takes one in (`view.ts` `#takeIn`: merged cell by cell, `mergeSheets`, then
-	loaded), as `arrived-follows-commands.test.ts` draws its own. Format v1 holds nothing aside: where a formula's
-	references have nowhere to follow to, the undo or redo isn't made, said (`readsApartNotice`).
+	loaded), as `arrived-follows-commands.test.ts` draws its own.
 
-	→ NOTE: reproduced on 0.6.0 (077caa78), the 0.6.1 hotfix (43e75dda) and v2 (26943e59): Basia's `=B2*10` at D3,
-	  c's price reading a's qty after a Remove duplicates, read the restored duplicate's qty once it was undone, on both
-	  devices, with nothing held and nobody told. A reference to the formula's own row came back right, which is why the
-	  arms and the fuzzes, whose formulas read their own rows only, never saw it.
+	→ GOTCHA: a formula typed elsewhere since, reading another row than its own, reads another cell once the step is undone
+	  or redone, on every device, and nobody is told: Basia's `=B2*10` at D3, c's price reading a's qty after a Remove
+	  duplicates, reads the restored duplicate's. As in 0.8.0, a known limit, pinned below. That it goes on reading its cell
+	  was built for 0.6.1 and taken out before release with the race repairs (`fix/sheets-races-later`; coordinator,
+	  2026-12-22).
 */
 
 let runes: CompiledRunes
@@ -199,28 +198,29 @@ function typedThenUndone(start: string, command: (made: Device) => unknown, at: 
 	return { arthur, basia, before }
 }
 
-describe('a formula typed elsewhere reads the same cells through an undo or redo of rows moved here', () => {
-	test("Remove duplicates undone: Basia's =B2*10 in c's price, reading a's qty, still reads a's qty (70) on both devices", () => {
+// (Three known limits, pinned as they are in 0.8.0: each formula read a's or c's qty as it was typed, and reads another cell after.)
+describe('a formula typed elsewhere goes through an undo or redo of rows moved here as any formula in them does, shifted as when copied', () => {
+	test("Remove duplicates undone: Basia's =B2*10 in c's price, reading a's qty, reads the restored duplicate's (50), nobody told", () => {
 		const { arthur, basia, before } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=B2*10')
 		expect(before).toEqual([70, 70])
-		const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '7', A3: 'a', B3: '5', A4: 'c', B4: '2', C4: 'n', D4: '=B2*10' }
+		const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '7', A3: 'a', B3: '5', A4: 'c', B4: '2', C4: 'n', D4: '=B3*10' }
 		for (const made of [arthur, basia]) {
 			expect([shown(made), made.notices]).toEqual([settled, []])
-			expect(valueAt(made, 'D4')).toBe(70)
+			expect(valueAt(made, 'D4')).toBe(50)
 		}
 	})
 
-	test("a sort undone: Basia's =B4*10 in c's price (row 2 once sorted), reading a's qty in row 4, still reads a's qty on both devices", () => {
+	test("a sort undone: Basia's =B4*10 in c's price (row 2 once sorted), reading a's qty in row 4, reads below the records, nobody told", () => {
 		const { arthur, basia, before } = typedThenUndone(threeRecords, (made) => made.session.apply(byQty), 'D2', '=B4*10')
 		expect(before).toEqual([70, 70])
-		const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '7', A3: 'b', B3: '5', A4: 'c', B4: '2', C4: 'n', D4: '=B2*10' }
+		const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '7', A3: 'b', B3: '5', A4: 'c', B4: '2', C4: 'n', D4: '=B6*10' }
 		for (const made of [arthur, basia]) {
 			expect([shown(made), made.notices]).toEqual([settled, []])
-			expect(valueAt(made, 'D4')).toBe(70)
+			expect(valueAt(made, 'D4')).toBe(0)
 		}
 	})
 
-	test("a sort redone: Basia's =B4*10 in a's price, typed while the sort was undone and reading c's qty, still reads c's qty on both devices", () => {
+	test("a sort redone: Basia's =B4*10 in a's price, typed while the sort was undone and reading c's qty, reads below the records, nobody told", () => {
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply(byQty)
 		arthur.session.undo()
@@ -232,14 +232,43 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 		expect([valueAt(arthur, 'D2'), valueAt(basia, 'D2')]).toEqual([20, 20])
 		arthur.session.redo()
 		receive(basia, arthur.text, typed)
-		const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'c', B2: '2', C2: 'n', A3: 'b', B3: '5', A4: 'a', B4: '7', D4: '=B2*10' }
+		const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'c', B2: '2', C2: 'n', A3: 'b', B3: '5', A4: 'a', B4: '7', D4: '=B6*10' }
 		for (const made of [arthur, basia]) {
 			expect([shown(made), made.notices]).toEqual([settled, []])
-			expect(valueAt(made, 'D4')).toBe(20)
+			expect(valueAt(made, 'D4')).toBe(0)
 		}
 	})
 
-	// (A reference to its own row moves with it whichever way it is read: the case that always came back right.)
+	// (A range, and a name over the rows: the first shifted with the formula, the second standing still, both over other
+	// cells than Basia read.)
+	test("Remove duplicates undone: Basia's =SUM(B2:B3) in c's price, over a's and c's qty, adds the duplicate's and c's, nobody told", () => {
+		const { arthur, basia, before } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=SUM(B2:B3)')
+		expect(before).toEqual([9, 9])
+		for (const made of [arthur, basia]) {
+			expect([shown(made).A4, shown(made).D4, made.notices]).toEqual(['c', '=SUM(B3:B4)', []])
+			expect(valueAt(made, 'D4')).toBe(7)
+		}
+	})
+
+	test("a sort undone: Basia's =INDEX(qtys,1) in b's price, qtys over every qty, reads the first qty as the undo puts it back, nobody told", () => {
+		const start = sheet(
+			[
+				['tag', 'qty', 'note', 'price'],
+				['a', '7', '', ''],
+				['b', '5', '', ''],
+				['c', '2', 'n', '']
+			],
+			[JSON.stringify({ name: 'qtys', range: "'Sheet 1'!B2:B4" })]
+		)
+		const { arthur, basia, before } = typedThenUndone(start, (made) => made.session.apply(byQty), 'D3', '=INDEX(qtys,1)')
+		expect(before).toEqual([2, 2])
+		for (const made of [arthur, basia]) {
+			expect([shown(made).A2, shown(made).D3, made.notices]).toEqual(['a', '=INDEX(qtys,1)', []])
+			expect(valueAt(made, 'D3')).toBe(7)
+		}
+	})
+
+	// (A reference to its own row moves with it: the case that goes on reading the same cell.)
 	test("guard: Basia's =B3*10 in c's price, reading c's own qty, comes back reading it as before", () => {
 		const { arthur, basia, before } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=B3*10')
 		expect(before).toEqual([20, 20])
@@ -251,7 +280,7 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 	})
 
 	// (Arthur's own sort moves a formula already there with its row, its references shifted as when copied, as Sheets
-	// does; its undo puts it back as the step had it. Only what arrived after a command follows the cells it reads.)
+	// does; its undo puts it back as the step had it, off the grid or not.)
 	test('guard: a sort here still shifts a formula that arrived before it as when copied, and its undo puts it back as it was', () => {
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		basia.session.apply((s) => setInput(s, 's1', parseCell('D4')!, '=B2*10'))
@@ -273,8 +302,8 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 		expect(shown(arthur)).toMatchObject({ A4: 'a', D4: '=B5*10' })
 	})
 
-	// (One that arrived before the sort went through it as copied, so the sort's undo takes it back as copied: noted so,
-	// a step further back puts it in as typed. Followed instead, it was put in reading the row the sort had shifted it to.)
+	// (One that arrived before the sort went through it as copied, so the sort's undo takes it back as copied: a step
+	// further back puts it in as typed.)
 	test('guard: a formula that arrived before a sort comes back as typed when the sort and an older step are undone', () => {
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply((s) => setInput(s, 's1', parseCell('C3')!, 'mine'))
@@ -291,8 +320,7 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 	})
 
 	// (One that arrived before the command, outside its columns, still reads its rows as it did before the command once it
-	// is undone: the step has it so, and nothing scatters what it reads. Taken for one that arrived since, its rows
-	// scattered by the undo, it was refused. Arthur types first: with no history, an arrival is noted nowhere.)
+	// is undone: the step has it so. Arthur types first: with no history, an arrival is noted nowhere.)
 	test("guard: Remove duplicates undone with a formula beside the table that arrived before it: made, the formula as it was", () => {
 		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
 		arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
@@ -305,9 +333,8 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 		expect(valueAt(arthur, 'E2')).toBe(12)
 	})
 
-	// (Which cells follow is decided by when the command was first made, not by the step an undo or redo goes to: an undo
-	// and a redo record their steps afresh. Read by the step's own count, the redo of the sort took Basia's formula, which
-	// its undo had followed, through the sort as copied; the redo of Arthur's typing then put that in, reading b's qty.)
+	// (An undo and a redo record their steps afresh: the sort's undo takes Basia's formula through it shifted, its redo
+	// back, and the redo of Arthur's typing after it puts it in as she typed it.)
 	test('a formula that arrived between a sort and its undo comes back as typed when the sort and a later step are both redone', () => {
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply(byQty)
@@ -319,7 +346,7 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 		const typed = basia.text
 		receive(arthur, typed, sorted)
 		arthur.session.undo()
-		expect(shown(arthur)).toMatchObject({ A4: 'c', D4: '=B2*10' })
+		expect(shown(arthur)).toMatchObject({ A4: 'c', D4: '=B6*10' })
 		arthur.session.redo()
 		arthur.session.redo()
 		expect([shown(arthur), arthur.notices]).toEqual([{ A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'c', B2: '2', C2: 'n', D2: '=B4*10', A3: 'b', B3: '5', C3: 'mine', A4: 'a', B4: '7' }, []])
@@ -327,254 +354,66 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 	})
 })
 
-describe("a formula typed elsewhere whose cells an undo or redo here scatters: format v1 holds nothing aside, so it isn't made, said why", () => {
-	/** The notice of an undo (or redo) not made for one formula, written out in full: what `readsApartNotice` must say. */
-	const refused = (step: 'undo' | 'redo', formula: string, at: string) =>
-		`your ${step} wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: ${formula} at ${at}.`
-
-	test("Remove duplicates undone: Basia's =SUM(B2:B3) in c's price, over a's and c's qty, keeps the undo from being made, said; nothing changes on either device", () => {
-		const { arthur, basia, before } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=SUM(B2:B3)')
-		expect(before).toEqual([9, 9])
-		// (Made, =SUM(B3:B4) at D4 read the duplicate's qty and c's, 7.)
-		const removed = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '7', A3: 'c', B3: '2', C3: 'n', D3: '=SUM(B2:B3)' }
-		expect([shown(arthur), arthur.notices, arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual([removed, [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')], true, false])
-		expect([shown(basia), basia.notices]).toEqual([removed, []])
-		expect([valueAt(arthur, 'D3'), valueAt(basia, 'D3')]).toEqual([9, 9])
-	})
-
-	// (A range whose rows keep their order, all shifted by one number, follows them: the whole of c's record, moved down a
-	// row by the undo, A3:C3 read as A4:C4.)
-	test("Remove duplicates undone: Basia's =COUNTA(A3:C3) in c's price, over c's own record, follows it to row 4", () => {
-		const { arthur, basia, before } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=COUNTA(A3:C3)')
-		expect(before).toEqual([3, 3])
-		for (const made of [arthur, basia]) {
-			expect([shown(made).D4, made.notices]).toEqual(['=COUNTA(A4:C4)', []])
-			expect(valueAt(made, 'D4')).toBe(3)
+/*
+	Review 1 of 0.6.1, R1's three (2026-12-22), from its runs as found: Basia types a formula before Arthur's sort reaches
+	her, he has it, and he undoes the sort. Neither the sort nor its undo moves her record's row, so his undo leaves her
+	formula to the letter, and what she does with it at the same moment meets no change of his.
+	→ GOTCHA: made to follow the cells it read, as built for 0.6.1 and taken out, his undo rewrote it: it read another record's
+	  qty than she meant (1025), and what she had undone was back (1678), or her bold gone (194), on both devices, unsaid.
+*/
+describe("a formula typed elsewhere before a sort here was known there, the sort then undone: it stands as typed, as in 0.8.0 (R1's seeds 1025, 1678 and 194)", () => {
+	/** A sort of rows 2 to 4 by qty, Z to A: the largest first, the empty last. */
+	const zToA = (s: Spreadsheet): Spreadsheet => {
+		const valueOf = (row: number, col: number): CellValue => {
+			const input = s.cells.find((cell) => cell.sheet === 's1' && cell.cell === `${columnName(col)}${row + 1}`)?.input
+			return input === undefined ? '' : Number(input)
 		}
-	})
-
-	// (Its rows the same as a set, in another order: INDEX, MATCH or LOOKUP over it would read another cell, so the undo
-	// isn't made. Made, each would read the qty in the order the undo puts back, `undone`: a's 7 for c's 2, a's place 1
-	// for 3, #N/A for 5, the qtys no longer ascending.)
-	for (const [formula, sorted, undone] of [
-		['=INDEX(B2:B4,1)', 2, 7],
-		['=MATCH(7,B2:B4,0)', 3, 1],
-		['=LOOKUP(5,B2:B4)', 5, '#N/A']
-	] as const) {
-		test(`a sort undone: Basia's ${formula} in b's price, over every qty, keeps the undo from being made, said`, () => {
-			// (What makes the case: read where it stands over the rows as the undo puts them back, it shows another value.)
-			const unsorted = device(threeRecords)
-			unsorted.session.apply((s) => setInput(s, 's1', parseCell('D3')!, formula))
-			const read = valueAt(unsorted, 'D3')
-			expect(typeof read === 'object' && read !== null && 'error' in read ? read.error : read).toBe(undone)
-			const { arthur, basia, before } = typedThenUndone(threeRecords, (made) => made.session.apply(byQty), 'D3', formula)
-			expect(before).toEqual([sorted, sorted])
-			for (const made of [arthur, basia]) {
-				expect([shown(made).A2, shown(made).D3]).toEqual(['c', formula])
-				expect(valueAt(made, 'D3')).toBe(sorted)
-			}
-			expect([arthur.notices, basia.notices]).toEqual([[refused('undo', formula, 'Sheet 1!D3')], []])
-		})
+		return sortRange(s, 's1', parseRange('A2:C4')!, [{ col: 1, descending: true }], false, valueOf)
 	}
 
-	// (A named range is the spreadsheet's, not the formula's: no sort or Remove duplicates, nor its undo, rewrites it, so
-	// a formula reading one can't follow the cells it read. Over rows the undo moves, scattered, reordered or all shifted
-	// by one number, it would read other cells, so the undo isn't made; over cells the undo leaves, it is.)
-	const threeRows = [
-		['tag', 'qty', 'note', 'price'],
-		['a', '7', '', ''],
-		['b', '5', '', ''],
-		['c', '2', 'n', '']
-	]
-	for (const [named, range, formula, sorted] of [
-		['qtys', "'Sheet 1'!B2:B4", '=INDEX(qtys,1)', 2],
-		// (A name without a sheet is on the first one, and a formula may write it in any case.)
-		['Qtys', 'B2:B4', '=INDEX(qtys,1)', 2]
-	] as const) {
-		test(`a sort undone: Basia's ${formula} in b's price, ${named} over every qty (${range}), keeps the undo from being made, said`, () => {
-			const start = sheet(threeRows, [JSON.stringify({ name: named, range })])
-			const { arthur, basia, before } = typedThenUndone(start, (made) => made.session.apply(byQty), 'D3', formula)
-			expect(before).toEqual([sorted, sorted])
-			for (const made of [arthur, basia]) {
-				expect([shown(made).A2, shown(made).D3, made.session.spreadsheet.names]).toEqual(['c', formula, [{ name: named, range }]])
-				expect(valueAt(made, 'D3')).toBe(sorted)
-			}
-			expect([arthur.notices, basia.notices]).toEqual([[refused('undo', formula, 'Sheet 1!D3')], []])
-		})
+	/**
+	 * @description Arthur sorts; Basia, without his sort, types `formula` at `at`, which he takes in; then at the same
+	 * moment he undoes the sort and she does `then`. Each takes in the other's.
+	 * @param qtys - the qty of r2, r3 and r4, in rows 2 to 4 ('' for none)
+	 * @returns the two devices, and the tags down his column A once sorted
+	 */
+	function typedBeforeTheSort(qtys: readonly [string, string, string], at: string, formula: string, then: (session: Session) => void = () => {}) {
+		const start = sheet([['tag', 'qty', 'f'], ...qtys.map((qty, i) => [`r${i + 2}`, qty])])
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply(zToA)
+		const order = ['A2', 'A3', 'A4'].map((tag) => shown(arthur)[tag])
+		basia.session.apply((s) => setInput(s, 's1', parseCell(at)!, formula))
+		const typed = basia.text
+		receive(arthur, typed, start)
+		expect(shown(arthur)[at]).toBe(formula)
+		arthur.session.undo()
+		then(basia.session)
+		const [his, hers] = [arthur.text, basia.text]
+		receive(arthur, hers, typed)
+		receive(basia, his, typed)
+		return { arthur, basia, order }
 	}
 
-	test("Remove duplicates undone: Basia's =COUNTA(crec) in c's price, crec over the row c moved up to, keeps the undo from being made, said", () => {
-		const start = sheet(
-			[
-				['tag', 'qty', 'note', 'price'],
-				['a', '7', '', ''],
-				['a', '5', '', ''],
-				['c', '2', 'n', '']
-			],
-			[JSON.stringify({ name: 'crec', range: "'Sheet 1'!A3:C3" })]
-		)
-		const { arthur, basia, before } = typedThenUndone(start, removesDuplicates, 'D3', '=COUNTA(crec)')
-		// (Made, crec read the restored duplicate's record, which has no note: 2.)
-		expect(before).toEqual([3, 3])
-		for (const made of [arthur, basia]) expect([shown(made).A3, shown(made).D3, valueAt(made, 'D3')]).toEqual(['c', '=COUNTA(crec)', 3])
-		expect([arthur.notices, basia.notices]).toEqual([[refused('undo', '=COUNTA(crec)', 'Sheet 1!D3')], []])
+	test("seed 1025: her =B2*1007 in r3's qty, reading r2's, still reads r2's on both devices, nobody told", () => {
+		const { arthur, basia, order } = typedBeforeTheSort(['', '1', '3'], 'B3', '=B2*1007')
+		expect(order).toEqual(['r4', 'r3', 'r2'])
+		for (const made of [arthur, basia]) expect([shown(made), made.notices]).toEqual([{ A1: 'tag', B1: 'qty', C1: 'f', A2: 'r2', A3: 'r3', B3: '=B2*1007', A4: 'r4', B4: '3' }, []])
 	})
 
-	/** Sheet 1 second by order, after another sheet listed below it: a name without a sheet is on that one. */
-	const secondOfTwo = (text: string) => text.replace('{"sheet":"s1","name":"Sheet 1","order":0}', '{"sheet":"s1","name":"Sheet 1","order":1}')
-	for (const [named, range, formula, value, lines, arranged] of [
-		['heads', "'Sheet 1'!A1:D1", '=COUNTA(heads)', 4, [], (text: string) => text],
-		['there', "'Sheet 2'!B2:B4", '=COUNTA(there)', 0, ['{"sheet":"s2","name":"Sheet 2","order":1}'], (text: string) => text],
-		['notes', 'B2:B4', '=COUNTA(notes)', 0, ['{"sheet":"s0","name":"Notes","order":0}'], secondOfTwo]
-	] as const) {
-		test(`guard: a sort undone with Basia's ${formula} in b's price, ${named} over cells the undo leaves (${range}): made, the formula as typed`, () => {
-			const start = arranged(sheet(threeRows, [...lines, JSON.stringify({ name: named, range })]))
-			const { arthur, basia, before } = typedThenUndone(start, (made) => made.session.apply(byQty), 'D3', formula)
-			expect(before).toEqual([value, value])
-			for (const made of [arthur, basia]) {
-				expect([shown(made).A2, shown(made).D3, made.notices]).toEqual(['a', formula, []])
-				expect(valueAt(made, 'D3')).toBe(value)
-			}
-		})
-	}
-
-	// (A cell the step takes away has nowhere to be read: a redo of Remove duplicates, Basia reading the duplicate's qty
-	// while it was undone. Never `#REF!`: a reference so rewritten could never be read back by the undo.)
-	test("Remove duplicates redone: Basia's =B3*10 in c's price, reading the duplicate's qty while it was undone, keeps the redo from being made, said", () => {
-		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
-		removesDuplicates(arthur)
-		arthur.session.undo()
-		const undone = arthur.text
-		receive(basia, undone, withDuplicate)
-		basia.session.apply((s) => setInput(s, 's1', parseCell('D4')!, '=B3*10'))
-		const typed = basia.text
-		receive(arthur, typed, undone)
-		expect([valueAt(arthur, 'D4'), valueAt(basia, 'D4')]).toEqual([50, 50])
-		arthur.session.redo()
-		expect([shown(arthur).D4, valueAt(arthur, 'D4'), arthur.notices, arthur.session.history.canRedo]).toEqual(['=B3*10', 50, [refused('redo', '=B3*10', 'Sheet 1!D4')], true])
+	test('seed 1678: she undoes her =B3*1008 as he undoes the sort: it stays gone on both devices, nobody told', () => {
+		const { arthur, basia, order } = typedBeforeTheSort(['', '3', ''], 'C4', '=B3*1008', (session) => session.undo())
+		expect(order).toEqual(['r3', 'r2', 'r4'])
+		for (const made of [arthur, basia]) expect([shown(made), made.notices]).toEqual([{ A1: 'tag', B1: 'qty', C1: 'f', A2: 'r2', A3: 'r3', B3: '3', A4: 'r4' }, []])
 	})
 
-	// (A step not made stays where it was: the next undo tries it again, and goes once the formula no longer reads apart,
-	// then the one beyond it goes; and nothing done to the redo side.)
-	test('an undo not made stays the next one: made once the formula is changed, then the step beyond it is undone', () => {
-		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
-		arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
-		removesDuplicates(arthur)
-		const removed = arthur.text
-		receive(basia, removed, withDuplicate)
-		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=SUM(B2:B3)'))
-		const typed = basia.text
-		receive(arthur, typed, removed)
-		arthur.session.undo()
-		arthur.session.undo()
-		expect([shown(arthur).A3, shown(arthur).D3, arthur.notices]).toEqual(['c', '=SUM(B2:B3)', [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3'), refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')]])
-		// (Basia makes it read c's qty alone, which the undo takes to row 4.)
-		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=B3*10'))
-		receive(arthur, basia.text, typed)
-		arthur.session.undo()
-		expect([shown(arthur).A3, shown(arthur).A4, shown(arthur).C2, shown(arthur).D4, arthur.notices.length]).toEqual(['a', 'c', 'mine', '=B4*10', 2])
-		expect(valueAt(arthur, 'D4')).toBe(20)
-		arthur.session.undo()
-		expect([shown(arthur).C2, shown(arthur).D4, arthur.notices.length, arthur.session.history.canUndo]).toEqual([undefined, '=B4*10', 2, false])
-	})
-
-	test("Remove duplicates undone: two formulas of Basia's reading apart keep it from being made, both named in one notice", () => {
-		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
-		removesDuplicates(arthur)
-		const removed = arthur.text
-		receive(basia, removed, withDuplicate)
-		basia.session.apply((s) => setInput(setInput(s, 's1', parseCell('D2')!, '=INDEX(B2:B4,1)'), 's1', parseCell('D3')!, '=SUM(B2:B3)'))
-		receive(arthur, basia.text, removed)
-		arthur.session.undo()
-		expect([shown(arthur).A3, shown(arthur).D2, shown(arthur).D3, arthur.session.history.canUndo]).toEqual(['c', '=INDEX(B2:B4,1)', '=SUM(B2:B3)', true])
-		expect(arthur.notices).toEqual([
-			"your undo wasn't made: it would move or take away cells 2 formulas read, and the formulas can't be rewritten to keep reading them as they do now: =INDEX(B2:B4,1) at Sheet 1!D2; =SUM(B2:B3) at Sheet 1!D3."
-		])
-	})
-
-	// (Held back by the gate while the others agree it, the step is asked again once they have (`view.ts` `#make`), and
-	// goes only if it is still the next one. A formula arriving meanwhile that it would leave reading other cells keeps
-	// it from being made then too, said by the session itself, so the view says nothing more; the step stays.)
-	test("an undo held back by the gate, Basia's =SUM(B2:B3) arriving meanwhile: once agreed it isn't made, said; the step stays and goes later", () => {
-		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
-		removesDuplicates(arthur)
-		const removed = arthur.text
-		let retry: (() => boolean) | null = null
-		arthur.session.gate = (_before, _next, again) => {
-			retry = again
-			return false
-		}
-		arthur.session.undo()
-		expect([shown(arthur).A3, arthur.notices, arthur.session.history.canUndo, retry === null]).toEqual(['c', [], true, false])
-		receive(basia, removed, withDuplicate)
-		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=SUM(B2:B3)'))
-		const typed = basia.text
-		receive(arthur, typed, removed)
-		expect(retry!()).toBe(false)
-		expect([shown(arthur).A3, shown(arthur).D3, arthur.notices, arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual(['c', '=SUM(B2:B3)', [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')], true, false])
-		// (Basia makes it read c's qty alone, which the undo takes to row 4; let through, it goes.)
-		arthur.session.gate = null
-		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=B3*10'))
-		receive(arthur, basia.text, typed)
-		arthur.session.undo()
-		expect([shown(arthur).A3, shown(arthur).A4, shown(arthur).D4, arthur.notices.length]).toEqual(['a', 'c', '=B4*10', 1])
-	})
-
-	// (Why the notice says what to do nowhere: the one who reads it can't make it go. Their own clear of the formula is a
-	// step of theirs, which the next undo takes back first, and the one after is refused again. Nothing is lost on the
-	// way: the formula, the step, and the clear on the redo side.)
-	test("Arthur clears Basia's formula himself after his undo wasn't made: his next undo puts it back, the one after isn't made again, said so, and nothing is lost", () => {
-		const { arthur } = typedThenUndone(withDuplicate, removesDuplicates, 'D3', '=SUM(B2:B3)')
-		arthur.session.apply((s) => setInput(s, 's1', parseCell('D3')!, undefined))
-		expect(shown(arthur).D3).toBeUndefined()
-		arthur.session.undo()
-		expect([shown(arthur).A3, shown(arthur).D3]).toEqual(['c', '=SUM(B2:B3)'])
-		arthur.session.undo()
-		expect([shown(arthur).A3, shown(arthur).D3, valueAt(arthur, 'D3'), arthur.notices]).toEqual(['c', '=SUM(B2:B3)', 9, [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3'), refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')]])
-		expect([arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual([true, true])
-		arthur.session.redo()
-		expect([shown(arthur).A3, shown(arthur).D3]).toEqual(['c', undefined])
-	})
-
-	test('an undo not made leaves the redo side as it was: the step undone before it is redone', () => {
-		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
-		removesDuplicates(arthur)
-		arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
-		arthur.session.undo()
-		const undone = arthur.text
-		receive(basia, undone, withDuplicate)
-		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=SUM(B2:B3)'))
-		receive(arthur, basia.text, undone)
-		arthur.session.undo()
-		expect([shown(arthur).A3, arthur.notices, arthur.session.history.canRedo]).toEqual(['c', [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')], true])
-		arthur.session.redo()
-		expect([shown(arthur).C2, shown(arthur).D3, arthur.notices.length]).toEqual(['mine', '=SUM(B2:B3)', 1])
-	})
-
-	// (What is being typed stays when the step isn't made. Pressed while typing, an undo drops the typing and makes no
-	// step (tab-edit call 6), so this is graded where an edit can be open as the step is tried: held at the gate while the
-	// others agree it, typing begun meanwhile, and the step tried again once they have.)
-	test('an undo held at the gate, not made once agreed, leaves what is being typed as it is', () => {
-		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
-		removesDuplicates(arthur)
-		const removed = arthur.text
-		const retry = holdsNextTravel(arthur)
-		arthur.session.undo()
-		receive(basia, removed, withDuplicate)
-		basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=SUM(B2:B3)'))
-		receive(arthur, basia.text, removed)
-		arthur.session.startEdit({ text: 'typed' })
-		const editing = arthur.session.editing
-		expect(editing?.text).toBe('typed')
-		expect(retry()?.()).toBe(false)
-		expect([arthur.session.editing, arthur.session.history.canUndo, arthur.session.history.canRedo, arthur.notices]).toEqual([editing, true, false, [refused('undo', '=SUM(B2:B3)', 'Sheet 1!D3')]])
+	test("seed 194: she makes her =B2*1006 bold as he undoes the sort: bold on both devices, still reading r2's qty, nobody told", () => {
+		const { arthur, basia, order } = typedBeforeTheSort(['', '3', ''], 'C4', '=B2*1006', (session) => session.apply((s) => setEmphasis(s, 's1', [parseRange('C4')!], 'bold', true)))
+		expect(order).toEqual(['r3', 'r2', 'r4'])
+		for (const made of [arthur, basia]) expect([shown(made), made.notices]).toEqual([{ A1: 'tag', B1: 'qty', C1: 'f', A2: 'r2', A3: 'r3', B3: '3', A4: 'r4', C4: '**=B2*1006**' }, []])
 	})
 })
 
-// (Whether a cell follows is decided by when its INPUT arrived: a style, format or comment changed alone leaves a formula
-// as the command rewrote it, so its undo rewrites it back. Decided by when anything arrived, these followed the cells
-// they read instead: a running total skipped the duplicate the undo restored, silently, and a formula beside the table
-// kept the undo from being made.)
+// (Only its style, format or comment arriving, a formula stays what the command made of it, so the undo gives it back as it was.)
 describe('a formula there before a command here, changed elsewhere since in its style, format or comment only, goes through the undo as the command rewrote it', () => {
 	for (const [how, touch] of inputKept) {
 		test(`Remove duplicates undone: the running totals it moved, ${how} elsewhere since, come back as they were on both devices, c's adding the duplicate's qty`, () => {
@@ -612,29 +451,7 @@ describe('a formula there before a command here, changed elsewhere since in its 
 			expect(valueAt(arthur, 'E2')).toBe(12)
 		})
 
-		// (The other way round: typed since the command, then changed in nothing but its look, it still never went through the
-		// command. Its style, format or comment arriving keeps the count its input arrived at, never puts it back to none.)
-		test(`Remove duplicates undone: Basia's =B2*10 in c's price, typed since and then ${how}, still reads a's qty (70) on both devices`, () => {
-			const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
-			removesDuplicates(arthur)
-			const removed = arthur.text
-			receive(basia, removed, withDuplicate)
-			basia.session.apply((s) => setInput(s, 's1', parseCell('D3')!, '=B2*10'))
-			const typed = basia.text
-			receive(arthur, typed, removed)
-			basia.session.apply((s) => touch(s, 'D3'))
-			const touched = basia.text
-			receive(arthur, touched, typed)
-			arthur.session.undo()
-			receive(basia, arthur.text, touched)
-			for (const made of [arthur, basia]) {
-				expect([shown(made).A4, typedShown(made).D4, made.notices]).toEqual(['c', '=B2*10', []])
-				expect(valueAt(made, 'D4')).toBe(70)
-			}
-		})
-
-		// (A cell with no formula reads nothing, so following and shifting it are the same: the redo takes the duplicate's
-		// row away with what changed in it, as a command does, and its undo puts it back so.)
+		// (The redo takes the duplicate's row away with what changed in it, as a command does, and its undo puts it back so.)
 		test(`Remove duplicates redone after the duplicate's tag was ${how} elsewhere: made, and undone again, the tag comes back so`, () => {
 			const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
 			removesDuplicates(arthur)
@@ -711,24 +528,21 @@ describe("a value typed elsewhere that an undo or redo of Remove duplicates here
 	})
 
 	// (A notice is plain text: a formula or value made bold is quoted as typed, never with the `**` Ctrl+B wrote round it.)
-	test("Remove duplicates undone: Basia's bold =SUM(B2:B3) above and bold d in the row it emptied: both quoted without their Markdown", () => {
+	test("Remove duplicates undone: Basia's bold d and bold =B3*10 in the row it emptied: both quoted without their Markdown", () => {
 		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
 		removesDuplicates(arthur)
 		const removed = arthur.text
 		receive(basia, removed, withDuplicate)
-		const typed = setInput(setInput(basia.session.spreadsheet, 's1', parseCell('D3')!, '=SUM(B2:B3)'), 's1', parseCell('A4')!, 'd')
-		basia.session.apply(() => setEmphasis(typed, 's1', [parseRange('D3')!, parseRange('A4')!], 'bold', true))
+		const typed = setInput(setInput(basia.session.spreadsheet, 's1', parseCell('A4')!, 'd'), 's1', parseCell('D4')!, '=B3*10')
+		basia.session.apply(() => setEmphasis(typed, 's1', [parseRange('A4')!, parseRange('D4')!], 'bold', true))
 		receive(arthur, basia.text, removed)
-		expect([shown(arthur).D3, shown(arthur).A4]).toEqual(['**=SUM(B2:B3)**', '**d**'])
+		expect([shown(arthur).A4, shown(arthur).D4]).toEqual(['**d**', '**=B3*10**'])
 		arthur.session.undo()
-		expect(arthur.notices).toEqual([
-			"your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =SUM(B2:B3) at Sheet 1!D3.",
-			takesAway('undo', ['d at Sheet 1!A4'])
-		])
+		expect(arthur.notices).toEqual([takesAway('undo', ['d at Sheet 1!A4', '=B3*10 at Sheet 1!D4'])])
 	})
 
-	// (One step, both refusals: each said, the formula's first.)
-	test("Remove duplicates undone: Basia's 9 in the row it emptied and =B4*10 above it, reading that 9: not made, both said", () => {
+	// (A formula of hers elsewhere reads the value the undo would take away: nothing changes, so it goes on reading it.)
+	test("Remove duplicates undone: Basia's 9 in the row it emptied and =B4*10 above it, reading that 9: not made, said of the 9", () => {
 		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
 		removesDuplicates(arthur)
 		const removed = arthur.text
@@ -737,10 +551,45 @@ describe("a value typed elsewhere that an undo or redo of Remove duplicates here
 		receive(arthur, basia.text, removed)
 		arthur.session.undo()
 		expect([shown(arthur).A3, shown(arthur).B4, valueAt(arthur, 'D2')]).toEqual(['c', '9', 90])
-		expect(arthur.notices).toEqual([
-			"your undo wasn't made: it would move or take away cells a formula reads, and the formula can't be rewritten to keep reading them as it does now: =B4*10 at Sheet 1!D2.",
-			takesAway('undo', ['9 at Sheet 1!B4'])
-		])
+		expect(arthur.notices).toEqual([takesAway('undo', ['9 at Sheet 1!B4'])])
+	})
+
+	// (A step not made stays where it was: the next undo tries it again, and goes once nothing is taken away by it, then
+	// the one beyond it goes.)
+	test('an undo not made stays the next one: made once her value is cleared, then the step beyond it is undone', () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		arthur.session.apply((s) => setInput(s, 's1', parseCell('C2')!, 'mine'))
+		removesDuplicates(arthur)
+		const removed = arthur.text
+		receive(basia, removed, withDuplicate)
+		basia.session.apply((s) => setInput(s, 's1', parseCell('A4')!, 'd'))
+		const typed = basia.text
+		receive(arthur, typed, removed)
+		arthur.session.undo()
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).A4, arthur.notices]).toEqual(['c', 'd', [takesAway('undo', ['d at Sheet 1!A4']), takesAway('undo', ['d at Sheet 1!A4'])]])
+		basia.session.apply((s) => setInput(s, 's1', parseCell('A4')!, undefined))
+		receive(arthur, basia.text, typed)
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).A4, shown(arthur).C2, arthur.notices.length]).toEqual(['a', 'c', 'mine', 2])
+		arthur.session.undo()
+		expect([shown(arthur).C2, arthur.notices.length, arthur.session.history.canUndo]).toEqual([undefined, 2, false])
+	})
+
+	// (Why the notice says what to do nowhere: the one who reads it can't make it go. Their own clear of the value is a
+	// step of theirs, which the next undo takes back first, and the one after is refused again. Nothing is lost on the
+	// way: the value, the step, and the clear on the redo side.)
+	test("Arthur clears Basia's d himself after his undo wasn't made: his next undo puts it back, the one after isn't made again, said so, and nothing is lost", () => {
+		const { arthur } = typedThenUndone(withDuplicate, removesDuplicates, 'A4', 'd')
+		arthur.session.apply((s) => setInput(s, 's1', parseCell('A4')!, undefined))
+		expect(shown(arthur).A4).toBeUndefined()
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).A4]).toEqual(['c', 'd'])
+		arthur.session.undo()
+		expect([shown(arthur).A3, shown(arthur).A4, arthur.notices]).toEqual(['c', 'd', [takesAway('undo', ['d at Sheet 1!A4']), takesAway('undo', ['d at Sheet 1!A4'])]])
+		expect([arthur.session.history.canUndo, arthur.session.history.canRedo]).toEqual([true, true])
+		arthur.session.redo()
+		expect([shown(arthur).A3, shown(arthur).A4]).toEqual(['c', undefined])
 	})
 
 	// (Typed there and cleared again, its bold left behind: no value is taken away, and the undo is made.)

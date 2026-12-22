@@ -16,14 +16,14 @@ import { moveLines } from './structure'
 	  Changed elsewhere and put back, through the undo of a sort or Remove duplicates
 	──────────────────────────────
 	Arthur's formula reads another row; he sorts, which shifts it as when copied. Basia clears it and takes that back, so
-	the cell holds what his sort left there. His undo gives his formula back as he typed it, as in 0.8.0. In 0.6.1 before
-	its release her take-back read as fresh typing: the formula the sort had shifted followed the cells it read by then,
-	and he got `=B6*10` for his `=B4*10`, on both devices, unsaid (found by the comparison with 0.8.0, 2026-12-22).
+	the cell holds what his sort left there. His undo gives his formula back as he typed it, as in 0.8.0.
 	Drawn on two devices: real sessions, taking turns, each arrival as it comes while both are on the note (`live`) or as
 	a changed file is merged in (`file`).
 
-	→ KEY: what decides is what the cell holds now, never how it came to: the same formula typed again by hand counts too.
-	  Anything else typed there keeps reading its cells (`arrived-formula-refs.test.ts`).
+	→ KEY: whether the step would take away something typed elsewhere is decided by what the cell holds now, never by how it
+	  came to: a value cleared and taken back, or typed again by hand, is still the one the command left there
+	  (`leftByCommand`), so the step is made. Anything else typed there keeps it from being made, told
+	  (`arrived-formula-refs.test.ts`).
 */
 
 let runes: CompiledRunes
@@ -268,28 +268,16 @@ describe.each(arrivals)('a cell changed elsewhere that holds what a command here
 		expectBoth(pair, { D4: '=B6*10' }, 'c b a')
 	})
 
-	test('guard: a sort undone after another formula was typed over his: it keeps reading its cell, c’s qty', () => {
+	test("guard: a sort undone after another formula was typed over his: hers goes back with a's record, reading a's qty there as well, told", () => {
 		const pair = new Pair(threeRecords, arrives)
 		pair.arthurDoes(types('D2', '=B4*10'), sorts)
-		pair.basiaDoes(types('D4', '=B2*10'))
+		pair.basiaDoes(types('D4', '=B4*20'))
 		pair.arthurDoes(undoes)
-		expect(shown(pair.arthur).D2).toBe('=B4*10')
-		expect(shown(pair.basia).D2).toBe('=B4*10')
+		expect([shown(pair.arthur).D2, shown(pair.basia).D2]).toEqual(['=B2*20', '=B2*20'])
+		expect([pair.arthur.notices, pair.basia.notices]).toEqual([["Your undo didn't give back what Sheet 1!D2 held before the change: it was also changed elsewhere."], []])
 	})
 
-	// (What the redo left there is her formula, which it had made follow its cell: it never went through the sort as copied.)
-	test("guard: her formula typed after a sort, undone and redone, then cleared and taken back: the undo keeps it reading a's qty", () => {
-		const pair = new Pair(threeRecords, arrives)
-		pair.arthurDoes(sorts)
-		pair.basiaDoes(types('D2', '=B4*10'))
-		pair.arthurDoes(undoes, redoes)
-		expect(shown(pair.arthur).D2).toBe('=B4*10')
-		pair.basiaDoes(clears('D2'), undoes)
-		pair.arthurDoes(undoes)
-		expectBoth(pair, { D4: '=B2*10' }, 'a b c')
-	})
-
-	test("guard: her formula typed after a sort and undone with it, then cleared and taken back: the redo keeps it reading a's qty", () => {
+	test("guard: her formula typed after a sort and undone with it, then cleared and taken back: the redo gives it back as she typed it", () => {
 		const pair = new Pair(threeRecords, arrives)
 		pair.arthurDoes(sorts)
 		pair.basiaDoes(types('D2', '=B4*10'))
