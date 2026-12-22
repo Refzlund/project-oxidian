@@ -239,8 +239,10 @@ export interface Ports {
 	mobileData?: () => Promise<MobileDataSettings>;
 	/**
 	 * Paths this device leaves alone, beside `exclusions`, asked per path: an ignore file's patterns. Neither sent nor
-	 * fetched; ignoring a file that was synced is never a deletion. What changed on the server meanwhile comes once a path
-	 * is no longer ignored, on a later pass.
+	 * fetched. Ignoring a file that was synced is never a deletion, nor is removing it here while it's ignored. What changed on
+	 * the server meanwhile, and what was removed here, comes once a path is no longer ignored, on a later pass.
+	 * → Asked about paths that aren't on this disk too, before they'd come down. What the answer needs from the disk (the ignore
+	 *   file itself) it may learn in `VaultFs.list`, which `start` calls once before anything is fetched.
 	 */
 	ignored?: (path: string) => boolean;
 	/**
