@@ -498,6 +498,10 @@ test('a folder it may only read from now on: its edits are refused at once and k
 	expect(agent.fs.text(`${EDIT}/notes.md`)).toBe('start\n');
 	await laptop.engine.syncNow();
 	expect(laptop.fs.text(`${EDIT}/notes.md`)).toBe('start\n');
+
+	// Given another folder instead: the note it has open closes at once.
+	await calls.edit(made.agent.agentId, { folders: [{ path: 'Elsewhere', level: 'edit' }] });
+	expect(await socket.heard('closed')).toMatchObject([{ file: fileId, reason: 'hidden' }]);
 }, 30_000);
 
 test('the machine single requests share belongs to one key: a new key makes another', async () => {
@@ -557,16 +561,23 @@ test('its changes are listed whole over pages, and a note rewritten at once is o
 }, 30_000);
 
 test('given more time after it ran out, a workspace’s machines compare what they have', async () => {
-	await vaultOf({ 'Site/readme.md': 'r\n', 'Site/Secret/plan.md': 'plan\n' });
+	await vaultOf({ 'Site/readme.md': 'r\n', 'Site/other.md': 'o\n', 'Site/Secret/plan.md': 'plan\n' });
 	const [made, agent] = await claude([...FOLDERS, { path: 'Site/Secret', level: 'hidden' }], { days: 1 });
 	const at = (await agent.engine.api.changes(0)).next;
 	await calls.edit(made.agent.agentId, { name: 'Still Claude' });
 	expect((await agent.engine.api.changes(at)).rescope).toBeUndefined();
 	world.server.advance(DAY + HOUR);
 	expect((await rawAs(world, agent, 'GET', `changes?since=${at}`)).body).toEqual({ error: 'agent-ended' });
-	// The folder kept from it is renamed meanwhile: kept from it all the same.
+	// A note becomes Private meanwhile, which a workspace that has run out isn't told.
+	laptop.fs.put('Site/readme.md', '---\nPrivate: true\n---\nr\n');
+	await laptop.engine.syncNow();
+	await calls.edit(made.agent.agentId, { days: 1 });
+	expect((await agent.engine.api.changes(at)).rescope).toBe(true);
+	expect(await sees(agent)).toEqual(['Site/other.md']);
+
+	// The folder kept from it is renamed while it has run out again: kept from it all the same.
+	world.server.advance(DAY + HOUR);
 	await commitAs(world, laptop, { op: 'folder', from: 'Site/Secret', to: 'Site/Open' }, await renameOp(laptop, 'Site/Secret/plan.md', 'Site/Open/plan.md'));
 	await calls.edit(made.agent.agentId, { days: 5 });
-	expect((await agent.engine.api.changes(at)).rescope).toBe(true);
-	expect(await sees(agent)).toEqual(['Site/readme.md']);
+	expect(await sees(agent)).toEqual(['Site/other.md']);
 }, 30_000);

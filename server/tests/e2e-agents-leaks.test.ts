@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { AgentApi } from '@oxidian/sync-client';
 import { commitAs, fileAt, joinAgent, makeAgent, raw, rawAs, renameOp, sentTo, socketOf } from './agent-harness';
 import { online, until, World, type TestDevice } from './harness';
 
@@ -37,7 +38,10 @@ const NEVER: Record<string, string> = {
 	'prod.pem': 'a file holding a login',
 	certwords: 'what it holds',
 	'.obsidian': 'settings and plugins',
-	Tovesen: 'a person whose files are all outside its folders'
+	Tovesen: 'a person whose files are all outside its folders',
+	Nightowl: "another agent of its person's, at work outside its folders",
+	Rawfiles: 'a folder of exact files there',
+	moonlight: 'a lane over what it may not see'
 };
 
 /** Checked first, so an empty search can't pass: all of these did reach it. */
@@ -140,6 +144,15 @@ test('a day beside an agent: nothing outside its folders ever reaches its machin
 	hidden.close();
 	await day();
 
+	// Out of its sight another agent has a folder to itself, another folder is kept exact, and there is a lane.
+	const owl = await joinAgent(world, await makeAgent(laptop, 'Nightowl', [{ path: 'Diary', level: 'edit' }]));
+	const calls = new AgentApi(laptop.engine.api);
+	await calls.setExact('Diary/Rawfiles', true);
+	expect((await owl.calls.claim('Diary')).name).toBe('Nightowl');
+	const { laneId } = await calls.openLane({ name: 'moonlight', base: 'Diary' });
+	expect((await calls.laneTake(laneId, ['monday.md'])).files).toHaveLength(1);
+	await day();
+
 	// Everything it can ask, and a machine that joins at the end of the day.
 	for (const rest of ['snapshot', 'agents/me', 'folders', 'lanes', 'notes/find?q=', 'notes/find?q=a&kinds=note,blob', 'device']) await rawAs(world, agent, 'GET', rest);
 	const everything = (await laptop.engine.api.snapshot()).files;
@@ -150,6 +163,35 @@ test('a day beside an agent: nothing outside its folders ever reaches its machin
 		for (const chunk of f.chunks ?? []) await rawAs(world, agent, 'GET', `chunks/${chunk.hash}`);
 	}
 	await rawAs(world, agent, 'POST', 'chunks/bundle', { hashes: everything.flatMap((f) => f.chunks ?? []).map((c) => c.hash).slice(0, 32) });
+	// The same with the tools, plain and over MCP, and with lanes: its own, and that one.
+	const ask = async (tool: string, args: object) => [
+		await rawAs(world, agent, 'POST', `agent-tools/${tool}`, args),
+		await rawAs(world, agent, 'POST', 'mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } })
+	];
+	for (const answer of await ask('read', { path: 'Site/readme.md' })) expect(JSON.stringify(answer)).toContain('# Site');
+	for (const folder of ['', 'Site', 'Site/Kunder', 'Diary', 'Diary/Rawfiles']) {
+		await ask('list', { folder, deep: true, properties: true });
+		await ask('search', { folder, query: 'words' });
+	}
+	const mine = (await agent.calls.openLane({ name: 'mine', base: 'Site' })).laneId;
+	expect(await rawAs(world, agent, 'POST', `lanes/${mine}/take`, { paths: ['readme.md'], remove: false })).toMatchObject({ status: 200 });
+	for (const { path } of everything) {
+		await ask('read', { path });
+		if (sentTo(world, agent).includes(path)) continue;
+		await ask('write', { path, text: 'mine now' });
+		await ask('edit', { path, find: 'words', replace: 'w' });
+		await ask('move', { from: path, to: 'Site/Agents/Claude/taken.md' });
+		await ask('move', { from: 'Site/Agents/Claude/notes.md', to: path });
+		await ask('delete', { path });
+		await rawAs(world, agent, 'POST', 'claims', { folder: path.split('/')[0] });
+		await rawAs(world, agent, 'POST', `lanes/${mine}/take`, { paths: [path.replace('Site/', '')], remove: false });
+		await rawAs(world, agent, 'GET', `lanes/${laneId}/file?path=${encodeURIComponent(path.replace('Diary/', ''))}`);
+	}
+	await rawAs(world, agent, 'POST', 'lanes', { name: 'moonlight', base: 'Diary' });
+	for (const id of [mine, laneId]) {
+		await rawAs(world, agent, 'GET', `lanes/${id}/diff`);
+		await rawAs(world, agent, 'POST', `lanes/${id}/merge`, {});
+	}
 	const late = await joinAgent(world, made, ['Site']);
 	await late.engine.syncNow();
 	await late.engine.api.changes(0);

@@ -26,7 +26,8 @@ import {
 } from '@oxidian/protocol';
 import { sha256 } from '@oxidian/content';
 import type { RpcMethod } from '../core/rpc';
-import { runAgentTool } from './agent-tools';
+import { agentToolRoute } from './agent-tools';
+import { rememberCaller } from './key-cache';
 import { fail, json, NO_STORE } from './answer';
 import { mcp } from './mcp';
 import type { Platform } from './router';
@@ -73,10 +74,9 @@ function countryOf(request: Request): string | undefined {
 
 /**
  * @description Who a tool request is from: its bearer is a session token (the program, already joined), or the workspace
- *   key itself (an agent that can only send requests), which signs in as the workspace's one `TOOLS_MACHINE`.
- *   → TODO(owner, tools): remember a key's answer in the Worker's memory for a minute (by the secret's hash), so a
- *     request costs one vault call, not two. A stale one is harmless: the vault asks again who the machine is on every
- *     call, and an ended or replaced workspace's machine is gone (`unauthorized`: sign in once more, then refuse).
+ *   key itself (an agent that can only send requests), which signs in as the workspace's one `TOOLS_MACHINE`, remembered
+ *   for a minute (key-cache.ts). A stale one is harmless: the vault asks again who the machine is on every call, and the
+ *   machine is one key's (`Agents.signIn`), gone once that key was replaced or the workspace ended.
  * @returns null when there is no bearer, or it is neither
  * @throws unauthorized or agent-ended, for a workspace key the vault refuses
  */
@@ -85,8 +85,11 @@ export async function toolCaller(r: VaultRequest): Promise<Principal | null> {
 	if (!auth.startsWith('Bearer ')) return null;
 	const key = parseWorkspaceKey(auth.slice(7));
 	if (!key) return verifyToken(r.secret, auth.slice(7), 's', r.vaultId);
-	const joined = (await r.call('agentSignIn', key.agentId, await hashOf(key.secret), { tools: true, name: TOOLS_MACHINE, country: countryOf(r.request) })) as { person: string; device: string };
-	return { vault: r.vaultId, person: joined.person, device: joined.device };
+	const hash = await hashOf(key.secret);
+	return rememberCaller(r.vaultId, key.agentId, hash, async () => {
+		const joined = (await r.call('agentSignIn', key.agentId, hash, { tools: true, name: TOOLS_MACHINE, country: countryOf(r.request) })) as { person: string; device: string };
+		return { vault: r.vaultId, person: joined.person, device: joined.device };
+	});
 }
 
 /** Routes that come with a key rather than a session. Null: not one of these. */
@@ -105,13 +108,7 @@ export async function openAgentRoutes(r: VaultRequest): Promise<Response | null>
 		return json(session);
 	}
 	const tool = /^agent-tools\/([a-z]+)$/.exec(r.rest);
-	if (tool && r.method === 'POST') {
-		if (!Object.hasOwn(AGENT_TOOLS, tool[1])) return fail('not-found');
-		const p = await toolCaller(r);
-		if (!p) return fail('unauthorized');
-		const name = tool[1] as AgentTool;
-		return json(await runAgentTool(r, p, name, await r.body(AGENT_TOOLS[name])));
-	}
+	if (tool && r.method === 'POST') return Object.hasOwn(AGENT_TOOLS, tool[1]) ? agentToolRoute(r, tool[1] as AgentTool) : fail('not-found');
 	return null;
 }
 
