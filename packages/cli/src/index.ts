@@ -79,6 +79,9 @@ export interface StatusJson {
 	deletesHeld: number;
 	claims: Claim[];
 	expires: string;
+	/** This program's version, and the one the server hands out when it's another: fetch it again then (`joinCommands`). */
+	version: string;
+	newer?: string;
 }
 
 /** `oxidian flush`: `ok` is true only when everything here is on the server (exit 0). */
