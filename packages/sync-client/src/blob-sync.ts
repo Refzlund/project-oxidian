@@ -133,6 +133,8 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	const read = disk?.exists && disk.chunks ? disk : null;
 	if (refused && refused === (read?.hash ?? (await ctx.transfers.hashFile(path)).hash)) return;
 	const known = read?.chunks ? { hashes: new Set(read.chunks), missing: await ctx.transfers.missing(read.chunks) } : undefined;
+	// Read with the upload, not after the commit: a save made here meanwhile isn't what was sent (see `keepBase`).
+	const text = keepsBase(ctx, path, before.size) ? await ctx.fs.readText(path) : null;
 	const up = await ctx.transfers.upload(path, known);
 	const after = await ctx.fs.stat(path);
 	// Changed while uploading: look again rather than commit a half-old state.
@@ -155,7 +157,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		// A new attachment is held from others until this device's next mark, which brings the embed typed with it.
 		if (!rec) ctx.notes.markAfterCommit();
 		await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: after.mtime });
-		await keepBase(ctx, path, result.fileId);
+		if (text !== null) await ctx.store.set(`base:${result.fileId}`, text);
 		ctx.progress.uploaded.files++;
 		return;
 	}
@@ -383,7 +385,7 @@ class Arrival {
 /** Whether the file here and the server's can be merged line by line: both text, with the text they last agreed on. */
 async function mergeable(ctx: Ctx, path: string, remote: FileMeta): Promise<boolean> {
 	const rec = ctx.tree.get(path);
-	if (!rec || rec.placeholder || !isText(classify(ctx, path), path) || remote.size > BASE_TEXT_MAX) return false;
+	if (!rec || rec.placeholder || !keepsBase(ctx, path, remote.size)) return false;
 	return (await ctx.store.get<string>(`base:${rec.fileId}`)) !== undefined;
 }
 
@@ -468,10 +470,19 @@ async function backUpConfig(ctx: Ctx, path: string, copy = false): Promise<void>
 /**
  * @description Keeps a text file's synced content as the base the next clash is merged against (`base:<fileId>`),
  *   when it is text and at most `BASE_TEXT_MAX`. Its record must already describe that content.
+ * → KEY: only that content will do. With a save made here since as the base, the next merge would take the save for what
+ *   both had, and the other version, which lacks it, for its removal: gone, with nobody told. The base unknown, the two
+ *   are kept as a clash instead.
  * @param from - the file that holds it, when that isn't the one at `path` (changed here meanwhile)
  */
 export async function keepBase(ctx: Ctx, path: string, fileId: string, from = path): Promise<void> {
 	const rec = ctx.tree.get(path);
-	if (!rec || !isText(classify(ctx, path), path) || rec.size > BASE_TEXT_MAX) return;
-	await ctx.store.set(`base:${fileId}`, await ctx.fs.readText(from));
+	if (!rec || !keepsBase(ctx, path, rec.size)) return;
+	const text = (await ctx.fs.stat(from)) ? await ctx.fs.readText(from) : null;
+	const synced = text !== null && (from !== path || sameStat(await ctx.fs.stat(path), rec));
+	if (synced) await ctx.store.set(`base:${fileId}`, text);
+	else await ctx.store.delete(`base:${fileId}`);
 }
+
+/** Whether a file is merged line by line, so its synced text is kept: text, and small enough. */
+const keepsBase = (ctx: Ctx, path: string, size: number): boolean => size <= BASE_TEXT_MAX && isText(classify(ctx, path), path);

@@ -9,7 +9,7 @@ import { online, World, type TestDevice } from './harness';
 	Two people with one file, and a network that lets a test save it at a chosen moment of a transfer.
 */
 
-/** A network a test can act on: at each chunk that comes down, and at each commit before it goes up. */
+/** A network a test can act on: at each chunk that comes down, and at each commit before and after it goes up. */
 export class WatchedNet {
 	/** Chunks asked for, by hash, in order. */
 	readonly asked: string[] = [];
@@ -17,10 +17,13 @@ export class WatchedNet {
 	onChunk: ((n: number) => Promise<void> | void) | null = null;
 	/** Runs with the body of each commit the device sends, before the server has it. */
 	onCommit: ((body: string) => Promise<void>) | null = null;
+	/** Runs once the server has a commit, before the device hears so. */
+	onCommitted: ((body: string) => Promise<void>) | null = null;
 	readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const hash = (init?.method ?? 'GET') === 'GET' ? /\/chunks\/([^?]+)/.exec(String(input))?.[1] : undefined;
 		if (String(input).includes('/commit')) await this.onCommit?.(String(init?.body));
 		const answer = await fetch(input, init);
+		if (String(input).includes('/commit')) await this.onCommitted?.(String(init?.body));
 		if (hash) {
 			this.asked.push(hash);
 			await this.onChunk?.(this.asked.length);

@@ -60,6 +60,55 @@ test('the card he changed, changed by her while his version is fetched: both are
 	expect(told(basia)).toEqual([{ path: BOARD, copy: copies(basia)[0] }]);
 });
 
+test('a card she changes as her last save is on its way up, and he another: the merge keeps hers', async () => {
+	({ world, arthur, basia, net } = await share(BOARD, canvas(CARDS)));
+	let done = false;
+	net.onCommitted = async (body) => {
+		if (done || !body.includes(`"path":"${BOARD}"`)) return;
+		done = true;
+		// Her first save is on the server; her device hasn't heard so yet. She saves again, and he saves on top of the first.
+		basia.fs.put(BOARD, canvas({ ...CARDS, a: 'hers', c: 'hers too' }));
+		await arthur.engine.syncNow();
+		arthur.fs.put(BOARD, canvas({ ...CARDS, a: 'hers', e: 'his' }));
+		await arthur.engine.syncNow();
+	};
+	basia.fs.put(BOARD, canvas({ ...CARDS, a: 'hers' }));
+	await world.settle();
+	expect(done).toBe(true);
+	for (const d of [arthur, basia]) {
+		expect(cardsOf(d, BOARD)).toEqual({ ...CARDS, a: 'hers', c: 'hers too', e: 'his' });
+		expect(copies(d)).toEqual([]);
+	}
+});
+
+test('a card she changes just as his version is in place, before it is noted: hers is not lost in the merge after', async () => {
+	({ world, arthur, basia, net } = await share(BOARD, canvas(CARDS)));
+	const write = basia.fs.write.bind(basia.fs);
+	let landed = false;
+	basia.fs.write = async (path, ...rest) => {
+		const at = await write(path, ...rest);
+		if (landed || path !== BOARD) return at;
+		landed = true;
+		basia.fs.put(BOARD, canvas({ ...CARDS, a: 'his', c: 'hers' }));
+		return at;
+	};
+	// He saves once more before hers goes up.
+	net.onCommit = async (body) => {
+		if (!body.includes(`"path":"${BOARD}"`)) return;
+		net.onCommit = null;
+		arthur.fs.put(BOARD, canvas({ ...CARDS, a: 'his', e: 'his too' }));
+		await arthur.engine.syncNow();
+	};
+	arthur.fs.put(BOARD, canvas({ ...CARDS, a: 'his' }));
+	await world.settle(6);
+	expect([landed, net.onCommit]).toEqual([true, null]);
+	for (const d of [arthur, basia]) {
+		const kept = [BOARD, ...copies(d)].map((p) => cardsOf(d, p));
+		expect(kept.some((cards) => cards.c === 'hers')).toBe(true);
+		expect(kept.some((cards) => cards.e === 'his too')).toBe(true);
+	}
+});
+
 test('the file deleted while his version is fetched: his comes back, as the newer', async () => {
 	await bothChanged(() => basia.fs.remove(BOARD, true));
 	for (const d of [arthur, basia]) {
