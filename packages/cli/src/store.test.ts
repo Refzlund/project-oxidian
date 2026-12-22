@@ -98,6 +98,29 @@ test('a write that fails is told to who has the store open, and nothing more is 
 	expect(await valueOf('big')).toEqual(big(1));
 });
 
+test('what must be sure is on the disk itself before its write is done, and what comes along with it; the rest doesn\'t wait for that', async () => {
+	const store = await FileStore.open(dir);
+	const { file } = store as unknown as { file: { datasync: () => Promise<void> } };
+	const sync = file.datasync.bind(file);
+	let synced = 0;
+	file.datasync = async () => {
+		await sync();
+		synced++;
+	};
+	await store.set('a', 1);
+	expect(synced).toBe(0);
+	await store.set('b', 2, true);
+	expect(synced).toBe(1);
+	await Promise.all([store.set('c', 3), store.set('d', big(4), true)]);
+	expect(synced).toBe(2);
+
+	// The disk refusing that is a failed write like any other.
+	file.datasync = () => Promise.reject(new Error('EIO'));
+	await expect(store.set('b', 5, true)).rejects.toThrow('EIO');
+	await store.close();
+	expect([await valueOf('b'), await valueOf('c'), await valueOf('d')]).toEqual([2, 3, big(4)]);
+});
+
 test('a value\'s file without its line is removed at the next start', async () => {
 	await (await FileStore.open(dir)).close();
 	await writeFile(join(dir, 'values', 'orphan'), 'x');
