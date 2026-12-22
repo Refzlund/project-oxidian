@@ -338,6 +338,272 @@ test('a folder this machine has all of moves as ever, and one it may not move sa
 	expect(await ids(laptop)).toEqual(moved);
 });
 
+// ── The copy is removed while its move is owed ──
+
+/** The same machine in a new process: what was on its disk and in its store. */
+const restarted = async (d: AgentDevice, made: MadeAgent) => {
+	await offline(d);
+	return joinAgent(world, made, ['Work', 'Read'], { fs: d.fs, store: d.store, agent: { deleteBrake: BRAKE, formerDevice: d.info.deviceId } as JoinOptions['agent'] });
+};
+const DONE = { done: true, waiting: [], refused: [], moves: [], stopped: null };
+
+test('removing the copy of a file whose move was refused deletes nothing: it’s had again where the vault has it, asked for or not', async () => {
+	const files = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`Work/${i}.${i % 2 ? 'txt' : 'md'}`, `text ${i}\n`]));
+	for (const how of ['asked for', 'not asked for', 'restarted'] as const) {
+		const laptop = await laptopWith({ ...files, 'Read/r.md': 'r\n' });
+		const made = await makeAgent(laptop, 'Claude', FOLDERS);
+		let agent = await agentOf(laptop, { made });
+		const before = await ids(laptop);
+		for (const path of Object.keys(files)) await move(agent, path, path.replace('Work/', 'Read/'));
+		expect((await agent.engine.flush()).refused).toHaveLength(7);
+		expect(agent.engine.pathOfFile(before['Work/0.md'])).toBe('Read/0.md');
+		for (const path of Object.keys(files)) agent.fs.files.delete(path.replace('Work/', 'Read/'));
+		expect(await agent.engine.unsent()).toMatchObject({ deletes: 0 });
+
+		if (how === 'asked for') {
+			// By the path it has in the vault: only that one comes, and at once.
+			expect((await agent.engine.setDeviceMode('Work/0.md', 'keep')).downloaded).toEqual(['Work/0.md']);
+			expect(agent.engine.pathOfFile(before['Work/0.md'])).toBe('Work/0.md');
+			expect((await agent.engine.setDeviceMode('Work', 'keep')).downloaded).toHaveLength(6);
+		}
+		if (how === 'restarted') agent = await restarted(agent, made);
+		expect([how, await agent.engine.flush()]).toEqual([how, DONE]);
+		expect([how, await ids(laptop), await deleted(laptop)]).toEqual([how, before, []]);
+		expect([how, filesOn(agent)]).toEqual([how, { ...files, 'Read/r.md': 'r\n' }]);
+		// It's an ordinary file again: deleted now, it's deleted.
+		agent.fs.files.delete('Work/0.md');
+		expect((await agent.engine.flush()).done).toBe(true);
+		expect((await ids(laptop))['Work/0.md']).toBeUndefined();
+		if (how !== 'restarted') await world.stop();
+	}
+}, 30_000);
+
+test('a copy removed after its move was refused stays no delete though the move would be taken now', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n' });
+	const made = await makeAgent(laptop, 'Claude', FOLDERS);
+	const agent = await agentOf(laptop, { made });
+	const before = await ids(laptop);
+	await move(agent, 'Work/a.md', 'Read/a.md');
+	expect((await agent.engine.flush()).refused).toHaveLength(1);
+	agent.fs.files.delete('Read/a.md');
+	await new AgentApi(laptop.engine.api).edit(made.agent.agentId, { folders: [{ path: 'Read', level: 'edit' }, { path: 'Work', level: 'edit' }] });
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(await ids(laptop)).toEqual(before);
+	expect(agent.fs.text('Work/a.md')).toBe('a\n');
+});
+
+test('on a machine that keeps everything too, a copy removed is had again by its path in the vault', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n' });
+	const agent = await agentOf(laptop, { keep: [''] });
+	const before = await ids(laptop);
+	await move(agent, 'Work/a.md', 'Read/a.md');
+	await agent.engine.flush();
+	agent.fs.files.delete('Read/a.md');
+	expect((await agent.engine.setDeviceMode('Work/a.md', 'keep')).downloaded).toEqual(['Work/a.md']);
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(await ids(laptop)).toEqual(before);
+});
+
+test('an edit that hadn’t gone up when the copy was removed is kept aside', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n' });
+	let cut = false;
+	const net = ((url: string, init?: RequestInit) => (cut && init?.method === 'POST' && /\/notes\//.test(url) ? Promise.reject(new TypeError('no network')) : fetch(url, init))) as typeof fetch;
+	const agent = await agentOf(laptop, { options: { fetch: net, socket: () => { throw new Error('no sockets here'); }, agent: { poll: { activeMs: 60_000, idleMs: 60_000 } } } });
+	cut = true;
+	agent.fs.put('Work/a.md', 'a, and more\n');
+	agent.engine.fileChanged('Work/a.md');
+	await agent.engine.idle();
+	await move(agent, 'Work/a.md', 'Read/a.md');
+	await agent.engine.flush();
+	agent.fs.files.delete('Read/a.md');
+	await agent.engine.syncNow();
+	cut = false;
+	const report = await agent.engine.flush();
+	expect(report.refused).toEqual([{ path: 'Read/a.md', why: expect.stringContaining('.oxidian/unsaved/Read/a.md') }]);
+	expect(filesOn(agent)).toEqual({ '.oxidian/unsaved/Read/a.md': 'a, and more\n', 'Work/a.md': 'a\n', 'Work/b.md': 'b\n' });
+	expect(await agent.engine.flush()).toEqual(DONE);
+});
+
+test('a held folder’s copy removed: its files come back at the old place, and nothing is asked any more', async () => {
+	for (const how of ['asked for', 'not asked for', 'restarted'] as const) {
+		const laptop = await laptopWith({ ...MANY, 'Work/a.md': 'a\n' });
+		const made = await makeAgent(laptop, 'Claude', FOLDERS);
+		// Two of its files alone, or the folder with one of its files taken out again.
+		const keep = how === 'asked for' ? ['Work/many/0.md', 'Work/many/1.md', 'Work/a.md'] : ['Work/many', 'Work/a.md'];
+		let agent = await agentOf(laptop, { made, keep });
+		if (how !== 'asked for') for (let i = 2; i < 6; i++) await agent.engine.setDeviceMode(`Work/many/${i}.md`, 'skip');
+		const before = await ids(laptop);
+		await moveFolder(agent, 'Work/many', 'Work/drafts');
+		expect((await agent.engine.flush()).moves).toEqual([{ from: 'Work/many', to: 'Work/drafts', others: 4 }]);
+		for (const i of [0, 1]) agent.fs.files.delete(`Work/drafts/${i}.md`);
+
+		if (how === 'asked for') expect((await agent.engine.setDeviceMode('Work/many', 'keep')).downloaded.sort()).toEqual(Object.keys(MANY));
+		if (how === 'restarted') {
+			await offline(agent);
+			agent = await joinAgent(world, made, [], { fs: agent.fs, store: agent.store, agent: { deleteBrake: BRAKE, formerDevice: agent.info.deviceId } as JoinOptions['agent'] });
+		}
+		expect([how, await agent.engine.flush()]).toEqual([how, DONE]);
+		expect([how, await ids(laptop), await deleted(laptop)]).toEqual([how, before, []]);
+		expect([how, Object.keys(filesOn(agent))]).toEqual([how, how === 'asked for' ? ['Work/a.md', ...Object.keys(MANY)] : ['Work/a.md', 'Work/many/0.md', 'Work/many/1.md']]);
+		if (how !== 'restarted') await world.stop();
+	}
+}, 30_000);
+
+test('one file of a held folder removed is had again with the folder, once it moves', async () => {
+	const laptop = await laptopWith({ ...MANY, 'Work/a.md': 'a\n' });
+	const agent = await agentOf(laptop, { keep: ['Work/many/0.md', 'Work/many/1.md', 'Work/a.md'] });
+	const before = await ids(laptop);
+	await moveFolder(agent, 'Work/many', 'Work/drafts');
+	await agent.engine.flush();
+	agent.fs.files.delete('Work/drafts/0.md');
+	expect((await agent.engine.flush()).moves).toHaveLength(1);
+	expect(await ids(laptop)).toEqual(before);
+	await agent.engine.flush({ allowMoves: true });
+	const after = await ids(laptop);
+	for (let i = 0; i < 6; i++) expect(after[`Work/drafts/${i}.md`]).toBe(before[`Work/many/${i}.md`]);
+	expect(await deleted(laptop)).toEqual([]);
+});
+
+test('a held folder’s files removed right before its move is allowed aren’t deleted by that, all of them or one', async () => {
+	for (const all of [true, false]) {
+		const laptop = await laptopWith({ ...MANY, 'Work/a.md': 'a\n' });
+		const agent = await agentOf(laptop, { keep: ['Work/many/0.md', 'Work/many/1.md', 'Work/a.md'] });
+		const before = await ids(laptop);
+		await moveFolder(agent, 'Work/many', 'Work/drafts');
+		expect((await agent.engine.flush()).moves).toHaveLength(1);
+		agent.fs.files.delete('Work/drafts/0.md');
+		if (all) agent.fs.files.delete('Work/drafts/1.md');
+		expect(await agent.engine.flush({ allowMoves: true })).toEqual(DONE);
+		const after = await ids(laptop);
+		expect([all, await deleted(laptop), after['Work/many/0.md']]).toEqual([all, [], before['Work/many/0.md']]);
+		// With none of it here any more the folder is where it was.
+		if (all) expect(after).toEqual(before);
+		else for (let i = 1; i < 6; i++) expect(after[`Work/drafts/${i}.md`]).toBe(before[`Work/many/${i}.md`]);
+		if (all) await world.stop();
+	}
+});
+
+// ── Moved and written to within one look ──
+
+test('a file moved and written to before anything looked is still that file: moved, or kept where it was when it may not go there', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.txt': 'b', 'Work/idea.md': 'idea\n', 'Work/data.txt': 'data', 'Work/x.md': 'x\n' });
+	const agent = await agentOf(laptop);
+	const before = await ids(laptop);
+	for (const [from, to, text] of [
+		['Work/a.md', 'Work/New/a.md', 'a, and more\n'],
+		['Work/b.txt', 'Work/New/b.txt', 'b, and more'],
+		['Work/idea.md', 'Read/idea.md', 'idea, and more\n'],
+		['Work/data.txt', 'Read/data.txt', 'data, and more']
+	]) {
+		await agent.fs.rename(from, to);
+		agent.fs.put(to, text);
+	}
+	for (let i = 0; i < 2; i++) {
+		const report = await agent.engine.flush();
+		expect([report.done, report.waiting, report.refused.map((f) => f.path)]).toEqual([false, [], ['Read/data.txt', 'Read/idea.md']]);
+		expect(report.refused[1].why).toContain('still "Work/idea.md"');
+	}
+	expect(await ids(laptop)).toEqual({ 'Work/New/a.md': before['Work/a.md'], 'Work/New/b.txt': before['Work/b.txt'], 'Work/data.txt': before['Work/data.txt'], 'Work/idea.md': before['Work/idea.md'], 'Work/x.md': before['Work/x.md'] });
+	await laptop.engine.syncNow();
+	expect([laptop.fs.text('Work/New/a.md'), laptop.fs.text('Work/New/b.txt'), laptop.fs.text('Work/idea.md')]).toEqual(['a, and more\n', 'b, and more', 'idea\n']);
+	expect([agent.fs.text('Read/idea.md'), await deleted(laptop)]).toEqual(['idea, and more\n', []]);
+});
+
+test('a note moved out of a Private folder and written to stays Private, told in either order', async () => {
+	for (const order of ['gone first', 'new first', 'a look'] as const) {
+		const laptop = await laptopWith({ 'Work/a.md': 'a\n' });
+		await laptop.engine.api.setPathSetting('folder', 'Work/Quiet', 'hidden');
+		laptop.fs.put('Work/Quiet/plan.md', 'the zebra plan\n');
+		await world.settle(2);
+		const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'laptop', 'Basia');
+		await online(basia);
+		const agent = await agentOf(laptop, { made: await makeAgent(laptop, 'Claude', FOLDERS, { includePrivate: true }) });
+		const before = await ids(laptop);
+		await agent.fs.rename('Work/Quiet/plan.md', 'Work/plan.md');
+		agent.fs.put('Work/plan.md', 'the zebra plan, longer\n');
+		const tell = [() => agent.engine.fileDeleted('Work/Quiet/plan.md'), () => agent.engine.fileChanged('Work/plan.md')];
+		if (order === 'new first') tell.reverse();
+		if (order !== 'a look') for (const say of tell) say();
+		await agent.engine.idle();
+		expect((await agent.engine.flush()).done).toBe(true);
+		await world.settle(3);
+		expect([order, (await ids(laptop))['Work/plan.md']]).toEqual([order, before['Work/Quiet/plan.md']]);
+		expect([order, laptop.fs.text('Work/plan.md')]).toEqual([order, 'the zebra plan, longer\n']);
+		expect([order, basia.fs.text('Work/plan.md'), sentTo(world, basia).includes('zebra')]).toEqual([order, undefined, false]);
+		if (order !== 'a look') await world.stop();
+	}
+}, 30_000);
+
+test('where it isn’t clear which file a new one is, the missing ones are deleted only once it’s in the vault', async () => {
+	const laptop = await laptopWith({ 'Work/x/n.md': 'x\n', 'Work/y/n.md': 'the y\n', 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n' });
+	const agent = await agentOf(laptop);
+	const gone = async () => Object.keys(await ids(laptop)).filter((p) => p.endsWith('/n.md'));
+	for (const path of ['Work/x/n.md', 'Work/y/n.md']) agent.fs.files.delete(path);
+	agent.fs.put('Read/n.md', 'one of the two, written to\n');
+	for (let i = 0; i < 2; i++) expect((await agent.engine.flush()).refused.map((f) => f.path)).toEqual(['Read/n.md']);
+	expect(await gone()).toEqual(['Work/x/n.md', 'Work/y/n.md']);
+	await agent.fs.rename('Read/n.md', 'Work/z/n.md');
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(await gone()).toEqual(['Work/z/n.md']);
+});
+
+test('a file of the same name that was there before, or is made after, isn’t where a deleted one went', async () => {
+	const laptop = await laptopWith({ 'Work/In/n.md': 'n\n', ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`Work/${i}.md`, `${i}\n`])) });
+	const agent = await agentOf(laptop, { options: { agent: { outgoing: async (path) => (path === 'Work/n.md' ? { refuse: 'It holds a key.' } : 'send') } } });
+	const before = await ids(laptop);
+	// Not sent, and so new at every look; then the other one is deleted.
+	agent.fs.put('Work/n.md', 'a key\n');
+	expect((await agent.engine.flush()).refused.map((f) => f.path)).toEqual(['Work/n.md']);
+	agent.fs.files.delete('Work/In/n.md');
+	await agent.engine.flush();
+	expect(Object.keys(await ids(laptop)).filter((p) => p.endsWith('n.md'))).toEqual([]);
+	expect((await agent.engine.flush()).refused.map((f) => f.why)).toEqual(['It holds a key.']);
+
+	// Deletes the brake holds were asked about: a new file since is a new file.
+	for (let i = 0; i < 6; i++) agent.fs.files.delete(`Work/${i}.md`);
+	expect((await agent.engine.flush()).stopped).toBe('delete-brake');
+	agent.fs.put('Work/In/0.md', 'another\n');
+	agent.engine.fileChanged('Work/In/0.md');
+	await agent.engine.flush();
+	const after = await ids(laptop);
+	expect(after['Work/0.md']).toBe(before['Work/0.md']);
+	expect(after['Work/In/0.md']).not.toBe(before['Work/0.md']);
+	expect(after['Work/In/0.md']).toBeDefined();
+});
+
+test('nor is one of the name of a read-only file deleted here, or of one asked for again', async () => {
+	const laptop = await laptopWith({ 'Read/n.md': 'n\n', 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n' });
+	const agent = await agentOf(laptop);
+	const before = await ids(laptop);
+	agent.fs.files.delete('Read/n.md');
+	expect((await agent.engine.flush()).refused.map((f) => f.path)).toEqual(['Read/n.md']);
+	agent.fs.put('Work/n.md', 'mine\n');
+	agent.fs.files.delete('Work/a.md');
+	agent.fs.put('Work/In/a.md', 'another\n');
+	const end = agent.engine.wantBack(['Work/a.md']);
+	await agent.engine.syncNow();
+	expect((await agent.engine.setDeviceMode('Work/a.md', 'keep')).downloaded).toEqual(['Work/a.md']);
+	end();
+	expect((await agent.engine.flush()).refused.map((f) => f.path)).toEqual(['Read/n.md']);
+	const after = await ids(laptop);
+	expect(Object.keys(after)).toEqual(['Read/n.md', 'Work/In/a.md', 'Work/a.md', 'Work/b.md', 'Work/c.md', 'Work/n.md']);
+	expect([after['Read/n.md'], after['Work/a.md']]).toEqual([before['Read/n.md'], before['Work/a.md']]);
+});
+
+test('a copy made of a file whose move was refused, and the moved one removed, is a new file, as the refusal advises', async () => {
+	const laptop = await laptopWith({ 'Read/theirs.md': 'theirs\n', 'Work/a.md': 'a\n' });
+	const agent = await agentOf(laptop);
+	const before = await ids(laptop);
+	await move(agent, 'Read/theirs.md', 'Work/theirs.md');
+	expect((await agent.engine.flush()).refused).toHaveLength(1);
+	agent.fs.put('Work/In/theirs.md', 'theirs, and mine\n');
+	agent.fs.files.delete('Work/theirs.md');
+	expect(await agent.engine.flush()).toEqual(DONE);
+	const after = await ids(laptop);
+	expect(Object.keys(after)).toEqual(['Read/theirs.md', 'Work/In/theirs.md', 'Work/a.md']);
+	expect([after['Read/theirs.md'], agent.fs.text('Read/theirs.md')]).toEqual([before['Read/theirs.md'], 'theirs\n']);
+});
+
 test('a person’s folder moves with all its files as ever, those not on the device too', async () => {
 	const laptop = await laptopWith({ 'many/0.md': '0\n', 'many/1.md': '1\n', 'a.md': 'a\n' });
 	await laptop.engine.setDeviceMode('many/1.md', 'skip');

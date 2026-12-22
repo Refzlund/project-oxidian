@@ -173,8 +173,9 @@ export class NoteDocs {
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
 		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) {
 			this.edited.set(id, n);
-			// → KEY: to be sent, until the server's count says it has them (`welcomed`). Without a socket no welcome comes, and a mark
-			//   sent past them would tell this device as well as the server that edits which never left are there.
+			// → KEY: on an agent's machine, to be sent until the server's count says it has them (`welcomed`). Without a socket no welcome
+			//   comes, and a mark sent past them would tell this device as well as the server that edits which never left are there.
+			if (!this.api.forAgent) continue;
 			this.dirty.add(id);
 			this.fromBefore.add(id);
 		}
@@ -1202,7 +1203,9 @@ export class NoteDocs {
 					}
 					// Otherwise it stays dirty and is tried again on the next flush; reported unless that's expected.
 					if (e instanceof SyncError) this.flushError ??= e.code;
-					if (!expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
+					// (An agent's machine meets the server's request limit as a matter of course, and `flush` says so.)
+					const limited = this.api.forAgent && e instanceof SyncError && e.code === 'rate-limited';
+					if (!limited && !expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
 				}
 			}
 		})().finally(() => {
@@ -1431,11 +1434,10 @@ export class NoteDocs {
 }
 
 /**
- * Whether a sync failure is one that comes and goes on its own and is tried again anyway: the network down, the
- * server's request limit, or the note's layout moving on again while this device took it (`old-epoch`). Those aren't
- * reported.
+ * Whether a sync failure is one that comes and goes on its own and is tried again anyway: the network down, or the
+ * note's layout moving on again while this device took it (`old-epoch`). Those aren't reported.
  */
-const expectedSyncError = (error: unknown) => error instanceof SyncError && (error.code === 'network' || error.code === 'rate-limited' || error.code === 'old-epoch');
+const expectedSyncError = (error: unknown) => error instanceof SyncError && (error.code === 'network' || error.code === 'old-epoch');
 
 /** Whether two layouts are the same one: its number and its segments. */
 const sameLayout = (a: Layout, b: Layout) => a.layout === b.layout && a.keys.join() === b.keys.join();
