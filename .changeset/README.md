@@ -28,4 +28,5 @@ reads, and its test fails when the two disagree:
 | `@oxidian/relay`      | nothing                                                             | "Push relay deploy", on relay pushes    |
 
 A change to a shared package under `packages/` needs a changeset for that package only: the app, plugin and
-server that use it are raised with it.
+server that use it are raised with it. That goes by `dependencies` alone: a package built into another belongs there,
+never in `devDependencies` (the server hands out `@oxidian/cli`, so a fix there is a server release).

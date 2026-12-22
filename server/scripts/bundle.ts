@@ -7,6 +7,7 @@
  */
 import { join, resolve } from 'node:path';
 import { buildProgram } from '@oxidian/cli/build';
+import { licenceTexts } from '@oxidian/cli/licences';
 import { DEPLOY_URL, SERVER_REPO } from '@oxidian/protocol';
 import { SERVER_VERSION } from '../src/version';
 import { UPDATE_SCRIPT, UPDATE_WORKFLOW } from './update-files';
@@ -22,11 +23,12 @@ export async function bundle(out: string): Promise<void> {
 		external: ['cloudflare:workers'],
 		minify: false,
 		sourcemap: 'none',
+		metafile: true,
 		define: { OXIDIAN_PROGRAM: JSON.stringify(program.code), OXIDIAN_PROGRAM_HASH: JSON.stringify(program.hash) }
 	});
 	if (!result.success) throw new AggregateError(result.logs, 'bundle failed');
 	const code = await result.outputs[0].text();
-	await Bun.write(join(out, 'worker.js'), `// Oxidian sync server ${SERVER_VERSION}. Built from Project Oxidian; don't edit by hand.\n${code}`);
+	await Bun.write(join(out, 'worker.js'), `// Oxidian sync server ${SERVER_VERSION}. Built from Project Oxidian; don't edit by hand.\n${await licenceTexts(Object.keys(result.metafile!.inputs))}${code}`);
 
 	const wrangler = {
 		$schema: 'node_modules/wrangler/config-schema.json',

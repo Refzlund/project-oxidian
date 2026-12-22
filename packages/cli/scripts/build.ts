@@ -6,6 +6,7 @@
 */
 import { sha256 } from '@oxidian/content';
 import { SERVER_VERSION, utf8 } from '@oxidian/protocol';
+import { licenceTexts } from './licences';
 
 /** The built program: its code, and the SHA-256 of that code in lower-case hex. */
 export interface BuiltProgram {
@@ -14,9 +15,10 @@ export interface BuiltProgram {
 }
 
 /**
- * @description Bundles `src/main.ts` with everything it uses, minified, as an ES module with a `node` first line.
+ * @description Bundles `src/main.ts` with everything it uses, minified, as an ES module with a `node` first line and the
+ *   licence texts of what is in it.
  * @returns the code; its version is the server's, since a server only ever hands out the program built with it
- * @throws AggregateError with the bundler's messages
+ * @throws AggregateError with the bundler's messages; for a package without a licence text (`licenceTexts`)
  */
 export async function buildProgram(): Promise<BuiltProgram> {
 	const result = await Bun.build({
@@ -25,11 +27,12 @@ export async function buildProgram(): Promise<BuiltProgram> {
 		format: 'esm',
 		minify: true,
 		sourcemap: 'none',
+		metafile: true,
 		define: { OXIDIAN_VERSION: JSON.stringify(SERVER_VERSION) }
 	});
 	if (!result.success) throw new AggregateError(result.logs, 'building the oxidian program failed');
-	const built = await result.outputs[0].text();
-	const code = built.startsWith('#!') ? built : `#!/usr/bin/env node\n${built}`;
+	const built = (await result.outputs[0].text()).replace(/^#!.*\n/, '');
+	const code = `#!/usr/bin/env node\n${await licenceTexts(Object.keys(result.metafile!.inputs))}${built}`;
 	return { code, hash: await sha256(utf8.encode(code)) };
 }
 

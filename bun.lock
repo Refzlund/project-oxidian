@@ -215,6 +215,7 @@
       "dependencies": {
         "@oxidian/access": "workspace:*",
         "@oxidian/calendar": "workspace:*",
+        "@oxidian/cli": "workspace:*",
         "@oxidian/content": "workspace:*",
         "@oxidian/drawing": "workspace:*",
         "@oxidian/filters": "workspace:*",
@@ -222,12 +223,11 @@
         "@oxidian/notes": "workspace:*",
         "@oxidian/paths": "workspace:*",
         "@oxidian/protocol": "workspace:*",
+        "@oxidian/sync-client": "workspace:*",
         "yaml": "^2.9.1",
         "yjs": "^13.6.33",
       },
       "devDependencies": {
-        "@oxidian/cli": "workspace:*",
-        "@oxidian/sync-client": "workspace:*",
         "@types/bun": "^1.5.0",
         "devflare": "1.0.0-next.113",
       },

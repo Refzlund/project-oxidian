@@ -107,6 +107,12 @@ export const PHONE_LINK_PLUGIN = '0.6.2';
 const PHONE_NOTICES = ['phone-link', 'step-up-key', 'agent-made'] as const;
 const PHONE_NOTICE_KINDS = new Set<string>(PHONE_NOTICES);
 
+/**
+ * Under whose id the notices about a person's agents are kept. Apart from their others: a server from before agents (0.3.0),
+ * put back over this data, takes every kind it doesn't know for the recovery link having been used. (No person's id holds a `:`.)
+ */
+const agentNoticesOf = (personId: string): string => `agents:${personId}`;
+
 /** Whether a notice kind is one of `PHONE_NOTICES`. */
 export const isPhoneNotice = (kind: string): boolean => PHONE_NOTICE_KINDS.has(kind);
 
@@ -340,9 +346,10 @@ export class People {
 		// Left out in the query, not after it: a device that never shows them must still reach the notices past them.
 		return this.sql
 			.all<NoticeRow>(
-				`SELECT ${NOTICE_COLUMNS} FROM notices WHERE person_id = ? AND id > ? AND device_id != ?
+				`SELECT ${NOTICE_COLUMNS} FROM notices WHERE person_id IN (?, ?) AND id > ? AND device_id != ?
 				 AND (kind NOT IN (${PHONE_NOTICES.map(() => '?').join(', ')}) OR ? = 1) ORDER BY id LIMIT 50`,
 				personId,
+				agentNoticesOf(personId),
 				seen,
 				deviceId,
 				...PHONE_NOTICES,
@@ -396,7 +403,7 @@ export class People {
 	noteAgent(personId: string, deviceId: string, agentId: string): void {
 		this.sql.run(
 			"INSERT INTO notices (person_id, kind, device_id, device_name, at, link) VALUES (?, 'agent-made', ?, ?, ?, ?)",
-			personId,
+			agentNoticesOf(personId),
 			deviceId,
 			this.device(deviceId)?.name ?? '',
 			this.now(),
@@ -412,8 +419,9 @@ export class People {
 	/** The newest notice of a person (to tell their connected devices). */
 	lastNotice(personId: string): PersonNotice | null {
 		const r = this.sql.all<NoticeRow>(
-			`SELECT ${NOTICE_COLUMNS} FROM notices WHERE person_id = ? ORDER BY id DESC LIMIT 1`,
-			personId
+			`SELECT ${NOTICE_COLUMNS} FROM notices WHERE person_id IN (?, ?) ORDER BY id DESC LIMIT 1`,
+			personId,
+			agentNoticesOf(personId)
 		)[0];
 		return r ? this.notice(r) : null;
 	}
@@ -683,7 +691,7 @@ export class People {
 	private addDevice(personId: string, name: string, publicKey: string): string {
 		const id = randomId(9);
 		// A new device starts after its person's notices so far: it isn't told about earlier recoveries as news.
-		const seen = this.sql.all<{ n: number | null }>('SELECT MAX(id) AS n FROM notices WHERE person_id = ?', personId)[0]?.n ?? 0;
+		const seen = this.sql.all<{ n: number | null }>('SELECT MAX(id) AS n FROM notices WHERE person_id IN (?, ?)', personId, agentNoticesOf(personId))[0]?.n ?? 0;
 		this.sql.run(
 			'INSERT INTO devices (device_id, person_id, name, public_key, created, notice_seen) VALUES (?, ?, ?, ?, ?, ?)',
 			id,

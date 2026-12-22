@@ -4,27 +4,32 @@ import { LIMITS } from '@oxidian/protocol';
 export const MESSAGE_MAX = 6 * LIMITS.agentWriteChars + 64 * 1024;
 
 /**
- * @description A request's body as text, for the routes an agent sends whole texts to.
+ * @description A request's body.
  *   → KEY: counted while it's read, and no more is read past `max`: `content-length` is only what the sender says, and may be
  *     absent or wrong. A body that says it's too large isn't read at all.
  * @param max - bytes
  * @returns null when it's larger
  */
-export async function bodyText(request: Request, max: number = MESSAGE_MAX): Promise<string | null> {
+export async function bodyBytes(request: Request, max: number): Promise<Uint8Array | null> {
 	if (Number(request.headers.get('content-length') ?? 0) > max) return null;
-	if (!request.body) return '';
-	const reader = request.body.getReader();
-	const decoder = new TextDecoder();
+	const parts: Uint8Array[] = [];
 	let size = 0;
-	let text = '';
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) return text + decoder.decode();
-		size += value.byteLength;
-		if (size > max) {
-			await reader.cancel();
-			return null;
-		}
-		text += decoder.decode(value, { stream: true });
+	for await (const part of (request.body ?? []) as AsyncIterable<Uint8Array>) {
+		size += part.byteLength;
+		if (size > max) return null;
+		parts.push(part);
 	}
+	const bytes = new Uint8Array(size);
+	let at = 0;
+	for (const part of parts) {
+		bytes.set(part, at);
+		at += part.byteLength;
+	}
+	return bytes;
+}
+
+/** The same as text; without `max`, for the routes an agent sends whole texts to. */
+export async function bodyText(request: Request, max: number = MESSAGE_MAX): Promise<string | null> {
+	const bytes = await bodyBytes(request, max);
+	return bytes && new TextDecoder().decode(bytes);
 }

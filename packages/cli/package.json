@@ -6,7 +6,8 @@
 	"main": "src/index.ts",
 	"exports": {
 		".": "./src/index.ts",
-		"./build": "./scripts/build.ts"
+		"./build": "./scripts/build.ts",
+		"./licences": "./scripts/licences.ts"
 	},
 	"scripts": {
 		"build": "bun scripts/build.ts",

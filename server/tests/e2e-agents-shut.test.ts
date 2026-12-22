@@ -381,6 +381,8 @@ test('its person hears on their other devices that a workspace was made, and whi
 	const told = async (d: TestDevice) => [...heard(d), ...(await d.engine.api.notices())].filter((n) => n.kind === 'agent-made');
 	// Not on the device it was made on, nor to anyone else, nor to a plugin that would call it a recovery link used.
 	for (const d of [laptop, friend, old]) expect([d.name, await told(d)]).toEqual([d.name, []]);
+	// Nor where a server from before agents, put back over this data, would read it as a recovery link used: it asks by the person's id.
+	expect(sql().all('SELECT kind FROM notices WHERE person_id = ? AND kind = ?', laptop.info.personId, 'agent-made')).toEqual([]);
 	// The workspace itself never hears who has which device.
 	const machine = await joinAgent(world, { agent, key: (await makeAgent(laptop, 'Other', SITE)).key, bearer: '' });
 	expect(callAs(machine, 'notices')).toMatchObject({ ok: false });

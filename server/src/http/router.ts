@@ -56,7 +56,7 @@ import type { RpcMethod, RpcReply } from '../core/rpc';
 import { agentPage, type AgentProgram } from './agent-page';
 import { agentRoutes, openAgentRoutes, type VaultRequest } from './agents';
 import { fail, json } from './answer';
-import { bodyText } from './body';
+import { bodyBytes, bodyText } from './body';
 import { issueToken, verifyToken } from './tokens';
 import { stepUpPassed, stepUpPublicKey } from './step-up';
 import { bundlePlan, bundleResponse, type BlobBody } from './bundle';
@@ -515,25 +515,6 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 function chunkBundle(platform: Platform, vaultId: string, hashes: string[], sizes: (number | null)[]): Response {
 	const plan = bundlePlan(sizes, LIMITS.chunkBundleBytes);
 	return bundleResponse((hash) => platform.blobs.body(`${vaultId}/${hash}`), hashes, plan);
-}
-
-/** A request's body, read no further than `max` bytes, whatever it says of its length; null when it's larger. */
-async function bodyBytes(request: Request, max: number): Promise<Uint8Array | null> {
-	if (Number(request.headers.get('content-length') ?? 0) > max) return null;
-	const parts: Uint8Array[] = [];
-	let size = 0;
-	for await (const part of (request.body ?? []) as AsyncIterable<Uint8Array>) {
-		size += part.byteLength;
-		if (size > max) return null;
-		parts.push(part);
-	}
-	const bytes = new Uint8Array(size);
-	let at = 0;
-	for (const part of parts) {
-		bytes.set(part, at);
-		at += part.byteLength;
-	}
-	return bytes;
 }
 
 /** A text as JSON; null when it isn't. */
