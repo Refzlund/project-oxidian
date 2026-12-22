@@ -920,12 +920,24 @@ describe('an undo waiting for the others to agree', () => {
 	record, so a row of two records shows.
 */
 
-/** Rows of `pair`'s devices that hold cells of more than one record: `a!` beside `b` (a title names none). */
+/**
+ * Rows of `pair`'s devices that aren't one whole record's: cells of more than one in it (`a!` beside `b`; a title names
+ * none), a record's cell and no name, or a name that stands in an earlier row too.
+ */
 const mixed = (pair: Pair) =>
 	[pair.arthur, pair.basia].flatMap(({ session }) => {
-		const rows = new Map<number, Set<string>>()
-		for (const { cell, input } of session.spreadsheet.cells) if (input && /^[a-e]([^a-z]|$)/.test(input)) rows.set(parseCell(cell)!.row, (rows.get(parseCell(cell)!.row) ?? new Set()).add(input[0]))
-		return [...rows.values()].filter((records) => records.size > 1)
+		const rows = new Map<number, { records: Set<string>; name?: string }>()
+		for (const { cell, input } of session.spreadsheet.cells) {
+			if (!input || /^(tag|qty|note)$/.test(input)) continue
+			const { row } = parseCell(cell)!
+			const its = rows.get(row) ?? { records: new Set<string>() }
+			if (/^[a-e]([^a-z]|$)/.test(input)) its.records.add(input[0])
+			rows.set(row, /^[a-e]\d?$/.test(input) ? { ...its, name: input } : its)
+		}
+		const names = [...rows.values()].map(({ name }) => name)
+		// (With the names' own column taken away, no row has one.)
+		const named = names.some(Boolean)
+		return [...rows.values()].filter(({ records, name }, i) => records.size > 1 || (named && !name) || (name && names.indexOf(name) < i))
 	}).length
 
 describe.each([

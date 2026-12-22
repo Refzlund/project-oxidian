@@ -177,12 +177,19 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 	const owners = new Map<string, { by: Device; values: string[] } | null>()
 	/** Records and headers deleted at some time: what an undo brings back of them isn't graded (see the section note). */
 	const deleted = new Set<string>()
+	/** The record each value was first in, where only one ever had it. */
+	const homes = new Map([...startValues].filter(([, value]) => value.startsWith('c')).map(([key, value]) => [value, key.split('/')[0]]))
 	/** What steps that left a history made (values, tags, headers), or took away: it may stay so. */
 	const left = new Set<string>()
 	const leaves = (step: Step) => {
 		if (step.value) left.add(step.value)
 		for (const line of step.deleted ?? []) left.add(line)
 	}
+
+	/** Whether `device` undid the name of a row it inserted, and not the row. */
+	const unnamed = (device: Device) => /^n\d/.test(device.undone.at(-1)?.value ?? '')
+	/** Whether such a row can't be named again by a redo: it stays without. */
+	let unnamedLeft = false
 
 	const devices = Array.from({ length: people }, (): Device => {
 		const notices: string[] = []
@@ -231,6 +238,7 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			const claims = claimsOf(before, to.session.spreadsheet, done)
 			for (const step of [...to.steps, ...to.undone]) for (const claim of claims) step.since.add(claim)
 			if (!ended) continue
+			unnamedLeft ||= unnamed(to)
 			for (const step of [...to.steps, ...to.undone]) leaves(step)
 			to.steps = []
 			to.undone = []
@@ -251,10 +259,22 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			const got = shown.get(formatCell({ row, col })) ?? ''
 			if (got !== wanted) fault(`${key} holds ${got || 'nothing'}, not ${wanted || 'nothing'}`)
 		}
+		// (A row with no tag is no record's: nobody here types, pastes or cuts under a header in one. Only an inserted row whose
+		// name its typist undid has none, rightly.)
+		if (unnamedLeft || devices.some(unnamed)) return
+		const [tagged, headed] = [new Set(rowOf.values()), new Set(colOf.values())]
+		for (const [address, input] of shown) {
+			const { row, col } = parseCell(address)!
+			if (row <= header || !headed.has(col) || tagged.has(row)) continue
+			// (At rest, a last row deleted looks cleared: what was cut from it goes back there alone, as in 0.8.0.)
+			if (!live && (!homes.has(input) || deleted.has(homes.get(input)!))) continue
+			fault(`${input} stands at ${address}, beside no record`)
+		}
 	}
 
 	/** A step of `device`'s: its newest, with nothing left to redo. */
 	const made = (device: Device, step: Omit<Step, 'since'> = {}) => {
+		unnamedLeft ||= unnamed(device)
 		device.steps.push({ ...step, since: new Set() })
 		// (What was undone and can't be redone now stays undone.)
 		device.undone = []
@@ -325,6 +345,7 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 		if (kind === 'type') {
 			const key = `${record.input}/${head.input}`
 			const value = `v${serial++}`
+			homes.set(value, record.input)
 			make((x) => setInput(x, 's1', { row: record.row, col: head.col }, value))
 			const owner = owners.get(key)
 			if (owner === undefined) owners.set(key, { by: device, values: [value] })

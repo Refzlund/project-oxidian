@@ -1016,13 +1016,25 @@ describe('two people in one spreadsheet, live', () => {
 	/** Names in A1:A6, each a record; with `values`, its value beside it in B (`v1`…). */
 	const records = (values = false) => noteText(Object.fromEntries([1, 2, 3, 4, 5, 6].flatMap((n) => [[`A${n}`, `name${n}`], ...(values ? [[`B${n}`, `v${n}`]] : [])])))
 
-	/** Every row's cells by column letter, keyed by the name in its A cell: where each record's cells are. */
-	const byRecord = (side: { session: SessionStandIn }) => {
+	/**
+	 * Every row's cells by column letter, keyed by the name in its A cell: where each record's cells are. Every cell of the
+	 * sheet is counted: a row with no name holding something, or a name standing in two rows, fails here unless `expected`
+	 * says so.
+	 * → GOTCHA: such a row was once left out, and a second row with a name written over the first: a value shown twice, once
+	 *   beside no name, passed every check made through this.
+	 * @param expected - the cells a test expects in rows with no name, row by row, and the names it expects twice
+	 */
+	const byRecord = (side: { session: SessionStandIn }, expected: { nameless?: Record<string, string>[]; twice?: string[] } = {}) => {
 		const rows = new Map<number, Record<string, string>>()
 		for (const { cell, input } of side.session.spreadsheet.cells) {
 			const at = parseCell(cell)!
 			rows.set(at.row, { ...rows.get(at.row), [cell.replace(/\d+$/, '')]: input ?? '' })
 		}
+		const inOrder = [...rows].sort(([a], [b]) => a - b).map(([, row]) => row)
+		const names = inOrder.flatMap((row) => (row.A ? [row.A] : []))
+		const nameless = inOrder.filter((row) => !row.A && Object.values(row).some((value) => value !== ''))
+		const twice = [...new Set(names.filter((name, i) => names.indexOf(name) !== i))]
+		expect({ nameless, twice }).toEqual({ nameless: expected.nameless ?? [], twice: expected.twice ?? [] })
 		return Object.fromEntries([...rows.values()].filter((row) => row.A).map(({ A, ...rest }) => [A, rest]))
 	}
 
