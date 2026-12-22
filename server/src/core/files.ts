@@ -97,7 +97,7 @@ export class Files {
 	// ── Versions and clean-up ──
 
 	/** A new content version of a blob: recorded, and the one it replaces starts its time in the history. */
-	private recordVersion(fileId: string, version: number, op: { hash: string; size: number; mtime: number }, person: string): void {
+	private recordVersion(fileId: string, version: number, op: { hash: string; size: number; mtime: number }, by: string): void {
 		const now = this.now();
 		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', now, fileId);
 		this.sql.run(
@@ -108,7 +108,7 @@ export class Files {
 			op.size,
 			op.mtime,
 			now,
-			person
+			by
 		);
 	}
 
@@ -623,7 +623,7 @@ export class Files {
 				baseFacts === null ? null : op.hash
 			);
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
-			this.recordVersion(fileId, version, op, reader.person);
+			this.recordVersion(fileId, version, op, editorOf(reader));
 			this.holdNew(fileId, scope, 'blob', reader.person);
 			this.sharing.recompute(fileId, editorOf(reader), true);
 			if (facts) this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
@@ -646,7 +646,7 @@ export class Files {
 				baseFacts === null ? null : op.hash,
 				fileId
 			);
-			this.recordVersion(fileId, version, op, reader.person);
+			this.recordVersion(fileId, version, op, editorOf(reader));
 			if (facts) {
 				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 				this.sharing.recompute(fileId, editorOf(reader));
@@ -715,7 +715,7 @@ export class Files {
 		if (scopeOf(cls) !== row.scope || (row.kind === 'note' && cls !== 'note')) throw new SyncError('bad-request');
 		if (!mayWritePath(reader, row.path, this.configDir)) throw new SyncError('forbidden');
 		this.beforeWrite(reader, this.device, row.path, 'move');
-		this.beforeWrite(reader, this.device, op.to, 'move');
+		this.beforeWrite(reader, this.device, op.to, 'move', row.file_id);
 		const key = pathKey(op.to, row.scope, row.owner);
 		if (key !== row.path_key) this.taken(reader, key, op.to);
 		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];

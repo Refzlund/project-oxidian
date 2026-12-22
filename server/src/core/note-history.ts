@@ -107,11 +107,16 @@ export class NoteHistory {
 	 * @returns the version's number; null when nothing was kept
 	 */
 	keepOthers(fileId: string, text: string, device: string, by: string | null): number | null {
-		// A source is a device and what it did: `<device>:live`, `<device>:sync`, `widget:<device>`.
-		const last = this.lastSource(fileId)?.source.replace(/^widget:/, '').split(':')[0];
-		if (last === device) return null;
-		if (last !== undefined && this.sql.all('SELECT 1 FROM agent_machines WHERE device_id = ?', last).length) return null;
+		const last = this.lastDevice(fileId);
+		if (last !== null && (last.device === device || last.agent)) return null;
 		return this.keep(fileId, text, by);
+	}
+
+	/** The device or machine that changed a note last, and whether it is an agent's; null when that isn't known. */
+	lastDevice(fileId: string): { device: string; agent: boolean } | null {
+		// A source is a device and what it did: `<device>:live`, `<device>:sync`, `widget:<device>`.
+		const device = this.lastSource(fileId)?.source.replace(/^widget:/, '').split(':')[0];
+		return device === undefined ? null : { device, agent: this.sql.all('SELECT 1 FROM agent_machines WHERE device_id = ?', device).length > 0 };
 	}
 
 	/** Keeps `text` as a version, unless it's the same as the newest kept one. Returns its number, or null. */

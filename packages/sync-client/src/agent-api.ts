@@ -122,5 +122,9 @@ export class AgentApi {
 	/** Copies base files into the lane to change them; `remove`: the lane deletes them instead. */
 	laneTake = (laneId: string, paths: string[], remove = false) => this.api.call<LaneDiff>(`lanes/${id(laneId)}/take`, post({ paths, remove }));
 	laneMerge = (laneId: string, req: LaneMergeRequest = {}) => this.api.call<LaneMergeResult>(`lanes/${id(laneId)}/merge`, post(req));
-	laneDiscard = (laneId: string) => this.api.call<{ ok: true }>(`lanes/${id(laneId)}/discard`, post());
+	/**
+	 * @param seen - each file's `version` as shown; a person must send it
+	 * @throws SyncError `changed`, whose `detail` is the files that aren't as shown (`LaneFile[]`): nothing was deleted
+	 */
+	laneDiscard = (laneId: string, seen?: Record<string, string>) => this.api.call<{ ok: true }>(`lanes/${id(laneId)}/discard`, post({ seen }));
 }

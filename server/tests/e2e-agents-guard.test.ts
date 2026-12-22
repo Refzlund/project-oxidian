@@ -387,9 +387,9 @@ test('its folders follow when its person renames one, and what is left behind op
 
 	// The whole project moves: so do both folders, the one it has to itself and its lane, and it goes on working there.
 	await agent.calls.claim(EDIT);
-	await agent.calls.openLane({ name: 'try', base: 'Site' });
+	const lane = (await agent.calls.openLane({ name: 'try', base: 'Site' })).folder;
 	const held = async () => [(await agent.calls.folders()).claims.map((c) => c.folder), (await agent.calls.lanes()).map((l) => [l.base, l.folder])];
-	expect(await held()).toEqual([[EDIT], [['Site', `${EDIT}/Lanes/try`]]]);
+	expect(await held()).toEqual([[EDIT], [['Site', lane]]]);
 	const moves = await Promise.all(before.map((path) => renameOp(laptop, path, path.replace('Site', 'Work/Web'))));
 	expect(await commitAs(world, laptop, { op: 'folder', from: 'Site', to: 'Work/Web' }, ...moves)).toMatchObject([{ ok: true }, { ok: true }, { ok: true }]);
 	expect((await listed(made)).folders).toEqual([
@@ -403,7 +403,7 @@ test('its folders follow when its person renames one, and what is left behind op
 	// Another person can't point it elsewhere by saying they renamed a folder.
 	expect(await commitAs(world, basia, { op: 'folder', from: 'Work/Web', to: 'Elsewhere' })).toMatchObject([{ ok: true }]);
 	expect((await listed(made)).folders.map((f) => f.path)).toEqual(['Work/Web', 'Work/Web/Agents/Claude']);
-	expect(await held()).toEqual([['Work/Web/Agents/Claude'], [['Work/Web', 'Work/Web/Agents/Claude/Lanes/try']]]);
+	expect(await held()).toEqual([['Work/Web/Agents/Claude'], [['Work/Web', lane.replace('Site', 'Work/Web')]]]);
 }, 60_000);
 
 test('its person’s plugin is told that it works, when a burst ends, and when it stops', async () => {

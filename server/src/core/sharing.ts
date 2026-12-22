@@ -2,7 +2,7 @@ import { accessFor, agentSees, attachmentAccess, compileRule, loosens, type Acce
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, type FilterAst } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
-import { levelFor, type Reader } from './access';
+import { AGENT_EDITOR, levelFor, type Reader } from './access';
 import type { AgentPrivacy } from './agent-privacy';
 import type { Files } from './files';
 import type { People } from './people';
@@ -90,7 +90,10 @@ export class Sharing {
 	private agentLevel(agent: AgentScope, person: string, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, level: Level): Level {
 		if (row.scope !== 'vault' || adminOnly(classifyPath(row.path, { configDir: this.configDir }))) return 'hidden';
 		const capped = stricter(level, agentSees(row.path, agent.folders));
-		if (capped === 'hidden' || agent.includePrivate) return capped;
+		if (capped === 'hidden') return capped;
+		// Held back from this one agent, as from a person: a lane's copy of a file it wasn't given (lanes.ts `guard`).
+		if (this.sql.all('SELECT 1 FROM access WHERE file_id = ? AND person_id = ? AND held = 1', row.file_id, AGENT_EDITOR + agent.agentId).length) return 'hidden';
+		if (agent.includePrivate) return capped;
 		return this.agentPrivacy.kept(row, person, agent.agentId) ? 'hidden' : capped;
 	}
 
@@ -437,6 +440,8 @@ export class Sharing {
 	release(fileId: string, owner: string): void {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.owner !== owner) throw new SyncError('forbidden');
+		for (const { person_id } of this.sql.all<{ person_id: string }>('SELECT person_id FROM access WHERE file_id = ? AND held = 1', fileId))
+			if (person_id.startsWith(AGENT_EDITOR)) this.files.rescope(person_id.slice(AGENT_EDITOR.length));
 		this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
 		this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
 		this.recompute(fileId, owner);

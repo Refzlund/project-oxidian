@@ -48,6 +48,7 @@ import {
 	type FoldersState,
 	type Lane,
 	type LaneDiff,
+	type LaneDiscardRequest,
 	type LaneMergeRequest,
 	type LaneMergeResult,
 	type LaneOpenRequest,
@@ -311,7 +312,7 @@ export class VaultCore {
 		this.laneBook = new Lanes(host);
 		this.agentFiles = new AgentFiles(host);
 		this.files.beforeWrite = (reader, device, path, kind, fileId) => {
-			this.folderState.beforeWrite(reader, device, path, kind);
+			this.folderState.beforeWrite(reader, device, path, kind, fileId);
 			if (reader.agent && kind === 'delete') this.people.agents.mayDelete(reader.agent.agentId, fileId ?? null);
 		};
 		this.files.afterWrite = (reader, row, kind, made, from) => {
@@ -918,6 +919,7 @@ export class VaultCore {
 	/** Changes a workspace; when what it may see changed, its open notes are closed and its machines told, at once. */
 	agentEdit(p: Principal, agentId: string, req: AgentEditRequest): Agent {
 		const { agent, rescoped } = this.people.agents.edit(this.people.authorize(p), agentId, req);
+		if (rescoped) this.nudge('folders');
 		if (rescoped) {
 			this.files.rescope(agentId);
 			this.agentPrivacy.awaitAll(p.person);
@@ -1030,8 +1032,8 @@ export class VaultCore {
 		return this.laneBook.merge(p, laneId, req);
 	}
 
-	laneDiscard(p: Principal, laneId: string): void {
-		this.laneBook.discard(p, laneId);
+	laneDiscard(p: Principal, laneId: string, req: LaneDiscardRequest): void {
+		this.laneBook.discard(p, laneId, req);
 	}
 
 	/** See `VaultHost.setNoteText`. A text too large for one segment's edit is stored as new segments, as a restore does. */

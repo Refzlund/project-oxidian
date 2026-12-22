@@ -191,6 +191,8 @@ export const LIMITS = {
 	/** A claim frees itself this long after its machine was last heard from; the program renews it well before. */
 	claimMs: 5 * 60_000,
 	claimRenewMs: 2 * 60_000,
+	/** Lanes one workspace, or one person themselves, may have open at a time. */
+	lanesOpenMax: 20,
 	/** Paths one lane call may name. */
 	laneBatch: 200,
 	/** The largest text a tool writes, most characters one read answers, and most entries one list or search page holds. */

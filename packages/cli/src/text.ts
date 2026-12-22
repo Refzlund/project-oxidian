@@ -2,7 +2,7 @@
 	What the commands print without `--json`: plain lines, no colour, nothing drawn, as the reader is a program that reads
 	text. Each answer's shape is in `index.ts`; nothing is said here that isn't in it.
 */
-import type { AgentFolder, LaneFile } from '@oxidian/protocol';
+import { ERROR_MESSAGES, type AgentFolder, type LaneFile } from '@oxidian/protocol';
 import { COMMANDS, EVERYWHERE, type Option } from './args';
 import type { ClaimJson, DoneJson, FailureJson, FlushJson, JoinJson, KeepJson, LaneJson, ListJson, LogJson, PathWhy, StatusJson } from './index';
 import { count } from './machine';
@@ -111,7 +111,7 @@ export function claimText(a: ClaimJson): string[] {
 	return [`${a.claim.folder} is yours: other agents can't change it.`, a.kept ? 'It stays yours while syncing runs in the background; `oxidian release` gives it back.' : `Nothing renews it without the background process, so it frees itself at ${new Date(a.claim.until).toISOString()}.`];
 }
 
-const laneFile = (f: LaneFile): string => `${f.path}: ${f.change}${f.state === 'ready' ? '' : f.state === 'same' ? ', the same as the base by now' : ', changed in the base too (conflict)'}`;
+const laneFile = (f: LaneFile): string => `${f.path}: ${f.change}${f.state === 'ready' ? '' : f.state === 'same' ? ', the same as the base by now' : f.blocked ? `, can't be merged. ${ERROR_MESSAGES[f.blocked]}` : ', changed in the base too (conflict)'}`;
 
 export function laneText(a: LaneJson): string[] {
 	if ('discarded' in a) return [`Lane "${a.discarded}" is discarded. The base is as it was.`];
@@ -120,6 +120,7 @@ export function laneText(a: LaneJson): string[] {
 	return [
 		a.merged.length ? `Merged ${count(a.merged.length, 'file')} into ${a.lane.base}.` : 'Nothing was merged.',
 		...list('Changed on both sides', a.conflicts.map(laneFile)),
+		...list('Changed while this ran, and left as they are; merge again', a.changed.map(laneFile)),
 		...list('For your person to merge', a.refused),
 		...ending(a)
 	];
