@@ -228,6 +228,12 @@ describe('a picture saved here while a new version of it comes down', () => {
 });
 
 describe('what happens to the file here meanwhile, other than a save', () => {
+	/** He saves `path`, and only his device looks at its files: hers hears of it from the server. */
+	async function sent(path: string, content: Uint8Array): Promise<void> {
+		arthur.fs.put(path, content);
+		await arthur.engine.syncNow();
+	}
+
 	// Guards, the first three: true before too.
 	test('deleted: his version comes back, as the newer', async () => {
 		await sharing(PIC, FIRST);
@@ -269,7 +275,9 @@ describe('what happens to the file here meanwhile, other than a save', () => {
 			await basia.fs.rename(PIC, 'Pics/renamed.png');
 			basia.engine.fileRenamed(PIC, 'Pics/renamed.png');
 		});
-		arthur.fs.put(PIC, HIS);
+		await sent(PIC, HIS);
+		// (A pass that was waiting before the move would send the file as a new one: 0.8.0 does that too.)
+		await until(() => basia.fs.files.has('Pics/renamed.png'));
 		await world.settle(6);
 		for (const d of [arthur, basia]) {
 			expect([...d.fs.files.keys()].filter((p) => p.startsWith('Pics/'))).toEqual(['Pics/renamed.png']);
@@ -299,7 +307,9 @@ describe('what happens to the file here meanwhile, other than a save', () => {
 			basia.engine.folderRenamed('Pics', 'Album');
 			basia.engine.fileRenamed(PIC, 'Album/plan.png');
 		});
-		arthur.fs.put(PIC, HIS);
+		await sent(PIC, HIS);
+		// (A pass that was waiting before the move would send the file as a new one: 0.8.0 does that too.)
+		await until(() => basia.fs.files.has('Album/plan.png'));
 		await world.settle(6);
 		for (const d of [arthur, basia]) {
 			expect([...d.fs.files.keys()].filter((p) => p.endsWith('.png'))).toEqual(['Album/plan.png']);
@@ -315,7 +325,9 @@ describe('what happens to the file here meanwhile, other than a save', () => {
 			basia.engine.fileRenamed(PIC, 'Pics/renamed.png');
 			basia.fs.put('Pics/renamed.png', HERS);
 		});
-		arthur.fs.put(PIC, HIS);
+		await sent(PIC, HIS);
+		// (A pass that was waiting before the move would send the file as a new one: 0.8.0 does that too.)
+		await until(() => basia.fs.files.has('Pics/renamed.png'));
 		await world.settle(6);
 		for (const d of [arthur, basia]) {
 			expect([...d.fs.files.keys()].filter((p) => p.startsWith('Pics/')).length).toBe(2);

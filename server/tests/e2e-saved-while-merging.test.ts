@@ -101,7 +101,7 @@ test('a card she changes just as his version is in place, before it is noted: he
 	};
 	arthur.fs.put(BOARD, canvas({ ...CARDS, a: 'his' }));
 	await world.settle(6);
-	expect([landed, net.onCommit]).toEqual([true, null]);
+	expect([landed, net.onCommit === null]).toEqual([true, true]);
 	for (const d of [arthur, basia]) {
 		const kept = [BOARD, ...copies(d)].map((p) => cardsOf(d, p));
 		expect(kept.some((cards) => cards.c === 'hers')).toBe(true);
