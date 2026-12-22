@@ -835,7 +835,7 @@ test('a file moved to another name, told of as one gone and one new, is that fil
 	expect(await ids(laptop)).toEqual({ 'Work/a2.md': before['Work/a.md'], 'Work/b2.txt': before['Work/b.txt'] });
 });
 
-test('a folder deleted and a new file of the name of one of its files: the brake holds them all, and the new one is a file of its own', async () => {
+test('a folder deleted and a new file of the name of one of its files: the brake holds them all, and the new one waits as it may be that one', async () => {
 	const pages = { ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`Work/P/${i}.md`, `page ${i}\n`])), 'Work/P/index.md': '# The book\n\nIts pages, one after the other.\n' };
 	const laptop = await laptopWith({ ...pages, 'Work/a.md': 'a\n' });
 	const agent = await agentOf(laptop);
@@ -844,11 +844,12 @@ test('a folder deleted and a new file of the name of one of its files: the brake
 	for (const path of Object.keys(pages)) agent.fs.files.delete(path);
 	// Even one that shares the old one's words, or all of its text.
 	agent.fs.put('Work/Q/index.md', '# The book\n\nIts pages, one after the other, and mine.\n');
-	for (let i = 0; i < 2; i++) expect((await agent.engine.flush()).stopped).toBe('delete-brake');
+	for (let i = 0; i < 2; i++) {
+		const report = await agent.engine.flush();
+		expect([report.stopped, report.waiting.map((f) => f.path)]).toEqual(['delete-brake', ['Work/Q/index.md']]);
+	}
 	expect(paused.map((p) => p.deletes)).toEqual([61, 61]);
-	const held = await ids(laptop);
-	expect(held['Work/Q/index.md']).toBeDefined();
-	expect({ ...held, 'Work/Q/index.md': undefined }).toEqual({ ...before, 'Work/Q/index.md': undefined });
+	expect(await ids(laptop)).toEqual(before);
 
 	expect((await agent.engine.setDeviceMode('Work/P', 'keep')).downloaded).toHaveLength(61);
 	expect(await agent.engine.flush()).toEqual(DONE);
@@ -878,7 +879,7 @@ test('deletes allowed don’t take a file whose new place the vault refuses', as
 	const agent = await agentOf(laptop);
 	for (let i = 0; i < 8; i++) agent.fs.files.delete(`Work/P/${i}.md`);
 	agent.fs.put('Read/0.md', 'page 0, longer\n');
-	expect((await agent.engine.flush({ allowDeletes: true })).refused.map((f) => f.path)).toEqual(['Read/0.md']);
+	expect((await agent.engine.flush({ allowDeletes: true, allowNew: true })).refused.map((f) => f.path)).toEqual(['Read/0.md']);
 	expect(Object.keys(await ids(laptop))).toEqual(['Work/P/0.md', 'Work/P/8.md', 'Work/P/9.md']);
 });
 

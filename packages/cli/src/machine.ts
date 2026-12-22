@@ -11,7 +11,7 @@
 import { join } from 'node:path';
 import { agentFolderLevel } from '@oxidian/access';
 import { LIMITS, SyncError, type AgentListEntry, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
-import { AgentApi, joinWorkspace, modeFor, settingFor, SyncEngine, within, type DeviceModeSetting, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
+import { AgentApi, joinWorkspace, modeFor, settingFor, SyncEngine, within, type DeviceModeSetting, type FlushOptions, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
 import { DiskRefusal, NodeFs } from './disk';
 import { claimedBy, Failure, failureOf, localFailure, offline, signedOut } from './failure';
 import { Gate } from './gate';
@@ -356,8 +356,9 @@ export class Machine {
 		const problems = new Map(this.engine.progress.incomplete.sample.map((p) => [p.path, p.message]));
 		for (const f of there) {
 			const at = this.engine.pathOfFile(f.fileId);
-			if (at === f.path) continue;
-			if (at !== null) {
+			// (Known here, and not on the disk: behind a link, say, where it can't be fetched to.)
+			if (at === f.path && (await this.fs.stat(at).catch(() => null))) continue;
+			if (at !== null && at !== f.path) {
 				missing.push({ path: f.path, why: `It is on this machine as "${at}": it was moved there, and the vault doesn't have it there yet. Move it back to have it here, or remove it there and run this again.` });
 				continue;
 			}
@@ -495,7 +496,7 @@ export class Machine {
 	}
 
 	/** Sends everything, and says for certain whether the server has it. */
-	async flush({ allowDeletes = false, allowMoves = false, waitMs }: { allowDeletes?: boolean; allowMoves?: boolean; waitMs?: number } = {}): Promise<FlushJson> {
+	async flush({ allowDeletes = false, allowMoves = false, allowNew = false, waitMs }: FlushOptions = {}): Promise<FlushJson> {
 		const started = performance.now();
 		const before = this.engine.progress.uploaded.files;
 		this.gate.hurry = true;
@@ -503,7 +504,7 @@ export class Machine {
 		let report;
 		try {
 			await this.catchUp();
-			report = await this.engine.flush({ allowDeletes, allowMoves, waitMs });
+			report = await this.engine.flush({ allowDeletes, allowMoves, allowNew, waitMs });
 		} finally {
 			this.gate.hurry = false;
 		}

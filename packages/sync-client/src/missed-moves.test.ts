@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { alikeTexts, missedMoves, sameNames } from './missed-moves';
+import { alikeTexts, holdsPartOf, likeness, missedMoves, sameNames, Words } from './missed-moves';
 import type { TreeRecord } from './tree';
 
 const rec = (path: string, size: number, mtime: number, more: Partial<TreeRecord> = {}): TreeRecord => ({ path, fileId: path, kind: 'note', version: 1, hash: 'h', size, mtime, ...more });
@@ -45,4 +45,43 @@ test('a text changed, made longer or cut down is alike; one that only shares wor
 	expect(alikeTexts('', 'something\n')).toBe(false);
 	// (The same word again and again isn't found again and again.)
 	expect(alikeTexts('yes yes yes yes yes yes', 'yes yes no maybe later then')).toBe(false);
+});
+
+const is = (missing: string, now: string) => likeness(new Words(missing), new Words(now));
+const LETTER = '# The letter\n\nWe meet on Tuesday at the old mill, and nobody but us knows why. Bring the red folder and the keys.\n\nAnna pays the first half in May. The rest follows once the roof is done, whatever the bank says by then.\n';
+const OWN = 'Bread, cheese, two lamps for the hall, and a card for Ines, whose birthday is on the ninth. ';
+
+test('a text is the missing one with an edit when at least half of the longer one is the same', () => {
+	expect(is(LETTER, LETTER.replace('Tuesday', 'Friday'))).toBeGreaterThan(0.9);
+	expect(is(LETTER, LETTER.slice(0, 160))).toBeGreaterThanOrEqual(0.5);
+	expect(is(LETTER, OWN.repeat(3))).toBeNull();
+	// The other way round too: grown to more than twice its length, it's in doubt, not the same.
+	expect(is(LETTER, LETTER + OWN.repeat(4))).toBe('part');
+});
+
+test('a real part of a missing text is told from what any two files of a kind have in common', () => {
+	const sentence = 'Bring the red folder and the keys. Anna pays the first half in May.';
+	expect(is(LETTER, `${OWN.repeat(3)}${sentence} ${OWN}`)).toBe('part');
+	expect(is(`${LETTER}${OWN.repeat(30)}`, `# Mine\n\nNothing else is in here. Anna pays the first half in May. The rest follows once the roof is done, whatever the bank says by then.\n`)).toBe('part');
+	const head = "import { afterEach, expect, test } from 'bun:test';\nimport { join } from 'node:path';\n";
+	expect(is(`${head}${LETTER.repeat(2)}`, `${head}${OWN.repeat(2)}`)).toBeNull();
+	// Properties say little about what a note is, unless it has nothing else.
+	expect(is('---\nPrivate: true\ntags: [a, b, c]\n---\nthe zebra list of the year\n', `---\nPrivate: true\ntags: [a, b, c]\n---\n${OWN.repeat(2)}`)).toBeNull();
+	expect(is('---\npassword: horse battery\n---\n', `password: horse battery, and ${OWN}`)).toBe('part');
+});
+
+test('what the file it is an edit of had already is no part taken from another', () => {
+	const shared = 'export function count(rows: Row[], kind: string): number { return rows.filter((row) => row.kind === kind).length }\n';
+	const [other, was] = [`${shared}${OWN}`, `${shared}${LETTER}`].map((text) => new Words(text));
+	const now = new Words(`${shared}${LETTER}Changed.\n`);
+	expect([holdsPartOf(other, now), holdsPartOf(other, now, was)]).toEqual([true, false]);
+	expect(holdsPartOf(other, new Words(`${shared}${LETTER}${OWN}`), was)).toBe(true);
+});
+
+test('very short texts are in doubt at most, and next to nothing tells nothing', () => {
+	expect(is('the zebra\n', 'the zebra\n')).toBe('part');
+	expect(is('pin 4711\n', `${OWN}pin 4711`)).toBe('part');
+	expect([is('0\n', '0'), is('a b\n', 'a b\n'), is('', '')]).toEqual([null, null, null]);
+	// Written without spaces.
+	expect(is('明日の午後三時に古い橋で会いましょう', '明日の午後四時に古い橋で会いましょう')).toBeGreaterThan(0.5);
 });

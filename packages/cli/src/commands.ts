@@ -147,7 +147,7 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 		}
 		case 'flush': {
 			const wait = numberOf(options, 'wait', 0, 86_400);
-			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], allowMoves: !!options['allow-moves'], waitMs: wait === undefined ? undefined : wait * 1000 });
+			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], allowMoves: !!options['allow-moves'], allowNew: !!options['allow-new'], waitMs: wait === undefined ? undefined : wait * 1000 });
 			return { json, text: flushText(json) };
 		}
 		case 'claim':

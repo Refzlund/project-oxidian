@@ -76,8 +76,99 @@ export function alikeTexts(a: string, b: string): boolean {
 	return shared * 2 >= short.length;
 }
 
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) ?? [];
+
+/** Each word with the one after it. */
+const pairsOf = (words: readonly string[]): string[] => words.slice(1).map((word, i) => `${words[i]} ${word}`);
+
 /** A text's words, each with the one after it; its beginning and its end count as words. */
-function neighbours(text: string): string[] {
-	const words = ['', ...(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []), ''];
-	return words.slice(1).map((word, i) => `${words[i]} ${word}`);
+const neighbours = (text: string): string[] => pairsOf(['', ...wordsOf(text), '']);
+
+/** A text, ready to be compared with others (`likeness`). */
+export class Words {
+	/** Its pairs of neighbouring words, and how often it has each. */
+	readonly whole: ReadonlyMap<string, number>;
+	readonly size: number;
+	/** The same of what it says itself: without properties, unless it holds nothing else. */
+	readonly said: ReadonlyMap<string, number>;
+	readonly saidSize: number;
+	/** How many letters and digits it says. */
+	readonly letters: number;
+	private readonly words: readonly string[];
+	private readonly runsOf = new Map<number, ReadonlySet<string>>();
+
+	constructor(text: string) {
+		const whole = neighbours(text);
+		const body = wordsOf(text.replace(/^---\r?\n[\s\S]*?\n---[ \t]*(\r?\n|$)/, ''));
+		this.words = body.length ? body : wordsOf(text);
+		const said = pairsOf(this.words);
+		[this.whole, this.size, this.said, this.saidSize] = [counted(whole), whole.length, counted(said), said.length];
+		this.letters = this.words.reduce((n, word) => n + word.length, 0);
+	}
+
+	/** How many words in a row are compared: `RUN`, or all of a shorter text; null: too little to tell anything by. */
+	get run(): number | null {
+		const n = Math.min(RUN, this.words.length);
+		return n && this.letters >= 4 ? n : null;
+	}
+
+	/** Every run of `n` words in it. */
+	runs(n: number): ReadonlySet<string> {
+		let runs = this.runsOf.get(n);
+		if (!runs) this.runsOf.set(n, (runs = new Set(this.words.slice(0, Math.max(0, this.words.length - n + 1)).map((_, i) => this.words.slice(i, i + n).join(' ')))));
+		return runs;
+	}
+}
+
+/** So many of a text's words in a row seldom stand in another by chance. */
+const RUN = 8;
+/** The words in a row that are a real part of any text, however long it is. */
+const STRETCH = 20;
+/** The fewest words of a text that says which file it is. */
+const TELLING = 4;
+
+function counted(pairs: readonly string[]): ReadonlyMap<string, number> {
+	const out = new Map<string, number>();
+	for (const pair of pairs) out.set(pair, (out.get(pair) ?? 0) + 1);
+	return out;
+}
+
+function shared(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): number {
+	const [few, many] = a.size <= b.size ? [a, b] : [b, a];
+	let n = 0;
+	for (const [pair, times] of few) n += Math.min(times, many.get(pair) ?? 0);
+	return n;
+}
+
+/**
+ * @description What a new file's text has to do with one that went missing.
+ * @returns how much they have in common, from 0.5 to 1, when at least half of the longer one is: the same text with an edit, as Git
+ *   judges a rename; `part`: not that, or both are very short, but it may hold some of the missing one (a run of its words, or a good share of all of
+ *   them); null: neither
+ */
+export function likeness(missing: Words, now: Words): number | 'part' | null {
+	const same = shared(missing.whole, now.whole) / Math.max(missing.size, now.size);
+	// (Two texts of a word or two are the same by chance.)
+	if (same >= 0.5 && missing.letters >= 4) return Math.min(missing.size, now.size) > TELLING ? same : 'part';
+
+	return holdsPartOf(missing, now) ? 'part' : null;
+}
+
+/**
+ * @description Whether a text holds a real part of a missing one: a good share of its words, or a stretch of them in a row that is
+ *   longer than what two files of a kind have in common anyway (a heading, a few imports).
+ * @param known - a text it's an edit of: what that one had already doesn't count
+ */
+export function holdsPartOf(missing: Words, now: Words, known?: Words): boolean {
+	const n = missing.run;
+	if (n === null) return false;
+
+	let pairs = 0;
+	for (const [pair, times] of missing.said) if (!known?.said.has(pair)) pairs += Math.min(times, now.said.get(pair) ?? 0);
+	if (pairs && (pairs * 2 >= missing.saidSize || (pairs * 4 >= missing.saidSize && now.saidSize <= missing.saidSize * 4))) return true;
+
+	const [runs, there] = [missing.runs(n), now.runs(n)];
+	let found = 0;
+	for (const run of runs) if (there.has(run) && !known?.runs(n).has(run)) found++;
+	return found > 0 && (found * 8 >= runs.size || found >= STRETCH - n);
 }
