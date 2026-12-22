@@ -123,6 +123,30 @@ describe('a clash, and saved again while the conflict copy is made', () => {
 	});
 });
 
+test('another change of his that comes into the note as her save is about to be merged is not taken out again', async () => {
+	await sharing(NOTE, note('100'));
+	const id = basia.engine.fileIdOf(NOTE)!;
+	// Her save lands as his first change is written, so sync looks again, and is about to merge.
+	saving(note('100', '7', 'a cat'));
+	const get = basia.store.get.bind(basia.store);
+	let came = false;
+	basia.store.get = async <T>(key: string) => {
+		const held = await get<T>(key);
+		if (!came && key === `text:${id}` && basia.fs.text(NOTE) === note('100', '7', 'a cat')) {
+			came = true;
+			// As a send under way brings back what others changed meanwhile: at any moment, not only between two files.
+			arthur.fs.put(NOTE, note('40', '25'));
+			await arthur.engine.syncNow();
+			await (basia.engine as unknown as { notes: { sync(id: string): Promise<unknown> } }).notes.sync(id);
+		}
+		return held;
+	};
+	arthur.fs.put(NOTE, note('40'));
+	await world.settle();
+	expect(came).toBe(true);
+	for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('40', '25', 'a cat')]);
+});
+
 test('a clash, and the note deleted while the conflict copy is made: his is the note, hers is kept, and she is told', async () => {
 	await sharing(NOTE, note('100'));
 	asSyncWrites(basia, (p) => p === NOTE, (n) => (n === 0 ? basia.fs.put(NOTE, note('25')) : n === 1 ? void basia.fs.remove(NOTE, true) : undefined));

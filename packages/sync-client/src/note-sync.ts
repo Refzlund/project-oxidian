@@ -54,8 +54,8 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	// reset) would read as an empty document, and the disk's edit merged into it would send the whole text again:
 	// the server's state comes first. Offline, that throws, and the edit waits for the next look.
 	if (!(await ctx.notes.hasState(rec.fileId))) await ctx.notes.sync(rec.fileId);
-	const texts = await ctx.notes.texts(rec.fileId);
 	const last = (await agreed(ctx, rec.fileId)) ?? '';
+	const texts = await ctx.notes.texts(rec.fileId);
 	const current = joinTexts(texts);
 	if (current === last) {
 		setSegmentsText(texts, text, 'disk');
@@ -69,6 +69,8 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 /**
  * Merges what the file held (`disk`) into the note's document, and writes the result to the file; a clash keeps the
  * file's text as a conflict copy.
+ * → KEY: `current` is the document's text now, taken with nothing awaited since. Others' changes come into a document at
+ *   any moment (a send under way brings them back), and a merge with an older text would take them out again, for everyone.
  * @returns false when the file was saved again since `disk` was read: the document has `disk`, and the file still has
  *   to be read again and written (`writeNote`)
  */
@@ -295,8 +297,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return null;
 	const version = file?.version ?? rec?.version ?? 1;
-	const texts = await ctx.notes.texts(fileId);
-	const current = joinTexts(texts);
+	const current = joinTexts(await ctx.notes.texts(fileId));
 	const stat = await ctx.fs.stat(path);
 	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back.
 	if (!stat && leaving) return null;
@@ -331,7 +332,9 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		return null;
 	}
 	// Tried again, it merges against what this try took into the document, no longer against `base`.
-	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, base ?? (await agreed(ctx, fileId)) ?? '', disk, current)) ? null : { ...how, base: undefined };
+	const last = base ?? (await agreed(ctx, fileId)) ?? '';
+	const now = await ctx.notes.texts(fileId);
+	return (await mergeIntoDoc(ctx, path, { ...rec, version }, now, last, disk, joinTexts(now))) ? null : { ...how, base: undefined };
 }
 
 /** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */
