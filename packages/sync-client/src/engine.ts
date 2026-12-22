@@ -1991,7 +1991,7 @@ export class SyncEngine {
 	 *   - a note whose live state is gone (dropped just before) and whose text is a beginning of its own frontmatter.
 	 *
 	 *   And those it was opening. The record says stand-in, and the disk holds nothing, with the whole file still beside it
-	 *   unfinished; or, of a note whose live state came down, the whole text or a beginning of it.
+	 *   unfinished; or the whole file; or, of a note whose live state came down, the whole text or a beginning of it.
 	 *
 	 *   A file that can't be looked at is reported, left alone (`unlooked`), and looked at again at each pass and each start:
 	 *   sync starts without it.
@@ -2007,7 +2007,11 @@ export class SyncEngine {
 		const used = await this.usedTimes();
 		const opened = async (rec: TreeRecord): Promise<Swap | null> => {
 			const stat = await fs.stat(rec.path);
-			if (rec.kind !== 'note') return !stat && (await fs.stat(rec.path + PART)) ? { to: rec.placeholder!, text: '' } : null;
+			if (rec.kind !== 'note') {
+				// (As long as the whole file: `settleSwap` sees whether it is that.)
+				const there = stat ? stat.size === rec.placeholder!.size && !unchanged(rec, stat) : await fs.stat(rec.path + PART);
+				return there ? { to: rec.placeholder!, text: '' } : null;
+			}
 			if (!stat || unchanged(rec, stat) || !(await this.notes.hasState(rec.fileId))) return null;
 			const text = await this.notes.text(rec.fileId);
 			return text.startsWith(await disk(rec.path)) ? { to: { version: rec.placeholder!.version, hash: await textHash(text), size: 0 }, text } : null;

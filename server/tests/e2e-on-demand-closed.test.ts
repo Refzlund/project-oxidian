@@ -40,6 +40,18 @@ function closed(state: DeviceState, path: string, content: string | Uint8Array |
 const free = (run: Run) => run.engine.evictIdle(0);
 const his = (path: string) => shown(on.arthur.fs.files.get(path)?.bytes);
 const copiesOf = (files: Map<string, unknown>) => [...files.keys()].filter((p) => p.includes('(conflict'));
+/** A vault that refuses `step`, `times` times. */
+const refusing =
+	(step: string, times: number): MakeVault =>
+	(disk, power, engine) => {
+		const take = power.step.bind(power);
+		power.step = async (what) => {
+			if (what === step && times-- > 0) throw new Error('EBUSY');
+			return take(what);
+		};
+		return steppedVault(disk, power, engine);
+	};
+
 /** A copy of a state, for a test to change. */
 const copy = (state: DeviceState): DeviceState => ({ files: new Map(state.files), data: structuredClone(state.data) });
 
@@ -112,18 +124,6 @@ describe('Obsidian ended while a file was being freed, and then', () => {
 });
 
 describe('the disk refuses part-way through freeing a file', () => {
-	/** A vault that refuses `step`, `times` times, once `path` has got that far. */
-	const refusing =
-		(step: string, times: number): MakeVault =>
-		(disk, power, engine) => {
-			const take = power.step.bind(power);
-			power.step = async (what) => {
-				if (what === step && times-- > 0) throw new Error('EBUSY');
-				return take(what);
-			};
-			return steppedVault(disk, power, engine);
-		};
-
 	for (const [what, step] of [['a picture, once it is gone', `rename ${PIC}`], ['a note, once it is empty', `fill ${BOOK}`]] as const)
 		for (const times of [1, 4])
 			test(`${what}, ${times === 1 ? 'once' : 'for a while'}: it is whole for everyone, and frees in the end`, async () => {
@@ -522,11 +522,23 @@ describe('Obsidian ended while a file was freed on a disk that moves the old one
 			expect(wrongIn(on, basia)).toEqual([]);
 			await end(basia);
 		});
+
+	// (Cleared first, the older one would be put back in the empty place, and be taken for what she put there.)
+	for (const [when, times] of [['at the start', 0], ['at the first pass, refused by the disk at the start', 1]] as const)
+		test(`beside it lies one of some other content, older still, and the picture is put right ${when}: nobody gets the older one`, async () => {
+			const left = await leftAside(null, true, true);
+			left.files.set(PIC + OLD, { bytes: randomBytes(3000, 5), mtime: Date.now() - 60_000 });
+			const basia = await again(left, refusing(`write ${PIC}${UNFINISHED}`, times));
+			expect(wrongIn(on, basia)).toEqual([]);
+			expect(basia.engine.placeholderOf(PIC)).not.toBeNull();
+			expect(basia.events.map((e) => e.type)).toEqual(times ? ['error'] : []);
+			await end(basia);
+		});
 });
 
 describe('left by an older Oxidian, whose Obsidian ended while it opened a stand-in', () => {
-	/** Basia's device as 0.8.0 left it: the stand-in out of its place, or the note's text part-way in. */
-	async function leftBefore(path: string, disk: string | null): Promise<DeviceState> {
+	/** Basia's device as 0.8.0 left it: the stand-in out of its place, or the whole file or part of the note in it. */
+	async function leftBefore(path: string, disk: string | Uint8Array | null): Promise<DeviceState> {
 		// A note's live state comes down first.
 		const state = disk === null ? copy(on.freed) : await closedAt(copy(on.freed), on.pairing, open(path), { what: `store tree:${path}` });
 		const rec = state.data.get(`tree:${path}`) as { swap?: unknown };
@@ -538,6 +550,8 @@ describe('left by an older Oxidian, whose Obsidian ended while it opened a stand
 
 	for (const [what, path, disk] of [
 		['a picture gone', PIC, null],
+		['a picture whole', PIC, LIBRARY[PIC]],
+		['a canvas whole', BOARD, LIBRARY[BOARD]],
 		['a note emptied', BOOK, ''],
 		['a note with its whole text', BOOK, LIBRARY[BOOK]]
 	] as const)
@@ -548,4 +562,29 @@ describe('left by an older Oxidian, whose Obsidian ended while it opened a stand
 			expect(wrongIn(on, basia)).toEqual([]);
 			await end(basia);
 		});
+
+	for (const [what, path, theirs] of [
+		['a picture', PIC, randomBytes(3000, 8)],
+		['a canvas', BOARD, `${LIBRARY[BOARD]}\n`]
+	] as const) {
+		test(`${what} whole, and he has changed it since: his version is everyone's, with no copy`, async () => {
+			const left = await leftBefore(path, LIBRARY[path]);
+			on.arthur.fs.put(path, theirs);
+			await on.arthur.engine.syncNow();
+			const basia = await again(left);
+			expect(wrongIn(on, basia, { ...LIBRARY, [path]: theirs })).toEqual([]);
+			expect(basia.events).toEqual([]);
+			await end(basia);
+		});
+
+		// Guard.
+		test(`${what} she has changed since, as long as it was: hers is the new version, for everyone`, async () => {
+			const mine = Uint8Array.from(Buffer.from(LIBRARY[path] as string));
+			mine[mine.length - 2] ^= 1;
+			const basia = await again(await leftBefore(path, mine));
+			expect(wrongIn(on, basia, { ...LIBRARY, [path]: mine })).toEqual([]);
+			expect(basia.engine.placeholderOf(path)).toBeNull();
+			await end(basia);
+		});
+	}
 });
