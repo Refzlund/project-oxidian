@@ -10,6 +10,7 @@
 */
 
 import { ERROR_MESSAGES, LIMITS, SyncError, type Agent, type AgentChange, type AgentFolder, type AgentLogEntry, type AgentMachine, type Claim, type Lane, type LaneFile, type LaneMergeResult, type Level } from '@oxidian/protocol'
+import { within } from '@oxidian/sync-client'
 import { formatAgo } from '../status-text'
 
 const DAY_MS = 86_400_000
@@ -112,17 +113,34 @@ export const levelWords = (level: Level) => LEVEL_WORDS[level]
 /** What an agent has, one line per folder ("Projects/Site: read only"). */
 export const folderLines = (folders: readonly AgentFolder[]) => folders.map((f) => ({ path: f.path, text: `${f.path === '' ? 'The whole vault' : f.path}: ${LEVEL_WORDS[f.level].toLowerCase()}` }))
 
-/** What the chosen folders amount to, under the folder list; a warning for the whole vault. */
+/**
+ * @description What the chosen folders amount to, under the folder list. A folder with something else chosen inside it is
+ *   "the rest of" it, and what's kept out is always said: the person decides by this whether it really is.
+ */
 export function foldersSummary(folders: readonly AgentFolder[]): string {
-	const edit = folders.filter((f) => f.level === 'edit').map((f) => folderName(f.path))
-	const read = folders.filter((f) => f.level === 'read').map((f) => folderName(f.path))
+	const at = (level: Level) => folders.filter((f) => f.level === level)
+	/** The folder, or the rest of it when one inside it has more. */
+	const named = (f: AgentFolder, more: readonly Level[]) => {
+		const inside = folders.some((o) => o !== f && more.includes(o.level) && within(o.path, f.path))
+		return inside ? `the rest of ${f.path === '' ? 'the vault' : f.path}` : folderName(f.path)
+	}
+	const edit = at('edit').map((f) => folderName(f.path))
+	const read = at('read').map((f) => named(f, ['edit']))
+	const hidden = at('hidden').map((f) => named(f, ['edit', 'read']))
 	if (!edit.length && !read.length) return 'It sees nothing yet.'
 	const parts: string[] = []
 	if (edit.length) parts.push(`It can read and edit ${listed(edit)}.`)
-	if (read.length) parts.push(`It can read ${listed(read)}.`)
+	if (read.length) parts.push(`It can ${edit.length ? 'only read' : 'read'} ${listed(read)}.`)
+	if (hidden.length) parts.push(`Except ${listed(hidden, 10)}, which it can't see.`)
 	if (!edit.length) parts.push("It can't write anywhere, so nothing it makes is kept. Give it a folder of its own to edit.")
 	return parts.join(' ')
 }
+
+/** A warning when the whole vault is chosen, or null. */
+export const wholeVaultWarning = (folders: readonly AgentFolder[]): string | null =>
+	folders.some((f) => f.path === '' && f.level !== 'hidden')
+		? 'The whole vault is everything in it, also what you add later. Something an agent reads can trick it, so give it only the folders it needs.'
+		: null
 
 /** The computer's name in the list, and the line under it. */
 export function machineLine(machine: AgentMachine, now: number): { name: string; desc: string } {
@@ -237,7 +255,7 @@ export function exactConfirm(folder: string, notes: number): string {
 	const now = notes
 		? ` ${notes === 1 ? 'The note' : `The ${count(notes, 'note')}`} already in it ${notes === 1 ? 'goes' : 'go'} on working as before; new ones don't.`
 		: ''
-	return `Every new file in ${folder} is then kept exactly as one device wrote it: never merged with someone else's changes, and not edited together live, notes included. If two people change one at the same time, both versions are kept.${now} This is for everyone in the vault, and every device needs this version of Oxidian or later.`
+	return `Every new file in ${folder} is then kept exactly as one device wrote it: never merged with someone else's changes, and not edited together live, notes included. If two people change one at the same time, both versions are kept.${now} This is for everyone in the vault, so update Oxidian on every device first: on an older one, a new note made there stays on that device, without a message.`
 }
 export const exactOffConfirm = (folder: string) => `New notes in ${folder} can be edited together again, on every device. Notes already kept exactly stay that way.`
 

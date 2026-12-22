@@ -23,7 +23,8 @@ import {
 	othersLine,
 	runsOut,
 	splitChanges,
-	UPDATE_SERVER
+	UPDATE_SERVER,
+	wholeVaultWarning
 } from './wording'
 
 const NOW = Date.UTC(2026, 11, 22, 12)
@@ -84,8 +85,21 @@ describe("an agent's line", () => {
 
 test('what the chosen folders amount to, warning when it can write nowhere', () => {
 	expect(foldersSummary([])).toBe('It sees nothing yet.')
-	expect(foldersSummary([{ path: 'Site', level: 'read' }, { path: 'Site/A', level: 'edit' }])).toBe('It can read and edit Site/A. It can read Site.')
+	expect(foldersSummary([{ path: 'Site', level: 'read' }, { path: 'Site/A', level: 'edit' }])).toBe('It can read and edit Site/A. It can only read the rest of Site.')
 	expect(foldersSummary([{ path: '', level: 'read' }])).toContain("can't write anywhere")
+	expect(foldersSummary([{ path: 'Site', level: 'edit' }, { path: 'Site/Old', level: 'read' }])).toBe('It can read and edit Site. It can only read Site/Old.')
+})
+
+test('what is kept out is said, and what is still open inside it (mutant: leaving hidden folders out)', () => {
+	expect(foldersSummary([{ path: '', level: 'edit' }, { path: 'Diary', level: 'hidden' }])).toBe("It can read and edit the whole vault. Except Diary, which it can't see.")
+	const nested = [{ path: '', level: 'read' }, { path: 'Diary', level: 'hidden' }, { path: 'Diary/Agent', level: 'edit' }, { path: 'Health', level: 'hidden' }] as const
+	expect(foldersSummary(nested)).toBe("It can read and edit Diary/Agent. It can only read the rest of the vault. Except the rest of Diary and Health, which it can't see.")
+})
+
+test('the whole vault is warned about, a folder is not', () => {
+	expect(wholeVaultWarning([{ path: '', level: 'read' }])).toContain('also what you add later')
+	expect(wholeVaultWarning([{ path: '', level: 'edit' }, { path: 'Diary', level: 'hidden' }])).not.toBeNull()
+	expect(wholeVaultWarning([{ path: '', level: 'hidden' }, { path: 'Site', level: 'edit' }])).toBeNull()
 })
 
 test('its computers, and requests that came without one', () => {
@@ -143,6 +157,7 @@ test('a list of names is cut short', () => {
 
 test('folders: how many notes go on working as before, and who has one', () => {
 	expect(exactConfirm('Logs', 0)).not.toContain('already in it')
+	expect(exactConfirm('Logs', 0)).toContain('on an older one, a new note made there stays on that device, without a message')
 	expect(exactConfirm('Logs', 1)).toContain('The note already in it goes on')
 	expect(exactConfirm('Logs', 12)).toContain('The 12 notes already in it go on')
 	expect(claimTitle({ name: 'Claude' } as Claim)).toBe('Free this folder (Claude has it)')
