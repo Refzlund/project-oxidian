@@ -177,6 +177,33 @@ describe('edits over HTTP, with no socket', () => {
 	});
 });
 
+describe('the count `confirm` tells the server itself', () => {
+	test('taken, with the answer lost: the next welcome says so, and the note isn\'t asked about again', async () => {
+		const { notes, api, runTimers } = overHttp();
+		const doc = await notes.doc('n1');
+		textOf(doc).insert(0, 'one');
+		expect(await notes.confirm()).toEqual({ left: [] });
+		// The next count is due only a while after the last, so `confirm` tells this one itself.
+		textOf(doc).insert(3, ' two');
+		const told: number[] = [];
+		api.mark = async (n: number) => {
+			told.push(n);
+			throw new SyncError('network', 0);
+		};
+		expect(await notes.confirm()).toEqual({ left: ['n1'], error: 'network' });
+		expect(told).toEqual([2]);
+
+		const asked: string[] = [];
+		const state = api.noteState;
+		api.noteState = (key: string, sv: string) => (asked.push(key), state(key, sv));
+		notes.welcomed(2);
+		expect(notes.unsentNotes()).toEqual([]);
+		runTimers();
+		await notes.idle();
+		expect(asked).toEqual([]);
+	});
+});
+
 describe('a store that refuses a write', () => {
 	/** Has the store refuse what `refuses` says; returns the keys it refused so far, and what the note documents told of it. */
 	function refusing(s: ReturnType<typeof overHttp>, refuses: (key: string) => boolean) {

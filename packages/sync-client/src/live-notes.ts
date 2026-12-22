@@ -1373,7 +1373,10 @@ export class NoteDocs {
 		this.parked.clear();
 	}
 
-	/** Whether edits of a note made here certainly haven't reached the server (`unsent` counts unconfirmed ones too). */
+	/**
+	 * Whether edits of a note made here still wait to be sent (`unsent` counts sent ones too that the server hasn't counted). What the
+	 * last session left waits until a welcome, though the server may have it.
+	 */
 	notSent(fileId: string): boolean {
 		return this.dirty.has(fileId) || this.parked.has(fileId) || !!this.outgoing.get(fileId)?.length;
 	}
