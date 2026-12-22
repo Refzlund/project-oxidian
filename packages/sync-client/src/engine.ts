@@ -1926,37 +1926,51 @@ export class SyncEngine {
 	 *
 	 *   And those it was opening. The record says stand-in, and the disk holds nothing, with the whole file still beside it
 	 *   unfinished; or, of a note whose live state came down, the whole text or a beginning of it.
+	 *
+	 *   A file that can't be looked at is reported, and looked at again at the next start: sync starts without it.
 	 */
 	private async markFreed(): Promise<void> {
 		const { fs, store } = this.ports;
-		if (await store.get<boolean>(FREED_CHECKED)) return;
+		// (A list: only those are left to look at.)
+		const checked = await store.get<true | string[]>(FREED_CHECKED);
+		if (checked === true) return;
+		// RECOVER: a note that can't be read now (another program has it) is taken for one: marked, it isn't synced, and once
+		// it can be read `settleSwap` sees what it is.
+		const disk = (path: string) => fs.readText(path).catch(() => '');
 		const used = await this.usedTimes();
 		const opened = async (rec: TreeRecord): Promise<Swap | null> => {
 			const stat = await fs.stat(rec.path);
 			if (rec.kind !== 'note') return !stat && (await fs.stat(rec.path + UNFINISHED)) ? { to: rec.placeholder!, text: '' } : null;
 			if (!stat || unchanged(rec, stat) || !(await this.notes.hasState(rec.fileId))) return null;
 			const text = await this.notes.text(rec.fileId);
-			return text.startsWith(await fs.readText(rec.path)) ? { to: { version: rec.placeholder!.version, hash: await textHash(text), size: 0 }, text } : null;
+			return text.startsWith(await disk(rec.path)) ? { to: { version: rec.placeholder!.version, hash: await textHash(text), size: 0 }, text } : null;
 		};
 		const freed = async (rec: TreeRecord): Promise<string | null> => {
 			const stat = await fs.stat(rec.path);
 			if (rec.kind === 'note') {
 				if (!stat || unchanged(rec, stat) || (await this.notes.hasState(rec.fileId))) return null;
 				const head = frontmatterBlock((await store.get<string>(`text:${rec.fileId}`)) ?? '');
-				return head.startsWith(await fs.readText(rec.path)) ? head : null;
+				return head.startsWith(await disk(rec.path)) ? head : null;
 			}
 			if (!stat) return (await fs.stat(rec.path + UNFINISHED))?.size === 0 ? '' : null;
 			const idle = stat.mtime - (used[rec.fileId] ?? Infinity) >= DAY_MS;
 			const kept = isText(classify(this.ctx, rec.path), rec.path) && rec.size <= BASE_TEXT_MAX && (await store.get<string>(`base:${rec.fileId}`)) !== undefined;
 			return stat.size === 0 && rec.size > 0 && idle && !kept ? '' : null;
 		};
+		const left: string[] = [];
 		for (const rec of this.tree.all()) {
-			if (rec.swap || (!rec.placeholder && modeFor(rec.path, this.modes) !== 'demand')) continue;
-			const head = rec.placeholder ? null : await freed(rec);
-			const swap = rec.placeholder ? await opened(rec) : head === null ? null : await standInOf(rec.kind, head, { version: rec.version, hash: rec.hash, size: rec.size });
-			if (swap) await this.tree.set({ ...rec, swap }, true);
+			if (rec.swap || (checked && !checked.includes(rec.fileId)) || (!rec.placeholder && modeFor(rec.path, this.modes) !== 'demand')) continue;
+			try {
+				const head = rec.placeholder ? null : await freed(rec);
+				const swap = rec.placeholder ? await opened(rec) : head === null ? null : await standInOf(rec.kind, head, { version: rec.version, hash: rec.hash, size: rec.size });
+				if (swap) await this.tree.set({ ...rec, swap }, true);
+			} catch (e) {
+				// REPORT: one file must not keep all of sync from starting.
+				left.push(rec.fileId);
+				this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path: rec.path });
+			}
 		}
-		await store.set(FREED_CHECKED, true);
+		await store.set(FREED_CHECKED, left.length ? left : true);
 	}
 
 	/** The server changed, moved or deleted a file this device holds as a placeholder: the placeholder follows. */

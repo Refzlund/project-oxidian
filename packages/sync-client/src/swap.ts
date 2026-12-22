@@ -64,6 +64,9 @@ export async function putEmpty(ctx: Pick<Ctx, 'fs'>, path: string, over: Stat | 
  */
 export async function replaceNote(ctx: Ctx, rec: TreeRecord, version: number, expected: string | null, text: string): Promise<boolean> {
 	const { path } = rec;
+	// The mark says that the note's document has `text`: the document first. Else what an editor had just typed could be
+	// recorded as agreed at the next start, with no document that has it, and go at the next change from elsewhere.
+	await ctx.notes.saved();
 	const from = expected === null ? rec.hash : await textHash(expected);
 	const swap: Swap = { to: { version, hash: await textHash(text), size: 0 }, text, ...(from === rec.hash ? {} : { from }) };
 	await ctx.tree.set({ ...rec, swap }, true);

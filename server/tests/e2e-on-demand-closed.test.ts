@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { closedAt, HEAD, heldOpen, LIBRARY, onDemand, settle, shown, startFrom, steppedVault, UNFINISHED, versionsOn, wrongIn, type DeviceState, type MakeVault, type OnDemand, type Run } from './closed-midway';
+import type { LocalStore } from '@oxidian/sync-client';
+import { closedAt, HEAD, heldOpen, LIBRARY, onDemand, settle, shown, startFrom, stateOf, steppedVault, UNFINISHED, versionsOn, wrongIn, type DeviceState, type MakeVault, type OnDemand, type Run } from './closed-midway';
 import { randomBytes, until } from './harness';
 
 /**
@@ -216,6 +217,44 @@ describe('left by an older Oxidian, whose Obsidian ended while it freed a file',
 			await end(basia);
 		});
 
+	/** A vault in which another program has the file at `path`: `what` of it fails until `free`. */
+	function held(path: string, what: 'readText' | 'stat') {
+		let free = false;
+		const vault: MakeVault = (disk, power, engine) => {
+			const made = steppedVault(disk, power, engine);
+			const does = made[what].bind(made) as (path: string) => Promise<never>;
+			return Object.assign(made, {
+				[what]: async (p: string) => {
+					if (p === path && !free) throw new Error('EBUSY');
+					return does(p);
+				}
+			});
+		};
+		return { vault, free: () => (free = true) };
+	}
+
+	for (const [what, step] of [['read', 'readText'], ['even looked at', 'stat']] as const)
+		test(`a note cut to its properties that can't be ${what} at that start: sync starts, the rest syncs, and nobody loses it`, async () => {
+			const { vault, free } = held(BOOK, step);
+			const first = await again(leftBefore(BOOK, HEAD), vault);
+			expect(first.engine.connected).toBe(true);
+			expect(first.events.map((e) => e.type)).toContain('error');
+			on.arthur.fs.put('Notes/1.md', 'Changed\n');
+			await settle(on, first);
+			expect(first.fs.text('Notes/1.md')).toBe('Changed\n');
+			expect(his(BOOK)).toBe(LIBRARY[BOOK]);
+
+			// (What couldn't be looked at is, at the next start.)
+			if (step === 'stat') await first.engine.stop();
+			free();
+			const basia = step === 'stat' ? await again({ files: new Map(first.fs.files), data: first.store.data }) : first;
+			await settle(on, basia);
+			expect(wrongIn(on, basia)).toEqual([]);
+			expect(basia.engine.placeholderOf(BOOK)).not.toBeNull();
+			expect(basia.store.data.get('device-freed-checked')).toBe(true);
+			await end(basia);
+		});
+
 	// Guards: what a person did just before the update is theirs, where that can be told.
 	for (const [what, path, disk, change] of [
 		['a picture used that day', PIC, '', (s: DeviceState, id: string) => ((s.data.get('device-used') as Record<string, number>)[id] = Date.now())],
@@ -305,6 +344,33 @@ describe('Obsidian ended while his change was being written into an ordinary not
 				await end(basia);
 			});
 });
+
+for (const step of ['store tree:Notes/1.md', 'empty Notes/1.md', 'fill Notes/1.md'])
+	test(`Obsidian ended (after "${step}") as she closed a tab offline, the note's document still on its way into the store: her last words stay`, async () => {
+		const NOTE = 'Notes/1.md';
+		const run = startFrom(copy(on.whole), on.pairing);
+		await run.ready;
+		const live = (await run.engine.openNote(NOTE))!;
+		await run.engine.idle();
+		run.unplug();
+		const store: LocalStore = run.store;
+		const { set } = store;
+		store.set = async (key, value, sure) => {
+			if (key.startsWith('doc:')) await Bun.sleep(30);
+			return set.call(store, key, value, sure);
+		};
+		run.power.arm({ what: step });
+		live.text.insert(live.text.length, 'Her last words.\n');
+		live.close(() => 'Note 1\n');
+		await until(() => run.power.cut, 5_000);
+		run.end();
+
+		const basia = await again(stateOf(run));
+		on.arthur.fs.put(NOTE, `His line.\n${on.arthur.fs.text(NOTE)}`);
+		await settle(on, basia);
+		for (const { files } of [on.arthur.fs, basia.fs]) expect(shown(files.get(NOTE)?.bytes)).toBe('His line.\nNote 1\nHer last words.\n');
+		await end(basia);
+	});
 
 test('a stand-in another program has open is opened: deleted for nobody once that program lets go', async () => {
 	const { vault, letGo } = heldOpen(PIC);

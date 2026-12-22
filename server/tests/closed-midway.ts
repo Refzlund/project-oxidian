@@ -1,4 +1,4 @@
-import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, sameStat, SyncEngine, type DeviceInfo, type Keys, type SocketLike, type VaultFs } from '@oxidian/sync-client';
+import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, sameStat, SyncEngine, type DeviceInfo, type Keys, type LocalStore, type SocketLike, type VaultFs } from '@oxidian/sync-client';
 import { offline, online, randomBytes, SMALL_CHUNKS, until, World, type TestDevice } from './harness';
 import { canvas } from './saved-meanwhile';
 
@@ -67,20 +67,24 @@ export class Power {
 		return Promise.resolve();
 	}
 
-	/** `store`, each of its writes a step. */
-	store(store: MemoryStore): MemoryStore {
+	/** `kept`, each of its writes a step. */
+	store(kept: MemoryStore): MemoryStore {
+		const store: LocalStore = kept;
 		const { set, delete: remove } = store;
-		store.set = async (key, value) => {
+		store.set = async (key, value, sure) => {
 			// As the caller has it now: a caller may go on changing it.
 			const copy = structuredClone(value);
+			// A mark (`TreeRecord.swap`) is there to outlive the app, and the power: it must be on the disk before the file is
+			// touched. (Every way to write one fails here if it doesn't ask for that.)
+			if (key.startsWith('tree:') && (copy as { swap?: unknown }).swap && !sure) throw new Error(`A mark not written through to the disk: ${key}`);
 			await this.step(`store ${key}`);
-			await set.call(store, key, copy);
+			await set.call(store, key, copy, sure);
 		};
 		store.delete = async (key) => {
 			await this.step(`unstore ${key}`);
 			await remove.call(store, key);
 		};
-		return store;
+		return kept;
 	}
 }
 
@@ -98,6 +102,8 @@ export interface Run {
 	offline: boolean;
 	/** Connected, with its first pass done. Never, when the app ended before that. */
 	ready: Promise<void>;
+	/** Takes its connection away: no request and no message reaches the server any more. */
+	unplug(): void;
 	/** Ends it as the phone does: no goodbye, only its socket closed so the server lets go of it. */
 	end(): void;
 }
@@ -233,8 +239,12 @@ export function startFrom(from: DeviceState, pairing: Pairing, vault: MakeVault 
 	});
 	for (const type of ['conflict', 'conflict-cap', 'paused', 'refused', 'error', 'unsaved', 'folder-reset'] as const) engine.on(type, (value) => events.push({ type, value }));
 	run.engine = engine;
+	const inside = engine as unknown as { started: boolean; conn: { stop(): void }; cancelPoll(): void };
+	run.unplug = () => {
+		run.offline = true;
+		inside.conn.stop();
+	};
 	run.end = () => {
-		const inside = engine as unknown as { started: boolean; conn: { stop(): void }; cancelPoll(): void };
 		inside.started = false;
 		inside.cancelPoll();
 		inside.conn.stop();
