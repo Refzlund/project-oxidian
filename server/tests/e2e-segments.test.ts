@@ -305,7 +305,10 @@ test('typing while a refused edit is being dealt with ends up in the unsaved cop
 	};
 	const end = joinTexts(a.segments()).length;
 	applyChange(a.segments(), end, end, 'z'.repeat(LIMITS.segmentHardCap), 'editor');
-	await until(() => (laptop.fs.text('.oxidian/unsaved/Big.md') ?? '').includes('TYPED-DURING'), 5000);
+	// Beside the copy an earlier refusal left (`Big.md`), never over it.
+	const kept = () => [...laptop.fs.files.keys()].filter((p) => p.startsWith('.oxidian/unsaved/Big')).map((p) => laptop.fs.text(p)!);
+	await until(() => kept().some((text) => text.includes('TYPED-DURING')), 5000);
+	expect(kept().some((text) => text.includes('SMALL'))).toBe(true);
 	notes.api.noteState = original;
 	expect(joinTexts(a.segments())).toBe(core().segments.text(id));
 	a.close();

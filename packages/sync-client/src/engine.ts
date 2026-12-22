@@ -1018,9 +1018,10 @@ export class SyncEngine {
 	/**
 	 * Whether this device leaves a path alone: ignored (`Ports.ignored`), or in a Git repository, which its own remote keeps.
 	 * Such a file is on the disk or not as whoever works there likes, and says nothing about the one in the vault.
+	 * → GOTCHA: a vault that is a repository itself (`.git` at its root, the repository '') syncs all the same.
 	 */
 	private leftAlone(path: string): boolean {
-		return !!this.ports.ignored?.(path) || this.ctx.gitRepos.some((repo) => within(path, repo));
+		return !!this.ports.ignored?.(path) || this.ctx.gitRepos.some((repo) => repo !== '' && within(path, repo));
 	}
 
 	/** The records the disk is compared with: of files neither left alone nor missing since they were (`forgetLeftAlone`). */

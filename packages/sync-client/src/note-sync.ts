@@ -54,8 +54,8 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		// → KEY: a record with a time no file has says the document may be ahead (`keepHeld`, `agree`): with the edit that was in
 		//   the way taken back, the file is only as last agreed on, not as the note is now.
 		if (rec.mtime !== -1 || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
-		if (!(await ctx.notes.hasState(rec.fileId))) await ctx.notes.sync(rec.fileId);
-		return writeNote(ctx, rec.fileId);
+		if ((await ctx.notes.hasState(rec.fileId)) || (await fetched(ctx, rec.fileId))) await writeNote(ctx, rec.fileId);
+		return;
 	}
 	// An edit put into the document goes up by itself: held, it stays on the disk alone.
 	if (!(await ctx.leaving.mayGo(path, stat, hash))) return;
@@ -74,6 +74,17 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	}
 	// The document moved on too (the server's changes not yet written): merge both into it.
 	if (!(await mergeIntoDoc(ctx, path, rec, texts, last, text, current))) await writeNote(ctx, rec.fileId);
+}
+
+/** Brings a note's document down. False when it's gone, or not for this person any more: the log says so, and what then becomes of it. */
+async function fetched(ctx: Ctx, fileId: string): Promise<boolean> {
+	try {
+		await ctx.notes.sync(fileId);
+		return true;
+	} catch (e) {
+		if (e instanceof SyncError && e.code === 'not-found') return false;
+		throw e;
+	}
 }
 
 /**
