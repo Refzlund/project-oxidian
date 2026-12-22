@@ -8,7 +8,7 @@ import { formatCell, parseCell, parseRange } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
-import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
+import { findSheetBlocks, readSheetNote, serializeSheet, sheetBlock } from './format'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import type { CellValue, Spreadsheet } from './model'
 import type { Selection } from './selection'
@@ -5236,6 +5236,26 @@ describe('two people in one spreadsheet, live', () => {
 			expect(await toldBy(() => does('a', (session) => session.undo()))).toEqual([inserted])
 			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 			for (const side of [both.a, both.b]) expect([grid(side).A1, grid(side).A2, side.view.liveAgreeing]).toEqual([undefined, 'name6', false])
+		})
+
+		test('she deletes the last row and undoes that while they are apart: it comes as one change, and his undo of a frozen row, that left a range and its sum a row short, is not made, told (review, R1)', async () => {
+			const { setFrozen } = await import('./edit')
+			const { deleteLines } = await import('./structure')
+			const table = spreadsheetWith({ ...Object.fromEntries([1, 2, 3, 4, 5].flatMap((n) => [[`A${n + 1}`, `r${n}`], [`B${n + 1}`, String(n)]])), D1: '=SUM(Area)' })
+			const start = { ...table, sheets: [{ ...table.sheets[0], rows: { '3': 60 }, filter: { range: 'A1:B6', columns: { '1': { hidden: ['none'] } } } }], names: [{ name: 'Area', range: "'Sheet 1'!B2:B6" }] }
+			const people = await realSessions(() => pair(`---\noxidian-sheet: true\n---\n${sheetBlock(start)}\n`, 3, {}, [10, 20]))
+			const { a, b } = people
+			real(a).apply((s) => setFrozen(s, 's1', { rows: 1 }))
+			await atRest(people)
+			const stood = serializeSheet(real(a).spreadsheet)
+			people.offline()
+			real(b).apply((s) => deleteLines(s, 's1', 'row', 5, 1))
+			real(b).undo()
+			people.online()
+			await atRest(people)
+			expect(serializeSheet(real(a).spreadsheet)).toBe(stood)
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual(["Oxidian: your undo wasn't made: rows were deleted elsewhere since that change, so its changes could end up in the wrong rows."])
+			for (const side of [a, b]) expect([serializeSheet(real(side).spreadsheet), real(side).workbook.value('s1', 0, 3)]).toEqual([stood, 15])
 		})
 
 		test('at the same moment both widen a column: the text has two lines for the tab, nothing unreadable; nobody is told as it arrives, and what each did before is not undone, told; what they do after is', async () => {

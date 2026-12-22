@@ -20,8 +20,9 @@
 	→ KEY: refused unless nothing moved, proved line by line (`movedPast`). Bound live, the changes of rows and columns
 	  are known; at rest, or where one came without being named, they are judged from what the lines hold
 	  (`judgeArrival`). So is every arrival: named changes never prove nothing else moved.
-	→ KEY: past a change of rows or columns, a step of cells puts back the cells it changed and nothing else
-	  (`onlyItsCells`).
+	→ KEY: past a change of rows or columns, a step puts back what it changed and nothing else: its cells (`onlyItsCells`),
+	  and of what there is besides cells only the parts it changed itself (`besidesCells`). Where lines place such a part
+	  (`placed`) and any were changed elsewhere since, it isn't gone to, even where they were put back.
 	→ KEY: every sentence is true on the device that shows it. It names what changed elsewhere, never who changed it nor
 	  "at the same moment", which this device can't tell; and where a row's content was, never where it is: what a change
 	  did elsewhere may have been taken back since.
@@ -138,8 +139,14 @@ export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: L
  * of a tab the step writes on, else one of lines that the formulas it brings back read on another. None where every
  * line up to the last the spreadsheet had anything on, or read, is where it was: nothing was changed but beyond it, or
  * each change was taken back exactly. A change on a tab the step neither writes on nor reads keeps it from nothing.
+ * But one that changed something besides cells that lines place is kept by any change of those, taken back or not
+ * (`placedByLines`; ruling, 2026-12-22).
  * → GOTCHA: "taken back" is every line in its place, never as many lines as before: a block moved down and up again by
  *   other bounds leaves two rows swapped.
+ * → GOTCHA: what lines place is not back once they are: a named range or a filter that lost its last row to a deletion
+ *   doesn't grow again as the row is put in. Taken through her deletion and her undo of it, which had come as one
+ *   arrival, his undo of a frozen row left a range a row short and its sum wrong, on both devices, unsaid (review of
+ *   67e177f1, 🔴1). Only her own undo knows how to give that back.
  * @param step - the step
  * @param moves - the changes since it, oldest first
  * @param frame - where the lines stand now: the changes are read as they are in it
@@ -149,12 +156,8 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 	const tabs = [...new Set(moves.map((move) => move.sheet))]
 	const { own, settings } = step
 	const written = step.typed ? 'values' : 'changes'
-	// (A change named, as it reads here, where that is known: and, where the step's own change of lines takes back
-	// something placed by lines besides cells, as it reads on the other side of it too.)
-	const known = ({ by }: MoveElsewhere) => {
-		const op = by instanceof Map ? by.get(frame) : undefined
-		return op && own && settings.size && !carriedThrough(op, own) ? undefined : op
-	}
+	// (A change named, as it reads here, where that is known.)
+	const known = ({ by }: MoveElsewhere) => (by instanceof Map ? by.get(frame) : undefined)
 	const moving = (sheet: string, writes: boolean): LineOp | JudgedMove | null => {
 		const last = { row: -1, col: -1 }
 		for (const axis of ['row', 'col'] as const) last[axis] = lastReached(writes ? step.held : step.back, step.sheets, sheet, axis, writes)
@@ -177,9 +180,8 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 		const by = moving(sheet, false)
 		if (by) return { by, harms: 'formula' }
 	}
-	// (Something besides cells that lines place goes through theirs where they are known: `besidesCells`.)
-	const lost = moves.find((move) => !known(move) && placedByLines(settings, move))
-	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : written } : null
+	const lost = moves.find((move) => placedByLines(settings, move))
+	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : 'changes' } : null
 }
 
 /**
@@ -514,21 +516,43 @@ export function cellsBesides(now: Spreadsheet, step: Spreadsheet, tabs: Readonly
 }
 
 /**
- * @description Everything besides cells as a step gives it past changes of lines made elsewhere, none of which changed any
- * of it as shown (past one that did no step is gone to): as it is now, taken through the step's own change of lines; or,
- * where the step's change changed some of it, as the step has it, taken through theirs.
+ * @description Everything besides cells as a step gives it past changes of lines made elsewhere: as it is now, taken
+ * through the step's own change of lines, with only the parts the step's change changed itself as the step has them. None
+ * of those is placed by lines changed since, nor changed elsewhere since (else the step isn't gone to: `movedPast`,
+ * `SheetSession.#settingsAt`), so the step's are right as they are.
  * @param now - the spreadsheet shown
  * @param step - the spreadsheet the step has
  * @param own - the change of lines going to the step makes, if it is one
  * @param settings - what the step's change changed besides cells (`changedSettings`)
- * @param moves - the changes of lines made elsewhere since the step, none keeping it from being gone to (`movedPast`)
- * @param frame - where the lines stand now
  */
-export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | undefined, settings: ReadonlySet<string>, moves: readonly MoveElsewhere[], frame: LineFrame): Spreadsheet {
-	const through = (spreadsheet: Spreadsheet, op: LineOp | null | undefined) => (op && spreadsheet.sheets.some(({ sheet }) => sheet === op.sheet) ? replayOp(spreadsheet, op) : spreadsheet)
-	if (!settings.size) return through({ ...now, cells: [] }, own)
-	const theirs = moves.map(({ by }) => (by instanceof Map ? by.get(frame) : undefined)).map((op) => (op && own ? carriedThrough(op, own) : op))
-	return theirs.reduce<Spreadsheet>(through, { ...step, cells: [] })
+export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | undefined, settings: ReadonlySet<string>): Spreadsheet {
+	const besides = { ...now, cells: [] }
+	const kept = own && now.sheets.some(({ sheet }) => sheet === own.sheet) ? replayOp(besides, own) : besides
+	const given = { ...kept }
+	if (settings.has('charts')) given.charts = step.charts
+	if (settings.has('names')) given.names = step.names
+
+	const tabs = new Map(kept.sheets.map((tab) => [tab.sheet, tab]))
+	const stepTabs = new Map(step.sheets.map((tab) => [tab.sheet, tab]))
+	for (const key of settings) {
+		if (!key.includes('!')) continue
+		const id = tabOfKey(key)
+		const [tab, has] = [tabs.get(id), stepTabs.get(id)]
+		const part = partOfKey(key)
+		// (A tab the step's change added or took away: with the step's own, whole, or not at all.)
+		if (!has) tabs.delete(id)
+		else if (!tab || part === 'added' || part === 'gone') tabs.set(id, has)
+		else tabs.set(id, withPart(tab, has, part === 'mergesMoved' ? 'merges' : part))
+	}
+	// (The step's order of them, any other after: written, they stand by their `order`.)
+	const ids = [...stepTabs.keys(), ...[...tabs.keys()].filter((id) => !stepTabs.has(id))]
+	return { ...given, sheets: ids.flatMap((id) => tabs.get(id) ?? []) }
+}
+
+/** `tab` with its `part` as `from` has it, or without where that has none. */
+function withPart(tab: SheetData, from: SheetData, part: string): SheetData {
+	const { [part]: _was, ...rest } = tab
+	return { ...rest, ...(part in from && { [part]: from[part] }) } as SheetData
 }
 
 /*
@@ -646,13 +670,16 @@ const sameData = (a: unknown, b: unknown) => a === b || canonical(a) === canonic
  */
 export function changedBeyondCells(changed: ReadonlySet<string>, moved: { has(tab: string): boolean } = new Set<string>()): BeyondCells | null {
 	const kindOf = (key: string): BeyondCells => {
-		const part = key.slice(key.lastIndexOf('!') + 1)
+		const part = partOfKey(key)
 		if (part === 'mergesMoved') return moved.has(tabOfKey(key)) ? 'settings' : 'mergesMoved'
 		return partKinds.get(part) ?? 'unread'
 	}
 	const kinds = new Set([...changed].map(kindOf))
 	return (['tabs', 'unread', 'other', 'mergesMoved', 'combined', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
 }
+
+/** The part of a tab, or of the spreadsheet, that `key` of `changedSettings` names. */
+const partOfKey = (key: string) => key.slice(key.lastIndexOf('!') + 1)
 
 /** Whether something of `settings` (`changedSettings`) is placed by the lines `move` moved, or reads cells by them. */
 function placedByLines(settings: ReadonlySet<string>, { sheet, by }: MoveElsewhere): boolean {

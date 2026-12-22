@@ -991,9 +991,9 @@ export class SheetSession {
 		current.opArrivals = opArrivals
 		current.settings = stepped.settings
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
-		// (Rows or columns moved elsewhere since: gone to only where it puts nothing beside another record. Anything besides
-		// cells changed elsewhere since: never. Else said, and it stays for later: `undo-past-moves.ts`. Of both reasons the
-		// rows are told, as they say more.)
+		// (Rows or columns moved elsewhere since: gone to only where it puts nothing beside another record, and changed
+		// nothing besides cells that they place. Anything besides cells changed elsewhere since: never. Else said, and it
+		// stays for later: `undo-past-moves.ts`. Of both reasons the rows are told, as they say more.)
 		const moves = this.#moves.filter(({ at }) => at > stepped.arrivals)
 		const settingsSince = this.#settingsAt > stepped.arrivals
 		const reach = moves.length || settingsSince ? this.#reachOf(stepped, back, op) : null
@@ -1012,7 +1012,7 @@ export class SheetSession {
 			this.host.notify(filledBesideNotice(back, beside, this.spreadsheet.sheets.find(({ sheet }) => sheet === op!.sheet)!.name, stepped.op), { refreshed: true })
 			return false
 		}
-		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings, moves, this.#frame)
+		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings)
 		// (A cell whose input arrived after the step's command was first made never went through it: its references follow
 		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`. But one that
 		// holds again what the command left there, cleared elsewhere and put back, goes back as the command took it.)

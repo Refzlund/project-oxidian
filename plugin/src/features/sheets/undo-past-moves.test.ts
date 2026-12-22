@@ -511,21 +511,28 @@ class Pair {
 		this.#passOn(this.basia, this.arthur, () => (change === 'undo' ? this.basia.session.undo() : this.basia.session.apply(change)))
 	}
 
+	/** Basia makes several, or undoes one, and Arthur takes them in together: one arrival, every change of lines named. */
+	basiaDoesTogether(...changes: (Change | 'undo')[]) {
+		this.#passOn(this.basia, this.arthur, ...changes.map((change) => () => (change === 'undo' ? this.basia.session.undo() : this.basia.session.apply(change))))
+	}
+
 	/** Arthur makes `change`, or goes back or on a step, and Basia takes it in. */
 	arthurDoes(step: Change | 'undo' | 'redo') {
 		this.#passOn(this.arthur, this.basia, () => (typeof step === 'string' ? this.arthur.session[step]() : this.arthur.session.apply(step)))
 	}
 
-	/** `from` does `act`; what it made reaches `to` as a view takes it in (`view.ts` `#takeIn`). */
-	#passOn(from: Device, to: Device, act: () => unknown) {
+	/** `from` does each of `acts`; what they made reaches `to` at once, as a view takes it in (`view.ts` `#takeIn`). */
+	#passOn(from: Device, to: Device, ...acts: (() => unknown)[]) {
 		const base = from.text
-		const before = from.session.spreadsheet
-		act()
-		const op = lineOpBetween(before, from.session.spreadsheet)
-		if (from.text === base && !op) return
+		const ops = acts.flatMap((act) => {
+			const before = from.session.spreadsheet
+			act()
+			return lineOpBetween(before, from.session.spreadsheet) ?? []
+		})
+		if (from.text === base && !ops.length) return
 		const merged = mergeSheets(parseSheet(base), to.session.spreadsheet, parseSheet(from.text)).spreadsheet
 		to.text = serializeSheet(merged)
-		to.session.load(merged, false, { ops: this.live && op ? [op] : [] })
+		to.session.load(merged, false, { ops: this.live ? ops : [] })
 	}
 }
 
@@ -798,10 +805,10 @@ describe.each([
 		expect([pair.arthur.text, pair.basia.text]).toEqual(stood)
 	})
 
-	test('made only past her sort, which moves cells alone: every other change here takes a width, a height, a range or the chart along', () => {
-		// (Counted, so that neither more nor fewer are refused unseen. At rest which rows she sorted isn't known: made are
-		// only his undos of the colour and the width, which no row places.)
-		expect(count).toEqual({ asked: 98, made: live ? 14 : 4 })
+	test('made only past her sort, which moves cells alone, and only his colour and his width, which no row places', () => {
+		// (Counted, so that neither more nor fewer are refused unseen. Every other change of hers here takes a width, a
+		// height, a range or the chart along; every other setting of his is placed by rows, or names a range that is.)
+		expect(count).toEqual({ asked: 98, made: 4 })
 	})
 })
 
@@ -1441,26 +1448,118 @@ describe('a change besides cells made elsewhere', () => {
 		isRefused(after(insertRow(2), [resize]), 'undo', besidesRefused('undo', 'changes'))
 	})
 
-	test('his own row height taken off, a row inserted above elsewhere since: it comes back on the row it was on', () => {
-		const tall = setSizes(spreadsheetWith(records), 's1', 'row', [3], 60)
-		const pair = new Pair(tall, true)
-		pair.arthurDoes((s) => setSizes(s, 's1', 'row', [3], undefined))
-		pair.basiaDoes(insertRow(2))
+	test('his own setting that rows place, or columns, and any of those inserted elsewhere since: his undo is not made, told; one they do not place is', () => {
+		const start = all((s) => setSizes(s, 's1', 'row', [3], 60), (s) => setSizes(s, 's1', 'col', [1], 90), (s) => ({ ...s, names: [{ name: 'Rate', range: "'Sheet 1'!B2:B3" }] }), (s) => mergeCells(s, 's1', [parseRange('E8:F8')!]))(spreadsheetWith(records))
+		const insertCol: Change = (s) => insertLines(s, 's1', 'col', 7, 1)
+		const [byRows, byCols] = [lookRefused('undo', named('inserted'), 'rows'), lookRefused('undo', named('inserted', 'columns'), 'columns')]
+		// (Her line goes in below and beside everything, so nothing besides cells shows it.)
+		const kinds: [string, Change, boolean, boolean][] = [
+			['a height taken off', (s) => setSizes(s, 's1', 'row', [3], undefined), true, false],
+			['a width', (s) => setSizes(s, 's1', 'col', [2], 200), false, true],
+			['a row hidden', (s) => setHidden(s, 's1', 'row', [3], true), true, false],
+			['a column hidden', (s) => setHidden(s, 's1', 'col', [2], true), false, true],
+			['a row frozen', (s) => setFrozen(s, 's1', { rows: 1 }), true, false],
+			['a filter', (s) => updateSheet(s, 's1', (one) => ({ ...one, filter: { range: 'A1:C5', columns: { '0': { hidden: ['a'] } } } })), true, true],
+			['a merge', (s) => mergeCells(s, 's1', [parseRange('E9:F9')!]), true, true],
+			['a named range pointed elsewhere', (s) => ({ ...s, names: [{ name: 'Rate', range: "'Sheet 1'!C2:C3" }] }), true, true],
+			['the colour', (s) => setSheetColor(s, 's1', 'red'), false, false],
+			['the gridlines', (s) => setFramePart(s, 's1', 'gridlines', false), false, false]
+		]
+		for (const [what, own, rows, cols] of kinds) for (const [hers, placed, sentence] of [[insertRow(12), rows, byRows], [insertCol, cols, byCols]] as const) {
+			const pair = new Pair(start, true)
+			const before = pair.arthur.text
+			pair.arthurDoes(own)
+			pair.basiaDoes(hers)
+			const was = pair.arthur.text
+			pair.arthurDoes('undo')
+			expect([what, pair.arthur.notices, pair.arthur.text]).toEqual([what, placed ? [sentence] : [], placed ? was : before])
+			expect(pair.basia.text).toBe(pair.arthur.text)
+		}
+	})
+
+	test('a last row deleted elsewhere and that undone, come together: nothing shows it, and his undo of a frozen row, that would leave a range and a filter a row short, is not made, told (review, R1)', () => {
+		const start = updateSheet({ ...spreadsheetWith({ ...records, D1: '=SUM(Sums)' }), names: [{ name: 'Sums', range: "'Sheet 1'!B2:B5" }] }, 's1', (one) => ({ ...one, filter: { range: 'A1:C5', columns: {} } }))
+		for (const [what, own, refusal] of [
+			['a frozen row', (s: Spreadsheet) => setFrozen(s, 's1', { rows: 1 }), lookRefused('undo', named('deleted'), 'rows')],
+			['the colour', (s: Spreadsheet) => setSheetColor(s, 's1', 'red'), null],
+			// (Not needed, but told: a deletion and an insertion are never taken for one taken back, `firstMoving`.)
+			['a value', typeIn('C3', 'mine'), refused('undo', named('deleted'), 'rows')]
+		] as const) {
+			const pair = new Pair(start, true)
+			const before = pair.arthur.text
+			pair.arthurDoes(own)
+			const was = pair.arthur.text
+			pair.basiaDoesTogether(deleteRow(5), 'undo')
+			expect(pair.arthur.text).toBe(was)
+			pair.arthurDoes('undo')
+			expect([what, pair.arthur.notices, pair.arthur.text]).toEqual([what, refusal ? [refusal] : [], refusal ? was : before])
+			expect([pair.arthur.session.spreadsheet.names[0].range, sizes(pair).filter?.range]).toEqual(["'Sheet 1'!B2:B5", 'A1:C5'])
+		}
+	})
+
+	test.each<[string, string, Change, Change]>([
+		['a row moved down (seed 628)', 'a width', (s) => moveLines(s, 's1', 'row', 1, 1, 3), (s) => setSizes(s, 's1', 'col', [1], 200)],
+		['two rows deleted (seed 603)', 'a width', (s) => deleteLines(s, 's1', 'row', 4, 2), (s) => setSizes(s, 's1', 'col', [1], 200)],
+		['a column of merged cells deleted (seed 192)', 'a height', (s) => deleteLines(s, 's1', 'col', 3, 1), (s) => setSizes(s, 's1', 'row', [2], 60)]
+	])('%s elsewhere and that undone, come together: his undo of %s gives that back alone; the range, the filter and the merged cells stay as they are', (_what, _size, hers, own) => {
+		const table = mergeCells({ ...spreadsheetWith({ ...records, A6: 'e', B6: '0', D1: '=SUM(Sums)' }), names: [{ name: 'Sums', range: "'Sheet 1'!B2:B6" }] }, 's1', [parseRange('D1:E1')!])
+		const start = updateSheet(table, 's1', (one) => ({ ...one, filter: { range: 'A1:C6', columns: { '0': { hidden: ['z'] } } } }))
+		const pair = new Pair(start, true)
+		const before = pair.arthur.text
+		pair.arthurDoes(own)
+		pair.basiaDoesTogether(hers, 'undo')
 		isMade(pair, 'undo')
-		expect(sizes(pair).rows).toEqual({ '4': 60 })
+		expect(pair.arthur.text).toBe(before)
+		expect([pair.arthur.session.spreadsheet.names[0].range, sizes(pair).filter?.range, sizes(pair).merges]).toEqual(["'Sheet 1'!B2:B6", 'A1:C6', ['D1:E1']])
+	})
+
+	test('a row deleted elsewhere and that undone, each come by itself, and what he took off it before: his undo of a filter, a height or a hidden row, that came out a row short or was lost, is not made, told (review, R1)', () => {
+		const chart = { chart: 'c1', sheet: 's1', anchor: { cell: 'E3', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: "'Sheet 1'!A2:B5" } } } as unknown as Spreadsheet['charts'][number]
+		const byRows = lookRefused('undo', named('deleted'), 'rows')
+		const cases: [string, Change, Change, string][] = [
+			['a filter', (s) => updateSheet(s, 's1', (one) => ({ ...one, filter: { range: 'A1:C5', columns: {} } })), (s) => updateSheet(s, 's1', ({ filter: _off, ...one }) => one), byRows],
+			['a height', (s) => setSizes(s, 's1', 'row', [4], 70), (s) => setSizes(s, 's1', 'row', [4], undefined), byRows],
+			['a hidden row', (s) => setHidden(s, 's1', 'row', [4], true), (s) => setHidden(s, 's1', 'row', [4], false), byRows],
+			// (Right without: the chart reads its rows by what they are now. Told all the same, as every such part.)
+			['a chart', (s) => ({ ...s, charts: [chart] }), (s) => ({ ...s, charts: [] }), `your undo wasn't made: ${named('deleted')}, so a chart it brings back could read the wrong rows.`]
+		]
+		for (const together of [false, true]) for (const [what, set, off, refusal] of cases) {
+			const pair = new Pair(set(spreadsheetWith(records)), true)
+			pair.arthurDoes(off)
+			const was = pair.arthur.text
+			if (together) pair.basiaDoesTogether(deleteRow(5), 'undo')
+			else for (const act of [deleteRow(5), 'undo'] as const) pair.basiaDoes(act)
+			expect([what, pair.arthur.text]).toEqual([what, was])
+			isRefused(pair, 'undo', refusal)
+			asEver(pair)
+		}
+	})
+
+	test('a chart he moved and undid, a column deleted elsewhere and that undone, come together: his redo, that put it a column off, is not made, told (review, R1)', () => {
+		const chart = { chart: 'c1', sheet: 's1', anchor: { cell: 'F2', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: "'Sheet 1'!A2:B5" } } } as unknown as Spreadsheet['charts'][number]
+		const pair = new Pair({ ...spreadsheetWith(records), charts: [chart] }, true)
+		pair.arthurDoes((s) => ({ ...s, charts: s.charts.map((one) => ({ ...one, anchor: { ...one.anchor, cell: 'H9' } })) }))
+		pair.arthurDoes('undo')
+		pair.basiaDoesTogether((s) => deleteLines(s, 's1', 'col', 1, 1), 'undo')
+		isRefused(pair, 'redo', `your redo wasn't made: ${named('deleted', 'columns')}, so a chart it brings back could read the wrong columns.`)
+		expect(pair.arthur.session.spreadsheet.charts[0].anchor.cell).toBe('F2')
 	})
 
 	const chart = { chart: 'c1', sheet: 's2', anchor: { cell: 'A1', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: "'Sheet 1'!A2:B5" } } } as unknown as Spreadsheet['charts'][number]
 
-	test('a chart or a named range on another tab, reading the rows she moved, that his undo brings back: it reads the same records', () => {
-		const pair = new Pair({ ...spreadsheetWith({ ...records, 'Data!A1': 'x' }, ['Data'], [{ name: 'Rate', range: "'Sheet 1'!B2" }]), charts: [chart] }, true)
-		pair.arthurDoes((s) => ({ ...s, charts: [] }))
-		pair.arthurDoes((s) => ({ ...s, names: [] }))
-		pair.basiaDoes(insertRow(2))
-		isMade(pair, 'undo')
-		isMade(pair, 'undo')
-		const { names, charts } = pair.arthur.session.spreadsheet
-		expect([names[0].range, (charts[0].definition as unknown as { data: { range: string } }).data.range]).toEqual(["'Sheet 1'!B3", "'Sheet 1'!A3:B6"])
+	test('a chart or a named range on another tab, reading the rows she moved, that his undo would bring back: not made, told', () => {
+		const start = { ...spreadsheetWith({ ...records, 'Data!A1': 'x' }, ['Data'], [{ name: 'Rate', range: "'Sheet 1'!B2" }]), charts: [chart] }
+		const byChart = `your undo wasn't made: ${named('inserted')}, so a chart it brings back could read the wrong rows.`
+		for (const [taken, refusal] of [
+			[{ charts: [] }, byChart],
+			[{ names: [] }, lookRefused('undo', named('inserted'), 'rows')],
+			[{ charts: [], names: [] }, byChart]
+		] as const) {
+			const pair = new Pair(start, true)
+			pair.arthurDoes((s) => ({ ...s, ...structuredClone(taken) }) as Spreadsheet)
+			pair.basiaDoes(insertRow(2))
+			isRefused(pair, 'undo', refusal)
+		}
 	})
 
 	test('the same at rest, where which rows moved is not known: not made, told', () => {
@@ -1690,7 +1789,7 @@ describe.each([
 		pair.basiaDoes((s) => setSizes(s, 's1', 'row', [1], 60))
 		pair.basiaDoes('undo')
 		pair.basiaDoes(deleteRow(6))
-		isRefused(pair, 'undo', besidesRefused('undo', 'changes'))
+		isRefused(pair, 'undo', live ? lookRefused('undo', named('deleted'), 'rows') : besidesRefused('undo', 'changes'))
 		expect(pair.arthur.session.spreadsheet.sheets[0].merges).toEqual(['E5:F5'])
 	})
 
@@ -1698,10 +1797,17 @@ describe.each([
 	const plot = (cell: string, at = 'F5') => (s: Spreadsheet) => ({ ...s, charts: [{ chart: 'p1', sheet: 's1', anchor: { cell: at, dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'plot', plot: `y = {{${cell}}}*x` } } as unknown as Spreadsheet['charts'][number]] })
 	const listed = all(typeIn('B7', '5'), typeIn('B8', '6'))(table)
 
-	test('a plot made to read another cell, two rows deleted elsewhere that it read, and his change undone: her undo, that would leave it reading a third, is not made, told (seed 1324)', () => {
+	test('a plot made to read another cell, two rows deleted elsewhere that it read, and his change undone: his undo is not made, told, where the rows are known; else her undo, that would leave it reading a third (seed 1324)', () => {
 		const pair = new Pair(plot('B7')(listed), live)
 		pair.arthurDoes(plot('A1'))
 		pair.basiaDoes((s) => deleteLines(s, 's1', 'row', 6, 2))
+		if (live) {
+			isRefused(pair, 'undo', `your undo wasn't made: ${named('deleted')}, so a chart it brings back could read the wrong rows.`)
+			pair.basiaDoes('undo')
+			expect(pair.basia.notices).toEqual([])
+			for (const { session } of [pair.arthur, pair.basia]) expect((session.spreadsheet.charts[0].definition as unknown as { plot: string }).plot).toBe('y = {{A1}}*x')
+			return
+		}
 		pair.arthurDoes('undo')
 		const was = [pair.arthur.text, pair.basia.text]
 		pair.basia.notices.length = 0
