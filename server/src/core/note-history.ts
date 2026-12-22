@@ -185,7 +185,7 @@ export class NoteHistory {
 	}
 
 	/** Whether the text a note has now is a workspace's own: it wrote last, or made the note and nobody wrote in it since. */
-	private isOwn(fileId: string, agent: string): boolean {
+	isOwn(fileId: string, agent: string): boolean {
 		const last = this.lastSource(fileId);
 		if (last) return last.by === agent;
 		return this.sql.all('SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ? AND made = 1', agent.slice(AGENT_EDITOR.length), fileId).length > 0;

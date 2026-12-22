@@ -3,6 +3,7 @@ import {
 	PROTOCOL_VERSION,
 	sessionChallenge,
 	SyncError,
+	type AgentAudience,
 	type CommitOp,
 	type CommitResult,
 	type Device,
@@ -321,18 +322,14 @@ export class Api {
 	 * `rescope`: only to an agent's machine, whose workspace may see other files now: it drops those it has that the
 	 * snapshot no longer lists (as when access is lost), and gets the ones it keeps that are new there.
 	 */
-	/**
-	 * Whether the server said, with the last list of files it gave (either of these two), that no file this agent's workspace gets can
-	 * open to anybody by being taken for a new one. A file comes here through one of them alone, so while this is true none that could
-	 * is here.
-	 */
+	changes = async (since: number) => this.listed(await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true } & AgentAudience>(`changes?since=${since}`));
+
+	snapshot = async () => this.listed(await this.authed<{ files: FileMeta[]; head: number } & AgentAudience>('snapshot'));
+
+	/** What the last of those two said (`AgentAudience.oneAudience`): while it's true, no file is here that could open by being taken for a new one. */
 	oneAudience = false;
 
-	changes = async (since: number) => this.listed(await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true; oneAudience?: true }>(`changes?since=${since}`));
-
-	snapshot = async () => this.listed(await this.authed<{ files: FileMeta[]; head: number; oneAudience?: true }>('snapshot'));
-
-	private listed<T extends { oneAudience?: true }>(list: T): T {
+	private listed<T extends AgentAudience>(list: T): T {
 		this.oneAudience = list.oneAudience === true;
 		return list;
 	}

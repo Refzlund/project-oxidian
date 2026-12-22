@@ -12,6 +12,7 @@ export type { FilterVault } from './bases/links';
 export { WorkBudget, type Meter } from './bases/work';
 export type { Plain } from './bases/plain';
 export { parseDate, linkMatches, FILE_FIELDS, type EvalContext, type FilterFile } from './evaluate';
+export { ofNewFiles, type MaySay, type Place } from './new-file';
 
 /**
  * A Bases filter: `and`, `or` and `not` over expressions, as in a `.base` file's `filters:`. A strict leaf is an

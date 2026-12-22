@@ -101,6 +101,13 @@ export interface AgentFolder {
 	level: Level;
 }
 
+/**
+ * Whether a workspace may be given its person's Private notes (`includePrivate`), and files somebody who sees their folder
+ * can't see. Off in this release: a machine that has such a file can send its text back as a new one, which opens it.
+ * → KEY: the one switch. The server goes by it (`Agents.closedToo`), and the plugin shows the choice by it.
+ */
+export const AGENTS_MAY_GET_CLOSED: boolean = false;
+
 /** A machine that joined a workspace with its key. */
 export interface AgentMachine {
 	/** Its id in session tokens and on the socket (a `Principal.device`), as a device's. */
@@ -131,7 +138,7 @@ export interface Agent {
 	/** `#rrggbb`: its cursor, its mark in the file list, its row in settings. */
 	color: string;
 	folders: AgentFolder[];
-	/** It may also see the person's own notes marked Private (in its folders). Off unless chosen. */
+	/** It may also see the person's own notes marked Private (in its folders). Always off for now: `AGENTS_MAY_GET_CLOSED`. */
 	includePrivate: boolean;
 	created: number;
 	/** When its key was made (the last "New key"). */
@@ -190,6 +197,11 @@ export interface AgentChange {
 
 /** `GET agents/<id>/changes`: newest first. `next`: ask again with `?before=<next>`. */
 export interface AgentChanges {
+	/**
+	 * On the first page only: a file the person can read stays out of the workspace though it's in its folders, as somebody
+	 * who sees its folder can't see it. (Private ones aren't meant: the person marked those themselves.)
+	 */
+	leftOut?: true;
 	/** When the person last looked: changes after it are new to them. */
 	seen: number;
 	changes: AgentChange[];
@@ -224,6 +236,7 @@ export const AgentCreateRequest = v.object({
 	name: NameSchema,
 	color: v.optional(agentColor),
 	folders: agentFolders,
+	/** `true` is refused (`no-private`) while `AGENTS_MAY_GET_CLOSED` is off. */
 	includePrivate: v.optional(v.boolean(), false),
 	days: v.optional(agentDays, LIMITS.agentDaysDefault)
 });

@@ -282,6 +282,8 @@ export class AgentWorkList {
 	/** When the person had last looked as this list was opened: it stays, so what is new stays marked while they read. */
 	seen = $state(0)
 	next = $state<number | undefined>(undefined)
+	/** The agent whose folders hold files that stay out of it (`AgentChanges.leftOut`): the one last looked at, or none. */
+	leftOutOf = $state<string | null>(null)
 	log = $state.raw<AgentLogEntry[]>([])
 	loaded = $state(false)
 	error = $state<string | null>(null)
@@ -322,6 +324,7 @@ export class AgentWorkList {
 			this.changes = this.paged ? [...page.changes, ...this.changes.filter((c) => !fresh.has(c.fileId))] : page.changes
 			if (!this.paged) this.next = page.next
 			this.log = log
+			this.leftOutOf = page.leftOut ? id : null
 			this.error = null
 		} catch (e) {
 			if (id === this.id) this.error = errorText(e, 'agent')

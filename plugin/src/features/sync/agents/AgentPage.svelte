@@ -7,7 +7,7 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import type { AgentChange } from '@oxidian/protocol'
 	import type { AgentsModel } from './model.svelte'
-	import { actionWord, agentLine, agentState, changeLine, DELETES_HELD, folderLines, limitedText, logLine, machineLine, splitChanges } from './wording'
+	import { actionWord, agentLine, agentState, changeLine, DELETES_HELD, folderLines, LEFT_OUT, limitedText, logLine, machineLine, splitChanges } from './wording'
 	import { safeColor } from './marks'
 	import { formatAgo } from '../status-text'
 
@@ -90,6 +90,7 @@
 	<ul class="oxidian-agent-lines">
 		{#each folderLines(agent.folders) as line (line.path)}<li>{line.text}</li>{/each}
 	</ul>
+	{#if work.leftOutOf === agent.agentId}<p class="oxidian-agent-note">{LEFT_OUT}</p>{/if}
 	<p class="oxidian-agent-note">{agent.includePrivate ? 'It also sees your notes marked Private there.' : 'It never sees your notes marked Private.'}</p>
 
 	<h4>Its computers</h4>

@@ -12,6 +12,7 @@ import { compileComponent, compileRunes, type CompiledComponent, type CompiledRu
 import { settle, useTestDom, window } from '../../maths-editor/test-dom'
 import type { Screen } from './model.svelte'
 import type { AgentPorts } from './ports'
+import { LEFT_OUT } from './wording'
 
 useTestDom()
 Object.assign(globalThis, { Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement })
@@ -310,6 +311,23 @@ describe('the key', () => {
 
 describe('what it made', () => {
 	const change = (n: number, more: Partial<AgentChange> = {}): AgentChange => ({ fileId: `f${n}`, path: `Site/n${n}.md`, action: 'changed', first: NOW - n * 1000, last: NOW - n * 1000, ...more })
+
+	test('files that stay out of its folders are said beside the list, on its page and where they are changed, and only then', async () => {
+		w.add()
+		w.state.changes = { seen: 0, changes: [], leftOut: true }
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(text()).toContain(LEFT_OUT)
+		await press('Change it')
+		expect(text()).toContain(LEFT_OUT)
+		w.state.changes = { seen: 0, changes: [] }
+		await press('Cancel')
+		expect(text()).toContain('Its folders')
+		expect(text()).not.toContain(LEFT_OUT)
+		await press('Change it')
+		expect(text()).not.toContain(LEFT_OUT)
+		// Nor is there a choice to let it have Private notes: the server refuses it.
+		expect(text()).not.toContain('Also my Private notes')
+	})
 
 	test('split at the last look, opened, its history shown; then marked as looked at up to the newest shown', async () => {
 		w.add({ unseen: 2 })

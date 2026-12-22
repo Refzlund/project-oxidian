@@ -61,6 +61,12 @@ export interface JoinOptions {
 }
 
 export class World {
+	private static readonly ofDevice = new WeakMap<TestDevice, World>();
+	/** The world a device was made in. */
+	static of(device: TestDevice): World {
+		return World.ofDevice.get(device)!;
+	}
+
 	readonly server: LocalServer;
 	readonly vault: string;
 	readonly devices: TestDevice[] = [];
@@ -121,6 +127,7 @@ export class World {
 			engine.on(type, (value) => events.push({ type, value }));
 		const device = { name, info, fs, store, engine, events, online: false };
 		this.devices.push(device);
+		World.ofDevice.set(device, this);
 		return device;
 	}
 
