@@ -15,6 +15,16 @@ export interface Entry extends Stat {
 	path: string;
 }
 
+/** Where a file goes once all of it has arrived (see `VaultFs.write`). */
+export interface Landing {
+	path: string;
+	/**
+	 * The file it replaces there, as last looked at: only that one is replaced. Null: it replaces nothing, and any file
+	 * there by then stays.
+	 */
+	over: Stat | null;
+}
+
 export interface VaultFs {
 	/** Every file in the vault, hidden folders included, but nothing inside a git repository or node_modules. */
 	list(): Promise<Entry[]>;
@@ -24,9 +34,24 @@ export interface VaultFs {
 	/** The file in pieces, so large files are never held whole. */
 	read(path: string): AsyncIterable<Uint8Array>;
 	readText(path: string): Promise<string>;
-	/** Writes to a temporary file, then renames it into place; creates parent folders. */
-	write(path: string, pieces: AsyncIterable<Uint8Array>): Promise<void>;
+	/**
+	 * Writes to a temporary file, then puts it in place, over whatever is at `path`; creates parent folders.
+	 * → KEY: pieces that come over the network take as long as the network does, and the file at `path` may be saved
+	 *   meanwhile. `where` is for those: asked once they have all arrived, and again whenever the file it named is no
+	 *   longer as it said just before being replaced. An implementation that didn't ask would write over that save.
+	 * @param where - where the arrived file goes; null drops it
+	 * @returns where it went (`path` without `where`), or null when it was dropped
+	 */
+	write(path: string, pieces: AsyncIterable<Uint8Array>, where?: () => Promise<Landing | null>): Promise<string | null>;
 	writeText(path: string, text: string): Promise<void>;
+	/**
+	 * Writes `text` only if the file still holds `expected` (null: only if there is no file), so a change made since it
+	 * was read is never written over.
+	 * → KEY: the look and the write must be as near one step as the vault allows; a `readText` before a `writeText` is
+	 *   the gap this is for.
+	 * @returns false when nothing was written: the file was changed, made or removed meanwhile
+	 */
+	replaceText(path: string, expected: string | null, text: string): Promise<boolean>;
 	rename(from: string, to: string): Promise<void>;
 	/** `trash`: to the vault's trash (a normal delete); otherwise gone at once (lost access). */
 	remove(path: string, trash: boolean): Promise<void>;
@@ -143,6 +168,12 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 export interface Ports {
 	fs: VaultFs;
 	store: LocalStore;
+	/**
+	 * The id this machine had before the server gave it another one over the same folder and store (an agent's machine
+	 * dropped for newer ones, or gone with an old key): the store is taken over whole, what wasn't sent yet included. Any
+	 * other device's store is refused all the same (`StoreOfAnotherDevice`).
+	 */
+	formerDevice?: string;
 	/** A device's own keys, or an agent's machine's way to sign in. */
 	keys: Keys | SessionSource;
 	device: DeviceInfo;
@@ -208,7 +239,8 @@ export interface Ports {
 	mobileData?: () => Promise<MobileDataSettings>;
 	/**
 	 * Paths this device leaves alone, beside `exclusions`, asked per path: an ignore file's patterns. Neither sent nor
-	 * fetched; ignoring a file that was synced is never a deletion.
+	 * fetched; ignoring a file that was synced is never a deletion. What changed on the server meanwhile comes once a path
+	 * is no longer ignored, on a later pass.
 	 */
 	ignored?: (path: string) => boolean;
 	/**
@@ -216,11 +248,16 @@ export interface Ports {
 	 * new files). None: everything goes at once. An agent's machine waits until a file is quiet, and refuses logins.
 	 */
 	outgoing?: (path: string, stat: Stat) => Promise<Outgoing>;
-	/** The brake on deletes (default `LIMITS.deleteBrakeShare` and `deleteBrakeMin`). */
+	/**
+	 * The brake on deletes (default `LIMITS.deleteBrakeShare` and `deleteBrakeMin`). Given one, files that vanish are
+	 * counted together before any delete is sent, however they were reported (`rm -rf` tells of them one by one); and all of
+	 * them gone at once is a delete like any other, not a folder to fill again.
+	 */
 	deleteBrake?: DeleteBrake;
 	/**
 	 * How often the log is read while the socket is down (default: always every `LIMITS.offlinePollMs`). `idleMs`: slowed
 	 * to, step by step, while the reads bring nothing and nothing is sent; the first that does goes back to `activeMs`.
+	 * Given, a socket that never gets through is tried only once an hour (see `Connection.blocked`).
 	 */
 	poll?: { activeMs: number; idleMs: number };
 }

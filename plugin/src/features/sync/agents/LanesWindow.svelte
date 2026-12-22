@@ -7,7 +7,7 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import type { DiffLine } from './lane-diff'
 	import { LanesModel, type LanePorts } from './lanes-model.svelte'
-	import { count, keepChoices, laneChangeWord, laneLine, LANES_HELP, laneStateText, mergeButton } from './wording'
+	import { count, keepChoices, laneChangeWord, laneLine, LANES_HELP, laneStateText, mergeButton, MOVED_ON } from './wording'
 
 	interface Props {
 		ports: LanePorts
@@ -53,6 +53,7 @@
 						<span class={['oxidian-lane-change', `is-${file.change}`]}>{laneChangeWord(file)}</span>
 						<span class="oxidian-lane-path">
 							{file.path}
+							{#if model.movedOn.has(file.path)}<span class="oxidian-lane-state is-moved">{MOVED_ON}</span>{/if}
 							{#if laneStateText(file, lane.base)}<span class="oxidian-lane-state">{laneStateText(file, lane.base)}</span>{/if}
 						</span>
 						{#if file.state === 'conflict'}
@@ -113,6 +114,9 @@
 	}
 	.oxidian-lane-state {
 		display: block;
+	}
+	.oxidian-lane-state.is-moved {
+		color: var(--text-warning);
 	}
 	.oxidian-lane-error {
 		color: var(--text-error);

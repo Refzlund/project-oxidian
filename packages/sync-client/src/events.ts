@@ -1,4 +1,4 @@
-import type { PersonNotice, ServerMessage } from '@oxidian/protocol';
+import type { Claim, FoldersState, PersonNotice, ServerMessage } from '@oxidian/protocol';
 
 export interface EngineEvents {
 	/** A subscription's first answer or a change to it, over the socket. */
@@ -35,7 +35,11 @@ export interface EngineEvents {
 	removed: { at: number | null; by: string | null; byRecovery: boolean };
 	/** A conflict copy went past a cap: the file waits until `allowConflicts` (or, for one pass's cap, the next pass). */
 	'conflict-cap': { path: string; kind: 'pass' | 'file' | 'vault' };
-	refused: { path: string; code: string };
+	/**
+	 * The server refused what this device did to a file. `claimed` (an agent's machine only): another machine holds its
+	 * folder (`claim`); the file waits and goes once the folder is free, and it's said once per file and claim.
+	 */
+	refused: { path: string; code: string; claim?: Claim };
 	/** What this person may do with a note changed between editing and only reading it (see `mayOnlyRead`). */
 	'read-only': { path: string; readOnly: boolean };
 	/** Edits the server never took, kept on this device only. */
@@ -47,6 +51,10 @@ export interface EngineEvents {
 	error: { message: string; path?: string };
 	/** A file wasn't sent because `Ports.outgoing` refused it as it is; it goes once its content changes and passes. */
 	'held-back': { path: string; why: string };
+	/** One of this person's agents did something: ask for them again (`AgentApi.list`). At most every 10 seconds. */
+	'agents-changed': Record<string, never>;
+	/** The vault's exact folders or claims, asked again and different from before (also `SyncEngine.folderState`). */
+	'folders-changed': FoldersState;
 	/** This agent's machine can't sign in any more (`SessionSource.signIn` said so): the engine stops trying. */
 	'signed-out': { code: 'unauthorized' | 'agent-ended' };
 }

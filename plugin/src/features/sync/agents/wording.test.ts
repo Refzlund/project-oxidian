@@ -147,6 +147,8 @@ test('lanes: whose, what a merge did, and what discarding does', () => {
 	const lane = { name: 'redesign', base: 'Site', folder: 'Lab/Lanes/redesign', by: 'Claude', created: NOW - MIN, files: 3 } as Lane
 	expect(laneLine(lane, NOW)).toBe("Claude's changes to Site · 3 files · opened a minute ago")
 	expect(discardConfirm(lane)).toBe('The 3 files in Lab/Lanes/redesign go to Recently deleted for 30 days. Site stays as it is.')
-	expect(mergedNotice({ merged: ['a'], conflicts: [], refused: [] }, 'Site')).toBe('1 file merged into Site.')
-	expect(mergedNotice({ merged: [], conflicts: [{ path: 'b', change: 'changed', state: 'conflict' }], refused: ['c'] }, 'Site')).toBe("Nothing was merged. 1 file changed in both places: choose which to keep. You can't change c in Site.")
+	expect(mergedNotice({ merged: ['a'], conflicts: [], refused: [], changed: [] }, 'Site')).toBe('1 file merged into Site.')
+	expect(mergedNotice({ merged: [], conflicts: [{ path: 'b', change: 'changed', state: 'conflict', version: 'v' }], refused: ['c'], changed: [] }, 'Site')).toBe("Nothing was merged. 1 file changed in both places: choose which to keep. You can't change c in Site.")
+	const changed = [{ path: 'b', change: 'changed' as const, state: 'ready' as const, version: 'v' }]
+	expect(mergedNotice({ merged: ['a'], conflicts: [], refused: [], changed }, 'Site')).toBe('1 file merged into Site. 1 file changed while you were looking, so it was left alone: look again, then merge.')
 })

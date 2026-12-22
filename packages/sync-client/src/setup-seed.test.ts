@@ -25,7 +25,7 @@ function engine() {
 	const events = new Emitter();
 	const errors: { message: string; path?: string }[] = [];
 	events.on('error', (e) => errors.push(e));
-	const ctx = { fs, store, tree, events, configDir: '.obsidian', exclusions: ['Private'], gitRepos: [], deviceFiles: deviceFilesOf('.obsidian') } as unknown as Ctx;
+	const ctx = { fs, store, tree, events, isExact: () => false, configDir: '.obsidian', exclusions: ['Private'], gitRepos: [], deviceFiles: deviceFilesOf('.obsidian') } as unknown as Ctx;
 	return { ctx, fs, store, tree, errors };
 }
 

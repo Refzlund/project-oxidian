@@ -276,10 +276,11 @@ export const mergeButton = (n: number) => (n ? `Merge ${count(n, 'file')}` : 'Me
 export const discardConfirm = (lane: Lane) => `${lane.files ? `The ${count(lane.files, 'file')} in ${lane.folder} ${lane.files === 1 ? 'goes' : 'go'} to Recently deleted for 30 days. ` : ''}${lane.base} stays as it is.`
 
 /** What a merge did, over all its calls. */
-export function mergedNotice(result: Pick<LaneMergeResult, 'merged' | 'conflicts' | 'refused'>, base: string): string {
+export function mergedNotice(result: Pick<LaneMergeResult, 'merged' | 'conflicts' | 'refused' | 'changed'>, base: string): string {
 	const parts = [result.merged.length ? `${count(result.merged.length, 'file')} merged into ${base}.` : 'Nothing was merged.']
+	if (result.changed.length) parts.push(`${count(result.changed.length, 'file')} changed while you were looking, so ${result.changed.length === 1 ? 'it was' : 'they were'} left alone: look again, then merge.`)
 	if (result.conflicts.length) parts.push(`${count(result.conflicts.length, 'file')} changed in both places: choose which to keep.`)
 	if (result.refused.length) parts.push(`You can't change ${listed(result.refused, 3)} in ${base}.`)
 	return parts.join(' ')
 }
-export const LANE_MOVED_ON = 'The lane changed while you were looking. Have another look, then merge.'
+export const MOVED_ON = 'Changed since you looked. Look again before you merge it.'

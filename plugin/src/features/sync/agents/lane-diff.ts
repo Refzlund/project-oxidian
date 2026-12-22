@@ -89,7 +89,7 @@ function folded(lines: readonly DiffLine[]): DiffLine[] {
  * @param conflict - the folder changed too: its own side is shown as well
  * @returns nothing when there are no texts to show (a picture, a file kept whole)
  */
-export function laneParts(texts: LaneTexts, base: string, conflict: boolean): DiffPart[] {
+export function laneParts(texts: Omit<LaneTexts, 'version'>, base: string, conflict: boolean): DiffPart[] {
 	const { taken, lane } = texts
 	const now = texts.base
 	if (taken === null && lane === null && now === null) return []

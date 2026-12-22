@@ -177,9 +177,7 @@ export class AgentsFeature {
 			this.letGo()
 			this.engine = engine
 			if (engine) {
-				// → NOTE: the engine's names for the server's `changed` message. One that doesn't know them never calls.
-				const on = engine.on.bind(engine) as unknown as (event: string, fn: () => void) => () => void
-				this.offEngine = [on('agents-changed', () => void this.agentsChanged()), on('folders-changed', () => void this.refreshFolders())]
+				this.offEngine = [engine.on('agents-changed', () => void this.agentsChanged()), engine.on('folders-changed', (state) => this.takeFolders(state))]
 			}
 		}
 		const connected = engine?.connected ?? false
@@ -204,7 +202,11 @@ export class AgentsFeature {
 
 	/** Asks for everything: agents first, whose answer says whether the server knows the rest. */
 	async refresh(): Promise<void> {
-		if (await this.refreshAgents()) await Promise.all([this.refreshFolders(), this.refreshLanes()])
+		const { engine } = this
+		if (!engine || !(await this.refreshAgents())) return
+		// The engine asks for the folders itself each time it connects, and says when they're different.
+		this.takeFolders(engine.folderState())
+		await this.refreshLanes()
 	}
 
 	/** The server said an agent changed something: one answer for the marks and for every view that is open. */
@@ -254,14 +256,19 @@ export class AgentsFeature {
 		}
 	}
 
+	/** What the server says of folders now, for the marks and the menu. */
+	private takeFolders(state: FoldersState): void {
+		this.folders = state
+		this.drawMarks()
+	}
+
+	/** Asks for the folders now: after changing one here (the server's word can take ten seconds), or for a late mark. */
 	private async refreshFolders(): Promise<void> {
 		const engine = this.engine
 		if (!engine || this.supported === false) return
 		try {
 			const folders = await new AgentApi(engine.api).folders()
-			if (engine !== this.engine) return
-			this.folders = folders
-			this.drawMarks()
+			if (engine === this.engine) this.takeFolders(folders)
 		} catch (e) {
 			this.failed(e)
 		}

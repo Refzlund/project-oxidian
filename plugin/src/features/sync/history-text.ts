@@ -24,6 +24,17 @@ export function describeNoteVersion(
 	}
 }
 
+/**
+ * What the person is told after a version was brought back.
+ * @param path - the file it was asked for
+ * @param at - where it is: beside the file, when that was saved while the version came down (`SyncEngine.restoreVersion`)
+ */
+export function describeRestored(path: string, at: string, created: number, now: number): string {
+	const from = `the version from ${created ? formatAgo(created, now) : 'before'}`
+	const name = path.slice(path.lastIndexOf('/') + 1)
+	return at === path ? `${name} is back to ${from}.` : `${name} changed while ${from} was on its way, so that version is in ${at}.`
+}
+
 /** One version's line in the history: when, how big, and how long it's still kept. */
 export function describeVersion(v: FileVersion, now: number, keepMs: number): { name: string; desc: string } {
 	const when = v.created ? formatAgo(v.created, now) : 'before history was kept'

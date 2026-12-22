@@ -5,8 +5,11 @@
 	The lanes waiting for the person, the open one's files with what each changes, what was chosen for the files that
 	changed in both places, and merging or discarding.
 
-	→ KEY: a merge names the files that are on screen, never "everything": what an agent adds to its lane while the person
-	  reads must not be merged unseen. The lane is also compared again just before, and a different answer stops the merge.
+	→ KEY: only what is on screen is merged. A merge names its files, never "everything", and says which version of each
+	  was shown (`LaneMergeRequest.seen`): of the texts when they're open, of the row otherwise. The server leaves a file
+	  that is anything else by now (`changed`), and it is shown again.
+	→ KEY: a file that moves on while the window is open says so on its row, and loses the choice made about it: the lane is
+	  fetched again as the agent works, and the new version would otherwise pass for the one the person read.
 	→ The server says who may merge what (`refused`); nothing here decides it.
 */
 
@@ -14,17 +17,20 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { LIMITS, type Lane, type LaneFile, type LaneMergeResult } from '@oxidian/protocol'
 import { laneParts, type DiffPart } from './lane-diff'
 import type { AgentPorts } from './ports'
-import { discardConfirm, errorText, isOldServer, LANE_MOVED_ON, mergedNotice, UPDATE_SERVER } from './wording'
+import { discardConfirm, errorText, isOldServer, mergedNotice, UPDATE_SERVER } from './wording'
 
 export type LanePorts = Pick<AgentPorts, 'api' | 'confirm' | 'notice' | 'open' | 'now' | 'onChanged'>
 
 const KEEP = ['lane', 'base'] as const
 type Keep = (typeof KEEP)[number]
 
-/** Whether two answers say the same about every file. */
-const sameFiles = (a: readonly LaneFile[], b: readonly LaneFile[]) => {
-	const key = (files: readonly LaneFile[]) => files.map((f) => `${f.path}\u0000${f.change}\u0000${f.state}`).sort().join('\n')
-	return key(a) === key(b)
+/** A file's change on screen. */
+interface Shown {
+	/** Null while it's fetched the first time, or when it couldn't be. */
+	parts: DiffPart[] | null
+	/** Which version these texts are; null without any. */
+	version: string | null
+	error: string | null
 }
 
 export class LanesModel {
@@ -36,11 +42,13 @@ export class LanesModel {
 	selected = $state<string | null>(null)
 	files = $state<LaneFile[]>([])
 	/** The files whose change is shown, by path, and the change once it's fetched. */
-	readonly shown = new SvelteMap<string, { parts: DiffPart[] | null; error: string | null }>()
+	readonly shown = new SvelteMap<string, Shown>()
 	/** What was chosen for a file changed in both places. */
 	readonly keep = new SvelteMap<string, Keep>()
 	/** Files the person left out of the merge. */
 	readonly left = new SvelteSet<string>()
+	/** Files that changed after the person could look at them, until they look again. */
+	readonly movedOn = new SvelteSet<string>()
 
 	readonly lane: Lane | null = $derived(this.lanes.find((l) => l.laneId === this.selected) ?? null)
 	/** What Merge would merge now: every file not left out, and those changed in both places once chosen. */
@@ -78,6 +86,7 @@ export class LanesModel {
 			this.shown.clear()
 			this.keep.clear()
 			this.left.clear()
+			this.movedOn.clear()
 		}
 		this.selected = laneId
 		try {
@@ -90,31 +99,53 @@ export class LanesModel {
 		}
 	}
 
-	/** Takes a fresh list of files. A file whose state moved on is shown and chosen afresh. */
+	/** The version of a file the person has on screen. */
+	private onScreen(file: LaneFile): string {
+		return this.shown.get(file.path)?.version ?? file.version
+	}
+
+	/**
+	 * Takes a fresh list of files. One that isn't the version on screen any more is marked, its choice is dropped, and its
+	 * texts, when open, are fetched again (the old ones stay, as the old version, until the new ones are here).
+	 */
 	private took(files: LaneFile[]): void {
 		const now = new Map(files.map((f) => [f.path, f]))
-		for (const old of this.files) {
-			const next = now.get(old.path)
-			if (next && next.state === old.state && next.change === old.change) continue
-			this.shown.delete(old.path)
-			this.keep.delete(old.path)
-			if (!next) this.left.delete(old.path)
-		}
+		const old = this.files
+		const moved = old.filter((f) => now.has(f.path) && now.get(f.path)!.version !== this.onScreen(f))
+		const gone = old.filter((f) => !now.has(f.path))
 		this.files = files
+		for (const { path } of gone) {
+			this.shown.delete(path)
+			this.keep.delete(path)
+			this.left.delete(path)
+			this.movedOn.delete(path)
+		}
+		for (const { path } of moved) {
+			this.keep.delete(path)
+			this.movedOn.add(path)
+			if (this.shown.has(path)) void this.fetchTexts(now.get(path)!)
+		}
 	}
 
 	/** Shows or hides what a file's change is. */
 	async toggle(file: LaneFile): Promise<void> {
+		this.movedOn.delete(file.path)
+		if (this.shown.delete(file.path)) return
+		this.shown.set(file.path, { parts: null, version: null, error: null })
+		await this.fetchTexts(file)
+	}
+
+	/** Puts a file's texts on screen, with their version. */
+	private async fetchTexts(file: LaneFile): Promise<void> {
 		const { lane } = this
 		if (!lane) return
-		if (this.shown.delete(file.path)) return
-		this.shown.set(file.path, { parts: null, error: null })
-		let shown: { parts: DiffPart[] | null; error: string | null }
+		let shown: Shown
 		try {
-			shown = { parts: laneParts(await this.ports.api.laneTexts(lane.laneId, file.path), lane.base, file.state === 'conflict'), error: null }
+			const texts = await this.ports.api.laneTexts(lane.laneId, file.path)
+			shown = { parts: laneParts(texts, lane.base, file.state === 'conflict'), version: texts.version, error: null }
 		} catch (e) {
 			// REPORT: said under the file.
-			shown = { parts: null, error: errorText(e, 'lane') }
+			shown = { parts: null, version: null, error: errorText(e, 'lane') }
 		}
 		if (this.selected === lane.laneId && this.shown.has(file.path)) this.shown.set(file.path, shown)
 	}
@@ -136,31 +167,35 @@ export class LanesModel {
 		if (this.lane) this.ports.open(`${this.lane.folder}/${file.path}`)
 	}
 
-	/** Merges what is on screen and not left out, `LIMITS.laneBatch` files a call. */
+	/** Merges what is on screen and not left out, as it is on screen, `LIMITS.laneBatch` files a call. */
 	async merge(): Promise<void> {
 		const { lane } = this
 		const files = this.ready
 		if (!lane || !files.length) return
 		await this.run(async () => {
-			const again = await this.ports.api.laneDiff(lane.laneId)
-			if (!sameFiles(again.files, this.files)) {
-				this.took(again.files)
-				this.shown.clear()
-				return this.ports.notice(LANE_MOVED_ON)
-			}
-			const total: Pick<LaneMergeResult, 'merged' | 'conflicts' | 'refused'> = { merged: [], conflicts: [], refused: [] }
+			// What was on screen as they pressed Merge, for every call: news may arrive between two.
+			const asked = files.map((f) => ({ path: f.path, version: this.onScreen(f), keep: this.keep.get(f.path) }))
+			const total: Pick<LaneMergeResult, 'merged' | 'conflicts' | 'refused' | 'changed'> = { merged: [], conflicts: [], refused: [], changed: [] }
 			try {
-				for (let i = 0; i < files.length; i += LIMITS.laneBatch) {
-					const paths = files.slice(i, i + LIMITS.laneBatch).map((f) => f.path)
-					const keep = Object.fromEntries(paths.flatMap((p) => (this.keep.has(p) ? [[p, this.keep.get(p)!]] : [])))
-					const done = await this.ports.api.laneMerge(lane.laneId, { paths, ...(Object.keys(keep).length ? { keep } : {}) })
+				for (let i = 0; i < asked.length; i += LIMITS.laneBatch) {
+					const batch = asked.slice(i, i + LIMITS.laneBatch)
+					const keep = Object.fromEntries(batch.flatMap((f) => (f.keep ? [[f.path, f.keep]] : [])))
+					const done = await this.ports.api.laneMerge(lane.laneId, {
+						paths: batch.map((f) => f.path),
+						seen: Object.fromEntries(batch.map((f) => [f.path, f.version])),
+						...(Object.keys(keep).length ? { keep } : {})
+					})
 					total.merged.push(...done.merged)
 					total.conflicts.push(...done.conflicts)
 					total.refused.push(...done.refused)
+					total.changed.push(...done.changed)
 				}
 			} finally {
 				// Also when a later call failed: what the earlier ones merged is merged.
-				if (total.merged.length || total.conflicts.length || total.refused.length) this.ports.notice(mergedNotice(total, lane.base))
+				if (Object.values(total).some((list) => list.length)) this.ports.notice(mergedNotice(total, lane.base))
+				// Those left because they changed are on screen again as the server just said, marked, then as it says now.
+				const changed = new Map(total.changed.map((f) => [f.path, f]))
+				if (changed.size) this.took(this.files.map((f) => changed.get(f.path) ?? f))
 				await this.load()
 			}
 		})

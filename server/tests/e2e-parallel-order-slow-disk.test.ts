@@ -21,9 +21,9 @@ class SlowDisk extends MemoryFs {
 		await Bun.sleep(DISK_MS);
 		return super.rename(from, to);
 	}
-	override async write(path: string, pieces: AsyncIterable<Uint8Array>): Promise<void> {
+	override async write(...[path, pieces, where]: Parameters<MemoryFs['write']>): Promise<string | null> {
 		await Bun.sleep(DISK_MS);
-		return super.write(path, pieces);
+		return super.write(path, pieces, where);
 	}
 	override async remove(path: string, trash: boolean): Promise<void> {
 		await Bun.sleep(DISK_MS);

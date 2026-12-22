@@ -53,7 +53,7 @@ function setUp() {
 		folders: () => ({ exact: ['Exact'], claims: [claim] }),
 		lanes: () => ({ lanes: [lane] })
 	}
-	const handlers = new Map<string, () => void>()
+	const handlers = new Map<string, (value: unknown) => void>()
 	const engine = {
 		connected: false,
 		api: {
@@ -62,7 +62,9 @@ function setUp() {
 				return answers[path] ? answers[path]() : { ok: true }
 			}
 		},
-		on: (event: string, fn: () => void) => (handlers.set(event, fn), () => handlers.delete(event)),
+		on: (event: string, fn: (value: unknown) => void) => (handlers.set(event, fn), () => handlers.delete(event)),
+		// As the engine has them: it asks by itself, and says when they're different.
+		folderState: () => answers.folders(),
 		kindOf: (path: string) => (path.endsWith('big.md') ? 'blob' : 'note')
 	}
 	let onChange = () => {}
@@ -103,7 +105,7 @@ function setUp() {
 		onChange()
 		await Bun.sleep(5)
 	}
-	return { calls, answers, engine, sync, feature, menu, connect, changed: () => onChange(), say: (event: string) => handlers.get(event)?.(), handlers, unload: () => offs.forEach((fn) => fn()) }
+	return { calls, answers, engine, sync, feature, menu, connect, changed: () => onChange(), say: (event: 'agents-changed' | 'folders-changed') => handlers.get(event)?.(event === 'folders-changed' ? answers.folders() : {}), handlers, unload: () => offs.forEach((fn) => fn()) }
 }
 
 const css = () => window.document.getElementById('oxidian-agent-marks')?.textContent ?? ''
@@ -120,14 +122,14 @@ describe('what it asks, and when', () => {
 	test('nothing before sync connects, once as it does, and nothing on the many changes after', async () => {
 		expect(w.calls).toEqual([])
 		await w.connect()
-		expect(w.calls).toEqual(['agents', 'folders', 'lanes'])
+		expect(w.calls).toEqual(['agents', 'lanes'])
 		w.changed()
 		w.changed()
 		await Bun.sleep(5)
-		expect(w.calls).toHaveLength(3)
+		expect(w.calls).toHaveLength(2)
 		await w.connect(false)
 		await w.connect()
-		expect(w.calls).toHaveLength(6)
+		expect(w.calls).toHaveLength(4)
 	})
 
 	test('a server from before agents is asked one thing, offers nothing, and nobody is told', async () => {
@@ -153,9 +155,11 @@ describe('what it asks, and when', () => {
 		// Asked for by the person, it's always fresh.
 		await ports.list()
 		expect(w.calls).toEqual(['agents', 'agents'])
+		// The folders come with the news: nothing is asked for them.
+		w.answers.folders = () => ({ exact: [], claims: [] })
 		w.say('folders-changed')
-		await Bun.sleep(5)
-		expect(w.calls).toEqual(['agents', 'agents', 'folders'])
+		expect(w.calls).toEqual(['agents', 'agents'])
+		expect(css()).not.toContain('Logs')
 	})
 
 	test('sync stopped: nothing is heard, marked or offered any more', async () => {

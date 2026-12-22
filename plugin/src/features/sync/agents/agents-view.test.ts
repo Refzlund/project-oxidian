@@ -36,6 +36,8 @@ function world() {
 		lanes: [] as Lane[],
 		files: [] as LaneFile[],
 		merged: [] as LaneMergeRequest[],
+		/** What the lane's texts say now. */
+		words: 'first words',
 		created: [] as AgentCreateInput[],
 		edited: [] as AgentEditRequest[]
 	}
@@ -84,11 +86,15 @@ function world() {
 		allowDeletes: async (id: string) => (calls.push(`allow ${id}`), { ok: true as const }),
 		lanes: async () => state.lanes,
 		laneDiff: async () => ({ lane: state.lanes[0], files: state.files }),
-		laneTexts: async () => ({ taken: 'a\n', base: 'b\n', lane: 'c <img src=x onerror=alert(1)>\n' }),
+		laneTexts: async (_: string, path: string) => ({ taken: 'a\n', base: 'b\n', lane: `${state.words} <img src=x onerror=alert(1)>\n`, version: state.files.find((f) => f.path === path)!.version }),
 		laneMerge: async (_: string, req: LaneMergeRequest = {}) => {
 			state.merged.push(req)
-			state.files = state.files.filter((f) => !req.paths!.includes(f.path))
-			return { lane: state.lanes[0], merged: req.paths!, conflicts: [], refused: [] }
+			// As the server: a file that isn't as it was shown is left, and said.
+			const named = state.files.filter((f) => req.paths!.includes(f.path))
+			const changed = named.filter((f) => req.seen?.[f.path] !== f.version)
+			const merged = named.filter((f) => !changed.includes(f)).map((f) => f.path)
+			state.files = state.files.filter((f) => !merged.includes(f.path))
+			return { lane: state.lanes[0], merged, conflicts: [], refused: [], changed }
 		},
 		laneDiscard: async (id: string) => (calls.push(`discard ${id}`), (state.lanes = []), { ok: true as const })
 	}
@@ -352,9 +358,9 @@ describe('the list', () => {
 describe('lanes', () => {
 	const lane: Lane = { laneId: 'lane0001', name: 'redesign', base: 'Site', folder: 'Lab/redesign', personId: 'me', agentId: 'agent0001', by: 'Claude', created: NOW, state: 'open', files: 3 }
 	const files: LaneFile[] = [
-		{ path: 'new.md', change: 'new', state: 'ready' },
-		{ path: 'both.md', change: 'changed', state: 'conflict' },
-		{ path: 'other.md', change: 'changed', state: 'ready' }
+		{ path: 'new.md', change: 'new', state: 'ready', version: 'n1' },
+		{ path: 'both.md', change: 'changed', state: 'conflict', version: 'b1' },
+		{ path: 'other.md', change: 'changed', state: 'ready', version: 'o1' }
 	]
 	beforeEach(() => {
 		w.state.lanes = [lane]
@@ -369,7 +375,7 @@ describe('lanes', () => {
 		box.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event)
 		await settle(10)
 		await press('Merge 1 file')
-		expect(w.state.merged).toEqual([{ paths: ['new.md'] }])
+		expect(w.state.merged).toEqual([{ paths: ['new.md'], seen: { 'new.md': 'n1' } }])
 		expect(w.notices).toEqual(['1 file merged into Site.'])
 	})
 
@@ -377,15 +383,68 @@ describe('lanes', () => {
 		await openLanes()
 		await set('select[aria-label="Which version of both.md to keep"]', 'lane', 'change')
 		await press('Merge 3 files')
-		expect(w.state.merged).toEqual([{ paths: ['new.md', 'both.md', 'other.md'], keep: { 'both.md': 'lane' } }])
+		expect(w.state.merged).toEqual([{ paths: ['new.md', 'both.md', 'other.md'], seen: { 'new.md': 'n1', 'both.md': 'b1', 'other.md': 'o1' }, keep: { 'both.md': 'lane' } }])
 	})
 
-	test('files the agent added while the person looked are not merged unseen (mutant: merging without comparing again)', async () => {
+	/** The agent writes in `path` again: another version, and other words. */
+	const writes = (path: string, version: string) => {
+		w.state.files = w.state.files.map((f) => (f.path === path ? { ...f, version } : f))
+		w.state.words = `words of ${version}`
+	}
+	const row = (path: string) => [...target.querySelectorAll('.oxidian-lane-files > li')].find((li) => li.textContent!.includes(path))!
+	const look = async (path: string) => {
+		;[...row(path).querySelectorAll('button')].find((b) => b.textContent === 'Show')!.click()
+		await settle(20)
+	}
+	const SAID = 'Changed since you looked'
+
+	test('a file the agent changed since is left, said, and shown again; the next merge takes it as it is then', async () => {
 		await openLanes()
-		w.state.files = [...files, { path: 'late.md', change: 'new', state: 'ready' }]
+		await look('new.md')
+		expect(text()).toContain('first words')
+		writes('new.md', 'n2')
 		await press('Merge 2 files')
-		expect(w.state.merged).toEqual([])
-		expect(w.notices[0]).toContain('changed while you were looking')
+		expect(w.state.merged[0].seen).toEqual({ 'new.md': 'n1', 'other.md': 'o1' })
+		expect(w.notices).toEqual(['1 file merged into Site. 1 file changed while you were looking, so it was left alone: look again, then merge.'])
+		expect(row('new.md').textContent).toContain(SAID)
+		expect(row('both.md').textContent).not.toContain(SAID)
+		// Its new words are on screen, where the old ones were.
+		expect(text()).toContain('words of n2')
+		expect(text()).not.toContain('first words')
+		await press('Merge 1 file')
+		expect(w.state.merged[1]).toEqual({ paths: ['new.md'], seen: { 'new.md': 'n2' } })
+	})
+
+	test('what counts is what is on screen: the version of the open texts, not of the older row', async () => {
+		await openLanes()
+		// Written between the list and the look: the texts are newer than the row.
+		writes('new.md', 'n2')
+		await look('new.md')
+		await press('Merge 2 files')
+		expect(w.state.merged[0].seen).toEqual({ 'new.md': 'n2', 'other.md': 'o1' })
+	})
+
+	test('news while the window is open: the file read before says it changed, and its choice is asked again (mutant: taking the new list as if it had been read)', async () => {
+		await openLanes()
+		await look('both.md')
+		;[...row('both.md').querySelectorAll('button')].find((b) => b.textContent === 'Hide')!.click()
+		await set('select[aria-label="Which version of both.md to keep"]', 'lane', 'change')
+		expect(button('Merge 3 files')).toBeDefined()
+		writes('both.md', 'b2')
+		w.tell()
+		await settle(20)
+		expect(row('both.md').textContent).toContain(SAID)
+		expect(button('Merge 2 files')).toBeDefined()
+		// Looking again is what takes the mark away.
+		await look('both.md')
+		expect(row('both.md').textContent).not.toContain(SAID)
+	})
+
+	test('a file the agent added since is not in the merge', async () => {
+		await openLanes()
+		w.state.files.push({ path: 'late.md', change: 'new', state: 'ready', version: 'l1' })
+		await press('Merge 2 files')
+		expect(w.state.merged[0].paths).toEqual(['new.md', 'other.md'])
 		expect(text()).toContain('late.md')
 	})
 
