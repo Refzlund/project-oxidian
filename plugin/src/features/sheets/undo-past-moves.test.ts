@@ -1559,6 +1559,15 @@ describe('a change besides cells made elsewhere', () => {
 			expect([pair.arthur.notices, pair.arthur.text, pair.basia.text]).toEqual([[], hers, hers])
 			pair.arthurDoes('redo')
 			expect([pair.arthur.notices, pair.arthur.text, pair.basia.text]).toEqual([[], stood, stood])
+
+			// (Undone before her row came: only then does the redo go by what the step had changed besides cells.)
+			const undone = new Pair(start, live)
+			undone.arthurDoes(own)
+			undone.arthurDoes('undo')
+			undone.basiaDoes(insertRow(2))
+			expect(undone.arthur.text).toBe(hers)
+			undone.arthurDoes('redo')
+			expect([undone.arthur.notices, undone.arthur.text, undone.basia.text]).toEqual([[], stood, stood])
 		})
 	})
 
