@@ -28,9 +28,9 @@
 */
 
 import { columnName, maxCols, maxRows, parseCell, parseRange } from './address'
-import { byKey, canonical, cellKey, changedCells, contentOf, withArrivedCells } from './arrived-cells'
+import { byKey, canonical, cellKey, changedCells, contentOf, typedCells, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
-import { formulaRanges, relativeFormula, type FormulaRange } from './engine/refs'
+import { formulaRanges, formulaShape, relativeFormula, type FormulaRange } from './engine/refs'
 import type { CellData, SheetData, Spreadsheet } from './model'
 import { replayOp } from './op-replay'
 import type { LineOp } from './sheet-ops'
@@ -69,10 +69,11 @@ export interface MoveElsewhere {
 export interface MovedPast {
 	by: LineOp | JudgedMove
 	/**
-	 * What of the step it leaves out of place: its values; or, where it moved nothing the step writes, only lines on another
-	 * tab, a formula or a chart the step brings back that reads them.
+	 * What of the step it leaves out of place: its values, or its other changes where it changed nothing typed (a size, a
+	 * look, a comment); or, where it moved nothing the step writes, only lines on another tab, a formula or a chart the step
+	 * brings back that reads them.
 	 */
-	harms: 'values' | 'formula' | 'chart'
+	harms: 'values' | 'changes' | 'formula' | 'chart'
 }
 
 /** What going to a step changes, as `movedPast` reads it (`reachOf`). */
@@ -87,6 +88,8 @@ export interface StepReach {
 	tabs: ReadonlySet<string>
 	/** What it changes besides cells (`changedSettings`), but for what its own change of lines moves along. */
 	settings: ReadonlySet<string>
+	/** Whether anything typed is among what it changes: only then can a value end up in a wrong place. */
+	typed: boolean
 	/** The change of lines it makes itself, when it is one. */
 	own?: LineOp
 }
@@ -102,10 +105,11 @@ export interface StepReach {
  * deletion of lines brings back only the cells on the lines it puts in: every other is there, as it reads now.
  * @param step - the spreadsheet the step has
  * @param other - the spreadsheet on the other side of that change, its lines standing as they do now
- * @param change - what else is known of the change: the lines it moves itself, and what it changed besides cells
- *   (`changedSettings`)
+ * @param change - what else is known of the change: the lines it moves itself, what it changed besides cells
+ *   (`changedSettings`), and the cells it touched, as it left them (`Snapshot.touched`): by address they are other cells
+ *   now, where lines moved since
  */
-export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: LineOp; settings?: ReadonlySet<string> }): StepReach {
+export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: LineOp; settings?: ReadonlySet<string>; touched?: ReadonlyMap<string, CellData | null> }): StepReach {
 	const { own } = change
 	const settings = own ? changedSettings(replayOp({ ...other, cells: [] }, own), step) : (change.settings ?? new Set<string>())
 	const changed = changedCells(step, other)
@@ -117,7 +121,8 @@ export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: L
 	const back = step.cells.filter(putIn)
 	const tabs = new Set([...changed.keys()].map(tabOfKey))
 	if (own) tabs.add(own.sheet)
-	return { sheets: other.sheets, held: new Set([...other.cells, ...back]), back, tabs, settings, ...(own && { own }) }
+	const typed = !!own || typedCells(step, change.touched ?? changed).size > 0
+	return { sheets: other.sheets, held: new Set([...other.cells, ...back]), back, tabs, settings, typed, ...(own && { own }) }
 }
 
 /**
@@ -135,6 +140,7 @@ export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: L
 export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], frame: LineFrame): MovedPast | null {
 	const tabs = [...new Set(moves.map((move) => move.sheet))]
 	const { own, settings } = step
+	const written = step.typed ? 'values' : 'changes'
 	// (A change named, as it reads here, where that is known: and, where the step's own change of lines takes back
 	// something placed by lines besides cells, as it reads on the other side of it too.)
 	const known = ({ by }: MoveElsewhere) => {
@@ -157,7 +163,7 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 	}
 	for (const sheet of tabs) {
 		const by = step.tabs.has(sheet) ? moving(sheet, true) : null
-		if (by) return { by, harms: 'values' }
+		if (by) return { by, harms: written }
 	}
 	for (const sheet of tabs) {
 		const by = moving(sheet, false)
@@ -165,7 +171,7 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 	}
 	// (Something besides cells that lines place goes through theirs where they are known: `besidesCells`.)
 	const lost = moves.find((move) => !known(move) && placedByLines(settings, move))
-	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : 'values' } : null
+	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : written } : null
 }
 
 /**
@@ -299,8 +305,10 @@ export function filledBeside(now: Spreadsheet, made: Spreadsheet, op: LineOp): n
 	changed and some still filled, is in doubt: a row inserted, deleted or sorted whose cells were also rewritten looks
 	exactly so.
 
-	→ GOTCHA: a formula moved with its line is rewritten by the move, so formulas are compared as their relative form
-	  (`relativeFormula`); a value as it was typed, inside any emphasis.
+	→ GOTCHA: a formula moved with its line is rewritten by the move, so lines are compared twice: with formulas in their
+	  relative form (`relativeFormula`), and with every reference left out (`formulaShape`), for one that reads lines that
+	  stayed: a total moved down by an empty row put in above it. Neither alone sees every move: with the references left
+	  out, rows of nothing but lookups are all alike. A value is compared as it was typed, inside any emphasis.
 	→ GOTCHA: the receiving line's own content must have left it. A cut undone, put back beside what stayed on its line,
 	  is a change of cells: taken for a move, it held back the undo after every undo of a cut elsewhere.
 	→ GOTCHA: a part counts only where lines changed places: the line it left holds another's. Alone in another line it is
@@ -308,11 +316,20 @@ export function filledBeside(now: Spreadsheet, made: Spreadsheet, op: LineOp): n
 	→ NOTE: a known limit: a part of one cell is no part. So one column sorted by itself, its rows' other cells left where
 	  they were, reads as typing, and an undo past it is made. Counting one cell would catch it, but held back ordinary
 	  undos where two people each fill a column of a few repeated values down the rows (Yes, No).
-	→ NOTE: a line wholly emptied is not in doubt. It reads the same as the last line deleted, which moves nothing.
+	→ NOTE: a line wholly emptied is not in doubt by itself. It reads the same as the last line deleted, which moves nothing.
+	  With an empty line filled at once, one that still holds a cell of it, it is: a line moved and typed in looks so. Where
+	  they share nothing, a record was cleared and another typed, or a line moved and every cell of it rewritten, which
+	  nothing here can recognise: the undo is made.
 */
 
 /** What one line's filled cells hold, comparable wherever the line is, each by its place across the line. */
 type LineContent = Map<number, string>
+
+/** What the changed lines of a tab hold, by index: one holding nothing typed isn't there. */
+type LineContents = ReadonlyMap<number, LineContent>
+
+/** How a formula at a row and column is written to be compared with one elsewhere. */
+type ReadFormula = (input: string, row: number, col: number) => string
 
 /**
  * @description Judges whether a change made elsewhere moved lines, from the lines its changed cells are on.
@@ -328,7 +345,10 @@ export function judgeArrival(before: Spreadsheet, after: Spreadsheet, changed: R
 	for (const [sheet, lines] of linesOf(changed.keys())) {
 		const found = (['row', 'col'] as const).flatMap((axis) => {
 			const across = lines[axis === 'row' ? 'col' : 'row']
-			return judgeLines(lineContents(before, sheet, axis, lines[axis]), lineContents(after, sheet, axis, lines[axis]), across).map((kind) => ({ kind, axis }))
+			const read = (as: ReadFormula) => [before, after].map((one) => lineContents(one, sheet, axis, lines[axis], as)) as [LineContents, LineContents]
+			const [exact, shapes] = [read(relativeFormula), read(formulaShape)]
+			const doubt = overwritten(...exact) || refilled(...exact) || refilled(...shapes)
+			return [...movedLines(...exact, across), ...movedLines(...shapes, across), ...(doubt ? (['doubt'] as const) : [])].map((kind) => ({ kind, axis }))
 		})
 		const worst = (['whole', 'part', 'doubt'] as const).flatMap((kind) => found.filter((one) => one.kind === kind))[0]
 		if (worst) judged.set(sheet, worst)
@@ -337,41 +357,70 @@ export function judgeArrival(before: Spreadsheet, after: Spreadsheet, changed: R
 }
 
 /**
- * @description What one tab's changed rows (or columns) say (`JudgedMove`), from what each held and holds.
+ * @description What of one tab's changed rows (or columns) is found in another line, whole or in part (`JudgedMove`).
+ * → GOTCHA: asked on every arrival, so never each line against every other: a column filled down 5,000 rows took 30 s so.
+ *   Only a line whose own content left it, or that had none, can have received another's, and of those only the ones that
+ *   hold the rarest thing in it are compared.
  * @param was - what they held, by index
  * @param now - what they hold
  * @param across - the columns (rows) that changed: the part of a line that could have moved without the rest
  */
-function judgeLines(was: ReadonlyMap<number, LineContent>, now: ReadonlyMap<number, LineContent>, across: ReadonlySet<number>): JudgedMove['kind'][] {
-	const kinds: JudgedMove['kind'][] = []
+function movedLines(was: LineContents, now: LineContents, across: ReadonlySet<number>): ('whole' | 'part')[] {
+	const kinds: ('whole' | 'part')[] = []
 	const part = (line: LineContent | undefined): LineContent => new Map([...(line ?? [])].filter(([place]) => across.has(place)))
 	const parts = { was: byText([...was].map(([index, line]) => [index, part(line)])), now: byText([...now].map(([index, line]) => [index, part(line)])) }
+	const receivers = new Map<string, number[]>()
+	for (const [index, received] of now) {
+		const theirs = was.get(index)
+		if (theirs && holds(received, theirs)) continue
+		for (const one of received) addTo(receivers, String(one), index)
+	}
+	// (By what it held: lines that held the same are found in the same places, the line itself never among them.)
+	const found = new Set<string>()
 	for (const [index, old] of was) {
 		const fresh = now.get(index)
 		if (fresh && sameContent(old, fresh)) continue
-		for (const [other, received] of now) {
-			if (other === index || !holds(received, old)) continue
-			const theirs = was.get(other)
-			if (!holds(theirs, old) && (!theirs || !holds(received, theirs))) return ['whole']
+		const held = textOf(old)
+		if (!found.has(held)) {
+			found.add(held)
+			const rarest = [...old].map((one) => receivers.get(String(one)) ?? []).reduce((few, some) => (some.length < few.length ? some : few))
+			if (rarest.some((other) => holds(now.get(other), old) && !holds(was.get(other), old))) return ['whole']
 		}
 		const [oldPart, freshPart] = [part(old), part(fresh)]
 		const text = textOf(oldPart)
 		const elsewhere = (lines: ReadonlyMap<string, readonly number[]>, of: string) => (lines.get(of) ?? []).some((other) => other !== index)
 		const changedPlaces = oldPart.size >= 2 && text !== textOf(freshPart) && elsewhere(parts.now, text) && freshPart.size >= 2 && elsewhere(parts.was, textOf(freshPart))
 		if (changedPlaces) kinds.push('part')
-		if (old.size >= 2 && fresh && [...old].every(([place, content]) => fresh.get(place) !== content)) kinds.push('doubt')
 	}
 	return kinds
+}
+
+/** Whether every cell of a line of two or more changed, some of it still filled: it may be another line now. */
+function overwritten(was: LineContents, now: LineContents): boolean {
+	return [...was].some(([index, old]) => {
+		const fresh = now.get(index)
+		return old.size >= 2 && !!fresh && [...old].every(([place, content]) => fresh.get(place) !== content)
+	})
+}
+
+/** Whether a line was emptied whole while an empty one was filled that holds one of its cells: it may be that line, typed in. */
+function refilled(was: LineContents, now: LineContents): boolean {
+	const emptied = new Set([...was].flatMap(([index, old]) => (now.has(index) ? [] : [...old].map(String))))
+	return emptied.size > 0 && [...now].some(([index, fresh]) => !was.has(index) && [...fresh].some((one) => emptied.has(String(one))))
 }
 
 /** Lines by what they hold (`textOf`), each with the indexes of those holding just that. */
 function byText(lines: readonly (readonly [number, LineContent])[]): Map<string, number[]> {
 	const indexes = new Map<string, number[]>()
-	for (const [index, line] of lines) {
-		const text = textOf(line)
-		indexes.set(text, [...(indexes.get(text) ?? []), index])
-	}
+	for (const [index, line] of lines) addTo(indexes, textOf(line), index)
 	return indexes
+}
+
+/** Adds `index` to the ones listed under `key`, in place: copied for each, a list of 10,000 alike lines took 50 million copies. */
+function addTo(lists: Map<string, number[]>, key: string, index: number) {
+	const list = lists.get(key)
+	if (list) list.push(index)
+	else lists.set(key, [index])
 }
 
 /** What a line holds, as one text: the same for two lines holding the same, cell for cell. */
@@ -395,8 +444,8 @@ function linesOf(keys: Iterable<string>): Map<string, Record<Axis, Set<number>>>
 /** The tab a cell is on, by its `cellKey`. */
 export const tabOfKey = (key: string) => key.slice(0, key.lastIndexOf('!'))
 
-/** What the lines `indexes` of `sheet` hold, by index: a line holding nothing typed isn't there. */
-function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, indexes: ReadonlySet<number>): Map<number, LineContent> {
+/** What the lines `indexes` of `sheet` hold, their formulas written by `read`. */
+function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, indexes: ReadonlySet<number>, read: ReadFormula): LineContents {
 	const lines = new Map<number, LineContent>()
 	for (const cell of spreadsheet.cells) {
 		if (cell.sheet !== sheet || !cell.input) continue
@@ -407,7 +456,7 @@ function lineContents(spreadsheet: Spreadsheet, sheet: string, axis: Axis, index
 		if (!typed) continue
 		const line = lines.get(at[axis]) ?? new Map<number, string>()
 		// (A value comes back as typed, and never reads as a formula: only a formula begins with `=`.)
-		line.set(axis === 'row' ? at.col : at.row, relativeFormula(typed, at.row, at.col))
+		line.set(axis === 'row' ? at.col : at.row, read(typed, at.row, at.col))
 		lines.set(at[axis], line)
 	}
 	return lines
@@ -591,10 +640,10 @@ export function movedPastNotice(back: boolean, { by, harms }: MovedPast): string
 	const told = {
 		whole: `what one ${line} of this spreadsheet held was in another ${line} after a change made elsewhere`,
 		part: `what one ${line} of this spreadsheet held in some of its ${across} was in another ${line} after a change made elsewhere`,
-		doubt: `every cell of a ${line} of this spreadsheet was changed elsewhere at once`
+		doubt: `every cell of a ${line} of this spreadsheet was changed elsewhere`
 	}
 	const what = 'count' in by || 'order' in by ? `${line}s were ${doneTo(by)} elsewhere since that change` : told[by.kind]
-	const so = harms === 'values' ? `its values could end up in the wrong ${line}s` : `a ${harms} it brings back could read the wrong ${line}s`
+	const so = harms === 'values' || harms === 'changes' ? `its ${harms} could end up in the wrong ${line}s` : `a ${harms} it brings back could read the wrong ${line}s`
 	return `your ${back ? 'undo' : 'redo'} wasn't made: ${what}, so ${so}.`
 }
 
@@ -616,19 +665,24 @@ export function filledBesideNotice(back: boolean, cols: readonly number[], tab: 
 /**
  * @description What the person is told where an undo or redo isn't made because its step changed more than cells and so
  * did another device since: the step would write its own over what is there now.
+ * → GOTCHA: rows and columns are named, since nobody need have changed a setting. As a file, a column put in before one
+ *   with a width of its own moves that width to another column, and that is all that shows here.
  * @param back - an undo (else a redo)
  */
 export function beyondCellsRefusedNotice(back: boolean): string {
 	const [step, doing] = back ? ['undo', 'undoing'] : ['redo', 'redoing']
-	return `your ${step} wasn't made: this spreadsheet was changed elsewhere in more than its cells since, and ${doing} it would take that back too.`
+	return `your ${step} wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns, and ${doing} it would take some of that back too.`
 }
 
 /**
  * @description What the person is told as their history ends for a change beyond cells: that it has, and what changed.
+ * → NOTE: `other` is a named range renamed or taken away, never lines changed alone: a range whose lines are deleted keeps
+ *   its name.
  * @param what - which part changed (`changedBeyondCells`)
+ * @param undone - whether everything was undone already, so that only what could be made again is lost
  * @example beyondCellsNotice('other') // → "your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in more than its cells."
  */
-export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>): string {
+export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>, undone = false): string {
 	const changed = 'this spreadsheet was changed elsewhere'
 	const told = {
 		tabs: `${changed} in its tabs' names, its tabs or its merged cells`,
@@ -636,5 +690,5 @@ export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>): strin
 		other: `${changed} in more than its cells`,
 		mergesMoved: 'merged cells of this spreadsheet are in another place after a change made elsewhere'
 	}
-	return `your earlier changes can't be undone any more: ${told[what]}.`
+	return `${undone ? "your undone changes can't be made again" : "your earlier changes can't be undone"} any more: ${told[what]}.`
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { maxRows } from '../address'
-import { adjustForStructure, followedFormula, formulaRanges, functionAt, namedReference, normaliseFormula, relativeFormula, renameSheet, shiftFormula, type RowsReordered } from './refs'
+import { adjustForStructure, followedFormula, formulaRanges, formulaShape, functionAt, namedReference, normaliseFormula, relativeFormula, renameSheet, shiftFormula, type RowsReordered } from './refs'
 
 describe('shiftFormula', () => {
 	test('relative parts shift, `$` parts stay', () => {
@@ -21,6 +21,24 @@ describe('shiftFormula', () => {
 		expect(shiftFormula('="A1" & A1 & $tax & {{Budget:A1}}', 1, 0)).toBe('="A1" & A2 & $tax & {{Budget:A1}}')
 		expect(shiftFormula('$total =SUM(A1:A3)', 1, 0)).toBe('$total =SUM(A2:A4)')
 		expect(shiftFormula('A1 is text', 1, 0)).toBe('A1 is text')
+	})
+})
+
+describe('formulaShape', () => {
+	test('every reference is left out, whatever it names and however it is written; the rest is kept', () => {
+		expect(formulaShape('=SUM(B$2:B5)*2')).toBe('=SUM(#)*2')
+		expect(formulaShape('=Data!A2+$A$1&"B2"')).toBe('=#+#&"B2"')
+		expect(formulaShape('=SUM(B:B)+rate')).toBe('=SUM(#)+rate')
+		expect(formulaShape('Total {{=B6}}')).toBe('Total {{=#}}')
+	})
+
+	test('a reference that lost its cells counts as one', () => {
+		expect(formulaShape('=#REF!+1')).toBe(formulaShape('=B2+1'))
+	})
+
+	test('a number is not a reference, and an input that is no formula comes back as it is', () => {
+		expect(formulaShape('=2+3')).toBe('=2+3')
+		expect(formulaShape('B2')).toBe('B2')
 	})
 })
 
