@@ -6,4 +6,4 @@ AI agents: under Settings → Sync → Agents, give an agent its own folders and
 
 Sync never writes a file through another name of a hidden folder (such as `OBSIDI~1` on Windows).
 
-Fixed: an edit made just before Obsidian closed, on a network that lets no live connection through, was taken for sent when it wasn't. A second change the server refuses no longer replaces the copy kept of the first in `.oxidian/unsaved/`. Turning a synced folder into a Git repository is no longer taken for deleting its files. A note you may only read, once words had been deleted from it, never came to a new device of yours; it does now.
+Fixed: a second change the server refuses no longer replaces the copy kept of the first in `.oxidian/unsaved/`. A note you may only read, once words had been deleted from it, never came to a new device of yours; it does now.
