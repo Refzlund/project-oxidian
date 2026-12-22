@@ -1,0 +1,259 @@
+/*
+	What the feature asks the server and when, the marks it draws, and the folder menu, over a stand-in engine and Obsidian.
+*/
+
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { SyncError, type Agent, type Claim, type Lane } from '@oxidian/protocol'
+import { installDomGlobals } from '../../../testing/obsidian-dom'
+import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
+import { useTestDom, window } from '../../maths-editor/test-dom'
+
+useTestDom()
+installDomGlobals()
+
+const notices: string[] = []
+class Folder {
+	constructor(readonly path: string) {}
+}
+class File {
+	constructor(readonly path: string) {}
+}
+mock.module('obsidian', () => ({
+	...obsidianStandIns,
+	TFolder: Folder,
+	TFile: File,
+	Notice: class {
+		constructor(text: string) {
+			notices.push(text)
+		}
+	}
+}))
+/** What each confirm said; answered with `yes`. */
+const asked: string[] = []
+let yes = true
+mock.module('../../../shared/confirm-choice', () => ({ confirmChoice: async (_: unknown, choice: { message: string }) => (asked.push(choice.message), yes) }))
+const { AgentsFeature } = await import('./register')
+
+const agent = { agentId: 'agent0001', personId: 'me', name: 'Claude', color: '#e8590c', ended: null, working: [{ folder: 'Site', at: 1 }] } as unknown as Agent
+const claim = { folder: 'Logs', agentId: 'agent0001', name: 'Claude', color: '#e8590c', machine: 'cloud-1' } as Claim
+const lane = { laneId: 'lane0001', base: 'Site', state: 'open', files: 2 } as Lane
+
+interface MenuItem {
+	title: string
+	checked?: boolean
+	disabled?: boolean
+	click?: () => void
+}
+
+/** An engine whose server answers from `answers`, and an Obsidian around it. */
+function setUp() {
+	const calls: string[] = []
+	const answers: Record<string, () => unknown> = {
+		agents: () => ({ agents: [agent] }),
+		folders: () => ({ exact: ['Exact'], claims: [claim] }),
+		lanes: () => ({ lanes: [lane] })
+	}
+	const handlers = new Map<string, (value: unknown) => void>()
+	const engine = {
+		connected: false,
+		api: {
+			call: async (path: string, init?: RequestInit) => {
+				calls.push(init?.body ? `${path} ${init.body as string}` : path)
+				return answers[path] ? answers[path]() : { ok: true }
+			}
+		},
+		on: (event: string, fn: (value: unknown) => void) => (handlers.set(event, fn), () => handlers.delete(event)),
+		// As the engine has them: it asks by itself, and says when they're different.
+		folderState: () => answers.folders(),
+		kindOf: (path: string) => (path.endsWith('big.md') ? 'blob' : 'note')
+	}
+	let onChange = () => {}
+	const sync = {
+		engine: engine as typeof engine | null,
+		device: { device: { personId: 'me', server: 'https://s', vault: 'v' } },
+		onChange: (fn: () => void) => ((onChange = fn), () => {})
+	}
+	let fileMenu: (menu: unknown, file: unknown) => void = () => {}
+	const app = {
+		workspace: { on: (_: string, fn: typeof fileMenu) => (fileMenu = fn), onLayoutReady: () => {} },
+		vault: { getMarkdownFiles: () => ['Site/a.md', 'Site/big.md', 'Diary/b.md'].map((path) => ({ path })) }
+	}
+	const offs: (() => void)[] = []
+	const plugin = { app, addCommand() {}, registerEvent() {}, register: (fn: () => void) => void offs.push(fn) }
+	const feature = new AgentsFeature(plugin as never, sync as never)
+	feature.register()
+	const menu = (path: string, kind: typeof Folder | typeof File = Folder): MenuItem[] => {
+		const items: MenuItem[] = []
+		const addItem = (fn: (item: unknown) => void) => {
+			const item: MenuItem = { title: '' }
+			const api = {
+				setTitle: (t: string) => ((item.title = t), api),
+				setIcon: () => api,
+				setSection: () => api,
+				setChecked: (c: boolean) => ((item.checked = c), api),
+				setDisabled: (d: boolean) => ((item.disabled = d), api),
+				onClick: (f: () => void) => ((item.click = f), api)
+			}
+			fn(api)
+			items.push(item)
+		}
+		fileMenu({ addItem }, new kind(path))
+		return items
+	}
+	const connect = async (on = true) => {
+		engine.connected = on
+		onChange()
+		await Bun.sleep(5)
+	}
+	return { calls, answers, engine, sync, feature, menu, connect, changed: () => onChange(), say: (event: 'agents-changed' | 'folders-changed') => handlers.get(event)?.(event === 'folders-changed' ? answers.folders() : {}), handlers, unload: () => offs.forEach((fn) => fn()) }
+}
+
+const css = () => window.document.getElementById('oxidian-agent-marks')?.textContent ?? ''
+let w: ReturnType<typeof setUp>
+beforeEach(() => {
+	notices.length = asked.length = 0
+	yes = true
+	w = setUp()
+})
+afterEach(() => w.unload())
+afterAll(() => mock.restore())
+
+describe('what it asks, and when', () => {
+	test('nothing before sync connects, once as it does, and nothing on the many changes after', async () => {
+		expect(w.calls).toEqual([])
+		await w.connect()
+		expect(w.calls).toEqual(['agents', 'lanes'])
+		w.changed()
+		w.changed()
+		await Bun.sleep(5)
+		expect(w.calls).toHaveLength(2)
+		await w.connect(false)
+		await w.connect()
+		expect(w.calls).toHaveLength(4)
+	})
+
+	test('a server from before agents is asked one thing, offers nothing, and nobody is told', async () => {
+		w.answers.agents = () => {
+			throw new SyncError('not-found')
+		}
+		await w.connect()
+		expect(w.calls).toEqual(['agents'])
+		expect(w.menu('Site')).toEqual([])
+		expect(notices).toEqual([])
+	})
+
+	test("the server's word that agents changed: one question, however many views are open", async () => {
+		await w.connect()
+		w.calls.length = 0
+		const ports = w.feature.ports()!
+		const seen: number[] = []
+		for (const _ of [1, 2]) ports.onChanged(() => void ports.list().then((list) => seen.push(list.length)))
+		w.say('agents-changed')
+		await Bun.sleep(5)
+		expect(w.calls).toEqual(['agents'])
+		expect(seen).toEqual([1, 1])
+		// Asked for by the person, it's always fresh.
+		await ports.list()
+		expect(w.calls).toEqual(['agents', 'agents'])
+		// The folders come with the news: nothing is asked for them.
+		w.answers.folders = () => ({ exact: [], claims: [] })
+		w.say('folders-changed')
+		expect(w.calls).toEqual(['agents', 'agents'])
+		expect(css()).not.toContain('Logs')
+	})
+
+	test('sync stopped: nothing is heard, marked or offered any more', async () => {
+		await w.connect()
+		w.sync.engine = null
+		w.changed()
+		expect(w.handlers.size).toBe(0)
+		expect(css()).toBe('')
+		expect(w.menu('Site')).toEqual([])
+		expect(w.feature.ports()).toBeNull()
+	})
+})
+
+describe('the marks', () => {
+	test('on the folder worked in and the one taken, gone once the server says so', async () => {
+		await w.connect()
+		expect(css()).toContain('[data-path="Site"]')
+		expect(css()).toContain('[data-path="Logs"]')
+		w.answers.agents = () => ({ agents: [{ ...agent, working: [] }] })
+		w.answers.folders = () => ({ exact: [], claims: [] })
+		w.say('agents-changed')
+		w.say('folders-changed')
+		await Bun.sleep(5)
+		expect(css()).toBe('')
+	})
+
+	test('gone when the server stops answering: nobody knows any more', async () => {
+		await w.connect()
+		w.answers.agents = () => {
+			throw new SyncError('network')
+		}
+		const warn = console.warn
+		console.warn = () => {}
+		w.say('agents-changed')
+		await Bun.sleep(5)
+		console.warn = warn
+		expect(css()).toBe('')
+	})
+})
+
+describe('the folder menu', () => {
+	beforeEach(() => w.connect())
+	const titles = (path: string) => w.menu(path).map((i) => `${i.checked ? '✓ ' : ''}${i.title}${i.disabled ? ' (off)' : ''}`)
+
+	test('exact files, on, off, or from a folder above', () => {
+		expect(titles('Diary')).toEqual(['Exact files'])
+		expect(titles('exact')).toEqual(['✓ Exact files'])
+		expect(titles('Exact/deep')).toEqual(['✓ Exact files, from folder Exact (off)'])
+	})
+
+	test('lanes for it, and freeing one an agent has taken, also from inside it', () => {
+		expect(titles('Site/Docs')[0]).toBe('Look at 1 lane for this folder…')
+		expect(titles('Logs/2026')[0]).toBe('Free this folder (Claude has it)')
+	})
+
+	test("someone else's agent has it: said, not offered", async () => {
+		w.answers.folders = () => ({ exact: [], claims: [{ ...claim, agentId: 'other001' }] })
+		w.say('folders-changed')
+		await Bun.sleep(5)
+		expect(titles('Logs')[0]).toBe('Claude is working in this folder (off)')
+	})
+
+	test('a file has none of it, nor the whole vault', () => {
+		expect(w.menu('Site', File)).toEqual([])
+		expect(w.menu('/')).toEqual([])
+	})
+
+	test('turning exact files on asks first, with how many live notes are there; a no changes nothing', async () => {
+		w.calls.length = 0
+		yes = false
+		w.menu('Site').at(-1)!.click!()
+		await Bun.sleep(5)
+		// (big.md is kept whole already, and Diary isn't in Site.)
+		expect(asked[0]).toContain('The note already in it')
+		expect(w.calls).toEqual([])
+		yes = true
+		w.menu('Site').at(-1)!.click!()
+		await Bun.sleep(5)
+		expect(w.calls).toEqual(['folders/exact {"path":"Site","on":true}', 'folders'])
+	})
+
+	test('freeing frees the folder that was taken, not the one clicked', async () => {
+		w.calls.length = 0
+		w.menu('Logs/2026')[0].click!()
+		await Bun.sleep(5)
+		expect(w.calls).toEqual(['claims/release {"folder":"Logs"}', 'folders'])
+	})
+
+	test('a refusal says who may', async () => {
+		w.answers['folders/exact'] = () => {
+			throw new SyncError('forbidden')
+		}
+		w.menu('Site').at(-1)!.click!()
+		await Bun.sleep(5)
+		expect(notices).toEqual(['Agents: Only an admin, or whoever owns every file in the folder, can change that.'])
+	})
+})
