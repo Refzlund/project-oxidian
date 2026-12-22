@@ -1,8 +1,11 @@
 import { newId } from '@oxidian/drawing/model'
+import { Notice } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import type { RedactionAnnotation } from '../core/types'
-import type { PageText } from '../render/page-text'
-import { placesUnder, rectsToRedact, redactionLook, redactionsFromSelection, redactToolId } from './area-marks'
+import { farthest } from '../core/drawn-past'
+import { shared } from '../core/pieces'
+import type { RedactionAnnotation, UserRect } from '../core/types'
+import { coverRects, type PageText } from '../render/page-text'
+import { placesUnder, rectsToRedact, redactionLook, redactionsFromSelection, redactToolId, type PartArea, type SeenAround } from './area-marks'
 import { addToCompanion, areaTool, pickTool } from './area-tool'
 import { activePdfView, registerPdfViewExtension, type PdfSelectionItem, type PdfViewContext, type PdfViewExtension } from './extensions'
 import type { OpenedPdf } from './opened-pdf.svelte'
@@ -35,12 +38,40 @@ const redactIcon = 'lucide-square-slash'
 function redactTool(ctx: PdfViewContext) {
 	return areaTool(ctx, { id: redactToolId, icon: redactIcon, label: redactLabel, cursor: 'crosshair' }, 'redaction', async (area, pdf, id) => {
 		const places = await placesUnder(area, (page, rect) => pdf.layer.isBlank(page, rect))
-		const rects = await Promise.all(places.map((place) => rectsToRedact(place, (page) => ownTextOf(pdf, page))))
-		// (A PDF opened in this pane meanwhile doesn't get marks made on the last one.)
-		if (ctx.pdf !== pdf) return
+		const marked = await Promise.all(places.map((place) => rectsToRedact(place, (part) => seenAround(pdf, part))))
+		if (isClosed(ctx, pdf)) return
 		const look = redactionLook(ctx.plugin.settings.data.pdf)
-		addToCompanion(ctx, (companion) => places.map(({ page }, i): RedactionAnnotation => ({ id: i ? newId() : id, type: 'redaction', page, map: companion.header.pageMap, rects: rects[i], ...look })))
+		addToCompanion(ctx, (companion) => places.map(({ page }, i): RedactionAnnotation => ({ id: i ? newId() : id, type: 'redaction', page, map: companion.header.pageMap, rects: marked[i].rects, ...look })))
+		for (const page of new Set(places.filter((_, i) => marked[i].unsure).map(({ page }) => page))) {
+			new Notice(`Look at page ${page}, where the part you marked was moved from: it was cut through something drawn there, and some of what you marked may still be seen beside its old place. Mark that too.`, 0)
+		}
 	})
+}
+
+/** Whether the PDF something was being marked in was closed meanwhile (another in this pane doesn't get its marks), which is said. */
+function isClosed(ctx: PdfViewContext, pdf: OpenedPdf): boolean {
+	if (ctx.pdf === pdf) return false
+	new Notice('The PDF was closed before the last mark for redaction was made, so that isn’t marked. Open it and mark it again.', 0)
+	return true
+}
+
+/** What's seen of the page a moved part is from, around an area of it (`rectsToRedact`). */
+async function seenAround(pdf: OpenedPdf, { page, rect }: PartArea): Promise<SeenAround> {
+	const text = await ownTextOf(pdf, page)
+	try {
+		const { layer } = pdf
+		// (One after the other: what PDF.js reads of a page for one may be let go again by the next.)
+		const mostlyPicture = await layer.mostlyPicture(page)
+		const pictures = await layer.pictures(page)
+		const drawn = await layer.drawnAround(page, rect, farthest + 8)
+		// (Words over a picture may only be what was recognised in it, not quite where its letters are.)
+		const words = !text || text.recognised || mostlyPicture ? [] : text.runs.flatMap(({ start, end }) => coverRects(text, start, end)).filter((box: UserRect) => !pictures.some((picture) => shared(picture, box)))
+		return { text, drawn: drawn && { page: drawn, words } }
+	} catch (error) {
+		// (Recovered: the person is told to look at the page themselves.)
+		console.error(`[Oxidian] PDFs: page ${page} couldn't be drawn to see what a part moved from it was cut through`, error)
+		return { text, drawn: null }
+	}
 }
 
 /** A page's own text, its characters placed; null when it can't be read (reported). */
@@ -68,9 +99,8 @@ const redactSelection: PdfSelectionItem = {
 		// has it already, and is marked at once.
 		const pdf = ctx.pdf
 		if (!pdf?.texts || selection.parts.every((part) => part.cover)) return mark(selection)
-		// (A PDF opened in this pane meanwhile doesn't get marks made from the last one's words.)
 		return withCover(selection, pdf.texts).then((covered) => {
-			if (ctx.pdf === pdf) mark(covered)
+			if (!isClosed(ctx, pdf)) mark(covered)
 		})
 	}
 }

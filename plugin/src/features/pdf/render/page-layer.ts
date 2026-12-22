@@ -5,13 +5,15 @@ import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import type { PaperArea } from '../../drawings/paper-split'
 import { displayMatrix, multiplyMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
-import { isOneColour, isScannedPage, paperColour as borderColour, ringPixels, sampleRegion, type PixelBox } from '../core/paper'
-import { mappedRect, pieceMatrix, placedPieces, placeShown, redactedInSource, shared, type PieceAnnotation, type PieceSource } from '../core/pieces'
+import { lookDpi, type DrawnPage } from '../core/drawn-past'
+import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion, type PixelBox } from '../core/paper'
+import { mappedRect, pieceMatrix, placedPieces, placeShown, redactedInSource, takenFrom, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
 import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks, type HighlightMark } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import { charsEdges, pageEdges, runBox, withoutChars } from './glyph-edges'
-import { matchRects, pageText, type PageEdges } from './page-text'
+import { nothingShown, type AreaDrawn } from './nothing-shown'
+import type { PageEdges } from './page-text'
 import type { RecognisedText } from '../ocr/text-content'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { coveredShare, pictureRects, sizeOf } from './pictures'
@@ -320,19 +322,19 @@ export class PageLayer implements DrawingBackground {
 	}
 
 	/**
-	 * Whether nothing of a page's own is in a rectangle on it: no words (ones that don't show either), and only one
-	 * colour drawn (*Redact* on a part moved there, `view/area-marks.ts` `placesUnder`). False when it can't be drawn now.
+	 * Whether nothing of a page's own shows in a rectangle on it, given the parts moved from it (`nothing-shown.ts`).
+	 * False when it can't be drawn now.
 	 * @throws what PDF.js throws reading the page
 	 */
 	async isBlank(page: number, rect: UserRect): Promise<boolean> {
-		const text = pageText(await this.textContent(page))
-		if (text.runs.some(({ item, start, end }) => item.str.trim() && matchRects(text, start, end).some((box) => shared(box, rect)))) return false
+		const taken = takenFrom(this.#pieces, page)
+		const content = await this.textContent(page)
 		const drawn = await this.#sample(page, rect)
-		return !!drawn && isOneColour(drawn.image, drawn.inner)
+		return !!drawn && nothingShown(content, rect, taken, drawn)
 	}
 
-	/** A page's own content in a rectangle on it and a ring around that, and where the rectangle is in the picture. */
-	async #sample(page: number, rect: UserRect): Promise<{ image: ImageData; inner: PixelBox } | null> {
+	/** A page's own content in a rectangle on it and a ring around that. */
+	async #sample(page: number, rect: UserRect): Promise<AreaDrawn | null> {
 		const matrix = this.matrixOf(page)
 		const slot = this.#slots[page - 1]
 		const doc = this.#root?.ownerDocument
@@ -342,18 +344,29 @@ export class PageLayer implements DrawingBackground {
 
 		const pdfPage = await this.#page(page - 1)
 		const viewport = pointViewport(pdfPage, { scale: sampleScale, rotation: this.#rotationOf(pdfPage, page - 1) })
-		const canvas = doc.createElement('canvas')
-		canvas.width = area.region.w
-		canvas.height = area.region.h
-		const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
-		if (!context) throw new Error('No 2D canvas context')
-		try {
-			const transform = [1, 0, 0, 1, -area.region.x, -area.region.y]
-			await pdfPage.render({ canvasContext: context, viewport, transform, background: 'white', intent: 'display' }).promise
-			return { image: context.getImageData(0, 0, canvas.width, canvas.height), inner: area.inner }
-		} finally {
-			canvas.width = canvas.height = 0
+		const place = (each: UserRect): PixelBox => {
+			const { x, y, w, h } = rectToDisplay(matrix, each)
+			return { x: x * sampleScale - area.region.x, y: y * sampleScale - area.region.y, w: w * sampleScale, h: h * sampleScale }
 		}
+		return { image: await drawAfresh(pdfPage, viewport, area.region, doc), inner: area.inner, place }
+	}
+
+	/**
+	 * A page's own content in a rectangle on it and `more` points around that, the page unturned, as fine as a redacted
+	 * copy has it: for what a part was cut through there (`core/drawn-past.ts`). Null when it can't be drawn now.
+	 * @throws what PDF.js throws reading the page
+	 */
+	async drawnAround(page: number, [left, bottom, right, top]: UserRect, more: number): Promise<DrawnPage | null> {
+		const doc = this.#root?.ownerDocument
+		if (!doc) return null
+		const pdfPage = await this.#page(page - 1)
+		const scale = lookDpi / 72
+		const [l, b, r, t] = pdfPage.view
+		const [x, y] = [Math.floor(Math.max(0, left - more - l) * scale), Math.floor(Math.max(0, t - top - more) * scale)]
+		const [w, h] = [Math.ceil(Math.min(r - l, right + more - l) * scale) - x, Math.ceil(Math.min(t - b, t - bottom + more) * scale) - y]
+		if (w <= 0 || h <= 0) return null
+		const { data } = await drawAfresh(pdfPage, pointViewport(pdfPage, { scale, rotation: 0 }), { x, y, w, h }, doc)
+		return { width: w, height: h, data, box: [l + x / scale, t - (y + h) / scale, l + (x + w) / scale, t - y / scale] }
 	}
 
 	/** Flashes boxes on a page (display space of that page) for a moment: a link's target. */
@@ -1223,6 +1236,22 @@ const at = (el: HTMLDivElement, box: DisplayBox): HTMLDivElement => placeExactly
 /** Puts a canvas (drawn, so with its size) at its place on its page: the whole page, or its tile. */
 function place(canvas: HTMLCanvasElement, job: Pick<Job, 'tile' | 'scale'>): void {
 	placeExactly(canvas, canvasBox(canvas, job.tile, job.scale))
+}
+
+/** A region of a page drawn afresh in its own colours, on white: `region` in the viewport's pixels. */
+async function drawAfresh(page: PdfPage, viewport: PageViewport, region: PixelBox, doc: Document): Promise<ImageData> {
+	const canvas = doc.createElement('canvas')
+	canvas.width = region.w
+	canvas.height = region.h
+	const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
+	if (!context) throw new Error('No 2D canvas context')
+	try {
+		const transform = [1, 0, 0, 1, -region.x, -region.y]
+		await page.render({ canvasContext: context, viewport, transform, background: 'white', intent: 'display' }).promise
+		return context.getImageData(0, 0, canvas.width, canvas.height)
+	} finally {
+		canvas.width = canvas.height = 0
+	}
 }
 
 /** Removes canvases and gives their memory back at once (a detached canvas keeps it until collected). */

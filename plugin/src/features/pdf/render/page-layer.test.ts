@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import type { PageGeometry } from '../core/types'
+import type { PieceAnnotation } from '../core/pieces'
+import type { PageGeometry, UserRect } from '../core/types'
 import type { RecognisedText } from '../ocr/text-content'
 import { PageLayer } from './page-layer'
 
@@ -432,6 +433,42 @@ test('a page’s highlights and find marks are drawn in another element over it 
 	}
 })
 
+test('a page is drawn around an area as a redacted copy has it: unturned, up to its edges, and the box says what of it that is', async () => {
+	const { doc } = await import('../../../testing/obsidian-dom')
+	const proto = Object.getPrototypeOf(doc.createElement('canvas')) as HTMLCanvasElement
+	const ownContext = proto.getContext
+	proto.getContext = (() => ({ getImageData: (_x: number, _y: number, width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }) })) as never
+	const asked: { scale: number; rotation?: number; transform?: number[] }[] = []
+	const page = {
+		rotate: 90,
+		userUnit: 2,
+		view: [10, 20, 622, 812],
+		getViewport: ({ scale, rotation }: { scale: number; rotation?: number }) => ({ scale, rotation }),
+		render: ({ viewport, transform }: { viewport: { scale: number; rotation?: number }; transform: number[] }) => {
+			asked.push({ ...viewport, transform })
+			return { promise: Promise.resolve(), cancel() {} }
+		}
+	}
+	const layer = new PageLayer({ OPS: {} } as never, { getPage: async () => page } as never, { mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false, mobile: false })
+	try {
+		expect(await layer.drawnAround(1, [100, 400, 200, 410], 36)).toBeNull()
+		layer.mount(doc.createElement('div'))
+		const scale = 200 / 72
+		const drawn = (await layer.drawnAround(1, [100, 400, 200, 410], 36))!
+		// (The page's own points: PDF.js counts its unit in, the pages here don't.)
+		expect(asked).toEqual([{ scale: scale / 2, rotation: 0, transform: [1, 0, 0, 1, -150, -1016] }])
+		expect([drawn.width, drawn.height]).toEqual([478, 229])
+		for (const [i, edge] of [64, 364, 236, 446].entries()) expect(Math.abs(drawn.box[i] - edge)).toBeLessThan(1 / scale)
+		expect((drawn.box[2] - drawn.box[0]) * scale).toBeCloseTo(drawn.width)
+		// At the page's corner there's no more of it.
+		const corner = (await layer.drawnAround(1, [10, 790, 60, 812], 36))!
+		expect([corner.box[0], corner.box[3]]).toEqual([10, 812])
+	} finally {
+		layer.unmount()
+		proto.getContext = ownContext
+	}
+})
+
 test('a place on a page is blank when no words are there, seen or not, and one colour is drawn there', async () => {
 	const { doc } = await import('../../../testing/obsidian-dom')
 	const proto = Object.getPrototypeOf(doc.createElement('canvas')) as HTMLCanvasElement
@@ -458,6 +495,17 @@ test('a place on a page is blank when no words are there, seen or not, and one c
 		expect(await layer.isBlank(1, [110, 695, 200, 715])).toBe(false)
 		inked = true
 		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(false)
+		// Moved elsewhere, they're there no more: the words, and what's drawn (at 14 points from the area's corner).
+		const moved = (rect: UserRect) => ({ id: 'p1', type: 'piece', page: 1, map: 0, x: 300, y: 50, w: rect[2] - rect[0], h: rect[3] - rect[1], from: { page: 1, map: 0, rect }, paper: '#ffffff' }) as PieceAnnotation
+		layer.setPieces([moved([90, 390, 210, 450])], [])
+		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(true)
+		layer.setPieces([moved([90, 390, 112, 450])], [])
+		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(false)
+		inked = false
+		layer.setPieces([moved([90, 690, 210, 720])], [])
+		expect(await layer.isBlank(1, [110, 695, 200, 715])).toBe(true)
+		layer.setPieces([{ ...moved([90, 690, 210, 720]), original: true }], [])
+		expect(await layer.isBlank(1, [110, 695, 200, 715])).toBe(false)
 	} finally {
 		layer.unmount()
 		proto.getContext = ownContext

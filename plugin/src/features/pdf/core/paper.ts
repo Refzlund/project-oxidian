@@ -100,16 +100,21 @@ export function ringPixels(image: Pixels, box: PixelBox, thickness = 2): Uint8Cl
 	return Uint8ClampedArray.from(out)
 }
 
-/** Whether every pixel a box touches has one colour: nothing is drawn there, however faint. */
-export function isOneColour(image: Pixels, box: PixelBox): boolean {
+/**
+ * Whether every pixel a box touches has one colour: nothing is drawn there, however faint.
+ * @param but - boxes whose pixels don't count, where they hold them whole
+ */
+export function isOneColour(image: Pixels, box: PixelBox, but: readonly PixelBox[] = []): boolean {
 	const left = Math.max(0, Math.floor(box.x))
 	const right = Math.min(image.width, Math.ceil(box.x + box.w))
 	const top = Math.max(0, Math.floor(box.y))
 	const bottom = Math.min(image.height, Math.ceil(box.y + box.h))
-	const first = (top * image.width + left) * 4
+	let first = -1
 	for (let y = top; y < bottom; y++) {
 		for (let x = left; x < right; x++) {
+			if (but.some((other) => x >= other.x && x + 1 <= other.x + other.w && y >= other.y && y + 1 <= other.y + other.h)) continue
 			const at = (y * image.width + x) * 4
+			if (first < 0) first = at
 			for (let channel = 0; channel < 4; channel++) if (image.data[at + channel] !== image.data[first + channel]) return false
 		}
 	}

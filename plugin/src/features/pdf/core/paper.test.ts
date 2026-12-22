@@ -156,4 +156,7 @@ test('one colour in a box: a single pixel a shade off is something drawn there; 
 	expect(isOneColour(image(null), box)).toBe(true)
 	// (3, 5) is in it, and (2, 2), which it covers half of; (7, 2) is beside it.
 	expect([5 * 10 + 3, 2 * 10 + 2, 2 * 10 + 7].map((at) => isOneColour(image(at), box))).toEqual([false, false, true])
+	// Nor what is wholly in a box that doesn't count: (3, 5) is, (5, 5) only half.
+	const but = [{ x: 3, y: 4, w: 2.5, h: 2 }]
+	expect([5 * 10 + 3, 5 * 10 + 5].map((at) => isOneColour(image(at), box, but))).toEqual([true, false])
 })
