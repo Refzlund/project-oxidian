@@ -1,7 +1,7 @@
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
-import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, reportRefused, textHash, type Ctx } from './context';
+import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, textHash, type Ctx } from './context';
 import { unchanged, type TreeRecord } from './tree';
 
 /**
@@ -51,9 +51,9 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		return;
 	}
 	if (hash === rec.hash) {
-		// → KEY: a record with a time no file has says the document may be ahead (`keepHeld`, `agree`): with the edit that was in
-		//   the way taken back, the file is only as last agreed on, not as the note is now.
-		if (rec.mtime !== -1 || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
+		// → KEY: on an agent's machine a record with a time no file has says the document may be ahead (`keepHeld`, `agree`): with
+		//   the edit that was in the way taken back, the file is only as last agreed on, not as the note is now.
+		if (!ctx.api.forAgent || rec.mtime !== -1 || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
 		if ((await ctx.notes.hasState(rec.fileId)) || (await fetched(ctx, rec.fileId))) await writeNote(ctx, rec.fileId);
 		return;
 	}
@@ -265,12 +265,15 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	if (file.deleted) {
 		if (!rec) return;
 		const stat = await ctx.fs.stat(rec.path);
-		// → GOTCHA: an edit read in and not sent is in the record and the document already, so the disk looks unchanged. Only
-		//   the document knows, and only until it's dropped.
-		const unchanged = !stat || (!ctx.notes.notSent(file.fileId) && (await textHash(await ctx.fs.readText(rec.path))) === rec.hash);
+		const unchanged = !stat || (await textHash(await ctx.fs.readText(rec.path))) === rec.hash;
+		// → KEY: on an agent's machine an edit never makes the note anew. It would be back for everyone though its owner deleted it,
+		//   and open though it was Private. (An edit read in is in the record already, so the disk looks unchanged.)
+		const aside = ctx.api.forAgent && !!stat && (!unchanged || ctx.notTaken(file.fileId));
+		if (aside) await putAside(ctx, rec.path, (await ctx.transfers.hashFile(rec.path)).hash, stat);
 		await ctx.tree.delete(rec.path);
 		await ctx.notes.drop(file.fileId);
 		await ctx.store.delete(`text:${file.fileId}`);
+		if (aside) return;
 		// Edited here while deleted there: the edit wins, as a new note.
 		if (unchanged) await ctx.fs.remove(rec.path, true);
 		else ctx.again(rec.path);

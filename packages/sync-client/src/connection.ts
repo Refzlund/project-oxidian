@@ -116,7 +116,8 @@ export class Connection {
 		let ws: SocketLike;
 		try {
 			ws = this.open(this.api.socketUrl(ticket));
-		} catch {
+		} catch (e) {
+			if (!this.giveUp) throw e;
 			// RECOVER: no socket to be had here (a runtime without WebSocket): the log is read over HTTP meanwhile.
 			return this.retry();
 		}

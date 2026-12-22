@@ -4,7 +4,7 @@ import { codeCopyDir, UNSAVED, type OwnUpdates } from './plugin-code';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
-import { LIMITS, utf8, type Claim, type CommitResult, type FileKind, type FileMeta } from '@oxidian/protocol';
+import { LIMITS, utf8, type Claim, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
 import type { NoteDocs } from './live-notes';
@@ -54,6 +54,11 @@ export interface Ctx {
 	 *   read after `rm -rf`, it met the files one by one, and deleted each past the brake.
 	 */
 	counted: ReadonlySet<string> | null;
+	/**
+	 * Whether an edit of a note made here may never have reached the server, so its text is kept when the note goes. True once too
+	 * often only keeps a copy. Agents' machines alone: on a person's device the disk decides, and this is never true.
+	 */
+	notTaken(fileId: string): boolean;
 	/** Conflict copies made in this pass: past the cap, the pass stops making more. */
 	conflicts: number;
 	/** Conflict copies this device made in the last day, by original path (kept across restarts). */
@@ -245,6 +250,11 @@ export async function moveToUnsaved(ctx: Pick<Ctx, 'fs' | 'transfers'>, path: st
 	return free;
 }
 
+/** `moveToUnsaved` for a file that is gone from the vault, or from what this device may see, and says so. */
+export async function putAside(ctx: Pick<Ctx, 'fs' | 'transfers' | 'events'>, path: string, hash: string, seen: Stat): Promise<void> {
+	ctx.events.emit('unsaved', { path, copy: await moveToUnsaved(ctx, path, hash, seen) });
+}
+
 /**
  * @description Reports that the server refused what this device did to `path`. A folder another agent's machine holds
  *   (`claimed`) isn't a failure: the file waits, and goes once the folder is free.
@@ -273,14 +283,13 @@ export function mayDelete(ctx: Ctx, path: string): boolean {
 }
 
 /**
- * Reports a delete the server refused, once; until this person may edit there (`SyncEngine.learnLevel`) it isn't tried again.
- * A person isn't told of an attachment they may only read: deleting it on their own device never said anything.
+ * Reports a delete the server refused. On an agent's machine one refused as read-only is told once, and isn't tried again until
+ * the workspace may edit there (`SyncEngine.learnLevel`); a person's device tries it at every pass, as ever.
  */
-export function deleteRefused(ctx: Ctx, path: string, result: Extract<CommitResult, { ok: false }>, kind: FileKind = 'note'): void {
-	if (result.code === 'forbidden') {
+export function deleteRefused(ctx: Ctx, path: string, result: Extract<CommitResult, { ok: false }>): void {
+	if (result.code === 'forbidden' && ctx.api.forAgent) {
 		ctx.refused.set(path, REFUSED_DELETE);
 		ctx.leaving.forbid(path, NOT_DELETED);
-		if (kind === 'blob' && !ctx.counted) return;
 	}
 	reportRefused(ctx, path, result);
 }

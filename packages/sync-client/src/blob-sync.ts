@@ -1,7 +1,7 @@
 import { checkStructured, merge3 } from '@oxidian/content';
 import { adminOnly, isText, pluginCodeDir } from '@oxidian/paths';
 import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, moveToUnsaved, reportRefused, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, type Ctx } from './context';
 import { lostToAWrite, putOldBack } from './cut-short';
 import { sameStat } from './landing';
 import type { Landing, Stat } from './ports';
@@ -104,8 +104,14 @@ async function execute(
 		case 'none':
 			return;
 		case 'upload':
+			return upload(ctx, path, rec, depth, disk);
 		case 'upload-new':
-			return upload(ctx, path, step.do === 'upload' ? rec : undefined, depth, disk);
+			// As for a note (`syncNoteRemote`): on an agent's machine an edit never brings back what is gone from the vault.
+			if (!ctx.api.forAgent || !rec || !disk.exists) return upload(ctx, path, undefined, depth, disk);
+			await putAside(ctx, path, disk.hash, disk);
+			await ctx.tree.delete(path);
+			await ctx.store.delete(`base:${rec.fileId}`);
+			return;
 		case 'download':
 			return download(ctx, path, remote!, disk);
 		case 'record':
@@ -133,9 +139,11 @@ async function execute(
 			if (ctx.movingFrom(path) || !mayDelete(ctx, path)) return;
 			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
 			if (result.ok) await ctx.tree.delete(path);
-			// Changed or gone there meanwhile: planned again with what is there now.
-			else if ((result.code === 'conflict' || result.code === 'not-found') && depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
-			else deleteRefused(ctx, path, result, 'blob');
+			// Changed or gone there meanwhile: planned again with what is there now. (On a person's device any refusal ends so: one of
+			// an attachment they may only read has never said anything.)
+			else if (!ctx.api.forAgent || result.code === 'conflict' || result.code === 'not-found') {
+				if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
+			} else deleteRefused(ctx, path, result);
 			return;
 		}
 		case 'conflict':
@@ -213,7 +221,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		return;
 	}
 	if ((result.code === 'conflict' || result.code === 'path-taken') && result.current && depth < 2) {
-		if (!rec && result.current.kind === 'note') {
+		if (!rec && result.current.kind === 'note' && (ctx.api.forAgent || ctx.isExact(path))) {
 			// A live note has the path, from before its folder was exact: it comes down as a note does, by the log.
 			const copy = await conflictPath(ctx, path);
 			await ctx.fs.rename(path, copy);
@@ -240,7 +248,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 				ctx.events.emit('refused', { path, code: result.code });
 				return;
 			}
-			ctx.events.emit('unsaved', { path, copy: await moveToUnsaved(ctx, path, up.hash, after) });
+			await putAside(ctx, path, up.hash, after);
 			await ctx.tree.delete(path);
 			await download(ctx, path, remote, { exists: false });
 			ctx.events.emit('refused', { path, code: result.code });
