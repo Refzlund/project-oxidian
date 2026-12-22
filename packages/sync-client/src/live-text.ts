@@ -26,6 +26,11 @@
 	→ KEY: a view may HOLD what arrives (`held`), showing what it had until another device answers. It sends
 	  nothing meanwhile, and a structural change it makes carries the state it last showed as `seen`: that is what
 	  the change was made from, whatever texts arrived since.
+	→ KEY: what a view sends only for those in the note at that moment (`LiveTextView.momentary`: a spreadsheet's
+	  "asking" and "done") is numbered apart, under a name of its own, in the same array and the same transactions. Each
+	  binding's last entries are kept for somebody who was away, and a change of rows with company is three entries: in
+	  one numbering, four changes left the first out, and what somebody had typed offline went to the wrong record.
+	  A device of an earlier version reads such entries as any other: it goes by what an entry says, never by its name.
 	→ GOTCHA: carried only for a note in ONE segment. A later segment's document has its own client id and
 	  clocks, which `seen` doesn't cover, so a note in several segments carries none and its view merges texts
 	  alone, as before. A server rebuild from text (a split, a new epoch) starts documents without the array:
@@ -89,11 +94,16 @@ export interface LiveTextView {
 	 * not from the texts handed to it since. Texts still arrive; when it stops holding it says so (`changed`).
 	 */
 	held?(): boolean;
+	/**
+	 * Whether `op` (one of `ops`) is only for the devices in the note at this moment: nobody who comes back later needs
+	 * it, so it takes none of the places kept for changes (see the section note). A view without it sends only changes.
+	 */
+	momentary?(op: LiveOp): boolean;
 }
 
 /** One entry of the array. */
 interface OpEntry {
-	/** The binding that made it (a random name per `LiveText`), and its count there: 1, 2, 3… */
+	/** The binding that made it (a random name per `LiveText`; `momentaryName` of it), and its count there: 1, 2, 3… */
 	author: string;
 	seq: number;
 	/** The view's change. */
@@ -104,7 +114,13 @@ interface OpEntry {
 	partial?: true;
 }
 
-/** Each binding keeps its own last this many entries; the array keeps at most `KEPT_ALL`, the oldest going first. */
+/**
+ * Each binding keeps its own last this many changes, and of its momentary entries those among its last this many of
+ * both kinds; the array keeps at most `KEPT_ALL`, the oldest going first.
+ * → KEY: so a momentary entry stays exactly as long as in 0.8.3, where the last ten of both kinds were kept, however long
+ *   a device lagged behind, and what is kept beyond that is changes alone. A change that would still be there in
+ *   0.8.3 with every later one of anybody's is there now as well: more of them fit in the `KEPT_ALL`, not fewer.
+ */
 const KEPT_OWN = 10;
 const KEPT_ALL = 50;
 /** Sends remembered for `ArrivedOp.unseen`: past this, an edit is taken as seen by everyone. */
@@ -142,6 +158,9 @@ const isEntry = (value: unknown): value is OpEntry => {
 	return typeof entry?.author === 'string' && typeof entry.seq === 'number' && entry.seen instanceof Uint8Array && typeof entry.op === 'object' && entry.op !== null;
 };
 
+/** The name a binding called `author` numbers its momentary entries under (`LiveTextView.momentary`). */
+const momentaryName = (author: string): string => `${author}~`;
+
 /** An entry's identity: its author and count. */
 const entryKey = (entry: OpEntry): string => `${entry.author}:${entry.seq}`;
 
@@ -157,9 +176,10 @@ export class LiveText {
 	private stops: (() => void)[] = [];
 	private queued = false;
 	private closed = false;
-	/** This binding's name in the array, and how many entries it has made. */
+	/** This binding's name in the array, and how many changes and momentary entries it has made. */
 	private readonly author = Math.random().toString(36).slice(2, 12);
 	private seq = 0;
+	private momentarySeq = 0;
 	/** Structural changes taken from the view, with what it had seen, waiting for the next send. */
 	private outbox: OpEntry[] = [];
 	/** The first segment document's state vector when `base` was last its text; null while not known. */
@@ -356,7 +376,13 @@ export class LiveText {
 		// Not carried (a reader's, a note in several segments, or made before the base was known): merged as text only.
 		if (!ops?.length || this.readOnly || !this.baseState || !this.opsArray()) return;
 		const seen = this.seenToSend(this.baseState);
-		for (const op of ops) this.outbox.push({ author: this.author, seq: ++this.seq, op, ...seen });
+		for (const op of ops) this.outbox.push({ ...this.numbered(op), op, ...seen });
+	}
+
+	/** The name and count the next entry goes under, a change's or a momentary one's. */
+	private numbered(op: LiveOp): Pick<OpEntry, 'author' | 'seq'> {
+		if (this.view.momentary?.(op)) return { author: momentaryName(this.author), seq: ++this.momentarySeq };
+		return { author: this.author, seq: ++this.seq };
 	}
 
 	/** `state` as an entry carries it: whole, or cut to the clients seen sending while bound (see `SEEN_CLIENTS`). */
@@ -383,8 +409,10 @@ export class LiveText {
 		array.push(entries);
 		for (const entry of entries) this.remember(entry);
 		const all = array.toArray();
-		const own = all.flatMap((entry, i) => (isEntry(entry) && entry.author === this.author ? [i] : []));
-		const drop = new Set(own.slice(0, Math.max(0, own.length - KEPT_OWN)));
+		const at = (names: string[]) => all.flatMap((entry, i) => (isEntry(entry) && names.includes(entry.author) ? [i] : []));
+		const own = at([this.author, momentaryName(this.author)]);
+		const kept = new Set([...own.slice(-KEPT_OWN), ...at([this.author]).slice(-KEPT_OWN)]);
+		const drop = new Set(own.filter((i) => !kept.has(i)));
 		for (let i = 0; i < all.length && all.length - drop.size > KEPT_ALL; i++) drop.add(i);
 		for (const i of [...drop].sort((a, b) => b - a)) array.delete(i, 1);
 	}

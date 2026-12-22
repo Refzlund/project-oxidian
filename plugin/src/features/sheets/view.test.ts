@@ -905,7 +905,7 @@ describe('two people in one spreadsheet, live', () => {
 		const { view } = opened
 		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false, fileId: note.fileId })
 		// (As `ViewBindings` binds it; an older version's binding has no `ops`, so nothing goes beside the text or comes from it.)
-		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld() } : {}
+		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld(), momentary: (op: unknown) => view.liveMomentary(op) } : {}
 		// (Against the bound path, which a rename moves, as `ViewBindings` keeps it: `renamed`.)
 		const binding = { path: 'Budget.md' }
 		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === binding.path, ...ops })
@@ -2478,6 +2478,40 @@ describe('two people in one spreadsheet, live', () => {
 			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 			for (const side of [both.a, both.b]) expect(byRecord(side)).toEqual({ name1: {}, name2: {}, name3: {}, name4: {}, name5: { B: 'before', C: 'while holding' }, name6: {} })
 			for (const side of [both.a, both.b]) expect(side.view.liveAgreeing).toBe(false)
+			expect(notices.slice(told)).toEqual([])
+		})
+
+		test('what somebody typed offline stands beside its record after ten changes the others agreed on meanwhile, attempts refused among them', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const group = await steppedGroup(records(), [10, 5, 20], false)
+			const { a, b, c } = group.people
+			// Arthur and Carl see each other; Basia is away, her sheet still open.
+			const [arthur, , carl] = group.awareness
+			joinAwareness([arthur, carl])
+			for (const one of [arthur, carl]) one.setLocalState(one.getLocalState())
+			/** Everything goes on its way but what Basia sends or is sent. */
+			const withoutHer = async () => {
+				for (let round = 0; round < 20; round++) {
+					for (const hop of group.hops().filter(({ label }) => !label.endsWith('b') && !label.startsWith('b'))) {
+						hop.run(true)
+						await settle()
+					}
+				}
+			}
+			b.session.type('B5', 'typed offline')
+			await settle()
+			for (let i = 0; i < 10; i++) {
+				a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await settle()
+				expect(a.view.liveAgreeing).toBe(true)
+				await withoutHer()
+				expect(cells(a)[`A${i + 4}`]).toBe('name3')
+			}
+
+			await drainGroup(group)
+			for (const side of [a, b, c]) expect(byRecord(side)).toEqual({ name1: {}, name2: {}, name3: {}, name4: {}, name5: { B: 'typed offline' }, name6: {} })
+			expect(cells(b).A15).toBe('name5')
 			expect(notices.slice(told)).toEqual([])
 		})
 

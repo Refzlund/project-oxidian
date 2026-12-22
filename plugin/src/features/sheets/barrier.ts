@@ -12,7 +12,8 @@
 
 	→ KEY: the entries ride the same `live-ops` array as structural changes (`LiveTextView.ops`), as ops whose
 	  `kind` a device of an earlier version doesn't know: it hands them over, and `OwnChanges` passes over them
-	  (`isSheetOp`, `isRaceAnswer`). Nothing in the note's format changes.
+	  (`isSheetOp`, `isRaceAnswer`). Nothing in the note's format changes. They are numbered apart from the changes
+	  (`SheetView.liveMomentary`), so somebody who was away finds the last ten changes, however many were agreed.
 	→ KEY: who takes part is in the note's awareness (`sheetLive`): each device bound live advertises it, with
 	  whether it may write. One present that may write and doesn't take part (an earlier version) would race the
 	  change unknowingly: the change is refused, with a notice, rather than made racing (see the view).

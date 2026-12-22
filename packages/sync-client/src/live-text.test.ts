@@ -236,6 +236,107 @@ test("an author's change whose earlier ones were pruned before they arrived says
 	expect(got.map((g) => g.gap)).toEqual([true, false, false, false, false, false, false, false, false, false]);
 });
 
+/** A view as `carryingView`'s, whose changes with `now` are only for those in the note at that moment. */
+const agreeingView = (text: string) => Object.assign(carryingView(text), { momentary: (op: Record<string, unknown>) => 'now' in op });
+
+/** One send of `view`'s with `ops` in it. */
+function sends(view: ReturnType<typeof carryingView>, live: LiveText, ...ops: Record<string, unknown>[]) {
+	view.made.push(...ops);
+	live.sync();
+}
+
+/** A change agreed with the others first, as a spreadsheet makes it: asked in one send, made with its "done" in the next. */
+function agreed(view: ReturnType<typeof carryingView>, live: LiveText, id: string) {
+	sends(view, live, { now: `asks ${id}` });
+	sends(view, live, { id }, { now: `done ${id}` });
+}
+
+for (const [changes, missing] of [[4, 0], [10, 0], [11, 1]]) {
+	test(`${changes} changes agreed with others first are ${missing ? `the last ten for somebody who was away, who is told that ${missing} is missing` : 'all there for somebody who was away'}`, () => {
+		const { a, b, viewA, viewB } = twoDevices('x\n');
+		const agreeing = agreeingView('x\n');
+		const live = new LiveText(noteOf(b), agreeing);
+		for (let i = 1; i <= changes; i++) agreed(agreeing, live, `b${i}`);
+		deliver(b, a);
+		const got = handed(viewA).filter(({ op }) => 'id' in op);
+		expect(got.map(({ op }) => op.id)).toEqual(Array.from({ length: changes - missing }, (_, i) => `b${i + 1 + missing}`));
+		expect(got.map(({ gap }) => gap)).toEqual(got.map((_, i) => i < missing));
+		expect(viewB.got.at(-1)?.text).toBe('x\n');
+	});
+}
+
+test('attempts the others refused take no change out of the array', () => {
+	const { a, b, viewA } = twoDevices('x\n');
+	const viewB = agreeingView('x\n');
+	const live = new LiveText(noteOf(b), viewB);
+	agreed(viewB, live, 'b1');
+	for (let i = 0; i < 12; i++) {
+		sends(viewB, live, { now: `asks r${i}` });
+		sends(viewB, live, { now: `withdraws r${i}` });
+	}
+	deliver(b, a);
+	expect(handed(viewA).filter(({ op }) => 'id' in op)).toEqual([{ op: { id: 'b1' }, unseen: 0, gap: false }]);
+});
+
+test('a device that lags behind and gets ten entries at once still finds each: a change done, attempts refused, the next change', () => {
+	const { a, b, viewA } = twoDevices('x\n');
+	const viewB = agreeingView('x\n');
+	const live = new LiveText(noteOf(b), viewB);
+	for (let i = 0; i < 5; i++) agreed(viewB, live, `before${i}`);
+	deliver(b, a);
+	const had = handed(viewA).length;
+	sends(viewB, live, { now: 'asks 1' });
+	sends(viewB, live, { id: '1' }, { now: 'done 1' });
+	for (const n of [2, 3]) {
+		sends(viewB, live, { now: `asks ${n}` });
+		sends(viewB, live, { now: `withdraws ${n}` });
+	}
+	agreed(viewB, live, '4');
+	deliver(b, a);
+	expect(handed(viewA).slice(had).map(({ op }) => op.now ?? op.id)).toEqual(['asks 1', '1', 'done 1', 'asks 2', 'withdraws 2', 'asks 3', 'withdraws 3', 'asks 4', '4', 'done 4']);
+	expect(handed(viewA).slice(had).every(({ gap }) => !gap)).toBe(true);
+});
+
+test('a change still there in 0.8.3 with every later one, whoever made them, is there now: many openings, some alone, some with others, some refused', () => {
+	/** How many of the latest `made` changes `there` holds, none missing between them. */
+	const unbroken = (there: Set<unknown>, made: number) => {
+		let n = 0;
+		while (there.has(made - n)) n++;
+		return n;
+	};
+	const sooner: string[] = [];
+	let longer = 0;
+	for (let seed = 1; seed <= 20; seed++) {
+		let state = seed * 7919;
+		/** A number below `n`, the same row of them for the same `seed`. */
+		const pick = (n: number) => (state = (state * 48271) % 0x7fffffff) % n;
+		const doc = new Y.Doc();
+		doc.getText('content').insert(0, 'x\n');
+		const openings = Array.from({ length: 2 + pick(9) }, () => agreeingView('x\n')).map((view) => ({ view, live: new LiveText(noteOf(doc), view) }));
+		/** The array as 0.8.3 leaves it: each opening's last ten entries of both kinds, and fifty in all. */
+		let before: { by: number; id: unknown }[] = [];
+		let made = 0;
+		for (let step = 0; step < 90; step++) {
+			// (Mostly one opening after another, as in a day; now and then another in between.)
+			const by = pick(4) ? Math.floor((step * openings.length) / 90) : pick(openings.length);
+			const kind = pick(5);
+			const change = kind < 2 ? [{ id: ++made }] : [];
+			const send = [...change, ...(kind ? [{ now: 'asks, answers, done or withdraws' }] : [])];
+			sends(openings[by].view, openings[by].live, ...send);
+			before.push(...send.map((op) => ({ by, id: (op as { id?: number }).id })));
+			const own = before.filter((entry) => entry.by === by).slice(-10);
+			before = before.filter((entry) => entry.by !== by || own.includes(entry)).slice(-50);
+			const now = unbroken(new Set((doc.getArray(LIVE_OPS_KEY).toArray() as { op: { id?: number } }[]).map(({ op }) => op.id)), made);
+			const then = unbroken(new Set(before.map(({ id }) => id)), made);
+			if (now < then) sooner.push(`seed ${seed}, step ${step}: ${now}, not ${then}`);
+			longer += now - then;
+		}
+	}
+	expect(sooner).toEqual([]);
+	// (The steps do reach what 0.8.3 loses, or the comparison would say nothing.)
+	expect(longer).toBeGreaterThan(1000);
+});
+
 test('the array keeps at most 50 entries, the oldest going first', () => {
 	const doc = new Y.Doc();
 	doc.getText('content').insert(0, 'x\n');

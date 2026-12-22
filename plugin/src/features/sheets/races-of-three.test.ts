@@ -146,7 +146,7 @@ class Person {
 		const text = this.doc.getText('content')
 		const note = { fileId: 'f1', doc: this.doc, text, segments: () => [text], keys: () => ['f1'], onLayout() {}, awareness, level: 'edit' as const, onClosed() {}, close() {} }
 		this.view.liveAttach({ changed: () => this.live.changed(), awareness, readOnly: false, fileId: 'f1' } as never)
-		this.live = new LiveText(note as never, { text: () => this.view.liveText(), incoming: (t, arrived) => this.view.liveIncoming(t, arrived), sent: (t) => this.view.liveSent(t), valid: () => true, ops: () => this.view.liveOps(), held: () => this.view.liveHeld() })
+		this.live = new LiveText(note as never, { text: () => this.view.liveText(), incoming: (t, arrived) => this.view.liveIncoming(t, arrived), sent: (t) => this.view.liveSent(t), valid: () => true, ops: () => this.view.liveOps(), held: () => this.view.liveHeld(), momentary: (op) => this.view.liveMomentary(op) })
 	}
 
 	/** The note's text as this person has it. */
