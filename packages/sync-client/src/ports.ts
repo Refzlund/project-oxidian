@@ -168,6 +168,12 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 export interface Ports {
 	fs: VaultFs;
 	store: LocalStore;
+	/**
+	 * The id this machine had before the server gave it another one over the same folder and store (an agent's machine
+	 * dropped for newer ones, or gone with an old key): the store is taken over whole, what wasn't sent yet included. Any
+	 * other device's store is refused all the same (`StoreOfAnotherDevice`).
+	 */
+	formerDevice?: string;
 	/** A device's own keys, or an agent's machine's way to sign in. */
 	keys: Keys | SessionSource;
 	device: DeviceInfo;
@@ -233,7 +239,8 @@ export interface Ports {
 	mobileData?: () => Promise<MobileDataSettings>;
 	/**
 	 * Paths this device leaves alone, beside `exclusions`, asked per path: an ignore file's patterns. Neither sent nor
-	 * fetched; ignoring a file that was synced is never a deletion.
+	 * fetched; ignoring a file that was synced is never a deletion. What changed on the server meanwhile comes once a path
+	 * is no longer ignored, on a later pass.
 	 */
 	ignored?: (path: string) => boolean;
 	/**
@@ -241,11 +248,16 @@ export interface Ports {
 	 * new files). None: everything goes at once. An agent's machine waits until a file is quiet, and refuses logins.
 	 */
 	outgoing?: (path: string, stat: Stat) => Promise<Outgoing>;
-	/** The brake on deletes (default `LIMITS.deleteBrakeShare` and `deleteBrakeMin`). */
+	/**
+	 * The brake on deletes (default `LIMITS.deleteBrakeShare` and `deleteBrakeMin`). Given one, files that vanish are
+	 * counted together before any delete is sent, however they were reported (`rm -rf` tells of them one by one); and all of
+	 * them gone at once is a delete like any other, not a folder to fill again.
+	 */
 	deleteBrake?: DeleteBrake;
 	/**
 	 * How often the log is read while the socket is down (default: always every `LIMITS.offlinePollMs`). `idleMs`: slowed
 	 * to, step by step, while the reads bring nothing and nothing is sent; the first that does goes back to `activeMs`.
+	 * Given, a socket that never gets through is tried only once an hour (see `Connection.blocked`).
 	 */
 	poll?: { activeMs: number; idleMs: number };
 }

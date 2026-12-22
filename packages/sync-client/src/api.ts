@@ -106,13 +106,41 @@ export class Api {
 	onRemoved: (removed: DeviceRemoval) => void = () => {};
 	private toldRemoved = false;
 
+	/** An agent's machine only: its workspace key is no use any more, so nothing is asked of the server from then on. */
+	onSignedOut: (code: 'unauthorized' | 'agent-ended') => void = () => {};
+	private keyRefused: SyncError | null = null;
+	/** The sign-in under way, shared: two at once would join a machine the server had dropped twice. */
+	private signing: Promise<string> | null = null;
+
+	/** A start after `onSignedOut` shows the key once more. */
+	tryKeyAgain(): void {
+		this.keyRefused = null;
+	}
+
+	private async signIn(source: SessionSource): Promise<string> {
+		if (this.keyRefused) throw this.keyRefused;
+		this.signing ??= source
+			.signIn()
+			.then(
+				(res) => {
+					this.token = { value: res.token, expires: res.expires };
+					return res.token;
+				},
+				(e: unknown) => {
+					if (e instanceof SyncError && (e.code === 'unauthorized' || e.code === 'agent-ended')) {
+						this.keyRefused = e;
+						this.onSignedOut(e.code);
+					}
+					throw e;
+				}
+			)
+			.finally(() => (this.signing = null));
+		return this.signing;
+	}
+
 	private async session(): Promise<string> {
 		if (this.token && this.token.expires - 30_000 > this.now()) return this.token.value;
-		if ('signIn' in this.keys) {
-			const res = await this.keys.signIn();
-			this.token = { value: res.token, expires: res.expires };
-			return res.token;
-		}
+		if ('signIn' in this.keys) return this.signIn(this.keys);
 		const at = Date.now();
 		const signature = await this.keys.sign(sessionChallenge(this.device.vault, this.device.deviceId, at));
 		const res = await request<{ token: string; expires: number }>(this.fetcher, this.url('session'), {
@@ -131,10 +159,18 @@ export class Api {
 
 	private async authed<T>(rest: string, init: RequestInit = {}): Promise<T> {
 		const headers = new Headers(init.headers);
-		headers.set('authorization', `Bearer ${await this.session()}`);
+		const token = await this.session();
+		headers.set('authorization', `Bearer ${token}`);
 		try {
 			return await request<T>(this.fetcher, this.url(rest), { ...init, headers });
 		} catch (e) {
+			// An agent's session is refused before its time when its key was replaced, its workspace ended, or its machine was
+			// dropped for newer ones: the key says which, and gets a new session if it's still good.
+			if ('signIn' in this.keys && e instanceof SyncError && (e.code === 'unauthorized' || e.code === 'agent-ended')) {
+				if (this.token?.value === token) this.token = null;
+				headers.set('authorization', `Bearer ${await this.session()}`);
+				return await request<T>(this.fetcher, this.url(rest), { ...init, headers });
+			}
 			// Removed while its session was still good: a fresh session request says when and by whom.
 			if (e instanceof SyncError && e.code === 'revoked' && !this.toldRemoved) {
 				this.token = null;
