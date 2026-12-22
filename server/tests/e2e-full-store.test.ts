@@ -107,6 +107,25 @@ describe('the store refuses one write of one note', () => {
 	}, 60_000);
 });
 
+describe('the store refuses the list of notes with words not sent, and Obsidian ends before it is tried again', () => {
+	for (const [how, write] of [
+		['saved in a note that is not open', async () => {}],
+		['typed in an open one', async () => void (await basia.engine.openNote(PATH))!.text.insert(10, 'first\n')]
+	] as const)
+		test(`words ${how}, with no connection: they go up at the next start`, async () => {
+			basia.unplug();
+			const refused = refusing((key) => key === 'edited-notes');
+			await write();
+			basia.fs.put(PATH, 'just text\nfirst\n');
+			basia.engine.fileChanged(PATH);
+			await basia.engine.idle();
+			await Bun.sleep(50);
+			expect(refused.length).toBeGreaterThan(0);
+			basia.end();
+			await expectNote(await again(), 'just text\nfirst\n');
+		});
+});
+
 describe('words written with no connection, in a note whose document the store refuses', () => {
 	for (const how of ['typed in a tab, which is closed', 'saved by another program'] as const)
 		for (const times of [1, Infinity])

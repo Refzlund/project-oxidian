@@ -270,6 +270,10 @@ export class NoteDocs {
 
 	/** One write to the store, in its turn (see `keep`). */
 	private async write(key: string, now: () => unknown): Promise<void> {
+		// → KEY: a document never goes in before the list of notes with edits not sent. Refused, that one is tried again first, and
+		//   the person knows. Ended with the document in and the list not, the next start would take its edits for sent: nobody
+		//   would get them.
+		if (key.startsWith(DOC) && this.owed.has(EDITED_NOTES)) return void this.owed.set(key, now);
 		try {
 			const value = now();
 			if (value !== undefined) await this.store.set(key, value);
