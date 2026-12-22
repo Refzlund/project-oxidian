@@ -208,24 +208,6 @@ interface OwnMove extends CellMove {
 	unplaced?: true
 }
 
-/**
- * One of the texts typed here lately (`OwnChanges.#typed`): what `lostOwn` looks for when another device passes over
- * one of this device's lines. It holds, and nothing is said, where its cell still has it, or has what it changed.
- */
-interface TypedHere {
-	sheet: string
-	/** The cell it is in now. */
-	at: string
-	/** The cell as the edit left it: what its line, passed over, says (`lostOwn` finds it by this). */
-	value: CellData
-	/**
-	 * What the edit replaced (null: an empty cell): what it changed is what `missingOf` looks for, so a restyle holds
-	 * wherever its cell has that look, whatever text another change wrote inside it, and a retyping wherever its text
-	 * is, in whatever look.
-	 */
-	before: CellData | null
-}
-
 /** Own changes that lost a race, worked out (`#yieldRun`): what to take out and put back, and what to do again. */
 interface Yielded {
 	/** The sheets the race's changes were on. */
@@ -287,7 +269,7 @@ export class OwnChanges {
 	 * structural change, own or arriving): what `lostOwn` knows for this device's own. Apart from `#cells`, which
 	 * forgets an edit another device's structural change moved.
 	 */
-	#typed: TypedHere[] = []
+	#typed: { sheet: string; at: string; input: string }[] = []
 	#order = 0
 	#ops: OwnOp[] = []
 	/** Structural changes made here, and answers to races lost, waiting to go out (`take`). */
@@ -384,72 +366,30 @@ export class OwnChanges {
 	}
 
 	/**
-	 * Other devices took `lines` out, or wrote over them, as values that lost to ones written at the same moment
-	 * (`LostLine`): for each this device made lately on that sheet (`#typed`) whose cell (followed to where it is now)
-	 * is missing something of it in `text` (what this device has, what came with it taken in, `missingOf`), what to
-	 * tell the person, once each: lost text with it to copy, one notice each; looks lost alone, one notice for all.
-	 * → KEY: the coordinator's two-lines sentences, Calls 1 and 2 (a): "also changed elsewhere", never "at the same
-	 *   moment" (this device can't know when the other was made: one made offline arrives hours apart), the cell named
-	 *   with its sheet's name, and a look lost alone said as formatting (approved L1-L3), never "your text".
-	 * → GOTCHA: a line names the cell as the other device had it, which a structural change between the two may move
-	 *   (one that reached one of them and not yet the other): so the text decides, and the cell only between several.
-	 *   The same text typed lately in two cells, both since taken out, may name the wrong one of them.
-	 * @returns the notices, in the order the lines name them
+	 * Another device took `line` out, or wrote over it, as a value that lost to one written at the same moment
+	 * (`LostLine`): when this device typed that text lately on that sheet (`#typed`) and its cell (followed to where
+	 * it is now) no longer holds it in `text` (what this device has, what came with it taken in), what to tell the
+	 * person, once, with that text to copy; else null. Of several such, the one in the cell the line names.
+	 * → KEY: 0.8.0's own rule and words, and so are those of `place` (coordinator, 2026-12-22): a look lost alone said as
+	 *   formatting, or not said where nothing of it was missing, left other losses unsaid.
+	 * → GOTCHA: the line names the cell as the other device had it, which a structural change between the two may
+	 *   move (one that reached one of them and not yet the other): so the text decides, and the cell only between
+	 *   several. The same text typed lately in two cells, both since taken out, may name the wrong one of them.
 	 */
-	lostOwn(lines: readonly string[], text: string): OwnNotice[] {
-		const read = readSheetNote(text).spreadsheet
+	lostOwn(line: string, text: string): OwnNotice | null {
+		const lost = parseSheet(line).cells[0]
+		if (!lost?.input) return null
+		const cells = readSheetNote(text).spreadsheet.cells
 		// (Where the race machinery still keeps the edit, its line is the surer place: `#typed` follows the changes as
 		// they arrive, which a race done again reorders.)
-		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)?.value).filter((value): value is CellData => !!value && text.includes(cellLine(value) ?? '\0'))
-		// (Missing nothing: a restyle whose look is on the cell around another's text, a retyping whose text is there in
-		// another's look. An undo done again after losing a race writes back what it brought back in her look
-		// (`withRestored`): Basia's bold of D1 reading #REF!, his undo of the delete done again, D1 **=B3*2**, her `**=#REF!*2**` passed over.)
-		const missing = (typed: TypedHere) => missingOf(this.#chainedBefore(typed), typed.value, read.cells.find((cell) => cell.sheet === typed.sheet && cell.cell === typed.at))
-		const holds = (typed: TypedHere) => {
-			const now = missing(typed)
-			return (!now.text && !now.emphasis && !now.styling) || kept.some((value) => value.sheet === typed.sheet && sameContent(value, typed.value))
-		}
-		const at = (typed: TypedHere) => `${read.sheets.find((sheet) => sheet.sheet === typed.sheet)?.name ?? typed.sheet}!${typed.at}`
-		const notices: OwnNotice[] = []
-		const looks: string[] = []
-		for (const line of lines) {
-			const lost = parseSheet(line).cells[0]
-			if (!lost) continue
-			const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && sameContent(typed.value, lost) && !holds(typed))
-			const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
-			if (!which) continue
-			// (Before it goes: what it replaced is read back along the edits before it, `#chainedBefore`.)
-			const now = missing(which)
-			this.#typed.splice(this.#typed.indexOf(which), 1)
-			if (!now.text || !lost.input) {
-				looks.push(at(which))
-				continue
-			}
-			const message = now.styling ? lostTextAndLookNotice(at(which), lost.input) : `${at(which)} was also changed elsewhere, so your text wasn't saved: ${lost.input}`
-			notices.push({ message, copy: lost.input })
-		}
-		if (looks.length) notices.push({ message: lostLookNotice(looks) })
-		return notices
-	}
-
-	/**
-	 * @description What this device's edits of `typed`'s cell replaced, from the first of them `#typed` still has that
-	 * the next one was made over: typed text and then made bold, the text is this device's too.
-	 * → GOTCHA: this device can't know which of its edits the other device had. Counted from the first, a look made over
-	 *   text the other device had and replaced may be said lost with that text; counted from the last, text it never had
-	 *   would be lost unsaid. The first errs toward telling.
-	 * @param typed - one of `#typed`
-	 * @returns what the first of the run replaced (null: an empty cell)
-	 */
-	#chainedBefore(typed: TypedHere): CellData | null {
-		let first = typed
-		for (let index = this.#typed.indexOf(typed) - 1; index >= 0; index--) {
-			const earlier = this.#typed[index]
-			if (earlier.sheet !== first.sheet || earlier.at !== first.at) continue
-			if (!first.before || !sameContent(earlier.value, first.before)) break
-			first = earlier
-		}
-		return first.before
+		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)).filter((edit) => !!edit?.line && text.includes(edit.line))
+		const holds = (typed: { sheet: string; at: string; input: string }) =>
+			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && cell.input === typed.input) || kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
+		const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && typed.input === lost.input && !holds(typed))
+		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
+		if (!which) return null
+		this.#typed.splice(this.#typed.indexOf(which), 1)
+		return { message: `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`, copy: lost.input }
 	}
 
 	/** Text typed here lately, each where `op` (done on `sheets`) takes its cell: one it deletes is forgotten. */
@@ -585,8 +525,6 @@ export class OwnChanges {
 	 * @returns what to show, and what to tell the person: with the text each edit that ended had typed, to copy
 	 */
 	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
-		// (What the view showed before this batch: `seen` takes what it shows next only once this returns.)
-		const shown = shownBefore(this.#known, fix.theirs)
 		const { moves } = fix
 		const done = placeMoves(next, fix.theirs, moves)
 		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
@@ -596,15 +534,15 @@ export class OwnChanges {
 		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
-		notices.push(...endedNotices(moves.filter((one) => lost.has(one)), done.spreadsheet, sheetName, shown))
+		notices.push(...endedNotices(moves.filter((one) => lost.has(one))))
 		const placed = new Set<CellMove>(done.moved)
 		for (const move of moves) {
 			if (!move.movedOff || !placed.has(move)) continue
 			const typed = move.value?.input
 			// (Nothing to copy: it was put below, not lost. One kept as typed says so in the same notice, not a second.)
 			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed, !!move.apart, move.typed) })
-			// (Made here, in the cell it is in now, an empty row's: `lostOwn` knows it there.)
-			if (move.value && cellLine(move.value)) this.#typed.push({ sheet: move.sheet, at: move.to!, value: move.value, before: null })
+			// (Typed here, in the cell it is in now: `lostOwn` knows it there.)
+			if (typed) this.#typed.push({ sheet: move.sheet, at: move.to!, input: typed })
 		}
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 		const apart = moves.filter((move) => placed.has(move) && move.apart && !move.movedOff && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
@@ -985,8 +923,7 @@ export class OwnChanges {
 		for (const old of was.values()) if (cellLine(old)) changes.push({ sheet: old.sheet, at: old.cell, original: old, value: null })
 		if (changes.length > maxChanged) return
 		for (const change of changes) this.#record(change.sheet, change.at, change.original, change.value)
-		// (A style or number format set on an empty cell too: its line, passed over, loses something, which is said.)
-		for (const { sheet, at, original, value } of changes) if (value && cellLine(value)) this.#typed.push({ sheet, at, value, before: original })
+		for (const { sheet, at, value } of changes) if (value?.input) this.#typed.push({ sheet, at, input: value.input })
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 
@@ -1112,182 +1049,30 @@ function inTheirLook(there: CellData, cell: CellData): CellData {
 }
 
 /**
- * Whether a cell on `sheet` says what one this device showed before the arriving changes said, wherever it was, and
- * no more cells say it now than then: text this device already had, not text changed elsewhere at the same moment.
- */
-type ShownBefore = (sheet: string, cell: CellData) => boolean
-
-/**
- * @description Whether a cell says what one this device showed said, and says it in no more cells now (`ShownBefore`):
- * where `to` may be another record's (`endedNotices`). Each sheet's cells are counted once, when
- * first asked about.
- * → KEY: counted, not only looked for (review 2's R-2, R-3). Another record's cell, its text untouched, says it in as
- *   many cells as before. Text typed or restyled elsewhere at the same moment that happens to say what another cell
- *   says is one more: Basia's bold `No`, where D2 showed `**No**`, isn't another record's, and is written with
- *   Arthur's retyping. Taken as shown, it ended his text (told); and his bold, on her `**=B3*3**` where D2 showed it,
- *   was said not kept.
- * @param known - what this device showed before the arriving changes (`OwnChanges.#known`); none: nothing was
- * @param now - what arrived, without the own lines (`Fix.theirs`)
- * @returns the test (`ShownBefore`)
- */
-function shownBefore(known: Spreadsheet | null, now: Spreadsheet): ShownBefore {
-	const bySheet = new Map<string, { before: Map<string, number>; now: Map<string, number> }>()
-	return (sheet, cell) => {
-		if (!known) return false
-		let counts = bySheet.get(sheet)
-		if (!counts) {
-			counts = { before: contentCounts(known, sheet), now: contentCounts(now, sheet) }
-			bySheet.set(sheet, counts)
-		}
-		const line = contentLine(cell)
-		const before = counts.before.get(line) ?? 0
-		return before > 0 && (counts.now.get(line) ?? 0) <= before
-	}
-}
-
-/** @description How many cells on `sheet` say each thing (`contentLine`), wherever each is. */
-function contentCounts(spreadsheet: Spreadsheet, sheet: string): Map<string, number> {
-	const counts = new Map<string, number>()
-	for (const cell of spreadsheet.cells) {
-		if (cell.sheet !== sheet) continue
-		const line = contentLine(cell)
-		counts.set(line, (counts.get(line) ?? 0) + 1)
-	}
-	return counts
-}
-
-/** What of an own edit a cell doesn't have now, by part, each counted only where the edit changed it (`missingOf`). */
-interface Missing {
-	/** What it typed, inside any emphasis. */
-	text: boolean
-	/** Its emphasis: bold, italic, strikethrough, highlight, Markdown round the input, which Copy carries with the text. */
-	emphasis: boolean
-	/** The rest of its look: a style, a number format (a comment's anchor too), none of which Copy carries. */
-	styling: boolean
-}
-
-/**
- * @description What of an own edit is missing from a cell now: each part the edit changed (from `before` to `value`)
- * that the cell doesn't hold as the edit left it. A cell gone (`now` none) holds nothing.
- * → KEY: one judgement for both ways an own edit is said lost, `place()` and `lostOwn`: a look lost alone is never
- *   called text (the coordinator's lost-look wording (a)), and an edit missing nothing is never said lost at all.
- * @param before - what the edit replaced (none: an empty cell)
- * @param value - the cell as the edit left it
- * @param now - the cell it would be in, as it is now
- */
-function missingOf(before: CellData | null | undefined, value: CellData, now: CellData | null | undefined): Missing {
-	const lost = (part: (cell: CellData | null | undefined) => string) => part(value) !== part(before) && part(value) !== part(now)
-	return { text: lost(typedPart), emphasis: lost(emphasisPart), styling: lost(stylingPart) }
-}
-
-/** @description What a cell holds typed: its input inside any emphasis (`unwrapEmphasis`); '' for none. */
-function typedPart(cell: CellData | null | undefined): string {
-	if (!cell?.input) return ''
-	const { start, end } = unwrapEmphasis(cell.input)
-	return cell.input.slice(start, end)
-}
-
-/** @description Whether two cells say the same, wherever each is (`contentLine`). */
-function sameContent(a: CellData, b: CellData): boolean {
-	return contentLine(a) === contentLine(b)
-}
-
-/** @description What a cell says, wherever it is: its line at one address (`cellLine`); '' for nothing. */
-function contentLine(cell: CellData): string {
-	return cellLine({ ...cell, sheet: '', cell: 'A1' }) ?? ''
-}
-
-/** @description A cell's emphasis: the Markdown round its input's text (`unwrapEmphasis`), before and after; '' for none. */
-function emphasisPart(cell: CellData | null | undefined): string {
-	if (!cell?.input) return ''
-	const { start, end } = unwrapEmphasis(cell.input)
-	return `${cell.input.slice(0, start)}|${cell.input.slice(end)}`
-}
-
-/** @description Everything of a cell's line but its input, as its line writes it (`cellLine`): '' for nothing. */
-function stylingPart(cell: CellData | null | undefined): string {
-	return (cell && cellLine({ ...cell, sheet: '', cell: 'A1', input: undefined })) ?? ''
-}
-
-/**
- * @description What the person is told of own edits `placeMoves` ended, in their order: one notice for each that lost
- * text (with the text to copy), and one for all those that lost only a look where their cell was changed elsewhere
- * (`lostLookNotice`). Nothing for one missing nothing: a look alone already on the cell around another's text (review
- * 2's D2-2), or nothing set at all.
- * → KEY: the coordinator's `place()` lost-look wording (a): a lost look is said as formatting, in that arm with the
- *   approved L1-L3 sentences ("also"), in each other arm with its own formatting tail. The text sentence of the
- *   changed-elsewhere arm keeps "at the same moment", as the live race's do.
- * → GOTCHA: a cell saying what one this device showed before the batch said, in no more cells (`shownBefore`), is not
- *   taken to hold any of the edit: it may be another record's, `to` misjudged (the module's GOTCHA). Taken as hers, a
- *   look alone found on another record's text already in that look was called placed (review 2's D2-2), and nobody
- *   told: review 2's probe with every record but name5 bold already left her bold lost, or her line on another
- *   record's row, unsaid in 246 of 300 orders; with this, in 23, the same orders as at 4c0cfe83, and the same way
- *   (the module's GOTCHA).
+ * @description What the person is told of own edits `placeMoves` ended, in their order: each with the text it had typed, to
+ * copy, or that the formatting they set wasn't kept where it had none. Nothing for one that had neither.
  * @param ended - the moves `placeMoves` ended
- * @param shown - what the view shows now (`placeMoves`'s spreadsheet)
- * @param sheetName - a sheet's name, by its id
- * @param before - whether a cell says what one this device showed before the batch said (`shownBefore`)
  */
-function endedNotices(ended: readonly OwnMove[], shown: Spreadsheet, sheetName: (sheet: string) => string, before: ShownBefore): OwnNotice[] {
+function endedNotices(ended: readonly OwnMove[]): OwnNotice[] {
 	const notices: OwnNotice[] = []
-	const looks: string[] = []
 	for (const move of ended) {
-		if (!move.value || !cellLine(move.value)) continue
-		const there = move.to === null ? null : shown.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
-		const now = there && !before(move.sheet, there) ? there : null
-		const missing = missingOf(move.expected, move.value, now)
-		if (!missing.text && !missing.emphasis && !missing.styling) continue
 		// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one in
 		// the batch may have rewritten that.)
-		const typed = (move.unplaced ? move.typed : undefined) ?? move.value.input
-		const textLost = missing.text && !!typed
-		const text = `your text wasn't saved: ${typed}`
-		const tail = textLost ? text : `the formatting you set on ${move.from} wasn't kept`
+		const typed = (move.unplaced ? move.typed : undefined) ?? move.value?.input
+		// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
+		const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
+		if (!tail) continue
 		let message: string
-		if (move.to !== null) {
-			const at = `${sheetName(move.sheet)}!${move.to}`
-			if (!textLost) {
-				looks.push(at)
-				continue
-			}
-			message = missing.styling ? lostTextAndLookNotice(at, typed!) : `${move.to} was changed elsewhere at the same moment, so ${text}`
-		} else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
+		if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
+		else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
 		else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
-		else if (move.unplaced) message = unplacedNotice(move.from, textLost ? typed : undefined)
+		else if (move.unplaced) message = unplacedNotice(move.from, typed)
 		else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
 		// (What the sentence quotes, its emphasis's Markdown and all, though the sentence may quote it without: pasted into
 		// a cell, it comes back bold or italic as it was. Formatting alone has no text to offer.)
-		notices.push(textLost ? { message, copy: typed } : { message })
+		notices.push(typed ? { message, copy: typed } : { message })
 	}
-	if (looks.length) notices.push({ message: lostLookNotice(looks) })
 	return notices
-}
-
-/** At most this many cells are named in one notice; the rest are counted (`lostLookNotice`). */
-const namedCells = 5
-
-/**
- * @description What the person is told of cells whose look alone they set was lost to another change of those cells
- * (approved L1, L2): one sentence for all, five named and the rest counted.
- * @param cells - each cell's address with its sheet's name (`Sheet 1!D1`), in order
- * @example lostLookNotice(['Sheet 1!D1']) // → "Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept."
- */
-function lostLookNotice(cells: readonly string[]): string {
-	if (cells.length === 1) return `${cells[0]} was also changed elsewhere, so the formatting you set on it wasn't kept.`
-	const named = cells.slice(0, namedCells)
-	const others = cells.length - named.length
-	const which = others ? `${named.join(', ')} and ${others} other cell${others === 1 ? '' : 's'}` : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`
-	return `${which} were also changed elsewhere, so the formatting you set on them wasn't kept.`
-}
-
-/**
- * @description What the person is told of a cell where the text they typed was lost, and with it a style or number
- * format they set, which the text offered to copy doesn't carry (approved L3).
- * @param at - the cell's address with its sheet's name (`Sheet 1!D1`)
- * @param typed - the text, as typed
- */
-function lostTextAndLookNotice(at: string, typed: string): string {
-	return `${at} was also changed elsewhere, so neither your text nor the formatting you set on it was kept: ${typed}`
 }
 
 /**

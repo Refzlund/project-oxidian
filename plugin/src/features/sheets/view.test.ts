@@ -2375,7 +2375,7 @@ describe('two people in one spreadsheet, live', () => {
 		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 		// (The values section the two wrote at once is there twice: only the block is graded here.)
 		expect(findSheetBlocks(both.a.ytext.toString())[0].source).not.toContain(lost)
-		expect(notices.slice(told)).toEqual([`Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: ${lost}`])
+		expect(notices.slice(told)).toEqual([`Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${lost}`])
 	})
 
 	test("one typed in a cell while another's value for it came in: his is kept, written over hers, and she is told", async () => {
@@ -2390,7 +2390,7 @@ describe('two people in one spreadsheet, live', () => {
 		await drain(both)
 		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 		for (const side of [both.a, both.b]) expect(cells(side).C2).toBe('arthur')
-		expect(notices.slice(told)).toEqual(["Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: basia"])
+		expect(notices.slice(told)).toEqual(["Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: basia"])
 	})
 
 	describe('with the others present, a structural change is agreed first', () => {
@@ -3244,11 +3244,13 @@ describe('two people in one spreadsheet, live', () => {
 					expect([arthur, basia]).toEqual([[], []])
 				})
 
-				test('Basia made D1 bold meanwhile, where it read #REF!: her bold is on the formula the undo brings back, and she is not told it was lost', async () => {
+				test('Basia made D1 bold meanwhile, where it read #REF!: her bold is on the formula the undo brings back (she is told of the text she made bold, as in 0.8.0)', async () => {
 					const { deleteLines, insertLines } = await lines()
 					const { both, arthur, basia } = await undoLosing(table({ D1: '=B3*2' }), (s) => deleteLines(s, 's1', 'row', 2, 1), (s) => insertLines(s, 's1', 'row', 9, 1), await marking('D1', 'bold'))
 					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: '**=B3*2**', A2: 'a', B2: '5', C2: '2', A3: 'a', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
-					expect([arthur, basia]).toEqual([[], []])
+					// → NOTE: nothing of hers was lost here. 0.8.0's rule goes by the text alone, and an exception for a look
+					//   already on the cell left real losses unsaid.
+					expect([arthur, basia]).toEqual([[], ["Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=#REF!*2**"]])
 				})
 
 				test('Basia inserted a row above it, winning: the row comes back below hers, where the undo puts it then', async () => {
@@ -3307,7 +3309,7 @@ describe('two people in one spreadsheet, live', () => {
 			/*
 				Nobody present: at the same moment Arthur retypes D1 and inserts a row lower down, and Basia changes D1's look,
 				and inserts a row lower down too or not. Where their changes to the rows race, the loser's edit ends, and its author
-				is told what it lost: the text, to copy, or the formatting.
+				is told of the text it held, to copy, whether it changed the text or its look (0.8.0's rule).
 				→ GOTCHA: where only one of them changed the rows there is no race, and it is as in 0.8.0 (each run on it), a fault
 				  back by ruling (coordinator, 2026-12-22) until it is told: both edits' lines stay in the text, the first is shown
 				  (whose depends on the devices' client ids), the other is hidden, and nobody is told that one was lost.
@@ -3349,7 +3351,7 @@ describe('two people in one spreadsheet, live', () => {
 				for (const winner of ['arthur', 'basia'] as const) {
 					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
 						const race = `${winner} winning the race`
-						const [kept, value, loser] = winner === 'basia' ? ['**=B3*2**', 14, 'he is told his text'] : ['=B2*2', 10, 'she is told her formatting']
+						const [kept, value, loser] = winner === 'basia' ? ['**=B3*2**', 14, 'he is told his text'] : ['=B2*2', 10, 'she is told the text she made bold']
 						test(`he retypes it, she makes it bold, ${race} (clients ${clients.join('/')}): ${kept} on both devices, ${loser} was not kept`, async () => {
 							const { both, told } = await lookAndText(winner, clients, '=B2*2', await marking('D1', 'bold'))
 							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe(kept)
@@ -3357,7 +3359,7 @@ describe('two people in one spreadsheet, live', () => {
 							expect(told).toEqual([
 								winner === 'basia'
 									? { who: 'a', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: =B2*2", copy: '=B2*2' }
-									: { who: 'b', message: "Oxidian: Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept.", copy: undefined }
+									: { who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*2**", copy: '**=B3*2**' }
 							])
 						})
 					}
@@ -3388,13 +3390,14 @@ describe('two people in one spreadsheet, live', () => {
 					expect(told).toEqual([])
 				})
 
-				// (Review 2's D2-2: his bold is on her text, so nothing of his was lost. He was told his text wasn't saved, and
-				// offered the formula she had just replaced, to paste back.)
+				// (His bold is on her text, so nothing of his was lost, and he is told his text wasn't saved, and offered the
+				// formula she had just replaced: 0.8.0's rule (run on it), which goes by the edit having ended.)
+				const boldEnded = [{ who: 'a', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*2**", copy: '**=B3*2**' }]
 				for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
-					test(`he makes it bold, she retypes it and makes it bold, her row winning the race (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, nobody told`, async () => {
+					test(`he makes it bold, she retypes it and makes it bold, her row winning the race (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, he is told, as in 0.8.0`, async () => {
 						const { both, told } = await lookAndText('basia', clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']))
 						for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('**=B3*3**')
-						expect(told).toEqual([])
+						expect(told).toEqual(boldEnded)
 					})
 				}
 
@@ -3410,16 +3413,12 @@ describe('two people in one spreadsheet, live', () => {
 					}
 				}
 
-				/*
-					Review 2's R-3: what she made says what another cell says, so it was taken for text his device already had, as
-					another record's untouched text is where `to` is misjudged (`shownBefore`). One more cell says it than before,
-					so it was made at the same moment, and it holds his look. Before, his bold, on her text, was said not kept.
-				*/
+				// (What she made says what another cell says: the same.)
 				for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
-					test(`he makes it bold, she retypes it and makes it bold as D2 shows it, her row winning the race (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, nobody told`, async () => {
+					test(`he makes it bold, she retypes it and makes it bold as D2 shows it, her row winning the race (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, he is told, as in 0.8.0`, async () => {
 						const { both, told } = await lookAndText('basia', clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), true, { D2: '**=B3*3**' })
 						for (const side of [both.a, both.b]) expect([cells(side).D1, cells(side).D2]).toEqual(['**=B3*3**', '**=B3*3**'])
-						expect(told).toEqual([])
+						expect(told).toEqual(boldEnded)
 					})
 				}
 			})
@@ -3474,9 +3473,8 @@ describe('two people in one spreadsheet, live', () => {
 					Review 2's 🟢, three people: Arthur inserts a row at the top and Carl deletes row 3 at the same moment, their
 					changes racing, while Basia makes name5's B bold; the updates go round in the order below, one of review 2's
 					probe's (its order 1). Her device misjudges where her record went (three devices: the module GOTCHA in
-					`own-changes.ts`): the cell her edit lands on is name6's. Where that was bold already, her look was taken
-					as placed (`endedNotices`), silently. Now text her device already showed is not taken for her record's, and her
-					look ends, said. And it never goes onto another record's text.
+					`own-changes.ts`): the cell her edit lands on is name6's. Her edit ends there, said, also where that was bold
+					already, and it never goes onto another record's text.
 				*/
 				/**
 				 * @description The race above, from `values` in column B (name1 to name6 in A): everything delivered, in that
@@ -3511,7 +3509,7 @@ describe('two people in one spreadsheet, live', () => {
 					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: 'v1' }, name2: { B: 'v2' }, name4: { B: 'v4' }, name5: { B: 'v5' }, name6: { B: 'v6' } })
 					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
 					// record has it. As in 0.8.0 the cell named is the one her edit was taken to, name6's: her record's is B5.)
-					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!B6 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: B6 was changed elsewhere at the same moment, so your text wasn't saved: **v5**" }])
 				})
 
 				test("three people, two changes to the rows racing as she makes a cell bold: another record's text already bold isn't taken for hers", async () => {
@@ -3519,7 +3517,7 @@ describe('two people in one spreadsheet, live', () => {
 					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: '**v1**' }, name2: { B: '**v2**' }, name4: { B: '**v4**' }, name5: { B: 'v5' }, name6: { B: '**v6**' } })
 					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
 					// record has it. As in 0.8.0 the cell named is the one her edit was taken to, name6's: her record's is B5.)
-					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!B6 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: B6 was changed elsewhere at the same moment, so your text wasn't saved: **v5**" }])
 				})
 
 				// (When Basia wins, Arthur's undo is done again on his device on a text that holds her formula, before her device
@@ -3835,7 +3833,7 @@ describe('two people in one spreadsheet, live', () => {
 					await settle()
 					await drainTold(both)
 					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
-					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: ${long}`, copy: long }])
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, copy: long }])
 				})
 			})
 		})
