@@ -51,6 +51,8 @@ function redactTool(ctx: PdfViewContext) {
 			const from = `Look at page ${page}, where the part you marked was moved from: `
 			if (looks.includes('not drawn')) new Notice(`${from}it couldn’t be drawn just now, to check whether the part was cut through what you marked. If any of that can still be read beside its old place, mark that too.`, 0)
 			else if (looks.includes('cut')) new Notice(`${from}it was cut through something there. If any of what you marked can still be read beside its old place, mark that too.`, 0)
+			// (Seeing nothing cut can be wrong too, and once the part is deleted the copy can't tell it was there.)
+			else if (places.some((place) => place.page === page && 'piece' in place)) new Notice(`${from}check that none of what you marked can still be read there.`)
 		}
 	})
 }

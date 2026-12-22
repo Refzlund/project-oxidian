@@ -268,8 +268,9 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 		const redacted = await saveRedactedCopy(pdfBytes, {
 			areas: plan.marks,
 			besides: async (stripped) => {
-				const { areas, look } = await cutThrough(stripped, placedPieces(companion.annotations), plan.marks, renderPage)
+				const { areas, look, moved } = await cutThrough(stripped, placedPieces(companion.annotations), plan.marks, renderPage)
 				plan.notes.push(...look.map((page) => lookNote(page, 'a part you moved from it was cut through something, so what you marked may go on beside the part’s old place. What seems to belong to it there is removed as well, up to a line’s height. Check that nothing you marked can still be read there, and that nothing else is missing')))
+				plan.notes.push(...moved.map((page) => lookNote(page, 'you marked something on a part you moved from it. Check that none of it can still be read at the part’s old place.')))
 				return areas
 			},
 			phrases: plan.phrases,

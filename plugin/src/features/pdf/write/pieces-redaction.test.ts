@@ -149,6 +149,8 @@ async function shownText(bytes: Uint8Array) {
 }
 
 const stamped = { map: 0, color: '#ff0000' }
+/** Whether a note says something was cut on a page, not only that a part was moved from it (which is said of every one). */
+const saysCut = (note: string) => saysLook(note) && note.includes('was cut through something')
 let ids = 0
 const newId = () => `m${ids++}`
 
@@ -368,7 +370,7 @@ for (const [index, { how, then, kind, cut, blind: isBlind }] of [...all.map((eac
 		expect(redactionReport?.finishProblems).toEqual([])
 
 		// (Of a deleted part nothing is left to tell by: its marks are the page's own, and they were told as they made them.)
-		const isNamed = notes.some(saysLook) || (then === 'deleted' && !!told)
+		const isNamed = notes.some(saysCut) || (then === 'deleted' && !!told)
 		const isWhole = from[0] < place[0] - 5 && from[1] < place[1] - 0.5 && from[2] > place[2] + 5 && from[3] > place[3] + 0.5
 		if (isWhole && kind !== 'text with a signature across it') expect(isNamed).toBe(false)
 
@@ -450,7 +452,7 @@ test.each([
 	const companion: Companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [first, secret, ...marks] as unknown as Annotation[], unplaced: [], broken: [] }
 	const { bytes: copy, notes } = await buildCopy(bytes, companion, { include, mode: 'editable', outside: 'leave', covers: 'paint' }, deps)
 	// (All of it was marked: speckles at an edge are nothing to look at.)
-	expect(notes.some(saysLook)).toBe(false)
+	expect(notes.some(saysCut)).toBe(false)
 	// The secret, where it was and where it is now.
 	expect(await darkest(bytes, 1, [72, 495, 190, 513])).toBeLessThan(60)
 	expect(await darkest(copy!, 1, [72, 495, 190, 513])).toBeGreaterThan(180)

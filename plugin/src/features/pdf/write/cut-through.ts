@@ -10,7 +10,7 @@ import { PDFDocument, type PDFPage } from '@cantoo/pdf-lib'
 import { besideParts } from '../core/beside-parts'
 import { lookDpi } from '../core/drawn-page'
 import type { CutFrom } from '../core/drawn-past'
-import { addPath, type Shapes } from '../core/drawn-shapes'
+import { addPath, touches, type Shapes } from '../core/drawn-shapes'
 import { letterAt, type Letter } from '../core/letters'
 import type { PageNumber, UserRect } from '../core/types'
 import { walkPage } from './content'
@@ -21,7 +21,12 @@ import type { RenderPage } from './render'
 export interface CutThrough {
 	areas: RedactionArea[]
 	look: PageNumber[]
+	/** The other pages marked where a part was moved from: nothing was seen to be cut there, which can be wrong too. */
+	moved: PageNumber[]
 }
+
+/** How near a part's old place a mark is for its page to be named (points): about a line's height. */
+const nearPart = 24
 
 /**
  * What marks for redaction have to take besides, where parts of the pages were cut through what's marked.
@@ -31,7 +36,7 @@ export interface CutThrough {
  */
 export async function cutThrough(bytes: Uint8Array, parts: readonly CutFrom[], marks: readonly RedactionArea[], renderPage: RenderPage): Promise<CutThrough> {
 	const numbers = [...new Set(marks.map((mark) => mark.page))].filter((page) => parts.some(({ from }) => from.page === page))
-	const found: CutThrough = { areas: [], look: [] }
+	const found: CutThrough = { areas: [], look: [], moved: [] }
 	if (!numbers.length) return found
 
 	const pages = (await PDFDocument.load(bytes, { updateMetadata: false })).getPages()
@@ -45,7 +50,10 @@ export async function cutThrough(bytes: Uint8Array, parts: readonly CutFrom[], m
 			marked.map(({ rect }) => rect)
 		)
 		found.areas.push(...marked.flatMap(({ page, color }, i) => [...besides.letters[i], ...besides.drawn[i]].map((rect) => ({ page, rect, color }))))
+		// (Asked of where the marks and the parts are alone: whatever is misread of the page, it's named.)
+		const isNear = marked.some(({ rect }) => parts.some(({ from }) => from.page === number && touches(rect, from.rect, nearPart)))
 		if (besides.look) found.look.push(number)
+		else if (isNear) found.moved.push(number)
 	}
 	return found
 }

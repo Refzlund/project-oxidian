@@ -75,13 +75,25 @@ async function darkest(bytes: Uint8Array, rect: UserRect, page = 1): Promise<num
 	return least
 }
 
-/** The redacted copy, its check passed, and the notes that ask to look at it. */
+/** The redacted copy, its check passed, and the notes that say something was cut there. */
 async function redacted(bytes: Uint8Array, ...annotations: unknown[]): Promise<{ copy: Uint8Array; look: string[] }> {
 	const { bytes: copy, notes, redactionReport } = await buildCopy(bytes, companion(...annotations), { include, mode: 'editable', outside: 'grow', covers: 'paint' }, deps)
 	expect(redactionReport?.check.passed).toBe(true)
 	expect(redactionReport?.finishProblems).toEqual([])
-	return { copy: copy!, look: notes.filter(saysLook) }
+	return { copy: copy!, look: notes.filter(saysCut) }
 }
+
+/** Whether a note says a page has to be looked at because something was cut there, not only that a part was moved from it. */
+const saysCut = (note: string) => saysLook(note) && note.includes('was cut through something')
+
+test('a page is always named where something was marked on a part moved from it, though nothing is seen to be cut there', async () => {
+	const bytes = await pages('text', threeLines)
+	const part = piece(line)
+	const notesOf = async (...annotations: unknown[]) => (await buildCopy(bytes, companion(...annotations), { include, mode: 'editable', outside: 'grow', covers: 'paint' }, deps)).notes.filter(saysLook)
+	expect(await notesOf(part, over(part))).toEqual([expect.stringContaining('Look at page 1 of the copy: you marked something on a part you moved from it')])
+	// Marked on a page with no part moved from it, there's nothing to look at.
+	expect(await notesOf(over(part))).toEqual([])
+}, 60_000)
 
 /** What the copy says when page 1 has to be looked at. */
 const named = [expect.stringContaining('Look at page 1 of the copy')]
