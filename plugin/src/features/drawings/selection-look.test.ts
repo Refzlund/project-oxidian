@@ -36,6 +36,16 @@ test('what only holds something, or is all text, has no line to show', () => {
 })
 
 test("a highlighter's size is its pen's, both ways", () => {
-	expect([penSizeOf(pen({ size: 16, highlighter: true })), penSizeOf(pen())]).toEqual([4, 4])
-	expect([withPenSize(pen({ highlighter: true }), 1.5).size, withPenSize(pen(), 1.5).size]).toEqual([6, 1.5])
+	expect([penSizeOf(pen({ size: 16, highlighter: true }), 1), penSizeOf(pen(), 1)]).toEqual([4, 4])
+	expect([withPenSize(pen({ highlighter: true }), 1.5, 1).size, withPenSize(pen(), 1.5, 1).size]).toEqual([6, 1.5])
+})
+
+test('a pen size is what it is on screen: picked at any zoom, it is read back as picked, so the menu marks it', () => {
+	expect(withPenSize(pen(), 4, 4).size).toBe(1)
+	for (const zoom of [0.1, 0.37, 1, 1.3225, 4.0456, 8]) {
+		for (const size of [0.25, 1, 2, 4, 8, 14, 100]) {
+			expect(penSizeOf(withPenSize(pen(), size, zoom), zoom)).toBe(size)
+			expect(penSizeOf(withPenSize(pen({ highlighter: true }), size, zoom), zoom)).toBe(size)
+		}
+	}
 })

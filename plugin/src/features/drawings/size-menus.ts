@@ -13,6 +13,8 @@ import type { StrokeEdges, StrokeElement } from './model'
 
 	→ KEY: a size is in the drawing's units, which in a PDF are points. A form's own text is mostly 8 to 12 points, so
 	  the text sizes start there, and a line can be as thin as a hairline.
+	→ KEY: but a PEN's size is in pixels on screen, at any zoom (`penUnits`): zoomed in to write small, it writes fine.
+	  The strokes it draws keep theirs in the drawing's units, as everything does.
 */
 
 /** What a size menu shows and sets. */
@@ -147,8 +149,14 @@ export function edgesSection(now: () => StrokeEdges, pick: (edges: StrokeEdges) 
 /** What a highlighter's stroke is wider than its pen size (`Drawing.svelte` draws it so). */
 export const highlighterWidth = 4
 
-/** A pen stroke's size as the *Pen size* menu has it: a highlighter's is what its pen was set to. */
-export const penSizeOf = (el: StrokeElement) => (el.highlighter ? el.size / highlighterWidth : el.size)
+/** A pen's size on screen, in pixels, as the drawing units a stroke keeps, at a zoom; short enough to save. */
+export const penUnits = (pixels: number, zoom: number) => Math.max(0.01, Math.round((pixels / zoom) * 1000) / 1000)
+
+/** A stroke's size in drawing units as pixels on screen at a zoom (`penUnits`' way back, to the size picked). */
+export const penPixels = (units: number, zoom: number) => Math.round(units * zoom * 100) / 100
+
+/** A pen stroke's size as the *Pen size* menu has it: as seen at this zoom; a highlighter's is what its pen was set to. */
+export const penSizeOf = (el: StrokeElement, zoom: number) => penPixels(el.highlighter ? el.size / highlighterWidth : el.size, zoom)
 
 /** The stroke drawn at a pen size (`penSizeOf`'s way back). */
-export const withPenSize = (el: StrokeElement, size: number): StrokeElement => ({ ...el, size: el.highlighter ? size * highlighterWidth : size })
+export const withPenSize = (el: StrokeElement, size: number, zoom: number): StrokeElement => ({ ...el, size: penUnits(el.highlighter ? size * highlighterWidth : size, zoom) })

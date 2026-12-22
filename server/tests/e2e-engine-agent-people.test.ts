@@ -239,20 +239,24 @@ test('a note edited out of reach is tried once or twice by whoever waits for syn
 	expect([laptop.fs.text('a.md'), laptop.fs.text('b.md')]).toEqual(['a.md, edited\n', 'b.md, edited\n']);
 });
 
-test('started again without a socket, a device sends no note until the server has said how far its edits got', async () => {
+test('started again without a socket, a device asks once about each note the server may lack, and sends none it has', async () => {
 	const laptop = await laptopWith({ 'a.md': 'a\n', 'b.md': 'b\n' });
 	const phone = await another(laptop, 'Ada');
 	await writeUnsaid(phone, 'a.md', 'more\n', laptop);
 	const store = (await killed(phone)).store;
 	expect((await store.get<unknown[]>('edited-notes'))?.length).toBeGreaterThan(0);
 	const asked: string[] = [];
-	const net = ((url: string, init?: RequestInit) => (asked.push(url), fetch(url, init))) as typeof fetch;
+	const net = ((url: string, init?: RequestInit) => (asked.push(`${init?.method ?? 'GET'} ${url}`), fetch(url, init))) as typeof fetch;
 	const never = (_url: string): SocketLike => ({ binaryType: '', readyState: 0, send() {}, close() {}, onopen: null, onmessage: null, onclose: null, onerror: null });
 	const { keys } = (phone.engine as unknown as { ports: { keys: never } }).ports;
 	const again = await world.joined('Ada', phone.info, keys, { fs: phone.fs, store, fetch: net, socket: never });
 	await online(again);
 	await again.engine.syncNow();
-	expect(asked.filter((url) => url.includes('/notes/'))).toEqual([]);
+	const notes = () => asked.filter((what) => what.includes('/notes/')).map((what) => what.replace(/ .*\/notes\//, ' ').replace(/\?.*/, ''));
+	const listed = (await laptop.engine.api.snapshot()).files.map((f) => `GET ${f.fileId}`).sort();
+	expect(notes().sort()).toEqual(listed);
+	await again.engine.syncNow();
+	expect(notes()).toHaveLength(2);
 });
 
 test('a folder that becomes a Git repository counts as gone for the brake, which asks, and nothing of it is deleted', async () => {

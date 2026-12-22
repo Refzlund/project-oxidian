@@ -30,6 +30,16 @@ export function dashArray(style: StrokeStyle | string | undefined, width: number
 	return pattern.map((length, i) => (i % 2 ? length - width : length + width))
 }
 
+/**
+ * @description A pattern's dashes and gaps for a pen stroke. A pen under 1 unit was drawn zoomed in, where it's as
+ *   thick on screen as any: its pattern is a 1-unit pen's, scaled down, rather than held at the least a thin line gets.
+ * @param size - the stroke's pen size, in drawing units
+ */
+export function strokeDashes(style: StrokeStyle | string | undefined, size: number): number[] | null {
+	const scale = Math.min(1, size)
+	return dashArray(style, Math.max(1, size))?.map((length) => length * scale) ?? null
+}
+
 /** A pattern's dashes and gaps, drawn with round ends. */
 function roundDashes(style: StrokeStyle | string | undefined, width: number): number[] | null {
 	const w = Math.max(1, width)
