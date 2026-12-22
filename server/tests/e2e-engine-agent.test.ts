@@ -313,7 +313,8 @@ test('content that may never go is told once per content, listed by flush, and g
 	agent.fs.put('Work/key.txt', 'SECRET 1');
 	await agent.engine.syncNow();
 	expect(told.map((t) => t.path).sort()).toEqual(['Work/key.txt', 'Work/note.md']);
-	agent.fs.put('Work/key.txt', 'SECRET 2');
+	// (Of another length: saved again within the same millisecond, a file as long as before looks untouched.)
+	agent.fs.put('Work/key.txt', 'SECRET two');
 	await agent.engine.syncNow();
 	expect(told).toHaveLength(3);
 	const heardThere = new TextDecoder().decode(Buffer.concat(world.server.sentToDevice(laptop.info.deviceId)));
