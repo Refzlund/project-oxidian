@@ -277,7 +277,7 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
 	const now = await ctx.fs.stat(path);
 	// Nor is one fetched for a name it's being moved from: the look after the move brings it where it went.
-	if (!sameStat(now, seen.exists ? seen : null) || (!now && ctx.movingFrom(path))) return lookAgain(ctx, path);
+	if (!sameStat(now, seen.exists ? seen : null) || (!now && movesAlong(ctx, path))) return lookAgain(ctx, path);
 	if (ctx.staging?.wants(path)) return ctx.staging.stage(path, remote, seen);
 
 	const arrival = new Arrival(ctx, path, remote, seen, clash);
@@ -293,6 +293,14 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	if (arrival.same) return record(ctx, path, remote, arrival.same);
 	await lookAgain(ctx, path);
 }
+
+/**
+ * @description Whether the file at `path`, gone from there, is brought to its new name by the look after a move that waits.
+ * → KEY: only one this device has a record of. The look goes by the record; a file still new here has none, so one not
+ *   fetched, or dropped once it came, is never asked for again: the log is read past it. (A folder renamed during a
+ *   first sync lost every file still to come into it.) Such a file goes where the server has it.
+ */
+const movesAlong = (ctx: Ctx, path: string): boolean => !!ctx.tree.get(path) && ctx.movingFrom(path);
 
 /** The server's version is in place at `path`. */
 async function arrived(ctx: Ctx, path: string, remote: FileMeta): Promise<void> {
@@ -344,7 +352,7 @@ class Arrival {
 		if (!here) {
 			// Moved in the vault, with the move queued behind this: written here, it would stay beside the moved file,
 			// whose own look brings it down. Deleted: the server's version is the newer, and comes back (see `plan`).
-			return ctx.movingFrom(path) ? null : { path, over: null };
+			return movesAlong(ctx, path) ? null : { path, over: null };
 		}
 		const saved = await this.savedMeanwhile(here);
 		if (this.same) return null;
