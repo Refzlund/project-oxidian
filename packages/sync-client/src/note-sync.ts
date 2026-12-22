@@ -30,6 +30,13 @@ async function agree(ctx: Ctx, path: string, fileId: string, version: number, te
 	await ctx.notes.saved(fileId);
 	await ctx.store.set(`text:${fileId}`, text);
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? (onDisk ? 0 : -1) });
+	if (ctx.gone) await ctx.gone.came(path);
+}
+
+/** Writes a note that has no record here yet, as `VaultFs.replaceText`. */
+async function putFirst(ctx: Ctx, { path, fileId, version }: Pick<TreeRecord, 'path' | 'fileId' | 'version'>, expected: string | null, text: string): Promise<boolean> {
+	if (ctx.gone) await ctx.gone.comes({ path, fileId, kind: 'note', version, hash: await textHash(text), size: 0 }, text);
+	return ctx.fs.replaceText(path, expected, text);
 }
 
 /**
@@ -160,12 +167,12 @@ async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Te
  *   it was read goes into that same copy first: it's the same person's text, a moment later, and a second copy would
  *   have them compare two of their own.
  * @param kept - what the copy holds: the file's text as it was read
- * @param rec - the note's record (none: new to this device)
+ * @param note - the note whose text it is: its record, or what one will say (new to this device)
  * @returns false when it wasn't written: the file is gone, or was saved again at every try
  */
-async function writeOver(ctx: Ctx, path: string, copy: string, kept: string, text: string, rec?: TreeRecord): Promise<boolean> {
+async function writeOver(ctx: Ctx, path: string, copy: string, kept: string, text: string, note: TreeRecord | Pick<TreeRecord, 'path' | 'fileId' | 'version'>): Promise<boolean> {
 	for (let i = 0; i < WRITE_TRIES; i++) {
-		if (await (rec ? replaceNote(ctx, rec, rec.version, kept, text) : ctx.fs.replaceText(path, kept, text))) return true;
+		if (await ('hash' in note ? replaceNote(ctx, note, note.version, kept, text) : putFirst(ctx, note, kept, text))) return true;
 		if (!(await ctx.fs.stat(path))) return false;
 		const later = await ctx.fs.readText(path);
 		if (!(await ctx.fs.replaceText(copy, kept, later))) return false;
@@ -275,7 +282,7 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 			ctx.events.emit('conflict', { path, copy });
 			ctx.again(copy);
 			// Not recorded as theirs while the file holds something else: looked at again, as a note of its own.
-			if (!(await writeOver(ctx, path, copy, text, theirText))) return ctx.again(path);
+			if (!(await writeOver(ctx, path, copy, text, theirText, { path, fileId: result.current.fileId, version: result.current.version }))) return ctx.again(path);
 		}
 		await agree(ctx, path, result.current.fileId, result.current.version, theirText);
 		return;
@@ -430,7 +437,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// this device) holds a beginning of this text at most, as it does when Obsidian ended while it was first written.
 	if (disk === null || docWins || disk === editor || disk === base || own?.(disk) || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
 		if (disk === null && rec && ctx.gone) await ctx.gone.comesBack([rec]);
-		if (!(await (rec ? replaceNote(ctx, rec, version, disk, current) : ctx.fs.replaceText(path, disk, current)))) return how;
+		if (!(await (rec ? replaceNote(ctx, rec, version, disk, current) : putFirst(ctx, { path, fileId, version }, disk, current)))) return how;
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}
@@ -440,7 +447,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		await ctx.fs.rename(path, copy);
 		ctx.events.emit('conflict', { path, copy });
 		ctx.again(copy);
-		if (!(await ctx.fs.replaceText(path, null, current))) return how;
+		if (!(await putFirst(ctx, { path, fileId, version }, null, current))) return how;
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}
@@ -480,7 +487,7 @@ async function keepHeld(ctx: Ctx, rec: TreeRecord): Promise<void> {
 }
 
 /** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */
-async function moveAside(ctx: Ctx, path: string): Promise<void> {
+export async function moveAside(ctx: Ctx, path: string): Promise<void> {
 	if (!(await ctx.fs.stat(path))) return;
 	const copy = await conflictPath(ctx, path);
 	await ctx.fs.rename(path, copy);

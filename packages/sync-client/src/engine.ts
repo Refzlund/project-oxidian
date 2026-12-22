@@ -11,7 +11,7 @@ import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, free
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
-import { lastRead, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
+import { lastRead, moveAside, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { sameStat } from './landing';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
@@ -4649,6 +4649,9 @@ export class SyncEngine {
 			const caseOnly = rec.path.toLowerCase() === file.path.toLowerCase();
 			// What Oxidian runs from stays where it is, whatever another device moved: the file comes down at its new path
 			// as well, and this one is this device's own again.
+			// On an agent's machine a file goes along as a note does, and what has its new path makes way: left where it was, it would
+			// be sent as a new file there, where its owner took it away from.
+			if (this.api.forAgent && !caseOnly && (await this.ports.fs.stat(rec.path))) await moveAside(this.ctx, file.path);
 			if (runsOxidian(this.ctx, rec.path) && !caseOnly) await this.tree.delete(rec.path);
 			else if ((caseOnly || !(await this.ports.fs.stat(file.path))) && (await this.ports.fs.stat(rec.path))) {
 				await this.ports.fs.rename(rec.path, file.path);
