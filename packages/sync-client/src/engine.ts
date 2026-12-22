@@ -10,7 +10,7 @@ import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, free
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
-import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
+import { lastRead, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { sameStat } from './landing';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
@@ -160,6 +160,16 @@ export interface DeviceModeResult {
 	kept: { path: string; reason: 'open' | 'unsent' }[];
 	/** Files downloaded because this device keeps them again. */
 	downloaded: string[];
+}
+
+/** A note open in at least one editor. */
+interface Opening {
+	/** How many editors have it. */
+	panes: number;
+	/** What was read in from its file as the first of them opened it. */
+	last: string;
+	/** Reads in what was saved into the file since (`readSaved`): once, before any of them gets the note. */
+	read?: Promise<boolean>;
 }
 
 /**
@@ -1490,8 +1500,8 @@ export class SyncEngine {
 	// ── What this device keeps ──
 
 	private modes: DeviceModeSetting[] = [];
-	/** How many editors have each note open (`ctx.held` only says whether any has). */
-	private readonly opens = new Map<string, number>();
+	/** The notes editors have open (`ctx.held`), by id. */
+	private readonly opens = new Map<string, Opening>();
 
 	/** This device's choices of what it keeps (only the exceptions; everything else is kept), by path. */
 	deviceModes(): DeviceModeSetting[] {
@@ -2477,9 +2487,9 @@ export class SyncEngine {
 	 * @description Before a note's first editor binds: its document gets the server's state if it has none here, and
 	 *   whatever is on disk now (a save or another app's change not yet read). From then on the editor owns the file,
 	 *   and the document is written back over it on close.
-	 * @returns false when the note mustn't open now (no state to be had, or it waits past a conflict cap)
+	 * @returns what was read; null when the note mustn't open now (no state to be had, or it waits past a conflict cap)
 	 */
-	private async readInForOpening(path: string, fileId: string): Promise<boolean> {
+	private async readInForOpening(path: string, fileId: string): Promise<string | null> {
 		// A note with a record but no Yjs state here (imported from the setup program's list, kept through a folder
 		// reset, or taken from a shared store) would open EMPTY until the server answers, and an editor bound to that
 		// writes the empty text back over the note. Its state comes first; when it can't be had (offline), the note
@@ -2491,19 +2501,29 @@ export class SyncEngine {
 				// RECOVER: not opened is "not synced yet" to the binding. Offline (or the server's limits) is expected
 				// and not reported; anything else is.
 				if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
-				return false;
+				return null;
 			}
 		}
+		let last = '';
+		const read = await this.takenIn(path, async () => {
+			await syncNoteLocal(this.ctx, path, true);
+			last = await lastRead(this.ctx, path);
+		});
+		return read ? last : null;
+	}
+
+	/** Reads a note's file in for its opening. False when that can't be now: the note isn't opened. */
+	private async takenIn(path: string, read: () => Promise<void>): Promise<boolean> {
 		try {
 			try {
-				await syncNoteLocal(this.ctx, path, true);
+				await read();
 			} catch (e) {
 				if (!(e instanceof ConflictCapError && e.kind === 'pass')) throw e;
 				// This pass already made its copies, but the person opening one file can't be a loop: its copy is made now.
 				const made = this.ctx.conflicts;
 				this.ctx.conflicts = 0;
 				try {
-					await syncNoteLocal(this.ctx, path, true);
+					await read();
 				} finally {
 					this.ctx.conflicts = made + this.ctx.conflicts;
 				}
@@ -2556,12 +2576,15 @@ export class SyncEngine {
 		// → KEY: a note an editor already holds is never read in from the disk again: the document is ahead of the
 		//   file (typing reaches the file only through the editor's saves), so the disk can only be older. A second
 		//   pane gets the document as it is.
-		if (!this.ctx.held.has(fileId) && !(await this.readInForOpening(path, fileId))) return null;
+		const last = this.ctx.held.has(fileId) ? '' : await this.readInForOpening(path, fileId);
+		if (last === null) return null;
 		// Freed while it was read in, or another file now.
 		const now = this.tree.get(path);
 		if (now?.fileId !== fileId || now.placeholder || this.unsettled(now)) return null;
 		this.ctx.held.add(fileId);
-		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
+		const opening: Opening = this.opens.get(fileId) ?? { panes: 0, last };
+		opening.panes++;
+		this.opens.set(fileId, opening);
 		const live = await this.notes.open(fileId);
 		const close = live.close.bind(live);
 		const release = live.release.bind(live);
@@ -2569,11 +2592,7 @@ export class SyncEngine {
 			const editor = bound && live.ready?.() !== false ? joinTexts(live.segments()) : undefined;
 			(bound ? close : release)();
 			// Two panes on one note: closing one leaves it held by the other.
-			const left = (this.opens.get(fileId) ?? 1) - 1;
-			if (left > 0) {
-				this.opens.set(fileId, left);
-				return;
-			}
+			if (--opening.panes > 0) return;
 			this.opens.delete(fileId);
 			this.ctx.held.delete(fileId);
 			// An editor bound to the document that left it: the document is the truth, written to the disk, and the
@@ -2592,7 +2611,13 @@ export class SyncEngine {
 		};
 		live.close = (saved, own) => leave(true, saved, own);
 		live.release = (base?: string) => leave(false, () => base);
-		return live;
+
+		// → KEY: that waited for the server, up to seconds. What was saved into the file meanwhile (a mark drawn at once) is in
+		//   no document, and whoever gets the note takes the document for the truth: it would be taken out again, for everyone.
+		opening.read ??= this.takenIn(path, () => readSaved(this.ctx, fileId, opening.last));
+		if (await opening.read) return live;
+		live.release();
+		return null;
 	}
 
 	// ── Inside ──

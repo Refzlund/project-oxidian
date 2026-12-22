@@ -1,4 +1,4 @@
-import { claimInvite, generateKeys, keysFrom, type DeviceInfo } from '@oxidian/sync-client';
+import { claimInvite, generateKeys, keysFrom, type DeviceInfo, type SocketLike } from '@oxidian/sync-client';
 import { expect } from 'bun:test';
 import { online, World, type TestDevice } from './harness';
 
@@ -84,3 +84,32 @@ export const canvas = (cards: Record<string, string>) =>
 /** A canvas' cards on a device, id → text. */
 export const cardsOf = (d: TestDevice, path: string) =>
 	Object.fromEntries((JSON.parse(d.fs.text(path)!) as { nodes: { id: string; text: string }[] }).nodes.map((n) => [n.id, n.text]));
+
+/** A device's connection whose incoming messages wait while it is held, and then come in the order they were sent. */
+export function heldLine() {
+	let waiting: (() => void)[] | null = null;
+	const socket = (url: string): SocketLike => {
+		const ws = new WebSocket(url);
+		const own = { send: (data: never) => ws.send(data), close: (code?: number, reason?: string) => ws.close(code, reason) } as unknown as SocketLike;
+		Object.defineProperty(own, 'readyState', { get: () => ws.readyState });
+		Object.defineProperty(own, 'binaryType', { set: (type: 'arraybuffer') => (ws.binaryType = type) });
+		ws.onopen = () => own.onopen?.(undefined as never);
+		ws.onclose = (e) => own.onclose?.(e as never);
+		ws.onerror = (e) => own.onerror?.(e as never);
+		ws.onmessage = (e) => {
+			const say = () => own.onmessage?.(e as never);
+			if (waiting) waiting.push(say);
+			else say();
+		};
+		return own;
+	};
+	return {
+		socket,
+		hold: () => void (waiting = []),
+		release: () => {
+			const all = waiting ?? [];
+			waiting = null;
+			for (const say of all) say();
+		}
+	};
+}

@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { NoteMerges } from '@oxidian/sync-client'
 import { online, until, World, type TestDevice } from '../../../../../server/tests/harness'
+import { heldLine } from '../../../../../server/tests/saved-meanwhile'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { ViewBindings } from '../../sync/view-binding'
 import { emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
@@ -47,8 +48,11 @@ function merges(): NoteMerges {
 	return registered
 }
 
-/** The PDF open on a device. `refuse`: its note's next writes fail that many times (another program has it). */
-async function open(device: TestDevice) {
+/**
+ * The PDF open on a device. `refuse`: its note's next writes fail that many times (another program has it).
+ * @param shows - runs as the PDF is on screen, its note still opening
+ */
+async function open(device: TestDevice, shows: (store: Store) => void = () => {}) {
 	const vault = fakeVault()
 	const pdf = vault.pdf(pdfPath)
 	vault.put(notePath, device.fs.text(notePath)!)
@@ -84,7 +88,9 @@ async function open(device: TestDevice) {
 	}
 	const bindings = new ViewBindings({ workspace: { iterateAllLeaves: (each: (leaf: unknown) => void) => each({ view }) } } as never, () => device.engine)
 	views = bindings
-	await bindings.refresh()
+	const bound = bindings.refresh()
+	shows(store)
+	await bound
 	return {
 		store,
 		refuse: (times: number) => void (refused = times),
@@ -146,6 +152,35 @@ for (const how of ['she opens the PDF again and makes another mark', 'another pr
 			expect(marks(device)).toEqual(['first at 100', 'hers at 200', 'later at 300'])
 			expect([...device.fs.files.keys()].filter((p) => p.includes('(conflict'))).toEqual([])
 		}
+	}, 60_000)
+
+// Opening its note waits for the server, up to three seconds; her mark is saved a moment after she makes it.
+for (const answers of [true, false])
+	test(`she makes a mark as the PDF opens, and the server ${answers ? 'answers late' : 'never answers: the connection died as the laptop slept'}: the mark stays, on both`, async () => {
+		world = new World()
+		const arthur = await world.setup('Arthur', { merges: merges() })
+		await online(arthur)
+		const line = heldLine()
+		const basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { merges: merges(), socket: line.socket })
+		await online(basia)
+		arthur.fs.put(pdfPath, new Uint8Array([37, 80, 68, 70]))
+		arthur.fs.put(notePath, start)
+		await world.settle()
+		await until(() => basia.engine.connected)
+
+		line.hold()
+		const hers = await open(basia, (store) => {
+			store.change((c) => ({ ...c, annotations: [...c.annotations, box('hers', 200)] }))
+			void until(() => marks(basia).includes('hers at 200'), 10_000).then(() => answers && line.release())
+		})
+		const shown = () => hers.store.companion.annotations.map((a) => a.id)
+		expect(shown()).toEqual(['first', 'hers'])
+		await Bun.sleep(200)
+		expect([shown(), marks(basia)]).toEqual([['first', 'hers'], ['first at 100', 'hers at 200']])
+		line.release()
+		await hers.close()
+		await world.settle()
+		for (const device of [arthur, basia]) expect(marks(device)).toEqual(['first at 100', 'hers at 200'])
 	}, 60_000)
 
 // What another program saves is in the file alone: nothing else has it.

@@ -32,8 +32,42 @@ async function agree(ctx: Ctx, path: string, fileId: string, version: number, te
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? (onDisk ? 0 : -1) });
 }
 
-/** The disk changed (or might have): bring the change into the note's document. */
-/** yContent: compare the text itself, not the modified time and size (a same-size edit in the same tick). */
+/**
+ * @description What a note's file held as it was last read in: the text it still has, if that is the recorded one, else the
+ *   text the file and the document last had in common.
+ */
+export async function lastRead(ctx: Ctx, path: string): Promise<string> {
+	const rec = ctx.tree.get(path);
+	const disk = (await ctx.fs.stat(path)) ? await ctx.fs.readText(path) : null;
+	if (disk !== null && (await textHash(disk)) === rec?.hash) return disk;
+	return (rec && (await agreed(ctx, rec.fileId))) ?? '';
+}
+
+/**
+ * @description Reads in what was saved into a note's file since `last`, while its first opening waited for the server. The
+ *   note is held by then, so nothing else reads that in, and an editor bound to the document would take it out again.
+ * → GOTCHA: merged against what was read before. Others' changes may be in the document by then, and aren't in the file (a
+ *   held note's isn't written): against anything newer they would read as taken out.
+ * @param last - what was read in from the file before (`lastRead`)
+ * @throws as `syncNoteLocal` does, when it may make no conflict copy now
+ */
+export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise<void> {
+	for (;;) {
+		const rec = ctx.tree.byFile(fileId);
+		// (Deleted, or moved: its own event sees to that.)
+		if (!rec || !(await ctx.fs.stat(rec.path))) return;
+		const disk = await ctx.fs.readText(rec.path);
+		if (disk === last) return;
+		const texts = await ctx.notes.texts(fileId);
+		await mergeIntoDoc(ctx, rec.path, rec, texts, last, disk, joinTexts(texts));
+		last = disk;
+	}
+}
+
+/**
+ * The disk changed (or might have): bring the change into the note's document.
+ * @param byContent - compare the text itself, not the modified time and size (a same-size edit in the same tick)
+ */
 export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): Promise<void> {
 	const rec = ctx.tree.get(path);
 	const stat = await ctx.fs.stat(path);
@@ -73,6 +107,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
  * file's text as a conflict copy.
  * → KEY: `current` is the document's text now, taken with nothing awaited since. Others' changes come into a document at
  *   any moment (a send under way brings them back), and a merge with an older text would take them out again, for everyone.
+ *   A note an editor has gets the file's text into its document alone: its file is the editor's.
  * @returns false when the file was saved again since `disk` was read: the document has `disk`, and the file still has
  *   to be read again and written (`writeNote`)
  */
@@ -81,20 +116,22 @@ async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Te
 	const merged = ctx.merges.merge(path, last, disk, current);
 	if ('text' in merged) {
 		setSegmentsText(texts, merged.text, 'disk');
-		const written = merged.text === disk || held || (await replaceNote(ctx, rec, rec.version, disk, merged.text));
-		// Not written: the document and the file still have `disk` in common, and the later save is a change to that.
+		const written = merged.text === disk || (!held && (await replaceNote(ctx, rec, rec.version, disk, merged.text)));
+		// Not written (saved again meanwhile, or an editor has the note): the document and the file still have `disk` in common,
+		// and the next save is a change to that. Compared with more than that, it would read as taking the rest out.
 		await agree(ctx, path, rec.fileId, rec.version, written ? merged.text : disk, written);
-		return written;
+		return written || held;
 	}
 	// Before the copy: nothing is agreed until the note's document is in the store, and each look till then would make another.
 	await ctx.notes.saved(rec.fileId);
 	const copy = await conflictPath(ctx, path);
 	await ctx.fs.writeText(copy, disk);
-	const written = held || (await writeOver(ctx, path, copy, disk, current, rec));
-	if (written) await agree(ctx, path, rec.fileId, rec.version, current);
+	const written = !held && (await writeOver(ctx, path, copy, disk, current, rec));
+	// (An editor has the note: the copy keeps what the file holds, which the document goes over as the editor saves or closes.)
+	if (written || held) await agree(ctx, path, rec.fileId, rec.version, written ? current : disk, written);
 	ctx.events.emit('conflict', { path, copy });
 	ctx.again(copy);
-	return written;
+	return written || held;
 }
 
 /**
