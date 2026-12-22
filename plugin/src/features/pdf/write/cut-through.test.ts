@@ -196,6 +196,16 @@ describe('what isn’t the marked words’', () => {
 		expect(look).toEqual(named)
 	}, 60_000)
 
+	/** How many pixels of some areas of page 1 are red, as the marks are. */
+	const reds = async (copy: Uint8Array, areas: UserRect[]) => {
+		let count = 0
+		for (const area of areas) {
+			const { data } = await renderer.renderArea(copy, 1, area)
+			for (let i = 0; i < data.length; i += 4) if (data[i] > 180 && data[i + 1] < 80 && data[i + 2] < 80) count++
+		}
+		return count
+	}
+
 	test.each([
 		['a picture', 'shaded'],
 		['a picture', 'plain'],
@@ -212,14 +222,17 @@ describe('what isn’t the marked words’', () => {
 			await threeLines(draw)
 		})
 		// Cut just past the lines above and below its row, into the shaded ones: a strip of each crosses the part's sides.
-		const part = piece([62, 658, 358, 686])
+		const part = piece([67, 658, 345, 686])
 		const { copy, look } = await redacted(bytes, part, over(part))
 		expect(look).toEqual([])
 		for (const other of [above, below]) expect(await kept(copy, bytes, other)).toBeGreaterThan(0.8)
-		for (const beside of [[50, 640, 61.3, 700], [358.7, 640, 370, 700]] as UserRect[]) {
-			const { data } = await renderer.renderArea(copy, 1, beside)
-			expect(data.filter((red, i) => i % 4 === 0 && red > 180 && data[i + 1] < 80 && data[i + 2] < 80)).toHaveLength(0)
-		}
+		expect(await reds(copy, [[50, 640, 66.3, 700], [345.7, 640, 370, 700]])).toBe(0)
+
+		// Over all of a shaded row, which goes on past both sides of it.
+		const row = piece([67, 681, 345, 711])
+		const shaded = await redacted(bytes, row, over(row))
+		expect(shaded.look).toEqual([])
+		expect(await reds(shaded.copy, [[50, 670, 66.3, 720], [345.7, 670, 370, 720], [50, 712, 370, 720]])).toBe(0)
 	}, 60_000)
 
 	test.each(['a picture', 'shapes'] as const)('letters that are %s, white in a band of colour that the part takes a piece of: they’re cut through and go whole', async (kind) => {

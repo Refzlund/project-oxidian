@@ -80,8 +80,8 @@ interface Run {
 
 /** A row of pixels along an edge. */
 interface Row {
-	/** Where each is in the page's data. */
-	at: Uint32Array
+	/** Its colours, a channel at a time. */
+	values: Uint8Array[]
 	/** The colour the row mostly has around each, a channel at a time. */
 	usual: Uint8Array[]
 	/** How different each is from that. */
@@ -140,10 +140,15 @@ class Edge {
 	readonly #length: number
 	/** The mark's own. */
 	readonly #own: number
-	readonly #place: (row: number, along: number) => { x: number; y: number }
+	/** Where the first of them is in the page's data, and how far from one to the next, and from one row to the next. */
+	readonly #start: number
+	readonly #step: number
+	readonly #rowStep: number
 	readonly #rows = new Map<number, Row>()
 	/** How different a pixel has to be from the paper to be ink. */
 	readonly #apart: number
+	/** How many rows on either side of one are counted into it: on speckled paper, so that a speckle is little. What crosses the edge is in all of them. */
+	readonly #blur: 0 | 1
 
 	constructor(
 		private readonly pixels: DrawnPage,
@@ -156,52 +161,59 @@ class Edge {
 		const [across, along] = side % 2 ? [height, width] : [width, height]
 		const { x, y } = strip.place(0, 0)
 		const [begins, more] = [side % 2 ? x : y, Math.round(nearby * this.#scale)]
-		this.#place = strip.place
 		this.#past = strip.rows
 		this.#before = across - strip.rows
 		this.#own = strip.length
 		this.#from = -Math.min(begins, more)
 		this.#length = Math.max(0, Math.min(along - begins, strip.length + more) - this.#from)
+		const at = (row: number, along: number) => {
+			const { x, y } = strip.place(row, along)
+			return (y * width + x) * 4
+		}
+		this.#step = at(0, 1) - at(0, 0)
+		this.#rowStep = at(1, 0) - at(0, 0)
+		this.#start = at(0, 0) + this.#from * this.#step
 
 		// (How speckled it is there, by the green, which carries most of the light.)
 		const steps = new Uint32Array(256)
 		let count = 0
 		for (let row = Math.max(-8, -this.#before); row < Math.min(8, this.#past); row++) {
-			const at = this.#places(row)
-			for (let i = 1; i < at.length; i++) steps[Math.abs(data[at[i] + 1] - data[at[i - 1] + 1])]++
-			count += Math.max(0, at.length - 1)
+			for (let i = 1, at = this.#start + row * this.#rowStep + 1; i < this.#length; i++, at += this.#step) steps[Math.abs(data[at + this.#step] - data[at])]++
+			count += Math.max(0, this.#length - 1)
 		}
 		let step = 0
 		for (let seen = steps[0]; seen * 2 <= count && step < 255; ) seen += steps[++step]
 		this.#apart = Math.min(drawnApart.most, Math.max(drawnApart.least, step * drawnApart.noise))
+		this.#blur = this.#apart > drawnApart.least ? 1 : 0
 	}
 
-	/** Where a row's pixels are in the page's data. */
-	#places(row: number): Uint32Array {
-		const at = new Uint32Array(this.#length)
-		for (let i = 0; i < at.length; i++) {
-			const { x, y } = this.#place(row, this.#from + i)
-			at[i] = (y * this.pixels.width + x) * 4
-		}
-		return at
+	/** A row there is: the last one for those off the page. */
+	#onPage(row: number): number {
+		return Math.min(this.#past - 1, Math.max(-this.#before, row))
 	}
 
-	/** A row of it, the last one there is for those off the page. */
+	/** The value a pixel in a row has of a channel, with those of the rows beside it on the same side of the edge (`#blur`). */
+	#value(row: number, along: number, c: number): number {
+		const [first, last] = row < 0 ? [Math.max(-this.#before, row - this.#blur), Math.min(-1, row + this.#blur)] : [Math.max(0, row - this.#blur), Math.min(this.#past - 1, row + this.#blur)]
+		let sum = 0
+		for (let each = first; each <= last; each++) sum += this.pixels.data[this.#start + each * this.#rowStep + along * this.#step + c]
+		return sum / (last - first + 1)
+	}
+
+	/** A row of it. */
 	#row(number: number): Row {
-		const row = Math.min(this.#past - 1, Math.max(-this.#before, number))
+		const row = this.#onPage(number)
 		const known = this.#rows.get(row)
 		if (known) return known
-		const { data } = this.pixels
-		const at = this.#places(row)
 		const values = channels.map((c) => {
-			const channel = new Uint8Array(at.length)
-			for (let i = 0; i < at.length; i++) channel[i] = data[at[i] + c]
+			const channel = new Uint8Array(this.#length)
+			for (let i = 0; i < channel.length; i++) channel[i] = this.#value(row, i, c)
 			return channel
 		})
 		const usual = usualAlong(values, Math.round(nearby * this.#scale), this.#apart)
-		const ink = new Uint8Array(at.length)
-		for (let i = 0; i < at.length; i++) for (const c of channels) ink[i] = Math.max(ink[i], Math.abs(values[c][i] - usual[c][i]))
-		const made = { at, usual, ink }
+		const ink = new Uint8Array(this.#length)
+		for (let i = 0; i < ink.length; i++) for (const c of channels) ink[i] = Math.max(ink[i], Math.abs(values[c][i] - usual[c][i]))
+		const made = { values, usual, ink }
 		this.#rows.set(row, made)
 		return made
 	}
@@ -237,8 +249,7 @@ class Edge {
 		const found: { letters: Run[]; plain: Run[] } = { letters: [], plain: [] }
 		if (this.#past < 2) return found
 		const first = Int32Array.from({ length: this.#length }, (_, along) => this.#rowFrom(0, 1, along))
-		const inked: Run[] = []
-		const crossing = new Set<Run>()
+		const crossing: Run[] = []
 		// (The edge may be right in a gap of a letter.)
 		const gaps = Math.round(letterGap * this.#scale)
 		for (let gap = 0; gap <= gaps; gap++) {
@@ -252,19 +263,14 @@ class Edge {
 				const last = this.#rowFrom(-1, -1, centre)
 				// (Slanted, it goes on beside where it was; and a row further out, or nobody could read what's left.)
 				const isBefore = Array.from({ length: gaps - gap + 1 }, (_, more) => last - more).some((row) => this.#hasInk(row, run, run.row - row))
-				if (isBefore && this.#hasInk(run.row + 1, run, 1) && !this.#isSpeck(run)) crossing.add(run)
-				inked.push(run)
+				if (isBefore && this.#hasInk(run.row + 1, run, 1) && !this.#isSpeck(run)) crossing.push(run)
 			}
 		}
 
 		// (What's on a shaded area, or a ruled line along its side, is told by itself.)
-		const told = (run: Run) => {
+		const each = crossing.flatMap((run) => {
 			const onShade = this.#onShade(run)
-			return onShade && [{ run, isShade: true }, ...onShade.map((other) => ({ run: other, isShade: false }))]
-		}
-		const each = this.#together(inked).flatMap((runs) => {
-			const cross = runs.filter((run) => crossing.has(run))
-			return cross.length ? (told({ ...cross[0], start: runs[0].start, end: runs.at(-1)!.end }) ?? cross.flatMap((run) => told(run) ?? [{ run, isShade: false }])) : []
+			return [{ run, isShade: !!onShade }, ...(onShade ?? []).map((other) => ({ run: other, isShade: false }))]
 		})
 		const lines = each.filter(({ run, isShade }) => !isShade && this.#thick(run) < shade.wide).map(({ run }) => (run.start + run.end) / 2 / this.#scale)
 		const isMarked = (run: Run) => run.start + this.#from < this.#own && run.end + this.#from > 0
@@ -284,30 +290,17 @@ class Edge {
 	}
 
 	/**
-	 * Whether a run is only a speckle of a shade so light that most of it can't be told from the paper: right beside it is that
+	 * Whether a run is only a piece of a shade so light that most of it can't be told from the paper: right beside it is that
 	 * shade, and it's hardly another colour. (A letter's stroke is, from what it's on.)
 	 */
 	#isSpeck({ start, end, row }: Run): boolean {
-		const room = Math.round(letterGap * this.#scale)
-		if (end - start > room) return false
-		const { usual } = this.#row(row)
-		const [colour, more] = [this.#colour(row, (start + end - 1) >> 1), room * 3]
+		const { values, usual } = this.#row(row)
+		const [colour, more] = [this.#colour(row, (start + end - 1) >> 1), Math.round(3 * letterGap * this.#scale)]
 		return [start - more, end].some((from) => {
 			if (from < 0 || from + more > this.#length) return false
-			const beside = channels.map((c) => middle(Uint8Array.from({ length: more }, (_, i) => this.#colour(row, from + i)[c])))
+			const beside = values.map((channel) => middle(channel.slice(from, from + more)))
 			return channels.every((c) => Math.abs(beside[c] - usual[c][start]) <= this.#apart * 1.25 && Math.abs(beside[c] - colour[c]) <= this.#apart)
 		})
-	}
-
-	/** Runs of one row with hardly anything between them: on speckled paper, one light shade may be in pieces. */
-	#together(runs: readonly Run[]): Run[][] {
-		const groups: Run[][] = []
-		for (const run of runs) {
-			const before = groups.at(-1)?.at(-1)
-			if (before?.row === run.row && run.start > before.end && run.start - before.end <= letterGap * this.#scale) groups.at(-1)!.push(run)
-			else groups.push([run])
-		}
-		return groups
 	}
 
 	/** Whether some of the runs go on through the rows past the edge, as many as told, without a gap. */
@@ -336,21 +329,24 @@ class Edge {
 
 	/** How different the colour of a pixel in a row is from one. */
 	#difference(row: number, along: number, colour: readonly number[]): number {
-		const at = this.#row(row).at[along]
-		return Math.max(...channels.map((c) => Math.abs(this.pixels.data[at + c] - colour[c])))
+		const on = this.#onPage(row)
+		let most = 0
+		for (const c of channels) most = Math.max(most, Math.abs(this.#value(on, along, c) - colour[c]))
+		return most
 	}
 
 	/** The colour of a pixel in a row. */
 	#colour(row: number, along: number): number[] {
-		const at = this.#row(row).at[along]
-		return channels.map((c) => this.pixels.data[at + c])
+		const on = this.#onPage(row)
+		return channels.map((c) => this.#value(on, along, c))
 	}
 
-	/** How far something goes on both ways across the edge from a row, in points: what crosses it may be as thick as a line. */
+	/** How far something goes on both ways across the edge from a row, in points, or far enough: what crosses it may be as thick as a line. */
 	#goesFar(row: number, isSame: (row: number) => boolean): number {
+		const enough = (longestBar + thickest) * this.#scale
 		const way = (onwards: 1 | -1, end: number) => {
 			let same = row
-			for (let each = row; each !== end && Math.abs(each - same) <= thickest * this.#scale; each += onwards) if (isSame(each)) same = each
+			for (let each = row; each !== end && Math.abs(each - same) <= thickest * this.#scale && Math.abs(same - row) < enough; each += onwards) if (isSame(each)) same = each
 			return Math.abs(same - row)
 		}
 		return (way(1, this.#past) + way(-1, -this.#before - 1) + 1) / this.#scale
@@ -376,17 +372,14 @@ class Edge {
 		const thick = this.#thick(run)
 		if (thick < shade.wide) return null
 		const [start, end] = [run.start + 2, run.end - 2]
-		const colour = channels.map((c) => {
-			const { at } = this.#row(run.row)
-			return Uint8Array.from({ length: end - start }, (_, i) => this.pixels.data[at[start + i] + c]).sort()[(end - start) >> 1]
-		})
+		const { values, usual } = this.#row(run.row)
+		const colour = values.map((channel) => middle(channel.slice(start, end)))
 		const share = (row: number) => {
 			let same = 0
 			for (let i = start; i < end; i++) if (this.#difference(row, i, colour) <= this.#apart) same++
 			return same / (end - start)
 		}
 		// (Nor is the paper between letters one.)
-		const { usual } = this.#row(run.row)
 		const centre = (start + end) >> 1
 		if (share(run.row) < 0.5 || channels.every((c) => Math.abs(usual[c][centre] - colour[c]) <= this.#apart / 2)) return null
 		// (One that goes on past what's looked at is longer than can be told. And there's some of it over and under any word on it.)
@@ -394,10 +387,12 @@ class Edge {
 		if (this.#goesFar(run.row, (row) => share(row) >= 0.2) < (isLong ? shade.deep : longestBar)) return null
 
 		const others: Run[] = []
-		for (let from = start, to = start; from < end; from = to + 1) {
+		for (let from = run.start, to = from; from < run.end; from = to + 1) {
 			to = from
-			while (to < end && this.#difference(run.row, to, colour) > this.#apart) to++
-			if (to > from) others.push({ start: from, end: to, row: run.row })
+			while (to < run.end && this.#difference(run.row, to, colour) > this.#apart) to++
+			// (Right along its side, it's the area's own border, or the side itself, which is soft.)
+			const isBorder = (from === run.start || to === run.end) && to - from <= letterGap * this.#scale
+			if (to > from && !isBorder) others.push({ start: from, end: to, row: run.row })
 		}
 		return others
 	}
