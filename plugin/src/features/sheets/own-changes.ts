@@ -815,8 +815,10 @@ export class OwnChanges {
 	 * out at the next send, and race like any other.
 	 * → GOTCHA: from their ops alone, as in 0.8.0: an undo's content comes from history, never from its op, so what one
 	 *   brought back (the row or column a delete took, the duplicate Remove duplicates took) is gone after a race it lost,
-	 *   on both devices, and nobody is told. Written again on the way to 0.6.1 (4e6ee62e), it stood twice where both had
-	 *   undone the same deletion, and is taken out until that is worked out (`fix/sheets-put-back-raced`).
+	 *   on both devices, and nobody is told. Nor is anyone told of a formula typed after the command, which the undo took
+	 *   along so that it kept reading its cells: done again, it moves as copied, and may read the row left empty.
+	 *   Written again on the way to 0.6.1 (4e6ee62e), what came back stood twice where both had undone the same deletion,
+	 *   and that is taken out until it is worked out (`fix/sheets-put-back-raced`).
 	 * → KEY: a cell received after ours was first made (typed otherwise than what ours was made from: `typedChanged`)
 	 *   never went through ours: it goes through them as on the agreed path (`throughChange`), its formula following
 	 *   what it reads, or kept as typed. Shifted as copied, Basia's `=B2*10`, raced by Arthur's undo of Remove
