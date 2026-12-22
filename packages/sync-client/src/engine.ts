@@ -216,6 +216,8 @@ export class SyncEngine {
 	private readonly maybeMoved = new Set<string>();
 	/** Stops the pending `checkPlaceholders` (null: none pending). */
 	private placeholderCheck: (() => void) | null = null;
+	/** Files an older Oxidian may have left half freed, by id, that couldn't be looked at yet (`markFreed`): not synced until they are. */
+	private unlooked = new Set<string>();
 	/** Server changes that failed to apply for a reason other than the network or limits, tried again each pass. */
 	private readonly retryRemote = new Map<string, string>();
 	/** The mobile-data limits and their hourly meter (see mobile-data.ts). */
@@ -1824,7 +1826,7 @@ export class SyncEngine {
 				const known = this.tree.get(path);
 				try {
 					const rec = known?.swap ? await this.settled(known) : known;
-					if (!rec?.placeholder) return resolve(!rec?.swap);
+					if (!rec?.placeholder || this.unsettled(rec)) return resolve(!rec || !this.unsettled(rec));
 					// The person asked for it: the mobile-data limits don't hold it back.
 					await this.mobile.byPerson(() => this.downloadPlaceholder(rec));
 					await this.markUsed(path);
@@ -1921,8 +1923,14 @@ export class SyncEngine {
 		return this.tree.byFile(rec.fileId);
 	}
 
+	/** Whether the disk may hold only part of a file, or nothing, by sync's own doing: not synced until that's put right. */
+	private unsettled(rec: TreeRecord): boolean {
+		return !!rec.swap || this.unlooked.has(rec.fileId);
+	}
+
 	/** Settles every file whose swap was cut short: Obsidian ended, or the disk refused. */
 	private async settleSwaps(): Promise<void> {
+		if (this.unlooked.size) await this.markFreed();
 		for (const rec of this.tree.all()) if (rec.swap) await this.settled(rec);
 	}
 
@@ -1937,7 +1945,8 @@ export class SyncEngine {
 	 *   And those it was opening. The record says stand-in, and the disk holds nothing, with the whole file still beside it
 	 *   unfinished; or, of a note whose live state came down, the whole text or a beginning of it.
 	 *
-	 *   A file that can't be looked at is reported, and looked at again at the next start: sync starts without it.
+	 *   A file that can't be looked at is reported, left alone (`unlooked`), and looked at again at each pass and each start:
+	 *   sync starts without it.
 	 */
 	private async markFreed(): Promise<void> {
 		const { fs, store } = this.ports;
@@ -1967,7 +1976,7 @@ export class SyncEngine {
 			const kept = isText(classify(this.ctx, rec.path), rec.path) && rec.size <= BASE_TEXT_MAX && (await store.get<string>(`base:${rec.fileId}`)) !== undefined;
 			return stat.size === 0 && rec.size > 0 && idle && !kept ? '' : null;
 		};
-		const left: string[] = [];
+		const left = new Set<string>();
 		for (const rec of this.tree.all()) {
 			if (rec.swap || (checked && !checked.includes(rec.fileId)) || (!rec.placeholder && modeFor(rec.path, this.modes) !== 'demand')) continue;
 			try {
@@ -1976,11 +1985,12 @@ export class SyncEngine {
 				if (swap) await this.tree.set({ ...rec, swap }, true);
 			} catch (e) {
 				// REPORT: one file must not keep all of sync from starting.
-				left.push(rec.fileId);
+				left.add(rec.fileId);
 				this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path: rec.path });
 			}
 		}
-		await store.set(FREED_CHECKED, left.length ? left : true);
+		this.unlooked = left;
+		await store.set(FREED_CHECKED, left.size ? [...left] : true);
 	}
 
 	/** The server changed, moved or deleted a file this device holds as a placeholder: the placeholder follows. */
@@ -2255,7 +2265,7 @@ export class SyncEngine {
 
 	private async clearToPlaceholder(rec: TreeRecord): Promise<boolean> {
 		// (Let go of: its last text still has to reach the file.)
-		if (rec.swap || this.ctx.held.has(rec.fileId) || this.ctx.letGo.has(rec.fileId) || this.progressOf.failed.has(rec.path)) return false;
+		if (this.unsettled(rec) || this.ctx.held.has(rec.fileId) || this.ctx.letGo.has(rec.fileId) || this.progressOf.failed.has(rec.path)) return false;
 		if (rec.kind === 'note' && this.notes.unsent(rec.fileId)) return false;
 		const stat = await this.ports.fs.stat(rec.path);
 		if (!stat) return false;
@@ -2489,7 +2499,7 @@ export class SyncEngine {
 		if (this.tree.get(path)?.placeholder) await this.downloadNow(path);
 		const rec = this.tree.get(path);
 		// (Being written, or freed, in this moment: the binding tries again.)
-		if (!rec || rec.kind !== 'note' || rec.placeholder || rec.swap) return null;
+		if (!rec || rec.kind !== 'note' || rec.placeholder || this.unsettled(rec)) return null;
 		const fileId = rec.fileId;
 		// → KEY: a note an editor already holds is never read in from the disk again: the document is ahead of the
 		//   file (typing reaches the file only through the editor's saves), so the disk can only be older. A second
@@ -2497,7 +2507,7 @@ export class SyncEngine {
 		if (!this.ctx.held.has(fileId) && !(await this.readInForOpening(path, fileId))) return null;
 		// Freed while it was read in, or another file now.
 		const now = this.tree.get(path);
-		if (now?.fileId !== fileId || now.placeholder || now.swap) return null;
+		if (now?.fileId !== fileId || now.placeholder || this.unsettled(now)) return null;
 		this.ctx.held.add(fileId);
 		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
 		const live = await this.notes.open(fileId);
@@ -3122,7 +3132,7 @@ export class SyncEngine {
 		// Moved here and not sent yet: this device's move wins, and goes up at the next pass.
 		let mine = this.tree.byFile(file.fileId);
 		if (mine?.swap) mine = await this.settled(mine);
-		if (mine?.swap) throw new Error("What sync was writing here couldn't be finished yet; tried again at each pass.");
+		if (mine && this.unsettled(mine)) throw new Error("What sync was writing here couldn't be finished yet; tried again at each pass.");
 		if (mine && !file.deleted && mine.path !== file.path && (await this.moveWaiting(file.fileId))) return this.apply({ ...entry, file: { ...file, path: mine.path } } as LogEntry);
 		if (!this.fetching.has(file.fileId)) {
 			const held = this.tree.byFile(file.fileId);
@@ -3248,7 +3258,7 @@ export class SyncEngine {
 		if (!syncs(cls)) return;
 		let stand = this.tree.get(path);
 		if (stand?.swap) stand = await this.settled(stand);
-		if (stand?.swap) return;
+		if (stand && this.unsettled(stand)) return;
 		if (stand?.placeholder && !this.fetching.has(stand.fileId)) {
 			// Missing from disk: a delete only once a move is ruled out (see sortOutPlaceholders): in a moment.
 			if (!(await this.ports.fs.stat(path)) && !this.scanGone.delete(path)) return this.checkPlaceholdersSoon(path, null);
@@ -3288,7 +3298,7 @@ export class SyncEngine {
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));
 		let gone = await this.settleMissingPlaceholders(
-			this.tree.all().filter((r) => !onDisk.has(r.path) && !r.swap),
+			this.tree.all().filter((r) => !onDisk.has(r.path) && !this.unsettled(r)),
 			entries
 		);
 		// Whatever was waiting for a check of its own: this scan has just done it.

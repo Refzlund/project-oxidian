@@ -233,27 +233,35 @@ describe('left by an older Oxidian, whose Obsidian ended while it freed a file',
 		return { vault, free: () => (free = true) };
 	}
 
-	for (const [what, step] of [['read', 'readText'], ['even looked at', 'stat']] as const)
-		test(`a note cut to its properties that can't be ${what} at that start: sync starts, the rest syncs, and nobody loses it`, async () => {
-			const { vault, free } = held(BOOK, step);
-			const first = await again(leftBefore(BOOK, HEAD), vault);
-			expect(first.engine.connected).toBe(true);
-			expect(first.events.map((e) => e.type)).toContain('error');
-			on.arthur.fs.put('Notes/1.md', 'Changed\n');
-			await settle(on, first);
-			expect(first.fs.text('Notes/1.md')).toBe('Changed\n');
-			expect(his(BOOK)).toBe(LIBRARY[BOOK]);
+	for (const [what, path, disk] of [['a note cut to its properties', BOOK, HEAD], ['a note emptied', BOOK, ''], ['a picture gone', PIC, null]] as const)
+		for (const [cannot, step] of [['read', 'readText'], ['even looked at', 'stat']] as const)
+			for (const then of ['later', 'at the next start'] as const)
+				test(`${what} that can't be ${cannot} at that start, but can ${then}: sync starts, the rest syncs, and nobody loses it`, async () => {
+					const { vault, free } = held(path, step);
+					const first = await again(leftBefore(path, disk), vault);
+					expect(first.engine.connected).toBe(true);
+					on.arthur.fs.put('Notes/1.md', 'Changed\n');
+					await settle(on, first);
+					expect(first.fs.text('Notes/1.md')).toBe('Changed\n');
+					expect(his(path)).toBe(shown(LIBRARY[path]));
+					// (A picture is never read for this.)
+					if (path !== PIC || step === 'stat') {
+						expect(first.events.map((e) => e.type)).toContain('error');
+						expect(await first.engine.openNote(path)).toBeNull();
+					}
 
-			// (What couldn't be looked at is, at the next start.)
-			if (step === 'stat') await first.engine.stop();
-			free();
-			const basia = step === 'stat' ? await again({ files: new Map(first.fs.files), data: first.store.data }) : first;
-			await settle(on, basia);
-			expect(wrongIn(on, basia)).toEqual([]);
-			expect(basia.engine.placeholderOf(BOOK)).not.toBeNull();
-			expect(basia.store.data.get('device-freed-checked')).toBe(true);
-			await end(basia);
-		});
+					if (then === 'later') free();
+					// (A vault event asks for a look before any pass does.)
+					first.engine.fileChanged(path);
+					await first.engine.idle();
+					if (then === 'at the next start') await first.engine.stop();
+					const basia = then === 'later' ? first : await again({ files: new Map(first.fs.files), data: first.store.data });
+					await settle(on, basia);
+					expect(wrongIn(on, basia)).toEqual([]);
+					expect(basia.engine.placeholderOf(path)).not.toBeNull();
+					expect(basia.store.data.get('device-freed-checked')).toBe(true);
+					await end(basia);
+				});
 
 	// Guards: what a person did just before the update is theirs, where that can be told.
 	for (const [what, path, disk, change] of [
