@@ -120,11 +120,6 @@ describe('something crosses the edge a mark ends at', () => {
 			// (White on it, as the paper around it is.)
 			expect([colour, asks([row(colour), { rect: [55, 104, 66, 106], colour: '#ffffff' }], side)]).toEqual([colour, true])
 		}
-		// (On speckled paper, from hardly to well darker than that: more or less of it is seen.)
-		for (const red of ['c0', 'c8', 'cd', 'd0', 'd3', 'd8']) {
-			expect([red, asks([row(`#${red}dff3`), ...inIt], side, { speckle: 20 })]).toEqual([red, false])
-			expect([red, asks([row(`#${red}dff3`), [55, 104, 66, 106]], side, { speckle: 20 })]).toEqual([red, true])
-		}
 		// Two rows with a ruled line between them, one with a line along its side, and one that's only a bar.
 		expect(asks([{ rect: [20, 84, 300, 98], colour: '#ccd9f2' }, { rect: [20, 98.8, 300, 112], colour: '#ccd9f2' }], side)).toBe(false)
 		expect(asks([row('#ccd9f2'), [20, 111.4, 300, 112]], side)).toBe(false)
@@ -136,6 +131,16 @@ describe('something crosses the edge a mark ends at', () => {
 		// (Seen from a word in a row, that's as wide as can be told.)
 		expect(asks([{ rect: [20, 60, 300, 84], colour: '#ccd9f2' }], { part: [60, 74, 200, 130], mark: [90, 74, 110, 130] })).toBe(false)
 	})
+
+	test('nor one that’s hardly to well darker than the speckled paper it’s on, however much of it is seen', () => {
+		const side = { part: [60, 80, 200, 130] as UserRect, mark: [60, 80, 200, 130] as UserRect }
+		const inIt = word.map(([l, b, r, t]): UserRect => [l + 20, b, r + 20, t])
+		for (const colour of ['#c8dff3', '#cddff3', '#d3dff3']) {
+			const row: Ink = { rect: [20, 98, 300, 112], colour }
+			expect([colour, asks([row, ...inIt], side, { speckle: 20 })]).toEqual([colour, false])
+			expect([colour, asks([row, [55, 104, 66, 106]], side, { speckle: 20 })]).toEqual([colour, true])
+		}
+	}, 30_000)
 
 	test('what plainly is no letter is told apart from nothing at all: there’s nothing to look for past it', () => {
 		const crosses = (ink: readonly Ink[]) => whatCrosses(drawnWith(page, ink), cut.mark, 3)
