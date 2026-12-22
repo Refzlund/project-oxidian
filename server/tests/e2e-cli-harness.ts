@@ -41,7 +41,8 @@ export class Box {
 		private readonly script: string
 	) {}
 
-	static async make(runtime: Runtime = 'node'): Promise<Box> {
+	/** Under Node, which agents have most often, unless this computer has none. */
+	static async make(runtime: Runtime = Bun.which('node') ? 'node' : 'bun'): Promise<Box> {
 		const dir = await realpath(await mkdtemp(join(tmpdir(), 'oxidian-box-')));
 		await mkdir(join(dir, 'work'));
 		return new Box(dir, runtime, await program());

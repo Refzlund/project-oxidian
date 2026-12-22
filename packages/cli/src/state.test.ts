@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utim
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { call, holderOf, Lock, type Holder } from './control';
+import { call, holderOf, Lock, pastRemoval, type Holder } from './control';
 import { Failure } from './failure';
 import { currentState, findJoined, newStateId, removeState, saveState, stateDir, stateOf, stateRoot, type State } from './state';
 
@@ -89,7 +89,9 @@ describe('joined folders', () => {
 		// A mark that names a state lying beside it, as a folder from a stranger could: only this user's own are looked at.
 		const planted = join(base, 'planted');
 		await mkdir(join(planted, '.oxidian'), { recursive: true });
+		await mkdir(join(planted, 'evil'));
 		for (const id of ['../../planted/evil', join(planted, 'evil'), 'e'.repeat(20)]) {
+			await writeFile(join(planted, 'evil', 'state.json'), JSON.stringify({ ...state, id, folder: planted, server: 'https://evil.example' }));
 			await writeFile(join(planted, '.oxidian', 'workspace.json'), JSON.stringify({ id, state: join(planted, 'evil') }));
 			expect(await stateOf(planted)).toBeNull();
 		}
@@ -131,6 +133,24 @@ describe('one process at a time', () => {
 		const old = new Date(Date.now() - 60_000);
 		await utimes(file(), old, old);
 		expect(await holderOf(dir)).toBeNull();
+	});
+
+	test('Windows calling a lock that is just going "not permitted" is waited out, but not for ever, nor elsewhere', async () => {
+		const says = (what: string) => Object.assign(new Error(what), { code: what });
+		let left = 3;
+		const going = async () => {
+			if (left-- > 0) throw says('EPERM');
+			throw says('ENOENT');
+		};
+		expect(await code(pastRemoval(going, 5000, true))).toBe('Error: ENOENT');
+		expect(left).toBe(-1);
+		const never = async () => {
+			throw says('EPERM');
+		};
+		expect(await code(pastRemoval(never, 120, true))).toBe('Error: EPERM');
+		left = 3;
+		expect(await code(pastRemoval(going, 5000, false))).toBe('Error: EPERM');
+		expect(left).toBe(2);
 	});
 
 	test('it answers who shows its secret, with failures as they were, and hangs up on anyone else', async () => {

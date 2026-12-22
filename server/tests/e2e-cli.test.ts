@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AgentApi } from '@oxidian/sync-client';
+import { LIMITS } from '@oxidian/protocol';
+import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
 import { makeAgent, type MadeAgent } from './agent-harness';
 import { addressOf, Box, inFront, linkTo, proxy, type Runtime } from './e2e-cli-harness';
 import { online, randomBytes, until, World, type JoinOptions, type TestDevice } from './harness';
@@ -35,7 +36,7 @@ async function start(files: Record<string, string | Uint8Array> = {}): Promise<{
 	await world.settle();
 	return { laptop, made: await makeAgent(laptop, 'Claude', FOLDERS) };
 }
-async function newBox(runtime: Runtime = 'node'): Promise<Box> {
+async function newBox(runtime?: Runtime): Promise<Box> {
 	const box = await Box.make(runtime);
 	boxes.push(box);
 	return box;
@@ -48,7 +49,7 @@ function front(...args: Parameters<typeof inFront>): ReturnType<typeof inFront> 
 const has = (laptop: TestDevice, path: string, text: string) => until(async () => (await laptop.engine.syncNow(), laptop.fs.text(path) === text), 60_000);
 
 describe.each(['node', 'bun'] as const)('under %s', (runtime) => {
-	test(
+	test.skipIf(runtime === 'node' && !Bun.which('node'))(
 		'joins with nothing, fetches what it asks for, sends what it writes, and carries on from an empty machine',
 		async () => {
 			const { laptop, made } = await start();
@@ -284,8 +285,32 @@ test(
 	LONG
 );
 
+test(
+	'a machine the server dropped for newer ones goes on under a new id, over the same files',
+	async () => {
+		const { laptop, made } = await start();
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made));
+		await box.ask('add', 'Site/Claude');
+		world.server.advance(60_000);
+		const login = { server: world.server.url, vault: world.vault, key: made.key };
+		for (let i = 0; i < LIMITS.agentMachinesMax; i++) await joinWorkspace(fetch, login, { name: `newer ${i}` });
+		await box.put('Site/Claude/notes.md', 'start\nafter\n');
+		await until(async () => (await box.ask('flush')).code === 0, 120_000);
+		await has(laptop, 'Site/Claude/notes.md', 'start\nafter\n');
+		expect((await box.ask('status')).json).toMatchObject({ watching: true, waiting: [], conflicts: [], kept: [{ path: 'Site/Claude', files: 1 }] });
+		// Still told of what others write.
+		laptop.fs.put('Site/Claude/notes.md', 'start\nafter\nArthur\n');
+		await laptop.engine.syncNow();
+		await until(async () => (await box.text('Site/Claude/notes.md')) === 'start\nafter\nArthur\n', 120_000);
+		expect((await box.run(['log'])).out).toContain('by a new id');
+	},
+	LONG
+);
+
 // Node learnt to take a proxy from the environment in 22.21 and 24.5.
-const [major, minor] = Bun.spawnSync(['node', '--version'], { windowsHide: true }).stdout.toString().slice(1).split('.').map(Number);
+const nodeVersion = Bun.which('node') ? Bun.spawnSync(['node', '--version'], { windowsHide: true }).stdout.toString() : 'v0.0';
+const [major, minor] = nodeVersion.slice(1).split('.').map(Number);
 const nodeCan = major > 24 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21);
 test.skipIf(!nodeCan)(
 	'a machine that reaches the server through a proxy alone, under Node and Bun',
@@ -300,6 +325,11 @@ test.skipIf(!nodeCan)(
 			const before = p.asked.length;
 			const joined = await box.run(['join', linkTo(world, made), 'vault', '--json'], { env });
 			expect(joined.json).toMatchObject({ ok: true, watching: true });
+			// Everything there is: kept as the whole vault, and dropped as it.
+			expect((await box.run(['add', '.', '--json'], { env })).json).toMatchObject({ ok: true, paths: [''], downloaded: expect.arrayContaining(['Site/Claude/notes.md', 'Site/readme.md']) });
+			expect((await box.run(['status', '--json'], { env })).json.kept).toMatchObject([{ path: '' }]);
+			expect((await box.run(['drop', '.', '--json'], { env })).json).toMatchObject({ ok: true, removed: expect.arrayContaining(['Site/readme.md']) });
+			expect((await box.run(['status', '--json'], { env })).json.kept).toEqual([]);
 			await box.put(`Site/Claude/by ${runtime}.md`, 'through\n');
 			expect((await box.run(['flush', '--json'], { env })).json).toMatchObject({ ok: true });
 			await has(laptop, `Site/Claude/by ${runtime}.md`, 'through\n');

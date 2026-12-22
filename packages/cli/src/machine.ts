@@ -350,11 +350,10 @@ export class Machine {
 		await this.catchUp();
 		const unsent = await this.engine.unsent();
 		const { self, folder, server } = this.state;
-		const kept = this.engine
-			.deviceModes()
-			.filter((s) => s.mode !== 'skip')
-			.map((s) => ({ path: s.path, ...this.engine.onDevice(s.path) }))
-			.sort((a, b) => a.path.localeCompare(b.path));
+		const modes = this.engine.deviceModes();
+		// Everything kept is how a device begins, and so is no setting of its own.
+		const whole = modeFor('', modes) === 'skip' ? [] : [''];
+		const kept = [...new Set([...whole, ...modes.filter((s) => s.mode !== 'skip').map((s) => s.path)])].map((path) => ({ path, ...this.engine.onDevice(path) })).sort((a, b) => a.path.localeCompare(b.path));
 		const [version, claims] = await Promise.all([this.serverVersion(), this.claims()]);
 		return {
 			ok: true,

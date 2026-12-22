@@ -96,7 +96,7 @@ test(
 		const { folder } = opened.lanes[0];
 		expect(opened).toMatchObject({ ok: true, lanes: [{ name: 'redesign', base: 'Site' }] });
 		// Named from the base, as the vault names it, or as it lies on this disk: all the same file.
-		expect((await box.ask('lane', 'take', 'Site/readme.md')).json).toMatchObject({ ok: true, files: [] });
+		expect((await box.ask('lane', 'take', 'Site/readme.md')).json).toMatchObject({ ok: true, files: [{ path: 'readme.md', state: 'same' }] });
 		expect(await box.text(`${folder}/readme.md`)).toContain('# Site');
 		await box.put(`${folder}/readme.md`, '---\nstatus: draft\n---\n# Site\n\none\ntwo\nthree, better\n');
 		expect((await box.ask('lane', 'diff', 'redesign')).json).toMatchObject({ ok: true, files: [{ path: 'readme.md', change: 'changed', state: 'ready' }] });

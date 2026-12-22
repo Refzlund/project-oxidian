@@ -114,15 +114,28 @@ export class Lock {
 	}
 }
 
+/**
+ * @description Opens the lock file, past the moment in which Windows is removing the last one: until every process has let
+ * go of it, opening that name says "not permitted" rather than "not there".
+ * @param ms - how long that may last; a folder this user may really not use has to be told
+ */
+export async function pastRemoval<T>(work: () => Promise<T>, ms = EMPTY_MS, windows = process.platform === 'win32'): Promise<T> {
+	for (const until = Date.now() + ms; ; await pause(50)) {
+		try {
+			return await work();
+		} catch (e) {
+			if (!windows || Date.now() >= until || !['EPERM', 'EBUSY'].includes(codeOf(e))) throw e;
+		}
+	}
+}
+
 /** Makes a file only this user can read, unless one is there. */
 async function create(at: string, text: string): Promise<boolean> {
 	let file;
 	try {
-		file = await open(at, 'wx', 0o600);
+		file = await pastRemoval(() => open(at, 'wx', 0o600));
 	} catch (e) {
 		if (codeOf(e) === 'EEXIST') return false;
-		// Windows, while the last one is being removed.
-		if (codeOf(e) === 'EPERM' && process.platform === 'win32') return pause(50).then(() => false);
 		throw e;
 	}
 	try {
@@ -142,7 +155,7 @@ export async function holderOf(dir: string): Promise<Holder | null> {
 	for (;;) {
 		let text: string;
 		try {
-			text = await readFile(at, 'utf8');
+			text = await pastRemoval(() => readFile(at, 'utf8'));
 		} catch (e) {
 			if (codeOf(e) === 'ENOENT') return null;
 			throw e;
