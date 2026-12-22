@@ -59,8 +59,11 @@ export class OutgoingGate {
 	private claims: { claim: Claim; learned: number }[] = [];
 	/** The claim each path was last reported held by, so each is reported once. */
 	private readonly toldClaims = new Map<string, string>();
-	/** Why nothing at a path may go up yet, whatever it holds (null: nothing in the way): see `OwedMoves.whyAt`. */
-	unmoved: (path: string) => string | null = () => null;
+	/**
+	 * Why nothing at a path may go up yet, whatever it holds (null: nothing in the way): see `OwedMoves.whyAt` and
+	 * `SyncEngine.whyLeftCopy`, which is given the file as it is now when it's about to go.
+	 */
+	unmoved: (path: string, stat?: Stat) => string | null = () => null;
 
 	/**
 	 * @param ask - `Ports.outgoing`; none: everything goes at once
@@ -83,7 +86,7 @@ export class OutgoingGate {
 	 */
 	async mayGo(path: string, stat: Stat, hash?: string): Promise<boolean> {
 		this.held.delete(path);
-		const unmoved = this.unmoved(path);
+		const unmoved = this.unmoved(path, stat);
 		if (unmoved !== null) {
 			this.held.set(path, { kind: 'moved', why: unmoved });
 			return false;
