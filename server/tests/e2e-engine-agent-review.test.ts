@@ -225,13 +225,19 @@ test('git init in a synced folder deletes nothing, holds nothing up, and nothing
 });
 
 test('git init in a folder of a person’s vault isn’t taken for deleting it', async () => {
-	const laptop = await laptopWith({ 'Notes/a.md': 'a\n', ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`Code/app/${i}.txt`, String(i)])) });
+	const laptop = await laptopWith({ 'Notes/a.md': 'a\n', 'Notes/c.md': 'c\n', ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`Code/app/${i}.txt`, String(i)])) });
 	const paused = heard(laptop, 'paused');
 	laptop.fs.put('Code/app/.git/HEAD', 'ref: refs/heads/main\n');
 	await laptop.engine.syncNow();
 	expect(paused).toEqual([]);
 	expect(laptop.engine.progress.state).toBe('idle');
-	expect(await onServer(laptop)).toHaveLength(81);
+	expect(await onServer(laptop)).toHaveLength(82);
+	// The vault itself kept in Git syncs as any other: what is deleted in it is deleted.
+	laptop.fs.put('.git/HEAD', 'ref: refs/heads/main\n');
+	laptop.fs.put('Notes/b.md', 'b\n');
+	laptop.fs.files.delete('Notes/a.md');
+	await laptop.engine.syncNow();
+	expect((await onServer(laptop)).filter((p) => p.startsWith('Notes/'))).toEqual(['Notes/b.md', 'Notes/c.md']);
 });
 
 test('what a look at the disk says to leave alone is known before the server’s changes are read', async () => {
