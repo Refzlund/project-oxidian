@@ -92,7 +92,7 @@ export class Box {
 	/** Runs lines of shell as they stand, where an agent would paste them; under Bun with its word in place of `node`. */
 	async shell(lines: string, env: Record<string, string> = {}): Promise<Ran> {
 		const path = [dirname(process.execPath), process.env.PATH].join(delimiter);
-		return this.spawn(['sh', '-ec', this.runtime === 'bun' ? lines.replace(/^node /gm, 'bun ') : lines], { env: { PATH: path, ...env } });
+		return this.spawn(['sh', '-ec', this.runtime === 'bun' ? lines.replace(/\bnode (?=-e |oxidian\.mjs )/g, 'bun ') : lines], { env: { PATH: path, ...env } });
 	}
 
 	private async spawn(command: string[], options: { env?: Record<string, string>; stdin?: string; cwd?: string } = {}): Promise<Ran> {
