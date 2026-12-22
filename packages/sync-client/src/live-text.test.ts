@@ -335,16 +335,17 @@ test("each change is handed over with its author's name, the same for all of one
 function editedIn(sessions: number): Y.Doc {
 	const doc = new Y.Doc();
 	doc.getText('content').insert(0, 'x\n');
-	for (let i = 0; i < sessions; i++) {
-		const past = new Y.Doc();
-		Y.applyUpdate(past, Y.encodeStateAsUpdate(doc));
-		past.getText('content').insert(0, `s${i}\n`);
-		Y.applyUpdate(doc, Y.encodeStateAsUpdate(past, Y.encodeStateVector(doc)));
-	}
+	// (Each without the ones before it: only their number counts here, and a thousand copies of the note took 12 s.)
+	const past = Array.from({ length: sessions }, (_, i) => {
+		const session = new Y.Doc();
+		session.getText('content').insert(0, `s${i}\n`);
+		return Y.encodeStateAsUpdate(session);
+	});
+	if (past.length) Y.applyUpdate(doc, Y.mergeUpdates(past));
 	return doc;
 }
 
-test("an entry's state vector is whole up to 64 clients, and cut to those seen sending while bound past that", () => {
+test("an entry's state vector is whole up to 1000 clients, and cut to those seen sending while bound past that", () => {
 	const measure = (sessions: number) => {
 		const doc = editedIn(sessions);
 		const view = carryingView(doc.getText('content').toString());
@@ -360,14 +361,18 @@ test("an entry's state vector is whole up to 64 clients, and cut to those seen s
 	expect(twenty).toMatchObject({ clients: 21, partial: false });
 	// (About 220 bytes on the wire with 20 past sessions; see the report in the commit.)
 	expect(twenty.bytes).toBeLessThan(400);
-	const hundred = measure(100);
-	expect(hundred).toMatchObject({ partial: true });
-	expect(hundred.clients).toBeLessThanOrEqual(64);
-	expect(hundred.bytes).toBeLessThan(400);
+	const most = measure(999);
+	expect(most).toMatchObject({ clients: 1000, partial: false });
+	// (About 8 bytes a client.)
+	expect(most.bytes).toBeLessThan(10_000);
+	const past = measure(1000);
+	expect(past).toMatchObject({ partial: true });
+	expect(past.clients).toBeLessThanOrEqual(1000);
+	expect(past.bytes).toBeLessThan(400);
 });
 
 test("a device left out of a cut state vector is handed the change as unknown (a gap), never as raced by nothing", () => {
-	const doc = editedIn(70);
+	const doc = editedIn(1000);
 	const other = new Y.Doc();
 	Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
 	const text = doc.getText('content').toString();
