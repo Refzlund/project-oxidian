@@ -26,10 +26,15 @@ test.skipIf(!!process.env.OXIDIAN_OFFLINE)('updates from the real latest release
 		version: '0.0.9',
 		appVersion: '1.15.1',
 		mayInstall: async () => ({ ok: true }),
+		alone: (run) => run(false),
+		read: async (file) => ((await Bun.file(join(dir, file)).exists()) ? Bun.file(join(dir, file)).text() : null),
 		write: (file, text) => Bun.write(join(dir, file), text).then(() => {}),
 		reload: () => void (reloaded = true)
 	}
 	try {
+		// The build it updates from: with no files there, Oxidian was uninstalled and nothing is written.
+		await Bun.write(join(dir, 'manifest.json'), JSON.stringify({ id: 'project-oxidian', version: '0.0.9' }))
+		await Bun.write(join(dir, 'main.js'), 'old')
 		const result = await checkPlugin(ports, true)
 		expect(result.kind).toBe('installed')
 		const manifest = await Bun.file(join(dir, 'manifest.json')).json()

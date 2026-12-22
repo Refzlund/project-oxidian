@@ -8,7 +8,9 @@ import { decodeFrame, encodeFrame, FRAME, fromBase64, LIMITS, sessionChallenge, 
 import { generateKeys, keysFrom } from '@oxidian/sync-client';
 
 /** The real Worker, Durable Object (SQLite) and R2, in workerd through devflare. */
-beforeAll(() => createTestContext());
+// Starting workerd takes 2 to 8 seconds on a busy computer, even with nothing else in this process: Bun's 5 seconds
+// for a hook failed the whole file now and then.
+beforeAll(() => createTestContext(), 60_000);
 afterAll(() => env.dispose());
 
 const vault = 'worker-test';

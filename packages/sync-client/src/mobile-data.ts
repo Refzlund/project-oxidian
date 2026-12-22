@@ -114,6 +114,21 @@ export class MobileData implements TransferGate {
 		return null;
 	}
 
+	/**
+	 * @description Why files that only travel together (a plugin's code) would wait now, or null when all may go: one of
+	 *   them over the size limit, or their sum past the hour's cap. Each alone could still fit where all of them don't.
+	 * @param sizes - each file's bytes
+	 */
+	async waitsForAll(sizes: number[]): Promise<WaitReason | null> {
+		for (const bytes of sizes) {
+			const why = await this.waitsFor(bytes);
+			if (why) return why;
+		}
+		const limits = this.personal ? null : this.limits();
+		if (!limits || limits.bytesPerHour === 'unlimited') return null;
+		return (await this.usedThisHour()) + sizes.reduce((n, bytes) => n + bytes, 0) > limits.bytesPerHour ? 'hour' : null;
+	}
+
 	/** @throws `WaitingForWifi` when the file at `path` (`bytes` long) must wait (see `waitsFor`); remembered for the status */
 	async check(path: string, bytes: number): Promise<void> {
 		const reason = await this.waitsFor(bytes);

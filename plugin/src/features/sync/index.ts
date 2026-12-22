@@ -5,6 +5,8 @@ import {
 	JOINED_CODE_HASH,
 	keysFrom,
 	NoteMerges,
+	ownCodeReplaced,
+	sameStat,
 	setupVault,
 	SyncEngine,
 	StoreOfAnotherDevice,
@@ -242,6 +244,19 @@ export class SyncController {
 	 * @throws what starting the engine throws; the engine is stopped and dropped first, so nothing syncs half-started
 	 */
 	async start(takeFrom?: string): Promise<void> {
+		this.startFailed = false
+		try {
+			await this.startEngine(takeFrom)
+		} catch (e) {
+			this.startFailed = true
+			throw e
+		}
+	}
+
+	/** Sync couldn't start on this device, and nothing has started it since: only an update of Oxidian may help. */
+	startFailed = false
+
+	private async startEngine(takeFrom?: string): Promise<void> {
 		const state = this.device
 		if (!state || this.engine) return
 		const { app } = this.plugin
@@ -258,6 +273,7 @@ export class SyncController {
 			build: this.plugin.manifest.version,
 			merges: this.merges,
 			transfers: Platform.isMobile ? LIMITS.transfersMobile : LIMITS.transfersDesktop,
+			ownCodeByUpdaterOnly: !Platform.isDesktopApp,
 			// Timings of each file operation (vault event, commit sent and answered, push heard, entry applied), for
 			// finding where a slow one waited: in the developer console at its Verbose level.
 			trace: (event, fields) => console.debug(`Oxidian sync: ${event} ${new Date(fields.at).toISOString().slice(11, 23)}`, fields),
@@ -427,6 +443,8 @@ export class SyncController {
 	}
 
 	async stop(): Promise<void> {
+		// Another start may follow, in another instance of Oxidian too: this one's updater must not write beside its sync.
+		this.startFailed = false
 		// First, before anything is awaited: the plugin may be unloading (closed, or updating itself).
 		this.progressNotice.close()
 		this.pluginSync?.unload()
@@ -751,6 +769,46 @@ export class SyncController {
 	/** What sync is doing now, or null when it's off. */
 	get progress(): SyncProgress | null {
 		return this.engine?.progress ?? null
+	}
+
+	/**
+	 * Runs `run`, which writes Oxidian's own files in this synced vault (its updater), while sync leaves them alone: see
+	 * `SyncEngine.changeOwnCode`.
+	 * → KEY: where sync couldn't start, `run` runs all the same. Nothing else writes there then, and a version whose sync
+	 *   can't start would otherwise be one no device ever gets out of.
+	 * @throws what `run` throws, or that sync hasn't started yet (it starts with Oxidian: nothing may change the files it
+	 *   is about to look at)
+	 */
+	async changeOwnCode<T>(run: (coming: boolean) => Promise<T>): Promise<T> {
+		if (this.engine) return this.engine.changeOwnCode(run)
+		if (!this.startFailed) throw new Error("Sync isn't running on this device yet.")
+		const { adapter, configDir } = this.plugin.app.vault
+		// (The updater writes it last, whatever else changed.)
+		const manifest = `${configDir}/plugins/${this.plugin.manifest.id}/manifest.json`
+		const before = await adapter.stat(manifest)
+		const result = await run(false)
+		if (!sameStat(await adapter.stat(manifest), before)) await this.ownCodeReplaced()
+		return result
+	}
+
+	/**
+	 * Tells the next start's sync that Oxidian's files here are another build than it knows of (`ownCodeReplaced`): on a
+	 * phone it would otherwise put the vault's older build back over them. Never throws.
+	 */
+	private async ownCodeReplaced(): Promise<void> {
+		const state = this.device
+		if (!state) return
+		try {
+			const store = this.databases.open(storeOf(state))
+			try {
+				await ownCodeReplaced(store, this.plugin.app.vault.configDir)
+			} finally {
+				await store.close()
+			}
+		} catch (e) {
+			// REPORT: the update goes in all the same. The database may be the very thing that kept sync from starting.
+			console.error("Oxidian: couldn't note its own update for sync", e)
+		}
 	}
 
 	/** This device's person on the server: their name and whether they're an admin. */

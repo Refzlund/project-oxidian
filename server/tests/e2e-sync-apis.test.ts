@@ -50,7 +50,7 @@ describe('the file being downloaded, with its bytes so far', () => {
 
 		const seen: { file: SyncProgress['file']; current: string | null }[] = [];
 		const write = phone.fs.write.bind(phone.fs);
-		phone.fs.write = (path, pieces) =>
+		phone.fs.write = (path, pieces, where) =>
 			write(
 				path,
 				(async function* () {
@@ -59,7 +59,8 @@ describe('the file being downloaded, with its bytes so far', () => {
 						seen.push({ file: now.file, current: now.current });
 						yield piece;
 					}
-				})()
+				})(),
+				where
 			);
 		try {
 			expect(await phone.engine.downloadNow('Papers/Big.pdf')).toBe(true);

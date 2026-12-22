@@ -1,10 +1,13 @@
 import { checkStructured, merge3 } from '@oxidian/content';
-import { adminOnly, isText } from '@oxidian/paths';
+import { adminOnly, isText, pluginCodeDir } from '@oxidian/paths';
 import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
 import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, lookAgain, mayConflict, type Ctx } from './context';
+import { lostToAWrite, putOldBack } from './cut-short';
 import { sameStat } from './landing';
 import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
+import { isOwnCode, keepCopy, ownCodeOnServer, runsOxidian, runsPlugins, tellReplaced, UNSAVED } from './plugin-code';
+import { diskOf } from './plugin-staging';
 import { RACY_MS, unchanged, type TreeRecord } from './tree';
 
 /** Files that aren't notes: whole versions made of chunks, merged line by line when they're text. */
@@ -55,13 +58,26 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 		if (stat && !(rec && unchanged(rec, stat))) await ctx.transfers.allow(path, stat.size);
 	}
 	const disk = await diskState(ctx, path, rec);
-	const server = remote === undefined ? await remoteOf(ctx, rec) : remote;
+	// Missing, but not deleted: a write of ours was cut short, and the file it was to replace is still beside it.
+	if (rec && !disk.exists && (await putOldBack(ctx, path))) return syncBlob(ctx, path, remote, depth);
+	const unknown = remote === undefined && !rec && isOwnCode(ctx, path);
+	// (Refused as it is, by a vault without Oxidian: only its log can bring news of that, not another look at its list.)
+	if (unknown && disk.exists && ctx.refused.get(path) === disk.hash) return;
+	const server = unknown ? ((await ownCodeOnServer(ctx)).get(path) ?? null) : remote === undefined ? await remoteOf(ctx, rec) : remote;
 	// Left by servers before 0.1.11, which sent some files without their chunks: an empty file written here,
 	// recorded with the real size and hash. It's fetched again, never uploaded over the real one.
 	if (rec && server && !server.deleted && disk.exists && disk.size === 0 && rec.size > 0 && disk.mtime === rec.mtime && server.hash === rec.hash) {
 		return download(ctx, path, server, disk);
 	}
 	const step = plan(rec, disk, server);
+	// Changed here, and the log names the version it was changed from: the scan finds it, with the plugin's other files,
+	// and sends them together (`uploadTogether`). One by one from here, others would get half of an update.
+	if (step.do === 'upload' && remote !== undefined && depth === 0 && pluginCodeDir(path, ctx.configDir) !== null) return;
+	if ((step.do === 'upload' || step.do === 'upload-new') && disk.exists && (await ctx.ownUpdates?.mayGoUp(path, disk.hash, rec, server)) === false) {
+		// (Removed from the vault: this device's stays, unsent.)
+		if (server && !server.deleted) await giveWay(ctx, path, server);
+		return;
+	}
 	// Checked by content because it was recent (see `unchanged`), and the same: recorded again, so once it's old
 	// enough its time and size are trusted.
 	if (step.do === 'none' && rec && disk.exists && server && disk.hash === rec.hash && rec.seen !== undefined && Math.abs(rec.mtime - rec.seen) < RACY_MS) {
@@ -93,11 +109,19 @@ async function execute(
 			await ctx.tree.delete(path);
 			return;
 		case 'delete-local':
+			// Removed for everyone, by a device that uninstalled Oxidian or was cut off while writing a new version of it:
+			// it stays on this one, which it keeps syncing. The record stays too, so it isn't sent as a new file, and the
+			// next version the vault has replaces it.
+			if (runsOxidian(ctx, path)) return;
 			await ctx.fs.remove(path, true);
 			await ctx.tree.delete(path);
 			ctx.events.emit('remote-file', { path, deleted: true });
 			return;
 		case 'delete-remote': {
+			// Oxidian runs here, so whoever took its code off this disk (a failed write, a clean-up, the phone app putting
+			// back only some of it) didn't mean it gone everywhere: it comes back from the vault.
+			// The same for a file that went as sync put a new version in its place.
+			if (runsOxidian(ctx, path) || (await lostToAWrite(ctx, path))) return download(ctx, path, remote!, disk);
 			// Moved in the vault, with the move still queued behind this (renamed again before sync ran the rename
 			// before it): a delete now would make the move a new file, without the file's id, history and sharing.
 			// The move decides. Notes have the same guard (`syncNoteLocal`).
@@ -124,8 +148,10 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	// Already backed up for the vault's version, which hasn't arrived yet (its fetch failed): it waits for that.
 	if (adopting(ctx, path, rec) && (await ctx.fs.stat(CONFIG_BACKUP + path))) return;
 	// Joining a vault that has settings: this device's own plugins, themes and snippets aren't sent to everyone.
-	// Its personal settings are new for its person, so they go up as usual.
-	if (adopting(ctx, path, rec) && adminOnly(classify(ctx, path)) && !obsidianMade(ctx, path) && ctx.tree.all().some((r) => r.path.startsWith(ctx.configDir + '/'))) {
+	// Its personal settings are new for its person, so they go up as usual, and so does what Oxidian itself runs from:
+	// moved aside, it would be gone from this device the next time Obsidian starts.
+	const setAside = adminOnly(classify(ctx, path)) && !obsidianMade(ctx, path) && !runsOxidian(ctx, path);
+	if (adopting(ctx, path, rec) && setAside && ctx.tree.all().some((r) => r.path.startsWith(ctx.configDir + '/'))) {
 		await backUpConfig(ctx, path);
 		return;
 	}
@@ -162,7 +188,12 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		return;
 	}
 	if (result.code === 'path-taken' && !result.current) {
-		// Someone else's file we can't see holds this path: ours moves to a free name.
+		// Someone else's file we can't see holds this path: ours moves to a free name. Not a file plugins run from, which
+		// is no use under another name: it stays, reported as not synced, and is tried again at the next pass.
+		if (runsPlugins(ctx, path)) {
+			ctx.events.emit('refused', { path, code: result.code });
+			return;
+		}
 		const free = await freePath(ctx, path);
 		await ctx.fs.rename(path, free);
 		ctx.events.emit('conflict', { path, copy: free });
@@ -183,8 +214,16 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		// `.oxidian/unsaved/`, and the file goes back to the shared version.
 		const remote = await remoteOf(ctx, rec);
 		if (remote && !remote.deleted) {
-			await ctx.fs.rename(path, `.oxidian/unsaved/${path}`);
-			ctx.events.emit('unsaved', { path, copy: `.oxidian/unsaved/${path}` });
+			if (runsPlugins(ctx, path)) {
+				const copy = await giveWay(ctx, path, remote);
+				// (Oxidian's own in silence: nobody here changed it by hand. See `tellReplaced`.)
+				if (isOwnCode(ctx, path)) return;
+				if (copy) ctx.events.emit('unsaved', { path, copy });
+				ctx.events.emit('refused', { path, code: result.code });
+				return;
+			}
+			await ctx.fs.rename(path, UNSAVED + path);
+			ctx.events.emit('unsaved', { path, copy: UNSAVED + path });
 			await ctx.tree.delete(path);
 			await download(ctx, path, remote, { exists: false });
 			ctx.events.emit('refused', { path, code: result.code });
@@ -192,10 +231,10 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		}
 	}
 	if (result.code === 'forbidden') ctx.refused.set(path, up.hash);
-	if (result.code === 'forbidden' && !rec && obsidianMade(ctx, path)) {
-		// Obsidian's own file, new to the vault, that only an admin may add. Made as Obsidian opened the vault this
-		// device is joining, it's nobody's change: it just stays here, untold, and its content is kept, so the
-		// refusal at each later start stays untold too. A change to it after is this person's: told once.
+	if (result.code === 'forbidden' && !rec && (obsidianMade(ctx, path) || runsOxidian(ctx, path))) {
+		// Obsidian's own file, or Oxidian's, new to the vault, that only an admin may add. There as Obsidian opened the
+		// vault this device is joining, it's nobody's change: it just stays here, untold, and its content is kept, so
+		// the refusal at each later start stays untold too. A change to it after is this person's: told once.
 		const key = `made-here:${path}`;
 		const known = (await ctx.store.get<string>(key)) === up.hash;
 		await ctx.store.set(key, up.hash);
@@ -209,10 +248,11 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
  * are plain uploads go this way; the others, and any the server turns down, are returned to be synced one by one.
  */
 export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[]> {
-	// A device taking the vault's settings looks at each file on its own (see upload).
-	if (ctx.adoptConfig) return paths;
+	// A device taking the vault's settings looks at each file on its own (see upload), but for those it has from the vault.
+	if (ctx.adoptConfig && paths.some((path) => !ctx.tree.get(path))) return paths;
 	const rest: string[] = [];
 	const ready: { path: string; rec: TreeRecord | undefined; op: CommitOp; mtime: number; hash: string; size: number }[] = [];
+	const unknown = paths.some((path) => isOwnCode(ctx, path) && !ctx.tree.get(path) && !ctx.refused.has(path)) ? await ownCodeOnServer(ctx) : null;
 	for (const path of paths) {
 		const rec = ctx.tree.get(path);
 		// Over the mobile-data limits: left for its own look, which waits too, before it's read or the server asked.
@@ -222,8 +262,9 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 			continue;
 		}
 		const disk = await diskState(ctx, path, rec);
-		const step = plan(rec, disk, await remoteOf(ctx, rec));
-		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path)) {
+		const server = rec ? await remoteOf(ctx, rec) : (unknown?.get(path) ?? null);
+		const step = plan(rec, disk, server);
+		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path) || (await ctx.ownUpdates?.mayGoUp(path, disk.hash, rec, server)) === false) {
 			rest.push(path);
 			continue;
 		}
@@ -284,7 +325,10 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	try {
 		const at = await ctx.transfers.download(remote, path, () => arrival.where());
 		if (at) ctx.progress.downloaded.files++;
-		if (at === path) return await arrived(ctx, path, remote);
+		if (at === path) {
+			if (arrival.gaveWay) tellReplaced(ctx, path, arrival.gaveWay);
+			return await arrived(ctx, path, remote);
+		}
 		if (at) return await keptBeside(ctx, path, at, remote);
 	} finally {
 		// Told even if the file that replaces it failed to land: the person's own version is there now.
@@ -330,6 +374,8 @@ function keptBoth(ctx: Ctx, path: string, copy: string): void {
 class Arrival {
 	/** The conflict copy the file here was moved to, once it was. */
 	moved: string | null = null;
+	/** The copy kept of the file here, one plugins run from, that what came down takes the place of. */
+	gaveWay: string | null = null;
 	/** The file here holds what came down already (another sync tool brought it): nothing to write. */
 	same: DiskState | null = null;
 	private readonly began: number;
@@ -360,6 +406,11 @@ class Arrival {
 		// A device taking the vault's settings: its own go to the backup, however late it saved them.
 		if (adopting(ctx, path, ctx.tree.get(path))) {
 			await backUpConfig(ctx, path, true);
+			return { path, over: here };
+		}
+		// Never moved away, and no copy of it beside it either (see `giveWay`): it stays until the vault's replaces it.
+		if (runsPlugins(ctx, path)) {
+			this.gaveWay = await keepCopy(ctx, path);
 			return { path, over: here };
 		}
 		// Two files made with one name, or one this person may not change: as for any clash, the server's has the path. So
@@ -407,17 +458,48 @@ async function record(ctx: Ctx, path: string, remote: FileMeta, disk: DiskState)
 	await keepBase(ctx, path, remote.fileId);
 }
 
-/** Text: three-way merge against the last agreed text. Otherwise, or on a clash: a conflict copy. `disk`: as planned. */
+/**
+ * @description The vault's version of a file plugins run from takes the place of this device's different one, a copy of
+ *   which is kept in `.oxidian/unsaved/`. The file itself stays where it is until the new one replaces it: at once for
+ *   the list of plugins, for a plugin's code once all of its files are here (see `PluginStaging`).
+ * → KEY: never a conflict copy beside it. That moves the file away first, and with it the plugin, for as long as the
+ *   new one takes to come; a copy left in a plugin's folder also went to every device as a file of its own.
+ * @returns where the copy is, or null when it was kept already (looked at again while the new file waits)
+ */
+async function giveWay(ctx: Ctx, path: string, remote: FileMeta): Promise<string | null> {
+	// → GOTCHA: looked at before the copy is made, never after: a save in between is then a change `download` finds, which
+	//   has the file looked at again. After, that save would pass for what was copied, and be lost.
+	const before = await ctx.fs.stat(path);
+	let kept: string | null = null;
+	if (!ctx.staging?.replaces(path, remote, before)) {
+		// Over the mobile-data limits: asked before the copy is made, which would otherwise be made again at each pass.
+		await ctx.staging?.allow(path, remote);
+		kept = await keepCopy(ctx, path);
+	}
+	await download(ctx, path, remote, diskOf(before));
+	return kept;
+}
+
+/**
+ * Text: three-way merge against the last agreed text. Otherwise, or on a clash: a conflict copy. A file plugins run
+ * from gives way to the vault's instead (see `giveWay`). `disk`: as planned.
+ */
 async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, disk: DiskState, remote: FileMeta, depth: number): Promise<void> {
 	// Over the mobile-data limits, before any step: refused after the rename, the copy would go unannounced and the
 	// server's file unrecorded here.
-	await ctx.transfers.allow(path, remote.size);
+	await ctx.staging?.allow(path, remote);
 	if (adopting(ctx, path, rec)) {
 		// Copied, not moved: the file stays in place until the vault's version replaces it (a plugin's code goes
 		// in only with the rest of its files, see `PluginStaging`), so the plugin can always load.
+		// (Looked at before that: see `giveWay`.)
+		const before = await ctx.fs.stat(path);
 		await backUpConfig(ctx, path, true);
-		const now = await ctx.fs.stat(path);
-		await download(ctx, path, remote, now ? { exists: true, hash: '', size: now.size, mtime: now.mtime } : { exists: false });
+		await download(ctx, path, remote, diskOf(before));
+		return;
+	}
+	if (runsPlugins(ctx, path)) {
+		const copy = await giveWay(ctx, path, remote);
+		if (copy) tellReplaced(ctx, path, copy);
 		return;
 	}
 	const cls = classify(ctx, path);
@@ -438,14 +520,6 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 				return;
 			}
 		}
-	}
-	if (ctx.staging?.wants(path)) {
-		const copy = await conflictPath(ctx, path);
-		await ctx.fs.rename(path, copy);
-		await ctx.tree.delete(path);
-		await download(ctx, path, remote, { exists: false });
-		keptBoth(ctx, path, copy);
-		return;
 	}
 	// Past a cap, it waits: asked before the download, which would be for nothing at every pass.
 	mayConflict(ctx, path);

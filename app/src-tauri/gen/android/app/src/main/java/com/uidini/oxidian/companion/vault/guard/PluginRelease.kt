@@ -27,7 +27,7 @@ const val PLUGIN_REPO = "Refzlund/project-oxidian"
  * vault on 2026-12-20 (its sync could rename its own code away on a phone and stop there); put back by the app, one of
  * those could be gone again by the next day.
  * → TODO(owner, at the plugin release): this must be the plugin release that ships that fix. 0.8.2 is what is expected:
- *   0.8.1 went out without it. It is set nowhere else.
+ *   0.8.1 doesn't have it yet. It is set nowhere else.
  * → The number alone isn't trusted: a build's main.js must have the fix too (`MainFile.fixed`).
  */
 const val FIRST_SAFE_OXIDIAN = "0.8.2"

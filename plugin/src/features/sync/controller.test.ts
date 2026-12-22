@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { JOINED_CODE_HASH, localStoreName, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
+import { JOINED_CODE_HASH, localStoreName, MARKS_ITS_UPDATES, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
 import { PAIRED_FILE, seedCodeHash } from '@oxidian/protocol'
 import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink } from './invite'
@@ -108,6 +108,49 @@ describe("the controller and the engine's database", () => {
 		expect(opened).toEqual([localStoreName(device)])
 		// The failed start dropped the engine.
 		expect(sync.engine).toBeNull()
+	})
+
+	test("Oxidian's updater waits for sync's start, and goes ahead without it once that failed: then the next start decides anew whose build it is", async () => {
+		const store = Object.assign(new StopAt(), { close: async () => {} })
+		const { sync, env } = controller(() => store)
+		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
+		await store.set(MARKS_ITS_UPDATES, {})
+		const ran: boolean[] = []
+		const manifest = '.obsidian/plugins/project-oxidian/manifest.json'
+		const update = (text = 'the new build') => sync.changeOwnCode(async (coming) => (ran.push(coming), void env.disk.set(manifest, text)))
+		env.disk.set(manifest, 'the old')
+		expect(((await quietly(update)) as Error).message).toBe("Sync isn't running on this device yet.")
+		expect(ran).toEqual([])
+
+		expect(((await quietly(() => sync.start())) as Error).message).toBe('stop here')
+		expect(sync.startFailed).toBe(true)
+		// It found nothing to install: what sync knows still holds.
+		await update('the old')
+		expect(await store.get(MARKS_ITS_UPDATES)).toEqual({})
+		await update()
+		expect(ran).toEqual([false, false])
+		expect(await store.get(MARKS_ITS_UPDATES)).toBeUndefined()
+
+		// Oxidian was switched off: its next instance may be syncing, so this one writes nothing any more.
+		await sync.stop()
+		expect(((await quietly(update)) as Error).message).toBe("Sync isn't running on this device yet.")
+		expect(ran).toEqual([false, false])
+	})
+
+	test("a database that can't be opened doesn't keep the update that may mend it out", async () => {
+		const { sync, env } = controller(() => {
+			throw new Error('no database')
+		})
+		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
+		expect(((await quietly(() => sync.start())) as Error).message).toBe('no database')
+		let ran = false
+		env.disk.set('.obsidian/plugins/project-oxidian/manifest.json', 'the old')
+		const update = async () => {
+			env.disk.set('.obsidian/plugins/project-oxidian/manifest.json', 'new')
+			ran = true
+		}
+		expect(await quietly(() => sync.changeOwnCode(update))).toBeNull()
+		expect(ran).toBe(true)
 	})
 
 	test('a device paired before pairings had their own keeps its old database', async () => {
