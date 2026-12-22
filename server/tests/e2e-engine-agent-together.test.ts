@@ -24,7 +24,7 @@ test('a session log in an exact folder one machine holds: the other waits, takes
 	for (const d of [first, second]) await d.engine.syncNow();
 	await first.calls.claim('Work/Logs');
 	first.fs.put('Work/Logs/session.md', 'line 1\n');
-	expect(await first.engine.flush()).toEqual({ done: true, waiting: [], refused: [], stopped: null });
+	expect(await first.engine.flush()).toEqual({ done: true, waiting: [], refused: [], moves: [], stopped: null });
 	expect(await kinds(laptop)).toEqual({ 'Work/readme.md': 'note', 'Work/Logs/session.md': 'blob' });
 	await second.engine.syncNow();
 	expect(second.fs.text('Work/Logs/session.md')).toBe('line 1\n');

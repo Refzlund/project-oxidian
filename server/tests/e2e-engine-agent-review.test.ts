@@ -104,8 +104,8 @@ test('an ignored file removed here is never deleted in the vault once it isn’t
 		agent.fs.files.delete(path);
 		agent.engine.fileDeleted(path);
 	}
-	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], stopped: null });
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
+	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], moves: [], stopped: null });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
 	expect(Object.keys(filesOn(agent))).toEqual(['Work/keep.md']);
 
 	ignoring = false;
@@ -219,8 +219,8 @@ test('git init in a synced folder deletes nothing, holds nothing up, and nothing
 	const agent = await agentOf(laptop, { ignored: () => false });
 	const paused = heard(agent, 'paused');
 	agent.fs.put('Work/app/.git/HEAD', 'ref: refs/heads/main\n');
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
-	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], stopped: null });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
+	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], moves: [], stopped: null });
 	expect(paused).toEqual([]);
 	// Changed in the vault meanwhile, and one removed here: the repository is left as it is.
 	laptop.fs.put('Work/app/1.txt', 'one, changed');
