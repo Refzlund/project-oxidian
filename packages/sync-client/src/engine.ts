@@ -19,7 +19,7 @@ import { batchable, uploadNewFiles } from './new-files';
 import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
-import { putEmpty, settleSwap, standInOf, swapped, type StandsFor } from './swap';
+import { putEmpty, replaceNote, settleSwap, standInOf, swapped, type StandsFor, type Swap } from './swap';
 import { recordKeys, trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
 import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
@@ -1914,16 +1914,26 @@ export class SyncEngine {
 
 	/**
 	 * @description Once per device: finds the files an Oxidian from before `TreeRecord.swap` was freeing when Obsidian
-	 *   ended, and marks them as it would have. Its record says whole, and the disk holds nothing, or the stand-in:
+	 *   ended, and marks them as it would have. The record says whole, and the disk holds nothing, or the stand-in:
 	 *   - a file missing with its own unfinished one still beside it, empty: the old version put that in place next;
 	 *   - an empty one that had not been used for a day or more before it was emptied, and for a text file whose text to
 	 *     merge from is gone (dropped just before). A person who emptied it then gets it back, on demand;
 	 *   - a note whose live state is gone (dropped just before) and whose text is a beginning of its own frontmatter.
+	 *
+	 *   And those it was opening. The record says stand-in, and the disk holds nothing, with the whole file still beside it
+	 *   unfinished; or, of a note whose live state came down, the whole text or a beginning of it.
 	 */
 	private async markFreed(): Promise<void> {
 		const { fs, store } = this.ports;
 		if (await store.get<boolean>(FREED_CHECKED)) return;
 		const used = await this.usedTimes();
+		const opened = async (rec: TreeRecord): Promise<Swap | null> => {
+			const stat = await fs.stat(rec.path);
+			if (rec.kind !== 'note') return !stat && (await fs.stat(rec.path + UNFINISHED)) ? { to: rec.placeholder!, text: '' } : null;
+			if (!stat || unchanged(rec, stat) || !(await this.notes.hasState(rec.fileId))) return null;
+			const text = await this.notes.text(rec.fileId);
+			return text.startsWith(await fs.readText(rec.path)) ? { to: { version: rec.placeholder!.version, hash: await textHash(text), size: 0 }, text } : null;
+		};
 		const freed = async (rec: TreeRecord): Promise<string | null> => {
 			const stat = await fs.stat(rec.path);
 			if (rec.kind === 'note') {
@@ -1937,9 +1947,10 @@ export class SyncEngine {
 			return stat.size === 0 && rec.size > 0 && idle && !kept ? '' : null;
 		};
 		for (const rec of this.tree.all()) {
-			if (rec.placeholder || rec.swap || modeFor(rec.path, this.modes) !== 'demand') continue;
-			const head = await freed(rec);
-			if (head !== null) await this.tree.set({ ...rec, swap: await standInOf(rec.kind, head, { version: rec.version, hash: rec.hash, size: rec.size }) }, true);
+			if (rec.swap || (!rec.placeholder && modeFor(rec.path, this.modes) !== 'demand')) continue;
+			const head = rec.placeholder ? null : await freed(rec);
+			const swap = rec.placeholder ? await opened(rec) : head === null ? null : await standInOf(rec.kind, head, { version: rec.version, hash: rec.hash, size: rec.size });
+			if (swap) await this.tree.set({ ...rec, swap }, true);
 		}
 		await store.set(FREED_CHECKED, true);
 	}
@@ -2049,7 +2060,7 @@ export class SyncEngine {
 	 * agreed text becomes the placeholder plus that body, so the merge in \`writeNote\` sees only the person's change
 	 * (without this, any line added below the frontmatter clashed with the whole body and made a conflict copy).
 	 */
-	private async bodyUnderWrittenPlaceholder(rec: TreeRecord): Promise<void> {
+	private async bodyUnderWrittenPlaceholder(rec: TreeRecord, tries = 5): Promise<void> {
 		if (!(await this.ports.fs.stat(rec.path))) return;
 		const disk = await this.ports.fs.readText(rec.path);
 		if ((await textHash(disk)) === rec.hash) return;
@@ -2063,8 +2074,10 @@ export class SyncEngine {
 			await this.ports.store.set(`text:${rec.fileId}`, earlier.base);
 			return;
 		}
-		const placed = earlier?.placed ?? (await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '';
 		const server = joinTexts(await this.notes.texts(rec.fileId));
+		// The whole note is there already (put back from a backup, say): nothing was added to a stand-in.
+		if (disk === server) return this.ports.store.set(`text:${rec.fileId}`, disk);
+		const placed = earlier?.placed ?? (await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '';
 		// The head as the placeholder holds it: a release finding frontmatter by other rules may have cut it elsewhere
 		// than frontmatterBlock does now. While both texts still start with it, it is where they split. An empty one
 		// (a note with no frontmatter, or none recorded) holds no head: what was written into it is read for one.
@@ -2076,7 +2089,9 @@ export class SyncEngine {
 		// (the agreed text keeps the server's body as it is, so the merge reads the break as the person's).
 		const joint = added && body && !body.endsWith('\n') ? '\n' : '';
 		await this.ports.store.set(key, { placed, before: diskHash, base: placed + body });
-		await this.ports.fs.writeText(rec.path, head + body + joint + added);
+		// Changed again in this moment: from the start, with that in it. (A program that never stops: merged as it is.)
+		if (!(await replaceNote(this.ctx, rec, rec.version, disk, head + body + joint + added))) return tries > 1 ? this.bodyUnderWrittenPlaceholder(rec, tries - 1) : undefined;
+		await this.tree.set(rec);
 		await this.ports.store.set(`text:${rec.fileId}`, placed + body);
 	}
 
@@ -2285,7 +2300,9 @@ export class SyncEngine {
 								if (now && !sameStat(now, before)) return { path: await freePath(this.ctx, file), over: null };
 								// The file is away for a moment as it's replaced. If the app closes then, it must be read as one to bring
 								// down, not as one deleted here (for everyone): so it's recorded as older than the server's.
-								if (synced) await this.tree.set({ ...synced, version: 0 });
+								// (A stand-in's record is marked instead: it has the server's version apart.)
+								if (synced?.placeholder) await this.tree.set({ ...synced, swap: { to: synced.placeholder, text: '' } }, true);
+								else if (synced) await this.tree.set({ ...synced, version: 0 });
 								return { path: file, over: now };
 							});
 							path = at ?? file;

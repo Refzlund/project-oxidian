@@ -3,8 +3,8 @@ import { closedAt, HEAD, heldOpen, LIBRARY, onDemand, settle, shown, startFrom, 
 import { randomBytes, until } from './harness';
 
 /**
- * Files on demand whose space is being freed when Obsidian ends or the disk refuses; and what a person did to them
- * meanwhile. (Every step of it, over Obsidian's own ways to write: the plugin's
+ * Files on demand whose space is being freed, or that are being opened, when Obsidian ends or the disk refuses; and what
+ * a person did to them meanwhile. (Every step of it, over Obsidian's own ways to write: the plugin's
  * `on-demand-closed.test.ts`.) Basia keeps `Library` on demand; what she does to a file must still reach Arthur.
  */
 
@@ -244,4 +244,147 @@ describe('left by an older Oxidian, whose Obsidian ended while it freed a file',
 		expect(his(PIC)).toBe('');
 		await end(basia);
 	});
+});
+
+// ── Opened again: the whole file in its stand-in's place ──
+
+/** Opens the file at `path`, as Oxidian does when it is opened in a tab. */
+const open = (path: string) => (run: Run) => run.engine.downloadNow(path);
+
+describe('Obsidian ended while a stand-in was being opened, and then', () => {
+	test('she puts another picture in its place: that is the new version, for everyone', async () => {
+		const left = await closedAt(copy(on.freed), on.pairing, open(PIC), { what: `remove ${PIC}` });
+		expect(left.files.has(PIC)).toBe(false);
+		const basia = await again(closed(left, PIC, randomBytes(3000, 9)));
+		expect(his(PIC)).toBe(shown(randomBytes(3000, 9)));
+		await end(basia);
+	});
+
+	test('he changes the picture before she starts again: his version is everyone\'s', async () => {
+		const left = await closedAt(copy(on.freed), on.pairing, open(PIC), { what: `remove ${PIC}` });
+		on.arthur.fs.put(PIC, randomBytes(3000, 8));
+		await on.arthur.engine.syncNow();
+		const basia = await again(left);
+		expect(his(PIC)).toBe(shown(randomBytes(3000, 8)));
+		expect(await basia.engine.downloadNow(PIC)).toBe(true);
+		expect(shown(basia.fs.files.get(PIC)?.bytes)).toBe(shown(randomBytes(3000, 8)));
+		await end(basia);
+	});
+
+	for (const step of ['empty', 'fill'])
+		test(`(after "${step}") of a note she had written into: what she wrote stays, once, for everyone`, async () => {
+			const mine = HEAD.replace('5', '4') + 'A line of hers.\n';
+			const both = HEAD.replace('5', '4') + 'A long review of the book.\nA line of hers.\n';
+			const left = await closedAt(closed(copy(on.freed), BOOK, mine), on.pairing, null, { what: `${step} ${BOOK}` });
+			const basia = await again(left);
+			expect(his(BOOK)).toBe(both);
+			expect(basia.fs.text(BOOK)).toBe(both);
+			expect(basia.events).toEqual([]);
+			await end(basia);
+		});
+});
+
+describe('Obsidian ended while his change was being written into an ordinary note', () => {
+	const NOTE = 'Notes/1.md';
+	for (const [who, mine, both] of [
+		['', 'Note 1\n', 'Note 1\nHis line.\n'],
+		[' she had changed too', 'Her line.\nNote 1\n', 'Her line.\nNote 1\nHis line.\n']
+	] as const)
+		for (const step of ['empty', 'fill'])
+			test(`(after "${step}")${who}: it has every change, and no empty copy of it goes to anyone`, async () => {
+				on.arthur.fs.put(NOTE, 'Note 1\nHis line.\n');
+				await on.arthur.engine.syncNow();
+				const from = copy(on.whole);
+				const left = await closedAt(who ? closed(from, NOTE, mine) : from, on.pairing, null, { what: `${step} ${NOTE}` });
+				const basia = await again(left);
+				for (const { files } of [on.arthur.fs, basia.fs]) {
+					expect(shown(files.get(NOTE)?.bytes)).toBe(both);
+					expect(copiesOf(files)).toEqual([]);
+				}
+				expect(basia.events).toEqual([]);
+				await end(basia);
+			});
+});
+
+test('a stand-in another program has open is opened: deleted for nobody once that program lets go', async () => {
+	const { vault, letGo } = heldOpen(PIC);
+	const basia = startFrom(copy(on.freed), on.pairing, vault);
+	await basia.ready;
+	expect(await basia.engine.downloadNow(PIC)).toBe(false);
+	await settle(on, basia);
+	letGo();
+	await settle(on, basia);
+	expect(wrongIn(on, basia)).toEqual([]);
+	expect(await basia.engine.downloadNow(PIC)).toBe(true);
+	expect(wrongIn(on, basia)).toEqual([]);
+	await end(basia);
+});
+
+test('Obsidian ended as the whole picture took the place of what she had just put in its stand-in: hers is a copy, his can be opened', async () => {
+	const mine = randomBytes(3000, 9);
+	let saved = false;
+	const left = await closedAt(copy(on.freed), on.pairing, async (run) => {
+		const take = run.power.step.bind(run.power);
+		run.power.step = async (what) => {
+			await take(what);
+			if (!saved && what.startsWith('write ')) run.fs.put(PIC, mine);
+			saved = true;
+		};
+		await run.engine.downloadNow(PIC);
+	}, { what: `move ${PIC}` });
+	expect(left.files.has(PIC)).toBe(false);
+	const basia = await again(left);
+	expect(basia.engine.placeholderOf(PIC)).not.toBeNull();
+	expect(await basia.engine.downloadNow(PIC)).toBe(true);
+	for (const { files } of [on.arthur.fs, basia.fs]) {
+		expect(shown(files.get(PIC)?.bytes)).toBe(shown(LIBRARY[PIC]));
+		expect(copiesOf(files).map((p) => shown(files.get(p)?.bytes))).toEqual([shown(mine)]);
+	}
+	await end(basia);
+});
+
+test('Obsidian ended as an old version was restored over a stand-in: the file is as it was, for everyone', async () => {
+	await on.world.stop();
+	on = await onDemand(LIBRARY, true);
+	on.arthur.fs.put(PIC, randomBytes(3000, 8));
+	await on.arthur.engine.syncNow();
+	const first = await again(copy(on.freed));
+	await first.engine.stop();
+	const from: DeviceState = { files: first.fs.files, data: first.store.data };
+	const id = on.arthur.engine.fileIdOf(PIC)!;
+	const oldest = (await on.arthur.engine.api.versions(id)).versions.at(-1)!.version;
+	const left = await closedAt(from, on.pairing, (run) => run.engine.restoreVersion(id, oldest), { what: `remove ${PIC}` });
+	expect(left.files.has(PIC)).toBe(false);
+	const basia = await again(left);
+	expect(his(PIC)).toBe(shown(randomBytes(3000, 8)));
+	expect(await basia.engine.restoreVersion(id, oldest)).toBe(PIC);
+	await settle(on, basia);
+	expect(his(PIC)).toBe(shown(LIBRARY[PIC]));
+	await end(basia);
+});
+
+describe('left by an older Oxidian, whose Obsidian ended while it opened a stand-in', () => {
+	/** Basia's device as 0.8.0 left it: the stand-in out of its place, or the note's text part-way in. */
+	async function leftBefore(path: string, disk: string | null): Promise<DeviceState> {
+		// A note's live state comes down first.
+		const state = disk === null ? copy(on.freed) : await closedAt(copy(on.freed), on.pairing, open(path), { what: `store tree:${path}` });
+		const rec = state.data.get(`tree:${path}`) as { swap?: unknown };
+		delete rec.swap;
+		state.data.delete('device-freed-checked');
+		if (disk === null) state.files.set(path + UNFINISHED, { bytes: new Uint8Array(9), mtime: Date.now() });
+		return closed(state, path, disk);
+	}
+
+	for (const [what, path, disk] of [
+		['a picture gone', PIC, null],
+		['a note emptied', BOOK, ''],
+		['a note with its whole text', BOOK, LIBRARY[BOOK]]
+	] as const)
+		test(`${what}: nobody loses it, and nothing in it is doubled`, async () => {
+			const basia = await again(await leftBefore(path, disk));
+			expect(wrongIn(on, basia)).toEqual([]);
+			expect(await basia.engine.downloadNow(path)).toBe(true);
+			expect(wrongIn(on, basia)).toEqual([]);
+			await end(basia);
+		});
 });

@@ -2,6 +2,7 @@ import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
 import { conflictPath, freePath, lookAgain, textHash, type Ctx } from './context';
+import { replaceNote } from './swap';
 import { unchanged, type TreeRecord } from './tree';
 
 /**
@@ -79,14 +80,14 @@ async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Te
 	const merged = ctx.merges.merge(path, last, disk, current);
 	if ('text' in merged) {
 		setSegmentsText(texts, merged.text, 'disk');
-		const written = merged.text === disk || held || (await ctx.fs.replaceText(path, disk, merged.text));
+		const written = merged.text === disk || held || (await replaceNote(ctx, rec, rec.version, disk, merged.text));
 		// Not written: the document and the file still have `disk` in common, and the later save is a change to that.
 		await agree(ctx, path, rec.fileId, rec.version, written ? merged.text : disk, written);
 		return written;
 	}
 	const copy = await conflictPath(ctx, path);
 	await ctx.fs.writeText(copy, disk);
-	const written = held || (await writeOver(ctx, path, copy, disk, current));
+	const written = held || (await writeOver(ctx, path, copy, disk, current, rec));
 	if (written) await agree(ctx, path, rec.fileId, rec.version, current);
 	ctx.events.emit('conflict', { path, copy });
 	ctx.again(copy);
@@ -98,11 +99,12 @@ async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Te
  *   it was read goes into that same copy first: it's the same person's text, a moment later, and a second copy would
  *   have them compare two of their own.
  * @param kept - what the copy holds: the file's text as it was read
+ * @param rec - the note's record (none: new to this device)
  * @returns false when it wasn't written: the file is gone, or was saved again at every try
  */
-async function writeOver(ctx: Ctx, path: string, copy: string, kept: string, text: string): Promise<boolean> {
+async function writeOver(ctx: Ctx, path: string, copy: string, kept: string, text: string, rec?: TreeRecord): Promise<boolean> {
 	for (let i = 0; i < WRITE_TRIES; i++) {
-		if (await ctx.fs.replaceText(path, kept, text)) return true;
+		if (await (rec ? replaceNote(ctx, rec, rec.version, kept, text) : ctx.fs.replaceText(path, kept, text))) return true;
 		if (!(await ctx.fs.stat(path))) return false;
 		const later = await ctx.fs.readText(path);
 		if (!(await ctx.fs.replaceText(copy, kept, later))) return false;
@@ -311,13 +313,10 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}
-	if (docWins) {
-		await ctx.fs.writeText(path, current);
-		await agree(ctx, path, fileId, version, current);
-		return null;
-	}
-	if (disk === null || (rec && (await textHash(disk)) === rec.hash)) {
-		if (!(await ctx.fs.replaceText(path, disk, current))) return how;
+	// Nothing in the file that the document lacks: it's as last agreed, gives way, or (new to this device) holds a beginning
+	// of this text at most, as it does when Obsidian ended while it was first written.
+	if (disk === null || docWins || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
+		if (!(await (rec ? replaceNote(ctx, rec, version, disk, current) : ctx.fs.replaceText(path, disk, current)))) return how;
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}

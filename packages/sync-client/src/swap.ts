@@ -2,9 +2,10 @@
 	──────────────────────────────
 	   A file and its stand-in
 	──────────────────────────────
-	A file kept on demand is swapped on the disk for its stand-in (a note's properties, or an empty file). Obsidian can
-	end between any two steps of that, and a file found missing or empty at the next start reads as one a person deleted
-	or emptied: it was, for everyone.
+	A file kept on demand is swapped on the disk for its stand-in (a note's properties, or an empty file), and back when
+	it's opened. Obsidian can end between any two steps of that, and a file found missing or empty at the next start reads
+	as one a person deleted or emptied: it was, for everyone. The same goes for a note sync writes any change into: its
+	file is emptied first, then filled.
 
 	→ KEY: so the file's record says what is being put there before the disk is touched (`TreeRecord.swap`), and what
 	  such a record is found with is sync's own doing. Without it, a missing or empty file is a person's.
@@ -13,6 +14,7 @@
 */
 
 import { contentHash } from '@oxidian/content';
+import { keepBase } from './blob-sync';
 import { conflictPath, textHash, type Ctx } from './context';
 import { sameStat } from './landing';
 import type { Stat } from './ports';
@@ -24,6 +26,11 @@ export interface Swap {
 	to: Pick<TreeRecord, 'version' | 'hash' | 'size' | 'placeholder'>;
 	/** A note: the text it holds then. */
 	text: string;
+	/**
+	 * A note whose file held something still to be read in, which `text` holds too: the hash of what it held. The record
+	 * then stays as it is, so the next look reads it in.
+	 */
+	from?: string;
 }
 
 /** The file a stand-in stands for: the server's version of it. */
@@ -47,6 +54,37 @@ export async function standInOf(kind: TreeRecord['kind'], head: string, server: 
  */
 export async function putEmpty(ctx: Pick<Ctx, 'fs'>, path: string, over: Stat | null): Promise<boolean> {
 	return (await ctx.fs.write(path, nothing(), async () => (sameStat(await ctx.fs.stat(path), over) ? { path, over } : null))) !== null;
+}
+
+/**
+ * @description Writes `text` to a known note's file if it still holds `expected` (as `VaultFs.replaceText`), its record
+ *   marked first. The caller records what is then agreed, which takes the mark off.
+ * @param version - the note's version that has `text`
+ * @returns false when the file held something else: nothing was written, and the record is as it was
+ */
+export async function replaceNote(ctx: Ctx, rec: TreeRecord, version: number, expected: string | null, text: string): Promise<boolean> {
+	const { path } = rec;
+	const from = expected === null ? rec.hash : await textHash(expected);
+	const swap: Swap = { to: { version, hash: await textHash(text), size: 0 }, text, ...(from === rec.hash ? {} : { from }) };
+	await ctx.tree.set({ ...rec, swap }, true);
+	try {
+		const written = await ctx.fs.replaceText(path, expected, text);
+		if (!written) await ctx.tree.set(rec);
+		return written;
+	} catch (e) {
+		await afterFailing(ctx, path);
+		throw e;
+	}
+}
+
+/**
+ * @description After a failed write: puts right what it left at `path`, if that can be done now. The failure itself is the
+ *   caller's to report.
+ */
+export async function afterFailing(ctx: Ctx, path: string): Promise<void> {
+	const rec = ctx.tree.get(path);
+	// RECOVER: the disk still refuses. The mark stays, and each pass tries again (and says so).
+	if (rec?.swap) await settleSwap(ctx, rec).catch(() => undefined);
 }
 
 /**
@@ -83,14 +121,20 @@ export async function settleSwap(ctx: Ctx, rec: TreeRecord): Promise<void> {
 		// → GOTCHA: read, not only looked at. A file another program has open, removed the old way on Windows, stays listed
 		//   until that program lets go, then vanishes: with its mark gone, as one deleted here. It can't be read meanwhile.
 		const disk = stat && (await ctx.transfers.hashFile(path));
-		if (disk && disk.size > 0) return ctx.tree.set(before);
+		if (disk && disk.size > 0) {
+			// The whole file in its stand-in's place already, or what a person put there.
+			if (swap.to.placeholder || disk.hash !== swap.to.hash) return ctx.tree.set(before);
+			await swapped(ctx, before, swap);
+			return keepBase(ctx, path, rec.fileId);
+		}
 		// (Made there in this very moment: the mark stays, for the next look.)
 		if (!disk && !(await putEmpty(ctx, path, null))) return ctx.again(path);
-		return swapped(ctx, before, swap);
+		// Neither way is the whole file here: its stand-in stands for it, and opening that fetches it.
+		return swapped(ctx, before, await standInOf(rec.kind, '', swap.to.placeholder ?? rec.placeholder!));
 	}
 
 	const disk = stat ? await ctx.fs.readText(path) : null;
-	if (disk !== null && (await textHash(disk)) === rec.hash) return ctx.tree.set(before);
+	if (disk !== null && (await textHash(disk)) === (swap.from ?? rec.hash)) return ctx.tree.set(before);
 	if (disk !== null && !swap.text.startsWith(disk)) {
 		const copy = await conflictPath(ctx, path);
 		await ctx.fs.writeText(copy, disk);
@@ -98,5 +142,7 @@ export async function settleSwap(ctx: Ctx, rec: TreeRecord): Promise<void> {
 		ctx.again(copy);
 	}
 	if (disk !== swap.text && !(await ctx.fs.replaceText(path, disk, swap.text))) return ctx.again(path);
-	await swapped(ctx, before, swap);
+	if (swap.from === undefined) return swapped(ctx, before, swap);
+	// (A time no file has: looked at by its text.)
+	await ctx.tree.set({ ...before, mtime: -1 });
 }

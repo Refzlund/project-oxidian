@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { closedAtEveryStep, HEAD, LIBRARY, onDemand, type Files, type MakeVault, type OnDemand } from '../../../../server/tests/closed-midway'
+import { closedAtEveryStep, HEAD, LIBRARY, onDemand, type Files, type MakeVault, type OnDemand, type Run } from '../../../../server/tests/closed-midway'
 import { nodeFsOver, steppedApp } from '../../testing/adapter-steps'
 import { ObsidianVaultFs } from './vault-fs'
 
 /*
-	Obsidian closed at every step of putting a stand-in in a file's place ("on demand"),
+	Obsidian closed at every step of putting a stand-in in a file's place ("on demand") or the file in its stand-in's,
 	through the real sync server and the plugin's own file system over Obsidian's two adapters, the desktop's and the
 	phone's. At the next start each file must be whole or its stand-in here, and whole for the other person: a file
 	missing or empty for a moment is no deletion and no edit.
@@ -53,6 +53,16 @@ for (const [platform, desktop] of [['the desktop', true], ['a phone', false]] as
 			const { faults, steps } = await closedAtEveryStep(on, on.whole, (run) => run.engine.evictIdle(0), LIBRARY, vaultOn(desktop))
 			expect(faults).toEqual([])
 			// It was closed with the picture gone, and with the note emptied.
+			expect(onDisk(steps, 'Library/plan.png')).toEqual(['remove', 'rename'])
+			expect(onDisk(steps, 'Library/Dune.md')).toEqual(['empty', 'fill'])
+		}, 120_000)
+
+		test('of opening each stand-in: nothing is deleted, emptied or doubled for anyone', async () => {
+			const open = async (run: Run) => {
+				for (const path of run.engine.placeholders()) await run.engine.downloadNow(path)
+			}
+			const { faults, steps } = await closedAtEveryStep(on, on.freed, open, LIBRARY, vaultOn(desktop))
+			expect(faults).toEqual([])
 			expect(onDisk(steps, 'Library/plan.png')).toEqual(['remove', 'rename'])
 			expect(onDisk(steps, 'Library/Dune.md')).toEqual(['empty', 'fill'])
 		}, 120_000)
