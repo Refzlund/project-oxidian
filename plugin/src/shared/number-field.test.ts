@@ -9,7 +9,7 @@ const range = { min: 1, max: 400, step: 1 }
 
 describe('a number typed', () => {
 	test('a point or a comma, with a unit or without; anything else is no number', () => {
-		expect(['10.5', ' 10,5 ', '10.5pt', '10,5 px', '.5', '12.'].map((text) => readNumber(text, { ...range, min: 0.25 }))).toEqual([10.5, 10.5, 10.5, 10.5, 0.5, 12])
+		expect(['10.5', '+10.5', ' 10,5 ', '10.5pt', '10,5 px', '.5', '12.'].map((text) => readNumber(text, { ...range, min: 0.25 }))).toEqual([10.5, 10.5, 10.5, 10.5, 10.5, 0.5, 12])
 		expect(['', 'big', '1.2.3', '12 14', '1e3', '-'].map((text) => readNumber(text, range))).toEqual([null, null, null, null, null, null])
 	})
 
@@ -18,7 +18,7 @@ describe('a number typed', () => {
 	})
 
 	test('no size at all, or one that may be thousands, is refused rather than guessed', () => {
-		expect(['0', '-5', '-0.5', '1,000', '1.000', '12,500', '10.666'].map((text) => readNumber(text, range))).toEqual([null, null, null, null, null, null, null])
+		expect(['0', '-5', '-0.5', '1,000', '+1,000', '1.000', '12,500', '10.666'].map((text) => readNumber(text, range))).toEqual([null, null, null, null, null, null, null, null])
 	})
 
 	test('a step goes to the next whole step, and stays in the range', () => {
@@ -104,6 +104,16 @@ describe('the field', () => {
 		type('40')
 		input.blur()
 		expect([state.set, state.again]).toEqual([[11, 12, 30, 40], [false, true, true, false]])
+	})
+
+	test('an arrow steps from the number now, not from the one shown before someone else changed it', () => {
+		const { state, type, press } = field(20)
+		state.now = 30
+		press('ArrowUp')
+		expect(state.set).toEqual([31])
+		type('40')
+		press('ArrowUp')
+		expect(state.set).toEqual([31, 41])
 	})
 
 	test('nothing typed, or no number, or the same number, sets nothing', () => {

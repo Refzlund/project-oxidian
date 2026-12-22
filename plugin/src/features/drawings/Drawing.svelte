@@ -683,14 +683,21 @@
 
 	/** Set while a change is part of the undo step just taken (`asOneStep`). */
 	let sameStep = false
+	/** `historyVersion` as the last `asOneStep` left it: moved on, something else came after its step. */
+	let stepLeftAt = -1
 
-	/** Runs a change; with `again` it's part of the undo step taken last, not one of its own (a size stepped with the arrows). */
+	/**
+	 * Runs a change; with `again` it's part of the undo step taken last, not one of its own (a size stepped with the
+	 * arrows), unless anything came in between: someone else's change, an undo, another step. Joined past those, one
+	 * undo would take them back too.
+	 */
 	function asOneStep(again: boolean, change: () => void) {
-		sameStep = again
+		sameStep = again && historyVersion === stepLeftAt
 		try {
 			change()
 		} finally {
 			sameStep = false
+			stepLeftAt = historyVersion
 		}
 	}
 

@@ -64,7 +64,7 @@ let svelteExports: { folder: string; exports: Record<string, string | Record<str
  * @param specifier - the import, as written
  * @param here - the folder the component is in
  */
-function browserPath(specifier: string, here: string): string {
+export function browserPath(specifier: string, here: string): string {
 	// (Obsidian's module has no code to resolve: kept bare, it is the tests' stand-in, `obsidian-module.ts`.)
 	if (specifier === 'obsidian') return specifier
 	if (specifier !== 'svelte' && !specifier.startsWith('svelte/')) return Bun.resolveSync(specifier, here)

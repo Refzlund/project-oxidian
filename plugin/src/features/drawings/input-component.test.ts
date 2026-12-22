@@ -1,9 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { editorPage } from '../../testing/editor-page'
 import { MenuStandIn } from '../../testing/menu-stand-in'
-import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
+import { browserPath, compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
 import type { ParsedDrawing } from './format'
+import type { HostStep } from './edit'
 import { mapDefaults } from './mindmap'
 import type { DrawingElement } from './model'
 import type { DrawingSession } from './session.svelte'
@@ -20,8 +22,11 @@ const standIns = { ...(await import('obsidian')) }
 mock.module('obsidian', () => ({ ...standIns, Menu: MenuStandIn }))
 
 let component: CompiledComponent<Record<string, unknown>>
+/** Svelte's `createSubscriber`, of the runtime the editor is compiled for. */
+let createSubscriber: typeof import('svelte/reactivity').createSubscriber
 beforeAll(async () => {
 	editorPage()
+	createSubscriber = (await import(browserPath('svelte/reactivity', import.meta.dir))).createSubscriber
 	component = await compileComponent(import.meta.dir, 'Drawing')
 }, 120_000)
 afterAll(() => component?.remove())
@@ -55,6 +60,20 @@ function mounted(elements: DrawingElement[] = [], options: { grid?: boolean; col
 		commentTarget: null,
 		hostSteps: 0
 	} as unknown as DrawingSession
+	// (Followed by the editor, as the session's own `$state` is: a test sets it as a change from elsewhere arrives.)
+	let drawing = session.drawing
+	let arrived = () => {}
+	const follow = createSubscriber((update) => {
+		arrived = update
+		return () => (arrived = () => {})
+	})
+	Object.defineProperty(session, 'drawing', {
+		get: () => (follow(), drawing),
+		set: (next: ParsedDrawing) => {
+			drawing = next
+			arrived()
+		}
+	})
 	const unmount = component.mount(target, { session, mode: 'edit' })
 	const canvas = target.querySelector<SVGSVGElement>('svg.oxidian-drawing-canvas')!
 	canvas.setPointerCapture = () => {}
@@ -125,6 +144,24 @@ describe('Shift during a drag', () => {
 		m.at('pointerup', 240, 131)
 		await settle()
 		expect(m.now('a')).toMatchObject({ x: 220, y: 111 })
+		m.done()
+	})
+
+	test('moved to a pop-out window as it is, it hears Shift there, and no longer in the window it left', async () => {
+		const m = mounted([rectangle('a', 100, 100)])
+		// (Obsidian moves the view's elements over; here only what says which window they are in.)
+		const popOut = new Window()
+		Object.defineProperty(m.root, 'ownerDocument', { configurable: true, value: popOut.document })
+		m.send(m.root, 'pointerover')
+		m.at('pointerdown', 120, 120)
+		m.at('pointermove', 180, 131)
+		m.key('keydown', 'Shift', { shiftKey: true })
+		await settle()
+		expect(m.target.querySelector('.oxidian-drawing-axis')).toBeNull()
+		popOut.dispatchEvent(new popOut.KeyboardEvent('keydown', { key: 'Shift', shiftKey: true }))
+		await settle()
+		expect(m.target.querySelector('.oxidian-drawing-axis')).not.toBeNull()
+		m.at('pointerup', 180, 131, true)
 		m.done()
 	})
 
@@ -522,5 +559,32 @@ describe('the style bar', () => {
 		await undo(m)
 		expect(m.now('t')!.fontSize).toBe(20)
 		m.done()
+	})
+
+	test('someone else’s change, an undo or the host’s step between two arrow presses ends the step: undone alone, what came between stays', async () => {
+		const between: [string, (m: Mounted) => void, sizes: (number | undefined)[]][] = [
+			// (Their 30 is stepped to 31, and comes back with one undo.)
+			['theirs', (m) => (m.session.drawing = { ...m.saved.at(-1)!, elements: [text('t', { fontSize: 30 })] }), [31, 30]],
+			['undo', (m) => m.target.querySelector<HTMLButtonElement>('[aria-label="Undo"]')!.click(), [21, 20]],
+			// (The host's own step is after the first press: undo takes the second press back, not both.)
+			['host', (m) => m.session.recordStep!({ undo: () => 'done', redo: () => 'done' } as unknown as HostStep), [22, 21]]
+		]
+		for (const [name, happens, sizes] of between) {
+			const m = mounted([text('t')])
+			m.session.select!(['t'])
+			await settle()
+			const field = await visit(m, 'Text size')
+			field.press('ArrowUp')
+			await settle()
+			happens(m)
+			await settle()
+			field.press('ArrowUp')
+			await field.leave()
+			const after = m.now('t')!.fontSize
+			MenuStandIn.shown.at(-1)?.hide()
+			await undo(m)
+			expect([name, after, m.now('t')!.fontSize]).toEqual([name, ...sizes])
+			m.done()
+		}
 	})
 })

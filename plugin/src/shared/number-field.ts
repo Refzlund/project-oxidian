@@ -55,8 +55,8 @@ export interface NumberField {
  * @example readNumber('10,5 pt', { min: 1, max: 400, step: 1 }) // 10.5
  */
 export function readNumber(text: string, { min, max }: NumberRange): number | null {
-	const match = /^\s*(-?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?:pt|px)?\s*$/i.exec(text)
-	if (!match || /^[1-9]\d{0,2}[.,]\d{3}$/.test(match[1])) return null
+	const match = /^\s*([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?:pt|px)?\s*$/i.exec(text)
+	if (!match || /^\+?[1-9]\d{0,2}[.,]\d{3}$/.test(match[1])) return null
 	const value = Number(match[1].replace(',', '.'))
 	if (value <= 0) return null
 	return Math.min(max, Math.max(min, Math.round(value * 100) / 100))
@@ -114,7 +114,8 @@ export function numberField(doc: Document, spec: NumberFieldSpec, close: () => v
 		show()
 	}
 	const step = (direction: 1 | -1) => {
-		const from = readNumber(input.value, spec) ?? spec.value()
+		// (From the number now, unless one is being typed: someone else may have changed it since the field showed it.)
+		const from = (dirty ? readNumber(input.value, spec) : null) ?? spec.value()
 		if (from === undefined) return
 		input.value = shown(stepped(from, direction, spec))
 		dirty = true
