@@ -17,7 +17,7 @@ Several people can work in a spreadsheet at the same time. Some things can still
 
 ## Working offline
 
-**What you typed offline ends up beside other records.** You change a spreadsheet while you're offline, and somebody else inserts, deletes, moves or sorts rows or columns meanwhile. The same goes for a laptop that has just woken up, or a phone where you've just come back to Obsidian, until it's connected again. If you've closed the spreadsheet or Obsidian before you're connected again, one value in a small table is enough. On a phone the system may close Obsidian by itself. Formulas can then read other cells, too. Nobody is told.
+**What you typed offline ends up beside other records.** You change a spreadsheet while you're offline, and somebody else inserts, deletes, moves or sorts rows or columns meanwhile. The same goes for a laptop that has just woken up, or a phone where you've just come back to Obsidian, until it's connected again. If you've closed the spreadsheet or Obsidian before you're connected again, one value in a small table is enough. On a phone the system may close Obsidian by itself. What you typed can also take the place of another record's own value. Formulas can then read other cells, too. Nobody is told.
 
 It can also happen with both left open:
 
@@ -31,9 +31,9 @@ After that many changes of rows, text you typed over another value can also be m
 
 The same can happen when one of you has only just opened the spreadsheet or has just been connected again: one of you types within the first few seconds while the other changes rows. That's above all so if whoever typed closes the spreadsheet again at once; if it's been in use for some time, also when it's left open.
 
-*What to do:* after opening a spreadsheet, or once your connection is back, wait a few seconds before you type. When others are working in it, leave it open for a few seconds after you've typed. After working offline, check that what you typed stands in the right rows. If it doesn't, delete it and type or paste it again. If a notice quotes it, copy it from there, and check yourself which cell it belongs in. If it's missing, type it again.
+*What to do:* after opening a spreadsheet, or once your connection is back, wait a few seconds before you type. When others are working in it, leave it open for a few seconds after you've typed. After working offline, check that what you typed stands in the right rows. If it doesn't, type or paste it again in the right row. Where it stood, type back the value that belongs there, or clear the cell if there was none. The version history may have the old value. If a notice quotes it, copy it from there, and check yourself which cell it belongs in. If it's missing, type it again.
 
-**What you typed offline is gone, and the old value is back.** You type over a value while you're offline, with the spreadsheet open. Meanwhile somebody else changes rows several times, so that your row leaves its place and comes back to it, for example when they delete a row above it, insert one further down and then insert one above it again. It can also happen just after you've opened the spreadsheet. It's rare, and you may not be told.
+**What you typed offline is gone, and the old value is back.** You type over a value while you're offline. Meanwhile somebody else changes rows several times, so that your row leaves its place and comes back to it. It's rare, and you may not be told.
 
 *What to do:* once you're connected again, check that what you typed is still there, and type it again if it isn't.
 
