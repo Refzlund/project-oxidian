@@ -327,6 +327,24 @@ describe('a store that refuses a write', () => {
 		expect(told).toEqual([null]);
 	});
 
+	test('the list alone, after a restart: the server says it had the edits listed, and the document waits no more', async () => {
+		const s = overHttp();
+		const doc = new Y.Doc();
+		textOf(doc).insert(0, 'hers');
+		await s.store.set('doc:n1', Y.encodeStateAsUpdate(doc));
+		await s.store.set('edit-mark', 3);
+		await s.store.set(EDITED_NOTES, [['n1', 3]]);
+		await s.notes.load();
+		refusing(s, (key) => key === EDITED_NOTES);
+		// (An edit elsewhere has the list written, and refused.)
+		await edit(s, 'n2', 'more');
+		await theirs(s, 'n1', 'his ');
+		expect(await kept(s, 'n1')).toBe('hers');
+		s.notes.welcomed(3);
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toContain('his ');
+	});
+
 	test('the list, and then a document that waited for it: that note is told of then, once', async () => {
 		const s = overHttp();
 		await s.notes.doc('n1');
