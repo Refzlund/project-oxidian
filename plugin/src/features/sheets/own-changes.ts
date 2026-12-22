@@ -61,25 +61,15 @@
 	    end beside the wrong record or twice.
 	  The stepped probe with nobody present (`LIVE_PROBE_BARRIER=0`, `view.test.ts`) finds these, most of them with
 	  three people; its fallback slice pins the ones it meets with two.
-	→ KEY: a formula this device typed that an arriving change's author never had never went through that change: its
-	  references follow the cells they read, not shifted with its row as the change shifts the formulas it moves (a sort,
-	  Remove duplicates, an undo of either). Where they have nowhere to follow to, it is kept as typed, and its author
-	  told; text typed into a row such a change emptied is put below its rows, told (`followed`, `#movedOff`). So in a
-	  race too: on the loser's device, through the winner's changes (`#yieldRun`); on the winner's, the loser's change
-	  done again goes through as first made, there (`#doAgain`) and here (`#follow`, `carriedAlong`). One judgement for
-	  all of them (`throughChange`, `#neverThrough`, `#movedOff`).
 	→ NOTE: a draft (a cell being typed in, not committed) still follows rule v5 (`line-shift.ts`) when a change
 	  arrives, with or without these.
 */
 
-import { formatCell, parseCell } from './address'
-import { typedChanged } from './arrived-cells'
-import { splitInput, unwrapEmphasis } from './engine/input'
 import { cellLine, cellRecordKey, parseSheet, readSheetNote } from './format'
 import { inverseOp, transformRuns } from './line-transform'
 import type { CellData, Spreadsheet } from './model'
 import { placeMoves, withoutOwnLines, type CellMove, type Undo } from './op-rebase'
-import { followedCell, linesByRecord, movedAddress, movedCell, readsApart, replayOp, sameCell, sheetHash } from './op-replay'
+import { linesByRecord, movedAddress, movedCell, replayOp, sameCell, sheetHash } from './op-replay'
 import { isRaceAnswer, isSheetOp, lineOpBetween, type LineOp, type RaceAnswer, type SheetOp } from './sheet-ops'
 import type { NoticeOptions } from './sheet-notice'
 import type { LiveArrival } from '../../shared/live-view'
@@ -113,12 +103,6 @@ interface OwnEdit {
 	written?: string | null
 	/** For an edit moved to where its record went (`place`): the line it left, see `Left`. */
 	left?: Left
-	/** Its author was asked to check its formula, where it is (`OwnMove.apart`). Another typed over it since is another edit. */
-	asked?: boolean
-	/** Its text as typed, where a change of lines rewrote its formula since (unset: `value` has it as typed). Only quoted. */
-	typed?: string
-	/** Its formula may no longer read just the cells its author meant (`OwnMove.strayed`). */
-	strayed?: boolean
 }
 
 /**
@@ -130,21 +114,6 @@ interface Left {
 	at: string
 	line: string
 	send: number
-}
-
-/** What an own edit says besides its value, kept where it is moved (`OwnChanges.#knownOf`). */
-type KnownOfEdit = Pick<OwnEdit, 'left' | 'asked' | 'typed' | 'strayed'>
-
-/** Where the formula of an own edit that ended stands all the same (`OwnChanges.#standing`). */
-interface Standing {
-	/** The cell it stands in. */
-	at: string
-	/** The formula as its author typed it. */
-	typed: string
-	/** The formula that reads, there, just the cells its author meant; null where that isn't certain. */
-	meant: string | null
-	/** Whether there is nothing to say: its author was asked to check it there already, or it reads just what it did. */
-	settled: boolean
 }
 
 /** One cell's own edits, oldest first. */
@@ -168,78 +137,19 @@ export interface Fix {
 	/** The note's spreadsheet with this device's own lines taken out (and its own changes done again, when they lost a race). */
 	theirs: Spreadsheet
 	/** Own edits to put where their records went. */
-	moves: OwnMove[]
+	moves: CellMove[]
 	/** What to tell the person besides (a change undone, a sheet to check): none of it loses text. */
 	notices: string[]
-	/** Whether one of the changes was done again by the loser of a race (`SheetOp.redo`): own edits may have been through it already. */
-	redone?: boolean
 }
 
 /**
  * Something to tell the person of their own edits (`OwnChanges.place`, `OwnChanges.lostOwn`), and, where it says text
  * they typed wasn't saved, that text apart (`copy`), whole and as typed, so the notice can offer it to copy
- * (`sheetNotice`). Formatting lost has no text, and a notice of an edit put elsewhere loses none: neither has it.
+ * (`sheetNotice`). Formatting lost has no text: it has none.
  */
 export interface OwnNotice extends NoticeOptions {
 	/** The sentence, without "Oxidian: ", which the notice adds. */
 	message: string
-}
-
-/**
- * For own edits on rows an arriving change emptied (`OwnChanges.#movedOff`), through one batch of arrivals: where
- * this device showed things, and the rows below the change's rows taken by them.
- */
-interface Emptied {
-	/** What this device showed before the batch (null: not bound yet). */
-	known: Spreadsheet | null
-	/** The changes in the batch before this one, followed here: `known` is moved through them. */
-	before: LineOp[]
-	/**
-	 * Whether no other change to this change's sheet is still to come in the batch: one is, and which row below is empty
-	 * once it is done isn't known here. (One not followed here earlier in the batch, a race or a gap, leaves no own edit
-	 * on the sheet to ask: see `OwnChanges.arrived`.)
-	 */
-	sure: boolean
-	/** By `sheet!row` emptied: the row its edits were put in. */
-	rows: Map<string, number>
-	/** Rows taken by them, by `sheet!row`. */
-	taken: Set<string>
-}
-
-/** An own edit's move, with what its author is told of it once placed (`OwnChanges.place`) besides any loss. */
-interface OwnMove extends CellMove {
-	/**
-	 * Its formula, typed here and never through an arriving change, reads cells that change moved apart or took away
-	 * (a range whose rows it scattered or reordered, a cell it deleted): kept as typed, read where it stands, said.
-	 */
-	apart?: true
-	/**
-	 * `value` as the changes would have moved it as copied, its formula not following the cells it reads: how it may stand in its
-	 * cell where the edit ended (`standsAsCopied`). Only read for what its author is told, never written.
-	 */
-	copied?: CellData | null
-	/**
-	 * Its formula may no longer read just the cells its author meant: moved as copied by a sort, kept as typed (`apart`), or
-	 * rewritten where lines were added or taken away (a range that lost a row still reads the rest). So it is never offered
-	 * as the formula that does (`checkFormulaNotice`).
-	 */
-	strayed?: true
-	/**
-	 * Where it was typed: a row an arriving change emptied and discarded (`rows`, -1), which held nothing at that
-	 * change's author. It was put in the first empty row below the change's rows instead (`to`), said.
-	 */
-	movedOff?: string
-	/**
-	 * What was typed, where the edit was put below (`movedOff`) or couldn't be (`unplaced`): the notice quotes it, not
-	 * `value`, which a change before this one in the batch, or this one, may have rewritten.
-	 */
-	typed?: string
-	/**
-	 * Ended on a row an arriving change to the rows discarded, without being put below: a change in the same batch on
-	 * the sheet wasn't followed here (a race, a gap), or another is still to come, so what the row held at that change's
-	 * author, or which row below is empty, isn't known here (`#movedOff`). Never said "deleted": the row is still there.
-	 */
-	unplaced?: true
 }
 
 /** Own changes that lost a race, worked out (`#yieldRun`): what to take out and put back, and what to do again. */
@@ -251,11 +161,6 @@ interface Yielded {
 	undo: Undo
 	/** Ours, done after the winner's (null: there is no exact way, and ours stay undone). */
 	again: LineOp[] | null
-	/**
-	 * What the first of ours was made from, the winner's changes done on it: a cell the text holds otherwise was received
-	 * after ours was first made, and never went through it (`#doAgain`).
-	 */
-	madeFrom: Spreadsheet
 }
 
 /** A new random id. */
@@ -448,19 +353,9 @@ export class OwnChanges {
 	 */
 	arrived(arrivals: readonly LiveArrival[], text: string): Fix | null {
 		const read = readSheetNote(text).spreadsheet
-		const moves = new Map<string, OwnMove>()
+		const moves = new Map<string, CellMove>()
 		const notices: string[] = []
 		let yielded: Yielded | null = null
-		// (Own edits moved off rows an arriving change emptied go below its rows, those of one row together: `#movedOff`.)
-		const emptied = { rows: new Map<string, number>(), taken: new Set<string>() }
-		// (The changes followed so far in this batch: `#movedOff` reads through them what this device showed, and what each
-		// change's author had, by the time of each.)
-		// → NOTE: no record is kept of the sheets a change wasn't followed on (a race, a gap): none is followed again in the
-		//   batch. A further change on the sheet of a race settled in it is only told of, and a gap forgets the sheet's own
-		//   edits; so `#movedOff` only asks whether another change to the sheet is still to come (`Emptied.sure`). Such a
-		//   record was kept, and read twice, and nothing could tell it was: every mutant of it lived (review 2). Two races
-		//   lost in one batch, which only a third device brings, aren't worked out (the section's GOTCHA).
-		const followedSoFar: LineOp[] = []
 		for (let i = 0; i < arrivals.length; i++) {
 			const { op, unseen, gap, author } = arrivals[i]
 			if (isRaceAnswer(op)) {
@@ -480,8 +375,6 @@ export class OwnChanges {
 			const run = this.#run(op, unseen)
 			if (run.length) {
 				// Ours won: its author does theirs again after ours (`redo`), and own edits follow that instead.
-				// (Not followed, and nothing lost by it: its author takes it out of the text before doing it again, so it moves
-				// nothing here.)
 				if (this.#ownWins(run, op, author)) {
 					this.#won.set(author, Math.max(this.#won.get(author) ?? 0, unseen))
 					continue
@@ -492,8 +385,7 @@ export class OwnChanges {
 					winners.push(next.op as SheetOp)
 					i++
 				}
-				const afterWinners = arrivals.slice(i + 1).some((next) => isSheetOp(next.op) && next.op.sheet === op.sheet)
-				yielded = this.#yieldRun(run, winners, unseen, read, text, moves, notices, { ...emptied, known: this.#known, before: [...followedSoFar], sure: !afterWinners })
+				yielded = this.#yieldRun(run, winners, unseen, read, moves, notices)
 				continue
 			}
 			// What its author's missing changes did is unknown: own edits on the sheet are left as merged.
@@ -506,28 +398,21 @@ export class OwnChanges {
 			const lost = op.redo ? this.#won.get(author) : undefined
 			const raced = Math.max(unseen, lost ?? 0)
 			// (Every sheet's: one change also rewrites the formulas on other sheets that read the lines it moved.)
-			// (Another change to the sheet still to come in this batch moves its rows again: which row below is empty then
-			// isn't known yet.)
-			const later = arrivals.slice(i + 1).some((next) => isSheetOp(next.op) && next.op.sheet === op.sheet)
-			const context = { ...emptied, known: this.#known, before: [...followedSoFar], sure: !later }
-			const lines = this.#authorsLines(text, unseen, read)
-			for (const [key, cell] of this.#cells) this.#follow(key, cell, op, raced, unseen, read, moves, context, lines)
-			followedSoFar.push(op)
+			for (const [key, cell] of this.#cells) this.#follow(key, cell, op, raced, unseen, read, moves)
 		}
-		const last = (move: OwnMove) => this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value
-		// (One kept as typed where it was is placed too: its author is told, `place`.)
-		// → NOTE: one left where it was, as it was, isn't, as in 0.8.0: where the author's line for its cell is in the text
-		//   too, both stay there, the first shown and the other hidden, and nobody is told which edit that lost.
-		const wanted = [...moves.values()].filter((move) => move.again || move.apart || move.to !== move.from || !sameCell(move.value, last(move)))
+		const last = (move: CellMove) => this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value
+		// → NOTE: one left where it was, as it was, isn't placed, as in 0.8.0: where the author's line for its cell is in the
+		//   text too, both stay there, the first shown and the other hidden, and nobody is told which edit that lost.
+		const wanted = [...moves.values()].filter((move) => move.again || move.to !== move.from || !sameCell(move.value, last(move)))
 		if (!wanted.length && !yielded && !notices.length) return null
 		// (Each moves, its line found or written over; one whose line someone cleared ends, told of: `withoutOwnLines`.)
 		const { spreadsheet, cleared } = withoutOwnLines(text, wanted, yielded?.undo ?? null)
-		const theirs = yielded?.again ? this.#doAgain(yielded.again, spreadsheet, yielded.madeFrom) : spreadsheet
+		const theirs = yielded?.again ? this.#doAgain(yielded.again, spreadsheet) : spreadsheet
 		// (After own changes done again: the winner, holding what arrived until now, then takes all of it in at once.)
 		if (yielded) this.#outbox.push({ kind: 'answer', id: newId(), to: yielded.to })
 		// (Not one written again (`again`): after a race whose later changes weren't followed, its line may be anywhere.)
-		const ended = (move: OwnMove) => cleared.includes(move) && !move.again
-		return { theirs, moves: wanted.map((move) => (ended(move) ? { ...move, to: null, cleared: true } : move)), notices, redone: arrivals.some(({ op }) => isSheetOp(op) && !!op.redo) }
+		const ended = (move: CellMove) => cleared.includes(move) && !move.again
+		return { theirs, moves: wanted.map((move) => (ended(move) ? { ...move, to: null, cleared: true } : move)), notices }
 	}
 
 	/**
@@ -537,35 +422,24 @@ export class OwnChanges {
 	 * @returns what to show, and what to tell the person: with the text each edit that ended had typed, to copy
 	 */
 	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
-		const { moves } = fix
-		const done = placeMoves(next, fix.theirs, moves)
-		const known = new Map(done.moved.map((move) => [move, this.#knownOf(move, fix.redone)]))
-		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
-		const ended = new Set<CellMove>(done.lost)
-		const standing = new Map(moves.filter((move) => ended.has(move)).flatMap((move) => {
-			const there = this.#standing(move, fix.redone, done.spreadsheet)
-			return there ? [[move, there] as const] : []
-		}))
+		const done = placeMoves(next, fix.theirs, fix.moves)
+		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
-		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value, known.get(move))
+		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value, left.get(move))
 		const notices: OwnNotice[] = fix.notices.map((message) => ({ message }))
-		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
-		// (Its formula still stands: its author is asked to check it there, once, and never told it wasn't saved.)
-		for (const [move, { at, typed, meant, settled }] of standing) if (!settled) notices.push({ message: checkFormulaNotice(`${sheetName(move.sheet)}!${at}`, typed, meant), copy: meant ?? typed })
-		notices.push(...endedNotices(moves.filter((move) => ended.has(move) && !standing.has(move))))
-		const placed = new Set<CellMove>(done.moved)
-		for (const move of moves) {
-			if (!move.movedOff || !placed.has(move)) continue
+		for (const move of done.lost) {
 			const typed = move.value?.input
-			// (Nothing to copy: it was put below, not lost. One kept as typed says so in the same notice, not a second.)
-			notices.push({ message: movedOffNotice(move.movedOff, move.to!, typed, !!move.apart, move.typed) })
-			// (Typed here, in the cell it is in now: `lostOwn` knows it there.)
-			if (typed) this.#typed.push({ sheet: move.sheet, at: move.to!, input: typed })
+			// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
+			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
+			if (!tail) continue
+			let message: string
+			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
+			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
+			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
+			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
+			// (Copied with its emphasis's Markdown and all: pasted into a cell, it comes back bold or italic as it was.)
+			notices.push(typed ? { message, copy: typed } : { message })
 		}
-		this.#typed.splice(0, this.#typed.length - maxEdits)
-		const apart = moves.filter((move) => placed.has(move) && move.apart && !move.movedOff && move.value?.input).map((move) => ({ input: move.value!.input!, at: `${sheetName(move.sheet)}!${move.to}` }))
-		// (Nothing to copy: each formula is kept, as typed, in its cell.)
-		if (apart.length) notices.push({ message: apartNotice(apart) })
 		return { spreadsheet: done.spreadsheet, notices }
 	}
 
@@ -595,38 +469,20 @@ export class OwnChanges {
 	}
 
 	/**
-	 * @description The author's lines, for an arriving change followed here (`authorsLine`): the text with this device's
-	 * own lines its author hadn't received taken out. Left in, one at the address of the author's line for its cell,
-	 * which their change rewrote in place, shadowed it: parsing keeps a record's first line. (As `#yieldRun`'s `landing`
-	 * does in a race.)
-	 * @param unseen - the sends of ours the change's author hadn't received
-	 * @param read - the text's spreadsheet, given back when there are none to take out
-	 */
-	#authorsLines(text: string, unseen: number, read: Spreadsheet): Spreadsheet {
-		const ours = [...this.#cells.values()].flatMap((cell) => {
-			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
-			return first === -1 ? [] : [this.#moveOf(cell, first)]
-		})
-		return ours.some((move) => move.line) ? withoutOwnLines(text, ours, null).spreadsheet : read
-	}
-
-	/**
 	 * One cell's own edits, through one arriving change: followed to where it took their record when its author
 	 * hadn't received them, else (moved along with everything else) forgotten if it moved them.
 	 * @param raced - the sends of ours to follow it with: those its author hadn't received, or more (`#won`)
 	 * @param unseen - the sends of ours its author hadn't received: one it had, it moved with every other line
 	 *   (`carriedAlong`), whether or not the edit follows it
-	 * @param emptied - for an edit on a row the change emptied (`#movedOff`)
-	 * @param lines - the author's lines, where an edit's author's line is looked for (`#authorsLines`)
 	 */
-	#follow(key: string, cell: OwnCell, op: LineOp, raced: number, unseen: number, read: Spreadsheet, moves: Map<string, OwnMove>, emptied: Emptied, lines: Spreadsheet): void {
+	#follow(key: string, cell: OwnCell, op: LineOp, raced: number, unseen: number, read: Spreadsheet, moves: Map<string, CellMove>): void {
 		const first = cell.edits.findIndex((edit) => this.#raced(edit.send, raced))
 		const started = moves.get(key)
 		if (first === -1) {
 			// Its author had them, and moved their line with every other. After an earlier change in this batch that
 			// hadn't (a move begun), the move goes on from where that put the line, as well as to where its record went.
 			if (started) {
-				moves.set(key, carriedAlong(started, op, read, false, lines))
+				moves.set(key, carriedAlong(started, op, read))
 				return
 			}
 			const last = cell.edits.at(-1)!.value
@@ -640,107 +496,8 @@ export class OwnChanges {
 		// (Done again on what its author had by then: the edit's line went with every other.)
 		const sent = lastSent(cell.edits)
 		const had = !!sent && !this.#raced(sent.send, unseen)
-		// (Edited again since, not sent yet: the line in the text is still the one its author had, moved with every other.
-		// Looked for as none, it was never taken out, and the edit ended as "changed elsewhere": 0.6.0 to 0.6.1.)
-		const from = started ?? (had ? { ...this.#moveOf(cell, first), line: sent.line } : this.#moveOf(cell, first))
-		// (Judged against the change as its command was first made: a change done again after ours, on what its author had
-		// by then, was first made without the edits it raced (`raced`), which never went through that command.)
-		const through = (had ? carriedAlong : followed)(from, op, read, this.#neverThrough(cell, raced), lines)
-		const move = through.to === null && from.to !== null ? this.#movedOff(from.to, through, op, raced, read, emptied) : through
+		const move = (had ? carriedAlong : followed)(started ?? this.#moveOf(cell, first), op, read)
 		moves.set(key, { ...move, ...this.#copyOf(cell, op, unseen, read, move) })
-	}
-
-	/**
-	 * @description Whether the value an own cell's edits leave holds what an arriving change's author never had: its
-	 * latest edit not received by them, typed otherwise than what they had there (`typedChanged`: inside any emphasis).
-	 * That value never went through their change, and its formula follows the cells it reads (`followed`). One that only
-	 * made a formula of theirs bold or italic (Markdown round the input: `emphasis.ts`), or gave it a style or number
-	 * format, says what went through the change, and moves as its line moved.
-	 * @param unseen - the sends of ours the change's command was first made without: those its author hadn't received,
-	 *   or, for a change done again by the loser of a race ours won, those it hadn't when it first made it (`#follow`)
-	 */
-	#neverThrough(cell: OwnCell, unseen: number): boolean {
-		const firstUnseen = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
-		return firstUnseen !== -1 && typedChanged(cell.edits[firstUnseen].original?.input, cell.edits.at(-1)!.value?.input)
-	}
-
-	/**
-	 * @description An own edit in a row an arriving change emptied and discarded (`rows`, -1: the row an undo of Remove
-	 * duplicates leaves for the duplicate it brings back, or a blank duplicate it removes), which held nothing at the
-	 * change's author but this device's edits they hadn't received: put in the first row below the change's rows that
-	 * holds nothing, here or in the text, those of one row together, and said (`OwnMove.movedOff`).
-	 * → KEY: a formula put below never went through the change (nothing of its row was the author's), so its
-	 *   references follow the cells they read as on the agreed path (`throughChange`), those to its own row to where
-	 *   that row's edits go; where one has nowhere to follow to, it is kept as typed, and both are said in one notice
-	 *   (`OwnMove.apart`). Put below as typed, Basia's `=B3*2` in the row Arthur's undo of Remove duplicates filled,
-	 *   meaning c's qty, read the duplicate a it brought back, on every device, said only to have been put below.
-	 * → GOTCHA: a row that held a record of theirs (a duplicate Remove duplicates deletes) went with that record, and
-	 *   the edit ends with it, said, as before.
-	 * → GOTCHA: what the row held, and which row below is empty, are read from what this device showed before the batch,
-	 *   moved through the batch's earlier changes (`Emptied.before`). With another change to the sheet still to come in the
-	 *   batch, which row below is empty isn't known: the edit ends, said truly (`OwnMove.unplaced`), never "deleted". (After
-	 *   one this device didn't follow, a race or a gap, no own edit on the sheet is followed again in the batch.)
-	 * @param at - where the edit was before the change
-	 * @param move - the move through the change, which ended it (`to` null)
-	 * @param unseen - the sends of ours the change's command was first made without (`#neverThrough`)
-	 * @param read - what the text holds in the rows the change leaves, where the row below is counted: the text on the
-	 *   agreed path; in a race this device lost, the text with ours done again after theirs (`#yieldRun`'s `landing`)
-	 * @returns the move below, or `move` as it is when the edit isn't one of these
-	 * @sideeffect takes the row it puts the edits in (`Emptied.taken`)
-	 */
-	#movedOff(at: string, move: OwnMove, op: LineOp, unseen: number, read: Spreadsheet, emptied: Emptied): OwnMove {
-		// (Ended by a `rows` change, it was on one of the rows it discards, within its columns: nothing else ends there.)
-		if (op.kind !== 'rows') return move
-		// (As she typed it, for the notice: the value may be it rewritten, by this change or one before it in the batch.)
-		const typed = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value?.input
-		const asTyped = typed === undefined ? {} : { typed }
-		const known = emptied.known
-		if (!known || !emptied.sure) return { ...move, ...asTyped, unplaced: true }
-		const place = parseCell(at)!
-		const last = op.first + op.order.length
-		const inCols = (col: number) => col >= op.cols[0] && col <= op.cols[1]
-		const rowOf = (cell: CellData) => (cell.sheet === op.sheet ? parseCell(cell.cell) : null)
-		// (What this device showed, and what the change's author had, by the time of the change.)
-		const through = (start: Spreadsheet) => emptied.before.reduce((state, earlier) => replayOp(state, earlier), start)
-		const shown = through(known)
-		const held = through(this.#theirsIn(known, unseen)).cells.some((cell) => rowOf(cell)?.row === place.row && inCols(rowOf(cell)!.col))
-		if (held) return move
-		const key = `${op.sheet}!${place.row}`
-		let row = emptied.rows.get(key)
-		if (row === undefined) {
-			// (The rows that hold anything, gathered once: asked of every cell for every row, the search was quadratic, and
-			// it runs as what arrived is taken in: 6.7 s with 5,000 rows below the change's.)
-			const holding = new Set<number>()
-			for (const state of [read, shown]) for (const cell of state.cells) holding.add(rowOf(cell)?.row ?? -1)
-			const filled = (r: number) => emptied.taken.has(`${op.sheet}!${r}`) || holding.has(r)
-			row = last
-			while (filled(row)) row++
-			emptied.rows.set(key, row)
-			emptied.taken.add(`${op.sheet}!${row}`)
-		}
-		// (The change as it takes the row's edits: below its rows instead of discarding them, the rest as it is.)
-		const below: LineOp = { ...op, order: op.order.map((to, index) => (op.first + index === place.row ? row : to)) }
-		const taken = move.value ? throughChange(read, { ...move.value, sheet: op.sheet, cell: at }, below, true) : null
-		const value = taken ? { value: taken.cell, ...(taken.apart ? { apart: true as const, strayed: true as const } : {}) } : {}
-		return { ...move, ...value, ...asTyped, to: formatCell({ row, col: place.col }), expected: null, movedOff: move.from }
-	}
-
-	/**
-	 * @description What an arriving change's author had of what this device shows: each own edit they hadn't received
-	 * replaced by what it replaced (`OwnEdit.original`), and gone where that was nothing.
-	 * @param shown - what this device shows
-	 * @param unseen - the sends of ours the change's command was first made without (`#neverThrough`)
-	 */
-	#theirsIn(shown: Spreadsheet, unseen: number): Spreadsheet {
-		const replaced = new Map<string, CellData | null>()
-		for (const [key, cell] of this.#cells) {
-			const firstUnseen = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
-			const original = firstUnseen === -1 ? undefined : cell.edits[firstUnseen].original
-			if (original !== undefined) replaced.set(key, original && { ...original, sheet: cell.sheet, cell: cell.at })
-		}
-		const kept = shown.cells.filter((cell) => !replaced.has(cellKeyOf(cell.sheet, cell.cell)))
-		const had = [...replaced.values()].filter((cell): cell is CellData => cell !== null)
-		return { ...shown, cells: [...kept, ...had] }
 	}
 
 	/**
@@ -772,7 +529,7 @@ export class OwnChanges {
 	 * of (`place`), as any own edit would. One not sent yet is no exception: kept as merged in, it would be written
 	 * over the loser's own edit of the cell without a word to anyone.
 	 */
-	#reassert(unseen: number, read: Spreadsheet, moves: Map<string, OwnMove>): void {
+	#reassert(unseen: number, read: Spreadsheet, moves: Map<string, CellMove>): void {
 		for (const [key, cell] of this.#cells) {
 			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
 			if (first === -1 || moves.has(key)) continue
@@ -785,7 +542,7 @@ export class OwnChanges {
 	 * Own changes that lost a race to `winners` (see the section note): what to take out of the text and put back,
 	 * ours again after theirs where there is an exact way, and own edits the winner hadn't received moved there.
 	 */
-	#yieldRun(run: OwnOp[], winners: SheetOp[], unseen: number, read: Spreadsheet, text: string, moves: Map<string, OwnMove>, notices: string[], emptied: Emptied): Yielded {
+	#yieldRun(run: OwnOp[], winners: SheetOp[], unseen: number, read: Spreadsheet, moves: Map<string, CellMove>, notices: string[]): Yielded {
 		const ours = run.map((own) => own.op)
 		const both = transformRuns(ours, winners, false)
 		// Every record ours changed, at our latest line there.
@@ -799,7 +556,6 @@ export class OwnChanges {
 		// through ours (ending in a line ours added) and on through the winner's. Those it had are in what both started from.
 		const back = both ? [] : [...ours].reverse().map(inverseOp)
 		const on = both ? both[1] : winners
-		const racing = new Map<string, number>()
 		for (const [key, cell] of this.#cells) {
 			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
 			if (first === -1) {
@@ -807,36 +563,10 @@ export class OwnChanges {
 				moves.delete(key)
 				continue
 			}
-			racing.set(key, first)
+			const returned = back.reduce<CellMove>((move, op) => followed(move, op, read), { ...this.#moveOf(cell, first), again: true })
+			moves.set(key, returned.to === null ? { ...returned, undone: true } : on.reduce<CellMove>((move, op) => followed(move, op, read), returned))
 			// (Its line is taken out as a move; where nothing is left, the winner's goes back.)
 			mine.set(cellRecordKey(cell.sheet, cell.at), null)
-		}
-		const undo = { mine, restore: restoredLines(run[0].before, winners, mine) }
-		// (What the text will hold, ours taken out and done again after theirs (`#doAgain`): the rows the own edits end in
-		// are counted there, as the agreed path counts them in the text. The text as merged holds the winner's lines where
-		// the winner put them, without ours done again: text the winner typed below its rows was looked for a row too high,
-		// and an emptied row's edits were put beside it.)
-		const ownLines = [...racing].map(([key, first]) => this.#moveOf(this.#cells.get(key)!, first))
-		const landing = (both ? both[0] : []).reduce((state, op) => replayOp(state, op), withoutOwnLines(text, ownLines, undo).spreadsheet)
-		// (`landing` is where all of the winner's changes leave things; each of them, with the winner's later ones taken back
-		// off it, is where that one leaves them: where the winner's lines are looked for, and an emptied row's edits
-		// counted. The later ones then take the edit on from there.)
-		const heres = on.map((_, index) => on.slice(index + 1).reverse().map(inverseOp).reduce((state, later) => replayOp(state, later), landing))
-		for (const [key, first] of racing) {
-			const cell = this.#cells.get(key)!
-			// (Back through ours as ours moved them, as copied; on through the winner's as on the agreed path: a formula the
-			// winner never had follows what it reads, or is kept as typed and said, and what it typed into a row the winner's
-			// change empties goes below, said: `followed`, `#movedOff`, read through what is done before each. What an edit
-			// replaced, the winner had, and moved its way: `authorsLine`, in `heres`. Back through ours, nothing holds our
-			// lines as ours moved them (the text holds the winner's), so ours move it as their command moves lines: null.)
-			const returned = back.reduce<OwnMove>((move, op) => followed(move, op, read, false, null), { ...this.#moveOf(cell, first), again: true })
-			const follows = this.#neverThrough(cell, unseen)
-			const onward = (move: OwnMove, op: LineOp, index: number): OwnMove => {
-				const through = followed(move, op, read, follows, heres[index])
-				if (through.to !== null || move.to === null) return through
-				return this.#movedOff(move.to, through, op, unseen, heres[index], { ...emptied, before: [...emptied.before, ...back, ...on.slice(0, index)] })
-			}
-			moves.set(key, returned.to === null ? { ...returned, undone: true } : on.reduce<OwnMove>(onward, returned))
 		}
 		this.#ops = this.#ops.filter((own) => !run.includes(own))
 		if (!both) {
@@ -846,33 +576,23 @@ export class OwnChanges {
 			notices.push(`Someone changed the ${linesOf(winners[0])} of ${theirsOn} at the same moment, so your change to ${what} was undone.`)
 		}
 		const sheets = new Set([...ours, ...winners].map((op) => op.sheet))
-		const madeFrom = winners.reduce<Spreadsheet>((state, op) => replayOp(state, op), run[0].before)
-		return { sheets, to: winners[0].id, undo, again: both ? both[0] : null, madeFrom }
+		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine) }, again: both ? both[0] : null }
 	}
 
 	/**
 	 * Does own changes again on `spreadsheet` (what the text holds with ours taken out), as new own changes: they go
 	 * out at the next send, and race like any other.
-	 * → GOTCHA: from their ops alone, as in 0.8.0: an undo's content comes from history, never from its op, so what one
-	 *   brought back (the row or column a delete took, the duplicate Remove duplicates took) is gone after a race it lost,
-	 *   on both devices, and nobody is told. Nor is anyone told of a formula typed after the command, which the undo took
-	 *   along so that it kept reading its cells: done again, it moves as copied, and may read the row left empty.
-	 *   Written again on the way to 0.6.1 (4e6ee62e), what came back stood twice where both had undone the same deletion,
-	 *   and that is taken out until it is worked out (`fix/sheets-put-back-raced`).
-	 * → KEY: a cell received after ours was first made (typed otherwise than what ours was made from: `typedChanged`)
-	 *   never went through ours: it goes through them as on the agreed path (`throughChange`), its formula following
-	 *   what it reads, or kept as typed. Shifted as copied, Basia's `=B2*10`, raced by Arthur's undo of Remove
-	 *   duplicates that lost, read the duplicate it brought back (70) on his device until hers put it right. Its typist
-	 *   is told on her own device, from the change and her edit (`#follow`, `carriedAlong`), never here.
-	 * @param madeFrom - what the first of them was made from, the winner's changes done on it (`Yielded.madeFrom`)
+	 * → GOTCHA: from their ops alone: an undo's content comes from history, never from its op, so what one brought back
+	 *   (the row or column a delete took, the duplicate Remove duplicates took) is gone after a race it lost, on both
+	 *   devices, and nobody is told. Nor is anyone told of a formula typed after the command, which the undo took along
+	 *   so that it kept reading its cells: done again, it moves as copied, and may read the row left empty. Repairs of
+	 *   both were tried on the way to 0.6.1 and taken out again, each having cost more than it mended:
+	 *   `fix/sheets-races-later`.
 	 */
-	#doAgain(ops: readonly LineOp[], spreadsheet: Spreadsheet, madeFrom: Spreadsheet): Spreadsheet {
+	#doAgain(ops: readonly LineOp[], spreadsheet: Spreadsheet): Spreadsheet {
 		let state = spreadsheet
-		let since = typedSince(spreadsheet, madeFrom)
 		for (const op of ops) {
-			const replayed = followedSince(state, replayOp(state, op), op, since)
-			const after = replayed.spreadsheet
-			since = replayed.since
+			const after = replayOp(state, op)
 			const carried: SheetOp = { ...op, id: newId(), before: sheetHash(state), redo: true }
 			this.#outbox.push(carried)
 			this.#ops.push({ op: carried, before: state, after, send: null })
@@ -882,7 +602,7 @@ export class OwnChanges {
 	}
 
 	/** Own edits on a sheet that can no longer be told apart: forgotten, and not moved. */
-	#forgetSheet(sheet: string, moves?: Map<string, OwnMove>): void {
+	#forgetSheet(sheet: string, moves?: Map<string, CellMove>): void {
 		for (const [key, cell] of this.#cells) {
 			if (cell.sheet !== sheet) continue
 			this.#cells.delete(key)
@@ -918,10 +638,7 @@ export class OwnChanges {
 			const moved = (c: CellData | null) => (c ? movedCell(sheets, { ...c, sheet: cell.sheet, cell: cell.at }, op) : null)
 			const edits = cell.edits.map((edit) => {
 				const value = moved(edit.value)
-				// (An own sort shifts a formula as copied; own lines inserted, deleted or moved take it along, on its author's screen.)
-				const rewritten = typedChanged(edit.value?.input, value?.input)
-				const strayed = edit.strayed || (rewritten && op.kind === 'rows')
-				return { ...edit, value, line: value ? cellLine(value) : null, original: moved(edit.original), ...(rewritten ? { typed: edit.typed ?? edit.value?.input, strayed } : {}) }
+				return { ...edit, value, line: value ? cellLine(value) : null, original: moved(edit.original) }
 			})
 			carried.set(cellKeyOf(cell.sheet, at), { sheet: cell.sheet, at, edits })
 		}
@@ -948,49 +665,6 @@ export class OwnChanges {
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 
-	/**
-	 * @description Where the formula of an own edit that ended (`placeMoves` → `lost`) stands all the same: where it was to
-	 * go, as the changes copied it (`standsAsCopied`); or where it was, beside its record as before, taken a second time
-	 * through a change it had followed already. A third device gets a race's losing change twice, as first made and as done
-	 * again after the winner's (the module GOTCHA): the second time it takes the edit on to another record's cell.
-	 * → KEY: that second case only where a change was done again, and only where nothing in its row differs from what was
-	 *   shown before, and no other row says the same: another row's formula, come to stand there, would hide a true loss.
-	 * @param redone - `Fix.redone`
-	 * @param next - what is about to be shown
-	 * @returns where it stands; null where it stands nowhere, or that can't be known for certain
-	 */
-	#standing(move: OwnMove, redone: boolean | undefined, next: Spreadsheet): Standing | null {
-		const edits = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? []
-		const typing = lastTyped(edits)
-		const typed = typing?.typed ?? typing?.value?.input
-		const inputAt = (at: string | null) => next.cells.find((cell) => cell.sheet === move.sheet && cell.cell === at)?.input
-		if (typed && standsAsCopied(move, inputAt(move.to))) {
-			const formula = move.value!.input!
-			// (Taken through a change a second time, reading a cell its author deleted, or cells its text doesn't name: not known to.)
-			const surely = !typing!.strayed && !move.strayed && !redone && !formula.includes('#REF!') && !computedCells.test(formula)
-			return { at: move.to!, typed, meant: surely ? formula : null, settled: false }
-		}
-		const formula = edits.at(-1)?.value?.input
-		if (!redone || !formula || splitInput(formula).kind !== 'formula' || !this.#known) return null
-		if (typedChanged(formula, inputAt(move.from)) || !sameRow(this.#known, next, move.sheet, move.from) || hasTwin(this.#known, move.sheet, move.from)) return null
-		const settled = !!typing?.asked || (!typing?.strayed && sheetHash(this.#known) === sheetHash(next))
-		// (Only restyled here: nothing typed to quote, so passed over only where nothing at all changed.)
-		return typed || settled ? { at: move.from, typed: typed ?? formula, meant: null, settled } : null
-	}
-
-	/** What is kept of an own edit moved to where its record went, beside its value: the line it left, and its formula's history. */
-	#knownOf(move: OwnMove, redone: boolean | undefined): KnownOfEdit {
-		const typing = lastTyped(this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? [])
-		const typed = typing?.typed ?? typing?.value?.input
-		return {
-			...(typed !== undefined && typed !== move.value?.input ? { typed } : {}),
-			// (Through a change done again it may have gone twice, as first made too.)
-			...(typing?.strayed || move.strayed || redone ? { strayed: true } : {}),
-			...(move.apart ? { asked: true } : {}),
-			left: this.#leftBy(move)
-		}
-	}
-
 	/** The line a move leaves, where it really moves and that line was sent (see `Left`). */
 	#leftBy(move: CellMove): Left | undefined {
 		const sent = lastSent(this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? [])
@@ -999,10 +673,10 @@ export class OwnChanges {
 		return { at, line: move.line, send: sent.send }
 	}
 
-	/** Keeps one own edit (not sent yet), forgetting the oldest past `maxEdits`; `known`: of one moved, what else it says (`#knownOf`). */
-	#record(sheet: string, at: string, original: CellData | null, value: CellData | null, known: KnownOfEdit = {}): void {
+	/** Keeps one own edit (not sent yet), forgetting the oldest past `maxEdits`. */
+	#record(sheet: string, at: string, original: CellData | null, value: CellData | null, left?: Left): void {
 		const written = (cell: CellData | null) => (cell && cellLine(cell) ? cell : null)
-		const edit: OwnEdit = { value: written(value), line: value ? cellLine(value) : null, original: written(original), send: null, order: this.#order++, ...known }
+		const edit: OwnEdit = { value: written(value), line: value ? cellLine(value) : null, original: written(original), send: null, order: this.#order++, ...(left ? { left } : {}) }
 		const key = cellKeyOf(sheet, at)
 		const cell = this.#cells.get(key) ?? { sheet, at, edits: [] }
 		cell.edits.push(edit)
@@ -1036,60 +710,6 @@ function restoredLines(start: Spreadsheet, winners: readonly SheetOp[], mine: Re
 	return restore
 }
 
-/**
- * @description What the person is told of own edits `placeMoves` ended, in their order: each with the text it had typed, to
- * copy, or that the formatting they set wasn't kept where it had none. Nothing for one that had neither.
- * @param ended - the moves `placeMoves` ended
- */
-function endedNotices(ended: readonly OwnMove[]): OwnNotice[] {
-	const notices: OwnNotice[] = []
-	for (const move of ended) {
-		// (Where it couldn't be put below, quoted and offered as she typed it, not as `value`: a change before this one in
-		// the batch may have rewritten that.)
-		const typed = (move.unplaced ? move.typed : undefined) ?? move.value?.input
-		// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
-		const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
-		if (!tail) continue
-		let message: string
-		if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
-		else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
-		else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
-		else if (move.unplaced) message = unplacedNotice(move.from, typed)
-		else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
-		// (What the sentence quotes, its emphasis's Markdown and all, though the sentence may quote it without: pasted into
-		// a cell, it comes back bold or italic as it was. Formatting alone has no text to offer.)
-		notices.push(typed ? { message, copy: typed } : { message })
-	}
-	return notices
-}
-
-/**
- * @description The cells `spreadsheet` holds that were typed otherwise than in `madeFrom` (`typedChanged`: inside any
- * emphasis), by `cellKeyOf`: received after a change was first made from `madeFrom`, so never through it.
- */
-function typedSince(spreadsheet: Spreadsheet, madeFrom: Spreadsheet): Set<string> {
-	const was = new Map(madeFrom.cells.map((cell) => [cellKeyOf(cell.sheet, cell.cell), cell.input]))
-	return new Set(spreadsheet.cells.filter((cell) => typedChanged(was.get(cellKeyOf(cell.sheet, cell.cell)), cell.input)).map((cell) => cellKeyOf(cell.sheet, cell.cell)))
-}
-
-/**
- * @description `after` (`op` replayed on `before`, every cell moved as copied) with the cells in `since` taken through
- * `op` as typed after it was first made (`throughChange`): where they land, each as it follows or is kept.
- * @param since - by `cellKeyOf` in `before`: the cells received after the change was first made
- * @returns the spreadsheet, and those cells by where they are now (one `op` deleted is gone)
- */
-function followedSince(before: Spreadsheet, after: Spreadsheet, op: LineOp, since: ReadonlySet<string>): { spreadsheet: Spreadsheet; since: Set<string> } {
-	const landed = new Map<string, CellData>()
-	for (const cell of before.cells) {
-		if (!since.has(cellKeyOf(cell.sheet, cell.cell))) continue
-		const through = throughChange(before, cell, op, true).cell
-		if (through) landed.set(cellKeyOf(through.sheet, through.cell), through)
-	}
-	if (!landed.size) return { spreadsheet: after, since: new Set() }
-	const cells = after.cells.map((cell) => landed.get(cellKeyOf(cell.sheet, cell.cell)) ?? cell)
-	return { spreadsheet: { ...after, cells }, since: new Set(landed.keys()) }
-}
-
 /** Two lists without their common start and end (the same objects in the same places). */
 function differing<T>(a: readonly T[], b: readonly T[]): [readonly T[], readonly T[]] {
 	let start = 0
@@ -1102,212 +722,30 @@ function differing<T>(a: readonly T[], b: readonly T[]): [readonly T[], readonly
 /** The last of some edits that was sent: its line is the one in the text. */
 const lastSent = (edits: readonly OwnEdit[]): OwnEdit | undefined => [...edits].reverse().find((edit) => edit.send !== null)
 
-/** The last of some edits that typed something: not one that only restyled what was there (`typedChanged`). */
-const lastTyped = (edits: readonly OwnEdit[]): OwnEdit | undefined => [...edits].reverse().find((edit) => typedChanged(edit.original?.input, edit.value?.input))
-
 /**
  * A move carried by `op`, whose author had its line: that line is where `op` moved it (`CellMove.lineAt`,
  * formulas and all, as it moved every line), and its record where `op` took it (`followed`).
  * → GOTCHA: where the line went is where its record went (a change done again on what its author had, own edit
  *   included), what the author has there is this edit: nothing else is expected there once its line is out.
- * → KEY: the author moved that line as `op` moves the cell (`authorsLine`): as its command moves lines, or following
- *   what it reads, as an undo or redo takes a cell that arrived after its command was first made, and as a change done
- *   again by the loser of a race (`#doAgain`) takes one it received after it was first made. A later own edit of it,
- *   not sent yet, goes the same way: Basia's `=B2*10`, received, then only made bold while Arthur's undo of Remove
- *   duplicates held, was shifted as copied to read the duplicate a, and, looked for so, never found and ended "changed
- *   elsewhere": 0.6.0 to 0.6.1.
- * @param follows - the value's formula never went through `op` (`followed`)
- * @param lines - what holds the author's lines where `op` leaves them (`authorsLine`): the text, own lines its author
- *   hadn't received taken out (`OwnChanges.#authorsLines`)
  */
-function carriedAlong(move: OwnMove, op: LineOp, read: Spreadsheet, follows = false, lines: Spreadsheet = read): OwnMove {
+function carriedAlong(move: CellMove, op: LineOp, read: Spreadsheet): CellMove {
 	const at = move.lineAt ?? move.from
 	const now = movedAddress(read, move.sheet, at, op)
 	const was = move.line ? (JSON.parse(move.line) as CellData) : null
-	const authors = now && was ? authorsLine(read, { ...was, sheet: move.sheet, cell: at }, op, lines) : null
-	const line = authors && was ? cellLine(authors.cell ?? was) : null
-	const carried = { ...followed(move, op, read, follows || !!authors?.followed, lines), lineAt: now ?? at, line }
+	const line = now && was ? cellLine(movedCell(read, { ...was, sheet: move.sheet, cell: at }, op) ?? was) : null
+	const carried = { ...followed(move, op, read), lineAt: now ?? at, line }
 	return now !== null && now === carried.to ? { ...carried, expected: null } : carried
-}
-
-/**
- * @description How `op`'s author moved a line they had (`carriedAlong`; what an own edit replaced, `followed`), and what
- * they made of it: as `op`'s command moves lines (a sort's formulas shifted as when copied), or its formula following
- * the cells it reads, as an undo or redo takes a cell that arrived after its command was first made (`arrivedThrough`).
- * This device can't tell which `op` is (a `SheetOp` says neither), so the text decides: followed where it holds the
- * line so there, and the two differ.
- * @param read - the text's spreadsheet, `op` done: its sheets' ids and names
- * @param was - the line, at its address before `op`
- * @param lines - what holds the author's lines where `op` leaves them (`read` on the agreed path; in a race this device
- *   lost, the text with ours taken out, `#yieldRun`'s `landing`); null: always as its command moves lines
- * @returns the line as its author made it (null where `op` deletes it), and whether it followed
- */
-function authorsLine(read: Spreadsheet, was: CellData, op: LineOp, lines: Spreadsheet | null = read): { cell: CellData | null; followed: boolean } {
-	const copied = movedCell(read, was, op)
-	if (!lines) return { cell: copied, followed: false }
-	const through = throughChange(read, was, op, true)
-	const there = copied && lines.cells.find((cell) => cell.sheet === copied.sheet && cell.cell === copied.cell)
-	const followedThere = !through.apart && !!through.cell && !sameCell(through.cell, copied) && sameCell(there, through.cell)
-	return followedThere ? { cell: through.cell, followed: true } : { cell: copied, followed: false }
 }
 
 /**
  * A move carried one change further: to where `op` took its record, its value and what's expected there rewritten
  * by it. A record `op` deleted keeps the value as it was, for the notice that names it.
- * → KEY: what's expected there is the author's line, which `op` moved as its command moves lines (a sort's formulas
- *   shifted as when copied). So is the value whose formula went through the command as it was made, or had been
- *   received by `op`'s author. One typed here that `op`'s author never had (`follows`) never went through it: its
- *   references follow the cells they read (`followedCell`), or, where they have nowhere to follow to, it is kept as
- *   typed, said (`OwnMove.apart`). Shifted as copied, Basia's `=B2*10` in c's price, typed while holding for an undo
- *   of Remove duplicates, read the duplicate the undo brought back, on every device and without a word (0.6.0 to 0.6.1).
- * → KEY: what's expected there, the cell the edit replaced, is as the author moved it (`authorsLine`): an undo or redo
- *   follows one that arrived after its command was first made. Then the edit, one only restyling it, follows too, and
- *   finds it. Expected as copied, Basia's `=B2*10`, received, then only made bold as Arthur undid Remove duplicates,
- *   wasn't found, and ended "changed elsewhere", its notice and Copy offering `**=B3*10**`, which reads the duplicate.
- * @param follows - the value's formula never went through `op` (`OwnChanges.#neverThrough`)
- * @param lines - what holds the author's lines where `op` leaves them (`authorsLine`); null: as its command moves lines
  */
-function followed(move: OwnMove, op: LineOp, read: Spreadsheet, follows = false, lines: Spreadsheet | null = read): OwnMove {
+function followed(move: CellMove, op: LineOp, read: Spreadsheet): CellMove {
 	if (move.to === null) return move
 	const from = move.to
 	const to = movedAddress(read, move.sheet, from, op)
 	if (to === null) return { ...move, to }
-	const here = (cell: CellData) => ({ ...cell, sheet: move.sheet, cell: from })
-	const moved = (cell: CellData | null) => (cell ? movedCell(read, here(cell), op) : null)
-	const expected = move.expected ? authorsLine(read, here(move.expected), op, lines) : { cell: null, followed: false }
-	const through = move.value ? throughChange(read, here(move.value), op, follows || expected.followed) : { cell: null, apart: false }
-	const kept = through.apart ? { value: through.cell, apart: true as const } : { value: through.cell }
-	// (Reordered rows: following, it reads just what it did. Any other change: only where it left the formula as it was.)
-	const surely = op.kind === 'rows' ? (follows || expected.followed) && !through.apart : !typedChanged(move.value?.input, through.cell?.input)
-	return { ...move, to, ...kept, ...(surely ? {} : { strayed: true as const }), copied: moved(move.copied ?? move.value), expected: expected.cell, ...(move.mine ? { mine: move.mine.map(moved) } : {}) }
-}
-
-/**
- * @description Where `op` takes a cell typed elsewhere, and what it makes of it: the one judgement for an own edit an
- * arriving change's author never had (`followed`, on the agreed path and in a race), and for a cell a change done
- * again received after it was first made (`#doAgain`); and, at rest, for a cell that arrived from elsewhere taken
- * through an undo or redo (`entryThrough`, arrived-cells.ts). One that went through the change's command (`follows`
- * false) moves as the command moves lines, a sort's formulas shifted as when copied (`movedCell`). One that never did has
- * its references follow the cells they read (`followedCell`); where they have nowhere to follow to (a range whose
- * rows `op` scatters or reorders, a cell it deletes), it is kept as typed where its record went (`apart`).
- * @param sheets - the spreadsheet whose sheets (their ids and names) the change is done among
- * @param cell - the cell, at its address before `op`
- * @param follows - it never went through the change's command
- * @returns the cell (null where `op` deletes it), and whether it was kept as typed
- */
-export function throughChange(sheets: Spreadsheet, cell: CellData, op: LineOp, follows: boolean): { cell: CellData | null; apart: boolean } {
-	const moved = movedCell(sheets, cell, op)
-	if (!follows || !moved) return { cell: moved, apart: false }
-	const followed = followedCell(sheets, cell, op)
-	return followed === readsApart ? { cell: { ...moved, input: cell.input }, apart: true } : { cell: followed, apart: false }
-}
-
-/**
- * @description Whether the formula of an own edit that ended (`placeMoves` → `lost`) stands in its cell all the same, as
- * the changes moved it as copied: this device's undone change put it back so in a race (`restoredLines`), and, no longer
- * the text that follows the cells it reads, it was taken for somebody else's.
- * → KEY: only where following changed the formula. Elsewhere 0.8.0's sentence stands, as it does where the cell holds
- *   somebody else's text, or nothing (the formula is gone then: `endedNotices`).
- * @param standing - what its cell is about to hold
- */
-function standsAsCopied(move: OwnMove, standing: string | undefined): boolean {
-	const copied = move.copied?.input
-	return !!copied && !!move.value?.input && typedChanged(copied, move.value.input) && !typedChanged(copied, standing)
-}
-
-/** Whether another row of `sheet` holds the same as the one of the cell at `address`, column by column: which of the two stands there can't be told then. */
-function hasTwin(spreadsheet: Spreadsheet, sheet: string, address: string): boolean {
-	const rows = new Map<number, string[]>()
-	for (const cell of spreadsheet.cells) {
-		const at = cell.sheet === sheet && cell.input ? parseCell(cell.cell) : null
-		if (at) rows.set(at.row, [...(rows.get(at.row) ?? []), `${at.col} ${cell.input}`].sort())
-	}
-	const { row } = parseCell(address)!
-	const own = rows.get(row)?.join('\n')
-	return [...rows].some(([other, cells]) => other !== row && cells.join('\n') === own)
-}
-
-/**
- * A formula that works out which cells it reads (`=OFFSET(C4,1,0)`), or may by a row's or column's number, its own or a
- * cell's (`=INDEX(Rates!B1:B9,ROW(C4))`): following the cells it names keeps neither these nor that number.
- */
-const computedCells = /\b(?:OFFSET|INDIRECT|ROW|COLUMN)\s*\(/i
-
-/** Whether the row of the cell at `address` on `sheet` holds the same in both spreadsheets, cell by cell. */
-function sameRow(before: Spreadsheet, after: Spreadsheet, sheet: string, address: string): boolean {
-	const { row } = parseCell(address)!
-	const inRow = (spreadsheet: Spreadsheet) => spreadsheet.cells.filter((cell) => cell.sheet === sheet && parseCell(cell.cell)?.row === row)
-	const [was, is] = [inRow(before), inRow(after)]
-	return was.length === is.length && was.every((cell) => sameCell(is.find((other) => other.cell === cell.cell), cell))
-}
-
-/**
- * @description What the person is told of a formula they typed whose edit ended, but which still stands in a cell
- * (`OwnChanges.#standing`): as copied by a change made at the same moment, it may read another cell than they meant.
- * Never "wasn't saved": it is there. 0.8.0 left one so too, and said nothing.
- * → KEY: both sentences as approved (coordinator, 2026-12-22). "It should be" only of a formula known to read just the
- *   cells meant; "you typed" only of the text as typed, never of one rewritten since: neither is ever untrue.
- * @param at - the cell it stands in, with its tab (`Sheet 1!B4`)
- * @param typed - the formula as typed (both are quoted without their emphasis's Markdown)
- * @param meant - the formula that reads the cells meant there (`Standing.meant`)
- */
-function checkFormulaNotice(at: string, typed: string, meant: string | null): string {
-	const check = `${at} was changed elsewhere at the same moment. Check the formula there`
-	return meant ? `${check}: to read the cells you meant, it should be ${quoted(meant)}` : `${check}; you typed: ${quoted(typed)}`
-}
-
-/**
- * @description What the person is told of formulas they typed that an arriving change left with nowhere to follow
- * the cells they read (`OwnMove.apart`): kept as typed, to check. Several at once in one sentence.
- * → GOTCHA: never "an undo" or "a redo": this device can't tell an arriving step from a command (a `SheetOp` says
- *   neither). "At the same moment" is true here: each was typed before the change reached this device.
- * @param formulas - each as typed (quoted without its emphasis's Markdown), and where it is now (`Sheet 1!C4`)
- */
-function apartNotice(formulas: readonly { input: string; at: string }[]): string {
-	const one = formulas.length === 1
-	const listed = formulas.map(({ input, at }) => `${at} (${quoted(input)})`)
-	const which = one ? listed[0] : `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}`
-	const reads = one ? 'it reads' : 'they read'
-	return `The formula${one ? '' : 's'} you typed at ${which} can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells ${reads}. Check ${one ? 'it' : 'them'}.`
-}
-
-/**
- * @description What the person is told of an edit they made in a row an arriving change emptied (`OwnMove.movedOff`):
- * where it is now, as it is there. Never "deleted": the row is still there, the change put another record in it or left
- * it empty. A formula kept as typed there, its references having nowhere to follow to (`OwnMove.apart`), is said in the
- * same notice, as `apartNotice` says it: one edit, one notice. One rewritten to keep reading its cells is quoted as
- * typed and as it is now (the coordinator's wording, 2026-12-20).
- * @param from - where it was made
- * @param to - where it is now
- * @param now - the text there now, its references followed (else it set only a style or number format)
- * @param apart - its formula is kept as typed, to check
- * @param typed - the text as typed (`OwnMove.typed`), where known
- */
-function movedOffNotice(from: string, to: string, now: string | undefined, apart = false, typed?: string): string {
-	const lead = 'A change to the rows made at the same moment left no place for'
-	if (now && apart) return `${lead} the formula you typed in ${from}, so it was put in ${to}, but it can't be rewritten to keep reading the cells you meant: that change moved or took away cells it reads. Check it: ${quoted(now)}`
-	if (now && typed !== undefined && typed !== now) return `${lead} the formula you typed in ${from} (${quoted(typed)}), so it was put in ${to}, rewritten to keep reading the cells you meant: ${quoted(now)}`
-	const what = now ? `what you typed in ${from}, so it was put in ${to}: ${quoted(now)}` : `the formatting you set on ${from}, so it was put on ${to}.`
-	return `${lead} ${what}`
-}
-
-/**
- * @description What the person is told of an edit they made in a row an arriving change to the rows discarded, where
- * it couldn't be put below (`OwnMove.unplaced`). Never "deleted": the row is still there.
- * @param from - where it was made
- * @param typed - the text as typed (`OwnMove.typed`), if any (else it set only a style or number format): never as a
- *   change before this one in the batch rewrote it
- */
-function unplacedNotice(from: string, typed: string | undefined): string {
-	const what = typed ? `what you typed in ${from}, so it wasn't saved: ${quoted(typed)}` : `the formatting you set on ${from}, so it wasn't kept.`
-	return `A change to the rows made at the same moment took the place of ${what}`
-}
-
-/**
- * @description What a notice quotes of an input: the text inside any emphasis round it, as its cell shows it
- * (`unwrapEmphasis`). Bold and italic are Markdown in the input (`**=SUM(B2:B3)**`), which a person never typed as such.
- */
-function quoted(input: string): string {
-	const { start, end } = unwrapEmphasis(input)
-	return input.slice(start, end)
+	const moved = (cell: CellData | null) => (cell ? movedCell(read, { ...cell, sheet: move.sheet, cell: from }, op) : null)
+	return { ...move, to, value: moved(move.value), expected: moved(move.expected), ...(move.mine ? { mine: move.mine.map(moved) } : {}) }
 }

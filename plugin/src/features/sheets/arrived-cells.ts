@@ -17,15 +17,12 @@
 	→ NOTE: a cut and paste is a step of cells too, as in 0.8.0: nothing changed elsewhere since is taken through it.
 	→ NOTE: only cells, by address. What a change to anything else (tabs, named ranges, charts, the header), or one that
 	  moved cells to other rows or columns, does to the history is `undo-past-moves.ts`'s.
-	→ NOTE: imports own-changes.ts for `throughChange`, which imports `typedChanged` from here: a cycle of function
-	  declarations, each called only once both are loaded.
 */
 
 import { unwrapEmphasis } from './engine/input'
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
-import { movedCell, readsApart } from './op-replay'
-import { throughChange } from './own-changes'
+import { followedCell, movedCell, readsApart } from './op-replay'
 import type { LineOp } from './sheet-ops'
 
 /** A cell's key across versions: `sheet!A1`. */
@@ -291,9 +288,8 @@ export function leftByCommand(sheets: Spreadsheet, change: LineOp, command: Line
 /**
  * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it: a
  * cell gone (null) by its key's address.
- * → KEY: the one judgement the live and race paths make of a cell typed elsewhere (`throughChange`, own-changes.ts),
- *   here for an undo or redo at rest; never a second one beside it. Format v1 holds nothing aside, so where that keeps
- *   a formula as typed, the caller doesn't make the step (`apartThrough`).
+ * → NOTE: only here, on this person's own history. A formula typed while somebody else changes the rows moves as the
+ *   change moves every line (own-changes.ts), as in 0.8.0.
  * @param key - its `cellKey`
  * @param entry - what arrived there
  * @param sheets - the spreadsheet the change is done on
@@ -304,8 +300,8 @@ export function leftByCommand(sheets: Spreadsheet, change: LineOp, command: Line
 function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spreadsheet, op: LineOp, follows = false): CellData | null | typeof readsApart {
 	const sheet = key.slice(0, key.lastIndexOf('!'))
 	const address = key.slice(key.lastIndexOf('!') + 1)
-	const through = throughChange(sheets, entry.cell ?? { sheet, cell: address }, op, follows)
-	return through.apart ? readsApart : through.cell
+	const cell = entry.cell ?? { sheet, cell: address }
+	return follows ? followedCell(sheets, cell, op) : movedCell(sheets, cell, op)
 }
 
 /**
