@@ -268,6 +268,35 @@ describe("a cell Basia changed in part alone since Arthur's step: his undo or re
 	})
 })
 
+describe('a comment she had on the cell taken off again since', () => {
+	/** A percent format on B2, and none. */
+	const percent = formatted('B2', { kind: 'percent' })
+	const automatic: Change = (s) => setFormat(s, 's1', range('B2'), undefined)
+
+	test('taken off where he had cut the cell to: undone, the cell keeps his format, told though the comment is gone', () => {
+		// (Found by the checked fuzz: the note of what she changed at B2 still held the comment she took off F2.)
+		const pair = new Pair(plain)
+		pair.arthurDoes(percent)
+		pair.basiaDoes(comment('B2', 't1'))
+		pair.arthurDoes((s) => moveCells(s, 's1', parseRange('B2')!, 's1', parseCell('F2')!))
+		pair.basiaDoes(uncomment('t1'))
+		pair.undo()
+		pair.undo()
+		expect(cellAt(pair.arthur, 'B2')).toEqual({ sheet: 's1', cell: 'B2', input: 'old', format: { kind: 'percent' } })
+		pair.agreeTold(undoLeft('F2'), undoLeft())
+	})
+
+	test('she took his format off too: his undo has nothing of his left to take back there, and nothing is said', () => {
+		const pair = new Pair(withT0)
+		pair.arthurDoes(percent)
+		pair.basiaDoes(automatic)
+		pair.basiaDoes(uncomment('t0'))
+		pair.undo()
+		expect(cellAt(pair.arthur, 'B2')).toEqual({ sheet: 's1', cell: 'B2', input: 'old' })
+		pair.agreeUntold()
+	})
+})
+
 describe('guards: the undo of a cell nobody changed since', () => {
 	test('nothing arrived: his typing goes', () => {
 		const pair = new Pair(plain)

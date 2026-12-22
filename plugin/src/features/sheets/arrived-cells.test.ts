@@ -140,14 +140,9 @@ describe("cells an undo or redo leaves as they are (changedCells, leftAsTheyAre,
 	test("left as it is: a cell the step touched, would change, and is put in as it is now; never one put in otherwise, or untouched", () => {
 		const step = spreadsheetWith({ A1: "old", A2: "old", A3: "old", A4: "old" })
 		const current = spreadsheetWith({ A1: "hers", A2: "hers", A3: "hers", A4: "old" })
-		const since = new Map<string, CellData | null>([
-			["s1!A1", { sheet: "s1", cell: "A1", input: "hers" }],
-			["s1!A2", { sheet: "s1", cell: "A2", input: "hers", style: { bold: true } }],
-			["s1!A3", { sheet: "s1", cell: "A3", input: "hers" }],
-			["s1!A4", { sheet: "s1", cell: "A4", input: "old" }]
-		])
+		const after = spreadsheetWith({ A1: "hers", A2: "old", A3: "hers", A4: "old" })
 		// (A1 left as it is. A2 put in otherwise than shown. A3 never touched by the step. A4 the step wouldn't change.)
-		expect(leftAsTheyAre(since, new Set(["s1!A1", "s1!A2", "s1!A4"]), step, current)).toEqual(["s1!A1"])
+		expect(leftAsTheyAre(["s1!A1", "s1!A2", "s1!A3", "s1!A4"], new Set(["s1!A1", "s1!A2", "s1!A4"]), step, current, after)).toEqual(["s1!A1"])
 	})
 
 	test("what the person is told: the approved sentences, one cell or several", () => {

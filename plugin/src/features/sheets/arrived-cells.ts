@@ -155,19 +155,19 @@ export function changedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
  * @description The cells an undo or redo leaves as they are though its step would change them, because they were changed
  * elsewhere since: another device typed over a value this person typed, or commented on it, say. One the change it goes
  * back over never touched is not one of them.
- * @param since - the cells changed elsewhere since the step, as the undo or redo puts them in
+ * @param since - the keys of the cells changed elsewhere since the step
  * @param touched - the cells changed by the change this undo or redo goes back over, as last done (`changedCells`): the
  *   command itself, or the undo or redo that did it last (`SheetSession`'s `Snapshot.touched`), never the command's
  *   first doing once it was redone. The only ones it would change
- * @param step - the step gone to
+ * @param step - the step gone to, without the comments taken off elsewhere since, which stay off
  * @param current - the spreadsheet shown before the undo or redo
+ * @param after - the spreadsheet it gives
  * @returns their keys
  */
-export function leftAsTheyAre(since: ReadonlyMap<string, CellData | null>, touched: ReadonlySet<string> | ReadonlyMap<string, unknown>, step: Spreadsheet, current: Spreadsheet): string[] {
-	const stepCells = byKey(step.cells)
-	const now = byKey(current.cells)
-	const left = ([key, cell]: [string, CellData | null]) => touched.has(key) && contentOf(stepCells.get(key)) !== contentOf(now.get(key)) && contentOf(cell ?? undefined) === contentOf(now.get(key))
-	return [...since].filter(left).map(([key]) => key)
+export function leftAsTheyAre(since: Iterable<string>, touched: ReadonlySet<string> | ReadonlyMap<string, unknown>, step: Spreadsheet, current: Spreadsheet, after: Spreadsheet): string[] {
+	const [stepCells, now, then] = [step, current, after].map((spreadsheet) => byKey(spreadsheet.cells))
+	const left = (key: string) => touched.has(key) && contentOf(stepCells.get(key)) !== contentOf(now.get(key)) && contentOf(then.get(key)) === contentOf(now.get(key))
+	return [...since].filter(left)
 }
 
 /** How many cells a notice names one by one; any more are counted (`cellList`). */
