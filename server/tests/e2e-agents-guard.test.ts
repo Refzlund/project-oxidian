@@ -4,9 +4,9 @@ import { AgentApi } from '@oxidian/sync-client';
 import { encodeFrame, FRAME, fromBase64, LIMITS, utf8, type AgentFolder, type CommitOp, type CommitResult, type Principal } from '@oxidian/protocol';
 import { callCore } from '../src/core/rpc';
 import type { Sql } from '../src/core/sql';
-import type { VaultCore } from '../src/core/vault';
+import { VaultCore } from '../src/core/vault';
 import { getFile } from '../src/core/rows';
-import { commitAs, fileAt, joinAgent, makeAgent, noteOf, rawAs, renameOp, sentTo, socketOf, type AgentDevice, type MadeAgent } from './agent-harness';
+import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, rawAs, renameOp, sentTo, socketOf, type AgentDevice, type MadeAgent } from './agent-harness';
 import { online, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -156,6 +156,71 @@ test('past its requests for the hour a workspace is refused, all its machines, a
 	await socket.heard('opened');
 	expect((core().people.agents as unknown as { calls: Map<string, { n: number }> }).calls.get(made.agent.agentId)!.n).toBe(before + 1);
 }, 60_000);
+
+test('what it asked for this hour isn’t forgotten when the vault sleeps', async () => {
+	const [made, agent] = await claude();
+	const ask = (vault: VaultCore, times: number) => {
+		for (let i = 0; i < times; i++) callCore(vault, 'noteHeads', [asCaller(agent), []]);
+	};
+	const counted = (vault: VaultCore) => (vault.people.agents as unknown as { callsNow(id: string): { n: number } }).callsNow(made.agent.agentId).n;
+	/** The vault as it starts again from its database, with nothing it had in memory. */
+	const woken = () => new VaultCore(sql(), { conns: () => [], now: core()['now'] });
+
+	// Written every hundred, whatever else happens, and the rest once nobody has asked for a moment (do.vault.ts).
+	ask(core(), 250);
+	const n = counted(core());
+	expect([n, counted(woken())]).toEqual([250, 200]);
+	expect(core().agentCallsUnsaved()).toBe(true);
+	core().saveAgentCalls();
+	expect(core().agentCallsUnsaved()).toBe(false);
+	const next = woken();
+	expect(counted(next)).toBe(n);
+
+	// It goes on from there, and one that was stopped still is after another sleep.
+	let answered = 0;
+	while (answered < 2 * LIMITS.agentRequestsHour && callCore(next, 'noteHeads', [asCaller(agent), []]).ok) answered++;
+	expect(answered).toBe(LIMITS.agentRequestsHour - n);
+	const again = woken();
+	expect(again.agentList(asCaller(laptop))[0].limitedUntil).toBe((Math.floor(core()['now']() / HOUR) + 1) * HOUR);
+	expect(callCore(again, 'snapshot', [asCaller(agent)])).toEqual({ ok: false, code: 'rate-limited' });
+	expect((await kinds(made)).filter((k) => k === 'limited')).toHaveLength(1);
+	world.server.advance(HOUR);
+	expect(callCore(woken(), 'snapshot', [asCaller(agent)]).ok).toBe(true);
+}, 60_000);
+
+test('a request with the key counts once, also one that is answered without the vault', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n' });
+	const { agent, key } = await makeAgent(laptop, 'Claude', FOLDERS);
+	const calls = () => (core().people.agents as unknown as { callsNow(id: string): { n: number } }).callsNow(agent.agentId);
+	const send = async (path: string, body: unknown) => {
+		const before = calls().n;
+		const { status, body: answer } = await raw(world, `Bearer oxw1.${agent.agentId}.${key.secret}`, 'POST', path, body);
+		return [status, calls().n - before, answer] as const;
+	};
+	const rpc = (method: string, params: object = {}) => ({ jsonrpc: '2.0', id: 1, method, params });
+	const read = rpc('tools/call', { name: 'read', arguments: { path: 'Site/readme.md' } });
+	const wrong = rpc('tools/call', { name: 'read', arguments: { where: 'Site/readme.md' } });
+	const all: [string, unknown, number][] = [
+		['mcp', rpc('initialize', { protocolVersion: '2025-11-25' }), 200],
+		['mcp', { jsonrpc: '2.0', method: 'notifications/initialized' }, 202],
+		['mcp', rpc('tools/list'), 200],
+		['mcp', rpc('no/such'), 200],
+		['mcp', [], 400],
+		['mcp', read, 200],
+		['mcp', wrong, 200],
+		['agent-tools/read', { path: 'Site/readme.md' }, 200],
+		['agent-tools/read', { where: 'Site/readme.md' }, 400]
+	];
+	for (const [path, body, status] of all) expect([body, ...(await send(path, body)).slice(0, 2)]).toEqual([body, status, 1]);
+
+	// Past its requests none of them is answered; a tool call says why where the agent reads it.
+	calls().n = LIMITS.agentRequestsHour;
+	for (const [path, body] of all) {
+		const [status, , answer] = await send(path, body);
+		if (body === read) expect(answer.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('too many requests') }] });
+		else expect([body, status, answer?.error]).toEqual([body, 429, 'rate-limited']);
+	}
+}, 30_000);
 
 test('its deletes stop after a hundred in an hour, until its person allows more', async () => {
 	const [made, agent] = await claude();
@@ -308,6 +373,86 @@ test('a picture is as Private as the notes that surely embed it, whatever else h
 	const [, agent] = await claude();
 	expect(await sees(agent)).toEqual(['Site/b/photo.png', 'Site/loose.png', 'Site/open.md', 'Site/partly.png']);
 });
+
+test('what an agent opens up stays closed until its person shares it: to their other agents, and to whoever is invited later', async () => {
+	await vaultOf({
+		'Site/plan.md': '---\nPrivate: true\n---\nsecretplan ![[plan.png]]\n',
+		'Site/plan.png': 'a drawing',
+		'Site/other.md': '---\nPrivate: true\n---\n![[other.png]]\n',
+		'Site/other.png': 'another',
+		'Site/Quiet/in.md': 'quietwords\n',
+		'Site/open.md': 'open\n',
+		'Site/broken.md': '---\nPrivate: [true\n---\nhalfwords\n',
+		'Site/draft.md': '#draft of it\n'
+	});
+	await laptop.engine.api.setPathSetting('folder', 'Site/Quiet', 'hidden');
+	await laptop.engine.api.setRules([{ id: 'drafts', filter: 'file.hasTag("draft")', who: 'everyone', level: 'hidden' }]);
+	const edits: AgentFolder[] = [{ path: 'Site', level: 'edit' }];
+	const trusted = await joinAgent(world, await makeAgent(laptop, 'Trusted', edits, { includePrivate: true }));
+	const plain = await joinAgent(world, await makeAgent(laptop, 'Plain', edits));
+	const seen = ['Site/draft.md', 'Site/open.md'];
+	expect(await sees(plain)).toEqual(seen);
+	const at = (await plain.engine.api.changes(0)).next;
+	const edit = (path: string, find: string, replace: string, by: AgentDevice = trusted) =>
+		expect([path, callAs(by, 'agentTool', 'edit', { path, find, replace, all: false })]).toMatchObject([path, { ok: true, value: { done: { replaced: 1 } } }]);
+	const held = async () => (await laptop.engine.api.heldFiles()).map((f) => `${f.reason} ${f.path}`);
+	/** What someone invited now would get of each file. */
+	const invited = () => Object.fromEntries(core().sharing.newcomerLevels().map(({ row, level }) => [row.path, level]));
+
+	// `Private: true` taken out, a picture of a Private note put in an open one, a note moved out of a Private folder, one
+	// made readable whose person's words nobody could tell, and a tag gone that a rule goes by.
+	edit('Site/plan.md', 'Private: true', 'status: done');
+	edit('Site/open.md', 'open', 'open ![[Site/other.png]]');
+	await commitAs(world, trusted, await renameOp(laptop, 'Site/Quiet/in.md', 'Site/in.md'));
+	edit('Site/broken.md', '[true', 'no');
+	edit('Site/draft.md', '#draft', 'none');
+	expect(await sees(plain)).toEqual(seen);
+	expect((await plain.engine.api.changes(at)).rescope).toBeUndefined();
+	const kept = ['Site/broken.md', 'Site/draft.md', 'Site/in.md', 'Site/other.png', 'Site/plan.md'];
+	expect(await held()).toEqual(kept.map((path) => `held ${path}`));
+	expect(invited()).toMatchObject({ ...Object.fromEntries(kept.map((path) => [path, 'hidden'])), 'Site/plan.png': 'hidden', 'Site/open.md': 'edit' });
+	for (const word of ['secretplan', 'quietwords', 'halfwords', 'plan.md', 'in.md']) expect([word, sentTo(world, plain).includes(word)]).toEqual([word, false]);
+
+	// Its person's typing isn't sharing it, and nor is anyone being invited.
+	laptop.fs.put('Site/in.md', 'quietwords\nand more #tag\n');
+	await laptop.engine.syncNow();
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	await world.settle(3);
+	expect([...basia.fs.files.keys()].filter((p) => p.startsWith('Site/')).sort()).toEqual(['Site/open.md']);
+	expect(await sees(plain)).toEqual(seen);
+
+	// Shared by its person: there for both, the picture in it too.
+	const { fileId } = await fileAt(laptop, 'Site/plan.md');
+	await laptop.engine.api.release(fileId);
+	expect((await plain.engine.api.changes(at)).rescope).toBe(true);
+	expect(await sees(plain)).toEqual([...seen, 'Site/plan.md', 'Site/plan.png']);
+	await world.settle(3);
+	expect(basia.fs.text('Site/plan.md')).toContain('secretplan');
+	expect(await held()).toEqual(kept.filter((path) => path !== 'Site/plan.md').map((path) => `held ${path}`));
+
+	// Marked Private by its person, and the mark taken off again: that is sharing it as well.
+	const quiet = (await fileAt(laptop, 'Site/in.md')).fileId;
+	await laptop.engine.api.setPathSetting('file', quiet, 'hidden');
+	await laptop.engine.api.setPathSetting('file', quiet, null);
+	expect(await sees(plain)).toContain('Site/in.md');
+	expect(await held()).not.toContain('held Site/in.md');
+}, 60_000);
+
+test('a frontmatter an agent writes in pieces keeps nothing closed, in an old note or a new one', async () => {
+	await vaultOf({ [`${EDIT}/notes.md`]: 'start\n' });
+	const [, agent] = await claude();
+	const [, second] = await claude();
+	const edit = (path: string, find: string, replace: string) => expect(callAs(agent, 'agentTool', 'edit', { path, find, replace, all: false })).toMatchObject({ ok: true, value: { done: { replaced: 1 } } });
+	const both = [`${EDIT}/new.md`, `${EDIT}/notes.md`];
+	for (const path of both) expect(callAs(agent, 'agentTool', 'write', { path, text: '---\nstatus: [half\n---\n' }).ok).toBe(true);
+	pastHold();
+	expect([await sees(agent), await sees(second)]).toEqual([both, []]);
+	for (const path of both) edit(path, '[half', 'whole');
+	expect([await sees(agent), await sees(second)]).toEqual([both, both]);
+	expect(await laptop.engine.api.heldFiles()).toEqual([]);
+	expect(sql().all('SELECT * FROM kept_closed')).toEqual([]);
+}, 30_000);
 
 test('a new file waits out its hold before an agent hears of it, as it does for other people', async () => {
 	await vaultOf({ 'Site/secret.md': '---\nPrivate: true\n---\nnothing yet\n', 'Site/open.md': 'open\n' });
@@ -527,10 +672,9 @@ test('the machine single requests share belongs to one key: a new key makes anot
 test('a note stays with an agent halfway through writing its frontmatter, and goes when its person’s can’t be read', async () => {
 	await vaultOf({ [`${EDIT}/notes.md`]: 'start\n', [`${EDIT}/theirs.md`]: 'theirs\n' });
 	const [, agent] = await claude();
-	const { fileId } = await fileAt(laptop, `${EDIT}/notes.md`);
 	const at = (await agent.engine.api.changes(0)).next;
 	const broken = '---\nstatus: [half\n---\n';
-	expect((await rawAs(world, agent, 'POST', `notes/${fileId}`, { update: noteOf(broken) })).status).toBe(200);
+	expect(callAs(agent, 'agentTool', 'write', { path: `${EDIT}/notes.md`, text: broken }).ok).toBe(true);
 	expect(await sees(agent)).toEqual([`${EDIT}/notes.md`, `${EDIT}/theirs.md`]);
 	expect((await agent.engine.api.changes(at)).rescope).toBeUndefined();
 	laptop.fs.put(`${EDIT}/theirs.md`, broken);

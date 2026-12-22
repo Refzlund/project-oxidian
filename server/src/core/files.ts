@@ -445,7 +445,8 @@ export class Files {
 	}
 
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
-		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(op, facts), () => this.applyOne(reader, op, notes, facts));
+		const editor = editorOf(reader);
+		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(editor, op, facts), editor, () => this.applyOne(reader, op, notes, facts));
 	}
 
 	/**
@@ -453,12 +454,12 @@ export class Files {
 	 * entry saying so: the pictures a note embeds, and a picture given another name than its notes embed it by. What a new
 	 * note embeds is told by `Sharing.setEmbeds`.
 	 */
-	private mayOpenOrHide(op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
+	private mayOpenOrHide(editor: string, op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
 		const row = op.op !== 'note' && op.op !== 'folder' && op.fileId ? getFile(this.sql, op.fileId) : null;
 		if (!row) return [];
 		const privacy = this.sharing.agentPrivacy;
-		if (op.op === 'put') return facts && 'facts' in facts ? privacy.touchedBy(row, facts.facts) : [];
-		return [row.file_id, ...privacy.picturesOf(row)];
+		if (op.op === 'put') return facts && 'facts' in facts ? privacy.touchedBy(row, facts.facts, editor) : [];
+		return [row.file_id, ...privacy.picturesOf(row, editor)];
 	}
 
 	private applyOne(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {

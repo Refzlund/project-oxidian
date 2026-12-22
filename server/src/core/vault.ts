@@ -253,8 +253,9 @@ export class VaultCore {
 				try {
 					return counted.tx(fn);
 				} catch (e) {
-					// What was read inside it may never have been: the one thing kept in memory of what it writes.
+					// What was read inside it may never have been: the two things kept in memory of what it writes.
 					this.agentPrivacy.forgetEmbeds();
+					this.sharing.keptClosed.forget();
 					throw e;
 				}
 			}
@@ -676,7 +677,7 @@ export class VaultCore {
 	setPathSetting(p: Principal, kind: PathSetting['kind'], target: string, level: 'hidden' | null): void {
 		const reader = this.people.authorize(p);
 		const change = () => this.sharing.setPathSetting(reader.person, kind, target, level);
-		if (kind === 'file') this.agentPrivacy.telling([target, ...this.agentPrivacy.picturesOf({ file_id: target, owner: reader.person })], change);
+		if (kind === 'file') this.agentPrivacy.telling([target, ...this.agentPrivacy.picturesOf({ file_id: target, owner: reader.person }, reader.person)], reader.person, change);
 		else {
 			change();
 			this.agentPrivacy.tellUnder(reader.person, target);
@@ -978,6 +979,23 @@ export class VaultCore {
 	agentAllowDeletes(p: Principal, agentId: string): void {
 		this.people.agents.allowDeletes(this.people.authorize(p), agentId);
 		this.nudge('agents', p.person);
+	}
+
+	/**
+	 * Nothing but one request, for the Worker to say of one it answers by itself (`countRequest` in http/agent-tools.ts): what
+	 * counts it, and refuses it past the workspace's requests, is what every call goes through (`agentCalls`).
+	 */
+	agentRequest(p: Principal): void {
+		this.people.authorize(p);
+	}
+
+	/** Whether agents' requests were counted that a sleep would forget: `saveAgentCalls` is then due (do.vault.ts). */
+	agentCallsUnsaved(): boolean {
+		return this.people.agents.callsUnsaved();
+	}
+
+	saveAgentCalls(): void {
+		this.people.agents.saveCalls();
 	}
 
 	agentSelf(p: Principal): AgentSelf {
@@ -1918,7 +1936,7 @@ export class VaultCore {
 		const embedsBefore = embedsOf(row.facts ?? '{}');
 		const embeds = embedsOf(facts.facts);
 		// Private or not now, for agents too: the note, and the pictures it embedded and embeds.
-		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts), () => {
+		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts, editor), editor, () => {
 			this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
 			this.sharing.recompute(row.file_id, editor);
 			if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, editor);

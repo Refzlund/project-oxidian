@@ -53,6 +53,9 @@ interface AgentRow {
 	seen_at: number;
 	/** Its deletes aren't counted by the brake until then (its person allowed them), or null. */
 	deletes_free_until: number | null;
+	/** The clock hour its requests were last counted in, and how many were by then (`Agents.countCall`). */
+	calls_hour: number;
+	calls: number;
 }
 
 /**
@@ -69,6 +72,13 @@ interface MachineRow {
 	last_seen: number;
 	build: string | null;
 	country: string | null;
+}
+
+/** Requests of a workspace in one clock hour: how many, and how many its row says there were. */
+interface Calls {
+	hour: number;
+	n: number;
+	saved: number;
 }
 
 /** What a machine says about itself when it signs in; `country` is what the platform saw. */
@@ -95,6 +105,13 @@ const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 /** SQL: whether the file of an `agent_files` row `f` is in the folder of a lane its workspace opened (lanes.ts). */
 const IN_ITS_LANE = "EXISTS (SELECT 1 FROM lanes l WHERE l.agent_id = f.agent_id AND lower(substr(f.path, 1, length(l.folder) + 1)) = lower(l.folder || '/'))";
+/** Requests of a workspace that are counted in memory before they are written. */
+const CALLS_SAVED_EVERY = 100;
+/**
+ * The rest are written this long after its last one (do.vault.ts): the vault may be put to sleep from ten seconds after it,
+ * which forgets what is only in memory.
+ */
+export const CALLS_SAVED_AFTER_MS = 2_000;
 /** What was refused is written at most this often, after the first of an hour. */
 const REFUSED_WRITE_MS = 60_000;
 
@@ -108,11 +125,8 @@ const givenFolders = (row: Pick<AgentRow, 'folders'>): AgentFolder[] => foldersO
 
 /** Workspaces, their machines, what they changed, and what is written down about them. */
 export class Agents {
-	/**
-	 * Calls and messages of each workspace in the clock hour they were made in. Memory only: a vault put to sleep starts
-	 * again from none, and it only sleeps when nobody calls it.
-	 */
-	private readonly calls = new Map<string, { hour: number; n: number }>();
+	/** Calls and messages of each workspace in the clock hour they were made in, and how many of them its row says. */
+	private readonly calls = new Map<string, Calls>();
 	/** What each workspace was refused and isn't in its log yet, and when that was last written. */
 	private readonly refusals = new Map<string, { n: number; written: number }>();
 	/** Workspaces whose delete was just refused by the brake (`logBrakes`). */
@@ -335,20 +349,48 @@ export class Agents {
 	 *   after it: the caller refuses both
 	 */
 	countCall(agentId: string): 'ok' | 'just-over' | 'over' {
-		const hour = Math.floor(this.now() / HOUR_MS);
-		const had = this.calls.get(agentId);
-		const n = had?.hour === hour ? had.n + 1 : 1;
-		this.calls.set(agentId, { hour, n });
-		if (n <= LIMITS.agentRequestsHour) return 'ok';
-		if (n > LIMITS.agentRequestsHour + 1) return 'over';
-		this.logOnce(agentId, 'limited', hour * HOUR_MS);
+		const calls = this.callsNow(agentId);
+		if (calls.n > LIMITS.agentRequestsHour) return 'over';
+		calls.n++;
+		const over = calls.n > LIMITS.agentRequestsHour;
+		if (over || calls.n - calls.saved >= CALLS_SAVED_EVERY) this.saveCallsOf(agentId, calls);
+		if (!over) return 'ok';
+		this.logOnce(agentId, 'limited', calls.hour * HOUR_MS);
 		return 'just-over';
 	}
 
+	/** A workspace's requests in this clock hour, from its row when the vault just woke. */
+	private callsNow(agentId: string): Calls {
+		const hour = Math.floor(this.now() / HOUR_MS);
+		let calls = this.calls.get(agentId);
+		if (!calls) {
+			const row = this.row(agentId);
+			calls = { hour: row?.calls_hour ?? hour, n: row?.calls ?? 0, saved: row?.calls ?? 0 };
+		}
+		if (calls.hour !== hour) calls = { hour, n: 0, saved: 0 };
+		this.calls.set(agentId, calls);
+		return calls;
+	}
+
+	private saveCallsOf(agentId: string, calls: Calls): void {
+		this.sql.run('UPDATE agents SET calls_hour = ?, calls = ? WHERE agent_id = ?', calls.hour, calls.n, agentId);
+		calls.saved = calls.n;
+	}
+
+	/** Whether there are requests a sleep would forget (`saveCalls`). */
+	callsUnsaved(): boolean {
+		return [...this.calls.values()].some((calls) => calls.n !== calls.saved);
+	}
+
+	/** Writes how many requests each workspace made, where its row doesn't say. */
+	saveCalls(): void {
+		for (const [agentId, calls] of this.calls) if (calls.n !== calls.saved) this.saveCallsOf(agentId, calls);
+	}
+
 	/** When a workspace past its requests may go on (the next clock hour); null when it isn't. */
-	private limitedUntil(agentId: string): number | null {
-		const had = this.calls.get(agentId);
-		return had && had.n > LIMITS.agentRequestsHour && had.hour === Math.floor(this.now() / HOUR_MS) ? (had.hour + 1) * HOUR_MS : null;
+	private limitedUntil(row: AgentRow): number | null {
+		const { hour, n } = this.calls.get(row.agent_id) ?? { hour: row.calls_hour, n: row.calls };
+		return n > LIMITS.agentRequestsHour && hour === Math.floor(this.now() / HOUR_MS) ? (hour + 1) * HOUR_MS : null;
 	}
 
 	/**
@@ -635,7 +677,7 @@ export class Agents {
 			working: this.workingIn(row.agent_id),
 			unseen: this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agent_files WHERE agent_id = ? AND last_at > ?', row.agent_id, row.seen_at)[0].n,
 			deletesHeldUntil: this.works(row) ? this.deletesHeldUntil(row) : null,
-			limitedUntil: this.works(row) ? this.limitedUntil(row.agent_id) : null
+			limitedUntil: this.works(row) ? this.limitedUntil(row) : null
 		};
 	}
 

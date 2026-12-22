@@ -112,7 +112,15 @@ export async function agentToolRoute(r: VaultRequest, tool: AgentTool): Promise<
 	try {
 		const p = await toolCaller(r);
 		if (!p) throw new SyncError('unauthorized');
-		const args = toolArguments(tool, await r.request.json().catch(() => null));
+		const input = await r.request.json().catch(() => null);
+		let args: AgentToolArgs<AgentTool>;
+		try {
+			args = toolArguments(tool, input);
+		} catch (e) {
+			// Refused here, without the vault, which is what counts requests.
+			await countRequest(r, p);
+			throw e;
+		}
 		answer = json(withAbout(tool, await runAgentTool(r, p, tool, args)));
 	} catch (e) {
 		if (!(e instanceof SyncError)) throw e;
@@ -134,16 +142,27 @@ export const withAbout = <T extends AgentTool>(tool: T, answer: AgentToolAnswers
  * @param args - checked against `AGENT_TOOLS[tool]`
  * @throws SyncError with the vault's refusal (`adviceFor` words it); too-large for a file past `TEXT_FILE_MAX`
  */
-export async function runAgentTool<T extends AgentTool>(r: VaultRequest, p: Principal, tool: T, args: AgentToolArgs<T>): Promise<AgentToolAnswers[T]> {
+export const runAgentTool = <T extends AgentTool>(r: VaultRequest, p: Principal, tool: T, args: AgentToolArgs<T>): Promise<AgentToolAnswers[T]> =>
+	asCaller(r, p, (who) => run(r, who, tool, args));
+
+/**
+ * Counts a request that is answered without asking the vault anything (an MCP message that is no tool call, arguments that
+ * don't fit) with the workspace's others: a client in a loop on one of those costs as much as any.
+ * @throws rate-limited past the workspace's requests for the hour, in place of the answer; agent-ended, unauthorized
+ */
+export const countRequest = (r: VaultRequest, p: Principal): Promise<unknown> => asCaller(r, p, (who) => r.call('agentRequest', who));
+
+/** Asks the vault something as a caller, once more when the machine a remembered key signed in as is gone. */
+async function asCaller<T>(r: VaultRequest, p: Principal, ask: (p: Principal) => Promise<T>): Promise<T> {
 	try {
-		return await run(r, p, tool, args);
+		return await ask(p);
 	} catch (e) {
-		// The machine a remembered key signed in as is gone: the key may still be good, so it's shown to the vault once more.
-		// Nothing was written: the vault asks who is calling before it does anything.
+		// The key may still be good, so it's shown to the vault once more. Nothing was written: the vault asks who is calling
+		// before it does anything.
 		if (!(e instanceof SyncError) || e.code !== 'unauthorized' || !forgetCaller(p)) throw e;
 		const again = await toolCaller(r);
 		if (!again) throw e;
-		return run(r, again, tool, args);
+		return ask(again);
 	}
 }
 
