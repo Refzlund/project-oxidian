@@ -1,6 +1,6 @@
 import { Menu, Notice, Platform, type TFile } from 'obsidian'
 import type { HostTool } from '../../drawings/session.svelte'
-import { toUser, visibleBox, type DisplayPoint } from '../core/coords'
+import { regionOf, toUser, visibleBox, type DisplayPoint } from '../core/coords'
 import type { PdfTarget, UserRect } from '../core/types'
 import { labelOf } from '../own/labels'
 import { currentSlot } from '../render/visible'
@@ -11,7 +11,6 @@ import { pdfLink } from '../view/link-format'
 import { RectHandles } from '../view/rect-handles'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { labelFor, type QuoteSource } from '../view/quote-text'
-import { regionOf } from '../view/selection-items'
 import { watch } from '../view/watch.svelte'
 import { embedChoice, embedTarget, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
 import { pictureAt, placedAt, regionFromDrag, type PageRegion, type PlacedPage } from './geometry'
@@ -423,7 +422,7 @@ export class RegionTool {
 		const name = imageFileName(file.basename, labelOf(pdf.labels, picture.page))
 		let saved: TFile
 		try {
-			saved = await saveRegionImage(this.ctx.app, pdf.doc, file, picture.page, picture.rect, name)
+			saved = await saveRegionImage(this.ctx.app, pdf.doc, file, picture.page, picture.rect, pdf.store.companion.annotations, name)
 		} catch (error) {
 			console.error('[Oxidian] PDFs: a region could not be saved as an image', error)
 			new Notice('Couldn’t save the image. The console has the details.')

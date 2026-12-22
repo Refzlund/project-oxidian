@@ -186,6 +186,11 @@ export class LineBoxes {
 		return Array.isArray(known) ? known : null
 	}
 
+	/** Forgets a page's lines: its text changed, and they're read again for the next stroke. */
+	forget(opened: OpenedPdf, page: number): void {
+		this.#pages(opened).delete(page)
+	}
+
 	/** Starts reading a page's lines, unless they're read or being read. */
 	warm(opened: OpenedPdf, page: number): void {
 		const pages = this.#pages(opened)

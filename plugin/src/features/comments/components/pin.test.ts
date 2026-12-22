@@ -42,8 +42,8 @@ function pin(events: string[], options: { placedByPane?: boolean } = {}) {
 		ondragcancel: () => events.push('cancel')
 	})
 	const button = target.querySelector('button')! as unknown as HTMLElement
-	const fire = (type: string, init: { x: number; y: number; buttons: number }) => {
-		button.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, buttons: init.buttons, clientX: init.x, clientY: init.y }) as unknown as Event)
+	const fire = (type: string, init: { x: number; y: number; buttons: number; shiftKey?: boolean }) => {
+		button.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, buttons: init.buttons, clientX: init.x, clientY: init.y, shiftKey: init.shiftKey }) as unknown as Event)
 		flushSync()
 	}
 	return { button, fire, unmount }
@@ -60,6 +60,18 @@ test('a dragged pin is moved by the pane (it reports the drag and stays put itse
 	expect(button.classList.contains('is-dragging')).toBe(true)
 	fire('pointerup', { x: 40, y: -10, buttons: 0 })
 	expect(events).toEqual(['move 30,-20', 'drop 30,-20'])
+	unmount()
+})
+
+test('with Shift it keeps to a line out of where it was', () => {
+	const events: string[] = []
+	const { fire, unmount } = pin(events)
+	fire('pointerdown', { x: 10, y: 10, buttons: 1 })
+	fire('pointermove', { x: 70, y: 17, buttons: 1, shiftKey: true })
+	fire('pointermove', { x: 70, y: 17, buttons: 1 })
+	fire('pointermove', { x: 13, y: -50, buttons: 1, shiftKey: true })
+	fire('pointerup', { x: 13, y: -50, buttons: 0 })
+	expect(events).toEqual(['move 60,0', 'move 60,7', 'move 0,-60', 'drop 0,-60'])
 	unmount()
 })
 

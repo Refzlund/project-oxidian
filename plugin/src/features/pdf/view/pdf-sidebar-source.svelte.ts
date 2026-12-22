@@ -1,4 +1,5 @@
-import { newId } from '@oxidian/drawing/model'
+import { isPiece, newId } from '@oxidian/drawing/model'
+import { sourceOf, type PieceAnnotation } from '../core/pieces'
 import { sourceLabel } from '../core/source'
 import type { Annotation, BookmarkAnnotation, UserRect } from '../core/types'
 import type { CompanionStore } from '../store/companion-store.svelte'
@@ -205,11 +206,13 @@ export class PdfSidebarSource implements SidebarSource {
 	/** Per page, a hash of its annotations (any change on a page draws its thumbnail again). */
 	#pageVersions(): Map<number, number> {
 		const byPage = new Map<number, string[]>()
-		for (const a of this.store?.companion.annotations ?? []) {
+		const annotations = this.store?.companion.annotations ?? []
+		for (const a of annotations) {
 			if (a.unplaced) continue
-			const list = byPage.get(a.page) ?? []
-			list.push(JSON.stringify(a))
-			byPage.set(a.page, list)
+			const add = (page: number, what: unknown) => byPage.set(page, [...(byPage.get(page) ?? []), JSON.stringify(what)])
+			// (A moved part changes the page it's on, with what it shows of the page it came from, and that page too.)
+			if (isPiece(a)) add(a.from.page, a)
+			add(a.page, isPiece(a) ? [a, sourceOf(a as PieceAnnotation, annotations)] : a)
 		}
 		return new Map([...byPage].map(([page, list]) => [page, hash(list.join('\n'))]))
 	}

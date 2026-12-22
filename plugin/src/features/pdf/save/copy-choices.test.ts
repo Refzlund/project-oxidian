@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { lookNote } from '../core/left-out'
 import type { RedactionCheck } from '../write/redact-check'
-import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, passwordProblem } from './copy-choices'
+import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, includeRows, passwordProblem, printNotice } from './copy-choices'
 
 describe('defaults', () => {
 	test('a copy includes everything but comments, as the design says', () => {
@@ -10,8 +11,15 @@ describe('defaults', () => {
 		expect(includeChoices.map((c): string => c.key).sort()).toEqual(Object.keys(include).sort())
 	})
 
-	test('a redacted copy applies the marks only; a print never redacts (it writes no file to check)', () => {
-		expect(Object.entries(defaultInclude('redacted')).filter(([, on]) => on).map(([key]) => key)).toEqual(['redactions'])
+	test('a print offers no redaction, and doesn’t speak of text left in a file', () => {
+		const rows = includeRows('print')
+		expect(rows.map(({ key }): string => key)).toEqual(includeChoices.map(({ key }): string => key).filter((key) => key !== 'redactions'))
+		expect(rows.find(({ key }) => key === 'pieces')!.description).not.toContain('copied out')
+		expect(includeRows('annotated')).toEqual([...includeChoices])
+	})
+
+	test('a redacted copy applies the marks only, moved parts of pages where they were put; a print never redacts (it writes no file to check)', () => {
+		expect(Object.entries(defaultInclude('redacted')).filter(([, on]) => on).map(([key]) => key)).toEqual(['pieces', 'redactions'])
 		const print = defaultInclude('print')
 		expect([print.redactions, print.highlights, print.comments]).toEqual([false, true, false])
 	})
@@ -90,6 +98,15 @@ describe('the file name', () => {
 		expect(freePath('/', 'Paper.pdf', () => false)).toBe('Paper.pdf')
 		expect(freePath('', 'Paper.pdf', (p) => p === 'Paper.pdf')).toBe('Paper 2.pdf')
 	})
+})
+
+test('printing says what the pages won’t have, and nothing about how the rest looks', () => {
+	const missing = "Page 1: a picture (Signature.png) is left out: its file isn't in the vault, or can't be read"
+	expect(printNotice(['Page 2: a rectangle has square corners in the copy', missing])).toBe(`Not on the printed pages:\n${missing}`)
+	expect(printNotice(['Page 2: a rectangle has square corners in the copy'])).toBeNull()
+	// So is a page to look at: the dialog, whose notes would say it, closes on printing.
+	const look = lookNote(3, 'something couldn’t be told')
+	expect(printNotice([missing, look])).toBe(`${look}\nNot on the printed pages:\n${missing}`)
 })
 
 test('the check report: only the parts that passed are listed as done; the rest with why', () => {

@@ -5,7 +5,7 @@ import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import type { PageText } from '../render/page-text'
 import type { OpenedPdf } from './opened-pdf.svelte'
-import { TextHover } from './text-hover'
+import { forgetTextBoxes, TextHover } from './text-hover'
 
 const view = doc.defaultView as unknown as typeof globalThis
 
@@ -36,7 +36,7 @@ function setup() {
 	}).listen(owner)
 	const move = (x: number, y: number) => canvas.dispatchEvent(new view.PointerEvent('pointermove', { bubbles: true, clientX: x, clientY: y }))
 	const press = (target: Element) => target.dispatchEvent(new view.PointerEvent('pointerdown', { bubbles: true }))
-	return { el, span, canvas, session, selected, move, press, setElements: (list: DrawingElement[]) => (elements = list) }
+	return { el, span, canvas, session, selected, move, press, opened, setElements: (list: DrawingElement[]) => (elements = list) }
 }
 
 test('the pointer over text, away from shapes, lets presses through to it; elsewhere it does not', async () => {
@@ -57,6 +57,23 @@ test('the pointer over text, away from shapes, lets presses through to it; elsew
 	session.activeTool = 'pen'
 	move(110, 87)
 	expect(el.hasClass('is-over-text')).toBe(false)
+	el.remove()
+})
+
+test('words recognised on a page the pointer was over before are found once its old boxes are forgotten', async () => {
+	const { el, move, opened } = setup()
+	const read = opened as unknown as { texts: { text(): Promise<PageText> } }
+	read.texts.text = async () => ({ text: '', runs: [] })
+	move(110, 87)
+	await Promise.resolve()
+	move(110, 87)
+	expect(el.hasClass('is-over-text')).toBe(false)
+	read.texts.text = async () => energy
+	forgetTextBoxes(opened, 1)
+	move(110, 87)
+	await Promise.resolve()
+	move(110, 87)
+	expect(el.hasClass('is-over-text')).toBe(true)
 	el.remove()
 })
 

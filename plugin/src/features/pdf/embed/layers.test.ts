@@ -31,6 +31,31 @@ describe('the embed layer of each annotation', () => {
 })
 
 describe("a page's marks as shown", () => {
+	test('a part moved elsewhere is on the cleared areas’ layer: on its page as an element, its original covered on the page it’s from', () => {
+		const part = { id: 'p1', type: 'piece', page: 4, map: 0, x: 72, y: 300, w: 100, h: 20, from: { page: 3, map: 0, rect: [72, 640, 172, 660] }, paper: '#f4ecd8' } as unknown as Annotation
+		const cleared: Annotation = { id: 'c2', type: 'cover', page: 3, map: 0, rect: [0, 600, 100, 650], paper: '#ffffff' }
+		expect(layerOf(part)).toBe('covers')
+		const from = pageMarks([part], 3, letter, all)
+		expect(from.covers).toEqual([{ id: 'p1', box: { x: 72, y: 132, w: 100, h: 20 }, paper: '#f4ecd8' }])
+		expect({ elements: from.elements, pieces: from.pieces, shown: hasMarks(from) }).toEqual({ elements: [], pieces: undefined, shown: true })
+
+		const on = pageMarks([part, cleared], 4, letter, all)
+		expect(on.covers).toEqual([])
+		expect(on.elements).toMatchObject([{ id: 'p1', x: 72, y: 472, w: 100, h: 20 }])
+		// (What's cleared where it came from is cleared in it.)
+		expect(on.pieces?.get('p1')).toEqual({ page: 3, rect: [72, 640, 172, 660], paper: '#f4ecd8', blanks: [{ rect: [72, 640, 100, 650], color: '#ffffff' }], redacted: [] })
+
+		expect(pageMarks([{ ...part, original: true } as Annotation], 3, letter, all).covers).toEqual([])
+		const without = new Set([...all].filter((layer) => layer !== 'covers'))
+		for (const page of [3, 4]) expect(hasMarks(pageMarks([part], page, letter, without))).toBe(false)
+	})
+
+	test('a moved part made in today’s numbering from a page numbered before (pasted after pages were organised) follows its page', () => {
+		const part = { id: 'p1', type: 'piece', page: 1, map: 1, x: 0, y: 0, w: 10, h: 10, from: { page: 1, map: 0, rect: [0, 0, 10, 10] }, paper: '#ffffff' } as unknown as Annotation
+		const header = { version: 1, pageMap: 1, remaps: [{ id: 'r', from: 0, to: 1, pages: [2, 1], sha256: 'x' }] } as never
+		expect(placedAnnotations({ header, annotations: [part] })).toEqual([{ ...part, from: { page: 2, map: 1, rect: [0, 0, 10, 10] } } as unknown as Annotation])
+	})
+
 	test('highlights land where the page shows their text, each line its own box', () => {
 		const marks = pageMarks([highlight, underline], 3, letter, all)
 		expect(marks.highlights).toEqual([

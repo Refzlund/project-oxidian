@@ -26,14 +26,34 @@ describe('PDF parts in drawings', () => {
 
 	test('the element kinds are the ones drawings had, the two PDF parts and comment pins; an unknown kind is refused', () => {
 		// (Written out: a kind dropped from the list would turn every element of it into a broken line.)
-		expect([...elementTypes]).toEqual(['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'embed', 'pdf', 'quote', 'line', 'arrow', 'stroke', 'comment']);
+		expect([...elementTypes]).toEqual(['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'embed', 'pdf', 'quote', 'piece', 'line', 'arrow', 'stroke', 'comment']);
 		for (const type of elementTypes) {
 			// (A pin has no size and belongs to a thread.)
 			const size = type === 'comment' ? { w: 0, h: 0, thread: 'k3a9x2m1' } : { w: 1, h: 1 };
-			const el = { id: 'e', type, x: 0, y: 0, ...size, points: [[0, 0]], plot: '', chart: {}, src: '', link: '', text: '' };
+			const el = { id: 'e', type, x: 0, y: 0, ...size, points: [[0, 0]], plot: '', chart: {}, src: '', link: '', text: '', from: { page: 1, map: 0, rect: [0, 0, 10, 10] }, paper: '#ffffff' };
 			expect(isElement(el)).toBe(true);
 		}
 		expect(isElement({ ...region, type: 'pdf-page' })).toBe(false);
+	});
+
+	test('a moved part of a page names a place with some size and a paper colour, or it is kept as a broken line', () => {
+		const piece = { id: 'm', type: 'piece', x: 0, y: 0, w: 100, h: 20, from: { page: 2, map: 0, rect: [50, 700, 150, 720] }, paper: '#ffffff' };
+		expect(isElement(piece)).toBe(true);
+		expect(isElement({ ...piece, original: true, gaps: [[50, 700, 60, 720]] })).toBe(true);
+		const { from: _from, ...nowhere } = piece;
+		const { paper: _paper, ...noPaper } = piece;
+		const bad = [
+			nowhere,
+			noPaper,
+			{ ...piece, paper: 'white' },
+			{ ...piece, w: 0 },
+			{ ...piece, from: { ...piece.from, page: 0 } },
+			{ ...piece, from: { ...piece.from, map: undefined } },
+			{ ...piece, from: { ...piece.from, rect: [50, 700, 50, 720] } },
+			{ ...piece, from: { ...piece.from, rect: [50, 700, 150, Number.NaN] } },
+			{ ...piece, gaps: [[1, 2, 3]] }
+		];
+		for (const el of bad) expect(isElement(el)).toBe(false);
 	});
 
 	test('they load and save as every element does, one line each', () => {

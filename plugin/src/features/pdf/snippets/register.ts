@@ -1,11 +1,17 @@
-import { debounce, Notice, type App } from 'obsidian'
+import { debounce, Menu, Notice, type App } from 'obsidian'
+import type { ComponentProps } from 'svelte'
 import type OxidianPlugin from '../../../main'
 import { companionPathFor } from '../core/companion'
-import { askTextSnippet, newDrawnSnippet, newImageSnippet, newTextSnippet, pickPhoto } from './create'
-import { defaultSignature, type SnippetKind } from './model'
+import { checkedMenuItem } from '../../../shared/checked-menu-item'
+import { askWith } from '../../sheets/component-modal'
+import { drawingViewType } from '../../drawings/view'
+import { pickSystemFiles } from '../tools/pick'
+import { askTextSnippet, newDrawnSnippet, newTextSnippet, saveSnippet } from './create'
+import { defaultSignature, signatureChoices, type Snippet } from './model'
 import { mountSnippetPalette, type PaletteView } from './palette'
 import { sign, type SignResult, type SignView } from './sign'
 import { accountKey, SnippetsSharing } from './sharing'
+import SignatureDialog from './SignatureDialog.svelte'
 import { SnippetStore } from './store.svelte'
 import type { SnippetTextContext } from './text'
 
@@ -25,16 +31,22 @@ export interface SnippetsApi {
 	readonly store: SnippetStore
 	/** Shows the palette in a view's slot above its tools; returns a function that removes it. */
 	mountPalette(target: HTMLElement, view: PaletteView): () => void
-	/** *Sign* in a view (`sign.ts`), with the default signature. */
-	sign(view: SignView, text: SnippetTextContext): Promise<SignResult>
-	/** *New snippet*: draw one, type one, or take a photo. Reports its own failures. */
-	newSnippet(kind: SnippetKind): Promise<void>
+	/**
+	 * *Sign* in a view (`sign.ts`), with the default signature or `using`. With none to place it asks for one, saves it
+	 * and goes on.
+	 */
+	sign(view: SignView, text: SnippetTextContext, using?: Snippet): Promise<SignResult>
+	/** *New snippet*. Reports its own failures. */
+	newSnippet(kind: NewSnippet): Promise<void>
 	/**
 	 * Adds the *Sign* command, for the PDF view that's active.
-	 * @param active - the active view's side of signing, or null when no PDF view is active
+	 * @param active - signs in the active view, or null when no PDF view is active
 	 */
-	addSignCommand(active: () => { view: SignView; text: SnippetTextContext } | null): void
+	addSignCommand(active: () => (() => void) | null): void
 }
+
+/** What *New snippet* makes: a signature (in its dialog), an empty drawing, a text, or a picture from this device or the vault. */
+export type NewSnippet = 'signature' | 'drawn' | 'text' | 'image' | 'vault-image'
 
 /** Registers snippets: the store (read once the vault is ready, again when the folder setting changes) and the commands. */
 export function registerSnippets(plugin: OxidianPlugin): SnippetsApi {
@@ -52,29 +64,118 @@ export function registerSnippets(plugin: OxidianPlugin): SnippetsApi {
 		})
 	)
 
-	const newSnippet = (kind: SnippetKind) => makeSnippet(app, kind, folder(), defaultSignature(store.snippets) ? 'Snippet' : 'Signature')
-	const commands: [SnippetKind, string, string][] = [
+	const pdf = () => plugin.settings.data.pdf
+	/** Changes PDF settings and saves them. */
+	const change = (changes: Partial<ReturnType<typeof pdf>>) => {
+		Object.assign(pdf(), changes)
+		plugin.settings.changed()
+	}
+	const preferred = () => pdf().signatureSnippet || null
+	const signature = () => defaultSignature(store.snippets, preferred())
+	/** Makes a snippet the one *Sign* places. */
+	const setSignature = (snippet: Snippet) => change({ signatureSnippet: snippet.path })
+	// (Renamed or moved, the default stays the default.)
+	plugin.registerEvent(
+		app.vault.on('rename', (file, old) => {
+			if (old === pdf().signatureSnippet) change({ signatureSnippet: file.path })
+		})
+	)
+
+	const newSnippet = (kind: NewSnippet) => reported('the snippet could not be made', () => makeSnippet(app, kind, folder(), signature() ? 'Snippet' : 'Signature'))
+	const commands: [NewSnippet, string, string][] = [
+		['signature', 'new-signature', 'New signature: draw it, type it or use a picture'],
 		['drawn', 'new-snippet-drawn', 'New snippet: draw it'],
 		['text', 'new-snippet-text', 'New snippet: text (a stamp, a date)'],
-		['image', 'new-snippet-photo', 'New snippet: from a photo']
+		['image', 'new-snippet-photo', 'New snippet: from a picture']
 	]
 	for (const [kind, id, name] of commands) plugin.addCommand({ id, name, callback: () => void newSnippet(kind) })
 	keepSnippetsPrivate(plugin)
 
+	/** The first signature, asked for by *Sign* itself: made, or picked among the snippets there are; the default from then on. */
+	const firstSignature = async (): Promise<Snippet | null> => {
+		const made = await askSignature(app, {
+			name: 'Signature',
+			intro: 'You have no signature yet. Make one here, then show where it goes. It’s kept in your snippets, for next time.',
+			doneLabel: 'Save and place',
+			existing: signatureChoices(store.snippets)
+		})
+		if (!made) return null
+		const snippet = 'existing' in made ? made.existing : await saveSnippet(app, folder(), made)
+		if (!defaultSignature([snippet])) setSignature(snippet)
+		return snippet
+	}
+
+	/** *Sign*'s menu: which signature, the date, and making another. */
+	const signMenu = (at: MouseEvent, signWith: (snippet: Snippet) => void) => {
+		const menu = new Menu()
+		const current = signature()
+		for (const snippet of signatureChoices(store.snippets, preferred())) {
+			menu.addItem((item) =>
+				checkedMenuItem(item.setTitle(snippet.name).setSection('signatures'), snippet === current).onClick(() => {
+					setSignature(snippet)
+					signWith(snippet)
+				})
+			)
+		}
+		menu.addItem((item) => item.setTitle('New signature…').setIcon('lucide-plus').setSection('new').onClick(() => void newSnippet('signature')))
+		menu.addItem((item) => checkedMenuItem(item.setTitle('Add the date').setSection('date'), pdf().signatureDate).onClick(() => change({ signatureDate: !pdf().signatureDate })))
+		menu.showAtMouseEvent(at)
+	}
+
+	/** A snippet's own menu in the palette. */
+	const snippetMenu = (at: MouseEvent, snippet: Snippet) => {
+		const menu = new Menu()
+		const file = app.vault.getFileByPath(snippet.path)
+		menu.addItem((item) => checkedMenuItem(item.setTitle('Sign with this one').setIcon('lucide-signature'), snippet === signature()).onClick(() => setSignature(snippet)))
+		menu.addItem((item) =>
+			item
+				.setTitle('Edit')
+				.setIcon('lucide-pencil')
+				.onClick(() => void app.workspace.getLeaf('tab').setViewState({ type: drawingViewType, state: { file: snippet.path }, active: true }))
+		)
+		menu.addItem((item) =>
+			item
+				.setTitle('Replace…')
+				.setIcon('lucide-replace')
+				.onClick(() =>
+					void reported('the snippet could not be replaced', async () => {
+						const made = await askSignature(app, { name: null, title: `Replace ${snippet.name}`, intro: 'Pages where it’s placed already keep the one they have.', doneLabel: 'Replace' })
+						if (made && !('existing' in made)) await saveSnippet(app, folder(), made, snippet)
+					})
+				)
+		)
+		if (file) {
+			menu.addItem((item) =>
+				item
+					.setTitle('Delete')
+					.setIcon('lucide-trash-2')
+					.setWarning(true)
+					.onClick(() =>
+						void reported('the snippet could not be deleted', async () => {
+							// (Only its note: a picture beside it is what pages signed with it show.)
+							await app.fileManager.trashFile(file)
+							new Notice(`${snippet.name} was moved to the trash. Pages where it’s placed keep it.`)
+						})
+					)
+			)
+		}
+		menu.showAtMouseEvent(at)
+	}
+
 	return {
 		store,
-		mountPalette: (target, view) => mountSnippetPalette(target, { app, store, view, onNew: (kind) => void newSnippet(kind) }),
-		sign: (view, text) => sign(view, { snippets: store.snippets, preferred: plugin.settings.data.pdf.signatureSnippet || null, text }),
+		mountPalette: (target, view) => mountSnippetPalette(target, { app, store, view, onNew: (kind) => void newSnippet(kind), signMenu, snippetMenu }),
+		sign: (view, text, using) =>
+			sign(view, { snippets: store.snippets, preferred: preferred(), using, make: firstSignature, text, dateFormat: pdf().signatureDate ? pdf().signatureDateFormat : null }),
 		newSnippet,
 		addSignCommand: (active) =>
 			plugin.addCommand({
 				id: 'sign-pdf',
-				name: 'Sign the PDF (signature and date)',
+				name: 'Sign the PDF',
 				checkCallback: (checking) => {
 					const signing = active()
-					if (!signing) return false
-					if (!checking) void sign(signing.view, { snippets: store.snippets, preferred: plugin.settings.data.pdf.signatureSnippet || null, text: signing.text })
-					return true
+					if (signing && !checking) signing()
+					return !!signing
 				}
 			})
 	}
@@ -136,25 +237,48 @@ function keepSnippetsPrivate(plugin: OxidianPlugin): void {
 	)
 }
 
+/** What the signature dialog is opened with (`SignatureDialog.svelte`), its title besides. */
+type SignatureAsk = Omit<ComponentProps<typeof SignatureDialog>, 'app' | 'finish'> & { title?: string }
+
+/** Opens the signature dialog; null when it's dismissed. */
+function askSignature(app: App, { title = 'Signature', ...props }: SignatureAsk) {
+	return askWith(app, title, SignatureDialog, { app, ...props }, 'oxidian-pdf-tool-modal')
+}
+
 /**
- * Makes a snippet the person asked for: opens a new drawing to draw it in, asks for its text, or asks for a
- * photo. Failures are told to the person and logged here, the commands' and the palette's boundary.
- * @param name - the new note's name (the person renames it as they like)
+ * Makes a snippet the person asked for: in the signature dialog, in a new drawing opened to draw it in, from its text,
+ * or from a picture.
+ * @param name - the name offered (the person changes it as they like)
  */
-async function makeSnippet(app: App, kind: SnippetKind, folder: string, name: string): Promise<void> {
+async function makeSnippet(app: App, kind: NewSnippet, folder: string, name: string): Promise<void> {
+	if (kind === 'drawn') {
+		await newDrawnSnippet(app, folder, name)
+	} else if (kind === 'text') {
+		const asked = await askTextSnippet(app)
+		if (asked) await newTextSnippet(app, folder, asked.name, asked.text)
+	} else {
+		const [picture] = kind === 'image' ? await pickSystemFiles('image/*', false) : []
+		if (kind === 'image' && !picture) return
+		const made = await askSignature(app, {
+			title: kind === 'signature' ? 'New signature' : 'New snippet',
+			name: kind === 'signature' ? 'Signature' : name,
+			start: kind === 'signature' ? 'draw' : kind === 'image' ? 'device' : 'vault',
+			picture,
+			doneLabel: 'Save'
+		})
+		if (!made || 'existing' in made) return
+		const saved = await saveSnippet(app, folder, made)
+		new Notice(`${saved.name} is saved with your snippets.`)
+	}
+}
+
+/** Runs something the person asked for; a failure is told to them and logged here, the commands' and the palette's boundary. */
+async function reported(failed: string, run: () => Promise<void>): Promise<void> {
 	try {
-		if (kind === 'drawn') {
-			await newDrawnSnippet(app, folder, name)
-		} else if (kind === 'text') {
-			const asked = await askTextSnippet(app)
-			if (asked) await newTextSnippet(app, folder, asked.name, asked.text)
-		} else {
-			const photo = await pickPhoto()
-			if (photo && !(await newImageSnippet(app, folder, name, photo))) new Notice('No ink was found in that picture: try a photo of dark ink on light paper.')
-		}
+		await run()
 	} catch (error) {
-		console.error('[Oxidian] PDF snippets: the snippet could not be made', error)
-		new Notice(`The snippet could not be made: ${error instanceof Error ? error.message : String(error)}`)
+		console.error(`[Oxidian] PDF snippets: ${failed}`, error)
+		new Notice(`Sorry, ${failed}: ${error instanceof Error ? error.message : String(error)}`)
 	}
 }
 

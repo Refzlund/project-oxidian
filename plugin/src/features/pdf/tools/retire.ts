@@ -10,7 +10,7 @@
 	set aside unread stay only in the old note, so such an original is refused rather than trashed.
 */
 
-import { holdsOwnText, readCompanionNote, unreadRemapsKey } from '../core/companion'
+import { hasOtherVersions, holdsOwnText, readCompanionNote, unreadRemapsKey } from '../core/companion'
 import { applyRemaps } from '../core/remap'
 import type { CompanionHeader, PageNumber } from '../core/types'
 import type { PageMap } from './map'
@@ -50,6 +50,17 @@ export function noteKeepsMore(text: string, mainHeader?: CompanionHeader): boole
 }
 
 /**
+ * The pages (as they are now) of annotations a companion note holds more than one version of, of which the new files'
+ * notes get the one shown.
+ * @param mainHeader - as for `noteKeepsMore`
+ */
+function pagesOfTwoVersions(text: string, mainHeader?: CompanionHeader): PageNumber[] {
+	const { companion } = readCompanionNote(text)
+	const header = mainHeader ?? companion.header
+	return companion.annotations.filter(hasOtherVersions).map((annotation) => applyRemaps(annotation, header.remaps, header.pageMap).annotation.page)
+}
+
+/**
  * Why an original can't go to the trash, one sentence per reason; empty when it may.
  *
  * @param map - each of its pages' number in the new files (null: in none of them)
@@ -63,6 +74,11 @@ export function retireBlockers(name: string, map: PageMap, noteText: string | nu
 	const mainHeader = noteText === null ? undefined : readCompanionNote(noteText).companion.header
 	if ((noteText !== null && noteKeepsMore(noteText)) || partTexts.some((text) => noteKeepsMore(text, mainHeader))) {
 		out.push(`${name} can’t go to the trash: its annotations note holds comments, text or annotations the new notes wouldn’t get.`)
+	}
+	const inTwo = [...(noteText === null ? [] : pagesOfTwoVersions(noteText)), ...partTexts.flatMap((text) => pagesOfTwoVersions(text, mainHeader))]
+	const twice = [...new Set(inTwo)].sort((a, b) => a - b)
+	if (twice.length) {
+		out.push(`${name} can’t go to the trash: its annotations note holds two versions of an annotation on ${twice.length === 1 ? 'page' : 'pages'} ${pageListText(twice)}, and the new notes would only get the one shown. Changing that annotation drops the other.`)
 	}
 	return out
 }

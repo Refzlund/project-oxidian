@@ -49,6 +49,9 @@
 		<TextInput label="Label" value={model.label} placeholder="Redacted" onchange={(label) => (model.label = label)} />
 	</SettingItem>
 	<p class="oxidian-pdf-redact-preview" aria-live="polite">{model.problem ?? (search.query.trim() ? model.preview : '')}</p>
+	{#if model.unsure}
+		<p class="oxidian-pdf-redact-unsure" role="note">{model.unsure}</p>
+	{/if}
 	<div class="modal-button-container">
 		<button onclick={cancel}>Cancel</button>
 		<button class="mod-cta mod-warning" onclick={() => model.mark()} disabled={!!model.blocked}>
@@ -62,6 +65,11 @@
 	.oxidian-pdf-redact-preview {
 		min-height: 1.5em;
 		color: var(--text-muted);
+		user-select: text;
+	}
+
+	.oxidian-pdf-redact-unsure {
+		color: var(--text-warning);
 		user-select: text;
 	}
 </style>

@@ -18,6 +18,7 @@
 	→ NOTE: pure; the vault side is `vault-io.ts`.
 */
 
+import { isPiece } from '@oxidian/drawing/model'
 import { applyRemaps, forwardPage, recordRemap } from '../core/remap'
 import { mapSelection, type LinkRemap } from '../core/rewrite'
 import { isCommentMark, type Annotation, type Companion, type CompanionHeader, type HighlightAnnotation, type PageNumber, type QuoteAnnotation, type UserRect } from '../core/types'
@@ -84,7 +85,8 @@ const freshHeader = (pdf: PdfFacts): CompanionHeader => ({ version: 1, pageMap: 
  * The companion of a file made from pages of other PDFs (a merge, or one part of a split): each
  * source's annotations on the pages that came along, renumbered to the new file and counted in its
  * numbering 0. An id that two sources share gets a suffix (`h1-2`), and a reference to it from the same
- * source (a comment's `on`) follows.
+ * source (a comment's `on`) follows. A moved part of a page comes along only with the page it came from: the new
+ * file couldn't draw it without, and its original is whole there.
  *
  * @param sources - in the new file's order; a source with no companion is simply left out
  * @returns the companion, or null when no annotation came along (no note is written for nothing)
@@ -102,6 +104,9 @@ export function companionForPages(sources: readonly CarriedPages[], pdf: PdfFact
 			if (current.status !== 'placed') continue
 			const page = map[current.annotation.page - 1]
 			if (page === null || page === undefined) continue
+			const from = isPiece(current.annotation) ? current.annotation.from : null
+			const source = from && map[from.page - 1]
+			if (from && !source) continue
 			let id = current.annotation.id
 			if (taken.has(id)) {
 				let n = 2
@@ -110,7 +115,7 @@ export function companionForPages(sources: readonly CarriedPages[], pdf: PdfFact
 				renamed.set(current.annotation.id, id)
 			}
 			taken.add(id)
-			carried.push({ ...current.annotation, id, page, map: 0 } as Annotation)
+			carried.push({ ...current.annotation, id, page, map: 0, ...(from ? { from: { ...from, page: source, map: 0 } } : {}) } as Annotation)
 		}
 		for (const annotation of carried) {
 			const on = annotation.on as { id?: unknown } | undefined

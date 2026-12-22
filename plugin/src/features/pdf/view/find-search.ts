@@ -46,11 +46,23 @@ export interface FindHost {
 	opened(): OpenedPdf | null
 	controls: PdfControls
 	nav: CameraNav
+	/** A search went through every page, and these had no text to search (scans, letters drawn as shapes, blank ones). */
+	foundTextless?(pages: readonly number[]): void
+}
+
+/** A place the query was found. */
+interface Match {
+	page: number
+	rects: UserRect[]
+	/** In a text box of the person's own, listed after every page's. */
+	box?: true
 }
 
 export class FindSearch {
-	#matches: { page: number; rects: UserRect[] }[] = []
+	#matches: Match[] = []
 	#searches = 0
+	/** The page the search on screen started at: its matches run from there to the end, then from page 1. */
+	#start = 1
 
 	constructor(private host: FindHost) {}
 
@@ -72,11 +84,15 @@ export class FindSearch {
 		// Start at the page in view, so the first match is the nearest one ahead.
 		const start = controls.page
 		const count = opened.doc.numPages
+		this.#start = start
+		const textless: number[] = []
 		for (let k = 0; k < count; k++) {
 			const page = ((start - 1 + k) % count) + 1
 			// (Each page's text and its prepared forms are kept, so typing on searches them again cheaply.)
-			const [text, prepared] = await Promise.all([opened.texts.text(page), opened.texts.prepared(page)])
+			// (Whether it has any is asked of the page itself: what was moved away from it, or onto it, is no answer.)
+			const [text, prepared, own] = await Promise.all([opened.texts.text(page), opened.texts.prepared(page), (opened.source.texts() ?? opened.texts).text(page)])
 			if (search !== this.#searches || this.host.opened() !== opened) return
+			if (!own.text?.trim()) textless.push(page)
 			// (On its glyphs where the page's are known already, as they are with its text in Obsidian's PDF.js: reading
 			// every page's drawing for find, with a PDF.js without glyph boxes, would cost too much.)
 			const placed = opened.texts.placedIfKnown(page, text)
@@ -85,11 +101,48 @@ export class FindSearch {
 			if (controls.current < 0 && this.#matches.length) this.#select(0)
 		}
 		// Then the text boxes, after every page's matches (design → Find).
-		for (const box of findInTextBoxes(textBoxesOf(opened.store.companion.annotations), query)) this.#matches.push({ page: box.page, rects: [box.rect] })
+		for (const box of findInTextBoxes(textBoxesOf(opened.store.companion.annotations), query)) this.#matches.push({ page: box.page, rects: [box.rect], box: true })
 		controls.matches = this.#matches.length
 		if (controls.current < 0 && this.#matches.length) this.#select(0)
 		controls.searching = false
 		this.#mark()
+		if (textless.length) this.host.foundTextless?.(textless)
+	}
+
+	/**
+	 * A page has other text now (its words were recognised, or a part of it was moved): its matches take the place of
+	 * those it had in the search on screen, the current one staying current. A search still under way starts again, as it may have passed the page.
+	 */
+	async textChanged(page: number): Promise<void> {
+		const { controls } = this.host
+		const search = this.#searches
+		const opened = this.host.opened()
+		const query = controls.query
+		if (!opened || !query.trim()) return
+		if (controls.searching) return this.search(query)
+		const [text, prepared] = await Promise.all([opened.texts.text(page), opened.texts.prepared(page)])
+		if (search !== this.#searches || this.host.opened() !== opened) return
+		const placed = opened.texts.placedIfKnown(page, text)
+		const found = findInPages(prepared, query).map((match): Match => ({ page, rects: matchRects(placed, match.start, match.end) }))
+		const current = this.#matches[controls.current]
+		// (Where the search would have come to the page: pages are recognised in any order.)
+		const turn = (of: number) => (of - this.#start + opened.doc.numPages) % opened.doc.numPages
+		const others = this.#matches.filter((match) => match.box || match.page !== page)
+		const at = others.findIndex((match) => match.box || turn(match.page) > turn(page))
+		const before = this.#matches
+		this.#matches = at < 0 ? [...others, ...found] : [...others.slice(0, at), ...found, ...others.slice(at)]
+		controls.matches = this.#matches.length
+		const kept = current ? this.#matches.indexOf(current) : -1
+		if (current && current.page === page && !current.box) {
+			// (The same one of the page's matches, or its last; the view stays, as it's the person who changed the page.)
+			const nth = before.filter((match) => !match.box && match.page === page).indexOf(current)
+			controls.current = Math.min((at < 0 ? others.length : at) + Math.min(nth, Math.max(0, found.length - 1)), this.#matches.length - 1)
+			this.#mark()
+		} else if (kept < 0 && found.length) this.#select(this.#matches.indexOf(found[0]))
+		else {
+			controls.current = kept
+			this.#mark()
+		}
 	}
 
 	/** The next (1) or previous (-1) match. */

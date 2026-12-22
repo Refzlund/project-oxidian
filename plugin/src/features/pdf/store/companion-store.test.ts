@@ -3,7 +3,7 @@ import { frontmatterBlock } from '@oxidian/metadata'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { emptyCompanion, findFencedBlocks, holdsOwnText, readCompanionNote, writeCompanionNote } from '../core/companion'
 import { recordRemap } from '../core/remap'
-import type { Annotation, Companion } from '../core/types'
+import type { Annotation, Companion, HighlightAnnotation } from '../core/types'
 import { PageTexts, pageText } from '../render/page-text'
 import { updateCompanion } from '../tools/vault-io'
 import { readCompanionFiles } from './companion-files'
@@ -197,6 +197,24 @@ describe('the companion store', () => {
 			['h2', 1, undefined],
 			['h1', 2, undefined]
 		])
+		await store.close(from)
+	})
+
+	test('one mark searched for again is found where the pages show its words, without numbers on a part moved there', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const words = 'Gravity bends light around stars.'
+		const lost = { id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[0, 0, 1, 1]], quote: { exact: 'Gravity bends light', prefix: '', suffix: ' around stars.' }, unverified: true } as Annotation
+		vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, { header: { version: 1, pageMap: 0, remaps: [], sha256: 'abc' }, annotations: [lost], unplaced: [], broken: [] } as Companion, 'Paper.pdf'))
+		// The words are printed on page 1, and a part with them was put on page 2.
+		const own = { str: words, dir: 'ltr', transform: [12, 0, 0, 12, 72, 700], width: 100, height: 12, fontName: 'f', hasEOL: false }
+		const moved = { ...own, transform: [12, 0, 0, 12, 72, 100], movedFrom: { page: 1, run: own, edges: null, from: 0 } }
+		const from: CompanionSource = { ...source('abc', [words, '']), shownTexts: () => new PageTexts(2, async (page) => pageText({ items: page === 2 ? [moved] : [], styles: {} })) }
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(await store.placeOneAgain('h1')).toBe('placed')
+		const [placed] = store.companion.annotations as HighlightAnnotation[]
+		expect([placed.page, placed.selection, Math.round(placed.quads[0][0])]).toEqual([2, undefined, 72])
 		await store.close(from)
 	})
 

@@ -1,4 +1,4 @@
-import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation, type TextMarkStyle, type UserPoint } from '../core/types'
+import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation, type TextMarkStyle, type UserPoint, type UserRect } from '../core/types'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 /*
@@ -14,6 +14,8 @@ import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 	  left alone, and the new one is made beside it: a stretch may hold a highlight, an underline, a
 	  strikethrough and a squiggle at once (Arthur, 2026-12-16: "a yellow highlight, a red underline, etc.").
 	  A comment's colourless highlight counts as a plain highlight, so highlighting commented words colours it.
+	→ KEY: words recognised on a page without text have no `selection=` numbers (`text-selection.ts`), nor have their
+	  marks: which marks lie on them is told by their lines instead.
 	→ NOTE: `style` is written only when it isn't a plain highlight, as the design's companion note shows.
 */
 
@@ -22,6 +24,17 @@ const look = (colour: string, style: TextMarkStyle) => ({ color: colour, ...(sty
 
 /** Whether two `selection=` number lists are the same. */
 const sameNumbers = (a: readonly number[] | undefined, b: readonly number[]) => !!a && a.length === b.length && a.every((n, i) => n === b[i])
+
+/** How far apart two lines' edges may be and still be the same (points): what rounding a stored mark leaves. */
+const lineSlack = 0.5
+
+/** Whether every line of `inner` lies within a line of `outer`. */
+const linesHold = (outer: readonly UserRect[], inner: readonly UserRect[]) =>
+	inner.length > 0 && inner.every((line) => outer.some((o) => line[0] >= o[0] - lineSlack && line[1] >= o[1] - lineSlack && line[2] <= o[2] + lineSlack && line[3] <= o[3] + lineSlack))
+
+/** Whether a mark is on exactly a part's words: the same numbers, or, for a part without them, the same lines. */
+const isOn = (mark: HighlightAnnotation, part: PdfSelectionPart) =>
+	part.selection ? sameNumbers(mark.selection, part.selection) : linesHold(mark.quads, part.quads) && linesHold(part.quads, mark.quads)
 
 /**
  * The companion with a selection marked: a mark per page part, or the existing mark in that style on exactly
@@ -33,7 +46,7 @@ export function markSelection(companion: Companion, selection: PdfTextSelection,
 	const ids: string[] = []
 	let annotations: Annotation[] = companion.annotations
 	for (const part of selection.parts) {
-		const existing = annotations.find((a): a is HighlightAnnotation => a.type === 'highlight' && !a.unplaced && a.page === part.page && ((a as HighlightAnnotation).style ?? 'highlight') === style && !!part.selection && sameNumbers((a as HighlightAnnotation).selection, part.selection))
+		const existing = annotations.find((a): a is HighlightAnnotation => a.type === 'highlight' && !a.unplaced && a.page === part.page && ((a as HighlightAnnotation).style ?? 'highlight') === style && isOn(a as HighlightAnnotation, part))
 		if (existing) {
 			ids.push(existing.id)
 			annotations = annotations.map((a) => {
@@ -82,12 +95,12 @@ export const styleOf = (mark: HighlightAnnotation): TextMarkStyle => mark.style 
 
 /**
  * Whether a shown text mark lies on a part's words, on its page: its `selection=` range holds the part's. A part
- * without numbers (a mark stored without them, clicked) has only the marks on its very lines.
+ * without numbers (recognised words, or a mark stored without them, clicked) has the marks whose lines hold its own.
  */
 function onPart(mark: Annotation, part: PdfSelectionPart): mark is HighlightAnnotation {
 	if (!isShownHighlight(mark) || mark.unplaced || mark.page !== part.page) return false
 	if (part.selection) return !!mark.selection && holds(mark.selection, part.selection)
-	return JSON.stringify(mark.quads) === JSON.stringify(part.quads)
+	return linesHold((mark as HighlightAnnotation).quads, part.quads)
 }
 
 /**
@@ -119,7 +132,7 @@ export function marksOn(annotations: readonly Annotation[], selection: PdfTextSe
 export function exactMarks(annotations: readonly Annotation[], selection: PdfTextSelection): HighlightAnnotation[] | null {
 	const marks: HighlightAnnotation[] = []
 	for (const part of selection.parts) {
-		const exact = (a: Annotation) => onPart(a, part) && (part.selection ? sameNumbers((a as HighlightAnnotation).selection, part.selection) : true)
+		const exact = (a: Annotation) => onPart(a, part) && isOn(a, part)
 		const mark = [...annotations].reverse().find((a): a is HighlightAnnotation => exact(a))
 		if (!mark) return null
 		marks.push(mark)

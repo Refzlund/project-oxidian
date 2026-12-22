@@ -12,6 +12,7 @@ import { elementAt } from '../../drawings/geometry'
 import type { DrawingElement } from '../../drawings/model'
 import type { PaperArea } from '../../drawings/paper-split'
 import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
+import { imageUrl } from '../../drawings/media'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
 import { createTextEditor } from '../../drawings/markdown-editor'
@@ -44,12 +45,14 @@ import { canvasBox } from './handle-layer'
 import { pdfEditorOptions, pdfHiddenFeatures } from './editor-options'
 import { ClearedMarkers } from './cleared-markers'
 import { Highlighter } from './highlighter'
+import { RecognitionView } from './recognition-view'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, registerViewKeys } from './keys'
 import { KeyCapture } from './keys-capture'
 import { drawnStroke, LineBoxes } from './line-snap'
 import { HiddenMarks } from './hidden-marks.svelte'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
+import { followPieces, pdfPieces, withoutOpenPieces } from './pieces'
 import { pagesBox, scrollRange } from './page-scroll'
 import { PdfLive, pdfSharedSpace } from './pdf-live'
 import { PagePointer } from './page-pointer'
@@ -57,7 +60,7 @@ import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { controlsPlace } from './controls-place'
 import { SidebarBridge } from './sidebar-bridge'
-import { pointsAtText, TextHover, type TextHoverHost } from './text-hover'
+import { forgetTextBoxes, pointsAtText, TextHover, type TextHoverHost } from './text-hover'
 import { PenWatch } from './pen-watch'
 import { TouchInput } from './touch-input'
 import { TouchText } from './touch-text'
@@ -176,6 +179,8 @@ export class PdfEditor extends Component {
 	#sidebar: SidebarBridge | null
 	#pointer: PagePointer
 	#keys: KeyCapture
+	/** Offers to recognise the text of pages that have none, and gives those pages their words (`recognition.svelte.ts`). */
+	#recognition: RecognitionView
 	/** What the editor is given (its tools are set when it mounts). */
 	#host: DrawingHost
 	#highlighter: Highlighter
@@ -273,6 +278,13 @@ export class PdfEditor extends Component {
 			plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(this.plugin.settings.data)),
 			// (A double-click that misses a word meant to be selected mustn't leave a text box: the Text tool places one.)
 			textOnDoubleClick: false,
+			// (Points, as a form's own text is: 8 to 12. A drawing's 20 stands out of the line it's written on.)
+			newTextSize: 12,
+			// (Not an embed's: the active view is the note around it.)
+			activeView: () => {
+				const view = embed ? null : this.app.workspace.activeLeaf?.view.containerEl
+				return view?.contains(this.contentEl) ? view : null
+			},
 			// The embed tools (B and W): links are read from the companion note, as text boxes' are.
 			renderEmbed: (el, link) => renderVaultEmbed(this.app, el, link, this.#notePath()),
 			pickEmbed: () => pickEmbedTarget(this.app, this.#notePath()),
@@ -286,6 +298,8 @@ export class PdfEditor extends Component {
 			// The colour menus' tabs and My Palette, as a drawing's.
 			colors: pluginColorHost(this.plugin),
 			openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
+			// (Placed pictures: a photographed signature. Without it each is a "Missing image" box.)
+			imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? ''),
 			loadView: () => this.#nav.savedView(),
 			saveView: (saved) => this.#nav.remember(saved),
 			background,
@@ -320,7 +334,10 @@ export class PdfEditor extends Component {
 			hides: (el) => this.#hidden.hides(el),
 			// Cleared areas, selected beside the elements (`highlighter.ts`).
 			marks: {
-				marqueed: (box, add) => this.#highlighter.marqueed(box, add),
+				marqueed: (box, add) => {
+					this.#highlighter.marqueed(box, add)
+					this.#recognition.marqueed(box)
+				},
 				selected: () => this.#highlighter.areas.ids.length > 0,
 				deleteSelected: () => this.#highlighter.deleteAreas()
 			}
@@ -361,7 +378,7 @@ export class PdfEditor extends Component {
 				this.#touch.fling.stop()
 			}
 		})
-		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav })
+		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav, foundTextless: (pages) => this.#recognition.foundTextless(pages) })
 		this.#bridge = new EditorBridge({
 			session: this.#session,
 			pagesChanged: () => this.#controls.paper++,
@@ -460,12 +477,31 @@ export class PdfEditor extends Component {
 			hides: (mark) => this.#hidden.hides(mark),
 			refused: () => this.#refused()
 		})
+		this.#recognition = new RecognitionView({
+			app: this.app,
+			el: this.#editor,
+			session: this.#session,
+			opened,
+			pageInView: () => this.#controls.page,
+			worldAt: (x, y) => this.#nav.worldAt(x, y),
+			pageAt: (world) => this.#pageAt(world),
+			worldBox: (page, rect) => this.#worldBox(page, rect),
+			elements: () => this.#shownElements(),
+			fingersOnlyMove: () => this.#pens.fingersOnlyMove,
+			textRead: (page) => {
+				const now = opened()
+				if (!now) return
+				now.source.texts()?.forget(page)
+				// (On each page showing them: its own, and those its parts were moved to.)
+				for (const on of now.layer.pagesShowing(page)) this.#textChanged(now, on)
+			}
+		})
 		const hover: TextHoverHost = {
 			opened,
 			session: this.#session,
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
-			elements: () => this.#shownElements()
+			elements: () => withoutOpenPieces(this.#shownElements(), this.#session.selectedIds)
 		}
 		this.#textHover = new TextHover(this.#editor, hover)
 		this.#touchText = new TouchText({
@@ -539,6 +575,7 @@ export class PdfEditor extends Component {
 		this.#host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
 		// (The comments adapter's: the editor's own Comment tool and Shift+C, and a layer over it for pins and cards.)
 		giveEditorComments(this.#host, this.#context)
+		this.#host.pieces = pdfPieces(this.#context)
 		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit', embed ? { height: embed.height } : {})
 		this.#placeControls()
 		if (this.#sidebar && this.#sidebarEl) this.#sidebar.mount(this.#sidebarEl, this.contentEl)
@@ -553,6 +590,14 @@ export class PdfEditor extends Component {
 					if (tool !== this.#zoomArea.tool.id) this.#zoomArea.cancelPick()
 				}
 			)
+		)
+		// Parts of the pages moved elsewhere: their originals covered, the pages' text with them.
+		this.register(
+			followPieces({
+				opened: () => this.#opened.current,
+				hides: (annotation) => this.#hidden.hides(annotation),
+				textChanged: (opened, page) => this.#textChanged(opened, page)
+			})
 		)
 		// A failed save of the companion note shows until a save works (the store tries again).
 		this.register(watch(() => this.#opened.current?.store.error ?? null, (error) => (this.#controls.saveError = error)))
@@ -581,6 +626,7 @@ export class PdfEditor extends Component {
 		this.#keys.listen(this)
 		this.#highlighter.listen(this, this.#keys, this.#pointer)
 		this.#textHover.listen(this)
+		this.#recognition.listen(this)
 		// Each cleared area's marker beside the pages (the view only: an embed has no gutter).
 		if (!embed) this.#clearedMarkers().listen(this)
 		// A highlighter press reads its page's text lines, so the stroke can snap to one when it ends.
@@ -726,6 +772,8 @@ export class PdfEditor extends Component {
 	/** Puts an opened document under the editor, and its companion note's annotations on it. */
 	async #show(lib: PdfJsLib, doc: PdfDocument, key: string, file: TFile): Promise<void> {
 		await this.#close()
+		// (A page with no text of its own gets the words this device recognised on it before, if any.)
+		const recognition = this.#recognition.prepare(file, () => this.#fingerprint(file), passwords.has(file.path))
 		const layer = new PageLayer(lib, doc, {
 			mode: this.#mode(),
 			theme: this.#theme(),
@@ -734,13 +782,26 @@ export class PdfEditor extends Component {
 			onPage: (page) => {
 				this.#controls.page = page
 				if (this.#sidebar) this.#sidebar.source.currentPage = page
-			}
+			},
+			recognised: recognition.recognised
 		})
-		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
+		// The pages' text twice: the PDF's own, which the note's quotes are found in when the PDF changes and *Redact every
+		// match* searches, and as it's shown, with the parts moved elsewhere where they are now (the same where none are).
+		const ownTexts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
+		const texts = new PageTexts(
+			doc.numPages,
+			async (page) => {
+				const shown = await layer.shownText(page)
+				return shown === (await layer.textContent(page)) ? ownTexts.text(page) : pageText(shown)
+			},
+			(page) => layer.shownEdges(page),
+			(page) => layer.shownEdgesIfRead(page)
+		)
 		const source: CompanionSource = {
 			fingerprint: () => this.#fingerprint(file),
 			pageCount: () => doc.numPages,
-			texts: () => texts,
+			texts: () => ownTexts,
+			shownTexts: () => texts,
 			say: (message) => new Notice(message),
 			// What this device kept while the PDF had no note goes into the first one made (design → A PDF without a companion note).
 			deviceChoices: () => ({ room: this.#memory?.roomToWrite, look: this.#memory?.mode })
@@ -809,6 +870,7 @@ export class PdfEditor extends Component {
 		this.#session.path = path
 		this.#bridge.show(opened)
 		this.#live.shown(file, opened)
+		this.#recognition.opened(opened, recognition)
 		this.#hideStatus()
 		// The fit (when this device has no view of the PDF, or keeps one) and a link's place, now when the editor
 		// has its size, else on its first `view()`.
@@ -822,6 +884,7 @@ export class PdfEditor extends Component {
 		// (While the PDF is still open, so the editor's last change reaches its note.)
 		this.#session.finishTyping?.()
 		this.#highlighter.close()
+		this.#recognition.closed()
 		this.#opened.current = null
 		opened.unfollow()
 		opened.stopGeometry()
@@ -927,6 +990,14 @@ export class PdfEditor extends Component {
 	/** The store's status changed: the editor looks read-only while it waits (for the PDF, or for its notes). */
 	#statusChanged(status: CompanionStore['status']): void {
 		this.contentEl.toggleClass('is-read-only', status === 'waiting')
+	}
+
+	/** A page's text as it's shown changed: what was read of it is read again, and find marks what it holds now. */
+	#textChanged(opened: OpenedPdf, page: number): void {
+		opened.texts.forget(page)
+		forgetTextBoxes(opened, page)
+		this.#lines.forget(opened, page)
+		this.#find.textChanged(page).catch((error: unknown) => console.error(`[Oxidian] PDFs: page ${page}’s text could not be searched again`, error))
 	}
 
 	/** Reads the text lines of the page under a highlighter press (`line-snap.ts`), once per page. */

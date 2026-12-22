@@ -1,4 +1,4 @@
-import type { DrawingElement } from '../../drawings/model'
+import { isPiece, type DrawingElement } from '../../drawings/model'
 import { isCommentMark, type Annotation, type BookmarkAnnotation, type HighlightAnnotation, type QuoteAnnotation, type UserRect } from '../core/types'
 import { hasQuote } from '../store/refind'
 import type { OutlineItem, ProblemNote, SidebarNote } from './sidebar/source'
@@ -67,7 +67,9 @@ export function companionNote(a: Annotation, topOf: (page: number, rect: UserRec
 			return null
 		default: {
 			const el = a as unknown as DrawingElement
-			const text = typeof el.text === 'string' ? el.text : ''
+			// (A part of a page moved elsewhere has no words of its own: it says what it is, and where it's from.)
+			const moved = isPiece(el) ? (el.from.page === a.page ? 'Moved part of the page' : `Moved part of page ${el.from.page}`) : ''
+			const text = typeof el.text === 'string' ? el.text : moved
 			const color = typeof el.stroke === 'string' ? el.stroke : undefined
 			return { ...base(topOf(a.page, [el.x, el.y, el.x + el.w, el.y + el.h])), kind: 'drawing', text, ...(color ? { color } : {}) }
 		}

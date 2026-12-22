@@ -77,6 +77,16 @@ export function defaultSignature(snippets: readonly Snippet[], preferred?: strin
 	return chosen ?? sortSnippets(snippets).find((s) => s.name.trim().toLowerCase() === 'signature') ?? null
 }
 
+/** Whether a snippet is named as a signature: *Signature*, *Signature 2*, *Signature (short)*. */
+const namedSignature = (snippet: Snippet) => /^\s*signature\b/i.test(snippet.name)
+
+/** What *Sign* can sign with, the default first: every snippet drawn or a picture, and texts named as signatures. */
+export function signatureChoices(snippets: readonly Snippet[], preferred?: string | null): Snippet[] {
+	const first = defaultSignature(snippets, preferred)
+	const rest = sortSnippets(snippets).filter((s) => s !== first && (s.kind !== 'text' || namedSignature(s)))
+	return first ? [first, ...rest] : rest
+}
+
 /**
  * Where a new snippet named `name` goes in the folder: `Folder/Name.md`, or `Folder/Name 2.md` and on when
  * taken. Characters a file name can't hold are left out.

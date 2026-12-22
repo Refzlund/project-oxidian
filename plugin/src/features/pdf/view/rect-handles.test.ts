@@ -6,7 +6,7 @@ import { emptyCompanion } from '../core/companion'
 import type { Annotation, Companion, PageGeometry, UserRect } from '../core/types'
 import { movedArea } from './area-marks'
 import { changeMarks } from './mark-history'
-import { boxToUser, draggedBox, RectHandles } from './rect-handles'
+import { boxToUser, draggedBox, moveWithin, RectHandles } from './rect-handles'
 
 /** A letter page at the world's origin (612 × 792 points). */
 const page = { x: 0, y: 0, w: 612, h: 792 }
@@ -25,6 +25,13 @@ describe('dragging an area’s knob or inside', () => {
 	test('the inside moves the whole, its size kept, and stops at the page’s edges', () => {
 		expect(draggedBox(box, 'move', 10, -20, page, 1)).toEqual({ x: 110, y: 180, w: 50, h: 40 })
 		expect(draggedBox(box, 'move', -500, 5000, page, 1)).toEqual({ x: 0, y: 752, w: 50, h: 40 })
+	})
+
+	test('a move along a line stops where it meets the page’s edge, on the line', () => {
+		expect(moveWithin(box, 100, 100, page)).toEqual({ dx: 100, dy: 100 })
+		expect(moveWithin(box, -200, -200, page)).toEqual({ dx: -100, dy: -100 })
+		expect(moveWithin(box, 0, 5000, page)).toEqual({ dx: 0, dy: 552 })
+		expect(moveWithin({ ...box, x: 562 }, 50, 0, page)).toEqual({ dx: 0, dy: 0 })
 	})
 
 	test('a side stops at the page’s edge, and short of the opposite side by the least size', () => {
@@ -136,6 +143,30 @@ describe('an area’s inside moved, as the view drives it', () => {
 		expect(clicks).toHaveLength(0)
 		canvas.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }))
 		expect(clicks).toHaveLength(1)
+		close()
+	})
+
+	test('with Shift the area keeps to a line, shown dashed, and answers Shift let go or pressed with the pointer still', () => {
+		const { el, canvas, handles, moved, close } = view()
+		const shifted = (type: string, clientX: number, clientY: number, shiftKey: boolean) => new (win().PointerEvent)(type, { pointerId: 1, pointerType: 'mouse', button: 0, bubbles: true, cancelable: true, clientX, clientY, shiftKey })
+		const shift = (type: string, shiftKey: boolean) => win().dispatchEvent(new (win().KeyboardEvent)(type, { key: 'Shift', shiftKey }))
+		const dashed = () => !el.querySelector('.oxidian-pdf-axis')!.classList.contains('is-hidden')
+		const drag = (last: () => void) => {
+			handles.pressInside(shifted('pointerdown', 150, 242, true))
+			win().dispatchEvent(shifted('pointermove', 210, 249, true))
+			last()
+			win().dispatchEvent(shifted('pointerup', 210, 249, true))
+			canvas.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }))
+		}
+		drag(() => expect(dashed()).toBe(true))
+		expect(dashed()).toBe(false)
+		drag(() => shift('keyup', false))
+		drag(() => (shift('keyup', false), shift('keydown', true)))
+		expect(moved).toEqual([
+			[160, 500, 260, 600],
+			[160, 493, 260, 593],
+			[160, 500, 260, 600]
+		])
 		close()
 	})
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cropImage, estimatePaper, extractInk, inkBounds, removePaper } from './ink-extract'
+import { cropImage, extractInk, inkBounds, isCutOut, removePaper } from './ink-extract'
 import type { RgbaImage } from './perspective'
 
 /** A width × height image whose every pixel is `paint(x, y)` (RGB; alpha 255). */
@@ -33,17 +33,6 @@ const signature = () =>
 		return [PAPER[0] - grain, PAPER[1] - grain, PAPER[2] - grain]
 	})
 
-describe('estimatePaper', () => {
-	test('reads the paper from the border even when ink runs off one edge', () => {
-		const img = image(50, 50, (x, y) => (y >= 20 && y < 25 ? INK : PAPER))
-		expect(estimatePaper(img)).toEqual(PAPER)
-	})
-
-	test('a one-pixel photo still has a border', () => {
-		expect(estimatePaper(image(1, 1, () => [9, 8, 7]))).toEqual([9, 8, 7])
-	})
-})
-
 describe('removePaper', () => {
 	test('paper and its grain go fully transparent, ink stays opaque and keeps its colour', () => {
 		const out = removePaper(signature())
@@ -57,18 +46,6 @@ describe('removePaper', () => {
 		const edge = px(out, 40, 17)[3]
 		expect(edge).toBeGreaterThan(0)
 		expect(edge).toBeLessThan(255)
-	})
-
-	test('an alpha the photo already had is kept, never raised', () => {
-		const img = signature()
-		img.data[(19 * img.width + 40) * 4 + 3] = 100
-		expect(px(removePaper(img), 40, 19)[3]).toBe(100)
-	})
-
-	test('a given paper colour wins over the estimate', () => {
-		// Called with dark "paper", the cream background is LIGHTER than it, so nothing counts as ink.
-		const out = removePaper(signature(), { paper: [20, 20, 20] })
-		for (let i = 3; i < out.data.length; i += 4) expect(out.data[i]).toBe(0)
 	})
 
 	test('the source photo is not modified', () => {
@@ -125,4 +102,135 @@ describe('extractInk', () => {
 	test('a photo of blank paper gives null', () => {
 		expect(extractInk(image(30, 30, () => PAPER))).toBeNull()
 	})
+})
+
+/*
+	Pictures as people have them. Each holds the same writing (`written`): three strokes, thin and thick, drawn on
+	whatever the case is about. What's asked of each: the writing is kept, and hardly anything else is.
+*/
+
+const SIZE = { width: 400, height: 240 }
+
+/** How much of the pixel (x, y) the writing covers, 0–1: a wave, a loop and a rule under them. */
+function written(x: number, y: number): number {
+	const wave = Math.abs(y - (110 + 34 * Math.sin(x / 17))) / Math.hypot(1, 2 * Math.cos(x / 17))
+	const loop = Math.abs(Math.hypot(x - 250, y - 105) - 32)
+	const from = Math.min(x >= 90 && x <= 210 ? wave : 99, loop, x >= 100 && x <= 300 ? Math.abs(y - 175) - 1 : 99)
+	return Math.max(0, Math.min(1, 2.5 - from))
+}
+
+type Paint = (x: number, y: number) => [number, number, number]
+
+/** The writing in `ink` over what `ground` paints, `depth` of it (a pencil barely marks the paper). */
+const over = (ground: Paint, ink: [number, number, number], depth = 1) =>
+	image(SIZE.width, SIZE.height, (x, y) => {
+		const under = ground(x, y)
+		const cover = written(x, y) * depth
+		return under.map((c, i) => c * (1 - cover) + ink[i] * cover) as [number, number, number]
+	})
+
+/** A picture with the writing alone in it, the rest clear (black under it, as editors leave it). */
+function cutOut(ink: [number, number, number]): RgbaImage {
+	const data = new Uint8ClampedArray(SIZE.width * SIZE.height * 4)
+	for (let y = 0; y < SIZE.height; y++)
+		for (let x = 0; x < SIZE.width; x++) {
+			const alpha = written(x, y)
+			if (alpha) data.set([...ink, alpha * 255], (y * SIZE.width + x) * 4)
+		}
+	return { data, ...SIZE }
+}
+
+/** What of the writing was kept, and how much of the rest was: shares, 0–1. */
+function graded(img: RgbaImage, strength?: number) {
+	const out = removePaper(img, strength)
+	let ink = 0
+	let kept = 0
+	let paper = 0
+	let left = 0
+	for (let y = 0; y < SIZE.height; y++)
+		for (let x = 0; x < SIZE.width; x++) {
+			const alpha = px(out, x, y)[3] / 255
+			if (written(x, y) === 1) {
+				ink++
+				kept += alpha
+			} else if (written(x, y) === 0) {
+				paper++
+				if (alpha > 0.25) left++
+			}
+		}
+	return { kept: kept / ink, left: left / paper }
+}
+
+/** Paper's grain, the same every time. */
+const grain = (x: number, y: number) => ((x * 7919 + y * 104729) % 11) - 5
+const white: Paint = (x, y) => [240 + grain(x, y), 238 + grain(x, y), 232 + grain(x, y)]
+/** A shadow falling over the picture, softly, down to under half the light. */
+const shaded: Paint = (x, y) => white(x, y).map((c) => c * (1 - 0.6 / (1 + Math.exp((x - 200) / 25)))) as [number, number, number]
+/** The paper on a dark wooden table, a little askew, seen all round it. */
+const onTable: Paint = (x, y) => (x + y * 0.06 > 46 && x + y * 0.06 < 366 && y - x * 0.06 > 18 && y - x * 0.06 < 203 ? white(x, y) : [70 + 25 * Math.sin(y / 3), 45 + 15 * Math.sin(y / 3), 30])
+
+describe('pictures as people have them', () => {
+	const cases: [string, RgbaImage][] = [
+		['a cut-out with dark ink', cutOut([20, 20, 30])],
+		['a cut-out with black ink', cutOut([0, 0, 0])],
+		['a cut-out with coloured ink', cutOut([30, 80, 220])],
+		['a cut-out with white ink', cutOut([255, 255, 255])],
+		['red ink', over(white, [225, 60, 60])],
+		['light ink on dark paper', over((x, y) => [30 + grain(x, y), 32, 40], [240, 240, 235])],
+		['a faint pencil', over(white, [120, 120, 120], 0.45)],
+		['a shadow over half of it', over(shaded, [25, 30, 60])],
+		['the table around the paper', over(onTable, [25, 30, 90])],
+		['a dark table, and a shadow over most of the paper', over((x, y) => onTable(x, y).map((c) => c * (1 - 0.65 / (1 + Math.exp((x - 280) / 25)))) as [number, number, number], [5, 6, 18])],
+		['a dim photo', over((x, y) => white(x, y).map((c) => c * 0.35) as [number, number, number], [12, 12, 20])]
+	]
+	test.each(cases)('%s: the writing is kept, the rest is clear', (_, picture) => {
+		const { kept, left } = graded(picture)
+		expect(kept).toBeGreaterThan(0.85)
+		expect(left).toBeLessThan(0.01)
+		expect(extractInk(picture)).not.toBeNull()
+	})
+
+	test('ink comes out dark, whatever it was: a signature goes onto light pages', () => {
+		for (const [, picture] of cases) {
+			const out = removePaper(picture)
+			const [r, g, b] = px(out, 200, 175)
+			// (A pencil is as pale as it was, 184.)
+			expect(Math.min(r, g, b)).toBeLessThan(190)
+		}
+	})
+
+	test('a soft edge holds no paper: nothing pale surrounds the ink on a dark page', () => {
+		const out = removePaper(over(white, [20, 20, 30]))
+		for (let y = 170; y < 180; y++) {
+			const [r, , , alpha] = px(out, 200, y)
+			if (alpha > 25) expect(r).toBeLessThan(90)
+		}
+	})
+
+	test('the crop is the writing, not the table or the shadow', () => {
+		for (const picture of [cases[7][1], cases[8][1]]) {
+			const ink = extractInk(picture, { margin: 0 })!
+			expect(Math.abs(ink.x - 88)).toBeLessThan(8)
+			expect(Math.abs(ink.image.width - 212)).toBeLessThan(12)
+		}
+	})
+
+	test('more strength keeps fainter ink, less of it only the darkest', () => {
+		const ghost = over(white, [120, 120, 120], 0.12)
+		expect(graded(ghost, 0.2).kept).toBeLessThan(0.05)
+		expect(graded(ghost, 1).kept).toBeGreaterThan(0.6)
+	})
+
+	test('a picture of something else gives null, so it’s kept as it is', () => {
+		expect(extractInk(image(200, 120, (x, y) => ((x >> 5) + (y >> 5)) % 2 ? [40, 90, 160] : [220, 180, 90]))).toBeNull()
+		// (A white picture, and one that's clear all through.)
+		expect(extractInk(image(60, 40, () => [255, 255, 255]))).toBeNull()
+		expect(extractInk({ data: new Uint8ClampedArray(60 * 40 * 4), width: 60, height: 40 })).toBeNull()
+	})
+})
+
+test('isCutOut: clear along most of its edge', () => {
+	expect(isCutOut(cutOut([0, 0, 0]))).toBe(true)
+	expect(isCutOut(signature())).toBe(false)
+	expect(isCutOut({ data: new Uint8ClampedArray([0, 0, 0, 0]), width: 1, height: 1 })).toBe(true)
 })

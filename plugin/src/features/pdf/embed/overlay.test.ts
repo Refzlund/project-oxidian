@@ -22,6 +22,35 @@ function drawn(el: DrawingElement) {
 	return { object, div: object.querySelector('div')! }
 }
 
+describe('lines and faded texts in an embed', () => {
+	/** The element's first line, as the overlay's SVG has it. */
+	const attributes = (el: object, ...names: string[]) => {
+		const doc = new Window().document as unknown as Document
+		const svg = drawMarks(doc, { highlights: [], covers: [], elements: [{ id: 'l', x: 0, y: 0, w: 10, h: 0, points: [[0, 0], [10, 0]], ...el } as unknown as DrawingElement], bookmarks: [] }, options)!
+		const drawn = svg.querySelector('.oxidian-pdf-embed-elements > g > *')!
+		return names.map((name) => drawn.getAttribute(name))
+	}
+
+	test('their width, dashes, ends and corners are the editor\'s', () => {
+		const names = ['stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray']
+		expect(attributes({ type: 'line', strokeWidth: 0.25 }, ...names)).toEqual(['0.25', 'round', 'round', null])
+		expect(attributes({ type: 'line', strokeWidth: 4, strokeEdges: 'square', strokeStyle: 'dotted' }, ...names)).toEqual(['4', 'butt', 'miter', '4.1 6'])
+		expect(attributes({ type: 'diamond', strokeEdges: 'square' }, ...names)).toEqual(['2', 'butt', 'miter', null])
+	})
+
+	test('an arrow\'s head is round on a square-ended line too, so its tip stops where the line does', () => {
+		const doc = new Window().document as unknown as Document
+		const arrow = { id: 'a', type: 'arrow', x: 0, y: 0, w: 10, h: 0, points: [[0, 0], [10, 0]], strokeEdges: 'square' } as unknown as DrawingElement
+		const drawn = [...drawMarks(doc, { highlights: [], covers: [], elements: [arrow], bookmarks: [] }, options)!.querySelectorAll('polyline')]
+		expect(drawn.map((el) => [el.getAttribute('stroke-linecap'), el.getAttribute('stroke-linejoin')])).toEqual([['butt', 'miter'], ['round', 'round']])
+	})
+
+	test('a faded text is faded as a whole, and a faded shape\'s label isn\'t', () => {
+		const style = (el: object) => drawn({ id: 't', x: 0, y: 0, w: 10, h: 10, text: 'a', ...el } as DrawingElement).div.style
+		expect([style({ type: 'text', stroke: '#112233/40' }).opacity, style({ type: 'rectangle', stroke: '#112233/40' }).opacity]).toEqual(['0.4', ''])
+	})
+})
+
 describe('a text box in an embed', () => {
 	const box = { id: 't', type: 'text', x: 10, y: 20, w: 60, h: 28, text: '$\\frac{a}{b} + c =$', fontSize: 20 } as DrawingElement
 
@@ -90,4 +119,18 @@ describe('slices, closed lines and sticky notes in an embed', () => {
 		expect(rect.getAttribute('stroke-width')).toBe('0')
 		expect(rect.getAttribute('fill')).not.toBe('none')
 	})
+})
+
+test('highlights are drawn over the moved parts of pages, whose paper may hide them, and under the drawings after those', () => {
+	const box = { x: 0, y: 0, w: 10, h: 10 }
+	const part = { id: 'p', type: 'piece', ...box, from: { page: 1, map: 0, rect: [0, 0, 10, 10] }, paper: '#1b4f8a' } as unknown as DrawingElement
+	const shape = (id: string) => ({ id, type: 'rectangle', ...box }) as DrawingElement
+	const doc = new Window().document as unknown as Document
+	const svg = drawMarks(doc, { highlights: [{ id: 'h', box, color: 'yellow', style: 'highlight' }], covers: [], elements: [shape('under'), part, shape('over')], bookmarks: [] }, { ...options, piece: () => {} })!
+	// (A part is two elements: its paper, and what's over that.)
+	expect([...svg.children].map((el) => [el.getAttribute('class'), el.children.length])).toEqual([
+		['oxidian-pdf-embed-elements', 3],
+		['oxidian-pdf-embed-highlight', 0],
+		['oxidian-pdf-embed-elements', 1]
+	])
 })

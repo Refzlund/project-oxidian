@@ -1,7 +1,8 @@
 import { findQuote, type QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
+import { pieceAt, placedPieces } from '../core/pieces'
 import { forwardPage, placedByQuote, recordReplacement, type Refinding, type RemapStep } from '../core/remap'
-import type { Annotation, Companion, CompanionHeader, PageNumber, TextQuote } from '../core/types'
+import type { Annotation, Companion, CompanionHeader, PageNumber, TextQuote, UserRect } from '../core/types'
 
 /*
 	──────────────────────────────
@@ -14,6 +15,12 @@ import type { Annotation, Companion, CompanionHeader, PageNumber, TextQuote } fr
 
 	→ KEY: nothing is moved silently: what wasn't found is *Couldn't place* (`unplaced: 'not-found'`), what was
 	  found only approximately is *Check this* (`unverified`); `problemsOf` lists both for the Notes tab.
+	→ KEY: a mark on words recognised on a page without text (`ocr/`, told by its having no `selection=` numbers)
+	  can't be looked for while the changed PDF's page has no text here either: the new file hasn't been recognised
+	  yet. Its words aren't gone, so it follows its page as a drawing does, and is *Check this*.
+	→ KEY: so does a mark on words of a part of a page moved elsewhere (`core/pieces.ts`): it lies where the part is, and
+	  its words are on the page the part is from. Looked for, it would be found THERE and moved off the part, and count
+	  as words that changed page: the shift that drawings, cleared areas and redaction marks follow (`pageShift`).
 	→ NOTE: the Notes tab acts on them one at a time with the same rules: *Search for its quote again*
 	  (`placeOneAgain`, the PDF as it is now), *It's right* (`confirmPlaced`) and *Go to its old page*
 	  (`oldPageOf`).
@@ -25,6 +32,12 @@ export const hasQuote = (a: Annotation): a is Annotation & { quote: TextQuote } 
 /** The annotations searched for again: placed highlights and quotes, and those not found last time. */
 export function searchedFor(companion: Companion): (Annotation & { quote: TextQuote })[] {
 	return [...companion.annotations.filter(hasQuote), ...(companion.unplaced ?? []).filter((a) => a.unplaced === 'not-found').filter(hasQuote)]
+}
+
+/** Whether a mark without `selection=` numbers lies on a moved part: one on the page's own words has them. */
+function onMovedPart(annotation: Annotation, companion: Companion): boolean {
+	const [quad] = (annotation as { quads?: UserRect[] }).quads ?? []
+	return !!quad && !!pieceAt(placedPieces(companion.annotations), annotation.page, { x: (quad[0] + quad[2]) / 2, y: (quad[1] + quad[3]) / 2 })
 }
 
 /** Where a quote was found on its page: its rectangles and `selection=` numbers, each when the page's text gives them. */
@@ -43,11 +56,20 @@ const usable = ({ quads, selection }: FoundPlace): FoundPlace => ({ ...(quads?.l
  */
 export function placeAgain(companion: Companion, pages: PreparedPages, step: Omit<RemapStep, 'pages' | 'replaced'> & { count: number }, placeOf: (match: QuoteMatch) => FoundPlace = () => ({})): Companion {
 	const refound = new Map<string, Refinding>()
+	const unread = new Set<string>()
 	for (const annotation of searchedFor(companion)) {
+		const unnumbered = !annotation.unplaced && !(annotation as { selection?: unknown }).selection
+		if (unnumbered && onMovedPart(annotation, companion)) {
+			unread.add(annotation.id)
+			continue
+		}
 		const match = findQuote(annotation.quote, pages, annotation.page)
-		refound.set(annotation.id, { match, ...(match ? usable(placeOf(match)) : {}) })
+		if (!match && unnumbered && !pages.texts[annotation.page - 1]?.trim()) unread.add(annotation.id)
+		else refound.set(annotation.id, { match, ...(match ? usable(placeOf(match)) : {}) })
 	}
-	return recordReplacement(companion, refound, step)
+	const placed = recordReplacement(companion, refound, step)
+	if (!unread.size) return placed
+	return { ...placed, annotations: placed.annotations.map((a) => (unread.has(a.id) ? ({ ...a, unverified: true } as Annotation) : a)) }
 }
 
 /** What needs a look in the Notes tab: *Couldn't place* (unplaced, any reason) and *Check this* (fuzzy matches). */
@@ -73,7 +95,8 @@ export type PlaceAgainOutcome =
  * One annotation searched for again by its quote in the PDF as it is now (the Notes tab's *Search for its
  * quote again*), with the rules a changed PDF uses (`findQuote`, `placedByQuote`). Nothing is recorded as a
  * remap: the PDF hasn't changed, only where this one annotation is.
- * @param pages - the PDF's page texts, prepared (`PageTexts.all`)
+ * @param pages - the PDF's page texts as they're shown, prepared (`PageTexts.all`): words of a moved part are where that
+ *   is, which is where a mark on them belongs
  * @param placeOf - its rectangles and `selection=` numbers where the quote was found (from the text layer); without
  *   rectangles it keeps its old ones
  * @returns the new companion (the input when nothing changed) and the outcome

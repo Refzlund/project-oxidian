@@ -26,9 +26,9 @@ function canvasOf(width: number, height: number): { canvas: HTMLCanvasElement; c
 	return { canvas, context }
 }
 
-/** Pixels of anything a canvas can draw, scaled down to `maxPhotoPixels` on the longer side. */
-function pixelsOf(source: CanvasImageSource, width: number, height: number): RgbaImage {
-	const k = Math.min(1, maxPhotoPixels / Math.max(width, height))
+/** Pixels of anything a canvas can draw, scaled down to `most` on the longer side. */
+function pixelsOf(source: CanvasImageSource, width: number, height: number, most = maxPhotoPixels): RgbaImage {
+	const k = Math.min(1, most / Math.max(width, height))
 	const w = Math.max(1, Math.round(width * k))
 	const h = Math.max(1, Math.round(height * k))
 	const { context } = canvasOf(w, h)
@@ -40,13 +40,14 @@ function pixelsOf(source: CanvasImageSource, width: number, height: number): Rgb
 /**
  * A photo file decoded into pixels, upright as its camera meant it (EXIF orientation applied).
  *
+ * @param most - the longest side it keeps
  * @throws when the browser can't decode it (not a picture, or a format it doesn't read, such as HEIC on
  *   Windows)
  */
-export async function decodePhoto(blob: Blob): Promise<RgbaImage> {
+export async function decodePhoto(blob: Blob, most = maxPhotoPixels): Promise<RgbaImage> {
 	const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' })
 	try {
-		return pixelsOf(bitmap, bitmap.width, bitmap.height)
+		return pixelsOf(bitmap, bitmap.width, bitmap.height, most)
 	} finally {
 		bitmap.close()
 	}

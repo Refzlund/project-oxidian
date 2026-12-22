@@ -132,7 +132,7 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 				picturesKept += Math.min(room, rects.length)
 				for (const [index, rect] of rects.slice(0, room).entries()) {
 					const name = await savePicture(number, rect, index)
-					if (name) images.push({ name, y: rect[3], x: rect[0], width: rect[2] - rect[0] })
+					if (name) images.push({ name, y: rect[3], x: rect[0], width: rect[2] - rect[0], height: rect[3] - rect[1] })
 				}
 			}
 		}

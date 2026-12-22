@@ -40,7 +40,7 @@ const sideMiddle: Record<FlowDirection, [number, number]> = {
 const opposite: Record<FlowDirection, FlowDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' }
 
 /** The looks a new step copies from the shape it follows; its words, groups, map, lock and link it doesn't. */
-const copiedLooks = ['stroke', 'fill', 'strokeWidth', 'strokeStyle', 'radius', 'opacity'] as const
+const copiedLooks = ['stroke', 'fill', 'strokeWidth', 'strokeStyle', 'strokeEdges', 'radius', 'opacity'] as const
 
 /** How many places either side the new shape may slide to before it gives up and takes the first. */
 const maxSlides = 12

@@ -1,6 +1,7 @@
 import type { PdfThemeMode } from '../../../settings/settings'
 import type { UserRect } from '../core/types'
 import type { PageViewport, PdfPage } from './pdfjs-types'
+import { pointViewport } from './point-viewport'
 
 /*
 	──────────────────────────────
@@ -201,11 +202,11 @@ export interface PictureMask {
  * @returns null when the pictures miss the page
  */
 export async function drawPictureMask(page: PdfPage, rects: readonly UserRect[], rotation: number | undefined, doc: Document): Promise<PictureMask | null> {
-	const unit = page.getViewport({ scale: 1, rotation })
+	const unit = pointViewport(page, { scale: 1, rotation })
 	const around = pixelBoxAround(rects.map((rect) => viewportBox(unit, rect)), Math.ceil(unit.width), Math.ceil(unit.height))
 	if (!around) return null
 	const scale = Math.min(maskScale, Math.sqrt(maskPixels / (around.w * around.h)))
-	const viewport = page.getViewport({ scale, rotation })
+	const viewport = pointViewport(page, { scale, rotation })
 	const boxes = rects.map((rect) => viewportBox(viewport, rect))
 	const inside = pixelBoxAround(boxes, Math.ceil(viewport.width), Math.ceil(viewport.height))
 	if (!inside) return null

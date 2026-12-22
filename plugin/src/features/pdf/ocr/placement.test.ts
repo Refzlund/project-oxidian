@@ -105,3 +105,21 @@ describe('Tesseract’s blocks', () => {
 		expect(wordsFromBlocks(null)).toEqual([])
 	})
 })
+
+describe('where a word’s characters are', () => {
+	const box = (x0: number, x1: number) => ({ x0, y0: 80, x1, y1: 100 })
+	const edgesOf = (text: string, symbols: { text: string; bbox: ReturnType<typeof box> }[] | null) =>
+		wordsFromBlocks([{ paragraphs: [{ lines: [{ bbox: box(100, 200), words: [{ text, confidence: 90, bbox: box(100, 200), symbols }] }] }] }])[0].edges
+
+	test('letters meet halfway between their boxes; the word begins and ends where its own does', () => {
+		expect(edgesOf('Hij', [{ text: 'H', bbox: box(101, 140) }, { text: 'i', bbox: box(150, 154) }, { text: 'j', bbox: box(160, 199) }])).toEqual([100, 145, 157, 200])
+		// Boxes that overlap (a kerned pair) never run backwards.
+		expect(edgesOf('AV', [{ text: 'A', bbox: box(100, 160) }, { text: 'V', bbox: box(150, 200) }])).toEqual([100, 155, 200])
+	})
+
+	test('a symbol of two characters shares its width; symbols that don’t spell the word say nothing', () => {
+		expect(edgesOf('fin', [{ text: 'fi', bbox: box(100, 140) }, { text: 'n', bbox: box(160, 200) }])).toEqual([100, 125, 150, 200])
+		expect(edgesOf('Hi', [{ text: 'H', bbox: box(100, 140) }])).toBeUndefined()
+		expect(edgesOf('Hi', null)).toBeUndefined()
+	})
+})

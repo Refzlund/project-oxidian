@@ -3,14 +3,14 @@ import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
-import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { annotationLine, companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, joinedCopies, keepEditsOverMoves, keepsSplit, layoutInPlace, settleReturnedPart, withWritten, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type JoinedCopy, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
 import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
-import { matchRects, selectionOf, type PageTexts } from '../render/page-text'
+import { isNumbered, matchRects, selectionOf, type PageTexts } from '../render/page-text'
 import { companionFiles, lostToPlaceholder, wholeHere, writtenTimes } from './companion-files'
 import { downloaded, downloadQueued, markUsed, onReconnect } from './on-demand'
 import { moveToTrash } from './vault-trash'
@@ -114,6 +114,11 @@ export interface CompanionSource {
 	pageCount(): number
 	/** The PDF's page texts (for placing quotes again, and for tools quoting text); null while it isn't open. */
 	texts(): PageTexts | null
+	/**
+	 * Those texts as the pages show them, parts moved elsewhere where they are now: for looking for the words of one
+	 * mark again, which belongs where they're seen. Absent where that is no different.
+	 */
+	shownTexts?(): PageTexts | null
 	/** Tells the person something about the annotations (a notice); one source of a shared store is asked. */
 	say(message: string): void
 	/**
@@ -182,8 +187,12 @@ interface KnownNote {
 	wrote?: Record<string, readonly Annotation[]>
 }
 
-/** Whether two companions write the same block. */
-const same = (a: Companion, b: Companion) => a === b || serializeCompanion(a) === serializeCompanion(b)
+/** Whether two companions write the same block (each annotation written only where it's another object). */
+function same(a: Companion, b: Companion): boolean {
+	const sameLines = (x: readonly Annotation[] = [], y: readonly Annotation[] = []) => x.length === y.length && x.every((annotation, i) => annotation === y[i] || annotationLine(annotation) === annotationLine(y[i]))
+	const besides = (companion: Companion) => serializeCompanion({ ...companion, annotations: [], unplaced: [] })
+	return a === b || (sameLines(a.annotations, b.annotations) && sameLines(a.unplaced, b.unplaced) && besides(a) === besides(b))
+}
 
 export class CompanionStore {
 	/** The companion: header, placed annotations, *Couldn't place*, kept lines. Replaced, never mutated. */
@@ -357,6 +366,15 @@ export class CompanionStore {
 	get texts(): PageTexts | null {
 		for (const source of this.#sources) {
 			const texts = source.texts()
+			if (texts) return texts
+		}
+		return null
+	}
+
+	/** Those texts as a pane shows them (`CompanionSource.shownTexts`); null when none says. */
+	get #shownTexts(): PageTexts | null {
+		for (const source of this.#sources) {
+			const texts = source.shownTexts?.()
 			if (texts) return texts
 		}
 		return null
@@ -571,7 +589,7 @@ export class CompanionStore {
 	 * @returns the outcome; `refused` when changes are refused (`readOnly`) or no pane can read the PDF's text
 	 */
 	async placeOneAgain(id: string): Promise<PlaceAgainOutcome | 'refused'> {
-		const texts = this.texts
+		const texts = this.#shownTexts ?? this.texts
 		if (this.readOnly || this.#closed || !texts) return 'refused'
 		const { prepared, placeOf } = await this.#searchable(texts)
 		let outcome: PlaceAgainOutcome = 'no-quote'
@@ -928,8 +946,8 @@ export class CompanionStore {
 		const placeOf = (match: QuoteMatch): FoundPlace => {
 			const page = pages[match.page - 1]
 			if (!page) return {}
-			const selection = selectionOf(page, match.start, match.end)
-			return { quads: matchRects(page, match.start, match.end), ...(selection ? { selection } : {}) }
+			const numbers = selectionOf(page, match.start, match.end)
+			return { quads: matchRects(page, match.start, match.end), ...(numbers && isNumbered(page, numbers[0], numbers[2]) ? { selection: numbers } : {}) }
 		}
 		return { prepared, placeOf }
 	}
@@ -994,11 +1012,11 @@ export class CompanionStore {
 	 */
 	#take(key: PartKey, file: TFile, text: string, held?: ReadonlyMap<PartKey, Companion>): void {
 		const before = this.companion.header
-		const theirs = readCompanionNote(text).companion
+		const had = this.#notes.get(key)?.companion ?? emptyCompanion()
+		const theirs = readCompanionNote(text, had).companion
 		const base = this.#base(held)
 		// (The other notes as they are now: a part this device or file sync put here is where a trimmed note's pages went.)
 		const others = new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, note.companion]))
-		const had = this.#notes.get(key)?.companion ?? emptyCompanion()
 		// A join elsewhere moving annotations this device has changed in a part since: those changes stay (and are saved).
 		const moved =
 			key === mainPart

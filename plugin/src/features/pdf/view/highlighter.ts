@@ -3,13 +3,13 @@ import { mount, unmount } from 'svelte'
 import { newId } from '@oxidian/drawing/model'
 import type { HostStep } from '../../drawings/edit'
 import { elementAt } from '../../drawings/geometry'
-import type { DrawingElement } from '../../drawings/model'
+import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
 import type { Annotation, Companion, CoverAnnotation, HighlightAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { textDraft, type PdfHostDraft } from './peer-drafts'
-import { areaAt, clearAreaToolId, coversTouched, movedArea, redactToolId, type AreaAnnotation } from './area-marks'
+import { areaSeenAt, clearAreaToolId, coversTouched, movedArea, redactToolId, type AreaAnnotation, type AreaSeen } from './area-marks'
 import { AreaSelection } from './area-selection.svelte'
 import { selectionItemsFor, type PdfSelectionItem, type PdfViewContext } from './extensions'
 import { popupColours, readColourMemory, withRecent, type ColourMemory } from './highlight-colours'
@@ -113,7 +113,7 @@ const edgesIn = (rect: { left: number; top: number; right: number; bottom: numbe
 	bottom: rect.bottom - container.top
 })
 
-/** A marquee smaller than this on screen (pixels) is a click, which the click selects with (`#clicked`). */
+/** A marquee smaller than this on screen (pixels) is a click, which the click selects with (`clicked`). */
 const clickSlop = 4
 
 export class Highlighter {
@@ -188,7 +188,7 @@ export class Highlighter {
 		owner.registerDomEvent(el.ownerDocument, 'selectionchange', () => this.#selectionChanged())
 		owner.registerDomEvent(el, 'pointerdown', (e) => this.pressed(e), { capture: true })
 		owner.register(keys.add((e, down) => this.key(e, down)))
-		owner.register(pointer.add({ hover: (_e, world) => !!this.#markUnder(world), click: (e, world) => this.#clicked(e, world) }))
+		owner.register(pointer.add({ hover: (_e, world) => !!this.#markUnder(world), click: (e, world) => this.clicked(e, world) }))
 		this.#handles = new MarkHandles({
 			el,
 			selected: () => this.#clickedHighlight(),
@@ -340,13 +340,14 @@ export class Highlighter {
 	}
 
 	/**
-	 * A press with Select on the editor's canvas over the area clicked (not on a shape over it, nor with Shift,
-	 * which adds to the selection): the area's handles take it, to move it, and the editor never hears it.
+	 * A press with Select on the editor's canvas over the area clicked (not on a shape over it): the area's handles
+	 * take it, to move it (with Shift, along a line), and the editor never hears it. A click, Shift's too, is still
+	 * the pages' (`clicked`).
 	 */
 	#pressedOnArea(e: PointerEvent): void {
 		const target = this.#movableArea()
 		const onCanvas = (e.target as Element | null)?.closest?.('.oxidian-drawing-canvas, .oxidian-drawing-background')
-		if (!target || !onCanvas || e.shiftKey || this.host.session.activeTool !== 'select') return
+		if (!target || !onCanvas || this.host.session.activeTool !== 'select') return
 		const world = this.host.context.worldAt(e.clientX, e.clientY)
 		if (!world || this.#markUnder(world)?.id !== target.id) return
 		if (this.#areaHandles?.pressInside(e)) e.stopPropagation()
@@ -366,7 +367,7 @@ export class Highlighter {
 
 	/**
 	 * Select's marquee ended over a world box: the cleared areas shown that it touches are selected (with those
-	 * before, `add`). A marquee too small to be one is the click's, which selects as a click does (`#clicked`).
+	 * before, `add`). A marquee too small to be one is the click's, which selects as a click does (`clicked`).
 	 */
 	marqueed(box: DisplayBox, add: boolean): void {
 		const zoom = this.host.session.camera.zoom
@@ -525,9 +526,12 @@ export class Highlighter {
 		this.#open({ ...marksSelection(marks), ...(text !== undefined ? { text } : {}) }, () => this.#clientBox(ids), marks)
 	}
 
-	/** Opens the pop-up over a cleared area or redaction mark clicked: it can be deleted. */
-	#openArea(area: AreaAnnotation): void {
-		this.#anchor = () => this.#clientBox([area.id])
+	/**
+	 * Opens the pop-up over a cleared area or redaction mark clicked: it can be deleted.
+	 * @param onPart - where it was clicked on a moved part, which may be far from its own place; null there
+	 */
+	#openArea(area: AreaAnnotation, onPart: AreaSeen['onPart'] = null): void {
+		this.#anchor = () => (onPart ? this.#boxAround(onPart.page, onPart.rects) : this.#clientBox([area.id]))
 		const { popup } = this
 		popup.selection = null
 		popup.items = []
@@ -762,22 +766,33 @@ export class Highlighter {
 	 * Marks the view hides aren't under it.
 	 */
 	#markUnder(world: DisplayPoint): HighlightAnnotation | AreaAnnotation | null {
+		return this.#seenUnder(world)?.mark ?? null
+	}
+
+	/** `#markUnder`, with where it's seen when that's on a moved part (`AreaSeen`). */
+	#seenUnder(world: DisplayPoint): { mark: HighlightAnnotation | AreaAnnotation; onPart: AreaSeen['onPart'] } | null {
 		const tool = this.host.session.activeTool
 		if (tool !== 'select' && tool !== 'hand' && tool !== clearAreaToolId && tool !== redactToolId && !selectsText(tool)) return null
-		if (tool === 'select' && elementAt(this.host.elements(), world, shapeReach / this.host.session.camera.zoom)) return null
+		const over = tool === 'select' ? elementAt(this.host.elements(), world, shapeReach / this.host.session.camera.zoom) : null
+		// (A moved part of a page is words as the page's are: a highlight on them is clicked through it, an area isn't.)
+		if (over && !isPiece(over)) return null
 		const at = this.host.context.pageAt(world)
 		const opened = this.host.opened()
 		if (!at || !opened) return null
 		const annotations = opened.store.companion.annotations.filter((a) => !this.host.hides(a))
-		return highlightAt(annotations, at.page, at.point) ?? areaAt(annotations, at.page, at.point)
+		const highlight = highlightAt(annotations, at.page, at.point)
+		if (highlight) return { mark: highlight, onPart: null }
+		const seen = over ? null : areaSeenAt(annotations, at.page, at.point)
+		return seen && { mark: seen.area, onPart: seen.onPart }
 	}
 
 	/**
 	 * A click on a highlight, cleared area or redaction mark selects it (outlined, with its pop-up); a click
 	 * elsewhere lets a selected one go.
 	 */
-	#clicked(e: MouseEvent, world: DisplayPoint): boolean {
-		const mark = this.#markUnder(world)
+	clicked(e: Pick<MouseEvent, 'shiftKey'>, world: DisplayPoint): boolean {
+		const seen = this.#seenUnder(world)
+		const mark = seen?.mark
 		const adding = e.shiftKey && this.host.session.activeTool === 'select'
 		if (!mark) {
 			// (Shift and a click with Select keeps the selection, as the editor keeps its own.)
@@ -797,7 +812,7 @@ export class Highlighter {
 			return true
 		}
 		this.areas.set([mark.id])
-		this.#openArea(mark)
+		this.#openArea(mark, seen.onPart)
 		return true
 	}
 
@@ -808,7 +823,7 @@ export class Highlighter {
 	 */
 	pressed(e: PointerEvent): void {
 		// (A finger with the pointer or hand tool pans: the pages move under what's selected, which stays, as on a
-		// phone's pages. Its tap elsewhere lets go, as a click does: `#clicked`.)
+		// phone's pages. Its tap elsewhere lets go, as a click does: `clicked`.)
 		const tool = this.host.session.activeTool
 		if (e.pointerType === 'touch' && (tool === 'select' || tool === 'hand')) return
 		const clicked = this.popup.area ? [this.popup.area.id] : this.popup.focus.map((mark) => mark.id)
@@ -827,10 +842,18 @@ export class Highlighter {
 
 	/** Annotations' lines (or rectangles), together, in client pixels; null when none is placed. */
 	#boxOf(marked: readonly Annotation[]): { left: number; top: number; right: number; bottom: number } | null {
+		return this.#clientBoxOf(marked.flatMap((mark) => rectsOf(mark).flatMap((rect) => this.host.context.worldBox(mark.page, rect) ?? [])))
+	}
+
+	/** Rectangles on a page (user space), together, in client pixels; null when the page isn't placed. */
+	#boxAround(page: number, rects: readonly UserRect[]): { left: number; top: number; right: number; bottom: number } | null {
+		return this.#clientBoxOf(rects.flatMap((rect) => this.host.context.worldBox(page, rect) ?? []))
+	}
+
+	/** Boxes in the world, together, in client pixels; null for none. */
+	#clientBoxOf(boxes: readonly DisplayBox[]): { left: number; top: number; right: number; bottom: number } | null {
 		const background = this.host.el.querySelector('.oxidian-drawing-background')?.getBoundingClientRect()
-		if (!marked.length || !background) return null
-		const boxes = marked.flatMap((mark) => rectsOf(mark).flatMap((rect) => this.host.context.worldBox(mark.page, rect) ?? []))
-		if (!boxes.length) return null
+		if (!boxes.length || !background) return null
 		const { x, y, zoom } = this.host.session.camera
 		const left = Math.min(...boxes.map((b) => b.x))
 		const top = Math.min(...boxes.map((b) => b.y))

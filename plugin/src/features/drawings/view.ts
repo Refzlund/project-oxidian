@@ -110,6 +110,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 				// Drawn once the note is known (the editor mounts before it is), and again for each note shown.
 				renderProperties: (el) => (this.file ? renderProperties(this.app, el, this.file.path, [drawingProperty]) : () => {}),
 				openAsMarkdown: () => this.modes.openAsMarkdown(this.leaf),
+				activeView: () => (this.app.workspace.activeLeaf === this.leaf ? this.containerEl : null),
 				loadView: () => (this.file ? loadView(this.app, this.file.path) : null),
 				saveView: (view) => this.file && saveView(this.app, this.file.path, view),
 				frameEmbedLink: (frame) => (this.file ? frameEmbedLink(this.app, this.file, frame) : ''),

@@ -1,6 +1,7 @@
 import { Notice, type App } from 'obsidian'
 import type { DrawingElement } from '../../drawings/model'
 import type { HostTool } from '../../drawings/session.svelte'
+import type { Snippet } from '../snippets/model'
 import type { PaletteView } from '../snippets/palette'
 import { snippetTextContext, type SnippetsApi } from '../snippets/register'
 import type { SignView } from '../snippets/sign'
@@ -37,10 +38,22 @@ function placeIn(ctx: PdfViewContext, elements: DrawingElement[]): void {
 /** A view's side of *Sign*: an area picked with *Zoom to area*, the signature placed in it, back to the zoom before. */
 export function signView(ctx: PdfViewContext): SignView {
 	return {
-		pickArea: () => ctx.pickArea(),
+		pickArea: async () => {
+			const hint = new Notice('Drag over the place to sign, or click it.', 0)
+			try {
+				return await ctx.pickArea()
+			} finally {
+				hint.hide()
+			}
+		},
+		pageOf: (area) => {
+			// (By its middle: a drag may start or end beside the page.)
+			const middle = { x: area.x + area.w / 2, y: area.y + area.h / 2 }
+			const slot = ctx.pdf?.arrangement.slots.find(({ page, hidden }) => !hidden && middle.x >= page.x && middle.x <= page.x + page.w && middle.y >= page.y && middle.y <= page.y + page.h)
+			return slot?.page ?? null
+		},
 		place: (elements) => placeIn(ctx, elements),
-		back: () => void ctx.zoomBack(),
-		say: (message) => new Notice(message)
+		back: () => void ctx.zoomBack()
 	}
 }
 
@@ -56,14 +69,14 @@ function centreOf(ctx: PdfViewContext): { x: number; y: number } {
  */
 export function snippetsExtension(app: App, api: SnippetsApi): PdfViewExtension {
 	const textOf = (ctx: PdfViewContext) => snippetTextContext(app, ctx.file?.path ?? '')
-	const sign = (ctx: PdfViewContext) =>
-		api.sign(signView(ctx), textOf(ctx)).catch((error: unknown) => {
+	const sign = (ctx: PdfViewContext, using?: Snippet) =>
+		api.sign(signView(ctx), textOf(ctx), using).catch((error: unknown) => {
 			console.error('[Oxidian] PDFs: signing failed', error)
 			new Notice(`Signing failed: ${error instanceof Error ? error.message : String(error)}`)
 		})
 	api.addSignCommand(() => {
 		const ctx = activePdfView(app)
-		return ctx ? { view: signView(ctx), text: textOf(ctx) } : null
+		return ctx ? () => void sign(ctx) : null
 	})
 	return {
 		id: 'pdf-snippets',
@@ -74,7 +87,7 @@ export function snippetsExtension(app: App, api: SnippetsApi): PdfViewExtension 
 				centre: () => centreOf(ctx),
 				place: (elements) => placeIn(ctx, elements),
 				text: () => textOf(ctx),
-				sign: () => void sign(ctx)
+				sign: (using) => void sign(ctx, using)
 			}
 			let remove: (() => void) | null = null
 			const stop = watch(

@@ -17,6 +17,7 @@ import { withAlpha } from '../../shared/colors'
 import type { SavedBrush } from './brushes'
 import type { ColorHost } from '../../shared/color-tabs'
 import type { PaperArea } from './paper-split'
+import type { HostPieces } from './piece-element'
 import type { SharedSpace } from './presence'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
@@ -106,6 +107,14 @@ export interface DrawingHost {
 	moveToNote?(): void
 	/** Ends editing in place (embeds and blocks). */
 	done?(): void
+	/**
+	 * The view the editor fills, all of it, while it's the active one; null otherwise. Keys pressed with nothing focused
+	 * are the editor's then (`keep-keys.ts`). Missing for an editor inside a note, which has them only while nothing else
+	 * was pressed since it had the focus.
+	 */
+	activeView?(): HTMLElement | null
+	/** The size new text boxes start at, in the drawing's units. Missing: 20. */
+	newTextSize?: number
 
 	/*
 		What a host running the editor over something else gives it (a PDF's pages, `PDFs (design).md` →
@@ -229,6 +238,9 @@ export interface DrawingHost {
 	 * Without it the editor is as it was.
 	 */
 	marks?: HostMarks
+
+	/** The parts of the host's pages put somewhere else on them (`piece` elements; a PDF's). */
+	pieces?: HostPieces
 
 	/**
 	 * A layer the host draws ABOVE the canvas, fixed to the editor's box (not moving with the camera): what
@@ -596,6 +608,8 @@ export class DrawingSession {
 	activeTool: string = $state('select')
 	/** Set by the editor: selects these elements (ids that aren't elements are left out). */
 	select: ((ids: string[]) => void) | null = null
+	/** The elements selected now, followed while the editor is shown; read-only (select with `select`). */
+	selectedIds: ReadonlySet<string> = $state.raw(new Set())
 	/**
 	 * Set by the editor: drops the press in progress as the system taking the pointer back would (what it began is
 	 * put back, and nothing more comes of it until it's let go): the host took the press over (a long-press on a
@@ -617,6 +631,12 @@ export class DrawingSession {
 	 * them). `select` selects what was added. Text being typed is finished and a gesture in progress cancelled.
 	 */
 	insert: ((elements: DrawingElement[], options?: { select?: boolean }) => void) | null = null
+	/**
+	 * Set by the editor: changes elements as ONE undoable step, saved as any change is (`onChange`). `change` is
+	 * asked for each of `ids` and returns it changed, or null to delete it. Text being typed is finished and a
+	 * gesture in progress cancelled, as for `insert`. Nothing while read-only.
+	 */
+	edit: ((ids: readonly string[], change: (el: DrawingElement) => DrawingElement | null) => void) | null = null
 	/**
 	 * Set by the editor: a change the host made outside the elements (a PDF's text highlights) joins the editor's
 	 * undo history as one step, after everything before it, so Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y and the

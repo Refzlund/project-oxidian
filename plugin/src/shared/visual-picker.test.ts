@@ -1,6 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { drawPicture, section, type PickerSection } from './visual-picker'
+import { MenuStandIn } from '../testing/menu-stand-in'
+import type { PickerSection } from './visual-picker'
+
+// (Bun shares module stand-ins between test files: every other name keeps the value it had.)
+const standIns = { ...(await import('obsidian')) }
+mock.module('obsidian', () => ({ ...standIns, Menu: MenuStandIn }))
+const { drawPicture, pickerMenu, section } = await import('./visual-picker')
 
 /*
 	The picture as `pickerMenu` draws it into its menu item (`drawPicture`), in a page of its own: the parts
@@ -35,6 +41,41 @@ const cellOf = (host: HTMLElement, label: string) => host.querySelector(`[aria-l
 /** A key pressed where the focus is (the picture listens on its holder). */
 const press = (key: string) => document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }) as unknown as Event)
 const click = (el: Element) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
+
+describe('the menu', () => {
+	const globals = globalThis as { activeDocument?: unknown }
+	const had = globals.activeDocument
+	afterEach(() => {
+		for (const menu of [...MenuStandIn.shown]) menu.hide()
+		globals.activeDocument = had
+	})
+	/** A picker menu shown, one with a number field under it or without. */
+	function shown(withField: boolean) {
+		globals.activeDocument = document
+		const field = { min: 1, max: 100, step: 1, label: 'Size', value: () => 20, isOn: () => false, set: () => {} }
+		const menu = pickerMenu('Size', () => [letters(['a', 'b'], [])], withField ? field : undefined) as unknown as MenuStandIn
+		menu.showAtPosition()
+		return menu
+	}
+
+	// Mutant killed: Escape taken from the menu's own handler and answered with nothing (no menu closed, and the key
+	// went on to the editor under it, which let go of the selection).
+	test('Escape closes it, and goes no further', () => {
+		for (const withField of [false, true]) {
+			const menu = shown(withField)
+			expect([menu.press('Escape'), MenuStandIn.shown.length]).toEqual([true, 0])
+		}
+	})
+
+	test('typing in its number field, keys are the field\'s: Escape closes it from there', () => {
+		const menu = shown(true)
+		const input = document.querySelector('input')!
+		input.focus()
+		expect(menu.press('Backspace')).toBe(false)
+		expect(MenuStandIn.shown).toHaveLength(1)
+		expect([menu.press('Escape'), MenuStandIn.shown.length]).toEqual([false, 0])
+	})
+})
 
 describe('the picture', () => {
 	// Mutant killed: tabs drawn as radios (read as a choice among values, not as what the swatches under them show).

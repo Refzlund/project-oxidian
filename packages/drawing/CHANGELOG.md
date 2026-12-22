@@ -1,5 +1,18 @@
 # @oxidian/drawing
 
+## 0.2.0
+
+### Minor Changes
+
+- 2fe9d62: PDFs: move a part of the page. Drag over anything on a page with *Move part of the page* (key 7) and it becomes a piece you can put anywhere, on another page too, its original covered in the paper's colour or, if you like, shown as well. Its text can still be selected, found and highlighted where it is now, and it is in the copies you save, print and embed.
+  
+  What you mark with *Redact* on a moved part is removed from where it came from too, with the rest of any letter the part cut through. A redacted copy always names the page to check when you marked something on a moved part.
+- 5282232: In drawings and PDFs, pick any size. *Text size* offers smaller sizes (8, 10 and 12) and has a field for any other, such as 9.5; *Line width* and *Pen size* have one too, for lines as thin as 0.25. *Line style* has a new choice, *Ends and corners*: rounded, as before, or square, where a line stops exactly where you drew it to (an arrow's head stays rounded). New text in a PDF starts at 12 instead of 20, closer to the size forms are printed in.
+  
+  Text and shapes now keep their colours and opacity apart: fading a line no longer fades the next text you write, or a text selected with it. A text's opacity can be set wherever its colour can, also while some of its words are selected (it is then for the whole text), and it fades coloured words, links and emojis too. Fading several things at once keeps each one's own colour.
+  
+  In a saved copy of a PDF, faded lines and text let the page show through them as they do in Oxidian, dotted lines have round dots, and coloured words no longer show their `~={red}` marks. PDFs shown in notes draw dashed and dotted lines as such.
+
 ## 0.1.3
 
 ### Patch Changes

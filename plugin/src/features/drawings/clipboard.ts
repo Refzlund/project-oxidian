@@ -7,7 +7,7 @@ import { withoutFormatting } from './format'
 import { embedMarkdown, isWebSrc } from './embed'
 import { isEmoji } from './icon-search'
 import { mindOf, mindTrees, type MindTree } from './mindmap'
-import { isChart, isPath, isPdf, isPlot, isQuote, isStroke, type BoxElement, type DrawingElement } from './model'
+import { isChart, isPath, isPdf, isPiece, isPlot, isQuote, isStroke, type BoxElement, type DrawingElement } from './model'
 
 /*
 	──────────────────────────────
@@ -111,6 +111,8 @@ function elementMarkdown(el: DrawingElement, links: MarkdownLinks): string {
 	// back into a drawing as the same part (`pdf-element.ts` `pdfPartFromPaste`).
 	if (isQuote(el)) return calloutWithSource(el.text, el.link)
 	if (isPdf(el)) return el.link.startsWith('!') ? el.link : `!${el.link}`
+	// A moved part of a page, as the part of the PDF it is (`piece-element.ts` `copiedPieces` gave it the link).
+	if (isPiece(el)) return typeof el.link === 'string' ? `!${el.link}` : ''
 	// A frame here wasn't embedded (no name, or no note to embed it from): its contents are written instead.
 	if (el.type === 'frame') return ''
 	// Texts, shapes' labels and lines' labels (a table is a text holding a Markdown table). Without a table's

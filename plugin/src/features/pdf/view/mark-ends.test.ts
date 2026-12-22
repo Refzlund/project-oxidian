@@ -112,6 +112,13 @@ describe('dragging an end', () => {
 		expect(resized.quads).toHaveLength(2)
 	})
 
+	test('on recognised words the mark moves without numbers, any old ones gone', () => {
+		const stretch = draggedEnd(placed, word('number'), 'start', boundaryNear(placed, inside(word('report').start, 0.2))!)
+		const resized = markResized(markOver('number'), { ...page, recognised: true }, stretch)!
+		expect('selection' in resized).toBe(false)
+		expect(resized.quote.exact).toBe('report Account number')
+	})
+
 	test('the start handle up a line: the mark begins on the line above', () => {
 		const report = word('report')
 		const stretch = draggedEnd(placed, word('number'), 'start', boundaryNear(placed, inside(report.start, 0.2))!)

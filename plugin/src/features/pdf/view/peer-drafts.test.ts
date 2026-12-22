@@ -127,9 +127,9 @@ describe('the area tools’ side', () => {
 			},
 			cancel: () => told.push('cancel')
 		}
-		const pdf = { arrangement: column, measuring: false, layer: { setMarquee: () => {} } }
+		const pdf = { arrangement: column, measuring: false, layer: { setMarquee: () => {}, pieces: [] } }
 		const ctx = { pdf, session: { camera: { x: 0, y: 0, zoom: 1 }, hostDraft } }
-		const t = areaTool(ctx as never, { id: 'pdf-clear-area', icon: 'x', label: 'Clear area' }, 'cover', (area, _pdf, id) => made.push({ page: area.page, id }))
+		const t = areaTool(ctx as never, { id: 'pdf-clear-area', icon: 'x', label: 'Clear area' }, 'cover', (area, _pdf, id) => made.push({ page: area.page!.page, id }))
 		return { t, told, bodies, made }
 	}
 	const ev = {} as PointerEvent

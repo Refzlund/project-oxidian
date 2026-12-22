@@ -36,6 +36,15 @@ test('the Notes tab lists highlights, bookmarks, covers and drawings from the no
 	expect(notes[0].top).toBeCloseTo(140 / 792)
 })
 
+test('a moved part says what it is, and which page it came from when that’s another', () => {
+	const part = (id: string, from: number) => ({ id, type: 'piece', page: 2, map: 0, x: 10, y: 10, w: 100, h: 20, from: { page: from, map: 0, rect: [0, 0, 100, 20] }, paper: '#ffffff' })
+	const notes = companionNotes([part('p1', 2), part('p2', 5)] as unknown as Annotation[], () => 0)
+	expect(notes.map((note) => [note.kind, note.text])).toEqual([
+		['drawing', 'Moved part of the page'],
+		['drawing', 'Moved part of page 5']
+	])
+})
+
 test("Couldn't place and Check this: in reading order, with why, and whether their words can be searched for", () => {
 	const quote = { exact: 'Gravity bends light', prefix: '', suffix: '' }
 	const couldntPlace = [

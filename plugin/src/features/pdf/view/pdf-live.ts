@@ -1,5 +1,5 @@
 import type { TFile } from 'obsidian'
-import type { LivePresence } from '@oxidian/sync-client'
+import type { LivePresence, SyncEngine } from '@oxidian/sync-client'
 import type OxidianPlugin from '../../../main'
 import { refreshLiveViews, type LiveLink } from '../../../shared/live-view'
 import type { SharedSpace } from '../../drawings/presence'
@@ -22,6 +22,9 @@ import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-sp
 	- COMMITS: the PDF view is sync's `LiveHost` for its companion's main note (`CompanionStore.liveFile`), so a
 	  finished annotation reaches the others in about one network trip, not after the 1.5 s save and a file sync.
 
+	→ KEY: the presence follows sync: it's the presence of the engine running now, asked for again when that starts,
+	  is replaced (this device stopped syncing and joined again) or, with none yet, connects. A PDF on screen as Obsidian
+	  starts is shown before sync has an engine, and asked once it stayed without the others until it was reopened.
 	→ KEY: the editor is read-only for someone who may only read: the companion note's level while it's bound, else
 	  the PDF's own (the presence's answer).
 	→ NOTE: only the view is a `LiveHost` (sync binds workspace views); an embed edited in place shares the view's
@@ -67,8 +70,19 @@ const presenceRetries = 100
 export class PdfLive {
 	/** The PDF's own presence, while a PDF is shown; null before, or without sync. */
 	#presence: LivePresence | null = null
-	/** Counts PDFs shown, so a presence that opens after the next was shown is closed at once. */
-	#shown = 0
+	/** The PDF shown, whose presence is asked for; null while none is. */
+	#file: TFile | null = null
+	/**
+	 * Counts what makes an earlier asking stale (another PDF shown, this one let go of, another sync engine), so a
+	 * presence that opens after it is closed at once.
+	 */
+	#asked = 0
+	/** The presence is being asked for, or will be again shortly (`presenceRetryMs`). */
+	#asking = false
+	/** The sync engine the presence was last asked of; null while sync had none. */
+	#engine: SyncEngine | null = null
+	/** Stops hearing sync start, stop and connect, while a PDF is shown. */
+	#unwatchSync: (() => void) | null = null
 	/** Sync's link to the companion's main note, while the view is bound (`attach`). */
 	#companion: LiveLink | null = null
 	/** Stops hearing the store's `liveFile`. */
@@ -95,31 +109,63 @@ export class PdfLive {
 
 	/** A PDF is shown (its store is ready): its presence opens, and the view is bound once its note can be. */
 	shown(file: TFile, opened: OpenedPdf): void {
-		const shown = ++this.#shown
 		this.#store = opened.store
 		// (Still bound to the note from before: a PDF shown again in the pane, its store new, has the same note.)
 		if (this.#companion) opened.store.attachLive(this.#companion)
 		this.#unwatchFile?.()
 		this.#unwatchFile = opened.store.onLiveFile(() => refreshLiveViews(this.plugin))
 		refreshLiveViews(this.plugin)
+		this.#file = file
+		this.#unwatchSync?.()
+		this.#unwatchSync = this.plugin.sync?.onChange(() => this.#syncChanged()) ?? null
 		this.#follow()
-		this.#openPresence(file, shown, 0)
+		this.#askAfresh()
 	}
 
 	/**
-	 * Opens the PDF's presence; a PDF sync doesn't know yet (new, or its upload still queued) is asked for again
-	 * every `presenceRetryMs`, while it's shown.
+	 * Sync started, stopped, connected or did something else. With another engine than the presence was asked of (or
+	 * none), it's asked for afresh; with the same one, only when there is none and nothing is asking any more: once,
+	 * for a PDF sync has got to know since the retries ended, or was let see again.
 	 */
-	#openPresence(file: TFile, shown: number, tries: number): void {
-		const engine = this.plugin.sync?.engine
-		if (!engine || shown !== this.#shown) return
+	#syncChanged(): void {
+		if ((this.plugin.sync?.engine ?? null) !== this.#engine) this.#askAfresh()
+		else if (!this.#presence && !this.#asking) this.#openPresence(this.#asked, presenceRetries)
+	}
+
+	/** Asks the engine there is now for the PDF's presence, letting go of any from before. */
+	#askAfresh(): void {
+		this.#dropPresence()
+		this.#openPresence(this.#asked, 0)
+	}
+
+	/** Lets go of the presence, the one being asked for included. */
+	#dropPresence(): void {
+		this.#asked++
+		this.#asking = false
+		this.#presence?.close()
+		this.#presence = null
+		this.#follow()
+	}
+
+	/**
+	 * Opens the PDF's presence, when sync has an engine; a PDF sync doesn't know yet (new, or its upload still
+	 * queued) is asked for again every `presenceRetryMs`, while it's shown.
+	 */
+	#openPresence(asked: number, tries: number): void {
+		const file = this.#file
+		if (!file || asked !== this.#asked) return
+		const engine = (this.#engine = this.plugin.sync?.engine ?? null)
+		if (!engine) return
+		this.#asking = true
 		engine.openPresence(file.path).then(
 			(presence) => {
+				if (asked !== this.#asked) return presence?.close()
 				if (!presence) {
-					if (tries < presenceRetries) this.#later(() => this.#openPresence(file, shown, tries + 1), presenceRetryMs)
+					if (tries < presenceRetries) this.#later(() => this.#openPresence(asked, tries + 1), presenceRetryMs)
+					else this.#asking = false
 					return
 				}
-				if (shown !== this.#shown) return presence.close()
+				this.#asking = false
 				this.#presence = presence
 				presence.onAnswer(() => this.#follow())
 				presence.onClosed(() => {
@@ -131,7 +177,10 @@ export class PdfLive {
 				this.#follow()
 			},
 			// REPORT: the PDF is shown and its annotations still sync; only the others' pointers are missing.
-			(error: unknown) => console.error(`[Oxidian] PDFs: the others in ${file.path} can’t be shown`, error)
+			(error: unknown) => {
+				if (asked === this.#asked) this.#asking = false
+				console.error(`[Oxidian] PDFs: the others in ${file.path} can’t be shown`, error)
+			}
 		)
 	}
 
@@ -140,12 +189,12 @@ export class PdfLive {
 	 * this person in it, and its store's last changes are saved and sent before the binding is told the note went.
 	 */
 	async closed(): Promise<void> {
-		this.#shown++
 		this.#unwatchFile?.()
 		this.#unwatchFile = null
-		this.#presence?.close()
-		this.#presence = null
-		this.#follow()
+		this.#unwatchSync?.()
+		this.#unwatchSync = null
+		this.#file = null
+		this.#dropPresence()
 		const store = this.#store
 		store?.setReader(this, false)
 		if (store) {

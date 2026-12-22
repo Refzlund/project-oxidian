@@ -2,19 +2,19 @@ import { Modal, Setting, type App, type TFile } from 'obsidian'
 import { newDrawingNote, writeDrawingNote } from '../../drawings/format'
 import { newId, type DrawingElement } from '../../drawings/model'
 import { drawingViewType } from '../../drawings/view'
-import { extractInk } from '../convert/ink-extract'
-import type { RgbaImage } from '../convert/perspective'
-import { folderPath, snippetPath } from './model'
+import { folderPath, snippetOf, snippetPath, type Snippet } from './model'
+import type { SnippetPicture } from './picture-choice.svelte'
+import { encodePicture } from './picture-file'
 import { textElement } from './place'
 
 /*
 	──────────────────────────────
 	       New snippets
 	──────────────────────────────
-	The three ways to make a snippet (design → Snippets and signatures), each a drawing note in the snippets
-	folder: *drawn* opens an empty one in the drawing view to draw in; *text* asks for the text (which may hold
-	`{{date}}`); *image* takes a photo, removes its paper (`convert/ink-extract.ts`) and keeps the ink as a PNG
-	beside the note.
+	The ways to make a snippet (design → Snippets and signatures), each a drawing note in the snippets folder:
+	*drawn* opens an empty one in the drawing view to draw in; *text* asks for the text (which may hold `{{date}}`);
+	a signature, or a picture, is made in a dialog (`SignatureDialog.svelte`) and saved here, a picture as a file
+	beside its note.
 */
 
 /** The width a new image snippet is shown at, at most, in drawing units (it keeps its proportions). */
@@ -46,62 +46,48 @@ export function newTextSnippet(app: App, folder: string, name: string, text: str
 	return createSnippetNote(app, folder, name, [textElement(text, { x: 0, y: 0 }, 20)])
 }
 
+/** How a snippet is made in the dialog (`SignatureDialog.svelte`). */
+export type SnippetWay = 'draw' | 'device' | 'vault' | 'type'
+
+/** What the dialog made: strokes, a text, or a picture ready to save. */
+export type MadeSnippet = { name: string } & ({ elements: DrawingElement[] } | { text: string } | { picture: SnippetPicture })
+
 /**
- * *Image*: a photo with its paper removed, kept as a PNG beside a new snippet note.
+ * Saves what the dialog made as a snippet: a new note, or in place of what another holds.
  *
- * → NOTE: the PNG goes in the snippets folder, not Obsidian's attachment folder: a photographed signature
+ * → NOTE: a picture's file goes in the snippets folder, not Obsidian's attachment folder: a photographed signature
  *   stays with its note, so whatever keeps the folder private (sharing rules) covers the picture too.
- * @returns the note, or null when the photo had no ink in it (the caller says so)
- * @throws when the picture can't be read or written
+ * → KEY: a replaced picture gets a new file and the old one stays: pages already signed show it.
+ * @param replace - the snippet whose note takes it
+ * @returns the snippet, as the store will read it
+ * @throws when a file can't be written
  */
-export async function newImageSnippet(app: App, folder: string, name: string, photo: Blob): Promise<TFile | null> {
-	const ink = extractInk(await pixelsOf(photo))
-	if (!ink) return null
-	const note = await createSnippetNote(app, folder, name, [])
-	const beside = note.path.replace(/\.md$/i, '')
-	let picture = `${beside}.png`
-	for (let n = 2; app.vault.getAbstractFileByPath(picture); n++) picture = `${beside} ${n}.png`
-	const saved = await app.vault.createBinary(picture, await pngOf(ink.image))
-	const scale = Math.min(1, imageWidth / ink.image.width)
-	const image = { id: newId(), type: 'image', x: 0, y: 0, w: ink.image.width * scale, h: ink.image.height * scale, src: saved.path } as DrawingElement
-	await app.vault.process(note, (text) => writeDrawingNote(text, { version: 1, elements: [image] }))
-	return note
+export async function saveSnippet(app: App, folder: string, made: MadeSnippet, replace?: Snippet): Promise<Snippet> {
+	const { vault } = app
+	const taken = (path: string) => !!vault.getAbstractFileByPath(path)
+	if (!replace) await ensureFolder(app, folder)
+	const path = replace?.path ?? snippetPath(folder, made.name, taken)
+	// (The picture first: a note without its picture would be a snippet with nothing in it.)
+	const elements = 'picture' in made ? [await savePicture(app, path, made.picture)] : 'text' in made ? [textElement(made.text, { x: 0, y: 0 }, 20)] : made.elements
+
+	const drawing = { version: 1 as const, elements }
+	const note = replace && vault.getFileByPath(replace.path)
+	const text = note ? await vault.process(note, (before) => writeDrawingNote(before, drawing)) : writeDrawingNote(newDrawingNote(), drawing)
+	if (!note) await vault.create(path, text)
+	const saved = snippetOf(path, text)
+	if (!saved) throw new Error('The snippet’s note could not be read back')
+	return saved
 }
 
-/** A picture's pixels. */
-async function pixelsOf(photo: Blob): Promise<RgbaImage> {
-	const bitmap = await createImageBitmap(photo)
-	try {
-		const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-		const context = canvas.getContext('2d')
-		if (!context) throw new Error('No 2D canvas context')
-		context.drawImage(bitmap, 0, 0)
-		const { data, width, height } = context.getImageData(0, 0, bitmap.width, bitmap.height)
-		return { data, width, height }
-	} finally {
-		bitmap.close()
-	}
-}
-
-/** Pixels as PNG bytes. */
-async function pngOf(image: RgbaImage): Promise<ArrayBuffer> {
-	const canvas = new OffscreenCanvas(image.width, image.height)
-	const context = canvas.getContext('2d')
-	if (!context) throw new Error('No 2D canvas context')
-	context.putImageData(new ImageData(new Uint8ClampedArray(image.data), image.width, image.height), 0, 0)
-	return (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer()
-}
-
-/** Asks for a picture file from the device (the system's file picker); null when none was picked. */
-export function pickPhoto(doc: Document = document): Promise<File | null> {
-	return new Promise((resolve) => {
-		const input = doc.createElement('input')
-		input.type = 'file'
-		input.accept = 'image/*'
-		input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true })
-		input.addEventListener('cancel', () => resolve(null), { once: true })
-		input.click()
-	})
+/** Writes a snippet's picture beside its note, under the note's name. @returns the image element showing it */
+async function savePicture(app: App, note: string, { image, ink }: SnippetPicture): Promise<DrawingElement> {
+	const { bytes, extension } = await encodePicture(image)
+	const beside = note.replace(/\.md$/i, '')
+	let path = `${beside}.${extension}`
+	for (let n = 2; app.vault.getAbstractFileByPath(path); n++) path = `${beside} ${n}.${extension}`
+	await app.vault.createBinary(path, bytes)
+	const scale = Math.min(1, imageWidth / image.width)
+	return { id: newId(), type: 'image', x: 0, y: 0, w: image.width * scale, h: image.height * scale, src: path, ink } as DrawingElement
 }
 
 /** Asks for a text snippet's name and text; null when dismissed. */

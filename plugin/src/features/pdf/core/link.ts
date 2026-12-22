@@ -118,6 +118,12 @@ export function writePageList(pages: readonly PageNumber[]): string {
 	return parts.join(',')
 }
 
+/**
+ * Pages as a sentence names them, ranges joined.
+ * @example pagesInWords([4]) === 'page 4'; pagesInWords([3, 5, 6, 7]) === 'pages 3, 5–7'
+ */
+export const pagesInWords = (pages: readonly PageNumber[]): string => `${pages.length === 1 ? 'page' : 'pages'} ${writePageList(pages).replace(/-/g, '–').replace(/,/g, ', ')}`
+
 /** Whether pages are one ascending run of more than one page (`3,4,5`), the only shape `to=` can write. */
 export const isPageRun = (pages: readonly PageNumber[]): boolean =>
 	pages.length > 1 && pages.every((p, i) => i === 0 || p === pages[i - 1] + 1)

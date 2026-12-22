@@ -8,7 +8,6 @@ import { sign, type SignView } from './sign'
 function fakeView(area: Box | null, options: { failPlace?: boolean } = {}) {
 	const calls: string[] = []
 	const placed: DrawingElement[][] = []
-	const said: string[] = []
 	const view: SignView = {
 		pickArea: async () => {
 			calls.push('pickArea')
@@ -22,10 +21,9 @@ function fakeView(area: Box | null, options: { failPlace?: boolean } = {}) {
 		done: async () => {
 			calls.push('done')
 		},
-		back: () => calls.push('back'),
-		say: (message) => said.push(message)
+		back: () => calls.push('back')
 	}
-	return { view, calls, placed, said }
+	return { view, calls, placed }
 }
 
 const stroke = { id: 's', type: 'stroke', x: 0, y: 0, w: 100, h: 40, points: [[0, 0, 0.5], [100, 40, 0.5]], size: 2 } as DrawingElement
@@ -58,11 +56,39 @@ describe('sign', () => {
 		expect(placed[0][0].text).toBe('Ann Smith')
 	})
 
-	test('without a signature it says so and asks for no area', async () => {
-		const { view, calls, said } = fakeView({ x: 0, y: 0, w: 300, h: 60 })
-		expect(await sign(view, { snippets: [snippets[0]], text: { now } })).toBe('no-signature')
+	test('without a signature it asks for one and carries on with it', async () => {
+		const { view, calls, placed } = fakeView({ x: 0, y: 0, w: 300, h: 60 })
+		const make = async () => {
+			calls.push('make')
+			return snippets[1]
+		}
+		expect(await sign(view, { snippets: [snippets[0]], make, text: { now } })).toBe('signed')
+		expect(calls).toEqual(['make', 'pickArea', 'place', 'done', 'back'])
+		expect(placed[0][0].snippet).toBe('S/Signature.md')
+	})
+
+	test('with none made either, it asks for no area', async () => {
+		const { view, calls } = fakeView({ x: 0, y: 0, w: 300, h: 60 })
+		expect(await sign(view, { snippets: [snippets[0]], make: async () => null, text: { now } })).toBe('no-signature')
 		expect(calls).toEqual([])
-		expect(said).toHaveLength(1)
+	})
+
+	test('the one picked from the menu, and no date when it’s turned off', async () => {
+		const { view, placed } = fakeView({ x: 0, y: 0, w: 300, h: 60 })
+		await sign(view, { snippets, using: snippets[0], text: { now }, dateFormat: null })
+		expect(placed[0].map((el) => el.text)).toEqual(['Paid'])
+	})
+
+	test('a click signs there at the signature’s usual size, and leaves the zoom alone', async () => {
+		const { view, calls, placed } = fakeView({ x: 200, y: 300, w: 0, h: 0 })
+		expect(await sign(view, { snippets, text: { now } })).toBe('signed')
+		expect(calls).toEqual(['pickArea', 'place', 'done'])
+		const [ink, date] = placed[0]
+		expect(ink.w).toBe(100)
+		expect(ink.x + ink.w / 2).toBeCloseTo(200)
+		expect(ink.y + ink.h / 2).toBeCloseTo(300)
+		expect(date.x).toBeGreaterThan(ink.x + ink.w)
+		expect(date.y + date.h / 2).toBeCloseTo(300)
 	})
 
 	test('no area picked: nothing is placed, and the view is left as the person left it', async () => {

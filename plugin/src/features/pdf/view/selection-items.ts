@@ -1,4 +1,4 @@
-import type { UserRect } from '../core/types'
+import { regionOf } from '../core/coords'
 import { commentHooks, type PdfSelectionItem, type PdfViewExtension } from './extensions'
 import { pdfLink } from './link-format'
 import type { PdfTextSelection } from './text-selection'
@@ -8,12 +8,6 @@ import type { PdfTextSelection } from './text-selection'
 	adapter's hook, offered once there is one), *Copy region* (an embed of the selection's box) and *Search
 	vault*. Registered through the extension API like any feature's (`index.ts`).
 */
-
-/** The box around a page part's lines, rounded outwards to whole points: what *Copy region* embeds. */
-export function regionOf(quads: readonly UserRect[]): UserRect | null {
-	if (!quads.length) return null
-	return [Math.floor(Math.min(...quads.map((q) => q[0]))), Math.floor(Math.min(...quads.map((q) => q[1]))), Math.ceil(Math.max(...quads.map((q) => q[2]))), Math.ceil(Math.max(...quads.map((q) => q[3])))]
-}
 
 /** What Obsidian's search is given for selected words: one exact phrase, quotes in it dropped, kept short. */
 export function searchQuery(text: string): string {

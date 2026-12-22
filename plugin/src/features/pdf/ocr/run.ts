@@ -26,6 +26,18 @@ import type { Recognise } from './words'
 /** Pictures are read at 300 dpi: Tesseract's own advice for text of ordinary size. */
 export const ocrDpi = 300
 
+/**
+ * The most pixels a page's picture may have: what every canvas may hold on a computer (and a page of A3 at `ocrDpi`),
+ * and on a phone no more than the view's own canvases (`render/page-layer.ts`), as whole PDFs are read beside it.
+ * There a page of A4 is read at about 210 dpi, where ordinary type is still over 20 pixels tall, which Tesseract asks for.
+ */
+const mostPixels = { computer: 16_777_216, phone: 4_194_304 }
+
+/** The scale (pixels a point) a page is pictured at: `ocrDpi`, less for one too large to be drawn so (`mostPixels`). */
+export function pictureScale(size: { width: number; height: number }, phone: boolean): number {
+	return Math.min(ocrDpi / 72, Math.sqrt((phone ? mostPixels.phone : mostPixels.computer) / (size.width * size.height)))
+}
+
 /** A started OCR session: reads pictures until it is stopped. */
 export interface OcrSession {
 	/** The languages it reads. */
@@ -87,11 +99,19 @@ export async function startOcr(app: App, languages: readonly string[], progress:
 
 /**
  * A page as a reader shows it, for the recogniser: PDF.js's picture of it at `ocrDpi`, white under
- * transparent parts, without annotations (their text isn't the page's).
+ * transparent parts, without annotations (their text isn't the page's); smaller where that is too large
+ * (`pictureScale`).
  */
 export async function pagePicture(doc: PdfDocument, page: PageNumber): Promise<PagePicture> {
-	const { canvas } = await renderPage(doc, page, { scale: ocrDpi / 72, annotations: false })
-	return { png: await canvasBytes(canvas, 'image/png'), width: canvas.width, height: canvas.height }
+	const scale = pictureScale((await doc.getPage(page)).getViewport({ scale: 1 }), Platform.isMobile)
+	const { canvas } = await renderPage(doc, page, { scale, annotations: false })
+	const { width, height } = canvas
+	try {
+		return { png: await canvasBytes(canvas, 'image/png'), width, height }
+	} finally {
+		// (Tens of megabytes a page, given back now rather than when it's collected: a whole PDF is read in a row.)
+		canvas.width = canvas.height = 0
+	}
 }
 
 /** Whether a page already has text a reader can find (PDF.js's text content isn't empty). */

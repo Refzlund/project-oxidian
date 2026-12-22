@@ -19,9 +19,17 @@ import { isCommentMark, isPdfKind, type Annotation, type Companion, type Compani
 	  doesn't own). Only their pins are, as `comment` lines naming a `thread` (`types.ts`). A `comment` line
 	  from before that change (no `thread`) fails the kind's check, so it is kept as a broken line.
 
-	→ KEY: reading never throws and never loses a line. A line that doesn't parse, an annotation of a kind
-	  this version doesn't know, or a second line with an id already read, is kept in `broken` and written
-	  back as it was. Unknown fields on known annotations and on the header are kept too.
+	→ KEY: reading never throws, and never loses a line it can't read. A line that doesn't parse, or an annotation
+	  of a kind this version doesn't know, is kept in `broken` and written back as it was. Unknown fields on known
+	  annotations and on the header are kept too.
+	→ KEY: a second line with an id already read is another version of that annotation (two devices changed it at
+	  once, and Yjs keeps both lines; or a line pasted by hand). The first one is shown. The others stay in the note,
+	  unseen and where they are, until THIS device changes or deletes the annotation: then they all go (`linesOver`).
+	  → GOTCHA: never tidied away on their own. While changes are on their way two devices hold different notes, and
+	    each took out the copy the other one kept: an annotation nobody had deleted was gone everywhere. As it is, a
+	    save that takes a line of an annotation out puts one in, or the person deleted it; so one always stays.
+	  → GOTCHA: and never moved. A moved line is a deletion and a new line to Yjs, so one somebody deletes at that
+	    moment comes back. The lines this version can't read stay where they are for the same reason.
 	→ KEY: `writeCompanionNote` replaces only the block and the text section (and keeps the frontmatter's
 	  `oxidian-pdf` property right); anything else the user wrote in the note stays.
 	→ NOTE: redaction marks' covered text is never written into the text section: that section is what search
@@ -141,35 +149,98 @@ function readHeader(value: Record<string, unknown>): CompanionHeader {
 const isHeaderLine = (value: unknown): value is Record<string, unknown> => isRecord(value) && 'version' in value && !('type' in value)
 
 /**
- * Reads an `oxidian-pdf` block's content. Never throws.
- * @param source - the text between the fences
- * @returns the header (a fresh one when the block has none), the placed annotations, the unplaced ones (those
- *   with `unplaced` set) and the lines that couldn't be used, verbatim
+ * The annotations read from a note, each with its line as `annotationLine` writes it once that was asked for (null
+ * before): what `parseCompanion` knows an unchanged one by. One made here is never in it: its coordinates aren't
+ * rounded, as the ones its line holds are, so it isn't what reading that line gives.
  */
-export function parseCompanion(source: string): Companion {
-	const companion = emptyCompanion()
+const linesRead = new WeakMap<Annotation, string | null>()
+
+/** An annotation's line (`annotationLine`), worked out once for one read from a note. */
+function lineOf(annotation: Annotation): string {
+	const known = linesRead.get(annotation)
+	if (known) return known
+	const line = annotationLine(annotation)
+	if (known === null) linesRead.set(annotation, line)
+	return line
+}
+
+/** The other lines the note held for an annotation when it was last read, for a note it moves to (a split, a join). */
+const otherLines = new WeakMap<Annotation, readonly string[]>()
+
+/**
+ * Whether the note an annotation was read from holds other versions of it, not shown (see the file's notes).
+ * @param annotation - as `parseCompanion` gave it
+ */
+export const hasOtherVersions = (annotation: Annotation): boolean => otherLines.has(annotation)
+
+/** One line of an `oxidian-pdf` block, by what reading makes of it; `line` as it stands there. */
+type BlockLine =
+	| { is: 'header'; line: string; value: Record<string, unknown> }
+	/** The first line of its id: the version shown. */
+	| { is: 'annotation'; line: string; value: Annotation }
+	/** A later line of an id: another version of it, not shown. */
+	| { is: 'other version'; line: string; value: Annotation }
+	/** One this version can't read. */
+	| { is: 'unread'; line: string }
+
+/**
+ * The lines of an `oxidian-pdf` block, in order, empty ones left out. Never throws.
+ * @param known - annotations by their lines, for lines that needn't be parsed
+ */
+function blockLines(source: string, known?: ReadonlyMap<string, Annotation>): BlockLine[] {
+	const lines: BlockLine[] = []
 	const seen = new Set<string>()
 	let sawHeader = false
 	for (const raw of source.split('\n')) {
-		const line = raw.trim()
-		if (!line) continue
-		const kept = raw.replace(/\r$/, '')
-		let value: unknown
-		try {
-			value = JSON.parse(line)
-		} catch {
-			companion.broken.push(kept)
-			continue
+		const text = raw.trim()
+		if (!text) continue
+		const line = raw.replace(/\r$/, '')
+		let value: unknown = known?.get(text)
+		if (value === undefined) {
+			try {
+				value = JSON.parse(text)
+			} catch {
+				lines.push({ is: 'unread', line })
+				continue
+			}
 		}
 		if (!sawHeader && isHeaderLine(value)) {
 			sawHeader = true
-			companion.header = readHeader(value)
-		} else if (isAnnotation(value) && !seen.has(value.id)) {
+			lines.push({ is: 'header', line, value })
+		} else if (isAnnotation(value)) {
+			lines.push({ is: seen.has(value.id) ? 'other version' : 'annotation', line, value })
 			seen.add(value.id)
-			;(value.unplaced ? companion.unplaced! : companion.annotations).push(value)
-		} else {
-			companion.broken.push(kept)
+		} else lines.push({ is: 'unread', line })
+	}
+	return lines
+}
+
+/**
+ * Reads an `oxidian-pdf` block's content. Never throws.
+ * @param source - the text between the fences
+ * @param was - what the note held when last read, for a note read again after every change: an annotation whose
+ *   line is unchanged is the same object as then, so telling what changed doesn't compare each one's every point
+ * @returns the header (a fresh one when the block has none), the placed annotations, the unplaced ones (those
+ *   with `unplaced` set) and the lines that couldn't be read, verbatim; of the lines with one id, the first
+ *   (`hasOtherVersions` tells of the rest)
+ */
+export function parseCompanion(source: string, was?: Companion): Companion {
+	const companion = emptyCompanion()
+	const known = was && new Map([...was.annotations, ...(was.unplaced ?? [])].filter((annotation) => linesRead.has(annotation)).map((annotation) => [lineOf(annotation), annotation]))
+	const others = new Map<string, string[]>()
+	for (const read of blockLines(source, known)) {
+		if (read.is === 'header') companion.header = readHeader(read.value)
+		else if (read.is === 'unread') companion.broken.push(read.line)
+		else if (read.is === 'other version') others.set(read.value.id, [...(others.get(read.value.id) ?? []), read.line])
+		else {
+			if (!linesRead.has(read.value)) linesRead.set(read.value, null)
+			;(read.value.unplaced ? companion.unplaced! : companion.annotations).push(read.value)
 		}
+	}
+	for (const annotation of [...companion.annotations, ...companion.unplaced!]) {
+		const lines = others.get(annotation.id)
+		if (lines) otherLines.set(annotation, lines)
+		else otherLines.delete(annotation)
 	}
 	return companion
 }
@@ -226,21 +297,115 @@ export function annotationLine(annotation: Annotation): string {
 	return noteJson({ id, type, page, map, ...rest })
 }
 
-/** The block's content: the header line, then the placed annotations, the unplaced ones, then broken lines. */
-export function serializeCompanion(companion: Companion): string {
+/**
+ * A line kept as it was, but for a `<%`, as `noteJson` writes it: it could be a newer version's annotation, and a note
+ * made from this one, a part of a split companion, would hand it to Templater.
+ */
+const keptLine = (line: string) => line.replace(/<%/g, '\\u003c%')
+
+/** The header's line. */
+function headerLine(companion: Companion): string {
 	const { version, [unreadRemapsKey]: unread, ...header } = companion.header
 	const remaps = Array.isArray(unread) ? [...header.remaps, ...unread] : header.remaps
-	const lines = [noteJson({ version: version ?? 1, ...header, remaps })]
-	for (const annotation of companion.annotations) lines.push(annotationLine(annotation))
-	for (const annotation of companion.unplaced ?? []) lines.push(annotationLine(annotation))
-	// (Kept as they were but for a `<%`, as `noteJson` writes it: one could be a newer version's annotation,
-	// and a note made from this one, a part of a split companion, would hand it to Templater.)
-	lines.push(...companion.broken.map((line) => line.replace(/<%/g, '\\u003c%')))
-	return lines.join('\n')
+	return noteJson({ version: version ?? 1, ...header, remaps })
 }
 
-/** The whole fenced block. */
-export const companionBlock = (companion: Companion) => `\`\`\`${companionLanguage}\n${serializeCompanion(companion)}\n\`\`\``
+/**
+ * The block's content: the header line, then the placed annotations, the unplaced ones, then the lines that can't be
+ * read, all but the first where the block it is written over has them (`linesOver`).
+ * @param over - the content of the block it is written over; without it, a note made new
+ */
+export function serializeCompanion(companion: Companion, over = ''): string {
+	return [headerLine(companion), ...linesOver(companion, over)].join('\n')
+}
+
+/**
+ * The block's lines after its header, written over the ones it has: what the companion doesn't show (the other versions
+ * of an annotation, lines that can't be read) stays where it is, and only the lines of what changed are replaced.
+ *
+ * - An annotation the companion no longer has was deleted: every line of it goes.
+ * - One brought to the front takes its other versions along: left behind, one of them would be the first, and shown.
+ * - One that differs from its line was changed here: its new line stands in place of them all. → GOTCHA: but for one
+ *   that reads the same as the new line, which stays. Left out, the new line would be that one kept, nothing would be
+ *   put in, and another device doing the same with another line would leave none.
+ * - One new to this note (the companion was split or joined) brings its other versions along.
+ * - What stands after the last annotation stays last: new annotations, and ones brought to the front, go in before it.
+ *   → GOTCHA: Oxidian up to 0.8.0 writes all it doesn't show last. A new annotation put after that was moved by the next
+ *     save of such a device, and so its maker's change to it at that moment was undone.
+ */
+function linesOver(companion: Companion, over: string): string[] {
+	const lines = new Map<string, string>()
+	const byLine = new Map<string, Annotation>()
+	for (const annotation of [...companion.annotations, ...(companion.unplaced ?? [])]) {
+		if (lines.has(annotation.id)) continue
+		const line = lineOf(annotation)
+		lines.set(annotation.id, line)
+		byLine.set(line, annotation)
+	}
+	const read = blockLines(over, byLine)
+	const unread = new Set(companion.broken.map(keptLine))
+	// Where each annotation's line stands in the block, and those whose order there is the companion's.
+	const places = new Map(read.flatMap((at, index) => (at.is === 'annotation' && lines.has(at.value.id) ? [[at.value.id, index]] : [])))
+	const inOrder = longestRising([...lines.keys()].flatMap((id) => places.get(id) ?? []))
+	const changed = new Set(read.flatMap((at) => (at.is === 'annotation' && lineOf(at.value) !== lines.get(at.value.id) ? [at.value.id] : [])))
+	const moved = (id: string) => !inOrder.has(places.get(id)!)
+	const [lastPlace = -1] = inOrder
+
+	// The lines that aren't shown and stay, each after the last one of those before it (-1: before them all): an
+	// annotation brought to the front passes them by, with its own other versions among them (`along`).
+	const stays = (at: BlockLine): boolean => {
+		if (at.is === 'unread') return unread.has(keptLine(at.line))
+		if (at.is !== 'other version') return false
+		const line = lines.get(at.value.id)
+		return line !== undefined && (!changed.has(at.value.id) || at.line === line)
+	}
+	const after = new Map<number, string[]>()
+	const along = new Map<string, string[]>()
+	let last = -1
+	read.forEach((at, index) => {
+		if (inOrder.has(index)) last = index
+		if (!stays(at)) return
+		if (at.is === 'other version' && moved(at.value.id) && last !== lastPlace) along.set(at.value.id, [...(along.get(at.value.id) ?? []), keptLine(at.line)])
+		else after.set(last, [...(after.get(last) ?? []), keptLine(at.line)])
+	})
+
+	const written = lastPlace === -1 ? [] : [...(after.get(-1) ?? [])]
+	for (const [id, line] of lines) {
+		const place = places.get(id)
+		written.push(line)
+		if (place === undefined) written.push(...(otherLines.get(byLine.get(line)!) ?? []).map(keptLine))
+		else if (place !== lastPlace) written.push(...((inOrder.has(place) ? after.get(place) : along.get(id)) ?? []))
+	}
+	written.push(...(after.get(lastPlace) ?? []))
+	const kept = new Set(written)
+	return [...written, ...[...unread].filter((line) => !kept.has(line))]
+}
+
+/** The most of `numbers` (each once) that rise from first to last, the rest left out. The highest comes first. */
+function longestRising(numbers: readonly number[]): Set<number> {
+	// By length less one: the lowest number a rising run of that length ends in so far. And what each number followed.
+	const ends: number[] = []
+	const before = new Map<number, number | undefined>()
+	for (const number of numbers) {
+		let [low, high] = [0, ends.length]
+		while (low < high) {
+			const middle = (low + high) >> 1
+			if (ends[middle] < number) low = middle + 1
+			else high = middle
+		}
+		before.set(number, ends[low - 1])
+		ends[low] = number
+	}
+	const rising = new Set<number>()
+	for (let at = ends.at(-1); at !== undefined; at = before.get(at)) rising.add(at)
+	return rising
+}
+
+/**
+ * The whole fenced block.
+ * @param over - the content of the block it is written over (`serializeCompanion`)
+ */
+export const companionBlock = (companion: Companion, over = '') => `\`\`\`${companionLanguage}\n${serializeCompanion(companion, over)}\n\`\`\``
 
 /**
  * The fenced blocks of one language in a note, skipping frontmatter and other code blocks (the same rules
@@ -390,14 +555,15 @@ function withProperty(text: string, pdfLinkpath: string): string {
 
 /**
  * Reads a companion note.
+ * @param was - what it held when last read (`parseCompanion`)
  * @returns its companion (an empty one when the note has no block yet), where the block is, and the PDF its
  *   frontmatter names (the wikilink's path, without subpath or alias), or null
  */
-export function readCompanionNote(text: string): { companion: Companion; block: FencedBlock | null; pdf: string | null } {
+export function readCompanionNote(text: string, was?: Companion): { companion: Companion; block: FencedBlock | null; pdf: string | null } {
 	const block = findFencedBlocks(text)[0] ?? null
 	const frontmatter = text.slice(0, frontmatterEnd(text))
 	const named = new RegExp(`^${companionProperty}[ \\t]*:[ \\t]*["']?\\[\\[([^\\]|#\\n]+)`, 'm').exec(frontmatter)
-	return { companion: block ? parseCompanion(block.source) : emptyCompanion(), block, pdf: named ? named[1].trim().replace(/\\(["\\])/g, '$1') : null }
+	return { companion: block ? parseCompanion(block.source, was) : emptyCompanion(), block, pdf: named ? named[1].trim().replace(/\\(["\\])/g, '$1') : null }
 }
 
 /**
@@ -422,17 +588,17 @@ export function holdsOwnText(text: string): boolean {
 /**
  * The companion note with this companion written into it: its first `oxidian-pdf` block and its text
  * section replaced (or added after the frontmatter and the block), and the frontmatter naming the PDF.
- * Everything else the user wrote is kept.
+ * Everything else the user wrote is kept, and so is what the block holds that isn't shown (`linesOver`).
  * @param existingText - the note's current text, or null for a new note
  * @param pdfLinkpath - the PDF as a link names it (`Paper.pdf`)
  */
 export function writeCompanionNote(existingText: string | null, companion: Companion, pdfLinkpath: string): string {
-	const block = companionBlock(companion)
 	const section = companionTextSection(companion)
-	if (existingText === null) return `---\n${companionProperty}: ${propertyValue(pdfLinkpath)}\n---\n${block}\n\n${section}\n`
+	if (existingText === null) return `---\n${companionProperty}: ${propertyValue(pdfLinkpath)}\n---\n${companionBlock(companion)}\n\n${section}\n`
 
 	const text = withProperty(existingText, pdfLinkpath)
 	const found = findFencedBlocks(text)[0]
+	const block = companionBlock(companion, found?.source)
 	let out: string
 	if (found) {
 		// An unclosed block ran to the end of the note; what it held was read into the companion (as broken

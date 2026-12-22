@@ -23,6 +23,7 @@ export function saveContext(ctx: PdfViewContext): SaveContext | null {
 		store: pdf.store,
 		redaction: { color: redactColour, label: redactLabel },
 		comments: () => extensionExportComments(ctx),
+		mostlyPicture: (page) => pdf.layer.mostlyPicture(page),
 		changeMarks: (edit) => changeMarks(() => ctx.pdf?.store, ctx.session, edit, () => ctx.refused()),
 		...(ctx.password ? { password: ctx.password } : {})
 	}

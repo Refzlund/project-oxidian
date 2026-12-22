@@ -3,8 +3,11 @@ import { join } from 'node:path'
 import type { DrawingCamera } from '../../drawings/session.svelte'
 import { clashingIds, clashingKeys, tools } from '../../drawings/tools'
 import { RegionTool } from '../region/region-tool'
+import { clearAreaExtension } from './clear-area'
 import { markTools, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, pdfKeys, registerViewKeys, type ViewActions } from './keys'
+import { piecesExtension } from './pieces'
+import { redactExtension } from './redact'
 
 /** A key as Obsidian's `Scope` matches it: its modifiers, sorted, and the key in lower case. */
 const comboOf = (modifiers: readonly string[], key: string) => `${[...modifiers].sort().join('+')}+${key.toLowerCase()}`
@@ -36,7 +39,7 @@ function editorKeys(): string[] {
 }
 
 /** The view's host tools, as the view gives them to the editor. */
-const hostTools = () => [selectTextTool, ...markTools, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool, new RegionTool({} as never).tool]
+const hostTools = () => [selectTextTool, ...markTools, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool, new RegionTool({} as never).tool, ...[clearAreaExtension, redactExtension, piecesExtension].flatMap((extension) => extension.hostTools!({} as never))]
 
 test("the editor's keys are where the test looks for them", () => {
 	// Lists read wrongly would make the checks below pass on nothing.
@@ -155,12 +158,13 @@ test('an area can be waited for (Sign): the next drag gives it after zooming; an
 	const given = zoom.pick()
 	zoom.cancelPick()
 	expect(await given).toBeNull()
-	// A click is no area: still waiting, until given up.
+	// A click is a place with no size, and zooms to nothing.
+	zoom.back()
 	const clicked = zoom.pick()
 	zoom.tool.down!({ x: 10, y: 10 }, pointer)
 	zoom.tool.up!({ x: 11, y: 11 }, pointer)
-	zoom.cancelPick()
-	expect(await clicked).toBeNull()
+	expect(await clicked).toEqual({ x: 11, y: 11, w: 0, h: 0 })
+	expect(zoom.canGoBack).toBe(false)
 })
 
 /** Whether the view's bare-key test hears a key typed on the canvas (no field), with these modifiers. */

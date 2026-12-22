@@ -44,6 +44,11 @@ export type RedactEngine = (bytes: Uint8Array, marks: RedactMark[]) => Promise<U
 /** What `saveRedactedCopy` needs. A protected original needs `keepPassword` or `dropPassword`. */
 export interface RedactOptions extends PasswordChoice {
 	areas: RedactionArea[]
+	/**
+	 * What the areas have to take besides, seen on the PDF as the engine gets it (stripped, open): what moved parts were
+	 * cut through (`cut-through.ts`).
+	 */
+	besides?: (stripped: Uint8Array) => Promise<RedactionArea[]>
 	/** The redacted text (selections, search matches), searched for everywhere in the copy. */
 	phrases?: string[]
 	/** The original's password, when it has one. */
@@ -352,14 +357,14 @@ const labelColorOn = (hex: string | undefined) => {
 	return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.5 ? rgb(0, 0, 0) : rgb(1, 1, 1)
 }
 
-/** Draws each area's box and label onto the checked copy. */
+/** Draws each area's box onto the checked copy, then their labels: an area over another's box leaves its label. */
 export async function drawBoxes(bytes: Uint8Array, areas: RedactionArea[]): Promise<Uint8Array> {
 	const doc = await PDFDocument.load(bytes, { updateMetadata: false })
 	const font = await doc.embedFont(StandardFonts.Helvetica)
+	for (const { page, rect, color } of areas) doc.getPage(page - 1).drawRectangle({ x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1], color: colorOf(color) })
 	for (const area of areas) {
 		const page = doc.getPage(area.page - 1)
 		const [l, b, r, t] = area.rect
-		page.drawRectangle({ x: l, y: b, width: r - l, height: t - b, color: colorOf(area.color) })
 		const label = (area.label ?? '').replace(/[^\x20-\x7e\xa0-\xff]/g, '?').trim()
 		if (!label) continue
 		// The label's glyphs (ascent to descent) must sit wholly inside the box.
@@ -382,23 +387,24 @@ export async function drawBoxes(bytes: Uint8Array, areas: RedactionArea[]): Prom
 
 /**
  * The engine's half of the pipeline: strip, remove what is under the marks, strip again and rewrite.
- * Its output is what `checkRedaction` checks (no boxes yet).
+ * Its output is what `checkRedaction` checks (no boxes yet), for all the areas removed (`besides` too).
  *
  * @param original - the PDF to redact; never changed
  * @returns the checked-to-be bytes, unencrypted, and how the original was encrypted
  * @throws {PasswordChoiceError} for a protected original without `keepPassword` or `dropPassword`
  */
-export async function prepareRedaction(original: Uint8Array, options: Pick<RedactOptions, 'areas' | 'engine' | 'password' | 'keepPassword' | 'dropPassword'>): Promise<{ checked: Uint8Array; encryption: EncryptionInfo }> {
+export async function prepareRedaction(original: Uint8Array, options: Pick<RedactOptions, 'areas' | 'besides' | 'engine' | 'password' | 'keepPassword' | 'dropPassword'>): Promise<{ checked: Uint8Array; areas: RedactionArea[]; encryption: EncryptionInfo }> {
 	const { doc, encryption } = await openForWrite(original, options.password)
 	// Its output is open whatever the choice: a protected original still needs the choice said first.
 	requirePasswordChoice(encryption, options)
 	stripDocument(doc)
 	const stripped = await rewriteFromScratch(doc)
-	const engineOutput = await options.engine(stripped, options.areas)
+	const areas = [...options.areas, ...((await options.besides?.(stripped)) ?? [])]
+	const engineOutput = await options.engine(stripped, areas)
 	// The engine may add its own metadata or leave things behind: strip and rewrite once more.
 	const afterEngine = await PDFDocument.load(engineOutput, { updateMetadata: false })
 	stripDocument(afterEngine)
-	return { checked: await rewriteFromScratch(afterEngine), encryption }
+	return { checked: await rewriteFromScratch(afterEngine), areas, encryption }
 }
 
 /**
@@ -411,12 +417,12 @@ export async function prepareRedaction(original: Uint8Array, options: Pick<Redac
  * if (result.bytes) await vault.createBinary(path, result.bytes)
  */
 export async function saveRedactedCopy(original: Uint8Array, options: RedactOptions): Promise<RedactResult> {
-	const { checked, encryption } = await prepareRedaction(original, options)
-	const check = await checkRedaction(checked, { marks: options.areas, phrases: options.phrases, renderArea: options.renderArea })
+	const { checked, areas, encryption } = await prepareRedaction(original, options)
+	const check = await checkRedaction(checked, { marks: areas, phrases: options.phrases, renderArea: options.renderArea })
 	if (!check.passed) return { check, finishProblems: [], encryption }
 
-	const finished = await drawBoxes(checked, options.areas)
-	const finishProblems = await differsOnlyInside(checked, finished, options.areas)
+	const finished = await drawBoxes(checked, areas)
+	const finishProblems = await differsOnlyInside(checked, finished, areas)
 	if (finishProblems.length) return { check, finishProblems, encryption }
 
 	return { bytes: await applyPasswordChoice(original, finished, encryption, options), check, finishProblems, encryption }

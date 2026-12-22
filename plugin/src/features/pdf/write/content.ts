@@ -17,6 +17,7 @@
 */
 
 import { PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, StandardFontEmbedder, StandardFonts, type PDFDocument, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
+import { isUpright, type Outline } from '../core/drawn-shapes'
 import type { UserPoint, UserRect } from '../core/types'
 import { decodeStream, latin1 } from './streams'
 
@@ -70,7 +71,8 @@ export function parseContent(bytes: Uint8Array): Operation[] {
 	let at = 0
 	let stack: Operand[] = []
 	let start = -1
-	const containers: { items: Operand[]; dict: boolean }[] = []
+	/** The arrays and dictionaries open here, and where each began: an operation starts where its first operand does. */
+	const containers: { items: Operand[]; dict: boolean; from: number }[] = []
 
 	const push = (operand: Operand, from: number) => {
 		if (containers.length) containers[containers.length - 1].items.push(operand)
@@ -160,19 +162,19 @@ export function parseContent(bytes: Uint8Array): Operation[] {
 		if (c === 40) push({ bytes: readLiteral() }, from)
 		else if (c === 60 && bytes[at + 1] === 60) {
 			at += 2
-			containers.push({ items: [], dict: true })
+			containers.push({ items: [], dict: true, from })
 		} else if (c === 62 && bytes[at + 1] === 62) {
 			at += 2
 			const open = containers.pop()
-			if (open) push(closeDict(open.items), from)
+			if (open) push(closeDict(open.items), open.from)
 		} else if (c === 60) push({ bytes: readHex() }, from)
 		else if (c === 91) {
 			at++
-			containers.push({ items: [], dict: false })
+			containers.push({ items: [], dict: false, from })
 		} else if (c === 93) {
 			at++
 			const open = containers.pop()
-			if (open) push(open.items, from)
+			if (open) push(open.items, open.from)
 		} else if (c === 47) {
 			at++
 			const raw = readRegular()
@@ -356,6 +358,8 @@ interface FontInfo {
 	name: string
 	/** Bytes per code, or a codespace to split by. */
 	split: (bytes: Uint8Array) => number[]
+	/** How many bytes each code takes; missing where that varies, or isn't known. */
+	codeBytes?: number
 	/** Advance width of a code, in text space per point of font size. */
 	width: (code: number) => number
 	/** Top and bottom of the glyphs, per point of font size. */
@@ -504,8 +508,10 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		const encoding = font.lookup(PDFName.of('Encoding'))
 		const encodingName = encoding instanceof PDFName ? encoding.decodeText() : undefined
 		let split: FontInfo['split'] | undefined
+		let codeBytes: number | undefined
 		let uncertain: string | undefined
 		if (encodingName === 'Identity-H' || encodingName === 'Identity-V') {
+			codeBytes = 2
 			split = (bytes) => {
 				const codes: number[] = []
 				for (let i = 0; i + 1 < bytes.length; i += 2) codes.push(bytes[i] * 256 + bytes[i + 1])
@@ -528,6 +534,7 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		return {
 			name: baseFont,
 			split,
+			codeBytes,
 			width,
 			ascent: (num(descriptor, 'Ascent') || bbox[3]) / 1000,
 			descent: (num(descriptor, 'Descent') || bbox[1]) / 1000,
@@ -560,6 +567,7 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		return {
 			name: baseFont,
 			split: (bytes) => [...bytes],
+			codeBytes: 1,
 			width: (c) => (widthsArray?.[c - firstChar] ?? bbox[2] - bbox[0]) * matrix[0],
 			ascent: Math.max(...ys),
 			descent: Math.min(...ys, 0),
@@ -591,6 +599,7 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 	return {
 		name: baseFont,
 		split: (bytes) => [...bytes],
+		codeBytes: 1,
 		width,
 		ascent: Math.max(ascent, 0),
 		descent: Math.min(descent, 0),
@@ -625,6 +634,8 @@ export type ContentEvent =
 	| {
 			kind: 'glyph'
 			box: UserRect
+			/** The box its whole type fills, an accent over a capital too: as `box`, and where the font says less, a quarter below the line to the full size above. */
+			type: UserRect
 			/** The font's resource name and base name. */
 			font: string
 			code: number
@@ -634,6 +645,8 @@ export type ContentEvent =
 			invisible: boolean
 			/** A space: the font names it `space` (or maps it to white space), so it puts no ink down. */
 			blank: boolean
+			/** Where a point of its type is: how far along it (0 to 1), and up from its line in shares of the type's size (upright type: from a quarter below to 1). */
+			place(along: number, up: number): UserPoint
 	  }
 	| {
 			kind: 'image'
@@ -653,6 +666,11 @@ export type ContentEvent =
 			rectangle?: UserRect
 			/** Filled with a pattern, which can draw anything (text, pictures) inside the path. */
 			pattern: boolean
+			/** What's seen of it has another shape: a pattern's, or that of what it's clipped by or masked with (`core/drawn-shapes.ts` `Painted`). */
+			shaped: boolean
+			/** Its outlines by themselves, and how thick the line around them is, in user space (0 without one). */
+			outlines: Outline[]
+			line: number
 	  }
 	| { kind: 'shading'; box: UserRect | null }
 	| {
@@ -682,6 +700,10 @@ interface GraphicsState {
 	fillPattern: boolean
 	miterLimit: number
 	clip: UserRect | null
+	/** It's clipped by something else than one upright rectangle. */
+	clipShaped: boolean
+	/** It's drawn through a soft mask. */
+	masked: boolean
 	font?: FontInfo
 	fontSize: number
 	charSpacing: number
@@ -717,6 +739,67 @@ const textOf = (bytes: Uint8Array) => {
 	return latin1(bytes)
 }
 
+/** One string shown by a text operator, for rewriting it (`ContentHooks`). */
+export interface ShownString {
+	operation: Operation
+	/** Which item of a `TJ` array it is; 0 for the other operators' one string. */
+	item: number
+	bytes: Uint8Array
+	/** Its glyphs' boxes in user space, in order, and the `TJ` number that moves on by as much as each does. */
+	glyphs: { box: UserRect; moves: number }[]
+	/** How many bytes each glyph's code takes; missing where the glyphs' places are guesses (their font's, or one's before them on the line). */
+	codeBytes?: number
+}
+
+/** A form about to be walked, for rewriting it (`ContentHooks`). */
+export interface WalkedForm {
+	/** The `Do` drawing it. */
+	operation: Operation
+	xobject: PDFStream
+	contents: Uint8Array
+	/** The resources it draws with: its own, or what draws it has. */
+	resources: PDFDict | undefined
+	/** From its space to user space. */
+	matrix: Matrix
+	/** Hand it to a walk of this form (forms being walked, so one drawing itself isn't followed for ever). */
+	seen: Set<PDFObject>
+}
+
+/** How far type reaches from its line, as shares of its size (`render/page-text.ts` `typeBox`). */
+const typeReach = { below: -0.25, above: 1 }
+
+/** The most a matrix stretches anything, in any direction: its larger singular value. */
+function mostScale([a, b, c, d]: Matrix): number {
+	const sum = a * a + b * b + c * c + d * d
+	const area = a * d - b * c
+	return Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * area * area))) / 2) || 1
+}
+
+/** The operators that make, clip to and paint a path (§8.5). */
+const pathOperators = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're', 'W', 'W*', 'S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n'])
+
+/** The operators that draw something, or may (§8.5.3, §8.7.4.2, §8.8, §9.4.3). */
+const drawingOperators = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'sh', 'Do', 'BI', 'Tj', 'TJ', "'", '"'])
+
+/** What someone rewriting the content, not only reading what it draws, hears of besides (`piece-content.ts`). */
+export interface ContentHooks {
+	/** Each operator that draws something, or may; before what it draws is told. */
+	draws?(operation: Operation): void
+	/**
+	 * A `q … Q` pair, with all between them: without what it draws, nothing would be lost with it. (Not one within a text
+	 * object, whose place isn't put back by `Q`; nor one that begins or ends marked content.)
+	 */
+	enclosed?(at: { start: number; end: number }): void
+	shown?(text: ShownString): void
+	/** Returns true to walk the form itself; its glyphs and pictures aren't reported then. */
+	form?(form: WalkedForm): boolean
+	/**
+	 * A path or a picture drawn: the bytes of its operators (which do nothing else: a path that also clips isn't
+	 * reported), and the box it paints in, in user space.
+	 */
+	painted?(at: { start: number; end: number; box: UserRect }): void
+}
+
 /**
  * Walks one content stream and reports what it draws.
  *
@@ -725,18 +808,33 @@ const textOf = (bytes: Uint8Array) => {
  * @param matrix - the transform from this stream's space to the page's user space
  * @param visit - called with each event, in drawing order
  * @param seen - streams already being walked (a form that draws itself is reported, not followed)
+ * @param hooks - for rewriting this stream; not handed on to the forms it draws
+ * @param shaped - whether all of it is clipped by something else than a rectangle, or drawn through a soft mask
  */
-export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDict: PDFDict | undefined, matrix: Matrix, visit: (event: ContentEvent) => void, seen = new Set<PDFObject>(), clip: UserRect | null = null) {
+export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDict: PDFDict | undefined, matrix: Matrix, visit: (event: ContentEvent) => void, seen = new Set<PDFObject>(), clip: UserRect | null = null, hooks: ContentHooks = {}, shaped = false) {
 	const fonts = new Map<PDFObject, FontInfo>()
 	const resources = resourcesOf(doc, resourcesDict)
-	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, miterLimit: 10, clip, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
+	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, miterLimit: 10, clip, clipShaped: shaped, masked: false, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
 	const saved: GraphicsState[] = []
+	/** Where each `q` still open is, and what it was in. */
+	const opened: { start: number; inText: boolean; marked: number }[] = []
+	let inText = false
+	/** How many marked-content sequences are open. */
+	let marked = 0
 	let textMatrix: Matrix = identity
 	let lineMatrix: Matrix = identity
+	/** What was shown since the line began took a guessed width, so where the text is now is a guess too. */
+	let guessed = false
 	let path: UserPoint[] = []
+	/** The path's outlines, each with its points. */
+	let outlines: Outline[] = []
 	let pathShapes = 0
 	let onlyRectangle: UserRect | undefined
 	let pendingClip = false
+	/** Text was shown that what comes after its block is clipped by. */
+	let textClips = false
+	/** Where the operators of the path being made begin. */
+	let pathStart = 0
 	let current: UserPoint | undefined
 
 	const num = (o: Operand | undefined) => (typeof o === 'number' ? o : 0)
@@ -757,7 +855,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		return info
 	}
 
-	const showText = (bytes: Uint8Array) => {
+	const showText = (bytes: Uint8Array, operation: Operation, item = 0) => {
 		const font = gs.font
 		if (!font) {
 			visit({ kind: 'problem', message: 'text is shown before any font is set' })
@@ -768,6 +866,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		const codes = font.split(bytes)
 		// Word spacing applies to the single-byte code 32 only (§9.3.3).
 		const singleByte = codes.length === bytes.length
+		const glyphs: ShownString['glyphs'] = []
 		let text = ''
 		for (const code of codes) {
 			const width = font.width(code)
@@ -776,42 +875,67 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			if (font.vertical) glyph = [(-width / 2) * size * scale, -size + gs.rise, (width / 2) * size * scale, gs.rise]
 			else glyph = [0, font.descent * size + gs.rise, width * size * scale, font.ascent * size + gs.rise]
 			const unicode = font.unicode(code)
+			const toUser = multiply(textMatrix, gs.ctm)
+			const box = transformBox(toUser, glyph)
+			const { rise } = gs
+			const place = (along: number, up: number) => (font.vertical ? apply(toUser, (along - 0.5) * width * size * scale, ((up - typeReach.below) / (typeReach.above - typeReach.below) - 1) * size + rise) : apply(toUser, along * width * size * scale, up * size + rise))
+			const type = font.vertical ? box : transformBox(toUser, [0, Math.min(font.descent, typeReach.below) * size + gs.rise, glyph[2], Math.max(font.ascent, typeReach.above) * size + gs.rise])
 			text += unicode
-			visit({ kind: 'glyph', box: transformBox(multiply(textMatrix, gs.ctm), glyph), font: font.name, code, unicode, invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code) })
+			glyphs.push({ box, moves: size ? (-1000 * (font.vertical ? -size + spacing : width * size + spacing)) / size : 0 })
+			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code), place })
+			// (Text can be clipped by as well, from where its block ends.)
+			textClips ||= gs.render >= 4
 			const advance = font.vertical ? -size + spacing : (width * size + spacing) * scale
 			textMatrix = multiply(font.vertical ? [1, 0, 0, 1, 0, advance] : [1, 0, 0, 1, advance, 0], textMatrix)
 		}
 		if (text) visit({ kind: 'text', text })
+		guessed ||= !!font.uncertain || font.codeBytes === undefined
+		hooks.shown?.({ operation, item, bytes, glyphs, codeBytes: guessed ? undefined : font.codeBytes })
 	}
 
 	const nextLine = (tx: number, ty: number) => {
 		lineMatrix = multiply([1, 0, 0, 1, tx, ty], lineMatrix)
 		textMatrix = lineMatrix
+		guessed = false
 	}
 
-	const endPath = (fill: boolean, stroke: boolean) => {
+	/** Adds points to the path being made: to its last outline, or as one that begins with them. */
+	const addToPath = (points: UserPoint[], begins: boolean, curved = false) => {
+		path.push(...points)
+		const outline = outlines.at(-1)
+		if (begins || !outline) outlines.push({ points, curved })
+		else {
+			outline.points.push(...points)
+			outline.curved ||= curved
+		}
+	}
+
+	const endPath = (fill: boolean, stroke: boolean, end: number) => {
 		if (path.length && (fill || stroke)) {
 			let box = boxOf(path)
 			if (stroke) {
-				const scale = Math.sqrt(Math.abs(gs.ctm[0] * gs.ctm[3] - gs.ctm[1] * gs.ctm[2])) || 1
-				const grow = (Math.max(gs.lineWidth, 0.5) * scale * (gs.lineJoin === 0 ? Math.max(1, gs.miterLimit) : 1)) / 2
+				// (A square cap's corner reaches √2 of half the width, a mitre as far as its limit.)
+				const grow = (Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) * (gs.lineJoin === 0 ? Math.max(Math.SQRT2, gs.miterLimit) : Math.SQRT2)) / 2
 				box = [box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow]
 			}
 			const rectangle = fill && !stroke && pathShapes === 1 && onlyRectangle ? onlyRectangle : undefined
-			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern })
+			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern, shaped: gs.clipShaped || gs.masked || (fill && gs.fillPattern), outlines, line: stroke ? Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) : 0 })
+			if (!pendingClip && pathStart >= 0) hooks.painted?.({ start: pathStart, end, box })
 		}
 		if (pendingClip && path.length) {
 			const box = boxOf(path)
+			gs.clipShaped ||= outlines.length !== 1 || outlines[0].curved || !isUpright(outlines[0].points)
 			gs.clip = gs.clip ? (intersection(gs.clip, box) ?? [box[0], box[1], box[0], box[1]]) : box
 		}
 		pendingClip = false
 		path = []
+		outlines = []
 		pathShapes = 0
 		onlyRectangle = undefined
 		current = undefined
 	}
 
-	const drawXObject = (name: string) => {
+	const drawXObject = (name: string, operation: Operation) => {
 		const xobject = resources.get('XObject', name)
 		if (!(xobject instanceof PDFStream)) {
 			visit({ kind: 'problem', message: `XObject ${name} is missing from the resources` })
@@ -819,7 +943,9 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		}
 		const subtype = xobject.dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
 		if (subtype === 'Image') {
-			visit({ kind: 'image', box: transformBox(gs.ctm, [0, 0, 1, 1]), matrix: gs.ctm, stream: xobject })
+			const box = transformBox(gs.ctm, [0, 0, 1, 1])
+			visit({ kind: 'image', box, matrix: gs.ctm, stream: xobject })
+			hooks.painted?.({ start: operation.start, end: operation.end, box })
 			return
 		}
 		if (subtype !== 'Form') return
@@ -839,7 +965,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		const formClip = bboxArray ? transformBox(toUser, bboxArray as UserRect) : gs.clip
 		const formResources = xobject.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? resources.dict
 		seen.add(xobject)
-		walkContent(doc, decoded, formResources, toUser, visit, seen, formClip && gs.clip ? (intersection(formClip, gs.clip) ?? null) : (formClip ?? null))
+		if (!hooks.form?.({ operation, xobject, contents: decoded, resources: formResources, matrix: toUser, seen })) walkContent(doc, decoded, formResources, toUser, visit, seen, formClip && gs.clip ? (intersection(formClip, gs.clip) ?? null) : (formClip ?? null), {}, gs.clipShaped || gs.masked)
 		seen.delete(xobject)
 	}
 
@@ -865,15 +991,24 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		visit({ kind: 'marked', tag: isName(tag) ? tag.name : '', keys, texts })
 	}
 
-	for (const { op, operands, data } of parseContent(contents)) {
+	for (const operation of parseContent(contents)) {
+		const { op, operands, data } = operation
+		if (drawingOperators.has(op)) hooks.draws?.(operation)
 		const [a, b, c, d, e, f] = operands
+		// (An operator that has no place in a path is another's too: that path is never reported as doing nothing else.)
+		if (!path.length) pathStart = operation.start
+		else if (!pathOperators.has(op)) pathStart = -1
 		switch (op) {
 			case 'q':
 				saved.push({ ...gs })
+				opened.push({ start: operation.start, inText, marked })
 				break
-			case 'Q':
+			case 'Q': {
 				gs = saved.pop() ?? gs
+				const from = opened.pop()
+				if (from && !from.inText && !inText && from.marked === marked) hooks.enclosed?.({ start: from.start, end: operation.end })
 				break
+			}
 			case 'cm':
 				gs.ctm = multiply([num(a), num(b), num(c), num(d), num(e), num(f)], gs.ctm)
 				break
@@ -905,6 +1040,10 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				if (state instanceof PDFDict) {
 					const lw = state.lookupMaybe(PDFName.of('LW'), PDFNumber)
 					if (lw) gs.lineWidth = lw.asNumber()
+					gs.lineJoin = state.lookupMaybe(PDFName.of('LJ'), PDFNumber)?.asNumber() ?? gs.lineJoin
+					gs.miterLimit = state.lookupMaybe(PDFName.of('ML'), PDFNumber)?.asNumber() ?? gs.miterLimit
+					const mask = state.lookup(PDFName.of('SMask'))
+					if (mask) gs.masked = mask instanceof PDFDict
 					const fontEntry = state.lookupMaybe(PDFName.of('Font'), PDFArray)
 					if (fontEntry) {
 						const fontDict = doc.context.lookupMaybe(fontEntry.get(0), PDFDict)
@@ -914,9 +1053,16 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				}
 				break
 			}
+			case 'ET':
+				inText = false
+				gs.clipShaped ||= textClips
+				textClips = false
+				break
 			case 'BT':
+				inText = true
 				textMatrix = identity
 				lineMatrix = identity
+				guessed = false
 				break
 			case 'Tc':
 				gs.charSpacing = num(a)
@@ -950,26 +1096,27 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			case 'Tm':
 				lineMatrix = [num(a), num(b), num(c), num(d), num(e), num(f)]
 				textMatrix = lineMatrix
+				guessed = false
 				break
 			case 'T*':
 				nextLine(0, -gs.leading)
 				break
 			case 'Tj':
-				if (isString(a)) showText(a.bytes)
+				if (isString(a)) showText(a.bytes, operation)
 				break
 			case "'":
 				nextLine(0, -gs.leading)
-				if (isString(a)) showText(a.bytes)
+				if (isString(a)) showText(a.bytes, operation)
 				break
 			case '"':
 				gs.wordSpacing = num(a)
 				gs.charSpacing = num(b)
 				nextLine(0, -gs.leading)
-				if (isString(c)) showText(c.bytes)
+				if (isString(c)) showText(c.bytes, operation)
 				break
 			case 'TJ':
-				for (const item of Array.isArray(a) ? a : []) {
-					if (isString(item)) showText(item.bytes)
+				for (const [i, item] of (Array.isArray(a) ? a : []).entries()) {
+					if (isString(item)) showText(item.bytes, operation, i)
 					else if (typeof item === 'number') {
 						const shift = (-item / 1000) * gs.fontSize
 						textMatrix = multiply(gs.font?.vertical ? [1, 0, 0, 1, 0, shift] : [1, 0, 0, 1, shift * gs.scale, 0], textMatrix)
@@ -978,7 +1125,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				break
 			case 'm':
 				current = point(num(a), num(b))
-				path.push(current)
+				addToPath([current], true)
 				pathShapes++
 				onlyRectangle = undefined
 				break
@@ -986,12 +1133,12 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			case 'c':
 			case 'v':
 			case 'y':
-				for (let i = 0; i + 1 < operands.length; i += 2) path.push(point(num(operands[i]), num(operands[i + 1])))
-				if (op === 'v' && current) path.push(current)
+				for (let i = 0; i + 1 < operands.length; i += 2) addToPath([point(num(operands[i]), num(operands[i + 1]))], false, op !== 'l')
+				if (op === 'v' && current) addToPath([current], false)
 				break
 			case 're': {
-				const corners = [point(num(a), num(b)), point(num(a) + num(c), num(b)), point(num(a), num(b) + num(d)), point(num(a) + num(c), num(b) + num(d))]
-				path.push(...corners)
+				const corners = [point(num(a), num(b)), point(num(a) + num(c), num(b)), point(num(a) + num(c), num(b) + num(d)), point(num(a), num(b) + num(d))]
+				addToPath(corners, true)
 				pathShapes++
 				const straight = Math.abs(gs.ctm[1]) < 1e-9 && Math.abs(gs.ctm[2]) < 1e-9
 				onlyRectangle = straight && pathShapes === 1 ? boxOf(corners) : undefined
@@ -1001,21 +1148,21 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				break
 			case 'S':
 			case 's':
-				endPath(false, true)
+				endPath(false, true, operation.end)
 				break
 			case 'f':
 			case 'F':
 			case 'f*':
-				endPath(true, false)
+				endPath(true, false, operation.end)
 				break
 			case 'B':
 			case 'B*':
 			case 'b':
 			case 'b*':
-				endPath(true, true)
+				endPath(true, true, operation.end)
 				break
 			case 'n':
-				endPath(false, false)
+				endPath(false, false, operation.end)
 				break
 			case 'W':
 			case 'W*':
@@ -1025,12 +1172,25 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				visit({ kind: 'shading', box: gs.clip })
 				break
 			case 'Do':
-				if (isName(a)) drawXObject(a.name)
+				if (isName(a)) drawXObject(a.name, operation)
 				break
 			case 'BI':
-				if (isDict(a) && data) visit({ kind: 'image', box: transformBox(gs.ctm, [0, 0, 1, 1]), matrix: gs.ctm, inline: { dict: a.dict, data } })
+				if (isDict(a) && data) {
+					const box = transformBox(gs.ctm, [0, 0, 1, 1])
+					visit({ kind: 'image', box, matrix: gs.ctm, inline: { dict: a.dict, data } })
+					hooks.painted?.({ start: operation.start, end: operation.end, box })
+				}
+				break
+			case 'BMC':
+				marked++
+				break
+			case 'EMC':
+				marked--
 				break
 			case 'BDC':
+				marked++
+				markedContent(a, b)
+				break
 			case 'DP':
 				markedContent(a, b)
 				break

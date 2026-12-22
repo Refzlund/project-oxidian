@@ -1,7 +1,12 @@
 import { rectToUser, type DisplayBox, type DisplayPoint, type Matrix } from '../core/coords'
 import type { PageSlot } from '../core/layout'
 import type { PdfSettings } from '../../../settings/settings'
+import { besideParts, type PageSeen } from '../core/beside-parts'
+import type { DrawnPage } from '../core/drawn-page'
+import type { Shapes } from '../core/drawn-shapes'
+import { mappedRect, pieceAt, pieceMatrix, placedPieces, placeShown, shared, throughPiece, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, CoverAnnotation, RedactionAnnotation, UserPoint, UserRect } from '../core/types'
+import { lettersOf, type PageText } from '../render/page-text'
 import { redactionsFromMatches } from '../write/redaction-marks'
 import type { PdfTextSelection } from './text-selection'
 
@@ -15,7 +20,9 @@ import type { PdfTextSelection } from './text-selection'
 	`clear-area.ts`, `redact.ts` and `highlighter.ts` act on them.
 
 	→ KEY: an area belongs to the page its drag started on (else the one it ended on), and is clipped to that
-	  page: a cover or a mark never reaches past its page, where nothing of the PDF is.
+	  page: a cover or a mark never reaches past its page, where nothing of the PDF is but in parts moved there.
+	→ KEY: over a part of a page moved elsewhere (`core/pieces.ts`), what's dragged over is the page the part is from,
+	  so that is where an area is made too (`areaOnParts`), also where the part reaches past its page's edge.
 */
 
 /** *Clear area*'s tool id. */
@@ -23,6 +30,9 @@ export const clearAreaToolId = 'pdf-clear-area'
 
 /** *Redact*'s tool id. */
 export const redactToolId = 'pdf-redact'
+
+/** *Move part of the page*'s tool id (`pieces.ts`). */
+export const movePartToolId = 'pdf-move-part'
 
 /** An area on one page: the 1-based page, and the rectangle in its user space. */
 export interface PageArea {
@@ -58,6 +68,85 @@ export function areaOnPage(from: DisplayPoint, to: DisplayPoint, slots: readonly
 	return { page: index + 1, rect: rect.map(hundredth) as UserRect }
 }
 
+/** An area dragged over a moved part: what it's over of the page the part is from. */
+export interface PartArea extends PageArea {
+	/** The part. */
+	piece: PieceAnnotation
+}
+
+/**
+ * The parts an area between two world points is over, whether it's on a page or beside one.
+ * @param pieces - the moved parts shown
+ */
+export function areaOnParts(from: DisplayPoint, to: DisplayPoint, slots: readonly PageSlot[], matrices: readonly Matrix[], pieces: readonly PieceAnnotation[]): PartArea[] {
+	return pieces.flatMap((piece) => {
+		const slot = slots[piece.page - 1]?.page
+		const matrix = matrices[piece.page - 1]
+		if (!slot || !matrix) return []
+		// (In its page's user space, past the page's edge too.)
+		const area = rectToUser(matrix, { x: Math.min(from.x, to.x) - slot.x, y: Math.min(from.y, to.y) - slot.y, w: Math.abs(to.x - from.x), h: Math.abs(to.y - from.y) })
+		const rect = throughPiece(piece, area)
+		return rect ? [{ page: piece.from.page, rect: rect.map(hundredth) as UserRect, piece }] : []
+	})
+}
+
+/** An area as dragged: on its page (null when it's beside the pages), and on the moved parts it's over. */
+export interface DraggedArea {
+	page: PageArea | null
+	parts: PartArea[]
+}
+
+/**
+ * The places of the PDF an area is over: of each moved part under it, and of its own page what shows something of its own.
+ * (Marked there too, the mark would stay on the blank paper once the part is moved on; and where another part left a gap,
+ * that part's words would be marked as well.)
+ * @param ownShown - what of an area of a page shows something of the page's own (`PageLayer.ownShown`)
+ */
+export async function placesUnder({ page, parts }: DraggedArea, ownShown: (page: number, rect: UserRect) => Promise<UserRect[]>): Promise<(PageArea | PartArea)[]> {
+	if (!page) return parts
+	if (!parts.length) return [page]
+	const own = await ownShown(page.page, page.rect).catch((error: unknown) => {
+		// (Recovered: the page is taken to have something there, so nothing under the part is missed.)
+		console.error(`[Oxidian] PDFs: whether page ${page.page} is blank under a moved part couldn't be read; the area is made on it too`, error)
+		return [page.rect]
+	})
+	return [...own.map((rect) => ({ page: page.page, rect: rect.map(hundredth) as UserRect })), ...parts]
+}
+
+/**
+ * What's seen of a page around an area of it.
+ * @param text - the page's own text, its characters placed; null when it can't be read: any letter may be a drawn one then
+ * @param pixels - the page as drawn there; null when it can't be
+ * @param shapes - what it draws besides its text (`render/drawn-on-page.ts`)
+ */
+export function seenIn(text: PageText | null, pixels: DrawnPage | null, shapes: Shapes): PageSeen {
+	if (!text) return { pixels, letters: [], shapes: { letters: pixels ? [pixels.box] : [], plain: [] } }
+	// (Words recognised in a picture aren't quite where its letters are.)
+	return { pixels, letters: lettersOf(text).map((letter) => ({ ...letter, unseen: text.recognised })), shapes }
+}
+
+/** What a dragged area marks for redaction on one place. */
+export interface ToRedact {
+	rects: UserRect[]
+	/** Why a person has to look at the page the part is from: it was cut through something, or couldn't be drawn. Null when they don't. */
+	look: 'cut' | 'not drawn' | null
+}
+
+/**
+ * What a dragged area marks for redaction on one place it's over: the area, and what of a moved part's letters in it the
+ * part was cut through and left where it was, or their tops could still be read beside the mark. A copy looks for these too
+ * (`write/cut-through.ts`); marked at once, they're still marked when the part is deleted.
+ * @param around - what's seen of the page a part is from
+ */
+export async function rectsToRedact(place: PageArea | PartArea, around: (place: PartArea) => Promise<PageSeen>): Promise<ToRedact> {
+	if (!('piece' in place)) return { rects: [place.rect], look: null }
+	const seen = await around(place)
+	const { letters, drawn, unsure, look } = besideParts(seen, [place.piece], [place.rect])
+	// (What goes on too far to tell is left for them to mark: a copy takes a line's height of it.)
+	const besides = [...letters[0], ...(unsure ? [] : drawn[0])]
+	return { rects: [place.rect, ...besides.map((rect) => rect.map(hundredth) as UserRect)], look: !seen.pixels ? 'not drawn' : look ? 'cut' : null }
+}
+
 /** A cleared area or a redaction mark: what the area tools make, and what a click on one selects. */
 export type AreaAnnotation = CoverAnnotation | RedactionAnnotation
 
@@ -75,6 +164,29 @@ export function areaAt(annotations: readonly Annotation[], page: number, point: 
 		if (a.type === 'redaction' && (a as RedactionAnnotation).rects.some((rect) => inRect(point, rect))) return a as RedactionAnnotation
 	}
 	return coverAt(placed, page, point)
+}
+
+/** A cleared area or redaction mark as seen at a place: on its own page, or on a moved part of that. */
+export interface AreaSeen {
+	area: AreaAnnotation
+	/** Where it's seen on the part it's seen on, in the user space of that part's page; null on its own page. */
+	onPart: { page: number; rects: UserRect[] } | null
+}
+
+/**
+ * The cleared area or redaction mark seen at a user-space point on a page: on a moved part there, one of the page the
+ * part is from, else the page's own (`areaAt`); null when none.
+ */
+export function areaSeenAt(annotations: readonly Annotation[], page: number, point: UserPoint): AreaSeen | null {
+	const piece = pieceAt(placedPieces(annotations), page, point)
+	const source = piece && placeShown([piece], page, point)
+	const through = source && areaAt(annotations, source.page, source.point)
+	if (piece && through) {
+		const parts = (through.type === 'cover' ? [through.rect] : through.rects).map((rect) => shared(rect, piece.from.rect)).filter((rect) => rect !== null)
+		return { area: through, onPart: { page, rects: parts.map((rect) => mappedRect(pieceMatrix(piece), rect)) } }
+	}
+	const own = areaAt(annotations, page, point)
+	return own && { area: own, onPart: null }
 }
 
 /** The cleared area under a user-space point on a page (the last made first); null when none. */
@@ -111,15 +223,16 @@ export function coversTouched(annotations: readonly Annotation[], box: DisplayBo
 }
 
 /**
- * Redaction marks over selected text, one per page it runs over: its lines padded and joined as *Redact every
- * match* marks a match (`write/redaction-marks.ts`), its words kept as `text` for the redacted copy's leak check.
+ * Redaction marks over selected text, one per page it runs over, and one where the PDF has the words of a part moved
+ * there: its lines padded and joined as *Redact every match* marks a match (`write/redaction-marks.ts`), its words
+ * kept as `text` for the redacted copy's leak check.
  * @param map - the companion note's current `pageMap` version
  * @param newId - a fresh annotation id each call
  * @param look - the box colour and label the marks get in the redacted copy (`redactionLook`)
  */
 export function redactionsFromSelection(selection: PdfTextSelection, map: number, newId: () => string, look: RedactionLook = {}): RedactionAnnotation[] {
 	// (The lines reaching the whole type, not a mark's: a mark may leave an accent's top out, a redaction not.)
-	const matches = selection.parts.map((part) => ({ page: part.page, rects: part.cover ?? part.quads, text: part.quote.exact }))
+	const matches = selection.parts.flatMap((part) => part.cover ?? [{ page: part.page, rects: part.quads, text: part.quote.exact }])
 	return redactionsFromMatches(matches, { map, newId, ...look })
 }
 

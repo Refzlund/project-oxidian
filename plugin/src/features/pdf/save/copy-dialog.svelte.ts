@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian'
 import type { CopyInclude } from '../write/copy'
 import { isOwnerPassword, openForWrite, PasswordError, readEncryption } from '../write/load'
-import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, type CopyChoices, type CopyKind } from './copy-choices'
+import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, type CopyChoices, type CopyKind } from './copy-choices'
 import { copyRuntime } from './copy-deps'
 import { sortPasswords } from './copy-passwords'
 import type { SaveContext } from './save-context'
@@ -53,6 +53,8 @@ export class CopyDialogModel {
 	/** Redaction marks and cleared areas in the companion, for the dialog's words. */
 	readonly marks: number
 	readonly covers: number
+	/** Whether parts of its pages were moved. */
+	readonly moved: boolean
 
 	#bytes: Uint8Array | null = null
 
@@ -66,6 +68,7 @@ export class CopyDialogModel {
 		const annotations = ctx.store.companion.annotations
 		this.marks = annotations.filter((a) => a.type === 'redaction').length
 		this.covers = annotations.filter((a) => a.type === 'cover').length
+		this.moved = annotations.some((a) => a.type === 'piece')
 	}
 
 	/** Reads the original and how it is protected. */
@@ -144,6 +147,9 @@ export class CopyDialogModel {
 				}
 				if (this.kind === 'print') {
 					const { printPages } = await import('./print')
+					// (The dialog closes on printing: what the paper won't have, a signature say, is said before it's printed.)
+					const missing = printNotice(notes)
+					if (missing) new Notice(missing, 0)
 					await printPages(result.bytes)
 					this.close()
 					return

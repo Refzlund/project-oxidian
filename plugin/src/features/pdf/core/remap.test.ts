@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from './companion'
-import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, recordReplacement, remapFromOrder, remapWinner, shiftTable, type PageOperation, type Refinding } from './remap'
+import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, recordReplacement, remapFromOrder, remapWinner, shiftTable, withCurrentSource, type PageOperation, type Refinding } from './remap'
 import type { Annotation, Companion, CompanionHeader, PageRemap } from './types'
 
 /** A small seeded random source, so property loops are repeatable. */
@@ -128,6 +128,23 @@ describe('bringing annotations forward', () => {
 	test('the same annotation object comes back when nothing moves', () => {
 		const a = bookmark('a', 1, 2)
 		expect(applyRemaps(a, remaps, 2).annotation).toBe(a)
+	})
+
+	test('a moved part of a page follows both its pages, each from its own numbering; without either it can’t be placed', () => {
+		const piece = (page: number, map: number, from: number, fromMap: number) => ({ id: 'p', type: 'piece', page, map, x: 0, y: 0, w: 10, h: 10, from: { page: from, map: fromMap, rect: [0, 0, 10, 10] }, paper: '#ffffff' }) as unknown as Annotation
+		expect(applyRemaps(piece(2, 0, 4, 0), remaps, 2)).toEqual({ annotation: piece(1, 2, 2, 2), status: 'placed' })
+		// Moved to another page after the first remap: the two are in different numberings.
+		expect(applyRemaps(piece(3, 1, 2, 0), remaps, 2)).toEqual({ annotation: piece(2, 2, 1, 2), status: 'placed' })
+		// Its own page is up to date, only its source isn't.
+		expect(applyRemaps(piece(2, 2, 4, 0), remaps, 2)).toEqual({ annotation: piece(2, 2, 2, 2), status: 'placed' })
+		const sourceGone = piece(2, 0, 3, 0)
+		// (The editor's own copy of one, its page aside: its source followed, or nothing to show.)
+		expect(withCurrentSource(piece(2, 0, 4, 0), remaps, 2)).toEqual(piece(2, 0, 2, 2))
+		expect(withCurrentSource(sourceGone, remaps, 2)).toBeNull()
+		expect(applyRemaps(sourceGone, remaps, 2)).toEqual({ annotation: sourceGone, status: 'page-deleted' })
+		expect(applyRemaps(piece(3, 0, 2, 0), remaps, 2).status).toBe('page-deleted')
+		const upToDate = piece(1, 2, 2, 2)
+		expect(applyRemaps(upToDate, remaps, 2).annotation).toBe(upToDate)
 	})
 
 	test('crops follow their pages; a deleted page loses its crop', () => {

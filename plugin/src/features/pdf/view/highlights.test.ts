@@ -75,6 +75,25 @@ test('the marks on words: those on exactly them (topmost), every one in a style 
 	expect(exactMarks([bare, bareMate], highlightSelection(bare))).toEqual([bareMate])
 })
 
+test('recognised words have no numbers: their marks are told by their lines', () => {
+	const part = (quads: [number, number, number, number][]) => ({ parts: [{ page: 3, quads, quote }], text: 'x' }) as PdfTextSelection
+	const sentence = part([[72, 697, 282, 712], [72, 683, 108, 698]])
+	const word = part([[100, 697, 140, 712]])
+	let { companion } = markSelection(emptyCompanion(), sentence, 'yellow', 'highlight', ids)
+	expect('selection' in companion.annotations[0]).toBe(false)
+	// Marked again in the same style: recoloured, not stacked.
+	companion = markSelection(companion, sentence, 'green', 'highlight', ids).companion
+	expect(companion.annotations).toHaveLength(1)
+	const [mark] = companion.annotations as HighlightAnnotation[]
+	// The sentence's mark lies on the word (its style shows lit there) without being exactly on it.
+	expect(marksOn(companion.annotations, word, 'highlight')).toEqual([mark])
+	expect(exactMarks(companion.annotations, word)).toBeNull()
+	expect(exactMarks(companion.annotations, sentence)).toEqual([mark])
+	expect(marksOn(companion.annotations, part([[300, 697, 340, 712]]), 'highlight')).toEqual([])
+	// The word marked is a mark of its own.
+	expect(markSelection(companion, word, 'green', 'highlight', ids).companion.annotations).toHaveLength(2)
+})
+
 test('a click hits the topmost highlight whose lines hold it, on its own page only', () => {
 	const { companion } = markSelection(emptyCompanion(), selection, 'yellow', 'highlight', ids)
 	const [onPage3] = companion.annotations

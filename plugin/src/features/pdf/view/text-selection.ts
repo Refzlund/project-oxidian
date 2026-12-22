@@ -2,7 +2,7 @@ import { findQuote } from '../core/anchor'
 import { normalizeText } from '../core/normalize'
 import { quoteText } from '../core/source'
 import type { HighlightAnnotation, TextQuote, UserRect } from '../core/types'
-import { coverRects, matchRects, selectionRange, type PageText, type PageTexts } from '../render/page-text'
+import { coverStretches, isNumbered, matchRects, selectionRange, type CoverStretch, type PageText, type PageTexts } from '../render/page-text'
 
 /*
 	──────────────────────────────
@@ -19,7 +19,10 @@ export interface PdfSelectionPart {
 	page: number
 	/**
 	 * Obsidian's `selection=` numbers: begin span, begin offset, end span, end offset (its text layer's spans);
-	 * absent for a highlight stored without them.
+	 * absent for a highlight stored without them, for words recognised on a page without text
+	 * (`PageText.recognised`: they count this device's reading of it), and for words of a part of a page moved here
+	 * (`TextItem.movedFrom`): another device, or Obsidian's own viewer, has no such spans. Its `quads` say where it is
+	 * everywhere (`quote-text.ts` `passageTarget`).
 	 */
 	selection?: [number, number, number, number]
 	/** Where the part is in the page's text (`render/page-text.ts` `pageText`); absent for a highlight clicked. */
@@ -28,10 +31,10 @@ export interface PdfSelectionPart {
 	/** One rectangle per line of text, in user space: the glyphs' box (`matchRects`), what a mark covers. */
 	quads: UserRect[]
 	/**
-	 * One rectangle per line reaching the whole type (`coverRects`): what a redaction must hide. Absent for a
-	 * highlight clicked until it's read again from the page (`withCover`).
+	 * What a redaction of it must hide, where the PDF has it (`coverStretches`): one rectangle per line, reaching the
+	 * whole type. Absent for a highlight clicked until it's read again from the page (`withCover`).
 	 */
-	cover?: UserRect[]
+	cover?: CoverStretch[]
 	/** The words with a little context either side, normalized as the core compares them (`core/anchor.ts`). */
 	quote: TextQuote
 }
@@ -126,6 +129,9 @@ export function quoteAt(text: string, start: number, end: number, context = quot
 	}
 }
 
+/** What a redaction of a stretch of a page's text must hide (`PdfSelectionPart.cover`). */
+const covering = (page: number, text: PageText, start: number, end: number): CoverStretch[] => coverStretches(page, text, start, end).map((stretch) => ({ ...stretch, rects: lineQuads(stretch.rects), text: normalizeText(stretch.text).text }))
+
 /**
  * One page's part of a selection, from where it begins and ends in that page's text layer.
  * @returns null when it holds no characters
@@ -139,11 +145,11 @@ export function selectionPart(page: number, text: PageText, begin: SpanPoint, en
 	if (stop <= start) return null
 	return {
 		page,
-		selection: [begin.run, begin.offset, end.run, end.offset],
+		...(isNumbered(text, begin.run, end.run) ? { selection: [begin.run, begin.offset, end.run, end.offset] as [number, number, number, number] } : {}),
 		start,
 		end: stop,
 		quads: lineQuads(matchRects(text, start, stop)),
-		cover: lineQuads(coverRects(text, start, stop)),
+		cover: covering(page, text, start, stop),
 		quote: quoteAt(text.text, start, stop)
 	}
 }
@@ -180,7 +186,7 @@ export async function withCover(selection: PdfTextSelection, texts: PageTexts | 
 			try {
 				const text = await texts.placed(part.page)
 				const range = markStretch(part, text)
-				return range ? { ...part, cover: lineQuads(coverRects(text, range.start, range.end)) } : part
+				return range ? { ...part, cover: covering(part.page, text, range.start, range.end) } : part
 			} catch (error) {
 				console.error(`[Oxidian] PDFs: page ${part.page}'s text couldn't be read to cover the highlight's whole type; its lines are redacted as marked`, error)
 				return part

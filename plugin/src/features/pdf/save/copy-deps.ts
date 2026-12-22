@@ -1,4 +1,5 @@
-import { TFile } from 'obsidian'
+import type { App } from 'obsidian'
+import { imageFile } from '../../drawings/media'
 import { loadPdfLib, readLiberationSans } from '../render/pdfjs'
 import type { CopyDeps } from '../write/copy'
 import type { CanvasAndContext, PdfjsLike } from '../write/render'
@@ -77,6 +78,21 @@ async function asPng(bytes: Uint8Array, type: string): Promise<Uint8Array | unde
 const imageTypes: Record<string, string> = { webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif' }
 
 /**
+ * A placed picture's bytes, as a PDF takes them (PNG or JPEG). Its file is found as the view finds it, so a picture
+ * shown on the page (a signature whose folder was moved since) is in the copy too.
+ * @param pdfPath - the PDF it's placed in
+ * @returns undefined when its file isn't in the vault or can't be decoded; the copy then says so
+ */
+export async function pictureBytes(app: App, src: string, pdfPath: string): Promise<Uint8Array | undefined> {
+	const file = imageFile(app, src, pdfPath)
+	if (!file) return undefined
+	const bytes = new Uint8Array(await app.vault.readBinary(file))
+	if (embeddable(bytes)) return bytes
+	const type = imageTypes[file.extension.toLowerCase()]
+	return type ? asPng(bytes, type) : undefined
+}
+
+/**
  * A picture of text in a colour, wrapped to a width, at twice its size (for print): the copy's fallback
  * for letters its font doesn't have (`ExportOptions.pictureText`).
  */
@@ -115,16 +131,6 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 	const font = await readLiberationSans()
 	if (!font) notes.push('Text is written in Helvetica (Latin letters only): the font Obsidian’s PDF reader ships couldn’t be read. Other letters are written as pictures.')
 
-	const vault = ctx.app.vault
-	const imageBytes = async (src: string) => {
-		const file = vault.getFileByPath(src) ?? ctx.app.metadataCache.getFirstLinkpathDest(src, ctx.pdfFile.path)
-		if (!(file instanceof TFile)) return undefined
-		const bytes = new Uint8Array(await vault.readBinary(file))
-		if (embeddable(bytes)) return bytes
-		const type = imageTypes[file.extension.toLowerCase()]
-		return type ? asPng(bytes, type) : undefined
-	}
-
 	const renderer = render
 		? (await import('../write/render')).pdfjsRenderer({ pdfjs: (await loadPdfLib()) as unknown as PdfjsLike, makeCanvas, documentParams: pdfjsAssets })
 		: undefined
@@ -133,7 +139,7 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 			colour: (stored) => lightColour(stored, palette),
 			fillColour: (stored) => lightFill(stored, palette),
 			strokeOutline,
-			imageBytes,
+			imageBytes: (src) => pictureBytes(ctx.app, src, ctx.pdfFile.path),
 			font,
 			textPicture,
 			renderPage: renderer?.renderPage,

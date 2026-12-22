@@ -10,12 +10,19 @@
 	  the page shown without `/Rotate`) around its box's middle. `placer` is the one place that applies this.
 	→ NOTE: what a reader's annotation can't hold is said in a note, not dropped silently: a turned text box
 	  or picture is written upright, a bent line straight between its points, a rounded rectangle square.
+	→ KEY: a colour's opacity (`red/50`) is the item's, so what's under it on the page shows through as in the editor.
+	  An item has one opacity, so where two paints meet (a shape's line and its fill, a text on its background) each
+	  is mixed with the paper's white instead (`save/light-colours.ts`).
 */
 
-import type { BoxElement, DrawingElement, HeadType, PathElement, StrokeElement, StrokeStyle } from '@oxidian/drawing/model'
+import type { BoxElement, DrawingElement, HeadType, PathElement, StrokeElement } from '@oxidian/drawing/model'
+import { leftOutNote } from '../core/left-out'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
+import { parseColor } from '../../../shared/colors'
 import { isArc, sliceOf } from '../../drawings/ellipse-arc'
 import { dashArray } from '../../drawings/line-style'
+import { defaultTextSize } from '../../drawings/selection-look'
+import { textColorOf } from '../../drawings/text-color'
 import { isAutoSized } from '../../drawings/text-size'
 import type { CurvedOutline, ExportItem, LineEnd } from './annotations'
 
@@ -51,7 +58,7 @@ export interface DrawingItems {
 }
 
 /** The drawing editor's defaults for what an element leaves out. */
-const defaults = { stroke: 'default', strokeWidth: 2, fontSize: 20 }
+const defaults = { stroke: 'default', strokeWidth: 2 }
 
 /** Maps a point of an element's own frame (relative to x/y, y up) to user space, turned by its angle. */
 export function placer(el: DrawingElement): (px: number, py: number) => UserPoint {
@@ -90,22 +97,34 @@ const lineEnds: Record<HeadType, LineEnd> = {
 }
 
 /**
- * A line pattern as PDF dashes. The editor draws dots as dashes of 0.1 with round caps. Written with round caps
- * too (`roundCaps`: a slice's or a closed line's appearance, `annotations.ts`), a 0.1 dash draws that same dot;
- * with flat caps it would draw nothing, so a dot becomes a dash as long as the line is wide.
+ * An element's line pattern and its ends and corners, as an item has them: the editor's own dashes, since the copy's
+ * appearance ends each as the editor does (`annotations.ts`), a dot being next to no dash with round ends.
  */
-function dashes(style: StrokeStyle | undefined, width: number, roundCaps = false): number[] | undefined {
-	const pattern = dashArray(style, width) ?? undefined
-	return roundCaps ? pattern : pattern?.map((d) => (d < 1 ? Math.max(1, width) : d))
+function lineOf(el: DrawingElement, width: number): { dash?: number[]; square?: true } {
+	const dash = dashArray(el.strokeStyle, width, el.strokeEdges)
+	return { ...(dash ? { dash } : {}), ...(el.strokeEdges === 'square' ? { square: true as const } : {}) }
+}
+
+/** An element's one colour as the copy paints it: solid, its opacity (with the element's own) the item's. */
+function faded(el: DrawingElement, stored: string, colour: (stored: string) => string): { colour: string; opacity: { opacity?: number } } {
+	const { base, alpha } = parseColor(stored)
+	if (alpha >= 100) return { colour: colour(stored), opacity: el.opacity !== undefined ? { opacity: el.opacity } : {} }
+	return { colour: colour(base), opacity: { opacity: ((el.opacity ?? 1) * alpha) / 100 } }
+}
+
+/** Text with its coloured words' marks taken out (`formatting/extended.ts`), the innermost first. */
+function withoutColours(text: string): string {
+	const next = text.replace(/~=\{[^\s{}]+\}((?:(?!~=\{)[^])*?)=~/g, '$1')
+	return next === text ? text : withoutColours(next)
 }
 
 /**
  * Markdown as the plain text a reader shows: emphasis and code marks, heading and quote marks, and the
- * link syntax (`[[Note|shown]]`, `[shown](url)`) taken away. `{{variables}}` stay as typed: the caller's
+ * link syntax (`[[Note|shown]]`, `[shown](url)`) taken away, and coloured words' marks (`~={red}words=~`). `{{variables}}` stay as typed: the caller's
  * `plainText` works them out.
  */
 export function plainText(markdown: string): string {
-	return markdown
+	return withoutColours(markdown)
 		.replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
 		.replace(/\[\[([^\]]*)\]\]/g, '$1')
 		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -127,17 +146,32 @@ function describe(el: PlacedElement): string {
 /** A pen or highlighter stroke: its centre line for `/InkList`, its outline for the appearance. */
 function strokeItem(el: StrokeElement & { page: PageNumber }, deps: DrawingItemDeps): ExportItem {
 	const place = placer(el)
+	const ink = faded(el, el.stroke ?? defaults.stroke, deps.colour)
 	return {
 		kind: 'ink',
 		id: el.id,
 		page: el.page,
-		color: deps.colour(el.stroke ?? defaults.stroke),
+		color: ink.colour,
 		outline: deps.strokeOutline(el).map((polygon) => polygon.map(([x, y]) => place(x, y))),
 		centre: [el.points.map((p) => place(p[0], p[1]))],
 		width: el.size,
 		...(el.highlighter ? { highlighter: true } : {}),
-		...(el.opacity !== undefined ? { opacity: el.opacity } : {})
+		...ink.opacity
 	}
+}
+
+/**
+ * A shape's outline and the item's opacity: none when it has no colour or no width (a sticky note's,
+ * `drawings/sticky.ts`: a PDF's `0 w` would be the thinnest line).
+ * @param filled - it has a fill too, which the outline's opacity would fade with it
+ */
+function outlineOf(el: DrawingElement, width: number, filled: boolean, deps: DrawingItemDeps): { stroke?: string; opacity?: number } {
+	const stored = el.stroke ?? defaults.stroke
+	const own = el.opacity !== undefined ? { opacity: el.opacity } : {}
+	if (!stored || stored === 'none' || width <= 0) return own
+	if (filled) return { stroke: deps.colour(stored), ...own }
+	const ink = faded(el, stored, deps.colour)
+	return { stroke: ink.colour, ...ink.opacity }
 }
 
 /** A line or arrow, through its points. */
@@ -145,11 +179,11 @@ function pathItem(el: PathElement & { page: PageNumber }, deps: DrawingItemDeps,
 	const place = placer(el)
 	const width = el.strokeWidth ?? defaults.strokeWidth
 	if (el.route && el.route !== 'straight') notes.push(`${describe(el)} is drawn straight between its points (its ${el.route} route isn't kept)`)
-	const dash = dashes(el.strokeStyle, width, !!el.closed)
+	const line = lineOf(el, width)
 	if (el.closed) {
 		// A closed line is a polygon, filled as a shape is (`drawings/polygon.ts`): never routed, no ends.
-		const stroke = paint(el.stroke ?? defaults.stroke, deps.colour)
 		const fill = paint(el.fill, deps.fillColour ?? deps.colour)
+		const outline = outlineOf(el, width, !!fill, deps)
 		return {
 			kind: 'shape',
 			id: el.id,
@@ -158,22 +192,22 @@ function pathItem(el: PathElement & { page: PageNumber }, deps: DrawingItemDeps,
 			rect: boxOf(el),
 			points: el.points.map(([x, y]) => place(x, y)),
 			width,
-			...(stroke && width > 0 ? { stroke } : {}),
+			...outline,
 			...(fill ? { fill } : {}),
-			...(dash ? { dash } : {}),
-			...(el.opacity !== undefined ? { opacity: el.opacity } : {})
+			...line
 		}
 	}
+	const ink = faded(el, el.stroke ?? defaults.stroke, deps.colour)
 	return {
 		kind: 'line',
 		id: el.id,
 		page: el.page,
 		points: el.points.map(([x, y]) => place(x, y)),
-		stroke: deps.colour(el.stroke ?? defaults.stroke),
+		stroke: ink.colour,
 		width,
 		ends: [lineEnds[el.startHead ?? 'none'], lineEnds[el.endHead ?? (el.type === 'arrow' ? 'arrow' : 'none')]],
-		...(dash ? { dash } : {}),
-		...(el.opacity !== undefined ? { opacity: el.opacity } : {})
+		...line,
+		...ink.opacity
 	}
 }
 
@@ -181,7 +215,7 @@ function pathItem(el: PathElement & { page: PageNumber }, deps: DrawingItemDeps,
 function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, label: boolean): ExportItem | undefined {
 	const text = (deps.plainText ?? ((e: BoxElement) => plainText(e.text ?? '')))(el)
 	if (!text.trim()) return undefined
-	const fontSize = el.fontSize ?? defaults.fontSize
+	const fontSize = el.fontSize ?? defaultTextSize(el)
 	let rect = boxOf(el)
 	if (label) {
 		// The label's lines, centred up and down in the shape (a text item starts at its top).
@@ -189,8 +223,10 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 		const middle = el.y + el.h / 2
 		rect = [el.x, middle - height / 2, el.x + el.w, middle + height / 2]
 	}
-	const color = label ? deps.colour(el.textColor ?? el.stroke ?? defaults.stroke) : deps.colour(el.stroke ?? defaults.stroke)
 	const fill = label ? undefined : paint(el.fill, deps.fillColour ?? deps.colour)
+	// (A label without a colour of its own takes its line's, but not its opacity: `drawings/text-color.ts`.)
+	const stored = textColorOf(el) ?? parseColor(el.stroke ?? defaults.stroke).base
+	const ink = fill ? undefined : faded(el, stored, deps.colour)
 	return {
 		kind: 'text',
 		id: label ? `${el.id}-label` : el.id,
@@ -198,12 +234,12 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 		rect,
 		text,
 		fontSize,
-		color,
+		color: ink?.colour ?? deps.colour(stored),
 		align: el.align ?? (label ? 'center' : 'left'),
 		// (A text box sized to its text: its lines as written, the box grown to hold them in the copy's font.)
 		...(!label && isAutoSized(el) ? { unwrapped: true } : {}),
 		...(fill ? { fill } : {}),
-		...(el.opacity !== undefined ? { opacity: el.opacity } : {})
+		...(ink ? ink.opacity : el.opacity !== undefined ? { opacity: el.opacity } : {})
 	}
 }
 
@@ -244,9 +280,6 @@ function sliceOutline(el: BoxElement): { shape: 'curve'; curve: CurvedOutline; p
 /** A rectangle, ellipse or diamond, turned by its angle, with its label. */
 function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): ExportItem[] {
 	const width = el.strokeWidth ?? defaults.strokeWidth
-	const dash = dashes(el.strokeStyle, width, isArc(el))
-	// (No width is no outline, a sticky note's (`drawings/sticky.ts`): a PDF's `0 w` would be the thinnest line.)
-	const stroke = width > 0 ? paint(el.stroke ?? defaults.stroke, deps.colour) : undefined
 	const fill = paint(el.fill, deps.fillColour ?? deps.colour)
 	if (el.type === 'rectangle' && el.radius) notes.push(`${describe(el)} has square corners in the copy`)
 	const shape: ExportItem = {
@@ -258,10 +291,9 @@ function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps
 		width,
 		// (A slice of an ellipse: its own outline, turned already, `sliceOutline`.)
 		...(isArc(el) ? sliceOutline(el) : el.angle ? { angle: -el.angle } : {}),
-		...(stroke ? { stroke } : {}),
+		...outlineOf(el, width, !!fill, deps),
 		...(fill ? { fill } : {}),
-		...(dash ? { dash } : {}),
-		...(el.opacity !== undefined ? { opacity: el.opacity } : {})
+		...lineOf(el, width)
 	}
 	const label = el.text ? textItem(el, deps, true) : undefined
 	if (label && el.angle) notes.push(`${describe(el)}'s text is written upright`)
@@ -272,7 +304,8 @@ function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps
 async function pictureItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): Promise<ExportItem | undefined> {
 	const bytes = el.type === 'image' ? (el.src ? await deps.imageBytes?.(el.src) : undefined) : await deps.picture?.(el)
 	if (!bytes) {
-		notes.push(`${describe(el)} is left out: ${el.type === 'image' ? 'its file couldn\'t be read' : 'the copy can\'t draw it'}`)
+		const name = el.type === 'image' && el.src ? ` (${el.src.slice(el.src.lastIndexOf('/') + 1)})` : ''
+		notes.push(leftOutNote(`${describe(el)}${name}`, el.type === 'image' ? "its file isn't in the vault, or can't be read" : "the copy can't draw it"))
 		return undefined
 	}
 	if (el.angle) notes.push(`${describe(el)} is written upright`)

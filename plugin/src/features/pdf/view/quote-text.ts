@@ -3,6 +3,7 @@ import { writeTarget } from '../core/link'
 import { escapeQuoted, joinEscaped, plainLine, type WrittenPiece } from '../core/markdown-escape'
 import { labelOf } from '../own/labels'
 import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation, type PdfTarget, type QuoteAnnotation } from '../core/types'
+import { regionOf } from '../core/coords'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 /*
@@ -90,8 +91,17 @@ export function pagesOf(selection: PdfTextSelection): PageSpan {
 	return last > first ? [first, last] : first
 }
 
-/** Where a link to a passage points: its page, Obsidian's `selection=` when known, and its anchor. */
-export const passageTarget = (part: PdfSelectionPart, id: string): PdfTarget => ({ page: part.page, ...(part.selection ? { selection: part.selection } : {}), id })
+/**
+ * @description Where a link to a passage points: its page, Obsidian's `selection=` when known, and its anchor. A
+ *   passage without numbers (words recognised on a page that has no text) points at the box around its lines
+ *   (`rect=`) instead, which any device finds without that recognition.
+ * @param id - its anchor in the companion note; null when the note couldn't take one
+ * @example passageTarget(part, 'q7') // { page: 3, selection: [0, 10, 3, 6], id: 'q7' }
+ */
+export function passageTarget(part: PdfSelectionPart, id: string | null): PdfTarget {
+	const rect = part.selection ? null : regionOf(part.quads)
+	return { page: part.page, ...(part.selection ? { selection: part.selection } : {}), ...(rect ? { rect } : {}), ...(id ? { id } : {}) }
+}
 
 /** What a source label, footnote name and custom format read about the PDF. */
 export interface QuoteSource {

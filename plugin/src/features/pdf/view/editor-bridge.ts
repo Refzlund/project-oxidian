@@ -1,8 +1,10 @@
 import type { PdfLayout } from '../../../settings/settings'
 import type { ParsedDrawing } from '../../drawings/format'
-import type { DrawingElement } from '../../drawings/model'
+import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { rectToDisplay } from '../core/coords'
+import { placedPieces } from '../core/pieces'
+import { withCurrentSource } from '../core/remap'
 import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation } from '../core/types'
 import { hasCovers } from '../render/page-marks'
 import type { PageSlot } from '../core/layout'
@@ -58,6 +60,8 @@ export interface EditorBridgeHost {
 export class EditorBridge {
 	/** What the editor was given for each ink annotation (`canvas-elements.ts`). */
 	#shown = new Map<string, Shown>()
+	/** The ink deleted in the editor since the PDF was opened, as it was last: undo brings it back on the page it had. */
+	#gone = new Map<string, Shown>()
 
 	constructor(private host: EditorBridgeHost) {}
 
@@ -82,6 +86,7 @@ export class EditorBridge {
 	/** The PDF closed: what the editor was given is forgotten. */
 	forget(): void {
 		this.#shown = new Map()
+		this.#gone.clear()
 	}
 
 	/** The companion changed elsewhere (on disk, another pane, a tool): the pages and the editor follow. */
@@ -91,7 +96,9 @@ export class EditorBridge {
 		// Only when the ink itself changed is the editor given the drawing again (its undo history kept and
 		// rebased, as `show` says): a highlight added by a tool leaves the editor as it is.
 		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length && !opened.arrangement.slots[a.page - 1]?.hidden)
-		const sameInk = ink.length === this.#shown.size && ink.every((a) => sameStored(this.#shown.get(a.id)?.stored, a))
+		// (Its order too: the editor's order is what its next change writes, so an old one moved every line back.)
+		const order = [...this.#shown.keys()]
+		const sameInk = ink.length === order.length && ink.every((a, i) => a.id === order[i] && sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
 			this.show(opened)
 			return
@@ -111,9 +118,11 @@ export class EditorBridge {
 			return
 		}
 		const { store } = opened
+		const pieces = placedPieces(store.companion.annotations)
 		// (What this device kept while the PDF had no note goes into the first one the store makes: `deviceChoices`.)
 		const accepted = store.change((companion) => {
-			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, companion.header.pageMap)
+			const { pageMap, remaps } = companion.header
+			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, pageMap, this.#gone, (stored) => withCurrentSource(stored, remaps, pageMap))
 			return { ...companion, annotations }
 		}, opened)
 		if (!accepted) {
@@ -122,6 +131,11 @@ export class EditorBridge {
 			this.host.refused('waiting')
 			return
 		}
+		// A part of a page that is gone (pasted, or undone, after the pages were organised) has nothing to show.
+		if (drawing.elements.some((el) => isPiece(el) && !this.#shown.has(el.id))) return this.show(opened)
+		// A part of a page moved, or put back: the pages cover its original, or show it again.
+		const now = placedPieces(store.companion.annotations)
+		if (now.length !== pieces.length || now.some((piece, i) => piece !== pieces[i])) this.#showPageMarks(opened, store.companion)
 		// Writing beside a page may have grown its slot: neighbours make room, and the editor's elements move with them.
 		const placed = this.arrange(opened)
 		if (placed) this.#relocate(opened, placed)

@@ -101,7 +101,7 @@
 		<button type="button" class="clickable-icon" aria-label="Back to the zoom before (Z)" onclick={() => controls.actions.back()} {@attach icon('lucide-undo-2')}></button>
 	{/if}
 	{#if controls.hasCovers}
-		<button type="button" class={['clickable-icon', { 'is-active': controls.uncovered }]} aria-label="Show originals of cleared areas (hold U)" aria-pressed={controls.uncovered} onclick={() => controls.actions.showOriginals(!controls.uncovered)} {@attach icon('lucide-eye')}></button>
+		<button type="button" class={['clickable-icon', { 'is-active': controls.uncovered }]} aria-label="Show originals of cleared areas and moved parts (hold U)" aria-pressed={controls.uncovered} onclick={() => controls.actions.showOriginals(!controls.uncovered)} {@attach icon('lucide-eye')}></button>
 	{/if}
 </div>
 

@@ -10,6 +10,7 @@ import { openAnnotationPage } from './store/companion-store.svelte'
 import { setOnDemandFiles } from './store/on-demand'
 import { registerCompanionNotes } from './store/pair'
 import { clearAreaExtension } from './view/clear-area'
+import { piecesExtension } from './view/pieces'
 import { registerPdfViewExtension } from './view/extensions'
 import { mountPdfEditor, PdfView, pdfViewType } from './view/pdf-view'
 import { registerPageMenuItems } from './view/page-menu-items'
@@ -23,6 +24,7 @@ import { registerPdfTools } from './tools/register'
 import { registerToolViewActions, toolsExtension } from './view/tools-wiring'
 import type { VariablesService } from '../variables/service'
 import { registerMemoryStore } from './view/view-memory'
+import { registerKeptText } from './ocr/kept-text-files'
 
 /**
  * PDFs (the PDFs epic): `.pdf` files open in Oxidian's PDF view, the drawing editor over the pages, while
@@ -72,8 +74,10 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	plugin.register(registerPdfViewExtension(saveExtension))
 	// *Clear area* and *Redact* (their tools, holding a cleared area, the pop-up's Redact, the redact-pdf command).
 	plugin.register(registerPdfViewExtension(clearAreaExtension))
+	// *Move part of the page*, its pop-up, and what a moved part answers.
+	plugin.register(registerPdfViewExtension(piecesExtension))
 	registerRedact(plugin)
-	// The display menu's *Show* toggles for highlights, ink, cleared areas and form fields (placing a snippet is ink).
+	// The display menu's *Show* toggles for highlights, ink, cleared areas (and moved parts) and form fields (placing a snippet is ink).
 	registerLayerToggles(plugin, [snippetsTool.id])
 	// The PDF tools: their page, ribbon icon and commands, the view's *PDF tools* button, and how the tools that
 	// work in the view (*Sign*, *Redact*, *Save a copy*, *Print*) run there.
@@ -98,6 +102,7 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	const switcher = modes
 	registerCompanionNotes(plugin, pdfViewType, enabled)
 	registerMemoryStore(plugin)
+	registerKeptText(plugin)
 	// `![[x.pdf…]]` embeds, quote footers, and PDF parts in drawings and spreadsheets.
 	const embeds = registerPdfEmbeds(plugin)
 	// An embed's pencil: the view's editor in its place, limited to its pages.

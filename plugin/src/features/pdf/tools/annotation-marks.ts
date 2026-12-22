@@ -12,7 +12,8 @@
 	→ NOTE: bookmarks and comments aren't painted: a picture of a page has no edge to flag or pin to open.
 */
 
-import type { DisplayBox } from '../core/coords'
+import { isPiece, type PieceElement } from '@oxidian/drawing/model'
+import { displaySize, type DisplayBox } from '../core/coords'
 import type { EmbedLayer, PageGeometry } from '../core/types'
 import type { PageMarks } from '../embed/layers'
 
@@ -23,8 +24,6 @@ export const paintedLayers: ReadonlySet<EmbedLayer> = new Set(['highlights', 'in
 export interface ViewportShape {
 	/** Its turn in degrees: the page's `/Rotate` plus any extra turn. */
 	rotation: number
-	/** Canvas pixels per point. */
-	scale: number
 	/** The drawn page's size in canvas pixels. */
 	width: number
 	height: number
@@ -44,9 +43,12 @@ export function viewportGeometry(viewport: ViewportShape): PageGeometry {
 	return { mediaBox: box, cropBox: box, rotate: ((((Math.round(viewport.rotation / 90) * 90) % 360) + 360) % 360) as PageGeometry['rotate'] }
 }
 
-/** The drawn page in display points (the marks' space): the overlay's view box. */
+/**
+ * The drawn page in display points (the marks' space): the overlay's view box. By the page's own box, as the marks are:
+ * a page with a `/UserUnit` is drawn that many times larger by PDF.js (`render/point-viewport.ts`).
+ */
 export function shownBox(viewport: ViewportShape): DisplayBox {
-	return { x: 0, y: 0, w: viewport.width / viewport.scale, h: viewport.height / viewport.scale }
+	return { x: 0, y: 0, ...displaySize(viewportGeometry(viewport)) }
 }
 
 /** Marks with nothing in them, to fill in. */
@@ -58,15 +60,17 @@ export interface PaintPasses {
 	under: PageMarks
 	/** Highlights and highlighter strokes, multiplied with the page. */
 	blended: PageMarks
+	/** The parts of pages moved onto this one, under the other elements: drawn from the PDF, not as marks. */
+	pieces: PieceElement[]
 	/** The other drawing elements, drawn over everything. */
 	over: PageMarks
 }
 
 /** Splits a page's marks into the passes they're painted in; bookmarks are left out. */
 export function paintPasses(marks: PageMarks): PaintPasses {
-	const passes: PaintPasses = { under: noMarks(), blended: noMarks(), over: noMarks() }
+	const passes: PaintPasses = { under: noMarks(), blended: noMarks(), pieces: marks.elements.filter(isPiece), over: noMarks() }
 	passes.under.covers = [...marks.covers]
 	passes.blended.highlights = [...marks.highlights]
-	for (const element of marks.elements) (element.type === 'stroke' && element.highlighter ? passes.blended : passes.over).elements.push(element)
+	for (const element of marks.elements) if (!isPiece(element)) (element.type === 'stroke' && element.highlighter ? passes.blended : passes.over).elements.push(element)
 	return passes
 }
