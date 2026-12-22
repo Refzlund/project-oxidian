@@ -370,6 +370,9 @@ test('who may see a lane, and who may change it', async () => {
 	// Its person's own lane isn't an agent's to change.
 	const his = await as(laptop).openLane({ name: 'mine', base: 'Site', folder: 'Agents/Shared lane' });
 	await as(laptop).laneTake(his.laneId, ['about.md']);
+	// Known to an agent once his copy's first hold is over.
+	expect(await codeOf(peer.calls.laneMerge(his.laneId))).toBe('not-found');
+	await world.settle(2);
 	expect(await codeOf(peer.calls.laneMerge(his.laneId))).toBe('forbidden');
 });
 

@@ -54,7 +54,7 @@ export class AgentPrivacy {
 	 * note surely does. What can't be told counts as Private (a note whose frontmatter can't be read, a picture its Private
 	 * note let go of), except to an agent that made or changed the file itself (`Agents.touched`).
 	 */
-	private saysPrivate(row: FileRow, agentId: string): boolean {
+	saysPrivate(row: FileRow, agentId: string): boolean {
 		// Only a mark that hides: one that shares a file says nothing of the sort.
 		if (this.sharing.settingsCovering(row).some((mark) => mark.level === 'hidden')) return true;
 		if (this.isNote(row)) {

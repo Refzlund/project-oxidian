@@ -1774,7 +1774,7 @@ export class VaultCore {
 		}
 		// A folder's marks moving can hide files from others at once: close their open copies, as a rule change does.
 		if (ops.some((op) => op.op === 'folder')) this.enforceOpen();
-		for (const [i, op] of ops.entries()) if (op.op === 'folder' && results[i].ok) this.folderState.folderMoved(op.from, op.to);
+		for (const [i, op] of ops.entries()) if (op.op === 'folder' && results[i].ok) this.folderState.folderMoved(op.from, op.to, reader.person);
 		// The last file may have left a folder that was renamed: agents no longer go by its old place.
 		if (ops.some((op) => op.op !== 'put' && op.op !== 'note')) this.people.agents.settleMoved((folder) => !this.files.holdsFiles(folder));
 		for (const person of this.people.agents.logBrakes()) this.nudge('agents', person);

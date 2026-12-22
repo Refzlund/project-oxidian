@@ -94,6 +94,11 @@ export class Sharing {
 		return this.agentPrivacy.kept(row, person, agent.agentId) ? 'hidden' : capped;
 	}
 
+	/** Whether a file says it's Private, as its person's agents read it (`AgentPrivacy.saysPrivate`). `agentId` '': none of theirs in particular. */
+	keptPrivate(row: FileRow, agentId: string): boolean {
+		return this.agentPrivacy.saysPrivate(row, agentId);
+	}
+
 	/**
 	 * Who may read a file now, or will once a sharing wait ends (a pending looser level): its owner, and everyone
 	 * `access` gives more than hidden. A personal file is its owner's alone. Read from the same rows as `level`.
