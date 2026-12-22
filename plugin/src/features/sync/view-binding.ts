@@ -6,10 +6,42 @@ import { isLiveHost, type LiveHost, type LiveLink } from '../../shared/live-view
 interface Bound {
 	path: string
 	live: LiveText
+	/**
+	 * What Obsidian last saved from it, or loaded into it, as it was bound or as of the file's last change (see
+	 * `fileSaved`). Never known of a PDF's note, which its view writes itself.
+	 */
+	saved?: string
+	/**
+	 * The latest texts the views of the note here and its document had (`printOf` each), oldest first, while `saved` isn't
+	 * known: a save of a view's own holds one of them. Shared by every pane of the note.
+	 */
+	texts: Set<number>
 	/** The note's awareness: shared by every pane of the note on this device. */
 	awareness: LiveLink['awareness']
 	/** Hands the view its link again (what it advertises in the awareness, said again). */
 	relink: () => void
+}
+
+/** How many of a note's latest texts are known (`Bound.texts`). An older one in its file is taken for another program's. */
+const KEPT_TEXTS = 1000
+
+/** A text's fingerprint: 53 bits (cyrb53). One of a few hundred thousand characters takes about a millisecond. */
+function printOf(text: string): number {
+	let [a, b] = [0xdeadbeef, 0x41c6ce57]
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i)
+		a = Math.imul(a ^ code, 2654435761)
+		b = Math.imul(b ^ code, 1597334677)
+	}
+	a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+	b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+	return 4294967296 * (2097151 & b) + (a >>> 0)
+}
+
+/** What Obsidian last saved from a view, or loaded into it, while it shows the note at `path` (undefined: it can't say). */
+function lastSaved(host: LiveHost, path: string): string | undefined {
+	const saved = (host as unknown as { lastSavedData?: string | null }).lastSavedData
+	return host.liveFile() === path && typeof saved === 'string' ? saved : undefined
 }
 
 /**
@@ -18,10 +50,12 @@ interface Bound {
  * the note open as they happen, and other people's reach them, merged by the view itself.
  *
  * → KEY: letting a note go follows the editor binding's rule. Only a view that LEFT the note (it shows another, or
- *   closed) closes it, which writes the document over the file. A view still on it releases it, and so does an
- *   opening the view never fed: the file is merged as any save, so a save the view makes is never overwritten by a
- *   queued write. Merged against what Obsidian last saved from the view (`lastSavedData`), so an older save isn't
- *   taken for an edit (undoing a later change, or clashing with an edit taken in since).
+ *   closed) closes it, which writes the document over the view's own last save (another program's is merged; the save of
+ *   a view that can't say is known by the texts it had, `Bound.texts`). A view still on it releases it, and so does an
+ *   opening the view never fed: the file is merged as any save, so a save the view makes is never overwritten by a queued
+ *   write.
+ *   Merged against what Obsidian last saved from the view (`lastSavedData`), so an older save isn't taken for an edit
+ *   (undoing a later change, or clashing with an edit taken in since).
  * → KEY: a renamed note keeps its view bound and syncing (`fileRenamed`): it never left the note. The view is told
  *   (`liveRenamed`), as one Obsidian is closing gets no `onRename` of its own.
  * → KEY: a view letting its note go while it waits for something it must take in first (a spreadsheet holding its
@@ -30,6 +64,8 @@ interface Bound {
  */
 export class ViewBindings {
 	private readonly bound = new Map<LiveHost, Bound>()
+	/** Views that left their note, while Obsidian may still be making its last save of it (see `fileSaved`). */
+	private readonly leaving = new Map<LiveHost, Bound>()
 	private readonly retries = new Map<string, number>()
 	/** The refresh under way, if any: refreshes run one at a time. */
 	private running: Promise<void> | null = null
@@ -121,11 +157,18 @@ export class ViewBindings {
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
-		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()) } as Bound
+		const texts = [...this.bound.values()].find((other) => other.awareness === note.awareness)?.texts ?? new Set<number>()
+		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts } as Bound
+		const had = (text: string) => {
+			if (bound.saved !== undefined) return text
+			texts.add(printOf(text))
+			if (texts.size > KEPT_TEXTS) for (const oldest of texts.values()) if (texts.delete(oldest)) break
+			return text
+		}
 		live = new LiveText(note, {
-			text: () => host.liveText(),
-			incoming: (text, arrived) => host.liveIncoming(text, arrived),
-			sent: (text) => host.liveSent(text),
+			text: () => had(host.liveText()),
+			incoming: (text, arrived) => host.liveIncoming(had(text), arrived),
+			sent: (text) => host.liveSent(had(text)),
 			// (The path as it is now: a rename moves it, `fileRenamed`. The one bound with went dead at a rename.)
 			valid: () => host.liveFile() === bound.path,
 			...ops,
@@ -169,19 +212,29 @@ export class ViewBindings {
 		bound.live.sync()
 		// What Obsidian last saved from the view, while it still shows this note (a view cleared or moved on holds
 		// none, or another note's): the base the file is merged against, as `EditorBindings.unbind` does.
-		const saved = (host as unknown as { lastSavedData?: string | null }).lastSavedData
-		const base = host.liveFile() === bound.path && typeof saved === 'string' ? saved : undefined
+		const base = lastSaved(host, bound.path)
 		// The note first: its closing sends what is queued of it (every opening's, `live-notes.ts`), and the view's
 		// letting go then changes the device's awareness, which goes out after this task. The other way round, the
 		// awareness could reach the others ahead of the last text (`barrier.ts`'s `leave`).
 		try {
-			if (left) bound.live.close()
-			else bound.live.release(base)
+			if (left) {
+				this.leaving.set(host, bound)
+				bound.live.close(() => bound.saved, (text) => bound.texts.has(printOf(text)))
+			} else bound.live.release(base)
 		} finally {
 			host.liveAttach(null)
 			// (Another pane of the note here shares that awareness, which the view's letting go cleared its part of.)
 			for (const other of this.bound.values()) if (other.awareness === bound.awareness) other.relink()
 		}
+	}
+
+	/**
+	 * A note's file was saved (Obsidian's `modify`): what Obsidian saved from a bound view, or one just closed, is kept, as
+	 * the view no longer says once it has unloaded.
+	 */
+	fileSaved(path: string): void {
+		for (const [host, bound] of this.leaving) if (host.liveFile() !== bound.path) this.leaving.delete(host)
+		for (const [host, bound] of [...this.bound, ...this.leaving]) if (bound.path === path) bound.saved = lastSaved(host, path) ?? bound.saved
 	}
 
 	/** Sync stops: a view still on its note releases it; one that left it (no refresh since) closes it. */

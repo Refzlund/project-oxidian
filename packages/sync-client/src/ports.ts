@@ -81,7 +81,11 @@ export function localStoreName(device: DeviceInfo): string {
  */
 export interface LocalStore {
 	get<T>(key: string): Promise<T | undefined>;
-	set(key: string, value: unknown): Promise<void>;
+	/**
+	 * @param sure - resolves only once the value would survive the app ending, or the power going, the next instant: for
+	 *   what must be written down before the disk is touched. Slower, so only for that.
+	 */
+	set(key: string, value: unknown, sure?: boolean): Promise<void>;
 	delete(key: string): Promise<void>;
 	keys(prefix: string): Promise<string[]>;
 }

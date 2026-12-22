@@ -16,6 +16,12 @@ export const REMOTE = Symbol('remote');
  * server never got.
  */
 export const EDITED_NOTES = 'edited-notes';
+/** What a segment's document is stored under, before the segment's own key. */
+const DOC = 'doc:';
+/** The note a key in the store is of; null for the edit count and the edited-notes list, which are of all of them. */
+const noteOf = (key: string) => (key.startsWith(DOC) ? fileOfKey(key.slice(DOC.length)) : null);
+/** How soon a write the store refused is tried again, and how long that wait may grow. */
+const [FIRST_RETRY_MS, LAST_RETRY_MS] = [1000, 60_000];
 
 export interface LiveNote {
 	fileId: string;
@@ -48,10 +54,18 @@ export interface LiveNote {
 	 */
 	onLevel?(fn: () => void): void;
 	/**
-	 * The editor is done with the note it was bound to: the document is written over the file. This opening's
-	 * `onLayout`, `onClosed` and `onLevel` callbacks are dropped (as on `release`).
+	 * The editor is done with the note it was bound to: the document is written over the file, where that holds a save of
+	 * the editor's own. Anything else in it another program saved, and that is merged in. This opening's `onLayout`,
+	 * `onClosed` and `onLevel` callbacks are dropped (as on `release`).
+	 * `saved`: the text Obsidian last saved from the editor, or loaded into it, asked for as the file is written, since
+	 * Obsidian's last save may land after the close. A save of the editor's own is known by it, and another program's is
+	 * merged against it. Not known (undefined): anything but the text agreed before it opened, and the document's own as it
+	 * closed, is another program's, and merged in as on `release`, unless it clashes and is the document with one stretch
+	 * left out: that's an older save of the editor's. Nothing that is in the file alone is ever written over.
+	 * `own`: from an editor that can't say what was saved from it, whether a text is one it had. An older save of its own,
+	 * merged in, would undo what others did since.
 	 */
-	close(): void;
+	close(saved?: () => string | undefined, own?: (text: string) => boolean): void;
 	/**
 	 * Lets the note go while its editor stays on it (it was opened, then not bound; or a bound editor was let go):
 	 * the document is never written over the file, which may hold a save made meanwhile; it's merged in as any save.
@@ -99,6 +113,14 @@ interface Live {
 	settle: () => void;
 }
 
+/** A write the store hasn't taken (`NoteDocs.owed`). */
+interface Owed {
+	/** What to write when it's tried again, the latest there is. */
+	now: () => unknown;
+	/** The store refused it, and whoever asks was told of its note (`unkept`); otherwise it only waits for the list. */
+	told: boolean;
+}
+
 /**
  * Each note's Yjs document on this device: loaded from the offline copy, kept in step with the server over the
  * socket while open, and over HTTP otherwise.
@@ -108,7 +130,16 @@ export class NoteDocs {
 	private readonly live = new Map<string, Live>();
 	private readonly dirty = new Set<string>();
 	private cancelFlush: (() => void) | null = null;
-	private saving = Promise.resolve();
+	/** The writes to the store, one after the other (`keep`). Never rejects: what the store refused is in `owed`. */
+	private saving: Promise<void> = Promise.resolve();
+	/** What the store refused (it's full, say), and documents that wait for the list (`write`), by key. In memory until they're in. */
+	private readonly owed = new Map<string, Owed>();
+	/** The store's last refusal. */
+	private refusal: unknown = null;
+	/** The notes `saved` threw for: once theirs is in, their files are written after all (`onRemoteChange`). */
+	private readonly waiting = new Set<string>();
+	private cancelRetry: (() => void) | null = null;
+	private retryWait = FIRST_RETRY_MS;
 	private flushing: Promise<void> | null = null;
 	/** Live note edits this device has made, counted for the commit marker, and the last count the server was told. */
 	private made = 0;
@@ -133,6 +164,11 @@ export class NoteDocs {
 	batches = false;
 	/** Counts note bytes sent and received. */
 	progress: Progress | null = null;
+	/**
+	 * Called when the store first refuses a note's changes (or, with no note, the list of notes with edits not sent
+	 * yet), and with no error once everything it refused is in it.
+	 */
+	unkept: (fileId: string | null, error?: unknown) => void = () => {};
 	/** Each note's segments, as this device last agreed with the server (a note not here: one segment). */
 	private readonly layouts = new Map<string, Layout>();
 	private readonly layoutChecks = new Map<string, () => void>();
@@ -179,6 +215,7 @@ export class NoteDocs {
 			this.unsure.set(id, n);
 		}
 		this.told = this.made;
+		this.retrySoon();
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -241,8 +278,71 @@ export class NoteDocs {
 	}
 
 	private saveEdited(): void {
-		const entries = [...this.edited];
-		this.saving = this.saving.then(() => this.store.set(EDITED_NOTES, entries));
+		this.keep(EDITED_NOTES, () => [...this.edited]);
+	}
+
+	/**
+	 * @description Queues a write to the store. One it refuses is reported and tried again; the writes after it go on.
+	 * @param now - what to write when its turn comes, the latest there is; undefined: nothing any more
+	 */
+	private keep(key: string, now: () => unknown): void {
+		this.saving = this.saving
+			.then(() => this.write(key, now))
+			// REPORT: a bug in whoever was told of a refusal. It mustn't stop the writes after this one.
+			.catch((e: unknown) => console.error('[Oxidian] Sync: telling that a note could not be kept failed.', e));
+	}
+
+	/** One write to the store, in its turn (see `keep`). */
+	private async write(key: string, now: () => unknown): Promise<void> {
+		// → KEY: a document with edits not sent never goes in before the list of such notes. That one refused, it's tried again
+		//   first, and refused again, the document waits: Obsidian ending with the document in and the list not, the next start
+		//   would take its edits for sent, and nobody would get them.
+		// → GOTCHA: only such a document, and only behind the list. One that waits without need is behind its file, and as Obsidian
+		//   ends, the next start reads what everyone has already in from the file as new: it's in the note twice, for everyone.
+		const list = this.owed.get(EDITED_NOTES);
+		if (list && key.startsWith(DOC) && this.dirty.has(noteOf(key)!)) {
+			await this.write(EDITED_NOTES, list.now);
+			if (this.owed.has(EDITED_NOTES)) return void this.owed.set(key, { now, told: !!this.owed.get(key)?.told });
+		}
+		try {
+			const value = now();
+			if (value !== undefined) await this.store.set(key, value);
+		} catch (e) {
+			const told = [...this.owed].some(([k, other]) => other.told && noteOf(k) === noteOf(key));
+			this.owed.set(key, { now, told: true });
+			this.refusal = e;
+			this.retrySoon();
+			if (!told) this.unkept(noteOf(key), e);
+			return;
+		}
+
+		if (!this.owed.delete(key)) return;
+		// What waited for the list needn't wait for the next try. (In by then, there's nothing left to write.)
+		if (key === EDITED_NOTES) for (const [k, other] of this.owed) if (!other.told) this.keep(k, () => (this.owed.has(k) ? other.now() : undefined));
+		for (const id of this.waiting) if (!this.stopped && !this.owedOf(id).length && this.waiting.delete(id)) this.onRemoteChange(id);
+		if (this.owed.size) return;
+		this.retryWait = FIRST_RETRY_MS;
+		this.unkept(null);
+	}
+
+	/** What isn't in the store yet of a note's documents (none: of every note's), and of the two lists. */
+	private owedOf(fileId?: string): [string, Owed][] {
+		return [...this.owed].filter(([key]) => !fileId || (noteOf(key) ?? fileId) === fileId);
+	}
+
+	/** Tries what the store refused again in a while: after a second, then after twice as long each time, up to a minute. */
+	private retrySoon(): void {
+		if (this.stopped || this.cancelRetry || !this.owed.size) return;
+		this.cancelRetry = this.clock.after(this.retryWait, () => {
+			this.cancelRetry = null;
+			this.retryWait = Math.min(this.retryWait * 2, LAST_RETRY_MS);
+			for (const [key, { now }] of [...this.owed]) this.keep(key, now);
+		});
+	}
+
+	/** The notes whose changes the store refuses now, and why. */
+	get refusedNotes(): { fileIds: string[]; why: unknown } {
+		return { fileIds: [...new Set([...this.owed.keys()].flatMap((key) => noteOf(key) ?? []))], why: this.refusal };
 	}
 
 	/** One segment's document (a note in one segment: keyed by its file id). */
@@ -307,7 +407,7 @@ export class NoteDocs {
 			// → KEY: listed before the document is kept. Ended in between the other way round, the next start found the edit in
 			//   the document and in the file, and on no list: it was taken for sent.
 			this.saveEdited();
-			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			this.keep('edit-mark', () => this.made);
 			this.save(key, doc);
 			this.scheduleMark();
 			this.checkLayoutSoon(fileId);
@@ -381,9 +481,21 @@ export class NoteDocs {
 		this.scheduleFlush();
 	}
 
-	/** Resolves once every document, edit count and edited-notes list queued so far is in the store. */
-	saved(): Promise<void> {
-		return this.saving;
+	/**
+	 * @description Resolves once the note's documents, the edit count and the edited-notes list are in the store. What it
+	 *   refused of them before is tried again first.
+	 * @param fileId - none: every note's
+	 * @throws what the store said when it refuses them: nothing may count on those words being kept here
+	 */
+	async saved(fileId?: string): Promise<void> {
+		await this.saving;
+		const refused = this.owedOf(fileId);
+		if (!refused.length) return;
+		for (const [key, { now }] of refused) this.keep(key, now);
+		await this.saving;
+		if (!this.owedOf(fileId).length) return;
+		if (fileId) this.waiting.add(fileId);
+		throw this.refusal;
 	}
 
 	/** A note's whole text, its segments joined. */
@@ -629,10 +741,8 @@ export class NoteDocs {
 		const answer = await this.api.noteRetired(key, toBase64(Y.encodeStateVector(mine)));
 		const missing = fromBase64(answer.update);
 		const sv = fromBase64(answer.sv);
-		// The server's copy as a snapshot: its state vector, and every deletion (an answer carries all of them).
-		const server = Y.createSnapshot(Y.mergeDeleteSets([Y.decodeUpdate(missing).ds]), Y.decodeStateVector(sv));
 		const copy = new Y.Doc();
-		if (Y.snapshotContainsUpdate(server, Y.encodeStateAsUpdate(mine, sv))) {
+		if (!lacking(mine, missing, sv)) {
 			Y.applyUpdate(copy, Y.encodeStateAsUpdate(mine));
 			Y.applyUpdate(copy, missing);
 			return copy;
@@ -1059,12 +1169,15 @@ export class NoteDocs {
 				);
 				return;
 			}
+			// Whether what is said below leaves out something of ours: a catch-up that waits then still goes.
+			let leftOut = false;
 			if (keys.length === 1 && keys[0] === msg.file) {
 				const doc = this.docs.get(msg.file);
 				if (!doc) return;
-				Y.applyUpdate(doc, fromBase64(msg.update), REMOTE);
-				const ours = Y.encodeStateAsUpdate(doc, fromBase64(msg.sv));
-				if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: msg.file, payload: ours }));
+				const theirs = fromBase64(msg.update);
+				Y.applyUpdate(doc, theirs, REMOTE);
+				const ours = lacking(doc, theirs, fromBase64(msg.sv));
+				if (ours) this.conn.send(encodeFrame({ type: FRAME.update, file: msg.file, payload: ours }));
 			} else {
 				// What the server lacks, per segment; what we lack arrives as frames.
 				for (const key of keys) {
@@ -1072,7 +1185,12 @@ export class NoteDocs {
 					const sv = msg.svs?.[key];
 					if (!doc || !sv) continue;
 					const ours = Y.encodeStateAsUpdate(doc, fromBase64(sv));
-					if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
+					if (!hasContent(ours)) continue;
+					// The deletions the server has come after this, so these may all be old ones. From someone who may edit that
+					// does no harm; from anyone else they'd be refused, over and over. One made here is known by the catch-up it
+					// waits for, which compares.
+					if (msg.level === 'read' && !Y.decodeUpdate(ours).structs.length) leftOut = true;
+					else this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
 				}
 			}
 			const levelWas = live.level;
@@ -1081,7 +1199,7 @@ export class NoteDocs {
 			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
 			this.leveled(msg.file, msg.level);
 			live.settle();
-			this.dirty.delete(msg.file);
+			if (!leftOut) this.dirty.delete(msg.file);
 			const local = live.awareness.getLocalState();
 			if (local) live.awareness.setLocalState(local);
 			this.scheduleMark();
@@ -1230,7 +1348,8 @@ export class NoteDocs {
 
 	async idle(): Promise<void> {
 		await this.flush();
-		await this.saving;
+		// RECOVER: what the store refuses still was reported, and is tried again.
+		await this.saved().catch(() => undefined);
 		// Everything sent: say so now rather than after the short delay, so held new files start their wait.
 		this.markWanted = true;
 		this.sendMark();
@@ -1256,9 +1375,10 @@ export class NoteDocs {
 	 */
 	async stop(): Promise<void> {
 		this.stopped = true;
-		for (const cancel of [this.cancelFlush, this.cancelMark, ...this.sendTimers.values(), ...this.layoutChecks.values()]) cancel?.();
+		for (const cancel of [this.cancelFlush, this.cancelMark, this.cancelRetry, ...this.sendTimers.values(), ...this.layoutChecks.values()]) cancel?.();
 		this.cancelFlush = null;
 		this.cancelMark = null;
+		this.cancelRetry = null;
 		this.sendTimers.clear();
 		this.layoutChecks.clear();
 		// Gathered for a socket that is gone: the next start's catch-up sends them.
@@ -1381,11 +1501,10 @@ export class NoteDocs {
 	}
 
 	private save(key: string, doc: Y.Doc): void {
-		this.saving = this.saving.then(() =>
-			this.docs.get(key) === doc ? this.store.set(`doc:${key}`, Y.encodeStateAsUpdate(doc)) : undefined
-		);
+		this.keep(DOC + key, () => (this.docs.get(key) === doc ? Y.encodeStateAsUpdate(doc) : undefined));
 	}
 }
+
 
 /**
  * Whether a sync failure is one that comes and goes on its own and is tried again anyway: the network down, or the

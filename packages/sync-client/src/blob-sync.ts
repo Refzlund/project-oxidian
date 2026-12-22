@@ -8,6 +8,7 @@ import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
 import { isOwnCode, keepCopy, ownCodeOnServer, runsOxidian, runsPlugins, tellReplaced, UNSAVED } from './plugin-code';
 import { diskOf } from './plugin-staging';
+import { afterFailing } from './swap';
 import { RACY_MS, unchanged, type TreeRecord } from './tree';
 
 /** Files that aren't notes: whole versions made of chunks, merged line by line when they're text. */
@@ -330,11 +331,17 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 			return await arrived(ctx, path, remote);
 		}
 		if (at) return await keptBeside(ctx, path, at, remote);
+	} catch (e) {
+		await afterFailing(ctx, path);
+		throw e;
 	} finally {
 		// Told even if the file that replaces it failed to land: the person's own version is there now.
 		if (arrival.moved) keptBoth(ctx, path, arrival.moved);
 	}
 	if (arrival.same) return record(ctx, path, remote, arrival.same);
+	// (Nowhere after all: a stand-in it was about to replace stays one.)
+	const left = ctx.tree.get(path);
+	if (left?.swap) await ctx.tree.set({ ...left, swap: undefined });
 	await lookAgain(ctx, path);
 }
 
@@ -402,7 +409,10 @@ class Arrival {
 		}
 		const saved = await this.savedMeanwhile(here);
 		if (this.same) return null;
-		if (!saved && !this.clash) return { path, over: here };
+		if (!saved && !this.clash) {
+			await this.standInGives();
+			return { path, over: here };
+		}
 		// A device taking the vault's settings: its own go to the backup, however late it saved them.
 		if (adopting(ctx, path, ctx.tree.get(path))) {
 			await backUpConfig(ctx, path, true);
@@ -420,14 +430,27 @@ class Arrival {
 		const theirsStays = !saved || !rec || !!rec.placeholder || remote.level === 'read';
 		if (theirsStays && !this.moved) {
 			const copy = await conflictPath(ctx, path);
+			await this.standInGives();
 			await ctx.fs.rename(path, copy);
 			this.moved = copy;
-			await ctx.tree.delete(path);
+			if (!rec?.placeholder) await ctx.tree.delete(path);
 			return { path, over: null };
 		}
 		if (!this.clash && (await mergeable(ctx, path, remote))) return null;
 		// The server doesn't say who saved what came down, so its copy is named for whose version it clashed with.
 		return { path: await conflictPath(ctx, path, `with ${ctx.label}`), over: null };
+	}
+
+	/**
+	 * A stand-in's record says that the whole file takes its place, before it goes: with nothing at the path for a moment,
+	 * and Obsidian ending just then, it would be read as deleted here (for everyone). A whole file needs no such word: its
+	 * record is older than the server's version, so it comes down again.
+	 */
+	private async standInGives(): Promise<void> {
+		const { ctx, path, remote } = this;
+		const rec = ctx.tree.get(path);
+		if (!rec?.placeholder) return;
+		await ctx.tree.set({ ...rec, swap: { to: { version: remote.version, hash: remote.hash, size: remote.size }, text: '' } }, true);
 	}
 
 	/**
