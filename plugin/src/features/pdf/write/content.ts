@@ -17,7 +17,7 @@
 */
 
 import { PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, StandardFontEmbedder, StandardFonts, type PDFDocument, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
-import type { Outline } from '../core/drawn-shapes'
+import { isUpright, type Outline } from '../core/drawn-shapes'
 import type { UserPoint, UserRect } from '../core/types'
 import { decodeStream, latin1 } from './streams'
 
@@ -645,6 +645,8 @@ export type ContentEvent =
 			invisible: boolean
 			/** A space: the font names it `space` (or maps it to white space), so it puts no ink down. */
 			blank: boolean
+			/** Where a point of its type is: how far along it (0 to 1), and up from its line in shares of the type's size (upright type: from a quarter below to 1). */
+			place(along: number, up: number): UserPoint
 	  }
 	| {
 			kind: 'image'
@@ -664,6 +666,8 @@ export type ContentEvent =
 			rectangle?: UserRect
 			/** Filled with a pattern, which can draw anything (text, pictures) inside the path. */
 			pattern: boolean
+			/** What's seen of it has another shape: a pattern's, or that of what it's clipped by or masked with (`core/drawn-shapes.ts` `Painted`). */
+			shaped: boolean
 			/** Its outlines by themselves, and how thick the line around them is, in user space (0 without one). */
 			outlines: Outline[]
 			line: number
@@ -696,6 +700,10 @@ interface GraphicsState {
 	fillPattern: boolean
 	miterLimit: number
 	clip: UserRect | null
+	/** It's clipped by something else than one upright rectangle. */
+	clipShaped: boolean
+	/** It's drawn through a soft mask. */
+	masked: boolean
 	font?: FontInfo
 	fontSize: number
 	charSpacing: number
@@ -801,11 +809,12 @@ export interface ContentHooks {
  * @param visit - called with each event, in drawing order
  * @param seen - streams already being walked (a form that draws itself is reported, not followed)
  * @param hooks - for rewriting this stream; not handed on to the forms it draws
+ * @param shaped - whether all of it is clipped by something else than a rectangle, or drawn through a soft mask
  */
-export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDict: PDFDict | undefined, matrix: Matrix, visit: (event: ContentEvent) => void, seen = new Set<PDFObject>(), clip: UserRect | null = null, hooks: ContentHooks = {}) {
+export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDict: PDFDict | undefined, matrix: Matrix, visit: (event: ContentEvent) => void, seen = new Set<PDFObject>(), clip: UserRect | null = null, hooks: ContentHooks = {}, shaped = false) {
 	const fonts = new Map<PDFObject, FontInfo>()
 	const resources = resourcesOf(doc, resourcesDict)
-	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, miterLimit: 10, clip, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
+	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, miterLimit: 10, clip, clipShaped: shaped, masked: false, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
 	const saved: GraphicsState[] = []
 	/** Where each `q` still open is, and what it was in. */
 	const opened: { start: number; inText: boolean; marked: number }[] = []
@@ -822,6 +831,8 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 	let pathShapes = 0
 	let onlyRectangle: UserRect | undefined
 	let pendingClip = false
+	/** Text was shown that what comes after its block is clipped by. */
+	let textClips = false
 	/** Where the operators of the path being made begin. */
 	let pathStart = 0
 	let current: UserPoint | undefined
@@ -866,10 +877,14 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			const unicode = font.unicode(code)
 			const toUser = multiply(textMatrix, gs.ctm)
 			const box = transformBox(toUser, glyph)
+			const { rise } = gs
+			const place = (along: number, up: number) => (font.vertical ? apply(toUser, (along - 0.5) * width * size * scale, ((up - typeReach.below) / (typeReach.above - typeReach.below) - 1) * size + rise) : apply(toUser, along * width * size * scale, up * size + rise))
 			const type = font.vertical ? box : transformBox(toUser, [0, Math.min(font.descent, typeReach.below) * size + gs.rise, glyph[2], Math.max(font.ascent, typeReach.above) * size + gs.rise])
 			text += unicode
 			glyphs.push({ box, moves: size ? (-1000 * (font.vertical ? -size + spacing : width * size + spacing)) / size : 0 })
-			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code) })
+			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code), place })
+			// (Text can be clipped by as well, from where its block ends.)
+			textClips ||= gs.render >= 4
 			const advance = font.vertical ? -size + spacing : (width * size + spacing) * scale
 			textMatrix = multiply(font.vertical ? [1, 0, 0, 1, 0, advance] : [1, 0, 0, 1, advance, 0], textMatrix)
 		}
@@ -904,11 +919,12 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				box = [box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow]
 			}
 			const rectangle = fill && !stroke && pathShapes === 1 && onlyRectangle ? onlyRectangle : undefined
-			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern, outlines, line: stroke ? Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) : 0 })
+			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern, shaped: gs.clipShaped || gs.masked || (fill && gs.fillPattern), outlines, line: stroke ? Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) : 0 })
 			if (!pendingClip && pathStart >= 0) hooks.painted?.({ start: pathStart, end, box })
 		}
 		if (pendingClip && path.length) {
 			const box = boxOf(path)
+			gs.clipShaped ||= outlines.length !== 1 || outlines[0].curved || !isUpright(outlines[0].points)
 			gs.clip = gs.clip ? (intersection(gs.clip, box) ?? [box[0], box[1], box[0], box[1]]) : box
 		}
 		pendingClip = false
@@ -949,7 +965,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		const formClip = bboxArray ? transformBox(toUser, bboxArray as UserRect) : gs.clip
 		const formResources = xobject.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? resources.dict
 		seen.add(xobject)
-		if (!hooks.form?.({ operation, xobject, contents: decoded, resources: formResources, matrix: toUser, seen })) walkContent(doc, decoded, formResources, toUser, visit, seen, formClip && gs.clip ? (intersection(formClip, gs.clip) ?? null) : (formClip ?? null))
+		if (!hooks.form?.({ operation, xobject, contents: decoded, resources: formResources, matrix: toUser, seen })) walkContent(doc, decoded, formResources, toUser, visit, seen, formClip && gs.clip ? (intersection(formClip, gs.clip) ?? null) : (formClip ?? null), {}, gs.clipShaped || gs.masked)
 		seen.delete(xobject)
 	}
 
@@ -1026,6 +1042,8 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 					if (lw) gs.lineWidth = lw.asNumber()
 					gs.lineJoin = state.lookupMaybe(PDFName.of('LJ'), PDFNumber)?.asNumber() ?? gs.lineJoin
 					gs.miterLimit = state.lookupMaybe(PDFName.of('ML'), PDFNumber)?.asNumber() ?? gs.miterLimit
+					const mask = state.lookup(PDFName.of('SMask'))
+					if (mask) gs.masked = mask instanceof PDFDict
 					const fontEntry = state.lookupMaybe(PDFName.of('Font'), PDFArray)
 					if (fontEntry) {
 						const fontDict = doc.context.lookupMaybe(fontEntry.get(0), PDFDict)
@@ -1037,6 +1055,8 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			}
 			case 'ET':
 				inText = false
+				gs.clipShaped ||= textClips
+				textClips = false
 				break
 			case 'BT':
 				inText = true

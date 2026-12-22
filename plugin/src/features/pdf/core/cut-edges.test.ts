@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { hasToBeSeen } from './cut-edges'
+import { hasToBeSeen, whatCrosses } from './cut-edges'
 import { drawnWith, type Ink } from './drawn-page-in-tests'
 import type { UserRect } from './types'
 
@@ -15,11 +15,10 @@ const word = Array.from({ length: 11 }, (_, i): UserRect => [50 + i * 5, 100, 52
 const cut = { part: [40, 95, 120, 105] as UserRect, mark: [48, 95, 104, 105] as UserRect }
 const whole = { part: [40, 95, 120, 112] as UserRect, mark: [48, 95, 104, 112] as UserRect }
 
-/** Asks it, nothing being known of what's drawn there unless told otherwise. */
-const asks = (ink: readonly Ink[], { part, mark }: typeof cut, { known = [] as UserRect[], drawn = [] as UserRect[], added = [] as UserRect[], speckle = 0 } = {}) => {
+const asks = (ink: readonly Ink[], { part, mark }: typeof cut, { speckle = 0 } = {}) => {
 	const pixels = drawnWith(page, ink)
 	if (speckle) for (let i = 0; i < pixels.data.length; i++) if (i % 4 < 3) pixels.data[i] = pixels.data[i] * 0.9 - speckle / 2 + (((Math.floor(i / 4) * 7919) % 1009) % speckle)
-	return hasToBeSeen(pixels, { known, drawn }, [part], [mark], added)
+	return hasToBeSeen(pixels, [part], [mark])
 }
 
 describe('something crosses the edge a mark ends at', () => {
@@ -50,18 +49,22 @@ describe('something crosses the edge a mark ends at', () => {
 		expect(asks(word.map(([l, , r]): UserRect => [l, 98, r, 105.9]), cut)).toBe(false)
 	})
 
-	test('nor does it matter where a mark ends in the part, out of reach of its edge', () => {
+	test('a mark that stops short of the part’s edge: what it’s on crosses that, or is left in the part', () => {
+		const tall = word.map(([l, , r]): UserRect => [l, 90, r, 118])
+		// 2 points short, and as many as 11; not where the letters end in the part, or others are cut there.
+		expect(asks(tall, { part: whole.part, mark: [48, 85, 104, 110] })).toBe(true)
+		expect(asks(tall, { part: whole.part, mark: [48, 85, 104, 101] })).toBe(true)
 		expect(asks(word, { part: whole.part, mark: [48, 95, 104, 105] })).toBe(false)
-		expect(asks(word, { part: whole.part, mark: [48, 95, 104, 109.5] })).toBe(false)
+		expect(asks([...word, ...word.map(([l, , r]): UserRect => [l, 110, r, 119])], { part: whole.part, mark: [48, 95, 104, 105] })).toBe(false)
+		expect(asks(tall, { part: whole.part, mark: [48, 85, 104, 99] })).toBe(false)
+		// (Up to 3 points it's the end of the part that was meant: what the mark leaves of a letter there counts, and what's cut past it.)
+		expect(asks(word, { part: [40, 95, 120, 110], mark: [48, 95, 104, 107.5] })).toBe(true)
+		expect(asks(word.map(([l, , r]): UserRect => [l, 111, r, 119]), { part: whole.part, mark: [48, 95, 104, 109.5] })).toBe(true)
 	})
 
-	test('what’s certainly the page’s text by itself, or a table’s, doesn’t count; what’s drawn over it does', () => {
-		const known: UserRect[] = [[48, 97, 104, 112]]
-		expect(asks(word, cut, { known })).toBe(false)
-		expect(asks(word, cut, { known, drawn: [[200, 90, 210, 120]] })).toBe(false)
-		expect(asks(word, cut, { known, drawn: [[74, 90, 78, 120]] })).toBe(true)
-		// (Past where the text is said to be, nobody can account for it.)
-		expect(asks(word, cut, { known: [[48, 97, 96, 112]] })).toBe(true)
+	test('a letter with a gap of a row in it, right at the edge', () => {
+		// (A row is 0.36 points; the mark takes up to 105.7.)
+		for (const gap of [105.36, 105.72] as const) expect([gap, asks(word.flatMap(([l, b, r, t]): UserRect[] => [[l, b, r, gap], [l, gap + 0.36, r, t]]), cut)]).toEqual([gap, true])
 	})
 
 	test('a thin straight line much longer than a letter is none, also where others cross it or its page is speckled; a short one may be one', () => {
@@ -71,8 +74,24 @@ describe('something crosses the edge a mark ends at', () => {
 		expect(asks([upright], cut, { speckle: 40 })).toBe(false)
 		expect(asks([[75, 97, 75.8, 113]], cut)).toBe(true)
 		expect(asks([upright, word[3]], cut)).toBe(true)
-		// (Long, but as thick as a heading's strokes.)
-		expect(asks([[75, 0, 79, 200]], cut)).toBe(true)
+		// (As thick as a heading's strokes, and as long as those.)
+		expect(asks([[75, 75, 79, 135]], cut)).toBe(true)
+		expect(asks([[75, 60, 79, 140]], cut)).toBe(false)
+	})
+
+	test('a pattern half of which is ink: what’s usual there isn’t by turns the one and the other', () => {
+		// (Checked, 3 points a square, as a photo may be.)
+		const checked = Array.from({ length: 60 * 30 }, (_, i): UserRect => [(i % 60) * 6 + (Math.floor(i / 60) % 2) * 3, 60 + Math.floor(i / 60) * 3, 3 + (i % 60) * 6 + (Math.floor(i / 60) % 2) * 3, 63 + Math.floor(i / 60) * 3])
+		for (const top of [103, 104, 105, 106]) expect([top, asks(checked, { part: [40, 95, 120, top], mark: [48, 95, 104, top] })]).toEqual([top, true])
+	})
+
+	test('several side by side may be a bar code, or a 1 and an l; a table’s are further apart', () => {
+		const bars = (apart: number, length: number, count = 6) => Array.from({ length: count }, (_, i): UserRect => [52 + i * apart, 105 - length / 2, 52.7 + i * apart, 105 + length / 2])
+		expect([asks(bars(3, 60), cut), asks(bars(5, 120), cut)]).toEqual([true, true])
+		expect([asks(bars(9, 34, 2), cut), asks(bars(9, 34, 1), cut)]).toEqual([true, false])
+		expect([asks(bars(9, 160, 2), cut), asks(bars(13, 160, 4), cut)]).toEqual([false, false])
+		// (Seen from beside them too, where the mark is on one.)
+		expect(asks(bars(3, 60), { part: cut.part, mark: [54.5, 95, 56.5, 105] })).toBe(true)
 	})
 
 	test('speckles aren’t anything; letters among them are, faint ones on clean paper too', () => {
@@ -87,16 +106,27 @@ describe('something crosses the edge a mark ends at', () => {
 		expect(asks([row, ...word], cut)).toBe(true)
 	})
 
+	test('nor is one that goes on past the part’s side, whatever is written in it further on; a stroke of a letter there is', () => {
+		const row = (colour: string): Ink => ({ rect: [20, 98, 300, 112], colour })
+		const side = { part: [60, 80, 200, 130] as UserRect, mark: [60, 80, 200, 130] as UserRect }
+		const inIt = word.map(([l, b, r, t]): UserRect => [l + 20, b, r + 20, t])
+		for (const colour of ['#ccd9f2', '#1f4e9c']) {
+			expect([colour, asks([row(colour), ...inIt], side)]).toEqual([colour, false])
+			expect([colour, asks([row(colour), [55, 104, 66, 106]], side)]).toEqual([colour, true])
+			// (White on it, as the paper around it is.)
+			expect([colour, asks([row(colour), { rect: [55, 104, 66, 106], colour: '#ffffff' }], side)]).toEqual([colour, true])
+		}
+		// Two rows with a ruled line between them, and one that's only a bar.
+		expect(asks([{ rect: [20, 84, 300, 98], colour: '#ccd9f2' }, { rect: [20, 98.8, 300, 112], colour: '#ccd9f2' }], side)).toBe(false)
+		expect(asks([{ rect: [56, 98, 66, 112], colour: '#ccd9f2' }], side)).toBe(true)
+	})
+
+	test('what plainly is no letter is told apart from nothing at all: there’s nothing to look for past it', () => {
+		const crosses = (ink: readonly Ink[]) => whatCrosses(drawnWith(page, ink), cut.mark, 3)
+		expect([crosses(word), crosses([[75, 20, 75.8, 180]]), crosses([])]).toEqual(['letters', 'plain', 'nothing'])
+	})
+
 	test('where the page ends, so does what’s on it', () => {
 		expect(asks([[60, 180, 62, 200]], { part: [40, 170, 120, 210], mark: [48, 170, 104, 210] })).toBe(false)
-	})
-})
-
-describe('something was marked besides', () => {
-	test('that showed anything: another line may be what went', () => {
-		const line: UserRect[] = [[48, 114, 104, 123]]
-		expect(asks([...word, ...line], whole, { added: [[48, 111, 104, 125]] })).toBe(true)
-		// Empty paper, or only what's under the mark itself.
-		expect(asks([...word, ...line], whole, { added: [[48, 95, 104, 113]] })).toBe(false)
 	})
 })

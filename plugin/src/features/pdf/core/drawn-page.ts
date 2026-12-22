@@ -4,7 +4,7 @@ import type { UserRect } from './types'
 /*
 	A page as drawn, and the edges of the parts moved from it (`pieces.ts`) that marks for redaction end at: what both looks
 	at such an edge stand on. `drawn-past.ts` finds what a part was cut through there, `cut-edges.ts` whether a person has to
-	look at the page.
+	look at the page. It's told once here which edges those are, and nothing else that both go by.
 */
 
 /** A page, or a piece of one, as drawn: RGBA rows from the top, the page unturned. */
@@ -47,6 +47,7 @@ export function pixelsOf(pixels: DrawnPage, [l, b, r, t]: UserRect, more: number
 
 /** An edge of a rectangle, by its place in one: 0 left, 1 bottom, 2 right, 3 top. */
 export type Side = 0 | 1 | 2 | 3
+export const sides = [0, 1, 2, 3] as const
 
 /** How far a mark may stop short of a part's edge and still end at it (points): a hand's drag does a little. */
 export const near = 3
@@ -57,12 +58,13 @@ const beyondIt = 6
 /**
  * How far past a part's edge a mark ends there, in points (short of it: less than 0); null when it doesn't end at that
  * edge. One that's more beside the part than in it is a mark on the page, which ends where it was meant to.
+ * @param short - how far short of the edge it may stop
  */
-export function endsAt(mark: UserRect, part: UserRect, side: Side): number | null {
+export function endsAt(mark: UserRect, part: UserRect, side: Side, short = near): number | null {
 	const outwards = side < 2 ? -1 : 1
 	const beyond = (mark[side] - part[side]) * outwards
 	const inside = (part[side] - mark[(side + 2) % 4]) * outwards
-	if (!shared(mark, part) || inside < 1 || beyond < -near || beyond > Math.max(beyondIt, inside) || beyond >= farthest) return null
+	if (!shared(mark, part) || inside < 1 || beyond < -short || beyond > Math.max(beyondIt, inside) || beyond >= farthest) return null
 	return beyond
 }
 

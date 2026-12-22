@@ -1,7 +1,7 @@
 import { applyMatrix, type Matrix } from '../core/coords'
 import { coversOriginal, pieceMatrix, sourceOf, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import type { Annotation, PageNumber, UserRect } from '../core/types'
-import { coverRects, type PageEdges, type PageText } from './page-text'
+import type { PageEdges } from './page-text'
 import { isTextItem, type TextContent } from './pdfjs-types'
 import { letterSpans } from './text-fit'
 
@@ -82,13 +82,6 @@ function stretchesOf(taken: readonly boolean[]): [number, number][] {
 	}
 	return stretches
 }
-
-/**
- * The rectangles that hide the letters in an area of a page whole (`coverRects`), also where they reach out of it: a
- * letter is in the area when its middle is.
- */
-export const lettersWhole = (text: PageText, area: UserRect): UserRect[] =>
-	text.runs.flatMap((run) => stretchesOf(lettersIn({ run: run.item, edges: run.edges ?? null }, (p) => within(p, area))).flatMap(([from, to]) => coverRects(text, run.start + from, run.start + to)))
 
 /**
  * A page's own run without the characters whose original is covered: the same object when none is, an empty run when

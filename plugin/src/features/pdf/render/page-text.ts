@@ -1,7 +1,9 @@
 import { preparePages, type PreparedPages } from '../core/normalize'
-import type { PageNumber, UserRect } from '../core/types'
+import { letterAt, type Letter } from '../core/letters'
+import type { PageNumber, UserPoint, UserRect } from '../core/types'
 import { runBox, usualBox, type RunBox } from './glyph-edges'
 import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
+import { letterSpans } from './text-fit'
 
 /*
 	──────────────────────────────
@@ -86,10 +88,7 @@ export const typeBox: RunBox = { ascent: 1, descent: -0.25 }
  * redaction may not.
  */
 export const coverRects = (page: PageText, start: number, end: number): UserRect[] =>
-	rectsAcross(page, start, end, (run) => {
-		const { ascent, descent } = run.box ?? usualBox
-		return { ascent: Math.max(ascent, typeBox.ascent), descent: Math.min(descent, typeBox.descent) }
-	})
+	rectsAcross(page, start, end, typeOf)
 
 /** What of a page's text the PDF has in one place, and the rectangles that hide it there (`coverRects`). */
 export interface CoverStretch {
@@ -125,27 +124,54 @@ export function coverStretches(number: PageNumber, page: PageText, start: number
 	return stretches.map(({ page, rects, text }) => ({ page, rects, text }))
 }
 
+/**
+ * Where points of a stretch of a run are on the page: how far along the stretch (0 where it begins, 1 where it ends), and
+ * how far up from its line, in shares of the type's size.
+ * @param lo - its first character, by its place in the run
+ * @param hi - the one after its last
+ */
+function placeIn(run: PageRun, lo: number, hi: number): (along: number, up: number) => UserPoint {
+	const [a, b, c, d, e, f] = run.item.transform
+	const [from, to] = alongRun(run, lo, hi)
+	const across = Math.hypot(a, b) || 1
+	const size = Math.hypot(c, d) || run.item.height || 1
+	const height = Math.hypot(c, d) || 1
+	return (along, up) => {
+		const far = (from + along * (to - from)) / across
+		const high = (up * size) / height
+		return { x: e + a * far + c * high, y: f + b * far + d * high }
+	}
+}
+
+/** The box around points. */
+const boxOf = (points: readonly UserPoint[]): UserRect => [Math.min(...points.map(({ x }) => x)), Math.min(...points.map(({ y }) => y)), Math.max(...points.map(({ x }) => x)), Math.max(...points.map(({ y }) => y))]
+
+/** What of a run hides any of its letters: the whole type, or the font's box where that reaches further (`coverRects`). */
+function typeOf(run: PageRun): RunBox {
+	const { ascent, descent } = run.box ?? usualBox
+	return { ascent: Math.max(ascent, typeBox.ascent), descent: Math.min(descent, typeBox.descent) }
+}
+
+/** The letters of a page's text, one by one, where their ink is (`core/letters.ts`): not the spaces. */
+export const lettersOf = (page: PageText): Letter[] =>
+	page.runs.flatMap((run) =>
+		letterSpans(run.item.str).flatMap(([from, to]) => {
+			const char = run.item.str.slice(from, to)
+			if (!char.trim()) return []
+			const place = placeIn(run, from, to)
+			const { ascent, descent } = typeOf(run)
+			return [letterAt(char, boxOf([place(0, descent), place(1, descent), place(0, ascent), place(1, ascent)]), place)]
+		})
+	)
+
 /** One rectangle per run a stretch of a page's text touches: along it from its characters' edges, across it the box given. */
-function rectsAcross(page: PageText, start: number, end: number, boxOf: (run: PageRun) => RunBox): UserRect[] {
+function rectsAcross(page: PageText, start: number, end: number, across: (run: PageRun) => RunBox): UserRect[] {
 	const rects: UserRect[] = []
 	for (const run of page.runs) {
 		if (run.end <= start || run.start >= end || !run.item.str.length) continue
-		const [a, b, c, d, e, f] = run.item.transform
-		const [from, to] = alongRun(run, Math.max(start, run.start) - run.start, Math.min(end, run.end) - run.start)
-		const { ascent, descent } = boxOf(run)
-		const across = Math.hypot(a, b) || 1
-		const up = Math.hypot(c, d) || run.item.height || 1
-		const [ux, uy] = [a / across, b / across]
-		const [vx, vy] = [c / up, d / up]
-		const corners = [
-			[from, descent],
-			[to, descent],
-			[from, ascent],
-			[to, ascent]
-		].map(([along, height]) => [e + ux * along + vx * height * up, f + uy * along + vy * height * up])
-		const xs = corners.map((p) => p[0])
-		const ys = corners.map((p) => p[1])
-		rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
+		const place = placeIn(run, Math.max(start, run.start) - run.start, Math.min(end, run.end) - run.start)
+		const { ascent, descent } = across(run)
+		rects.push(boxOf([place(0, descent), place(1, descent), place(0, ascent), place(1, ascent)]))
 	}
 	return rects
 }

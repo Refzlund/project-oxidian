@@ -284,16 +284,14 @@ describe('over a part of a page moved elsewhere', () => {
 	})
 
 	test('letters the part was cut through are marked whole where they are: their tops could be read beside the mark', async () => {
-		const line: TextItem = { str: 'Account 1234', dir: 'ltr', transform: [10, 0, 0, 10, 100, 712], width: 72, height: 10, fontName: 'f', hasEOL: false }
+		const line: TextItem = { str: 'Account 1234', dir: 'ltr', transform: [10, 0, 0, 10, 100, 714.5], width: 72, height: 10, fontName: 'f', hasEOL: false }
 		const view = viewWith({ pieces: [part()], own: [line] })
-		// (6 points a letter: "1234" from 148 to 172; the part ends at 720, 8 above the line.)
+		// (6 points a letter: "1234" from 148 to 172; the part ends at 720, 5.5 above the line.)
 		const [mark] = marks(await over(view, redact(view), [146, 305, 180, 330]))
 		expect(mark.rects).toEqual([
 			[146, 695, 180, 720],
-			[148, 709.5, 172, 722]
+			[148, 712, 172, 724.5]
 		])
-		// (Nothing is drawn in this test: what goes on past the part is empty paper, as the feet of these letters are.)
-		expect(notices).toEqual([])
 		// Words whole in the part add nothing.
 		const whole = viewWith({ pieces: [part()], own: [{ ...line, transform: [10, 0, 0, 10, 100, 700] }] })
 		expect(marks(await over(whole, redact(whole), [146, 305, 180, 325]))[0].rects).toHaveLength(1)

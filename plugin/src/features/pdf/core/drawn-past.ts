@@ -1,5 +1,5 @@
 import { channels, endsAt, farthest, middle, near, pixelsOf, scaleOf, stripPast, type DrawnPage, type Side, type Strip } from './drawn-page'
-import { longestBar } from './drawn-shapes'
+import { isOneOfMany, longestBar } from './drawn-shapes'
 import { luminance, parseHex } from './paper'
 import type { PieceAnnotation } from './pieces'
 import type { UserRect } from './types'
@@ -41,9 +41,10 @@ interface Drawn {
  * @param words - where its text certainly is what's seen there (user space)
  * @param parts - the parts taken from this page
  * @param marks - the marks on it
+ * @param isPlain - whether nothing has to be looked for past an edge a mark ends at
  * @returns for each mark, rectangles over it; and whether something reached too far to tell
  */
-export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: readonly CutFrom[], marks: readonly UserRect[]): { past: UserRect[][]; unsure: boolean } {
+export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: readonly CutFrom[], marks: readonly UserRect[], isPlain: (mark: UserRect, part: UserRect, side: Side) => boolean = () => false): { past: UserRect[][]; unsure: boolean } {
 	const drawn: Drawn = { pixels, scale: scaleOf(pixels), settled: new Uint8Array(pixels.width * pixels.height) }
 	const settle = (rect: UserRect, more: number) => {
 		const { left, top, right, bottom } = pixelsOf(pixels, rect, more)
@@ -59,7 +60,7 @@ export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: 
 	const cuts = parts.filter(({ from }, i) => parts.findIndex((other) => other.from.rect.join() === from.rect.join()) === i)
 	const past = marks.map((mark) =>
 		cuts.flatMap(({ from, paper }) => {
-			const found = around(drawn, mark, from.rect, paper)
+			const found = around(drawn, mark, from.rect, paper, isPlain)
 			unsure ||= found.unsure
 			return found.rects
 		})
@@ -68,12 +69,13 @@ export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: 
 }
 
 /** What's drawn past each edge of a part that a mark ends at. */
-function around(drawn: Drawn, mark: UserRect, part: UserRect, paper: string): { rects: UserRect[]; unsure: boolean } {
+function around(drawn: Drawn, mark: UserRect, part: UserRect, paper: string, isPlain: (mark: UserRect, part: UserRect, side: Side) => boolean): { rects: UserRect[]; unsure: boolean } {
 	const rects: UserRect[] = []
 	let unsure = false
 	/** The mark, and what was found above and below it: a letter cut at a corner is past two edges. */
 	const whole: UserRect = [...mark]
 	for (const side of [1, 3, 0, 2] as const) {
+		if (endsAt(whole, part, side) === null || isPlain(whole, part, side)) continue
 		const past = pastEdge(drawn, whole, part, side, paper)
 		unsure ||= past.unsure
 		rects.push(...past.rects)
@@ -186,11 +188,17 @@ function reach({ pixels, scale, settled }: Drawn, strip: Strip, paper: string, {
 			() => true
 		)
 	)
-	/** The same: whether it's of a line (or of its soft sides), or of a band the mark reaches a little into (a table's next row). */
-	const isLine = thickness(
+	/** The same: whether it's of a line, or of a band. */
+	const across = thickness(
 		goingOut.map((colour) => !!colour),
 		scale
-	).map((_, i, all) => all.slice(Math.max(0, i - 1), i + 2).includes('line'))
+	)
+	// (Lines side by side may be a bar code's.)
+	const lines = across.flatMap((kind, i) => (kind === 'line' && across[i - 1] !== 'line' ? [{ first: i, last: across.findIndex((other, k) => k >= i && across[k + 1] !== 'line') }] : []))
+	const middles = lines.map(({ first, last }) => (first + last) / 2 / scale)
+	for (const [i, { first, last }] of lines.entries()) if (isOneOfMany(middles[i], longestBar, middles)) across.fill(null, first, last + 1)
+	/** The same: whether it's of a line (or of its soft sides), or of a band the mark reaches a little into (a table's next row). */
+	const isLine = across.map((_, i) => across.slice(Math.max(0, i - 1), i + 2).includes('line'))
 	for (const end of [-1, 1] as const) {
 		const first = end < 0 ? 0 : length - 1
 		const colour = goingOut[first]
