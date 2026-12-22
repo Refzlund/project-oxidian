@@ -203,7 +203,7 @@ export const DAY_CHOICES: readonly { days: number; label: string }[] = [
 ]
 
 /** Beside an agent's folders, when files in them stay out of it (`AgentChanges.leftOut`). */
-export const LEFT_OUT = "Some files in these folders aren't given to the agent: somebody who can see the folder can't see those files."
+export const LEFT_OUT = "Some files in these folders aren't given to the agent: somebody who would see a new file there can't see those files."
 
 export const FORM = {
 	name: 'What you call it. Shown on its cursor, its files and its folders.',

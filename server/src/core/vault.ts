@@ -685,6 +685,7 @@ export class VaultCore {
 	/** Replaces the caller's own rules. Tighter applies at once; looser after the wait. */
 	setRules(p: Principal, rules: Omit<Rule, 'owner'>[]): void {
 		const reader = this.people.authorize(p);
+		this.agentPrivacy.turningRules();
 		this.sharing.setRules(reader.person, rules);
 		// What a new file of theirs would get changed too, which decides on files no rule names (`AgentPrivacy.narrower`).
 		this.agentPrivacy.lookAgain(reader.person);
@@ -1006,15 +1007,18 @@ export class VaultCore {
 		this.kick((c) => !this.people.device(c.principal.device) && !this.readerNow(c.principal));
 	}
 
-	/** What a workspace changed (`Agents.changes`), each file at the place its person sees it at now, when they still do. */
-	agentChanges(p: Principal, agentId: string, before?: number): AgentChanges {
+	/**
+	 * What a workspace changed (`Agents.changes`), each file at the place its person sees it at now, when they still do.
+	 * @param opened - its person just opened its page: whether files stay out is worked out too, which looks at many of them
+	 */
+	agentChanges(p: Principal, agentId: string, before?: number, opened = false): AgentChanges {
 		const reader = this.people.authorize(p);
 		const page = this.people.agents.changes(reader, agentId, before);
 		for (const change of page.changes) {
 			const now = this.visibleFile(reader, change.fileId);
 			if (now) change.path = this.files.shownPath(reader, now.row);
 		}
-		if (before === undefined && this.agentPrivacy.leavesOut(reader, agentId)) page.leftOut = true;
+		if (opened && this.agentPrivacy.leavesOut(reader, agentId)) page.leftOut = true;
 		return page;
 	}
 

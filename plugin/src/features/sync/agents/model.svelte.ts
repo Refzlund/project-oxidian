@@ -312,7 +312,8 @@ export class AgentWorkList {
 	private async fetch(first: boolean): Promise<void> {
 		const { id } = this
 		try {
-			const [page, log] = await Promise.all([this.ports.api.changes(id), this.ports.api.log(id)])
+			// Whether files stay out of its folders is asked as its page opens, not each time it looks again: it costs the server a lot.
+			const [page, log] = await Promise.all([first ? this.ports.api.opened(id) : this.ports.api.changes(id), this.ports.api.log(id)])
 			// Another agent was opened meanwhile.
 			if (id !== this.id) return
 			if (first) {
@@ -324,7 +325,7 @@ export class AgentWorkList {
 			this.changes = this.paged ? [...page.changes, ...this.changes.filter((c) => !fresh.has(c.fileId))] : page.changes
 			if (!this.paged) this.next = page.next
 			this.log = log
-			this.leftOutOf = page.leftOut ? id : null
+			if (first) this.leftOutOf = page.leftOut ? id : null
 			this.error = null
 		} catch (e) {
 			if (id === this.id) this.error = errorText(e, 'agent')
