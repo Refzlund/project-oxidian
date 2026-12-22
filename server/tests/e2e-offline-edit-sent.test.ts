@@ -294,14 +294,20 @@ describe('what a start and a pass ask for', () => {
 	test('one note the server fails every time: her new notes reach the others all the same, and it goes up once the server takes it', async () => {
 		const state = await wrote({ 'Note.md': HERS['Note.md'], 'Other.md': 'two\nhers\n' }, false);
 		const id = arthur.engine.fileIdOf('Note.md');
-		let failing = true;
+		let [failing, connected] = [true, () => true];
 		const ports = {
-			fetch: (async (url: string, init?: RequestInit) => (failing && ofNote(url) === id ? new Response('{"error":"server-error"}', { status: 500 }) : fetch(url, init))) as typeof fetch
+			fetch: (async (url: string, init?: RequestInit) => {
+				if (!failing || ofNote(url) !== id) return fetch(url, init);
+				// (At the first start after the welcome, at the second mostly before it.)
+				await until(connected, 20_000);
+				return new Response('{"error":"server-error"}', { status: 500 });
+			}) as typeof fetch
 		};
 		let from = state;
 		for (const name of ['First.md', 'Second.md']) {
 			const run = startFrom(from, pairing, { ports });
 			runs.push(run);
+			connected = name === 'First.md' ? () => run.engine.connected : () => true;
 			await run.engine.start();
 			await until(() => run.engine.connected, 20_000);
 			await run.engine.syncNow();

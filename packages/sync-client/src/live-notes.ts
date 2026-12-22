@@ -126,6 +126,8 @@ export class NoteDocs {
 	private readonly unsure = new Map<string, number>();
 	/** The highest count this device can have told the server: what it remembered at the start, or sent since. */
 	private told = 0;
+	/** The last count of the session before this one. */
+	private madeBefore = 0;
 	/**
 	 * The last catch-up left notes unsent (no connection, or the server failed one). They wait for the next edit, pass or
 	 * welcome: tried again at once they'd only fail again, and on a phone that costs battery.
@@ -184,7 +186,7 @@ export class NoteDocs {
 			this.dirty.add(id);
 			this.unsure.set(id, n);
 		}
-		this.told = this.made;
+		this.told = this.madeBefore = this.made;
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -1242,7 +1244,7 @@ export class NoteDocs {
 	 */
 	private setAside(fileId: string): void {
 		const count = this.edited.get(fileId);
-		if (count === undefined || count === SET_ASIDE || this.unsure.get(fileId) !== count) return;
+		if (count === undefined || count > this.madeBefore) return;
 		this.edited.set(fileId, SET_ASIDE);
 		this.saveEdited();
 	}
