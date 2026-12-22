@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { textOf, Y } from '@oxidian/notes';
+import type { LiveNote } from '@oxidian/sync-client';
 import { onDemand, settle, startFrom, stateOf, type OnDemand, type Run } from './closed-midway';
+import { until } from './harness';
 
 /*
 	What sync keeps of its own on a device, the documents of its notes first of all, goes into a store that can refuse a
@@ -40,10 +42,10 @@ const refusingOne = () => {
 	return refusing((key) => key.startsWith('doc:') && left-- > 0);
 };
 
-/** What the store has of the note's document. */
-function keptOf(run: Run): string {
+/** What the store has of a note's document. */
+function keptOf(run: Run, path = PATH): string {
 	const doc = new Y.Doc();
-	Y.applyUpdate(doc, run.store.data.get(`doc:${run.engine.fileIdOf(PATH)}`) as Uint8Array);
+	Y.applyUpdate(doc, run.store.data.get(`doc:${run.engine.fileIdOf(path)}`) as Uint8Array);
 	return textOf(doc).toString();
 }
 const saidBy = (run: Run) => run.events.map((e) => (e.type === 'error' ? (e.value as { path?: string; message: string }).message : e.type));
@@ -124,6 +126,64 @@ describe('the store refuses the list of notes with words not sent, and Obsidian 
 			basia.end();
 			await expectNote(await again(), 'just text\nfirst\n');
 		});
+});
+
+const OTHER = 'Notes/Other.md';
+
+// The way it goes with a connection: what is typed is with everyone at once, and only this device doesn't have it.
+describe('the store refuses the list alone, with a connection, and Obsidian ends before it is tried again', () => {
+	/** Her editor has the note as its document has it, and Obsidian saves it. */
+	async function saves(path: string, live: LiveNote): Promise<void> {
+		basia.fs.put(path, live.text.toString());
+		basia.engine.fileChanged(path);
+		await Bun.sleep(100);
+	}
+
+	test('his words in a note she only looks at, while she types in another: each is there once, on both', async () => {
+		on.arthur.fs.put(OTHER, 'other\n');
+		await settle(on, basia, 2);
+		expect(basia.fs.text(OTHER)).toBe('other\n');
+		const [hers, his] = [(await basia.engine.openNote(PATH))!, (await basia.engine.openNote(OTHER))!];
+		const refused = refusing((key) => key === 'edited-notes');
+		hers.text.insert(hers.text.length, 'her words\n');
+		await saves(PATH, hers);
+		on.arthur.fs.put(OTHER, 'other\nhis words\n');
+		await on.arthur.engine.syncNow();
+		await until(() => his.text.toString().includes('his words'));
+		await saves(OTHER, his);
+		await until(() => on.arthur.fs.text(PATH) === 'just text\nher words\n');
+		expect(refused.length).toBeGreaterThan(0);
+		basia.end();
+		await expectNote(await again(), 'just text\nher words\n');
+		for (const { fs } of [basia, on.arthur]) expect(fs.text(OTHER)).toBe('other\nhis words\n');
+	});
+});
+
+describe('the store refuses everything for a moment, and then has room again', () => {
+	// → GOTCHA: no whole pass here (`settle`): it asks for every note's document again, and hides one that nothing tries.
+	test('his words come into a note she has open: they are kept a few seconds later, and once for everyone after Obsidian ended', async () => {
+		on.arthur.fs.put(OTHER, 'other\n');
+		await settle(on, basia, 2);
+		const live = (await basia.engine.openNote(PATH))!;
+		let full = true;
+		const refused = refusing(() => full);
+		on.arthur.fs.put(PATH, 'just text\nhis words\n');
+		await on.arthur.engine.syncNow();
+		await until(() => live.text.toString().includes('his words'));
+		basia.fs.put(PATH, live.text.toString());
+		basia.engine.fileChanged(PATH);
+		// (Her own, in another note: the list of what isn't sent is refused with it.)
+		basia.fs.put(OTHER, 'other\nher words\n');
+		basia.engine.fileChanged(OTHER);
+		await until(() => refused.includes('edited-notes'));
+		await Bun.sleep(1200);
+		full = false;
+		await until(() => keptOf(basia) === 'just text\nhis words\n', 8_000);
+		await until(() => keptOf(basia, OTHER) === 'other\nher words\n', 8_000);
+		basia.end();
+		await expectNote(await again(), 'just text\nhis words\n');
+		for (const { fs } of [basia, on.arthur]) expect(fs.text(OTHER)).toBe('other\nher words\n');
+	}, 40_000);
 });
 
 describe('words written with no connection, in a note whose document the store refuses', () => {
@@ -239,8 +299,9 @@ describe('the store has no room any more', () => {
 			await settle(on, next, 1);
 			expect(next.fs.text('Notes/3.md')).toBe('His\n');
 			if (how === 'saved by another program') return expectNote(next, TEXT);
-			// → NOTE: words that went to everyone as she typed come twice then: her file has them, and nothing of hers tells that
-			//   they were sent. No earlier version did better.
+			// → NOTE: whatever is in an open note then and not in the store comes twice, for everyone: her words that went to
+			//   everyone as she typed, and what others wrote in it meanwhile. Her file has it all, and nothing of hers tells that
+			//   the server has it too. No earlier version did better.
 			const [hers, his] = notes(next);
 			expect(hers).toEqual(his);
 			expect(hers).toHaveLength(1);

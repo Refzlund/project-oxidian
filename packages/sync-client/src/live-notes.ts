@@ -113,6 +113,14 @@ interface Live {
 	settle: () => void;
 }
 
+/** A write the store hasn't taken (`NoteDocs.owed`). */
+interface Owed {
+	/** What to write when it's tried again, the latest there is. */
+	now: () => unknown;
+	/** The store refused it, and whoever asks was told of its note (`unkept`); otherwise it only waits for the list. */
+	told: boolean;
+}
+
 /**
  * Each note's Yjs document on this device: loaded from the offline copy, kept in step with the server over the
  * socket while open, and over HTTP otherwise.
@@ -124,8 +132,8 @@ export class NoteDocs {
 	private cancelFlush: (() => void) | null = null;
 	/** The writes to the store, one after the other (`keep`). Never rejects: what the store refused is in `owed`. */
 	private saving: Promise<void> = Promise.resolve();
-	/** What the store refused (it's full, say), by its key there: what to write for it now. In memory until it's in. */
-	private readonly owed = new Map<string, () => unknown>();
+	/** What the store refused (it's full, say), and documents that wait for the list (`write`), by key. In memory until they're in. */
+	private readonly owed = new Map<string, Owed>();
 	/** The store's last refusal. */
 	private refusal: unknown = null;
 	/** The notes `saved` threw for: once theirs is in, their files are written after all (`onRemoteChange`). */
@@ -270,31 +278,39 @@ export class NoteDocs {
 
 	/** One write to the store, in its turn (see `keep`). */
 	private async write(key: string, now: () => unknown): Promise<void> {
-		// → KEY: a document never goes in before the list of notes with edits not sent. Refused, that one is tried again first, and
-		//   the person knows. Ended with the document in and the list not, the next start would take its edits for sent: nobody
-		//   would get them.
-		if (key.startsWith(DOC) && this.owed.has(EDITED_NOTES)) return void this.owed.set(key, now);
+		// → KEY: a document with edits not sent never goes in before the list of such notes. That one refused, it's tried again
+		//   first, and refused again, the document waits: Obsidian ending with the document in and the list not, the next start
+		//   would take its edits for sent, and nobody would get them.
+		// → GOTCHA: only such a document, and only behind the list. One that waits without need is behind its file, and as Obsidian
+		//   ends, the next start reads what everyone has already in from the file as new: it's in the note twice, for everyone.
+		const list = this.owed.get(EDITED_NOTES);
+		if (list && key.startsWith(DOC) && this.dirty.has(noteOf(key)!)) {
+			await this.write(EDITED_NOTES, list.now);
+			if (this.owed.has(EDITED_NOTES)) return void this.owed.set(key, { now, told: !!this.owed.get(key)?.told });
+		}
 		try {
 			const value = now();
 			if (value !== undefined) await this.store.set(key, value);
 		} catch (e) {
-			const known = [...this.owed.keys()].some((k) => noteOf(k) === noteOf(key));
-			this.owed.set(key, now);
+			const told = [...this.owed].some(([k, other]) => other.told && noteOf(k) === noteOf(key));
+			this.owed.set(key, { now, told: true });
 			this.refusal = e;
 			this.retrySoon();
-			if (!known) this.unkept(noteOf(key), e);
+			if (!told) this.unkept(noteOf(key), e);
 			return;
 		}
 
 		if (!this.owed.delete(key)) return;
+		// What waited for the list needn't wait for the next try. (In by then, there's nothing left to write.)
+		if (key === EDITED_NOTES) for (const [k, other] of this.owed) if (!other.told) this.keep(k, () => (this.owed.has(k) ? other.now() : undefined));
 		for (const id of this.waiting) if (!this.stopped && !this.owedOf(id).length && this.waiting.delete(id)) this.onRemoteChange(id);
 		if (this.owed.size) return;
 		this.retryWait = FIRST_RETRY_MS;
 		this.unkept(null);
 	}
 
-	/** What the store refused of a note's documents (none: of every note's), and of the two lists. */
-	private owedOf(fileId?: string): [string, () => unknown][] {
+	/** What isn't in the store yet of a note's documents (none: of every note's), and of the two lists. */
+	private owedOf(fileId?: string): [string, Owed][] {
 		return [...this.owed].filter(([key]) => !fileId || (noteOf(key) ?? fileId) === fileId);
 	}
 
@@ -304,7 +320,7 @@ export class NoteDocs {
 		this.cancelRetry = this.clock.after(this.retryWait, () => {
 			this.cancelRetry = null;
 			this.retryWait = Math.min(this.retryWait * 2, LAST_RETRY_MS);
-			for (const [key, now] of [...this.owed]) this.keep(key, now);
+			for (const [key, { now }] of [...this.owed]) this.keep(key, now);
 		});
 	}
 
@@ -459,7 +475,7 @@ export class NoteDocs {
 		await this.saving;
 		const refused = this.owedOf(fileId);
 		if (!refused.length) return;
-		for (const [key, now] of refused) this.keep(key, now);
+		for (const [key, { now }] of refused) this.keep(key, now);
 		await this.saving;
 		if (!this.owedOf(fileId).length) return;
 		if (fileId) this.waiting.add(fileId);

@@ -250,6 +250,85 @@ describe('a store that refuses a write', () => {
 		expect(told).toEqual([null, 'all in']);
 	});
 
+	/** Somebody else's change to a note comes in, and the store gets its turn. */
+	async function theirs(s: ReturnType<typeof overHttp>, fileId: string, text: string): Promise<void> {
+		const his = new Y.Doc();
+		textOf(his).insert(0, text);
+		Y.applyUpdate(await s.notes.doc(fileId), Y.encodeStateAsUpdate(his), REMOTE);
+		await Bun.sleep(1);
+	}
+
+	test("nothing at all for a moment, his change first: at the next try all of it goes in, and each note is told of once", async () => {
+		const s = overHttp();
+		let full = false;
+		const { told } = refusing(s, () => full);
+		for (const id of ['n1', 'n2']) await s.notes.doc(id);
+		await Bun.sleep(1);
+		full = true;
+		await theirs(s, 'n1', 'his');
+		await edit(s, 'n2', 'hers');
+		expect(told).toEqual(['n1', null]);
+		full = false;
+		s.runTimers();
+		await Bun.sleep(1);
+		expect([await kept(s, 'n1'), await kept(s, 'n2')]).toEqual(['his', 'hers']);
+		expect(s.notes.refusedNotes.fileIds).toEqual([]);
+		expect(told).toEqual(['n1', null, 'all in']);
+	});
+
+	test('the list alone: a change of somebody else goes in, one made here waits for the list, and goes in with it', async () => {
+		const s = overHttp();
+		let full = true;
+		const { told } = refusing(s, (key) => full && key === EDITED_NOTES);
+		await edit(s, 'n1', 'hers');
+		await theirs(s, 'n2', 'his');
+		expect([await kept(s, 'n1'), await kept(s, 'n2')]).toEqual(['', 'his']);
+		// (The list goes in with the next edit, before its next try.)
+		full = false;
+		await edit(s, 'n3', 'more');
+		expect([await kept(s, 'n1'), await kept(s, 'n3')]).toEqual(['hers', 'more']);
+		expect(told).toEqual([null, 'all in']);
+	});
+
+	test('the list, and then a document that waited for it: that note is told of then, once', async () => {
+		const s = overHttp();
+		await s.notes.doc('n1');
+		await Bun.sleep(1);
+		let list = true;
+		let doc = true;
+		const { told } = refusing(s, (key) => (key === EDITED_NOTES ? list : doc && key === 'doc:n1'));
+		await edit(s, 'n1', 'hers');
+		expect(told).toEqual([null]);
+		list = false;
+		for (let i = 0; i < 3; i++) {
+			s.runTimers();
+			await Bun.sleep(1);
+		}
+		expect(told).toEqual([null, 'n1']);
+		doc = false;
+		s.runTimers();
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toBe('hers');
+		expect(told).toEqual([null, 'n1', 'all in']);
+	});
+
+	test('a document, and then the list: neither is told of twice', async () => {
+		const s = overHttp();
+		let full: string[] = ['doc:n1'];
+		const { told } = refusing(s, (key) => full.includes(key));
+		await edit(s, 'n1', 'a');
+		full = ['doc:n1', EDITED_NOTES];
+		await edit(s, 'n1', 'b');
+		full = ['doc:n1'];
+		await edit(s, 'n1', 'c');
+		expect(told).toEqual(['n1', null]);
+		full = [];
+		s.runTimers();
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toBe('cba');
+		expect(told).toEqual(['n1', null, 'all in']);
+	});
+
 	test('who waited for a note hears of it once it is in the store, and only then', async () => {
 		const s = overHttp();
 		let full = true;
