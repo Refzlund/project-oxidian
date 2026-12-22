@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
 import { AgentApi } from '@oxidian/sync-client';
-import { LIMITS, SyncError, type AgentFolder, type AgentTool, type AgentToolAnswers, type AgentToolInput } from '@oxidian/protocol';
+import { LIMITS, type AgentFolder, type AgentTool, type AgentToolAnswers, type AgentToolInput } from '@oxidian/protocol';
 import type { Sql } from '../src/core/sql';
-import { makeAgent, raw, rawAs, type MadeAgent } from './agent-harness';
+import { joinAgent, makeAgent, raw, rawAs, type MadeAgent } from './agent-harness';
 import { online, until, World, type TestDevice } from './harness';
 
 /**
@@ -332,13 +332,7 @@ test('it changes nothing in a folder it may only read, and puts no login and no 
 
 test('a note in an exact folder is kept whole, with its Private read from its text', async () => {
 	await start();
-	const { files } = world.server.core(world.vault);
-	const asked = files.beforeWrite;
-	// As the vault refuses a live note in a folder of exact files (`FolderState.beforeWrite`).
-	files.beforeWrite = (reader, device, path, kind) => {
-		if (kind === 'note' && path.startsWith('Results/2026/')) throw new SyncError('bad-request');
-		asked(reader, device, path, kind);
-	};
+	await new AgentApi(laptop.engine.api).setExact('results', true);
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
 	await online(basia);
 	const text = 'b  \r\na\n';
@@ -352,6 +346,31 @@ test('a note in an exact folder is kept whole, with its Private read from its te
 	expect(await ok('edit', { path: 'Results/2026/log.md', find: 'a\n', replace: 'c\n' })).toMatchObject({ replaced: 1 });
 	expect((await ok('read', { path: 'Results/2026/log.md' })).text).toBe('b  \r\nc\n');
 	expect((await ok('list', { folder: 'Results/2026' })).entries.map((e) => [e.path, e.kind])).toEqual([['Results/2026/log.md', 'note']]);
+});
+
+test('a folder another machine claimed is refused in every tool that writes, saying whose it is, until it is given back', async () => {
+	await start();
+	const holder = await joinAgent(world, await makeAgent(laptop, 'Night shift', [{ path: 'Site/Claude', level: 'edit' }]));
+	await holder.calls.claim('Site/Claude');
+	const tries: [AgentTool, object][] = [
+		['write', { path: 'Site/Claude/new.md', text: 'x' }],
+		['write', { path: 'Site/Claude/new.txt', text: 'x' }],
+		['write', { path: 'Site/Claude/notes.md', text: 'x' }],
+		['write', { path: 'Site/Claude/log.txt', text: 'x' }],
+		['edit', { path: 'Site/Claude/notes.md', find: 'start', replace: 'x' }],
+		['edit', { path: 'Site/Claude/log.txt', find: 'first', replace: 'x' }],
+		['move', { from: 'Site/Claude/notes.md', to: 'Results/2026/notes.md' }],
+		['delete', { path: 'Site/Claude/log.txt' }]
+	];
+	for (const [tool, args] of tries) expect([tool, args, await refusal(tool, args as never)]).toEqual([tool, args, expect.stringContaining('of the workspace "Night shift" has that folder to itself')]);
+	await ok('write', { path: 'Results/2026/a.txt', text: 'x' });
+	expect(await refusal('move', { from: 'Results/2026/a.txt', to: 'Site/Claude/a.txt' })).toContain('"Night shift"');
+	expect((await ok('read', { path: 'Site/Claude/notes.md' })).text).toBe('start\nmiddle\nend\n');
+	expect((await ok('read', { path: 'Site/Claude/log.txt' })).text).toBe('first\nsecond\n');
+	const plain = await raw(world, `Bearer ${agent.bearer}`, 'POST', 'agent-tools/delete', { path: 'Site/Claude/log.txt' });
+	expect(plain).toMatchObject({ status: 409, body: { error: 'claimed', current: { folder: 'Site/Claude', name: 'Night shift', mine: false } } });
+	await holder.calls.releaseClaim('Site/Claude');
+	expect(await ok('write', { path: 'Site/Claude/log.txt', text: 'mine now\n' })).toMatchObject({ made: false });
 });
 
 test('another person’s file at the same path is found at the name it’s shown by', async () => {

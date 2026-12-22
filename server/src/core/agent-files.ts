@@ -18,6 +18,7 @@ import {
 import { mayWritePath, type Reader } from './access';
 import { linesFrom, matchingLines, mayBeText, readCursor, replaceIn, textVersion, TEXT_FILE_MAX, writeCursor, type Cursor, type LineMatch } from './agent-text-tools';
 import { withoutOwner } from './files';
+import { inExactFolder } from './folder-state';
 import { chunksOf, pathKey, type FileRow } from './rows';
 import type { VaultHost } from './vault-host';
 
@@ -250,13 +251,12 @@ export class AgentFiles {
 		if (!syncs(classifyPath(args.path, { configDir: this.host.configDir }))) throw new Refused('bad-request', "Files in node_modules and .git don't sync: pick another folder.");
 		checkText(args.path);
 		const whole: AgentToolReply<'write'> = { store: { path: args.path, base: null } };
-		if (extensionOf(args.path) !== 'md') return whole;
+		// A note in a folder of exact files is kept byte for byte, not as a live document.
+		if (extensionOf(args.path) !== 'md' || inExactFolder(this.host.sql, args.path)) return whole;
 		const pieces = layoutText(args.text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap });
 		if (!pieces) return whole;
 		const updates = pieces.map((piece) => toBase64(freshDocument(piece)));
 		const [result] = this.host.commit(p, [{ op: 'note', path: args.path, update: updates[0], mtime: this.host.now(), ...(updates.length > 1 ? { segments: updates } : {}) }]);
-		// How the vault says that the folder holds exact files (`FolderState.beforeWrite`): a note there is kept whole.
-		if (!result.ok && result.code === 'bad-request') return whole;
 		if (!result.ok) throw new SyncError(result.code, undefined, result.current);
 		return { done: { path: args.path, fileId: result.fileId, version: this.versionOf(result.fileId), made: true } };
 	}

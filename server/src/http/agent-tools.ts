@@ -12,6 +12,7 @@ import {
 	type AgentToolAnswers,
 	type AgentToolArgs,
 	type ChunkRef,
+	type Claim,
 	type CommitResult,
 	type ErrorCode,
 	type Principal
@@ -59,7 +60,6 @@ const ADVICE: Partial<Record<ErrorCode, string>> = {
 	'path-taken': 'Another file already has that path: pick another name.',
 	changed: CHANGED,
 	'too-large': 'That is too large for these tools: split it into smaller files.',
-	claimed: 'Another agent is working in that folder: write somewhere else, or try again later. The folder is free 5 minutes after that agent stops.',
 	'delete-brake': 'You deleted many files in a short time, so deleting is stopped. Tell the person you work for: they can allow more in the settings of Oxidian.',
 	'rate-limited': 'This workspace has made too many requests this hour: wait, then go on with fewer calls.'
 };
@@ -69,8 +69,13 @@ const BROKEN = 'The server had a problem. Try again in a minute.';
 export function adviceFor(e: SyncError, tool: AgentTool): string {
 	if (e instanceof ToolRefusal) return e.message;
 	if (e.code === 'not-found') return `There is no such ${tool === 'list' || tool === 'search' ? 'folder, or nothing in it' : 'file, or not one'} you may see. \`list\` shows what there is.`;
+	if (e.code === 'claimed') return claimedBy(e.detail as Partial<Claim> | undefined);
 	return ADVICE[e.code] ?? BROKEN;
 }
+
+/** Who has the folder, by the name its person gave the workspace; not by its machine's, which another agent chose. */
+const claimedBy = (claim: Partial<Claim> | undefined): string =>
+	`Another machine${claim?.name ? ` of the workspace ${JSON.stringify(claim.name)}` : ''} has that folder to itself for now: write somewhere else, or try again later. It is free 5 minutes after that machine stops.`;
 
 /**
  * @description A tool's arguments, checked against `AGENT_TOOLS`. Stricter than the schema alone: an argument it doesn't know
