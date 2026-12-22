@@ -106,9 +106,9 @@ async function watch(d: { engine: SyncEngine }, run: () => Promise<void>): Promi
 function refuseWrites(d: TestDevice, refuse: (path: string, before: number) => boolean): () => void {
 	const write = d.fs.write.bind(d.fs);
 	let writes = 0;
-	d.fs.write = async (path, pieces) => {
+	d.fs.write = async (path, pieces, where) => {
 		if (refuse(path, writes++)) throw new Error('No space left on the device');
-		return write(path, pieces);
+		return write(path, pieces, where);
 	};
 	return () => void (d.fs.write = write);
 }

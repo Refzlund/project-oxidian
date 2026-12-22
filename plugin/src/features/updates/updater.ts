@@ -1,4 +1,5 @@
 import { olderVersion, SERVER_REPO } from '@oxidian/protocol'
+import { manifestVersion } from '@oxidian/sync-client'
 
 /** Where the plugin's releases are published (main.js, manifest.json and styles.css on each GitHub release). */
 export const PLUGIN_REPO = 'Refzlund/project-oxidian'
@@ -22,7 +23,15 @@ export interface UpdatePorts {
 	appVersion: string
 	/** Whether this device may install: devices that sync shared plugin code only do so as an admin. */
 	mayInstall(): Promise<{ ok: true } | { ok: false; reason: string }>
-	/** Writes one of the plugin's own files. */
+	/**
+	 * Runs `run`, which writes the plugin's own files, while nothing else does: on a device that syncs, sync puts new
+	 * builds in the same folder (see `SyncEngine.changeOwnCode`).
+	 * @param run - `coming`: a build from the vault is on its way to this device and goes in next
+	 */
+	alone<T>(run: (coming: boolean) => Promise<T>): Promise<T>
+	/** One of the plugin's own files as it is on the disk, or null when there is none. */
+	read(file: string): Promise<string | null>
+	/** Replaces one of the plugin's own files: the old one stays until the new one is whole (see `ObsidianVaultFs`). */
 	write(file: string, text: string): Promise<void>
 	/** Reloads the plugin after its files changed. */
 	reload(): void
@@ -48,8 +57,8 @@ export async function latestRelease(ports: UpdatePorts): Promise<Release> {
 
 /**
  * Checks for a newer plugin and, when `install` is set and this device may, installs it: every file is downloaded
- * and checked first (the manifest must name this plugin and the release's version, and suit this Obsidian), then
- * written, the manifest last, and the plugin reloads. Nothing is written unless all of it arrived.
+ * and checked first (the manifest must name this plugin and the release's version, and suit this Obsidian), then put
+ * in place (`installFiles`), and the plugin reloads. Nothing is written unless all of it arrived.
  */
 export async function checkPlugin(ports: UpdatePorts, install: boolean): Promise<CheckResult> {
 	try {
@@ -73,13 +82,55 @@ export async function checkPlugin(ports: UpdatePorts, install: boolean): Promise
 			return { kind: 'available', version: release.version, reason: `It needs Obsidian ${manifest.minAppVersion} or newer.` }
 		}
 		if (!files['main.js'] || files['main.js'].length < 100) throw new Error("The release's main.js is empty.")
-		for (const name of ['styles.css', 'main.js', 'manifest.json'] as const) if (files[name] !== undefined) await ports.write(name, files[name])
-		ports.reload()
-		return { kind: 'installed', from: ports.version, to: release.version }
+		const result = await ports.alone(async (coming): Promise<CheckResult> => {
+			// Installed over, it would only clash with this one, and win.
+			if (coming) return { kind: 'available', version: release.version, reason: 'Another version is on its way from your vault to this device; it goes in first.' }
+			// The download and the wait for this turn take a while: another build may have gone in, or the folder may be gone.
+			const there = await ports.read('manifest.json')
+			if (there === null && (await ports.read('main.js')) === null) throw new Error('Oxidian was uninstalled before its update could go in.')
+			const version = there === null ? null : manifestVersion(there)
+			if (version && !olderVersion(version, release.version)) return { kind: 'current', version }
+			await installFiles(ports, files)
+			return { kind: 'installed', from: ports.version, to: release.version }
+		})
+		// → GOTCHA: only once its turn is over. By then sync knows these files are the updater's; the new code starts a new
+		//   sync at once, which on a phone would otherwise find a change nobody made and put the vault's version back.
+		if (result.kind === 'installed') ports.reload()
+		return result
 	} catch (e) {
-		return { kind: 'failed', message: e instanceof Error ? e.message : String(e) }
+		return { kind: 'failed', message: messageOf(e) }
 	}
 }
+
+/**
+ * @description Puts a release's files in the plugin's folder: the manifest last, so that Obsidian, closed anywhere on
+ *   the way, still finds a plugin that loads (the old manifest over the new code). Each is read back from the disk and
+ *   compared, so the plugin never reloads into a file that didn't arrive whole. When one doesn't, the files already
+ *   replaced go back to what they were.
+ * @param files - the release's files, by name (`styles.css` may be missing)
+ * @throws what failed, once the old files are back
+ */
+async function installFiles(ports: Pick<UpdatePorts, 'read' | 'write'>, files: Record<string, string>): Promise<void> {
+	const old: [string, string | null][] = []
+	try {
+		for (const name of ['styles.css', 'main.js', 'manifest.json']) {
+			if (files[name] === undefined) continue
+			old.push([name, await ports.read(name)])
+			await ports.write(name, files[name])
+			if ((await ports.read(name)) !== files[name]) throw new Error(`${name} could not be written whole.`)
+		}
+	} catch (e) {
+		try {
+			// (A file the release added is left: without its old self there is nothing to go back to, and it does no harm.)
+			for (const [name, text] of old.reverse()) if (text !== null) await ports.write(name, text)
+		} catch (again) {
+			throw new Error(`${messageOf(e)} The old files could not all be put back either: ${messageOf(again)}`, { cause: e })
+		}
+		throw e
+	}
+}
+
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /** The newest published server, from the public server repository. */
 export async function latestServer(ports: Pick<UpdatePorts, 'getJson'>): Promise<string> {

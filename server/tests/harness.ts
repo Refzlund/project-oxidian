@@ -53,6 +53,8 @@ export interface JoinOptions {
 	transferBytes?: number;
 	/** What an agent's machine has besides (`Ports.outgoing`, `ignored`, `deleteBrake`, `poll`). */
 	agent?: Pick<Ports, 'outgoing' | 'ignored' | 'deleteBrake' | 'poll'>;
+	/** A phone: only its updater's changes to Oxidian's own code go up (`Ports.ownCodeByUpdaterOnly`). */
+	ownCodeByUpdaterOnly?: boolean;
 	/** Its network and mobile-data limits (`Ports.network`, `Ports.mobileData`), for a test of the limits. */
 	network?: Ports['network'];
 	mobileData?: Ports['mobileData'];
@@ -109,6 +111,7 @@ export class World {
 			build: this.build,
 			joinChoices,
 			merges: options.merges,
+			ownCodeByUpdaterOnly: options.ownCodeByUpdaterOnly,
 			network: options.network,
 			mobileData: options.mobileData,
 			...options.agent

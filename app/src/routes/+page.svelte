@@ -33,6 +33,7 @@
 	import TopBar from '#lib/components/TopBar.svelte'
 	import { notices } from '#lib/notices.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
+	import OxidianCard from '#lib/vault/OxidianCard.svelte'
 	import VaultBar from '#lib/vault/VaultBar.svelte'
 	import MenuButton from '#lib/menu/MenuButton.svelte'
 	import MenuRows from '#lib/menu/MenuRows.svelte'
@@ -151,6 +152,7 @@
 		{/if}
 	</div>
 
+	<OxidianCard />
 	<VaultBar />
 
 	{#if filtersWarning}

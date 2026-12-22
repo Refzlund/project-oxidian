@@ -11,7 +11,10 @@ mock.module('obsidian', () => ({
 	getLinkpath: (linktext: string) => linktext.split(/[#^|]/)[0].trim()
 }))
 
+const { sameStat } = await import('@oxidian/sync-client')
 const { ObsidianVaultFs } = await import('./vault-fs')
+const { SMALL_FILE } = await import('./replace-file')
+const { phoneAdapter } = await import('../../testing/phone-adapter')
 
 /**
  * A DataAdapter over a Map, recording every call.
@@ -65,6 +68,10 @@ function fakeApp(files: Record<string, string>, before: (call: string) => void =
 		async writeBinary(p: string, data: ArrayBuffer) {
 			calls.push(`writeBinary ${p}`)
 			store.set(p, new Uint8Array(data))
+		},
+		async copy(a: string, b: string) {
+			calls.push(`copy ${a} → ${b}`)
+			store.set(b, store.get(a)!)
 		},
 		async appendBinary(p: string, data: ArrayBuffer) {
 			calls.push(`appendBinary ${p}`)
@@ -162,22 +169,15 @@ describe('ObsidianVaultFs', () => {
 		expect(fs.gitRepos()).toEqual(['Code/repo'])
 	})
 
-	test('writes go to a temporary file in pieces, then replace the file', async () => {
-		const { app, store, calls } = fakeApp({ 'Pics/a.bin': 'old' })
-		const fs = new ObsidianVaultFs(app, false)
-		await fs.write('Pics/a.bin', pieces('he', 'llo'))
-		expect(new TextDecoder().decode(store.get('Pics/a.bin'))).toBe('hello')
-		expect(store.has('Pics/a.bin.oxidian-part')).toBe(false)
-		expect(calls).toEqual([
-			'writeBinary Pics/a.bin.oxidian-part',
-			'appendBinary Pics/a.bin.oxidian-part',
-			'remove Pics/a.bin',
-			'rename Pics/a.bin.oxidian-part → Pics/a.bin'
-		])
+	test('what a write that was cut short left is listed: the engine puts it back or clears it, and never syncs it', async () => {
+		const { app } = fakeApp({ 'a.bin.oxidian-part': 'half', 'a.bin.oxidian-old': 'old' })
+		expect((await new ObsidianVaultFs(app, false).list()).map((e) => e.path)).toEqual(['a.bin.oxidian-part', 'a.bin.oxidian-old'])
 	})
 
 	describe('a file that came down lands by what is there once it has all arrived', () => {
-		const NEW = ['his ', 'version']
+		// Larger than `SMALL_FILE`, so the old file has to go before this one can be renamed into its place.
+		const NEW = ['his ', 'version'.padEnd(SMALL_FILE)]
+		const HIS = NEW.join('')
 		/** Writes `NEW` over Board.canvas, answering each `where` with the next of `answers`. */
 		async function landing(before: (store: Map<string, Uint8Array>, call: string) => void, answers: ((store: Map<string, Uint8Array>) => { path: string; over: { size: number; mtime: number } | null } | null)[]) {
 			const made = fakeApp({ 'Board.canvas': 'old' }, (call) => before(made.store, call))
@@ -192,14 +192,14 @@ describe('ObsidianVaultFs', () => {
 		test('it is asked once every piece is here, and not before', async () => {
 			const { at, asked, files, calls } = await landing(() => {}, [asIs])
 			expect([at, asked]).toEqual(['Board.canvas', 1])
-			expect(files).toEqual({ 'Board.canvas': 'his version' })
+			expect(files).toEqual({ 'Board.canvas': HIS })
 			expect(calls.slice(0, 2)).toEqual(['writeBinary Board.canvas.oxidian-part', 'appendBinary Board.canvas.oxidian-part'])
 		})
 
 		test('elsewhere: the file here is not touched', async () => {
 			const { at, files, calls } = await landing(() => {}, [() => ({ path: 'Board (conflict).canvas', over: null })])
 			expect(at).toBe('Board (conflict).canvas')
-			expect(files).toEqual({ 'Board.canvas': 'old', 'Board (conflict).canvas': 'his version' })
+			expect(files).toEqual({ 'Board.canvas': 'old', 'Board (conflict).canvas': HIS })
 			expect(calls.filter((c) => c.startsWith('remove'))).toEqual([])
 		})
 
@@ -222,21 +222,21 @@ describe('ObsidianVaultFs', () => {
 				]
 			)
 			expect(asked).toBe(2)
-			expect(files).toEqual({ 'Board.canvas': 'her save', 'Board (conflict).canvas': 'his version' })
+			expect(files).toEqual({ 'Board.canvas': 'her save', 'Board (conflict).canvas': HIS })
 		})
 
 		test('a save between the removal and the rename: it is kept, and asked again', async () => {
 			let saved = false
 			const { asked, files } = await landing(
 				(store, call) => {
-					if (saved || !call.startsWith('rename')) return
+					if (saved || !call.startsWith('rename') || store.has('Board.canvas')) return
 					saved = true
 					save(store)
 				},
 				[asIs, () => ({ path: 'Board (conflict).canvas', over: null })]
 			)
 			expect(asked).toBe(2)
-			expect(files).toEqual({ 'Board.canvas': 'her save', 'Board (conflict).canvas': 'his version' })
+			expect(files).toEqual({ 'Board.canvas': 'her save', 'Board (conflict).canvas': HIS })
 		})
 
 		test('an answer that throws leaves the file here, and no temporary file', async () => {
@@ -259,7 +259,7 @@ describe('ObsidianVaultFs', () => {
 			// (Only the landing's own step is refused, not the clearing up after it.)
 			const real = made.vault.adapter.remove
 			made.vault.adapter.remove = async (path: string) => {
-				if (path.endsWith('.oxidian-part')) refuse = false
+				if (/\.oxidian-(part|old)$/.test(path)) refuse = false
 				return real(path)
 			}
 			await expect(land()).rejects.toThrow('EPERM')
@@ -276,8 +276,9 @@ describe('ObsidianVaultFs', () => {
 
 		test('the old file gone and the new one refused its place: what came down is kept, and the next download takes its place', async () => {
 			const { files, again } = await refusing('rename')
-			expect(files).toEqual(['Board.canvas.oxidian-part'])
-			expect(await again()).toEqual({ 'Board.canvas': 'his version' })
+			// (The old one too, which couldn't go back either: the engine clears it, `mendWrites`.)
+			expect(files.sort()).toEqual(['Board.canvas.oxidian-old', 'Board.canvas.oxidian-part'])
+			expect(await again()).toEqual({ 'Board.canvas': HIS, 'Board.canvas.oxidian-old': 'old' })
 		})
 
 		test('the old file refuses to go: it stays, with no temporary file', async () => {
@@ -340,5 +341,502 @@ describe('ObsidianVaultFs', () => {
 		await fs.remove('a.md', true)
 		await fs.remove('b.md', false)
 		expect(calls).toEqual(['trash a.md', 'remove b.md'])
+	})
+})
+
+describe('a file written over an older one', () => {
+	const PATH = 'Pics/a.bin'
+	const PART = `${PATH}.oxidian-part`
+	const OLD = `${PATH}.oxidian-old`
+	type Step = (what: string) => void | Promise<void>
+	const phone = (files: Record<string, string>, step?: Step) => {
+		const disk = new Map(Object.entries(files).map(([path, text]) => [path, { bytes: new TextEncoder().encode(text), mtime: 1 }]))
+		const made = phoneAdapter(disk, step)
+		return { ...made, disk, fs: new ObsidianVaultFs(made.app, false), text: (path: string) => (disk.has(path) ? new TextDecoder().decode(disk.get(path)!.bytes) : null) }
+	}
+	/** The same phone, with an Obsidian that has only what its API declares. */
+	const plain = (files: Record<string, string>, step?: Step) => {
+		const made = phone(files, step)
+		Object.assign(made.adapter, { fs: undefined, queue: undefined, reconcileInternalFile: undefined })
+		return made
+	}
+	/** A phone whose file system, too, refuses to rename onto a file that is there (as an iPhone's may). */
+	const refusing = (files: Record<string, string>, step?: Step) => {
+		const made = phone(files, step)
+		const { rename, exists } = made.adapter.fs
+		made.adapter.fs.rename = async (from, to) => {
+			if (await exists(to)) throw new Error('EEXIST: the file is there')
+			return rename(from, to)
+		}
+		return made
+	}
+	const phones = [
+		['a phone that replaces in one step', phone],
+		["a phone that doesn't", refusing],
+		['an Obsidian with only what its API declares', plain]
+	] as const
+	/** A new content of each kind: written over the old one at need, or only moved in. */
+	const contents = [
+		['small (a manifest.json)', ['he', 'llo']],
+		['large (a main.js)', ['big '.repeat(SMALL_FILE / 4), 'and more']]
+	] as const
+
+	test('is written beside it in pieces, then takes its place in one step; the vault hears it changed', async () => {
+		const steps: string[] = []
+		const { fs, text, looked } = phone({ [PATH]: 'old' }, (what) => void steps.push(what))
+		await fs.write(PATH, pieces('he', 'llo'))
+		expect(text(PATH)).toBe('hello')
+		expect(steps).toEqual([`write ${PART}`, `append ${PART}`, `replace ${PATH}`])
+		expect(looked).toEqual([PATH, PART])
+	})
+
+	test('a new file is renamed into place through Obsidian, which tells the vault itself', async () => {
+		const steps: string[] = []
+		const { fs, text } = phone({}, (what) => void steps.push(what))
+		await fs.write(PATH, pieces('new'))
+		expect(text(PATH)).toBe('new')
+		expect(steps).toEqual([`write ${PART}`, `rename ${PART} → ${PATH}`])
+	})
+
+	for (const [name, make] of phones)
+		for (const [kind, parts] of contents) {
+			const content = parts.join('')
+
+			test(`${name}, ${kind}: it goes in, with nothing left beside it, over what an earlier write left there too`, async () => {
+				const disks: Record<string, string>[] = [{ [PATH]: 'old' }, { [PATH]: 'old', [PART]: 'half', [OLD]: 'older' }]
+				for (const before of disks) {
+					const { fs, disk, text } = make(before)
+					await fs.write(PATH, pieces(...parts))
+					expect(text(PATH)).toBe(content)
+					expect([...disk.keys()].filter((path) => path !== PATH && path !== OLD)).toEqual([])
+				}
+			})
+
+			test(`${name}, ${kind}: any one step failing, the old file or the new one is there, whole, and the error is told when it isn't the new`, async () => {
+				let failures = 0
+				for (let failing = 0; ; failing++) {
+					let n = 0
+					let failed = ''
+					const { fs, disk, text } = make({ [PATH]: 'old' }, (what) => {
+						if (n++ !== failing) return
+						failed = what
+						throw new Error(`EIO: ${what}`)
+					})
+					const outcome = await fs.write(PATH, pieces(...parts)).then(
+						() => 'written',
+						(e: Error) => e.message
+					)
+					if (!failed) break
+					failures++
+					expect([failed, text(PATH) === content ? 'new' : text(PATH), outcome]).toEqual(outcome === 'written' ? [failed, 'new', 'written'] : [failed, 'old', `EIO: ${failed}`])
+					// The old one stayed: nothing of the new one is left beside it.
+					if (outcome !== 'written') expect([failed, [...disk.keys()]]).toEqual([failed, [PATH]])
+				}
+				expect(failures).toBeGreaterThanOrEqual(2)
+			})
+
+			test(`${name}, ${kind}: killed anywhere, the old file or the new one is in its place, whole${make === phone || kind.startsWith('small') ? '' : ', but for the one gap that is known'}`, async () => {
+				const gaps: string[] = []
+				for (let last = 0; ; last++) {
+					const steps: string[] = []
+					let killed = false
+					const { fs, text } = make({ [PATH]: 'old' }, (what) => {
+						if (steps.length < last) return void steps.push(what)
+						killed = true
+						return new Promise(() => {})
+					})
+					await Promise.race([fs.write(PATH, pieces(...parts)), Bun.sleep(5)])
+					if (text(PATH) === null) {
+						// Both are whole beside it: sync puts the old one back, and takes nothing for deleted.
+						expect([text(OLD), text(PART) === content]).toEqual(['old', true])
+						gaps.push(steps.at(-1)!)
+					} else expect([steps.at(-1), ['old', content].includes(text(PATH)!)]).toEqual([steps.at(-1), true])
+					if (!killed) break
+				}
+				// (A plugin's main.js on an iPhone, if that refuses the one step: see `replaceFile`.)
+				const known = make === refusing ? [`move ${PATH} → ${OLD}`] : [`remove ${PATH}`]
+				expect(gaps).toEqual(make === phone || kind.startsWith('small') ? [] : known)
+			})
+		}
+
+	/** Her save, and where his version goes when hers is there: as the engine answers (`Arrival`). */
+	const HERS = 'her save'
+	const COPY = 'Pics/a (conflict).bin'
+	/** Has `now` run ahead of every call of these functions, each look at the disk as well as each change, and once it is made, its answer still to come. */
+	function atEveryCall(functions: object, now: (what: string) => void): void {
+		const all = functions as Record<string, unknown>
+		for (const [name, run] of Object.entries(all)) {
+			if (typeof run !== 'function' || ['getFullPath', 'queue', 'reconcileInternalFile'].includes(name)) continue
+			all[name] = (...args: unknown[]) => {
+				const what = `${name} ${args.filter((arg) => typeof arg === 'string').join(' → ').replaceAll('/storage/emulated/0/Documents/Vault/', '')}`
+				now(what)
+				const answer = run(...args)
+				now(`during ${what}`)
+				return answer
+			}
+		}
+	}
+
+	/**
+	 * Replaces the file once for each moment there is (`atEveryCall`, and ahead of each change the disk makes), with her
+	 * save landing at that one: `past` Obsidian, straight on the disk, or `through` it, in its queue, where it goes in after
+	 * what was asked for before it and ahead of what comes next.
+	 * @returns the moments at which it was lost
+	 */
+	async function lostSaves(make: (typeof phones)[number][1], parts: readonly string[], how: 'past' | 'through'): Promise<string[]> {
+		const lost: string[] = []
+		for (let moment = 0; ; moment++) {
+			let at: string | null = null
+			let n = 0
+			let watching = false
+			/** What she saved over. */
+			let under: string | null = null
+			let save = () => {}
+			const now = (what: string) => {
+				if (!watching || n++ !== moment) return
+				at = what
+				under = text(PATH)
+				save()
+			}
+			const { fs, adapter, disk, text } = make({ [PATH]: 'old' }, now)
+			const { write, exists } = adapter
+			save = () => void (how === 'past' ? disk.set(PATH, { bytes: new TextEncoder().encode(HERS), mtime: 2 }) : write(PATH, HERS))
+			const seen = (await fs.stat(PATH))!
+			atEveryCall(adapter, now)
+			if (adapter.fs) atEveryCall(adapter.fs, now)
+
+			watching = true
+			const landed = await fs.write(PATH, pieces(...parts), async () => (sameStat(await fs.stat(PATH), seen) ? { path: PATH, over: seen } : { path: COPY, over: null }))
+			watching = false
+			if (at === null) return lost
+			// (Her save may still be waiting for its turn.)
+			await exists(PATH)
+			if (text(PATH) !== HERS) lost.push(at)
+			// His is there too, whole, unless she saved over it once it was in.
+			if (landed === COPY) expect([at, text(COPY) === parts.join('')]).toEqual([at, true])
+			else if (how === 'past' && text(PATH) === HERS) expect([at, under === parts.join('')]).toEqual([at, true])
+			expect([at, [...disk.keys()].filter((path) => path !== PATH && path !== COPY)]).toEqual([at, []])
+		}
+	}
+
+	for (const [name, make] of phones)
+		for (const [kind, parts] of contents) {
+			const small = kind.startsWith('small')
+
+			test(`${name}, ${kind}: saved by another program at any moment, that save stays, but for the one between the last look and the step after it`, async () => {
+				const looked = make === plain ? [] : [`during stat ${PATH}`]
+				const gap =
+					make === phone
+						? [`rename ${PART} → ${PATH}`, `replace ${PATH}`, `during rename ${PART} → ${PATH}`]
+						: small
+							? [`writeBinary ${PATH}`, `write ${PATH}`, `during writeBinary ${PATH}`]
+							: make === refusing
+								? // (And the like between the two halves of such a phone's own move into an empty place.)
+									[`rename ${PATH} → ${OLD}`, `move ${PATH} → ${OLD}`, `during rename ${PATH} → ${OLD}`, `during rename ${PART} → ${PATH}`, `move ${PART} → ${PATH}`]
+								: [`remove ${PATH}`, `during remove ${PATH}`, `remove ${PATH}`, `rename ${PART} → ${PATH}`]
+				expect((await lostSaves(make, parts, 'past')).sort()).toEqual([...looked, ...gap].sort())
+			})
+
+			test(`${name}, ${kind}: saved in Obsidian at any moment, that save stays${make === plain ? ', but for that same one: here each step waits for a turn of its own' : ''}`, async () => {
+				expect(await lostSaves(make, parts, 'through')).toEqual(make !== plain ? [] : [`during stat ${PATH}`, small ? `writeBinary ${PATH}` : `remove ${PATH}`])
+			})
+		}
+
+	test('a file that appears where none was, as his comes in: it stays, and it is asked again', async () => {
+		for (const make of [phone, refusing, plain]) {
+			const { fs, adapter, disk, text } = make({})
+			const { rename } = adapter
+			adapter.rename = (from, to) => {
+				if (to === PATH) disk.set(PATH, { bytes: new TextEncoder().encode(HERS), mtime: 2 })
+				return rename(from, to)
+			}
+			const answers = [{ path: PATH, over: null }, { path: COPY, over: null }]
+			expect(await fs.write(PATH, pieces('his'), async () => answers.shift()!)).toBe(COPY)
+			expect([text(PATH), text(COPY), disk.size]).toEqual([HERS, 'his', 2])
+		}
+	})
+
+	test("a disk whose times aren't rounded as Obsidian's are: the file is still known for the one it was", async () => {
+		const { fs, adapter, text } = phone({ [PATH]: 'old' })
+		const { stat } = adapter.fs
+		adapter.fs.stat = async (path) => {
+			const found = await stat(path)
+			return { ...found, mtime: found.mtime + 0.4 }
+		}
+		const seen = (await fs.stat(PATH))!
+		expect(await fs.write(PATH, pieces('new'), async () => ({ path: PATH, over: seen }))).toBe(PATH)
+		expect(text(PATH)).toBe('new')
+	})
+
+	test('the old file gone with a one-step replace that failed (Android deletes it first): the new one is still put there', async () => {
+		const { fs, adapter, disk, text } = phone({ [PATH]: 'old' })
+		const { rename } = adapter.fs
+		let calls = 0
+		adapter.fs.rename = async (from, to) => {
+			if (calls++) return rename(from, to)
+			disk.delete(PATH)
+			throw new Error('Unable to rename, unknown reason')
+		}
+		await fs.write(PATH, pieces('new'))
+		expect(text(PATH)).toBe('new')
+		expect(disk.size).toBe(1)
+	})
+
+	test('a one-step replace that worked and said it failed: the new one is in its place, and stays', async () => {
+		const { fs, adapter, disk, text } = phone({ [PATH]: 'old' })
+		const { rename } = adapter.fs
+		adapter.fs.rename = async (from, to) => {
+			await rename(from, to)
+			throw new Error('ETIMEDOUT')
+		}
+		await expect(fs.write(PATH, pieces('new'))).rejects.toThrow('ETIMEDOUT')
+		expect(text(PATH)).toBe('new')
+		expect(disk.size).toBe(1)
+	})
+
+	test("a small file's write that empties the old one and then fails (a full disk): the old one's bytes go back", async () => {
+		const { fs, adapter, disk, text } = refusing({ [PATH]: 'old' })
+		const { writeBinary } = adapter.fs
+		let full = true
+		adapter.fs.writeBinary = async (path, bytes) => {
+			if (!full) return writeBinary(path, bytes)
+			full = false
+			await writeBinary(path, new ArrayBuffer(0))
+			throw new Error('ENOSPC')
+		}
+		await expect(fs.write(PATH, pieces('new'))).rejects.toThrow('ENOSPC')
+		expect(text(PATH)).toBe('old')
+		expect([...disk.keys()]).toEqual([PATH])
+	})
+
+	test("neither can be put in its place: both reasons are told, and the new one stays beside it, which says nobody deleted the file", async () => {
+		const { fs, adapter, disk } = phone({ [PATH]: 'old' })
+		const { rename } = adapter.fs
+		adapter.fs.rename = async (from, to) => {
+			if (to.endsWith(PATH)) throw new Error(`EPERM: ${disk.has(PATH) ? 'in use' : 'still going'}`)
+			return rename(from, to)
+		}
+		const large = 'big '.repeat(SMALL_FILE)
+		await expect(fs.write(PATH, pieces(large))).rejects.toThrow("EPERM: still going The old file couldn't be put back either: EPERM: still going")
+		expect([...disk.keys()].sort()).toEqual([OLD, PART])
+	})
+
+	test("the vault can't look at it afterwards: the file is in, so the write went well, and that is said in the console", async () => {
+		const { fs, adapter, text } = phone({ [PATH]: 'old' })
+		adapter.reconcileInternalFile = async () => Promise.reject(new Error('EIO'))
+		const said: unknown[] = []
+		const error = console.error
+		console.error = (...args) => void said.push(args[0])
+		try {
+			await fs.write(PATH, pieces('new'))
+		} finally {
+			console.error = error
+		}
+		expect(text(PATH)).toBe('new')
+		expect(said).toHaveLength(2)
+	})
+})
+
+describe('on the desktop, a file written over an older one', () => {
+	/** Obsidian's desktop adapter over a real folder, as far as `replace` looks. `node`: functions of Node's `fs.promises` to put in place of its own. */
+	async function desktop(node: (own: typeof import('node:fs').promises) => object = () => ({})) {
+		const fsp = await import('node:fs/promises')
+		const { tmpdir } = await import('node:os')
+		const { join } = await import('node:path')
+		const dir = await fsp.mkdtemp(join(tmpdir(), 'oxidian-vault-fs-'))
+		const steps: string[] = []
+		const full = (path: string) => join(dir, path)
+		const promises = { ...require('node:fs').promises, ...node(require('node:fs').promises) }
+		const exists = (path: string) => promises.access(full(path)).then(() => true, () => false)
+		let last: Promise<unknown> = Promise.resolve()
+		const queue = <T>(run: () => Promise<T>): Promise<T> => {
+			const turn = last.then(run)
+			last = turn.catch(() => undefined)
+			return turn
+		}
+		const adapter = {
+			getFullPath: full,
+			queue,
+			reconcileInternalFile: async () => {},
+			stat: (path: string) =>
+				queue(async () => {
+					if (!(await exists(path))) return null
+					const { size, mtimeMs } = await promises.stat(full(path))
+					return { type: 'file', size, mtime: Math.round(mtimeMs) }
+				}),
+			// As the desktop's adapter has it: Node's fs, whose `rename` takes a callback.
+			fs: { rename: () => steps.push('callback rename') },
+			exists,
+			writeBinary: (path: string, bytes: ArrayBuffer) => fsp.writeFile(full(path), new Uint8Array(bytes)),
+			copy: (from: string, to: string) => (steps.push('copy'), fsp.copyFile(full(from), full(to))),
+			remove: (path: string) => (steps.push(`remove ${path}`), promises.unlink(full(path))),
+			async rename(from: string, to: string) {
+				steps.push('rename')
+				if (await exists(to)) throw new Error('Destination file already exists!')
+				await promises.rename(full(from), full(to))
+			}
+		}
+		const before = (globalThis as { window?: unknown }).window
+		;(globalThis as { window?: unknown }).window = { require: (name: string) => ({ fs: { promises } })[name] }
+		return {
+			fs: new ObsidianVaultFs({ vault: { adapter } } as never, true),
+			adapter,
+			steps,
+			full,
+			names: () => fsp.readdir(dir),
+			async done() {
+				;(globalThis as { window?: unknown }).window = before
+				await fsp.chmod(full('a.bin'), 0o666).catch(() => undefined)
+				await fsp.rm(dir, { recursive: true, force: true })
+			}
+		}
+	}
+
+	test("takes its place by the file system's own rename, which replaces it at once", async () => {
+		const { fs, steps, full, done } = await desktop()
+		try {
+			await Bun.write(full('a.bin'), 'old')
+			await fs.write('a.bin', pieces('new'))
+			expect(await Bun.file(full('a.bin')).text()).toBe('new')
+			expect(steps).toEqual([])
+		} finally {
+			await done()
+		}
+	})
+
+	test("saved in Obsidian while it was looked at, and in ahead of the replacement's turn: that save stays, and it is asked again", async () => {
+		const { fs, adapter, full, names, done } = await desktop()
+		try {
+			const { writeFileSync } = await import('node:fs')
+			writeFileSync(full('a.bin'), 'old')
+			const seen = (await fs.stat('a.bin'))!
+			const { stat } = adapter
+			let saved = 0
+			adapter.stat = (path) => {
+				const looked = stat(path)
+				if (!saved++) void adapter.queue(async () => writeFileSync(full('a.bin'), 'her save'))
+				return looked
+			}
+			const answers = [{ path: 'a.bin', over: seen }, { path: 'a (conflict).bin', over: null }]
+			expect(await fs.write('a.bin', pieces('his'), async () => answers.shift()!)).toBe('a (conflict).bin')
+			expect(saved).toBe(1)
+			expect(await Bun.file(full('a.bin')).text()).toBe('her save')
+			expect((await names()).sort()).toEqual(['a (conflict).bin', 'a.bin'])
+		} finally {
+			await done()
+		}
+	})
+
+	for (const [disk, refuses, gap] of [
+		['replaced in one step', false, 'rename a.bin.oxidian-part → a.bin'],
+		['where that is refused, and it is moved aside first', true, 'rename a.bin → a.bin.oxidian-old']
+	] as const)
+		test(`${disk}: saved at any moment, that save stays, but for the one between the last look and the step after it`, async () => {
+			const { basename } = await import('node:path')
+			const { existsSync, writeFileSync } = await import('node:fs')
+			const lost: string[] = []
+			for (let moment = 0; ; moment++) {
+				let at: string | null = null
+				let n = 0
+				let watching = false
+				let save = () => {}
+				/** One of Node's functions, her save landing ahead of its call when that is the moment. */
+				const watched =
+					(name: string, run: (...paths: string[]) => Promise<unknown>) =>
+					async (...paths: string[]) => {
+						if (watching && n++ === moment) {
+							at = `${name} ${paths.map((path) => basename(path)).join(' → ')}`
+							save()
+						}
+						return run(...paths)
+					}
+				const { fs, full, names, done } = await desktop((own) => ({
+					access: watched('access', (path) => own.access(path)),
+					stat: watched('stat', (path) => own.stat(path)),
+					unlink: watched('unlink', (path) => own.unlink(path)),
+					rename: watched('rename', async (from, to) => {
+						if (refuses && existsSync(to)) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+						await own.rename(from, to)
+					})
+				}))
+				try {
+					writeFileSync(full('a.bin'), 'old')
+					save = () => writeFileSync(full('a.bin'), 'her save')
+					const seen = (await fs.stat('a.bin'))!
+					watching = true
+					const landed = await fs.write('a.bin', pieces('his'), async () =>
+						sameStat(await fs.stat('a.bin'), seen) ? { path: 'a.bin', over: seen } : { path: 'a (conflict).bin', over: null }
+					)
+					watching = false
+					if (at === null) break
+					if ((await Bun.file(full('a.bin')).text()) !== 'her save') lost.push(at)
+					expect([at, (await names()).sort()]).toEqual([at, landed === 'a.bin' ? ['a.bin'] : ['a (conflict).bin', 'a.bin']])
+				} finally {
+					await done()
+				}
+			}
+			expect(lost).toEqual([gap])
+		}, 60_000)
+
+	test("a read-only file is replaced too (Windows refuses to in one step), and nothing is left beside it", async () => {
+		const { fs, full, names, done } = await desktop()
+		try {
+			const { chmod } = await import('node:fs/promises')
+			await Bun.write(full('a.bin'), 'old')
+			await chmod(full('a.bin'), 0o444)
+			await fs.write('a.bin', pieces('new'))
+			expect(await Bun.file(full('a.bin')).text()).toBe('new')
+			expect(await names()).toEqual(['a.bin'])
+		} finally {
+			await done()
+		}
+	})
+
+	/**
+	 * Windows with another program holding `a.bin` open, on a disk that deletes the old way (a FAT stick, a network share):
+	 * the open file can't be replaced, and removing it "succeeds" while its name stays taken until the program lets go.
+	 */
+	const heldOpen = (own: typeof import('node:fs').promises) => {
+		const { basename } = require('node:path') as typeof import('node:path')
+		const { existsSync } = require('node:fs') as typeof import('node:fs')
+		let held = 'a.bin'
+		const taken = new Set<string>()
+		return {
+			async rename(from: string, to: string) {
+				if (taken.has(to) || (basename(to) === held && existsSync(to))) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+				await own.rename(from, to)
+				// The program holds the file, whatever it's called.
+				if (basename(from) === held) held = basename(to)
+			},
+			async unlink(path: string) {
+				await own.unlink(path)
+				if (basename(path) === held) taken.add(path)
+			}
+		}
+	}
+
+	test('open in another program, on a disk where a removed file keeps its name until that one lets go: the new one goes in', async () => {
+		const { fs, full, names, done } = await desktop(heldOpen)
+		try {
+			await Bun.write(full('a.bin'), 'old')
+			await fs.write('a.bin', pieces('new'))
+			expect(await Bun.file(full('a.bin')).text()).toBe('new')
+			expect(await names()).toEqual(['a.bin'])
+		} finally {
+			await done()
+		}
+	})
+
+	test("open in a program that lets nobody move it: the old one stays as it is, nothing beside it, and the reason is told", async () => {
+		const refuse = async () => Promise.reject(Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }))
+		const { fs, full, names, done } = await desktop(() => ({ rename: refuse }))
+		try {
+			await Bun.write(full('a.bin'), 'old')
+			await expect(fs.write('a.bin', pieces('new'))).rejects.toThrow('EPERM')
+			expect(await Bun.file(full('a.bin')).text()).toBe('old')
+			expect(await names()).toEqual(['a.bin'])
+		} finally {
+			await done()
+		}
 	})
 })

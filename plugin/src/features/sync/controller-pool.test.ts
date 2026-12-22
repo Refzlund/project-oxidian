@@ -7,12 +7,15 @@ import type { DeviceState } from './device-store'
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
 await import('../../testing/no-sharing-view')
 const { SyncController } = await import('./index')
-const { Platform } = (await import('obsidian')) as unknown as { Platform: { isMobile?: boolean } }
+const { Platform } = (await import('obsidian')) as unknown as { Platform: { isMobile?: boolean; isDesktopApp?: boolean } }
 
 /*
-	How many files the engine sync starts syncs at once: two on a phone, four on a computer. A phone reads each file
-	whole (its adapter has no streams), so four at once would hold four whole files in memory. Obsidian is a
-	stand-in, and the engine's own start is replaced by a recorder, so nothing reaches a store or a network.
+	What the engine is made with on a phone, and on a computer.
+	- How many files it syncs at once: two on a phone, four on a computer. A phone reads each file whole (its adapter
+	  has no streams), so four at once would hold four whole files in memory.
+	- Whose changes to Oxidian's own code go to the vault: on a phone only its updater's, as the phone app puts files back
+	  there too, perhaps older than the vault's; on a computer everybody's, as that is how a build made there gets around.
+	Obsidian is a stand-in, and the engine's own start is replaced by a recorder, so nothing reaches a store or a network.
 */
 
 const device: DeviceInfo = { server: 'http://127.0.0.1:9', vault: 'family', personId: 'p1', deviceId: 'd1' }
@@ -54,23 +57,30 @@ function obsidian() {
 }
 
 const realStart = SyncEngine.prototype.start
-const wasMobile = Platform.isMobile
+const { isMobile, isDesktopApp } = Platform
 afterEach(() => {
 	SyncEngine.prototype.start = realStart
-	Platform.isMobile = wasMobile
+	Object.assign(Platform, { isMobile, isDesktopApp })
 })
 
+/** What the engine was made with. */
+interface Made {
+	/** The size of the pool it syncs files with. */
+	pool: number
+	ownCodeByUpdaterOnly: boolean | undefined
+}
+
 /**
- * @description Starts sync through the controller on a phone or a computer, and records the size of the pool the
- *   engine it made syncs files with (its start stops there, before any store or network).
- * @param mobile - what Obsidian's `Platform.isMobile` says while sync starts
- * @returns the engine's pool size
+ * @description Starts sync through the controller on a phone or a computer, and records what the engine it made is
+ *   made with (its start stops there, before any store or network).
+ * @param mobile - whether Obsidian says it's its phone app while sync starts
  */
-async function poolOn(mobile: boolean): Promise<number> {
-	Platform.isMobile = mobile
-	const sizes: number[] = []
+async function madeOn(mobile: boolean): Promise<Made> {
+	Object.assign(Platform, { isMobile: mobile, isDesktopApp: !mobile })
+	const made: Made[] = []
 	SyncEngine.prototype.start = async function (this: SyncEngine) {
-		sizes.push((this as unknown as { pool: { size: number } }).pool.size)
+		const { pool, ports } = this as unknown as { pool: { size: number }; ports: { ownCodeByUpdaterOnly?: boolean } }
+		made.push({ pool: pool.size, ownCodeByUpdaterOnly: ports.ownCodeByUpdaterOnly })
 		throw new Error('stop here')
 	}
 	const sync = new SyncController(obsidian() as never, { open: () => Object.assign(new MemoryStore(), { close: async () => {} }), remove: async () => {} })
@@ -84,14 +94,19 @@ async function poolOn(mobile: boolean): Promise<number> {
 		// slowed a later file's timing test past its bound in the same run.
 		await sync.stop()
 	}
-	expect(sizes).toHaveLength(1)
-	return sizes[0]
+	expect(made).toHaveLength(1)
+	return made[0]
 }
 
 test('a phone syncs two files at once, a computer four', async () => {
 	// Premise: the two sizes differ, so the two cases tell the platforms apart.
 	expect(LIMITS.transfersMobile).toBe(2)
 	expect(LIMITS.transfersDesktop).toBe(4)
-	expect(await poolOn(true)).toBe(LIMITS.transfersMobile)
-	expect(await poolOn(false)).toBe(LIMITS.transfersDesktop)
+	expect((await madeOn(true)).pool).toBe(LIMITS.transfersMobile)
+	expect((await madeOn(false)).pool).toBe(LIMITS.transfersDesktop)
+})
+
+test("a phone sends only what Oxidian's updater wrote of its own code, a computer every change", async () => {
+	expect((await madeOn(true)).ownCodeByUpdaterOnly).toBe(true)
+	expect((await madeOn(false)).ownCodeByUpdaterOnly).toBe(false)
 })

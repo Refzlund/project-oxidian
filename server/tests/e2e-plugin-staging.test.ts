@@ -23,9 +23,12 @@ test("an update is put in place only once all of the plugin's files are here, ev
 	const keys = (joined.engine as unknown as { ports: { keys: never } }).ports.keys;
 
 	let bad = '';
+	/** What the device fetched, chunk by chunk. */
+	const fetched: string[] = [];
 	const fetchBad: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 		const res = await fetch(input, init);
 		const hash = String(input).split('/chunks/')[1];
+		if (hash && (init?.method ?? 'GET') === 'GET') fetched.push(await res.clone().text());
 		if (bad && hash && (init?.method ?? 'GET') === 'GET') {
 			const bytes = new Uint8Array(await res.arrayBuffer());
 			if (new TextDecoder().decode(bytes).includes(bad)) bytes[0] ^= 0xff;
@@ -69,6 +72,7 @@ test("an update is put in place only once all of the plugin's files are here, ev
 
 	// Restarted part-way (the log is read past both): still the old version while the manifest can't be fetched.
 	await engine.stop();
+	fetched.length = 0;
 	engine = boot();
 	watch(engine);
 	await engine.start();
@@ -84,6 +88,9 @@ test("an update is put in place only once all of the plugin's files are here, ev
 	expect(fs.text(`${P}/main.js`)).toBe('main v2');
 	expect(fs.text(`${P}/manifest.json`)).toBe('{"id":"foo","version":"2.0.0"}');
 	expect(placed.sort()).toEqual([`${P}/main.js`, `${P}/manifest.json`]);
+	// What was staged before the restart was used, not fetched again (a plugin's code is megabytes).
+	expect(fetched).not.toContain('main v2');
+	expect(fetched).toContain('{"id":"foo","version":"2.0.0"}');
 	expect([...fs.files.keys()].filter((p) => p.startsWith('.oxidian/staging/'))).toEqual([]);
 	// Nothing is sent back: the tree knows both are the server's version.
 	await engine.syncNow();
@@ -138,6 +145,36 @@ test('a write that fails while a plugin is put in place puts back the files alre
 	expect(phone.events.filter((e) => e.type === 'conflict')).toEqual([]);
 });
 
+test('a write that fails and takes the old file with it: that file is put back too, the manifest as well', async () => {
+	const owner = world.devices[0];
+	const phone = world.devices[world.devices.length - 1];
+	const Q = '.obsidian/plugins/quux';
+	const state = () => [phone.fs.text(`${Q}/main.js`), phone.fs.text(`${Q}/manifest.json`)];
+	owner.fs.put(`${Q}/manifest.json`, '{"version":"1.0.0"}');
+	owner.fs.put(`${Q}/main.js`, 'q1');
+	await world.settle();
+	const fs = phone.fs as unknown as { set: (p: string, b: Uint8Array) => void };
+	const set = fs.set.bind(fs);
+	let failing = true;
+	fs.set = (p, b) => {
+		if (!failing || p !== `${Q}/manifest.json`) return set(p, b);
+		failing = false;
+		phone.fs.files.delete(p);
+		throw new Error('Unable to rename, unknown reason');
+	};
+	const seen: unknown[] = [];
+	const off = phone.engine.on('error', () => queueMicrotask(() => setTimeout(() => seen.push(state()), 0)));
+	owner.fs.put(`${Q}/main.js`, 'q2');
+	owner.fs.put(`${Q}/manifest.json`, '{"version":"2.0.0"}');
+	await owner.engine.syncNow();
+	await until(() => seen.length > 0);
+	off();
+	fs.set = set;
+	expect(seen).toEqual([['q1', '{"version":"1.0.0"}']]);
+	await world.settle(3);
+	expect(state()).toEqual(['q2', '{"version":"2.0.0"}']);
+});
+
 test("one plugin that can't be written doesn't hold up the others, isn't fetched again each pass, and is named", async () => {
 	const owner = world.devices[0];
 	const phone = world.devices[world.devices.length - 1];
@@ -173,4 +210,66 @@ test("one plugin that can't be written doesn't hold up the others, isn't fetched
 	await world.settle(3);
 	expect([phone.fs.text(`${A}/main.js`), phone.fs.text(`${A}/manifest.json`)]).toEqual(['v2', '{"version":"2.0.0"}']);
 	expect([...phone.fs.files.keys()].filter((p) => p.startsWith('.oxidian/staging/'))).toEqual([]);
+});
+
+test('a staged file cleared away by something else while its plugin waits: the plugin waits, whole, until it is fetched again', async () => {
+	const owner = world.devices[0];
+	const phone = world.devices[world.devices.length - 1];
+	const R = '.obsidian/plugins/swept';
+	const state = () => [phone.fs.text(`${R}/main.js`), phone.fs.text(`${R}/manifest.json`)];
+	owner.fs.put(`${R}/manifest.json`, '{"version":"1.0.0"}');
+	owner.fs.put(`${R}/main.js`, 'r1');
+	await world.settle();
+	const fs = phone.fs as unknown as { set: (p: string, b: Uint8Array) => void };
+	const set = fs.set.bind(fs);
+	fs.set = (p, b) => {
+		if (p === `${R}/main.js`) throw new Error('EBUSY: locked');
+		return set(p, b);
+	};
+	owner.fs.put(`${R}/main.js`, 'r2');
+	owner.fs.put(`${R}/manifest.json`, '{"version":"2.0.0"}');
+	await world.settle();
+	expect(state()).toEqual(['r1', '{"version":"1.0.0"}']);
+	fs.set = set;
+	// Its main.js could go in now; its manifest.json is gone from staging. Every moment it is seen from here on is whole.
+	phone.fs.files.delete(`.oxidian/staging/${R}/manifest.json`);
+	const before = phone.events.length;
+	const seen = new Set<string>();
+	const off = phone.engine.on('status', () => seen.add(state().join()));
+	await phone.engine.syncNow();
+	await phone.engine.syncNow();
+	off();
+	expect(state()).toEqual(['r2', '{"version":"2.0.0"}']);
+	expect([...seen].filter((s) => s !== 'r1,{"version":"1.0.0"}' && s !== 'r2,{"version":"2.0.0"}')).toEqual([]);
+	expect(phone.events.slice(before).filter((e) => e.type === 'error')).toEqual([]);
+});
+
+test('a plugin removed, or moved to another folder, while its update waits here: the update is dropped with it', async () => {
+	const owner = world.devices[0];
+	const phone = world.devices[world.devices.length - 1];
+	const fs = phone.fs as unknown as { set: (p: string, b: Uint8Array) => void };
+	const set = fs.set.bind(fs);
+	const names = ['main.js', 'manifest.json'];
+	const put = (id: string, v: string) => names.forEach((name) => owner.fs.put(`.obsidian/plugins/${id}/${name}`, `${id} ${name} ${v}`));
+	for (const id of ['removed', 'moved']) put(id, '1');
+	await world.settle();
+	// Both updates arrive, and one new plugin; none can be put in place yet.
+	const plugins = /^\.obsidian\/plugins\/(removed|moved|new)\//;
+	fs.set = (p, b) => {
+		if (plugins.test(p)) throw new Error('EBUSY: locked');
+		return set(p, b);
+	};
+	for (const id of ['removed', 'moved', 'new']) put(id, '2');
+	await world.settle();
+	for (const name of names) {
+		for (const id of ['removed', 'new']) owner.fs.files.delete(`.obsidian/plugins/${id}/${name}`);
+		await owner.fs.rename(`.obsidian/plugins/moved/${name}`, `.obsidian/plugins/moved-to/${name}`);
+		owner.engine.fileRenamed(`.obsidian/plugins/moved/${name}`, `.obsidian/plugins/moved-to/${name}`);
+	}
+	await world.settle();
+	fs.set = set;
+	await world.settle(3);
+	const code = (fs: MemoryFs) => Object.fromEntries([...fs.files.keys()].filter((p) => /plugins\/(removed|moved|new)/.test(p)).sort().map((p) => [p, fs.text(p)]));
+	expect(code(phone.fs)).toEqual({ '.obsidian/plugins/moved-to/main.js': 'moved main.js 2', '.obsidian/plugins/moved-to/manifest.json': 'moved manifest.json 2' });
+	expect(code(owner.fs)).toEqual(code(phone.fs));
 });

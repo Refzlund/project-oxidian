@@ -1,4 +1,6 @@
 import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type Claim, type ErrorCode, type FileMeta, type FoldersState, type Level, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
+import { mendWrites } from './cut-short';
+import { clearOwnCopies, ownCodeDir, OwnUpdates, runsOxidian } from './plugin-code';
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, pluginCodeDir, syncs } from '@oxidian/paths';
 import { AgentApi } from './agent-api';
@@ -308,6 +310,10 @@ export class SyncEngine {
 	private readonly retryRemote = new Map<string, string>();
 	/** The mobile-data limits and their hourly meter (see mobile-data.ts). */
 	private readonly mobile: MobileData;
+	/** Where each server change waiting for Wi-Fi goes, by file id: `WAITING_WIFI`'s paths, for `waitingUnder` to ask at once. */
+	private wifiPaths = new Map<string, string>();
+	/** The page of the log read last ended among a plugin's code files: more of them may follow on the next one. */
+	private codeOpen = false;
 	/** Wakes the engine when the hour's mobile data makes room again (null: not armed). */
 	private hourTimer: (() => void) | null = null;
 	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
@@ -474,6 +480,7 @@ export class SyncEngine {
 			}
 		};
 		this.ctx.staging = new PluginStaging(this.ctx);
+		this.ctx.ownUpdates = new OwnUpdates(this.ctx, ports.ownCodeByUpdaterOnly ?? false);
 	}
 
 	on<K extends keyof EngineEvents>(event: K, fn: (value: EngineEvents[K]) => void): () => void {
@@ -519,7 +526,8 @@ export class SyncEngine {
 			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? LIMITS.demandDays;
 			await this.finishRemoving();
 			this.ctx.conflictLog = (await this.ports.store.get<{ path: string; at: number }[]>('conflict-log')) ?? [];
-			await this.ctx.staging!.load();
+			this.rememberWifiPaths(await this.waitingRemote());
+			await this.ctx.staging!.resume();
 			this.ctx.adoptConfig = !!this.ports.adoptConfig && !(await this.ports.store.get<boolean>('config-settled'));
 			if (this.ctx.adoptConfig) {
 				// What this device had when it joined, recorded once (a restart part-way keeps the same list).
@@ -1727,7 +1735,7 @@ export class SyncEngine {
 		if (!reported.length && !created.length) return;
 		this.placeholdersGone.clear();
 		this.maybeMoved.clear();
-		const entries = await this.ports.fs.list();
+		const entries = await mendWrites(this.ctx, await this.ports.fs.list());
 		const onDisk = new Set(entries.map((e) => e.path));
 		const stats = new Map(entries.map((e) => [e.path, e]));
 		const candidates = (r: TreeRecord) => {
@@ -1788,10 +1796,45 @@ export class SyncEngine {
 		await this.addListed(TO_DOWNLOAD, [rec.fileId]);
 	}
 
-	/** Whether some files inside a folder (those `only` picks, if given) failed to sync and wait for the next pass. */
+	/**
+	 * Whether some files inside a folder (those `only` picks, if given) still have to come down or be sent: they failed
+	 * and wait for the next pass, or the server's version of them waits for Wi-Fi.
+	 */
 	waitingUnder(dir: string, only: (path: string) => boolean = () => true): boolean {
-		const inside = (p: string) => p.startsWith(dir.endsWith('/') ? dir : dir + '/') && only(p);
-		return [...this.progressOf.failed.keys()].some(inside) || [...this.retryRemote.values()].some((k) => inside(k.replace(/^hidden:/, '')));
+		const under = dir.endsWith('/') ? dir : dir + '/';
+		return this.waitingPaths().some((p) => p.startsWith(under) && only(p));
+	}
+
+	/** Every path that waits (see `waitingUnder`), some more than once. */
+	private waitingPaths(): string[] {
+		return [...this.progressOf.failed.keys(), ...[...this.retryRemote.values()].map((k) => k.replace(/^hidden:/, '')), ...this.wifiPaths.values()];
+	}
+
+	/**
+	 * @description Runs `run`, which writes Oxidian's own code files (its updater), as one step of this engine's work:
+	 *   sync neither puts a build in place nor reads one to send it meanwhile, so the two never write the same files at
+	 *   once and no device is sent half of an update. What it changed is marked as the updater's, and goes to the vault
+	 *   (see `Ports.ownCodeByUpdaterOnly`). It waits for what sync is doing now.
+	 * @param run - `coming`: another build is on its way here from the vault and hasn't gone in yet, so whatever `run`
+	 *   wrote would only be replaced by it
+	 * @returns what `run` returns
+	 * @throws what `run` throws, or loading the engine; and when sync stopped before its turn came: Oxidian may have been
+	 *   uninstalled meanwhile, and nothing may be written back into its folder
+	 */
+	changeOwnCode<T>(run: (coming: boolean) => Promise<T>): Promise<T> {
+		return new Promise((resolve, reject) => {
+			this.enqueue(async () => {
+				try {
+					await this.ready;
+					if (!this.started) throw new Error('Sync stopped on this device before Oxidian could be updated.');
+					const dir = ownCodeDir(this.ctx);
+					const coming = this.ctx.staging!.coming(dir) || this.waitingUnder(dir, (p) => pluginCodeDir(p, this.ctx.configDir) !== null);
+					resolve(await this.ctx.ownUpdates!.during(() => run(coming)));
+				} catch (e) {
+					reject(e);
+				}
+			});
+		});
 	}
 
 	/**
@@ -2954,16 +2997,18 @@ export class SyncEngine {
 		// Made exact while this device was off, a folder's files are never merged: known before anything of them is read. (Out of
 		// reach, so is the log.)
 		if (!this.foldersKnown) await this.readFolders();
+		this.ctx.ownCodeThere = null;
 		await this.pullNow();
 		await this.catchUpDeviceModes();
 		await this.retryFailedRemote();
 		await this.resumeWaiting();
-		// Plugin files staged before a restart: the log has moved past them, so they're fetched again.
-		for (const path of this.ctx.staging!.takeLeft()) if (!(await this.look(path)).code) await this.ctx.staging!.settled(path);
+		await this.fetchLeftStaged();
 		await this.placeStagedPlugins();
 		await this.resendFolderMoves();
 		await this.resendPlaceholderMoves();
 		await this.scan();
+		// A clash the scan found over a plugin's code goes in now, not at the next pass.
+		await this.placeStagedPlugins();
 		await this.takeUnignored();
 		this.notes.retryParked();
 		await this.notes.flush();
@@ -3060,11 +3105,34 @@ export class SyncEngine {
 		return !!(await this.ports.store.get<boolean>(READING_ALL));
 	}
 
+	/** Whether `settleOwnCode` is done on this start. */
+	private ownCodeSettled = false;
+
+	/**
+	 * Decides whose the build is that this device starts with (`OwnUpdates.settle`): before the log is read, so before
+	 * anything it says of Oxidian's own code is acted on.
+	 */
+	private async settleOwnCode(): Promise<void> {
+		if (this.ownCodeSettled) return;
+		try {
+			await this.ctx.ownUpdates!.settle();
+		} catch (e) {
+			// PROPAGATE: the server gives no answer, so its log can't be read now either.
+			if (transient(e)) throw e;
+			// REPORT: a file of Oxidian's that can't be read holds up nothing else. The next start decides; until then the
+			// vault's build wins, as over any change nobody marked.
+			this.events.emit('error', { message: `Couldn't tell where this device's Oxidian came from: ${e instanceof Error ? e.message : String(e)}` });
+		}
+		this.ownCodeSettled = true;
+	}
+
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
 		// This read takes in everything logged so far, whatever asked for it.
 		this.pullWanted = false;
+		this.codeOpen = false;
 		try {
+			await this.settleOwnCode();
 			for (let first = true; ; first = false) {
 				if (!this.started) return;
 				const from = this.position;
@@ -3195,11 +3263,8 @@ export class SyncEngine {
 			if (!this.started) break;
 			if (this.leftAlone(path) || this.leftAloneIds.has(fileId)) continue;
 			try {
-				const file = await this.api.file(fileId).catch((e: unknown) => {
-					// Gone from the vault, or from what this workspace may see: the log told of that.
-					if (e instanceof SyncError && e.code === 'not-found') return null;
-					throw e;
-				});
+				// (Null: gone from the vault, or from what this workspace may see. The log told of that.)
+				const file = await this.fileById(fileId);
 				if (file) await this.applyEntry({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry, new PullCount());
 			} catch (e) {
 				if (!(e instanceof SyncError)) throw e;
@@ -3254,6 +3319,8 @@ export class SyncEngine {
 		for (const [fileId, to] of target) {
 			const rec = this.tree.byFile(fileId);
 			if (!rec || to === null || rec.path === to || rec.path.toLowerCase() === to.toLowerCase()) continue;
+			// Never moved: see `apply`.
+			if (runsOxidian(this.ctx, rec.path)) continue;
 			if (await this.moveWaiting(fileId)) continue;
 			movers.set(fileId, rec);
 		}
@@ -3283,13 +3350,29 @@ export class SyncEngine {
 		}
 	}
 
-	/** The page's entries, several at once (see `applyPage`). */
+	/**
+	 * The page's entries, several at once (see `applyPage`). Plugins' code goes in place as soon as the page's last
+	 * code file is here, before the rest of the page.
+	 * → NOTE: it used to wait for the end of the whole log, up to 500 files a page and any number of pages: minutes on a
+	 *   phone that hadn't synced for a while, which is often longer than Obsidian stays open there. A device's plugin
+	 *   update is one commit, so its files follow each other in the log (over a page's end at worst: `codeOpen`).
+	 */
 	private async applyEntries(entries: LogEntry[], count: PullCount): Promise<void> {
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		let stopped: unknown = null;
+		const isCode = (entry: LogEntry) => pluginCodeDir(entry.action === 'hidden' ? entry.path : entry.file.path, this.ctx.configDir) !== null;
+		const lastCode = entries.map(isCode).lastIndexOf(true);
+		let toPlace = this.codeOpen || lastCode >= 0;
 		// → GOTCHA: a page is applied whole even if the engine stops meanwhile: the position moves past all of it once
 		//   it's done, so an entry skipped here would never be read again.
-		for (const entry of entries) {
+		for (const [i, entry] of entries.entries()) {
+			if (toPlace && i > lastCode) {
+				await pool.idle();
+				// Before it: a file of theirs that failed for want of the network is read again, with this page.
+				if (stopped !== null) break;
+				toPlace = false;
+				await this.placeStagedPlugins();
+			}
 			if (stopped !== null) break;
 			const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
 			const path = entry.action === 'hidden' ? entry.path : entry.file.path;
@@ -3313,6 +3396,7 @@ export class SyncEngine {
 			void pool.run(keys, bytes, run);
 		}
 		await pool.idle();
+		this.codeOpen = toPlace;
 		if (stopped !== null) throw stopped;
 	}
 
@@ -3336,9 +3420,15 @@ export class SyncEngine {
 		try {
 			await this.apply(entry);
 			this.trace('applied', { seq: entry.seq, action: entry.action, path });
-			if (this.retryRemote.delete(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) {
+			const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
+			if (this.retryRemote.delete(fileId)) {
 				this.progressOf.failed.delete(path);
 				await this.saveRetries();
+			}
+			// An earlier version of it, too large for mobile data, is awaited no more: a plugin would wait with it.
+			if (this.wifiPaths.has(fileId)) {
+				await this.waitForWifi({}, new Set([fileId]));
+				this.mobile.passed(path);
 			}
 		} catch (e) {
 			if (transient(e)) throw e;
@@ -3425,11 +3515,62 @@ export class SyncEngine {
 
 	/** Puts plugins' staged code files in place, each plugin's together, once none of its code still waits. */
 	private async placeStagedPlugins(): Promise<void> {
-		const code = (p: string) => pluginCodeDir(p, this.ctx.configDir) !== null;
+		// Stopped, by the person uninstalling Oxidian, say: nothing is written back into its folder. What is staged stays
+		// so for the next start.
+		if (!this.started) return;
 		try {
-			await this.ctx.staging!.flush((dir) => this.waitingUnder(dir, code));
+			await this.ctx.staging!.flush((dir) => this.waitingPaths().filter((p) => pluginCodeDir(p, this.ctx.configDir) === dir));
 		} catch (e) {
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
+		}
+	}
+
+	/**
+	 * Fetches the plugin files their plugins wait for (`PluginStaging.takeLeft`): the log has moved past them, so nothing
+	 * else brings them. One that fails is tried again at the next pass.
+	 */
+	private async fetchLeftStaged(): Promise<void> {
+		let listed: Map<string, FileMeta> | null = null;
+		for (const { path, remote } of this.ctx.staging!.takeLeft()) {
+			if (!this.started) return;
+			// Still over the mobile-data limits, by the size it had: no request for it.
+			const why = remote && (await this.mobile.waitsFor(remote.size));
+			if (why) {
+				this.mobile.hold(path, why);
+				continue;
+			}
+			let file: FileMeta | null = null;
+			try {
+				const fileId = remote?.fileId ?? this.tree.get(path)?.fileId;
+				if (fileId) file = await this.fileById(fileId);
+				else {
+					// Staged by an older Oxidian, which kept only the path, and no record here says whose it is (a plugin new to
+					// this device, or a clash): the server's list does.
+					listed ??= new Map((await this.api.snapshot()).files.map((f) => [f.path, f]));
+					file = listed.get(path) ?? null;
+				}
+				if (file) await this.apply({ seq: 0, action: 'put', file } as LogEntry);
+			} catch (e) {
+				if (!(e instanceof WaitingForWifi) || !file) {
+					const message = e instanceof Error ? e.message : String(e);
+					this.progressOf.failed.set(path, message);
+					this.events.emit('error', { message, path });
+					continue;
+				}
+				await this.waitForWifi({ [file.fileId]: { size: file.size, path: file.path } });
+			}
+			await this.ctx.staging!.settled(path);
+			this.clearFailure(path);
+		}
+	}
+
+	/** The server's file with this id, or null when it is gone (or out of this person's reach). */
+	private async fileById(fileId: string): Promise<FileMeta | null> {
+		try {
+			return await this.api.file(fileId);
+		} catch (e) {
+			if (e instanceof SyncError && e.code === 'not-found') return null;
+			throw e;
 		}
 	}
 
@@ -3534,14 +3675,23 @@ export class SyncEngine {
 			const next = { ...(await this.waitingRemote()), ...sizes };
 			for (const fileId of done) delete next[fileId];
 			await this.ports.store.set(WAITING_WIFI, next);
+			this.rememberWifiPaths(next);
 		});
 		this.listTurn = run.catch(() => undefined);
 		return run;
 	}
 
+	private rememberWifiPaths(waiting: Record<string, WaitingRemote>): void {
+		this.wifiPaths = new Map(Object.entries(waiting).map(([fileId, { path }]) => [fileId, path]));
+	}
+
 	private async apply(entry: LogEntry): Promise<void> {
-		if (entry.action === 'hidden') return this.lostAccess(entry.fileId);
+		if (entry.action === 'hidden') {
+			await this.ctx.staging!.follow(entry.fileId, null);
+			return this.lostAccess(entry.fileId);
+		}
 		const file = entry.file;
+		await this.ctx.staging!.follow(file.fileId, file.deleted ? null : file);
 		if (!syncs(classify(this.ctx, file.path))) return this.leaveIgnored(file);
 		if (!file.deleted) await this.learnLevel(file.fileId, file.level);
 		// "Not on this device": a file this device doesn't have isn't fetched there. One it has stays synced,
@@ -3582,7 +3732,10 @@ export class SyncEngine {
 			// Renamed on the server: move the disk file along when the new path is free.
 			// A change of letter case only is the same file on Windows and macOS: never "occupied".
 			const caseOnly = rec.path.toLowerCase() === file.path.toLowerCase();
-			if ((caseOnly || !(await this.ports.fs.stat(file.path))) && (await this.ports.fs.stat(rec.path))) {
+			// What Oxidian runs from stays where it is, whatever another device moved: the file comes down at its new path
+			// as well, and this one is this device's own again.
+			if (runsOxidian(this.ctx, rec.path) && !caseOnly) await this.tree.delete(rec.path);
+			else if ((caseOnly || !(await this.ports.fs.stat(file.path))) && (await this.ports.fs.stat(rec.path))) {
 				await this.ports.fs.rename(rec.path, file.path);
 				// Its own recorded time (see movedRecord): an edit made here meanwhile is then read as one.
 				await this.tree.set({ ...rec, path: file.path });
@@ -3600,7 +3753,8 @@ export class SyncEngine {
 	private async lostAccess(fileId: string): Promise<void> {
 		if (this.ignoredChanges.delete(fileId)) this.ignoredChanged = true;
 		const rec = this.tree.byFile(fileId);
-		if (!rec) return;
+		// What Oxidian runs from stays, whatever became of it on the server: without it this device never syncs again.
+		if (!rec || runsOxidian(this.ctx, rec.path)) return;
 		await this.keepUnsaved(rec);
 		await this.ports.fs.remove(rec.path, false);
 		await this.tree.delete(rec.path);
@@ -3725,7 +3879,9 @@ export class SyncEngine {
 	private async scan(): Promise<void> {
 		this.scanFinished = false;
 		this.carried.clear();
-		const entries = await this.ports.fs.list();
+		const entries = await mendWrites(this.ctx, await this.ports.fs.list());
+		await this.ctx.staging!.dropStale(entries);
+		await clearOwnCopies(this.ctx, entries);
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));
 		this.leaving.begin(onDisk);
@@ -3804,8 +3960,15 @@ export class SyncEngine {
 				const dir = pluginCodeDir(e.path, this.ctx.configDir);
 				if (dir) groups.set(dir, [...(groups.get(dir) ?? []), e.path]);
 			}
+			const held = new Set<string>();
 			for (const paths of groups.values()) {
 				if (paths.length < 2 || !this.started) continue;
+				// One of them over the mobile-data limits: all wait, or its small manifest.json would go up without its main.js.
+				const why = await this.holdTogether(paths);
+				if (why) {
+					for (const p of paths) held.add(p);
+					continue;
+				}
 				try {
 					const left = new Set(await uploadTogether(this.ctx, paths));
 					for (const p of paths) if (!left.has(p)) together.add(p);
@@ -3814,14 +3977,14 @@ export class SyncEngine {
 				}
 			}
 			for (const e of changed) {
-				if (!together.has(e.path)) continue;
+				if (!together.has(e.path) && !held.has(e.path)) continue;
 				scan.done++;
 				scan.bytesDone += e.size;
 			}
 			// New files go up in batches (a request or two for many files), the rest one by one, several at once.
 			const sizes = new Map(changed.map((e) => [e.path, e.size]));
 			const { sent, limited: stoppedAt } = await this.sendNewFiles(
-				changed.filter((e) => !together.has(e.path)),
+				changed.filter((e) => !together.has(e.path) && !held.has(e.path)),
 				(paths) => {
 					for (const path of paths) {
 						scan.done++;
@@ -3839,7 +4002,7 @@ export class SyncEngine {
 			}
 			if (!this.started) return;
 			const finished = await this.lookAll(
-				changed.filter((e) => !together.has(e.path) && !sent.has(e.path)),
+				changed.filter((e) => !together.has(e.path) && !held.has(e.path) && !sent.has(e.path)),
 				(result, e) => {
 					scan.done++;
 					scan.bytesDone += e.size;
@@ -3855,6 +4018,15 @@ export class SyncEngine {
 			this.progressOf.scan = null;
 			if (this.ctx.counted) this.ctx.counted = new Set();
 		}
+	}
+
+	/** Whether `paths`, changed here, may not all travel over mobile data now: then each of them is held for that reason. */
+	private async holdTogether(paths: string[]): Promise<WaitReason | null> {
+		const sizes: number[] = [];
+		for (const path of paths) sizes.push((await this.ports.fs.stat(path))?.size ?? 0);
+		const why = await this.mobile.waitsForAll(sizes);
+		if (why) for (const path of paths) this.mobile.hold(path, why);
+		return why;
 	}
 
 	/**
@@ -3966,10 +4138,16 @@ export class SyncEngine {
 			this.looking.delete(path);
 		}
 		if (problem !== null) this.progressOf.failed.set(path, problem);
-		// A server change set aside for this path (a download or removal to retry) is still failing: only its own
-		// retry clears it.
-		else if (![...this.retryRemote.values()].some((k) => k === path || k === `hidden:${path}`)) this.progressOf.failed.delete(path);
+		else this.clearFailure(path);
 		return { code };
+	}
+
+	/**
+	 * The path synced: its failure is over. Unless a server change is set aside for it (a download or removal to
+	 * retry): that is still failing, and only its own retry clears it.
+	 */
+	private clearFailure(path: string): void {
+		if (![...this.retryRemote.values()].some((k) => k === path || k === `hidden:${path}`)) this.progressOf.failed.delete(path);
 	}
 
 	private status(): void {

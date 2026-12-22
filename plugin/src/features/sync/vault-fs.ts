@@ -1,21 +1,47 @@
 import type { App, DataAdapter, FileSystemAdapter } from 'obsidian'
 import { opensHiddenFolder } from '@oxidian/paths'
-import { LANDING_TRIES, sameStat, type Entry, type Landing, type Stat, type VaultFs } from '@oxidian/sync-client'
+import { LANDING_TRIES, PART, sameStat, type Entry, type Landing, type Stat, type VaultFs } from '@oxidian/sync-client'
+import { replaceFile, SMALL_FILE, type ReplacingDisk } from './replace-file'
 
 const PIECE = 4 * 1024 * 1024
-const TEMP_SUFFIX = '.oxidian-part'
 
 /**
- * The engine's view of the vault, through Obsidian's adapter so hidden folders are included.
- * Desktop reads large files as a stream from disk; elsewhere the adapter reads the file whole (see the
- * "Read large files on mobile" spike). Writes go to a temporary file renamed into place.
+ * What both of Obsidian's vault adapters have inside, though its API doesn't declare it (as read from the desktop's
+ * and the phone's app.js, 1.15.1). Optional, all of it: another Obsidian may not have it.
  */
+interface AdapterInside {
+	/** Runs a step after the adapter's others: two never touch the disk at once. */
+	queue?<T>(step: () => Promise<T>): Promise<T>
+	/** Looks at one path on the disk again and tells the vault what changed there (a file changed, gone, new). */
+	reconcileInternalFile?(path: string): Promise<void>
+	/** A vault path as the file system below knows it. */
+	getFullPath?(path: string): string
+	/** The phone's file system. (The desktop's adapter has Node's `fs` here, whose functions take a callback.) */
+	fs?: Partial<PhoneFs>
+}
+
+/** What replacing a file uses of the phone's file system. Each is one call into the phone's native code. */
+interface PhoneFs {
+	exists(path: string): Promise<boolean>
+	/** Throws where there is nothing. */
+	stat(path: string): Promise<Stat>
+	rename(from: string, to: string): Promise<void>
+	delete(path: string): Promise<void>
+	readBinary(path: string): Promise<ArrayBuffer>
+	writeBinary(path: string, bytes: ArrayBuffer): Promise<void>
+}
+
 /**
  * Paths sync is renaming to right now (another device's move arriving). Obsidian reports those as renames like
  * the person's own, and what reacts to the person's moves (the Sharing view's move warnings) skips them.
  */
 export const syncRenames = new Set<string>()
 
+/**
+ * The engine's view of the vault, through Obsidian's adapter so hidden folders are included.
+ * Desktop reads large files as a stream from disk; elsewhere the adapter reads the file whole (see the
+ * "Read large files on mobile" spike). Writes go to a temporary file, which then takes the file's place (`land`).
+ */
 export class ObsidianVaultFs implements VaultFs {
 	private readonly adapter: DataAdapter
 
@@ -43,6 +69,7 @@ export class ObsidianVaultFs implements VaultFs {
 		return this.repos
 	}
 
+	/** → NOTE: files of a write that was cut short are listed too: the engine puts back or clears each (`mendWrites`). */
 	async list(): Promise<Entry[]> {
 		const out: Entry[] = []
 		const repos: string[] = []
@@ -54,7 +81,6 @@ export class ObsidianVaultFs implements VaultFs {
 				return
 			}
 			for (const file of listed.files) {
-				if (file.endsWith(TEMP_SUFFIX)) continue
 				const stat = await this.adapter.stat(file)
 				if (stat?.type === 'file') out.push({ path: file, size: stat.size, mtime: stat.mtime })
 			}
@@ -92,39 +118,54 @@ export class ObsidianVaultFs implements VaultFs {
 		return this.adapter.read(path)
 	}
 
-	async write(path: string, pieces: AsyncIterable<Uint8Array>, where?: () => Promise<Landing | null>): Promise<string | null> {
+	/**
+	 * @param where - left out: over whatever is at `path` by then
+	 * @throws what kept it from being written whole and put in place. A file already at `path` is still there then, with
+	 *   nothing beside it; where there is none, what was written stays beside its place until it is written again: that
+	 *   says nobody deleted the file (see the engine's `lostToAWrite`), and it may be all there is of it here
+	 */
+	async write(path: string, pieces: AsyncIterable<Uint8Array>, where: () => Promise<Landing | null> = async () => ({ path, over: await this.stat(path) })): Promise<string | null> {
 		await this.ensureFolder(path)
-		const temp = path + TEMP_SUFFIX
-		let first = true
-		for await (const piece of pieces) {
-			const buffer = piece.buffer.slice(piece.byteOffset, piece.byteOffset + piece.byteLength) as ArrayBuffer
-			if (first) await this.adapter.writeBinary(temp, buffer)
-			else await this.adapter.appendBinary(temp, buffer)
-			first = false
-		}
-		if (first) await this.adapter.writeBinary(temp, new ArrayBuffer(0))
-		if (!where) {
-			await this.replace(temp, path)
-			return path
-		}
-		// The old file is gone and the new one couldn't take its place (another program holds the name, or the new file):
-		// what came down is then all there is of it here, so it's kept until the next download brings it again.
-		let alone = false
+		const temp = path + PART
 		try {
+			const small = await this.writePieces(temp, pieces)
 			for (let i = 0; i < LANDING_TRIES; i++) {
 				const to = await where()
-				if (!to) return null
-				try {
-					if (await this.land(temp, to)) return to.path
-				} catch (e) {
-					alone = !!to.over && !(await this.adapter.exists(to.path))
-					throw e
+				if (!to) {
+					if (await this.adapter.exists(temp)) await this.adapter.remove(temp)
+					return null
 				}
+				if (await this.land(temp, to, small)) return to.path
 			}
 			throw new Error(`${path} kept changing`)
-		} finally {
-			// Dropped, or refused: a file that landed was renamed away.
-			if (!alone && (await this.adapter.exists(temp))) await this.adapter.remove(temp)
+		} catch (e) {
+			await this.clearPart(temp, path)
+			throw e
+		}
+	}
+
+	/** Writes a new file in pieces. Returns its whole content when that is small (`SMALL_FILE`), else null. */
+	private async writePieces(path: string, pieces: AsyncIterable<Uint8Array>): Promise<ArrayBuffer | null> {
+		let size = 0
+		let small: ArrayBuffer[] | null = []
+		for await (const piece of pieces) {
+			const buffer = piece.buffer.slice(piece.byteOffset, piece.byteOffset + piece.byteLength) as ArrayBuffer
+			if (size === 0) await this.adapter.writeBinary(path, buffer)
+			else await this.adapter.appendBinary(path, buffer)
+			size += buffer.byteLength
+			if (size > SMALL_FILE) small = null
+			else small?.push(buffer)
+		}
+		if (size === 0) await this.adapter.writeBinary(path, new ArrayBuffer(0))
+		return small && new Blob(small).arrayBuffer()
+	}
+
+	/** Removes a new version that didn't go in, unless nothing is in its place. */
+	private async clearPart(temp: string, path: string): Promise<void> {
+		try {
+			if ((await this.adapter.exists(path)) && (await this.adapter.exists(temp))) await this.adapter.remove(temp)
+		} catch {
+			// RECOVER: what went wrong with the write is what gets told. The engine clears this one at its next listing.
 		}
 	}
 
@@ -193,28 +234,93 @@ export class ObsidianVaultFs implements VaultFs {
 	}
 
 	/**
-	 * @description Puts an arrived file in place, unless the file there is no longer the one it was to replace.
-	 * → GOTCHA: Obsidian's adapter renames onto no existing file, so the old one is removed first. A file made at `path`
-	 *   in between makes the rename refuse, and is kept. What is left is the moment between the look and the removal:
-	 *   two steps of Obsidian's file queue, in which a save is still lost.
+	 * @description Puts the whole file at `temp` in its place, unless the file there is no longer the one it was to replace
+	 *   (`over`; null: unless there is one).
+	 * → KEY: `adapter.rename` refuses a path that is taken, so this once removed the old file and then renamed the new
+	 *   one: two steps with several trips to the disk between them, where a phone may pause and close the app. The file
+	 *   systems below the adapter replace in one step, so that is asked of them directly, in one turn of the adapter's
+	 *   queue with the last look at the old file: nothing of Obsidian's touches either file from that look on.
 	 * @returns false when it wasn't put there, and `where` must be asked again
 	 */
-	private async land(temp: string, { path, over }: Landing): Promise<boolean> {
+	private async land(temp: string, { path, over }: Landing, small: ArrayBuffer | null): Promise<boolean> {
 		this.refuseHidden(path)
-		if (!sameStat(await this.stat(path), over)) return false
-		if (over) await this.adapter.remove(path)
+		if (!over) return this.moveIn(temp, path)
+		const below = this.belowAdapter()
+		if (!below) return replaceFile(this.declared(), temp, path, small, over)
+		// The file `over` is, as the disk below tells it. In this order: one saved between these two looks is seen by the
+		// second, and one saved after them by the look in `replaceFile`.
+		const there = await below.disk.stat(path)
+		if (!there || !sameStat(await this.stat(path), over)) return false
+		return below.queue(async () => {
+			try {
+				return await replaceFile(below.disk, temp, path, small, there)
+			} finally {
+				await this.tellVault(below.look, [path, temp])
+			}
+		})
+	}
+
+	/**
+	 * Moves a new file to `path`, which had none; false when one is there by now, which stays: the adapter's own `rename`
+	 * looks for one in the same step. The vault hears of the move from the adapter itself.
+	 */
+	private async moveIn(temp: string, path: string): Promise<boolean> {
 		try {
 			await this.adapter.rename(temp, path)
+			return true
 		} catch (e) {
 			if (await this.adapter.exists(path)) return false
 			throw e
 		}
-		return true
 	}
 
-	private async replace(temp: string, path: string): Promise<void> {
-		if (await this.adapter.exists(path)) await this.adapter.remove(path)
-		await this.adapter.rename(temp, path)
+	/** Has the vault look at paths changed below it, as at a change made outside Obsidian: what shows a file stays open. */
+	private async tellVault(look: (path: string) => Promise<void>, paths: string[]): Promise<void> {
+		for (const path of paths) {
+			try {
+				await look(path)
+			} catch (e) {
+				// REPORT: the file on the disk is what it is, and the write is judged by that. Obsidian's own watcher sees it too.
+				console.error(`Oxidian: Obsidian couldn't look at ${path} after it was replaced`, e)
+			}
+		}
+	}
+
+	/**
+	 * The file system below the adapter, or null when this Obsidian doesn't have what it takes.
+	 * → GOTCHA: its functions, never the adapter's own, inside `queue`: those wait for a turn of theirs, and never get it.
+	 */
+	private belowAdapter(): { disk: ReplacingDisk; queue: NonNullable<AdapterInside['queue']>; look: (path: string) => Promise<void> } | null {
+		const inside = this.adapter as unknown as AdapterInside
+		if (typeof inside.queue !== 'function' || typeof inside.reconcileInternalFile !== 'function' || typeof inside.getFullPath !== 'function') return null
+		const full = (path: string) => inside.getFullPath!(path)
+		const disk = this.desktop ? computersDisk(full) : phonesDisk(inside.fs, full)
+		if (!disk) return null
+		return { disk, queue: inside.queue.bind(inside), look: (path) => inside.reconcileInternalFile!(path) }
+	}
+
+	/**
+	 * The adapter itself as a disk: only what Obsidian's API declares, which replaces nothing in one step. Each of its
+	 * functions waits for a turn of its own, so a save through Obsidian too can land between any two of them.
+	 * → NOTE: the old file is copied aside and removed, not renamed: Obsidian would report a rename as the person's, and
+	 *   what shows the file would follow it there.
+	 */
+	private declared(): ReplacingDisk {
+		const { adapter } = this
+		return {
+			exists: (path) => adapter.exists(path),
+			stat: (path) => this.stat(path),
+			rename: (from, to) => adapter.rename(from, to),
+			remove: (path) => adapter.remove(path),
+			aside: async (path, to, over) => {
+				await adapter.copy(path, to)
+				// Looked at again: a large file takes a while to copy.
+				if (!sameStat(await this.stat(path), over)) return false
+				await adapter.remove(path)
+				return true
+			},
+			small: { read: (path) => adapter.readBinary(path), write: (path, bytes) => adapter.writeBinary(path, bytes) }
+		}
 	}
 
 	/** By another name of the settings folder (Windows' `OBSIDI~1`) someone else's file would land among this one's plugins. */
@@ -228,5 +334,45 @@ export class ObsidianVaultFs implements VaultFs {
 		if (slash <= 0) return
 		const dir = path.slice(0, slash)
 		if (!(await this.adapter.exists(dir))) await this.adapter.mkdir(dir)
+	}
+}
+
+/** A computer's disk, by Node: `rename` replaces a file at once. `full`: a vault path as Node knows it. */
+function computersDisk(full: (path: string) => string): ReplacingDisk {
+	const node = (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs').promises
+	const rename = (from: string, to: string) => node.rename(full(from), full(to))
+	return {
+		exists: (path) =>
+			node.access(full(path)).then(
+				() => true,
+				() => false
+			),
+		stat: (path) =>
+			node.stat(full(path)).then(
+				({ size, mtimeMs }) => ({ size, mtime: mtimeMs }),
+				(e: NodeJS.ErrnoException) => {
+					if (e.code === 'ENOENT') return null
+					throw e
+				}
+			),
+		rename,
+		aside: (path, to) => rename(path, to).then(() => true),
+		remove: (path) => node.unlink(full(path))
+	}
+}
+
+/** A phone's disk, by the file system in Obsidian's phone app, or null when that hasn't all that replacing uses. */
+function phonesDisk(fs: Partial<PhoneFs> | undefined, full: (path: string) => string): ReplacingDisk | null {
+	const uses: (keyof PhoneFs)[] = ['exists', 'stat', 'rename', 'delete', 'readBinary', 'writeBinary']
+	if (!fs || uses.some((name) => typeof fs[name] !== 'function')) return null
+	const phone = fs as PhoneFs
+	const rename = (from: string, to: string) => phone.rename(full(from), full(to))
+	return {
+		exists: (path) => phone.exists(full(path)),
+		stat: async (path) => ((await phone.exists(full(path))) ? phone.stat(full(path)) : null),
+		rename,
+		aside: (path, to) => rename(path, to).then(() => true),
+		remove: (path) => phone.delete(full(path)),
+		small: { read: (path) => phone.readBinary(full(path)), write: (path, bytes) => phone.writeBinary(full(path), bytes) }
 	}
 }

@@ -46,12 +46,13 @@ import com.uidini.oxidian.companion.reminders.ReminderPlanner
 import com.uidini.oxidian.companion.update.FlavorUpdates
 import com.uidini.oxidian.companion.vault.EXTERNAL_STORAGE_AUTHORITY
 import com.uidini.oxidian.companion.vault.Obsidian
+import com.uidini.oxidian.companion.vault.guard.Asked
+import com.uidini.oxidian.companion.vault.guard.OxidianGuard
 import com.uidini.oxidian.companion.vault.install.DeviceMode
 import com.uidini.oxidian.companion.vault.install.InstallFlow
 import com.uidini.oxidian.companion.vault.install.QUIET_DAYS_MAX
 import com.uidini.oxidian.companion.vault.install.InstallJobs
 import com.uidini.oxidian.companion.vault.install.ObsidianWatch
-import com.uidini.oxidian.companion.vault.primaryDocumentId
 import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +98,8 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         val now = System.currentTimeMillis()
         val fetch = now - lastResumeFetch >= 60_000
         if (fetch) lastResumeFetch = now
+        // Apart from the fetch, which may wait on the network.
+        scope.launch { OxidianGuard.check(activity) }
         scope.launch {
             try {
                 Core.statusChanged()
@@ -261,16 +264,22 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
      * `{state: 'cancelled', vault}` when no folder was picked.
      */
     @Command
-    fun linkVault(invoke: Invoke) {
-        // Writable too: the app keeps the mobile-data files in the vault's `.oxidian/` (PhoneVault.keep).
+    fun linkVault(invoke: Invoke) = pickVaultFolder(invoke, OxidianGuard.vaultFolderUri(), "linkFolderPicked")
+
+    /**
+     * @description Opens the folder picker on the vault's folder, for `callback`.
+     * @param start - where it opens
+     */
+    private fun pickVaultFolder(invoke: Invoke, start: Uri, callback: String) {
+        // Writable too: the app keeps the mobile-data files in the vault's `.oxidian/` (PhoneVault.keep), and puts
+        // Oxidian's own files back when they are gone (vault/guard/).
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
         )
-        val start = Core.vaultSetup().installed?.path?.let(::primaryDocumentId) ?: "primary:Documents"
-        pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, start))
+        pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, start)
         activity.runOnUiThread {
             try {
-                startActivityForResult(invoke, pick, "linkFolderPicked")
+                startActivityForResult(invoke, pick, callback)
             } catch (e: ActivityNotFoundException) {
                 invoke.reject("This phone has no folder picker.", "no-app")
             }
@@ -286,6 +295,42 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
             return@run
         }
         invoke.ok(JSONObject().put("state", "linked").put("vault", Core.linkVault(tree)))
+        // The app may write there now, so it looks after Oxidian there from here on.
+        OxidianGuard.check(activity)
+    }
+
+    // ── Oxidian in the vault (vault/guard/OxidianGuard.kt) ──
+
+    /**
+     * @description "Repair" on the start screen's card: puts Oxidian back in the vault and switches it on there; asks
+     * for the vault's folder first when the app may not write to it. Resolves `{state, status}`: `repaired`, `fine`,
+     * `switch-on`, or `cancelled` when no folder was picked.
+     */
+    @Command
+    fun repairOxidian(invoke: Invoke) = run(invoke) {
+        val pick = OxidianGuard.folderToPick(activity)
+        if (pick != null) pickVaultFolder(invoke, pick, "repairFolderPicked") else repaired(invoke, OxidianGuard.repair(activity))
+    }
+
+    /** @description The folder picker closed: repairs in the picked folder, or resolves as cancelled. */
+    @ActivityCallback
+    private fun repairFolderPicked(invoke: Invoke, result: ActivityResult) = run(invoke) {
+        val tree = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || tree == null) {
+            invoke.ok(JSONObject().put("state", "cancelled").put("status", Core.status()))
+            return@run
+        }
+        repaired(invoke, OxidianGuard.repairPicked(activity, tree))
+    }
+
+    /** @description Answers `repairOxidian`. */
+    private fun repaired(invoke: Invoke, asked: Asked) = invoke.ok(JSONObject().put("state", asked.word).put("status", Core.status()))
+
+    /** @description Closes a card about Oxidian in the vault, or the offer in Settings (`what`); resolves with the new status. */
+    @Command
+    fun dismissOxidian(invoke: Invoke) = run(invoke) {
+        OxidianGuard.dismiss(activity, invoke.text("what"))
+        invoke.ok(Core.status())
     }
 
     /** @description Stops reading note texts from the vault folder; resolves with the new status. */
