@@ -25,7 +25,7 @@ It can also happen with both left open:
 - if you've pasted or filled more than 200 cells at once;
 - if you've typed more than 200 values one by one: then the ones you typed first end up in the wrong place;
 - if somebody else has sorted more than 1,000 rows;
-- if somebody else has changed rows about ten times while you weren't connected. If the spreadsheet is open on a third device as well, about four times is enough. Each person's changes are counted separately, and inserting twenty rows in one go counts as one.
+- if somebody else has changed rows about ten times while you weren't connected. Each person's changes are counted separately, and inserting twenty rows in one go counts as one.
 
 After that many changes of rows, text you typed over another value can also be missing. A notice then quotes it, such as "B9 was changed elsewhere at the same moment, so your text wasn't saved: 250". The cell it names may not be the one you typed in. On any sheet but the first in the spreadsheet, you may not be told.
 
