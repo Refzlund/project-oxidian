@@ -36,7 +36,7 @@ describe('a page’s runs as shown', () => {
 
 	test('a piece has the characters of its source at their new place, sized and turned with it, after the page’s own', () => {
 		const own = [placed(run('Hello world', 100, 600)), placed(run('End', 100, 500))]
-		const source = { rect: [157, 590, 215, 615] as UserRect, blanks: [] }
+		const source = { page: 1, rect: [157, 590, 215, 615] as UserRect, blanks: [] }
 		const half = { a: 0.5, b: 0, c: 0, d: 0.5, e: 0, f: 0 }
 		const shown = shownRuns(own, [source.rect], [{ matrix: half, source, runs: own }])
 		expect(words(shown)).toEqual(['Hello      ', 'End', 'world'])
@@ -52,7 +52,7 @@ describe('a page’s runs as shown', () => {
 
 	test('what is cleared in a piece has no words in it either', () => {
 		const own = [placed(run('Hello world', 100, 600))]
-		const source = { rect: [90, 590, 300, 615] as UserRect, blanks: [{ rect: [130, 590, 170, 615] as UserRect, color: '#fff' }] }
+		const source = { page: 1, rect: [90, 590, 300, 615] as UserRect, blanks: [{ rect: [130, 590, 170, 615] as UserRect, color: '#fff' }] }
 		// (The run is cut where the cleared area is.)
 		expect(words(shownRuns([], [], [{ matrix: still, source, runs: own }]))).toEqual(['Hel', 'orld'])
 	})
@@ -60,7 +60,7 @@ describe('a page’s runs as shown', () => {
 	test('right-to-left: its characters are in reading order, its edges in drawing order', () => {
 		// Drawn from the right: the first character in the string is the rightmost.
 		const own = [placed(run('אבגד', 100, 600, { dir: 'rtl' }))]
-		const source = { rect: [120, 590, 145, 615] as UserRect, blanks: [] }
+		const source = { page: 1, rect: [120, 590, 145, 615] as UserRect, blanks: [] }
 		const shown = shownRuns(own, [source.rect], [{ matrix: still, source, runs: own }])
 		expect(words(shown)).toEqual(['  גד', 'אב'])
 		expect(shown[1].run.transform[4]).toBe(120)
@@ -69,7 +69,7 @@ describe('a page’s runs as shown', () => {
 
 	test('letters of two UTF-16 units, and letters with accents apart, stay whole', () => {
 		const own = [placed(run('a😀e\u0301', 100, 600), [0, 10, 20, 30, 40, 50])]
-		const source = { rect: [112, 590, 135, 615] as UserRect, blanks: [] }
+		const source = { page: 1, rect: [112, 590, 135, 615] as UserRect, blanks: [] }
 		// (The emoji's middle is at 120, the accented letter's at 140.)
 		expect(words(shownRuns(own, [source.rect], [{ matrix: still, source, runs: own }]))).toEqual(['a  e\u0301', '😀'])
 	})

@@ -120,7 +120,7 @@ describe('redactionsFromSelection', () => {
 	test("a selected part's whole-type lines are what it hides, not its marks' (an accent over a capital reaches past a mark)", () => {
 		const selection: PdfTextSelection = {
 			text: 'Åse',
-			parts: [{ page: 1, quads: [[100, 697.93, 130, 707.18]], cover: [[100, 697.5, 130, 710]], quote: { exact: 'Åse', prefix: '', suffix: '' } }]
+			parts: [{ page: 1, quads: [[100, 697.93, 130, 707.18]], cover: [{ page: 1, rects: [[100, 697.5, 130, 710]], text: 'Åse' }], quote: { exact: 'Åse', prefix: '', suffix: '' } }]
 		}
 		const [mark] = redactionsFromSelection(selection, 0, () => 'r') as RedactionAnnotation[]
 		// The cover, 12.5 tall, padded: 2.5 to each side, 0.25 above and below.

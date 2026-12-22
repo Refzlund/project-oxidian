@@ -1,15 +1,18 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { History, type HostStep } from '../../drawings/edit'
 import type { HostTool } from '../../drawings/session.svelte'
 import { emptyCompanion } from '../core/companion'
 import { displayMatrix } from '../core/coords'
-import type { Companion, CoverAnnotation, PageGeometry, RedactionAnnotation, UserRect } from '../core/types'
+import { blanksIn, markedThroughPiece, pieceMatrix, placedPieces, redactedInSource, type PieceAnnotation } from '../core/pieces'
+import type { Annotation, Companion, CoverAnnotation, PageGeometry, RedactionAnnotation, UserRect } from '../core/types'
 import { clearAreaExtension } from './clear-area'
 import type { PdfViewContext } from './extensions'
 import type { PagePointerHandler } from './page-pointer'
 import { pageText, PageTexts } from '../render/page-text'
+import type { TextItem } from '../render/pdfjs-types'
+import { shownRuns } from '../render/piece-text'
 import { redactExtension } from './redact'
-import type { PdfTextSelection } from './text-selection'
+import { selectionPart, type PdfTextSelection } from './text-selection'
 
 /*
 	*Clear area* and *Redact* as a view runs them: their tools dragged over a page of a fake view, the pop-up's
@@ -22,8 +25,8 @@ const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 
  * A view of one letter page at the world's origin, its companion note at `pageMap` 2, the editor at 100%, and
  * the settings' look for new redaction marks (black, unlabelled unless given).
  */
-function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: string; redactColour?: string; redactLabel?: string } = {}) {
-	let companion: Companion = { ...emptyCompanion(), header: { ...emptyCompanion().header, pageMap: 2 } }
+function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: string; redactColour?: string; redactLabel?: string; pieces?: PieceAnnotation[]; blank?: boolean; own?: TextItem[] } = {}) {
+	let companion: Companion = { ...emptyCompanion(), header: { ...emptyCompanion().header, pageMap: 2 }, annotations: [...(options.pieces ?? [])] }
 	const sampled: { page: number; rect: UserRect }[] = []
 	const revealed: (string | null)[] = []
 	const handlers: PagePointerHandler[] = []
@@ -32,6 +35,10 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 		arrangement: { slots: [{ page: { x: 0, y: 0, w: 612, h: 792 }, extent: { x: 0, y: 0, w: 612, h: 792 } }], matrices: [displayMatrix(letter)] },
 		layer: {
 			setMarquee() {},
+			get pieces() {
+				return placedPieces(companion.annotations)
+			},
+			isBlank: async () => options.blank ?? true,
 			paperAround: async (page: number, rect: UserRect) => {
 				sampled.push({ page, rect })
 				return options.paper ?? '#f4ecd8'
@@ -40,6 +47,8 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 		},
 		// One run of 10 pt type at (100, 700), 6 pt a letter (as `text-selection.test.ts` lays runs out).
 		texts: new PageTexts(1, async () => pageText({ items: [{ str: 'Jane Doe', dir: 'ltr', transform: [10, 0, 0, 10, 100, 700], width: 48, height: 10, fontName: 'f', hasEOL: false }], styles: {} })),
+		// (The page's own text: the parts of it moved in these tests lie where they show other words, or none.)
+		source: { texts: () => new PageTexts(1, async () => pageText({ items: options.own ?? [], styles: {} })) },
 		store: {
 			get companion() {
 				return companion
@@ -121,17 +130,19 @@ describe('Clear area', () => {
 })
 
 describe('Redact', () => {
-	test('a dragged rectangle is marked for redaction (no words: the copy checks the area itself)', () => {
+	test('a dragged rectangle is marked for redaction (no words: the copy checks the area itself)', async () => {
 		const { ctx, companion } = viewWith()
 		const [tool] = redactExtension.hostTools!(ctx)
 		drag(tool, [72, 92], [300, 152])
+		await settle()
 		expect(companion().annotations as RedactionAnnotation[]).toEqual([{ id: expect.any(String), type: 'redaction', page: 1, map: 2, rects: [[72, 640, 300, 700]], color: '#000000' }])
 	})
 
-	test('new marks, dragged or from the pop-up, get the box colour and label of the settings', () => {
+	test('new marks, dragged or from the pop-up, get the box colour and label of the settings', async () => {
 		const { ctx, companion } = viewWith({ redactColour: '#b22222', redactLabel: 'Private' })
 		drag(redactExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
-		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [[100, 697, 200, 712]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		await settle()
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [{ page: 1, rects: [[100, 697, 200, 712]], text: 'Jane' }], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
 		void redactExtension.selectionItems![0].run(selection, ctx)
 		expect(companion().annotations).toMatchObject([
 			{ type: 'redaction', color: '#b22222', label: 'Private' },
@@ -142,7 +153,7 @@ describe('Redact', () => {
 	test('the pop-up’s Redact marks the selected text with its words, on each page; offered only over placed lines', () => {
 		const { ctx, companion } = viewWith()
 		const [item] = redactExtension.selectionItems!
-		const selection: PdfTextSelection = { text: 'Account 1234', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [[100, 697, 200, 712]], quote: { exact: 'Account 1234', prefix: '', suffix: '' } }] }
+		const selection: PdfTextSelection = { text: 'Account 1234', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [{ page: 1, rects: [[100, 697, 200, 712]], text: 'Account 1234' }], quote: { exact: 'Account 1234', prefix: '', suffix: '' } }] }
 		expect(item.when!(selection, ctx)).toBe(true)
 		void item.run(selection, ctx)
 		expect(companion().annotations).toMatchObject([{ type: 'redaction', page: 1, map: 2, text: 'Account 1234' }])
@@ -164,10 +175,117 @@ describe('Redact', () => {
 		expect((companion().annotations[0] as RedactionAnnotation).rects).toEqual([[97.5, 697.25, 126.5, 710.25]])
 	})
 
-	test('a note waiting for its PDF takes no mark', () => {
+	test('a note waiting for its PDF takes no mark', async () => {
 		const { ctx, companion } = viewWith({ waiting: true })
 		drag(redactExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
+		await settle()
 		expect(companion().annotations).toEqual([])
+	})
+})
+
+/*
+	A part of a page moved elsewhere shows words that are somewhere else in the PDF: what's marked or cleared on it is
+	marked or cleared there, so it follows the part, and outlives it.
+*/
+describe('over a part of a page moved elsewhere', () => {
+	/** 200 × 30 points of page 1, moved down to y 300. */
+	const from: UserRect = [100, 690, 300, 720]
+	const part = (extra: Partial<PieceAnnotation> = {}): PieceAnnotation => ({ id: 'p1', type: 'piece', page: 1, map: 2, x: 100, y: 300, w: 200, h: 30, from: { page: 1, map: 2, rect: from }, paper: '#ffffff', ...extra })
+	const marks = (annotations: readonly Annotation[]) => annotations.filter((a) => a.type === 'redaction') as RedactionAnnotation[]
+	/** Drags a tool from one place on page 1 to another, both in its user space. */
+	const over = async (view: ReturnType<typeof viewWith>, tool: HostTool, [left, bottom, right, top]: UserRect) => {
+		drag(tool, [left, 792 - top], [right, 792 - bottom])
+		await settle()
+		return view.companion().annotations
+	}
+	const redact = (view: ReturnType<typeof viewWith>) => redactExtension.hostTools!(view.ctx)[0]
+
+	test('an area marked on it is marked where the PDF has it, and shows on it wherever it’s moved next', async () => {
+		const view = viewWith({ pieces: [part()] })
+		const made = marks(await over(view, redact(view), [120, 305, 200, 325]))
+		expect(made.map(({ page, rects }) => ({ page, rects }))).toEqual([{ page: 1, rects: [[120, 695, 200, 715]] }])
+		// Moved on, turned and half the size: still marked, over the same words.
+		const next = part({ x: 400, y: 100, w: 100, h: 15, angle: 90 })
+		expect(redactedInSource(next, view.companion().annotations).map(({ rect }) => rect)).toEqual([[120, 695, 200, 715]])
+		// Nothing is left on the empty paper it was marked on.
+		expect(markedThroughPiece(part(), view.companion().annotations)).toEqual([])
+	})
+
+	test('something of the page’s own under it, or an area reaching past it, is marked on the page too, in one step', async () => {
+		const printed = viewWith({ pieces: [part()], blank: false })
+		expect(marks(await over(printed, redact(printed), [120, 305, 200, 325])).map(({ rects }) => rects[0])).toEqual([
+			[120, 305, 200, 325],
+			[120, 695, 200, 715]
+		])
+		const wide = viewWith({ pieces: [part()] })
+		const made = marks(await over(wide, redact(wide), [280, 305, 340, 325]))
+		expect(made.map(({ rects }) => rects[0])).toEqual([
+			[280, 305, 340, 325],
+			[280, 695, 300, 715]
+		])
+		expect(new Set(made.map(({ id }) => id)).size).toBe(2)
+		wide.history.undo('ink')
+		expect(marks(wide.companion().annotations)).toEqual([])
+	})
+
+	test('one reaching past its page’s edge: what’s over the edge is marked too, also by a drag beginning beside the page', async () => {
+		// (100 points of it are past the page's right edge, at 612.)
+		const hanging = part({ x: 512 })
+		for (const area of [[560, 305, 700, 325], [640, 305, 700, 325]] as UserRect[]) {
+			const view = viewWith({ pieces: [hanging] })
+			const made = marks(await over(view, redact(view), area))
+			expect(made.at(-1)!.rects).toEqual([[area[0] - 412, 695, 288, 715]])
+		}
+	})
+
+	test('a page whose drawing can’t be read counts as having something under it', async () => {
+		const view = viewWith({ pieces: [part()] })
+		view.ctx.pdf!.layer.isBlank = async () => {
+			throw new Error('The page can’t be drawn')
+		}
+		const errors = spyOn(console, 'error').mockImplementation(() => {})
+		expect(marks(await over(view, redact(view), [120, 305, 200, 325]))).toHaveLength(2)
+		expect(errors).toHaveBeenCalledTimes(1)
+		errors.mockRestore()
+	})
+
+	test('letters the part was cut through are marked whole where they are: their tops could be read beside the mark', async () => {
+		const line: TextItem = { str: 'Account 1234', dir: 'ltr', transform: [10, 0, 0, 10, 100, 712], width: 72, height: 10, fontName: 'f', hasEOL: false }
+		const view = viewWith({ pieces: [part()], own: [line] })
+		// (6 points a letter: "1234" from 148 to 172; the part ends at 720, 8 above the line.)
+		const [mark] = marks(await over(view, redact(view), [146, 305, 180, 330]))
+		expect(mark.rects).toEqual([
+			[146, 695, 180, 720],
+			[148, 709.5, 172, 722]
+		])
+		// Words whole in the part add nothing.
+		const whole = viewWith({ pieces: [part()], own: [{ ...line, transform: [10, 0, 0, 10, 100, 700] }] })
+		expect(marks(await over(whole, redact(whole), [146, 305, 180, 325]))[0].rects).toHaveLength(1)
+	})
+
+	test('cleared on it, the page it’s from is cleared, in the paper there', async () => {
+		const view = viewWith({ pieces: [part()], paper: '#eeeeee' })
+		const made = (await over(view, clearAreaExtension.hostTools!(view.ctx)[0], [120, 305, 200, 325])).filter((a) => a.type === 'cover') as CoverAnnotation[]
+		expect(made).toMatchObject([{ page: 1, rect: [120, 695, 200, 715], paper: '#eeeeee' }])
+		expect(view.sampled).toEqual([{ page: 1, rect: [120, 695, 200, 715] }])
+		expect(blanksIn(part({ x: 0, y: 0 }), view.companion().annotations)).toEqual([{ rect: [120, 695, 200, 715], color: '#eeeeee' }])
+	})
+
+	test('words selected on it are marked where the PDF has them, their letters whole however it was cut', () => {
+		const view = viewWith({ pieces: [part()] })
+		// The part was cut through the letters: only the lower half of the line is in it.
+		const line: TextItem = { str: 'Account 1234', dir: 'ltr', transform: [10, 0, 0, 10, 100, 700], width: 72, height: 10, fontName: 'f', hasEOL: false }
+		const own = { run: line, edges: null }
+		const matrix = pieceMatrix(part())
+		const shown = shownRuns([own], [[100, 690, 300, 704]], [{ matrix, source: { page: 1, rect: [100, 690, 300, 704], blanks: [] }, runs: [own] }])
+		const text = pageText({ items: shown.map(({ run }) => run), styles: {} })
+		const selected = selectionPart(1, text, { run: 1, offset: 8 }, { run: 1, offset: 12 })!
+		expect(selected.quads[0][1]).toBeLessThan(330)
+		// (Its number in the text layer means nothing to another reader: the link to it says where it is.)
+		expect(selected.selection).toBeUndefined()
+		void redactExtension.selectionItems![0].run({ text: '1234', parts: [selected] }, view.ctx)
+		// 10 pt type on the line at 700: from 2.5 below it to 10 above, padded.
+		expect(marks(view.companion().annotations)).toMatchObject([{ page: 1, text: '1234', rects: [[145.5, 697.25, 174.5, 710.25]] }])
 	})
 })
 
@@ -177,7 +295,8 @@ describe('Ctrl+Z after Clear area and Redact', () => {
 		drag(clearAreaExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
 		await settle()
 		drag(redactExtension.hostTools!(ctx)[0], [72, 200], [300, 260])
-		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [[100, 697, 200, 712]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		await settle()
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [{ page: 1, rects: [[100, 697, 200, 712]], text: 'Jane' }], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
 		void redactExtension.selectionItems![0].run(selection, ctx)
 		const types = () => companion().annotations.map((a) => ('text' in a ? `${a.type} ${a.text}` : a.type))
 		expect(types()).toEqual(['cover', 'redaction', 'redaction Jane'])

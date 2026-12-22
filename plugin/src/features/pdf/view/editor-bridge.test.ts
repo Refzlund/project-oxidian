@@ -276,3 +276,24 @@ test('the editor’s lock and link on an element reach the note in its page’s 
 	bridge.show(opened)
 	expect(editor.elements[0]).toMatchObject({ locked: true, linkTo: 'h1' })
 })
+
+test('a part of a page pasted (or brought back by undo) after the pages were organised is from where that page is now; from a page since deleted, it goes', () => {
+	const editor = fakeEditor()
+	const bridge = bridgeFor(editor)
+	const opened = openedWith(2, [stroke('s', 1, 100, 100)])
+	// Pages 1 and 2 changed places, and page 3 went.
+	opened.store.change((c) => ({ ...c, header: { ...c.header, pageMap: 1, remaps: [{ id: 'r', from: 0, to: 1, pages: [2, 1, null], sha256: 'x' }] }, annotations: c.annotations.map((a) => ({ ...a, map: 1 })) }))
+	bridge.arrange(opened)
+	bridge.show(opened)
+	const copied = (id: string, page: number) => ({ id, type: 'piece', x: 100, y: 200, w: 50, h: 20, page: 1, map: 1, from: { page, map: 0, rect: [0, 0, 50, 20] }, paper: '#ffffff' }) as unknown as DrawingElement
+	const given = editor.given
+	editor.elements = [...editor.elements, copied('kept', 1), copied('gone', 3)]
+	bridge.changed(opened, { version: 1, elements: editor.elements } as never)
+	expect(opened.store.companion.annotations.map((a) => [a.id, (a as { from?: unknown }).from])).toEqual([
+		['s', undefined],
+		['kept', { page: 2, map: 1, rect: [0, 0, 50, 20] }]
+	])
+	// (The editor is told: what it can't have is taken back.)
+	expect(editor.given).toBe(given + 1)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s', 'kept'])
+})

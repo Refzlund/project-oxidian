@@ -9,7 +9,7 @@ import type { Annotation, Companion, UserRect } from '../core/types'
 import { corpusFile } from '../testing/corpus'
 import { buildCopy, type CopyDeps, type CopyInclude, type CopyOptions } from './copy'
 import { allShownText, allStrings, imagesIn } from './file-contents-in-tests'
-import { pageText, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
+import { pageText, pixelsWithAnnotations, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
 import { decodeStream, latin1 } from './streams'
 
 /*
@@ -216,6 +216,123 @@ describe('a part’s pixels', () => {
 		expect(await colourOf(flat!, [100, 600, 120, 620])).toEqual([255, 0, 0])
 	})
 })
+
+describe('the PDF’s own annotations on a part', () => {
+	const from: UserRect = [100, 600, 300, 660]
+	/** Adds an annotation to a page, with an appearance that fills its box in one colour unless told otherwise. */
+	const annotate = (page: PDFPage, Subtype: string, Rect: UserRect, extra: Record<string, unknown> = {}, colour = '1 0 0') => {
+		const [w, h] = [Rect[2] - Rect[0], Rect[3] - Rect[1]]
+		const look = page.doc.context.register(page.doc.context.flateStream(`${colour} rg 0 0 ${w} ${h} re f`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, h] }))
+		const ref = page.doc.context.register(page.doc.context.obj({ Type: 'Annot', Subtype, Rect, F: 4, AP: { N: look }, ...extra } as never))
+		page.node.addAnnot(ref)
+		return ref
+	}
+	/** Each page's annotations: their kind, name, and box. */
+	const annotationsOf = async (bytes: Uint8Array) => {
+		const doc = await PDFDocument.load(bytes)
+		return doc.getPages().map((page) =>
+			(page.node.Annots()?.asArray() ?? []).map((entry) => {
+				const dict = doc.context.lookup(entry, PDFDict)
+				const numbers = (key: string) => dict.lookup(PDFName.of(key))?.toString().match(/-?[\d.]+/g)?.map((n) => Math.round(Number(n))) ?? null
+				return { kind: dict.lookup(PDFName.of('Subtype'), PDFName).decodeText(), name: (dict.lookup(PDFName.of('NM')) as PDFString | undefined)?.decodeText(), rect: numbers('Rect'), quads: numbers('QuadPoints'), onPage: doc.getPages().findIndex((each) => each.ref === dict.get(PDFName.of('P'))) + 1 }
+			})
+		)
+	}
+	/** The one colour an area of a page is, annotations drawn too; null when it has several. */
+	const colourAt = async (bytes: Uint8Array, [left, bottom, right, top]: UserRect, number = 1) => {
+		const { width, height, data } = await pixelsWithAnnotations(bytes, number)
+		const found = new Set<string>()
+		for (let y = height - top; y < height - bottom; y++) for (let x = left; x < right; x++) found.add([...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)].join())
+		return found.size === 1 ? [...found][0] : null
+	}
+	const twoPages = async (draw: (page: PDFPage) => void) => {
+		const doc = await PDFDocument.create({ updateMetadata: false })
+		draw(doc.addPage([612, 792]))
+		doc.addPage([612, 792])
+		return doc.save()
+	}
+
+	test('go with it to its new page, at its size: text boxes, stamps and links; those beside it, or only touched by it, stay', async () => {
+		const bytes = await twoPages((page) => {
+			// (A text box put a little over the part's edge is still its.)
+			annotate(page, 'FreeText', [90, 610, 150, 630], { NM: PDFString.of('box'), Contents: PDFString.of('typed') })
+			annotate(page, 'Stamp', [200, 610, 240, 650], { NM: PDFString.of('stamp') }, '0 0 1')
+			annotate(page, 'Link', [160, 640, 200, 655], { NM: PDFString.of('link'), QuadPoints: [160, 655, 200, 655, 160, 640, 200, 640] })
+			annotate(page, 'Stamp', [290, 600, 380, 660], { NM: PDFString.of('across') }, '0 1 0')
+			annotate(page, 'Stamp', [400, 600, 440, 640], { NM: PDFString.of('beside') }, '0 1 0')
+		})
+		const moved = piece(from, 50, 100, { page: 2, w: 100, h: 30 })
+		const { bytes: copy, notes } = await buildCopy(bytes, companion(moved), options({ pieces: true }), deps)
+		const [first, second] = await annotationsOf(copy!)
+		expect(first.map(({ name }) => name)).toEqual(['across', 'beside'])
+		expect(second).toEqual([
+			{ kind: 'FreeText', name: 'box', rect: [45, 105, 75, 115], quads: null, onPage: 2 },
+			{ kind: 'Stamp', name: 'stamp', rect: [100, 105, 120, 125], quads: null, onPage: 2 },
+			{ kind: 'Link', name: 'link', rect: [80, 120, 100, 128], quads: [80, 128, 100, 128, 80, 120, 100, 120], onPage: 2 }
+		])
+		// Seen there, and gone from the covered place.
+		expect(await colourAt(copy!, [102, 107, 118, 123], 2)).toBe('0,0,255')
+		expect(await colourAt(copy!, [202, 612, 238, 648])).toBe('255,255,255')
+		expect(notes).toEqual(['Page 1: an annotation of the PDF’s own, mostly beside a moved part of the page, stays where it was'])
+	})
+
+	test('turned with it, drawn as they were; where the original shows too, they’re in both places', async () => {
+		const bytes = await twoPages((page) => {
+			// Red, its left half blue: which way round it is shows.
+			const look = page.doc.context.register(page.doc.context.flateStream('1 0 0 rg 0 0 40 40 re f 0 0 1 rg 0 0 20 40 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 40, 40] }))
+			annotate(page, 'Stamp', [200, 610, 240, 650], { AP: { N: look }, NM: PDFString.of('stamp') })
+		})
+		// A quarter clockwise about (200, 330): the source's left is up.
+		const turned = piece(from, 100, 300, { angle: 90, original: true })
+		const { bytes: copy } = await buildCopy(bytes, companion(turned), options({ pieces: true }), deps)
+		expect((await annotationsOf(copy!))[0].map(({ rect }) => rect)).toEqual([
+			[200, 610, 240, 650],
+			[180, 290, 220, 330]
+		])
+		expect(await colourAt(copy!, [182, 312, 218, 328])).toBe('0,0,255')
+		expect(await colourAt(copy!, [182, 292, 218, 308])).toBe('255,0,0')
+	})
+
+	test('a comment goes with its pop-up and its replies; form fields stay, and that’s said', async () => {
+		const bytes = await twoPages((page) => {
+			const popup = page.doc.context.nextRef()
+			const note = annotate(page, 'Text', [200, 610, 220, 630], { Popup: popup, NM: PDFString.of('note') })
+			page.doc.context.assign(popup, page.doc.context.obj({ Type: 'Annot', Subtype: 'Popup', Rect: [500, 600, 600, 700], Parent: note } as never))
+			page.node.addAnnot(popup)
+			annotate(page, 'Text', [500, 500, 520, 520], { IRT: note, NM: PDFString.of('reply') })
+			annotate(page, 'Widget', [110, 610, 150, 630], { NM: PDFString.of('field') })
+		})
+		const { bytes: copy, notes } = await buildCopy(bytes, companion(piece(from, 100, 100, { page: 2 })), options({ pieces: true }), deps)
+		const [first, second] = await annotationsOf(copy!)
+		expect(first.map(({ name }) => name)).toEqual(['field'])
+		expect(second.map(({ kind, name }) => name ?? kind)).toEqual(['note', 'Popup', 'reply'])
+		expect(notes).toEqual(['Page 1: a form field on a moved part of the page stays where it was'])
+	})
+
+	test('ours on the page aren’t the part’s; without the parts in the copy, nothing moves', async () => {
+		const bytes = await twoPages((page) => void annotate(page, 'Stamp', [200, 610, 240, 650], { NM: PDFString.of('stamp') }))
+		const highlight = { id: 'h1', type: 'highlight', page: 1, map: 0, color: '#ffff00', quads: [[120, 610, 180, 630]], quote: { exact: 'x', prefix: '', suffix: '' } }
+		const moved = piece(from, 100, 100, { page: 2 })
+		const written = async (include: Partial<CopyInclude>) => (await annotationsOf((await buildCopy(bytes, companion(moved, highlight), options(include), deps)).bytes!)).map((page) => page.map(({ kind }) => kind))
+		expect(await written({ pieces: true, highlights: true })).toEqual([['Highlight'], ['Stamp']])
+		expect(await written({ highlights: true })).toEqual([['Stamp', 'Highlight'], []])
+	})
+})
+
+test('ten parts of a page of thousands of lines don’t put the page in the copy ten times over', async () => {
+	const lines = Array.from({ length: 20_000 }, (_, i) => {
+		const [x, y] = [((i * 37) % 6120) / 10, 400 + ((i * 91) % 3920) / 10]
+		return `${x} ${y} m ${x + 3} ${y + 2} l S`
+	})
+	const bytes = await pdf((page, doc) => page.node.addContentStream(doc.context.register(doc.context.flateStream(lines.join('\n')))))
+	const parts = Array.from({ length: 10 }, (_, i) => piece([30 + i * 50, 700, 70 + i * 50, 740], 30 + i * 50, 100, { id: `p${i}` }))
+	const { bytes: copy } = await buildCopy(bytes, companion(...parts), options({ pieces: true }), deps)
+	expect(copy!.length).toBeLessThan(bytes.length * 1.7)
+	// What reaches into a part is in it, as it was.
+	const [[was], [now]] = [await colourOf(bytes, [230, 700, 270, 740]), await colourOf(copy!, [230, 100, 270, 140])]
+	expect(was).toBeLessThan(230)
+	expect(Math.abs(now - was)).toBeLessThan(2)
+}, 60_000)
 
 describe('what a copy can’t hold', () => {
 	test('left out of the copy: its original isn’t covered either', async () => {

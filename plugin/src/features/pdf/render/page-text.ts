@@ -1,5 +1,5 @@
 import { preparePages, type PreparedPages } from '../core/normalize'
-import type { UserRect } from '../core/types'
+import type { PageNumber, UserRect } from '../core/types'
 import { runBox, usualBox, type RunBox } from './glyph-edges'
 import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 
@@ -20,7 +20,8 @@ import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 	  PDF.js gives its glyphs' boxes (Obsidian's), else are read from its drawing only when asked for
 	  (`PageTexts.placed`); until then, and for runs they can't place, a run's width is spread evenly.
 	→ NOTE: `selection=` counts the text layer's spans, one per text run (markers aren't runs); runs with
-	  no characters count too, as PDF.js's text layer gives them a span.
+	  no characters count too, as PDF.js's text layer gives them a span. Only the PDF's own runs have numbers another
+	  reader knows (`isNumbered`).
 */
 
 /** One text run of a page's text: where its characters are in the page's `text`, and how they sit on the page. */
@@ -90,6 +91,40 @@ export const coverRects = (page: PageText, start: number, end: number): UserRect
 		return { ascent: Math.max(ascent, typeBox.ascent), descent: Math.min(descent, typeBox.descent) }
 	})
 
+/** What of a page's text the PDF has in one place, and the rectangles that hide it there (`coverRects`). */
+export interface CoverStretch {
+	page: PageNumber
+	rects: UserRect[]
+	/** The words. */
+	text: string
+}
+
+/**
+ * Where a redaction of a stretch of a page's shown text has to be: on the page, and for the words of a part of a page
+ * moved there, where the PDF has them, their letters whole however the part was cut.
+ * @param number - the page's
+ * @returns in reading order, one for each stretch of words the PDF has together
+ */
+export function coverStretches(number: PageNumber, page: PageText, start: number, end: number): CoverStretch[] {
+	const stretches: (CoverStretch & { moved: boolean; end: number })[] = []
+	for (const run of page.runs) {
+		const [first, last] = [Math.max(start, run.start), Math.min(end, run.end)]
+		if (last <= first) continue
+		const from = run.item.movedFrom
+		// (The PDF's own run, as a page's whole text, its characters counted from its start.)
+		const own: PageRun = from ? { start: 0, end: from.run.str.length, item: from.run, box: run.box, edges: from.edges ?? undefined } : run
+		const shift = from ? from.from - run.start : 0
+		const rects = coverRects({ text: '', runs: [own] }, first + shift, last + shift)
+		const before = stretches.at(-1)
+		if (before && before.page === (from?.page ?? number) && before.moved === !!from) {
+			before.rects.push(...rects)
+			before.text += page.text.slice(before.end, last)
+			before.end = last
+		} else stretches.push({ page: from?.page ?? number, rects, text: page.text.slice(first, last), moved: !!from, end: last })
+	}
+	return stretches.map(({ page, rects, text }) => ({ page, rects, text }))
+}
+
 /** One rectangle per run a stretch of a page's text touches: along it from its characters' edges, across it the box given. */
 function rectsAcross(page: PageText, start: number, end: number, boxOf: (run: PageRun) => RunBox): UserRect[] {
 	const rects: UserRect[] = []
@@ -127,6 +162,13 @@ export function selectionRange(page: PageText, [beginSpan, beginOffset, endSpan,
 	const stop = Math.min(end.start + endOffset, end.end)
 	return stop > start ? { start, end: stop } : null
 }
+
+/**
+ * Whether some of a page's runs have `selection=` numbers that mean anything elsewhere: words recognised on a page
+ * without text are only this device's reading of it, and those of a part of a page moved here are on another place of
+ * the PDF.
+ */
+export const isNumbered = (page: PageText, first: number, last: number): boolean => !page.recognised && !page.runs.slice(first, last + 1).some((run) => run.item.movedFrom)
 
 /**
  * @description `selectionRange` the other way: the `selection=` numbers that name a stretch of `page.text`. It

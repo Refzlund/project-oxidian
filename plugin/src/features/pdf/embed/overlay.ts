@@ -194,6 +194,16 @@ export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptio
 		for (const cover of marks.covers) make(doc, 'rect', { x: cover.box.x, y: cover.box.y, width: cover.box.w, height: cover.box.h, fill: cover.paper }, covers)
 	}
 
+	const drawElements = (elements: readonly DrawingElement[]) => {
+		if (!elements.length) return
+		const group = make(doc, 'g', { class: 'oxidian-pdf-embed-elements' }, svg)
+		for (const el of elements) drawElement(doc, el, group, options)
+	}
+	// (Highlights go over the parts of pages moved here, whose words they may be on: paper that isn't see-through would
+	// hide them.)
+	const over = marks.elements.findLastIndex(isPiece) + 1
+	drawElements(marks.elements.slice(0, over))
+
 	for (const mark of marks.highlights) {
 		const { x, y, w, h } = mark.box
 		const colour = strokeCss(mark.color)
@@ -205,10 +215,7 @@ export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptio
 		else make(doc, 'path', { d: wave(x, y + h, w, Math.max(1, h * 0.12)), fill: 'none', stroke: colour, 'stroke-width': thick }, svg)
 	}
 
-	if (marks.elements.length) {
-		const elements = make(doc, 'g', { class: 'oxidian-pdf-embed-elements' }, svg)
-		for (const el of marks.elements) drawElement(doc, el, elements, options)
-	}
+	drawElements(marks.elements.slice(over))
 
 	// A bookmark is a small flag inside the page's edge at its height (`BookmarkMark`), named on hover.
 	for (const bookmark of marks.bookmarks) {

@@ -3,7 +3,7 @@ import type { HostTool } from '../../drawings/session.svelte'
 import type { DrawingElement, PieceElement } from '../../drawings/model'
 import { emptyCompanion } from '../core/companion'
 import { displayMatrix, elementToUser } from '../core/coords'
-import type { PieceAnnotation } from '../core/pieces'
+import { placedPieces, type PieceAnnotation } from '../core/pieces'
 import type { Companion, PageGeometry, UserRect } from '../core/types'
 import type { PdfViewContext } from './extensions'
 import { pdfPieces, piecesExtension, withoutOpenPieces } from './pieces'
@@ -27,7 +27,9 @@ function viewWith(options: { paper?: string; noPaper?: boolean; rotate?: PageGeo
 		activeTool: 'pdf-move-part',
 		camera: { x: 0, y: 0, zoom: 1 },
 		insert: (elements: DrawingElement[], { select }: { select?: boolean }) => inserted.push({ elements, select }),
-		setTool: (id: string) => (session.activeTool = id)
+		setTool: (id: string) => (session.activeTool = id),
+		selected: [] as string[],
+		select: (ids: string[]) => (session.selected = ids)
 	}
 	const ctx = {
 		session,
@@ -37,6 +39,7 @@ function viewWith(options: { paper?: string; noPaper?: boolean; rotate?: PageGeo
 			arrangement: { slots, matrices: slots.map(() => matrix) },
 			layer: {
 				setMarquee() {},
+				pieces: placedPieces(companion.annotations),
 				paperAround: async () => {
 					if (options.noPaper) throw new Error('The page can’t be drawn')
 					return options.paper ?? '#f4ecd8'
@@ -97,6 +100,16 @@ describe('the tool', () => {
 		const shown = viewWith({ annotations: [moved([72, 660, 200, 720], { original: true })] })
 		await drag(piecesExtension.hostTools!(shown.ctx)[0], [72, 92], [300, 152])
 		expect(shown.inserted[0].elements[0]).not.toHaveProperty('gaps')
+	})
+
+	test('dragged on a part moved already, it takes hold of that one: the page under it isn’t what’s seen there', async () => {
+		const { ctx, session, inserted } = viewWith({ annotations: [moved([72, 100, 372, 200], { x: 72, y: 600 })] })
+		await drag(piecesExtension.hostTools!(ctx)[0], [100, 100], [300, 180])
+		expect(inserted).toEqual([])
+		expect(session).toMatchObject({ selected: ['p1'], activeTool: 'select' })
+		// Reaching past it, the page beside it is taken as anywhere.
+		await drag(piecesExtension.hostTools!(ctx)[0], [100, 100], [400, 180])
+		expect(inserted).toHaveLength(1)
 	})
 
 	test('a click, or a sliver, takes nothing; a page whose paper can’t be read is moved on white, and it’s reported', async () => {

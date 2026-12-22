@@ -1,5 +1,5 @@
 import type { PieceHolders } from '../../drawings/piece-element'
-import type { PieceSource } from '../core/pieces'
+import { seeThrough, type PieceSource } from '../core/pieces'
 import type { UserRect } from '../core/types'
 import { placeExactly } from './exact-box'
 import { releasePixels, type PiecePixels } from './piece-picture'
@@ -15,8 +15,11 @@ import { releasePixels, type PiecePixels } from './piece-picture'
 	→ KEY: everything is placed exactly (`exact-box.ts`), as on the pages: rounded to whole points, a part would sit up
 	  to half a point beside its original. The pixels around the part (it begins within one, `PixelStart`) are clipped away.
 	→ KEY: the page's look is a filter over the canvases, so a mode or theme changing draws nothing again.
+	→ KEY: drawn whole, a part hides the highlights and find marks of the page it's on, which may be on its own words:
+	  there it has a window onto them (`marksWindow`), over its paper and under its pictures.
 	→ NOTE: light paper is white in the canvas. Where the part is drawn whole (beside the pages) its paper is put back
-	  under it, as the sheet's background, which the canvas multiplies with (`styles.css`).
+	  under it, as the sheet's background, which the canvas multiplies with (`styles.css`). Paper of any other colour is
+	  in the canvas as it is: multiplied with itself too, a band would be darker, its white letters gone into it.
 */
 
 /** The look a part is shown in. */
@@ -32,6 +35,8 @@ export class PieceSheet {
 	#paper: HTMLDivElement
 	#over: HTMLDivElement
 	#marks: HTMLDivElement
+	/** Clips the page's marks to the part's box, while it hides them (`marksWindow`). */
+	#window: HTMLDivElement | null = null
 	#box = { w: 0, h: 0 }
 	#pixels: PiecePixels | null = null
 	/** The part of the page the pixels shown are of: another one, being drawn, isn't in place yet. */
@@ -74,7 +79,29 @@ export class PieceSheet {
 	look({ filter, pictures, blended }: PieceLook): void {
 		this.#paper.style.filter = filter
 		this.#over.style.filter = pictures
-		this.#paper.style.backgroundColor = blended ? '' : this.source.paper
+		this.#paper.style.backgroundColor = !blended && seeThrough(this.source.paper) ? this.source.paper : ''
+	}
+
+	/**
+	 * A place over the part's paper laid out as the page it's on, for that page's marks (see the file's notes).
+	 * @param at - where the page's top left is from the part's (in the box's units, before the part is turned), its size,
+	 *   and the part's turn (clockwise degrees); null takes the place away
+	 * @returns the element, the same one until it's taken away
+	 */
+	marksWindow(at: { x: number; y: number; w: number; h: number; angle: number } | null): HTMLElement | null {
+		if (!at) {
+			this.#window?.remove()
+			this.#window = null
+			return null
+		}
+		this.#window ??= this.holders.paper.createDiv({ cls: 'oxidian-pdf-piece-window' })
+		const page = (this.#window.firstElementChild as HTMLElement | null) ?? this.#window.createDiv({ cls: 'oxidian-pdf-piece-page' })
+		// (The part is turned about its middle, and the page isn't: turned back there.)
+		const [across, down] = [this.#box.w / 2, this.#box.h / 2]
+		// (Its size: lines under words are drawn in a picture as large as the page.)
+		Object.assign(page.style, { width: `${at.w}px`, height: `${at.h}px` })
+		page.style.transform = `translate(${across}px, ${down}px) rotate(${-at.angle}deg) translate(${at.x - across}px, ${at.y - down}px)`
+		return page
 	}
 
 	/** It couldn't be drawn: its place is outlined. */
@@ -90,7 +117,7 @@ export class PieceSheet {
 
 	destroy(): void {
 		this.clear()
-		for (const el of [this.#paper, this.#over, this.#marks]) el.remove()
+		for (const el of [this.#paper, this.#over, this.#marks, this.#window]) el?.remove()
 	}
 
 	#place(): void {

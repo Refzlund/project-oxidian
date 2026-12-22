@@ -39,6 +39,22 @@ test('a mark on recognised words stays on its page while the changed PDF has no 
 	expect(read.annotations).toEqual([])
 })
 
+test('a mark on words of a moved part stays on the part, to be checked, and what it is found on doesn’t shift the rest', () => {
+	// Page 2 has a part of page 1 on it, and a highlight on that part's words, whose place on page 1 is covered.
+	const part = { id: 'p', type: 'piece', page: 2, map: 0, x: 72, y: 630, w: 340, h: 30, from: { page: 1, map: 0, rect: [72, 100, 412, 130] }, paper: '#ffffff' } as unknown as Annotation
+	const onPart = highlight('moved', 2, 'The importance of being earnest', '', '')
+	const mark = { id: 'r', type: 'redaction', page: 2, map: 0, rects: [[10, 10, 90, 30]] } as unknown as Annotation
+	const next = placeAgain({ ...companion, annotations: [part, onPart, mark] }, preparePages([`${oldPages[0]} Changed.`, oldPages[1]]), { id: 'r1', sha256: 'new', size: 120, count: 2 }, () => ({ quads: [[1, 2, 3, 4]] }))
+	expect(next.annotations).toEqual([
+		{ ...part, map: 1, from: { page: 1, map: 1, rect: [72, 100, 412, 130] } } as unknown as Annotation,
+		{ ...onPart, map: 1, unverified: true } as Annotation,
+		{ ...mark, map: 1 }
+	])
+	// One on the page's own words under the part, which has their numbers, is looked for as any is.
+	const own = { ...highlight('own', 2, 'Gravity bends light', '', ''), selection: [0, 0, 0, 5] } as Annotation
+	expect(placeAgain({ ...companion, annotations: [part, own] }, preparePages(['A new title page.', ...oldPages]), { id: 'r1', sha256: 'new', size: 120, count: 3 }).annotations.map((a) => a.page)).toEqual([3, 3])
+})
+
 test('a page inserted at the front: quotes are found one page on, and drawings follow the shift they agree on', () => {
 	const newPages = ['A new title page.', ...oldPages]
 	const next = placeAgain(companion, preparePages(newPages), { id: 'r1', sha256: 'new', size: 120, count: 3 }, () => ({ quads: [[1, 2, 3, 4]] }))

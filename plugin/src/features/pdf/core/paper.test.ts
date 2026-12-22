@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { isDarkPaper, isScannedPage, luminance, paperColour, parseHex, ringPixels, sampleRegion, type Pixels } from './paper'
+import { isDarkPaper, isOneColour, isScannedPage, luminance, paperColour, parseHex, ringPixels, sampleRegion, type Pixels } from './paper'
 
 /** A small seeded random source, so property loops are repeatable. */
 function seeded(seed: number) {
@@ -144,4 +144,16 @@ describe('isScannedPage', () => {
 		expect(isScannedPage({ ...page, textItems: 0, images: [] })).toBe(false)
 		expect(isScannedPage({ pageArea: 0, textItems: 0, images: [{ w: 1, h: 1 }] })).toBe(false)
 	})
+})
+
+test('one colour in a box: a single pixel a shade off is something drawn there; what is beside the box isn’t looked at', () => {
+	const image = (marked: number | null): Pixels => {
+		const data = new Uint8ClampedArray(10 * 10 * 4).fill(255)
+		if (marked !== null) data[marked * 4 + 1] = 254
+		return { data, width: 10, height: 10 }
+	}
+	const box = { x: 2.5, y: 2, w: 4, h: 4 }
+	expect(isOneColour(image(null), box)).toBe(true)
+	// (3, 5) is in it, and (2, 2), which it covers half of; (7, 2) is beside it.
+	expect([5 * 10 + 3, 2 * 10 + 2, 2 * 10 + 7].map((at) => isOneColour(image(at), box))).toEqual([false, false, true])
 })

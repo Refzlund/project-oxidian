@@ -22,8 +22,8 @@ import { arrayBufferToBase64, type App } from 'obsidian'
 import { imageFile } from '../../drawings/media'
 import type { Annotation } from '../core/types'
 import { readCompanionFiles } from '../store/companion-files'
-import { displayMatrix, multiplyMatrix } from '../core/coords'
-import { placedPieces } from '../core/pieces'
+import { displayMatrix, multiplyMatrix, type Matrix } from '../core/coords'
+import { coversOriginal, mappedRect, placedPieces } from '../core/pieces'
 import { hasMarks, pageMarks, placedAnnotations, type PageMarks } from '../embed/layers'
 import { drawMarks } from '../embed/overlay'
 import { factsOf } from '../embed/picture'
@@ -60,7 +60,21 @@ export async function storedAnnotations(app: App, path: string): Promise<Annotat
  * @param annotations - the companion's
  */
 export async function paintMovedParts(context: CanvasRenderingContext2D, annotations: readonly Annotation[], target: { page: number; viewport: ViewportShape; doc: PdfDocument }): Promise<void> {
-	await paintMarks(context, pageMarks(placedPieces(annotations), target.page, viewportGeometry(target.viewport), paintedLayers), annotations, target, new Map())
+	const toCanvas = canvasMatrix(target.viewport)
+	for (const { from, paper } of placedPieces(annotations).filter((piece) => piece.from.page === target.page && coversOriginal(piece))) {
+		const [left, top, right, bottom] = mappedRect(toCanvas, from.rect)
+		context.save()
+		context.fillStyle = paper
+		context.fillRect(left, top, right - left, bottom - top)
+		context.restore()
+	}
+	await paintPieces(context, annotations, target)
+}
+
+/** A page's user space to the pixels of the canvas it was drawn on. */
+function canvasMatrix(viewport: ViewportShape): Matrix {
+	const scale = viewport.width / shownBox(viewport).w
+	return multiplyMatrix({ a: scale, b: 0, c: 0, d: scale, e: 0, f: 0 }, displayMatrix(viewportGeometry(viewport)))
 }
 
 /**
@@ -90,15 +104,14 @@ async function paintMarks(context: CanvasRenderingContext2D, marks: PageMarks, a
 
 /** The parts of the PDF's pages moved onto one page, drawn from the PDF onto the picture of it. */
 async function paintPieces(context: CanvasRenderingContext2D, annotations: readonly Annotation[], target: { page: number; viewport: ViewportShape; doc: PdfDocument }): Promise<void> {
-	const lib = await loadPdfLib()
-	const scale = target.viewport.width / shownBox(target.viewport).w
-	const toCanvas = multiplyMatrix({ a: scale, b: 0, c: 0, d: scale, e: 0, f: 0 }, displayMatrix(viewportGeometry(target.viewport)))
 	const pieces = placedPieces(annotations).filter((piece) => piece.page === target.page)
+	if (!pieces.length) return
+	const lib = await loadPdfLib()
 	await drawPiecesOnto(
 		context,
 		pieces,
 		annotations,
-		toCanvas,
+		canvasMatrix(target.viewport),
 		async (source) => {
 			const page = await target.doc.getPage(source.page)
 			return new PiecePicture(page, source, () => factsOf(lib, page), context.canvas.ownerDocument)

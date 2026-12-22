@@ -34,9 +34,9 @@ const redaction = (id: string, rect: UserRect): Annotation => ({ id, type: 'reda
 const ink = (id: string): Annotation => ({ id, type: 'rectangle', page: 1, map: 0, x: 0, y: 0, w: 10, h: 10 }) as unknown as Annotation
 
 /** A highlighter over a stand-in PDF with two cleared areas, a redaction mark and ink; user space is world space. */
-function setUp(options: { hideCovers?: boolean; zoom?: number } = {}) {
+function setUp(options: { hideCovers?: boolean; zoom?: number; tool?: string; more?: Annotation[] } = {}) {
 	const store = {
-		companion: { ...emptyCompanion(), annotations: [cover('c1', [10, 10, 50, 50]), cover('c2', [100, 100, 150, 150]), redaction('r1', [10, 10, 50, 50]), ink('i1')] } as Companion,
+		companion: { ...emptyCompanion(), annotations: [cover('c1', [10, 10, 50, 50]), cover('c2', [100, 100, 150, 150]), redaction('r1', [10, 10, 50, 50]), ink('i1'), ...(options.more ?? [])] } as Companion,
 		change(edit: (c: Companion) => Companion) {
 			this.companion = edit(this.companion)
 			return true
@@ -52,7 +52,7 @@ function setUp(options: { hideCovers?: boolean; zoom?: number } = {}) {
 		app: { loadLocalStorage: () => null, saveLocalStorage() {} },
 		opened: () => ({ store, layer: { setSelected: (ids: unknown) => outlined.push(ids) } }),
 		session: {
-			activeTool: 'select',
+			activeTool: options.tool ?? 'select',
 			camera: { x: 0, y: 0, zoom: options.zoom ?? 1 },
 			select: (ids: string[]) => void editorSelected.push(ids),
 			recordStep: (step: HostStep) => {
@@ -61,7 +61,10 @@ function setUp(options: { hideCovers?: boolean; zoom?: number } = {}) {
 			}
 		},
 		el: { ownerDocument: doc, getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }), querySelector: () => ({ getBoundingClientRect: () => ({ left: 0, top: 0 }) }) },
-		context: { worldBox: (_page: number, [left, bottom, right, top]: UserRect) => ({ x: left, y: bottom, w: right - left, h: top - bottom }) },
+		context: {
+			worldBox: (_page: number, [left, bottom, right, top]: UserRect) => ({ x: left, y: bottom, w: right - left, h: top - bottom }),
+			pageAt: (point: { x: number; y: number }) => ({ page: 1, point })
+		},
 		elements: () => [],
 		hides: (mark: Annotation) => !!options.hideCovers && layerOfMark(mark) === 'covers',
 		refused() {}
@@ -99,6 +102,30 @@ describe('Select’s marquee takes cleared areas', () => {
 		highlighter.selectArea('c1')
 		expect(highlighter.areas.ids).toEqual([])
 		expect(highlighter.popup.area).toBeNull()
+	})
+})
+
+describe('what’s marked or cleared on a moved part, stored where the part is from', () => {
+	// Page 2's (200, 200) to (300, 220) is on page 1 at (400, 300), twice the size; the mark sticks out of it.
+	const part = { id: 'p1', type: 'piece', page: 1, map: 0, x: 400, y: 300, w: 200, h: 40, from: { page: 2, map: 0, rect: [200, 200, 300, 220] }, paper: '#ffffff' } as unknown as Annotation
+	const onSource = { ...redaction('r2', [250, 205, 320, 215]), page: 2 }
+	const click = { shiftKey: false }
+
+	test('is clicked on the part with the tool that makes it, its pop-up there, and deleted', () => {
+		const { highlighter, ids } = setUp({ tool: 'pdf-redact', more: [part, onSource] })
+		expect(highlighter.clicked(click, { x: 550, y: 320 })).toBe(true)
+		expect(highlighter.popup.area?.id).toBe('r2')
+		// (Its share of the part: from the part's middle to its edge.)
+		expect(highlighter.popup.anchor).toEqual({ left: 500, top: 310, right: 600, bottom: 330 })
+		highlighter.popup.actions.remove()
+		expect(ids()).not.toContain('r2')
+	})
+
+	test('beside it on the part nothing is, and one of the page’s own is clicked where it lies', () => {
+		const { highlighter } = setUp({ tool: 'pdf-redact', more: [part, onSource] })
+		expect(highlighter.clicked(click, { x: 420, y: 320 })).toBe(false)
+		expect(highlighter.clicked(click, { x: 30, y: 30 })).toBe(true)
+		expect([highlighter.popup.area?.id, highlighter.popup.anchor]).toEqual(['r1', { left: 10, top: 10, right: 50, bottom: 50 }])
 	})
 })
 

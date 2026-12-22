@@ -7,7 +7,7 @@ import type { HostTool } from '../../drawings/session.svelte'
 import { themeOf } from '../../drawings/paper-split'
 import { elementToCanvas, type DisplayPoint } from '../core/coords'
 import { parseLinkText } from '../core/link'
-import { gapsIn, originalAt, pieceAt, placedPieces, sameSource, type PieceAnnotation } from '../core/pieces'
+import { gapsIn, liesOn, originalAt, pieceAt, placedPieces, sameSource, type PieceAnnotation } from '../core/pieces'
 import type { Annotation } from '../core/types'
 import { pieceBlend } from '../render/piece-picture'
 import { coverAt, movePartToolId } from './area-marks'
@@ -53,7 +53,16 @@ const piecesOf = (pdf: OpenedPdf) => placedPieces(pdf.store.companion.annotation
 
 /** *Move part of the page*: what's in the dragged rectangle becomes a part of its own, its original covered. */
 function movePartTool(ctx: PdfViewContext): HostTool {
-	return areaTool(ctx, { id: movePartToolId, icon: 'lucide-square-dashed-mouse-pointer', label: 'Move part of the page: drag over it', key: '7', cursor: 'crosshair' }, 'cover', async ({ page, rect }, pdf, id) => {
+	return areaTool(ctx, { id: movePartToolId, icon: 'lucide-square-dashed-mouse-pointer', label: 'Move part of the page: drag over it', key: '7', cursor: 'crosshair' }, 'cover', async (area, pdf, id) => {
+		if (!area.page) return
+		const { page, rect } = area.page
+		// (On a part moved already, the page under it isn't what's seen: that part is taken hold of.)
+		const on = area.parts.filter(({ piece }) => piece.page === page && liesOn(piece, rect)).at(-1)
+		if (on) {
+			ctx.session.select?.([on.piece.id])
+			ctx.session.setTool?.('select')
+			return
+		}
 		const [w, h] = [rect[2] - rect[0], rect[3] - rect[1]]
 		// (Thinner than a point there's nothing to show, or to take hold of.)
 		if (w < 1 || h < 1) return

@@ -24,7 +24,8 @@ import type { BookmarkAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnn
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
 import { openForWrite } from './load'
 import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineToWrite } from './objects'
-import { drawPiece, type PieceItem } from './pieces'
+import { moveAnnotations, type StayedBehind } from './piece-annotations'
+import { pieceDrawer, type PieceDrawn, type PieceItem } from './pieces'
 
 /*
 	──────────────────────────────
@@ -141,6 +142,8 @@ export interface ExportResult {
 	leftOut: string[]
 	/** Moved parts left out because the content of the page they're from can't be read: their originals aren't covered. */
 	unreadable: string[]
+	/** The PDF's own fields and other annotations that stayed over the covered originals of moved parts. */
+	stayed: StayedBehind[]
 	/** Items whose text was drawn as a picture, or couldn't be shown (no `pictureText`). */
 	pictured: string[]
 	unshowable: string[]
@@ -356,7 +359,7 @@ interface DrawContext {
 	picture: (item: ExportItem & { kind: 'text' }) => Promise<PDFImage | undefined>
 	images: (bytes: Uint8Array) => Promise<PDFImage>
 	/** What draws a moved part; null when its source page isn't there, or can't be read. */
-	piece: (item: PieceItem) => ReturnType<typeof drawPiece>
+	piece: (item: PieceItem) => PieceDrawn | null
 	/** Called when text couldn't be shown with the font. */
 	onText: (id: string, how: 'pictured' | 'unshowable') => void
 }
@@ -816,7 +819,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 	requirePasswordChoice(encryption, options)
 	const pages = doc.getPages()
 	const font = await loadFont(doc, options.font)
-	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], unreadable: [], pictured: [], unshowable: [] }
+	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], unreadable: [], stayed: [], pictured: [], unshowable: [] }
 	const imageCache = new Map<Uint8Array, PDFImage>()
 	const ctx: DrawContext = {
 		font,
@@ -833,10 +836,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, width: r - l, height: t - b })
 			return png ? doc.embedPng(png) : undefined
 		},
-		piece: (item) => {
-			const source = pages[item.from.page - 1]
-			return source ? drawPiece(doc, source, item) : null
-		},
+		piece: pieceDrawer(doc, pages),
 		onText: (id, how) => (how === 'pictured' ? result.pictured : result.unshowable).push(id)
 	}
 
@@ -885,6 +885,11 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		page.setCropBox(grown[0], grown[1], grown[2] - grown[0], grown[3] - grown[1])
 		result.grown[number] = grown
 	}
+
+	// The PDF's own annotations on moved parts go with them (before ours are added: those are placed already).
+	const parts = kept.flatMap(({ item }) => (item.kind === 'piece' ? [item] : []))
+	const moved = new Set(covers.flatMap(({ item }) => (item.kind === 'cover' && item.of ? [item.of] : [])))
+	result.stayed = moveAnnotations(doc, pages, parts, moved)
 
 	// Each item: an annotation with its appearance, or drawn into the page.
 	const prefixes = new Map<PDFPage, () => string>()

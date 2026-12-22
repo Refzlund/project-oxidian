@@ -1,9 +1,10 @@
 import type { PdfLayout } from '../../../settings/settings'
 import type { ParsedDrawing } from '../../drawings/format'
-import type { DrawingElement } from '../../drawings/model'
+import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { rectToDisplay } from '../core/coords'
 import { placedPieces } from '../core/pieces'
+import { withCurrentSource } from '../core/remap'
 import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation } from '../core/types'
 import { hasCovers } from '../render/page-marks'
 import type { PageSlot } from '../core/layout'
@@ -118,7 +119,8 @@ export class EditorBridge {
 		const pieces = placedPieces(store.companion.annotations)
 		// (What this device kept while the PDF had no note goes into the first one the store makes: `deviceChoices`.)
 		const accepted = store.change((companion) => {
-			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, companion.header.pageMap, this.#gone)
+			const { pageMap, remaps } = companion.header
+			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, pageMap, this.#gone, (stored) => withCurrentSource(stored, remaps, pageMap))
 			return { ...companion, annotations }
 		}, opened)
 		if (!accepted) {
@@ -127,6 +129,8 @@ export class EditorBridge {
 			this.host.refused('waiting')
 			return
 		}
+		// A part of a page that is gone (pasted, or undone, after the pages were organised) has nothing to show.
+		if (drawing.elements.some((el) => isPiece(el) && !this.#shown.has(el.id))) return this.show(opened)
 		// A part of a page moved, or put back: the pages cover its original, or show it again.
 		const now = placedPieces(store.companion.annotations)
 		if (now.length !== pieces.length || now.some((piece, i) => piece !== pieces[i])) this.#showPageMarks(opened, store.companion)

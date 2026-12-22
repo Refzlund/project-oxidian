@@ -95,10 +95,6 @@ export function placedAnnotations(companion: Pick<Companion, 'header' | 'annotat
 	const { pageMap, remaps } = companion.header
 	const placed: Annotation[] = []
 	for (const annotation of companion.annotations) {
-		if (annotation.map === pageMap) {
-			placed.push(annotation)
-			continue
-		}
 		const outcome = applyRemaps(annotation, remaps, pageMap)
 		if (outcome.status === 'placed') placed.push(outcome.annotation)
 	}

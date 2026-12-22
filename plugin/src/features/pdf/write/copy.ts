@@ -13,21 +13,22 @@
 	→ KEY: so nothing written after the check may put a redacted phrase back: a text box, comment or
 	  bookmark whose words hold one is left out with a note, and form values are left out (a redacted copy
 	  has no form fields). A part of a page moved elsewhere is made from the checked pages, so it holds
-	  only what they do; a mark lying over one is applied to the page it's from as well (`planCopy`).
+	  only what they do; a mark lying over one is applied to the page it's from as well (`planCopy`), and what
+	  the part cut off marked letters goes with them (`withCutLetters`).
 	→ KEY: the password choice is the ORIGINAL's and is applied once, at the end: every step in between
 	  works on open bytes.
 */
 
 import { isPiece } from '@oxidian/drawing/model'
 import { leftOutNote } from '../core/left-out'
-import { markedThroughPiece, type PieceAnnotation } from '../core/pieces'
+import { markedThroughPiece, placedPieces, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/types'
 import { isPdfKind, isShownHighlight } from '../core/types'
 import { companionToExport, exportAnnotations, type ExportComment, type ExportItem, type ExportOptions } from './annotations'
 import { drawingItems, type DrawingItemDeps } from './drawing-items'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type Passwords } from './encrypt'
-import { readEncryption } from './load'
-import { pieceItems } from './pieces'
+import { openForWrite, readEncryption } from './load'
+import { lettersCutOff, pieceItems } from './pieces'
 import { pictureEngine, saveRedactedCopy, type RedactEngine, type RedactionArea } from './redact'
 import { squeeze, type RedactionCheck, type RenderArea } from './redact-check'
 import type { RenderPage } from './render'
@@ -231,6 +232,29 @@ function afterRedaction(plan: CopyPlan): ExportItem[] {
 	})
 }
 
+/**
+ * The areas to redact, and over the letters in them that moved parts were cut through, what's left of those beside the
+ * parts (`lettersCutOff`).
+ * @param password - what the original opens with
+ */
+async function withCutLetters(bytes: Uint8Array, password: string | undefined, marks: RedactionArea[], annotations: readonly Annotation[]): Promise<RedactionArea[]> {
+	const sources = placedPieces(annotations).map((piece) => piece.from)
+	const pages = [...new Set(marks.map((mark) => mark.page))].filter((page) => sources.some((from) => from.page === page))
+	if (!pages.length) return marks
+	const { doc } = await openForWrite(bytes, password)
+	const all = doc.getPages()
+	const cut = pages.flatMap((page) => {
+		if (!all[page - 1]) return []
+		const onPage = <T extends { page: PageNumber }>(each: T) => each.page === page
+		return lettersCutOff(
+			all[page - 1],
+			sources.filter(onPage).map(({ rect }) => rect),
+			marks.filter(onPage)
+		)
+	})
+	return [...marks, ...cut]
+}
+
 /** The password choice in `encrypt.ts`'s terms, and the password the original opens with. */
 function passwordsOf(password: CopyPassword | undefined): { choice: PasswordChoice; open: string | undefined } {
 	if (!password) return { choice: {}, open: undefined }
@@ -263,7 +287,7 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 	if (plan.marks.length) {
 		if (!deps.renderPage || !deps.renderArea) throw new Error('A redacted copy needs renderPage and renderArea to remove and check what is under the marks')
 		const redacted = await saveRedactedCopy(pdfBytes, {
-			areas: plan.marks,
+			areas: await withCutLetters(pdfBytes, open, plan.marks, companion.annotations),
 			phrases: plan.phrases,
 			password: open,
 			// Open until the end, where the original's choice is applied once.
@@ -297,6 +321,11 @@ function exportNotes(exported: Awaited<ReturnType<typeof exportAnnotations>>, de
 	const why = outside === 'leave' ? "it lies outside its page, or its page isn't in the PDF" : "its page isn't in the PDF"
 	const notes = exported.leftOut.map((id) => leftOutNote(name(id), described.get(id)?.startsWith('The form value') ? 'the PDF has no such field' : why))
 	notes.push(...exported.unreadable.map((id) => leftOutNote(name(id), "the content of the page it's from can't be read", 'and its original shows')))
+	for (const { page, fields, others } of exported.stayed) {
+		const stay = (count: number) => (count === 1 ? 'stays where it was' : 'stay where they were')
+		if (fields) notes.push(`Page ${page}: ${fields === 1 ? 'a form field' : `${fields} form fields`} on a moved part of the page ${stay(fields)}`)
+		if (others) notes.push(`Page ${page}: ${others === 1 ? 'an annotation' : `${others} annotations`} of the PDF’s own, mostly beside a moved part of the page, ${stay(others)}`)
+	}
 	notes.push(...exported.pictured.map((id) => `${name(id)} is written as a picture: the font lacks some of its letters`))
 	notes.push(...exported.unshowable.map((id) => `${name(id)} has letters no font here can show; they are missing`))
 	const grown = Object.keys(exported.grown).map(Number) as PageNumber[]

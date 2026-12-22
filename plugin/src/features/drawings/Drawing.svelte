@@ -852,7 +852,7 @@
 	function remove(from: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] {
 		return removeElements(from, ids, attachTargets())
 	}
-	function update(from: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement): DrawingElement[] {
+	function update(from: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement | null): DrawingElement[] {
 		return updateElements(from, ids, change, attachTargets())
 	}
 
@@ -1250,14 +1250,9 @@
 		if (!ids.length || readOnly) return
 		if (gesture) cancelGesture()
 		if (editing) finishEditing()
-		const gone = new Set<string>()
-		const changed = update(elements, new Set(ids), (el) => {
-			const next = change(el)
-			if (!next) gone.add(el.id)
-			return next ?? el
-		})
-		commit(gone.size ? remove(changed, gone) : changed)
-		if (gone.size) selected = new Set([...selected].filter((id) => !gone.has(id)))
+		const changed = update(elements, new Set(ids), change)
+		commit(changed)
+		selected = new Set(changed.flatMap((el) => (selected.has(el.id) ? [el.id] : [])))
 	}
 
 	/**

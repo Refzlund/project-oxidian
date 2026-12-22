@@ -283,7 +283,7 @@ export class PagePicture {
 			imageUrl: (src) => this.options.imageUrl(src),
 			piece: (el, holders) => {
 				const source = marks.pieces?.get(el.id)
-				if (source) this.#pieces.push(new EmbedPiece(el, source, holders, this.doc, (page) => factsOf(this.lib, page)))
+				if (source) this.#pieces.push(new EmbedPiece(el, source, holders, this.doc, (page) => factsOf(this.lib, page), this.options.maxPixels / 2))
 			},
 			comments
 		})

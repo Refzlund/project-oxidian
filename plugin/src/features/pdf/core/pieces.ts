@@ -21,7 +21,9 @@ import type { Annotation, CoverAnnotation, PageNumber, RedactionAnnotation, User
 	  is blank in it (`gaps`), for as long as another piece still has it. Else it would show slivers of letters nobody
 	  saw when they dragged.
 	→ KEY: what is marked for redaction never gets out through a piece: a mark over its source counts for it, and a
-	  mark over the piece itself counts for its source (`redactedInSource`), as they are the same words.
+	  mark over the piece itself counts for its source (`redactedInSource`), as they are the same words. A mark made on
+	  a piece is therefore stored on its source at once (`view/area-marks.ts`): it follows the piece wherever that
+	  goes, and stays when the piece is deleted. One lying over a piece on the piece's own page was there before it.
 */
 
 /** A moved part of a page as the companion note holds it. */
@@ -99,7 +101,7 @@ export const originalAt = (pieces: readonly PieceAnnotation[], page: PageNumber,
 const slack = 0.5
 
 /** Whether `outer` holds `inner`, but for rounding. */
-const holds = (outer: UserRect, inner: UserRect) => outer[0] <= inner[0] + slack && outer[1] <= inner[1] + slack && outer[2] >= inner[2] - slack && outer[3] >= inner[3] - slack
+export const holds = (outer: UserRect, inner: UserRect) => outer[0] <= inner[0] + slack && outer[1] <= inner[1] + slack && outer[2] >= inner[2] - slack && outer[3] >= inner[3] - slack
 
 /** A part of a piece's source that is blank in it, and the colour it's painted. */
 export interface Blank {
@@ -135,6 +137,21 @@ export function blanksIn(piece: PieceAnnotation, annotations: readonly Annotatio
 	return blanks
 }
 
+/**
+ * The part of a piece's source that shows in an area of the page the piece is on.
+ * @param area - in that page's user space (it may reach past the page's edge, as a piece may)
+ * @returns in the source page's user space; null when the area misses the piece
+ */
+export function throughPiece(piece: PieceAnnotation, area: UserRect): UserRect | null {
+	const matrix = pieceMatrix(piece)
+	// (Of two boxes turned against each other, each has to overlap the box around the other: one alone also takes an
+	// area past a turned piece's corner.)
+	return shared(mappedRect(matrix, piece.from.rect), area) && shared(mappedRect(invertMatrix(matrix), area), piece.from.rect)
+}
+
+/** Whether an area of the page a piece is on lies wholly on it, but for rounding. */
+export const liesOn = (piece: PieceAnnotation, area: UserRect): boolean => holds(piece.from.rect, mappedRect(invertMatrix(pieceMatrix(piece)), area))
+
 /** The parts of an area about to be moved that other pieces have taken already: the new piece's `gaps`. */
 export function gapsIn(rect: UserRect, page: PageNumber, pieces: readonly PieceAnnotation[]): UserRect[] {
 	return takenFrom(pieces, page)
@@ -156,14 +173,12 @@ const markedOn = (annotations: readonly Annotation[], page: PageNumber): MarkedP
 /**
  * The parts of a piece's source marked for redaction by marks over the piece where it is now: what's marked there are
  * the source's words, so the source is where they have to be removed.
- * @returns rectangles in the source page's user space, within the piece's source
+ * @returns rectangles in the source page's user space, within the piece's source (a copy covers what the piece cut off
+ *   its letters too: `write/pieces.ts` `lettersCutOff`)
  */
 export function markedThroughPiece(piece: PieceAnnotation, annotations: readonly Annotation[]): MarkedPart[] {
-	const marked = markedOn(annotations, piece.page)
-	if (!marked.length) return []
-	const back = invertMatrix(pieceMatrix(piece))
-	return marked.flatMap(({ rect, mark }) => {
-		const part = shared(mappedRect(back, rect), piece.from.rect)
+	return markedOn(annotations, piece.page).flatMap(({ rect, mark }) => {
+		const part = throughPiece(piece, rect)
 		return part ? [{ rect: part, mark }] : []
 	})
 }

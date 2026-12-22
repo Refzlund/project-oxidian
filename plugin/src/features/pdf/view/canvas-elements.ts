@@ -183,8 +183,18 @@ function pinOf(el: DrawingElement, before: Shown | undefined, slots: readonly Pa
  * @param shown - what the editor was given (`inkOnCanvas`), updated in place with what it has now
  * @param pageMap - the companion's current numbering, stamped on elements given a page here
  * @param gone - the elements deleted before, as they were last, updated in place: one that returns keeps its page
+ * @param current - what changes in an element for the note's numbering now (`core/remap.ts` `withCurrentSource`): null
+ *   for one that has no place in it, which isn't stored
  */
-export function storedFrom(elements: readonly DrawingElement[], previous: readonly Annotation[], shown: Map<string, Shown>, arrangement: Arrangement, pageMap: number, gone = new Map<string, Shown>()): Annotation[] {
+export function storedFrom(
+	elements: readonly DrawingElement[],
+	previous: readonly Annotation[],
+	shown: Map<string, Shown>,
+	arrangement: Arrangement,
+	pageMap: number,
+	gone = new Map<string, Shown>(),
+	current: (stored: InkAnnotation) => InkAnnotation | null = (stored) => stored
+): Annotation[] {
 	const givenBefore = new Set(shown.keys())
 	const ink: InkAnnotation[] = []
 	const now = new Map<string, Shown>()
@@ -200,7 +210,8 @@ export function storedFrom(elements: readonly DrawingElement[], previous: readon
 		const pin = pinOf(el, before ?? (last?.stored.map === pageMap ? last : undefined), arrangement.slots, pageMap)
 		if (!pin) continue
 		const i = pin.page - 1
-		const stored = { ...elementToUser(el, arrangement.slots[i].page, arrangement.matrices[i]), page: pin.page, map: pin.map } as InkAnnotation
+		const stored = current({ ...elementToUser(el, arrangement.slots[i].page, arrangement.matrices[i]), page: pin.page, map: pin.map } as InkAnnotation)
+		if (!stored) continue
 		ink.push(stored)
 		now.set(el.id, { canvas: el, stored })
 	}

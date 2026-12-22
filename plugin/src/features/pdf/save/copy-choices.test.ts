@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { RedactionCheck } from '../write/redact-check'
-import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, passwordProblem, printNotice } from './copy-choices'
+import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, includeRows, passwordProblem, printNotice } from './copy-choices'
 
 describe('defaults', () => {
 	test('a copy includes everything but comments, as the design says', () => {
@@ -10,8 +10,15 @@ describe('defaults', () => {
 		expect(includeChoices.map((c): string => c.key).sort()).toEqual(Object.keys(include).sort())
 	})
 
-	test('a redacted copy applies the marks only; a print never redacts (it writes no file to check)', () => {
-		expect(Object.entries(defaultInclude('redacted')).filter(([, on]) => on).map(([key]) => key)).toEqual(['redactions'])
+	test('a print offers no redaction, and doesn’t speak of text left in a file', () => {
+		const rows = includeRows('print')
+		expect(rows.map(({ key }): string => key)).toEqual(includeChoices.map(({ key }): string => key).filter((key) => key !== 'redactions'))
+		expect(rows.find(({ key }) => key === 'pieces')!.description).not.toContain('copied out')
+		expect(includeRows('annotated')).toEqual([...includeChoices])
+	})
+
+	test('a redacted copy applies the marks only, moved parts of pages where they were put; a print never redacts (it writes no file to check)', () => {
+		expect(Object.entries(defaultInclude('redacted')).filter(([, on]) => on).map(([key]) => key)).toEqual(['pieces', 'redactions'])
 		const print = defaultInclude('print')
 		expect([print.redactions, print.highlights, print.comments]).toEqual([false, true, false])
 	})

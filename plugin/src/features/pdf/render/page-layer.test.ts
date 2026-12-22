@@ -405,3 +405,61 @@ test('while the view is still zooming, a drawing that ends starts no other', asy
 		close()
 	}
 })
+
+test('a page’s highlights and find marks are drawn in another element over it too, and follow it; nothing else of the page is', async () => {
+	const { layer, host, drawn, close } = await drawingLayer()
+	try {
+		await drawn(1)
+		const over = host.ownerDocument.createElement('div')
+		const shown = () => [...over.querySelectorAll('.oxidian-pdf-highlight, .oxidian-pdf-mark, .oxidian-pdf-cover, .oxidian-pdf-redaction')].map((el) => el.className.split(' ')[0])
+		const rect = [10, 600, 60, 620]
+		const highlight = { id: 'h', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [rect], quote: { exact: 'a', prefix: '', suffix: '' } }
+		layer.setAnnotations([highlight, { id: 'c', type: 'cover', page: 1, map: 0, rect, paper: '#ffffff' }, { id: 'r', type: 'redaction', page: 1, map: 0, rects: [rect] }] as never)
+		const stop = layer.marksOver(1, over)
+		expect(shown()).toEqual(['oxidian-pdf-highlight'])
+		expect(over.className).toBe('oxidian-on-paper theme-light')
+		layer.setMarks([{ page: 1, rects: [rect] as never, current: true }, { page: 2, rects: [rect] as never, current: false }])
+		expect(shown()).toEqual(['oxidian-pdf-highlight', 'oxidian-pdf-mark'])
+		layer.setSelected('h')
+		expect(over.querySelector('.oxidian-pdf-highlight.is-selected')).not.toBeNull()
+		layer.setAnnotations([])
+		expect(shown()).toEqual(['oxidian-pdf-mark'])
+		stop()
+		layer.setAnnotations([highlight] as never)
+		expect(shown()).toEqual(['oxidian-pdf-mark'])
+	} finally {
+		close()
+	}
+})
+
+test('a place on a page is blank when no words are there, seen or not, and one colour is drawn there', async () => {
+	const { doc } = await import('../../../testing/obsidian-dom')
+	const proto = Object.getPrototypeOf(doc.createElement('canvas')) as HTMLCanvasElement
+	const ownContext = proto.getContext
+	/** What the page draws: a pixel somewhere in the area, or nothing. */
+	let inked = false
+	proto.getContext = (() => ({ getImageData: (_x: number, _y: number, width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255).fill(inked ? 200 : 255, (30 * width + 30) * 4, (30 * width + 31) * 4) }) })) as never
+	const page = {
+		rotate: 0,
+		view: [0, 0, 612, 792],
+		// (Words that don't show, as text recognition leaves on a scan, are words all the same.)
+		getTextContent: async () => ({ items: [{ str: 'unseen', dir: 'ltr', transform: [10, 0, 0, 10, 100, 700], width: 30, height: 10, fontName: 'f', hasEOL: false }], styles: {} }),
+		getOperatorList: async () => ({ fnArray: [], argsArray: [] }),
+		getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale, scale }),
+		render: () => ({ promise: Promise.resolve(), cancel() {} }),
+		commonObjs: { get: () => undefined }
+	}
+	const layer = new PageLayer({ OPS: {} } as never, { getPage: async () => page } as never, { mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false, mobile: false })
+	const host = doc.createElement('div')
+	try {
+		layer.mount(host)
+		layer.setLayout([{ x: 0, y: 0, w: 612, h: 792 }], [0], [letter])
+		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(true)
+		expect(await layer.isBlank(1, [110, 695, 200, 715])).toBe(false)
+		inked = true
+		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(false)
+	} finally {
+		layer.unmount()
+		proto.getContext = ownContext
+	}
+})

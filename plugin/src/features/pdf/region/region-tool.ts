@@ -422,7 +422,7 @@ export class RegionTool {
 		const name = imageFileName(file.basename, labelOf(pdf.labels, picture.page))
 		let saved: TFile
 		try {
-			saved = await saveRegionImage(this.ctx.app, pdf.doc, file, picture.page, picture.rect, name)
+			saved = await saveRegionImage(this.ctx.app, pdf.doc, file, picture.page, picture.rect, pdf.store.companion.annotations, name)
 		} catch (error) {
 			console.error('[Oxidian] PDFs: a region could not be saved as an image', error)
 			new Notice('Couldn’t save the image. The console has the details.')

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { elementToCanvas, elementToUser, applyMatrix, displayMatrix } from './coords'
-import { blanksIn, coversOriginal, gapsIn, isWhite, mappedRect, pieceMatrix, placedPieces, redactedInSource, sameSource, seeThrough, shared, sourceOf, takenFrom, type PieceAnnotation } from './pieces'
+import { blanksIn, coversOriginal, gapsIn, isWhite, liesOn, mappedRect, pieceMatrix, placedPieces, redactedInSource, sameSource, seeThrough, shared, sourceOf, takenFrom, throughPiece, type PieceAnnotation } from './pieces'
 import type { Annotation, UserRect } from './types'
 
 /** A piece of a page's part, moved straight down by 100 points unless told otherwise. */
@@ -118,6 +118,15 @@ describe('what is marked for redaction in a piece', () => {
 	test('all of it reaches whoever draws the piece', () => {
 		expect(sourceOf(moved, [moved, mark('m', [[50, 610, 150, 620]])])).toEqual({ page: 1, rect: [100, 600, 300, 640], paper: '#ffffff', blanks: [], redacted: [[100, 610, 150, 620]] })
 	})
+})
+
+test('an area of its page over a piece shows a part of its source; one past a turned piece’s corner misses it', () => {
+	const turned = piece('a', [100, 600, 300, 640], { angle: 45, y: 200 })
+	// (Turned about (200, 220), its ends are 100 along the diagonal from there; the box around it has empty corners.)
+	expect(throughPiece(turned, [265, 285, 275, 295])).toBeNull()
+	const [left, bottom, right, top] = throughPiece(turned, [195, 215, 205, 225])!
+	expect([left, bottom, right, top].map(Math.round)).toEqual([193, 613, 207, 627])
+	expect([liesOn(turned, [195, 215, 205, 225]), liesOn(turned, [150, 215, 205, 225])]).toEqual([true, false])
 })
 
 test('only light paper is made see-through; white needs nothing done to it', () => {

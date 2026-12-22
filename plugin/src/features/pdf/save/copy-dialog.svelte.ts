@@ -53,6 +53,8 @@ export class CopyDialogModel {
 	/** Redaction marks and cleared areas in the companion, for the dialog's words. */
 	readonly marks: number
 	readonly covers: number
+	/** Whether parts of its pages were moved. */
+	readonly moved: boolean
 
 	#bytes: Uint8Array | null = null
 
@@ -66,6 +68,7 @@ export class CopyDialogModel {
 		const annotations = ctx.store.companion.annotations
 		this.marks = annotations.filter((a) => a.type === 'redaction').length
 		this.covers = annotations.filter((a) => a.type === 'cover').length
+		this.moved = annotations.some((a) => a.type === 'piece')
 	}
 
 	/** Reads the original and how it is protected. */

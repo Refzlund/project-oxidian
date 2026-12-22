@@ -23,23 +23,26 @@ export interface EmbedPieceLook {
 export class EmbedPiece {
 	#sheet: PieceSheet
 	#picture: Promise<PiecePicture>
-	#gone = false
+	/** Counts what it was asked for (`draw`, `clear`, `destroy`): pixels that come after another are given back. */
+	#asked = 0
 
 	/**
 	 * @param el - the part in the page's display space
 	 * @param facts - of the page (1-based) its source is on
+	 * @param most - the pixels its canvas may hold
 	 */
 	constructor(
 		private el: DrawingElement,
 		private source: PieceSource,
 		private holders: PieceHolders & { group: SVGElement },
 		pdf: PdfDocument,
-		facts: (page: Awaited<ReturnType<PdfDocument['getPage']>>) => Promise<SourceFacts>
+		facts: (page: Awaited<ReturnType<PdfDocument['getPage']>>) => Promise<SourceFacts>,
+		most?: number
 	) {
 		this.#sheet = new PieceSheet(holders, source)
 		this.#sheet.setSource(source)
 		this.#sheet.fit(el.w, el.h)
-		this.#picture = pdf.getPage(source.page).then((page) => new PiecePicture(page, source, () => facts(page), holders.paper.ownerDocument))
+		this.#picture = pdf.getPage(source.page).then((page) => new PiecePicture(page, source, () => facts(page), holders.paper.ownerDocument, most))
 		// (Reported where it's drawn.)
 		this.#picture.catch(() => {})
 	}
@@ -51,22 +54,33 @@ export class EmbedPiece {
 	 */
 	draw(pixelsPerPoint: number, from: { x: number; y: number }): void {
 		const wanted = (pixelsPerPoint * this.el.w) / (this.source.rect[2] - this.source.rect[0])
+		const asked = ++this.#asked
 		this.#picture
 			.then(async (picture) => {
-				const pixels = this.#gone ? null : await picture.draw(wanted, boxStart(this.el, from, pixelsPerPoint))
-				if (pixels && !this.#gone) this.#sheet.show(pixels)
+				const pixels = asked === this.#asked ? await picture.draw(wanted, boxStart(this.el, from, pixelsPerPoint)) : null
+				if (pixels && asked === this.#asked) this.#sheet.show(pixels)
 				else releasePixels(pixels)
 			})
 			.catch((error: unknown) => {
-				if (this.#gone) return
+				if (asked !== this.#asked) return
 				console.error(`[Oxidian] PDFs: a moved part of page ${this.source.page} could not be drawn`, error)
 				this.#sheet.failed()
 			})
 	}
 
-	/** Gives its canvases back (its page left the view), until `draw`. */
+	/** Gives its canvases back (its page left the view) and stops one being drawn, until `draw`. */
 	clear(): void {
+		this.#stop()
 		this.#sheet.clear()
+	}
+
+	#stop(): void {
+		this.#asked++
+		// (One that couldn't be made was reported where it was drawn.)
+		this.#picture.then(
+			(picture) => picture.cancel(),
+			() => {}
+		)
 	}
 
 	look({ paper, filter, pictures }: EmbedPieceLook): void {
@@ -76,11 +90,7 @@ export class EmbedPiece {
 	}
 
 	destroy(): void {
-		this.#gone = true
-		this.#picture.then(
-			(picture) => picture.cancel(),
-			() => {}
-		)
+		this.#stop()
 		this.#sheet.destroy()
 	}
 }

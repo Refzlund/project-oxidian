@@ -214,9 +214,17 @@ export function remove(elements: readonly DrawingElement[], ids: ReadonlySet<str
 	return reroute(elements.filter((el) => !ids.has(el.id)), targets)
 }
 
-/** The elements with `ids` changed by `change`; arrows follow. @param targets - as for `reroute` */
-export function update(elements: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement, targets?: AttachTargets): DrawingElement[] {
-	return reroute(elements.map((el) => (ids.has(el.id) ? clean(change(el)) : el)), targets)
+/**
+ * The elements with `ids` changed by `change`, those it gives null for deleted; arrows follow, or let go.
+ * @param targets - as for `reroute`
+ */
+export function update(elements: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement | null, targets?: AttachTargets): DrawingElement[] {
+	const changed = elements.flatMap((el) => {
+		if (!ids.has(el.id)) return [el]
+		const next = change(el)
+		return next ? [clean(next)] : []
+	})
+	return reroute(changed, targets)
 }
 
 export function bringToFront(elements: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] {

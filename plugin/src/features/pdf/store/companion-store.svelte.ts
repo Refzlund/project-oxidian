@@ -10,7 +10,7 @@ import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
 import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
-import { matchRects, selectionOf, type PageTexts } from '../render/page-text'
+import { isNumbered, matchRects, selectionOf, type PageTexts } from '../render/page-text'
 import { companionFiles, lostToPlaceholder, wholeHere, writtenTimes } from './companion-files'
 import { downloaded, downloadQueued, markUsed, onReconnect } from './on-demand'
 import { moveToTrash } from './vault-trash'
@@ -114,6 +114,11 @@ export interface CompanionSource {
 	pageCount(): number
 	/** The PDF's page texts (for placing quotes again, and for tools quoting text); null while it isn't open. */
 	texts(): PageTexts | null
+	/**
+	 * Those texts as the pages show them, parts moved elsewhere where they are now: for looking for the words of one
+	 * mark again, which belongs where they're seen. Absent where that is no different.
+	 */
+	shownTexts?(): PageTexts | null
 	/** Tells the person something about the annotations (a notice); one source of a shared store is asked. */
 	say(message: string): void
 	/**
@@ -362,6 +367,15 @@ export class CompanionStore {
 		return null
 	}
 
+	/** Those texts as a pane shows them (`CompanionSource.shownTexts`); null when none says. */
+	get #shownTexts(): PageTexts | null {
+		for (const source of this.#sources) {
+			const texts = source.shownTexts?.()
+			if (texts) return texts
+		}
+		return null
+	}
+
 	/** A view lets go: unsaved changes are written, and the last one to go closes the store. */
 	async close(source: CompanionSource): Promise<void> {
 		this.#sources.delete(source)
@@ -571,7 +585,7 @@ export class CompanionStore {
 	 * @returns the outcome; `refused` when changes are refused (`readOnly`) or no pane can read the PDF's text
 	 */
 	async placeOneAgain(id: string): Promise<PlaceAgainOutcome | 'refused'> {
-		const texts = this.texts
+		const texts = this.#shownTexts ?? this.texts
 		if (this.readOnly || this.#closed || !texts) return 'refused'
 		const { prepared, placeOf } = await this.#searchable(texts)
 		let outcome: PlaceAgainOutcome = 'no-quote'
@@ -928,9 +942,8 @@ export class CompanionStore {
 		const placeOf = (match: QuoteMatch): FoundPlace => {
 			const page = pages[match.page - 1]
 			if (!page) return {}
-			// (Recognised words' numbers are this device's alone: `text-selection.ts` `PdfSelectionPart`.)
-			const selection = page.recognised ? null : selectionOf(page, match.start, match.end)
-			return { quads: matchRects(page, match.start, match.end), ...(selection ? { selection } : {}) }
+			const numbers = selectionOf(page, match.start, match.end)
+			return { quads: matchRects(page, match.start, match.end), ...(numbers && isNumbered(page, numbers[0], numbers[2]) ? { selection: numbers } : {}) }
 		}
 		return { prepared, placeOf }
 	}

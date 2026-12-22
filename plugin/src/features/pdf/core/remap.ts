@@ -171,6 +171,17 @@ function followedSource(piece: PieceElement, remaps: readonly PageRemap[], targe
 }
 
 /**
+ * A drawing element as it can be stored in the numbering now: a moved part with the page it came from followed there.
+ * The editor's own copies (its undo history, the clipboard) still name the page as it was numbered when they were made.
+ * @returns null for a part of a page that is gone; anything else as it is
+ */
+export function withCurrentSource<T extends Annotation>(annotation: T, remaps: readonly PageRemap[], targetMap: number): T | null {
+	const from = isPiece(annotation) ? followedSource(annotation, remaps, targetMap) : null
+	if (from === 'page-deleted') return null
+	return from ? { ...annotation, from } : annotation
+}
+
+/**
  * Crop boxes kept for *Remove crop*, keyed by page, followed from one numbering to another. Pages that were
  * deleted, or can't be followed, lose theirs (a crop of a page that is gone restores nothing).
  */

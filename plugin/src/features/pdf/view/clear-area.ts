@@ -1,5 +1,6 @@
 import type { CoverAnnotation } from '../core/types'
-import { clearAreaToolId, coverAt, movePartToolId, redactToolId } from './area-marks'
+import { newId } from '@oxidian/drawing/model'
+import { clearAreaToolId, coverAt, movePartToolId, placesUnder, redactToolId } from './area-marks'
 import { addToCompanion, areaTool } from './area-tool'
 import type { PdfViewContext, PdfViewExtension } from './extensions'
 import { selectsText } from './host-tools'
@@ -15,22 +16,29 @@ import { selectsText } from './host-tools'
 	(`pdf-view.ts`, the page layer); pressing and holding one shows its original fully until let go. Clicking
 	one selects it, and deleting it brings the original back (`highlighter.ts`).
 
+	→ KEY: over a part of a page moved elsewhere, the page the part is from is cleared there: the part shows it cleared
+	  wherever it's moved (`core/pieces.ts` `blanksIn`), and a copy that redacts what's cleared removes its words.
 	→ NOTE: pressing and holding is for a mouse or a pen: a finger's long press is the editor's menu.
 */
 
 /** Tools a press with which may be held to see what a cleared area covers (they don't draw where pressed). */
 export const holdsToReveal = (tool: string) => ['select', 'hand', clearAreaToolId, redactToolId, movePartToolId].includes(tool) || selectsText(tool)
 
-/** *Clear area*: covers the dragged rectangle in the paper's colour. */
+/** *Clear area*: covers the dragged rectangle in the paper's colour, on each place of the PDF it's over. */
 function clearAreaTool(ctx: PdfViewContext) {
 	return areaTool(ctx, { id: clearAreaToolId, icon: 'lucide-square-dashed', label: 'Clear area', cursor: 'crosshair' }, 'cover', async (area, pdf, id) => {
-		const paper = await pdf.layer.paperAround(area.page, area.rect).catch((error: unknown) => {
-			// (A page that can't be drawn now still gets cleared, in white.)
-			console.error('[Oxidian] PDFs: couldn’t sample the paper’s colour for a cleared area; it’s white', error)
-			return '#ffffff'
-		})
+		const places = await placesUnder(area, (page, rect) => pdf.layer.isBlank(page, rect))
+		const papers = await Promise.all(
+			places.map(({ page, rect }) =>
+				pdf.layer.paperAround(page, rect).catch((error: unknown) => {
+					// (A page that can't be drawn now still gets cleared, in white.)
+					console.error('[Oxidian] PDFs: couldn’t sample the paper’s colour for a cleared area; it’s white', error)
+					return '#ffffff'
+				})
+			)
+		)
 		if (ctx.pdf !== pdf) return
-		addToCompanion(ctx, (companion): CoverAnnotation[] => [{ id, type: 'cover', page: area.page, map: companion.header.pageMap, rect: area.rect, paper }])
+		addToCompanion(ctx, (companion) => places.map(({ page, rect }, i): CoverAnnotation => ({ id: i ? newId() : id, type: 'cover', page, map: companion.header.pageMap, rect, paper: papers[i] })))
 	})
 }
 

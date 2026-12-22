@@ -305,6 +305,13 @@ describe("arrows attached to a host's things (a PDF's highlights)", () => {
 		expect((remove([...els, rect('b', 900)], new Set(['b']), targets)[1] as PathElement).end).toEqual({ id: 'h1' })
 	})
 
+	test('a change that gives nothing deletes the element, and an arrow on it lets go', () => {
+		const changed = update([rect('a'), rect('b'), arrow('x', 'a', 'b')], new Set(['a', 'b']), (el) => (el.id === 'a' ? null : { ...el, stroke: 'red' }))
+		expect(changed.map((el) => el.id)).toEqual(['b', 'x'])
+		expect(changed[0].stroke).toBe('red')
+		expect([(changed[1] as PathElement).start, (changed[1] as PathElement).end]).toEqual([undefined, { id: 'b' }])
+	})
+
 	test('moving the arrow alone lets go of the highlight, as of a shape', () => {
 		const free = moveBy(drawn(), new Set(['x']), 5, 5, targets)[1] as PathElement
 		expect(free.start).toBeUndefined()

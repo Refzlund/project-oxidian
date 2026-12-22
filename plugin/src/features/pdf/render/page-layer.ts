@@ -5,13 +5,13 @@ import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import type { PaperArea } from '../../drawings/paper-split'
 import { displayMatrix, multiplyMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
-import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion } from '../core/paper'
-import { mappedRect, pieceMatrix, placedPieces, placeShown, redactedInSource, type PieceAnnotation, type PieceSource } from '../core/pieces'
+import { isOneColour, isScannedPage, paperColour as borderColour, ringPixels, sampleRegion, type PixelBox } from '../core/paper'
+import { mappedRect, pieceMatrix, placedPieces, placeShown, redactedInSource, shared, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
-import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-marks'
+import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks, type HighlightMark } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import { charsEdges, pageEdges, runBox, withoutChars } from './glyph-edges'
-import type { PageEdges } from './page-text'
+import { matchRects, pageText, type PageEdges } from './page-text'
 import type { RecognisedText } from '../ocr/text-content'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { coveredShare, pictureRects, sizeOf } from './pictures'
@@ -20,7 +20,7 @@ import { pointViewport } from './point-viewport'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
 import { fitLayer, fitRun, lettersFor } from './text-fit'
 import { drawThumbnailMarks } from './thumbnail-marks'
-import { drawPiecesOnto, PiecePicture } from './piece-picture'
+import { drawPiecesOnto, partBudget, PiecePicture } from './piece-picture'
 import { ShownText } from './piece-text'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, slotTransform, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
@@ -187,6 +187,8 @@ export class PageLayer implements DrawingBackground {
 	#edgesRead = new Map<number, PageEdges>()
 	/** The parts of the pages moved elsewhere, as shown (`setPieces`), and the pages' text with them. */
 	#pieces: readonly PieceAnnotation[] = []
+	/** The elements beside the pages' own that show a page's marks too (`marksOver`). */
+	#over = new Set<{ page: number; el: HTMLElement }>()
 	#shownText = new ShownText({ text: (page) => this.textContent(page), edges: (page) => this.charEdges(page) })
 	#links = new Map<number, PdfLink[]>()
 	#facts = new Map<number, Promise<PageFacts>>()
@@ -222,7 +224,10 @@ export class PageLayer implements DrawingBackground {
 		this.#geometries = geometries
 		this.#failed.clear()
 		// A page that changed size or turn is drawn afresh; one that only moved keeps its canvases.
-		if (resized) for (const index of [...this.#shown.keys()]) this.#hide(index)
+		if (resized) {
+			for (const index of [...this.#shown.keys()]) this.#hide(index)
+			this.#drawOver()
+		}
 		for (const [index, shown] of this.#shown) {
 			const slot = this.#slots[index]
 			if (slot) shown.el.style.transform = slotTransform(slot)
@@ -233,7 +238,7 @@ export class PageLayer implements DrawingBackground {
 	/** The companion note's annotations: highlights and cleared areas are drawn on their pages. */
 	setAnnotations(annotations: readonly Annotation[]): void {
 		this.#annotations = annotations
-		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+		this.#redrawAnnotations()
 	}
 
 	/**
@@ -250,6 +255,11 @@ export class PageLayer implements DrawingBackground {
 		return changed
 	}
 
+	/** The moved parts shown now, in the note's order (`setPieces`). */
+	get pieces(): readonly PieceAnnotation[] {
+		return this.#pieces
+	}
+
 	/**
 	 * Draws a mark (or several: a text mark and those on exactly its words) in place of the stored one with the
 	 * same id, on the same page, until set to null: a text mark's ends or an area's sides being dragged
@@ -260,7 +270,7 @@ export class PageLayer implements DrawingBackground {
 		const next = marks === null ? [] : Array.isArray(marks) ? (marks as readonly Annotation[]) : [marks as Annotation]
 		const pages = new Set([...this.#standIn, ...next].map((mark) => mark.page))
 		this.#standIn = next
-		for (const [index, shown] of this.#shown) if (pages.has(index + 1)) this.#drawAnnotations(index, shown)
+		this.#redrawAnnotations(pages)
 	}
 
 	/** Outlines a highlight, cleared area or redaction mark (selected in the view), several cleared areas, or none. */
@@ -268,20 +278,20 @@ export class PageLayer implements DrawingBackground {
 		const next = new Set(ids === null ? [] : typeof ids === 'string' ? [ids] : ids)
 		if (next.size === this.#selected.size && [...next].every((id) => this.#selected.has(id))) return
 		this.#selected = next
-		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+		this.#redrawAnnotations()
 	}
 
 	/** Outlines a cleared area whose gutter marker is hovered, or none. */
 	setHovered(id: string | null): void {
 		if (id === this.#hovered) return
 		this.#hovered = id
-		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+		this.#redrawAnnotations()
 	}
 
 	/** How many notes quote each annotation (by id): those quoted get a faint underline and a badge. */
 	setQuoted(quoted: ReadonlyMap<string, number>): void {
 		this.#quoted = quoted
-		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+		this.#redrawAnnotations()
 	}
 
 	/** Shows what cleared areas cover (held U, *Show originals*). */
@@ -293,7 +303,7 @@ export class PageLayer implements DrawingBackground {
 	revealCover(id: string | null): void {
 		if (id === this.#revealed) return
 		this.#revealed = id
-		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+		this.#redrawAnnotations()
 	}
 
 	/**
@@ -305,12 +315,30 @@ export class PageLayer implements DrawingBackground {
 	 *   drawing stretched while the view waits to render, and a page's look (Theme mode) is a filter over them.
 	 */
 	async paperAround(page: number, rect: UserRect): Promise<string> {
+		const drawn = await this.#sample(page, rect)
+		return drawn ? borderColour(ringPixels(drawn.image, drawn.inner, sampleRing)) : '#ffffff'
+	}
+
+	/**
+	 * Whether nothing of a page's own is in a rectangle on it: no words (ones that don't show either), and only one
+	 * colour drawn (*Redact* on a part moved there, `view/area-marks.ts` `placesUnder`). False when it can't be drawn now.
+	 * @throws what PDF.js throws reading the page
+	 */
+	async isBlank(page: number, rect: UserRect): Promise<boolean> {
+		const text = pageText(await this.textContent(page))
+		if (text.runs.some(({ item, start, end }) => item.str.trim() && matchRects(text, start, end).some((box) => shared(box, rect)))) return false
+		const drawn = await this.#sample(page, rect)
+		return !!drawn && isOneColour(drawn.image, drawn.inner)
+	}
+
+	/** A page's own content in a rectangle on it and a ring around that, and where the rectangle is in the picture. */
+	async #sample(page: number, rect: UserRect): Promise<{ image: ImageData; inner: PixelBox } | null> {
 		const matrix = this.matrixOf(page)
 		const slot = this.#slots[page - 1]
 		const doc = this.#root?.ownerDocument
-		if (!matrix || !slot || !doc) return '#ffffff'
+		if (!matrix || !slot || !doc) return null
 		const area = sampleRegion(rectToDisplay(matrix, rect), slot, sampleScale, sampleRing)
-		if (!area) return '#ffffff'
+		if (!area) return null
 
 		const pdfPage = await this.#page(page - 1)
 		const viewport = pointViewport(pdfPage, { scale: sampleScale, rotation: this.#rotationOf(pdfPage, page - 1) })
@@ -322,7 +350,7 @@ export class PageLayer implements DrawingBackground {
 		try {
 			const transform = [1, 0, 0, 1, -area.region.x, -area.region.y]
 			await pdfPage.render({ canvasContext: context, viewport, transform, background: 'white', intent: 'display' }).promise
-			return borderColour(ringPixels(context.getImageData(0, 0, canvas.width, canvas.height), area.inner, sampleRing))
+			return { image: context.getImageData(0, 0, canvas.width, canvas.height), inner: area.inner }
 		} finally {
 			canvas.width = canvas.height = 0
 		}
@@ -333,6 +361,7 @@ export class PageLayer implements DrawingBackground {
 		this.#flash = { page, boxes, until: performance.now() + flashFor }
 		const shown = this.#shown.get(page - 1)
 		if (shown) this.#drawMarks(page - 1, shown)
+		this.#drawOver(new Set([page]))
 	}
 
 	/** The rectangle being dragged by *Zoom to area* (world units), or none. */
@@ -576,7 +605,7 @@ export class PageLayer implements DrawingBackground {
 	/** A moved part of a page, to be drawn at the sizes it's shown at (`piece-picture.ts`), in the page's own colours. */
 	async piecePicture(source: PieceSource, doc: Document): Promise<PiecePicture> {
 		const page = await this.#page(source.page - 1)
-		return new PiecePicture(page, source, () => this.#factsOf(source.page - 1, page), doc, this.options.mobile)
+		return new PiecePicture(page, source, () => this.#factsOf(source.page - 1, page), doc, this.options.mobile ? partBudget.mobile : partBudget.desktop)
 	}
 
 	/**
@@ -615,6 +644,37 @@ export class PageLayer implements DrawingBackground {
 	setMarks(marks: PageMark[]): void {
 		this.#marks = marks
 		for (const [index, shown] of this.#shown) this.#drawMarks(index, shown)
+		this.#drawOver()
+	}
+
+	/**
+	 * Draws a page's highlights and find marks in another element too, from now on: a moved part whose paper hides what's
+	 * under it lies over the page's own (`view/piece-view.ts`), and the words marked on it may be the part's.
+	 * @param el - emptied, and laid out by the caller in the page's display space
+	 * @returns stops it
+	 */
+	marksOver(page: number, el: HTMLElement): () => void {
+		const over = { page, el }
+		this.#over.add(over)
+		this.#drawOver(new Set([page]))
+		return () => void this.#over.delete(over)
+	}
+
+	/** Draws the marks of some pages (every one by default) in the elements that show them too (`marksOver`). */
+	#drawOver(pages?: ReadonlySet<number>): void {
+		for (const { page, el } of this.#over) {
+			if (pages && !pages.has(page)) continue
+			el.empty()
+			// (The paper its marks blend with, as a whole: turned with the part, they can't each by themselves, `styles.css`.)
+			const paper = paperOf(this.options.mode, this.options.theme.dark)
+			el.addClass('oxidian-on-paper')
+			for (const other of ['light', 'dark'] as const) el.toggleClass(`theme-${other}`, other === paper)
+			const matrix = this.matrixOf(page)
+			if (!matrix) continue
+			const { highlight } = this.#drawer(el.createDiv({ cls: 'oxidian-pdf-annotations' }), page - 1)
+			for (const mark of pageMarkShapes(this.#marksNow, page, matrix)) if (mark.kind !== 'cover') highlight(mark)
+			this.#fillMarks(el.createDiv({ cls: 'oxidian-pdf-marks' }), page - 1, matrix)
+		}
 	}
 
 	/** Lets presses through to the text layers, so text can be selected (the "select text" tool). */
@@ -1028,18 +1088,67 @@ export class PageLayer implements DrawingBackground {
 	#drawMarks(index: number, shown: ShownPage): void {
 		shown.marks.empty()
 		const matrix = this.matrixOf(index + 1)
-		if (!matrix) return
+		if (matrix) this.#fillMarks(shown.marks, index, matrix)
+	}
+
+	/** Draws a page's find marks, and what's flashed on it, in an element. */
+	#fillMarks(into: HTMLElement, index: number, matrix: Matrix): void {
 		for (const mark of this.#marks) {
 			if (mark.page !== index + 1) continue
-			for (const rect of mark.rects) at(shown.marks.createDiv({ cls: ['oxidian-pdf-mark', ...(mark.current ? ['is-current'] : [])] }), rectToDisplay(matrix, rect))
+			for (const rect of mark.rects) at(into.createDiv({ cls: ['oxidian-pdf-mark', ...(mark.current ? ['is-current'] : [])] }), rectToDisplay(matrix, rect))
 		}
 		const flash = this.#flash
 		if (flash?.page !== index + 1 || performance.now() > flash.until) return
 		for (const box of flash.boxes) {
-			const el = at(shown.marks.createDiv({ cls: 'oxidian-pdf-flash' }), box)
+			const el = at(into.createDiv({ cls: 'oxidian-pdf-flash' }), box)
 			// (Started late, when the page came into view after the camera moved: the fade picks up where it is.)
 			el.style.animationDelay = `${performance.now() + flashFor - flash.until}ms`
 		}
+	}
+
+	/** The companion's annotations with the marks being dragged as they are now (`setStandIn`). */
+	get #marksNow(): readonly Annotation[] {
+		const standIns = new Map(this.#standIn.map((mark) => [mark.id, mark]))
+		return standIns.size ? this.#annotations.map((a) => standIns.get(a.id) ?? a) : this.#annotations
+	}
+
+	/** Draws the annotations of the pages shown again: of some, or all. */
+	#redrawAnnotations(pages?: ReadonlySet<number>): void {
+		for (const [index, shown] of this.#shown) if (!pages || pages.has(index + 1)) this.#drawAnnotations(index, shown)
+		this.#drawOver(pages)
+	}
+
+	/** What draws a page's text marks in an element: a highlight (or a line under or through words), and any line. */
+	#drawer(into: HTMLElement, index: number) {
+		const paper = paperOf(this.options.mode, this.options.theme.dark)
+		const highlightPaper = highlightPaperOf(this.options.mode, this.options.theme.dark)
+		const doc = into.ownerDocument
+		let lines: SVGSVGElement | null = null
+		const line = (d: string, width: number, colour: string, cls: string) => {
+			if (!lines) {
+				const slot = this.#slots[index]
+				lines = doc.createElementNS(svgNs, 'svg')
+				lines.setAttribute('class', `oxidian-pdf-mark-lines oxidian-on-paper theme-${paper}`)
+				lines.setAttribute('aria-hidden', 'true')
+				lines.setAttribute('viewBox', `0 0 ${slot?.w ?? 0} ${slot?.h ?? 0}`)
+				into.appendChild(lines)
+			}
+			const path = doc.createElementNS(svgNs, 'path')
+			path.setAttribute('d', d)
+			path.setAttribute('class', cls)
+			path.style.setProperty('--oxidian-pdf-mark-colour', colour)
+			path.style.strokeWidth = String(width)
+			lines.appendChild(path)
+		}
+		const highlight = (mark: HighlightMark) => {
+			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
+			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(this.#selected.has(mark.id) ? ['is-selected'] : [])]
+			const el = at(into.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
+			// (A highlight's box in its paper's highlight palette, `shared/highlight-colors.ts`; a line's in the ink's.)
+			el.style.setProperty('--oxidian-pdf-mark-colour', mark.style === 'highlight' ? highlightCss(mark.color, highlightPaper) : strokeCss(mark.color))
+			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
+		}
+		return { highlight, line }
 	}
 
 	/**
@@ -1050,40 +1159,15 @@ export class PageLayer implements DrawingBackground {
 		shown.annotations.empty()
 		const matrix = this.matrixOf(index + 1)
 		if (!matrix) return
-		const standIns = new Map(this.#standIn.map((mark) => [mark.id, mark]))
-		const annotations = standIns.size ? this.#annotations.map((a) => standIns.get(a.id) ?? a) : this.#annotations
-		const paper = paperOf(this.options.mode, this.options.theme.dark)
-		const highlightPaper = highlightPaperOf(this.options.mode, this.options.theme.dark)
-		const doc = shown.annotations.ownerDocument
-		let lines: SVGSVGElement | null = null
-		const line = (d: string, width: number, colour: string, cls: string) => {
-			if (!lines) {
-				const slot = this.#slots[index]
-				lines = doc.createElementNS(svgNs, 'svg')
-				lines.setAttribute('class', `oxidian-pdf-mark-lines oxidian-on-paper theme-${paper}`)
-				lines.setAttribute('aria-hidden', 'true')
-				lines.setAttribute('viewBox', `0 0 ${slot?.w ?? 0} ${slot?.h ?? 0}`)
-				shown.annotations.appendChild(lines)
-			}
-			const path = doc.createElementNS(svgNs, 'path')
-			path.setAttribute('d', d)
-			path.setAttribute('class', cls)
-			path.style.setProperty('--oxidian-pdf-mark-colour', colour)
-			path.style.strokeWidth = String(width)
-			lines.appendChild(path)
-		}
+		const annotations = this.#marksNow
+		const { highlight, line } = this.#drawer(shown.annotations, index)
 		for (const mark of pageMarkShapes(annotations, index + 1, matrix)) {
 			if (mark.kind === 'cover') {
 				const cls = ['oxidian-pdf-cover', ...(this.#selected.has(mark.id) ? ['is-selected'] : []), ...(mark.id === this.#hovered ? ['is-hovered'] : []), ...(mark.id === this.#revealed ? ['is-revealed'] : [])]
 				at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
 				continue
 			}
-			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
-			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(this.#selected.has(mark.id) ? ['is-selected'] : [])]
-			const el = at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
-			// (A highlight's box in its paper's highlight palette, `shared/highlight-colors.ts`; a line's in the ink's.)
-			el.style.setProperty('--oxidian-pdf-mark-colour', mark.style === 'highlight' ? highlightCss(mark.color, highlightPaper) : strokeCss(mark.color))
-			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
+			highlight(mark)
 		}
 		for (const mark of redactionMarks(annotations, index + 1, matrix)) {
 			at(shown.annotations.createDiv({ cls: ['oxidian-pdf-redaction', ...(this.#selected.has(mark.id) ? ['is-selected'] : [])], attr: { 'data-id': mark.id } }), mark.box)
@@ -1126,7 +1210,7 @@ export class PageLayer implements DrawingBackground {
 		this.#root.style.setProperty('--oxidian-pdf-paper', cssColour(paperColour(mode, theme)))
 		this.#root.dataset.mode = mode
 		// Highlights take the new paper's colours and blend.
-		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+		this.#redrawAnnotations()
 	}
 }
 

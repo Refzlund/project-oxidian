@@ -43,6 +43,8 @@ export class PieceView implements PieceDrawing {
 	/** How the drawing shown, or the one being made, was asked for: pixels per point of the source, and its place on them. */
 	#asked: { size: number; start: PixelStart } | null = null
 	#near = true
+	/** The page whose marks show over it, and what stops them (`PageLayer.marksOver`). */
+	#marksOf: { page: number; stop: () => void } | null = null
 	#stops: (() => void)[] = []
 
 	constructor(
@@ -80,6 +82,7 @@ export class PieceView implements PieceDrawing {
 
 	destroy(): void {
 		for (const stop of this.#stops.splice(0)) stop()
+		this.#stopMarks()
 		this.#stopDrawing()
 		this.#sheet?.destroy()
 		this.#sheet = null
@@ -92,6 +95,7 @@ export class PieceView implements PieceDrawing {
 		const source = sourceOf(storedPiece(this.el, annotations), annotations)
 		const key = pixelsKey(source)
 		const same = pdf === this.#pdf && key === this.#key
+		if (pdf !== this.#pdf) this.#stopMarks()
 		this.#pdf = pdf
 		this.#source = source
 		this.#key = key
@@ -135,7 +139,25 @@ export class PieceView implements PieceDrawing {
 	}
 
 	#look(): void {
-		if (this.#pdf) this.#sheet?.look({ ...this.#pdf.layer.look, blended: this.blend(this.el) !== 'normal' })
+		if (!this.#pdf) return
+		const blended = this.blend(this.el) !== 'normal'
+		this.#sheet?.look({ ...this.#pdf.layer.look, blended })
+		this.#showMarks(blended ? 0 : storedPiece(this.el, this.#pdf.store.companion.annotations).page)
+	}
+
+	/** Shows a page's marks over the part, where it hides them; page 0 for none. */
+	#showMarks(page: number): void {
+		const slot = this.#pdf?.arrangement.slots[page - 1]?.page
+		const { x, y, angle } = this.el
+		const place = this.#sheet?.marksWindow(slot ? { x: slot.x - x, y: slot.y - y, w: slot.w, h: slot.h, angle: angle ?? 0 } : null)
+		if (this.#marksOf?.page === (place ? page : undefined)) return
+		this.#stopMarks()
+		if (place && this.#pdf) this.#marksOf = { page, stop: this.#pdf.layer.marksOver(page, place) }
+	}
+
+	#stopMarks(): void {
+		this.#marksOf?.stop()
+		this.#marksOf = null
 	}
 
 	/** Draws only near the window: a part far from it gives its canvases back. */

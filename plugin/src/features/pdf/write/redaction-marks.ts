@@ -439,7 +439,7 @@ function sameLine(a: UserRect, b: UserRect): boolean {
 }
 
 /** Padded rectangles, those on one line that touch joined into one. */
-function markRects(rects: UserRect[], pad: number): UserRect[] {
+export function markRects(rects: UserRect[], pad: number): UserRect[] {
 	const joined: UserRect[] = []
 	for (const rect of rects.map((r) => padded(r, pad))) {
 		const line = joined.findIndex((other) => sameLine(other, rect))

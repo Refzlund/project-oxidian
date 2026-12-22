@@ -120,3 +120,17 @@ describe('slices, closed lines and sticky notes in an embed', () => {
 		expect(rect.getAttribute('fill')).not.toBe('none')
 	})
 })
+
+test('highlights are drawn over the moved parts of pages, whose paper may hide them, and under the drawings after those', () => {
+	const box = { x: 0, y: 0, w: 10, h: 10 }
+	const part = { id: 'p', type: 'piece', ...box, from: { page: 1, map: 0, rect: [0, 0, 10, 10] }, paper: '#1b4f8a' } as unknown as DrawingElement
+	const shape = (id: string) => ({ id, type: 'rectangle', ...box }) as DrawingElement
+	const doc = new Window().document as unknown as Document
+	const svg = drawMarks(doc, { highlights: [{ id: 'h', box, color: 'yellow', style: 'highlight' }], covers: [], elements: [shape('under'), part, shape('over')], bookmarks: [] }, { ...options, piece: () => {} })!
+	// (A part is two elements: its paper, and what's over that.)
+	expect([...svg.children].map((el) => [el.getAttribute('class'), el.children.length])).toEqual([
+		['oxidian-pdf-embed-elements', 3],
+		['oxidian-pdf-embed-highlight', 0],
+		['oxidian-pdf-embed-elements', 1]
+	])
+})

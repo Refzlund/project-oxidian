@@ -751,11 +751,19 @@ export interface WalkedForm {
 	seen: Set<PDFObject>
 }
 
+/** The operators that make, clip to and paint a path (§8.5). */
+const pathOperators = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're', 'W', 'W*', 'S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n'])
+
 /** What someone rewriting the content, not only reading what it draws, hears of besides (`piece-content.ts`). */
 export interface ContentHooks {
 	shown?(text: ShownString): void
 	/** Returns true to walk the form itself; its glyphs and pictures aren't reported then. */
 	form?(form: WalkedForm): boolean
+	/**
+	 * A path or a picture drawn: the bytes of its operators (which do nothing else: a path that also clips isn't
+	 * reported), and the box it paints in, in user space.
+	 */
+	painted?(at: { start: number; end: number; box: UserRect }): void
 }
 
 /**
@@ -781,6 +789,8 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 	let pathShapes = 0
 	let onlyRectangle: UserRect | undefined
 	let pendingClip = false
+	/** Where the operators of the path being made begin. */
+	let pathStart = 0
 	let current: UserPoint | undefined
 
 	const num = (o: Operand | undefined) => (typeof o === 'number' ? o : 0)
@@ -839,7 +849,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		guessed = false
 	}
 
-	const endPath = (fill: boolean, stroke: boolean) => {
+	const endPath = (fill: boolean, stroke: boolean, end: number) => {
 		if (path.length && (fill || stroke)) {
 			let box = boxOf(path)
 			if (stroke) {
@@ -849,6 +859,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			}
 			const rectangle = fill && !stroke && pathShapes === 1 && onlyRectangle ? onlyRectangle : undefined
 			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern })
+			if (!pendingClip && pathStart >= 0) hooks.painted?.({ start: pathStart, end, box })
 		}
 		if (pendingClip && path.length) {
 			const box = boxOf(path)
@@ -869,7 +880,9 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		}
 		const subtype = xobject.dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
 		if (subtype === 'Image') {
-			visit({ kind: 'image', box: transformBox(gs.ctm, [0, 0, 1, 1]), matrix: gs.ctm, stream: xobject })
+			const box = transformBox(gs.ctm, [0, 0, 1, 1])
+			visit({ kind: 'image', box, matrix: gs.ctm, stream: xobject })
+			hooks.painted?.({ start: operation.start, end: operation.end, box })
 			return
 		}
 		if (subtype !== 'Form') return
@@ -918,6 +931,9 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 	for (const operation of parseContent(contents)) {
 		const { op, operands, data } = operation
 		const [a, b, c, d, e, f] = operands
+		// (An operator that has no place in a path is another's too: that path is never reported as doing nothing else.)
+		if (!path.length) pathStart = operation.start
+		else if (!pathOperators.has(op)) pathStart = -1
 		switch (op) {
 			case 'q':
 				saved.push({ ...gs })
@@ -1054,21 +1070,21 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				break
 			case 'S':
 			case 's':
-				endPath(false, true)
+				endPath(false, true, operation.end)
 				break
 			case 'f':
 			case 'F':
 			case 'f*':
-				endPath(true, false)
+				endPath(true, false, operation.end)
 				break
 			case 'B':
 			case 'B*':
 			case 'b':
 			case 'b*':
-				endPath(true, true)
+				endPath(true, true, operation.end)
 				break
 			case 'n':
-				endPath(false, false)
+				endPath(false, false, operation.end)
 				break
 			case 'W':
 			case 'W*':
@@ -1081,7 +1097,11 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				if (isName(a)) drawXObject(a.name, operation)
 				break
 			case 'BI':
-				if (isDict(a) && data) visit({ kind: 'image', box: transformBox(gs.ctm, [0, 0, 1, 1]), matrix: gs.ctm, inline: { dict: a.dict, data } })
+				if (isDict(a) && data) {
+					const box = transformBox(gs.ctm, [0, 0, 1, 1])
+					visit({ kind: 'image', box, matrix: gs.ctm, inline: { dict: a.dict, data } })
+					hooks.painted?.({ start: operation.start, end: operation.end, box })
+				}
 				break
 			case 'BDC':
 			case 'DP':

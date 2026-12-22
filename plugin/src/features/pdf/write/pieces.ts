@@ -13,19 +13,23 @@
 	  group blended with `Darken`, its light paper made white in it by `ColorDodge` (dividing by the paper's colour).
 	  Pictures hide what's under them: white is put under each first, which `Darken` leaves them on. (Drawn a second time
 	  over the rest instead, every word of the part would be in the copy twice.)
-	→ NOTE: the PDF's own comments and form fields on the part stay where they are: they're the page's annotations, not
-	  its content.
+	→ KEY: where a part was cut through its letters, what it left of them is beside it: words marked for redaction in the
+	  part are marked there too, whole (`lettersCutOff`).
+	→ NOTE: the PDF's own comments, stamps and links on the part are the page's annotations, not its content: they're
+	  moved on their own (`piece-annotations.ts`).
 */
 
 import type { PDFDict, PDFDocument, PDFPage, PDFRef } from '@cantoo/pdf-lib'
 import { PDFName, PDFStream } from '@cantoo/pdf-lib'
 import type { Matrix } from '../core/coords'
 import { isScannedPage } from '../core/paper'
-import { coversOriginal, isWhite, mappedRect, pieceMatrix, seeThrough, shared, sourceOf, type Blank, type PieceAnnotation } from '../core/pieces'
+import { coversOriginal, holds, isWhite, mappedRect, pieceMatrix, seeThrough, shared, sourceOf, type Blank, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, PageNumber, UserRect } from '../core/types'
 import type { ExportItem } from './annotations'
 import { pageContentBytes, walkPage } from './content'
-import { addXObject, cutContent } from './piece-content'
+import { addXObject, cutContent, readContent, type ReadContent } from './piece-content'
+import type { RedactionArea } from './redact'
+import { markRects } from './redaction-marks'
 
 /** A moved part as `exportAnnotations` writes it. */
 export interface PieceItem {
@@ -74,21 +78,45 @@ export interface PieceDrawn {
 	blend: 'Normal' | 'Darken'
 }
 
+/** Whether a point is in a rectangle. */
+const isIn = ([l, b, r, t]: UserRect, x: number, y: number) => x >= l && x <= r && y >= b && y <= t
+
+/** A page that parts are taken from, as it was before anything was drawn on it. */
+interface SourcePage {
+	content: ReadContent
+	/** Where its pictures are; none on a scan, whose picture is its paper. */
+	pictures: UserRect[]
+}
+
 /**
- * Makes what draws a moved part, from its source page as it is now (see the file's notes).
- * @param source - the page the part is from
- * @returns null when the page's content can't be read
+ * What draws the moved parts of a document's pages. Each page is read once, when the first part of it is drawn: ask for
+ * them all before anything is drawn on the pages.
+ * @param pages - the document's, by number less one
+ * @returns makes what draws one part; null when its source page isn't there, or its content can't be read
  */
-export function drawPiece(doc: PDFDocument, source: PDFPage, item: PieceItem): PieceDrawn | null {
-	const contents = pageContentBytes(source)
-	if (!contents) return null
+export function pieceDrawer(doc: PDFDocument, pages: readonly PDFPage[]): (item: PieceItem) => PieceDrawn | null {
+	const sources = new Map<PDFPage, SourcePage | null>()
+	return (item) => {
+		const page = pages[item.from.page - 1]
+		if (!page) return null
+		let source = sources.get(page)
+		if (source === undefined) {
+			const contents = pageContentBytes(page)
+			source = contents ? { content: readContent(doc, contents, page.node.Resources()), pictures: picturesOn(page) } : null
+			sources.set(page, source)
+		}
+		return source && drawPiece(doc, source, item)
+	}
+}
+
+/** What draws one part, from the page it's from (see the file's notes). */
+function drawPiece(doc: PDFDocument, source: SourcePage, item: PieceItem): PieceDrawn {
 	const { rect } = item.from
-	const isIn = ([l, b, r, t]: UserRect, x: number, y: number) => x >= l && x <= r && y >= b && y <= t
-	const cut = cutContent(doc, contents, source.node.Resources(), (x, y) => isIn(rect, x, y) && !item.blanks.some((blank) => isIn(blank.rect, x, y)))
+	const cut = cutContent(doc, source.content, rect, (x, y) => isIn(rect, x, y) && !item.blanks.some((blank) => isIn(blank.rect, x, y)))
 	const content = doc.context.register(doc.context.flateStream(cut.contents, { Type: 'XObject', Subtype: 'Form', BBox: rect, Resources: cut.resources }))
 
 	const light = seeThrough(item.paper)
-	const pictures = light ? picturesIn(source, rect) : []
+	const pictures = light ? source.pictures.map((box) => shared(box, rect)).filter((box) => box !== null) : []
 	const resources = doc.context.obj({}) as PDFDict
 	const parts = [
 		// (Not see-through: on its own paper. Light paper that isn't white is divided by, so there has to be some everywhere.)
@@ -110,8 +138,8 @@ export function drawPiece(doc: PDFDocument, source: PDFPage, item: PieceItem): P
 	return { ops: `q ${under}/GS0 gs /Part Do Q`, bounds: mappedRect(item.matrix, rect), part, blend: light ? 'Darken' : 'Normal' }
 }
 
-/** Where a page's pictures are within a part of it; none on a scan, whose picture is its paper. */
-function picturesIn(page: PDFPage, rect: UserRect): UserRect[] {
+/** Where a page's pictures are; none on a scan, whose picture is its paper. */
+function picturesOn(page: PDFPage): UserRect[] {
 	const boxes: UserRect[] = []
 	let words = 0
 	walkPage(page, (event) => {
@@ -121,7 +149,30 @@ function picturesIn(page: PDFPage, rect: UserRect): UserRect[] {
 	})
 	const { width, height } = page.getCropBox()
 	if (isScannedPage({ textItems: words, images: boxes.map(([l, b, r, t]) => ({ w: r - l, h: t - b })), pageArea: width * height })) return []
-	return boxes.map((box) => shared(box, rect)).filter((box) => box !== null)
+	return boxes
+}
+
+/** How much a letter's box is grown to hold its whole type, accents too, as a share of it (`page-text.ts` `typeBox`). */
+const wholeType = 0.3
+
+/**
+ * What the parts moved from a page left behind of letters marked for redaction in them (see the file's notes): marks
+ * over each such letter whole. A letter counts by its middle, as everywhere.
+ * @param sources - where the parts are from, on this page
+ * @param marked - what is marked on this page
+ */
+export function lettersCutOff(page: PDFPage, sources: readonly UserRect[], marked: readonly RedactionArea[]): RedactionArea[] {
+	const letters = new Map<RedactionArea, UserRect[]>()
+	walkPage(page, (event) => {
+		if (event.kind !== 'glyph' || event.blank) return
+		const [left, bottom, right, top] = event.box
+		const [x, y] = [(left + right) / 2, (bottom + top) / 2]
+		const more = Math.max(right - left, top - bottom) * wholeType
+		const whole: UserRect = [left - more, bottom - more, right + more, top + more]
+		if (!sources.some((rect) => isIn(rect, x, y) && !holds(rect, whole))) return
+		for (const mark of marked) if (isIn(mark.rect, x, y) && !holds(mark.rect, whole)) letters.set(mark, [...(letters.get(mark) ?? []), whole])
+	})
+	return [...letters].flatMap(([mark, boxes]) => markRects(boxes, 0).map((rect) => ({ page: mark.page, rect, color: mark.color })))
 }
 
 /** Whether an image is a mask painted in the fill colour (`/ImageMask true`, `/IM` inline). */

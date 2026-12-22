@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from './companion'
-import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, recordReplacement, remapFromOrder, remapWinner, shiftTable, type PageOperation, type Refinding } from './remap'
+import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, recordReplacement, remapFromOrder, remapWinner, shiftTable, withCurrentSource, type PageOperation, type Refinding } from './remap'
 import type { Annotation, Companion, CompanionHeader, PageRemap } from './types'
 
 /** A small seeded random source, so property loops are repeatable. */
@@ -138,6 +138,9 @@ describe('bringing annotations forward', () => {
 		// Its own page is up to date, only its source isn't.
 		expect(applyRemaps(piece(2, 2, 4, 0), remaps, 2)).toEqual({ annotation: piece(2, 2, 2, 2), status: 'placed' })
 		const sourceGone = piece(2, 0, 3, 0)
+		// (The editor's own copy of one, its page aside: its source followed, or nothing to show.)
+		expect(withCurrentSource(piece(2, 0, 4, 0), remaps, 2)).toEqual(piece(2, 0, 2, 2))
+		expect(withCurrentSource(sourceGone, remaps, 2)).toBeNull()
 		expect(applyRemaps(sourceGone, remaps, 2)).toEqual({ annotation: sourceGone, status: 'page-deleted' })
 		expect(applyRemaps(piece(3, 0, 2, 0), remaps, 2).status).toBe('page-deleted')
 		const upToDate = piece(1, 2, 2, 2)

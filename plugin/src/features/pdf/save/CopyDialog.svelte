@@ -9,7 +9,7 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import TextInput from '../../../ui/TextInput.svelte'
 	import Toggle from '../../../ui/Toggle.svelte'
-	import { includeChoices } from './copy-choices'
+	import { includeRows } from './copy-choices'
 	import type { CopyDialogModel } from './copy-dialog.svelte'
 
 	interface Props {
@@ -24,8 +24,7 @@
 	const choices = $derived(model.choices)
 	const protection = $derived(model.protection)
 	const action = $derived(model.kind === 'print' ? 'Print' : 'Save')
-	/** The include rows this dialog offers: a print can't redact (it writes no file to check). */
-	const rows = $derived(includeChoices.filter((row) => !(model.kind === 'print' && row.key === 'redactions')))
+	const rows = $derived(includeRows(model.kind))
 </script>
 
 <div class="oxidian-pdf-copy">
@@ -68,7 +67,8 @@
 			<p>
 				{model.marks}
 				{model.marks === 1 ? 'mark is' : 'marks are'} applied in a new copy: the text, drawings and pictures under them are removed, everything
-				else that could give them away is stripped, and the copy is checked before it is written. Your PDF is unchanged.
+				else that could give them away is stripped, and the copy is checked before it is written. {#if model.moved}Parts of pages you
+				moved stay where you put them.{/if} Your PDF is unchanged.
 			</p>
 		{:else}
 			<SettingItem name="What to include" heading />

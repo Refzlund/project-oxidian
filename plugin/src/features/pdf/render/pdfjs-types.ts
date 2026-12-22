@@ -140,6 +140,19 @@ export interface TextItem {
 	 * (Obsidian's): absent otherwise, and on the runs PDF.js makes up itself (a space put in a gap).
 	 */
 	chars?: TextChar[]
+	/** Oxidian's own: it's in a part of a page moved here (`piece-text.ts`), and this is where the PDF has it. */
+	movedFrom?: OwnPlace
+}
+
+/** Where the PDF itself has the characters of a moved run. */
+export interface OwnPlace {
+	/** 1-based. */
+	page: number
+	/** The run they're from, whole, and where its characters sit (null when that's not known). */
+	run: TextItem
+	edges: readonly number[] | null
+	/** Which of its characters the moved run begins with. */
+	from: number
 }
 
 /**

@@ -100,6 +100,22 @@ export function ringPixels(image: Pixels, box: PixelBox, thickness = 2): Uint8Cl
 	return Uint8ClampedArray.from(out)
 }
 
+/** Whether every pixel a box touches has one colour: nothing is drawn there, however faint. */
+export function isOneColour(image: Pixels, box: PixelBox): boolean {
+	const left = Math.max(0, Math.floor(box.x))
+	const right = Math.min(image.width, Math.ceil(box.x + box.w))
+	const top = Math.max(0, Math.floor(box.y))
+	const bottom = Math.min(image.height, Math.ceil(box.y + box.h))
+	const first = (top * image.width + left) * 4
+	for (let y = top; y < bottom; y++) {
+		for (let x = left; x < right; x++) {
+			const at = (y * image.width + x) * 4
+			for (let channel = 0; channel < 4; channel++) if (image.data[at + channel] !== image.data[first + channel]) return false
+		}
+	}
+	return true
+}
+
 /**
  * What to draw to sample the paper around an area of a page drawn at `scale` pixels a point: the area with a
  * ring `thickness` pixels wide around it, clipped to the page (beyond its edge is no paper), and where the

@@ -34,11 +34,20 @@ export const includeChoices: readonly { key: keyof CopyInclude; name: string; de
 	{ key: 'redactions', name: 'Redactions', description: 'Removed from the copy, which is checked before it is written.' }
 ]
 
+/** The rows a dialog shows of them: a print can't redact (it writes no file to check), and has no text under anything. */
+export const includeRows = (kind: CopyKind): (typeof includeChoices)[number][] =>
+	includeChoices.flatMap((row) => {
+		if (kind !== 'print') return [row]
+		if (row.key === 'redactions') return []
+		return [row.key === 'pieces' ? { ...row, description: 'Where you put them, their originals painted over.' } : row]
+	})
+
 /** The design's defaults: everything but comments (*Saving a copy*). */
 export function defaultInclude(kind: CopyKind = 'annotated'): CopyInclude {
 	const include = Object.fromEntries(includeChoices.map((choice) => [choice.key, choice.key !== 'comments'])) as unknown as CopyInclude
-	// A redacted copy applies the marks only; a print can't check a redaction against a file it never writes.
-	if (kind === 'redacted') for (const key of Object.keys(include) as (keyof CopyInclude)[]) include[key] = key === 'redactions'
+	// A redacted copy applies the marks only, to the pages as they were made to be (moved parts where they were put); a
+	// print can't check a redaction against a file it never writes.
+	if (kind === 'redacted') for (const key of Object.keys(include) as (keyof CopyInclude)[]) include[key] = key === 'redactions' || key === 'pieces'
 	if (kind === 'print') include.redactions = false
 	return include
 }

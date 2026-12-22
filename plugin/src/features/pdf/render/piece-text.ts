@@ -1,7 +1,7 @@
 import { applyMatrix, type Matrix } from '../core/coords'
 import { coversOriginal, pieceMatrix, sourceOf, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import type { Annotation, PageNumber, UserRect } from '../core/types'
-import type { PageEdges } from './page-text'
+import { coverRects, type PageEdges, type PageText } from './page-text'
 import { isTextItem, type TextContent } from './pdfjs-types'
 import { letterSpans } from './text-fit'
 
@@ -20,6 +20,8 @@ import { letterSpans } from './text-fit'
 	→ KEY: a page's own runs keep their numbers and their length: Obsidian's `selection=` counts them. A run gone
 	  whole is left empty; in one partly gone, blanks stand for the characters gone. The pieces' runs come after all
 	  the page's own.
+	→ KEY: a moved run says where the PDF has it (`TextItem.movedFrom`): what's marked for redaction has to be removed
+	  there (`page-text.ts` `coverStretches`), and its number here names nothing in the PDF.
 	→ NOTE: the pages' own text is asked for each time (`ShownText.of`) and compared, never kept: a page without any may
 	  get some later (text recognition), and a piece taken from it then gets it too.
 */
@@ -34,6 +36,8 @@ export interface Run {
 	width: number
 	height: number
 	hasEOL?: boolean
+	/** Set on the runs moved (`TextItem.movedFrom`). */
+	movedFrom?: unknown
 }
 
 /** A run with where its characters sit, when that's known (`glyph-edges.ts`). */
@@ -67,6 +71,25 @@ function lettersIn<T extends Run>(placed: PlacedRun<T>, test: (middle: { x: numb
 	return taken
 }
 
+/** The stretches of characters a test took (`lettersIn`), as offsets in their run. */
+function stretchesOf(taken: readonly boolean[]): [number, number][] {
+	const stretches: [number, number][] = []
+	for (let from = taken.indexOf(true); from >= 0; from = taken.indexOf(true, from)) {
+		const end = taken.indexOf(false, from)
+		const to = end < 0 ? taken.length : end
+		stretches.push([from, to])
+		from = to
+	}
+	return stretches
+}
+
+/**
+ * The rectangles that hide the letters in an area of a page whole (`coverRects`), also where they reach out of it: a
+ * letter is in the area when its middle is.
+ */
+export const lettersWhole = (text: PageText, area: UserRect): UserRect[] =>
+	text.runs.flatMap((run) => stretchesOf(lettersIn({ run: run.item, edges: run.edges ?? null }, (p) => within(p, area))).flatMap(([from, to]) => coverRects(text, run.start + from, run.start + to)))
+
 /**
  * A page's own run without the characters whose original is covered: the same object when none is, an empty run when
  * all are, else blanks in their places.
@@ -80,7 +103,7 @@ function without<T extends Run>(placed: PlacedRun<T>, taken: readonly UserRect[]
 }
 
 /** A piece's part of one of its source's runs: a run per stretch of characters it shows, at their new place. */
-function moved<T extends Run>(placed: PlacedRun<T>, source: Pick<PieceSource, 'rect' | 'blanks'>, matrix: Matrix): PlacedRun<T>[] {
+function moved<T extends Run>(placed: PlacedRun<T>, source: Pick<PieceSource, 'page' | 'rect' | 'blanks'>, matrix: Matrix): PlacedRun<T>[] {
 	const { run } = placed
 	const shown = lettersIn(placed, (p) => within(p, source.rect) && !source.blanks.some((blank) => within(p, blank.rect)))
 	if (!shown.includes(true)) return []
@@ -95,10 +118,7 @@ function moved<T extends Run>(placed: PlacedRun<T>, source: Pick<PieceSource, 'r
 	const stretch = Math.hypot(along.x, along.y)
 	const height = Math.hypot(c, d) || 1
 
-	const runs: PlacedRun<T>[] = []
-	for (let from = shown.indexOf(true); from >= 0; from = shown.indexOf(true, from)) {
-		const end = shown.indexOf(false, from)
-		const to = end < 0 ? shown.length : end
+	return stretchesOf(shown).map(([from, to]) => {
 		const [first, last] = run.dir === 'rtl' ? [shown.length - to, shown.length - from] : [from, to]
 		const start = edges[first]
 		const origin = applyMatrix(matrix, { x: e + (a / length) * start, y: f + (b / length) * start })
@@ -109,12 +129,11 @@ function moved<T extends Run>(placed: PlacedRun<T>, source: Pick<PieceSource, 'r
 			width: (edges[last] - start) * stretch,
 			height: run.height * (Math.hypot(up.x, up.y) / height),
 			// (Cut short by the piece's edge, its line ends there.)
-			hasEOL: to === shown.length ? run.hasEOL : true
+			hasEOL: to === shown.length ? run.hasEOL : true,
+			movedFrom: { page: source.page, run, edges: placed.edges, from }
 		}
-		runs.push({ run: part, edges: placed.edges ? edges.slice(first, last + 1).map((edge) => (edge - start) * stretch) : null })
-		from = to
-	}
-	return runs
+		return { run: part, edges: placed.edges ? edges.slice(first, last + 1).map((edge) => (edge - start) * stretch) : null }
+	})
 }
 
 /** A piece on a page, as its text needs it: where it puts its source, and what's blank in it. */
@@ -129,7 +148,7 @@ export interface PlacedPiece {
  * @param taken - the parts of this page whose original is covered
  * @param pieces - the pieces on this page, each with its source page's own runs
  */
-export function shownRuns<T extends Run>(own: readonly PlacedRun<T>[], taken: readonly UserRect[], pieces: readonly { matrix: Matrix; source: Pick<PieceSource, 'rect' | 'blanks'>; runs: readonly PlacedRun<T>[] }[]): PlacedRun<T>[] {
+export function shownRuns<T extends Run>(own: readonly PlacedRun<T>[], taken: readonly UserRect[], pieces: readonly { matrix: Matrix; source: Pick<PieceSource, 'page' | 'rect' | 'blanks'>; runs: readonly PlacedRun<T>[] }[]): PlacedRun<T>[] {
 	const kept = taken.length ? own.map((placed) => without(placed, taken)) : [...own]
 	for (const { matrix, source, runs } of pieces) {
 		const added = runs.flatMap((placed) => moved(placed, source, matrix))

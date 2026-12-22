@@ -3,12 +3,14 @@
 	   A page's content, cut to a part
 	──────────────────────────────
 	The content of a page as a moved part of it is written with (`pieces.ts`): the page's own operators, but the letters
-	outside the part left out. A clip alone would only hide them: a reader's search, its copying, and PDF.js's own text
-	read what's clipped away too, so every word of the page would be found again where the part went.
+	and the drawings outside the part left out. A clip alone would only hide them: a reader's search, its copying, and
+	PDF.js's own text read what's clipped away too, so every word of the page would be found again where the part went.
 
 	→ KEY: a letter counts by its middle, as in the view (`render/piece-text.ts`). One left out is replaced, within its
 	  string, by the space it took (a `TJ` number), so what follows stays where it was.
-	→ KEY: drawings and pictures outside stay: they're clipped away, and hold no words. The page they're on has them too.
+	→ KEY: drawings and pictures wholly outside are left out too: only clipped away, a page's thousands of lines would be
+	  in the copy again with each part of it. One reaching into the part stays whole. The page is read once for all of
+	  its parts (`readContent`).
 	→ KEY: replacement text (`/ActualText`, on marked content) goes: it names words that may be outside. Content of a
 	  layer the document hides goes with it, as it would show without its layer.
 	→ NOTE: a string whose letters' places are guesses (a font that doesn't say how wide they are, or how its codes are
@@ -16,6 +18,7 @@
 */
 
 import { PDFDict, PDFName, type PDFDocument, type PDFObject } from '@cantoo/pdf-lib'
+import type { UserRect } from '../core/types'
 import { isString, walkContent, type Matrix, type Operand, type Operation, type ShownString } from './content'
 import { hiddenLayers, rewriteMarkedContent } from './redact'
 import { latin1 } from './streams'
@@ -65,39 +68,72 @@ function showOperator({ op, operands }: Operation, itemsOf: (item: number) => (n
 	return `${spacing}${line}[${array.map(written).join(' ')}] TJ`
 }
 
+/** A page's (or a form's) content as it's cut from: read once, for every part taken from the page. */
+export interface ReadContent {
+	contents: Uint8Array
+	resources: PDFDict | undefined
+	strings: ShownString[]
+	/** The paths and pictures: where their operators are, and the boxes they paint in. */
+	painted: { start: number; end: number; box: UserRect }[]
+	forms: { operation: Operation; dict: PDFDict; read: ReadContent }[]
+}
+
 /**
- * A page's (or a form's) content without the letters outside a part of it (see the file's notes).
- * @param inside - whether a point of user space is in the part
+ * Reads a page's (or a form's) content for cutting parts from it.
  * @param matrix - from this content's space to user space
- * @returns the content, and resources of its own
  */
-export function cutContent(doc: PDFDocument, contents: Uint8Array, resources: PDFDict | undefined, inside: (x: number, y: number) => boolean, matrix: Matrix = [1, 0, 0, 1, 0, 0], seen?: Set<PDFObject>): CutContent {
-	const own = ownResources(doc, resources)
+export function readContent(doc: PDFDocument, contents: Uint8Array, resources: PDFDict | undefined, matrix: Matrix = [1, 0, 0, 1, 0, 0], seen?: Set<PDFObject>): ReadContent {
 	const hidden = hiddenLayers(doc)
 	const properties = doc.context.lookup(resources?.get(PDFName.of('Properties')))
 	const plain = rewriteMarkedContent(contents, (name) => properties instanceof PDFDict && hidden(properties.get(PDFName.of(name)))) ?? contents
-
-	const shown = new Map<Operation, Map<number, (number | number[])[]>>()
-	const forms = new Map<Operation, string>()
-	const keepsLetter = (box: ShownString['glyphs'][number]['box']) => inside((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+	const read: ReadContent = { contents: plain, resources, strings: [], painted: [], forms: [] }
 	walkContent(doc, plain, resources, matrix, () => {}, seen, null, {
-		shown: (text) => {
-			const keep = text.glyphs.map(({ box }) => keepsLetter(box))
-			if (text.codeBytes === undefined || !keep.includes(false)) return
-			const items = shown.get(text.operation) ?? new Map<number, (number | number[])[]>()
-			shown.set(text.operation, items)
-			items.set(text.item, keptItems(text, keep))
-		},
+		shown: (text) => read.strings.push(text),
+		painted: (at) => read.painted.push(at),
 		form: (form) => {
-			const cut = cutContent(doc, form.contents, form.resources, inside, form.matrix, form.seen)
-			const dict: Record<string, PDFObject> = {}
-			for (const [key, value] of form.xobject.dict.entries()) if (!['Length', 'Filter', 'DecodeParms', 'DL', 'Metadata', 'PieceInfo', 'StructParent', 'StructParents'].includes(key.decodeText())) dict[key.decodeText()] = value
-			const stream = doc.context.register(doc.context.flateStream(cut.contents, { ...dict, Resources: cut.resources }))
-			forms.set(form.operation, addXObject(own, stream))
+			read.forms.push({ operation: form.operation, dict: form.xobject.dict, read: readContent(doc, form.contents, form.resources, form.matrix, form.seen) })
 			return true
 		}
 	})
-	return { contents: rewritten(plain, shown, forms), resources: own }
+	return read
+}
+
+/** How far beside a part something may be drawn and still be kept (points): hairlines, and what a reader smooths. */
+const margin = 1
+
+/** The entries of a form that aren't its drawing's, or are written anew. */
+const notForms = ['Length', 'Filter', 'DecodeParms', 'DL', 'Metadata', 'PieceInfo', 'StructParent', 'StructParents']
+
+/**
+ * Content cut to a part of the page: without the letters outside it, nor the drawings and pictures wholly beside it (see
+ * the file's notes).
+ * @param rect - the part, in user space
+ * @param inside - whether a point of it is in the part (some of it may be blank)
+ * @returns the content, and resources of its own
+ */
+export function cutContent(doc: PDFDocument, { contents, resources, strings, painted, forms }: ReadContent, rect: UserRect, inside: (x: number, y: number) => boolean): CutContent {
+	const own = ownResources(doc, resources)
+	const near: UserRect = [rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin]
+	const edits: Edit[] = painted.filter(({ box }) => box[0] > near[2] || box[2] < near[0] || box[1] > near[3] || box[3] < near[1]).map(({ start, end }) => ({ start, end, text: '' }))
+
+	const shown = new Map<Operation, Map<number, (number | number[])[]>>()
+	for (const text of strings) {
+		if (text.codeBytes === undefined) continue
+		const keep = text.glyphs.map(({ box }) => inside((box[0] + box[2]) / 2, (box[1] + box[3]) / 2))
+		if (!keep.includes(false)) continue
+		const items = shown.get(text.operation) ?? new Map<number, (number | number[])[]>()
+		shown.set(text.operation, items)
+		items.set(text.item, keptItems(text, keep))
+	}
+	for (const [operation, items] of shown) edits.push({ start: operation.start, end: operation.end, text: showOperator(operation, (item) => items.get(item)) })
+
+	for (const { operation, dict, read } of forms) {
+		const cut = cutContent(doc, read, rect, inside)
+		const kept = Object.fromEntries(dict.entries().flatMap(([key, value]) => (notForms.includes(key.decodeText()) ? [] : [[key.decodeText(), value]])))
+		const stream = doc.context.register(doc.context.flateStream(cut.contents, { ...kept, Resources: cut.resources }))
+		edits.push({ start: operation.start, end: operation.end, text: `/${addXObject(own, stream)} Do` })
+	}
+	return { contents: edited(contents, edits), resources: own }
 }
 
 /** Adds an XObject to resources under a name nothing there has; returns the name. */
@@ -113,17 +149,22 @@ export function addXObject(resources: PDFDict, ref: PDFObject): string {
 	return `OxCut${n}`
 }
 
-/** The content with its text operators' kept letters and its forms' new names written in. */
-function rewritten(contents: Uint8Array, shown: ReadonlyMap<Operation, ReadonlyMap<number, (number | number[])[]>>, forms: ReadonlyMap<Operation, string>): Uint8Array {
-	if (!shown.size && !forms.size) return contents
+/** Operators replaced by others (none, to leave them out), by where they are in the content. */
+interface Edit {
+	start: number
+	end: number
+	text: string
+}
+
+/** The content with its edits made. */
+function edited(contents: Uint8Array, edits: Edit[]): Uint8Array {
+	if (!edits.length) return contents
 	const text = latin1(contents)
 	const parts: string[] = []
 	let at = 0
-	const changed = [...shown.keys(), ...forms.keys()].sort((a, b) => a.start - b.start)
-	for (const operation of changed) {
-		const form = forms.get(operation)
-		parts.push(text.slice(at, operation.start), form ? `/${form} Do` : showOperator(operation, (item) => shown.get(operation)?.get(item)))
-		at = operation.end
+	for (const { start, end, text: written } of edits.sort((a, b) => a.start - b.start)) {
+		parts.push(text.slice(at, start), written)
+		at = end
 	}
 	parts.push(text.slice(at))
 	return Uint8Array.from(parts.join(''), (c) => c.charCodeAt(0))

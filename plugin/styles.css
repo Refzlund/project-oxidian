@@ -5971,6 +5971,22 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	inset: 0;
 }
 
+/* The marks of the page a part lies on, over a part that hides them: a window as large as the part onto a place laid
+   out as the page (`render/piece-sheet.ts`), blended with the part's paper as highlights are with the page's. */
+.oxidian-pdf-piece-window {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+}
+
+.oxidian-pdf-piece-page {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
 /* A part that can't be drawn, or whose pages aren't here: where it is. */
 .oxidian-drawing-piece-paper.is-failed {
 	outline: 1px dashed var(--text-error);

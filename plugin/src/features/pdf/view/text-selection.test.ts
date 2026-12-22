@@ -4,7 +4,7 @@ import { findQuote, type QuoteMatch } from '../core/anchor'
 import { emptyCompanion } from '../core/companion'
 import { preparePages } from '../core/normalize'
 import type { Companion, HighlightAnnotation } from '../core/types'
-import { matchRects, pageText, PageTexts, selectionOf } from '../render/page-text'
+import { matchRects, pageText, PageTexts, selectionOf, type CoverStretch } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
 import { corpusFile } from '../testing/corpus'
 import { placeAgain } from '../store/refind'
@@ -93,7 +93,7 @@ test("a selection's part: its words, Obsidian's numbers, one rectangle per line,
 	expect(part.quads).toHaveLength(2)
 	expect(part.quads[0][3]).toBeGreaterThan(part.quads[1][3])
 	// What a redaction of it hides: the same lines, reaching the whole type (12 pt: 3 below, 12 above).
-	expect(part.cover!.map((line) => [line[0], line[1], line[2], line[3]])).toEqual(part.quads.map(([l, , r], i) => [l, [697, 683][i], r, [712, 698][i]]))
+	expect(part.cover).toEqual([{ page: 3, text: 'conserved in every closed system', rects: part.quads.map(([l, , r], i) => [l, [697, 683][i], r, [712, 698][i]]) }])
 	expect(part.quote).toEqual({ exact: 'conserved in every closed system', prefix: 'Energy is', suffix: 'we have measured.' })
 	expect(findQuote(part.quote, [text.text], 1)).toMatchObject({ page: 1, start: part.start, end: part.end, fuzzy: false })
 	expect(selectionText([part], [text])).toBe('conserved in every closed system')
@@ -105,10 +105,11 @@ test("a highlight clicked gets its whole-type lines read again from its page, by
 	const texts = new PageTexts(1, async () => pageText({ items: [run('Hello world', 100, 500)], styles: {} }))
 	const clicked: PdfTextSelection = { text: 'world', parts: [{ page: 1, selection: [0, 6, 0, 11], quads: [[136, 497.6, 166, 509.6]], quote: { exact: 'world', prefix: '', suffix: '' } }] }
 	const covered = await withCover(clicked, texts)
-	expect(covered.parts[0].cover).toEqual([[136, 497, 166, 512]])
+	const cover = [{ page: 1, text: 'world', rects: [[136, 497, 166, 512]] }] as CoverStretch[]
+	expect(covered.parts[0].cover).toEqual(cover)
 	// One without numbers is found by its quote; one whose quote the page doesn't hold keeps its marks' lines.
 	const bare: PdfTextSelection = { ...clicked, parts: [{ ...clicked.parts[0], selection: undefined }] }
-	expect((await withCover(bare, texts)).parts[0].cover).toEqual([[136, 497, 166, 512]])
+	expect((await withCover(bare, texts)).parts[0].cover).toEqual(cover)
 	const gone: PdfTextSelection = { ...clicked, parts: [{ ...clicked.parts[0], selection: undefined, quote: { exact: 'not here', prefix: '', suffix: '' } }] }
 	expect((await withCover(gone, texts)).parts[0].cover).toBeUndefined()
 	// With nothing to read from, nothing changes.

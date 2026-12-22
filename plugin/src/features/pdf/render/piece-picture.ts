@@ -32,7 +32,7 @@ import { pointViewport } from './point-viewport'
 const annotationsButFields = 2
 
 /** The pixels one part's canvas may hold: half a page's, as there can be several over the pages' own (`visible.ts`). */
-const partBudget = { desktop: 8_388_608, mobile: 2_097_152 }
+export const partBudget = { desktop: 8_388_608, mobile: 2_097_152 }
 
 /** What's known of the page a part is from. */
 export interface SourceFacts {
@@ -126,13 +126,16 @@ export class PiecePicture {
 	#running: RenderTask | null = null
 	#draws = 0
 
-	/** @param facts - of the source's page; read only for a part drawn */
+	/**
+	 * @param facts - of the source's page; read only for a part drawn
+	 * @param most - the pixels its canvas may hold (`partBudget`)
+	 */
 	constructor(
 		private page: PdfPage,
 		private source: Pick<PieceSource, 'rect' | 'paper' | 'blanks'>,
 		private facts: () => Promise<SourceFacts>,
 		private doc: Document,
-		private mobile = false
+		private most = partBudget.desktop
 	) {}
 
 	/**
@@ -147,8 +150,7 @@ export class PiecePicture {
 		this.#running?.cancel()
 		const { page, source } = this
 		const [left, bottom, right, top] = source.rect
-		const most = this.mobile ? partBudget.mobile : partBudget.desktop
-		const scale = Math.min(Math.max(0.01, pixelsPerPoint), Math.sqrt(most / ((right - left) * (top - bottom))))
+		const scale = Math.min(Math.max(0.01, pixelsPerPoint), Math.sqrt(this.most / ((right - left) * (top - bottom))))
 		const viewport = pointViewport(page, { scale, rotation: 0 })
 		// Where the part's top left is in the page as drawn at this size: the page is shifted by as much.
 		const { x, y, w, h } = viewportBox(viewport, source.rect)

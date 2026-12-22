@@ -51,6 +51,22 @@ export const testRenderer = () =>
 		documentParams: { standardFontDataUrl }
 	})
 
+/**
+ * A page as a reader shows it, its annotations drawn too (the renderers above leave them out, as the redaction check
+ * does): unturned, one pixel a point.
+ */
+export async function pixelsWithAnnotations(bytes: Uint8Array, number: number): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
+	const pdf = await readWithPdfjs(bytes)
+	const page = await pdf.getPage(number)
+	const viewport = page.getViewport({ scale: 1, rotation: 0 })
+	const [width, height] = [Math.ceil(viewport.width), Math.ceil(viewport.height)]
+	const { context } = (pdf as unknown as { canvasFactory: { create(w: number, h: number): CanvasAndContext } }).canvasFactory.create(width, height)
+	await page.render({ canvasContext: context as never, viewport, background: 'white', annotationMode: pdfjs.AnnotationMode.ENABLE }).promise
+	const { data } = context.getImageData(0, 0, width, height)
+	await pdf.destroy()
+	return { width, height, data }
+}
+
 /** A canvas made by PDF.js's Node factory (`@napi-rs/canvas`), which can encode JPEG. */
 interface NodeCanvas {
 	canvas: { toBuffer(mime: 'image/jpeg', quality: number): Uint8Array }
