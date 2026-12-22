@@ -252,10 +252,12 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	}
 	// Disk edits not yet read in go into the document first, so Yjs merges them character by character.
 	if (rec && !ctx.held.has(rec.fileId)) await syncNoteLocal(ctx, rec.path);
+	let news = false;
 	if (!ctx.notes.isLive(file.fileId)) {
 		try {
 			const traffic = await ctx.notes.sync(file.fileId);
 			if (traffic.changed) {
+				news = true;
 				ctx.progress.downloaded.files++;
 				ctx.progress.notesChanged.add(file.fileId);
 			}
@@ -264,14 +266,17 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 			throw e;
 		}
 	}
-	await writeNote(ctx, file.fileId, file);
+	// → KEY: a note already here, with nothing new from anyone else: a file missing now was deleted (or moved) while the text
+	//   was fetched. Written back, it would undo the deletion on every device: the look for the deletion would find a file.
+	//   A device reads its own move back like this, so deleting a note just after moving it met it.
+	await writeNote(ctx, file.fileId, file, rec && !news ? { leaving: true } : {});
 }
 
 /** How `writeNote` treats what the disk holds. */
 export interface WriteHow {
 	/** The document is written over the file, whatever it holds (an editor bound to it closed). */
 	docWins?: boolean;
-	/** The note was let go (an editor, or a refusal): a file missing now was deleted or moved meanwhile, and that stands. */
+	/** The note was let go (an editor, or a refusal), or has nothing new: a file missing now was deleted or moved meanwhile, and that stands. */
 	leaving?: boolean;
 	/**
 	 * The text the file's changes are merged against, instead of the last agreed text: an editor bound to the note

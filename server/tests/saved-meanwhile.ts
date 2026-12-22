@@ -19,10 +19,13 @@ export class WatchedNet {
 	onCommit: ((body: string) => Promise<void>) | null = null;
 	/** Runs once the server has a commit, before the device hears so. */
 	onCommitted: ((body: string) => Promise<void>) | null = null;
+	/** Runs with the address of each request once the server has answered it, before the device hears so. */
+	onAnswer: ((url: string) => Promise<void> | void) | null = null;
 	readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const hash = (init?.method ?? 'GET') === 'GET' ? /\/chunks\/([^?]+)/.exec(String(input))?.[1] : undefined;
 		if (String(input).includes('/commit')) await this.onCommit?.(String(init?.body));
 		const answer = await fetch(input, init);
+		await this.onAnswer?.(String(input));
 		if (String(input).includes('/commit')) await this.onCommitted?.(String(init?.body));
 		if (hash) {
 			this.asked.push(hash);
