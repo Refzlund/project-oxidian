@@ -116,6 +116,15 @@ export class NoteDocs {
 	private cancelMark: (() => void) | null = null;
 	/** Each note's count at its last edit here, until the server's count passes it: those are synced again on connect. */
 	private edited = new Map<string, number>();
+	/** Of those, the ones the last session left, each with its count then, until a welcome says what the server has. */
+	private readonly unsure = new Map<string, number>();
+	/** The highest count this device can have told the server: what it remembered at the start, or sent since. */
+	private told = 0;
+	/**
+	 * The last catch-up left notes unsent (no connection, or the server failed one). They wait for the next edit, pass or
+	 * welcome: tried again at once they'd only fail again, and on a phone that costs battery.
+	 */
+	stalled = false;
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
 	/** Called with the level the server gave this person on a note it opened (every "opened", changed or not). */
@@ -160,7 +169,16 @@ export class NoteDocs {
 	async load(): Promise<void> {
 		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
-		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
+		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) {
+			this.made = Math.max(this.made, n);
+			this.edited.set(id, n);
+			// → KEY: to be sent until the server's count says it has them (`welcomed`). The first pass is often done before the
+			//   socket is up, and with nothing in line it told the server over HTTP that it had every edit: the list was
+			//   emptied, and what was written offline before the restart stayed on this device alone.
+			this.dirty.add(id);
+			this.unsure.set(id, n);
+		}
+		this.told = this.made;
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -196,15 +214,27 @@ export class NoteDocs {
 
 	/** The server's count from the welcome: the device's own count is never below it. */
 	welcomed(mark: number): void {
+		// → GOTCHA: the server counted more than this device ever told it, by what it remembers: its own count started over (a
+		//   folder put in its place) or wasn't written down. Its numbers then say nothing about the listed notes.
+		const behind = mark > this.told;
 		this.made = Math.max(this.made, mark);
+		this.told = Math.max(this.told, mark);
 		this.markSent = mark;
 		this.markOnSocket = false;
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
-			if (n <= mark) this.edited.delete(id);
-			else if (!this.live.get(id)) this.dirty.add(id);
+			if (behind) {
+				if (n <= mark) this.edited.set(id, ++this.made);
+			} else if (n <= mark) {
+				this.edited.delete(id);
+				// (Written in again since, it may be waiting for that.)
+				if (this.unsure.get(id) === n) this.dirty.delete(id);
+				continue;
+			}
+			if (!this.live.get(id)) this.dirty.add(id);
 		}
+		this.unsure.clear();
 		this.saveEdited();
 		if (this.dirty.size) this.scheduleFlush();
 		this.scheduleMark();
@@ -266,16 +296,19 @@ export class NoteDocs {
 		const fileId = fileOfKey(key);
 		this.docs.set(key, doc);
 		doc.on('update', (update: Uint8Array, origin: unknown) => {
-			this.save(key, doc);
 			if (origin === REMOTE) {
+				this.save(key, doc);
 				this.onRemoteChange(fileId);
 				return;
 			}
 			this.made++;
 			const made = this.made;
 			this.edited.set(fileId, made);
-			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			// → KEY: listed before the document is kept. Ended in between the other way round, the next start found the edit in
+			//   the document and in the file, and on no list: it was taken for sent.
 			this.saveEdited();
+			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			this.save(key, doc);
 			this.scheduleMark();
 			this.checkLayoutSoon(fileId);
 			const live = this.live.get(fileId);
@@ -387,10 +420,10 @@ export class NoteDocs {
 					} finally {
 						doc.off('update', changed);
 					}
-					const ours = Y.encodeStateAsUpdate(doc, fromBase64(state.sv));
-					if (hasContent(ours)) await this.api.noteUpdate(key, toBase64(ours));
+					const ours = lacking(doc, theirs, fromBase64(state.sv));
+					if (ours) await this.api.noteUpdate(key, toBase64(ours));
 					if (hasContent(theirs)) traffic.received += theirs.length;
-					if (hasContent(ours)) traffic.sent += ours.length;
+					if (ours) traffic.sent += ours.length;
 				}
 				break;
 			} catch (e) {
@@ -962,7 +995,7 @@ export class NoteDocs {
 				continue;
 			}
 			if (this.dirty.has(fileId) || this.outgoing.has(fileId)) {
-				this.scheduleFlush();
+				if (!this.stalled) this.scheduleFlush();
 				continue;
 			}
 			this.leaving.delete(fileId);
@@ -1105,6 +1138,8 @@ export class NoteDocs {
 				return doc;
 			})
 		).catch(() => null);
+		// What was refused is given up here, so the next start has nothing of it to try and to tell of again.
+		if (this.edited.delete(fileId)) this.saveEdited();
 		this.dirty.delete(fileId);
 		this.outgoing.delete(fileId);
 		this.sendTimers.get(fileId)?.();
@@ -1161,8 +1196,11 @@ export class NoteDocs {
 	async flush(): Promise<void> {
 		if (this.stopped) return;
 		if (this.flushing) return this.flushing;
+		this.stalled = false;
 		this.flushing = (async () => {
 			for (const fileId of [...this.dirty]) {
+				// (A welcome meanwhile may have said the server has it.)
+				if (!this.dirty.has(fileId)) continue;
 				try {
 					await this.sync(fileId);
 				} catch (e) {
@@ -1173,6 +1211,13 @@ export class NoteDocs {
 					}
 					// Otherwise it stays dirty and is tried again on the next flush; reported unless that's expected.
 					if (!expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
+					this.stalled = true;
+					// Out of reach, or past the server's limits: so are the others. (Or its request alone is cut off, every time:
+					// the others go before it in the next round.)
+					if (e instanceof SyncError && (e.code === 'network' || e.code === 'rate-limited')) {
+						if (this.dirty.delete(fileId)) this.dirty.add(fileId);
+						break;
+					}
 				}
 			}
 		})().finally(() => {
@@ -1269,6 +1314,7 @@ export class NoteDocs {
 			this.markAt = this.clock.now();
 			this.markWanted = false;
 			this.markAgain = false;
+			this.told = Math.max(this.told, n);
 			this.markingHttp = this.api
 				.mark(n)
 				.then(() => {
@@ -1292,6 +1338,7 @@ export class NoteDocs {
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
 			this.markOnSocket = true;
 			this.markSent = this.made;
+			this.told = Math.max(this.told, this.made);
 			this.markAt = this.clock.now();
 			this.markWanted = false;
 			this.markAgain = false;
@@ -1414,3 +1461,17 @@ function writeMoved(texts: readonly Y.Text[], text: string): void {
 /** An update that carries nothing encodes as two zero bytes. */
 const NO_UPDATE = new Uint8Array(2);
 const hasContent = (update: Uint8Array) => !(update.length <= 2 && update.every((b) => b === 0));
+
+/**
+ * @description What the server lacks of a document, as an update; null when it has all of it.
+ * → GOTCHA: an update Yjs makes against a state vector is no sign of that: it holds every deletion the document knows,
+ *   whoever has them already. Sent all the same, it's refused to anyone who may only read the note, who then never got it.
+ *   And a deletion alone leaves the state vectors equal, so those can't tell either: the deletions are compared too.
+ * @param theirs - the server's answer for the document: whatever else is in it, it carries every deletion the server has
+ * @param sv - the server's state vector in that answer
+ */
+function lacking(doc: Y.Doc, theirs: Uint8Array, sv: Uint8Array): Uint8Array | null {
+	const ours = Y.encodeStateAsUpdate(doc, sv);
+	const server = Y.createSnapshot(Y.mergeDeleteSets([Y.decodeUpdate(theirs).ds]), Y.decodeStateVector(sv));
+	return Y.snapshotContainsUpdate(server, ours) ? null : ours;
+}

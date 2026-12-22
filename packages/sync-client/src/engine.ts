@@ -729,7 +729,8 @@ export class SyncEngine {
 			if (this.pulling) await this.pulling;
 			await this.notes.idle();
 			await this.queue;
-			if (!this.queued && !this.burst.size && !this.pulling && !this.notes.pending() && !this.again.size) return;
+			// (Notes that can't be sent just now aren't tried here again and again: see `NoteDocs.stalled`.)
+			if (!this.queued && !this.burst.size && !this.pulling && (!this.notes.pending() || this.notes.stalled) && !this.again.size) return;
 			this.drainAgain();
 		}
 	}
