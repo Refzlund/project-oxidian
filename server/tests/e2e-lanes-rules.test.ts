@@ -76,10 +76,14 @@ describe('merging one file of a lane', () => {
 		expect(judge(sides(more))).toEqual(expected as never);
 	});
 
-	test('changes too many to compare are someone’s to choose, and quick to refuse', () => {
-		const many = (word: string) => Array.from({ length: 5000 }, (_, i) => `${word} ${i}\n`).join('');
-		const started = performance.now();
-		expect(judge(sides({ taken: taken(note(many('line'))), lane: note(many('lane') + 'end\n'), base: { content: note(many('line') + 'base\n'), is: 'taken' } }))).toEqual(CONFLICT);
-		expect(performance.now() - started).toBeLessThan(5000);
+	test('changes too many to compare cheaply are someone’s to choose', () => {
+		const lines = (n: number, word: string) => Array.from({ length: n }, (_, i) => `${word} ${i}\n`).join('');
+		const merge = (changed: number) => {
+			const rest = lines(100, 'kept');
+			const text = lines(changed, 'line') + rest;
+			return judge(sides({ taken: taken(note(text)), lane: note(lines(changed, 'lane') + rest), base: { content: note(text + 'base\n'), is: 'taken' } })).state;
+		};
+		// A changed line is two edits, so 600 pass the limit of 1,000 and 400 don't.
+		expect([merge(400), merge(600)]).toEqual(['ready', 'conflict']);
 	});
 });

@@ -253,6 +253,9 @@ test('discarding a lane leaves the base byte for byte, and another person’s fi
 	await agent.engine.syncNow();
 	await write(agent, { [`${LANE}/pages/home.md`]: 'all new\n', [`${LANE}/x.md`]: 'x\n' });
 	await write(basia, { [`${LANE}/hers.md`]: 'hers\n' });
+	// Past the first wait for others, so the agent sees her file and could delete it.
+	await world.settle(2);
+	expect(states(await agent.calls.laneDiff(laneId))).toContain('hers.md: new ready');
 	const base = stored('Site');
 	await agent.calls.laneDiscard(laneId);
 	expect(stored('Site')).toEqual(base);

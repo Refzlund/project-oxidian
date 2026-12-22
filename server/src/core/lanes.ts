@@ -287,7 +287,8 @@ export class Lanes {
 	/**
 	 * Keeps a new copy from everyone its original is kept from: Private when the original is, by a mark or by the notes that
 	 * embed it (its own `Private: true` came along), and held (`Sharing`: until its person shares it) from each person who
-	 * has less of the original (one still waiting for it included: the wait may end with them not getting it). The copy is seconds old and hidden from everyone else still, so nobody loses anything.
+	 * has less of the original (one still waiting for it included: the wait may end with them not getting it). The copy is
+	 * seconds old and hidden from everyone else still, so nobody loses anything.
 	 */
 	private guard(reader: Reader, base: FileRow, copyId: string): void {
 		const { sharing, sql } = this.host;
