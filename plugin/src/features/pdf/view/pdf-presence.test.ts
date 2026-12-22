@@ -55,11 +55,14 @@ const later = (fn: () => void, ms: number) => {
 }
 const clocks = { sending: { now: () => performance.now(), later }, playing: { now: () => performance.now(), frame: (fn: () => void) => later(fn, 16), later } }
 
+/** What the network between the two devices takes, each way. */
+const TRIP_MS = 40
+
 /** Two devices with the PDF's companion note (one box on page 1) bound live, each running the editor's presence. */
 async function devices() {
 	const box: Annotation = { id: 'box', type: 'rectangle', page: 1, map: 0, x: 100, y: 500, w: 60, h: 40 } as Annotation
 	const text = writeCompanionNote(null, { ...emptyCompanion(), header: { ...emptyCompanion().header, sha256: 'abc', size: 100, pages: 2 }, annotations: [box] }, 'Paper.pdf')
-	const net = twoDevices(text, 40)
+	const net = twoDevices(text, TRIP_MS)
 	const sides = []
 	for (const [i, side] of [net.a, net.b].entries()) {
 		const vault = fakeVault()
@@ -165,17 +168,19 @@ describe('a PDF on two devices laid out differently', () => {
 			}
 			// (Looked at the moment the other device's note takes the change, before any frame after it.)
 			let previewWhenArrived = null as boolean | null
-			let tookMs = Infinity
-			const sent = performance.now()
+			// How long it takes, in network trips made one after the other from the same moment: a slow machine slows them as much.
+			let trips = 0
+			const counting = setInterval(() => trips++, TRIP_MS)
+			let tookTrips = Infinity
 			const stop = other.store.subscribe(() => {
 				if (previewWhenArrived !== null || !landed()) return
 				previewWhenArrived = other.seen.previews.length > 0
-				tookMs = performance.now() - sent
+				tookTrips = trips
 			})
-			await until(() => previewWhenArrived !== null)
+			await until(() => previewWhenArrived !== null).finally(() => clearInterval(counting))
 			stop()
-			// About one network trip (40 ms each way here), not the 1.5 s save and a file sync.
-			expect(tookMs).toBeLessThan(200)
+			// About one network trip, not the 1.5 s save and a file sync.
+			expect(tookTrips).toBeLessThan(4)
 			// The preview was still shown when the commit arrived: nothing went back to where it started meanwhile.
 			expect(previewWhenArrived).toBe(true)
 			// It then gives way to the committed annotation, which is where the preview showed it.
