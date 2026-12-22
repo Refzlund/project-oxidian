@@ -82,6 +82,13 @@ describe('bands of colour', () => {
 		expect(look([[60, 97, 62, 101], band(104, 130)])).toEqual({ past: [[]], unsure: false })
 	})
 
+	test('a cell of a table, the part a little into the rows above and below: nothing beside it goes', () => {
+		const letters = [60, 100, 140, 180, 220].map((x): UserRect => [x, 100, x + 20, 109])
+		const lines = [90, 120].map((y): UserRect => [20, y - 0.4, 300, y + 0.4])
+		const table: Ink[] = [{ rect: [20, 120, 300, 144], colour: '#ccd9f2' }, { rect: [20, 66, 300, 90], colour: '#1f4e9c' }, ...lines, ...letters]
+		for (const cell of [[90, 88, 170, 122], [15, 88, 170, 122], [15, 88, 310, 122]] as UserRect[]) expect([cell, look(table, { parts: [from(cell)], marks: [cell] })]).toEqual([cell, { past: [[]], unsure: false }])
+	})
+
 	test('letters in it that the part was cut through are, few as they may be', () => {
 		const wide: UserRect = [10, 90, 390, 105]
 		const white: Ink[] = [0, 5, 10].map((x) => ({ rect: [100 + x, 100, 102 + x, 109], colour: '#ffffff' }))
@@ -92,8 +99,8 @@ describe('bands of colour', () => {
 
 	test('a big letter’s bar is none, though a tight mark is hardly wider', () => {
 		// (The foot of a letter: a bar of 58 points, 10 thick, and nothing over it.)
-		const cut: UserRect = [45, 78, 120, 82]
-		expect(covers(look([[50, 80, 108, 90]], { parts: [from(cut)], marks: [[49, 78, 109, 82]] }), [79, 89])).toBe(true)
+		const cut: UserRect = [45, 76, 120, 86]
+		expect(covers(look([[50, 80, 108, 90]], { parts: [from(cut)], marks: [[49, 76, 109, 86]] }), [79, 89])).toBe(true)
 	})
 })
 
@@ -113,6 +120,18 @@ test('where the PDF has words they aren’t looked for: the line above a tightly
 	expect(look(line, { words: [[48, 98, 104, 118]] }).past.flat()).toEqual([])
 	// Something drawn beside such words is, though it fills what little of the row is left.
 	expect(reach(look([[38, 100, 46, 109], [88, 100, 108, 109]], { words: [[46, 98, 90, 118]] }))).toBeGreaterThanOrEqual(109)
+})
+
+test('of another line, a sliver in the part takes none of the rest along; the marked line’s own letters go whole though that line touches them', () => {
+	const next = word.map(([l, , r]): UserRect => [l, 104, r, 113])
+	const whole = word.map(([l, , r]): UserRect => [l, 95, r, 101])
+	expect(look([...whole, ...next])).toEqual({ past: [[]], unsure: false })
+	// (Cut through themselves, with that line right on top of them.)
+	expect(reach(look([...word, ...word.map(([l, , r]): UserRect => [l, 109, r, 118])]))).toBeGreaterThanOrEqual(118)
+	// (A part so thin that they go right through it has nothing else to be marked.)
+	expect(reach(look(word.map(([l, , r]): UserRect => [l, 100, r, 112]), { parts: [from([40, 103, 120, 105])], marks: [[48, 103, 104, 105]] }))).toBeGreaterThanOrEqual(112)
+	// (No more in the part than a sliver would be, but the rest of them isn't much either.)
+	expect(reach(look(word.map(([l, , r]): UserRect => [l, 103, r, 108])))).toBeGreaterThanOrEqual(108)
 })
 
 test('a letter cut at the part’s corner goes whole', () => {

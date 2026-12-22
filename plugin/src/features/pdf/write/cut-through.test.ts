@@ -182,6 +182,16 @@ describe('what isn’t the marked words’', () => {
 		expect(look).toEqual([])
 	}, 60_000)
 
+	test.each([...kinds])('letters that are %s, a sliver of the lines above and below in the part, as a hand draws it: those lines stay', async (kind) => {
+		const bytes = await pages(kind, threeLines)
+		const part = piece([70, 653.7, 300, 694.3])
+		const { copy, look } = await redacted(bytes, part, over(part))
+		expect(await darkest(copy, line)).toBeGreaterThan(200)
+		expect(await kept(copy, bytes, [72, 695.5, 200, 704])).toBeGreaterThan(0.8)
+		expect(await kept(copy, bytes, [72, 644, 200, 652.5])).toBeGreaterThan(0.8)
+		expect(look).toEqual([])
+	}, 60_000)
+
 	test.each(['a picture', 'shapes'] as const)('letters that are %s, in a table: its lines and shaded rows stay, those crossing the part too', async (kind) => {
 		const bytes = await pages(kind, async (draw, page) => {
 			page.drawRectangle({ x: 60, y: 684, width: 300, height: 24, color: rgb(0.8, 0.85, 0.95) })

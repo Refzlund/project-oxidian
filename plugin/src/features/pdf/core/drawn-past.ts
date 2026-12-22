@@ -16,6 +16,8 @@ import type { UserRect } from './types'
 	  askew to have a gap) is taken up to there and reported: nobody can tell then what belongs to the marked words.
 	→ KEY: words the PDF has as text are left out of this (`settled`): where their letters are is known, and the line
 	  above a tightly cut one is not to go too.
+	→ KEY: a part drawn by hand often has a sliver of the next line in it, which isn't what's marked: that line stays. Of
+	  text, a letter counts by its middle; here, by how little of it is in the part (`sliver`).
 	→ NOTE: lines of a table or under words are no letters: they don't count as drawn, but go with letters they cross.
 */
 
@@ -124,6 +126,9 @@ const inkContrast = 1.4
 /** The thickest a line of a table or under words is, in points; what's thicker is a band of colour, or a letter. */
 const lineWidth = 2
 
+/** The longest a letter's bar is likely to be (points). */
+const longestBar = 72
+
 /** How much of a line right across has its one colour: others may cross it. */
 const asGoodAsAll = 0.9
 
@@ -132,6 +137,12 @@ const stretch = 18
 
 /** How many blank rows end what's drawn: one alone may be a gap in a badly printed letter. */
 const gap = 2
+
+/**
+ * What of another line's letters may be in a part (points): so little, this far from anything else in it, and at least
+ * twice as much of them outside. (Of the marked line's own, more is in it, or nobody could read them on the part.)
+ */
+const sliver = { most: 3, apart: 1.5 }
 
 /**
  * What's drawn past one edge of a part, where a mark ends at it (see the file's notes).
@@ -222,12 +233,11 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 		if (channels.every((c) => Math.abs(usual[c] - paperColour[c]) <= from)) return null
 		return pixels.filter((pixel) => isColour(pixel, usual)).length >= pixels.length * asGoodAsAll ? usual : null
 	}
-	/** Whether a row's colour goes on past both ends of the mark, as a line's or a band's does, and the bar of a letter tightly marked doesn't. */
-	const goesPast = (row: number, colour: readonly number[]) =>
-		[-near * scale, length - 1 + near * scale].every((along) => {
-			const { x, y } = strip.place(row, Math.round(along))
-			return x < 0 || y < 0 || x >= width || y >= height || isColour(y * width + x, colour)
-		})
+	/** Whether a row's colour goes on past an end of the mark (-1: where it begins, 1: where it ends). */
+	const goesPast = (row: number, colour: readonly number[], end: -1 | 1) => {
+		const { x, y } = strip.place(row, Math.round(end < 0 ? -near * scale : length - 1 + near * scale))
+		return x < 0 || y < 0 || x >= width || y >= height || isColour(y * width + x, colour)
+	}
 	/** By row, the mark's own first: a line right across, a band of colour (a table's shaded row, say), or neither. */
 	const solidRows = thickness(
 		Array.from({ length: inner + rows }, (_, i) => {
@@ -236,30 +246,37 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 				// (All of the mark's own do: how thick something is that goes on into it.)
 				(pixel) => i < inner || !strip.drawn.settled[pixel]
 			)
-			return !!colour && goesPast(i - inner, colour)
+			// (A line or a band is longer than any letter's bar, or goes on past the mark at both ends.)
+			return !!colour && (length > longestBar * scale || (goesPast(i - inner, colour, -1) && goesPast(i - inner, colour, 1)))
 		}),
 		scale
 	)
-	/** By pixel along the edge: whether it's of a line going out from it, right across the strip (or of its soft sides). */
+	/** By pixel along the edge: the one colour of what goes out from it there, right across the strip. */
+	const goingOut = Array.from({ length }, (_, along) =>
+		solid(
+			Array.from({ length: inner + rows }, (_, i) => at(i - inner, along)),
+			() => true
+		)
+	)
+	/** The same: whether it's of a line (or of its soft sides), or of a band the mark reaches a little into (a table's next row). */
 	const isLine = thickness(
-		Array.from(
-			{ length },
-			(_, along) =>
-				!!solid(
-					Array.from({ length: inner + rows }, (_, i) => at(i - inner, along)),
-					() => true
-				)
-		),
+		goingOut.map((colour) => !!colour),
 		scale
 	).map((_, i, all) => all.slice(Math.max(0, i - 1), i + 2).includes('line'))
+	for (const end of [-1, 1] as const) {
+		const first = end < 0 ? 0 : length - 1
+		const colour = goingOut[first]
+		if (!colour || !goesPast(0, colour, end)) continue
+		for (let along = first; goingOut[along]; along -= end) isLine[along] = true
+	}
 
-	/** Whether nothing is drawn in a row between two pixels: it has one colour, about the paper's or a band's. */
+	/** Whether nothing is drawn in a row between two pixels: it has one colour, about the paper's or a band's. (The mark's own rows count too, before 0.) */
 	const isBlank = (row: number, first: number, last: number): boolean => {
 		const least = [255, 255, 255]
 		const most = [0, 0, 0]
 		for (let along = first; along <= last; along++) {
 			const pixel = at(row, along)
-			if (isLine[along] || strip.drawn.settled[pixel]) continue
+			if (isLine[along] || (row >= 0 && strip.drawn.settled[pixel])) continue
 			for (const c of channels) {
 				least[c] = Math.min(least[c], data[pixel * 4 + c])
 				most[c] = Math.max(most[c], data[pixel * 4 + c])
@@ -271,7 +288,8 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 
 	const count = Math.max(1, Math.round(length / (stretch * scale)))
 	const stretches = Array.from({ length: count }, (_, i): Stretch => ({ from: Math.round((i * length) / count), to: Math.round(((i + 1) * length) / count) - 1, rows: 0 }))
-	let unsure = false
+	/** The stretches with something that goes on to the strip's end. */
+	const endless = new Set<Stretch>()
 	/** Takes a stretch up to where it's blank, from a row on. */
 	const take = (each: Stretch, start: number) => {
 		let blank = 0
@@ -280,19 +298,30 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 			blank = isBlank(row, each.from, each.to) ? blank + 1 : 0
 			if (!blank) each.rows = row + 1
 		}
-		if (each.rows && blank < gap && !strip.toPageEdge) unsure = true
+		if (blank < gap && !strip.toPageEdge) endless.add(each)
 	}
-	for (const each of stretches) take(each, 0)
+	/** How far something at the edge of a stretch goes back into the mark, up to where that's blank for a while; endless when it never is. */
+	const within = (each: Stretch) => {
+		let last = 0
+		for (let row = -1; row >= -inner && -row - last <= sliver.apart * scale; row--) if (solidRows[inner + row] !== 'line' && !isBlank(row, each.from, each.to)) last = -row
+		return inner - last > sliver.apart * scale ? last : Infinity
+	}
+	for (const each of stretches) {
+		take(each, 0)
+		const own = within(each)
+		// (The mark's own rows are a pixel more than it: `pixelsOf`.)
+		if (own <= sliver.most * scale + 1 && own * 2 < each.rows) each.rows = 0
+	}
 
 	// A letter wider than a stretch may be hollow in one of them: where it goes on into the next, that is taken from there.
 	const isInk = (row: number, along: number) => {
 		const pixel = at(row, along)
 		return !isLine[along] && !strip.drawn.settled[pixel] && channels.some((c) => Math.abs(data[pixel * 4 + c] - paperColour[c]) > from)
 	}
-	/** The furthest row, past what's taken of `into`, in which something goes on into it from the stretch beside it; -1 for none. */
+	/** The furthest row, past what's taken of `into`, in which something (no line, or band) goes on into it from the stretch beside it; -1 for none. */
 	const goesOn = (beside: Stretch, into: Stretch) => {
 		const [here, there] = beside.to < into.from ? [beside.to, into.from] : [beside.from, into.to]
-		for (let row = beside.rows - 1; row >= into.rows; row--) if (solidRows[inner + row] !== 'line' && isInk(row, here) && isInk(row, there)) return row
+		for (let row = beside.rows - 1; row >= into.rows; row--) if (!solidRows[inner + row] && isInk(row, here) && isInk(row, there)) return row
 		return -1
 	}
 	for (let i = 0; i < stretches.length; i++) {
@@ -313,7 +342,7 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 		if (before?.to === each.from - 1 && Math.abs(before.rows - each.rows) <= lineWidth * scale) Object.assign(before, { to: each.to, rows: Math.max(before.rows, each.rows) })
 		else found.push(each)
 	}
-	return { stretches: found, unsure }
+	return { stretches: found, unsure: stretches.some((each) => each.rows > 0 && endless.has(each)) }
 }
 
 /** Red, green and blue, by their place in a pixel. */
