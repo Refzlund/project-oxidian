@@ -84,19 +84,22 @@ export class NoteSegments {
 	 * fetches the new one), or when it would push the segment past the hard cap. Returns the note's facts when its
 	 * text changed (null: unchanged), or null when the update changed nothing at all.
 	 */
-	/** `before` and `after`: the segment's text before and after this update. */
-	apply(key: string, update: Uint8Array, path: string, wasPrivate: boolean): { facts: NoteFacts | null; before: string; after: string } | null {
+	/**
+	 * `before` and `after`: the segment's text before and after this update. `update`: what it changed, to be passed on.
+	 * `whole`: refused when it builds on what the server doesn't have (`NoteHost.apply`).
+	 */
+	apply(key: string, update: Uint8Array, path: string, wasPrivate: boolean, whole: boolean): { facts: NoteFacts | null; before: string; after: string; update: Uint8Array } | null {
 		const fileId = fileOfKey(key);
 		const layout = this.layout(fileId);
 		const at = layout.keys.indexOf(key);
 		if (at < 0) throw new SyncError('old-epoch');
 		if (layout.keys.length === 1 && key === fileId) {
-			const r = this.notes.apply(key, update, path, wasPrivate, { check: (t) => this.cap(t) });
-			return r && { facts: r.facts, before: r.before, after: r.after };
+			const r = this.notes.apply(key, update, path, wasPrivate, { whole, check: (t) => this.cap(t) });
+			return r && { facts: r.facts, before: r.before, after: r.after, update: r.update };
 		}
-		const r = this.notes.apply(key, update, path, wasPrivate, { facts: false, check: (t) => this.cap(t) });
+		const r = this.notes.apply(key, update, path, wasPrivate, { facts: false, whole, check: (t) => this.cap(t) });
 		if (!r) return null;
-		return { facts: r.textChanged ? this.readFrom(fileId, path, at, wasPrivate) : null, before: r.before, after: r.after };
+		return { facts: r.textChanged ? this.readFrom(fileId, path, at, wasPrivate) : null, before: r.before, after: r.after, update: r.update };
 	}
 
 	private cap(text: string): void {

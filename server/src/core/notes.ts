@@ -71,32 +71,43 @@ export class NoteHost {
 	 * do emit one, though they don't move the state vector). Otherwise the note's facts, read again only when the
 	 * text changed. `wasPrivate` is what a failed read keeps (failing closed). Call inside a transaction: if
 	 * storing fails, the loaded document is dropped so memory never runs ahead of storage.
+	 * → KEY: `update` in the answer is what the document itself says changed, and that is what is stored and to be passed
+	 *   on, not the update as it came. A piece that builds on one the server doesn't have can't be used: Yjs would keep it
+	 *   aside and take it in once the other came, saying so only then, so storage and the other devices never got it. No
+	 *   document here holds such a piece (`dropWaiting`): whoever has it still sees it missing in the state vector.
+	 * @param options.whole - refuse an update with such a piece, and take nothing of it: for one sent as it was typed,
+	 *   whose sender has the missing piece and is to send all of it again. Without it, the rest is taken.
+	 * @throws SyncError `conflict` when it was refused so. (Every device since 0.7.0 answers that by catching up.)
 	 */
 	apply(
 		fileId: string,
 		update: Uint8Array,
 		path: string,
 		wasPrivate: boolean,
-		options: { facts?: boolean; check?: (text: string) => void } = {}
-	): { facts: NoteFacts | null; textChanged: boolean; before: string; after: string } | null {
+		options: { facts?: boolean; whole?: boolean; check?: (text: string) => void } = {}
+	): { facts: NoteFacts | null; textChanged: boolean; before: string; after: string; update: Uint8Array } | null {
 		const entry = this.load(fileId);
 		const textBefore = textOf(entry.doc).toString();
-		let changed = false;
-		const mark = () => (changed = true);
-		entry.doc.on('update', mark);
+		let change = null as Uint8Array | null;
+		const take = (made: Uint8Array) => void (change = made);
+		entry.doc.on('update', take);
 		try {
 			Y.applyUpdate(entry.doc, update, 'remote');
 		} catch {
 			this.forget(fileId);
 			throw new SyncError('bad-request');
 		} finally {
-			entry.doc.off('update', mark);
+			entry.doc.off('update', take);
 		}
-		if (!changed) return null;
+		if (dropWaiting(entry.doc) && options.whole) {
+			if (change) this.forget(fileId);
+			throw new SyncError('conflict');
+		}
+		if (!change) return null;
 		try {
 			// A segment pushed past its cap is refused before anything is stored.
 			options.check?.(textOf(entry.doc).toString());
-			if (this.store(fileId, update, true)) entry.stored++;
+			if (this.store(fileId, change, true)) entry.stored++;
 			if (entry.stored >= LIMITS.compactEvery) this.compact(fileId, entry);
 		} catch (e) {
 			this.forget(fileId);
@@ -106,7 +117,7 @@ export class NoteHost {
 		entry.cost = text.length * 2;
 		this.evict();
 		const textChanged = text !== textBefore;
-		return { facts: textChanged && options.facts !== false ? factsOf(path, text, wasPrivate) : null, textChanged, before: textBefore, after: text };
+		return { facts: textChanged && options.facts !== false ? factsOf(path, text, wasPrivate) : null, textChanged, before: textBefore, after: text, update: change };
 	}
 
 	forget(fileId: string): void {
@@ -205,6 +216,8 @@ export class NoteHost {
 	}
 
 	private remember(fileId: string, entry: Loaded): void {
+		// (Stored by a server from before `apply` refused them.)
+		dropWaiting(entry.doc);
 		entry.used = ++this.clock;
 		entry.cost ||= textOf(entry.doc).length * 2;
 		this.loaded.set(fileId, entry);
@@ -228,6 +241,18 @@ export class NoteHost {
 			this.forget(oldest);
 		}
 	}
+}
+
+/**
+ * @description Takes out of the document the pieces it can't use yet, because they build on others it doesn't have. They
+ *   show neither in its text nor in its state vector, but Yjs hands them on with the rest.
+ * @returns whether there were any
+ */
+function dropWaiting({ store }: Y.Doc): boolean {
+	const waited = store.pendingStructs !== null || store.pendingDs !== null;
+	store.pendingStructs = null;
+	store.pendingDs = null;
+	return waited;
 }
 
 /**

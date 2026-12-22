@@ -1799,9 +1799,12 @@ export class VaultCore {
 				const post = new Map<string, string>();
 				let facts: NoteFacts | null = null;
 				for (const [key, update] of parts) {
-					const applied = this.segments.apply(key, update, row.path, false);
+					// Over the socket, an edit whose own beginning was refused or lost is refused too: the device then catches up,
+					// with all of it. In a catch-up there is nothing more to ask for: a piece that can't be used even then is
+					// one the device can't use either.
+					const applied = this.segments.apply(key, update, row.path, false, from !== null);
 					if (!applied) continue;
-					changed.push([key, update]);
+					changed.push([key, applied.update]);
 					if (!pre.has(key)) pre.set(key, applied.before);
 					post.set(key, applied.after);
 					// Each is the whole note's facts after that part: the last one stands.
@@ -1842,8 +1845,9 @@ export class VaultCore {
 				return true;
 			});
 		} catch (e) {
-			// The transaction stored none of it; the documents in memory may hold the parts before the refused one.
-			if (parts.length > 1) this.segments.forget(fileId);
+			// The transaction stored none of it; the documents in memory may hold it, or the parts before the refused one. Left
+			// there, the device's catch-up would find nothing missing, and it would never be stored.
+			if (changed.length) this.segments.forget(fileId);
 			throw e;
 		}
 		if (!result) return;
