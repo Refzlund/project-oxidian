@@ -174,7 +174,12 @@ describe('written offline, then Obsidian ended', () => {
 	test('killed at any step of the start that sends it: it goes up at the one after', async () => {
 		const faults: string[] = [];
 		const state = await wrote({ 'Note.md': HERS['Note.md'], 'Drawing.md': HERS['Drawing.md'] }, false);
-		for await (const { run, at } of killedAtEveryStep(state, pairing)) {
+		// (The socket is up only after the first pass, as over any real distance: that pass took it for sent.)
+		const late = (async (url: string, init?: RequestInit) => {
+			if (new URL(url).pathname.endsWith('/ticket')) await Bun.sleep(400);
+			return fetch(url, init);
+		}) as typeof fetch;
+		for await (const { run, at } of killedAtEveryStep(state, pairing, { ports: { fetch: late } })) {
 			const again = await startAgain(stateOf(run));
 			const got = await theirs(['Note.md', 'Drawing.md']);
 			for (const path of ['Note.md', 'Drawing.md']) if (got[path] !== HERS[path]) faults.push(`${at}: ${path} is ${JSON.stringify(got[path])}`);
@@ -211,6 +216,210 @@ describe('a start whose sending goes wrong', () => {
 		expect(run.fs.text('Other.md')).toBe(START['Other.md']);
 		// Her words are kept beside, on her device.
 		expect([...run.fs.files.values()].some((f) => new TextDecoder().decode(f.bytes).includes('not hers to write'))).toBe(true);
+	});
+});
+
+describe('what a start and a pass ask for', () => {
+	/** A request for one note's state, or with an edit of it. */
+	const ofNote = (url: string) => /\/notes\/(?!heads|texts)[^/]+$/.exec(new URL(url).pathname)?.[0].slice('/notes/'.length);
+
+	test('without a connection it tries once, not once for every note; nor again and again after a tab closed', async () => {
+		const state = await wrote({ 'Note.md': HERS['Note.md'], 'Sheet.md': HERS['Sheet.md'], 'Drawing.md': HERS['Drawing.md'], 'Other.md': 'two\nhers\n' }, false);
+		let tried = 0;
+		const ports = {
+			fetch: (async () => {
+				tried++;
+				throw new TypeError('offline');
+			}) as unknown as typeof fetch
+		};
+		const run = startFrom(state, pairing, { ports });
+		runs.push(run);
+		await run.engine.start();
+		await run.engine.syncNow();
+		await run.engine.idle();
+		expect(tried).toBeGreaterThan(0);
+		expect(tried).toBeLessThan(12);
+
+		const note = (await run.engine.openNote('Note.md'))!;
+		await Bun.sleep(100);
+		note.close();
+		run.engine.noteLeft(run.engine.fileIdOf('Note.md')!);
+		await Bun.sleep(500);
+		tried = 0;
+		await Bun.sleep(2000);
+		expect(tried).toBeLessThan(4);
+	});
+
+	test('a list whose edits were all sent long ago: once the welcome says so, no more of them is asked about', async () => {
+		const run0 = startFrom(before, pairing);
+		runs.push(run0);
+		const paths = Array.from({ length: 40 }, (_, i) => `Old/${i}.md`);
+		await run0.engine.start();
+		for (const path of paths) {
+			run0.fs.put(path, 'old\n');
+			run0.engine.fileChanged(path);
+		}
+		await run0.engine.syncNow();
+		world.server.advance(31_000);
+		for (const path of paths) {
+			run0.fs.put(path, 'old\nand edited\n');
+			run0.engine.fileChanged(path);
+		}
+		await run0.engine.syncNow();
+		await run0.engine.idle();
+		await until(() => run0.engine.connected, 20_000);
+		await Bun.sleep(300);
+		await run0.engine.stop();
+		const state = stateOf(run0);
+		const count = state.data.get('edit-mark') as number;
+		state.data.set(EDITED_NOTES, paths.map((path, i) => [run0.engine.fileIdOf(path), count - i]));
+
+		const asked = new Set<string>();
+		const slow = (async (url: string, init?: RequestInit) => {
+			const note = ofNote(url);
+			if (note) asked.add(note);
+			await Bun.sleep(20);
+			return fetch(url, init);
+		}) as typeof fetch;
+		const run = startFrom(state, pairing, { ports: { fetch: slow } });
+		runs.push(run);
+		await run.engine.start();
+		await run.engine.syncNow();
+		await until(() => run.engine.connected, 20_000);
+		await run.engine.idle();
+		expect(asked.size).toBeLessThan(paths.length / 2);
+		expect(run.store.data.get(EDITED_NOTES)).toEqual([]);
+	});
+
+	test('one note the server fails every time: her new notes reach the others all the same, and it goes up once the server takes it', async () => {
+		const state = await wrote({ 'Note.md': HERS['Note.md'], 'Other.md': 'two\nhers\n' }, false);
+		const id = arthur.engine.fileIdOf('Note.md');
+		let failing = true;
+		const ports = {
+			fetch: (async (url: string, init?: RequestInit) => (failing && ofNote(url) === id ? new Response('{"error":"server-error"}', { status: 500 }) : fetch(url, init))) as typeof fetch
+		};
+		let from = state;
+		for (const name of ['First.md', 'Second.md']) {
+			const run = startFrom(from, pairing, { ports });
+			runs.push(run);
+			await run.engine.start();
+			await until(() => run.engine.connected, 20_000);
+			await run.engine.syncNow();
+			run.fs.put(name, 'a new note\n');
+			run.engine.fileChanged(name);
+			await run.engine.idle();
+			await Bun.sleep(500);
+			await run.engine.idle();
+			world.server.advance(31_000);
+			expect(await theirs([name, 'Note.md', 'Other.md'])).toEqual({ [name]: 'a new note\n', 'Note.md': START['Note.md'], 'Other.md': 'two\nhers\n' });
+			await run.engine.stop();
+			from = stateOf(run);
+		}
+		failing = false;
+		const run = await startAgain(from);
+		expect(await theirs(['Note.md'])).toEqual({ 'Note.md': HERS['Note.md'] });
+		expect(run.store.data.get(EDITED_NOTES)).toEqual([]);
+	});
+
+	test("the device's own count is behind the server's (its folder was replaced, or the count wasn't written down): the edit goes up", async () => {
+		const run0 = startFrom(before, pairing);
+		runs.push(run0);
+		await run0.engine.start();
+		await until(() => run0.engine.connected, 20_000);
+		for (let i = 0; i < 5; i++) {
+			run0.fs.put('Other.md', `two\n${i}\n`);
+			run0.engine.fileChanged('Other.md');
+			await run0.engine.idle();
+		}
+		await Bun.sleep(300);
+		await run0.engine.stop();
+		const behind = stateOf(run0);
+		behind.data.delete('edit-mark');
+		behind.data.set(EDITED_NOTES, []);
+		// The welcome comes before the first pass gets anywhere.
+		let open = () => {};
+		const welcome = new Promise<void>((resolve) => (open = resolve));
+		const ports = {
+			fetch: (async (url: string, init?: RequestInit) => {
+				if (!/\/(ticket|session)$/.test(new URL(url).pathname)) await welcome;
+				return fetch(url, init);
+			}) as typeof fetch
+		};
+		const run = startFrom(await wrote({ 'Note.md': HERS['Note.md'] }, false, behind), pairing, { ports });
+		runs.push(run);
+		await run.engine.start();
+		await until(() => run.engine.connected, 20_000);
+		await Bun.sleep(50);
+		open();
+		await run.engine.syncNow();
+		await run.engine.idle();
+		expect(await theirs(['Note.md', 'Other.md'])).toEqual({ 'Note.md': HERS['Note.md'], 'Other.md': 'two\n4\n' });
+	});
+
+	test('written in again between the start and the welcome, and in a pane open since the start: all of it goes up', async () => {
+		const state = await wrote({ 'Note.md': 'one\nhers\n', 'Other.md': 'two\nhers\n' }, false);
+		let open = () => {};
+		const passed = new Promise<void>((resolve) => (open = resolve));
+		const ports = {
+			fetch: (async (url: string, init?: RequestInit) => {
+				if (new URL(url).pathname.endsWith('/ticket')) await passed;
+				return fetch(url, init);
+			}) as typeof fetch
+		};
+		const run = startFrom(state, pairing, { ports });
+		runs.push(run);
+		await run.engine.start();
+		const pane = (await run.engine.openNote('Other.md'))!;
+		pane.text.insert(pane.text.length, 'and in the pane\n');
+		run.fs.put('Note.md', 'one\nhers\nand more\n');
+		run.engine.fileChanged('Note.md');
+		await Bun.sleep(100);
+		open();
+		await until(() => run.engine.connected, 20_000);
+		await run.engine.syncNow();
+		const want = { 'Note.md': 'one\nhers\nand more\n', 'Other.md': 'two\nhers\nand in the pane\n' };
+		await until(async () => JSON.stringify(await theirs(Object.keys(want))) === JSON.stringify(want), 10_000).catch(() => {});
+		expect(await theirs(Object.keys(want))).toEqual(want);
+		pane.close();
+	});
+
+	test('a reader who tried once is told once: not at the next start, nor for edits that went up while she still might write', async () => {
+		// (A note some word was once deleted from: an exchange carries that deletion each time.)
+		await online(basia);
+		for (const text of ['o\n', 'one\n']) {
+			arthur.fs.put('Note.md', text);
+			arthur.engine.fileChanged('Note.md');
+			await world.settle();
+		}
+		await leave();
+		const state = await wrote({ 'Other.md': 'two\nnot hers to write\n' }, false);
+		const readOnly = () => arthur.engine.api.setRules([{ id: 'r1', filter: 'file.path == "Other.md" || file.path == "Note.md"', who: [basia.info.personId], level: 'read' }]);
+		await readOnly();
+		await world.settle();
+		const refusals = (run: Run) => {
+			const told: string[] = [];
+			run.engine.on('refused', ({ path }) => told.push(path));
+			return told;
+		};
+		const start = async (from: DeviceState) => {
+			const { ports } = network(false);
+			const run = startFrom(from, pairing, { ports });
+			const told = refusals(run);
+			runs.push(run);
+			await run.engine.start();
+			await run.engine.syncNow();
+			await until(() => run.engine.connected, 20_000);
+			await run.engine.idle();
+			run.kill();
+			return { run, told };
+		};
+		const first = await start(state);
+		expect(first.told).toEqual(['Other.md']);
+		const again = stateOf(first.run);
+		expect((again.data.get(EDITED_NOTES) as unknown[]).length).toBe(0);
+		// Listed, though the server has it all, a deletion too: nothing is refused, so nothing is said.
+		again.data.set(EDITED_NOTES, [[arthur.engine.fileIdOf('Note.md')!, 1000]]);
+		expect((await start(again)).told).toEqual([]);
 	});
 });
 
