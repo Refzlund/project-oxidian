@@ -9,9 +9,12 @@ import type { CompanionSource, CompanionStore as Store } from './companion-store
 
 /*
 	Two people working in one PDF at the same moment, each device's store bound live to the companion note: what one
-	deletes or changes stays so on both, whatever the other does meanwhile. That holds because both keep the
-	annotations in the note's one order (`core/merge.ts` `inNoteOrder`), so no save moves the other's lines, and because
-	the second version of an annotation both changed is dropped (`core/companion.ts`).
+	deletes or changes stays so on both, and what nobody deleted stays there, however long a change takes to arrive.
+	The first needs one order of the annotations on every device (`core/merge.ts` `inNoteOrder`), so no save moves the
+	other's lines; the second that a version of an annotation leaves the note only as another is put in, or as somebody
+	deletes it (`core/companion.ts` `linesOver`).
+	→ GOTCHA: over a fast network, with one annotation changed at a time, a version tidied away was never missed. It
+	  takes neighbours changed together, more than once, before the other device's changes arrive.
 	→ NOTE: which of two devices' lines Yjs puts first is chance (a random client id), so a case that depends on it is
 	  run several times over.
 */
@@ -150,7 +153,7 @@ describe('two people annotating one PDF', () => {
 					expect(shown(b)).toEqual(shown(a)!)
 					expect([a.store.companion.broken, b.store.companion.broken]).toEqual([[], []])
 					if (i > 1) {
-						// (Both save more in between: the version dropped leaves the note, on neither side taking the one kept.)
+						// (Both save more in between: neither takes a version of it out.)
 						a.store.add(stroke('a2'))
 						b.store.add(stroke('b2'))
 						await settle()
@@ -166,6 +169,74 @@ describe('two people annotating one PDF', () => {
 			)
 		})
 	}
+
+	test('two neighbours moved by both, again before the other’s move arrives: nobody deleted them, so both stay', async () => {
+		// The shortest order of events that lost one (T) while a second version was tidied away by whoever saved next.
+		const delayMs = 200
+		const { a, b, net, settle } = await pair([stroke('t'), stroke('u')], { delayMs })
+		// (Whose line comes first is Yjs's to say, by the client's number.)
+		net.a.doc.clientID = 20
+		net.b.doc.clientID = 10
+		const move = ({ store }: Device, x: number, ...moved: string[]) =>
+			store.change((c) => ({ ...c, annotations: c.annotations.map((x1) => (moved.includes(x1.id) ? ({ ...x1, x } as Annotation) : x1)) }))
+		move(b, 201, 't', 'u')
+		move(a, 202, 't')
+		await Bun.sleep(delayMs / 2)
+		move(a, 203, 't', 'u')
+		await Bun.sleep(delayMs * 0.75)
+		// (Each has the other's first move, not A's second.)
+		expect(b.store.companion.annotations.map((x) => (x as { x?: number }).x)).not.toContain(203)
+		move(a, 204, 'u')
+		move(b, 205, 'u')
+		await settle()
+		for (const d of [a, b]) expect([ids(d), onDisk(d)]).toEqual([['t', 'u'], ['t', 'u']])
+	})
+
+	test('shapes moved by both with their neighbours, more often than a change takes to arrive: none is lost, and one deleted stays gone', async () => {
+		let seed = 7
+		const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 8) / 0x7fffff
+		// Shapes joined by arrows: moving a shape changes its arrows' lines with it. Moved by both; the last is `b`'s to delete.
+		const [chain, together] = [['s1', 'a12', 's2', 'a23', 's3'], [['s1', 'a12'], ['a12', 's2', 'a23'], ['a23', 's3']]]
+		await Promise.all(
+			times(60).map(async () => {
+				const { a, b, settle } = await pair([...chain.map(stroke), stroke('gone')], { delayMs: 250 })
+				await Promise.all(
+					[a, b].map(async ({ store }, who) => {
+						for (const i of times(10)) {
+							await Bun.sleep(180 * (0.4 + 1.2 * random()))
+							const moved = together[Math.floor(random() * together.length)]
+							store.change((c) => ({ ...c, annotations: c.annotations.map((x) => (moved.includes(x.id) ? ({ ...x, x: 1000 * (who + 1) + i } as Annotation) : x)) }))
+							if (who && i === 5) store.remove('gone')
+						}
+					})
+				)
+				await settle()
+				await settle()
+				expect([...ids(a)].sort()).toEqual([...chain].sort())
+				expect(b.store.companion.annotations).toEqual(a.store.companion.annotations)
+				expect([...onDisk(b)].sort()).toEqual([...chain].sort())
+			})
+		)
+	})
+
+	test('a line pasted into the note by hand under an id it has: left alone, until that annotation is changed here', async () => {
+		const pasted = '{"id":"s0","type":"stroke","page":1,"map":0,"x":500,"y":520,"w":10,"h":10,"points":[[0,0,0.5]]}'
+		const { a, b, settle } = await pair([stroke('s0'), stroke('s1')])
+		a.vault.put(notePath, a.vault.text(notePath)!.replace(/(\{"id":"s1".*)/, `$1\n${pasted}`))
+		await settle()
+		for (const round of times(2)) {
+			a.store.add(stroke(`a${round}`))
+			b.store.add(stroke(`b${round}`))
+			await settle()
+		}
+		for (const d of [a, b]) {
+			expect(d.vault.text(notePath)!.split(pasted)).toHaveLength(2)
+			expect(d.store.companion.annotations.filter((x) => x.id === 's0')).toMatchObject([{ x: 100 }])
+		}
+		b.store.update('s0', { x: 7 } as Partial<Annotation>)
+		await settle()
+		for (const d of [a, b]) expect(d.vault.text(notePath)).not.toContain(pasted)
+	})
 
 	test('a line from a newer version, which neither can read, is kept as it is, once, while both draw and save', async () => {
 		const newer = '{"id":"t","type":"stamp","page":1,"map":0,"from":"a newer Oxidian"}'

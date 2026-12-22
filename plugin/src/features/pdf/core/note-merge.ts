@@ -1,5 +1,5 @@
 import { merge3 } from '@oxidian/content'
-import { companionBlock, companionTextSection, findFencedBlocks, parseCompanion, textSectionPattern } from './companion'
+import { companionBlock, companionTextSection, findFencedBlocks, hasOtherVersions, parseCompanion, textSectionPattern } from './companion'
 import { mergeAnnotations } from './merge'
 import type { Companion } from './types'
 
@@ -40,6 +40,8 @@ const sectionMark = '\u0000oxidian-pdf-text\u0000'
 /** One side of the merge: its companion, and the note's text around the block. */
 interface Side {
 	companion: Companion
+	/** Its block's content, between the fences. */
+	source: string
 	/** The note with its block and the text section after it each replaced by their mark. */
 	rest: string
 }
@@ -54,7 +56,7 @@ function sideOf(text: string): Side | null {
 	const block = findFencedBlocks(text)[0]
 	if (!block?.closed) return null
 	const after = text.slice(block.to).replace(textSectionPattern, () => sectionMark)
-	return { companion: parseCompanion(block.source), rest: text.slice(0, block.from) + blockMark + after }
+	return { companion: parseCompanion(block.source), source: block.source, rest: text.slice(0, block.from) + blockMark + after }
 }
 
 /**
@@ -66,6 +68,13 @@ function sideOf(text: string): Side | null {
 function bothRenumbered(base: Companion, disk: Companion, doc: Companion): boolean {
 	const isPart = [base, disk, doc].some((c) => c.header.part !== undefined)
 	return isPart && disk.header.pageMap > base.header.pageMap && doc.header.pageMap > base.header.pageMap
+}
+
+/** Whether a side holds another version of an annotation (`hasOtherVersions`) that the base has none of. */
+function addsVersions(base: Side, side: Side): boolean {
+	const withOthers = ({ companion }: Side) => [...companion.annotations, ...(companion.unplaced ?? [])].filter(hasOtherVersions).map((annotation) => annotation.id)
+	const before = new Set(withOthers(base))
+	return withOthers(side).some((id) => !before.has(id))
 }
 
 /** How many times `mark` occurs in `text`. */
@@ -90,6 +99,9 @@ export function companionNoteMerge(base: string, disk: string, doc: string): str
 	const [b, d, s] = sides as Side[]
 	if (bothRenumbered(b.companion, d.companion, s.companion)) return null
 
+	// Another version of an annotation that only the disk has (a line pasted by hand): line by line, it's kept.
+	if (addsVersions(b, d)) return null
+
 	const merged = mergeAnnotations(b.companion, d.companion, s.companion)
 	if (merged.remapConflict) return null
 	const rest = merge3(b.rest, d.rest, s.rest)
@@ -99,5 +111,5 @@ export function companionNoteMerge(base: string, disk: string, doc: string): str
 	// merge can put back together.
 	const text = rest.text
 	if (occurrences(text, blockMark) !== 1 || occurrences(text, sectionMark) > 1) return null
-	return text.replace(blockMark, () => companionBlock(merged.companion)).replace(sectionMark, () => companionTextSection(merged.companion))
+	return text.replace(blockMark, () => companionBlock(merged.companion, s.source)).replace(sectionMark, () => companionTextSection(merged.companion))
 }

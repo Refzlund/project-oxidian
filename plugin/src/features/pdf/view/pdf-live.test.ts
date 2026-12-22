@@ -227,7 +227,7 @@ describe('the link the editor gets', () => {
 		expect(asked.count).toBe(1)
 	})
 
-	test('sync turned off and on, or signed in again: the old presence closes, the new engine’s opens', async () => {
+	test('this device stops syncing and joins again: the old presence closes, the new engine’s opens', async () => {
 		const [before, after] = [fakePresence(), fakePresence()]
 		const { session, asked, sync } = rig(before.presence, after.presence)
 		await Bun.sleep(0)

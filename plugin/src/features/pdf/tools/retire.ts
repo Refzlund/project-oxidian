@@ -10,7 +10,7 @@
 	set aside unread stay only in the old note, so such an original is refused rather than trashed.
 */
 
-import { holdsOwnText, readCompanionNote, unreadRemapsKey } from '../core/companion'
+import { hasOtherVersions, holdsOwnText, readCompanionNote, unreadRemapsKey } from '../core/companion'
 import { applyRemaps } from '../core/remap'
 import type { CompanionHeader, PageNumber } from '../core/types'
 import type { PageMap } from './map'
@@ -36,7 +36,7 @@ export function firstCover(maps: readonly PageMap[], pages: number): PageMap {
  * Whether a companion note holds anything the new files' notes won't get: anything outside its
  * properties (only `oxidian-pdf`), its annotations block and its text section; annotations in the block
  * that couldn't be placed or read, or that its remaps can't bring to the current pages (another
- * device's newer numbering, a gap in the remaps); or remaps set aside unread.
+ * device's newer numbering, a gap in the remaps); another version of an annotation; or remaps set aside unread.
  *
  * @param mainHeader - for a part of a note split by pages, the main note's header: its remaps bring the
  *   part's annotations forward
@@ -45,6 +45,7 @@ export function noteKeepsMore(text: string, mainHeader?: CompanionHeader): boole
 	const { companion } = readCompanionNote(text)
 	const header = mainHeader ?? companion.header
 	if (companion.unplaced?.length || companion.broken.length || unreadRemapsKey in companion.header) return true
+	if (companion.annotations.some(hasOtherVersions)) return true
 	if (companion.annotations.some((annotation) => applyRemaps(annotation, header.remaps, header.pageMap).status !== 'placed')) return true
 	return holdsOwnText(text)
 }

@@ -23,7 +23,7 @@ import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-sp
 	  finished annotation reaches the others in about one network trip, not after the 1.5 s save and a file sync.
 
 	→ KEY: the presence follows sync: it's the presence of the engine running now, asked for again when that starts,
-	  is replaced (signed in again, sync turned off and on) or, with none yet, connects. A PDF on screen as Obsidian
+	  is replaced (this device stopped syncing and joined again) or, with none yet, connects. A PDF on screen as Obsidian
 	  starts is shown before sync has an engine, and asked once it stayed without the others until it was reopened.
 	→ KEY: the editor is read-only for someone who may only read: the companion note's level while it's bound, else
 	  the PDF's own (the presence's answer).
