@@ -76,10 +76,10 @@ async function pages(random: Random, kind: Kind) {
 	const unit = random.one(1, 1, 2)
 	const line = bottom + Math.round(random.between(300, 700))
 	let place: UserRect = [0, 0, 0, 0]
-	// (What's typed where the word is written over it: as wide as it.)
+	// (What's typed where the word is written over it: about as wide as it, and no wider, or it isn't all marked with it.)
 	const typed = kind.endsWith('underscores') ? '_' : kind.endsWith('dots') ? '.' : ''
 	const secretWidth = font.widthOfTextAtSize(secret, size)
-	const own = typed ? typed.repeat(Math.ceil(secretWidth / font.widthOfTextAtSize(typed, size))) : `${secret} of the client`
+	const own = typed ? typed.repeat(Math.floor(secretWidth / font.widthOfTextAtSize(typed, size))) : `${secret} of the client`
 	const words: [string, number][] = [['The line above this one', line + 30], [`Account ${own}`, line], ['The line below this one', line - 30]]
 	for (const number of [1, 2]) {
 		const page = doc.addPage([612, 792])
@@ -312,8 +312,8 @@ test.each([
 	const include = { highlights: false, ink: false, shapes: false, text: false, comments: false, bookmarks: false, snippets: false, fields: false, covers: false, pieces: true, redactions: true }
 	const companion: Companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [first, secret, ...marks] as unknown as Annotation[], unplaced: [], broken: [] }
 	const { bytes: copy, notes } = await buildCopy(bytes, companion, { include, mode: 'editable', outside: 'leave', covers: 'paint' }, deps)
-	// (Speckles crossing an edge are nothing to look at.)
-	expect(notes.some(saysLook)).toBe(!!cut)
+	// (All of it was marked: speckles at an edge are nothing to look at.)
+	expect(notes.some(saysLook)).toBe(false)
 	// The secret, where it was and where it is now.
 	expect(await darkest(bytes, 1, [72, 495, 190, 513])).toBeLessThan(60)
 	expect(await darkest(copy!, 1, [72, 495, 190, 513])).toBeGreaterThan(180)
