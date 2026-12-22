@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { missedMoves } from './missed-moves';
+import { alikeTexts, missedMoves, sameNames } from './missed-moves';
 import type { TreeRecord } from './tree';
 
 const rec = (path: string, size: number, mtime: number, more: Partial<TreeRecord> = {}): TreeRecord => ({ path, fileId: path, kind: 'note', version: 1, hash: 'h', size, mtime, ...more });
@@ -24,4 +24,25 @@ test('files alike are told apart by name, and never guessed at', () => {
 
 test('empty files and placeholders are left out', () => {
 	expect(paired([rec('a.md', 0, 100), rec('b.md', 5, 100, { placeholder: { version: 1, hash: 'h', size: 9 } })], [at('c.md', 0, 100), at('d.md', 5, 100)])).toEqual([]);
+});
+
+test('by name: one of each may be the same, several are told as what they may be', () => {
+	const named = (gone: string[], fresh: string[]) => sameNames(gone.map((p) => rec(p, 5, 100)), fresh.map((p) => at(p, 6, 200))).map(({ rec: r, places, alone }) => [r.path, places, alone]);
+	expect(named(['A/a.md', 'A/b.md'], ['B/a.md', 'B/c.md'])).toEqual([['A/a.md', ['B/a.md'], true]]);
+	expect(named(['A/n.md', 'B/n.md'], ['C/n.md'])).toEqual([['A/n.md', ['C/n.md'], false], ['B/n.md', ['C/n.md'], false]]);
+	expect(named(['A/n.md'], ['C/n.md', 'n.md'])).toEqual([['A/n.md', ['C/n.md', 'n.md'], false]]);
+});
+
+test('a text changed, made longer or cut down is alike; one that only shares words isn’t', () => {
+	const plan = '# Plan\n\nWe move the shop to the new street in May. Anna asks the bank, and Bo finds the van.\n';
+	expect(alikeTexts(plan, plan.replace('May', 'June').replace('Bo', 'Carl'))).toBe(true);
+	expect(alikeTexts(plan, `${plan}\n${'More was written after that. '.repeat(40)}`)).toBe(true);
+	expect(alikeTexts(plan, '# Plan\n\nWe move the shop to the new street in May.\n')).toBe(true);
+	expect(alikeTexts('a\n', 'a, and more\n')).toBe(true);
+	expect(alikeTexts('', '')).toBe(true);
+	expect(alikeTexts(plan, '# Plan\n\nThe van is for the bank. In May we find the street, and Anna the shop; Bo asks to move new.\n')).toBe(false);
+	expect(alikeTexts('# Index\n\n- one\n- two\n', '# Reading list\n\nBooks to get.\n')).toBe(false);
+	expect(alikeTexts('', 'something\n')).toBe(false);
+	// (The same word again and again isn't found again and again.)
+	expect(alikeTexts('yes yes yes yes yes yes', 'yes yes no maybe later then')).toBe(false);
 });
