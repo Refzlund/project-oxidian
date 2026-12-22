@@ -10,7 +10,7 @@ import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
-import type { Spreadsheet } from './model'
+import type { CellValue, Spreadsheet } from './model'
 import type { Selection } from './selection'
 import type { Arrival, SheetSession } from './session.svelte'
 import { appendLines, readLines } from '@oxidian/comments/section'
@@ -2937,7 +2937,7 @@ describe('two people in one spreadsheet, live', () => {
 					for (const [clients, kept, shows, hidden, lost] of [
 						[[2, 7], '=B3*2', 14, '**=#REF!*2**', 'her bold'],
 						[[7, 2], '**=#REF!*2**', { error: '#REF!' }, '=B3*2', 'the formula it brings back']
-					] as [[number, number], string, unknown, string, string][]) {
+					] as [[number, number], string, CellValue, string, string][]) {
 						test(`D1 made #REF! by a delete, made bold by her as his undo of it reaches her (clients ${clients.join('/')}): ${kept} on both devices, ${lost} is lost as a hidden line and nobody is told, as in 0.8.0`, async () => {
 							const { deleteLines } = await import('./structure')
 							const { inverseOp } = await import('./line-transform')
