@@ -15,6 +15,8 @@ export class WatchedNet {
 	readonly asked: string[] = [];
 	/** Runs as each chunk arrives, before the device has it, with how many were asked for so far. */
 	onChunk: ((n: number) => Promise<void> | void) | null = null;
+	/** Runs with the address of each request, before the server has it. */
+	onAsk: ((url: string) => Promise<void> | void) | null = null;
 	/** Runs with the body of each commit the device sends, before the server has it. */
 	onCommit: ((body: string) => Promise<void>) | null = null;
 	/** Runs once the server has a commit, before the device hears so. */
@@ -23,6 +25,7 @@ export class WatchedNet {
 	onAnswer: ((url: string) => Promise<void> | void) | null = null;
 	readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const hash = (init?.method ?? 'GET') === 'GET' ? /\/chunks\/([^?]+)/.exec(String(input))?.[1] : undefined;
+		await this.onAsk?.(String(input));
 		if (String(input).includes('/commit')) await this.onCommit?.(String(init?.body));
 		const answer = await fetch(input, init);
 		await this.onAnswer?.(String(input));

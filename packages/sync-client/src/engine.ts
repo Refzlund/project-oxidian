@@ -3377,8 +3377,9 @@ export class SyncEngine {
 			if (runsOxidian(this.ctx, rec.path) && !caseOnly) await this.tree.delete(rec.path);
 			else if ((caseOnly || !(await this.ports.fs.stat(file.path))) && (await this.ports.fs.stat(rec.path))) {
 				await this.ports.fs.rename(rec.path, file.path);
-				// Its own recorded time (see movedRecord): an edit made here meanwhile is then read as one.
-				await this.tree.set({ ...rec, path: file.path });
+				// Its own recorded time (see movedRecord): an edit made here meanwhile is then read as one. And the number it has there
+				// (only its own content's): deleted from here on, it was seen at its new place, and not before the move.
+				await this.tree.set({ ...rec, path: file.path, version: file.hash === rec.hash ? file.version : rec.version });
 				this.events.emit('remote-file', { path: rec.path, deleted: true });
 				this.events.emit('remote-file', { path: file.path, deleted: false });
 			} else {
