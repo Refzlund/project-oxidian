@@ -35,8 +35,8 @@ const maxDenominatorDigits = 3
 /** A rich value as an xlsx cell: a number with the format to show it in, or text. */
 export type XlsxForm = { kind: 'number'; number: number; format: NumberFormat | undefined } | { kind: 'text'; text: string }
 
-/** Whether a format is the cell's automatic one, which a kind may replace with its own. */
-const isAutomatic = (format: NumberFormat | undefined): boolean => !format || format.kind === 'automatic'
+/** Whether a format is the cell's automatic one (none, or one with no `kind`, which means nothing), which a kind may replace with its own. */
+const isAutomatic = (format: NumberFormat | undefined): boolean => !format?.kind || format.kind === 'automatic'
 
 /** Whether an exact value has more digits than a float keeps. */
 const tooLongForFloat = (value: Exact): boolean => value.num.toString().replace('-', '').length > floatDigits || value.den.toString().length > floatDigits

@@ -1,5 +1,71 @@
 # @oxidian/plugin
 
+## 0.8.3
+
+### Patch Changes
+
+- 43e75dd: When two people edit a spreadsheet at once and you insert, delete, move or sort rows or columns, undoing that and then an older change no longer loses a value the other person had typed, or puts it back where it stood before your change.
+  
+  If they've put a value in a row or column you inserted, undoing the insertion would take that value away, so Oxidian doesn't make that undo, and a notice names the value. The same goes for redoing a deletion, and for undoing or redoing "Remove duplicates". Before, the value could be lost without a word. A comment or formatting alone usually doesn't stop the undo, and goes with the row or column. If it does, try again a moment later.
+  
+  Known limits are listed under "Known limits when several people edit a spreadsheet".
+- a8d3f23: In a spreadsheet several people work in, inserting, deleting or moving a column could do nothing after one of them had made a filter on that sheet, until somebody set a choice in it. That works now, also in spreadsheets already saved like that.
+- 5a403dc: A spreadsheet formula that turned into `#REF!` because you deleted a row or column it reads now comes back when you undo that, even if somebody has made its cell bold since; before, it stayed `#REF!`.
+  
+  If they make the cell bold, or change it, at the same moment as you undo, the formula can still stay `#REF!` on both devices. Nobody is told, and after the next change by anybody the formula is gone for good, so type it again. That could already happen.
+- a8d3f23: Known limits when several people edit a spreadsheet. Most of them could already happen. In these cases something can be lost or end up in the wrong place, and nobody is told, or not always:
+  
+  - You change a spreadsheet while you're offline, or within the first few seconds after opening it or getting your connection back, and somebody else inserts, deletes, moves or sorts rows or columns meanwhile. What you typed can end up beside other records, and nobody is told, above all if you close the spreadsheet before you're connected again. Leaving it open doesn't reliably help either, for example in one that's been in use for some time. That could already happen. Wait a few seconds after opening a spreadsheet or reconnecting before you type, and after working offline check that what you typed stands in the right rows.
+  - You undo while you don't both have the spreadsheet open, after somebody has deleted the last record or column, typed over the last record one cell after another, sorted one column of a table by itself, or changed the rows of a very small table. Or two rows that are alike, except that a cell is empty in one of them, have changed places. Your old value can end up in the wrong row.
+  - You empty a cell, somebody empties its row or deletes it at the end of the list, and you undo. Your old value stands alone on the empty row.
+  - You undo a deletion or "Remove duplicates" while somebody else changes rows or columns. What you brought back can be gone, wholly or in part, and a formula somebody else has typed since can read another cell.
+  - Two people change rows, or both undo deleting the same one, at the same moment. One row can stand twice; compare the two before you delete one.
+  - You change or clear a cell, and you and somebody else both change rows at the same moment. Its old content can stand there again, such as a formula. If you had cleared the cell, nobody is told. The same can happen to a formula you typed after somebody had sorted, when you change or clear it just as they undo the sort.
+  - Somebody changes a cell that your deletion had turned into `#REF!`, just as you undo the deletion. The formula can be gone for good.
+  - You delete a column with formulas and undo that, and type over one of them while somebody else undoes a sort. Your value can end up beside another record, and a notice may say that it wasn't saved. This is new.
+  - You undo a sort. Notes past an empty column stay where they are, beside other rows.
+  - You undo a cut. A formula that reads the cells where you had pasted then reads empty cells.
+  - You type a formula while somebody else sorts, uses "Remove duplicates" or undoes either. It can read other cells or turn into `#REF!`, and nobody is told. That could already happen. It can also turn into `#REF!` when somebody deletes a row it reads and undoes that just as you type it. In a spreadsheet so large that it syncs in parts, it can read other cells after any change of rows.
+  - You type a formula after somebody has sorted or used "Remove duplicates", and they undo that. It can then read other rows, and nobody is told. That could already happen.
+  - Two people change the same cell. Only one change is kept, or the cell, or one beside it, ends up empty. In embedded sheets, spreadsheet blocks and the file itself, it can also show a mix, such as 2540 from 25 and 40, or a value can end up in the wrong cell.
+  - Somebody changes rows through an embed or the note's text while you type in the open spreadsheet. What you typed can be gone, and with it a cell nobody had touched. That could already happen. While somebody else is working in a spreadsheet, change rows and columns only in the opened sheet itself.
+  - One person types while another changes or sorts rows, or changes columns. A value or formula nobody touched can disappear, where several rows hold the same value, such as 0 or "Yes", or the same formula filled down.
+  - Three people act at the same moment, two of them changing rows or columns. A value typed by the third can end beside another record.
+  - A program or an AI agent writes the file while the sheet is open, even if you're alone in it. What it wrote can be lost, or what you typed meanwhile, and with that a cell nobody had touched. What you typed can also end up beside another record, in place of that record's own value. That could already happen. Close the spreadsheet on every device before a program changes its file.
+  
+  An undo can also be refused after somebody else has changed rows, columns or something besides the cells, such as a column's width; a notice says so. Now and then that also happens to an undo that would have been right, for example of a row you inserted while somebody who didn't have it yet typed in the row below. Then the undos before it can't be made either. This is new; nothing in the spreadsheet is lost by it.
+  
+  What to do in each case, and the other limits, are on the page [Several people in one spreadsheet](https://github.com/Refzlund/project-oxidian/blob/HEAD/docs/spreadsheets.md) (`docs/spreadsheets.md` in Oxidian's repository).
+- a8d3f23: A percentage or date typed in a spreadsheet no longer turns into a plain number (50% into 0.5) when one person removes the cell's number format and another changes its decimals at the same moment. A cell this has already happened to shows 50%, or the date, again, also in charts and in CSV and Excel exports.
+- 44f009c: In a spreadsheet that's been in use for a long time, what you type right after opening it now stays beside its record when somebody else inserts, deletes or sorts rows at that moment. It helps once the person who changes the rows has this version.
+- e59037e: Sort, insert or delete rows in a spreadsheet while a cell is still open, and what you're typing now stays with its record, or a notice quotes it. Before, it almost always ended up in another cell, without a word. The same goes for inserting or deleting a column. Delete the row, column or sheet you're typing in, and the typing ends with a notice that quotes your text.
+  
+  When a sheet is added, duplicated or deleted while you type, Ctrl+Enter now writes to the cell you're typing in; before, it wrote over A1. Undo and Redo on the toolbar, pressed while you type, now only cancel the typing, as Escape does; press again to undo or redo a change. Before, one press did both.
+- a8d3f23: Text you're typing in a spreadsheet while somebody else moves rows now stays with its record more often; where Oxidian can't tell which one that is, the typing ends and a notice quotes it. It can still end up in another row or column, or be lost, without a word, if somebody's change and your text cross, such as offline or just after you've opened the spreadsheet.
+  
+  Known limits are listed under "Known limits when several people edit a spreadsheet".
+- a8d3f23: After somebody else has changed something besides the cells of a spreadsheet, such as a column's width, a sheet's colour, a named range or merged cells, or has added, renamed or deleted a sheet, what you did before that can't be undone or redone. That was already so, but now a notice tells you; before, undo did nothing, without a word. What you do after their change can be undone as usual.
+  
+  Known limits are listed under "Known limits when several people edit a spreadsheet".
+- cdaa4eb: When you undo or redo a change of your own to a spreadsheet cell that somebody else has also changed, the cell stays as it is, whether they typed over it or only commented on it, styled it, formatted it or made it bold. A notice now says so and names the cell; before, nothing was said. The rest of the undo or redo is made. The same goes when your sort, insertion or deletion had changed a formula and they've typed something else in that cell: theirs stays, and a notice names the cell. With many such cells, the notice names five and counts the rest.
+  
+  Known limits are listed under "Known limits when several people edit a spreadsheet".
+- c5c60f7: After somebody else has sorted, moved, inserted or deleted rows or columns on a sheet, you can't undo what you did on that sheet before that, even in another row, nor anything you did before it. Oxidian says so and leaves the spreadsheet as it is. The same goes after "Remove duplicates", and for redo. New records typed below everything on the sheet, a total row included, usually don't count. What you do after their change can be undone as usual. Before, such an undo could put values beside the wrong rows, or do nothing without a word; sometimes it went well, and Oxidian now holds those back too.
+  
+  Some cases are still missed. For example, somebody deletes the last record in a list, or types over it one cell after another, while you don't both have the spreadsheet open. Your undo can then put your old value beside their new record, and nobody is told. That could already happen.
+  
+  Known limits are listed under "Known limits when several people edit a spreadsheet".
+- a8d3f23: An undo or redo of a sort or "Remove duplicates" in a spreadsheet isn't made when something has been typed since in a column right beside the table, as those values could end up beside other rows; a notice names the column. Before, the undo was made and nobody was told.
+- a8d3f23: A notice that text you typed in a spreadsheet wasn't saved now stays until you dismiss it, and its Copy button copies the whole text.
+  
+  You also get one when a spreadsheet becomes read only for you while you're typing, or when a newer version of Oxidian saves it on another device: the typing ends at once and the notice quotes your text. Before, pressing Enter lost it.
+  
+  If Oxidian itself fails to put a spreadsheet's changes into the note's text as you close it, a notice now says that your latest changes aren't in the note and, when it can, lets you copy the note's text with them in. If that happens as you switch to another spreadsheet, the one you were in stays open with your changes, and a notice says so. This isn't about a disk that refuses the save.
+  
+  Known limits are listed under "Known limits when several people edit a spreadsheet".
+- Updated dependencies [44f009c]
+  - @oxidian/sync-client@0.1.6
+
 ## 0.8.2
 
 ### Patch Changes

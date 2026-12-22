@@ -30,6 +30,7 @@
 */
 
 import { Component, debounce, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Menu, Notice, Scope, setIcon, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
+import { sheetNotice } from './sheet-notice'
 import { mount, unmount, flushSync } from 'svelte'
 import type OxidianPlugin from '../../main'
 import { changedRange, lineOffset } from '../drawings/format'
@@ -183,7 +184,7 @@ export class InlineSheet {
 				const file = app.vault.getFileByPath(source.path)
 				return file ? propertySources(app.metadataCache.getFileCache(file)?.frontmatter) : []
 			},
-			notify: (message) => new Notice(message.startsWith('Oxidian') ? message : `Oxidian: ${message}`),
+			notify: sheetNotice,
 			app,
 			askSort: (range, header, names) => askSort(app, range, header, names),
 			askSeries: (range, dated) => askSeries(app, range, dated),

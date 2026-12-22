@@ -12,7 +12,9 @@ import type { CellData, NamedRangeData, SheetChartData, SheetData, SheetHeader, 
  * range, and each column's filter), and each top-level key of a chart's `definition`. A chart's
  * `anchor` (where it sits and how big it is) is one
  * field. A cell's `comments` is a list merged entry by entry, keyed by thread id, by the same rules as
- * records, so two people placing threads on one cell at once both keep theirs; an emptied list is dropped.
+ * records, so two people placing threads on one cell at once both keep theirs; an emptied list is dropped. A
+ * cell's `format` merged key by key that would be left without its `kind` takes whole the side that has one
+ * (`withWholeFormats`).
  *
  * - Changed on one side only: that side's version.
  * - Changed on both: each field takes the side that changed it. A field both sides changed differently
@@ -94,7 +96,10 @@ function mergeFields(
 			if (merged.length) out[key] = merged
 			continue
 		}
-		const deeper = nested.has(key) && [b, o, t].every((v) => v === undefined || isRecord(v)) && (isRecord(o) || isRecord(t))
+		// (What one side alone added is taken as it is, its empty parts too: merged key by key with nothing, a filter just made
+		// lost its `columns`, empty until a choice is made, as anything else arrived.)
+		const added = b === undefined && (o === undefined || t === undefined)
+		const deeper = !added && nested.has(key) && [b, o, t].every((v) => v === undefined || isRecord(v)) && (isRecord(o) || isRecord(t))
 		if (deeper) {
 			const prefix = `${key}.`
 			const inside = new Set([...nested].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length)))
@@ -177,7 +182,7 @@ const noNested = new Set<string>()
 export function mergeSheets(base: Spreadsheet, ours: Spreadsheet, theirs: Spreadsheet): SheetMergeResult {
 	const conflicts: string[] = []
 
-	const cells = mergeKeyed<CellData>(base.cells, ours.cells, theirs.cells, (c) => `${c.sheet}!${c.cell}`, (c) => `cell ${c.sheet}!${c.cell}`, cellNested, conflicts, cellKeyed)
+	const cells = withWholeFormats(mergeKeyed<CellData>(base.cells, ours.cells, theirs.cells, (c) => `${c.sheet}!${c.cell}`, (c) => `cell ${c.sheet}!${c.cell}`, cellNested, conflicts, cellKeyed), ours.cells, theirs.cells)
 	const charts = mergeKeyed<SheetChartData>(base.charts, ours.charts, theirs.charts, (c) => c.chart, (c) => `chart ${c.chart}`, chartNested, conflicts)
 	const names = mergeKeyed<NamedRangeData>(base.names, ours.names, theirs.names, (n) => n.name.toLowerCase(), (n) => `name ${n.name}`, noNested, conflicts)
 	let sheets = mergeKeyed<SheetData>(base.sheets, ours.sheets, theirs.sheets, (s) => s.sheet, (s) => `sheet ${s.sheet}`, sheetNested, conflicts)
@@ -204,6 +209,31 @@ function withWholeFilter(sheet: SheetData): SheetData {
 	const next = { ...sheet }
 	delete next.filter
 	return next
+}
+
+/**
+ * @description Each merged cell whose number format lost its `kind` (one side took the format away while the other
+ * changed a setting of it), with the format of the one side that has a kind, whole: the settings
+ * (decimals, currency, grouping, a custom code) mean nothing without it, and a format with none showed a typed `50%`
+ * as 0.5 and a date as its serial (review 1-noop's F1; coordinator: F1 (d)).
+ * → KEY: never by which side is ours. Each device merges with itself as ours, so a choice by side would leave the two
+ *   devices with different cells, each as sure as the other.
+ * → NOTE: unlike `withWholeFilter`, the change wins over the removal, as the coordinator ruled. The side that took the
+ *   format away isn't told: `conflicts` means "kept this device's version" (`view.ts`), which this choice isn't.
+ * @param cells - the merged cells
+ * @param ours - this device's version's cells
+ * @param theirs - the other version's cells
+ * @returns the cells, those whose format had no kind with one (a cell neither side gives a kind to is left as it is)
+ */
+function withWholeFormats(cells: CellData[], ours: readonly CellData[], theirs: readonly CellData[]): CellData[] {
+	if (!cells.some((cell) => cell.format && !cell.format.kind)) return cells
+	const keyOf = (cell: CellData) => `${cell.sheet}!${cell.cell}`
+	const sides = [ours, theirs].map((side) => new Map(side.map((cell) => [keyOf(cell), cell.format])))
+	return cells.map((cell) => {
+		if (!cell.format || cell.format.kind) return cell
+		const kinded = sides.map((side) => side.get(keyOf(cell))).filter((format) => !!format?.kind)
+		return kinded.length === 1 ? { ...cell, format: { ...kinded[0]! } } : cell
+	})
 }
 
 /**
