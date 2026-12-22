@@ -147,8 +147,6 @@ class Edge {
 	readonly #rows = new Map<number, Row>()
 	/** How different a pixel has to be from the paper to be ink. */
 	readonly #apart: number
-	/** How many rows on either side of one are counted into it: on speckled paper, so that a speckle is little. What crosses the edge is in all of them. */
-	readonly #blur: 0 | 1
 
 	constructor(
 		private readonly pixels: DrawnPage,
@@ -184,37 +182,28 @@ class Edge {
 		let step = 0
 		for (let seen = steps[0]; seen * 2 <= count && step < 255; ) seen += steps[++step]
 		this.#apart = Math.min(drawnApart.most, Math.max(drawnApart.least, step * drawnApart.noise))
-		this.#blur = this.#apart > drawnApart.least ? 1 : 0
 	}
 
-	/** A row there is: the last one for those off the page. */
-	#onPage(row: number): number {
-		return Math.min(this.#past - 1, Math.max(-this.#before, row))
-	}
-
-	/** The value a pixel in a row has of a channel, with those of the rows beside it on the same side of the edge (`#blur`). */
-	#value(row: number, along: number, c: number): number {
-		const [first, last] = row < 0 ? [Math.max(-this.#before, row - this.#blur), Math.min(-1, row + this.#blur)] : [Math.max(0, row - this.#blur), Math.min(this.#past - 1, row + this.#blur)]
-		let sum = 0
-		for (let each = first; each <= last; each++) sum += this.pixels.data[this.#start + each * this.#rowStep + along * this.#step + c]
-		return sum / (last - first + 1)
+	/** Where a row begins in the page's data: the last row there is for those off the page. */
+	#rowAt(row: number): number {
+		return this.#start + Math.min(this.#past - 1, Math.max(-this.#before, row)) * this.#rowStep
 	}
 
 	/** A row of it. */
-	#row(number: number): Row {
-		const row = this.#onPage(number)
-		const known = this.#rows.get(row)
+	#row(row: number): Row {
+		const start = this.#rowAt(row)
+		const known = this.#rows.get(start)
 		if (known) return known
 		const values = channels.map((c) => {
 			const channel = new Uint8Array(this.#length)
-			for (let i = 0; i < channel.length; i++) channel[i] = this.#value(row, i, c)
+			for (let i = 0; i < channel.length; i++) channel[i] = this.pixels.data[start + i * this.#step + c]
 			return channel
 		})
 		const usual = usualAlong(values, Math.round(nearby * this.#scale), this.#apart)
 		const ink = new Uint8Array(this.#length)
 		for (let i = 0; i < ink.length; i++) for (const c of channels) ink[i] = Math.max(ink[i], Math.abs(values[c][i] - usual[c][i]))
 		const made = { values, usual, ink }
-		this.#rows.set(row, made)
+		this.#rows.set(start, made)
 		return made
 	}
 
@@ -329,16 +318,16 @@ class Edge {
 
 	/** How different the colour of a pixel in a row is from one. */
 	#difference(row: number, along: number, colour: readonly number[]): number {
-		const on = this.#onPage(row)
+		const at = this.#rowAt(row) + along * this.#step
 		let most = 0
-		for (const c of channels) most = Math.max(most, Math.abs(this.#value(on, along, c) - colour[c]))
+		for (const c of channels) most = Math.max(most, Math.abs(this.pixels.data[at + c] - colour[c]))
 		return most
 	}
 
 	/** The colour of a pixel in a row. */
 	#colour(row: number, along: number): number[] {
-		const on = this.#onPage(row)
-		return channels.map((c) => this.#value(on, along, c))
+		const at = this.#rowAt(row) + along * this.#step
+		return channels.map((c) => this.pixels.data[at + c])
 	}
 
 	/** How far something goes on both ways across the edge from a row, in points, or far enough: what crosses it may be as thick as a line. */
