@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { displayMatrix } from '../core/coords'
+import type { DrawingElement } from '../../drawings/model'
 import type { Annotation, PageGeometry } from '../core/types'
 import { pageMarkShapes } from './page-marks'
 import { drawThumbnailMarks } from './thumbnail-marks'
@@ -16,14 +17,16 @@ interface Call {
 	what: string
 	lineWidth: number
 	blend: string
+	/** How far a sharp corner may reach, and how corners are drawn. */
+	corners: string
 }
 
 /** A recording context scaled `scale` times (the thumbnail's pixels per point). */
 function recorder(scale: number) {
 	const calls: Call[] = []
-	const state = { lineWidth: 1, globalCompositeOperation: 'source-over', globalAlpha: 1, filter: 'none', fillStyle: '', strokeStyle: '', lineCap: 'butt', lineJoin: 'miter' }
+	const state = { lineWidth: 1, globalCompositeOperation: 'source-over', globalAlpha: 1, filter: 'none', fillStyle: '', strokeStyle: '', lineCap: 'butt', lineJoin: 'miter', miterLimit: 10 }
 	const stack: (typeof state)[] = []
-	const log = (op: Call['op'], what: string) => calls.push({ op, what, lineWidth: state.lineWidth, blend: state.globalCompositeOperation })
+	const log = (op: Call['op'], what: string) => calls.push({ op, what, lineWidth: state.lineWidth, blend: state.globalCompositeOperation, corners: `${state.lineJoin} ${state.miterLimit}` })
 	const doc = {
 		body: { createSpan: () => ({ style: { color: '' }, remove() {} }) },
 		defaultView: { getComputedStyle: () => ({ color: 'rgb(1, 2, 3)' }) }
@@ -35,7 +38,7 @@ function recorder(scale: number) {
 		restore: () => Object.assign(state, stack.pop()),
 		fillRect: (x: number, y: number, w: number, h: number) => log('fillRect', `${x} ${y} ${w} ${h}`),
 		strokeRect: (x: number, y: number, w: number, h: number) => log('strokeRect', `${x} ${y} ${w} ${h}`),
-		stroke: (path: { d: string }) => log('stroke', path.d),
+		stroke: (path?: { d: string }) => log('stroke', path?.d ?? ''),
 		translate() {},
 		rotate() {},
 		beginPath() {},
@@ -84,6 +87,13 @@ test('a line is never thinner than one of the thumbnail’s pixels', () => {
 	const small = recorder(0.1)
 	drawThumbnailMarks(small.context, shapes, [], 'none', 'light')
 	expect(small.calls[0].lineWidth).toBe(10)
+})
+
+test('a line’s corners are its own, a sharp one cut where the editor cuts it', () => {
+	const corner = { id: 'l', type: 'line', x: 0, y: 0, w: 10, h: 10, points: [[0, 0], [10, 0], [0, 2]] } as unknown as DrawingElement
+	const { context, calls } = recorder(2)
+	drawThumbnailMarks(context, [], [corner, { ...corner, strokeEdges: 'square' } as DrawingElement], 'none', 'light')
+	expect(calls.map((c) => c.corners)).toEqual(['round 4', 'miter 4'])
 })
 
 test('areas marked for redaction are outlined over everything else, and dark paper screens the lines', () => {

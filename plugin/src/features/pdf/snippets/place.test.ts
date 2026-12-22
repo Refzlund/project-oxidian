@@ -131,6 +131,25 @@ describe('signInArea', () => {
 		expect(all.y + all.h).toBeLessThanOrEqual(area.y + area.h)
 	})
 
+	test('a narrower area gets a smaller date, still beside the signature', () => {
+		const area: Box = { x: 0, y: 0, w: 195, h: 53 }
+		const placed = signInArea(sig(), '2026-12-12', area)
+		const date = placed.at(-1)!
+		const signed = boundsOfAll(placed.slice(0, -1))!
+		expect(date.x).toBeGreaterThan(signed.x + signed.w)
+		expect(date.x + date.w).toBeLessThanOrEqual(area.w)
+		expect(date.fontSize).toBeGreaterThanOrEqual(7)
+	})
+
+	test('what’s placed is one group, the date apart from it so it can be left out', () => {
+		const loose = signature().map(({ groups: _, ...el }) => el as DrawingElement)
+		const placed = signInArea(snippet(loose), 'today', { x: 0, y: 0, w: 300, h: 60 })
+		const outer = placed.map((el) => el.groups?.at(-1))
+		expect(outer[0]).toBeDefined()
+		expect(new Set(outer.slice(0, 3)).size).toBe(1)
+		expect(outer[3]).toBeUndefined()
+	})
+
 	test('with no room beside it, the date goes under the signature', () => {
 		const area: Box = { x: 0, y: 0, w: 90, h: 120 }
 		const placed = signInArea(sig(), 'Saturday 12 December 2026', area)
@@ -138,6 +157,92 @@ describe('signInArea', () => {
 		const signed = boundsOfAll(placed.slice(0, -1))!
 		expect(date.y).toBeGreaterThan(signed.y + signed.h)
 		expect(date.x).toBeCloseTo(signed.x)
+	})
+
+	/** The signature (a picture of one) and the date of what's placed, and the signature's own proportions. */
+	const parts = (area: Box, date = '2026-12-12', page?: Box) => {
+		const picture = [{ id: 'p', type: 'image', x: 5, y: 7, w: 240, h: 90, src: 'a.png' } as DrawingElement]
+		const placed = signInArea(snippet(picture), date, area, { page })
+		const own = boundsOfAll(picture)!
+		return { signed: boundsOfAll(date ? placed.slice(0, -1) : placed)!, date: date ? placed.at(-1)! : null, ratio: own.w / own.h }
+	}
+
+	test.each([0, 1, 3, 11])('dragged along a line, %d points high: as long as the line lets it, standing on it', (h) => {
+		const line: Box = { x: 100, y: 500, w: 200, h }
+		const { signed, date, ratio } = parts(line)
+		expect(signed.w).toBeGreaterThan(100)
+		expect(signed.w / signed.h).toBeCloseTo(ratio)
+		expect(signed.y + signed.h).toBeCloseTo(500 + h)
+		expect(signed.x).toBeCloseTo(100)
+		expect(date!.y + date!.h).toBeCloseTo(500 + h)
+		expect(date!.x).toBeGreaterThan(signed.x + signed.w)
+		expect(date!.x + date!.w).toBeLessThanOrEqual(300 + 1e-6)
+		// With no date it has the whole line, up to an inch above it.
+		const alone = parts({ ...line, w: 150 }, '').signed
+		expect(alone.w).toBeCloseTo(150)
+		expect(parts({ ...line, w: 2000 }, '').signed.h).toBeCloseTo(72)
+	})
+
+	test.each([0, 5])('dragged straight down, %d points wide: as high as was dragged, in its own proportions', (w) => {
+		const { signed, ratio } = parts({ x: 100, y: 300, w, h: 60 })
+		expect(signed.h).toBeGreaterThan(40)
+		expect(signed.w / signed.h).toBeCloseTo(ratio)
+		expect(signed.y).toBeGreaterThanOrEqual(300)
+		expect(signed.y + signed.h).toBeLessThanOrEqual(360)
+		// (A long one doesn't send it off the page.)
+		expect(parts({ x: 100, y: 0, w, h: 700 }).signed.w).toBeLessThanOrEqual(288)
+	})
+
+	/** How much the signature's width changes, at most, from one point of drift to the next. */
+	const steepest = (areas: Box[]) => {
+		const widths = areas.map((area) => parts(area).signed.w)
+		return Math.max(...widths.slice(1).map((w, i) => Math.max(w / widths[i], widths[i] / w)))
+	}
+	const drifts = (most: number) => Array.from({ length: most + 1 }, (_, n) => n)
+
+	test('a hand that drifts along the line signs at the same size: no jump from a line to a box', () => {
+		// (The review's drag: 200 long, drifting 11 points and then 12.)
+		const wide = parts({ x: 100, y: 500, w: 200, h: 11 }).signed.w
+		for (const h of [12, 16, 24, 30]) expect(parts({ x: 100, y: 500 - h, w: 200, h }).signed.w).toBeCloseTo(wide)
+		for (const w of [100, 200, 400]) expect(steepest(drifts(w).map((h) => ({ x: 100, y: 500, w, h })))).toBeLessThan(1.15)
+	})
+
+	test('nor for one dragged down that drifts sideways', () => {
+		const wide = parts({ x: 100, y: 300, w: 11, h: 100 }).signed.w
+		expect(parts({ x: 100, y: 300, w: 13, h: 100 }).signed.w).toBeGreaterThan(wide * 0.9)
+		for (const h of [60, 100, 200]) expect(steepest(drifts(h).map((w) => ({ x: 100, y: 300, w, h })))).toBeLessThan(1.25)
+	})
+
+	test('it stays on the page: under its top edge, inside its right one', () => {
+		const page: Box = { x: 50, y: 1000, w: 595, h: 842 }
+		const inside = (area: Box, date?: string) => {
+			const { signed, date: dated } = parts(area, date, page)
+			for (const box of [signed, ...(dated ? [dated] : [])]) {
+				expect(box.x).toBeGreaterThanOrEqual(page.x - 1e-6)
+				expect(box.y).toBeGreaterThanOrEqual(page.y - 1e-6)
+				expect(box.x + box.w).toBeLessThanOrEqual(page.x + page.w + 1e-6)
+				expect(box.y + box.h).toBeLessThanOrEqual(page.y + page.h + 1e-6)
+			}
+			return signed
+		}
+		// Along a line 20 points under the top: smaller, and still standing on it.
+		const low = inside({ x: 100, y: 1020, w: 200, h: 0 })
+		expect(low.y + low.h).toBeCloseTo(1020)
+		// Down near the right edge, and a click in the corner.
+		expect(inside({ x: 620, y: 1300, w: 3, h: 60 }).h).toBeGreaterThan(40)
+		inside({ x: 640, y: 1005, w: 0, h: 0 })
+		inside({ x: 640, y: 1840, w: 0, h: 0 }, '')
+	})
+
+	test('a drag too small to be an area is a click there', () => {
+		const { signed } = parts({ x: 100, y: 300, w: 4, h: 3 })
+		expect(signed.w).toBeGreaterThan(60)
+		expect(signed.x + signed.w / 2).toBeCloseTo(102)
+	})
+
+	test('with no date the signature has the whole area', () => {
+		const signed = boundsOfAll(signInArea(sig(), '', { x: 0, y: 0, w: 100, h: 400 }))!
+		expect(signed.w).toBeCloseTo(90)
 	})
 
 	test('every element is marked as the signature, and no date places only the signature', () => {

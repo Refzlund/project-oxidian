@@ -187,6 +187,30 @@ describe('slices, closed lines and sticky notes', () => {
 	})
 })
 
+describe('ends and corners', () => {
+	const made = async (el: object) => (await drawingItems({ page: 1, ...el } as PlacedElement, { colour: (stored) => stored, strokeOutline: () => [] })).items
+
+	test('a square line stops at its end point, a round one goes half its width further; square corners are pointed', async () => {
+		const { bytes } = await corpusFile('text')
+		const line = (id: string, y: number, over: object = {}) => ({ id, type: 'line', x: 100, y, w: 200, h: 0, points: [[0, 0], [200, 0]], stroke: '#000000', strokeWidth: 20, ...over })
+		const corner = (id: string, x: number, over: object = {}) => ({ id, type: 'line', x, y: 300, w: 80, h: 80, closed: true, points: [[0, 0], [80, 0], [80, 80], [0, 80]], stroke: '#000000', strokeWidth: 20, ...over })
+		const square = { strokeEdges: 'square' }
+		const elements = [line('r', 500), line('s', 450, square), corner('cr', 100), corner('cs', 300, square)]
+		const result = await exportAnnotations(bytes, (await Promise.all(elements.map(made))).flat(), { mode: 'flatten' })
+		const grey = async (rect: UserRect) => (await meanColour(result.bytes, rect))[0]
+		expect(await grey([304, 497, 307, 503])).toBeLessThan(20)
+		expect(await grey([301, 445, 307, 455])).toBeGreaterThan(250)
+		expect(await grey([294, 445, 299, 455])).toBeLessThan(20)
+		// An arrow's head is round on either, its tip half a line past the end: a pointed one would reach 22 past it.
+		const arrow = await exportAnnotations(bytes, await made({ ...line('a', 550, square), type: 'arrow' }), { mode: 'flatten' })
+		expect((await meanColour(arrow.bytes, [313, 549, 318, 551]))[0]).toBeGreaterThan(250)
+		expect((await meanColour(arrow.bytes, [303, 549, 308, 551]))[0]).toBeLessThan(20)
+		// Just inside a corner's point, 8 out from it both ways.
+		expect(await grey([91.5, 291.5, 92.5, 292.5])).toBeGreaterThan(200)
+		expect(await grey([291.5, 291.5, 292.5, 292.5])).toBeLessThan(20)
+	})
+})
+
 describe('writing beside pages', () => {
 	const beside: ExportItem[] = [
 		{ kind: 'ink', id: 'far', page: 1, color: '#ff0000', width: 2, outline: [[{ x: 640, y: 400 }, { x: 700, y: 400 }, { x: 700, y: 404 }, { x: 640, y: 404 }]], centre: [[{ x: 640, y: 402 }, { x: 700, y: 402 }]] },

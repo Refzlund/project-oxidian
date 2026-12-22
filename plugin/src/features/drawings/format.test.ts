@@ -67,6 +67,12 @@ describe('block format', () => {
 		}
 	})
 
+	test('any text size, a hairline and square edges come back as they were', () => {
+		const line = { id: 'l', type: 'line', x: 0, y: 0, w: 10, h: 0, points: [[0, 0], [10, 0]], strokeWidth: 0.25, strokeEdges: 'square', stroke: 'red/40' } as DrawingElement
+		const text = { ...box('t', 0, 0, 'Hi'), type: 'text', fontSize: 10.5 } as DrawingElement
+		expect(parseDrawing(serializeDrawing({ version: 1, elements: [line, text] })).elements).toEqual([line, text])
+	})
+
 	test('unknown fields survive a round trip', () => {
 		const source = '{"version":1,"future":true}\n{"id":"a","type":"ellipse","x":0,"y":0,"w":1,"h":1,"glow":"blue"}'
 		expect(serializeDrawing(parseDrawing(source))).toBe(source)

@@ -6,7 +6,9 @@
 	(`YEAR("2026-12-10")`). TODAY and NOW read the clock and recalculate with outside values.
 */
 
+import { formatDate, formatProblem } from '../../../../shared/date-format'
 import { isCellError } from '../../model'
+import type { EvalContext } from '../evaluate'
 import { dateParts, dateSerial, daysInMonth, parseDateTime, serialFromLocal, timeParts, weekdayIndex } from '../dates'
 import { err, rangeNumber, toMatrix, toNumber, toText, type Scalar, type Value } from '../values'
 import { failed, lifted, numberArg, numeric } from './arguments'
@@ -127,6 +129,29 @@ function networkDays(args: Value[]): Value {
 	return start > end ? -total : total
 }
 
+/**
+ * TODAY and NOW: the clock's serial, or with a format the moment written in it. (With one the two are the same:
+ * `TODAY("HH:mm")` means the time now, not midnight.)
+ * @param serial - the serial the function gives without a format, from the moment's own
+ */
+const clock =
+	(name: string, serial: (moment: number) => number) =>
+	(args: Value[], ctx: EvalContext): Value => {
+		const now = ctx.now()
+		if (!args.length) return serial(serialFromLocal(now))
+		return lifted(([value]) => {
+			const format = toText(value)
+			if (isCellError(format)) return format
+			// (An empty format, as while `TODAY("")` is being typed, is none.)
+			if (!format.trim()) return serial(serialFromLocal(now))
+			const problem = formatProblem(format)
+			return problem ? err('#VALUE!', `${name} can’t read the format "${format}". ${problem}`) : formatDate(now, format)
+		})(args, ctx)
+	}
+
+/** How a format is written, said in the help of the functions that take one. */
+const formatHelp = 'or with a format, as text: "DD-MM-YYYY", "D MMMM YYYY". (TEXT takes "dd-mm-yyyy".)'
+
 /** The date and time functions. */
 export const dateFunctions: FunctionDefinition[] = [
 	define('Date', 'DATE(year, month, day)', 'Returns the date of a year, month and day.', numeric('DATE', date)),
@@ -135,8 +160,8 @@ export const dateFunctions: FunctionDefinition[] = [
 		if (seconds < 0) return err('#NUM!', 'TIME evaluates to an out of range value. It should be positive or zero.')
 		return (seconds % 86_400) / 86_400
 	})),
-	define('Date', 'TODAY()', "Returns today's date.", (_args, ctx) => Math.floor(serialFromLocal(ctx.now())), { volatile: true }),
-	define('Date', 'NOW()', 'Returns the current date and time.', (_args, ctx) => serialFromLocal(ctx.now()), { volatile: true }),
+	define('Date', 'TODAY([format])', `Returns today's date, ${formatHelp}`, clock('TODAY', Math.floor), { volatile: true }),
+	define('Date', 'NOW([format])', `Returns the current date and time, ${formatHelp}`, clock('NOW', (moment) => moment), { volatile: true }),
 	define('Date', 'YEAR(date)', 'Returns the year of a date.', ofDate('YEAR', (serial) => dateParts(serial).year)),
 	define('Date', 'MONTH(date)', 'Returns the month of a date, 1 to 12.', ofDate('MONTH', (serial) => dateParts(serial).month)),
 	define('Date', 'DAY(date)', 'Returns the day of the month of a date.', ofDate('DAY', (serial) => dateParts(serial).day)),

@@ -36,8 +36,11 @@ function liveNote(text: string) {
 			this.closedFns.push(fn)
 		},
 		closed: false,
-		close() {
+		/** What the close is told Obsidian last saved from the view, asked when the note is written. */
+		saved: undefined as (() => string | undefined) | undefined,
+		close(saved?: () => string | undefined) {
 			this.closed = true
+			this.saved = saved
 		},
 		released: false,
 		/** What the release merged the file against (undefined: the text agreed before opening). */
@@ -307,6 +310,46 @@ test("closed by the server, the view's last save is the base too", async () => {
 	host.lastSavedData = 'a\n'
 	for (const fn of notes.get('Budget.md')!.closedFns) fn('hidden')
 	expect(notes.get('Budget.md')!.base).toBe('a\n')
+})
+
+test("a view closed: its note is told what Obsidian last saved from it, also what it saves as it closes, never another note's", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.lastSavedData = 'a\nb\n'
+	bindings.fileSaved('Budget.md')
+	hosts.length = 0
+	await bindings.refresh()
+	const { saved } = notes.get('Budget.md')!
+	expect(saved!()).toBe('a\nb\n')
+	host.lastSavedData = 'a\nb\nc\n'
+	bindings.fileSaved('Other.md')
+	expect(saved!()).toBe('a\nb\n')
+	bindings.fileSaved('Budget.md')
+	// (Unloaded, it holds none any more, then another note's.)
+	host.lastSavedData = null
+	bindings.fileSaved('Budget.md')
+	expect(saved!()).toBe('a\nb\nc\n')
+	host.path = 'Other.md'
+	host.lastSavedData = 'other\n'
+	bindings.fileSaved('Budget.md')
+	expect(saved!()).toBe('a\nb\nc\n')
+})
+
+test("a view closed that saved nothing since it was bound: what it had loaded; one that can't say (a PDF): not known", async () => {
+	for (const [loaded, says] of [['a\n', 'a\n'], [undefined, undefined]] as const) {
+		const host = new TextHost('Budget.md', 'a\n')
+		host.lastSavedData = loaded as never
+		const hosts = [host]
+		const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+		await bindings.refresh()
+		host.lastSavedData = null
+		bindings.fileSaved('Budget.md')
+		hosts.length = 0
+		await bindings.refresh()
+		expect(notes.get('Budget.md')!.saved!()).toBe(says)
+	}
 })
 
 test('a renamed note keeps its view bound: never closed (written over the file) for having "moved"', async () => {

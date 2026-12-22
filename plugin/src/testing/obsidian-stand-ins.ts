@@ -17,6 +17,19 @@
 /** A class that does nothing, for Obsidian classes a test doesn't reach. */
 class Inert {}
 
+/**
+ * Obsidian's `Component`, as far as a class made from it needs while it's open (nothing is taken back).
+ * → GOTCHA: a class keeps the `Component` it was loaded with, whatever a later test file stands in: loaded first by a
+ *   file with no stand-in of its own, it has these methods or none.
+ */
+class ComponentStandIn {
+	register() {}
+	registerEvent() {}
+	registerDomEvent(el: EventTarget, type: string, listener: (e: Event) => void) {
+		el.addEventListener(type, listener)
+	}
+}
+
 /** Obsidian's `EditorSuggest`: just its fields; a test supplies `trigger` the way Obsidian runs it. */
 class EditorSuggestStandIn {
 	context: unknown = null
@@ -31,7 +44,7 @@ class EditorSuggestStandIn {
 /** Obsidian's module as the tests stand it in, every name a test file's stand-in uses: see the file notes. */
 export const obsidianStandIns: Readonly<Record<string, unknown>> = Object.freeze({
 	AbstractInputSuggest: Inert,
-	Component: Inert,
+	Component: ComponentStandIn,
 	debounce: (fn: () => void) => Object.assign(fn, { cancel() {}, run() {} }),
 	displayTooltip: () => {},
 	EditorSuggest: EditorSuggestStandIn,

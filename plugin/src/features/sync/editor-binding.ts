@@ -56,6 +56,8 @@ interface Binding {
 	live: LiveNote
 	/** The tab it's bound in: what Obsidian last saved from it is the merge base when it's let go (see `unbind`). */
 	view: MarkdownView
+	/** What Obsidian last saved from it, or loaded into it, as it was bound or as of the file's last change (see `fileSaved`). */
+	saved?: string
 	/** Yjs's undo, for a note in one segment; a note in several uses the editor's own. */
 	undo: Y.UndoManager | null
 	/** Stops watching the note's segments for a `\r` (see the class banner). */
@@ -64,6 +66,12 @@ interface Binding {
 
 /** The guard's read-only facet: one value, so the editor's state says whether the guard is on. */
 const GUARD = EditorState.readOnly.of(true)
+
+/** What Obsidian last saved from a view, or loaded into it, while it shows the note at `path` (undefined: it can't say). */
+function lastSaved(view: MarkdownView, path: string): string | undefined {
+	const saved = (view as unknown as { lastSavedData?: string | null }).lastSavedData
+	return view.file?.path === path && typeof saved === 'string' ? saved : undefined
+}
 
 /** A note never bound (see the class banner): its text holds a `\r`, or starts with a BOM. */
 const unbindable = (text: string) => text.includes('\r') || text.startsWith('\uFEFF')
@@ -94,8 +102,8 @@ const TIMINGS: BindingTimings = { soonMs: 50, soonTries: 40, openMs: 1000, openT
  *   document (Obsidian copies one pane's text into the other on a change); one showing neither is looked at again
  *   moments later, a bounded number of times, then at its save.
  * → KEY: letting a note go: only an editor that LEFT the note (its tab now shows another, or it closed) closes it,
- *   which writes the document over the file. An editor still on the note releases it: the file is merged as any
- *   save, so a save Obsidian makes later is never overwritten by a queued write.
+ *   which writes the document over the editor's own last save (another program's is merged). An editor still on the note
+ *   releases it: the file is merged as any save, so a save Obsidian makes later is never overwritten by a queued write.
  * → KEY: a pane in Reading mode is never bound, and is let go when it switches to Reading: its editor (hidden, still
  *   holding the text it had) would take the document's text while the view's own copy didn't, and switching back
  *   sets the editor to that copy, a change the binding would write into the document. Switching back binds it
@@ -119,6 +127,8 @@ export class EditorBindings {
 	/** Editors the guard was put on, for sync stopping to let go of (each one's state says whether it still is). */
 	private readonly guarded = new Set<EditorView>()
 	private readonly bound = new Map<EditorView, Binding>()
+	/** Editors that left their note, while Obsidian may still be making its last save of it (see `fileSaved`). */
+	private readonly leaving = new Set<Binding>()
 	/**
 	 * The notes each tab has had bound (by file id), until the tab itself closes: then the person has left those
 	 * still open nowhere (`SyncEngine.noteLeft`). A tab switched to another note, or to a PDF, image or canvas,
@@ -230,8 +240,13 @@ export class EditorBindings {
 		}
 	}
 
-	/** A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now. */
+	/**
+	 * A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now, and what
+	 * Obsidian saved from a bound one, or one just closed, is kept: its view no longer says once it has unloaded.
+	 */
 	fileSaved(path: string): void {
+		for (const binding of this.leaving) if (binding.view.file?.path !== binding.path) this.leaving.delete(binding)
+		for (const binding of [...this.bound.values(), ...this.leaving]) if (binding.path === path) binding.saved = lastSaved(binding.view, path) ?? binding.saved
 		if (this.unsaved.delete(path)) void this.refresh()
 	}
 
@@ -330,7 +345,7 @@ export class EditorBindings {
 				return this.waitToBind(cm, path, !!holder)
 			}
 			this.soon.delete(cm)
-			const binding: Binding = { path, live, view, undo: null }
+			const binding: Binding = { path, live, view, saved: lastSaved(view, path), undo: null }
 			// Bound: the note's own level decides (`configure`), once the server answered (see the class banner).
 			this.guard(cm, live.answered === false && engine.mayOnlyRead(path))
 			this.configure(cm, binding)
@@ -438,7 +453,10 @@ export class EditorBindings {
 			// the editor was already destroyed
 		}
 		binding.undo?.destroy()
-		if (left) return binding.live.close()
+		if (left) {
+			this.leaving.add(binding)
+			return binding.live.close(() => binding.saved)
+		}
 		// Still on the note, not bound now: a reader's editor stays read-only without waiting for a refresh. (Sync
 		// stopping lets every guard go after its unbinds: `unbindAll`.)
 		this.guard(cm, !!this.engine()?.mayOnlyRead(binding.path))
@@ -447,8 +465,7 @@ export class EditorBindings {
 		// → GOTCHA: only while the view still shows this note. A view cleared on unloading holds null (its editor
 		//   empty), and one switched to another note holds that note's text until the refresh; either way the agreed
 		//   text is the base, never the editor's.
-		const saved = (binding.view as unknown as { lastSavedData?: string | null }).lastSavedData
-		binding.live.release(binding.view.file?.path === binding.path && typeof saved === 'string' ? saved : undefined)
+		binding.live.release(lastSaved(binding.view, binding.path))
 	}
 
 	/** Writes comment edits that stay out of undo, through the note's Y.Text when it is bound in one segment. */

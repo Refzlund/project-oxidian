@@ -14,7 +14,7 @@
 
 import { alphaOf, colorNames, parseColor, strokeCss, withAlpha } from '../../shared/colors'
 import { colorTabSections, type ColorHost } from '../../shared/color-tabs'
-import { opacitySection, type SwatchChoice } from '../../shared/picker-swatches'
+import { idleOpacitySection, opacitySection, type SwatchChoice } from '../../shared/picker-swatches'
 import type { PickerSection } from '../../shared/visual-picker'
 
 /** The theme colours a drawing offers (Faded): all but `muted`, as its colour menus always had. */
@@ -46,6 +46,11 @@ export interface DrawingColorMenu {
 	now: string
 	/** Sets the colour, with its opacity. */
 	pick: (value: string) => void
+	/**
+	 * Sets only the opacity, in percent: each thing the menu styles keeps its own colour. `pick` with the menu's
+	 * colour faded when not given.
+	 */
+	fade?: (alpha: number) => void
 	/** Shown small above the tabs, in a menu with other sections ("Line colour"). */
 	title?: string
 }
@@ -71,5 +76,21 @@ export function drawingColorSections(menu: DrawingColorMenu): PickerSection<unkn
 	})
 	if (!base || base === 'none') return sections
 	const tiles = menu.opacityCss ?? menu.css
-	return [...sections, opacitySection((alpha) => tiles(withAlpha(base, alpha)), () => alphaOf(menu.now), (alpha) => menu.pick(withAlpha(base, alpha)))]
+	return [...sections, opacitySection((alpha) => tiles(withAlpha(base, alpha)), () => alphaOf(menu.now), (alpha) => (menu.fade ? menu.fade(alpha) : menu.pick(withAlpha(base, alpha))))]
+}
+
+/** The opacity of a text without a colour of its own, or while some of its words are selected. */
+export interface TextOpacity {
+	/** The text's colour now, as a colour value with its opacity (the line's, when it follows its line). */
+	now: string
+	/** Sets the whole text's opacity, in percent; missing where the text's colour can't be faded (`fadesText`). */
+	fade?: (alpha: number) => void
+	/** Some of its words are selected: the row says it's for all of the text (`text-color.ts`: a word has none of its own). */
+	words?: boolean
+}
+
+/** The opacity row for a text (`TextOpacity`), under colours that have none of their own. */
+export function textOpacitySection({ now, fade, words }: TextOpacity): PickerSection<unknown> {
+	if (!fade) return idleOpacitySection('Opacity (needs a colour)')
+	return opacitySection((alpha) => strokeCss(withAlpha(now, alpha)), () => alphaOf(now), fade, words ? 'Opacity of the whole text' : undefined)
 }

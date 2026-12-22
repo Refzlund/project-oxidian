@@ -68,11 +68,37 @@ describe('elements as items', () => {
 		])
 	})
 
-	test('an arrow ends in an arrow unless told otherwise; a line in nothing; dots become short dashes', async () => {
+	test('an arrow ends in an arrow unless told otherwise; a line in nothing; dots stay the editor\'s', async () => {
 		const arrow = (await drawingItems(at({ id: 'a', type: 'arrow', x: 0, y: 0, w: 10, h: 10, points: [[0, 0], [10, 10]] }), deps)).items[0]
 		expect(arrow).toMatchObject({ kind: 'line', ends: ['None', 'OpenArrow'], width: 2, stroke: '#default' })
 		const line = (await drawingItems(at({ id: 'l', type: 'line', x: 0, y: 0, w: 10, h: 10, points: [[0, 0], [10, 10]], startHead: 'circle', strokeStyle: 'dotted', strokeWidth: 3 }), deps)).items[0]
-		expect(line).toMatchObject({ ends: ['Circle', 'None'], dash: [3, 7.5] })
+		expect(line).toMatchObject({ ends: ['Circle', 'None'], dash: [0.1, 7.5] })
+	})
+
+	test('sizes, widths and edges of any kind come through as they are', async () => {
+		const line = { id: 'l', type: 'line', x: 0, y: 0, w: 10, h: 10, points: [[0, 0], [10, 10]], strokeWidth: 0.25, strokeEdges: 'square', strokeStyle: 'dotted' }
+		expect((await drawingItems(at(line), deps)).items[0]).toMatchObject({ width: 0.25, square: true, dash: [0.35, 1] })
+		expect((await drawingItems(at({ ...line, closed: true }), deps)).items[0]).toMatchObject({ kind: 'shape', width: 0.25, square: true })
+		expect((await drawingItems(at({ ...line, type: 'diamond' }), deps)).items[0]).toMatchObject({ shape: 'diamond', square: true })
+		expect((await drawingItems(at({ ...line, strokeEdges: undefined }), deps)).items[0]).not.toHaveProperty('square')
+		expect((await drawingItems(at({ id: 't', type: 'text', x: 0, y: 0, w: 9, h: 9, text: 'a', fontSize: 10.5 }), deps)).items[0]).toMatchObject({ fontSize: 10.5 })
+		// (A label without a size of its own is the editor's 16, a text box 20.)
+		expect((await drawingItems(at({ id: 's', type: 'rectangle', x: 0, y: 0, w: 9, h: 9, text: 'a' }), deps)).items[1]).toMatchObject({ fontSize: 16 })
+	})
+
+	test('a faded colour is the item\'s opacity, so what is under it shows; a label doesn\'t take its line\'s', async () => {
+		const line = { id: 'l', type: 'line', x: 0, y: 0, w: 10, h: 10, points: [[0, 0], [10, 10]], stroke: 'red/40' }
+		expect((await drawingItems(at(line), deps)).items[0]).toMatchObject({ stroke: '#red', opacity: 0.4 })
+		expect((await drawingItems(at({ ...line, opacity: 0.5 }), deps)).items[0]).toMatchObject({ opacity: 0.2 })
+		expect((await drawingItems(at({ id: 't', type: 'text', x: 0, y: 0, w: 9, h: 9, text: 'a', stroke: 'red/40' }), deps)).items[0]).toMatchObject({ color: '#red', opacity: 0.4 })
+		const [shape, label] = (await drawingItems(at({ id: 's', type: 'rectangle', x: 0, y: 0, w: 9, h: 9, text: 'a', stroke: 'red/40' }), deps)).items
+		expect(shape).toMatchObject({ stroke: '#red', opacity: 0.4 })
+		expect(label).toMatchObject({ color: '#red' })
+		expect(label).not.toHaveProperty('opacity')
+		// Two paints in one item: each keeps its own, mixed with the paper by the caller's colours.
+		const filled = (await drawingItems(at({ id: 's', type: 'rectangle', x: 0, y: 0, w: 9, h: 9, stroke: 'red/40', fill: 'blue' }), deps)).items[0]
+		expect(filled).toMatchObject({ stroke: '#red/40', fill: '#blue' })
+		expect(filled).not.toHaveProperty('opacity')
 	})
 
 	test('a bent line is written straight between its points, and said', async () => {
@@ -111,6 +137,7 @@ describe('elements as items', () => {
 describe('plain text', () => {
 	test('Markdown marks go, the words stay', () => {
 		expect(plainText('## Title\n> quoted *word* and `code`, ~~gone~~ ==marked== [site](https://x.y) [[A]] {{date}}')).toBe('Title\nquoted word and code, gone marked site A {{date}}')
+		expect(plainText('~={red}Hello ~={large,bold}big=~ words=~, a =~ b')).toBe('Hello big words, a =~ b')
 		expect(plainText('2 * 3 * 4 and snake_case_name')).toBe('2 * 3 * 4 and snake_case_name')
 	})
 })

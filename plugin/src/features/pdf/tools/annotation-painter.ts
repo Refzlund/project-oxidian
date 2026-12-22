@@ -9,16 +9,27 @@
 	→ KEY: an SVG drawn into a canvas as a picture can't see the page's styles, so the overlay is first laid
 	  out in the document, off screen, and every colour, width and opacity it gets from the theme's CSS
 	  (named colours are CSS variables) is written onto its elements before it is serialised.
-	→ GOTCHA: an SVG picture holding `<foreignObject>` (the overlay's text boxes) or a vault image would taint
-	  the canvas, and a tainted canvas can't be saved. Text boxes are redrawn as SVG text, one line per line
-	  of text with no wrapping; images in drawings are left out of pictures.
+	→ GOTCHA: an SVG picture holding `<foreignObject>` (the overlay's text boxes) would taint the canvas, and a
+	  tainted canvas can't be saved: text boxes are redrawn as SVG text, one line per line of text with no
+	  wrapping. And it loads nothing from outside itself, so placed pictures (a photographed signature) are
+	  written into it as `data:` addresses.
+	→ KEY: parts of pages moved elsewhere aren't marks: they're drawn from the PDF itself, onto the page
+	  (`render/piece-picture.ts`).
 	→ NOTE: pictures use light paper, whatever the theme: a saved page is white like a printed one.
 */
 
-import type { App } from 'obsidian'
+import { arrayBufferToBase64, type App } from 'obsidian'
+import { imageFile } from '../../drawings/media'
+import type { Annotation } from '../core/types'
 import { readCompanionFiles } from '../store/companion-files'
+import { displayMatrix, multiplyMatrix, type Matrix } from '../core/coords'
+import { coversOriginal, mappedRect, placedPieces } from '../core/pieces'
 import { hasMarks, pageMarks, placedAnnotations, type PageMarks } from '../embed/layers'
 import { drawMarks } from '../embed/overlay'
+import { factsOf } from '../embed/picture'
+import { loadPdfLib } from '../render/pdfjs'
+import type { PdfDocument } from '../render/pdfjs-types'
+import { drawPiecesOnto, PiecePicture } from '../render/piece-picture'
 import { paintedLayers, paintPasses, shownBox, viewportGeometry, type ViewportShape } from './annotation-marks'
 
 /** Computed styles copied onto each element of the overlay before it becomes a picture. */
@@ -28,22 +39,62 @@ const copiedStyles = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'strok
  * Paints the companion note's annotations of one page over it.
  *
  * @param context - the canvas the page was rendered into, at `viewport`
+ * @param target - `doc` is the PDF, for the parts of its pages moved onto this one (without it they're left out)
  */
-export async function paintAnnotations(app: App, context: CanvasRenderingContext2D, target: { path: string; page: number; viewport: ViewportShape }): Promise<void> {
-	const { companion } = await readCompanionFiles(app.vault, target.path, (file) => app.vault.cachedRead(file), 'skip')
-	if (!companion) return
-	const marks = pageMarks(placedAnnotations(companion), target.page, viewportGeometry(target.viewport), paintedLayers)
+export async function paintAnnotations(app: App, context: CanvasRenderingContext2D, target: { path: string; page: number; viewport: ViewportShape; doc?: PdfDocument }): Promise<void> {
+	const annotations = await storedAnnotations(app, target.path)
+	if (!annotations.length) return
+	const marks = pageMarks(annotations, target.page, viewportGeometry(target.viewport), paintedLayers)
+	await paintMarks(context, marks, annotations, target, await imageData(app, marks, target.path))
+}
+
+/** The placed annotations of a PDF's companion note, as far as the note is on this device; none without one. */
+export async function storedAnnotations(app: App, path: string): Promise<Annotation[]> {
+	const { companion } = await readCompanionFiles(app.vault, path, (file) => app.vault.cachedRead(file), 'skip')
+	return companion ? placedAnnotations(companion) : []
+}
+
+/**
+ * Paints only the parts of the PDF's pages that were moved: those on this page, and paper over the originals of those
+ * taken from it. For a picture of a page that isn't to show the annotations on it, but its content where it is now.
+ * @param annotations - the companion's
+ */
+export async function paintMovedParts(context: CanvasRenderingContext2D, annotations: readonly Annotation[], target: { page: number; viewport: ViewportShape; doc: PdfDocument }): Promise<void> {
+	const toCanvas = canvasMatrix(target.viewport)
+	for (const { from, paper } of placedPieces(annotations).filter((piece) => piece.from.page === target.page && coversOriginal(piece))) {
+		const [left, top, right, bottom] = mappedRect(toCanvas, from.rect)
+		context.save()
+		context.fillStyle = paper
+		context.fillRect(left, top, right - left, bottom - top)
+		context.restore()
+	}
+	await paintPieces(context, annotations, target)
+}
+
+/** A page's user space to the pixels of the canvas it was drawn on. */
+function canvasMatrix(viewport: ViewportShape): Matrix {
+	const scale = viewport.width / shownBox(viewport).w
+	return multiplyMatrix({ a: scale, b: 0, c: 0, d: scale, e: 0, f: 0 }, displayMatrix(viewportGeometry(viewport)))
+}
+
+/**
+ * Paints a page's marks onto the picture of it, in their passes.
+ * @param images - the placed pictures among them (`imageData`)
+ */
+async function paintMarks(context: CanvasRenderingContext2D, marks: PageMarks, annotations: readonly Annotation[], target: { page: number; viewport: ViewportShape; doc?: PdfDocument }, images: ReadonlyMap<string, string>): Promise<void> {
 	if (!hasMarks(marks)) return
 
-	const { under, blended, over } = paintPasses(marks)
+	const { under, pieces, blended, over } = paintPasses(marks)
 	const passes: [PageMarks, GlobalCompositeOperation][] = [
 		[under, 'source-over'],
 		[blended, 'multiply'],
 		[over, 'source-over']
 	]
 	for (const [pass, blend] of passes) {
+		// (Moved parts go on the page once its originals are covered, under what's drawn over it.)
+		if (pass === blended && pieces.length && target.doc) await paintPieces(context, annotations, { ...target, doc: target.doc })
 		if (!hasMarks(pass)) continue
-		const picture = await pictureOf(pass, target.viewport, context.canvas.ownerDocument)
+		const picture = await pictureOf(pass, target.viewport, context.canvas.ownerDocument, images)
 		context.save()
 		context.globalCompositeOperation = blend
 		context.drawImage(picture, 0, 0, context.canvas.width, context.canvas.height)
@@ -51,10 +102,42 @@ export async function paintAnnotations(app: App, context: CanvasRenderingContext
 	}
 }
 
+/** The parts of the PDF's pages moved onto one page, drawn from the PDF onto the picture of it. */
+async function paintPieces(context: CanvasRenderingContext2D, annotations: readonly Annotation[], target: { page: number; viewport: ViewportShape; doc: PdfDocument }): Promise<void> {
+	const pieces = placedPieces(annotations).filter((piece) => piece.page === target.page)
+	if (!pieces.length) return
+	const lib = await loadPdfLib()
+	await drawPiecesOnto(
+		context,
+		pieces,
+		annotations,
+		canvasMatrix(target.viewport),
+		async (source) => {
+			const page = await target.doc.getPage(source.page)
+			return new PiecePicture(page, source, () => factsOf(lib, page), context.canvas.ownerDocument)
+		},
+		{ on: 'light', filter: 'none', pictures: 'none' }
+	)
+}
+
+/** The pictures among the marks as `data:` addresses, by their `src`; one whose file isn't in the vault is left out. */
+async function imageData(app: App, marks: PageMarks, pdfPath: string): Promise<Map<string, string>> {
+	const sources = new Set(marks.elements.flatMap((el) => (el.type === 'image' && typeof el.src === 'string' ? [el.src] : [])))
+	const data = new Map<string, string>()
+	for (const src of sources) {
+		const file = imageFile(app, src, pdfPath)
+		if (!file) continue
+		const extension = file.extension.toLowerCase()
+		const type = extension === 'svg' ? 'svg+xml' : extension === 'jpg' ? 'jpeg' : extension
+		data.set(src, `data:image/${type};base64,${arrayBufferToBase64(await app.vault.readBinary(file))}`)
+	}
+	return data
+}
+
 /** Marks drawn by the embeds' overlay and turned into a picture the size of the rendered page. */
-async function pictureOf(marks: PageMarks, viewport: ViewportShape, doc: Document): Promise<HTMLImageElement> {
+async function pictureOf(marks: PageMarks, viewport: ViewportShape, doc: Document, images: ReadonlyMap<string, string>): Promise<HTMLImageElement> {
 	const view = shownBox(viewport)
-	const svg = drawMarks(doc, marks, { view, page: { w: view.w, h: view.h }, paperClass: 'oxidian-on-paper theme-light', filter: 'none', imageUrl: () => null })
+	const svg = drawMarks(doc, marks, { view, page: { w: view.w, h: view.h }, paperClass: 'oxidian-on-paper theme-light', filter: 'none', imageUrl: (src) => images.get(src) ?? null })
 	if (!svg) throw new Error('The overlay drew nothing for marks it was given')
 	svg.setAttribute('width', String(viewport.width))
 	svg.setAttribute('height', String(viewport.height))
@@ -107,7 +190,7 @@ function replaceTextBoxes(svg: SVGSVGElement, doc: Document): void {
 		text.setAttribute('x', String(align === 'middle' ? x + w / 2 : align === 'end' ? x + w : x))
 		text.setAttribute('y', String(Number(box.getAttribute('y')) + size))
 		text.setAttribute('text-anchor', align)
-		text.setAttribute('style', `fill: ${computed?.color ?? '#000'}; font-size: ${size}px; font-family: ${computed?.fontFamily ?? 'sans-serif'}`)
+		text.setAttribute('style', `fill: ${computed?.color ?? '#000'}; opacity: ${computed?.opacity || '1'}; font-size: ${size}px; font-family: ${computed?.fontFamily ?? 'sans-serif'}`)
 		for (const [i, line] of lines.entries()) {
 			const span = doc.createElementNS('http://www.w3.org/2000/svg', 'tspan')
 			span.setAttribute('x', text.getAttribute('x') ?? '0')

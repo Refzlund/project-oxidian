@@ -20,7 +20,47 @@ import type { Annotation, Companion, CompanionHeader, PageRemap } from './types'
 	→ KEY: two remaps from the same version (two page tools at once) aren't merged at all: the result is `ours`
 	  unchanged with `remapConflict` set, and the caller keeps the side whose PDF sync kept (`remapWinner`) and
 	  writes the other to a conflict copy.
+	→ KEY: the annotations stay in the note's own order (`inNoteOrder`), theirs, unless we changed the order. Each
+	  device once kept its own order after two people drew at the same moment; its saves then moved the other's
+	  lines, which Yjs takes for a deletion and a new line, so a stroke deleted at that moment came back.
 */
+
+/**
+ * @description One order for two lists of annotation ids that share some: the shared ones in the note's order, in the
+ *   places they have in `held`; ones only the note has after the one they follow there; ones only `held` has where
+ *   they stood.
+ * @param note - the ids in the order of the note's lines: the order every device follows
+ * @param held - the ids as this device has them
+ * @returns every id of either list, once (an id a list repeats counts where it is first)
+ * @example inNoteOrder(['a', 'b', 'c'], ['a', 'c', 'mine']) // ['a', 'b', 'c', 'mine']
+ */
+export function inNoteOrder(note: readonly string[], held: readonly string[]): string[] {
+	const inNote = new Set(note)
+	const inHeld = new Set(held)
+	const lines = [...inNote]
+	const result: string[] = []
+	let next = 0
+	const takeNoteOnly = () => {
+		while (next < lines.length && !inHeld.has(lines[next])) result.push(lines[next++])
+	}
+	takeNoteOnly()
+	for (const id of inHeld) {
+		if (!inNote.has(id)) {
+			result.push(id)
+			continue
+		}
+		// (A shared one's place: the note's next shared one goes there, whichever it is.)
+		result.push(lines[next++])
+		takeNoteOnly()
+	}
+	return result
+}
+
+/** Whether the ids both hold are in the same order in each. */
+function sameOrder(a: ReadonlyMap<string, unknown>, b: ReadonlyMap<string, unknown>): boolean {
+	const shared = [...b.keys()].filter((id) => a.has(id))
+	return [...a.keys()].filter((id) => b.has(id)).every((id, i) => id === shared[i])
+}
 
 /** What a merge gives back. */
 export interface AnnotationMergeResult {
@@ -51,7 +91,7 @@ export const canonical = (value: unknown): string =>
 	)
 
 /** Whether two values are the same JSON, whatever order their fields are in. */
-export const sameJson = (a: unknown, b: unknown) => canonical(a) === canonical(b)
+export const sameJson = (a: unknown, b: unknown) => a === b || canonical(a) === canonical(b)
 
 /**
  * Three-way merge of one object's fields: each takes the side that changed it; a field both sides changed
@@ -135,8 +175,10 @@ function mergeBroken(base: readonly string[], ours: readonly string[], theirs: r
  * - Changed on one side only: that side's version. Changed on both: field by field; a field both changed
  *   differently takes `ours` and is reported in `conflicts`.
  * - Deleted on one side and changed on the other: kept (the change wins), reported.
- * - Added on either side: kept; order follows `ours`, with their additions after what they followed there.
+ * - Added on either side: kept. The order is theirs (the note's), or ours when we changed it since the base, the
+ *   other side's additions in it as `inNoteOrder` puts them.
  * @param base - the version both started from (an empty companion when there was none)
+ * @param theirs - the note as it is now (on disk, or sync's document): its order is the one every device follows
  */
 export function mergeAnnotations(base: Companion, ours: Companion, theirs: Companion): AnnotationMergeResult {
 	const conflict = remapConflict(base.header, ours.header, theirs.header)
@@ -150,37 +192,43 @@ export function mergeAnnotations(base: Companion, ours: Companion, theirs: Compa
 	const oursById = new Map(oursList.map((a) => [a.id, a]))
 	const theirsById = new Map(theirsList.map((a) => [a.id, a]))
 	const conflicts: string[] = []
-	const result: Annotation[] = []
+	const kept = new Map<string, Annotation>()
 
 	for (const o of oursList) {
 		const b = baseById.get(o.id)
 		const t = theirsById.get(o.id)
 		if (!b) {
 			// Added by us (or by both under one id: ours wins).
-			result.push(o)
+			kept.set(o.id, o)
 			if (t && !sameJson(t, o)) conflicts.push(o.id)
 		} else if (!t) {
 			// They deleted it: gone, unless we changed it.
 			if (sameJson(o, b)) continue
-			result.push(o)
+			kept.set(o.id, o)
 			conflicts.push(o.id)
+		} else if (o === b || t === b) {
+			// (Changed on one side at most: that side's, as it is.)
+			kept.set(o.id, o === b ? t : o)
 		} else {
 			const merged = mergeFields(folded(b), folded(o), folded(t))
 			if (merged.conflict) conflicts.push(o.id)
-			result.push(unfolded(merged.value))
+			kept.set(o.id, unfolded(merged.value))
 		}
 	}
 
-	// What we deleted and they changed comes back; what they added goes after what it followed in theirs.
-	theirsList.forEach((t, index) => {
-		if (oursById.has(t.id)) return
+	// What we deleted and they changed comes back; what they added is new here.
+	for (const t of theirsList) {
+		if (oursById.has(t.id)) continue
 		const b = baseById.get(t.id)
-		if (b && sameJson(b, t)) return
+		if (b && sameJson(b, t)) continue
 		if (b) conflicts.push(t.id)
-		let at = -1
-		for (let i = index - 1; i >= 0 && at === -1; i--) at = result.findIndex((a) => a.id === theirsList[i].id)
-		result.splice(at + 1, 0, t)
-	})
+		kept.set(t.id, t)
+	}
+
+	const oursKept = [...oursById.keys()].filter((id) => kept.has(id))
+	const theirsKept = [...theirsById.keys()].filter((id) => kept.has(id))
+	const order = sameOrder(baseById, oursById) ? inNoteOrder(theirsKept, oursKept) : inNoteOrder(oursKept, theirsKept)
+	const result = order.map((id) => kept.get(id)!)
 
 	const wasUnplaced = new Set((ours.unplaced ?? []).map((a) => a.id))
 	const annotations = result.filter((a) => !a.unplaced)

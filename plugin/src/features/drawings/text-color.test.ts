@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { BoxElement, DrawingElement, PathElement, StrokeElement } from './model'
-import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
+import { fadesText, holdsText, textBackground, textColorOf, textCss, textLook, withTextAlpha, withTextColor } from './text-color'
 
 const text = (over: Partial<BoxElement> = {}): BoxElement => ({ id: 't', type: 'text', x: 0, y: 0, w: 100, h: 20, text: 'Hi', ...over })
 const shape = (over: Partial<BoxElement> = {}): BoxElement => ({ id: 's', type: 'rectangle', x: 0, y: 0, w: 100, h: 60, stroke: 'blue', ...over })
@@ -57,6 +57,37 @@ describe('text colours', () => {
 		expect('textColor' in withTextColor(coloured, undefined)).toBe(false)
 		// Nothing to colour: the same element back.
 		expect(withTextColor(frame, 'cyan')).toBe(frame)
+	})
+})
+
+describe("a text's opacity", () => {
+	test('is the whole text\'s: a solid colour and an opacity, so coloured words in it fade too', () => {
+		expect(textLook(text({ stroke: 'red/40' }))).toEqual({ css: 'var(--color-red)', opacity: 0.4 })
+		expect(textLook(text({ stroke: 'default/60' }))).toEqual({ css: 'var(--text-normal)', opacity: 0.6 })
+		expect(textLook(shape({ textColor: '#112233/20' }))).toEqual({ css: '#112233', opacity: 0.2 })
+		// (Solid text is painted as it always was; a faint shape's label stays readable.)
+		for (const el of [text(), text({ stroke: 'red' }), shape({ stroke: 'blue/30' }), line({ labelStyle: 'solid' })]) expect(textLook(el)).toEqual({ css: textCss(el), opacity: 1 })
+	})
+
+	test('set in the colour it has: a text box\'s own, a label\'s own, or its line\'s', () => {
+		expect(withTextAlpha(text({ stroke: 'red/80' }), 40)).toMatchObject({ stroke: 'red/40' })
+		expect(withTextAlpha(text(), 40)).toMatchObject({ stroke: 'default/40' })
+		expect(withTextAlpha(shape({ textColor: 'green' }), 40)).toMatchObject({ stroke: 'blue', textColor: 'green/40' })
+		// The line's opacity is the line's: the label's is counted from the solid colour.
+		expect(withTextAlpha(shape({ stroke: 'blue/20' }), 60)).toMatchObject({ stroke: 'blue/20', textColor: 'blue/60' })
+	})
+
+	test('back to solid, a label that followed its line follows it again; one with another colour keeps it', () => {
+		expect(withTextAlpha(shape({ stroke: 'blue/20', textColor: 'blue/60' }), 100)).not.toHaveProperty('textColor')
+		expect(withTextAlpha(shape({ textColor: 'green/60' }), 100)).toMatchObject({ textColor: 'green' })
+	})
+
+	test('a solid line label in the page\'s colour has none to set', () => {
+		const label = line({ labelStyle: 'solid' })
+		expect(fadesText(label)).toBe(false)
+		expect(withTextAlpha(label, 40)).toBe(label)
+		expect(fadesText(line({ labelStyle: 'solid', textColor: 'red' }))).toBe(true)
+		expect(withTextAlpha(frame, 40)).toBe(frame)
 	})
 })
 

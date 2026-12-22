@@ -19,8 +19,8 @@ import type { PageGeometry, UserPoint, UserRect } from './types'
 	  asks. (Swapping w/h with an adjusted angle would draw the same outline, but text and pictures inside it
 	  would face the wrong way.)
 	→ NOTE: `/UserUnit` (a page whose unit isn't 1/72 inch, rare outside large-format drawings) isn't modelled:
-	  PDF.js scales such a page's viewport by it, so the view must leave it out of the page's scale too or
-	  annotations won't sit on the rendered page. `PageGeometry` has no field for it yet.
+	  PDF.js scales such a page's viewport by it, so what draws a page for these coordinates asks for the
+	  viewport through `render/point-viewport.ts`, which leaves it out. `PageGeometry` has no field for it.
 	→ NOTE: in user space an element's `angle` is clockwise as seen on the page shown WITHOUT rotation, and
 	  (x, y) is its unrotated box's bottom-left corner. An angle that works out to 0 is left out, as the drawing
 	  format leaves it out.
@@ -66,6 +66,12 @@ export function quarter(degrees: number): Quarter {
 /** A rectangle with its corners in order (left < right, bottom < top), whichever corners the PDF wrote. */
 export function normalizeRect([x1, y1, x2, y2]: UserRect): UserRect {
 	return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]
+}
+
+/** The box around a page part's lines, rounded outwards to whole points: a passage as a `rect=`. Null for no lines. */
+export function regionOf(quads: readonly UserRect[]): UserRect | null {
+	if (!quads.length) return null
+	return [Math.floor(Math.min(...quads.map((q) => q[0]))), Math.floor(Math.min(...quads.map((q) => q[1]))), Math.ceil(Math.max(...quads.map((q) => q[2]))), Math.ceil(Math.max(...quads.map((q) => q[3])))]
 }
 
 /**

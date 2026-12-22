@@ -1,4 +1,5 @@
-import type { HeadType, StrokeStyle } from './model'
+import { isArc } from './ellipse-arc'
+import { isPath, isStroke, type DrawingElement, type HeadType, type StrokeEdges, type StrokeStyle } from './model'
 
 /** Line patterns, in the order the picker shows them. */
 export const strokeStyles: readonly { value: StrokeStyle; label: string }[] = [
@@ -12,9 +13,38 @@ export const strokeStyles: readonly { value: StrokeStyle; label: string }[] = [
 	{ value: 'dotted-wide', label: 'Dots, wide gaps' }
 ]
 
-/** A pattern's dashes and gaps for a line `width` thick, or null for a solid line. (Dots are dashes of 0.1 with round caps.) */
-export function dashArray(style: StrokeStyle | string | undefined, width: number): number[] | null {
+/** How long a dot is as a dash: next to nothing, so its round ends make the dot. */
+export const dotLength = 0.1
+
+/**
+ * A pattern's dashes and gaps for a line `width` thick, or null for a solid line.
+ *
+ * → KEY: the lengths are for round ends, which reach half a width past each dash. With square edges nothing does, so
+ *   that width goes from the gaps to the dashes: the pattern keeps its rhythm and its look, and a dot (`dotLength`,
+ *   which flat ends would draw as nothing) becomes a square dot. The pattern's length, which its motion runs over
+ *   (`flowCss`), stays the same.
+ */
+export function dashArray(style: StrokeStyle | string | undefined, width: number, edges?: StrokeEdges): number[] | null {
+	const pattern = roundDashes(style, width)
+	if (!pattern || edges !== 'square') return pattern
+	return pattern.map((length, i) => (i % 2 ? length - width : length + width))
+}
+
+/**
+ * @description A pattern's dashes and gaps for a pen stroke. A pen under 1 unit was drawn zoomed in, where it's as
+ *   thick on screen as any: its pattern is a 1-unit pen's, scaled down, rather than held at the least a thin line gets.
+ * @param size - the stroke's pen size, in drawing units
+ */
+export function strokeDashes(style: StrokeStyle | string | undefined, size: number): number[] | null {
+	const scale = Math.min(1, size)
+	return dashArray(style, Math.max(1, size))?.map((length) => length * scale) ?? null
+}
+
+/** A pattern's dashes and gaps, drawn with round ends. */
+function roundDashes(style: StrokeStyle | string | undefined, width: number): number[] | null {
 	const w = Math.max(1, width)
+	// (Dots of a line thinner than 1 come closer together with it, or they'd be too far apart to read as a line.)
+	const apart = Math.max(0.5, width)
 	switch (style) {
 		case 'dashed':
 			return [w * 4, w * 3]
@@ -25,14 +55,38 @@ export function dashArray(style: StrokeStyle | string | undefined, width: number
 		case 'dashed-wide':
 			return [w * 4, w * 6]
 		case 'dash-dot':
-			return [w * 5, w * 2.5, 0.1, w * 2.5]
+			return [w * 5, w * 2.5, dotLength, w * 2.5]
 		case 'dotted':
-			return [0.1, w * 2.5]
+			return [dotLength, apart * 2.5]
 		case 'dotted-wide':
-			return [0.1, w * 5]
+			return [dotLength, apart * 5]
 		default:
 			return null
 	}
+}
+
+/** How an element's line meets its ends and its corners, as SVG and canvas name it (`strokeEdges`). */
+export interface EdgeLook {
+	cap: 'round' | 'butt'
+	join: 'round' | 'miter'
+}
+
+/**
+ * The ends and corners an element's line is drawn with, everywhere it's drawn (the editor, a PDF's embeds, its
+ * thumbnails and its saved copy). Square ends are cut at the line's end points rather than half a width past them:
+ * a line drawn over a form's ruled line is as long as it was drawn.
+ */
+export const edgeLook = (el: Pick<DrawingElement, 'strokeEdges'>): EdgeLook => (el.strokeEdges === 'square' ? { cap: 'butt', join: 'miter' } : { cap: 'round', join: 'round' })
+
+/**
+ * Whether an element's line has ends or corners `strokeEdges` changes: lines, polygons, diamonds and slices, and any
+ * dashed line (each dash has ends). Not pen strokes, whose ends are the ink's, nor a solid rectangle, whose corners
+ * are its `radius`, or a whole solid ellipse, which has none.
+ */
+export function hasEdges(el: DrawingElement): boolean {
+	if (isStroke(el)) return false
+	if (isPath(el) || el.type === 'diamond' || (el.type === 'ellipse' && isArc(el))) return true
+	return (el.type === 'rectangle' || el.type === 'ellipse') && !!dashArray(el.strokeStyle, el.strokeWidth ?? 2)
 }
 
 /** How fast dashes move along a line (`flow`, 1–3; negative runs backwards), in drawing units a second. */

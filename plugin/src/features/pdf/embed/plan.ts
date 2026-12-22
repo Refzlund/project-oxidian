@@ -139,7 +139,7 @@ export const layerNames: Record<EmbedLayer, string> = {
 	text: 'Text and snippets',
 	comments: 'Comments',
 	bookmarks: 'Bookmarks',
-	covers: 'Cleared areas'
+	covers: 'Cleared areas and moved parts'
 }
 
 /** Each kind of embed as the settings name it, with the link that makes one. */

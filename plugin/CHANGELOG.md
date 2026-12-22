@@ -1,5 +1,84 @@
 # @oxidian/plugin
 
+## 0.9.3
+
+### Patch Changes
+
+- b388f16: A file that is kept on demand is no longer deleted or emptied for everyone when Obsidian is closed or crashes while its space is being freed, or when the disk refuses part-way (the file is open in another program, or there is no room). At the next start the file is on demand again, or still whole, and it opens as usual. The same goes for a new file arriving on demand, for the properties of one changing on another device, and for one being deleted there. If you put something else in the file's place meanwhile, that is the new version; what you wrote into a note is kept as a conflict copy, and Oxidian says so. A file that an earlier Oxidian left like this is put right at the first start, or as soon as Oxidian can look at it, if that hasn't been sent as a deletion yet and Oxidian can tell it from one you emptied yourself. A file on demand that you deleted with Obsidian closed just before the update can come back at that start, once, if a download of it was cut short earlier.
+- adcb36f: A note edited over a very long time, in thousands of sessions of Oxidian, no longer brings sync to a standstill. While such a note was closed, asking the server what was new in it could become too long a request to get through: once someone else changed it, nothing new arrived on the device any more, in any file, and what you wrote in that note stayed there.
+- d325cf8: A note you move or rename and delete a moment later no longer comes back while your own device is still syncing the move; it did, on every device, with nobody told. It can still come back if the connection drops just as the server answers the move.
+- 32e7738: When Obsidian ended in the very moment a picture, canvas or other file kept on demand had come down, and someone else changed that file before your next start, their change no longer gives way to your older content after an update from an older Oxidian.
+- a6bc26d: A file that is kept on demand is no longer deleted for everyone when Obsidian is closed or crashes just as you open it, and a note opened that way no longer loses its properties or gets its text twice. The same goes for an old version being put back over a file on demand. And a note that sync was writing someone else's change into when Obsidian closed is finished at the next start; until now an empty conflict copy could go to everyone.
+- a4d9da3: When the disk refuses part-way through writing someone else's change into a note (there is no room, or another program has the file open), what your file then lacks is no longer taken for your own edit and sent to everyone, nor kept as an empty conflict copy. The note is finished as soon as the disk lets it.
+- edb89ee: A note or canvas you rename just as sync is about to look through the vault stays the same file for everyone, and someone else's change that is on its way to it at that moment is no longer lost.
+- db4b744: Restoring an old version of a picture or other file that another program has open no longer deletes the file for everyone once that program lets go of it. The restore says that it failed, and the newest version stays.
+- 2ee2549: What another program or plugin saves into a note around the moment you close its tab is no longer written over. It is merged with the note, or kept as a conflict copy, and Oxidian says so. The saves Obsidian itself made from that tab are still taken for yours. This goes for notes, spreadsheets, drawings, and the note that holds a PDF's marks. What someone else changed in those marks stays now too, also when you close the PDF while sync is busy.
+- 84439d2: A mark you make in a PDF, a shape in a drawing or a cell in a spreadsheet right after opening it no longer vanishes. This happened when the server was slow to answer, or when your computer had just woken from sleep: sync needed up to three seconds to open the note for live editing, and what was saved in that time was taken out again, with nobody told. The same goes for what another program saves into a note in those seconds.
+- 40c6113: When the device has no room left for what Oxidian keeps of a note, sync no longer stands still until you restart Obsidian, and no longer takes it for kept. Such a note says "Sync incomplete" with the reason, the other notes go on syncing, and Oxidian tries again by itself until there is room. Before, changes to that note could be undone or end up twice after a restart, without a word. If there is still no room for a note when you close Obsidian, what was written in it meanwhile and had already gone to the others can still end up twice in it at the next start. Nothing is lost.
+- Updated dependencies [b388f16]
+- Updated dependencies [adcb36f]
+- Updated dependencies [d325cf8]
+- Updated dependencies [32e7738]
+- Updated dependencies [a6bc26d]
+- Updated dependencies [fa4bb9a]
+- Updated dependencies [a4d9da3]
+- Updated dependencies [edb89ee]
+- Updated dependencies [db4b744]
+- Updated dependencies [2ee2549]
+- Updated dependencies [84439d2]
+- Updated dependencies [40c6113]
+  - @oxidian/sync-client@0.1.8
+
+## 0.9.2
+
+### Patch Changes
+
+- 997f9f4: Writing by hand: ink stays exactly where the pen put it, in drawings, on PDFs, in signatures and in the calendar. Before, a stroke was reshaped as you drew on, most of all zoomed in, so small letters turned into blots. In drawings and on PDFs, pens, highlighters and saved brushes are now as thick on screen as you picked at any zoom, so zooming in writes finer.
+
+## 0.9.1
+
+### Patch Changes
+
+- 2483687: What you write in a note without a connection now reaches the others, also when Obsidian was closed before the connection came back. Until now such a change to a note that wasn't open nearly always stayed on your device alone, and nothing said so. This goes for notes, spreadsheets and drawings. It is still in the note on that device, unless the note was deleted, is no longer shared with you, or has since been taken off that device, by you or to save space. This version doesn't send what already stayed behind. So on the device you changed a note on, with a connection, open that note once so you can type in it: then it goes up. In Reading view it isn't sent.
+- Updated dependencies [2483687]
+  - @oxidian/sync-client@0.1.7
+
+## 0.9.0
+
+### Minor Changes
+
+- 6a1cb91: Any picture can be your signature in a PDF: a photo of it on paper (a shadow, or the table around the paper, goes with the paper), a cut-out PNG, white ink on dark, a scan or a logo. After you pick one, a preview over white shows it with the paper removed or as it is, with a strength for faint ink. Pressing *Sign* with no signature now asks for one, drawn, from a picture on this device or in the vault, or typed, and then carries on to placing it. Click where it goes, or drag over the area. The arrow beside *Sign* picks between several signatures and turns the date off, and a snippet's right-click menu replaces it or makes it the one *Sign* uses. The date's format is in Settings → Project Oxidian → PDFs.
+  
+  Fixed: a picture signature showed as "Missing image" on the pages, was left out of *PDF to images*, and dark ink couldn't be seen on dark pages. A drawn signature of several strokes is moved and resized as one. Dragging along a signature line signs on the line, also with an unsteady hand, and stays on the page. A signature whose folder was moved is in *Save a copy* too, and a picture that can't be found is named when you save or print.
+- 09a026f: Drawings and PDFs: holding Shift keeps what you drag on a straight line, across, up and down or at 45°, with a dashed line showing which. It works for shapes and texts, a line's ends and bends, comment pins, and cleared or redacted areas in PDFs. You can press or let go of Shift during the drag, and snapping carries on along the line. Shift-click still adds to the selection.
+  
+  Pointing at a group of tools in the toolbar now opens its menu; click the arrow to keep it open. Clicking another group's arrow while a menu is open switches to that menu instead of closing the toolbar.
+  
+  Tool shortcuts such as T keep working after you close a comment, undo everything, close Find in a PDF, press the tab or the title bar, or come back from another tab. Naming a frame now puts the cursor in the name. In PDFs, placing a comment puts the tool back to Select, as in drawings.
+- 2fe9d62: PDFs: move a part of the page. Drag over anything on a page with *Move part of the page* (key 7) and it becomes a piece you can put anywhere, on another page too, its original covered in the paper's colour or, if you like, shown as well. Its text can still be selected, found and highlighted where it is now, and it is in the copies you save, print and embed.
+  
+  What you mark with *Redact* on a moved part is removed from where it came from too, with the rest of any letter the part cut through. A redacted copy always names the page to check when you marked something on a moved part.
+- 7200025: Text you can select in PDFs that have none. Some PDFs (scans, and many printed from Windows) only look like text: their letters are shapes or a picture, so nothing in them can be selected. When you try to select text on such a page, or search such a PDF, Oxidian now says so and offers to recognise the words. It happens on your device, the page you're looking at first. After that you can select, copy, highlight, quote and search it like any other PDF, and it's still there the next time you open the file. The recognised text stays on that device: it's not put in your notes and not synced. It goes when you delete the PDF, and Settings → PDFs → Text recognition can clear all of it. *Redact every match* tells you which pages it couldn't search, which were read this way and may hold misread words, and which are mostly a picture with only a little text of their own.
+- 5282232: In drawings and PDFs, pick any size. *Text size* offers smaller sizes (8, 10 and 12) and has a field for any other, such as 9.5; *Line width* and *Pen size* have one too, for lines as thin as 0.25. *Line style* has a new choice, *Ends and corners*: rounded, as before, or square, where a line stops exactly where you drew it to (an arrow's head stays rounded). New text in a PDF starts at 12 instead of 20, closer to the size forms are printed in.
+  
+  Text and shapes now keep their colours and opacity apart: fading a line no longer fades the next text you write, or a text selected with it. A text's opacity can be set wherever its colour can, also while some of its words are selected (it is then for the whole text), and it fades coloured words, links and emojis too. Fading several things at once keeps each one's own colour.
+  
+  In a saved copy of a PDF, faded lines and text let the page show through them as they do in Oxidian, dotted lines have round dots, and coloured words no longer show their `~={red}` marks. PDFs shown in notes draw dashed and dotted lines as such.
+- 21b5284: `TODAY` and `NOW` take a date format: `{{=TODAY("DD-MM-YYYY")}}` writes 21-12-2026 in a note, a drawing, a PDF's text box or a spreadsheet, and `NOW("D MMMM YYYY, HH:mm")` works the same way. The formats are the ones daily notes use, with words in [brackets]. A spreadsheet's own `TEXT(TODAY(), "dd-mm-yyyy")` still works, and exporting to Excel keeps such a date up to date there.
+
+### Patch Changes
+
+- c0acf62: When two people annotate one PDF, what one of you deletes, undoes or moves now stays that way while the other draws. It could come back, or jump back to its old place, on both devices; so could an annotation you had both changed, after one of you deleted it. Strokes drawn at the moment a PDF's notes were divided over more files could disappear from the page; that is rarer now, but can still happen when both of you draw at that very moment. Everyone in the PDF needs this version: beside an older one it still happens, though less often. (In a PDF with only a few annotations, some of which Oxidian can't read, it can happen more often until everyone has it.) Until then, a change you've just made to an annotation can also jump back to how it was, without a message, mostly on a slow connection; if it does, make the change again.
+  
+  A PDF that is on screen when Obsidian starts now shows the others in it, and shows you to them. It used to need closing and opening again. The same goes for a PDF left open while you stop syncing on a device and join again.
+  
+  The app no longer stops for a moment each time a stroke of someone else's arrives in a PDF with many annotations, nor for seconds when such a PDF's notes are joined back into one file.
+- db9261d: - **PDFs keep still under your marks while you zoom:** a line drawn on a form's ruled line stays on it at every zoom. The page used to sit up to a couple of pixels off your marks, by a different amount at each zoom, and to jump when it was drawn sharper.
+  - **Highlights, cleared areas, search matches and redaction marks sit exactly where they belong:** zoomed in, they could be a few pixels off, and a cleared area could show a sliver of what it covers.
+- Updated dependencies [2fe9d62]
+- Updated dependencies [5282232]
+  - @oxidian/drawing@0.2.0
+
 ## 0.8.3
 
 ### Patch Changes

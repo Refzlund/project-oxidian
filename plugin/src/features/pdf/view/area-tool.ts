@@ -3,7 +3,7 @@ import type { DrawingSession, HostTool } from '../../drawings/session.svelte'
 import type { DisplayPoint } from '../core/coords'
 import type { Annotation, Companion } from '../core/types'
 import { newId } from '@oxidian/drawing/model'
-import { areaOnPage, type PageArea } from './area-marks'
+import { areaOnPage, areaOnParts, type DraggedArea } from './area-marks'
 import { areaDraft } from './peer-drafts'
 import type { PdfViewContext } from './extensions'
 import { boxBetween, minDrag } from './host-tools'
@@ -16,7 +16,8 @@ import type { OpenedPdf } from './opened-pdf.svelte'
 	──────────────────────────────
 	What *Clear area* and *Redact* share: a tool that shows the rectangle being dragged (the view's marquee, and
 	the others' while bound live: `peer-drafts.ts`), then hands over the area on the page the drag started on
-	(`areaOnPage`); and adding what it makes to the companion note, saying so when the note can't take it.
+	(`areaOnPage`) and on the moved parts it's over (`areaOnParts`); and adding what it makes to the companion note,
+	saying so when the note can't take it.
 
 	→ KEY: a press shorter than `minDrag` makes nothing, so the click can select the cleared area or mark under
 	  it instead (`highlighter.ts`).
@@ -31,9 +32,10 @@ export type AreaToolLook = Pick<HostTool, 'id' | 'icon' | 'label' | 'cursor' | '
  * A tool that drags areas on the pages. While bound live, the area being dragged is shown to the others as it
  * happens, on its page (`peer-drafts.ts`), and dropped with the id its annotation is made with.
  * @param kind - what it makes, as the others are shown it
- * @param made - an area was dragged on a page of the PDF open now; `id` is the one to make its annotation with
+ * @param made - an area was dragged on a page of the PDF open now, or on a part moved off one; `id` is the one to
+ *   make its (first) annotation with
  */
-export function areaTool(ctx: PdfViewContext, look: AreaToolLook, kind: 'cover' | 'redaction', made: (area: PageArea, pdf: OpenedPdf, id: string) => void): HostTool {
+export function areaTool(ctx: PdfViewContext, look: AreaToolLook, kind: 'cover' | 'redaction', made: (area: DraggedArea, pdf: OpenedPdf, id: string) => void): HostTool {
 	let from: DisplayPoint | null = null
 	/** The id the area dragged now will be made with (the others' preview goes once it's in their note). */
 	let id = ''
@@ -68,10 +70,13 @@ export function areaTool(ctx: PdfViewContext, look: AreaToolLook, kind: 'cover' 
 				new Notice('This PDF’s page sizes are still being read. Try again in a moment.')
 				return given()
 			}
-			const area = areaOnPage(start, p, pdf.arrangement.slots, pdf.arrangement.matrices)
-			if (!area) return given()
-			made(area, pdf, id)
-			ctx.session.hostDraft?.drop(areaDraft(kind, id, area))
+			const { slots, matrices } = pdf.arrangement
+			const page = areaOnPage(start, p, slots, matrices)
+			const parts = areaOnParts(start, p, slots, matrices, pdf.layer.pieces)
+			if (!page && !parts.length) return given()
+			made({ page, parts }, pdf, id)
+			if (page) ctx.session.hostDraft?.drop(areaDraft(kind, id, page))
+			else given()
 		},
 		cancel: () => {
 			from = null
@@ -79,6 +84,17 @@ export function areaTool(ctx: PdfViewContext, look: AreaToolLook, kind: 'cover' 
 			ctx.session.hostDraft?.cancel()
 		}
 	}
+}
+
+/**
+ * Whether the PDF something was being made in was closed meanwhile (another one in this view doesn't get it), which is
+ * said until it's clicked away: whoever dragged over something takes it to be done.
+ * @param lost - what to say
+ */
+export function isClosedFor(view: { readonly pdf: OpenedPdf | null }, pdf: OpenedPdf, lost: string): boolean {
+	if (view.pdf === pdf) return false
+	new Notice(lost, 0)
+	return true
 }
 
 /**

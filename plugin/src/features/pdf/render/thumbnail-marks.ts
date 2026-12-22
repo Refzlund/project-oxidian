@@ -1,5 +1,6 @@
 import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightBlend, highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
+import { edgeLook } from '../../drawings/line-style'
 import type { DrawingElement } from '../../drawings/model'
 import type { DisplayBox } from '../core/coords'
 import type { MarkLine, PageMarkShape } from './page-marks'
@@ -93,7 +94,11 @@ export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: rea
 		context.translate(-el.w / 2, -el.h / 2)
 		context.strokeStyle = colour(strokeCss(typeof el.stroke === 'string' ? el.stroke : undefined))
 		context.lineWidth = Math.max(1, Number((el as { strokeWidth?: unknown }).strokeWidth) || Number((el as { size?: unknown }).size) || 2)
-		context.lineJoin = context.lineCap = 'round'
+		const edges = edgeLook(el)
+		context.lineCap = edges.cap
+		context.lineJoin = edges.join
+		// (SVG's, which the editor draws with: the canvas's own, 10, would leave a spike on a sharp corner.)
+		context.miterLimit = 4
 		const points = Array.isArray(el.points) ? (el.points as number[][]) : null
 		if (points?.length) {
 			context.beginPath()

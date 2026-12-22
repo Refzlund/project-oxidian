@@ -190,7 +190,7 @@ describe('the editor sizes text boxes so (read from `Drawing.svelte`)', async ()
 
 	test('a new text box is sized to its text; a table keeps its width', () => {
 		expect(body('placeText')).toContain('autoSize: true')
-		expect(source).toMatch(/type: 'text', x: at\.x, y: at\.y, w: 320, h: style\.fontSize \* 4\.5, text: tableTemplate, fontSize: style\.fontSize, stroke: style\.stroke \}/)
+		expect(source).toMatch(/type: 'text', x: at\.x, y: at\.y, w: 320, h: style\.fontSize \* 4\.5, text: tableTemplate, fontSize: style\.fontSize, stroke: style\.textColor \}/)
 		expect(body('pastePlainText')).toContain('pastedTextSize(text.trim(), style.fontSize, measureIdea)')
 	})
 

@@ -135,13 +135,13 @@ function network() {
  * What the plugin's editor binding does with an opened note: shows the document's text, and the person's save
  * writes what the editor shows back to the disk before the editor closes.
  */
-async function openAndSave(d: TestDevice, fs: MemoryFs, path: string, typed?: (shown: string) => string): Promise<string | null> {
+async function openAndSave(d: TestDevice, fs: MemoryFs, path: string, typed?: (shown: string) => string, leave: 'close' | 'release' = 'close'): Promise<string | null> {
 	const live = await d.engine.openNote(path);
 	if (!live) return null;
 	const shown = live.segments().map((t) => t.toString()).join('');
 	fs.put(path, typed ? typed(shown) : shown);
 	d.engine.fileChanged(path);
-	live.close();
+	live[leave]();
 	return shown;
 }
 
@@ -369,7 +369,7 @@ describe('a vault the setup program downloaded', () => {
 		expect(setup.fs.text('Notes/crlf.md')).toBe('zero\r\none\r\ntwo  \r\n\tthree');
 	}, 60_000);
 
-	test('a seeded note opened right after start, before the socket is up, shows its real text', async () => {
+	test.each(['close', 'release'] as const)('a seeded note opened right after start, before the socket is up, shows its real text (%s)', async (leave) => {
 		const arthur = await inviter();
 		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
 		const net = network();
@@ -379,8 +379,8 @@ describe('a vault the setup program downloaded', () => {
 		await online(basia);
 		expect(basia.engine.connected).toBe(false);
 
-		expect(await openAndSave(basia, setup.fs, 'Notes/a.md', (shown) => `${shown}gamma\n`)).toBe('alpha\nbeta\n');
-		expect(await openAndSave(basia, setup.fs, 'Notes/long.md')).toBe(LONG);
+		expect(await openAndSave(basia, setup.fs, 'Notes/a.md', (shown) => `${shown}gamma\n`, leave)).toBe('alpha\nbeta\n');
+		expect(await openAndSave(basia, setup.fs, 'Notes/long.md', undefined, leave)).toBe(LONG);
 		net.releaseLog();
 		await world.settle();
 		expect(conflicts(basia)).toEqual([]);
@@ -679,7 +679,13 @@ describe('a note opened and then let go unbound', () => {
 });
 
 describe('a bound note closed', () => {
-	test("has its document written over the file, never merged with the editor's older save", async () => {
+	const older = 'one\nabc\n';
+	test.each<[string, Parameters<LiveNote['close']>, string]>([
+		['says what Obsidian saved from it: its document is written over that older save, never merged with it', [() => older], 'one\n'],
+		["can't say what was saved, but knows the texts it had: the same", [undefined, (text) => text === older], 'one\n'],
+		// Nothing tells its older save from another program's words. A line taken back that returns can be taken back again.
+		['says neither: the file may hold what is nowhere else, so it is merged in, and nothing is lost', [], older]
+	])("%s", async (_, said, kept) => {
 		world = new World();
 		const laptop = await world.setup('Arthur');
 		laptop.fs.put('Notes/n.md', 'one\n');
@@ -696,11 +702,11 @@ describe('a bound note closed', () => {
 		phone.engine.fileChanged('Notes/n.md');
 		await phone.engine.idle();
 		text.delete(text.length - 4, 4);
-		live.close();
+		live.close(...said);
 		await phone.engine.idle();
 		await world.settle();
-		expect(phone.fs.text('Notes/n.md')).toBe('one\n');
-		expect(laptop.fs.text('Notes/n.md')).toBe('one\n');
+		expect(phone.fs.text('Notes/n.md')).toBe(kept);
+		expect(laptop.fs.text('Notes/n.md')).toBe(kept);
 		expect(conflicts(phone)).toEqual([]);
 	}, 60_000);
 });

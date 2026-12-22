@@ -14,8 +14,8 @@ function memoryStorage() {
 
 describe('the last line’s look', () => {
 	test('a line’s look is its style, not where it is or what it’s on', () => {
-		const look = lineLookOf(arrow('a', { stroke: 'red', strokeWidth: 4, endHead: 'triangle', route: 'elbow', start: { id: 'r' }, text: 'Label' }))
-		expect(look).toEqual({ stroke: 'red', strokeWidth: 4, endHead: 'triangle', route: 'elbow' })
+		const look = lineLookOf(arrow('a', { stroke: 'red', strokeWidth: 0.75, strokeEdges: 'square', endHead: 'triangle', route: 'elbow', start: { id: 'r' }, text: 'Label' }))
+		expect(look).toEqual({ stroke: 'red', strokeWidth: 0.75, strokeEdges: 'square', endHead: 'triangle', route: 'elbow' })
 	})
 
 	test('a new line is the one touched', () => {

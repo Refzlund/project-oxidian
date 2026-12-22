@@ -75,11 +75,11 @@ describe('PDF to Markdown with comments', () => {
 		expect(annotations).toBe(
 			[
 				'## Annotations',
-				'> [!quote] [[Paper.pdf#page=1|p. 1]]\n> Account number',
+				'> [!quote] [[Paper.pdf#page=1&rect=72,690,300,702|p. 1]]\n> Account number',
 				'Is this the **old** number?',
 				'- Yes.\n  It changed in May.',
 				// A comment on text: the text it is about, then the comment.
-				'> [!quote] [[Paper.pdf#page=1|p. 1]]\n> Contact',
+				'> [!quote] [[Paper.pdf#page=1&rect=72,600,200,612|p. 1]]\n> Contact',
 				'Who is this?',
 				'> [!note] [[Paper.pdf#page=1|p. 1]]\n> Ask about the footer.'
 			].join('\n\n') + '\n'
@@ -93,7 +93,7 @@ describe('PDF to Markdown with comments', () => {
 		const commentsOnly = await made(false, true)
 		// The highlight's quote is left out; the text a comment on text is about still comes with it.
 		expect(commentsOnly).not.toContain('> Account number')
-		expect(commentsOnly).toContain('> [!quote] [[Paper.pdf#page=1|p. 1]]\n> Contact\n\nWho is this?')
+		expect(commentsOnly).toContain('> [!quote] [[Paper.pdf#page=1&rect=72,600,200,612|p. 1]]\n> Contact\n\nWho is this?')
 		expect(commentsOnly).toContain('> [!note] [[Paper.pdf#page=1|p. 1]]\n> Is this the **old** number?\n\n- Yes.\n  It changed in May.')
 	})
 })

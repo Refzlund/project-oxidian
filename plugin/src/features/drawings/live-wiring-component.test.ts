@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
 import { Awareness } from 'y-protocols/awareness'
+import { editorPage } from '../../testing/editor-page'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
 import { DRAFT_FIELD, type Draft } from '../../shared/live-view'
@@ -31,75 +32,15 @@ import type { DrawingSession } from './session.svelte'
 
 useTestDom()
 
-/** An element with Obsidian's `createEl` (added below). */
-type Loose = { createEl: (tag: string, options?: unknown) => Element }
-
-/**
- * Obsidian's helpers on every element (`setAttr`, `addClass`, …), which its app adds to the DOM's prototypes and the
- * editor's menus and buttons call as they mount: the few it reaches here, as Obsidian defines them.
- */
-function obsidianDomHelpers() {
-	const proto = (window as unknown as { Element: typeof Element }).Element.prototype as unknown as Record<string, unknown>
-	const helpers: Record<string, (this: Element, ...args: never[]) => unknown> = {
-		setAttr(this: Element, name: string, value: string | number | boolean | null) {
-			if (value === null) this.removeAttribute(name)
-			else this.setAttribute(name, String(value))
-		},
-		addClass(this: Element, ...names: string[]) {
-			this.classList.add(...names)
-		},
-		removeClass(this: Element, ...names: string[]) {
-			this.classList.remove(...names)
-		},
-		toggleClass(this: Element, names: string | string[], on: boolean) {
-			for (const name of [names].flat()) this.classList.toggle(name, on)
-		},
-		setText(this: Element, text: string) {
-			this.textContent = text
-		},
-		empty(this: Element) {
-			this.replaceChildren()
-		},
-		createEl(this: Element, tag: string, options?: { cls?: string | string[]; text?: string; attr?: Record<string, string> }) {
-			const el = this.ownerDocument.createElement(tag)
-			if (options?.cls) el.classList.add(...[options.cls].flat())
-			if (options?.text) el.textContent = options.text
-			for (const [name, value] of Object.entries(options?.attr ?? {})) el.setAttribute(name, value)
-			this.appendChild(el)
-			return el
-		},
-		createDiv(this: Element, options?: unknown) {
-			return (this as unknown as Loose).createEl('div', options)
-		},
-		createSpan(this: Element, options?: unknown) {
-			return (this as unknown as Loose).createEl('span', options)
-		}
-	}
-	for (const [name, fn] of Object.entries(helpers)) if (!(name in proto)) proto[name] = fn
-	// (And its globals making a loose element: `createSpan({ cls, text })`.)
-	const loose = (tag: string) => (options?: unknown) => {
-		const holder = (window.document as unknown as Document).createElement('div') as unknown as Loose
-		const el = holder.createEl(tag, options)
-		el.remove()
-		return el
-	}
-	const globals = globalThis as Record<string, unknown>
-	globals.createEl ??= (tag: string, options?: unknown) => loose(tag)(options)
-	globals.createDiv ??= loose('div')
-	globals.createSpan ??= loose('span')
-}
-
 let component: CompiledComponent<Record<string, unknown>>
 beforeAll(async () => {
-	const page = window as unknown as Record<string, unknown>
-	Object.assign(globalThis, { Text: page.Text, Comment: page.Comment, HTMLTemplateElement: page.HTMLTemplateElement, HTMLMediaElement: page.HTMLMediaElement })
-	obsidianDomHelpers()
+	editorPage()
 	component = await compileComponent(import.meta.dir, 'Drawing')
 }, 120_000)
 afterAll(() => component?.remove())
 
 /** The editor mounted live in edit mode, every draft it sent (in order), what it saved, and its canvas. */
-function mounted() {
+function mounted(elements: DrawingElement[] = []) {
 	const doc = window.document as unknown as Document
 	const target = doc.createElement('div')
 	doc.body.appendChild(target)
@@ -111,7 +52,7 @@ function mounted() {
 	const session = {
 		host: { renderText: () => () => {}, openLink: () => {} },
 		onChange: (drawing: ParsedDrawing) => saved.push(drawing),
-		drawing: { version: 1, elements: [] },
+		drawing: { version: 1, elements },
 		file: 'Drawing.md',
 		path: 'Drawing.md',
 		values: null,
@@ -219,5 +160,89 @@ describe('a text typed in, live', () => {
 		expect(body.put[0].text).toBe('Hello there')
 		expect(body.put[0].id).toBe(saved[0].elements[0].id)
 		done()
+	})
+})
+
+describe('the pen on a zoomed drawing', () => {
+	/** Zooms by Ctrl + wheel, one 15% step per notch, and returns the zoom now. */
+	async function zoomBy(canvas: SVGSVGElement, session: DrawingSession, notches: number) {
+		const Wheel = (window as unknown as { WheelEvent: typeof WheelEvent }).WheelEvent
+		for (let i = 0; i < Math.abs(notches); i++) {
+			const e = new Wheel('wheel', { deltaY: notches > 0 ? -100 : 100, clientX: 0, clientY: 0, bubbles: true, cancelable: true })
+			// (happy-dom's wheel events carry no keys and no place.)
+			for (const [key, value] of Object.entries({ ctrlKey: true, clientX: 0, clientY: 0 })) Object.defineProperty(e, key, { value })
+			canvas.dispatchEvent(e)
+		}
+		await settle()
+		return session.camera.zoom
+	}
+	/** The points of SVG path data. */
+	const pointsOf = (d: string) => {
+		const n = (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number)
+		return Array.from({ length: n.length / 2 }, (_, i) => [n[2 * i], n[2 * i + 1]])
+	}
+
+	test('small loops at 400%: what is shown while drawing is under the pen, and is what the lift saves', async () => {
+		const { target, session, canvas, done } = mounted()
+		const zoom = await zoomBy(canvas, session, 10)
+		expect(zoom).toBeGreaterThan(3)
+		session.setTool!('pen')
+		// Loops 16 px across, as small handwriting is.
+		const at = (i: number) => [200 + i * 0.4 + Math.sin(i / 5) * 8, 200 + Math.cos(i / 5) * 8] as const
+		canvas.dispatchEvent(pointer('pointerdown', ...at(0)))
+		for (let i = 1; i <= 120; i++) canvas.dispatchEvent(pointer('pointermove', ...at(i)))
+		await settle()
+		const ink = () => [...target.querySelectorAll<SVGPathElement>('svg.oxidian-drawing-canvas path')].map((p) => p.getAttribute('d') ?? '').filter((d) => d.startsWith('M') && d.length > 400)
+		const live = ink()
+		expect(live).toHaveLength(1)
+
+		canvas.dispatchEvent(pointer('pointerup', ...at(120)))
+		await settle()
+		const kept = ink()
+		expect(kept).toHaveLength(1)
+
+		const [shown, saved] = [pointsOf(live[0]), pointsOf(kept[0])]
+		const nearest = (p: readonly number[], line: number[][]) => Math.min(...line.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1])))
+		for (const p of saved) expect(nearest(p, shown) * zoom).toBeLessThan(2.5)
+		// Its ink reaches 2 px from the pen's path (a 4 px pen), and a little for the easing.
+		const { camera } = session
+		const path = Array.from({ length: 1201 }, (_, i) => at(i / 10)).map(([x, y]) => [(x - camera.x) / zoom, (y - camera.y) / zoom])
+		for (const p of shown) expect(nearest(p, path) * zoom).toBeLessThan(3.2)
+		done()
+	})
+
+	test('a pencil has its grain at any zoom: every filter asked for is there, live and saved', async () => {
+		const { target, done } = mounted([{ id: 'p', type: 'stroke', x: 0, y: 0, w: 10, h: 0, points: [[0, 0, 0.5], [10, 0, 0.5]], size: 0.5, brush: 'pencil' }, { id: 'q', type: 'stroke', x: 0, y: 50, w: 10, h: 0, points: [[0, 0, 0.5], [10, 0, 0.5]], size: 4, brush: 'pencil' }] as DrawingElement[])
+		await settle()
+		const asked = [...target.querySelectorAll('[filter]')].map((el) => el.getAttribute('filter')!.slice(5, -1))
+		expect(new Set(asked).size).toBe(2)
+		for (const id of asked) expect(target.querySelector(`filter[id="${id}"]`)).not.toBeNull()
+		done()
+	})
+
+	const draw = async (canvas: SVGSVGElement) => {
+		canvas.dispatchEvent(pointer('pointerdown', 100, 100))
+		for (let i = 1; i <= 20; i++) canvas.dispatchEvent(pointer('pointermove', 100 + i * 4, 100 + i))
+		canvas.dispatchEvent(pointer('pointerup', 180, 120))
+		await settle()
+	}
+
+	test('pen and highlighter are as thick on screen at any zoom; their strokes then scale with the drawing', async () => {
+		for (const notches of [0, 10, -8]) {
+			const { session, saved, canvas, done } = mounted()
+			const zoom = await zoomBy(canvas, session, notches)
+			if (notches) expect(Math.abs(Math.log2(zoom))).toBeGreaterThan(1)
+			else expect(zoom).toBe(1)
+			for (const [tool, onScreen] of [['pen', 4], ['highlighter', 16]] as const) {
+				session.setTool!(tool)
+				await draw(canvas)
+				const stroke = saved.at(-1)!.elements.at(-1) as DrawingElement & { size: number }
+				expect(stroke.type).toBe('stroke')
+				expect(stroke.size * zoom).toBeCloseTo(onScreen, 1)
+				// (And it's where it was drawn: 80 px across on screen.)
+				expect(stroke.w * zoom).toBeCloseTo(80, 1)
+			}
+			done()
+		}
 	})
 })

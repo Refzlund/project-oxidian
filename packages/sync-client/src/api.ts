@@ -1,8 +1,11 @@
+import { Y } from '@oxidian/notes';
 import {
+	fromBase64,
 	isErrorCode,
 	PROTOCOL_VERSION,
 	sessionChallenge,
 	SyncError,
+	toBase64,
 	type CommitOp,
 	type CommitResult,
 	type Device,
@@ -45,6 +48,36 @@ async function request<T>(fetcher: Fetch, url: string, init: RequestInit = {}): 
 }
 
 const vaultUrl = (server: string, vault: string, rest: string) => `${server.replace(/\/$/, '')}/api/vaults/${vault}/${rest}`;
+
+/**
+ * How long a state vector may be in an address, in letters. An address may have 8,000 in all where nothing else is known
+ * of who takes it (RFC 9110, 4.1), and the server, the vault and the note come before the vector. (Cloudflare promises 16 KB.)
+ */
+const VECTOR_LETTERS = 7500;
+
+/**
+ * @description A state vector as a request's address has it. It has an entry for each start of Oxidian, on any device,
+ *   in which the note was edited: a note of some 900 has more than an address may, and is then asked for with the
+ *   largest entries only. Of a session left out the server sends everything, and Yjs skips what is here already: the
+ *   answer is longer, and changes the same.
+ * → GOTCHA: only for asking what is missing here. Where a vector says which state is meant (`proposeLayout`), it goes whole.
+ * @param sv - base64
+ */
+function vectorParam(sv: string): string {
+	const whole = encodeURIComponent(sv);
+	if (whole.length <= VECTOR_LETTERS) return whole;
+	const largest = [...Y.decodeStateVector(fromBase64(sv))].sort((a, b) => b[1] - a[1]);
+	// How many letters some entries make is known only once they are written. `param` always fits.
+	let param = '';
+	let fit = 0;
+	for (let over = largest.length; over - fit > 1; ) {
+		const count = (fit + over) >> 1;
+		const written = encodeURIComponent(toBase64(Y.encodeStateVector(new Map(largest.slice(0, count)))));
+		if (written.length > VECTOR_LETTERS) over = count;
+		else [fit, param] = [count, written];
+	}
+	return param;
+}
 
 /** Pairing, before the device has a session. */
 export async function setupVault(
@@ -299,7 +332,7 @@ export class Api {
 	file = (fileId: string) => this.authed<FileMeta>(`files/${fileId}`);
 
 	noteState = (fileId: string, sv: string) =>
-		this.authed<{ update: string; sv: string }>(`notes/${fileId}?sv=${encodeURIComponent(sv)}`);
+		this.authed<{ update: string; sv: string }>(`notes/${fileId}?sv=${vectorParam(sv)}`);
 
 	/**
 	 * What the server last had of a segment a layout change replaced, as `noteState` answers for a live one. Throws
@@ -309,7 +342,7 @@ export class Api {
 	 * @param sv - this device's state vector of its copy, base64 (an empty one: the whole state)
 	 */
 	noteRetired = (key: string, sv: string) =>
-		this.authed<{ update: string; sv: string }>(`notes/${key}/retired?sv=${encodeURIComponent(sv)}`);
+		this.authed<{ update: string; sv: string }>(`notes/${key}/retired?sv=${vectorParam(sv)}`);
 
 	noteUpdate = (fileId: string, update: string) =>
 		this.authed(`notes/${fileId}`, { method: 'POST', body: JSON.stringify({ update }) });

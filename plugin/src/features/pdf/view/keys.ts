@@ -50,7 +50,7 @@ export const pdfKeys: readonly PdfKey[] = [
 	{ modifiers: ['Mod', 'Shift'], key: 'b', does: 'Bookmark here', built: true, runs: 'bookmark' },
 	{ modifiers: ['Mod', 'Shift'], key: 'c', does: 'Copy embed: the region just drawn, the selected text’s region, else the page in view', built: true, shared: true },
 	{ modifiers: [], key: 'z', does: 'Back to the previous zoom, after zoom to area', built: true },
-	{ modifiers: [], key: 'u', does: 'Hold to show originals of cleared areas', built: true },
+	{ modifiers: [], key: 'u', does: 'Hold to show originals of cleared areas and moved parts', built: true },
 	...['1', '2', '3', '4', '5', '6'].map((key, i) => ({ modifiers: [] as Modifier[], key, does: `Highlight selected text in the pop-up’s colour ${i + 1}`, built: true }))
 ]
 

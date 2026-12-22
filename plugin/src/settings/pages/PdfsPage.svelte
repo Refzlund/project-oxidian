@@ -4,7 +4,7 @@
 	checks none is missing).
 -->
 <script lang="ts">
-	import type { App, TFile } from 'obsidian'
+	import { Notice, type App, type TFile } from 'obsidian'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import Slider from '../../ui/Slider.svelte'
@@ -14,10 +14,14 @@
 	import { hasDrawingFlag } from '../../features/drawings/format'
 	import { embedKinds, embedLayers, type EmbedKind, type EmbedLayer } from '../../features/pdf/core/types'
 	import { ocrAvailable, ocrManifest, readLanguages } from '../../features/pdf/ocr/assets'
+	import { keptText } from '../../features/pdf/ocr/kept-text'
+	import { formatSize } from '../../features/pdf/tools/options'
 	import { sourceLabel } from '../../features/pdf/core/source'
 	import { embedKindNames, layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
 	import { inFolder } from '../../features/pdf/snippets/model'
+	import { defaultDateFormat } from '../../features/pdf/snippets/text'
+	import { formatDate, formatProblem } from '../../shared/date-format'
 	import { folderSuggest, noteSuggest } from '../../shared/path-suggest'
 	import { wheelSteps, type PdfLayout, type PdfScrolling, type PdfSettings, type PdfThemeMode } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
@@ -68,6 +72,31 @@
 	}
 	/** What's wrong with the OCR languages (a code Oxidian has no model for, or none), if anything. */
 	const languagesProblem = $derived(readLanguages(pdf.ocrLanguages).error)
+
+	/** How much recognised text this computer or phone keeps; null while that isn't known. */
+	let kept: { pdfs: number; size: number } | null = $state(null)
+
+	/** Asks how much recognised text is kept (the page shows it once it's known). */
+	async function countKept() {
+		try {
+			kept = await keptText.total()
+		} catch (error) {
+			console.error('[Oxidian] PDFs: how much recognised text is kept could not be read', error)
+		}
+	}
+	$effect(() => void countKept())
+
+	/** *Clear recognised text*: all of it, from this device. */
+	async function clearKept() {
+		try {
+			await keptText.clear()
+			new Notice('Recognised text cleared. A PDF that’s open keeps its text until you close it.')
+		} catch (error) {
+			console.error('[Oxidian] PDFs: recognised text could not be cleared', error)
+			new Notice('The recognised text couldn’t be cleared. See the console for details.')
+		}
+		await countKept()
+	}
 
 	/** Whether a note can be a snippet: a drawing note in the snippets folder (what the snippet store reads). */
 	function isSnippetNote(file: TFile): boolean {
@@ -212,6 +241,21 @@
 		</div>
 	</SettingItem>
 
+	<SettingItem name="Date with the signature" description="Sign writes today’s date beside the signature. It’s a text of its own, so you can move or delete it.">
+		<Toggle label="Date with the signature" checked={pdf.signatureDate} onchange={(on) => setPdf('signatureDate', on)} />
+	</SettingItem>
+	{#if pdf.signatureDate}
+		{@const problem = formatProblem(pdf.signatureDateFormat)}
+		<SettingItem name="Date format" description={`DD-MM-YYYY or D MMMM YYYY, as in daily notes. Today: ${formatDate(new Date(), pdf.signatureDateFormat.trim() || defaultDateFormat)}`}>
+			<div class="oxidian-pdf-field">
+				<TextInput label="Date format" placeholder={defaultDateFormat} value={pdf.signatureDateFormat} onchange={(v) => setPdf('signatureDateFormat', v)} />
+				{#if problem}
+					<p class="oxidian-pdf-problems" role="status">{problem}</p>
+				{/if}
+			</div>
+		</SettingItem>
+	{/if}
+
 	<SettingItem name="Redaction" heading />
 
 	<SettingItem name="Box colour" description="What covers each area marked with Redact in a redacted copy. Areas already marked keep their own colour.">
@@ -252,6 +296,13 @@
 				<p class="oxidian-pdf-problems" role="status">{languagesProblem}</p>
 			{/if}
 		</div>
+	</SettingItem>
+
+	<SettingItem
+		name="Recognised text"
+		description={`Kept on this device only, outside your vaults, so a PDF is read once. It goes when you delete the PDF.${kept ? (kept.pdfs ? ` Now: ${formatSize(kept.size)} from ${kept.pdfs} ${kept.pdfs === 1 ? 'PDF' : 'PDFs'}, in all your vaults here.` : ' Nothing is kept now.') : ''}`}
+	>
+		<button disabled={!kept?.pdfs} onclick={() => void clearKept()}>Clear recognised text</button>
 	</SettingItem>
 {/if}
 

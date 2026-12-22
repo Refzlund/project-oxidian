@@ -54,3 +54,9 @@ test('a zoomed page is drawn only in the tiles on screen', () => {
 	expect(corner).toEqual([{ col: 4, row: 6, x: 4096, y: 6144, w: 800, h: 192 }])
 	expect(tilesFor(page, 8, { x: 700, y: 0, w: 50, h: 50 })).toEqual([])
 })
+
+test('a tile reaches a pixel into the next, so the paper never shows between them, but not past the page', () => {
+	const page = { x: 0, y: 0, w: 612, h: 792 }
+	const [first, second] = tilesFor(page, 2.0625, { x: 0, y: 0, w: 612, h: 100 })
+	expect([first.x, first.w, second.x, second.w]).toEqual([0, 1025, 1024, Math.ceil(612 * 2.0625) - 1024])
+})

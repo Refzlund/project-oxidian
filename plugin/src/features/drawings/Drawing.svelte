@@ -16,13 +16,17 @@
 	import { focusIsText, onFocusLeavingText, type TextEditor } from './markdown-editor'
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
 	import { TableStyleBar } from '../formatting/table-style-bar'
-	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
+	import { fadesText, holdsText, textBackground, textColorOf, textCss, textLook, withTextAlpha, withTextColor } from './text-color'
+	import { agreed, agreedLineWidth, agreedTextSize, defaultTextSize, sharedLook } from './selection-look'
+	import { edgesSection, highlighterWidth, lineSizeMenu, penPixels, penSizeOf, penUnits, textSizeMenu as textSizesMenu, withPenSize } from './size-menus'
 	import { fittedSize, fixedByResize, isAutoSized, OwedSizes, pastedTextSize, withSizing, type FittedSize } from './text-size'
 	import { toggleTask } from './tasks'
 	import { drawIcon } from './icon-picker'
 	import { iconStyle, isEmoji } from './icon-search'
 	import { selectedByBox } from './marquee'
 	import { lassoSelects, simplifyLasso } from './lasso'
+	import { gridAlong, keepToRay, rayLine, type Ray } from '../../shared/axis-lock'
+	import { placeMove, shiftClicked, shiftDragged } from './shift-axis'
 	import { arcAngleAt, arcHandles, arcPathD, isArc, withArcEnd } from './ellipse-arc'
 	import { closedPathD, closePath, openPath } from './polygon'
 	import { fitStickies, newSticky, type MeasureLabel } from './sticky'
@@ -34,7 +38,7 @@
 	import { initialImageSize, isImagePath, isShownImage, pastedImageName } from './images'
 	import { alphaOf, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
 	import { swatchSection } from '../../shared/picker-swatches'
-	import { defaultSwatch, drawingColorSections, sameAsLineSwatch } from './color-menus'
+	import { defaultSwatch, drawingColorSections, sameAsLineSwatch, textOpacitySection } from './color-menus'
 	import {
 		boundsOfAll,
 		bringToFront,
@@ -89,7 +93,6 @@
 		resizeBox,
 		rotate,
 		snap,
-		snapToOthers,
 		targetShape,
 		turned,
 		withTargetsBelow,
@@ -110,6 +113,7 @@
 		isIcon,
 		isPath,
 		isPdf,
+		isPiece,
 		isPlot,
 		isQuote,
 		isStroke,
@@ -126,13 +130,15 @@
 		type PathElement,
 		type Route,
 		type StrokeElement,
+		type StrokeEdges,
 		type StrokeStyle,
 		type TextAlign,
 		type VerticalAlign
 	} from './model'
-	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
+	import { eraseFromStroke, PalmRejection, pressureOf, strokeDrawn, strokePath, widthFrom } from './pen'
 	import { pressPan, tapReach } from './finger-pan'
-	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
+	import { type Brush, centerPath, inkPath, inkPoint, type InkPoint, penScale, speedWidths, steadyLine, type WidthSource, widthSourcesOf } from './ink'
+	import { isInkPicture } from './ink-picture'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { CanvasFeature, DrawingSession, HostTool, PinEditing } from './session.svelte'
 	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
@@ -141,6 +147,8 @@
 	import { splitOf, themeOf, type PaperPart } from './paper-split'
 	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
 	import DrawingPdf from './DrawingPdf.svelte'
+	import DrawingPiece from './DrawingPiece.svelte'
+	import { copiedPieces, pastedPieces } from './piece-element'
 	import DrawingScrollbars from './DrawingScrollbars.svelte'
 	import DrawingMinimap from './DrawingMinimap.svelte'
 	import DrawingFind from './DrawingFind.svelte'
@@ -204,7 +212,7 @@
 	import { longPressMenu } from '../../shared/long-press'
 	import { iconItem, StyleMenus, swatchItem } from '../../shared/style-menu'
 	import { pickerMenu, section, svgEl, textLines } from '../../shared/visual-picker'
-	import { dashArray, flowCss, flowSpeeds, headParts, headSize, headTypes, strokeStyles } from './line-style'
+	import { dashArray, edgeLook, flowCss, flowSpeeds, hasEdges, headParts, headSize, headTypes, strokeDashes, strokeStyles } from './line-style'
 	import { isRouted, routeKey, routeLine, type RoutedLine } from './routing'
 	import { jumpPaths } from './jumps'
 	import { defaultLabelSize, defaultLabelStyle, estimateLabelSize, labelAtOf, labelMaxWidth, labelPadding, labelRect, nearestAlong, pointAlong } from './line-label'
@@ -227,6 +235,9 @@
 	import CommentButton from '../comments/components/CommentButton.svelte'
 	import ToolsToggle from './ToolsToggle.svelte'
 	import { ToolsHover } from './tools-hover'
+	import { ToolMenuHover } from './tool-menu-hover'
+	import { keepKeys } from './keep-keys'
+	import { followWindow } from '../../shared/follow-window'
 	import { drawingPlot } from './plot-element'
 	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
@@ -283,25 +294,74 @@
 	const shownHostTools = $derived(readOnly ? [] : hostTools)
 	/** The bottom bar (`toolbarWith`). */
 	const toolbar = $derived(toolbarWith(shownHostTools, hiddenTools))
-	let toolMenu: { group: string; left: number; bottom: number } | null = $state(null)
+	/** The open group's menu of tools; `kept` once a click or a key opened it, or kept the one hover opened (`tool-menu-hover.ts`). */
+	let toolMenu: { group: string; left: number; bottom: number; kept: boolean } | null = $state(null)
 	/** The arrow that opened the pop-up: focus goes back to it when the pop-up closes with Escape. */
 	let toolMenuOpener: HTMLElement | null = null
 	let toolMenuEl: HTMLElement | undefined = $state()
 
-	function openToolMenu(group: string, caret: HTMLElement, viaKeyboard: boolean) {
-		if (toolMenu?.group === group) {
-			toolMenu = null
-			return
-		}
+	/** A group's arrow pressed: its menu opens in place of any other, and closes when it was already open on purpose. */
+	function toggleToolMenu(group: string, caret: HTMLElement, viaKeyboard: boolean) {
+		toolMenuHover.settled()
+		if (toolMenu?.group === group && toolMenu.kept) toolMenu = null
+		else openToolMenu(group, caret, viaKeyboard, true)
+	}
+
+	function openToolMenu(group: string, caret: HTMLElement, viaKeyboard: boolean, kept: boolean) {
 		toolMenuOpener = caret
 		const box = root!.getBoundingClientRect()
 		const at = (caret.parentElement ?? caret).getBoundingClientRect()
 		// Above the group, its first item level with the tool (the pop-up's padding pulled back), kept inside.
-		toolMenu = { group, left: Math.max(8, Math.min(at.left - box.left - 5, box.width - 208)), bottom: box.bottom - at.top + 6 }
+		toolMenu = { group, left: Math.max(8, Math.min(at.left - box.left - 5, box.width - 208)), bottom: box.bottom - at.top + 6, kept }
 		if (viaKeyboard) {
 			requestAnimationFrame(() => (toolMenuEl?.querySelector<HTMLElement>('[aria-checked="true"]') ?? toolMenuEl?.querySelector<HTMLElement>('[role="menuitemradio"]'))?.focus())
 		}
 	}
+
+	/** A group's menu opens while a mouse points at the group, and closes a moment after it leaves both (`tool-menu-hover.ts`). */
+	const toolMenuHover = new ToolMenuHover(
+		{
+			enabled: () => session.options.menusOnHover,
+			shown: () => toolMenu,
+			open: (group) => {
+				const caret = toolbarEl?.querySelector<HTMLElement>(`[data-tool-group="${group}"] .oxidian-drawing-tool-caret`)
+				if (caret) openToolMenu(group, caret, false, false)
+			},
+			close: () => (toolMenu = null)
+		},
+		{ set: (fn, ms) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id) }
+	)
+	onDestroy(() => toolMenuHover.settled())
+	/** An attachment on a group of tools (its name), or on the open menu (null): what the pointer on it does to the menu. */
+	const hoverOpensMenu = (group: string | null) => (el: HTMLElement) => {
+		const enter = (e: PointerEvent) => {
+			if (group !== null) return toolMenuHover.enter(e, group)
+			toolMenuHover.enterMenu(e)
+			// (The menu is the toolbar's: tools that hover opened stay while the pointer is on it.)
+			if (toolsOpen) toolsHover.enter(e)
+		}
+		const leave = (e: PointerEvent) => {
+			toolMenuHover.leave(e)
+			if (group === null && toolsOpen) toolsHover.leave(e)
+		}
+		el.addEventListener('pointerenter', enter)
+		el.addEventListener('pointerleave', leave)
+		return () => {
+			el.removeEventListener('pointerenter', enter)
+			el.removeEventListener('pointerleave', leave)
+		}
+	}
+	// A menu hover opened has nothing behind it to take a press elsewhere: the press closes it, and does what it does.
+	$effect(() => {
+		if (!toolMenu || toolMenu.kept || !root) return
+		const doc = root.ownerDocument
+		const away = (e: PointerEvent) => {
+			const at = e.target as Node | null
+			if (!at || !(toolbarEl?.contains(at) || toolMenuEl?.contains(at))) toolMenu = null
+		}
+		doc.addEventListener('pointerdown', away, true)
+		return () => doc.removeEventListener('pointerdown', away, true)
+	})
 
 	/**
 	 * The collapsed toolbar is open (`DrawingOptions.collapseTools`): every tool shows until one is picked, a press
@@ -368,6 +428,7 @@
 	function toggleTools(viaKeyboard: boolean) {
 		if (!toolsOpen) return openTools(viaKeyboard)
 		toolsOpen = false
+		toolMenu = null
 		root?.focus({ preventScroll: true })
 	}
 
@@ -384,6 +445,7 @@
 	function pickTool(next: string) {
 		toolMenu = null
 		toolsOpen = false
+		toolMenuHover.settled()
 		if (readOnly && !looksOnly(next)) return
 		root?.focus({ preventScroll: true })
 		// (Not a tool to draw with: it asks for an image, and puts it in the middle of the view.)
@@ -469,6 +531,8 @@
 	let liveId = ''
 	/** What the stroke being drawn became when held still (`shape-snap.ts`): the points it's saved with. */
 	let liveShape: InkPoint[] | null = $state.raw(null)
+	/** The size of a screen pixel in drawing units when the stroke being drawn began: a zoom midway doesn't change its pen. */
+	let livePixel = $state(1)
 	/** The shape as it formed, and where the pen was then: dragging on sizes and turns it from there (`adjustShape`). */
 	let heldShape: { shape: SnappedShape; from: Point } | null = null
 	/** Hold to make a shape: the wait, and where on screen the pointer last settled. */
@@ -481,8 +545,11 @@
 	const propertiesId = `oxidian-drawing-properties-${Math.random().toString(36).slice(2, 8)}`
 	const menus = new StyleMenus(() => session.options.menusOnHover)
 
+	/** The size new text boxes start at, and go back to when their size is cleared. */
+	const newTextSize = untrack(() => host.newTextSize) ?? 20
 	// The style new elements get; changed by the style bar.
-	let style = $state({ stroke: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, flow: 0, route: 'straight' as Route, fontSize: 20, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
+	// (Text has a colour of its own, `textColor`: a line's colour or opacity changed isn't the next text's, nor the reverse.)
+	let style = $state({ stroke: 'default', textColor: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, strokeEdges: 'round' as StrokeEdges, flow: 0, route: 'straight' as Route, fontSize: newTextSize, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
 
 	// (Its undo and redo tell the comments which pins they take away and bring back.)
 	const history = new DrawingHistory(() => host.comments)
@@ -616,6 +683,26 @@
 		historyVersion++
 	}
 
+	/** Set while a change is part of the undo step just taken (`asOneStep`). */
+	let sameStep = false
+	/** `historyVersion` as the last `asOneStep` left it: moved on, something else came after its step. */
+	let stepLeftAt = -1
+
+	/**
+	 * Runs a change; with `again` it's part of the undo step taken last, not one of its own (a size stepped with the
+	 * arrows), unless anything came in between: someone else's change, an undo, another step. Joined past those, one
+	 * undo would take them back too.
+	 */
+	function asOneStep(again: boolean, change: () => void) {
+		sameStep = again && historyVersion === stepLeftAt
+		try {
+			change()
+		} finally {
+			sameStep = false
+			stepLeftAt = historyVersion
+		}
+	}
+
 	function commit(next: DrawingElement[], before = elements) {
 		if (readOnly) return
 		// A canvas change between two chart-panel edits ends the panel's undo step, so one undo never takes both.
@@ -624,7 +711,7 @@
 		// (Sticky notes this change touched fit their text: smaller letters, then a taller note, `sticky.ts`.)
 		const after = followTargets(settled(fitStickies(next, before, measureLabelOf)), before)
 		// (A colour picked for a text box being placed is part of placing it: no step of its own.)
-		if (textStep.change(editing, before, after)) historyVersion++
+		if (!sameStep && textStep.change(editing, before, after)) historyVersion++
 		elements = after
 		save()
 		rememberTouchedLine(before, elements)
@@ -670,6 +757,7 @@
 		for (const key of lineLookKeys) if (key in change) look[key] = change[key]
 		// (Defaults aren't kept, as a line doesn't keep them: solid, still, straight, no end.)
 		if (look.strokeStyle === 'solid') delete look.strokeStyle
+		if (look.strokeEdges === 'round') delete look.strokeEdges
 		if (!look.strokeStyle || look.flow === 0) delete look.flow
 		if (look.route === 'straight') delete look.route
 		for (const key of ['avoid', 'jump'] as const) if (look[key] === false) delete look[key]
@@ -684,13 +772,14 @@
 			stroke: style.stroke,
 			strokeWidth: style.strokeWidth,
 			...(style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
+			...(style.strokeEdges !== 'round' ? { strokeEdges: style.strokeEdges } : {}),
 			...(style.route !== 'straight' ? { route: style.route } : {}),
 			...(kind === 'arrow' ? { endHead: 'arrow' as const } : {})
 		}
 	}
 
 	/** The style bar's line settings from before the line or arrow tool was taken up, given back after it. */
-	let styleBeforeLines: { stroke: string; strokeWidth: number; strokeStyle: StrokeStyle; flow: number; route: Route } | null = null
+	let styleBeforeLines: { stroke: string; strokeWidth: number; strokeStyle: StrokeStyle; strokeEdges: StrokeEdges; flow: number; route: Route } | null = null
 
 	// Taking up the line or arrow tool shows its remembered look in the style bar (which draws the next one);
 	// putting it down gives the other tools their own settings back.
@@ -704,10 +793,11 @@
 			}
 			const look = lineLooks()[kind]
 			if (!look) return
-			styleBeforeLines ??= { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, flow: style.flow, route: style.route }
+			styleBeforeLines ??= { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, strokeEdges: style.strokeEdges, flow: style.flow, route: style.route }
 			style.stroke = look.stroke ?? 'default'
 			style.strokeWidth = look.strokeWidth ?? 2
 			style.strokeStyle = look.strokeStyle ?? 'solid'
+			style.strokeEdges = look.strokeEdges ?? 'round'
 			style.flow = look.flow ?? 0
 			style.route = look.route ?? 'straight'
 		})
@@ -764,7 +854,7 @@
 	function remove(from: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] {
 		return removeElements(from, ids, attachTargets())
 	}
-	function update(from: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement): DrawingElement[] {
+	function update(from: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement | null): DrawingElement[] {
 		return updateElements(from, ids, change, attachTargets())
 	}
 
@@ -1131,6 +1221,7 @@
 		session.select = hostSelect
 		session.relocate = hostRelocate
 		session.insert = hostInsert
+		session.edit = hostEdit
 		session.recordStep = hostRecordStep
 		session.cancelPress = cancelGesture
 		return () => {
@@ -1140,6 +1231,7 @@
 			if (session.select === hostSelect) session.select = null
 			if (session.relocate === hostRelocate) session.relocate = null
 			if (session.insert === hostInsert) session.insert = null
+			if (session.edit === hostEdit) session.edit = null
 			if (session.recordStep === hostRecordStep) session.recordStep = null
 			if (session.cancelPress === cancelGesture) session.cancelPress = null
 		}
@@ -1153,6 +1245,16 @@
 		const made = added.map((el) => hostCreated(el))
 		commit([...elements, ...made])
 		if (options?.select) selected = new Set(made.map((el) => el.id))
+	}
+
+	/** `DrawingSession.edit`: elements changed or deleted for the host, as one undoable step. */
+	function hostEdit(ids: readonly string[], change: (el: DrawingElement) => DrawingElement | null) {
+		if (!ids.length || readOnly) return
+		if (gesture) cancelGesture()
+		if (editing) finishEditing()
+		const changed = update(elements, new Set(ids), change)
+		commit(changed)
+		selected = new Set(changed.flatMap((el) => (selected.has(el.id) ? [el.id] : [])))
 	}
 
 	/**
@@ -1170,6 +1272,9 @@
 	})
 	$effect(() => {
 		if (mode === 'edit') session.activeTool = tool
+	})
+	$effect(() => {
+		if (mode === 'edit') session.selectedIds = selected
 	})
 
 	// ── Others in the drawing (`presence.ts`), while the note is bound live ─────────────────────────
@@ -1422,15 +1527,18 @@
 		/** `tap`: a finger's press that is a tap until it moves (`DrawingHost.fingerPans`), where it was pressed (world). */
 		| { kind: 'pan'; start: Point; camera: { x: number; y: number }; tap?: { at: Point; moved: boolean } }
 		| { kind: 'zoom'; anchor: Point }
-		/** `snaps`: to other shapes and the grid (not ideas their map places); `edit`: an idea, edited if it was just clicked. */
-		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: { at: Point; before: Set<string> } | null }
+		/**
+		 * `snaps`: to other shapes and the grid (not ideas their map places); `edit`: an idea, edited if it was just clicked;
+		 * `shift`: pressed with Shift, what's selected once it's known to be a click or a drag (`shift-axis.ts`).
+		 */
+		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: { at: Point; before: Set<string> } | null; shift: { clicked: Set<string>; dragged: Set<string> } | null }
 		| { kind: 'marquee'; start: Point; add: boolean; lasso: boolean }
 		| { kind: 'arc'; before: DrawingElement[]; base: BoxElement; which: 'from' | 'to' }
 		| { kind: 'resize'; handle: Handle; before: DrawingElement[]; box: Rect & { angle?: number }; ids: string[]; grab: Point }
 		| { kind: 'rotate'; before: DrawingElement[]; ids: string[]; center: Point; start: number; box: Rect; angle: number }
 		| { kind: 'create'; before: DrawingElement[]; id: string; start: Point }
 		| { kind: 'path'; before: DrawingElement[]; id: string; start: Point }
-		| { kind: 'point'; before: DrawingElement[]; id: string; index: number }
+		| { kind: 'point'; before: DrawingElement[]; id: string; index: number; start: Point }
 		| { kind: 'label'; before: DrawingElement[]; id: string }
 		| { kind: 'stroke'; pointerId: number }
 		| { kind: 'erase'; before: DrawingElement[]; changed: boolean; last?: Point }
@@ -1440,8 +1548,14 @@
 		| { kind: 'crop'; before: DrawingElement[]; base: BoxElement; handle: CropHandle; from: Point; start: Rect; whole: Rect }
 
 	let gesture: Gesture | null = null
+	/** The line Shift keeps the drag in hand to (`shared/axis-lock.ts`), and a point on it (world), for the dashed guide; null while it's free. */
+	let axis: { ray: Ray; through: Point } | null = $state.raw(null)
+	/** The last move of the pointer pressing now, for Shift pressed or let go with the pointer still (`shiftChanged`). */
+	let lastMove: PointerEvent | null = null
 	/** The last press was a finger: the selection's grab areas are bigger. */
 	let coarse = $state(false)
+	/** How far a press moves before it's a drag (screen pixels): a finger wobbles more than a mouse, and a tap on a link shouldn't become a tiny move. */
+	const dragReach = () => (coarse ? 8 : 3)
 	const pointers = new Map<number, { x: number; y: number; type: string }>()
 	let pinch: { distance: number; mid: Point; camera: { x: number; y: number; zoom: number } } | null = null
 
@@ -1462,6 +1576,7 @@
 		lasso = null
 		attachMark = null
 		guides = []
+		axis = null
 		turning = null
 		iconDraft = null
 		mindHeld = new Set()
@@ -1469,6 +1584,38 @@
 		// (Last, with the gesture gone: a host starting something from it isn't cancelled along with it.)
 		hostPress?.cancel?.()
 	}
+
+	/**
+	 * A line's point kept to one of the eight lines out of `from` while Shift is held, and on the grid along it; as the
+	 * pointer has it otherwise (null: the caller snaps it as ever).
+	 * @param pressed - where the drag began when that is `from` too: nothing is kept to a line within a click's reach of it
+	 */
+	function pointOnAxis(from: Point, world: Point, e: PointerEvent, pressed?: Point): Point | null {
+		const travelled = !pressed || Math.hypot(world.x - pressed.x, world.y - pressed.y) * camera.zoom >= dragReach()
+		const { at, ray } = keepToRay(from, world, e.shiftKey && (travelled || !!axis), axis?.ray ?? null, camera.zoom)
+		axis = ray && { ray, through: from }
+		return ray && gridAlong(at, ray, snapping(e) ? gridSize : 0)
+	}
+
+	/** Shift pressed or let go during a drag, the pointer still: the drag answers at once, as if the pointer had moved. */
+	function shiftChanged(e: KeyboardEvent) {
+		if (e.key !== 'Shift' || !lastMove || !gesture || !['move', 'path', 'point'].includes(gesture.kind)) return
+		if (lastMove.shiftKey === e.shiftKey) return
+		const { pointerId, pointerType, clientX, clientY, altKey, ctrlKey, metaKey } = lastMove
+		onPointerMove(new PointerEvent('pointermove', { pointerId, pointerType, clientX, clientY, altKey, ctrlKey, metaKey, shiftKey: e.shiftKey }))
+	}
+	// (On the window, before anything stops the key: Shift alone is nobody's shortcut.)
+	$effect(() => {
+		if (!root) return
+		return followWindow(root, (win) => {
+			win.addEventListener('keydown', shiftChanged, true)
+			win.addEventListener('keyup', shiftChanged, true)
+			return () => {
+				win.removeEventListener('keydown', shiftChanged, true)
+				win.removeEventListener('keyup', shiftChanged, true)
+			}
+		})
+	})
 
 	/** Several shapes turning together: their box turns with them until the drag ends. */
 	let turning: { box: Rect; angle: number } | null = $state(null)
@@ -1555,6 +1702,7 @@
 		const role = palm.down(e.pointerId, e.pointerType)
 		if (role === 'ignore') return
 		coarse = e.pointerType === 'touch'
+		lastMove = null
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType })
 		try {
 			svg!.setPointerCapture(e.pointerId)
@@ -1685,7 +1833,7 @@
 				}
 				if (handle?.startsWith('point-')) {
 					const id = [...selected][0]
-					gesture = { kind: 'point', before: elements, id, index: Number(handle.slice(6)) }
+					gesture = { kind: 'point', before: elements, id, index: Number(handle.slice(6)), start: world }
 					return
 				}
 				const hit = pickAt(world, tolerance)
@@ -1716,14 +1864,13 @@
 				if (hit) {
 					const group = selectionFor(elements, hit)
 					const wasSelected = selected.size === 1 && selected.has(hit.id)
-					if (e.shiftKey) {
-						const next = new Set(selected)
-						const has = [...group].every((id) => next.has(id))
-						for (const id of group) has ? next.delete(id) : next.add(id)
-						selected = next
-					} else if (!selected.has(hit.id)) selected = group
-					if ((e.ctrlKey || e.metaKey) && hit.text) return
-					const ids = movingIds(elements, selected)
+					const onText = (e.ctrlKey || e.metaKey) && !!hit.text
+					// (With Shift, a click changes the selection and a drag keeps to a line: which it is, the release or the drag says.)
+					const shift = e.shiftKey ? { clicked: shiftClicked(selected, group), dragged: shiftDragged(selected, group, hit.id) } : null
+					if (shift && onText) selected = shift.clicked
+					else if (!shift && !selected.has(hit.id)) selected = group
+					if (onText) return
+					const ids = movingIds(elements, shift?.dragged ?? selected)
 					// Ideas their map lays out go where it puts them: dragging them snaps to nothing.
 					const trees = mindTrees(elements)
 					const placed = [...ids].some((id) => {
@@ -1737,7 +1884,7 @@
 					// (Alt-click, released without moving, picks what's stacked under the pointer: `onPointerUp`. Alt-drag
 					// still moves, without snapping.)
 					const cycle = e.altKey && !e.shiftKey ? { at: world, before: selectedBefore } : null
-					gesture = { kind: 'move', start: world, before: elements, ids, moved: false, snaps: !placed, edit, cycle }
+					gesture = { kind: 'move', start: world, before: elements, ids, moved: false, snaps: !placed, edit, cycle, shift }
 					mindHeld = ids
 				} else {
 					if (!e.shiftKey) selected = new Set()
@@ -1782,6 +1929,7 @@
 					h: 0,
 					...(tool === 'frame' ? { name: nextFrameName() } : { stroke: style.stroke, fill: style.fill, strokeWidth: style.strokeWidth }),
 					...(tool !== 'frame' && style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
+					...(tool !== 'frame' && style.strokeEdges !== 'round' ? { strokeEdges: style.strokeEdges } : {}),
 					...(tool === 'rectangle' ? { radius: 6 } : {})
 				})
 				gesture = { kind: 'create', before: elements, id: el.id, start }
@@ -1850,7 +1998,7 @@
 			}
 			case 'table': {
 				const at = snapPoint(world, e)
-				const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y, w: 320, h: style.fontSize * 4.5, text: tableTemplate, fontSize: style.fontSize, stroke: style.stroke })
+				const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y, w: 320, h: style.fontSize * 4.5, text: tableTemplate, fontSize: style.fontSize, stroke: style.textColor })
 				remember()
 				elements = [...elements, el]
 				startEditing(el.id, true)
@@ -1858,7 +2006,7 @@
 			}
 			case 'text': {
 				const hit = pickAt(world, tolerance)
-				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit) && !isEmbed(hit) && !isPdfPart(hit)))) {
+				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit) && !isEmbed(hit) && !isPdfPart(hit) && !isPiece(hit)))) {
 					startEditing(hit.id, false, e)
 					return
 				}
@@ -1873,6 +2021,7 @@
 			case 'highlighter': {
 				const pressure = pressureOf(e)
 				livePressure = pressure !== null
+				livePixel = 1 / camera.zoom
 				liveStroke = [[world.x, world.y, pressure ?? 0.5]]
 				liveTimes = [e.timeStamp]
 				liveId = newId()
@@ -1904,12 +2053,8 @@
 			return
 		}
 		const group = selectionFor(elements, hit)
-		if (e.shiftKey) {
-			const next = new Set(selected)
-			const has = [...group].every((id) => next.has(id))
-			for (const id of group) has ? next.delete(id) : next.add(id)
-			selected = next
-		} else if (!selected.has(hit.id)) selected = group
+		if (e.shiftKey) selected = shiftClicked(selected, group)
+		else if (!selected.has(hit.id)) selected = group
 	}
 
 	function onPointerMove(e: PointerEvent) {
@@ -1932,6 +2077,7 @@
 			return
 		}
 		if (!gesture) return
+		lastMove = e
 		const world = toWorld(e.clientX, e.clientY)
 
 		switch (gesture.kind) {
@@ -1955,30 +2101,20 @@
 				camera = { ...camera, x: gesture.camera.x + e.clientX - gesture.start.x, y: gesture.camera.y + e.clientY - gesture.start.y }
 				return
 			case 'move': {
-				let dx = world.x - gesture.start.x
-				let dy = world.y - gesture.start.y
-				// (A finger wobbles more than a mouse: a tap on a link, say, shouldn't become a tiny move.)
-				if (!gesture.moved && Math.hypot(dx, dy) * camera.zoom < (coarse ? 8 : 3)) return
+				const start = gesture.start
+				if (!gesture.moved && Math.hypot(world.x - start.x, world.y - start.y) * camera.zoom < dragReach()) return
+				if (!gesture.moved && gesture.shift) selected = gesture.shift.dragged
 				gesture.moved = true
 				// (Shapes only, both moving and lined up with: `moveSnapping`.)
-				const snapping = moveSnapping(gesture.before, gesture.ids)
-				const box = boundsOfAll(snapping.moving)
-				if (box && !e.altKey && gesture.snaps) {
-					const target = { ...box, x: box.x + dx, y: box.y + dy }
-					const others = snapping.others
-					const s = snapToOthers(target, others, 6 / camera.zoom)
-					if (s.guides.length) {
-						dx += s.dx
-						dy += s.dy
-						guides = s.guides
-					} else {
-						guides = []
-						if (session.options.grid) {
-							dx = snap(box.x + dx, gridSize) - box.x
-							dy = snap(box.y + dy, gridSize) - box.y
-						}
-					}
-				}
+				const { moving, others } = moveSnapping(gesture.before, gesture.ids)
+				const box = boundsOfAll(moving)
+				const { at, ray } = keepToRay(start, world, e.shiftKey, axis?.ray ?? null, camera.zoom)
+				// (The guide runs through the middle of what moves, which stays on it.)
+				axis = ray && { ray, through: box ? center(box) : start }
+				const snaps = !e.altKey && gesture.snaps ? { others, reach: 6 / camera.zoom, grid: session.options.grid ? gridSize : 0 } : null
+				const placed = placeMove({ dx: at.x - start.x, dy: at.y - start.y }, ray, box, snaps)
+				const { dx, dy } = placed
+				guides = placed.guides
 				moveShift = { dx, dy }
 				const before = gesture.before
 				const moved = moveBy(before, gesture.ids, dx, dy)
@@ -2014,8 +2150,10 @@
 				const id = gesture.id
 				const el = elements.find((x) => x.id === id) as PathElement
 				const target = attachableAt(withTargets(shown), world, id, 8 / camera.zoom)
-				let end = target ? world : snapPoint(world, e)
-				if (e.shiftKey && !target) end = snapAngle(gesture.start, end)
+				// (Held at a place on a shape or line, the line starts there rather than where it was pressed.)
+				const from = el.start?.at || el.start?.along !== undefined ? absolutePoints(el)[0] : gesture.start
+				if (target) axis = null
+				const end = target ? world : (pointOnAxis(from, world, e) ?? snapPoint(world, e))
 				let next: PathElement = withPoints(el, [gesture.start, end])
 				next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
 				elements = reroute(elements.map((x) => (x.id === id ? clean(next) : x)))
@@ -2038,9 +2176,14 @@
 				// (A closed line's first and last points are corners like any other: they never attach.)
 				const isEnd = !el.closed && (index === 0 || index === points.length - 1)
 				const target = isEnd ? attachableAt(withTargets(shown), world, id, 8 / camera.zoom) : null
+				// With Shift, an end keeps to the lines out of the point before it, a bend to those out of where it was.
+				const neighbour = isEnd ? points[index === 0 ? 1 : index - 1] : null
+				const was = index === -1 ? { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 } : points[index]
+				if (target) axis = null
+				const place = target ? world : (pointOnAxis(neighbour ?? was, world, e, neighbour ? undefined : gesture.start) ?? snapPoint(world, e))
 				// The middle handle of a straight line adds a bend there.
-				if (index === -1) points.splice(1, 0, snapPoint(world, e))
-				else points[index] = target ? world : snapPoint(world, e)
+				if (index === -1) points.splice(1, 0, place)
+				else points[index] = place
 				let next: PathElement = withPoints(el, points)
 				if (index === 0 && !el.closed) next = target ? { ...next, start: attachmentAt(target, world, attachSnap()) } : { ...next, start: undefined }
 				if (index > 0 && index === points.length - 1 && !el.closed) next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
@@ -2068,10 +2211,10 @@
 				const c = center(g.box)
 				const q = rotate(world, c, -(g.box.angle ?? 0))
 				const at = rotate({ x: q.x - g.grab.x, y: q.y - g.grab.y }, c, g.box.angle ?? 0)
-				// (Pictures and icons keep their shape; Shift lets them stretch.)
+				// (Pictures, icons and moved parts of a page keep their shape; Shift lets them stretch.)
 				const pictures = g.ids.every((id) => {
 					const type = shownById.get(id)?.type
-					return type === 'image' || type === 'icon'
+					return type === 'image' || type === 'icon' || type === 'piece'
 				})
 				const box = resizeBox(g.box, g.handle, at, pictures ? !e.shiftKey : e.shiftKey)
 				const target = snapping(e) && !g.box.angle ? snapRect(box, g.handle) : box
@@ -2122,9 +2265,11 @@
 				}
 				const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
 				const fresh = events.length ? events : [e]
+				let width = liveStroke[liveStroke.length - 1]?.[2] ?? 0.5
 				const added = fresh.map((ev) => {
 					const p = toWorld(ev.clientX, ev.clientY)
-					return [p.x, p.y, pressureOf(ev) ?? 0.5] as [number, number, number]
+					width = widthFrom(pressureOf(ev), livePressure ? width : null)
+					return [p.x, p.y, width] as [number, number, number]
 				})
 				liveTimes.push(...fresh.map((ev) => ev.timeStamp))
 				liveStroke = [...liveStroke, ...added]
@@ -2168,6 +2313,7 @@
 		const g = gesture
 		gesture = null
 		guides = []
+		axis = null
 		attachMark = null
 
 		switch (g.kind) {
@@ -2183,6 +2329,7 @@
 				mindDrop = null
 				mindHeld = new Set()
 				if (g.moved) commit(dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
+				else if (g.shift) selected = g.shift.clicked
 				// Alt-click: the next of what's stacked under the pointer, below what's selected there (`stackAt`).
 				else if (g.cycle) {
 					const stacked = nextInStack(stackAt(pickable, g.cycle.at, 6 / camera.zoom), g.cycle.before)
@@ -2262,7 +2409,7 @@
 				// A dot: two points, so it has an outline.
 				if (liveStroke.length === 1) {
 					const [x, y, p] = liveStroke[0]
-					liveStroke = [liveStroke[0], [x + 0.1, y + 0.1, p]]
+					liveStroke = [liveStroke[0], [x + 0.1 * livePixel, y + 0.1 * livePixel, p]]
 					liveTimes = [liveTimes[0], liveTimes[0]]
 				}
 				const stroke = liveStrokeElement()
@@ -2321,7 +2468,12 @@
 	const shapeWidthBy = (): WidthSource[] => (style.widthBy.includes('varied') ? ['varied'] : [])
 	/** Highlighters stay clean, flat ink. */
 	const liveBrush = (): Brush => (tool === 'highlighter' ? 'clean' : style.brush)
-	const livePenSize = () => (tool === 'highlighter' ? style.penSize * 4 : style.penSize)
+	/**
+	 * How wide the stroke being drawn is, in drawing units. The pen's size is what it is on SCREEN, at any zoom:
+	 * zoomed in, it writes finer, as a pen held closer to the paper. (In drawing units it grew with the zoom, so
+	 * small writing, which is what one zooms in for, came out as blots.) Once drawn, a stroke scales with the drawing.
+	 */
+	const livePenSize = () => penUnits(tool === 'highlighter' ? style.penSize * highlighterWidth : style.penSize, 1 / livePixel)
 
 	/**
 	 * The stroke being drawn as the element it's saved as (before the host's `drawn` and `created`): what the pen's
@@ -2329,34 +2481,28 @@
 	 */
 	function liveStrokeElement(): StrokeElement {
 		const highlighter = tool === 'highlighter'
-		return strokeFrom(inkedLive(), {
+		return strokeDrawn(inkedLive(), livePixel, {
 			size: livePenSize(),
 			stroke: highlighter ? highlighterInk(style.stroke) : style.stroke,
 			pressure: livePressure,
 			highlighter,
 			id: liveId,
 			widthBy: liveShape ? shapeWidthBy() : style.widthBy,
-			brush: liveBrush(),
-			// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
-			tolerance: 0.05 / camera.zoom
+			brush: liveBrush()
 		})
 	}
 
-	/** The stroke being drawn, as it will be saved: its shape, or its points with widths and corners. */
+	/** The stroke being drawn, as it will be saved: its shape, or its points steadied (`steadyLine`), with widths and corners. */
 	function inkedLive(): InkPoint[] {
 		if (liveShape) return liveShape
 		const byPressure = style.widthBy.includes('pressure') && livePressure
-		const speeds = style.widthBy.includes('speed') ? speedWidths(liveStroke, liveTimes, camera.zoom) : null
-		// Corners as seen on screen: a few pixels either way.
-		const corners = cornersOf(liveStroke, 6 / camera.zoom)
-		const marked = liveStroke.map((p, i) => {
+		const speeds = style.widthBy.includes('speed') ? speedWidths(liveStroke, liveTimes, 1 / livePixel) : null
+		const widened = liveStroke.map((p, i) => {
 			// Pressure and speed together: each scales the other (a speed width of 0.55 is a steady pace).
 			const width = (byPressure ? p[2] : 0.5) * (speeds ? speeds[i] / 0.55 : 1)
-			return inkPoint(p[0], p[1], Math.min(1, Math.max(0.05, width)), corners[i] ? 1 : 0)
+			return [p[0], p[1], Math.min(1, Math.max(0.05, width))]
 		})
-		// Smooth: hand wobble within a couple of screen pixels (more for a thick pen, which hides it) goes.
-		const error = Math.max(2.5 / camera.zoom, livePenSize() * 0.25)
-		return fairLine(marked, error, 6 / camera.zoom)
+		return steadyLine(widened, livePixel)
 	}
 
 	/** The box of the stroke being drawn, in the drawing. */
@@ -2445,7 +2591,7 @@
 				startCrop(hit.id)
 				return
 			}
-			if (isIcon(hit)) return
+			if (isIcon(hit) || isPiece(hit)) return
 			if (hit.type === 'frame') {
 				renameFrame(hit.id)
 				return
@@ -2592,7 +2738,7 @@
 	 */
 	function placeText(at: Point) {
 		// (Sized to its text as it's typed: `text-size.ts`.)
-		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: style.fontSize, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke, autoSize: true })
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: style.fontSize, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.textColor, autoSize: true })
 		const before = elements
 		elements = [...elements, el]
 		startEditing(el.id, true)
@@ -3066,6 +3212,8 @@
 			})
 			return
 		}
+		// (A size typed in a menu for the text: the menu gives the focus back as it closes.)
+		if ((to as Element | null)?.closest?.('.menu')) return
 		finishEditing()
 	}
 
@@ -3201,8 +3349,10 @@
 	const textColorSource = $derived(formatTarget ?? selectedElements.find(holdsText))
 	/** The line whose label the style bar's label background acts on. */
 	const labelTarget = $derived(formatTarget && isPath(formatTarget) ? formatTarget : null)
+	/** A tool that makes a text box (a table is one). */
+	const textTool = $derived(tool === 'text' || tool === 'table')
 	const textColorValue = $derived(
-		textColorSource ? (textColorOf(textColorSource) ?? '') : tool === 'text' && style.stroke !== 'default' ? style.stroke : ''
+		textColorSource ? (textColorOf(textColorSource) ?? '') : textTool && style.textColor !== 'default' ? style.textColor : ''
 	)
 
 	// ── Formatting without editing ─────────────────────────────────────────────
@@ -3443,6 +3593,9 @@
 		return copiedElements(elements, withIdeas(elements, selected))
 	}
 
+	/** What a copy or a cut puts on the clipboard: `selectionWithIdeas`, moved parts of a page with a link to their source. */
+	const copiedSelection = () => copiedPieces(selectionWithIdeas(), host.pieces)
+
 	function duplicateSelected() {
 		if (!selected.size) return
 		const source = selectionWithIdeas()
@@ -3630,7 +3783,11 @@
 		return false
 	}
 
-	function setStyle(change: Partial<DrawingElement>) {
+	/**
+	 * Gives the selected elements a style, and the next ones made.
+	 * @param own - what an element takes of its own instead, where one value isn't right for all (its colour, faded)
+	 */
+	function setStyle(change: Partial<DrawingElement>, own?: (el: DrawingElement) => Partial<DrawingElement>) {
 		for (const [key, value] of Object.entries(change)) if (key in style) (style as Record<string, unknown>)[key] = value
 		if (!selected.size) {
 			rememberToolStyle(change)
@@ -3641,10 +3798,13 @@
 		commit(
 			recolour(update(elements, selected, (el) => {
 				// (Images, charts and plots have no line, fill or text to style; icons only a line colour and width.)
-				if (isImage(el) || isGraph(el) || isEmbed(el)) return el
-				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', change) }
-				const next: Record<string, unknown> = { ...el, ...change }
+				if (isImage(el) || isGraph(el) || isEmbed(el) || isPiece(el)) return el
+				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', { ...change, ...own?.(el) }) }
+				const next: Record<string, unknown> = { ...el, ...change, ...own?.(el) }
+				// (A line's colour is the shapes' selected: a text box's `stroke` is its text's, which has a menu of its own.)
+				if (el.type === 'text' && 'stroke' in change) next.stroke = el.stroke
 				if (isStroke(el) && 'strokeWidth' in change) {
+					// (Selected with lines and shapes, in the drawing's units as theirs; strokes alone get a pen size, `setWidth`.)
 					next.size = change.strokeWidth! * 2
 					delete next.strokeWidth
 				}
@@ -3654,6 +3814,8 @@
 				if (!isStroke(el)) for (const key of ['widthBy', 'brush']) if (key in change) delete next[key]
 				if (next.brush === 'clean') delete next.brush
 				if (next.strokeStyle === 'solid') delete next.strokeStyle
+				// (Pen strokes end as their ink does; text has no line.)
+				if (next.strokeEdges === 'round' || isStroke(el) || el.type === 'text') delete next.strokeEdges
 				// Dashes only move on dashed lines; heads, routes, avoiding and jumps are for lines.
 				if (next.flow === 0 || !next.strokeStyle || isStroke(el)) delete next.flow
 				if (!isPath(el)) for (const key of ['startHead', 'endHead', 'route', 'avoid', 'jump', 'labelStyle', 'labelFill']) if (key in change) delete next[key]
@@ -3705,6 +3867,15 @@
 		renaming = id
 		renameText = typeof el.name === 'string' ? el.name : ''
 	}
+	/**
+	 * The name's field takes the focus as it opens, its text selected.
+	 * → GOTCHA: `autofocus` does nothing for a field added after the page loaded (as for `focusField`): the name
+	 *   couldn't be typed, and every key was dead, as the editor leaves its keys to the field while it's open.
+	 */
+	const takeFocus = (field: HTMLInputElement) => {
+		field.focus({ preventScroll: true })
+		field.select()
+	}
 	function finishRename() {
 		const id = renaming
 		renaming = null
@@ -3723,12 +3894,6 @@
 		const before = typeof el.name === 'string' ? el.name.trim() : ''
 		commit(update(elements, new Set([id]), (x) => ({ ...x, name })))
 		if (before && before.toLowerCase() !== name.toLowerCase()) session.host.frameRenamed?.(before, name)
-	}
-
-	function snapAngle(from: Point, to: Point): Point {
-		const angle = Math.round(Math.atan2(to.y - from.y, to.x - from.x) / (Math.PI / 4)) * (Math.PI / 4)
-		const length = Math.hypot(to.x - from.x, to.y - from.y)
-		return { x: from.x + Math.cos(angle) * length, y: from.y + Math.sin(angle) * length }
 	}
 
 	function snapRect(box: Rect, handle: Handle): Rect {
@@ -3914,6 +4079,11 @@
 	/** Zen: the corners, tools and style bar hidden, the drawing alone (Alt+Z; the button left in their place, or Escape, ends it). */
 	let zen = $state(false)
 
+	// The keys stay the editor's when the focus was dropped from it (`keep-keys.ts`).
+	$effect(() => {
+		if (mode === 'edit' && root) return keepKeys(root, { activeView: () => host.activeView?.() ?? null })
+	})
+
 	$effect(() => {
 		if (mode !== 'edit') return
 		session.handleShortcut = shortcut
@@ -4016,7 +4186,7 @@
 			e.preventDefault()
 			if (cropping) endCrop()
 			else startCrop(single.id)
-		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single) && !isPdfPart(single)) {
+		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single) && !isPdfPart(single) && !isPiece(single)) {
 			e.preventDefault()
 			if (single.type === 'frame') renameFrame(single.id)
 			else startEditing(single.id)
@@ -4153,6 +4323,10 @@
 			const smaller = embedZooms[step - 1]
 			if (larger) menu.addItem((i) => i.setTitle(`Larger content (${Math.round(larger * 100)}%)`).setIcon('lucide-zoom-in').onClick(() => setEmbedZoom(larger)))
 			if (smaller) menu.addItem((i) => i.setTitle(`Smaller content (${Math.round(smaller * 100)}%)`).setIcon('lucide-zoom-out').onClick(() => setEmbedZoom(smaller)))
+		}
+		if (host.pieces && selectedElements.some(isPiece)) {
+			menu.addSeparator()
+			host.pieces.menu(menu, selectedElements)
 		}
 		if (singleIdea) {
 			const idea = singleIdea
@@ -4613,7 +4787,7 @@
 			root?.ownerDocument.execCommand('copy')
 		} finally {
 			if (!copiedByEvent) {
-				const copied = selectionWithIdeas()
+				const copied = copiedSelection()
 				void navigator.clipboard.writeText(copyText(copied, markdownLinks, commentsOf(copied, cutting)))
 			}
 		}
@@ -4646,7 +4820,7 @@
 	function onCopy(e: ClipboardEvent, cut = false) {
 		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target) || copiesBackgroundText()) return
 		e.preventDefault()
-		const copied = selectionWithIdeas()
+		const copied = copiedSelection()
 		const comments = commentsOf(copied, cut || cutting)
 		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks, comments))
 		e.clipboardData?.setData(drawingClipboardType, toClipboard(copied, comments))
@@ -5245,7 +5419,7 @@
 
 	/** Shapes copied from a drawing, a spreadsheet's chart, or plain text as a text box; `point` (world) is where they go. */
 	function pasteText(text: string, point?: Point, own?: string) {
-		const pasted = pastedFrom(text, own)
+		const pasted = pastedPieces(pastedFrom(text, own), host.pieces)
 		// With one idea selected, pasted ideas branch from it (as in other mind map apps).
 		const into = singleIdea?.id ?? null
 		if (pasted) {
@@ -5332,7 +5506,7 @@
 		const at = point ?? viewCentre()
 		const gap = style.fontSize * 2
 		const made = perLineLayout(lines, { x: at.x - 120, y: at.y }, gap).map((place, i) =>
-			hostCreated<BoxElement>({ id: newId(), type: 'text', x: place.x, y: place.y, w: 240, h: style.fontSize * 1.5, text: lines[i], fontSize: style.fontSize, stroke: style.stroke })
+			hostCreated<BoxElement>({ id: newId(), type: 'text', x: place.x, y: place.y, w: 240, h: style.fontSize * 1.5, text: lines[i], fontSize: style.fontSize, stroke: style.textColor })
 		)
 		commit([...elements, ...made])
 		selected = new Set(made.map((el) => el.id))
@@ -5362,7 +5536,7 @@
 		if (!text.trim() || !svg) return
 		const at = point ?? viewCentre()
 		const size = pastedTextSize(text.trim(), style.fontSize, measureIdea)
-		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - size.w / 2, y: at.y, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke, ...size })
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - size.w / 2, y: at.y, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.textColor, ...size })
 		commit([...elements, el])
 		selected = new Set([el.id])
 	}
@@ -5407,7 +5581,7 @@
 	const icon = (name: string) => (el: HTMLElement) => setIcon(el, name)
 
 	function dash(el: DrawingElement): string | undefined {
-		return dashArray(el.strokeStyle, el.strokeWidth ?? 2)?.join(' ')
+		return dashArray(el.strokeStyle, el.strokeWidth ?? 2, el.strokeEdges)?.join(' ')
 	}
 
 	/** Dashes moving along the line (`flow`): CSS for the line, or undefined. */
@@ -5459,7 +5633,7 @@
 
 	/** A stroke's middle line, open (for dashes) and closed (for a fill). */
 	function strokeCentre(el: StrokeElement, original: DrawingElement | undefined): { open: string; closed: string } {
-		if (el.highlighter || (fillCss(el.fill) === 'none' && !dashArray(el.strokeStyle, el.size))) return { open: '', closed: '' }
+		if (el.highlighter || (fillCss(el.fill) === 'none' && !strokeDashes(el.strokeStyle, el.size))) return { open: '', closed: '' }
 		const points = shownStrokePoints(el, original)
 		return { open: centerPath(points, el.size), closed: centerPath(points, el.size, true) }
 	}
@@ -5601,6 +5775,12 @@
 			: ''
 	)
 
+	/** How coarse a pencil's grain is for a pen this wide: `penScale` to the nearest power of two, so few filters are needed. */
+	const grainOf = (size: number) => 2 ** Math.max(-8, Math.round(Math.log2(penScale(size))))
+	const pencilId = (grain: number) => `${uid}-pencil-${String(grain).replace('.', '_')}`
+	/** The grains the drawing's pencil strokes need (others' being drawn, too), and the pen in hand's. */
+	const pencilGrains = $derived([...new Set([...drawn.flatMap((el) => (isStroke(el) && el.brush === 'pencil' ? [grainOf(el.size)] : [])), ...(style.brush === 'pencil' ? [grainOf(livePenSize())] : [])])])
+
 	// Selection outline and handles, in screen units so they stay the same size when zoomed.
 	const selectionBox = $derived.by(() => {
 		if (mode !== 'edit' || !selected.size || editing || cropping) return null
@@ -5728,17 +5908,6 @@
 	// ── The style bar (bottom right; works like the formatting bar in notes) ────────────
 
 	const colorTitle = (c: string) => c[0].toUpperCase() + c.slice(1)
-	const widthChoices = [
-		{ value: 1, label: 'Thin' },
-		{ value: 2, label: 'Medium' },
-		{ value: 4, label: 'Thick' }
-	]
-	const penSizes = [
-		{ value: 2, label: 'Fine' },
-		{ value: 4, label: 'Medium' },
-		{ value: 8, label: 'Thick' },
-		{ value: 14, label: 'Extra thick' }
-	]
 	/** What a pen stroke's width can follow; each switches on and off, and with none it's even. */
 	const penWidthSources: { value: WidthSource; label: string; hint: string }[] = [
 		{ value: 'pressure', label: 'Pressure', hint: 'Pressure: wider where the pen presses harder (pens only)' },
@@ -5756,14 +5925,6 @@
 		{ value: 'dashed', label: 'Dashed' },
 		{ value: 'dotted', label: 'Dotted' }
 	] as const
-	const fontChoices = [
-		{ value: 14, label: 'Small' },
-		// (Labels in shapes start at 16.)
-		{ value: 16, label: 'Normal' },
-		{ value: 20, label: 'Medium' },
-		{ value: 28, label: 'Large' },
-		{ value: 40, label: 'Extra large' }
-	]
 	const alignColumns = [
 		{ value: 'left', label: 'left' },
 		{ value: 'center', label: 'centre' },
@@ -5823,27 +5984,13 @@
 		})
 	}
 
-	/** Letters of each size on one baseline. */
-	function fontMenu(): Menu {
-		const shown: Record<number, number> = { 14: 12, 16: 15, 20: 18, 28: 24, 40: 31 }
-		return pickerMenu('Text size', () => [
-			section({
-				columns: fontChoices.length,
-				cell: { w: 34, h: 46 },
-				backdrop: (g, w, h) => void svgEl('line', { class: 'oxidian-picker-frame', x1: 6, x2: w - 6, y1: h - 13, y2: h - 13 }, g),
-				options: fontChoices.map((c) => ({
-					value: c.value,
-					label: c.label,
-					draw: (g: SVGGElement, w: number, h: number) => {
-						const letter = svgEl('text', { x: w / 2, y: h - 13, 'text-anchor': 'middle', 'font-size': shown[c.value] ?? c.value, class: 'oxidian-picker-letter' }, g)
-						letter.textContent = 'A'
-					}
-				})),
-				isOn: (v) => fontValue === v,
-				pick: (v) => setStyle({ fontSize: v })
-			})
-		])
-	}
+	/** The text sizes, and a field for any other (`size-menus.ts`). */
+	const fontMenu = () => textSizesMenu(() => ({ value: fontValue, pick: (v, again) => asOneStep(!!again, () => setStyle({ fontSize: v })) }))
+
+	/** The size an element's text starts at: a new text box's, or a label's. */
+	const startingTextSize = (el: DrawingElement) => (el.type === 'text' ? newTextSize : defaultTextSize(el))
+	/** Each selected text back to the size its kind starts at, and the next text box with them. */
+	const clearTextSize = () => setStyle({ fontSize: newTextSize }, (el) => ({ fontSize: startingTextSize(el) }))
 
 	/** The content sizes an embed offers (`embedZooms`), the selected one's ticked. */
 	function embedZoomMenu(): Menu {
@@ -5853,24 +6000,17 @@
 		return menu
 	}
 
-	/** Lines of each thickness, one above the other. */
-	function widthMenu(): Menu {
-		return pickerMenu(penMode ? 'Pen size' : 'Line width', () => {
-			const choices = penMode ? penSizes : widthChoices
-			return [
-				section({
-					columns: 1,
-					cell: { w: 128, h: penMode ? 26 : 24 },
-					options: choices.map((c) => ({
-						value: c.value,
-						label: c.label,
-						draw: (g: SVGGElement, w: number, h: number) => void svgEl('line', { x1: 14, x2: w - 14, y1: h / 2, y2: h / 2, 'stroke-width': penMode ? Math.min(12, c.value) : c.value * 1.5 }, g)
-					})),
-					isOn: (v) => widthValue === v,
-					pick: (v) => (penMode ? (style.penSize = v) : setStyle({ strokeWidth: v }))
-				})
-			]
-		})
+	/** The line widths, or the pen's sizes, and a field for any other. */
+	const widthMenu = () => lineSizeMenu(sizesPen ? 'pen' : 'line', () => ({ value: widthValue, pick: (v, again) => asOneStep(!!again, () => setWidth(v)) }))
+
+	/** Sets the width shown: the pen's, the selected pen strokes', or the selected shapes' and lines'. */
+	function setWidth(value: number) {
+		if (!sizesPen) {
+			setStyle({ strokeWidth: value })
+			return
+		}
+		style.penSize = value
+		if (!penMode) commit(update(elements, selected, (el) => (isStroke(el) ? withPenSize(el, value, camera.zoom) : el)))
 	}
 
 	/**
@@ -5957,9 +6097,9 @@
 
 	/** The pen (or the selected strokes) as a saved brush would set it up. */
 	function penSetup(): PenSetup {
-		// (As the menu's other parts: the pen while it's the tool, else the first selected stroke.)
+		// (As the menu's other parts: the pen while it's the tool, else the first selected stroke, its size as seen now.)
 		const stroke = tool === 'pen' || !strokesSelected.length ? null : strokesSelected[0]
-		return { brush: brushValue, widthBy: [...widthByValue], size: stroke ? stroke.size : style.penSize, stroke: stroke ? (stroke.stroke ?? 'default') : style.stroke }
+		return { brush: brushValue, widthBy: [...widthByValue], size: stroke ? Math.min(100, penPixels(stroke.size, camera.zoom)) : style.penSize, stroke: stroke ? (stroke.stroke ?? 'default') : style.stroke }
 	}
 
 	/** Whether the pen is set up exactly as the saved brush with this id. */
@@ -5977,7 +6117,7 @@
 		// (Strokes keep their size in `size`, which `setStyle` doesn't take from the pen. Saved without
 		// remembering again: `setStyle` already recorded the state before, so one undo takes back both.)
 		if (strokesSelected.length) {
-			elements = update(elements, selected, (el) => (isStroke(el) ? { ...el, size: brush.size } : el))
+			elements = update(elements, selected, (el) => (isStroke(el) ? { ...el, size: penUnits(brush.size, camera.zoom) } : el))
 			save()
 		}
 	}
@@ -5999,7 +6139,7 @@
 	/** The line patterns; for dashed ones, how fast the dashes move and which way. */
 	function lineStyleMenu(): Menu {
 		return pickerMenu('Line style', () => {
-			// Motion and Direction go on top: the menu grows upwards from its button, so the patterns stay put.
+			// Motion, Direction and the edges go on top: the menu grows upwards from its button, so the patterns stay put.
 			const parts = [
 				section({
 					columns: 2,
@@ -6008,8 +6148,8 @@
 						value: c.value,
 						label: c.label,
 						draw: (g: SVGGElement, w: number, h: number) => {
-							const dashes = dashArray(c.value, 2)
-							svgEl('line', { x1: 10, x2: w - 10, y1: h / 2, y2: h / 2, 'stroke-width': 2.5, ...(dashes ? { 'stroke-dasharray': dashes.join(' ') } : {}) }, g)
+							const dashes = dashArray(c.value, 2, edgesValue)
+							svgEl('line', { x1: 10, x2: w - 10, y1: h / 2, y2: h / 2, 'stroke-width': 2.5, style: `stroke-linecap: ${edgeLook({ strokeEdges: edgesValue }).cap}`, ...(dashes ? { 'stroke-dasharray': dashes.join(' ') } : {}) }, g)
 						}
 					})),
 					isOn: (v) => lineStyle === v,
@@ -6069,6 +6209,7 @@
 					})
 				)
 			}
+			if (showEdges) parts.unshift(edgesSection(() => edgesValue, (v) => setStyle({ strokeEdges: v })))
 			return parts
 		})
 	}
@@ -6450,12 +6591,14 @@
 		})
 	}
 
-	const current: Partial<DrawingElement> = $derived(single ?? { stroke: style.stroke, fill: style.fill, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, flow: style.flow, fontSize: style.fontSize })
+	const current: Partial<DrawingElement> = $derived(
+		single ?? (selected.size ? sharedLook(selectedElements) : { stroke: style.stroke, fill: style.fill, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, strokeEdges: style.strokeEdges, flow: style.flow })
+	)
 	const currentStroke = $derived((current.stroke as string | undefined) ?? 'default')
 	const currentFill = $derived((current.fill as string | undefined) ?? 'none')
 
-	/** Only images (or emojis) selected: nothing to style (they have no line, fill or text of their own). */
-	const imagesOnly = $derived(selected.size > 0 && selectedElements.every((el) => isImage(el) || (isIcon(el) && isEmoji(el.icon ?? ''))))
+	/** Only images (or emojis, or moved parts of a page) selected: nothing to style (they have no line, fill or text of their own). */
+	const imagesOnly = $derived(selected.size > 0 && selectedElements.every((el) => isImage(el) || isPiece(el) || (isIcon(el) && isEmoji(el.icon ?? ''))))
 	/** Only embeds selected: the style bar holds their own look (title bar, border, caption, content size). */
 	const embedsOnly = $derived(selected.size > 0 && selectedElements.every(isEmbed))
 	/** The first selected embed, whose look the embed buttons show. */
@@ -6468,12 +6611,12 @@
 	const penMode = $derived(tool === 'pen' || tool === 'highlighter')
 	// (Pen strokes can be filled once drawn; new ones aren't, so the pen tool has no fill.)
 	// (A closed line is a polygon, filled as a shape is.)
-	const showFill = $derived(styleContext && !selectedElements.some((el) => (isStroke(el) && el.highlighter) || (isPath(el) && !el.closed) || el.type === 'text' || isImage(el) || isIcon(el)) && !['pen', 'highlighter', 'line', 'arrow', 'text', 'table'].includes(tool))
+	const showFill = $derived(styleContext && !selectedElements.some((el) => (isStroke(el) && el.highlighter) || (isPath(el) && !el.closed) || el.type === 'text' || isImage(el) || isIcon(el) || isPiece(el)) && !['pen', 'highlighter', 'line', 'arrow', 'text', 'table'].includes(tool))
 	const showText = $derived(styleContext && (tool === 'text' || tool === 'table' || selectedElements.some((el) => el.text !== undefined || holdsText(el))))
 	/** Only text boxes (or the text tool): no line width, line style or line colour, but a text colour. */
 	const textOnly = $derived(selected.size ? selectedElements.every((el) => el.type === 'text' || isImage(el)) : tool === 'text' || tool === 'table')
-	const fontDefault = $derived(single?.type === 'text' || !single ? 20 : 16)
-	const fontValue = $derived(current.fontSize ?? fontDefault)
+	/** The text size: the selected texts' when they agree on one (else undefined), or the next text's. */
+	const fontValue = $derived(selected.size ? agreedTextSize(selectedElements) : style.fontSize)
 	const alignDefault = $derived(single?.type === 'text' ? 'left' : 'center')
 	const alignValue = $derived(current.align ?? alignDefault)
 	/** Shapes' labels can sit anywhere in them; text boxes only left, centre or right. */
@@ -6482,14 +6625,22 @@
 	const valignValue = $derived(((current.valign as VerticalAlign | undefined) ?? valignDefault) as VerticalAlign)
 	/** A borderless mind map idea's line width as drawn (its branch's unless set); null for anything else. */
 	const ideaLineWidth = $derived(single && borderless.has(single.id) ? drawnLineWidth(elements, single.id) : null)
-	const widthValue = $derived(penMode ? style.penSize : (ideaLineWidth ?? current.strokeWidth ?? 2))
 	/** The pen strokes selected: they have width sources and a look. */
 	const strokesSelected = $derived(selectedElements.filter(isStroke))
+	/** The width menu is the pen's sizes: a pen in hand, or only its strokes selected. */
+	const sizesPen = $derived(penMode || (strokesSelected.length > 0 && strokesSelected.length === selectedElements.length))
+	/** The width shown; undefined while the things selected have different ones. */
+	const widthValue = $derived(
+		penMode ? style.penSize : sizesPen ? agreed(strokesSelected, (el) => penSizeOf(el, camera.zoom)) : (ideaLineWidth ?? (selected.size > 1 ? agreedLineWidth(selectedElements) : (current.strokeWidth ?? 2)))
+	)
 	const showPenStyle = $derived(tool === 'pen' || (!penMode && strokesSelected.length > 0))
 	const widthByValue = $derived<WidthSource[]>(tool === 'pen' || !strokesSelected.length ? style.widthBy : widthSourcesOf(strokesSelected[0]))
 	const brushValue = $derived<Brush>(tool === 'pen' || !strokesSelected.length ? style.brush : (strokesSelected[0].brush ?? 'clean'))
 	const lineStyle = $derived(current.strokeStyle ?? 'solid')
 	const flowValue = $derived((current.flow as number | undefined) ?? 0)
+	const edgesValue = $derived<StrokeEdges>(current.strokeEdges ?? 'round')
+	/** Whether the line's ends and corners show: what's selected has some, or the tool in hand makes them. */
+	const showEdges = $derived(selected.size ? selectedElements.some(hasEdges) : ['line', 'arrow', 'diamond'].includes(tool) || lineStyle !== 'solid')
 	const pathSelected = $derived(single && isPath(single) ? single : null)
 	const startHeadValue = $derived<HeadType>(pathSelected?.startHead ?? 'none')
 	const endHeadValue = $derived<HeadType>(pathSelected?.endHead ?? 'none')
@@ -6509,13 +6660,13 @@
 	const changed = $derived({
 		stroke: styleContext && !textOnly && currentStroke !== 'default',
 		fill: showFill && currentFill !== 'none',
-		width: styleContext && !textOnly && (penMode ? style.penSize !== 4 : ideaLineWidth !== null ? !!single?.strokeWidth : widthValue !== 2),
-		lineStyle: styleContext && !textOnly && !penMode && (lineStyle !== 'solid' || !!flowValue),
+		width: styleContext && !textOnly && (sizesPen ? widthValue !== 4 : ideaLineWidth !== null ? !!single?.strokeWidth : widthValue !== 2),
+		lineStyle: styleContext && !textOnly && !penMode && (lineStyle !== 'solid' || !!flowValue || (showEdges && edgesValue !== 'round')),
 		penStyle: showPenStyle && (widthByValue.join() !== 'pressure' || brushValue !== 'clean'),
 		textColor: showText && !!textColorValue,
 		textFill: textBoxes.length > 0 && textFillValue !== 'none',
 		textSize: sizableTexts.length > 0 && !autoSizeValue,
-		font: showText && fontValue !== fontDefault,
+		font: showText && (selected.size ? selectedElements.some((el) => holdsText(el) && (el.fontSize ?? defaultTextSize(el)) !== startingTextSize(el)) : fontValue !== newTextSize),
 		align: showText && selected.size > 0 && (alignValue !== alignDefault || (verticalAlign && valignValue !== valignDefault)),
 		label: !!labelTarget?.text && (labelStyleValue !== defaultLabelStyle || !!labelTarget.labelFill),
 		startHead: startHeadValue !== 'none',
@@ -6564,12 +6715,33 @@
 
 	/** Sets the text colour of the selected elements with text; undefined goes back to the line's colour. */
 	function setTextColor(color: string | undefined) {
-		// (The text tool with nothing selected: the colour of the next text box, which is its line colour.)
+		restyleText((el) => withTextColor(el, color), color ?? 'default')
+	}
+
+	/** Sets the opacity of the selected texts, each in its own colour (or the next text box's). */
+	function fadeText(alpha: number) {
+		restyleText((el) => withTextAlpha(el, alpha), withAlpha(style.textColor, alpha))
+	}
+
+	/**
+	 * Restyles the selected elements' text. The next text box takes a selected one's colour, as the next shape takes a
+	 * shape's; with none selected (a text tool in hand) it takes `next`. A label's colour stays its shape's.
+	 */
+	function restyleText(change: (el: DrawingElement) => DrawingElement, next: string) {
 		if (!selected.size) {
-			if (tool === 'text') style.stroke = color ?? 'default'
+			if (textTool) style.textColor = next
 			return
 		}
-		commit(update(elements, selected, (el) => withTextColor(el, color)))
+		commit(update(elements, selected, change))
+		const box = selectedElements.find((el) => el.type === 'text')
+		if (box) style.textColor = box.stroke ?? 'default'
+	}
+
+	/** The opacity row for the text shown, where its colours have none of their own (`text-color.ts`). */
+	function textOpacity(words: boolean) {
+		const target = textColorSource
+		const now = textColorValue || (target && target.type !== 'text' ? parseColor(target.stroke || 'default').base : 'default')
+		return textOpacitySection({ now, words, fade: target && !fadesText(target) ? undefined : fadeText })
 	}
 
 	/**
@@ -6589,7 +6761,9 @@
 							applyColor(view, v === 'default' ? null : v)
 							editorVersion++
 						}
-					)
+					),
+					// (A word's colour is a mark in the Markdown, a theme colour's name: only the text has an opacity.)
+					textOpacity(true)
 				]
 			})
 		}
@@ -6598,13 +6772,16 @@
 			// (A text box, or the text tool's next one: their text colour is their line colour.)
 			const ownColor = !target || target.type === 'text'
 			// (A text box's colour is a line colour: unset is 'default'.)
-			return drawingColorSections({
+			const colors = drawingColorSections({
 				host: session.host.colors,
-				unset: target && !ownColor ? sameAsLineSwatch(target.stroke) : defaultSwatch,
+				unset: target && !ownColor ? sameAsLineSwatch(target.stroke && parseColor(target.stroke).base) : defaultSwatch,
 				css: strokeCss,
 				now: textColorValue || (ownColor ? 'default' : ''),
-				pick: (v) => setTextColor(v || undefined)
+				pick: (v) => setTextColor(v || undefined),
+				fade: fadeText
 			})
+			// (Following its line, a text has no colour in the menu, but its opacity can be set all the same.)
+			return textColorValue || ownColor ? colors : [...colors, textOpacity(false)]
 		})
 	}
 
@@ -6673,8 +6850,11 @@
 	/** A line's colour, or a shape's fill: the colour tabs and the opacity (`color-menus.ts`). */
 	function colorMenu(kind: 'stroke' | 'fill'): Menu {
 		const pick = (v: string) => setStyle({ [kind]: v })
+		const none = kind === 'stroke' ? 'default' : 'none'
+		// (Several selected keep their own colours.)
+		const fade = (alpha: number) => setStyle({ [kind]: withAlpha((current[kind] as string | undefined) ?? none, alpha) }, (el) => ({ [kind]: withAlpha((el[kind] as string | undefined) ?? none, alpha) }))
 		if (kind === 'stroke') {
-			return pickerMenu('Line colour', () => drawingColorSections({ host: session.host.colors, unset: defaultSwatch, css: strokeCss, now: currentStroke, pick }))
+			return pickerMenu('Line colour', () => drawingColorSections({ host: session.host.colors, unset: defaultSwatch, css: strokeCss, now: currentStroke, pick, fade }))
 		}
 		return pickerMenu('Fill', () =>
 			drawingColorSections({
@@ -6684,13 +6864,14 @@
 				css: (v) => (v === 'default' ? fillCss(v) : strokeCss(v)),
 				opacityCss: fillCss,
 				now: currentFill,
-				pick
+				pick,
+				fade
 			})
 		)
 	}
 
 	// (A borderless idea's line goes back to its branch's width.)
-	const clearWidth = () => (penMode ? (style.penSize = 4) : ideaLineWidth !== null ? clearIdeaWidth() : setStyle({ strokeWidth: 2 }))
+	const clearWidth = () => (sizesPen ? setWidth(4) : ideaLineWidth !== null ? clearIdeaWidth() : setStyle({ strokeWidth: 2 }))
 
 	/** The selected idea's own line width removed (not through `setStyle`, which would also clear new shapes' width). */
 	function clearIdeaWidth() {
@@ -6755,11 +6936,13 @@
 
 {#snippet labelBox(el: DrawingElement)}
 	{#if el.text && el.id !== editing}
+		{@const look = textLook(el)}
 		<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
 			<div
 				class={['oxidian-drawing-label', `is-${el.align ?? 'center'}`, `is-v-${el.valign ?? 'middle'}`]}
 				style:font-size={`${el.fontSize ?? 16}px`}
-				style:color={textCss(el)}
+				style:color={look.css}
+				style:opacity={look.opacity}
 			>
 				<div class="oxidian-drawing-md" use:markdown={{ text: el.text, id: el.id, version: session.valuesVersion }}></div>
 			</div>
@@ -6777,8 +6960,8 @@
 	{@const clip = part && !part.whole ? `url(#${uid}-paper-${partId(el.id, part)})` : undefined}
 	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.)
 	     (A part's clip is on the group, but a highlighter's is on its own path: a clipped group would keep its
-	     blend from reaching the page.) -->
-	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1} clip-path={highlighter ? undefined : clip}>
+	     blend from reaching the page. So would an opacity: a moved part of a page has its own, `DrawingPiece`.) -->
+	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? (isPiece(el) ? 1 : (el.opacity ?? 1))} clip-path={highlighter ? undefined : clip}>
 		{#if clip && part}
 			<clipPath id={`${uid}-paper-${partId(el.id, part)}`} clipPathUnits="userSpaceOnUse">
 				<path d={part.clip} clip-rule="evenodd" transform={highlighter ? untransformOf(el) : undefined} />
@@ -6788,19 +6971,19 @@
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
 			{@const corner = Math.min(Number(el.radius ?? 0), Math.max(0, el.w) / 2, Math.max(0, el.h) / 2)}
-			<rect x={el.x} y={el.y} width={Math.max(0, el.w)} height={Math.max(0, el.h)} rx={corner} ry={corner} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={drawnBorderless.has(el.id) ? 0 : (el.strokeWidth ?? 2)} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" transform={transformOf(el)} />
+			<rect x={el.x} y={el.y} width={Math.max(0, el.w)} height={Math.max(0, el.h)} rx={corner} ry={corner} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={drawnBorderless.has(el.id) ? 0 : (el.strokeWidth ?? 2)} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} transform={transformOf(el)} />
 			{@render labelBox(el)}
 		{:else if el.type === 'ellipse' && isArc(el)}
 			<!-- A slice of the ellipse: a wedge through its centre, or (open) only its curve (`ellipse-arc.ts`). -->
 			<g transform={transformOf(el)}>
-				<path d={arcPathD(el.w, el.h, el.arcFrom ?? 0, el.arcSweep!, !!el.arcOpen)} transform={`translate(${el.x} ${el.y})`} fill={el.arcOpen ? 'none' : fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" stroke-linejoin="round" />
+				<path d={arcPathD(el.w, el.h, el.arcFrom ?? 0, el.arcSweep!, !!el.arcOpen)} transform={`translate(${el.x} ${el.y})`} fill={el.arcOpen ? 'none' : fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} stroke-linejoin={edgeLook(el).join} />
 			</g>
 			{@render labelBox(el)}
 		{:else if el.type === 'ellipse'}
-			<ellipse cx={el.x + el.w / 2} cy={el.y + el.h / 2} rx={Math.max(0, el.w / 2)} ry={Math.max(0, el.h / 2)} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" transform={transformOf(el)} />
+			<ellipse cx={el.x + el.w / 2} cy={el.y + el.h / 2} rx={Math.max(0, el.w / 2)} ry={Math.max(0, el.h / 2)} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} transform={transformOf(el)} />
 			{@render labelBox(el)}
 		{:else if el.type === 'diamond'}
-			<polygon points={`${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" stroke-linejoin="round" transform={transformOf(el)} />
+			<polygon points={`${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap={edgeLook(el).cap} stroke-linejoin={edgeLook(el).join} transform={transformOf(el)} />
 			{@render labelBox(el)}
 		{:else if el.type === 'frame'}
 			{#if !(frame && frameElement?.id === el.id)}
@@ -6817,11 +7000,11 @@
 				{@const whole = wholePictureRect(el)}
 				<g transform={transformOf(el)}>
 					<svg x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} class="oxidian-drawing-cropped">
-						<image href={url} x={whole.x - el.x} y={whole.y - el.y} width={Math.max(1, whole.w)} height={Math.max(1, whole.h)} preserveAspectRatio="none" />
+						<image class={{ 'oxidian-ink-picture': isInkPicture(el) }} href={url} x={whole.x - el.x} y={whole.y - el.y} width={Math.max(1, whole.w)} height={Math.max(1, whole.h)} preserveAspectRatio="none" />
 					</svg>
 				</g>
 			{:else if url}
-				<image href={url} x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} preserveAspectRatio="none" transform={transformOf(el)} />
+				<image class={{ 'oxidian-ink-picture': isInkPicture(el) }} href={url} x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} preserveAspectRatio="none" transform={transformOf(el)} />
 			{:else}
 				<!-- Its file isn't in the vault (deleted, or not synced yet): where it was, and what it was. -->
 				<g transform={transformOf(el)} class="oxidian-drawing-missing-image">
@@ -6843,6 +7026,9 @@
 		{:else if isPdf(el)}
 			<!-- A region or page of a PDF, drawn from the PDF at the density it's shown at. -->
 			<DrawingPdf element={el} sourcePath={session.path ?? ''} zoom={mode === 'edit' ? camera.zoom : 1} transform={transformOf(el)} />
+		{:else if isPiece(el)}
+			<!-- A part of the host's page, moved: drawn by the host. -->
+			<DrawingPiece element={el} pieces={session.host.pieces} zoom={mode === 'edit' ? camera.zoom : 1} transform={transformOf(el)} />
 		{:else if isQuote(el)}
 			<!-- A quote: its words as a text box shows them, and its source in a muted line under them. -->
 			<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
@@ -6855,13 +7041,14 @@
 			<DrawingEmbed element={el} live={mode !== 'edit' || (tool === 'select' && !cropping)} transform={transformOf(el)} renderEmbed={session.host.renderEmbed} open={openEmbedSource} select={(additive) => selectEmbed(el.id, additive)} release={releaseEmbed} />
 		{:else if el.type === 'text'}
 			{@const background = textBackground(withTypedSize(el))}
+			{@const look = textLook(el)}
 			{#if background}
 				<!-- (Drawn while editing too: the text is edited on its background.) -->
 				<rect x={background.x} y={background.y} width={background.w} height={background.h} rx="4" fill={background.css} transform={transformOf(el)} />
 			{/if}
 			{#if el.id !== editing}
 				<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
-					<div class={['oxidian-drawing-text', `is-${el.align ?? 'left'}`, { 'is-auto': isAutoSized(el) }]} style:font-size={`${el.fontSize ?? 20}px`} style:color={strokeCss(el.stroke)} use:measure={el.id}>
+					<div class={['oxidian-drawing-text', `is-${el.align ?? 'left'}`, { 'is-auto': isAutoSized(el) }]} style:font-size={`${el.fontSize ?? 20}px`} style:color={look.css} style:opacity={look.opacity} use:measure={el.id}>
 						<div class="oxidian-drawing-md" use:markdown={{ text: el.text ?? '', id: el.id, version: session.valuesVersion }}></div>
 					</div>
 				</foreignObject>
@@ -6874,7 +7061,7 @@
 			{@const label = labelLayout(el, line)}
 			{@const labelStyle = el.labelStyle ?? defaultLabelStyle}
 			{@const cut = label && labelStyle === 'cutout' ? `${uid}-cut-${el.id}` : undefined}
-			<g stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} fill="none" stroke-linecap="round" stroke-linejoin="round" transform={transformOf(el)}>
+			<g stroke={strokeCss(el.stroke)} stroke-width={el.strokeWidth ?? 2} fill="none" stroke-linecap={edgeLook(el).cap} stroke-linejoin={edgeLook(el).join} transform={transformOf(el)}>
 				{#if label && cut}
 					{@const reach = unionOf([boundsOf(p), label.box])!}
 					{@const room = 40 + (el.strokeWidth ?? 2) * 4}
@@ -6900,7 +7087,8 @@
 				{/if}
 				{#each el.closed ? [] : [lineEnd(p, line, true), lineEnd(p, line, false)] as end}
 					{#if end}
-						<g transform={end.transform}>
+						<!-- (Heads are round whichever the line's ends are: a pointed tip would reach past where the line ends.) -->
+						<g transform={end.transform} stroke-linecap="round" stroke-linejoin="round">
 							{#each end.parts as part}
 								<path d={part.d} fill={part.fill === 'ink' ? strokeCss(el.stroke) : part.fill === 'paper' ? 'var(--background-primary)' : 'none'} />
 							{/each}
@@ -6908,6 +7096,7 @@
 					{/if}
 				{/each}
 				{#if label && el.id !== editing}
+					{@const look = textLook(el)}
 					{#if labelStyle === 'solid'}
 						<rect x={label.box.x} y={label.box.y} width={label.box.w} height={label.box.h} rx="4" fill={labelFillCss(el)} stroke="none" />
 					{/if}
@@ -6917,7 +7106,8 @@
 							<div
 								class={['oxidian-drawing-line-label', `is-${el.align ?? 'center'}`]}
 								style:font-size={`${el.fontSize ?? defaultLabelSize}px`}
-								style:color={textCss(el)}
+								style:color={look.css}
+								style:opacity={look.opacity}
 								use:measureLabel={el.id}
 							>
 								<div class="oxidian-drawing-md" use:markdown={{ text: el.text ?? '', id: el.id, version: session.valuesVersion }}></div>
@@ -6929,7 +7119,7 @@
 		{:else if isStroke(el)}
 			{@const centre = strokeCentre(el, savedById.get(el.id))}
 			{@const filled = !el.highlighter && fillCss(el.fill) !== 'none'}
-			{@const dashes = el.highlighter ? null : dashArray(el.strokeStyle, el.size)}
+			{@const dashes = el.highlighter ? null : strokeDashes(el.strokeStyle, el.size)}
 			<g transform={transformOf(el)}>
 				{#if filled}
 					<!-- Filled as a shape is: the stroke's middle line, closed. -->
@@ -6946,7 +7136,7 @@
 					fill={highlighter?.fill ?? strokeCss(el.stroke)}
 					fill-opacity={highlighter?.fillOpacity}
 					class={{ 'is-highlighter': el.highlighter }}
-					filter={el.brush === 'pencil' ? `url(#${uid}-pencil)` : undefined}
+					filter={el.brush === 'pencil' ? `url(#${pencilId(grainOf(el.size))})` : undefined}
 					mask={dashes ? `url(#${uid}-dash-${partId(el.id, part)})` : undefined}
 					clip-path={highlighter ? clip : undefined}
 				/>
@@ -7006,16 +7196,18 @@
 	{/each}
 {/snippet}
 
-<!-- Pencil strokes: grain through the ink, and slightly ragged edges. -->
+<!-- Pencil strokes: grain through the ink, and slightly ragged edges. One filter per fineness in use (`grainOf`). -->
 {#snippet pencilFilter()}
 	<defs>
-		<filter id={`${uid}-pencil`} x="-10%" y="-10%" width="120%" height="120%">
-			<feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="grain" />
-			<feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2.4 0 0 0 1.9" result="mask" />
-			<feComposite in="SourceGraphic" in2="mask" operator="in" result="grainy" />
-			<feTurbulence type="fractalNoise" baseFrequency="0.35" numOctaves="1" seed="7" result="edge" />
-			<feDisplacementMap in="grainy" in2="edge" scale="1.2" xChannelSelector="R" yChannelSelector="G" />
-		</filter>
+		{#each pencilGrains as grain (grain)}
+			<filter id={pencilId(grain)} x="-10%" y="-10%" width="120%" height="120%">
+				<feTurbulence type="fractalNoise" baseFrequency={0.9 / grain} numOctaves="2" seed="3" result="grain" />
+				<feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2.4 0 0 0 1.9" result="mask" />
+				<feComposite in="SourceGraphic" in2="mask" operator="in" result="grainy" />
+				<feTurbulence type="fractalNoise" baseFrequency={0.35 / grain} numOctaves="1" seed="7" result="edge" />
+				<feDisplacementMap in="grainy" in2="edge" scale={1.2 * grain} xChannelSelector="R" yChannelSelector="G" />
+			</filter>
+		{/each}
 	</defs>
 {/snippet}
 
@@ -7145,7 +7337,7 @@
 								<path d={part.clip} clip-rule="evenodd" />
 							</clipPath>
 						{/if}
-						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} clip-path={part && !part.whole ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
+						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${pencilId(grainOf(livePenSize()))})` : undefined} clip-path={part && !part.whole ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
 					{/each}
 				{/if}
 			</g>
@@ -7160,6 +7352,10 @@
 				{#if guide.y !== undefined}<line class="oxidian-drawing-guide" y1={guide.y * camera.zoom + camera.y} y2={guide.y * camera.zoom + camera.y} x1="0" x2="100%" />{/if}
 			{/each}
 
+			{#if axis}
+				<!-- The line Shift keeps the drag to: dashed, as nothing to take hold of, and not the guides' colour, as both can show. -->
+				<line class="oxidian-drawing-axis" {...rayLine(screen(axis.through), axis.ray, size)} />
+			{/if}
 			{#if attachMark}
 				{@const a = screen(attachMark.at)}
 				<circle class={['oxidian-drawing-attach-mark', { 'is-middle': attachMark.middle }]} cx={a.x} cy={a.y} r="5" />
@@ -7316,6 +7512,7 @@
 			{@const tl = onLine ? screen(pointAlong(lineOf(el), labelAtOf(el))) : screen({ x: el.x, y: el.y })}
 			{@const fontSize = el.fontSize ?? (isLabel ? 16 : 20)}
 			{@const auto = isAutoSized(el)}
+			{@const look = textLook(el)}
 			<!-- (Over a host's paper, a PDF's page, in the paper's colours as it's drawn once done (`paperOf`): its
 			     text, caret and selection, readable on white paper in a dark theme. A text sized to its text is as
 			     wide and tall as what's typed, `.is-auto`, and its box follows: `followTypedSize`.) -->
@@ -7334,7 +7531,8 @@
 					<textarea
 						class="oxidian-drawing-textarea"
 						style:font-size={`${fontSize * camera.zoom}px`}
-						style:color={textCss(el)}
+						style:color={look.css}
+						style:opacity={look.opacity}
 						placeholder={isLabel ? 'Label' : 'Text, links and **$x = 1**'}
 						bind:value={editText}
 						onbeforeinput={onFieldBeforeInput}
@@ -7350,7 +7548,8 @@
 						role="presentation"
 						style:font-size={`${fontSize * camera.zoom}px`}
 						style:--font-text-size={`${fontSize * camera.zoom}px`}
-						style:color={textCss(el)}
+						style:color={look.css}
+						style:opacity={look.opacity}
 						onkeydown={(e) => e.stopPropagation()}
 						onkeydowncapture={onIdeaEditorKey}
 						{@attach mountTextEditor}
@@ -7363,7 +7562,6 @@
 			{@const el = shownById.get(renaming)}
 			{#if el}
 				{@const tl = screen({ x: el.x, y: el.y })}
-				<!-- svelte-ignore a11y_autofocus -->
 				<input
 					class="oxidian-drawing-rename"
 					style:left={`${tl.x}px`}
@@ -7371,10 +7569,12 @@
 					bind:value={renameText}
 					onkeydown={(e) => {
 						e.stopPropagation()
-						if (e.key === 'Enter' || e.key === 'Escape') finishRename()
+						if (e.key !== 'Enter' && e.key !== 'Escape') return
+						finishRename()
+						root?.focus({ preventScroll: true })
 					}}
 					onblur={finishRename}
-					autofocus
+					{@attach takeFocus}
 				/>
 			{/if}
 		{/if}
@@ -7459,7 +7659,7 @@
 		</div>
 
 		<div
-			class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed }]}
+			class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed, 'has-menu': !!toolMenu }]}
 			bind:this={toolbarEl}
 			role="toolbar"
 			aria-labelledby={`${uid}-tools`}
@@ -7473,7 +7673,7 @@
 					{#if 'group' in slot}
 						{@const shownTool = slot.tools.includes(tool) ? tool : slot.tools[0]}
 						{@const t = toolById.get(shownTool)!}
-						<div class="oxidian-drawing-tool-group">
+						<div class="oxidian-drawing-tool-group" data-tool-group={slot.group} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} {@attach hoverOpensMenu(slot.group)}>
 							<button
 								type="button"
 								class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === shownTool }]}
@@ -7490,7 +7690,7 @@
 								aria-haspopup="menu"
 								aria-expanded={toolMenu?.group === slot.group}
 								data-tooltip-position="top"
-								onclick={(e) => openToolMenu(slot.group, e.currentTarget, e.detail === 0)}
+								onclick={(e) => toggleToolMenu(slot.group, e.currentTarget, e.detail === 0)}
 								{@attach icon('lucide-chevron-up')}
 							></button>
 						</div>
@@ -7527,8 +7727,11 @@
 
 		{#if toolMenu}
 			{@const slot = toolbar.find((s) => 'group' in s && s.group === toolMenu!.group)}
-			<!-- A press anywhere else closes the pop-up (as Uidini's backdrop does). -->
-			<div class="oxidian-drawing-tool-backdrop" role="presentation" onpointerdown={() => (toolMenu = null)} onwheel={() => (toolMenu = null)}></div>
+			{#if toolMenu.kept}
+				<!-- A press anywhere else closes the pop-up (as Uidini's backdrop does); the toolbar is above it, so another
+				     group's arrow opens that one's at once. -->
+				<div class="oxidian-drawing-tool-backdrop" role="presentation" onpointerdown={() => (toolMenu = null)} onwheel={() => (toolMenu = null)}></div>
+			{/if}
 			{#if slot && 'group' in slot}
 				<div
 					bind:this={toolMenuEl}
@@ -7539,6 +7742,7 @@
 					style:left={`${toolMenu.left}px`}
 					style:bottom={`${toolMenu.bottom}px`}
 					onkeydown={onToolMenuKey}
+					{@attach hoverOpensMenu(null)}
 				>
 					{#each slot.tools as id (id)}
 						{@const t = toolById.get(id)!}
@@ -7674,12 +7878,12 @@
 						</button>
 					{/if}
 					{#if !textOnly}
-						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.width }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={penMode ? 'Pen size' : 'Line width'} {@attach styleButton({ menu: widthMenu, clear: clearWidth })} {@attach icon('lucide-line-squiggle')}></button>
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.width }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={sizesPen ? 'Pen size' : 'Line width'} {@attach styleButton({ menu: widthMenu, clear: clearWidth })} {@attach icon('lucide-line-squiggle')}></button>
 						{#if showPenStyle}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.penStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Pen style'} {@attach styleButton({ menu: penStyleMenu, clear: () => setStyle({ widthBy: ['pressure'], brush: 'clean' }) })} {@attach icon('lucide-brush')}></button>
 						{/if}
 						{#if !penMode && !iconsOnly}
-							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.lineStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Line style'} {@attach styleButton({ menu: lineStyleMenu, clear: () => setStyle({ strokeStyle: 'solid', flow: 0 }) })} {@attach icon('lucide-square-dashed')}></button>
+							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.lineStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Line style'} {@attach styleButton({ menu: lineStyleMenu, clear: () => setStyle({ strokeStyle: 'solid', strokeEdges: 'round', flow: 0 }) })} {@attach icon('lucide-square-dashed')}></button>
 						{/if}
 					{/if}
 					{#if showText}
@@ -7701,7 +7905,7 @@
 							})}
 						>
 							<span {@attach icon('lucide-baseline')}></span>
-							<span class="oxidian-format-color" style:--oxidian-format-color={textColorSource ? textCss(textColorSource) : strokeCss(style.stroke)}></span>
+							<span class="oxidian-format-color" style:--oxidian-format-color={textColorSource ? textCss(textColorSource) : strokeCss(style.textColor)}></span>
 						</button>
 						{#if textBoxes.length}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.textFill }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Background'} {@attach styleButton({ menu: textFillMenu, clear: () => setTextFill('none') })}>
@@ -7712,7 +7916,7 @@
 						{#if sizableTexts.length}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.textSize }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={autoSizeValue ? 'Text box size: auto size' : 'Text box size: fixed width'} {@attach styleButton({ menu: textSizeMenu, clear: () => setTextSizing(true) })} {@attach icon(autoSizeValue ? 'lucide-move-horizontal' : 'lucide-wrap-text')}></button>
 						{/if}
-						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.font }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Text size'} {@attach styleButton({ menu: fontMenu, clear: () => setStyle({ fontSize: fontDefault }) })} {@attach icon('lucide-a-large-small')}></button>
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.font }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Text size'} {@attach styleButton({ menu: fontMenu, clear: clearTextSize })} {@attach icon('lucide-a-large-small')}></button>
 						{#if selected.size}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', 'oxidian-align-button', { 'is-active': changed.align }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Align text'} {@attach styleButton({ menu: alignMenu, clear: () => setStyle({ align: alignDefault, valign: valignDefault }) })} {@attach (b: HTMLElement) => void b.replaceChildren(alignGlyph(alignValue, verticalAlign ? valignValue : null))}></button>
 						{/if}

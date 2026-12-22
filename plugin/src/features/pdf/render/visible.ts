@@ -104,7 +104,13 @@ export interface Tile {
 	h: number
 }
 
-/** The tiles of a page drawn at `scale` that overlap `range` (world). */
+/** How far a tile reaches into the next one (device pixels), see `tilesFor`. */
+export const tileOverlap = 1
+
+/**
+ * The tiles of a page drawn at `scale` that overlap `range` (world). Each reaches a pixel into the next: tiles lie
+ * at fractions of screen pixels, and the paper would show through two edges that only touch, as a faint line.
+ */
 export function tilesFor(page: Box, scale: number, range: Box, size = tileSize): Tile[] {
 	const width = Math.ceil(page.w * scale)
 	const height = Math.ceil(page.h * scale)
@@ -118,8 +124,11 @@ export function tilesFor(page: Box, scale: number, range: Box, size = tileSize):
 		for (let col = Math.floor(left / size); col * size < right; col++) {
 			const x = col * size
 			const y = row * size
-			tiles.push({ col, row, x, y, w: Math.min(size, width - x), h: Math.min(size, height - y) })
+			tiles.push({ col, row, x, y, w: Math.min(size + tileOverlap, width - x), h: Math.min(size + tileOverlap, height - y) })
 		}
 	}
 	return tiles
 }
+
+/** The CSS transform putting a page at its slot in the world (a transform, as `page-layer.ts` explains). */
+export const slotTransform = (slot: Pick<Box, 'x' | 'y'>) => `translate(${slot.x}px, ${slot.y}px)`

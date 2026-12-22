@@ -3,6 +3,7 @@ import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Annotation, Companion, RedactionAnnotation, UserRect } from '../core/types'
+import { printNotice } from '../save/copy-choices'
 import { corpusFile } from '../testing/corpus'
 import { buildCopy, type CopyDeps, type CopyInclude, type CopyOptions } from './copy'
 import { PasswordChoiceError } from './encrypt'
@@ -52,7 +53,7 @@ const deps: CopyDeps = {
 
 /** Every flag off, then the given ones on. */
 const only = (...flags: (keyof CopyInclude)[]): CopyInclude => {
-	const include: CopyInclude = { highlights: false, ink: false, shapes: false, text: false, comments: false, bookmarks: false, snippets: false, fields: false, covers: false, redactions: false }
+	const include: CopyInclude = { highlights: false, ink: false, shapes: false, text: false, comments: false, bookmarks: false, snippets: false, fields: false, covers: false, pieces: false, redactions: false }
 	for (const flag of flags) include[flag] = true
 	return include
 }
@@ -158,7 +159,9 @@ describe('what to include', () => {
 		const { bytes } = await corpusFile('text')
 		const missing = { ...annotations[9], src: 'missing.png' } as Annotation
 		const result = await buildCopy(bytes, companion([missing]), options(only('shapes')), deps)
-		expect(result.notes).toEqual(["Page 1: a picture is left out: its file couldn't be read"])
+		expect(result.notes).toEqual(["Page 1: a picture (missing.png) is left out: its file isn't in the vault, or can't be read"])
+		// (And printing says so: it picks such notes out by their words.)
+		expect(printNotice(result.notes)).toContain('missing.png')
 	})
 })
 
@@ -189,6 +192,7 @@ describe('editable and flattened', () => {
 		expect(leftSummary.subtypes).toEqual([])
 		expect(leftSummary.view).toEqual([0, 0, 612, 792])
 		expect(left.notes).toEqual(["Page 1: a text box is left out: it lies outside its page, or its page isn't in the PDF"])
+		expect(printNotice(left.notes)).toContain(left.notes[0])
 	})
 })
 

@@ -56,6 +56,9 @@ Object.assign(window.HTMLElement.prototype as unknown as Record<string, unknown>
 	toggleClass(this: HTMLElement, classes: string | string[], value: boolean) {
 		for (const name of [classes].flat()) this.classList.toggle(name, value)
 	},
+	empty(this: HTMLElement) {
+		this.replaceChildren()
+	},
 	setText(this: HTMLElement, text: string) {
 		this.textContent = text
 	},

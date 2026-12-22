@@ -1173,6 +1173,20 @@ body.theme-dark {
 	--oxidian-highlight-pink: var(--color-pink);
 }
 
+/* A picture that is ink (a signature; `drawings/ink-picture.ts`) is dark: on dark paper its lightness is turned
+   over, hue kept, as the page's own ink is (`render/paper.ts`). The nearest theme class wins here too. */
+.theme-light {
+	--oxidian-ink-picture: none;
+}
+
+.theme-dark {
+	--oxidian-ink-picture: invert(1) hue-rotate(180deg);
+}
+
+.oxidian-ink-picture {
+	filter: var(--oxidian-ink-picture, none);
+}
+
 .oxidian-drawing-el .is-highlighter {
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
 }
@@ -1347,6 +1361,14 @@ body.theme-dark {
 .oxidian-drawing-guide {
 	stroke: var(--color-pink);
 	stroke-width: 1;
+	pointer-events: none;
+}
+
+/* The line Shift keeps a drag to (`shared/axis-lock.ts`). */
+.oxidian-drawing-axis {
+	stroke: var(--color-cyan);
+	stroke-width: 1;
+	stroke-dasharray: 6 4;
 	pointer-events: none;
 }
 
@@ -1597,6 +1619,50 @@ body.theme-dark {
 
 .oxidian-picker-part.is-disabled .oxidian-picker-cell:hover .oxidian-picker-ring {
 	opacity: 0;
+}
+
+/* A number typed under the choices (`shared/number-field.ts`); in the accent colour while it holds what's chosen. */
+.oxidian-picker-field {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 4px 8px 6px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	cursor: text;
+}
+
+.oxidian-picker-field input[type='text'] {
+	width: 64px;
+	height: 26px;
+	padding: 0 8px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-picker-field.is-on input[type='text'] {
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+}
+
+.is-mobile .oxidian-picker-field {
+	padding: 8px 12px 10px;
+	font-size: var(--font-ui-medium);
+}
+
+.is-mobile .oxidian-picker-field input[type='text'] {
+	width: 88px;
+	height: 40px;
+}
+
+/* A choice's number, under or beside its picture. */
+.oxidian-picker-number {
+	fill: currentColor;
+	stroke: none;
+	font-family: var(--font-interface);
+	font-size: 10px;
+	font-variant-numeric: tabular-nums;
 }
 
 /* Tabs over colour swatches (`shared/color-tabs.ts`): a line under them all, a bar under the open one. */
@@ -2043,6 +2109,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	position: absolute;
 	inset: 0;
 	z-index: 4;
+}
+
+/* (Over the backdrop: another tool, or another group's arrow, takes its own press.) */
+.oxidian-drawing-toolbar.has-menu {
+	z-index: 5;
 }
 
 /* The group's pop-up, above it. */
@@ -5362,8 +5433,12 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	transform-origin: 0 0;
 }
 
+/* (Placed by transforms from their parent's corner: `slotTransform` in `render/visible.ts`, `render/exact-box.ts`.) */
 .oxidian-pdf-page {
 	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
 	background: var(--oxidian-pdf-paper);
 	box-shadow: 0 0 0 1px var(--background-modifier-border), var(--shadow-s);
 }
@@ -5371,6 +5446,10 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 .oxidian-pdf-canvas,
 .oxidian-pdf-pictures {
 	position: absolute;
+	top: 0;
+	left: 0;
+	max-width: none;
+	transform-origin: 0 0;
 	display: block;
 }
 
@@ -5869,6 +5948,73 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
 }
 
+/* A part of a page moved elsewhere (`drawings/DrawingPiece.svelte`, `view/piece-view.ts`): its canvases fill a sheet
+   put exactly at its box. Nothing here may be clipped or cut to whole points: a part put back where it came from has to
+   lie exactly on its original. */
+.oxidian-drawing-piece-paper,
+.oxidian-drawing-piece-over {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+
+.oxidian-drawing-el foreignObject:has(> .oxidian-drawing-piece-paper, > .oxidian-drawing-piece-over) {
+	overflow: visible;
+}
+
+/* (Placed by `render/exact-box.ts`.) */
+.oxidian-pdf-piece-sheet {
+	position: absolute;
+}
+
+.oxidian-pdf-piece-sheet canvas {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	max-width: none;
+}
+
+/* (Its light paper was made white: over its own paper, where it's drawn whole, that multiplies back to it.) */
+.oxidian-drawing-piece-paper canvas {
+	mix-blend-mode: multiply;
+}
+
+.oxidian-pdf-piece-marks {
+	position: absolute;
+	inset: 0;
+}
+
+/* The marks of the page a part lies on, over a part that hides them: a window as large as the part onto a place laid
+   out as the page (`render/piece-sheet.ts`), blended with the part's paper as highlights are with the page's. */
+.oxidian-pdf-piece-window {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+}
+
+.oxidian-pdf-piece-page {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
+/* A part that can't be drawn, or whose pages aren't here: where it is. */
+.oxidian-drawing-piece-paper.is-failed {
+	outline: 1px dashed var(--text-error);
+	outline-offset: -1px;
+}
+
+.oxidian-drawing-piece-missing {
+	fill: none;
+	stroke: var(--text-faint);
+	stroke-dasharray: 4 3;
+}
+
 /* Cleared areas' markers beside the pages (`view/cleared-markers.ts`): a layer over the editor's canvas,
    taking no presses itself; each marker is a small round button in the comment pins' manner. */
 .oxidian-pdf-cleared-markers {
@@ -5943,6 +6089,19 @@ button.oxidian-pdf-cleared-marker.is-active {
 }
 
 .oxidian-pdf-handle.is-hidden {
+	display: none;
+}
+
+/* The line Shift keeps a move to, as the editor's (`.oxidian-drawing-axis`). */
+.oxidian-pdf-axis {
+	position: absolute;
+	height: 0;
+	transform-origin: 0 0;
+	border-top: 1px dashed var(--color-cyan);
+	pointer-events: none;
+}
+
+.oxidian-pdf-axis.is-hidden {
 	display: none;
 }
 
@@ -6167,6 +6326,65 @@ button.oxidian-pdf-cleared-marker.is-active {
 	text-align: center;
 }
 
+/* Recognising the text of pages that have none (`view/RecognitionBar.svelte`): the offer, how far it is, a problem.
+   Over the pages' top, in the middle, beside the page field and find in the top left. */
+.oxidian-pdf-recognition {
+	position: absolute;
+	z-index: 4;
+	top: 8px;
+	left: 50%;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	box-sizing: border-box;
+	width: max-content;
+	max-width: min(560px, 100% - 16px);
+	padding: 6px 6px 6px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	line-height: var(--line-height-tight);
+	transform: translateX(-50%);
+}
+
+.oxidian-pdf-recognition-text {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.oxidian-pdf-recognition :is(button, progress, .oxidian-pdf-recognition-count) {
+	flex: none;
+}
+
+.oxidian-pdf-recognition .clickable-icon {
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+.oxidian-pdf-recognition progress {
+	width: 80px;
+}
+
+.oxidian-pdf-recognition-count {
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Where the top middle is taken: a phone's page field, an embed's zoom. A narrow pane has no room beside the top
+   corners either (`view/controls-place.ts`). */
+:is(.is-phone .oxidian-pdf-view, .oxidian-pdf-embed-view) .oxidian-pdf-recognition {
+	top: 52px;
+}
+
+.is-phone .oxidian-pdf-recognition {
+	width: calc(100% - 16px);
+}
+
 /* *Try again* when notes sync keeps on demand couldn't be downloaded: beside the sentence, not under it. */
 .oxidian-pdf-waiting button {
 	margin-left: 8px;
@@ -6267,6 +6485,35 @@ button.oxidian-pdf-cleared-marker.is-active {
 	height: 3px;
 	border-radius: 2px;
 	background: var(--oxidian-pdf-swatch);
+}
+
+/* A choice in a pop-up, said in words (a moved part's *Show the original too*). */
+.oxidian-pdf-popup button.oxidian-pdf-popup-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-4-1);
+	height: auto;
+	min-height: 28px;
+	padding: 0 var(--size-4-2) 0 var(--size-4-1);
+	border-radius: var(--radius-s);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+}
+
+.oxidian-pdf-popup button.oxidian-pdf-popup-toggle:hover {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-popup button.oxidian-pdf-popup-toggle.is-active {
+	color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-popup-toggle-icon {
+	display: inline-flex;
 }
 
 .oxidian-pdf-popup-divider {
@@ -6469,6 +6716,7 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 
 /* A photographed signature keeps its ink's own colour, often dark: shown on paper, as it will be on a page. */
 .oxidian-pdf-snippets .oxidian-pdf-snippet.is-image {
+	--oxidian-ink-picture: none;
 	background: #f4f1ea;
 }
 
@@ -6489,6 +6737,82 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
 	white-space: nowrap;
+}
+
+/* Sign's menu, against its button. */
+.oxidian-pdf-snippets .oxidian-pdf-sign-menu {
+	margin-inline-start: -6px;
+	padding-inline: 0;
+	--icon-size: 12px;
+}
+
+/* The signature dialog: the ways to make one, the pad, and a picture over white as a page shows it. */
+.oxidian-pdf-signature-ways {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-3);
+}
+
+.oxidian-pdf-signature-ways button {
+	gap: var(--size-4-1);
+}
+
+.oxidian-pdf-signature-ways button.is-active {
+	box-shadow: inset 0 0 0 1px var(--interactive-accent);
+	color: var(--text-accent);
+}
+
+.oxidian-pdf-signature-pad {
+	position: relative;
+	margin-bottom: var(--size-4-3);
+}
+
+.oxidian-pdf-signature-canvas {
+	display: block;
+	width: 100%;
+	height: 200px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	/* A finger signs; it doesn't scroll the dialog. */
+	touch-action: none;
+	cursor: crosshair;
+	fill: var(--text-normal);
+}
+
+.oxidian-pdf-signature-hint {
+	position: absolute;
+	inset: 0 0 var(--size-4-8);
+	display: grid;
+	place-items: center;
+	color: var(--text-faint);
+	pointer-events: none;
+}
+
+.oxidian-pdf-signature-undo {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--size-4-2);
+	margin-top: var(--size-4-2);
+}
+
+.oxidian-pdf-signature-preview {
+	display: grid;
+	place-items: center;
+	height: 200px;
+	margin-bottom: var(--size-4-2);
+	padding: var(--size-4-3);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: #fff;
+}
+
+.oxidian-pdf-signature-preview canvas {
+	max-width: 100%;
+	max-height: 100%;
+	min-height: 0;
+	object-fit: contain;
 }
 
 .oxidian-pdf-snippet-ghost {

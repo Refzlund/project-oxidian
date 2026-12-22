@@ -34,6 +34,39 @@ export interface PlacedWord {
 	endsLine: boolean
 }
 
+/** How a picture of a page lies on it: pixels to points along each side, and the picture's axes in user space. */
+export interface PictureOnPage {
+	/** Points per pixel, across and down. */
+	sx: number
+	sy: number
+	/** Unit vectors in user space: the picture's right, and its up. */
+	along: UserPoint
+	up: UserPoint
+	/** Where a point of the picture (pixels, y down) is in user space. */
+	at(x: number, y: number): UserPoint
+}
+
+/**
+ * How a picture lies on the page it shows.
+ *
+ * @param picture - the picture's size in pixels; it shows the whole visible box, turned by `/Rotate`
+ */
+export function pictureOnPage(picture: { width: number; height: number }, geometry: PageGeometry): PictureOnPage {
+	const shown = displaySize(geometry)
+	const sx = shown.w / picture.width
+	const sy = shown.h / picture.height
+	const toUser = invertMatrix(displayMatrix(geometry))
+	return {
+		sx,
+		sy,
+		// Display space's right and up as user-space directions (the map's linear part is a quarter turn and a
+		// flip); `|| 0` turns the flip's -0 into 0.
+		along: { x: toUser.a || 0, y: toUser.b || 0 },
+		up: { x: -toUser.c || 0, y: -toUser.d || 0 },
+		at: (x, y) => applyMatrix(toUser, { x: x * sx, y: y * sy })
+	}
+}
+
 /**
  * Places a picture's words on the page the picture shows.
  *
@@ -41,15 +74,7 @@ export interface PlacedWord {
  * @returns the words with a width and height, in order; empty or flat ones are left out
  */
 export function placeWords(words: readonly OcrWord[], picture: { width: number; height: number }, geometry: PageGeometry): PlacedWord[] {
-	const shown = displaySize(geometry)
-	const sx = shown.w / picture.width
-	const sy = shown.h / picture.height
-	const toUser = invertMatrix(displayMatrix(geometry))
-	// Display space's right and up as user-space directions (the map's linear part is a quarter turn and a
-	// flip); `|| 0` turns the flip's -0 into 0.
-	const along = { x: toUser.a || 0, y: toUser.b || 0 }
-	const up = { x: -toUser.c || 0, y: -toUser.d || 0 }
-
+	const { sx, sy, along, up, at } = pictureOnPage(picture, geometry)
 	const placed: PlacedWord[] = []
 	for (const [i, word] of words.entries()) {
 		const width = (word.box.x1 - word.box.x0) * sx
@@ -57,7 +82,7 @@ export function placeWords(words: readonly OcrWord[], picture: { width: number; 
 		if (!word.text || !(width > 0) || !(size > 0)) continue
 		placed.push({
 			word: word.text,
-			origin: applyMatrix(toUser, { x: word.box.x0 * sx, y: word.baseline * sy }),
+			origin: at(word.box.x0, word.baseline),
 			along,
 			up,
 			width,

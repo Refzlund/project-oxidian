@@ -604,3 +604,35 @@ test('TODAY, NOW and RAND read the clock and random source given to the workbook
 	expect(calc('=RAND()', {}, options)).toBe(0.5)
 	expect(calc('=RANDBETWEEN(1,10)', {}, options)).toBe(6)
 })
+
+describe('TODAY and NOW with a format', () => {
+	const options = { now: () => new Date(2026, 11, 21, 9, 5, 7) }
+	test.each([
+		['=TODAY("DD-MM-YYYY")', '21-12-2026'],
+		['=TODAY("D.M.YY")', '21.12.26'],
+		['=TODAY("YYYY-MM-DDTHH:mm")', '2026-12-21T09:05'],
+		['=TODAY("[Week of] D/M")', 'Week of 21/12'],
+		['=NOW("DD-MM-YYYY HH:mm:ss")', '21-12-2026 09:05:07'],
+		['=NOW("h:mm a")', '9:05 am'],
+		['="Signed " & TODAY("DD-MM-YYYY")', 'Signed 21-12-2026']
+	])('%s', (formula, text) => {
+		expect(calc(formula, {}, options)).toBe(text)
+	})
+
+	test('the format may come from a cell, and an empty one is none', () => {
+		expect(calc('=TODAY(A1)', { A1: 'MM/YYYY' }, options)).toBe('12/2026')
+		expect(calc('=TODAY("")', {}, options)).toEqual(dateValue(46377, 'date'))
+	})
+
+	test('it agrees with TEXT, whose codes are a spreadsheet’s, whatever their case', () => {
+		expect(calc('=TEXT(TODAY(), "dd-mm-yyyy")', {}, options)).toBe('21-12-2026')
+		expect(calc('=TEXT(TODAY(), "DD-MM-YYYY")', {}, options)).toBe('21-12-2026')
+	})
+
+	test('a format it can’t read is an error that says how to write it', () => {
+		expect(calc('=TODAY("dd-mm-yyyy")', {}, options)).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('"DD-MM-YYYY"') })
+		expect(calc('=NOW("dddd dd/mm/yy hh:mm:ss")', {}, options)).toMatchObject({ message: expect.stringContaining('"dddd DD/MM/YY hh:mm:ss"') })
+		expect(calc('=TODAY("den D. MMMM")', {}, options)).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('[den]') })
+		expect(calc('=TODAY("DD", 1)', {}, options)).toMatchObject({ error: '#N/A' })
+	})
+})

@@ -4,7 +4,7 @@ import type { DrawingElement, PathElement } from './model'
 	──────────────────────────────
 	   The last line's look, kept
 	──────────────────────────────
-	A new line or arrow takes the look of the last one made or restyled (its colour, width, dashes, ends,
+	A new line or arrow takes the look of the last one made or restyled (its colour, width, dashes, edges, ends,
 	route, label style…), so a diagram's arrows come out alike without restyling each. Lines and arrows
 	are remembered apart: an arrow's ends aren't a plain line's.
 
@@ -13,7 +13,7 @@ import type { DrawingElement, PathElement } from './model'
 */
 
 /** The fields that make a line's look (not where it is, what it's attached to, or its label's text). */
-export const lineLookKeys = ['stroke', 'strokeWidth', 'strokeStyle', 'flow', 'opacity', 'route', 'avoid', 'jump', 'startHead', 'endHead', 'labelStyle', 'labelFill', 'fontSize', 'textColor'] as const
+export const lineLookKeys = ['stroke', 'strokeWidth', 'strokeStyle', 'strokeEdges', 'flow', 'opacity', 'route', 'avoid', 'jump', 'startHead', 'endHead', 'labelStyle', 'labelFill', 'fontSize', 'textColor'] as const
 
 /** A line's look: some of `lineLookKeys`, as a line holds them (a missing one is that field's default). */
 export type LineLook = Partial<Pick<PathElement, (typeof lineLookKeys)[number]>>

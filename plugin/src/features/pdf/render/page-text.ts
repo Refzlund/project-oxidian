@@ -1,7 +1,9 @@
 import { preparePages, type PreparedPages } from '../core/normalize'
-import type { UserRect } from '../core/types'
+import { letterAt, type Letter } from '../core/letters'
+import type { PageNumber, UserPoint, UserRect } from '../core/types'
 import { runBox, usualBox, type RunBox } from './glyph-edges'
 import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
+import { letterSpans } from './text-fit'
 
 /*
 	──────────────────────────────
@@ -20,7 +22,8 @@ import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 	  PDF.js gives its glyphs' boxes (Obsidian's), else are read from its drawing only when asked for
 	  (`PageTexts.placed`); until then, and for runs they can't place, a run's width is spread evenly.
 	→ NOTE: `selection=` counts the text layer's spans, one per text run (markers aren't runs); runs with
-	  no characters count too, as PDF.js's text layer gives them a span.
+	  no characters count too, as PDF.js's text layer gives them a span. Only the PDF's own runs have numbers another
+	  reader knows (`isNumbered`).
 */
 
 /** One text run of a page's text: where its characters are in the page's `text`, and how they sit on the page. */
@@ -42,6 +45,8 @@ export interface PageText {
 	text: string
 	/** In page order. */
 	runs: PageRun[]
+	/** Read from a picture of the page (`TextContent.recognised`): its runs' numbers are only this device's. */
+	recognised?: boolean
 }
 
 /** Joins a page's text runs: a line break after each run that ends a line. */
@@ -54,7 +59,7 @@ export function pageText(content: TextContent): PageText {
 		text += item.str
 		if (item.hasEOL) text += '\n'
 	}
-	return { text, runs }
+	return { text, runs, ...(content.recognised ? { recognised: true } : {}) }
 }
 
 /**
@@ -83,32 +88,90 @@ export const typeBox: RunBox = { ascent: 1, descent: -0.25 }
  * redaction may not.
  */
 export const coverRects = (page: PageText, start: number, end: number): UserRect[] =>
-	rectsAcross(page, start, end, (run) => {
-		const { ascent, descent } = run.box ?? usualBox
-		return { ascent: Math.max(ascent, typeBox.ascent), descent: Math.min(descent, typeBox.descent) }
-	})
+	rectsAcross(page, start, end, typeOf)
+
+/** What of a page's text the PDF has in one place, and the rectangles that hide it there (`coverRects`). */
+export interface CoverStretch {
+	page: PageNumber
+	rects: UserRect[]
+	/** The words. */
+	text: string
+}
+
+/**
+ * Where a redaction of a stretch of a page's shown text has to be: on the page, and for the words of a part of a page
+ * moved there, where the PDF has them, their letters whole however the part was cut.
+ * @param number - the page's
+ * @returns in reading order, one for each stretch of words the PDF has together
+ */
+export function coverStretches(number: PageNumber, page: PageText, start: number, end: number): CoverStretch[] {
+	const stretches: (CoverStretch & { moved: boolean; end: number })[] = []
+	for (const run of page.runs) {
+		const [first, last] = [Math.max(start, run.start), Math.min(end, run.end)]
+		if (last <= first) continue
+		const from = run.item.movedFrom
+		// (The PDF's own run, as a page's whole text, its characters counted from its start.)
+		const own: PageRun = from ? { start: 0, end: from.run.str.length, item: from.run, box: run.box, edges: from.edges ?? undefined } : run
+		const shift = from ? from.from - run.start : 0
+		const rects = coverRects({ text: '', runs: [own] }, first + shift, last + shift)
+		const before = stretches.at(-1)
+		if (before && before.page === (from?.page ?? number) && before.moved === !!from) {
+			before.rects.push(...rects)
+			before.text += page.text.slice(before.end, last)
+			before.end = last
+		} else stretches.push({ page: from?.page ?? number, rects, text: page.text.slice(first, last), moved: !!from, end: last })
+	}
+	return stretches.map(({ page, rects, text }) => ({ page, rects, text }))
+}
+
+/**
+ * Where points of a stretch of a run are on the page: how far along the stretch (0 where it begins, 1 where it ends), and
+ * how far up from its line, in shares of the type's size.
+ * @param lo - its first character, by its place in the run
+ * @param hi - the one after its last
+ */
+function placeIn(run: PageRun, lo: number, hi: number): (along: number, up: number) => UserPoint {
+	const [a, b, c, d, e, f] = run.item.transform
+	const [from, to] = alongRun(run, lo, hi)
+	const across = Math.hypot(a, b) || 1
+	const size = Math.hypot(c, d) || run.item.height || 1
+	const height = Math.hypot(c, d) || 1
+	return (along, up) => {
+		const far = (from + along * (to - from)) / across
+		const high = (up * size) / height
+		return { x: e + a * far + c * high, y: f + b * far + d * high }
+	}
+}
+
+/** The box around points. */
+const boxOf = (points: readonly UserPoint[]): UserRect => [Math.min(...points.map(({ x }) => x)), Math.min(...points.map(({ y }) => y)), Math.max(...points.map(({ x }) => x)), Math.max(...points.map(({ y }) => y))]
+
+/** What of a run hides any of its letters: the whole type, or the font's box where that reaches further (`coverRects`). */
+function typeOf(run: PageRun): RunBox {
+	const { ascent, descent } = run.box ?? usualBox
+	return { ascent: Math.max(ascent, typeBox.ascent), descent: Math.min(descent, typeBox.descent) }
+}
+
+/** The letters of a page's text, one by one, where their ink is (`core/letters.ts`): not the spaces. */
+export const lettersOf = (page: PageText): Letter[] =>
+	page.runs.flatMap((run) =>
+		letterSpans(run.item.str).flatMap(([from, to]) => {
+			const char = run.item.str.slice(from, to)
+			if (!char.trim()) return []
+			const place = placeIn(run, from, to)
+			const { ascent, descent } = typeOf(run)
+			return [letterAt(char, boxOf([place(0, descent), place(1, descent), place(0, ascent), place(1, ascent)]), place)]
+		})
+	)
 
 /** One rectangle per run a stretch of a page's text touches: along it from its characters' edges, across it the box given. */
-function rectsAcross(page: PageText, start: number, end: number, boxOf: (run: PageRun) => RunBox): UserRect[] {
+function rectsAcross(page: PageText, start: number, end: number, across: (run: PageRun) => RunBox): UserRect[] {
 	const rects: UserRect[] = []
 	for (const run of page.runs) {
 		if (run.end <= start || run.start >= end || !run.item.str.length) continue
-		const [a, b, c, d, e, f] = run.item.transform
-		const [from, to] = alongRun(run, Math.max(start, run.start) - run.start, Math.min(end, run.end) - run.start)
-		const { ascent, descent } = boxOf(run)
-		const across = Math.hypot(a, b) || 1
-		const up = Math.hypot(c, d) || run.item.height || 1
-		const [ux, uy] = [a / across, b / across]
-		const [vx, vy] = [c / up, d / up]
-		const corners = [
-			[from, descent],
-			[to, descent],
-			[from, ascent],
-			[to, ascent]
-		].map(([along, height]) => [e + ux * along + vx * height * up, f + uy * along + vy * height * up])
-		const xs = corners.map((p) => p[0])
-		const ys = corners.map((p) => p[1])
-		rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
+		const place = placeIn(run, Math.max(start, run.start) - run.start, Math.min(end, run.end) - run.start)
+		const { ascent, descent } = across(run)
+		rects.push(boxOf([place(0, descent), place(1, descent), place(0, ascent), place(1, ascent)]))
 	}
 	return rects
 }
@@ -125,6 +188,13 @@ export function selectionRange(page: PageText, [beginSpan, beginOffset, endSpan,
 	const stop = Math.min(end.start + endOffset, end.end)
 	return stop > start ? { start, end: stop } : null
 }
+
+/**
+ * Whether some of a page's runs have `selection=` numbers that mean anything elsewhere: words recognised on a page
+ * without text are only this device's reading of it, and those of a part of a page moved here are on another place of
+ * the PDF.
+ */
+export const isNumbered = (page: PageText, first: number, last: number): boolean => !page.recognised && !page.runs.slice(first, last + 1).some((run) => run.item.movedFrom)
 
 /**
  * @description `selectionRange` the other way: the `selection=` numbers that name a stretch of `page.text`. It
@@ -151,7 +221,7 @@ export type PageEdges = readonly (readonly number[] | null)[]
  */
 export function placeRuns(text: PageText, edges: PageEdges): PageText {
 	return {
-		text: text.text,
+		...text,
 		runs: text.runs.map((run, i) => {
 			const found = edges[i]
 			return found?.length === run.item.str.length + 1 ? { ...run, edges: found } : run
@@ -201,7 +271,8 @@ export class PageTexts {
 	}
 
 	async #place(page: number): Promise<PageText> {
-		const text = await this.text(page)
+		const reading = this.text(page)
+		const text = await reading
 		if (!this.edges) return text
 		let edges: PageEdges
 		try {
@@ -212,8 +283,19 @@ export class PageTexts {
 			return text
 		}
 		const placed = placeRuns(text, edges)
-		this.#placedNow.set(page, placed)
+		// (Read again meanwhile, `forget`: this was the text before.)
+		if (this.#read.get(page) === reading) this.#placedNow.set(page, placed)
 		return placed
+	}
+
+	/**
+	 * A page has other text now (its words were recognised, or a part of it was moved): it's read again the next time
+	 * it's asked for. Text
+	 * already handed out stays as it was with whoever holds it.
+	 */
+	forget(page: number): void {
+		for (const kept of [this.#read, this.#placed, this.#placedNow, this.#single]) kept.delete(page)
+		this.#all = null
 	}
 
 	/**
@@ -248,8 +330,9 @@ export class PageTexts {
 	async prepared(page: number): Promise<PreparedPages> {
 		const known = this.#single.get(page)
 		if (known) return known
-		const prepared = preparePages([(await this.text(page)).text])
-		this.#single.set(page, prepared)
+		const reading = this.text(page)
+		const prepared = preparePages([(await reading).text])
+		if (this.#read.get(page) === reading) this.#single.set(page, prepared)
 		return prepared
 	}
 
@@ -260,8 +343,12 @@ export class PageTexts {
 
 	/** Every page's text prepared, index 0 = page 1 (reads every page: for re-placing quotes). */
 	all(): Promise<PreparedPages> {
-		this.#all ??= this.pages().then((pages) => preparePages(pages.map((p) => p.text)))
-		this.#all.catch(() => (this.#all = null))
-		return this.#all
+		if (this.#all) return this.#all
+		const all = this.pages().then((pages) => preparePages(pages.map((p) => p.text)))
+		this.#all = all
+		all.catch(() => {
+			if (this.#all === all) this.#all = null
+		})
+		return all
 	}
 }

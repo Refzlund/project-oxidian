@@ -108,3 +108,29 @@ test('a page is read once, and read again after it failed', async () => {
 	expect((await texts.text(1)).text).toBe('ok')
 	expect(reads).toBe(2)
 })
+
+test('a page whose words were recognised since is read again when asked, its old text gone from every form of it', async () => {
+	let words = ''
+	const texts = new PageTexts(2, async (page) => pageText({ items: page === 1 && !words ? [] : [run(page === 1 ? words : 'second', 72, 700)], styles: {}, ...(page === 1 && words ? { recognised: true } : {}) }), async () => [[0, 1, 2, 3, 4, 5]], () => null)
+	expect([(await texts.text(1)).text, (await texts.placed(1)).text, (await texts.prepared(1)).texts[0], (await texts.all()).texts[0]]).toEqual(['', '', '', ''])
+	const second = await texts.text(2)
+	words = 'Hello'
+	texts.forget(1)
+	expect([(await texts.text(1)).text, (await texts.placed(1)).text, (await texts.prepared(1)).texts[0], (await texts.all()).texts[0]]).toEqual(['Hello', 'Hello', 'Hello', 'Hello'])
+	// It's marked as recognised, its characters placed too; the other page is as it was.
+	expect([(await texts.text(1)).recognised, (await texts.placed(1)).recognised, second.recognised]).toEqual([true, true, undefined])
+	expect(await texts.text(2)).toBe(second)
+})
+
+test('a page forgotten while it is being read keeps nothing of the old reading', async () => {
+	const waiting: ((text: string) => void)[] = []
+	const texts = new PageTexts(1, async () => pageText({ items: [run(await new Promise<string>((resolve) => waiting.push(resolve)), 72, 700)], styles: {} }))
+	const old = texts.prepared(1)
+	texts.forget(1)
+	const now = texts.prepared(1)
+	waiting[1]('new')
+	expect((await now).texts).toEqual(['new'])
+	waiting[0]('old')
+	await old
+	expect((await texts.prepared(1)).texts).toEqual(['new'])
+})

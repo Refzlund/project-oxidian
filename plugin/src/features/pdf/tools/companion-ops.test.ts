@@ -91,6 +91,12 @@ describe('a file made from other PDFs’ pages (merge, split)', () => {
 		expect(out.annotations[2].on).toEqual({ id: 'h1-2', fx: 1 })
 	})
 
+	test('a moved part of a page comes along with the page it came from, renumbered; without that page it stays behind', () => {
+		const piece = (id: string, page: number, from: number) => ({ id, type: 'piece', page, map: 0, x: 0, y: 0, w: 10, h: 10, from: { page: from, map: 0, rect: [0, 0, 10, 10] }, paper: '#ffffff' }) as unknown as Annotation
+		const out = companionForPages([{ companion: companion([piece('both', 2, 3), piece('cut', 2, 1), piece('gone', 1, 2)]), map: [null, 1, 2] }], facts)!
+		expect(out.annotations).toEqual([piece('both', 1, 2)])
+	})
+
 	test('kept crops move with their pages; nothing carried means no note', () => {
 		const cropped: Companion = { ...companion([]), header: { version: 1, pageMap: 0, remaps: [], crops: { '2': [0, 0, 10, 10] } } }
 		expect(companionForPages([{ companion: cropped, map: [null, 1] }], facts)?.header.crops).toEqual({ '1': [0, 0, 10, 10] })

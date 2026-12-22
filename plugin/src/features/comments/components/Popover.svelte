@@ -43,7 +43,8 @@
 
 	/** Escape closes the open card wherever focus is, unless something else used it first. */
 	function closeOnEscape(event: KeyboardEvent) {
-		if (event.key === 'Escape' && !event.defaultPrevented) pane.escape(event.target)
+		// (Used: the view under it mustn't act on it too.)
+		if (event.key === 'Escape' && !event.defaultPrevented && pane.escape(event.target)) event.preventDefault()
 	}
 
 	/** The pointer leaving the pane ends a hover preview. */

@@ -368,3 +368,27 @@ describe('values functions answer richly (rules 20 to 22) go out as Excel holds 
 		}
 	})
 })
+
+describe('TODAY and NOW with a format, which Excel’s don’t take', () => {
+	test('go out as functions Excel has, in any language of Excel', () => {
+		expect(toExcel('TODAY("DD-MM-YYYY")')).toBe('TEXT(DAY(TODAY()),"00")&"-"&TEXT(MONTH(TODAY()),"00")&"-"&YEAR(TODAY())')
+		expect(toExcel('LEN(TODAY("D"))')).toBe('LEN(""&DAY(TODAY()))')
+		expect(toExcel('TODAY()')).toBe('TODAY()')
+		expect(toExcel('TODAY("")')).toBe('TODAY()')
+	})
+
+	test('Excel works out the text shown here', () => {
+		for (const format of ['DD-MM-YYYY', 'D/M/YY', 'dddd [den] D. MMMM YYYY', 'ddd D MMM', 'hh [o\'clock] A', 'h a', 'YYYY-MM-DDTHH:mm', 'D']) {
+			const formula = `NOW("${format}")`
+			// (Twice round a turning minute, a day even: either may be the one Excel's side read.)
+			const before = oneValue(`=${formula}`)
+			const excel = excelValue(`=${toExcel(formula)}`)
+			expect([before, oneValue(`=${formula}`)]).toContain(excel)
+		}
+	})
+
+	test('a format that isn’t written in the formula, or can’t be read, goes out as its value', () => {
+		expect(toExcel('TODAY(A1)')).toBeNull()
+		expect(toExcel('TODAY("dd-mm-yyyy")')).toBeNull()
+	})
+})

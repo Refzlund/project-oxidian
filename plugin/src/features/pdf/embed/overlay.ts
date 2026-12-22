@@ -1,11 +1,15 @@
 import type { DrawingElement } from '@oxidian/drawing/model'
-import { isPath, isStroke } from '@oxidian/drawing/model'
+import type { PieceHolders } from '../../drawings/piece-element'
+import { isPath, isPiece, isStroke, type PieceElement } from '@oxidian/drawing/model'
 import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import { arcPathD, isArc } from '../../drawings/ellipse-arc'
+import { dashArray, edgeLook } from '../../drawings/line-style'
 import { highlighterPaint } from '../../drawings/paper'
+import { isInkPicture } from '../../drawings/ink-picture'
 import { closedPathD } from '../../drawings/polygon'
 import { strokePath } from '../../drawings/pen'
+import { textLook } from '../../drawings/text-color'
 import { isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
 import type { PageMarks } from './layers'
@@ -41,6 +45,11 @@ export interface OverlayOptions {
 	filter: string
 	/** Where an image element's vault file is shown from; null when it isn't in the vault. */
 	imageUrl(src: string): string | null
+	/**
+	 * Draws a moved part of a page into the divs over its place (`embed/pieces.ts`; `group` holds the one that is
+	 * blended). Without it, moved parts are left out (a picture made of the marks alone has none of the PDF).
+	 */
+	piece?(el: PieceElement, holders: PieceHolders & { group: SVGGElement }): void
 	/** Whether a group for the comments system's pins is wanted (then the SVG is made even with no marks). */
 	comments?: boolean
 }
@@ -67,13 +76,38 @@ function wave(x: number, y: number, w: number, amplitude: number): string {
 /** The paper an overlay's highlights are drawn for: as it's given, else the one its class names. */
 const paperIn = (options: Pick<OverlayOptions, 'paperClass' | 'highlightPaper'>): HighlightPaper => options.highlightPaper ?? (/\btheme-dark\b/.test(options.paperClass) ? 'dark' : 'light')
 
+/**
+ * The place of a moved part of a page: two divs filling its box, one over the other, as the editor has them
+ * (`drawings/DrawingPiece.svelte`): placed by transforms, which aren't rounded, and nothing isolating the blended one.
+ */
+function pieceHolders(doc: Document, el: PieceElement, parent: SVGGElement): PieceHolders & { group: SVGGElement } {
+	const holder = (cls: string) => {
+		const group = make(doc, 'g', { transform: turn(el), opacity: el.opacity }, parent)
+		const at = make(doc, 'g', { transform: `translate(${el.x} ${el.y})` }, group)
+		const object = make(doc, 'foreignObject', { x: 0, y: 0, width: Math.max(1, el.w), height: Math.max(1, el.h), overflow: 'visible' }, at)
+		const div = doc.createElement('div')
+		div.className = cls
+		object.appendChild(div)
+		return { group, div }
+	}
+	const paper = holder('oxidian-drawing-piece-paper')
+	return { group: paper.group, paper: paper.div, over: holder('oxidian-drawing-piece-over').div }
+}
+
 /** One drawing element (display space). */
 function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, options: OverlayOptions): void {
+	if (isPiece(el)) {
+		options.piece?.(el, pieceHolders(doc, el, parent))
+		return
+	}
 	// (A highlighter's paint follows the paper, as in the view: its opacity is its fill's, `drawings/paper.ts`.)
 	const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, paperIn(options)) : null
 	const g = make(doc, 'g', { transform: turn(el), opacity: highlighter?.opacity ?? (el.opacity as number | undefined) ?? undefined }, parent)
 	const stroke = strokeCss(el.stroke)
 	const width = el.strokeWidth ?? 2
+	const edges = edgeLook(el)
+	const ends = { 'stroke-linecap': edges.cap, 'stroke-linejoin': edges.join }
+	const dashes = { 'stroke-dasharray': dashArray(el.strokeStyle, width, el.strokeEdges)?.join(' ') }
 	if (isStroke(el)) {
 		const points = el.points.map((p) => [el.x + p[0], el.y + p[1], ...p.slice(2)] as typeof p)
 		make(doc, 'path', { d: strokePath({ ...el, points }), fill: highlighter?.fill ?? stroke, 'fill-opacity': highlighter?.fillOpacity, class: el.highlighter ? 'is-highlighter' : undefined }, g)
@@ -82,12 +116,12 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 	if (isPath(el) && el.closed) {
 		// A closed line: a polygon, filled by the even-odd rule as the editor fills it (`drawings/polygon.ts`).
 		const corners = el.points.map((p) => ({ x: el.x + p[0], y: el.y + p[1] }))
-		make(doc, 'path', { d: closedPathD(corners), fill: fillCss(el.fill), 'fill-rule': 'evenodd', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+		make(doc, 'path', { d: closedPathD(corners), fill: fillCss(el.fill), 'fill-rule': 'evenodd', stroke, 'stroke-width': width, ...ends, ...dashes }, g)
 		return
 	}
 	if (isPath(el)) {
 		const points = el.points.map((p) => `${el.x + p[0]},${el.y + p[1]}`).join(' ')
-		make(doc, 'polyline', { points, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+		make(doc, 'polyline', { points, fill: 'none', stroke, 'stroke-width': width, ...ends, ...dashes }, g)
 		if (el.type === 'arrow' && el.points.length > 1 && (el.endHead ?? 'arrow') !== 'none') {
 			const [a, b] = el.points.slice(-2)
 			const angle = Math.atan2(b[1] - a[1], b[0] - a[0])
@@ -99,7 +133,7 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		return
 	}
 	const box = { x: el.x, y: el.y, width: Math.max(0, el.w), height: Math.max(0, el.h) }
-	const paint = { fill: fillCss(el.fill), stroke, 'stroke-width': width }
+	const paint = { fill: fillCss(el.fill), stroke, 'stroke-width': width, 'stroke-linecap': edges.cap, ...dashes }
 	switch (el.type) {
 		case 'rectangle': {
 			const corner = Math.min(Number(el.radius ?? 0), box.width / 2, box.height / 2)
@@ -110,17 +144,17 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			// A slice: the editor's own outline (`drawings/ellipse-arc.ts`); an arc, only the curve, is never filled.
 			if (isArc(el)) {
 				const d = arcPathD(el.w, el.h, el.arcFrom ?? 0, el.arcSweep as number, !!el.arcOpen)
-				make(doc, 'path', { d, transform: `translate(${el.x} ${el.y})`, ...paint, fill: el.arcOpen ? 'none' : paint.fill, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+				make(doc, 'path', { d, transform: `translate(${el.x} ${el.y})`, ...paint, fill: el.arcOpen ? 'none' : paint.fill, ...ends }, g)
 				break
 			}
 			make(doc, 'ellipse', { cx: el.x + el.w / 2, cy: el.y + el.h / 2, rx: box.width / 2, ry: box.height / 2, ...paint }, g)
 			break
 		case 'diamond':
-			make(doc, 'polygon', { points: `${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`, ...paint, 'stroke-linejoin': 'round' }, g)
+			make(doc, 'polygon', { points: `${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`, ...paint, ...ends }, g)
 			break
 		case 'image': {
 			const url = typeof el.src === 'string' ? options.imageUrl(el.src) : null
-			if (url) make(doc, 'image', { href: url, ...box, preserveAspectRatio: 'none' }, g)
+			if (url) make(doc, 'image', { href: url, ...box, preserveAspectRatio: 'none', ...(isInkPicture(el) && { class: 'oxidian-ink-picture' }) }, g)
 			break
 		}
 		default:
@@ -137,7 +171,9 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		const div = doc.createElement('div')
 		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : ''}`
 		div.style.fontSize = `${el.fontSize ?? (el.type === 'text' ? 20 : 16)}px`
-		div.style.color = el.type === 'text' ? stroke : strokeCss(el.textColor ?? el.stroke)
+		const look = textLook(el)
+		div.style.color = look.css
+		if (look.opacity < 1) div.style.opacity = String(look.opacity)
 		div.textContent = el.text
 		object.appendChild(div)
 	}
@@ -158,6 +194,16 @@ export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptio
 		for (const cover of marks.covers) make(doc, 'rect', { x: cover.box.x, y: cover.box.y, width: cover.box.w, height: cover.box.h, fill: cover.paper }, covers)
 	}
 
+	const drawElements = (elements: readonly DrawingElement[]) => {
+		if (!elements.length) return
+		const group = make(doc, 'g', { class: 'oxidian-pdf-embed-elements' }, svg)
+		for (const el of elements) drawElement(doc, el, group, options)
+	}
+	// (Highlights go over the parts of pages moved here, whose words they may be on: paper that isn't see-through would
+	// hide them.)
+	const over = marks.elements.findLastIndex(isPiece) + 1
+	drawElements(marks.elements.slice(0, over))
+
 	for (const mark of marks.highlights) {
 		const { x, y, w, h } = mark.box
 		const colour = strokeCss(mark.color)
@@ -169,10 +215,7 @@ export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptio
 		else make(doc, 'path', { d: wave(x, y + h, w, Math.max(1, h * 0.12)), fill: 'none', stroke: colour, 'stroke-width': thick }, svg)
 	}
 
-	if (marks.elements.length) {
-		const elements = make(doc, 'g', { class: 'oxidian-pdf-embed-elements' }, svg)
-		for (const el of marks.elements) drawElement(doc, el, elements, options)
-	}
+	drawElements(marks.elements.slice(over))
 
 	// A bookmark is a small flag inside the page's edge at its height (`BookmarkMark`), named on hover.
 	for (const bookmark of marks.bookmarks) {

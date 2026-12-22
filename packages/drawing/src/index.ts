@@ -10,7 +10,6 @@
 export * from './model';
 export * from './chart';
 export * from './mind';
-export * from './curve-fit';
 export * from './ink';
 export * from './format';
 export * from './merge';

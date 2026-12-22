@@ -1,5 +1,6 @@
-import type { DrawingElement } from '@oxidian/drawing/model'
+import { isPiece, type DrawingElement } from '@oxidian/drawing/model'
 import { displayMatrix, elementToCanvas, rectToDisplay, toDisplay, visibleBox, type DisplayBox } from '../core/coords'
+import { coversOriginal, sourceOf, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import { applyRemaps } from '../core/remap'
 import { isCommentMark, isPdfKind, type Annotation, type Companion, type EmbedLayer, type PageGeometry, type PageNumber, type TextMarkStyle } from '../core/types'
 
@@ -15,6 +16,8 @@ import { isCommentMark, isPdfKind, type Annotation, type Companion, type EmbedLa
 	  where the view does.
 	→ KEY: annotations made against an older page numbering are brought forward through the note's remaps
 	  first (`core/remap.ts`); one whose page is gone isn't drawn anywhere.
+	→ KEY: a part of a page moved elsewhere (`core/pieces.ts`) is on the cleared areas' layer, with its covered
+	  original: without that layer the page is as printed.
 	→ NOTE: `quote` anchors, redaction marks and form values have no embed layer and are never drawn here.
 	  Comments belong to the shared comments system: an embed leaves them to `CommentLayer` (nothing yet).
 */
@@ -28,7 +31,7 @@ export interface HighlightMark {
 	style: TextMarkStyle
 }
 
-/** A cleared area as shown, in the paper colour it was made on. */
+/** A cleared area (or the covered original of a part moved elsewhere) as shown, in the paper colour it was made on. */
 export interface CoverMark {
 	id: string
 	box: DisplayBox
@@ -52,8 +55,10 @@ export interface BookmarkMark {
 export interface PageMarks {
 	highlights: HighlightMark[]
 	covers: CoverMark[]
-	/** Strokes, shapes, text boxes and snippets, in display space (y down), in the note's order. */
+	/** Strokes, shapes, text boxes, snippets and moved parts of pages, in display space (y down), in the note's order. */
 	elements: DrawingElement[]
+	/** What each moved part among `elements` shows, by its id; missing when there are none. */
+	pieces?: ReadonlyMap<string, PieceSource>
 	bookmarks: BookmarkMark[]
 }
 
@@ -78,6 +83,7 @@ export function layerOf(annotation: Annotation): EmbedLayer | null {
 		}
 	}
 	if (annotation.type === 'stroke') return 'ink'
+	if (isPiece(annotation)) return 'covers'
 	return textKinds.has(annotation.type) ? 'text' : 'shapes'
 }
 
@@ -89,10 +95,6 @@ export function placedAnnotations(companion: Pick<Companion, 'header' | 'annotat
 	const { pageMap, remaps } = companion.header
 	const placed: Annotation[] = []
 	for (const annotation of companion.annotations) {
-		if (annotation.map === pageMap) {
-			placed.push(annotation)
-			continue
-		}
 		const outcome = applyRemaps(annotation, remaps, pageMap)
 		if (outcome.status === 'placed') placed.push(outcome.annotation)
 	}
@@ -105,14 +107,20 @@ export function placedAnnotations(companion: Pick<Companion, 'header' | 'annotat
  * @param viewRotate - an extra turn (embeds use none)
  */
 export function pageMarks(annotations: readonly Annotation[], page: PageNumber, geometry: PageGeometry, layers: ReadonlySet<EmbedLayer>, viewRotate = 0): PageMarks {
+	const pieces = new Map<string, PieceSource>()
 	const marks: PageMarks = { highlights: [], covers: [], elements: [], bookmarks: [] }
 	if (!layers.size) return marks
 	const matrix = displayMatrix(geometry, viewRotate)
 	const [left, , right] = visibleBox(geometry)
 	for (const annotation of annotations) {
-		if (annotation.page !== page) continue
 		const layer = layerOf(annotation)
 		if (!layer || !layers.has(layer)) continue
+		if (isPiece(annotation)) {
+			const piece = annotation as PieceAnnotation
+			if (piece.from.page === page && coversOriginal(piece)) marks.covers.push({ id: piece.id, box: rectToDisplay(matrix, piece.from.rect), paper: piece.paper })
+			if (piece.page === page) pieces.set(piece.id, sourceOf(piece, annotations))
+		}
+		if (annotation.page !== page) continue
 		if (!isPdfKind(annotation)) {
 			marks.elements.push(elementToCanvas(annotation as DrawingElement, { x: 0, y: 0 }, matrix))
 			continue
@@ -133,6 +141,7 @@ export function pageMarks(annotations: readonly Annotation[], page: PageNumber, 
 			}
 		}
 	}
+	if (pieces.size) marks.pieces = pieces
 	return marks
 }
 

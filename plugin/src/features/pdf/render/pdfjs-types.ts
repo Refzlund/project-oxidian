@@ -72,6 +72,8 @@ export interface PdfPage {
 	rotate: number
 	/** The visible box (crop box, clipped to the media box) in user space: x1, y1, x2, y2. */
 	view: number[]
+	/** The page's `/UserUnit`: how many points its unit is (1 nearly always). `getViewport` multiplies by it (`point-viewport.ts`). */
+	userUnit?: number
 	getViewport(options: { scale: number; rotation?: number; offsetX?: number; offsetY?: number; dontFlip?: boolean }): PageViewport
 	render(params: RenderParams): RenderTask
 	/**
@@ -109,6 +111,8 @@ export interface RenderParams {
 	background?: string
 	/** `display` draws annotations' appearances (Acrobat's comments and stamps), as Obsidian's viewer does. */
 	intent?: string
+	/** PDF.js's `AnnotationMode`: none (0), all (1, when left out), or all but form fields (2). */
+	annotationMode?: number
 }
 
 export interface RenderTask {
@@ -136,6 +140,19 @@ export interface TextItem {
 	 * (Obsidian's): absent otherwise, and on the runs PDF.js makes up itself (a space put in a gap).
 	 */
 	chars?: TextChar[]
+	/** Oxidian's own: it's in a part of a page moved here (`piece-text.ts`), and this is where the PDF has it. */
+	movedFrom?: OwnPlace
+}
+
+/** Where the PDF itself has the characters of a moved run. */
+export interface OwnPlace {
+	/** 1-based. */
+	page: number
+	/** The run they're from, whole, and where its characters sit (null when that's not known). */
+	run: TextItem
+	edges: readonly number[] | null
+	/** Which of its characters the moved run begins with. */
+	from: number
 }
 
 /**
@@ -152,6 +169,11 @@ export interface TextContent {
 	/** Text runs, and marked-content markers (which have no `str`). */
 	items: (TextItem | { type: string })[]
 	styles: Record<string, unknown>
+	/**
+	 * Oxidian's own: the words were read from a picture of a page with no text (`ocr/text-content.ts`), so its runs
+	 * are only this device's reading of it, and their numbers mean nothing to another reader (`selection=`).
+	 */
+	recognised?: boolean
 }
 
 /** An annotation as PDF.js reads it; only links' fields are used. */

@@ -11,6 +11,7 @@
 	  nothing here may pull it into the plugin's start.
 */
 
+import { saysLeftOut, saysLook } from '../core/left-out'
 import type { ExportComment } from '../write/annotations'
 import type { CopyInclude, CopyOptions, CopyPassword } from '../write/copy'
 import type { CheckName, RedactionCheck } from '../write/redact-check'
@@ -29,14 +30,24 @@ export const includeChoices: readonly { key: keyof CopyInclude; name: string; de
 	{ key: 'snippets', name: 'Snippets', description: 'Signatures, stamps and other placed snippets.' },
 	{ key: 'fields', name: 'Form values', description: 'What you typed into the PDF’s own form.' },
 	{ key: 'covers', name: 'Cleared areas' },
+	{ key: 'pieces', name: 'Moved parts of pages', description: 'Where you put them. Their originals are painted over; the text underneath stays in the file and can be copied out.' },
 	{ key: 'redactions', name: 'Redactions', description: 'Removed from the copy, which is checked before it is written.' }
 ]
+
+/** The rows a dialog shows of them: a print can't redact (it writes no file to check), and has no text under anything. */
+export const includeRows = (kind: CopyKind): (typeof includeChoices)[number][] =>
+	includeChoices.flatMap((row) => {
+		if (kind !== 'print') return [row]
+		if (row.key === 'redactions') return []
+		return [row.key === 'pieces' ? { ...row, description: 'Where you put them, their originals painted over.' } : row]
+	})
 
 /** The design's defaults: everything but comments (*Saving a copy*). */
 export function defaultInclude(kind: CopyKind = 'annotated'): CopyInclude {
 	const include = Object.fromEntries(includeChoices.map((choice) => [choice.key, choice.key !== 'comments'])) as unknown as CopyInclude
-	// A redacted copy applies the marks only; a print can't check a redaction against a file it never writes.
-	if (kind === 'redacted') for (const key of Object.keys(include) as (keyof CopyInclude)[]) include[key] = key === 'redactions'
+	// A redacted copy applies the marks only, to the pages as they were made to be (moved parts where they were put); a
+	// print can't check a redaction against a file it never writes.
+	if (kind === 'redacted') for (const key of Object.keys(include) as (keyof CopyInclude)[]) include[key] = key === 'redactions' || key === 'pieces'
 	if (kind === 'print') include.redactions = false
 	return include
 }
@@ -153,6 +164,13 @@ export function freePath(folder: string, fileName: string, exists: (path: string
 		const path = `${prefix}${base}${n === 1 ? '' : ` ${n}`}.pdf`
 		if (!exists(path)) return path
 	}
+}
+
+/** What to say before printing: where to look at the pages, and the marks they won't have. Null when there's neither (how others look on paper isn't worth stopping for). */
+export function printNotice(notes: readonly string[]): string | null {
+	const missing = notes.filter(saysLeftOut)
+	const lines = [...notes.filter(saysLook), ...(missing.length ? ['Not on the printed pages:', ...missing] : [])]
+	return lines.length ? lines.join('\n') : null
 }
 
 /*

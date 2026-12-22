@@ -19,6 +19,7 @@
 */
 
 import type { FindMatch } from '../core/find'
+import { joined } from '../core/letters'
 import type { PageNumber, RedactionAnnotation, UserRect } from '../core/types'
 import { coverRects, type PageText } from '../render/page-text'
 
@@ -431,26 +432,8 @@ function padded([l, b, r, t]: UserRect, pad: number): UserRect {
 	return [l - across, b - up, r + across, t + up]
 }
 
-/** Whether two rectangles are on one line (overlap by half the lower one's height) and touch. */
-function sameLine(a: UserRect, b: UserRect): boolean {
-	const overlap = Math.min(a[3], b[3]) - Math.max(a[1], b[1])
-	const touch = Math.max(a[0], b[0]) <= Math.min(a[2], b[2])
-	return touch && overlap >= Math.min(a[3] - a[1], b[3] - b[1]) / 2
-}
-
 /** Padded rectangles, those on one line that touch joined into one. */
-function markRects(rects: UserRect[], pad: number): UserRect[] {
-	const joined: UserRect[] = []
-	for (const rect of rects.map((r) => padded(r, pad))) {
-		const line = joined.findIndex((other) => sameLine(other, rect))
-		if (line < 0) joined.push(rect)
-		else {
-			const o = joined[line]
-			joined[line] = [Math.min(o[0], rect[0]), Math.min(o[1], rect[1]), Math.max(o[2], rect[2]), Math.max(o[3], rect[3])]
-		}
-	}
-	return joined
-}
+const markRects = (rects: UserRect[], pad: number): UserRect[] => joined(rects.map((r) => padded(r, pad)))
 
 /** What marks made from matches carry besides their place. */
 export interface MarkOptions {

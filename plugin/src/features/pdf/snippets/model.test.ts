@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { newDrawingNote, writeDrawingNote } from '../../drawings/format'
 import type { DrawingElement } from '../../drawings/model'
-import { defaultSignature, folderPath, inFolder, kindOf, snippetOf, snippetPath, sortSnippets, type Snippet } from './model'
+import { defaultSignature, folderPath, inFolder, kindOf, signatureChoices, snippetOf, snippetPath, sortSnippets, type Snippet } from './model'
 
 /** A drawing element of a type, the rest filler (a stroke has points, or reading it drops it). */
 const el = (type: string, extra: Record<string, unknown> = {}) =>
@@ -83,6 +83,14 @@ describe('defaultSignature', () => {
 test('snippets are in name order, ignoring case, numbers as numbers', () => {
 	const order = sortSnippets([named('S/b.md'), named('S/A 10.md'), named('S/A 2.md')]).map((s) => s.name)
 	expect(order).toEqual(['A 2', 'A 10', 'b'])
+})
+
+test('what Sign can sign with: drawn and picture snippets and texts named so, the default first', () => {
+	const typed = (path: string): Snippet => ({ ...named(path), kind: 'text' })
+	const all = [named('S/Initials.md'), typed('S/Paid.md'), typed('S/Signature 2.md'), named('S/Signature.md')]
+	expect(signatureChoices(all).map((s) => s.name)).toEqual(['Signature', 'Initials', 'Signature 2'])
+	expect(signatureChoices(all, 'S/Paid.md').map((s) => s.name)).toEqual(['Paid', 'Initials', 'Signature', 'Signature 2'])
+	expect(signatureChoices([typed('S/Paid.md')])).toEqual([])
 })
 
 describe('snippetPath', () => {

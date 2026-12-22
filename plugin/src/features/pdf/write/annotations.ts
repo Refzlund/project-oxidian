@@ -24,6 +24,8 @@ import type { BookmarkAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnn
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
 import { openForWrite } from './load'
 import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineToWrite } from './objects'
+import { moveAnnotations, type StayedBehind } from './piece-annotations'
+import { pieceDrawer, type PieceDrawn, type PieceItem } from './pieces'
 
 /*
 	──────────────────────────────
@@ -79,8 +81,10 @@ export type ExportItem =
 			fill?: string
 			width: number
 			dash?: number[]
+			/** Square ends and corners; round ones when not given. */
+			square?: boolean
 	  })
-	| (Placed & { kind: 'line'; points: UserPoint[]; stroke: string; width: number; dash?: number[]; ends?: [start: LineEnd, end: LineEnd] })
+	| (Placed & { kind: 'line'; points: UserPoint[]; stroke: string; width: number; dash?: number[]; square?: boolean; ends?: [start: LineEnd, end: LineEnd] })
 	| (Placed & {
 			kind: 'text'
 			rect: UserRect
@@ -97,7 +101,10 @@ export type ExportItem =
 	  })
 	| (Placed & { kind: 'comment'; at: UserPoint; text: string; time: string; author?: string; replies?: { text: string; time: string; author?: string }[]; resolved?: boolean; color?: string })
 	| (Placed & { kind: 'image'; rect: UserRect; bytes: Uint8Array })
-	| (Placed & { kind: 'cover'; rect: UserRect; color: string })
+	/** `of`: the moved part this covers the original of; left out when that part can't be written. */
+	| (Placed & { kind: 'cover'; rect: UserRect; color: string; of?: string })
+	/** A part of a page moved elsewhere (`pieces.ts`). */
+	| PieceItem
 	| { kind: 'bookmark'; id: string; page: PageNumber; y: number; name: string; order?: number }
 	| { kind: 'field'; id: string; name: string; value: string | boolean | string[] }
 
@@ -133,6 +140,10 @@ export interface ExportResult {
 	grown: Record<PageNumber, UserRect>
 	/** Items left out: off their page (with `leave-out`), on a page that isn't there, or a missing field. */
 	leftOut: string[]
+	/** Moved parts left out because the content of the page they're from can't be read: their originals aren't covered. */
+	unreadable: string[]
+	/** The PDF's own fields and other annotations that stayed over the covered originals of moved parts. */
+	stayed: StayedBehind[]
 	/** Items whose text was drawn as a picture, or couldn't be shown (no `pictureText`). */
 	pictured: string[]
 	unshowable: string[]
@@ -198,9 +209,10 @@ interface Appearance {
 	ops: string
 	bounds: UserRect
 	/** Opacity/blend states and fonts/pictures the operators name, by resource name. */
-	states: Record<string, { opacity: number; multiply: boolean }>
+	states: Record<string, { opacity: number; multiply: boolean; blend?: string }>
 	fonts: Record<string, PDFFont>
-	images: Record<string, PDFImage>
+	/** Pictures, and a moved part's form. */
+	images: Record<string, Pick<PDFImage, 'ref'>>
 }
 
 const num = (n: number) => String(Math.round(n * 1000) / 1000)
@@ -346,6 +358,8 @@ interface DrawContext {
 	font: PDFFont
 	picture: (item: ExportItem & { kind: 'text' }) => Promise<PDFImage | undefined>
 	images: (bytes: Uint8Array) => Promise<PDFImage>
+	/** What draws a moved part; null when its source page isn't there, or can't be read. */
+	piece: (item: PieceItem) => PieceDrawn | null
 	/** Called when text couldn't be shown with the font. */
 	onText: (id: string, how: 'pictured' | 'unshowable') => void
 }
@@ -380,6 +394,13 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		return '/GS0 gs '
 	}
 	const dash = (pattern?: number[]) => (pattern?.length ? `[${pattern.map(num).join(' ')}] 0 d ` : '')
+
+	// The editor's ends and corners (`drawings/line-style.ts` `edgeLook`), a square corner cut where SVG cuts it (a
+	// miter limit of 4). Dashes end the same way: a round dot is a dash of next to nothing with round caps.
+	const edges = (square: boolean | undefined, join: 0 | 1 = 1) => (square ? '0 J 0 j 4 M ' : `1 J ${join} j `)
+	// (A line's heads are drawn round whichever its ends are, as in the editor: a pointed one would reach past the tip.)
+	/** How far past its points a line reaches: half its width, or a sharp corner's point, up to the miter limit. */
+	const reach = (width: number, square: boolean | undefined) => width * (square ? 2 : 0.5) + 1
 
 	if (item.kind === 'markup') {
 		const parts: string[] = []
@@ -420,10 +441,9 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		const rule = item.shape === 'polygon' ? '*' : ''
 		const paint = fill && item.stroke ? `B${rule}` : fill ? `f${rule}` : item.stroke ? 'S' : 'n'
 		const colours = `${fill ? fillColor(fill) : ''} ${item.stroke ? strokeColor(item.stroke) : ''}`
-		// (Slices and closed lines have the editor's round ends and corners; their dots are kept as its 0.1 dashes,
-		// which round caps draw as dots: `dashes` in `drawing-items.ts`.)
-		const round = item.shape === 'curve' || item.shape === 'polygon' ? '1 J 1 j ' : ''
-		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${round}${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, item.width / 2 + 1), states, fonts, images }
+		// (A rectangle's corners are square either way, as the editor draws them.)
+		const ends = edges(item.square, item.shape === 'rectangle' ? 0 : 1)
+		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${ends}${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, reach(item.width, item.square)), states, fonts, images }
 	}
 
 	if (item.kind === 'line') {
@@ -432,8 +452,8 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		const head = lineEnd(end, pts[pts.length - 1], pts[pts.length - 2] ?? pts[0], item.width)
 		const tail = lineEnd(start, pts[0], pts[1] ?? pts[0], item.width)
 		const line = pts.map((p, i) => `${num(p.x)} ${num(p.y)} ${i ? 'l' : 'm'}`).join(' ')
-		const ops = `q ${state(false)}${strokeColor(item.stroke)} ${fillColor(item.stroke)} ${num(item.width)} w 1 J 1 j ${dash(item.dash)}${line} S [] 0 d ${tail.ops} ${head.ops} Q`
-		return { ops, bounds: around([...pts, ...head.points, ...tail.points], item.width + 1), states, fonts, images }
+		const ops = `q ${state(false)}${strokeColor(item.stroke)} ${fillColor(item.stroke)} ${num(item.width)} w ${edges(item.square)}${dash(item.dash)}${line} S [] 0 d ${item.square ? edges(false) : ''}${tail.ops} ${head.ops} Q`
+		return { ops, bounds: around([...pts, ...head.points, ...tail.points], Math.max(item.width + 1, reach(item.width, item.square))), states, fonts, images }
 	}
 
 	if (item.kind === 'text') {
@@ -475,6 +495,15 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		return { ops: `q ${state(false)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Img Do Q`, bounds: item.rect, states, fonts, images }
 	}
 
+	if (item.kind === 'piece') {
+		const drawn = ctx.piece(item)
+		if (!drawn) return undefined
+		states.GS0 = { opacity, multiply: false, blend: drawn.blend }
+		states.GS1 = { opacity, multiply: false }
+		images.Part = { ref: drawn.part }
+		return { ops: drawn.ops, bounds: drawn.bounds, states, fonts, images }
+	}
+
 	if (item.kind === 'cover') {
 		const [l, b, r, t] = item.rect
 		return { ops: `q ${fillColor(item.color)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f Q`, bounds: item.rect, states, fonts, images }
@@ -496,12 +525,12 @@ function resourcesFor(doc: PDFDocument, appearance: Appearance, prefix: string):
 	const names = new Map<string, string>()
 	for (const [name, s] of Object.entries(appearance.states)) {
 		names.set(name, `${prefix}${name}`)
-		ext[`${prefix}${name}`] = dictOf(doc, { Type: 'ExtGState', CA: s.opacity, ca: s.opacity, ...(s.multiply ? { BM: 'Multiply' } : {}) })
+		ext[`${prefix}${name}`] = dictOf(doc, { Type: 'ExtGState', CA: s.opacity, ca: s.opacity, ...(s.multiply ? { BM: 'Multiply' } : s.blend ? { BM: s.blend } : {}) })
 	}
 	for (const [name, font] of Object.entries(appearance.fonts)) (names.set(name, `${prefix}${name}`), (fonts[`${prefix}${name}`] = font.ref))
 	for (const [name, image] of Object.entries(appearance.images)) (names.set(name, `${prefix}${name}`), (xobjects[`${prefix}${name}`] = image.ref))
 	const dict = dictOf(doc, { ExtGState: ext, Font: fonts, XObject: xobjects })
-	const rename = (ops: string) => ops.replace(/\/(GS0|F0|Txt|Img)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
+	const rename = (ops: string) => ops.replace(/\/(GS0|GS1|F0|Txt|Img|Part)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
 	return { dict, rename }
 }
 
@@ -790,7 +819,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 	requirePasswordChoice(encryption, options)
 	const pages = doc.getPages()
 	const font = await loadFont(doc, options.font)
-	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], pictured: [], unshowable: [] }
+	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], unreadable: [], stayed: [], pictured: [], unshowable: [] }
 	const imageCache = new Map<Uint8Array, PDFImage>()
 	const ctx: DrawContext = {
 		font,
@@ -807,6 +836,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, width: r - l, height: t - b })
 			return png ? doc.embedPng(png) : undefined
 		},
+		piece: pieceDrawer(doc, pages),
 		onText: (id, how) => (how === 'pictured' ? result.pictured : result.unshowable).push(id)
 	}
 
@@ -820,11 +850,12 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		}
 		const appearance = await appearanceOf(item, ctx)
 		if (appearance) drawn.push({ item, appearance })
+		else if (item.kind === 'piece') result.unreadable.push(item.id)
 	}
 
 	// Writing beside pages: grow them, or leave such items out.
 	const needed = new Map<number, UserRect>()
-	const kept = drawn.filter(({ item, appearance }) => {
+	const placed = drawn.filter(({ item, appearance }) => {
 		const page = pages[item.page - 1]
 		const { x, y, width, height } = page.getCropBox()
 		const crop: UserRect = [x, y, x + width, y + height]
@@ -834,10 +865,16 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 			needed.set(item.page, union(needed.get(item.page) ?? crop, appearance.bounds))
 			return true
 		}
+		// (A moved part left out leaves its original as it was, below: it can't be nowhere.)
 		const touches = appearance.bounds[2] > crop[0] && appearance.bounds[0] < crop[2] && appearance.bounds[3] > crop[1] && appearance.bounds[1] < crop[3]
 		if (!touches) result.leftOut.push(item.id)
 		return touches
 	})
+	// Covers go on the page itself, under everything drawn on it: a box written on a cleared area is over it, and a part
+	// moved there too. The original of a part that isn't written stays uncovered.
+	const missing = new Set([...result.leftOut, ...result.unreadable])
+	const covers = placed.filter(({ item }) => item.kind === 'cover' && !(item.of && missing.has(item.of)))
+	const kept = [...covers, ...placed.filter(({ item }) => item.kind !== 'cover')]
 	for (const [number, box] of needed) {
 		const page = pages[number - 1]
 		const margin = 4
@@ -849,11 +886,16 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		result.grown[number] = grown
 	}
 
+	// The PDF's own annotations on moved parts go with them (before ours are added: those are placed already).
+	const parts = kept.flatMap(({ item }) => (item.kind === 'piece' ? [item] : []))
+	const moved = new Set(covers.flatMap(({ item }) => (item.kind === 'cover' && item.of ? [item.of] : [])))
+	result.stayed = moveAnnotations(doc, pages, parts, moved)
+
 	// Each item: an annotation with its appearance, or drawn into the page.
 	const prefixes = new Map<PDFPage, () => string>()
 	kept.forEach(({ item, appearance }) => {
 		const page = pages[item.page - 1]
-		const flatten = options.mode === 'flatten' || item.kind === 'image' || item.kind === 'cover'
+		const flatten = options.mode === 'flatten' || item.kind === 'image' || item.kind === 'cover' || item.kind === 'piece'
 		// Flattened items name their resources in the page's own: never a name the page already uses
 		// (an earlier export's would be overwritten, changing how its drawing looks).
 		if (!prefixes.has(page)) prefixes.set(page, freePrefixes(page))

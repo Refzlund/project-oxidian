@@ -115,7 +115,14 @@ export class StyleMenus {
 
 	#closeSoon(win: Window) {
 		win.clearTimeout(this.#closeTimer)
-		this.#closeTimer = win.setTimeout(() => this.close(), 150)
+		// (Not while a number is typed in it: the pointer is only out of the way then.)
+		this.#closeTimer = win.setTimeout(() => void (this.#typing() || this.close()), 150)
+	}
+
+	/** Whether the open menu's number field has the focus (`number-field.ts`). */
+	#typing(): boolean {
+		const dom = this.#shown?.dom
+		return !!dom && dom.ownerDocument.activeElement?.tagName === 'INPUT' && dom.contains(dom.ownerDocument.activeElement)
 	}
 
 	#open(button: HTMLElement, make: () => Menu, hovered = false) {
@@ -143,9 +150,10 @@ export class StyleMenus {
 		}
 		const shown = { button, menu, dom }
 		this.#shown = shown
-		// Opened by hovering, it takes no keys (they stay the drawing's), and closes on a key press.
+		// Opened by hovering, it takes no keys (they stay the drawing's) but those typed in its number field, and
+		// closes on any other key press.
 		const onKey = (e: KeyboardEvent) => {
-			if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) this.close()
+			if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key) && !this.#typing()) this.close()
 		}
 		if (hovered) {
 			const scope = (menu as unknown as { scope?: { keys?: unknown[] } }).scope

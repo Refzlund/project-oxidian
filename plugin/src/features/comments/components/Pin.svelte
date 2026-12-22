@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { keepToRay, type Ray } from '../../../shared/axis-lock'
 	import type { AuthorLook } from '../authors'
 
 	/**
@@ -40,7 +41,7 @@
 	/** How far a press moves before it's a drag rather than a click (CSS px). */
 	const dragAfter = 4
 	/** The press being followed: where it started, and how far it has moved. */
-	let press: { id: number; x: number; y: number } | null = null
+	let press: { id: number; x: number; y: number; ray: Ray | null } | null = null
 	let offset = $state<{ dx: number; dy: number } | null>(null)
 	/** The last press was a drag: the click that ends it opens nothing. */
 	let dragged = false
@@ -48,7 +49,7 @@
 	function onPointerDown(event: PointerEvent) {
 		event.stopPropagation()
 		if (!ondrop || event.button !== 0) return
-		press = { id: event.pointerId, x: event.clientX, y: event.clientY }
+		press = { id: event.pointerId, x: event.clientX, y: event.clientY, ray: null }
 		dragged = false
 		;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
 	}
@@ -70,9 +71,12 @@
 		// No button held: the press ended where this pin never heard it (its pointerup lost). A hover is never a
 		// drag, or the pin would run from the pointer on every move over it.
 		if (event.buttons === 0) return giveUp()
-		const dx = event.clientX - press.x
-		const dy = event.clientY - press.y
-		if (!offset && Math.hypot(dx, dy) < dragAfter) return
+		if (!offset && Math.hypot(event.clientX - press.x, event.clientY - press.y) < dragAfter) return
+		// (Shift keeps it to a line out of where it was, as what's drawn: `shared/axis-lock.ts`.)
+		const { at, ray } = keepToRay(press, { x: event.clientX, y: event.clientY }, event.shiftKey, press.ray, 1)
+		press.ray = ray
+		const dx = at.x - press.x
+		const dy = at.y - press.y
 		offset = { dx, dy }
 		ondragmove?.(dx, dy)
 	}

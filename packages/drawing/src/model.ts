@@ -8,9 +8,10 @@ export const drawingVersion = 1;
 
 /**
  * The kinds of box: shapes, frames, texts, pictures, charts, plots, embeds (`embed`, a note, block, sheet or website), and the parts of PDFs a drawing can hold
- * (`pdf`, a region of a page; `quote`, a passage's text with its source).
+ * (`pdf`, a region of a page; `quote`, a passage's text with its source). A `piece`, a part of a PDF's page moved
+ * elsewhere, is only in a PDF's companion note.
  */
-export const boxTypes = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'embed', 'pdf', 'quote'] as const;
+export const boxTypes = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'embed', 'pdf', 'quote', 'piece'] as const;
 export type BoxType = (typeof boxTypes)[number];
 export const pathTypes = ['line', 'arrow'] as const;
 export type PathType = (typeof pathTypes)[number];
@@ -23,6 +24,8 @@ export const bindableKeys = ['x', 'y', 'w', 'h', 'angle', 'stroke', 'fill'] as c
 export type BindableKey = (typeof bindableKeys)[number];
 
 export type StrokeStyle = 'solid' | 'dashed' | 'dashed-short' | 'dashed-long' | 'dashed-wide' | 'dash-dot' | 'dotted' | 'dotted-wide';
+/** Whether a line's ends and corners are rounded, or square: cut straight at its end points, its corners pointed. */
+export type StrokeEdges = 'round' | 'square';
 /** How a line's end looks (`line-style.ts`): arrows, shapes, and relationship-diagram ends. */
 export type HeadType =
 	| 'none'
@@ -62,6 +65,11 @@ interface Base {
 	fill?: string;
 	strokeWidth?: number;
 	strokeStyle?: StrokeStyle;
+	/**
+	 * The ends and corners of its line, when square; rounded when missing. A line's square ends stop at its end points
+	 * (a round one reaches half its width further), and dots are square dots. Readers that don't know it draw them round.
+	 */
+	strokeEdges?: StrokeEdges;
 	/** Dashes moving along the line: 1–3 for slow to fast, negative to run backwards. */
 	flow?: number;
 	opacity?: number;
@@ -155,6 +163,35 @@ export interface QuoteElement extends BoxElement {
 	type: 'quote';
 	text: string;
 	link: string;
+}
+
+/** A place on a PDF's page: the page, the page-numbering version it's counted in, and a rectangle in its user space. */
+export interface PageRect {
+	/** 1-based. */
+	page: number;
+	/** The companion note's `pageMap` version `page` is counted in. */
+	map: number;
+	/** Left, bottom, right, top (points, y up). */
+	rect: [number, number, number, number];
+}
+
+/**
+ * A part of a PDF's page moved elsewhere, in the PDF's companion note only (the plugin's `features/pdf/core/pieces.ts`).
+ * It holds no picture: its box shows what the PDF draws at `from`, drawn from the PDF at the zoom in use.
+ *
+ * → NOTE: a reader that doesn't know the kind keeps its line as it is (`isElement` refuses it), and shows the page as
+ *   it was printed.
+ */
+export interface PieceElement extends BoxElement {
+	type: 'piece';
+	/** The part of the page it shows. */
+	from: PageRect;
+	/** The paper's colour around that part when it was made (`#rrggbb`): what covers the original. */
+	paper: string;
+	/** The original shows too; missing, it's covered in the paper's colour. */
+	original?: boolean;
+	/** Parts of `from` that another piece had already taken when this was made: blank in this one while one still has them. */
+	gaps?: [number, number, number, number][];
 }
 
 /** A function plot on the canvas: a box drawing the curves its `plot` text describes. */
@@ -300,6 +337,8 @@ export const isPlot = (el: DrawingElement): el is PlotElement => el.type === 'pl
 export const isPdf = (el: DrawingElement): el is PdfElement => el.type === 'pdf';
 /** A quote from a PDF, with its source. */
 export const isQuote = (el: DrawingElement): el is QuoteElement => el.type === 'quote';
+/** A part of a PDF's page moved elsewhere (a PDF's companion note only). */
+export const isPiece = (el: { type: unknown }): el is PieceElement => el.type === 'piece';
 /** A note, block, sheet or website shown on the canvas. */
 export const isEmbed = (el: DrawingElement): el is EmbedElement => el.type === 'embed';
 /** Shapes that arrows attach to (images, icons and charts too). */
@@ -331,10 +370,28 @@ export function isElement(value: unknown): value is DrawingElement {
 	if ((el.type === 'pdf' || el.type === 'quote') && typeof el.link !== 'string') return false;
 	if (el.type === 'quote' && typeof el.text !== 'string') return false;
 	if (el.type === 'comment' && !isCommentShape(el)) return false;
+	if (el.type === 'piece' && !isPieceShape(el)) return false;
 	if (el.type === 'line' || el.type === 'arrow' || el.type === 'stroke') {
 		if (!Array.isArray(el.points) || el.points.some((p) => !Array.isArray(p) || p.some((n) => typeof n !== 'number'))) return false;
 	}
 	return true;
+}
+
+/** Whether a value is a rectangle: four finite numbers. */
+const isRect = (value: unknown) => Array.isArray(value) && value.length === 4 && value.every((n) => typeof n === 'number' && Number.isFinite(n));
+
+/**
+ * What a moved part of a page needs beyond any element's fields: a place with some size to show, and a paper colour.
+ * All of it is read the moment one arrives (another person's, still in hand), so all of it is checked here.
+ */
+function isPieceShape(el: Record<string, unknown>): boolean {
+	const from = el.from as Record<string, unknown> | null;
+	if (typeof from !== 'object' || from === null || !isRect(from.rect)) return false;
+	if (!Number.isInteger(from.page) || (from.page as number) < 1 || !Number.isInteger(from.map) || (from.map as number) < 0) return false;
+	const [left, bottom, right, top] = from.rect as number[];
+	if (right <= left || top <= bottom || !((el.w as number) > 0) || !((el.h as number) > 0)) return false;
+	if (typeof el.paper !== 'string' || !/^#[0-9a-f]{6}$/i.test(el.paper)) return false;
+	return el.gaps === undefined || (Array.isArray(el.gaps) && el.gaps.every(isRect));
 }
 
 /**

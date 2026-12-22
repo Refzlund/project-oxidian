@@ -1,3 +1,4 @@
+import { isPiece, type PieceElement } from '@oxidian/drawing/model'
 import { pageShift, type QuoteMatch } from './anchor'
 import type { Annotation, Companion, CompanionHeader, PageNumber, PageRemap, UserRect } from './types'
 
@@ -12,6 +13,8 @@ import type { Annotation, Companion, CompanionHeader, PageNumber, PageRemap, Use
 
 	→ KEY: an annotation whose page was deleted is never moved to another page: it comes back unchanged with
 	  status `page-deleted`, for *Couldn't place*.
+	→ KEY: a moved part of a page (`core/pieces.ts`) has two pages: the one it's on, and the one it came from
+	  (`from`). Both are followed. With either gone there is nothing to show, or nowhere to show it.
 	→ KEY: two remaps from the same version mean two devices organised pages at once. They aren't merged:
 	  `remapConflict` finds them and `remapWinner` says which side's note goes with the PDF that sync kept;
 	  the other side is written to a conflict copy.
@@ -143,14 +146,39 @@ export function forwardPage(page: PageNumber, map: number, remaps: readonly Page
 }
 
 /**
- * An annotation brought forward from its own numbering (`map`) to `targetMap` through the recorded remaps.
+ * An annotation brought forward from its own numbering (`map`) to `targetMap` through the recorded remaps, and a moved
+ * part of a page with the page it came from (see the file's notes).
  * @returns the moved copy with status `placed`; otherwise the annotation exactly as given, and why
  */
 export function applyRemaps<T extends Annotation>(annotation: T, remaps: readonly PageRemap[], targetMap: number): RemapOutcome<T> {
 	const { page, status } = forwardPage(annotation.page, annotation.map, remaps, targetMap)
 	if (status !== 'placed') return { annotation, status }
-	if (page === annotation.page && annotation.map === targetMap) return { annotation, status }
-	return { annotation: { ...annotation, page, map: targetMap }, status }
+	const from = isPiece(annotation) ? followedSource(annotation, remaps, targetMap) : null
+	if (from === 'page-deleted') return { annotation, status: 'page-deleted' }
+	const moved = page !== annotation.page || annotation.map !== targetMap
+	if (!moved && !from) return { annotation, status }
+	return { annotation: { ...annotation, page, map: targetMap, ...(from ? { from } : {}) }, status }
+}
+
+/**
+ * Where a moved part of a page came from, in the target numbering: null when it's there already, or can't be followed
+ * (it stays as it is, as an annotation that can't be does).
+ */
+function followedSource(piece: PieceElement, remaps: readonly PageRemap[], targetMap: number): PieceElement['from'] | 'page-deleted' | null {
+	const { page, status } = forwardPage(piece.from.page, piece.from.map, remaps, targetMap)
+	if (status === 'page-deleted') return status
+	return status !== 'placed' || piece.from.map === targetMap ? null : { ...piece.from, page, map: targetMap }
+}
+
+/**
+ * A drawing element as it can be stored in the numbering now: a moved part with the page it came from followed there.
+ * The editor's own copies (its undo history, the clipboard) still name the page as it was numbered when they were made.
+ * @returns null for a part of a page that is gone; anything else as it is
+ */
+export function withCurrentSource<T extends Annotation>(annotation: T, remaps: readonly PageRemap[], targetMap: number): T | null {
+	const from = isPiece(annotation) ? followedSource(annotation, remaps, targetMap) : null
+	if (from === 'page-deleted') return null
+	return from ? { ...annotation, from } : annotation
 }
 
 /**
