@@ -85,16 +85,22 @@ await Bun.write(join(box, 'oxidian.mjs'), program);
 /** Runs the program with `--json` in its own folder, with a state folder of its own. */
 const run = async (...args: string[]) => {
 	const child = Bun.spawn(['node', 'oxidian.mjs', ...args, '--json'], { cwd: box, env: { ...process.env, XDG_STATE_HOME: join(box, 'state'), LOCALAPPDATA: join(box, 'state') }, stdout: 'pipe', stderr: 'inherit', windowsHide: true });
-	return JSON.parse(await new Response(child.stdout).text()) as { ok: boolean; downloaded?: string[] };
+	return JSON.parse(await new Response(child.stdout).text()) as { ok: boolean; downloaded?: string[]; entries?: unknown[] };
 };
 const { key } = await new AgentApi(a.engine.api).create({ name: 'Smoke', folders: [{ path: 'Pics', level: 'edit' }] });
 const joined = await run('join', `${server}/agent/smoke#${key}`, 'vault', '--no-watch');
+// A new attachment is held from agents too, until its device has said what embeds it, and half a minute if it never does.
+for (const until = Date.now() + 60_000; Date.now() < until && !(await run('ls', 'Pics')).entries?.length; ) {
+	await a.engine.syncNow();
+	await Bun.sleep(1000);
+}
 const added = await run('add', 'Pics');
 await Bun.write(join(box, 'vault', 'Pics', 'from the agent.md'), 'made by a program\n');
 const flushed = await run('flush');
 await a.engine.syncNow();
 const ok3 = named && joined.ok && added.downloaded?.length === 1 && flushed.ok && a.fs.text('Pics/from the agent.md') === 'made by a program\n';
 console.log('an agent joined, fetched a file and sent one:', ok3);
+if (!ok3) console.log(JSON.stringify({ joined, added, flushed, here: a.fs.text('Pics/from the agent.md') }, null, '\t'));
 await rm(box, { recursive: true, force: true });
 
 await a.engine.stop();
