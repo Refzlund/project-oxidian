@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
 import { applyChange, joinTexts, textOf, Y } from '@oxidian/notes';
 import { decodeFrame, FRAME, LIMITS, toBase64 } from '@oxidian/protocol';
-import { LiveText, type LiveTextView } from '@oxidian/sync-client';
-import { online, until, World, type TestDevice } from './harness';
+import { LiveText, type LiveTextView, type SocketLike } from '@oxidian/sync-client';
+import { online, randomBytes, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
  * A change builds on the ones its writer made before it. One that reaches the server without them can't be used yet: Yjs
@@ -224,4 +224,96 @@ test('a change taken into memory that then could not be stored is not taken for 
 	expect(failures).toBeGreaterThan(1);
 	expect(stored(id)).toBe('zero one\n');
 	expect(await newDevice(arthur, 'n.md')).toBe('zero one\n');
+});
+
+/** A person's connection that can be made slow, with its messages in order, as one connection keeps them. */
+class SlowLink {
+	/** How long everything takes, each way; how long a piece of a file takes to go up. */
+	ms = 0;
+	uploadMs = 0;
+	private readonly later = (task: () => void) => void (this.ms ? setTimeout(task, this.ms) : task());
+
+	readonly options: JoinOptions = {
+		fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+			await Bun.sleep(this.ms);
+			if (init?.method === 'PUT' || String(input).includes('/chunks')) await Bun.sleep(this.uploadMs);
+			const answer = await fetch(input, init);
+			await Bun.sleep(this.ms);
+			return answer;
+		}) as typeof fetch,
+		socket: (url) => {
+			const real = new WebSocket(url);
+			real.binaryType = 'arraybuffer';
+			const like: SocketLike = {
+				binaryType: 'arraybuffer',
+				get readyState() {
+					return real.readyState;
+				},
+				send: (data) => this.later(() => real.readyState === 1 && real.send(data as string)),
+				close: (code, reason) => real.close(code, reason),
+				onopen: null,
+				onmessage: null,
+				onclose: null,
+				onerror: null
+			};
+			real.onopen = (event) => like.onopen?.(event);
+			real.onmessage = ({ data }) => this.later(() => like.onmessage?.({ data }));
+			real.onclose = ({ code, reason }) => like.onclose?.({ code, reason });
+			return like;
+		}
+	};
+}
+
+for (const [how, ms, uploadMs] of [['the answer takes long', 400, 0], ['the device is busy sending a file', 20, 1500]] as const)
+	test(`a paste too large, a word before the answer, and typing goes on, while ${how}: what was kept stays, and it is told once`, async () => {
+		world = new World();
+		const link = new SlowLink();
+		const arthur = await world.setup('Arthur', link.options);
+		await online(arthur);
+		arthur.fs.put('n.md', 'one\n');
+		const basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
+		await online(basia);
+		await world.settle();
+		const [a, b] = [(await arthur.engine.openNote('n.md'))!, (await basia.engine.openNote('n.md'))!];
+		await until(() => a.answered === true && b.answered === true);
+
+		link.ms = ms;
+		link.uploadMs = uploadMs;
+		if (uploadMs) {
+			arthur.fs.put('photo.png', randomBytes(40_000, 3));
+			void arthur.engine.syncNow();
+			await Bun.sleep(150);
+		}
+		const end = () => joinTexts(a.segments()).length;
+		applyChange(a.segments(), 4, 4, `PASTE ${'y'.repeat(LIMITS.segmentHardCap)}`, 'editor');
+		await Bun.sleep(20);
+		applyChange(a.segments(), end(), end(), 'BEFORE THE ANSWER\n', 'editor');
+		await until(() => end() < 100, 20_000);
+		let typed = '';
+		for (let i = 0; i < 30; i++) {
+			typed += `w${i} `;
+			applyChange(a.segments(), end(), end(), `w${i} `, 'editor');
+			await Bun.sleep(100);
+		}
+		await Bun.sleep(ms * 6 + uploadMs);
+		link.ms = link.uploadMs = 0;
+		await world.settle();
+		await until(() => joinTexts(b.segments()) === joinTexts(a.segments()));
+
+		expect(joinTexts(a.segments())).toBe(`one\n${typed}`);
+		const kept = [...arthur.fs.files.keys()].filter((path) => path.startsWith('.oxidian/unsaved/')).map((path) => arthur.fs.text(path)!);
+		expect(kept.map((text) => [text.includes('PASTE'), text.includes('BEFORE THE ANSWER')])).toEqual([[true, true]]);
+		expect(arthur.events.filter((e) => e.type === 'unsaved' || e.type === 'refused').map((e) => e.type)).toEqual(['unsaved', 'refused']);
+	}, 60_000);
+
+test('after a paste that was too large and the note put back, a change without the one before it is asked for again as ever', async () => {
+	const { arthur, id, a, b } = await bothOpen('n.md', 'one\n');
+	applyChange(a.segments(), 4, 4, 'y'.repeat(LIMITS.segmentHardCap), 'editor');
+	await until(() => joinTexts(a.segments()) === 'one\n' && inside(arthur).isLive(id), 10_000);
+	const undo = edits(arthur, (frame, n) => (n === 0 ? [] : [frame]));
+	applyChange(a.segments(), 0, 0, 'first ', 'editor');
+	await Bun.sleep(30);
+	applyChange(a.segments(), 6, 6, 'second ', 'editor');
+	await until(() => joinTexts(b.segments()) === 'first second one\n');
+	undo();
 });

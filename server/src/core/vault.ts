@@ -1643,10 +1643,21 @@ export class VaultCore {
 			// A refused edit names its note, so the device can deal with it rather than lose it.
 			const frame = typeof data === 'string' ? null : decodeFrame(data);
 			const file = frame && frame.type !== FRAME.awareness ? fileOfKey(frame.file) : undefined;
+			if (file && code === 'too-large') this.tooLarge.set(conn, new Set(this.tooLarge.get(conn)).add(file));
+			if (file && code === 'conflict' && this.tooLarge.get(conn)?.has(file)) return this.deliverSubs();
 			conn.send(JSON.stringify({ t: 'error', code, ...(file ? { file } : {}) } satisfies ServerMessage));
 		}
 		this.deliverSubs();
 	}
+
+	/**
+	 * The notes each connection was just told an edit of is too large, until it opens them again: every device keeps such an
+	 * edit aside, puts the note back, and opens it again.
+	 * → KEY: until then an edit that builds on the refused one gets no answer. Told `conflict`, the device would catch up
+	 *   with the note as it still has it, the refused edit in it, and be refused a second time. Up to 0.8.3 it then writes
+	 *   what was typed since over the copy it had just kept.
+	 */
+	private readonly tooLarge = new WeakMap<Conn, Set<string>>();
 
 	private control(conn: Conn, reader: Reader, text: string): void {
 		const msg = parse(ClientMessage, safeJson(text));
@@ -1706,6 +1717,7 @@ export class VaultCore {
 		}
 		const level = this.readable(reader, msg.file);
 		const layout = this.segments.layout(msg.file);
+		this.tooLarge.get(conn)?.delete(msg.file);
 		conn.open.add(msg.file);
 		conn.save();
 		const lvl = level === 'edit' ? 'edit' : 'read';
