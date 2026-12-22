@@ -50,7 +50,9 @@ async function main(argv: string[]): Promise<number> {
 	// Read from the words themselves, so that even arguments that make no sense are answered in the form asked for.
 	const asJson = argv.includes('--json');
 	const strays = argv[0] === BACKGROUND ? null : new Strays();
-	// On Linux and macOS this writes over the arguments that others on the machine can read: a link given to `join` holds the key.
+	// A link given to `join` holds the key, and others on the machine can read a process's arguments. Under Node, on Linux and
+	// macOS, a new title is written over them (its documentation says so); this process may wait a while for the one it starts
+	// again (`again`, which only Node needs). Bun leaves them as they are.
 	if (argv.some((arg) => arg.includes('oxw1.'))) process.title = 'oxidian';
 	try {
 		const [first] = argv;
