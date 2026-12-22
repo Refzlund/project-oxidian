@@ -711,6 +711,69 @@ describe('live, moved back', () => {
 	})
 })
 
+describe('live, a column he deleted undone while the rows are changed elsewhere, nobody waiting for the others', () => {
+	// (Found by the comparison with 0.8.0, seeds 1146 and 971. Undone there, the column came back with its cells
+	// at the rows they had: a value of r2 beside an empty row, one of r5 on a row without a name, on every device, unsaid.
+	// 0.8.0 didn't bring the column back at all, unsaid.)
+
+	/**
+	 * `change` made elsewhere reaches `to`, done on what it shows: named, as a live view does one, or (`raced`) as what the
+	 * lines then hold, once a race with this device's own change of columns is settled.
+	 */
+	const arrives = (to: Device, change: Change, raced = false) => {
+		const before = to.session.spreadsheet
+		const next = change(before)
+		const op = lineOpBetween(before, next)
+		expect(op).not.toBeNull()
+		to.text = serializeSheet(next)
+		to.session.load(next, false, { ops: raced ? [] : [op!] })
+	}
+	const deleteColumn: Change = (s) => deleteLines(s, 's1', 'col', 1, 1)
+	const toldInserted = refused('undo', named('inserted'), 'rows')
+
+	test("seed 1146: a row inserted above r2 before he had it, r1's row moved as he undoes: his undo is not made, told, and r2's value isn't put beside another record", () => {
+		// (Carl is this pair's Basia; the third person changes nothing.)
+		const pair = new Pair(spreadsheetWith({ A1: 'cA', B1: 'cB', A2: 'r1', A3: 'r2', B3: 'r2B', A4: 'r3' }), true)
+		const [arthur, carl] = [pair.arthur, pair.basia]
+		carl.session.apply(insertRow(3))
+		arthur.session.apply(deleteColumn)
+		arrives(arthur, insertRow(3))
+
+		const shown = arthur.text
+		arthur.session.undo()
+		expect([arthur.text, arthur.notices]).toEqual([shown, [toldInserted]])
+
+		const moveR1: Change = (s) => moveLines(s, 's1', 'row', 1, 1, 3)
+		carl.session.apply(moveR1)
+		arrives(carl, deleteColumn)
+		arrives(arthur, moveR1)
+		expect(arthur.text).toBe(serializeSheet(spreadsheetWith({ A1: 'cA', A3: 'r2', A4: 'r1', A5: 'r3' })))
+		expect(arthur.text).toBe(carl.text)
+		// (Asked for again, it is held back still.)
+		isRefused(pair, 'undo', toldInserted)
+	})
+
+	test("seed 971: r1's row deleted, a row inserted above r2 as he undoes: his undo is not made, told, and r5's value isn't put on a row without a name", () => {
+		const pair = new Pair(spreadsheetWith({ A1: 'cA', B1: 'cE', A2: 'r1', A3: 'r2', A4: 'r5', B4: 'yes' }), true)
+		const [arthur, basia] = [pair.arthur, pair.basia]
+		arthur.session.apply(deleteColumn)
+		basia.session.apply(deleteRow(2))
+		arrives(basia, deleteColumn, true)
+		arrives(arthur, deleteRow(2), true)
+
+		const shown = arthur.text
+		const toldMoved = refused('undo', inAnother('row'), 'rows')
+		arthur.session.undo()
+		expect([arthur.text, arthur.notices]).toEqual([shown, [toldMoved]])
+
+		basia.session.apply(insertRow(2))
+		arrives(arthur, insertRow(2))
+		expect(arthur.text).toBe(serializeSheet(spreadsheetWith({ A1: 'cA', A3: 'r2', A4: 'r5' })))
+		expect(arthur.text).toBe(basia.text)
+		isRefused(pair, 'undo', toldMoved)
+	})
+})
+
 test('live, empty rows inserted elsewhere above what only his redo holds: his redo is not made, told', () => {
 	const pair = new Pair(spreadsheetWith(records), true)
 	pair.arthurDoes(typeIn('B9', 'mine'))
