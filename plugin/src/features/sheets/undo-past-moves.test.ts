@@ -877,6 +877,15 @@ describe.each([
 	})
 })
 
+test('at rest, a record that came up into the row his Remove duplicates emptied, she having deleted the empty rows above it: his undo is not made, told truly', () => {
+	// (Found by the designer's comparison: the sentence said x and 33 were "typed" there after his change. x was moved.)
+	const pair = new Pair(spreadsheetWith({ A2: 'a', B2: '1', A3: 'a', B3: '1', A4: 'b', B4: '2', A8: 'x', B8: '3' }), false)
+	pair.arthurDoes(removeDuplicatesIn('A2:B4'))
+	expect([his(pair, 'A3'), his(pair, 'A4')]).toEqual(['b', ''])
+	pair.basiaDoes(all((s) => deleteLines(s, 's1', 'row', 3, 4), typeIn('B4', '33')))
+	isRefused(pair, 'undo', "your undo wasn't made: it would take away 2 values put in these cells after the change was made: x at Sheet 1!A4; 33 at Sheet 1!B4.")
+})
+
 test('at rest, a sort that leaves his new column out and one row where it was: part of a row is in another, told', () => {
 	const pair = new Pair(spreadsheetWith({ A1: 'a5', B1: 'a+', C1: 'a!', A2: 'b1', B2: 'b+', C2: 'b!', A3: 'c3', B3: 'c+', C3: 'c!', A4: 'd4', B4: 'd+', C4: 'd!', A5: 'e2', B5: 'e+', C5: 'e!' }), false)
 	pair.arthurDoes((s) => clearRanges(s, 's1', [parseRange('C1:C5')!], 'contents'))

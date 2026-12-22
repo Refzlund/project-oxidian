@@ -426,18 +426,20 @@ export function readsApartNotice(back: boolean, formulas: readonly { value: stri
 }
 
 /**
- * @description What the person whose undo or redo wasn't made because it would take away values typed since
+ * @description What the person whose undo or redo wasn't made because it would take away values put in those cells since
  * (`takenAwayThrough`) is told: which values, and where each is. Format v1 holds nothing aside, so the step isn't made.
- * An undo's were typed after the change was made, a redo's after it was undone.
+ * An undo's came after the change was made, a redo's after it was undone.
  * → GOTCHA: never where the values came from, nor "at the same moment" (`readsApartNotice`); and no instruction.
+ * → GOTCHA: never "typed" since. At rest a value may have come there with its record, rows deleted above it elsewhere, and
+ *   was typed long before (the designer's comparison).
  * @param back - an undo (else a redo)
  * @param values - each value, as typed, and where it is shown (`Sheet 1!A4`); quoted without the Markdown of its emphasis
  *   (`**d**` as `d`), as `readsApartNotice` quotes a formula
  */
 export function takenAwayNotice(back: boolean, values: readonly { value: string; at: string }[]): string {
-	const what = values.length === 1 ? 'a value' : `${values.length} values`
+	const what = values.length === 1 ? 'a value put in this cell' : `${values.length} values put in these cells`
 	const which = values.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
-	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} typed after the change was ${back ? 'made' : 'undone'}: ${which}.`
+	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} after the change was ${back ? 'made' : 'undone'}: ${which}.`
 }
 
 /**
