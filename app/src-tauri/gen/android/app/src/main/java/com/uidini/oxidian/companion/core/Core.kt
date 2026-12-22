@@ -15,6 +15,7 @@ import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
 import com.uidini.oxidian.companion.vault.Obsidian
 import com.uidini.oxidian.companion.vault.PhoneVault
+import com.uidini.oxidian.companion.vault.guard.OxidianGuard
 import com.uidini.oxidian.companion.vault.VaultInstaller
 import com.uidini.oxidian.companion.vault.VaultReader
 import com.uidini.oxidian.companion.vault.VaultUnreadable
@@ -314,6 +315,7 @@ object Core {
             .put("batteryOptimized", DeviceState.batteryOptimized(appContext))
             .put("queued", CommandQueue.fromJson(store.readJson(Store.QUEUE)).items.size)
             .put("vault", vaultJson())
+            .put("oxidian", OxidianGuard.json(appContext))
             .put("flavor", BuildConfig.FLAVOR_NAME)
             .put("version", BuildConfig.VERSION_NAME)
     }
@@ -661,11 +663,13 @@ object Core {
      * there is seen to sync this vault as this person (VaultLink.kt): keeps the permission to read it, then fetches,
      * which asks the calendar again without texts and drops the stored texts the vault holds.
      * @param tree - the folder picked (ACTION_OPEN_DOCUMENT_TREE's answer): the vault's own folder
+     * @param known - the app knows this folder as the phone's vault (it installed it, or had it linked): one Oxidian
+     *   hasn't joined yet is then taken too
      * @returns the contract's `VaultSetup` afterwards
      * @throws CompanionException `not-paired`; `vault-read` (the folder can't be read); `other-vault` (another vault,
      *   or this one synced as someone else); `not-synced` (Oxidian there hasn't joined, or is too old to say)
      */
-    suspend fun linkVault(tree: Uri): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun linkVault(tree: Uri, known: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
         val pairing = pairing() ?: throw CompanionException("not-paired", "Pair the app with your vault first.")
         val root = DocumentsContract.getTreeDocumentId(tree)
         val reader = VaultReader(appContext.contentResolver, tree, root)
@@ -680,7 +684,7 @@ object Core {
                 "other-vault",
                 "That folder holds another vault, or this vault synced as someone else. Pick the folder of ${pairing.vaultName ?: "the vault this phone is paired with"}.",
             )
-            else -> throw CompanionException(
+            else -> if (!known) throw CompanionException(
                 "not-synced",
                 "Oxidian hasn’t synced that folder as your vault yet. Pick the vault’s own folder (the one Obsidian opens). If it is, open it in Obsidian on this phone, let Oxidian join and update itself, then try again.",
             )

@@ -141,8 +141,30 @@ export function offerSelfUpdates(engine: SelfUpdateEngine, plugin: Pick<Plugin, 
 /** Obsidian's plugin manager: not in the public API (see `PluginSync`), only the calls a reload needs. */
 interface PluginManager {
 	loadManifests(): Promise<void>
+	/** False when the plugin didn't start (Obsidian has said why). */
 	enablePlugin(id: string): Promise<boolean>
 	disablePlugin(id: string): Promise<void>
+}
+
+/**
+ * @description Reloads Oxidian after its files changed on the disk, once the caller has returned: the old code stops
+ *   (sync finishing its work first), then the new code starts. The manifests are read again before that, so Obsidian
+ *   knows the new version. A reload that fails is said, as Oxidian may be left off until Obsidian restarts.
+ */
+export function reloadOxidian(plugin: Pick<Plugin, 'app' | 'manifest'>): void {
+	const pm = (plugin.app as unknown as { plugins: PluginManager }).plugins
+	const id = plugin.manifest.id
+	window.setTimeout(() => {
+		void (async () => {
+			await pm.loadManifests()
+			await pm.disablePlugin(id)
+			if ((await pm.enablePlugin(id)) === false) throw new Error("Obsidian didn't start it")
+		})().catch((error: unknown) => {
+			// REPORT: Oxidian may be left off; the person needs to know to restart.
+			console.error('[Oxidian] Reloading after an update failed', error)
+			new Notice("Oxidian couldn't reload itself after its update. Restart Obsidian to use the new version.", 0)
+		})
+	}, 0)
 }
 
 /** Messages as lasting Obsidian notices; reloading through Obsidian's plugin manager. */
@@ -164,22 +186,6 @@ function obsidianUi(plugin: Pick<Plugin, 'app' | 'manifest'>): SelfUpdateUi {
 			})
 			return { hide: () => notice.hide() }
 		},
-		reload() {
-			const pm = (plugin.app as unknown as { plugins: PluginManager }).plugins
-			const id = plugin.manifest.id
-			// After this call returns: disabling Oxidian stops sync (which waits for its work), then the new code
-			// starts. The manifests are read again first, so Obsidian knows the new version.
-			window.setTimeout(() => {
-				void (async () => {
-					await pm.loadManifests()
-					await pm.disablePlugin(id)
-					await pm.enablePlugin(id)
-				})().catch((error: unknown) => {
-					// REPORT: Oxidian may be left off; the person needs to know to restart.
-					console.error('[Oxidian] Reloading after an update failed', error)
-					new Notice("Oxidian couldn't reload itself after its update. Restart Obsidian to use the new version.", 0)
-				})
-			}, 0)
-		}
+		reload: () => reloadOxidian(plugin)
 	}
 }
