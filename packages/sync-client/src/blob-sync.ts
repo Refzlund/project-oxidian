@@ -1,12 +1,12 @@
 import { checkStructured, merge3 } from '@oxidian/content';
 import { adminOnly, isText, pluginCodeDir } from '@oxidian/paths';
-import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
+import { olderVersion, SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
 import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, lookAgain, mayConflict, type Ctx } from './context';
 import { lostToAWrite, putOldBack } from './cut-short';
 import { sameStat } from './landing';
 import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
-import { isOwnCode, keepCopy, ownCodeOnServer, runsOxidian, runsPlugins, tellReplaced, UNSAVED } from './plugin-code';
+import { isOwnCode, keepCopy, manifestVersion, ownCodeDir, ownCodeOnServer, runsOxidian, runsPlugins, tellReplaced, UNSAVED } from './plugin-code';
 import { diskOf } from './plugin-staging';
 import { afterFailing } from './swap';
 import { RACY_MS, unchanged, type TreeRecord } from './tree';
@@ -54,14 +54,17 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 	const rec = ctx.tree.get(path);
 	// A file changed here, over the mobile-data limits: it can only go up (or clash) later, so it waits before being
 	// read whole to hash (a large video, at every pass). Nothing is known from the server here (`remote` undefined).
+	// (Oxidian's own code is small enough to hash, and may turn out to stay here: asked further down.)
+	const own = isOwnCode(ctx, path);
 	if (remote === undefined) {
 		const stat = await ctx.fs.stat(path);
-		if (stat && !(rec && unchanged(rec, stat))) await ctx.transfers.allow(path, stat.size);
+		if (stat && stillStays(ctx, path, rec, stat)) return;
+		if (stat && !own && !(rec && unchanged(rec, stat))) await ctx.transfers.allow(path, stat.size);
 	}
 	const disk = await diskState(ctx, path, rec);
 	// Missing, but not deleted: a write of ours was cut short, and the file it was to replace is still beside it.
 	if (rec && !disk.exists && (await putOldBack(ctx, path))) return syncBlob(ctx, path, remote, depth);
-	const unknown = remote === undefined && !rec && isOwnCode(ctx, path);
+	const unknown = remote === undefined && !rec && own;
 	// (Refused as it is, by a vault without Oxidian: only its log can bring news of that, not another look at its list.)
 	if (unknown && disk.exists && ctx.refused.get(path) === disk.hash) return;
 	const server = unknown ? ((await ownCodeOnServer(ctx)).get(path) ?? null) : remote === undefined ? await remoteOf(ctx, rec) : remote;
@@ -71,6 +74,10 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 		return download(ctx, path, server, disk);
 	}
 	const step = plan(rec, disk, server);
+	if (own && disk.exists && server && (step.do === 'upload' || step.do === 'conflict' || step.do === 'download') && (await keepsOwnBuild(ctx, path, rec, server))) {
+		return stays(ctx, path, rec, disk, server);
+	}
+	if (own && remote === undefined && disk.exists && (step.do === 'upload' || step.do === 'upload-new' || step.do === 'conflict')) await ctx.transfers.allow(path, disk.size);
 	// Changed here, and the log names the version it was changed from: the scan finds it, with the plugin's other files,
 	// and sends them together (`uploadTogether`). One by one from here, others would get half of an update.
 	if (step.do === 'upload' && remote !== undefined && depth === 0 && pluginCodeDir(path, ctx.configDir) !== null) return;
@@ -86,6 +93,49 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 	}
 	await execute(ctx, path, step, rec, disk, server, depth);
 }
+
+/**
+ * @description Whether this device keeps its own build of Oxidian instead of the vault's: this person may only read
+ *   Oxidian's code in the vault (they aren't an admin), and the build here is whole and newer. Anyone may update Oxidian on
+ *   their own device; it goes to nobody else, and the vault's build replaces it once that is as new.
+ * → KEY: decided for the build, by the two manifests, so every file of it gets the same answer.
+ * @param path - one of Oxidian's own code files, there on this disk
+ * @param server - the vault's file at `path`
+ */
+async function keepsOwnBuild(ctx: Ctx, path: string, rec: TreeRecord | undefined, server: FileMeta): Promise<boolean> {
+	if (server.level !== 'read' || server.deleted || adopting(ctx, path, rec)) return false;
+	const manifest = `${ownCodeDir(ctx)}/manifest.json`;
+	// Whole: none of the files the vault's build has is missing.
+	for (const one of [manifest, `${ownCodeDir(ctx)}/main.js`, ...ownCodeKnown(ctx)]) if (!(await ctx.fs.stat(one))) return false;
+	const known = ctx.tree.get(manifest);
+	const theirs = path === manifest ? server : known ? await remoteOf(ctx, known) : ((await ownCodeOnServer(ctx)).get(manifest) ?? null);
+	if (!theirs || theirs.deleted) return false;
+	const [here, there] = [manifestVersion(await ctx.fs.readText(manifest)), manifestVersion(await ctx.transfers.text(theirs))];
+	return !!here && !!there && olderVersion(there, here);
+}
+
+/**
+ * The file of Oxidian's at `path` stays as this device has it (`keepsOwnBuild`): recorded as a change of the vault's
+ * version, so it is looked at again when either moves on, and not at every pass until then.
+ */
+async function stays(ctx: Ctx, path: string, rec: TreeRecord | undefined, disk: DiskState & { exists: true }, server: FileMeta): Promise<void> {
+	if (rec && rec.fileId !== server.fileId) await ctx.tree.delete(path);
+	if (rec?.fileId !== server.fileId || rec.version !== server.version) {
+		// (A time no file has: the same content too must be looked at again, or the vault's next build would lack this file.)
+		await ctx.tree.set({ path, fileId: server.fileId, kind: 'blob', version: server.version, hash: server.hash, size: server.size, mtime: -1 });
+	}
+	ctx.keptOwn.set(path, lookedAt(ctx, ctx.tree.get(path)!, disk));
+}
+
+/** The files of Oxidian's own code this device has a record of. */
+const ownCodeKnown = (ctx: Ctx): string[] => ['main.js', 'manifest.json', 'styles.css'].map((name) => `${ownCodeDir(ctx)}/${name}`).filter((path) => ctx.tree.get(path));
+
+/** Whether the file at `path` was found to stay here (`stays`), and nothing that was decided on has changed since. */
+const stillStays = (ctx: Ctx, path: string, rec: TreeRecord | undefined, here: Stat): boolean => !!rec && ctx.keptOwn.get(path) === lookedAt(ctx, rec, here);
+
+/** What `stays` was decided on: the file here, the vault's version of it, and of the manifest that names the build. */
+const lookedAt = (ctx: Ctx, rec: TreeRecord, here: Pick<Stat, 'mtime' | 'size'>): string =>
+	[here.mtime, here.size, rec.version, ctx.tree.get(`${ownCodeDir(ctx)}/manifest.json`)?.version].join('|');
 
 async function execute(
 	ctx: Ctx,
@@ -122,7 +172,16 @@ async function execute(
 			// Oxidian runs here, so whoever took its code off this disk (a failed write, a clean-up, the phone app putting
 			// back only some of it) didn't mean it gone everywhere: it comes back from the vault.
 			// The same for a file that went as sync put a new version in its place.
-			if (runsOxidian(ctx, path) || (await lostToAWrite(ctx, path))) return download(ctx, path, remote!, disk);
+			if (runsOxidian(ctx, path) || (await lostToAWrite(ctx, path))) {
+				await download(ctx, path, remote!, disk);
+				// Of a build that stays here (`keepsOwnBuild`): no longer whole, so its other files give way with it, and all of
+				// the vault's go in together.
+				if (ctx.keptOwn.delete(path)) {
+					ctx.keptOwn.clear();
+					for (const other of ownCodeKnown(ctx)) if (other !== path) await syncBlob(ctx, other, undefined);
+				}
+				return;
+			}
 			// Moved in the vault, with the move still queued behind this (renamed again before sync ran the rename
 			// before it): a delete now would make the move a new file, without the file's id, history and sharing.
 			// The move decides. Notes have the same guard (`syncNoteLocal`).
@@ -256,16 +315,24 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 	const unknown = paths.some((path) => isOwnCode(ctx, path) && !ctx.tree.get(path) && !ctx.refused.has(path)) ? await ownCodeOnServer(ctx) : null;
 	for (const path of paths) {
 		const rec = ctx.tree.get(path);
-		// Over the mobile-data limits: left for its own look, which waits too, before it's read or the server asked.
 		const stat = await ctx.fs.stat(path);
-		if (stat && (await ctx.transfers.waits(path, stat.size))) {
+		// Over the mobile-data limits: left for its own look, which waits too, before it's read or the server asked.
+		// (Oxidian's own is asked about further down: what isn't sent at all waits for nothing.)
+		const own = isOwnCode(ctx, path);
+		if (stat && !own && (await ctx.transfers.waits(path, stat.size))) {
+			rest.push(path);
+			continue;
+		}
+		if (stat && stillStays(ctx, path, rec, stat)) {
 			rest.push(path);
 			continue;
 		}
 		const disk = await diskState(ctx, path, rec);
 		const server = rec ? await remoteOf(ctx, rec) : (unknown?.get(path) ?? null);
 		const step = plan(rec, disk, server);
-		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path) || (await ctx.ownUpdates?.mayGoUp(path, disk.hash, rec, server)) === false) {
+		// Oxidian's own, which only an admin changes: not sent to be turned down (see `keepsOwnBuild`).
+		const held = own && (server?.level === 'read' || (disk.exists && (await ctx.transfers.waits(path, disk.size))));
+		if (held || step.do !== 'upload' || !disk.exists || ctx.refused.has(path) || (await ctx.ownUpdates?.mayGoUp(path, disk.hash, rec, server)) === false) {
 			rest.push(path);
 			continue;
 		}

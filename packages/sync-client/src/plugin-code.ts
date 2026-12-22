@@ -184,8 +184,11 @@ export class OwnUpdates {
 		private readonly markedOnly: boolean
 	) {}
 
-	/** @description Runs `run`, and marks the files of Oxidian's own code it changed as its updater's. Nothing is marked when it throws. */
-	async during<T>(run: () => Promise<T>): Promise<T> {
+	/**
+	 * @description Runs `run`, and marks the files of Oxidian's own code it changed as its updater's. Nothing is marked when it throws.
+	 * @returns what `run` returned, and whether it changed any of them
+	 */
+	async during<T>(run: () => Promise<T>): Promise<{ result: T; changed: boolean }> {
 		const before = await this.stats();
 		const result = await run();
 		const changed: string[] = [];
@@ -194,7 +197,7 @@ export class OwnUpdates {
 			if (was?.mtime !== now.mtime || was.size !== now.size) changed.push(path);
 		}
 		if (changed.length) await this.ctx.store.set(MARKS_ITS_UPDATES, { ...(await this.marks()), ...(await this.mark(changed)) });
-		return result;
+		return { result, changed: changed.length > 0 };
 	}
 
 	/**

@@ -5,7 +5,7 @@ const MAIN = 'module.exports = class extends Plugin {};'.padEnd(200, ' ')
 
 function ports(over: Partial<UpdatePorts> & { release?: Record<string, unknown>; files?: Record<string, string> } = {}) {
 	const written: [string, string][] = []
-	const disk = new Map<string, string>(Object.entries(OLD))
+	const disk = new Map<string, string>(Object.entries({ ...OLD, ...(over.version ? { 'manifest.json': JSON.stringify({ id: 'project-oxidian', version: over.version }) } : {}) }))
 	let reloads = 0
 	const files: Record<string, string> = {
 		'main.js': MAIN,
@@ -25,7 +25,8 @@ function ports(over: Partial<UpdatePorts> & { release?: Record<string, unknown>;
 		id: 'project-oxidian',
 		version: '0.1.0',
 		appVersion: '1.15.1',
-		mayInstall: async () => ({ ok: true }),
+		installsByItself: async () => ({ ok: true }),
+		serverProtocol: async () => null,
 		alone: (run) => run(false),
 		read: async (file) => disk.get(file) ?? null,
 		write: async (file, text) => {
@@ -56,11 +57,29 @@ test('the same or an older version changes nothing', async () => {
 	expect(written).toEqual([])
 })
 
-test('with automatic updates off, or on a device that may not install, it only says an update exists', async () => {
-	expect(await checkPlugin(ports().p, false)).toEqual({ kind: 'available', version: '0.2.0', reason: 'Automatic updates are off.' })
-	const member = ports({ mayInstall: async () => ({ ok: false, reason: "Your vault's admins update its plugins." }) })
-	expect(await checkPlugin(member.p, true)).toEqual({ kind: 'available', version: '0.2.0', reason: "Your vault's admins update its plugins." })
+test("by itself, the device of someone who isn't an admin only says an update exists; asked, it installs it at once", async () => {
+	const member = ports({ installsByItself: async () => ({ ok: false, reason: "Your vault's admins install it." }) })
+	expect(await checkPlugin(member.p, false)).toEqual({ kind: 'available', version: '0.2.0', reason: "Your vault's admins install it." })
 	expect(member.written).toEqual([])
+	expect(await checkPlugin(member.p, true)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
+	expect([member.written.length, member.reloads()]).toEqual([3, 1])
+})
+
+test('the new files are here and the old code still runs: asked, it reloads into them; by itself it says so, never that the old one is the newest', async () => {
+	const files = { 'manifest.json': JSON.stringify({ id: 'project-oxidian', version: '0.2.0' }) }
+	const waiting = ports()
+	waiting.disk.set('manifest.json', files['manifest.json'])
+	expect(await checkPlugin(waiting.p, false)).toEqual({ kind: 'available', version: '0.2.0', reason: 'It is on this device already, and starts when Oxidian reloads.' })
+	expect(waiting.reloads()).toBe(0)
+	expect(await checkPlugin(waiting.p, true)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
+	expect([waiting.written, waiting.reloads()]).toEqual([[], 1])
+})
+
+test("a release that can't sync with this device's server stays out, whoever asks", async () => {
+	const { p, written } = ports({ serverProtocol: async () => 2 })
+	expect(await checkPlugin(p, true)).toEqual({ kind: 'available', version: '0.2.0', reason: "It can't sync with your server as it is now; update the server first." })
+	expect(written).toEqual([])
+	expect((await checkPlugin(ports({ serverProtocol: async () => 1 }).p, true)).kind).toBe('installed')
 })
 
 test("nothing is written when the release isn't right: another plugin, a mismatched version, an empty main.js, a missing file", async () => {
@@ -148,8 +167,8 @@ test("a build on its way from the vault goes in first: nothing is written over i
 
 test("a build went in from the vault while it waited for its turn: the release goes in only when it is newer than that one", async () => {
 	for (const [there, result] of [
-		['0.3.0', { kind: 'current', version: '0.3.0' }],
-		['0.2.0', { kind: 'current', version: '0.2.0' }],
+		['0.3.0', { kind: 'available', version: '0.3.0', reason: 'It is on this device already, and starts when Oxidian reloads.' }],
+		['0.2.0', { kind: 'available', version: '0.2.0', reason: 'It is on this device already, and starts when Oxidian reloads.' }],
 		['0.1.5', { kind: 'installed', from: '0.1.0', to: '0.2.0' }]
 	] as const) {
 		const { p, written, disk, reloads } = ports()
@@ -157,7 +176,7 @@ test("a build went in from the vault while it waited for its turn: the release g
 			disk.set('manifest.json', JSON.stringify({ id: 'project-oxidian', version: there }))
 			return run(false)
 		}
-		expect(await checkPlugin(p, true)).toEqual(result)
+		expect(await checkPlugin(p, false)).toEqual(result)
 		expect([written.length, reloads()]).toEqual(result.kind === 'installed' ? [3, 1] : [0, 0])
 	}
 })

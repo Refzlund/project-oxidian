@@ -35,6 +35,7 @@ import { sweepPropertyEditors, unmountPropertyEditors } from './shared/property-
 import { OxidianSettingTab } from './settings/setting-tab'
 import { SettingsStore } from './settings/settings-store.svelte'
 import { startSync } from './start-sync'
+import { version } from '../manifest.json'
 
 const pictureSizeVar = '--oxidian-picture-size'
 
@@ -45,6 +46,10 @@ const pictureSizeVar = '--oxidian-picture-size'
  * @param plugin - the plugin Obsidian loaded; its `settings`, `maths`, `sync`, `comments` and `updates` are set here
  */
 export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
+	// The version of the code that runs, whatever manifest Obsidian started it with: an Oxidian up to 0.9.2 that reloads
+	// into this one leaves Obsidian with the old manifest (`readManifestsAgain`), and an update cut short can too.
+	plugin.manifest.version = version
+
 	plugin.settings = new SettingsStore(plugin)
 	plugin.register(() => {
 		plugin.settings.flush()

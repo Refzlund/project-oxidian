@@ -1,4 +1,5 @@
 import type { App } from 'obsidian'
+import { readManifestsAgain, type ManifestManager } from './plugin-manifests'
 
 /**
  * Keeps the running Obsidian in step with the vault's plugins as sync changes them. The files themselves
@@ -76,11 +77,10 @@ export function pluginPathKind(path: string, configDir: string): { plugin: strin
  * community-plugins.json at start, written back by `saveConfig`). `enablePlugin`/`disablePlugin` only load and
  * unload; the settings' toggles use `*AndSave`, which change `enabledPlugins` and call `requestSaveConfig`.
  */
-interface PluginManager {
-	manifests: Record<string, { id: string; name?: string; version: string; isDesktopOnly?: boolean }>
+interface PluginManager extends ManifestManager {
+	manifests: Record<string, { id: string; name?: string; version: string; isDesktopOnly?: boolean; dir?: string }>
 	plugins?: Record<string, unknown>
 	enabledPlugins: Set<string>
-	loadManifests(): Promise<void>
 	enablePlugin(id: string): Promise<boolean>
 	disablePlugin(id: string): Promise<void>
 	/** False in restricted mode, where no community plugin loads. */
@@ -198,7 +198,7 @@ export class PluginSync {
 		this.changed.clear()
 		this.listChanged = false
 		try {
-			await pm.loadManifests()
+			await readManifestsAgain(pm, this.app.vault.adapter, this.app.vault.configDir, changed)
 			const desired = listChanged || changed.length ? await this.readList() : null
 			// Obsidian's next save writes this list, so it must be the synced one, or that save would undo it.
 			if (desired) {
