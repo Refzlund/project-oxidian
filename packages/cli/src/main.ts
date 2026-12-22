@@ -40,7 +40,8 @@ const write = (stream: NodeJS.WriteStream, text: string) =>
 /** Runs this same program once more, able to use the proxy its environment names, and ends as that one does. */
 function again(args: string[]): Promise<number> {
 	const next = restartWith(args, process.env);
-	const child = spawn(process.execPath, [...process.execArgv, process.argv[1], ...next.args], { env: next.env as NodeJS.ProcessEnv, stdio: 'inherit', windowsHide: true });
+	// (Node 22 warns with every run that its proxy support is new, which says nothing to whoever ran this.)
+	const child = spawn(process.execPath, ['--disable-warning=UNDICI-EHPA', ...process.execArgv, process.argv[1], ...next.args], { env: next.env as NodeJS.ProcessEnv, stdio: 'inherit', windowsHide: true });
 	for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal));
 	return new Promise((resolve, reject) => {
 		child.on('error', reject);

@@ -294,6 +294,7 @@ test.skipIf(!nodeCan)(
 			const before = p.asked.length;
 			const joined = await box.run(['join', linkTo(world, made), 'vault', '--json'], { env });
 			expect(joined.json).toMatchObject({ ok: true, watching: true });
+			expect(joined.err).toBe('');
 			// Everything there is: kept as the whole vault, and dropped as it.
 			expect((await box.run(['add', '.', '--json'], { env })).json).toMatchObject({ ok: true, paths: [''], downloaded: expect.arrayContaining(['Site/Claude/notes.md', 'Site/readme.md']) });
 			expect((await box.run(['status', '--json'], { env })).json.kept).toMatchObject([{ path: '' }]);

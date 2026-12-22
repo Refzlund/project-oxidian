@@ -3,6 +3,7 @@ import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LIMITS } from '@oxidian/protocol';
 import { linkTo } from './e2e-cli-harness';
+import { until } from './harness';
 import { clearStage, front, has, inVault, LONG, newBox, start, world } from './e2e-cli-stage';
 
 /**
@@ -313,6 +314,8 @@ test(
 		await box.ask('add', 'Site/Claude');
 		await rm(join(box.work, 'vault'), { recursive: true });
 		expect(await box.ask('flush')).toMatchObject({ code: 3, json: { code: 'not-joined' } });
+		// The background process sees it too, and ends: `leave` then finds nobody.
+		await until(async () => !(await box.running()).length, 60_000);
 		expect(await box.ask('leave')).toMatchObject({ code: 0, json: { ok: true, watching: false } });
 		expect(await box.files(box.state)).toEqual([]);
 		expect(await box.running()).toEqual([]);

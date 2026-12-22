@@ -12,7 +12,7 @@ import { numberOf, vaultPath, type Asked } from './args';
 import { lastLines, startBackground } from './background';
 import { scriptAs } from './called';
 import { call, holderOf, Lock, type Holder } from './control';
-import { Failure, usage } from './failure';
+import { Failure, failureOf, usage } from './failure';
 import { EXIT, type ClaimJson, type DoneJson, type FlushJson, type JoinJson, type KeepJson, type LaneJson, type ListJson, type LogJson, type StatusJson } from './index';
 import { argsOf, join, targetOf } from './join';
 import { Machine } from './machine';
@@ -173,7 +173,9 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 		case 'leave':
 			await asked('leave', { force: !!options.force }).catch((e: unknown) => {
 				// A workspace that ended, or a folder that is gone, is left all the same: nothing more can be sent.
-				if (!(e instanceof Failure) || !(e.exit === EXIT.signedOut || e.code === 'folder-gone' || options.force)) throw e;
+				// (Told by the background process it's a `Failure`; met here, the error itself.)
+				const f = failureOf(e);
+				if (!(f.exit === EXIT.signedOut || f.code === 'folder-gone' || (options.force && e instanceof Failure))) throw e;
 			});
 			await stopBackground(state);
 			await removeState(state);
