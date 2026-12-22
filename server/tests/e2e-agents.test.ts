@@ -155,6 +155,10 @@ test('over the socket it may only follow and edit its notes', async () => {
 	const laptop = await vaultWithProject();
 	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', FOLDERS), ['Site']);
 	await until(() => agent.engine.connected);
+	// Something only its person's own devices are told: a device joined as them with their recovery link.
+	const { code } = await laptop.engine.api.createRecovery();
+	await world.join(code, 'Arthur again', 'found laptop');
+	await until(() => laptop.events.some((e) => e.type === 'notice'));
 	const diary = (await laptop.engine.api.snapshot()).files.find((f) => f.path === 'Diary/monday.md')!.fileId;
 	const answers = await onSocket(agent, [
 		{ t: 'open', file: diary, sv: 'AA==' },
@@ -167,6 +171,7 @@ test('over the socket it may only follow and edit its notes', async () => {
 		{ t: 'error', code: 'not-found' },
 		{ t: 'error', code: 'forbidden' }
 	]);
+	expect(agent.events.filter((e) => e.type === 'notice')).toEqual([]);
 });
 
 test('an agent closing its person’s new note doesn’t end the wait before others get it', async () => {
