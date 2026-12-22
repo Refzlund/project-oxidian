@@ -162,6 +162,23 @@ describe('the store has no room any more', () => {
 		await expectNote(basia, 'just text\ntyped\nmore\n');
 	}, 60_000);
 
+	test('for one note both changed at once: one conflict copy, however long it goes on', async () => {
+		let full = true;
+		const id = basia.engine.fileIdOf(PATH);
+		refusing((key) => full && key === `doc:${id}`);
+		on.arthur.fs.put(PATH, 'his text\n');
+		await settle(on, basia, 1);
+		// (His is in the note's document, and can't be written to her file yet.)
+		expect(basia.fs.text(PATH)).toBe('just text\n');
+		basia.fs.put(PATH, 'her text\n');
+		await settle(on, basia, 4);
+		expect(notes(basia)).toEqual([['her text\n'], ['his text\n']]);
+		full = false;
+		await settle(on, basia, 3);
+		for (const texts of notes(basia)) expect(texts.sort()).toEqual(['her text\n', 'his text\n']);
+		expect(saidBy(basia).filter((said) => said.includes('conflict'))).toEqual(['conflict']);
+	}, 60_000);
+
 	const TEXT = 'just text\nfirst\nsecond\n';
 	/** Two lines come into the note, Arthur changes another one, and the note is closed: all with no room for anything. */
 	async function withNoRoom(how: 'saved by another program' | 'typed in an open note'): Promise<{ room: () => void }> {

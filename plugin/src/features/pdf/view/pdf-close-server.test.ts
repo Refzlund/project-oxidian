@@ -25,12 +25,19 @@ const start = writeCompanionNote(null, { ...emptyCompanion(), header: { ...empty
 let world: World
 let runes: CompiledRunes
 let CompanionStore: typeof Store
+// (Obsidian's window, for a binding that tries again later.)
+const windowBefore = Object.getOwnPropertyDescriptor(globalThis, 'window')
 beforeAll(async () => {
+	Object.defineProperty(globalThis, 'window', { value: globalThis, configurable: true, writable: true })
 	runes = await compileRunes(import.meta.dir + '/../store', ['companion-store'])
 	;({ CompanionStore } = await runes.load<{ CompanionStore: typeof Store }>('companion-store'))
 }, 60_000)
 afterEach(() => world.stop())
-afterAll(() => runes.remove())
+afterAll(() => {
+	if (windowBefore) Object.defineProperty(globalThis, 'window', windowBefore)
+	else delete (globalThis as { window?: unknown }).window
+	return runes.remove()
+})
 
 /** The PDF feature's own merge, as the plugin registers it. */
 function merges(): NoteMerges {
@@ -91,6 +98,54 @@ async function open(device: TestDevice) {
 		}
 	}
 }
+
+// Her device has no room for the note's document as she closes the PDF: what she closed is still to be written then.
+for (const how of ['she opens the PDF again and makes another mark', 'another program adds a mark to the note'] as const)
+	test(`the store refuses the note of a PDF she closes, and ${how}: both marks stay, on both`, async () => {
+		world = new World()
+		const arthur = await world.setup('Arthur', { merges: merges() })
+		await online(arthur)
+		const basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { merges: merges() })
+		await online(basia)
+		arthur.fs.put(pdfPath, new Uint8Array([37, 80, 68, 70]))
+		arthur.fs.put(notePath, start)
+		await world.settle()
+
+		const hers = await open(basia)
+		const key = `doc:${basia.engine.fileIdOf(notePath)}`
+		let full = true
+		const { store } = basia
+		const set = store.set.bind(store)
+		store.set = async (at, value) => {
+			if (full && at === key) throw new Error('no room')
+			await set(at, value)
+		}
+		hers.store.change((c) => ({ ...c, annotations: [...c.annotations, box('hers', 200)] }))
+		await until(() => marks(basia).includes('hers at 200'), 10_000)
+		await Bun.sleep(100)
+		await hers.close()
+		await world.settle()
+
+		if (how.startsWith('she')) {
+			const again = await open(basia)
+			again.store.change((c) => ({ ...c, annotations: [...c.annotations, box('later', 300)] }))
+			await until(() => marks(basia).includes('later at 300'), 10_000)
+			await Bun.sleep(100)
+			await again.close()
+		} else {
+			const text = basia.fs.text(notePath)!
+			const { companion } = readCompanionNote(text)!
+			basia.fs.put(notePath, writeCompanionNote(text, { ...companion, annotations: [...companion.annotations, box('later', 300)] }, 'Paper.pdf'))
+			basia.engine.fileChanged(notePath)
+		}
+		await world.settle()
+		full = false
+		await world.settle()
+		for (const device of [arthur, basia]) {
+			expect(marks(device)).toEqual(['first at 100', 'hers at 200', 'later at 300'])
+			expect([...device.fs.files.keys()].filter((p) => p.includes('(conflict'))).toEqual([])
+		}
+	}, 60_000)
 
 /** The marks in a device's note, each with where it is. */
 const marks = (device: TestDevice) =>

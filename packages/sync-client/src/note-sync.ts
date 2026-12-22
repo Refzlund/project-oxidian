@@ -86,6 +86,8 @@ async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Te
 		await agree(ctx, path, rec.fileId, rec.version, written ? merged.text : disk, written);
 		return written;
 	}
+	// Before the copy: nothing is agreed until the note's document is in the store, and each look till then would make another.
+	await ctx.notes.saved(rec.fileId);
 	const copy = await conflictPath(ctx, path);
 	await ctx.fs.writeText(copy, disk);
 	const written = held || (await writeOver(ctx, path, copy, disk, current, rec));
@@ -306,7 +308,16 @@ export interface WriteHow {
  */
 export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
 	if (ctx.held.has(fileId)) return;
-	const letGo = ctx.letGo.get(fileId);
+	let letGo = ctx.letGo.get(fileId);
+	if (letGo?.().docWins) {
+		// The document wins over what the file holds now, and over that alone: when this write is refused, the next try may be
+		// minutes later, and what was saved meanwhile (a mark she made, the PDF opened again) is merged as any save.
+		const path = ctx.tree.byFile(fileId)?.path;
+		const held = path && (await ctx.fs.stat(path)) ? await ctx.fs.readText(path) : undefined;
+		if (ctx.held.has(fileId)) return;
+		letGo = () => ({ leaving: true, base: held, editor: held });
+		ctx.letGo.set(fileId, letGo);
+	}
 	let next: WriteHow | null = { ...letGo?.(), ...how };
 	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);
 	// (Unless it was opened and let go again meanwhile.)

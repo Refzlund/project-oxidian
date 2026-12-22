@@ -263,6 +263,23 @@ describe('left by an older Oxidian, whose Obsidian ended while it freed a file',
 					await end(basia);
 				});
 
+	for (const [what, path, disk] of [['a note cut to its properties', BOOK, HEAD], ['a picture gone', PIC, null]] as const)
+		test(`${what} that can't be looked at at that start, and he changes it meanwhile: his version is everyone's, with no copy`, async () => {
+			const { vault, free } = held(path, 'stat');
+			const basia = await again(leftBefore(path, disk), vault);
+			const theirs = path === PIC ? randomBytes(3000, 8) : `${LIBRARY[BOOK]}His line.\n`;
+			on.arthur.fs.put(path, theirs);
+			await settle(on, basia);
+			expect(basia.fs.files.get(path)?.bytes).toEqual(disk === null ? undefined : new TextEncoder().encode(disk));
+			free();
+			await settle(on, basia);
+			expect(wrongIn(on, basia, { ...LIBRARY, [path]: theirs })).toEqual([]);
+			expect(await basia.engine.downloadNow(path)).toBe(true);
+			expect(wrongIn(on, basia, { ...LIBRARY, [path]: theirs })).toEqual([]);
+			expect(basia.events.filter((e) => e.type !== 'error')).toEqual([]);
+			await end(basia);
+		});
+
 	// Guards: what a person did just before the update is theirs, where that can be told.
 	for (const [what, path, disk, change] of [
 		['a picture used that day', PIC, '', (s: DeviceState, id: string) => ((s.data.get('device-used') as Record<string, number>)[id] = Date.now())],
