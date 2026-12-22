@@ -100,6 +100,8 @@ test('a long list and a long search come in pages that miss nothing and repeat n
 	// Hidden ones in between, so a page can't be a slice of what is stored.
 	const names = Array.from({ length: 1100 }, (_, i) => `${i % 3 ? 'Site/Many' : 'Site/Secret/Many'}/n${String(i).padStart(4, '0')}${i % 2 ? '.md' : ' x.md'}`);
 	for (let i = 0; i < names.length; i += 200) await laptop.engine.api.commit(names.slice(i, i + 200).map((path) => ({ op: 'note' as const, path, update: 'AAA=', mtime: 1 })), 0);
+	// A person's new file is held from their agents for a moment, as from other people.
+	world.server.advance(31_000);
 	const mine = names.filter((n) => n.startsWith('Site/Many')).sort();
 	for (const args of [{ folder: 'Site/Many' }, { folder: 'Site/Many', deep: true }]) {
 		const got: string[] = [];
@@ -134,7 +136,7 @@ test('read gives any text file, in pages of lines, with the version of its whole
 	expect(await refusal('read', { path: 'Site/logo.png' })).toContain("isn't text");
 	// A picture under a name that could be text: its bytes decide.
 	laptop.fs.put('Site/logo.dat', new Uint8Array([137, 80, 78, 71, 0, 1]));
-	await laptop.engine.syncNow();
+	await world.settle();
 	expect(await refusal('read', { path: 'Site/logo.dat' })).toContain("isn't text");
 	expect(await refusal('read', { path: 'Site' })).toContain('no such file');
 });
@@ -276,6 +278,8 @@ test('a hidden file and one that isn’t there answer alike, whatever is asked',
 		expect([folder, await refusal('list', { folder })]).toEqual([folder, await refusal('list', { folder: 'Nowhere' })]);
 		expect([folder, await refusal('search', { folder, query: 'hush' })]).toEqual([folder, await refusal('search', { folder: 'Nowhere', query: 'hush' })]);
 	}
+	expect(await refusal('list', { folder: 'Nowhere' })).toContain('no such folder');
+	expect(await refusal('search', { folder: 'Nowhere', query: 'hush' })).toContain('no such folder');
 	// Writing where it may not: the same whether or not a file is there.
 	for (const [there, not] of [['Diary/monday.md', 'Diary/friday.md'], ['Site/Secret/plan.md', 'Site/Secret/none.md'], ['Site/private.md', 'Site/none.md']]) {
 		expect([there, await refusal('write', { path: there, text: 'x' })]).toEqual([there, await refusal('write', { path: not, text: 'x' })]);
