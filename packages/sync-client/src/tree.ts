@@ -1,5 +1,6 @@
 import type { FileKind } from '@oxidian/protocol';
 import type { LocalStore } from './ports';
+import type { Swap } from './swap';
 
 /** The last synced state of one path: what both the disk and the server agreed on. */
 export interface TreeRecord {
@@ -19,6 +20,12 @@ export interface TreeRecord {
 	 * `mtime` describe the placeholder (`version` is 0). This is the server's file it stands for.
 	 */
 	placeholder?: { version: number; hash: string; size: number };
+	/**
+	 * Something else is being put in this file's place on the disk (see `swap.ts`), and the rest of this record still says
+	 * what was there: from just before the disk is touched until it's done. Found later, it was cut short: what is
+	 * missing or empty there is sync's doing, never a person's.
+	 */
+	swap?: Swap;
 }
 
 /**
@@ -75,14 +82,15 @@ export class TreeStore {
 		return [...this.byPath.values()];
 	}
 
-	async set(record: TreeRecord): Promise<void> {
+	/** @param sure - see `LocalStore.set` */
+	async set(record: TreeRecord, sure = false): Promise<void> {
 		const rec = { ...record, seen: this.now() };
 		const old = this.byId.get(rec.fileId);
 		if (old && old !== rec.path) await this.delete(old);
 		const prev = this.byPath.get(rec.path);
 		if (prev && prev.fileId !== rec.fileId) this.byId.delete(prev.fileId);
 		this.remember(rec);
-		await this.store.set(P + rec.path, rec);
+		await this.store.set(P + rec.path, rec, sure);
 		await this.store.set(F + rec.fileId, rec.path);
 	}
 

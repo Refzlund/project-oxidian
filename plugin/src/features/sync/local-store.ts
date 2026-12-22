@@ -32,8 +32,17 @@ export class IndexedDbStore implements LocalStore {
 		return this.run('readonly', (s) => s.get(key) as IDBRequest<T | undefined>)
 	}
 
-	async set(key: string, value: unknown): Promise<void> {
-		await this.run('readwrite', (s) => s.put(value, key))
+	async set(key: string, value: unknown, sure = false): Promise<void> {
+		if (!sure) return void (await this.run('readwrite', (s) => s.put(value, key)))
+		// → GOTCHA: a request that succeeded isn't on the disk yet: its transaction still has to end. An app that ends in
+		//   between, or a transaction that fails then, loses the value. `strict`: written through to the disk itself.
+		const db = await this.db
+		await new Promise<void>((resolve, reject) => {
+			const transaction = db.transaction(STORE, 'readwrite', { durability: 'strict' })
+			transaction.oncomplete = () => resolve()
+			transaction.onabort = () => reject(transaction.error)
+			transaction.objectStore(STORE).put(value, key)
+		})
 	}
 
 	async delete(key: string): Promise<void> {
