@@ -21,6 +21,7 @@ import { nextLookIn } from './looks';
 import { Machine } from './machine';
 import { proxyPlan, RESTARTED, runtime } from './net';
 import { stateDir, type State } from './state';
+import { Strays } from './stray';
 
 /** The word the program is started with to be the background process. */
 export const BACKGROUND = 'background';
@@ -113,12 +114,19 @@ export async function runBackground(state: State, version: string): Promise<void
 
 	let stopping!: () => void;
 	const stopped = new Promise<void>((resolve) => (stopping = resolve));
+	let ending = false;
 	const end = (why: string) => {
-		log(`stopping: ${why}`);
+		if (!ending) log(`stopping: ${why}`);
+		ending = true;
 		stopping();
 	};
 	lock.onLost = () => end('another process has the folder now');
 	for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => end(signal));
+	// What failed is unknown, so this process ends all the same, but in order: with the command at work answered, and this said.
+	new Strays((e) => {
+		log(`unexpected: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+		end('an unexpected error');
+	});
 
 	try {
 		log(`started, version ${version}, on ${runtime().bun ? 'Bun' : `Node ${runtime().node}`}`);

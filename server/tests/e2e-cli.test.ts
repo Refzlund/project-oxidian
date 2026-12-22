@@ -227,6 +227,34 @@ test(
 );
 
 test(
+	'a folder given to the workspace while its machine runs may be written in, by whatever name it has',
+	async () => {
+		// A name an agent may not make up, but may use where a person did.
+		const { laptop, made } = await start({ 'Site/CLIENT~1/plan.md': 'plan\n' });
+		let turnAway = false;
+		const f = front(world.server.url, {
+			ask: (path) => {
+				if (!turnAway || !path.includes('/snapshot')) return;
+				turnAway = false;
+				return Response.json({ error: 'unauthorized' }, { status: 401 });
+			}
+		});
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made, f.url));
+		await box.ask('add', 'Site/Claude');
+		await new AgentApi(laptop.engine.api).edit(made.agent.agentId, { folders: [...FOLDERS, { path: 'Site/CLIENT~1', level: 'edit' }] });
+		// It has to sign in again, as every ten minutes, and is told of the folder then.
+		turnAway = true;
+		expect((await box.ask('add', 'Site/CLIENT~1')).json).toMatchObject({ ok: true, downloaded: ['Site/CLIENT~1/plan.md'] });
+		expect(turnAway).toBe(false);
+		await box.put('Site/CLIENT~1/new.md', 'new\n');
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true, refused: [] });
+		await has(laptop, 'Site/CLIENT~1/new.md', 'new\n');
+	},
+	LONG
+);
+
+test(
 	'a machine the server dropped for newer ones goes on under a new id, over the same files',
 	async () => {
 		const { laptop, made } = await start();

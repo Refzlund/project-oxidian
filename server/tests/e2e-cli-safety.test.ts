@@ -3,7 +3,7 @@ import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LIMITS } from '@oxidian/protocol';
 import { linkTo } from './e2e-cli-harness';
-import { clearStage, has, inVault, LONG, newBox, start, world } from './e2e-cli-stage';
+import { clearStage, front, has, inVault, LONG, newBox, start, world } from './e2e-cli-stage';
 
 /**
  * The built program and what goes missing, moves or is left out on an agent's machine: nothing of the vault is deleted or moved
@@ -137,6 +137,12 @@ test(
 		await rename(box.at('Site/idea.md'), box.at('Site/Claude/idea.md'));
 		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
 
+		// Deleted where it may only read: it stays there, and the way to have it back is said.
+		await rm(box.at('Site/readme.md'));
+		expect(await box.ask('flush')).toMatchObject({ code: 5, json: { refused: [{ path: 'Site/readme.md', why: expect.stringContaining('add "Site/readme.md"`') }] } });
+		expect((await box.ask('add', 'Site/readme.md')).json).toMatchObject({ ok: true, downloaded: ['Site/readme.md'] });
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
+
 		// One of twelve is here. The background process sees the folder move.
 		await box.ask('watch');
 		await Bun.sleep(2_500);
@@ -157,8 +163,16 @@ test(
 	'a disk that can\'t be written is told as that, and the next command goes on with a fresh process',
 	async () => {
 		const { laptop, made } = await start();
+		let losing = false;
+		const f = front(world.server.url, {
+			ask: async (path) => {
+				if (!losing || !path.includes('/commit')) return;
+				losing = false;
+				await rename(values, `${values}.away`);
+			}
+		});
 		const box = await newBox();
-		await box.ask('join', linkTo(world, made));
+		await box.ask('join', linkTo(world, made, f.url));
 		await box.ask('add', 'Site/Claude');
 		const [id] = await readdir(join(box.state, 'oxidian'));
 		const values = join(box.state, 'oxidian', id, 'store', 'values');
@@ -168,11 +182,23 @@ test(
 		const stopped = await box.ask('flush');
 		expect(stopped).toMatchObject({ code: 9, json: { ok: false, exit: 9, message: expect.stringContaining('ENOENT') } });
 		expect(stopped.json.message).not.toContain('reached');
-		await rename(`${values}.away`, values).catch(() => undefined);
+		await rm(values, { recursive: true, force: true });
+		await rename(`${values}.away`, values);
 
 		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
 		await has(laptop, 'Site/Claude/long.md', 'a long note\n'.repeat(2_000));
 		expect((await box.run(['log'])).out).toContain('stopping: what it remembers can\'t be written');
+
+		// A command that works alone says the same, though it begins well.
+		await box.ask('stop');
+		losing = true;
+		await box.put('Site/Claude/longer.md', 'a longer note\n'.repeat(2_000));
+		expect(await box.ask('flush')).toMatchObject({ code: 9, json: { ok: false, exit: 9, message: expect.stringContaining('ENOENT') } });
+		expect(losing).toBe(false);
+		await rm(values, { recursive: true, force: true });
+		await rename(`${values}.away`, values);
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
+		await has(laptop, 'Site/Claude/longer.md', 'a longer note\n'.repeat(2_000));
 	},
 	LONG
 );

@@ -176,8 +176,14 @@ export class Machine {
 	}
 
 	async end(): Promise<void> {
-		await this.engine.stop();
-		await this.store.close();
+		try {
+			await this.engine.stop();
+		} catch (e) {
+			// With the store broken it can't end cleanly either; that failure is told already, and is the one to tell.
+			if (!this.broken) throw e;
+		} finally {
+			await this.store.close();
+		}
 	}
 
 	/** Stops, and starts as the machine the server knows this one by now, over the same folder and store. */
@@ -343,9 +349,7 @@ export class Machine {
 		let failed = 0;
 		const problems = new Map(this.engine.progress.incomplete.sample.map((p) => [p.path, p.message]));
 		for (const f of there) {
-			const at = this.engine.pathOfFile(f.fileId);
-			// Known isn't here: a file removed on this machine is known until the server has heard of it.
-			if (at !== null && (await this.isOnDisk(at))) continue;
+			if (this.engine.pathOfFile(f.fileId)) continue;
 			const left = this.gate.ignored(f.path);
 			if (!left) failed++;
 			missing.push({ path: f.path, why: left ? this.gate.whyIgnored(f.path) : (problems.get(f.path) ?? 'It didn\'t come down yet; it\'s tried again on the next pass.') });

@@ -5,10 +5,11 @@ import { readArgs, type Asked } from './args';
 import { BACKGROUND, runBackground } from './background';
 import { answerAsCalled, asCalled, calledAs } from './called';
 import { runCommand, type Answer } from './commands';
-import { Failure, failureOf, usage } from './failure';
+import { Failure, failureOf, localFailure, usage } from './failure';
 import { EXIT } from './index';
 import { proxyPlan, restartWith, runtime } from './net';
 import { joinedFolders } from './state';
+import { Strays } from './stray';
 import { failureText, helpText } from './text';
 
 /** The release it was built with, the server's own (`scripts/build.ts`); a run from source has none. */
@@ -48,6 +49,7 @@ async function background(id: string | undefined): Promise<number> {
 async function main(argv: string[]): Promise<number> {
 	// Read from the words themselves, so that even arguments that make no sense are answered in the form asked for.
 	const asJson = argv.includes('--json');
+	const strays = argv[0] === BACKGROUND ? null : new Strays();
 	// On Linux and macOS this writes over the arguments that others on the machine can read: a link given to `join` holds the key.
 	if (argv.some((arg) => arg.includes('oxw1.'))) process.title = 'oxidian';
 	try {
@@ -57,6 +59,7 @@ async function main(argv: string[]): Promise<number> {
 		const local = ['help', 'version', 'log', 'stop'].includes(asked.command) || asked.options.help;
 		if (!local && proxyPlan(process.env, runtime()) === 'restart') return await again(argv);
 		const { json, text } = await answerTo(asked);
+		if (json.ok && strays?.now.length) throw localFailure(strays.now[0]);
 		if (text.length) await write(process.stdout, asJson ? `${JSON.stringify(answerAsCalled(json, calledAs()))}\n` : asCalled(printed(text), calledAs()));
 		return json.exit ?? EXIT.ok;
 	} catch (e) {
