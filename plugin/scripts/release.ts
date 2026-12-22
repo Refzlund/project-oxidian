@@ -47,7 +47,9 @@ try {
 	const versions = (await Bun.file(versionsPath).exists()) ? await Bun.file(versionsPath).json() : {};
 	versions[version] = manifest.minAppVersion;
 	await Bun.write(versionsPath, JSON.stringify(versions, null, '\t') + '\n');
-	await Bun.write(
+	// → GOTCHA: only the first time: the README is edited on `next`, and writing it here at each release took out what
+	//   was added since (0.9.0 lost its line on spreadsheets).
+	if (init) await Bun.write(
 		join(dir, 'README.md'),
 		`<img src="logo/svg/oxidian-bull.svg" alt="Project Oxidian logo" height="160" align="right" />
 
