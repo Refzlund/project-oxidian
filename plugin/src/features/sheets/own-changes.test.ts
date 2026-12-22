@@ -241,6 +241,50 @@ describe('an own edit that ends', () => {
 })
 
 /*
+	An own formula taken a second time through a change it had followed already ends beside another record, though it stands
+	where it was (`view.test.ts`, seed 31): its author is asked to check it there. Told so where the formula is gone, beside a
+	look-alike, a true loss would be hidden.
+*/
+describe('a formula whose edit ended, still where it was: asked to check it there, only where that is certain', () => {
+	const formula = '=$A$1&"!"'
+	const lost = (text: string) => [`B6 was changed elsewhere at the same moment, so your text wasn't saved: ${text}`, text]
+
+	/**
+	 * What the author of `typed` in B5 is told, the edit taken on to B6, where someone else wrote.
+	 * @param shows - what the note holds then, by address, besides: undefined takes a cell out
+	 * @param redone - whether a change was one done again (`Fix.redone`)
+	 */
+	function told(typed: string, redone: boolean, shows: Record<string, string | undefined> = {}) {
+		const { own, start } = sentEdit(typed)
+		const cells = { ...Object.fromEntries(start.cells.map((cell) => [cell.cell, cell.input])), B5: typed, B6: "Carl's", ...shows }
+		const next = spreadsheetWith(Object.fromEntries(Object.entries(cells).filter((entry): entry is [string, string] => entry[1] !== undefined)))
+		const move = { sheet: 's1', from: 'B5', line: null, to: 'B6', value: { sheet: 's1', cell: 'B6', input: typed }, expected: null }
+		return own.place({ theirs: next, moves: [move], notices: [], redone }, next).notices.map(({ message, copy }) => [message, copy])
+	}
+
+	test('its row as it was, a change done again: asked to check it, the cell it stands in named', () => {
+		expect(told(formula, true)).toEqual([[`Sheet 1!B5 was changed elsewhere at the same moment. Check the formula there; you typed: ${formula}`, formula]])
+	})
+
+	test("another record in its row now, whose formula says the same: told it wasn't saved", () => {
+		expect(told(formula, true, { A5: 'name6', A6: 'name5' })).toEqual([lost(formula)])
+	})
+
+	test("no change done again: told it wasn't saved", () => {
+		expect(told(formula, false)).toEqual([lost(formula)])
+	})
+
+	test("its cell empty, or typed over: told it wasn't saved", () => {
+		expect(told(formula, true, { B5: undefined })).toEqual([lost(formula)])
+		expect(told(formula, true, { B5: 'theirs' })).toEqual([lost(formula)])
+	})
+
+	test("ordinary text still where it was: 0.8.0's sentence, as ruled", () => {
+		expect(told('for name5', true)).toEqual([lost('for name5')])
+	})
+})
+
+/*
 	A notice saying text typed here wasn't saved carries that text apart, whole and as typed (`OwnNotice.copy`), for the
 	notice to offer it to copy (`sheet-notice.ts`); one that loses no text carries none.
 */

@@ -3286,6 +3286,68 @@ describe('two people in one spreadsheet, live', () => {
 					for (const side of [both.a, both.b]) expect(cells(side).D3).toBe('**=C4*10**')
 					expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D3 was changed elsewhere at the same moment. Check the formula there; you typed: =C2*10', copy: '**=C2*10**' }])
 				})
+
+				// (A true loss, a neighbour's formula that says the same coming to stand where his was: he must hear of it.)
+				test("guard: his =$B$1*10 typed over by her in the row she moves away, a row that looks the same moving up into its place: told his text wasn't saved", async () => {
+					const { moveLines } = await import('./structure')
+					const both = await steppedPair(noteText({ A1: 'tag', B1: '3', C3: '=$B$1*10' }), [2, 7])
+					const toldBy = noticesBy.length
+					both.a.session.type('C2', '=$B$1*10')
+					both.b.session.apply((s) => moveLines(s, 's1', 'row', 1, 1, 4))
+					both.b.session.type('C5', 'hers')
+					await settle()
+					await drainTold(both)
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: '3', C2: '=$B$1*10', C5: 'hers' })
+					expect(await offered(toldBy)).toEqual([{ who: 'a', message: "Oxidian: C5 was changed elsewhere at the same moment, so your text wasn't saved: =$B$1*10", copy: '=$B$1*10' }])
+				})
+
+				/**
+				 * @description Seed 31, three people, nobody present: at the same moment Basia types `formula` over n2's note (C2),
+				 * Carl sorts rows 1 to 6 by column A, Z to A, and Arthur inserts a column at D, his change winning the race with
+				 * Carl's. Basia gets the sort twice: as Carl first made it, and as he did it again after Arthur's column.
+				 * @param clients - the three devices' client ids
+				 * @returns the people, and what Basia was told, offered to copy
+				 */
+				async function sortedTwice(clients: [number, number, number], formula: string) {
+					const { insertLines } = await import('./structure')
+					const { sortRange } = await import('./sort')
+					const rows = [1, 2, 3, 4, 5, 6].flatMap((n) => [[`A${n}`, `n${n}`], [`B${n}`, String(n)]])
+					const group = await steppedGroup(noteText(Object.fromEntries([...rows, ['C2', 'Open'], ['C3', 'Open']])), clients, false)
+					const { a, b, c } = group.people
+					const toldBy = noticesBy.length
+					const range = { start: { row: 0, col: 0 }, end: { row: 5, col: 3 } }
+					const valueOf = (s: Spreadsheet) => (row: number, col: number) => s.cells.find((cell) => cell.cell === formatCell({ row, col }))?.input ?? null
+					b.session.type('C2', formula)
+					await settle()
+					seeded(0.9, () => c.session.apply((s) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, valueOf(s))))
+					await settle()
+					seeded(0.1, () => a.session.apply((s) => insertLines(s, 's1', 'col', 3, 1)))
+					await settle()
+					await drainGroup(group)
+					acting = null
+					// (The premise: Carl's sort was done again, and all three end alike.)
+					const redone = b.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['rows'])
+					expect([a.ytext.toString(), c.ytext.toString()]).toEqual([b.ytext.toString(), b.ytext.toString()])
+					for (const side of [a, b, c]) expect(cells(side)).toMatchObject({ A5: 'n2', B5: '2' })
+					return { group, told: (await offered(toldBy)).filter(({ who }) => who === 'b') }
+				}
+
+				for (const clients of [[2, 5, 9], [9, 5, 2], [5, 2, 9]] as [number, number, number][]) {
+					const ids = `clients ${clients.join('/')}`
+
+					test(`seed 31, three people: her =SUM(B1:B4), kept as typed beside its record in C5, after the sort comes a second time (${ids}): she is asked to check it once, not told it was not saved`, async () => {
+						const { group, told } = await sortedTwice(clients, '=SUM(B1:B4)')
+						for (const side of Object.values(group.people)) expect(cells(side).C5).toBe('=SUM(B1:B4)')
+						expect(told).toEqual([{ who: 'b', message: "Oxidian: The formula you typed at Sheet 1!C5 (=SUM(B1:B4)) can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells it reads. Check it.", copy: undefined }])
+					})
+
+					test(`three people: her =B1*10, reading n1's qty still beside its record in C5, after the sort comes a second time (${ids}): not told it was not saved; the notice names the cell it is in, and quotes it as it is there`, async () => {
+						const { group, told } = await sortedTwice(clients, '=B1*10')
+						for (const side of Object.values(group.people)) expect(cells(side).C5).toBe('=B6*10')
+						expect(told).toEqual([{ who: 'b', message: 'Oxidian: Sheet 1!C5 was changed elsewhere at the same moment. Check the formula there; you typed: =B6*10', copy: '=B6*10' }])
+					})
+				}
 			})
 			/*
 				Nobody present: at the same moment Arthur retypes D1 and inserts a row lower down, and Basia changes D1's look,
