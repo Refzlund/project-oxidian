@@ -7,6 +7,7 @@ import type { Api } from './api';
 import type { Emitter } from './events';
 import type { NoteDocs } from './live-notes';
 import type { NoteMerges } from './note-merges';
+import type { WriteHow } from './note-sync';
 import type { Progress } from './progress';
 import type { Clock, LocalStore, VaultFs } from './ports';
 import type { Transfers } from './transfers';
@@ -41,6 +42,12 @@ export interface Ctx {
 	refused: Map<string, string>;
 	/** File ids of notes an editor holds (by id, so a rename keeps the hold): the engine never writes them. */
 	held: Set<string>;
+	/**
+	 * Notes an editor let go of, by id, whose file hasn't been written since: how to (see `WriteHow`). Whatever looks at
+	 * the note first writes it so, not only the write queued as it was let go: the file may hold an older save of the
+	 * editor's own, which would be read in as a change to the text from before it opened.
+	 */
+	letGo: Map<string, () => WriteHow>;
 	/** Queues another look at a path, after the current step. */
 	again(path: string): void;
 	/**

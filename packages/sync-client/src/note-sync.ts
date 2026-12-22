@@ -44,6 +44,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		return;
 	}
 	if (!byContent && unchanged(rec, stat)) return;
+	if (rec && ctx.letGo.has(rec.fileId)) return writeNote(ctx, rec.fileId);
 	const text = await ctx.fs.readText(path);
 	if (!rec) return createNote(ctx, path, text);
 	const hash = await textHash(text);
@@ -271,7 +272,7 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 
 /** How `writeNote` treats what the disk holds. */
 export interface WriteHow {
-	/** The document is written over the file, whatever it holds (an editor bound to it closed). */
+	/** The document is written over the file, whatever it holds (the server refused what this device wrote). */
 	docWins?: boolean;
 	/** The note was let go (an editor, or a refusal): a file missing now was deleted or moved meanwhile, and that stands. */
 	leaving?: boolean;
@@ -281,6 +282,14 @@ export interface WriteHow {
 	 * held note's saves aren't read in).
 	 */
 	base?: string;
+	/**
+	 * An editor bound to the document closed: the text it held then. A file that holds this, `base`, or the agreed text
+	 * holds a save of the editor's own, older than the document, which is written over it. A file that holds anything else
+	 * was saved by another program, before the close or after it.
+	 * → GOTCHA: never what that is merged against. An older save of the editor's that isn't known as one would then read
+	 *   as taking out again what came into the document since. Against the older `base`, both only ever add.
+	 */
+	editor?: string;
 }
 
 /**
@@ -288,13 +297,17 @@ export interface WriteHow {
  * it does is read in and merged too, never written over.
  */
 export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
-	let next: WriteHow | null = how;
+	if (ctx.held.has(fileId)) return;
+	const letGo = ctx.letGo.get(fileId);
+	let next: WriteHow | null = { ...letGo?.(), ...how };
 	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);
+	// (Unless it was opened and let go again meanwhile.)
+	if (ctx.letGo.get(fileId) === letGo) ctx.letGo.delete(fileId);
 }
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
 async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
-	const { docWins = false, leaving = false, base } = how;
+	const { docWins = false, leaving = false, base, editor } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return null;
@@ -313,9 +326,9 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}
-	// Nothing in the file that the document lacks: it's as last agreed, gives way, or (new to this device) holds a beginning
-	// of this text at most, as it does when Obsidian ended while it was first written.
-	if (disk === null || docWins || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
+	// Nothing in the file that the document lacks: it's as last agreed or as the editor saved it, gives way, or (new to
+	// this device) holds a beginning of this text at most, as it does when Obsidian ended while it was first written.
+	if (disk === null || docWins || disk === editor || disk === base || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
 		if (!(await (rec ? replaceNote(ctx, rec, version, disk, current) : ctx.fs.replaceText(path, disk, current)))) return how;
 		await agree(ctx, path, fileId, version, current);
 		return null;

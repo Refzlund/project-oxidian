@@ -149,7 +149,13 @@ export class SyncController {
 		plugin.registerEvent(app.workspace.on('file-open', refresh))
 		plugin.registerEvent(app.workspace.on('layout-change', refresh))
 		// An editor waiting for its typing to be saved binds once the save is on disk (see EditorBindings).
-		plugin.registerEvent(app.vault.on('modify', (file) => this.bindings.fileSaved(file.path)))
+		// (And both bindings note what Obsidian saved, for when the tab closes.)
+		plugin.registerEvent(
+			app.vault.on('modify', (file) => {
+				this.bindings.fileSaved(file.path)
+				this.views.fileSaved(file.path)
+			})
+		)
 		plugin.registerEvent(
 			app.vault.on('rename', (file, oldPath) => {
 				this.bindings.fileRenamed(oldPath, file.path)

@@ -48,10 +48,14 @@ export interface LiveNote {
 	 */
 	onLevel?(fn: () => void): void;
 	/**
-	 * The editor is done with the note it was bound to: the document is written over the file. This opening's
-	 * `onLayout`, `onClosed` and `onLevel` callbacks are dropped (as on `release`).
+	 * The editor is done with the note it was bound to: the document is written over the file, where that holds a save of
+	 * the editor's own. Anything else in it another program saved, and that is merged in. This opening's `onLayout`,
+	 * `onClosed` and `onLevel` callbacks are dropped (as on `release`).
+	 * `saved`: the text Obsidian last saved from the editor, or loaded into it (undefined: not known), asked for as the
+	 * file is written, since Obsidian's last save may land after the close. A save of the editor's own is known by it, and
+	 * another program's is merged against it.
 	 */
-	close(): void;
+	close(saved?: () => string | undefined): void;
 	/**
 	 * Lets the note go while its editor stays on it (it was opened, then not bound; or a bound editor was let go):
 	 * the document is never written over the file, which may hold a save made meanwhile; it's merged in as any save.

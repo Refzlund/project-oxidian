@@ -236,9 +236,12 @@ export class LiveText {
 		return more;
 	}
 
-	/** The view left the note (it shows another, or closed): the note is closed, its document written over the file. */
-	close(): void {
-		if (this.end()) this.note.close();
+	/**
+	 * The view left the note (it shows another, or closed): the note is closed, its document written over the file.
+	 * @param saved - what Obsidian last saved from the view (see `LiveNote.close`)
+	 */
+	close(saved?: () => string | undefined): void {
+		if (this.end()) this.note.close(saved);
 	}
 
 	/**

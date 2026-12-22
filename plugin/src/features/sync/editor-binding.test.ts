@@ -57,6 +57,8 @@ function editor(initial: string) {
 function liveNote(fileId: string, text: string, doc = new Y.Doc()) {
 	if (!doc.getText('text').length) doc.getText('text').insert(0, text)
 	const closed: string[] = []
+	/** What each close is told Obsidian last saved, asked when the note is written (see `LiveNote.close`). */
+	const saves: (() => string | undefined)[] = []
 	const released: string[] = []
 	/** What each release merges against (`undefined`: the agreed text). */
 	const bases: (string | undefined)[] = []
@@ -90,7 +92,10 @@ function liveNote(fileId: string, text: string, doc = new Y.Doc()) {
 		onLayout: (fn: () => void) => void layoutFns.push(fn),
 		onClosed: (fn: (reason: string) => void) => void closedFns.push(fn),
 		onLevel: (fn: () => void) => void levelFns.push(fn),
-		close: () => void closed.push(fileId),
+		close: (saved: () => string | undefined) => {
+			closed.push(fileId)
+			saves.push(saved)
+		},
 		release: (base?: string) => {
 			released.push(fileId)
 			bases.push(base)
@@ -107,6 +112,7 @@ function liveNote(fileId: string, text: string, doc = new Y.Doc()) {
 	return {
 		live: live as unknown as LiveNote,
 		closed,
+		saves,
 		released,
 		bases,
 		/** The server closes the note for this device (deleted, or hidden from this person). */
@@ -1488,5 +1494,56 @@ describe("a reader's editor that isn't bound", () => {
 		await t.bindings.refresh()
 		expect(t.cms[0].state.readOnly).toBe(true)
 		t.destroy()
+	})
+})
+
+describe("what a closed tab's note is told Obsidian last saved from it", () => {
+	const saves = (view: MarkdownView, text: string | null) => ((view as unknown as { lastSavedData: string | null }).lastSavedData = text)
+
+	/** A tab bound to N, which Obsidian then saves with `text`; `shut` closes it, its view still there. */
+	async function bound(text: string) {
+		const t = tabs({ 'N.md': 'one\n' }, [['N.md', 'one\n']])
+		const { view } = t.eds[0]
+		saves(view, 'one\n')
+		const binding = t.bindings.refresh()
+		await settle()
+		const n = liveNote('N', 'one\n')
+		t.opened[0].answer(n.live)
+		await binding
+		saves(view, text)
+		t.bindings.fileSaved('N.md')
+		const shut = async () => {
+			t.eds.splice(0, 1)
+			await t.bindings.refresh()
+			expect(n.closed).toEqual(['N'])
+		}
+		return { ...t, view, n, shut }
+	}
+
+	test('its last save before it closed, though its view, unloaded, no longer says', async () => {
+		const t = await bound('one\ntwo\n')
+		saves(t.view, null)
+		await t.shut()
+		expect(t.n.saves[0]()).toBe('one\ntwo\n')
+	})
+
+	test('the save Obsidian makes as it closes, landing after the note was let go', async () => {
+		const t = await bound('one\ntwo\n')
+		await t.shut()
+		saves(t.view, 'one\ntwo\nthree\n')
+		t.bindings.fileSaved('N.md')
+		saves(t.view, null)
+		expect(t.n.saves[0]()).toBe('one\ntwo\nthree\n')
+	})
+
+	test('never what the view saved of another note, nor a save of another note', async () => {
+		const t = await bound('one\ntwo\n')
+		await t.shut()
+		saves(t.view, 'three\n')
+		t.bindings.fileSaved('Q.md')
+		expect(t.n.saves[0]()).toBe('one\ntwo\n')
+		t.view.file = { path: 'Q.md' } as MarkdownView['file']
+		t.bindings.fileSaved('N.md')
+		expect(t.n.saves[0]()).toBe('one\ntwo\n')
 	})
 })

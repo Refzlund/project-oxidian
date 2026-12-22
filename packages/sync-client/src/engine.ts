@@ -346,6 +346,7 @@ export class SyncEngine {
 			saveConflictLog: () => ports.store.set('conflict-log', this.ctx.conflictLog),
 			refused: new Map(),
 			held: new Set(),
+			letGo: new Map(),
 			merges: ports.merges ?? new NoteMerges(),
 			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),
@@ -2226,7 +2227,8 @@ export class SyncEngine {
 	}
 
 	private async clearToPlaceholder(rec: TreeRecord): Promise<boolean> {
-		if (rec.swap || this.ctx.held.has(rec.fileId) || this.progressOf.failed.has(rec.path)) return false;
+		// (Let go of: its last text still has to reach the file.)
+		if (rec.swap || this.ctx.held.has(rec.fileId) || this.ctx.letGo.has(rec.fileId) || this.progressOf.failed.has(rec.path)) return false;
 		if (rec.kind === 'note' && this.notes.unsent(rec.fileId)) return false;
 		const stat = await this.ports.fs.stat(rec.path);
 		if (!stat) return false;
@@ -2471,7 +2473,8 @@ export class SyncEngine {
 		const live = await this.notes.open(fileId);
 		const close = live.close.bind(live);
 		const release = live.release.bind(live);
-		const leave = (bound: boolean, base?: string) => {
+		const leave = (bound: boolean, saved?: () => string | undefined) => {
+			const editor = bound && live.ready?.() !== false ? joinTexts(live.segments()) : undefined;
 			(bound ? close : release)();
 			// Two panes on one note: closing one leaves it held by the other.
 			const left = (this.opens.get(fileId) ?? 1) - 1;
@@ -2482,19 +2485,21 @@ export class SyncEngine {
 			this.opens.delete(fileId);
 			this.ctx.held.delete(fileId);
 			// An editor bound to the document that left it: the document is the truth, written to the disk, and the
-			// editor's last, possibly older, save isn't read back in. One still on the note: the file may hold a save
-			// made since (queued behind this), so it's merged as any save, never written over; against `base`, what
-			// Obsidian last saved from it, when it was bound (see `LiveNote.release`). Either way a file missing now was
+			// editor's last, possibly older, save isn't read back in (`editor`). One still on the note: the file may hold a
+			// save made since (queued behind this), so it's merged as any save, never written over. So is what another
+			// program saved, before the close or since; against `saved`, what Obsidian last saved from the editor, when it
+			// was bound (see `LiveNote.close`, `release`). Either way a file missing now was
 			// deleted or moved meanwhile, and isn't written back; nor is it looked at here: its own delete or rename
 			// event does that (a look here would take a rename for a delete, and the rename for a new note).
+			this.ctx.letGo.set(fileId, () => ({ leaving: true, base: saved?.(), editor }));
 			this.enqueue(async () => {
-				await writeNote(this.ctx, fileId, undefined, { docWins: bound, leaving: true, base });
+				if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});
 		};
-		live.close = () => leave(true);
-		live.release = (base?: string) => leave(false, base);
+		live.close = (saved) => leave(true, saved);
+		live.release = (base?: string) => leave(false, () => base);
 		return live;
 	}
 
