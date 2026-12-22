@@ -9,8 +9,9 @@
 	→ KEY: a letter counts by its middle, as in the view (`render/piece-text.ts`). One left out is replaced, within its
 	  string, by the space it took (a `TJ` number), so what follows stays where it was.
 	→ KEY: drawings and pictures wholly outside are left out too: only clipped away, a page's thousands of lines would be
-	  in the copy again with each part of it. One reaching into the part stays whole. The page is read once for all of
-	  its parts (`readContent`).
+	  in the copy again with each part of it. One reaching into the part stays whole. What only sets up something left out
+	  goes with it (a `q … Q` with nothing left between that draws). The page is read once for all of its parts
+	  (`readContent`).
 	→ KEY: replacement text (`/ActualText`, on marked content) goes: it names words that may be outside. Content of a
 	  layer the document hides goes with it, as it would show without its layer.
 	→ NOTE: a string whose letters' places are guesses (a font that doesn't say how wide they are, or how its codes are
@@ -76,6 +77,10 @@ export interface ReadContent {
 	/** The paths and pictures: where their operators are, and the boxes they paint in. */
 	painted: { start: number; end: number; box: UserRect }[]
 	forms: { operation: Operation; dict: PDFDict; read: ReadContent }[]
+	/** Every operator that draws, or may, in order: those of the above, and any that couldn't be read. */
+	draws: Operation[]
+	/** Its `q … Q` pairs that can go when nothing in them draws. */
+	enclosed: { start: number; end: number }[]
 }
 
 /**
@@ -86,10 +91,12 @@ export function readContent(doc: PDFDocument, contents: Uint8Array, resources: P
 	const hidden = hiddenLayers(doc)
 	const properties = doc.context.lookup(resources?.get(PDFName.of('Properties')))
 	const plain = rewriteMarkedContent(contents, (name) => properties instanceof PDFDict && hidden(properties.get(PDFName.of(name)))) ?? contents
-	const read: ReadContent = { contents: plain, resources, strings: [], painted: [], forms: [] }
+	const read: ReadContent = { contents: plain, resources, strings: [], painted: [], forms: [], draws: [], enclosed: [] }
 	walkContent(doc, plain, resources, matrix, () => {}, seen, null, {
 		shown: (text) => read.strings.push(text),
 		painted: (at) => read.painted.push(at),
+		draws: (operation) => read.draws.push(operation),
+		enclosed: (at) => read.enclosed.push(at),
 		form: (form) => {
 			read.forms.push({ operation: form.operation, dict: form.xobject.dict, read: readContent(doc, form.contents, form.resources, form.matrix, form.seen) })
 			return true
@@ -109,31 +116,58 @@ const notForms = ['Length', 'Filter', 'DecodeParms', 'DL', 'Metadata', 'PieceInf
  * the file's notes).
  * @param rect - the part, in user space
  * @param inside - whether a point of it is in the part (some of it may be blank)
- * @returns the content, and resources of its own
+ * @returns the content, and resources of its own; and whether anything is left in it that draws
  */
-export function cutContent(doc: PDFDocument, { contents, resources, strings, painted, forms }: ReadContent, rect: UserRect, inside: (x: number, y: number) => boolean): CutContent {
+export function cutContent(doc: PDFDocument, { contents, resources, strings, painted, forms, draws, enclosed }: ReadContent, rect: UserRect, inside: (x: number, y: number) => boolean): CutContent & { draws: boolean } {
 	const own = ownResources(doc, resources)
 	const near: UserRect = [rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin]
-	const edits: Edit[] = painted.filter(({ box }) => box[0] > near[2] || box[2] < near[0] || box[1] > near[3] || box[3] < near[1]).map(({ start, end }) => ({ start, end, text: '' }))
+	const beside = painted.filter(({ box }) => box[0] > near[2] || box[2] < near[0] || box[1] > near[3] || box[3] < near[1])
+	const edits: Edit[] = beside.map(({ start, end }) => ({ start, end, text: '' }))
+	/** Where the operators end that draw nothing any more. */
+	const idle = new Set(beside.map(({ end }) => end))
 
 	const shown = new Map<Operation, Map<number, (number | number[])[]>>()
+	const showing = new Set<Operation>()
 	for (const text of strings) {
-		if (text.codeBytes === undefined) continue
-		const keep = text.glyphs.map(({ box }) => inside((box[0] + box[2]) / 2, (box[1] + box[3]) / 2))
+		const keep = text.glyphs.map(({ box }) => text.codeBytes === undefined || inside((box[0] + box[2]) / 2, (box[1] + box[3]) / 2))
+		if (keep.includes(true)) showing.add(text.operation)
 		if (!keep.includes(false)) continue
 		const items = shown.get(text.operation) ?? new Map<number, (number | number[])[]>()
 		shown.set(text.operation, items)
 		items.set(text.item, keptItems(text, keep))
 	}
 	for (const [operation, items] of shown) edits.push({ start: operation.start, end: operation.end, text: showOperator(operation, (item) => items.get(item)) })
+	for (const { operation } of strings) if (!showing.has(operation)) idle.add(operation.end)
 
 	for (const { operation, dict, read } of forms) {
 		const cut = cutContent(doc, read, rect, inside)
+		if (!cut.draws) {
+			edits.push({ start: operation.start, end: operation.end, text: '' })
+			idle.add(operation.end)
+			continue
+		}
 		const kept = Object.fromEntries(dict.entries().flatMap(([key, value]) => (notForms.includes(key.decodeText()) ? [] : [[key.decodeText(), value]])))
 		const stream = doc.context.register(doc.context.flateStream(cut.contents, { ...kept, Resources: cut.resources }))
 		edits.push({ start: operation.start, end: operation.end, text: `/${addXObject(own, stream)} Do` })
 	}
-	return { contents: edited(contents, edits), resources: own }
+
+	const left = draws.map(({ end }) => end).filter((end) => !idle.has(end))
+	for (const { start, end } of enclosed) {
+		const next = left[firstFrom(left, start)]
+		if (next === undefined || next > end) edits.push({ start, end, text: '' })
+	}
+	return { contents: edited(contents, edits), resources: own, draws: left.length > 0 }
+}
+
+/** The index of the first of some numbers, in order, that is at least `least`. */
+function firstFrom(numbers: readonly number[], least: number): number {
+	let [low, high] = [0, numbers.length]
+	while (low < high) {
+		const middle = (low + high) >> 1
+		if (numbers[middle] < least) low = middle + 1
+		else high = middle
+	}
+	return low
 }
 
 /** Adds an XObject to resources under a name nothing there has; returns the name. */
@@ -156,13 +190,14 @@ interface Edit {
 	text: string
 }
 
-/** The content with its edits made. */
+/** The content with its edits made; one within another goes with it. */
 function edited(contents: Uint8Array, edits: Edit[]): Uint8Array {
 	if (!edits.length) return contents
 	const text = latin1(contents)
 	const parts: string[] = []
 	let at = 0
-	for (const { start, end, text: written } of edits.sort((a, b) => a.start - b.start)) {
+	for (const { start, end, text: written } of edits.sort((a, b) => a.start - b.start || b.end - a.end)) {
+		if (start < at) continue
 		parts.push(text.slice(at, start), written)
 		at = end
 	}

@@ -188,6 +188,46 @@ describe('a part’s pixels', () => {
 		expect((await colourOf(copy, plain))[0]).toBeLessThan(50)
 	})
 
+	/** How many pixels of a part, moved from page 1 to page 2, aren't as they were (but for the smoothing of slanted edges). */
+	async function changed(content: string, rect: UserRect, state?: Record<string, number>): Promise<number> {
+		const bytes = await pdf((page, doc) => {
+			page.node.addContentStream(doc.context.register(doc.context.flateStream(content)))
+			if (state) page.node.setExtGState(PDFName.of('Own'), doc.context.obj({ Type: 'ExtGState', ...state }))
+			doc.addPage([612, 792])
+		})
+		const { bytes: copy } = await buildCopy(bytes, companion(piece(rect, 100, 100, { page: 2 })), options({ pieces: true }), deps)
+		const [width, height] = [rect[2] - rect[0], rect[3] - rect[1]]
+		const [was, now] = [await renderer.renderArea(bytes, 1, [rect[0] + 1, rect[1] + 1, rect[2] - 1, rect[3] - 1]), await renderer.renderArea(copy!, 2, [101, 101, 99 + width, 99 + height])]
+		expect([now.width, now.height]).toEqual([was.width, was.height])
+		// (There's something to see in it.)
+		expect(was.data.some((value) => value < 100)).toBe(true)
+		return was.data.filter((value, i) => Math.abs(value - now.data[i]) > 80).length
+	}
+
+	test('strokes that only reach into it are in it: stretched one way, and mitred as far as a graphics state says', async () => {
+		// (Two points wide, 80 times that across; the line itself is 25 points beside the part.)
+		expect(await changed('q 80 0 0 1 100 500 cm 1 j 1 w 0 0 m 0 40 l S Q', [125, 502, 137, 538])).toBe(0)
+		// (A corner as sharp as this reaches 60 points past itself; by the usual limit it's cut off.)
+		expect(await changed('/Own gs 4 w 100 596.67 m 200 600 l 100 603.33 l S', [225, 594, 255, 606], { LJ: 0, ML: 40 })).toBe(0)
+	}, 60_000)
+
+	test('whatever set it up, what’s drawn in it is as it was: random drawings, each in its own state or in the last one’s', async () => {
+		let state = 11
+		const next = (most: number) => (state = (state * 48271) % 2147483647) % most
+		for (let round = 0; round < 6; round++) {
+			const drawings = Array.from({ length: 160 }, () => {
+				const look = [`${next(60) / 100} ${next(60) / 100} ${next(60) / 100} RG`, `${next(60) / 100} ${next(60) / 100} ${next(60) / 100} rg`, `${next(40) / 10} w`, `${next(3)} j`, `${next(3)} J`].filter(() => next(2)).join(' ')
+				const [x, y] = [100 + next(300), 400 + next(300)]
+				const shape = ['0 0 m 30 4 l 2 9 l S', '0 0 25 8 re f', '0 0 25 8 re B', '0 0 m 10 20 20 -20 30 0 c S'][next(4)]
+				const place = `${next(3) ? 1 : 2} 0 0 1 ${x} ${y} cm`
+				if (next(4)) return `q ${look} q ${place} ${shape} Q Q`
+				// (Its look stays for what comes after it.)
+				return `${look} q ${place} ${shape} Q`
+			})
+			expect(await changed(drawings.join('\n'), [180, 480, 280, 560])).toBeLessThan(10)
+		}
+	}, 60_000)
+
 	test('a picture hides what it’s dropped on, and is in the file once', async () => {
 		const picture = new Uint8Array(encodePng([new Uint8Array([255, 200, 0, 255]).buffer], 1, 1, 0))
 		const bytes = await drawn(null, async (page, doc) => page.drawImage(await doc.embedPng(picture), { x: 150, y: 600, width: 50, height: 40 }))
@@ -309,6 +349,30 @@ describe('the PDF’s own annotations on a part', () => {
 		expect(notes).toEqual(['Page 1: a form field on a moved part of the page stays where it was'])
 	})
 
+	test('where the original shows too, each thread is there once in each place: a reply’s copy answers its comment’s copy', async () => {
+		const bytes = await twoPages((page) => {
+			const note = annotate(page, 'Text', [200, 610, 220, 630])
+			annotate(page, 'Text', [200, 610, 220, 630], { IRT: note, RT: 'R' })
+			const beside = annotate(page, 'Text', [500, 610, 520, 630])
+			annotate(page, 'Text', [150, 610, 170, 630], { IRT: beside })
+		})
+		const { bytes: copy } = await buildCopy(bytes, companion(piece(from, 100, 100, { page: 2, original: true })), options({ pieces: true }), deps)
+		const doc = await PDFDocument.load(copy!)
+		/** By page, which of its annotations each one answers; 'elsewhere' for one on another page. */
+		const answers = doc.getPages().map((page) => {
+			const all = page.node.Annots()!.asArray()
+			return all.map((entry) => {
+				const first = doc.context.lookup(entry, PDFDict).get(PDFName.of('IRT'))
+				return first ? (all.includes(first) ? all.indexOf(first) : 'elsewhere') : null
+			})
+		})
+		// (The reply on the part to a comment beside it is a comment of its own there.)
+		expect(answers).toEqual([
+			[null, 0, null, 2],
+			[null, 0, null]
+		])
+	})
+
 	test('ours on the page aren’t the part’s; without the parts in the copy, nothing moves', async () => {
 		const bytes = await twoPages((page) => void annotate(page, 'Stamp', [200, 610, 240, 650], { NM: PDFString.of('stamp') }))
 		const highlight = { id: 'h1', type: 'highlight', page: 1, map: 0, color: '#ffff00', quads: [[120, 610, 180, 630]], quote: { exact: 'x', prefix: '', suffix: '' } }
@@ -319,10 +383,12 @@ describe('the PDF’s own annotations on a part', () => {
 	})
 })
 
-test('ten parts of a page of thousands of lines don’t put the page in the copy ten times over', async () => {
+test.each(['as they are', 'each set up on its own, as many programs write them'])('ten parts of a page of thousands of lines, %s, don’t put the page in the copy ten times over', async (how) => {
 	const lines = Array.from({ length: 20_000 }, (_, i) => {
 		const [x, y] = [((i * 37) % 6120) / 10, 400 + ((i * 91) % 3920) / 10]
-		return `${x} ${y} m ${x + 3} ${y + 2} l S`
+		const line = `${x} ${y} m ${x + 3} ${y + 2} l S`
+		if (how === 'as they are') return line
+		return `q ${((i * 7) % 100) / 200} ${((i * 13) % 100) / 200} 0 RG ${1 + ((i * 3) % 10) / 10} w q 1 0 0 1 ${x} ${y} cm 0 0 m 3 2 l S Q Q`
 	})
 	const bytes = await pdf((page, doc) => page.node.addContentStream(doc.context.register(doc.context.flateStream(lines.join('\n')))))
 	const parts = Array.from({ length: 10 }, (_, i) => piece([30 + i * 50, 700, 70 + i * 50, 740], 30 + i * 50, 100, { id: `p${i}` }))

@@ -756,11 +756,28 @@ export interface WalkedForm {
 /** How far type reaches from its line, as shares of its size (`render/page-text.ts` `typeBox`). */
 const typeReach = { below: -0.25, above: 1 }
 
+/** The most a matrix stretches anything, in any direction: its larger singular value. */
+function mostScale([a, b, c, d]: Matrix): number {
+	const sum = a * a + b * b + c * c + d * d
+	const area = a * d - b * c
+	return Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * area * area))) / 2) || 1
+}
+
 /** The operators that make, clip to and paint a path (§8.5). */
 const pathOperators = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're', 'W', 'W*', 'S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n'])
 
+/** The operators that draw something, or may (§8.5.3, §8.7.4.2, §8.8, §9.4.3). */
+const drawingOperators = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'sh', 'Do', 'BI', 'Tj', 'TJ', "'", '"'])
+
 /** What someone rewriting the content, not only reading what it draws, hears of besides (`piece-content.ts`). */
 export interface ContentHooks {
+	/** Each operator that draws something, or may; before what it draws is told. */
+	draws?(operation: Operation): void
+	/**
+	 * A `q … Q` pair, with all between them: without what it draws, nothing would be lost with it. (Not one within a text
+	 * object, whose place isn't put back by `Q`; nor one that begins or ends marked content.)
+	 */
+	enclosed?(at: { start: number; end: number }): void
 	shown?(text: ShownString): void
 	/** Returns true to walk the form itself; its glyphs and pictures aren't reported then. */
 	form?(form: WalkedForm): boolean
@@ -786,6 +803,11 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 	const resources = resourcesOf(doc, resourcesDict)
 	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, miterLimit: 10, clip, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
 	const saved: GraphicsState[] = []
+	/** Where each `q` still open is, and what it was in. */
+	const opened: { start: number; inText: boolean; marked: number }[] = []
+	let inText = false
+	/** How many marked-content sequences are open. */
+	let marked = 0
 	let textMatrix: Matrix = identity
 	let lineMatrix: Matrix = identity
 	/** What was shown since the line began took a guessed width, so where the text is now is a guess too. */
@@ -860,8 +882,8 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		if (path.length && (fill || stroke)) {
 			let box = boxOf(path)
 			if (stroke) {
-				const scale = Math.sqrt(Math.abs(gs.ctm[0] * gs.ctm[3] - gs.ctm[1] * gs.ctm[2])) || 1
-				const grow = (Math.max(gs.lineWidth, 0.5) * scale * (gs.lineJoin === 0 ? Math.max(1, gs.miterLimit) : 1)) / 2
+				// (A square cap's corner reaches √2 of half the width, a mitre as far as its limit.)
+				const grow = (Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) * (gs.lineJoin === 0 ? Math.max(Math.SQRT2, gs.miterLimit) : Math.SQRT2)) / 2
 				box = [box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow]
 			}
 			const rectangle = fill && !stroke && pathShapes === 1 && onlyRectangle ? onlyRectangle : undefined
@@ -937,6 +959,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 
 	for (const operation of parseContent(contents)) {
 		const { op, operands, data } = operation
+		if (drawingOperators.has(op)) hooks.draws?.(operation)
 		const [a, b, c, d, e, f] = operands
 		// (An operator that has no place in a path is another's too: that path is never reported as doing nothing else.)
 		if (!path.length) pathStart = operation.start
@@ -944,10 +967,14 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		switch (op) {
 			case 'q':
 				saved.push({ ...gs })
+				opened.push({ start: operation.start, inText, marked })
 				break
-			case 'Q':
+			case 'Q': {
 				gs = saved.pop() ?? gs
+				const from = opened.pop()
+				if (from && !from.inText && !inText && from.marked === marked) hooks.enclosed?.({ start: from.start, end: operation.end })
 				break
+			}
 			case 'cm':
 				gs.ctm = multiply([num(a), num(b), num(c), num(d), num(e), num(f)], gs.ctm)
 				break
@@ -979,6 +1006,8 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				if (state instanceof PDFDict) {
 					const lw = state.lookupMaybe(PDFName.of('LW'), PDFNumber)
 					if (lw) gs.lineWidth = lw.asNumber()
+					gs.lineJoin = state.lookupMaybe(PDFName.of('LJ'), PDFNumber)?.asNumber() ?? gs.lineJoin
+					gs.miterLimit = state.lookupMaybe(PDFName.of('ML'), PDFNumber)?.asNumber() ?? gs.miterLimit
 					const fontEntry = state.lookupMaybe(PDFName.of('Font'), PDFArray)
 					if (fontEntry) {
 						const fontDict = doc.context.lookupMaybe(fontEntry.get(0), PDFDict)
@@ -988,7 +1017,11 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				}
 				break
 			}
+			case 'ET':
+				inText = false
+				break
 			case 'BT':
+				inText = true
 				textMatrix = identity
 				lineMatrix = identity
 				guessed = false
@@ -1110,7 +1143,16 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 					hooks.painted?.({ start: operation.start, end: operation.end, box })
 				}
 				break
+			case 'BMC':
+				marked++
+				break
+			case 'EMC':
+				marked--
+				break
 			case 'BDC':
+				marked++
+				markedContent(a, b)
+				break
 			case 'DP':
 				markedContent(a, b)
 				break
