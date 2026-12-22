@@ -124,10 +124,10 @@ const inkContrast = 1.4
 /** The thickest a line of a table or under words is, in points; what's thicker is a band of colour, or a letter. */
 const lineWidth = 2
 
-/** How much of a line right across has its one colour (others may cross it), and of a band's row (a big letter's bar isn't one). */
-const mostOf = { line: 0.9, band: 0.98 }
+/** How much of a line right across has its one colour: others may cross it. */
+const asGoodAsAll = 0.9
 
-/** The stretches along an edge that are looked at each on their own (points): lines of a page scanned askew have a gap only in each. */
+/** About how long the stretches of an edge are that are looked at each on their own (points): lines scanned askew have a gap only in each. */
 const stretch = 18
 
 /** How many blank rows end what's drawn: one alone may be a gap in a badly printed letter. */
@@ -204,7 +204,7 @@ interface Stretch {
  */
 function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch[]; unsure: boolean } {
 	const { rows, inner, length } = strip
-	const { data, width } = strip.drawn.pixels
+	const { data, width, height } = strip.drawn.pixels
 	const at = (row: number, along: number) => {
 		const { x, y } = strip.place(row, along)
 		return y * width + x
@@ -212,32 +212,43 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 	const from = drawnApart(strip, at)
 	const paperColour = parseHex(paper)
 
-	/** How much of a row of pixels has one colour that isn't the paper's; 0 when too few of them say anything. */
-	const solidity = (all: number[], says: (pixel: number) => boolean) => {
+	const isColour = (pixel: number, colour: readonly number[]) => channels.every((c) => Math.abs(data[pixel * 4 + c] - colour[c]) <= from)
+
+	/** The one colour a row of pixels has, as good as all along, that isn't the paper's; null without one, or when too few say anything. */
+	const solid = (all: number[], says: (pixel: number) => boolean): number[] | null => {
 		const pixels = all.filter(says)
-		if (pixels.length * 2 < all.length) return 0
+		if (pixels.length * 2 < all.length) return null
 		const usual = channels.map((c) => middle(Uint8Array.from(pixels, (pixel) => data[pixel * 4 + c])))
-		if (channels.every((c) => Math.abs(usual[c] - paperColour[c]) <= from)) return 0
-		return pixels.filter((pixel) => channels.every((c) => Math.abs(data[pixel * 4 + c] - usual[c]) <= from)).length / pixels.length
+		if (channels.every((c) => Math.abs(usual[c] - paperColour[c]) <= from)) return null
+		return pixels.filter((pixel) => isColour(pixel, usual)).length >= pixels.length * asGoodAsAll ? usual : null
 	}
+	/** Whether a row's colour goes on past both ends of the mark, as a line's or a band's does, and the bar of a letter tightly marked doesn't. */
+	const goesPast = (row: number, colour: readonly number[]) =>
+		[-near * scale, length - 1 + near * scale].every((along) => {
+			const { x, y } = strip.place(row, Math.round(along))
+			return x < 0 || y < 0 || x >= width || y >= height || isColour(y * width + x, colour)
+		})
 	/** By row, the mark's own first: a line right across, a band of colour (a table's shaded row, say), or neither. */
 	const solidRows = thickness(
-		Array.from({ length: inner + rows }, (_, i) =>
-			solidity(
+		Array.from({ length: inner + rows }, (_, i) => {
+			const colour = solid(
 				Array.from({ length }, (_, along) => at(i - inner, along)),
 				// (All of the mark's own do: how thick something is that goes on into it.)
 				(pixel) => i < inner || !strip.drawn.settled[pixel]
 			)
-		),
+			return !!colour && goesPast(i - inner, colour)
+		}),
 		scale
 	)
 	/** By pixel along the edge: whether it's of a line going out from it, right across the strip (or of its soft sides). */
 	const isLine = thickness(
-		Array.from({ length }, (_, along) =>
-			solidity(
-				Array.from({ length: inner + rows }, (_, i) => at(i - inner, along)),
-				() => true
-			)
+		Array.from(
+			{ length },
+			(_, along) =>
+				!!solid(
+					Array.from({ length: inner + rows }, (_, i) => at(i - inner, along)),
+					() => true
+				)
 		),
 		scale
 	).map((_, i, all) => all.slice(Math.max(0, i - 1), i + 2).includes('line'))
@@ -258,24 +269,49 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 		return most.every((value, c) => value - least[c] <= from) && (solidRows[inner + row] === 'band' || contrast(least, paper) < inkContrast)
 	}
 
-	const found: Stretch[] = []
-	let unsure = false
 	const count = Math.max(1, Math.round(length / (stretch * scale)))
-	for (let i = 0; i < count; i++) {
-		const [first, last] = [Math.round((i * length) / count), Math.round(((i + 1) * length) / count) - 1]
-		let drawnTo = 0
+	const stretches = Array.from({ length: count }, (_, i): Stretch => ({ from: Math.round((i * length) / count), to: Math.round(((i + 1) * length) / count) - 1, rows: 0 }))
+	let unsure = false
+	/** Takes a stretch up to where it's blank, from a row on. */
+	const take = (each: Stretch, start: number) => {
 		let blank = 0
-		for (let row = 0; row < rows && blank < gap; row++) {
+		for (let row = start; row < rows && blank < gap; row++) {
 			if (solidRows[inner + row] === 'line') continue
-			blank = isBlank(row, first, last) ? blank + 1 : 0
-			if (!blank) drawnTo = row + 1
+			blank = isBlank(row, each.from, each.to) ? blank + 1 : 0
+			if (!blank) each.rows = row + 1
 		}
-		if (!drawnTo) continue
-		if (blank < gap && !strip.toPageEdge) unsure = true
+		if (each.rows && blank < gap && !strip.toPageEdge) unsure = true
+	}
+	for (const each of stretches) take(each, 0)
+
+	// A letter wider than a stretch may be hollow in one of them: where it goes on into the next, that is taken from there.
+	const isInk = (row: number, along: number) => {
+		const pixel = at(row, along)
+		return !isLine[along] && !strip.drawn.settled[pixel] && channels.some((c) => Math.abs(data[pixel * 4 + c] - paperColour[c]) > from)
+	}
+	/** The furthest row, past what's taken of `into`, in which something goes on into it from the stretch beside it; -1 for none. */
+	const goesOn = (beside: Stretch, into: Stretch) => {
+		const [here, there] = beside.to < into.from ? [beside.to, into.from] : [beside.from, into.to]
+		for (let row = beside.rows - 1; row >= into.rows; row--) if (solidRows[inner + row] !== 'line' && isInk(row, here) && isInk(row, there)) return row
+		return -1
+	}
+	for (let i = 0; i < stretches.length; i++) {
+		const into = stretches[i]
+		const row = Math.max(...[stretches[i - 1], stretches[i + 1]].map((beside) => (beside ? goesOn(beside, into) : -1)))
+		if (row < 0) continue
+		into.rows = row + 1
+		take(into, row + 1)
+		// (It may go on into the one before it now.)
+		i = Math.max(-1, i - 2)
+	}
+
+	const found: Stretch[] = []
+	for (const each of stretches) {
+		if (!each.rows) continue
 		const before = found.at(-1)
 		// (About as far as in the stretch beside it: one mark over both.)
-		if (before?.to === first - 1 && Math.abs(before.rows - drawnTo) <= lineWidth * scale) Object.assign(before, { to: last, rows: Math.max(before.rows, drawnTo) })
-		else found.push({ from: first, to: last, rows: drawnTo })
+		if (before?.to === each.from - 1 && Math.abs(before.rows - each.rows) <= lineWidth * scale) Object.assign(before, { to: each.to, rows: Math.max(before.rows, each.rows) })
+		else found.push(each)
 	}
 	return { stretches: found, unsure }
 }
@@ -286,14 +322,13 @@ const channels = [0, 1, 2] as const
 /** The middle one of some values (which this puts in order). */
 const middle = (values: Uint8Array): number => values.sort()[values.length >> 1] ?? 0
 
-/** Which rows of one colour are a line, and which are a band: more of them together than a line is thick. */
-function thickness(solidity: readonly number[], scale: number): ('line' | 'band' | null)[] {
-	const found = solidity.map((): 'line' | 'band' | null => null)
-	for (let start = 0, end = 0; start < solidity.length; start = end + 1) {
+/** Which rows of one colour are a line, and which, more of them together than a line is thick, a band. */
+function thickness(solid: readonly boolean[], scale: number): ('line' | 'band' | null)[] {
+	const found = solid.map((): 'line' | 'band' | null => null)
+	for (let start = 0, end = 0; start < solid.length; start = end + 1) {
 		end = start
-		while (end < solidity.length && solidity[end] >= mostOf.line) end++
-		const thick = end - start > lineWidth * scale
-		for (let i = start; i < end; i++) found[i] = !thick ? 'line' : solidity[i] >= mostOf.band ? 'band' : null
+		while (solid[end]) end++
+		found.fill(end - start > lineWidth * scale ? 'band' : 'line', start, end)
 	}
 	return found
 }

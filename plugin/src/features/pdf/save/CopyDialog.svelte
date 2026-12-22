@@ -9,6 +9,7 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import TextInput from '../../../ui/TextInput.svelte'
 	import Toggle from '../../../ui/Toggle.svelte'
+	import { saysLook } from '../core/left-out'
 	import { includeRows } from './copy-choices'
 	import type { CopyDialogModel } from './copy-dialog.svelte'
 
@@ -55,7 +56,7 @@
 			<SettingItem name="Notes" heading />
 			<ul class="oxidian-pdf-copy-list">
 				{#each outcome.notes as note (note)}
-					<li>{note}</li>
+					<li class={{ 'mod-warning': saysLook(note) }}>{note}</li>
 				{/each}
 			</ul>
 		{/if}

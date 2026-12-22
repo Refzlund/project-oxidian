@@ -18,6 +18,8 @@ const mark: UserRect = [48, 95, 104, 105]
 
 /** The marks made besides, and whether anything couldn't be told. */
 const look = (ink: readonly Ink[], { marks = [mark], parts = [from(part)], words = [] as UserRect[], box = page } = {}) => drawnPast(drawnWith(box, ink), words, parts, marks)
+/** Whether what's found covers a point. */
+const covers = (found: ReturnType<typeof look>, [x, y]: readonly [number, number]) => found.past.flat().some(([l, b, r, t]) => x > l && x < r && y > b && y < t)
 /** How far up what's found reaches; null when nothing is. */
 const reach = (found: ReturnType<typeof look>) => (found.past.flat().length ? Math.max(...found.past.flat().map(([, , , top]) => top)) : null)
 
@@ -40,6 +42,29 @@ test('a mark ending a little short of the part’s edge, as a hand’s does, cou
 
 test('a line through the letters where the part was cut doesn’t end them, however wide it runs', () => {
 	expect(reach(look([...word, [20, 104.6, 300, 105.8]]))).toBeGreaterThanOrEqual(109)
+})
+
+test('the bars of a row of letters, or of one marked by itself, are no line, thin as they are', () => {
+	// (Cut just under them; the row goes on past the mark at both ends.)
+	const bars = Array.from({ length: 14 }, (_, i): UserRect => [23 + i * 9, 104.2, 29.5 + i * 9, 105.9])
+	expect(reach(look(bars))).toBeGreaterThanOrEqual(105.9)
+	expect(reach(look([[60, 104.2, 90, 105.9]], { marks: [[59.9, 95, 90.1, 105]] }))).toBeGreaterThanOrEqual(105.9)
+})
+
+test('a line on its own is no letter: a table’s just past the part, or one that crosses its edge', () => {
+	const whole = word.map(([l, b, r]): UserRect => [l, b, r, 104])
+	expect(look([...whole, [0, 106, 400, 107]]).past.flat()).toEqual([])
+	expect(look([...whole, [75, 0, 76, 200]]).past.flat()).toEqual([])
+})
+
+test('lines scanned askew: the gap above the letters is found where it is, though no row of the page is blank all along', () => {
+	// (Up 4 points in every 100: the line's end is cut through, its beginning whole; another line runs 4 points above.)
+	const askew = Array.from({ length: 41 }, (_, i): UserRect[] => [100, 113].map((y): UserRect => [50 + i * 5, y + i * 0.2, 52 + i * 5, y + i * 0.2 + 9])).flat()
+	const found = look(askew, { parts: [from([40, 95, 270, 110])], marks: [[48, 95, 254, 110]] })
+	expect(found.unsure).toBe(false)
+	expect(reach(found)).toBeGreaterThanOrEqual(117)
+	expect(reach(found)).toBeLessThan(121)
+	expect(Math.min(...found.past.flat().map(([left]) => left))).toBeGreaterThan(48)
 })
 
 test('one blank row is a gap in a badly printed letter; two are where it ends', () => {
@@ -66,25 +91,35 @@ describe('bands of colour', () => {
 	})
 
 	test('a big letter’s bar is none, though a tight mark is hardly wider', () => {
-		// (An E of 24 points: a bar 5 points thick where it was cut, and the rest of it above.)
-		const big: Ink[] = [[50, 80, 54, 104], [50, 80, 66, 85], [50, 90, 64, 94], [50, 99, 66, 104]]
-		const cut: UserRect = [45, 78, 80, 82]
-		expect(reach(look(big, { parts: [from(cut)], marks: [[49.4, 78, 66.6, 82]] }))).toBeGreaterThanOrEqual(104)
+		// (The foot of a letter: a bar of 58 points, 10 thick, and nothing over it.)
+		const cut: UserRect = [45, 78, 120, 82]
+		expect(covers(look([[50, 80, 108, 90]], { parts: [from(cut)], marks: [[49, 78, 109, 82]] }), [79, 89])).toBe(true)
 	})
+})
+
+test('a letter wider than what’s looked at in one go is taken whole, hollow as it is', () => {
+	// (Two of 28 points, cut near their feet: an E, blank to its right between its bars, and an O, blank in its middle.)
+	const cut: UserRect = [40, 78, 200, 83]
+	const e: Ink[] = [[50, 80, 60, 104], [50, 80, 108, 84], [50, 90, 108, 94], [50, 100, 108, 104]]
+	const o: Ink[] = [[120, 80, 128, 104], [172, 80, 180, 104], [120, 80, 180, 84], [120, 100, 180, 104]]
+	const found = look([...e, ...o], { parts: [from(cut)], marks: [[48, 78, 184, 83]] })
+	for (const x of [55, 70, 85, 100, 107, 125, 140, 150, 165, 178]) for (const y of [83.6, 103.5]) expect([x, y, covers(found, [x, y])]).toEqual([x, y, true])
+	expect(found.unsure).toBe(false)
 })
 
 test('where the PDF has words they aren’t looked for: the line above a tightly cut one stays', () => {
 	const line = [...word, [48, 109, 100, 118] as UserRect]
 	expect(reach(look(line))).toBeGreaterThanOrEqual(118)
 	expect(look(line, { words: [[48, 98, 104, 118]] }).past.flat()).toEqual([])
+	// Something drawn beside such words is, though it fills what little of the row is left.
+	expect(reach(look([[38, 100, 46, 109], [88, 100, 108, 109]], { words: [[46, 98, 90, 118]] }))).toBeGreaterThanOrEqual(109)
 })
 
 test('a letter cut at the part’s corner goes whole', () => {
 	// (Its right half and its upper half are outside.)
 	const letter: UserRect[] = [[90, 100, 96, 109]]
 	const found = look(letter, { parts: [from([40, 95, 93, 105])], marks: [[80, 95, 93, 105]] })
-	const covered = (x: number, y: number) => found.past.flat().some(([l, b, r, t]) => x > l && x < r && y > b && y < t)
-	for (const [x, y] of [[91, 108], [95, 101], [95, 108]]) expect(covered(x, y)).toBe(true)
+	for (const at of [[91, 108], [95, 101], [95, 108]] as const) expect(covers(found, at)).toBe(true)
 })
 
 describe('something that goes on past a line’s height', () => {

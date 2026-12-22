@@ -269,7 +269,7 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 			areas: plan.marks,
 			besides: async (stripped) => {
 				const { areas, unsure } = await cutThrough(stripped, placedPieces(companion.annotations), plan.marks, renderPage)
-				plan.notes.push(...unsure.map((page) => lookNote(page, 'a part was moved from here through something drawn, and what of it belongs to what you marked couldn’t be told. Up to a line’s height beside the part is removed with it: check that nothing you marked can still be read there')))
+				plan.notes.push(...unsure.map((page) => lookNote(page, 'a part you moved from it was cut through something drawn (a photo, or lines very close together), so what you marked couldn’t be told from what’s beside it. Up to a line’s height beside the part is removed as well. Check that nothing you marked can still be read there')))
 				return areas
 			},
 			phrases: plan.phrases,
