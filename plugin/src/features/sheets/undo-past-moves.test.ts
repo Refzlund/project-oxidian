@@ -1517,6 +1517,16 @@ describe('a change besides cells made elsewhere', () => {
 		expect([pair.arthur.session.spreadsheet.names[0].range, sizes(pair).filter?.range, sizes(pair).merges]).toEqual(["'Sheet 1'!B2:B6", 'A1:C6', ['D1:E1']])
 	})
 
+	test('a column with a width, frozen, with merged cells and a named range on it, deleted elsewhere, that undone and a value typed, come together: his undo of a height gives that back alone, all of those stay (seed 192)', () => {
+		const ranged = { ...spreadsheetWith(records), names: [{ name: 'Side', range: "'Sheet 1'!E1:E3" }] }
+		const start = all((s) => mergeCells(s, 's1', [parseRange('D1:E1')!]), (s) => setSizes(s, 's1', 'col', [4], 200), (s) => setFrozen(s, 's1', { cols: 5 }))(ranged)
+		const pair = new Pair(start, true)
+		pair.arthurDoes((s) => setSizes(s, 's1', 'row', [1], 60))
+		pair.basiaDoesTogether((s) => deleteLines(s, 's1', 'col', 4, 1), 'undo', typeIn('A10', 'hers'))
+		isMade(pair, 'undo')
+		expect(pair.arthur.text).toBe(serializeSheet(typeIn('A10', 'hers')(start)))
+	})
+
 	test('a row deleted elsewhere and that undone, each come by itself, and what he took off it before: his undo of a filter, a height or a hidden row, that came out a row short or was lost, is not made, told (review, R1)', () => {
 		const chart = { chart: 'c1', sheet: 's1', anchor: { cell: 'E3', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: "'Sheet 1'!A2:B5" } } } as unknown as Spreadsheet['charts'][number]
 		const byRows = lookRefused('undo', named('deleted'), 'rows')
@@ -1568,13 +1578,14 @@ describe('a change besides cells made elsewhere', () => {
 	test('a chart or a named range on another tab, reading the rows she moved, that his undo would bring back: not made, told', () => {
 		const start = { ...spreadsheetWith({ ...records, 'Data!A1': 'x' }, ['Data'], [{ name: 'Rate', range: "'Sheet 1'!B2" }]), charts: [chart] }
 		const byChart = `your undo wasn't made: ${named('inserted')}, so a chart it brings back could read the wrong rows.`
-		for (const [taken, refusal] of [
+		const cases: [Partial<Spreadsheet>, string][] = [
 			[{ charts: [] }, byChart],
 			[{ names: [] }, lookRefused('undo', named('inserted'), 'rows')],
 			[{ charts: [], names: [] }, byChart]
-		] as const) {
+		]
+		for (const [taken, refusal] of cases) {
 			const pair = new Pair(start, true)
-			pair.arthurDoes((s) => ({ ...s, ...structuredClone(taken) }) as Spreadsheet)
+			pair.arthurDoes((s) => ({ ...s, ...taken }))
 			pair.basiaDoes(insertRow(2))
 			isRefused(pair, 'undo', refusal)
 		}
