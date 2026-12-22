@@ -333,7 +333,13 @@ export class Machine {
 	}
 
 	private async addNow({ paths }: { paths: string[] }): Promise<KeepJson> {
-		const there = await this.filesUnder(paths);
+		const there = await this.filesUnder(paths).catch(async (e: unknown) => {
+			// Out of reach: the engine notes what was asked for all the same, and fetches it on a later pass. Else a file removed
+			// here would be told as deleted once the server answers, though it was asked for again. (Only what is known here
+			// already: whether anything else is there can't be told now.)
+			for (const path of paths) if (this.engine.onDevice(path).files) await this.engine.setDeviceMode(path, 'keep');
+			throw e;
+		});
 		const { folders } = this.state.self;
 		for (const path of paths) {
 			// An empty folder it may write in is worth keeping: what other machines put there comes here.
@@ -349,7 +355,12 @@ export class Machine {
 		let failed = 0;
 		const problems = new Map(this.engine.progress.incomplete.sample.map((p) => [p.path, p.message]));
 		for (const f of there) {
-			if (this.engine.pathOfFile(f.fileId)) continue;
+			const at = this.engine.pathOfFile(f.fileId);
+			if (at === f.path) continue;
+			if (at !== null) {
+				missing.push({ path: f.path, why: `It is on this machine as "${at}": it was moved there, and the vault doesn't have it there yet. Move it back to have it here, or remove it there and run this again.` });
+				continue;
+			}
 			const left = this.gate.ignored(f.path);
 			if (!left) failed++;
 			missing.push({ path: f.path, why: left ? this.gate.whyIgnored(f.path) : (problems.get(f.path) ?? 'It didn\'t come down yet; it\'s tried again on the next pass.') });

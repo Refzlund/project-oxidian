@@ -160,6 +160,65 @@ test(
 );
 
 test(
+	'what was moved where the vault wouldn\'t take it, and then removed, stays in the vault and can be had back',
+	async () => {
+		const many = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`Site/Claude/many/${i}.md`, `note ${i}\n`]));
+		const { laptop, made } = await start(many);
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made), 'vault', '--no-watch');
+		await box.ask('add', 'Site/Claude/notes.md', 'Site/Claude/many/1.md', 'Site/Claude/many/2.md', 'Site/readme.md');
+		const files = () => inVault(laptop, 'Site/');
+		const before = await files();
+
+		await rename(box.at('Site/Claude/notes.md'), box.at('Site/notes.md'));
+		expect((await box.ask('flush')).code).toBe(5);
+		// Asked for while it's still here under its new name: said, rather than nothing.
+		expect((await box.ask('add', 'Site/Claude/notes.md')).json).toMatchObject({ ok: true, downloaded: [], missing: [{ path: 'Site/Claude/notes.md', why: expect.stringContaining('"Site/notes.md"') }] });
+		await rm(box.at('Site/notes.md'));
+		expect((await box.ask('add', 'Site/Claude/notes.md')).json).toMatchObject({ ok: true, downloaded: ['Site/Claude/notes.md'], missing: [] });
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
+		expect([await files(), await box.text('Site/Claude/notes.md')]).toEqual([before, 'start\n']);
+
+		// Removed without being asked for again: that alone deletes nothing either.
+		await rename(box.at('Site/Claude/notes.md'), box.at('Site/notes.md'));
+		await box.ask('flush');
+		await rm(box.at('Site/notes.md'));
+		await box.ask('flush');
+		expect(await files()).toEqual(before);
+
+		// A folder, whose move waits for a yes because others' files would go along.
+		await box.ask('watch');
+		await Bun.sleep(2_500);
+		await rename(box.at('Site/Claude/many'), box.at('Site/Claude/drafts'));
+		expect(await box.ask('flush')).toMatchObject({ code: 8, json: { code: 'move-held' } });
+		await rm(box.at('Site/Claude/drafts'), { recursive: true });
+		expect((await box.ask('add', 'Site/Claude/many')).json).toMatchObject({ ok: true, missing: [] });
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true, moves: [] });
+		expect([await files(), await box.text('Site/Claude/many/1.md')]).toEqual([before, 'note 1\n']);
+	},
+	LONG
+);
+
+test(
+	'a file asked for again while the server is out of reach isn\'t deleted there once it answers: it comes back',
+	async () => {
+		const { laptop, made } = await start();
+		let away = false;
+		const f = front(world.server.url, { ask: () => (away ? new Response('no', { status: 502 }) : undefined) });
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made, f.url), 'vault', '--no-watch');
+		await box.ask('add', 'Site/Claude');
+		await rm(box.at('Site/Claude/notes.md'));
+		away = true;
+		expect((await box.ask('add', 'Site/Claude/notes.md')).json.ok).toBe(false);
+		away = false;
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
+		expect([await inVault(laptop, 'Site/Claude/'), await box.text('Site/Claude/notes.md')]).toEqual([['Site/Claude/notes.md'], 'start\n']);
+	},
+	LONG
+);
+
+test(
 	'a disk that can\'t be written is told as that, and the next command goes on with a fresh process',
 	async () => {
 		const { laptop, made } = await start();
