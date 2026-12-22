@@ -208,12 +208,14 @@ export async function stateOf(folder: string): Promise<State | null> {
  *   joined below where they are; else the only one on this machine. (The instruction an agent gets has it stand beside the
  *   folder, not in it.)
  * @param asked - `--folder`, or null
+ * @param gone - also one that was deleted since: named by its path, or the only one there is. For `leave`, or its key would
+ *   stay on this machine for good
  * @throws Failure `not-joined`, or `usage` when there are several and it isn't clear which
  */
-export async function findJoined(asked: string | null, cwd = process.cwd()): Promise<State> {
+export async function findJoined(asked: string | null, cwd = process.cwd(), gone = false): Promise<State> {
 	if (asked !== null) {
 		const folder = await realpath(resolve(cwd, asked)).catch(() => null);
-		const state = folder && (await stateOf(folder));
+		const state = folder ? await stateOf(folder) : gone && (await joinedFolders()).find((s) => s.folder === resolve(cwd, asked));
 		if (state) return state;
 		throw notJoined(`${resolve(cwd, asked)} isn't joined to a workspace.`);
 	}
@@ -229,6 +231,8 @@ export async function findJoined(asked: string | null, cwd = process.cwd()): Pro
 	const below = present.filter((s) => inside(s.folder, here));
 	const [found, ...more] = below.length ? below : present;
 	if (!found) {
+		if (gone && all.length === 1) return all[0];
+		if (gone && all.length) throw usage(`Several folders were joined here, and none is there any more: ${all.map((s) => s.folder).join(', ')}.`, 'Say which with --folder <folder>.');
 		if (all.length) throw notJoined(`The joined folder ${all[0].folder} isn't there any more.`);
 		throw notJoined('No folder on this machine is joined to a workspace.');
 	}

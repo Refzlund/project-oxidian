@@ -15,6 +15,9 @@ import type { World } from './harness';
 
 export type Runtime = 'node' | 'bun';
 
+/** Whether the program can hold a live socket there: Node has them from 22 on. Without, it asks over HTTP now and then. */
+export const hasSockets = (runtime: Runtime): boolean => runtime === 'bun' || Number(new TextDecoder().decode(Bun.spawnSync(['node', '-p', 'process.versions.node.split(".")[0]']).stdout)) >= 22;
+
 /** What one run of the program came to. */
 export interface Ran {
 	code: number;

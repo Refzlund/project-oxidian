@@ -15,18 +15,29 @@ export interface Started {
 	/** The runtime's own file, and this program's. */
 	execPath: string;
 	script: string;
-	cwd: string;
+	/** Where the caller stands; null when that folder is gone (`standingIn`). */
+	cwd: string | null;
 	path: string;
 	platform: NodeJS.Platform;
 	/** Whether a file is there. */
 	there: (at: string) => boolean;
 }
 
+/** The folder the caller stands in; null when it was deleted under them, which is an error to ask for then. */
+export function standingIn(): string | null {
+	try {
+		return process.cwd();
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+		return null;
+	}
+}
+
 const started = (): Started => ({
 	runtime: 'bun' in process.versions ? 'bun' : 'node',
 	execPath: process.execPath,
 	script: process.argv[1],
-	cwd: process.cwd(),
+	cwd: standingIn(),
 	path: process.env.PATH ?? process.env.Path ?? '',
 	platform: process.platform,
 	there: existsSync
@@ -40,7 +51,7 @@ function inShell(path: string, platform: NodeJS.Platform): string {
 
 /** This program's file as a command run where the caller stands names it. */
 export function scriptAs({ script, cwd, platform }: Started = started()): string {
-	const near = relative(cwd, script);
+	const near = cwd === null ? '' : relative(cwd, script);
 	return inShell(near && !near.startsWith('..') && !isAbsolute(near) ? near : script, platform);
 }
 

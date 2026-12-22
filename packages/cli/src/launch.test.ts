@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
 import { launch, processExists, windowsArgument } from './launch';
 
 test('an argument reads back as it was on Windows, whatever is in it', async () => {
@@ -12,4 +13,18 @@ test('a process started apart is known to run, and to have ended', async () => {
 	for (let i = 0; i < 200 && started.ended() === null; i++) await Bun.sleep(50);
 	expect(started.ended()).toContain('it stopped');
 	expect(processExists(process.pid)).toBe(true);
+}, 20_000);
+
+test.skipIf(process.platform !== 'linux')('one that ended counts as ended though its parent never asks after it, as in a container whose first process reaps nothing', async () => {
+	const parent = spawn('sh', ['-c', 'true & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
+	try {
+		const pid = Number.parseInt(await new Promise<string>((resolve) => parent.stdout.once('data', (d) => resolve(String(d)))), 10);
+		for (let i = 0; i < 100 && processExists(pid); i++) await Bun.sleep(20);
+		// Its number is still taken, which a signal alone goes by.
+		expect(process.kill(pid, 0)).toBe(true);
+		expect(processExists(pid)).toBe(false);
+		expect(processExists(parent.pid!)).toBe(true);
+	} finally {
+		parent.kill('SIGKILL');
+	}
 }, 20_000);

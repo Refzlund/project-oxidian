@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { agentInstruction, parseWorkspaceLink, type AgentFolder } from '@oxidian/protocol';
 import { AgentApi } from '@oxidian/sync-client';
 import { makeAgent, type MadeAgent } from './agent-harness';
-import { Box, builtProgram, inFront, linkTo, type Runtime } from './e2e-cli-harness';
+import { Box, builtProgram, hasSockets, inFront, linkTo, type Runtime } from './e2e-cli-harness';
 import { online, randomBytes, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -103,7 +103,7 @@ for (const runtime of RUNTIMES)
 				await until(() => laptop.fs.files.get('Site/Claude/data/measured.bin')?.bytes.length === bytes.length, SOON);
 				expect(Bun.deepEquals(laptop.fs.files.get('Site/Claude/data/measured.bin')!.bytes, bytes)).toBe(true);
 				await has(laptop, 'Site/Claude/report.md', '# Report\n\nfirst part\nsecond part\n');
-				expect((await first.ask('status')).json).toMatchObject({ connection: sockets ? 'live' : 'polling', waiting: [] });
+				expect((await first.ask('status')).json).toMatchObject({ connection: sockets && hasSockets(runtime) ? 'live' : 'polling', waiting: [] });
 
 				// The machine is gone: program, folder and what it remembered.
 				await first.destroy();

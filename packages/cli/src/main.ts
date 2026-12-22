@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { readArgs, type Asked } from './args';
 import { BACKGROUND, runBackground } from './background';
-import { answerAsCalled, asCalled, calledAs } from './called';
+import { answerAsCalled, asCalled, calledAs, standingIn } from './called';
 import { runCommand, type Answer } from './commands';
 import { Failure, failureOf, localFailure, usage } from './failure';
 import { EXIT } from './index';
@@ -24,8 +24,18 @@ const withoutKeys = (text: string): string => text.replace(/oxw1\.[A-Za-z0-9_.-]
 /** Lines as printed. A file's name may hold a line break or a terminal's own codes, and must not pass for this program's words. */
 const printed = (lines: readonly string[]): string => `${lines.map((l) => l.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '\uFFFD')).join('\n')}\n`;
 
-/** Writes to a stream and waits for it to be taken: a pipe may otherwise lose what was written as the process ends. */
-const write = (stream: NodeJS.WriteStream, text: string) => new Promise<void>((resolve) => stream.write(withoutKeys(text), () => resolve()));
+/**
+ * @description Writes to a stream and waits for it to be taken: a pipe may otherwise lose what was written as the process ends.
+ *   A reader that had enough (`oxidian ls | head`) is no failure: what was asked for is done, and nobody is there to be told.
+ * @throws when it couldn't be written for any other reason, such as a full disk
+ */
+const write = (stream: NodeJS.WriteStream, text: string) =>
+	new Promise<void>((resolve, reject) => {
+		// (A stream tells of an error by an event too, and one nobody listens to ends the process with a stack trace.)
+		const taken = (e?: Error | null) => (!e || (e as NodeJS.ErrnoException).code === 'EPIPE' ? resolve() : reject(e));
+		stream.on('error', taken);
+		stream.write(withoutKeys(text), taken);
+	});
 
 /** Runs this same program once more, able to use the proxy its environment names, and ends as that one does. */
 function again(args: string[]): Promise<number> {
@@ -67,10 +77,18 @@ async function main(argv: string[]): Promise<number> {
 	} catch (e) {
 		const f = Failure.from(answerAsCalled((e instanceof Failure ? e : failureOf(e)).json, calledAs()));
 		// As text it goes where errors go; as JSON the caller reads one place whatever happened.
-		if (asJson) await write(process.stdout, `${JSON.stringify(f.json)}\n`);
-		else await write(process.stderr, `oxidian: ${printed(failureText(f.json))}`);
+		const inWords = () => write(process.stderr, `oxidian: ${printed(failureText(f.json))}`);
+		// (It may be that very place that can't be written to.)
+		await (asJson ? write(process.stdout, `${JSON.stringify(f.json)}\n`).catch(inWords) : inWords());
 		return f.exit;
 	}
+}
+
+/** The real path of the folder the caller stands in. @throws Failure when it was deleted under them, which only Unix allows */
+async function here(): Promise<string> {
+	const at = standingIn();
+	if (at === null) throw usage('The folder this was run in is gone.', 'Go to one that is there (`cd` with its whole path), then run the command again.');
+	return realpath(at);
 }
 
 async function answerTo(asked: Asked): Promise<Answer> {
@@ -82,7 +100,7 @@ async function answerTo(asked: Asked): Promise<Answer> {
 		const text = helpText(about, VERSION);
 		return { json: { ok: true, text: text.join('\n') } as Answer['json'], text };
 	}
-	return runCommand(asked, { version: VERSION, script: await realpath(process.argv[1]), cwd: await realpath(process.cwd()) });
+	return runCommand(asked, { version: VERSION, script: await realpath(process.argv[1]), cwd: await here() });
 }
 
 /**

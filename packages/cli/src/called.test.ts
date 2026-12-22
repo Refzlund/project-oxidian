@@ -24,3 +24,7 @@ test('no answer names a bare `oxidian` command, and what it says of the vault st
 	});
 	expect(asCalled('oxidian 1.2.0: `oxidian ls`', 'node $& x.mjs')).toBe('oxidian 1.2.0: `node $& x.mjs ls`');
 });
+
+test('where the caller stands in a folder that is gone, the program is named by its whole path', () => {
+	expect(calledAs(at({ cwd: null, script: '/work/oxidian.mjs', platform: 'linux' }))).toBe('node /work/oxidian.mjs');
+});

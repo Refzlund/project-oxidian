@@ -126,7 +126,7 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 	if (command === 'join') return joinCommand(args, options, ctx);
 	if (command === 'mcp') return mcpCommand(args[0], options);
 
-	const state = await findJoined(typeof options.folder === 'string' ? options.folder : null, ctx.cwd);
+	const state = await findJoined(typeof options.folder === 'string' ? options.folder : null, ctx.cwd, command === 'leave');
 	const pathOf = (typed: string) => vaultPath(typed, state.folder, ctx.cwd);
 	const folderOf = (typed: string) => pathOf(typed) || fail('The whole vault can\'t be used here; name a folder in it.');
 	const asked = <T>(name: string, about: unknown = null) => ask<T>(state, ctx, name, about);

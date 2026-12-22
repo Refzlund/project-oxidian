@@ -41,6 +41,10 @@ export async function serveMcp(target: { server: string; vault: string; key: Wor
 	const authorization = `Bearer ${workspaceKey(target.key)}`;
 	/** The version agreed at `initialize`, which every later message names. */
 	let version: string | null = null;
+	// Whoever started this went away while an answer was on its way to them: standard input ends too then, and so does this.
+	output.on('error', (e: NodeJS.ErrnoException) => {
+		if (e.code !== 'EPIPE') throw e;
+	});
 	const say = (message: object) => output.write(`${JSON.stringify(message)}\n`);
 
 	const one = async (line: string): Promise<void> => {

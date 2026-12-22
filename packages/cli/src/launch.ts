@@ -8,6 +8,7 @@
 	  hands on nothing more than it's told to.
 */
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 
@@ -27,13 +28,28 @@ interface Program {
 /** One argument as a Windows command line holds it (the rules of `CommandLineToArgvW`). */
 export const windowsArgument = (arg: string): string => `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
 
-/** Whether a process with this number runs. */
+/**
+ * Whether a process with this number runs.
+ * → GOTCHA: on Linux one that ended keeps its number until its parent asks how. In a container whose first process never does
+ *   that (`sleep infinity`), it does for good, and can still be "signalled".
+ */
 export function processExists(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
-		return true;
 	} catch (e) {
 		return (e as NodeJS.ErrnoException).code === 'EPERM';
+	}
+	return !hasEnded(pid);
+}
+
+/** Whether a process that still has its number has ended, as Linux says: the letter after its name, which is in brackets. */
+function hasEnded(pid: number): boolean {
+	if (process.platform !== 'linux') return false;
+	try {
+		return /^[ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'latin1').split(') ').at(-1)!);
+	} catch {
+		// RECOVER: not to be seen by this user, or gone this moment: as the signal said.
+		return false;
 	}
 }
 

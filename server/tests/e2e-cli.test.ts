@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LIMITS } from '@oxidian/protocol';
 import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
-import { addressOf, linkTo, proxy } from './e2e-cli-harness';
+import { addressOf, hasSockets, linkTo, proxy } from './e2e-cli-harness';
 import { clearStage, FOLDERS, front, has, LONG, newBox, start, toStop, world } from './e2e-cli-stage';
 import { randomBytes, until } from './harness';
 
@@ -47,7 +47,7 @@ describe.each(['node', 'bun'] as const)('under %s', (runtime) => {
 			await until(async () => (await box.text('Site/Claude/notes.md')) === 'start\nand more\nfrom Arthur\n', 60_000);
 
 			const status = (await box.ask('status')).json;
-			expect(status).toMatchObject({ ok: true, connection: 'live', watching: true, waiting: [], refused: [], deletesHeld: 0, workspace: 'Claude' });
+			expect(status).toMatchObject({ ok: true, connection: hasSockets(runtime) ? 'live' : 'polling', watching: true, waiting: [], refused: [], deletesHeld: 0, workspace: 'Claude' });
 			expect(status.kept.map((k: { path: string; files: number }) => [k.path, k.files])).toEqual([['Site/Claude', 3], ['Site/readme.md', 1]]);
 
 			// The key is on this machine once: in the state folder's own file, not in the synced folder, the log or an answer.

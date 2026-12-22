@@ -303,3 +303,30 @@ test(
 	},
 	LONG
 );
+
+test(
+	'a joined folder deleted whole: nothing of the vault is, and `leave` still takes the key off this machine',
+	async () => {
+		const { laptop, made } = await start();
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made));
+		await box.ask('add', 'Site/Claude');
+		await rm(join(box.work, 'vault'), { recursive: true });
+		expect(await box.ask('flush')).toMatchObject({ code: 3, json: { code: 'not-joined' } });
+		expect(await box.ask('leave')).toMatchObject({ code: 0, json: { ok: true, watching: false } });
+		expect(await box.files(box.state)).toEqual([]);
+		expect(await box.running()).toEqual([]);
+		expect(await inVault(laptop, 'Site/Claude')).toEqual(['Site/Claude/notes.md']);
+	},
+	LONG
+);
+
+test.skipIf(process.platform === 'win32')(
+	'run in a folder that was deleted under the caller, it says so',
+	async () => {
+		const box = await newBox();
+		const ran = await box.shell(`mkdir gone; cd gone; rmdir ../gone; set +e; ${box.called} status`);
+		expect(ran).toMatchObject({ code: 2, out: '', err: expect.stringMatching(/^oxidian: The folder this was run in is gone\.\n[^\n]+\n$/) });
+	},
+	LONG
+);

@@ -83,6 +83,20 @@ describe('joined folders', () => {
 		expect(await code(findJoined(null, base))).toBe('2 usage');
 	});
 
+	test('a folder that was deleted is found to be left, by its path or as the only one, and by nothing else', async () => {
+		const a = await joined('a');
+		await rm(a.folder, { recursive: true });
+		expect(await code(findJoined(null, base))).toBe('3 not-joined');
+		expect(await code(findJoined(null, base, true))).toBe(a.id);
+		const b = await joined('b');
+		// One that is there is meant before one that isn't.
+		expect(await code(findJoined(null, base, true))).toBe(b.id);
+		expect(await code(findJoined('a', base, true))).toBe(a.id);
+		await rm(b.folder, { recursive: true });
+		expect(await code(findJoined(null, base, true))).toBe('2 usage');
+		expect(await code(findJoined('elsewhere', base, true))).toBe('3 not-joined');
+	});
+
 	test('a moved folder is still joined; a copy, and a mark from elsewhere, aren\'t', async () => {
 		const state = await joined('vault');
 		await cp(state.folder, join(base, 'copy'), { recursive: true });

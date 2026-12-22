@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildProgram } from './build';
@@ -30,3 +31,33 @@ test('a package without a licence text is not built in unseen', async () => {
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+test('a reader that had enough (`| head`) is no failure; an answer that can\'t be written is one, said in words', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'oxidian-reader-'));
+	try {
+		const file = join(dir, 'oxidian.mjs');
+		await Bun.write(file, (await buildProgram()).code);
+		for (const exe of [process.execPath, ...(Bun.which('node') ? ['node'] : [])]) {
+			const ran = async (args: string[], stdout: 'pipe' | number) => {
+				const child = spawn(exe, [file, ...args], { stdio: ['ignore', stdout, 'pipe'], windowsHide: true });
+				// Gone before the program has said a word.
+				child.stdout?.destroy();
+				let said = '';
+				child.stderr!.on('data', (d) => (said += d));
+				const code = await new Promise((resolve) => child.on('close', resolve));
+				return { code, said };
+			};
+			expect(await ran(['help'], 'pipe')).toEqual({ code: 0, said: '' });
+			expect(await ran(['nonsense', '--json'], 'pipe')).toEqual({ code: 2, said: '' });
+			if (process.platform !== 'linux') continue;
+			const full = await open('/dev/full', 'w');
+			for (const args of [['help'], ['help', '--json']]) {
+				const { code, said } = await ran(args, full.fd);
+				expect([code, said]).toEqual([9, expect.stringMatching(/^oxidian: This machine's disk is full\.\n[^\n]+\n$/)]);
+			}
+			await full.close();
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}, 120_000);
