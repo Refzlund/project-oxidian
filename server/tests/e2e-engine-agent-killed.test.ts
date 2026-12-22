@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
-import { MemoryFs, MemoryStore } from '@oxidian/sync-client';
+import { MemoryFs, MemoryStore, type SocketLike } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, sentTo, type AgentDevice } from './agent-harness';
 import { offline, online, snapshot, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
- * An agent's program killed just before or after it writes a change to a note of its owner's own folder, and the note moved before it
- * starts again: it's still that note, or it waits, and nobody else gets a word of it.
+ * An agent's program killed just before or after it writes a change to a note that is closed to others, and the note moved or written
+ * to before it starts again: it's still that note, or it waits, and nobody else gets a word of it.
  * → NOTE: told by what the note held before, and by what was being written (`TreeRecord.swap`). One that had only just come down for
  *   the first time has no record yet, and isn't covered.
  */
@@ -42,13 +42,15 @@ interface Remains {
 	data: Map<string, unknown>;
 }
 
-async function vault(): Promise<{ ada: TestDevice; basia: TestDevice; join: (from?: Remains) => Promise<AgentDevice> }> {
+/** @param closed - what closes the note: its folder, or a mark of its own in a folder that is open to others */
+async function vault(closed: 'folder' | 'file' = 'folder', options: JoinOptions = {}): Promise<{ ada: TestDevice; basia: TestDevice; join: (from?: Remains) => Promise<AgentDevice> }> {
 	world = new World();
 	const ada = await world.setup('Ada');
 	await online(ada);
 	ada.fs.put('Work/keep.md', 'keep\n');
+	ada.fs.put(NOTE, TEXT);
 	await world.settle(2);
-	await ada.engine.api.setPathSetting('folder', 'Work/Quiet', 'hidden');
+	await ada.engine.api.setPathSetting(closed, closed === 'folder' ? 'Work/Quiet' : (await ids(ada))[NOTE], 'hidden');
 	const basia = await world.join(await ada.engine.api.invite('person'), 'Basia', 'laptop', 'Basia');
 	await online(basia);
 	const made = await makeAgent(ada, 'Claude', FOLDERS, { includePrivate: true });
@@ -61,7 +63,7 @@ async function vault(): Promise<{ ada: TestDevice; basia: TestDevice; join: (fro
 			const store = new MemoryStore();
 			for (const [path, file] of from?.files ?? []) fs.files.set(path, file);
 			for (const [key, value] of from?.data ?? []) store.data.set(key, value);
-			const device = await joinAgent(world, made, ['Work'], { fs, store, agent: { deleteBrake: BRAKE, ...(former ? { formerDevice: former } : {}) } as JoinOptions['agent'] });
+			const device = await joinAgent(world, made, ['Work'], { ...options, fs, store, agent: { deleteBrake: BRAKE, ...(former ? { formerDevice: former } : {}) } as JoinOptions['agent'] });
 			former = device.info.deviceId;
 			return device;
 		}
@@ -99,30 +101,41 @@ async function settled(ada: TestDevice, basia: TestDevice, agent: AgentDevice): 
 	return { waiting: waiting.map((f) => f.path), stopped };
 }
 
+/** Sockets that never open: the log is read once a pass. */
+const noSocket = (_url: string): SocketLike => {
+	const s: SocketLike = { binaryType: '', readyState: 0, send() {}, close() {}, onopen: null, onmessage: null, onclose: null, onerror: null };
+	setTimeout(() => s.onclose?.({ code: 1006, reason: '' }), 0);
+	return s;
+};
+
+/** The machine's program killed as it wrote the owner's change to the note: what is left of it. */
+async function killedWriting(ada: TestDevice, join: (from?: Remains) => Promise<AgentDevice>, when: 'before' | 'after', change: string): Promise<{ disk: MemoryFs; data: Remains['data'] }> {
+	const first = await join();
+	await first.engine.syncNow();
+	expect(first.fs.text(NOTE)).toBe(TEXT);
+	const killed = killedAt(first, when);
+	ada.fs.put(NOTE, change);
+	await ada.engine.syncNow();
+	world.server.advance(31_000);
+	await first.engine.syncNow();
+	await offline(first);
+	const disk = new MemoryFs();
+	for (const [path, file] of killed.left!.files) disk.files.set(path, file);
+	return { disk, data: killed.left!.data };
+}
+
 for (const [how, then] of Object.entries(THEN)) {
 	for (const [when, what, meanwhile] of (['before', 'after'] as const).flatMap((when) => Object.keys(CHANGES).flatMap((what) => ['', ', and deleted by its owner meanwhile'].map((also) => [when, what as keyof typeof CHANGES, also] as const))))
 			test(`killed just ${when} ${what} was written, then ${how}${meanwhile}`, async () => {
 				const { ada, basia, join } = await vault();
-				ada.fs.put(NOTE, TEXT);
-				await world.settle(2);
-				const first = await join();
-				await first.engine.syncNow();
-				expect(first.fs.text(NOTE)).toBe(TEXT);
 				const before = await ids(ada);
-				const killed = killedAt(first, when);
-				ada.fs.put(NOTE, CHANGES[what]);
-				await ada.engine.syncNow();
-				world.server.advance(31_000);
-				await first.engine.syncNow();
-				await offline(first);
-				const disk = new MemoryFs();
-				for (const [path, file] of killed.left!.files) disk.files.set(path, file);
+				const { disk, data } = await killedWriting(ada, join, when, CHANGES[what]);
 				await then(disk, NOTE);
 				if (meanwhile) {
 					ada.fs.files.delete(NOTE);
 					await ada.engine.syncNow();
 				}
-				const { waiting, stopped } = await settled(ada, basia, await join({ files: disk.files, data: killed.left!.data }));
+				const { waiting, stopped } = await settled(ada, basia, await join({ files: disk.files, data }));
 				const after = await ids(ada);
 				expect(stopped).toBeNull();
 				const at = [...disk.files.keys()].find((path) => path.startsWith('Work/Open/'))!;
@@ -133,3 +146,71 @@ for (const [how, then] of Object.entries(THEN)) {
 				if (at in after && what === 'a change to the note' && !how.includes('half')) expect(ada.fs.text(at)?.startsWith(TEXT)).toBe(true);
 			}, 40_000);
 }
+
+/** What whoever works there made of the note, where it is, while the program was off. */
+const WROTE: Record<string, (text: string) => string> = {
+	'a line added': (text) => `a line of my own\n${text}`,
+	'cut off after two lines': (text) => `${text.split('\n').slice(0, 2).join('\n')}\n`,
+	emptied: () => ''
+};
+for (const [how, write] of Object.entries(WROTE))
+	for (const when of ['before', 'after'] as const)
+		for (const meanwhile of ['', ', and deleted by its owner meanwhile'])
+			test(`killed just ${when} a change to the note was written, then ${how} where it is${meanwhile}`, async () => {
+				const { ada, basia, join } = await vault('file');
+				const before = await ids(ada);
+				const { disk, data } = await killedWriting(ada, join, when, CHANGES['a change to the note']);
+				const mine = write(disk.text(NOTE)!);
+				disk.put(NOTE, mine);
+				if (meanwhile) {
+					ada.fs.files.delete(NOTE);
+					await ada.engine.syncNow();
+				}
+				const agent = await join({ files: disk.files, data });
+				const { waiting, stopped } = await settled(ada, basia, agent);
+				expect(stopped).toBeNull();
+				// Nothing is new in the vault, or back there, and what was written is merged or kept.
+				if (meanwhile) {
+					expect([Object.keys(await ids(ada)), waiting]).toEqual([['Work/keep.md'], []]);
+					return expect(agent.fs.text(`.oxidian/unsaved/${NOTE}`)).toBe(mine);
+				}
+				expect(await ids(ada)).toEqual(before);
+				const theirs = CHANGES['a change to the note'];
+				if (how === 'a line added') return expect([ada.fs.text(NOTE), waiting]).toEqual([`a line of my own\n${theirs}`, []]);
+				expect(ada.fs.text(NOTE)).toBe(theirs);
+				expect(waiting).toEqual([expect.stringContaining('Work/Quiet/plan (conflict')]);
+				expect(agent.fs.text(waiting[0])).toBe(mine);
+			}, 40_000);
+
+for (const how of ['failed once', 'was cut short as the program was killed'])
+	test(`deleted there just after its owner changed it, a note is put back, also when the first try ${how}`, async () => {
+		const { ada, basia, join } = await vault('folder', { socket: noSocket });
+		const before = await ids(ada);
+		let agent = await join();
+		await agent.engine.syncNow();
+		const killed = killedAt(agent, 'before');
+		if (how === 'failed once') {
+			const { fs } = agent;
+			const replaceText = fs.replaceText.bind(fs);
+			let failed = false;
+			fs.replaceText = (path, was, text) => {
+				if (path !== NOTE || failed) return replaceText(path, was, text);
+				failed = true;
+				throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+			};
+		}
+		agent.fs.files.delete(NOTE);
+		ada.fs.put(NOTE, CHANGES['a change to the note']);
+		await ada.engine.syncNow();
+		world.server.advance(31_000);
+		agent.engine.fileDeleted(NOTE);
+		await agent.engine.syncNow();
+		if (how !== 'failed once') {
+			await offline(agent);
+			expect(killed.left!.files.has(NOTE)).toBe(false);
+			agent = await join(killed.left!);
+		}
+		expect((await settled(ada, basia, agent)).stopped).toBeNull();
+		expect(await ids(ada)).toEqual(before);
+		for (const { fs } of [ada, agent]) expect(fs.text(NOTE)).toBe(CHANGES['a change to the note']);
+	}, 40_000);

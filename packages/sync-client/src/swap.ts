@@ -119,10 +119,12 @@ export async function settleSwap(ctx: Ctx, rec: TreeRecord): Promise<void> {
 	const { swap, ...before } = rec;
 	if (!swap) return;
 	const { path } = rec;
+	// → KEY: an agent's machine puts a file there in one step, and has no stand-ins. So what is there is the old text or the new
+	//   one, or somebody's change of either, which the ordinary look merges: kept as a copy, it would be a new file, open to
+	//   everyone though this one is closed, or back though this one was deleted. One that is missing was moved or deleted there:
+	//   put back, it would hide that.
+	if (ctx.api.forAgent) return ctx.tree.set(before);
 	const stat = await ctx.fs.stat(path);
-	// → KEY: an agent's machine puts a file there in one step, so one that is missing was moved or deleted by whoever works there.
-	//   Put back, it would hide that, and the moved copy would go up as a new file, open to everyone though this one is closed.
-	if (!stat && ctx.api.forAgent) return ctx.tree.set(before);
 	if (rec.kind !== 'note') {
 		// → GOTCHA: read, not only looked at. A file another program has open, removed the old way on Windows, stays listed
 		//   until that program lets go, then vanishes: with its mark gone, as one deleted here. It can't be read meanwhile.

@@ -362,7 +362,8 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	// → KEY: a note already here, with nothing new from anyone else: a file missing now was deleted (or moved) while the text
 	//   was fetched. Written back, it would undo the deletion on every device: the look for the deletion would find a file.
 	//   A device reads its own move back like this, so deleting a note just after moving it met it.
-	await writeNote(ctx, file.fileId, file, rec && !news ? { leaving: true } : {});
+	//   Not one that was missing before (`missing`): it's put back, as others changed it, also at the second try, which has no news.
+	await writeNote(ctx, file.fileId, file, rec && !news && !missing ? { leaving: true } : {});
 }
 
 /** How `writeNote` treats what the disk holds. */

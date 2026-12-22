@@ -6,7 +6,8 @@ import { offline, online, World, type JoinOptions } from './harness';
 /**
  * What sync is writing into a note's file is in the file's record first (`TreeRecord.swap`). On a person's device a file found missing
  * with such a record was being written as Obsidian ended, and is put back. An agent's program puts a file there in one step: one
- * that is missing was moved or deleted, and stays so. Put back, the moved copy would be a new file, open to everyone.
+ * that is missing was moved or deleted. A moved one stays moved: put back, the moved copy would be a new file, open to everyone.
+ * A deleted one is put back for another reason: its owner changed it, and nothing says that whoever deleted it had seen that.
  */
 let world: World;
 afterEach(() => world.stop());
@@ -17,7 +18,7 @@ const LATER = `${TEXT}and for the spring\n`;
 
 for (const when of ['before', 'after'] as const)
 	for (const then of ['moved', 'deleted'] as const)
-		test(`killed just ${when} a change was written into a closed note, which was then ${then}: it isn't put back, and nobody else gets it`, async () => {
+		test(`killed just ${when} a change was written into a closed note, which was then ${then}: it's ${then === 'moved' ? 'still that note' : 'put back with the change'}, and nobody else gets it`, async () => {
 			world = new World();
 			const ada = await world.setup('Ada');
 			await online(ada);
@@ -63,6 +64,6 @@ for (const when of ['before', 'after'] as const)
 			await world.settle(4);
 			expect(sentTo(world, basia)).not.toContain('zebra');
 			const files = (await ada.engine.api.snapshot()).files.filter((f) => f.path !== 'Work/keep.md').map((f) => [f.path, f.fileId]);
-			expect(files).toEqual(then === 'moved' ? [['Work/Open/winter.md', fileId]] : []);
-			expect(again.fs.text(NOTE)).toBeUndefined();
+			expect(files).toEqual([[then === 'moved' ? 'Work/Open/winter.md' : NOTE, fileId]]);
+			expect(again.fs.text(NOTE)).toBe(then === 'moved' ? undefined : LATER);
 		}, 40_000);
