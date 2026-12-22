@@ -96,6 +96,9 @@ test('a device that hasn’t heard a folder is exact learns it from the refusal,
 
 test('nothing in an exact folder is merged: both changed means both are kept, byte for byte', async () => {
 	const [a, b] = await twoDevices();
+	// From before the folder was exact, when a text to merge against was kept.
+	a.fs.put('Logs/before.txt', 'top\n\nmiddle\n\nend\n');
+	await world.settle(2);
 	folders({ exact: ['Logs'] });
 	nudge('folders');
 	await until(() => a.engine.folderState().exact.length > 0 && b.engine.folderState().exact.length > 0);
@@ -103,38 +106,45 @@ test('nothing in an exact folder is merged: both changed means both are kept, by
 	a.fs.put('Logs/s.md', 'top\n\nmiddle\n\nend\n');
 	await world.settle(2);
 	await offline(b);
-	for (const name of ['s.txt', 's.md']) {
+	for (const name of ['s.txt', 's.md', 'before.txt']) {
 		a.fs.put(`Logs/${name}`, 'top by a\n\nmiddle\n\nend\n');
 		b.fs.put(`Logs/${name}`, 'top\n\nmiddle\n\nend by b\n');
 	}
 	await a.engine.syncNow();
 	await online(b);
 	await world.settle(4);
-	const both = ['top\n\nmiddle\n\nend by b\n', 'top\n\nmiddle\n\nend by b\n', 'top by a\n\nmiddle\n\nend\n', 'top by a\n\nmiddle\n\nend\n'];
+	const both = [...Array(3).fill('top\n\nmiddle\n\nend by b\n'), ...Array(3).fill('top by a\n\nmiddle\n\nend\n')];
 	expect(texts(a, 'Logs')).toEqual(both);
 	expect(texts(b, 'Logs')).toEqual(both);
 });
 
 test('a folder that stops being exact merges against what was last agreed, not against a text from before it was exact', async () => {
 	const [a, b] = await twoDevices();
-	a.fs.put('Logs/s.txt', 'one\n\ntwo\n');
+	for (const name of ['1.txt', '2.txt']) a.fs.put(`Logs/${name}`, 'back again\n\none\n\ntwo\n');
 	await world.settle(2);
 	folders({ exact: ['Logs'] });
 	nudge('folders');
 	await until(() => a.engine.folderState().exact.length > 0 && b.engine.folderState().exact.length > 0);
-	a.fs.put('Logs/s.txt', 'one\n\ntwo\n\nthree\n');
+	// Taken out while the folder is exact: against the text from before, putting it back would read as no change at all.
+	for (const name of ['1.txt', '2.txt']) a.fs.put(`Logs/${name}`, 'one\n\ntwo\n');
 	await world.settle(2);
 	folders({ exact: [] });
 	nudge('folders');
 	await until(() => a.engine.folderState().exact.length === 0 && b.engine.folderState().exact.length === 0);
-	await offline(b);
-	b.fs.put('Logs/s.txt', 'one of b\n\ntwo\n\nthree\n');
-	a.fs.put('Logs/s.txt', 'one\n\ntwo of a\n\nthree\n');
-	await a.engine.syncNow();
-	await online(b);
-	await world.settle(4);
-	// Every line someone wrote is still somewhere, on both.
-	for (const d of [a, b]) for (const line of ['one of b', 'two of a', 'three']) expect(texts(d, 'Logs').join('\n')).toContain(line);
+	// On the device that got the exact version, then on the one that sent it.
+	for (const [name, late, first] of [
+		['1.txt', b, a],
+		['2.txt', a, b]
+	] as const) {
+		await offline(late);
+		late.fs.put(`Logs/${name}`, 'one\n\ntwo, changed\n');
+		first.fs.put(`Logs/${name}`, 'back again\n\none\n\ntwo\n');
+		await first.engine.syncNow();
+		await online(late);
+		await world.settle(4);
+		const all = [...a.fs.files.keys()].filter((p) => p.startsWith(`Logs/${name[0]}`)).map((p) => a.fs.text(p)).join('\n');
+		for (const line of ['back again', 'two, changed']) expect([name, all.includes(line)]).toEqual([name, true]);
+	}
 });
 
 test('a whole .md renamed in an exact folder, or with it, stays the same file', async () => {

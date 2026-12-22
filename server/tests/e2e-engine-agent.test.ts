@@ -146,6 +146,22 @@ test('a note edited here while told to wait, and elsewhere meanwhile, loses neit
 	expect(agent.events.filter((e) => e.type === 'conflict')).toEqual([]);
 });
 
+test('a note renamed elsewhere while its edit waits here can still be deleted here', async () => {
+	const laptop = await laptopWith({ 'Work/n.md': 'n\n', 'Work/other.md': 'other\n' });
+	const g = gate(() => 'wait');
+	const agent = await agentOf(laptop, { outgoing: g.outgoing });
+	agent.fs.put('Work/n.md', 'n, edited\n');
+	await laptop.fs.rename('Work/n.md', 'Work/m.md');
+	laptop.engine.fileRenamed('Work/n.md', 'Work/m.md');
+	await laptop.engine.idle();
+	await agent.engine.syncNow();
+	expect(filesOn(agent)).toEqual({ 'Work/m.md': 'n, edited\n', 'Work/other.md': 'other\n' });
+	agent.fs.files.delete('Work/m.md');
+	await agent.engine.syncNow();
+	expect(await onServer(laptop)).toEqual(['Work/other.md']);
+	expect(filesOn(agent)).toEqual({ 'Work/other.md': 'other\n' });
+});
+
 test('a text file merged with someone’s change while it waits is merged here alone until it may go', async () => {
 	const laptop = await laptopWith({ 'Work/data.txt': 'first\n\nmiddle\n\nlast\n' });
 	const g = gate(() => 'wait');
@@ -491,7 +507,7 @@ test('a workspace that ends while nothing happens is noticed all the same', asyn
 });
 
 test('a machine the server gave a new id carries on in its folder and store; any other device’s store is refused', async () => {
-	const laptop = await laptopWith({ 'Work/note.md': 'one\n\ntwo\n', 'Read/c.md': 'c\n' });
+	const laptop = await laptopWith({ 'Work/note.md': 'one\n\ntwo\n', 'Read/c.md': 'c\n', 'Read/d.txt': 'd' });
 	const made = await makeAgent(laptop, 'Claude', WORK);
 	const [fs, store] = [new MemoryFs(), new MemoryStore()];
 	const first = await agentOf(laptop, {}, { made, options: { fs, store } });
@@ -503,12 +519,12 @@ test('a machine the server gave a new id carries on in its folder and store; any
 	laptop.fs.put('Work/note.md', 'one, by the person\n\ntwo\n');
 	await laptop.engine.syncNow();
 
-	const again = (more: Partial<Ports>) => joinAgent(world, made, [], { fs, store, agent: more as JoinOptions['agent'] });
+	const again = (more: Partial<Ports>) => joinAgent(world, made, ['Work', 'Read'], { fs, store, agent: more as JoinOptions['agent'] });
 	expect(await again({}).catch((e: unknown) => e)).toBeInstanceOf(StoreOfAnotherDevice);
 	const second = await again({ formerDevice: first.info.deviceId });
 	expect(second.info.deviceId).not.toBe(first.info.deviceId);
 	expect((await second.engine.flush()).done).toBe(true);
-	// Its own choices stand (the join's, "nothing", would have emptied it), and both edits are in the note.
+	// Its own choices stand (the join's would bring the rest of `Read`), and both edits are in the note.
 	expect(filesOn(second)).toEqual({ 'Read/c.md': 'c\n', 'Work/note.md': 'one, by the person\n\ntwo, changed while away\n' });
 	await laptop.engine.syncNow();
 	expect(laptop.fs.text('Work/note.md')).toBe('one, by the person\n\ntwo, changed while away\n');
@@ -553,6 +569,14 @@ test('keeping nothing of the vault goes with placeholders for a folder, which co
 	expect(await agent.engine.downloadNow('Work/a.md')).toBe(true);
 	expect(agent.fs.text('Work/a.md')).toContain('body');
 	expect(await agent.engine.flush()).toMatchObject({ done: true });
+
+	// The whole vault on demand: the rest arrives as placeholders too, and nothing of it reads as an edit or a delete.
+	await agent.engine.setDeviceMode('', 'demand');
+	expect([filesOn(agent)['Read/later.txt'], filesOn(agent)['Read/c.md']]).toEqual(['', '']);
+	expect(await agent.engine.flush()).toMatchObject({ done: true });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
+	await laptop.engine.syncNow();
+	expect([laptop.fs.text('Read/c.md'), laptop.fs.text('Read/later.txt')]).toEqual(['c\n', 'later']);
 	expect(await onServer(laptop)).toHaveLength(5);
 });
 

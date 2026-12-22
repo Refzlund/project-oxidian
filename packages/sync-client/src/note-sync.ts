@@ -369,10 +369,9 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 }
 
 /**
- * Records a note whose disk edit is held (`OutgoingGate`) while the server's version moved on: still the text last agreed
- * on, at a time no file has, so every later look reads the disk again. No placeholder any more, if it was one: the whole
- * note is here now, and its body was put under what was written (`bodyUnderWrittenPlaceholder`), which a second download
- * would put there again.
+ * Records a note whose disk edit is held (`OutgoingGate`) while the server's version moved on: the server's version, still
+ * the text last agreed on, and a time no file has, so every later look reads the disk again. No placeholder any more, if
+ * it was one: the whole note is here now.
  */
 async function keepHeld(ctx: Ctx, rec: TreeRecord): Promise<void> {
 	const last = (await agreed(ctx, rec.fileId)) ?? '';
