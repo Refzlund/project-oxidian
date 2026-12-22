@@ -39,7 +39,7 @@ import { columnName, maxCols, maxRows, parseCell, parseRange } from './address'
 import { byKey, canonical, cellKey, changedCells, contentOf, typedCells, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
 import { formulaRanges, formulaShape, relativeFormula, type FormulaRange } from './engine/refs'
-import { knowsLine } from './format'
+import { isValuesLine, knowsLine } from './format'
 import type { CellData, SheetData, Spreadsheet } from './model'
 import { replayOp } from './op-replay'
 import type { LineOp } from './sheet-ops'
@@ -562,8 +562,8 @@ function withPart(tab: SheetData, from: SheetData, part: string): SheetData {
 	Besides its cells, a spreadsheet has tabs, their settings (sizes, hidden and frozen lines, a filter), charts and
 	named ranges. Any of them changed elsewhere, no step from before is gone to (`SheetSession.#settingsAt`). Settings keep
 	the history all the same: each step says so when it is asked for (`besidesCellsNotice`). A tab gone or renamed, merged
-	cells, a named range gone or renamed, a part this version can't read, or rows of the table of values left among the
-	sheet's lines end it, told at once (`beyondCellsNotice`).
+	cells, a named range gone or renamed, a part this version can't read, or lines of the values section left among the
+	sheet's own end it, told at once (`beyondCellsNotice`).
 */
 
 /**
@@ -584,7 +584,7 @@ const partKinds = new Map<string, BeyondCells>([
 	...['added', 'order', 'color', 'gridlines', 'headings', 'charts', 'names', 'spareLines', ...placed.row, ...placed.col].map((part) => [part, 'settings'] as const),
 	...['gone', 'name', 'merges'].map((part) => [part, 'tabs'] as const),
 	['namesGone', 'other'],
-	['tableRows', 'combined']
+	['valuesLines', 'combined']
 ])
 
 /**
@@ -617,12 +617,12 @@ export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<st
  * - `spareLines`: lines of a kind it knows (`knowsLine`). Two people changing something of one tab at the same moment, each
  *   a width, leave two lines for it, and the second is kept here: something besides cells changed, nothing unreadable. The
  *   same lines in another order too.
- * - `tableRows`: rows of a Markdown table added. A sheet's own lines are JSON, so nobody's version writes one there, but
- *   Oxidian's own merge does: a change of more lines than it compares one by one (`MAX_LINE_EDITS` in the notes package's
- *   `segments.ts`) goes in as one piece, from the first line it changed down into the table of values under the sheet, and
- *   someone else's row of that table, changed at the same time, then stands among the sheet's lines: a sort of 140 rows,
- *   and one value typed.
- * - `broken`: any other, and such rows only taken away: somebody cleaned the note by hand, and nothing was combined.
+ * - `valuesLines`: lines of the values section under the sheet added (`isValuesLine`). Nobody's version writes one among the
+ *   sheet's own, but Oxidian's merge of two texts does: a change of more lines than it compares one by one
+ *   (`MAX_LINE_EDITS` in the notes package's `segments.ts`) goes in as one piece, from the first line it changed down into
+ *   that section, and someone else's line there, changed at the same time, then stands among the sheet's: a sort of 140
+ *   rows, and one value typed. Of a sheet of more than `defaultMaxCells` that is no row of a table but `D71: hers`.
+ * - `broken`: any other, and such lines only taken away: somebody cleaned the note by hand, and nothing was combined.
  *
  * → KEY: each is told in a sentence of its own (`partKinds`). Told as a part this version can't read, the first two were
  *   untrue: Oxidian wrote those lines itself.
@@ -630,11 +630,11 @@ export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<st
 function changedLinesApart(before: readonly string[], after: readonly string[]): Set<string> {
 	const [was, now] = [countOf(before), countOf(after)]
 	const changed = [...new Set([...before, ...after])].filter((line) => was.get(line) !== now.get(line))
-	const rows = changed.filter((line) => line.startsWith('|'))
-	const rowsAdded = rows.some((line) => (now.get(line) ?? 0) > (was.get(line) ?? 0))
+	const values = changed.filter((line) => isValuesLine(line))
+	const valuesAdded = values.some((line) => (now.get(line) ?? 0) > (was.get(line) ?? 0))
 	const parts = new Set<string>()
-	if (rows.length) parts.add(rowsAdded ? 'tableRows' : 'broken')
-	for (const line of changed) if (!line.startsWith('|')) parts.add(knowsLine(line) ? 'spareLines' : 'broken')
+	if (values.length) parts.add(valuesAdded ? 'valuesLines' : 'broken')
+	for (const line of changed) if (!isValuesLine(line)) parts.add(knowsLine(line) ? 'spareLines' : 'broken')
 	return parts.size ? parts : new Set(['spareLines'])
 }
 

@@ -3,6 +3,7 @@ import type { CellRange } from './address'
 import {
 	findSheetBlocks,
 	hasSheetFlag,
+	isValuesLine,
 	locateSheetBlock,
 	newSheetNote,
 	parseSheet,
@@ -10,6 +11,7 @@ import {
 	replaceSheetBlock,
 	serializeSheet,
 	sheetBlock,
+	valuesLineKinds,
 	valuesSection,
 	writeSheetNote,
 	writtenLive
@@ -367,6 +369,43 @@ describe('values section', () => {
 		expect(section).not.toContain('A1: 12')
 		// At the limit, tables are still written.
 		expect(valuesSection(sheet, display, usedRange, { maxCells: 10_000 })).toContain('| --- |')
+	})
+
+	/** A sheet with a chart of each sort, texts that could pass for something else, and a name with Markdown in it. */
+	const everything = (): Spreadsheet => {
+		const anchor = { cell: 'D2', dx: 0, dy: 0, width: 400, height: 300 }
+		const texts = ['Rent', '**bold**', '{"sheet":"s1"}', '| a |', 'line 1\nline 2', '<!-- oxidian-sheet-values -->', 'B2: x']
+		return {
+			...sample(),
+			sheets: [{ sheet: 's1', name: '*Q1* {x}\nof 2', order: 0 }, { sheet: 's2', name: 'Data', order: 1 }],
+			charts: [
+				...sample().charts,
+				{ chart: 'c2', name: 'Spending: 2026', sheet: 's1', anchor, definition: { type: 'line', data: { range: 'A1:B3' } } },
+				{ chart: 'c3', name: 'Sales', sheet: 's2', anchor, definition: { type: 'column', title: 'Sales' } },
+				{ chart: 'p1', sheet: 's1', anchor, definition: { type: 'plot', plot: 'y = x' } },
+				{ chart: 'd1', sheet: 's1', anchor, definition: { type: 'pdf', link: '[[a.pdf#page=2|A | B]]' } }
+			] as unknown as Spreadsheet['charts'],
+			cells: texts.map((input, i) => ({ sheet: 's1', cell: `B${i + 1}`, input }))
+		}
+	}
+
+	test('each of its lines is known as one by itself, as tables and as a list, and every kind there is is in one of them (isValuesLine)', () => {
+		const sheet = everything()
+		const display = (id: string, row: number, col: number) => (id === 's1' && col === 1 ? (sheet.cells[row]?.input ?? '') : '')
+		const usedRange = (id: string): CellRange | null => (id === 's1' ? { start: { row: 0, col: 0 }, end: { row: 7, col: 2 } } : null)
+		const written = [5000, 1].flatMap((maxCells) => [false, true].map((outside) => valuesSection(sheet, display, usedRange, { maxCells, outsideText: () => outside })))
+		const lines = new Set(written.flatMap((section) => section.split('\n')).filter((line) => line))
+		expect([...lines].filter((line) => !isValuesLine(line))).toEqual([])
+		// (A kind of line new there fails here until this sheet has one of it.)
+		expect(valuesLineKinds.filter((kind) => ![...lines].some((line) => isValuesLine(line, kind)))).toEqual([])
+		// (Each line is of one kind alone, so none is there only by another's rule.)
+		expect([...lines].filter((line) => valuesLineKinds.filter((kind) => isValuesLine(line, kind)).length !== 1)).toEqual([])
+		for (const start of ['Chart: ', 'Chart Spending: 2026: ', 'Plot: ', 'PDF part: ']) expect([start, [...lines].some((line) => line.startsWith(start))]).toEqual([start, true])
+	})
+
+	test('no line of a sheet passes for one of its values section: any of its own, a damaged one, one of a later version', () => {
+		const own = serializeSheet({ ...everything(), broken: ['{"future":"line"}', '{"sheet":"s1","cell":"A1", broken', 's1","name":"Chart: x"}', '"B2: x"}', 'words of mine'] }).split('\n')
+		expect(own.filter((line) => isValuesLine(line))).toEqual([])
 	})
 
 	test('the default limit is 5000 cells', () => {

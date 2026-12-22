@@ -584,6 +584,41 @@ export interface ValuesSectionOptions {
 	outsideText?(sheetId: string, row: number, col: number): boolean
 }
 
+/**
+ * Every kind of line the values section has: how one is written, and how one is known by itself, out of the section
+ * (`isValuesLine`).
+ * → KEY: the section is made of lines written here and of empty ones (`ValuesLine`), so one of a new kind doesn't compile
+ *   until it is here, and `format.test.ts` fails until it is in the section written there, each of its lines known.
+ */
+const valuesLines = {
+	/** Where it begins and ends. */
+	edge: { write: (end: 'start' | 'end') => (end === 'start' ? valuesSectionStart : valuesSectionEnd), known: /^<!-- \/?oxidian-sheet-values -->$/ },
+	/** That it lists some cells only. */
+	partial: { write: () => '*Only cells with text are listed here; the rest is in the sheet.*', known: /^\*Only cells with text are listed here;/ },
+	/** A tab's name. */
+	tab: { write: (name: string) => `**${escapeName(name)}**`, known: /^\*\*.*\*\*$/ },
+	/** A row of a tab's table: its cells', its column letters' or the rule under those. */
+	row: { write: (head: string, cells: readonly string[]) => `|${head && ` ${head}`} | ${cells.join(' | ')} |`, known: /^\| / },
+	/** A cell listed by itself. */
+	cell: { write: (at: string, text: string) => `${at}: ${text}`, known: /^[A-Z]+[1-9]\d*: / },
+	/** A chart, a plot or a PDF part, with the name a chart has besides its title. */
+	drawn: { write: (kind: 'Chart' | 'Plot' | 'PDF part', name: string, title: string) => `${kind}${name && ` ${name}`}: ${title}`, known: /^(?:Chart(?: .+)?|Plot|PDF part): / }
+}
+
+/** The kinds of line of the values section, by name. */
+export const valuesLineKinds = Object.keys(valuesLines) as (keyof typeof valuesLines)[]
+
+/** A line of the values section, written by `valuesLine`. */
+type ValuesLine = string & { readonly kind: keyof typeof valuesLines }
+
+/** The line of `kind` that says `parts`. */
+function valuesLine<Kind extends keyof typeof valuesLines>(kind: Kind, ...parts: Parameters<(typeof valuesLines)[Kind]['write']>): ValuesLine {
+	return (valuesLines[kind].write as (...parts: unknown[]) => string)(...parts) as ValuesLine
+}
+
+/** Whether `line` by itself is one Oxidian writes in the values section, of any kind or of `kind`. */
+export const isValuesLine = (line: string, kind?: keyof typeof valuesLines): boolean => (kind ? [kind] : valuesLineKinds).some((one) => valuesLines[one].known.test(line))
+
 /** A cell's text worth listing for search and backlinks once the section is too big for tables: it has letters, a link or a tag. */
 const worthListing = (text: string) => /\p{L}/u.test(text) || text.includes('[[') || /(^|\s)#[^\s#]/.test(text)
 
@@ -606,21 +641,22 @@ export function valuesSection(spreadsheet: Spreadsheet, display: DisplayText, us
 	const total = [...ranges.values()].reduce((sum, range) => sum + (range ? areaOf(range) : 0), 0)
 	const tables = total <= (options.maxCells ?? defaultMaxCells)
 
-	const blocks: string[] = []
-	if (!tables) blocks.push('*Only cells with text are listed here; the rest is in the sheet.*')
+	const blocks: ValuesLine[][] = []
+	if (!tables) blocks.push([valuesLine('partial')])
 	for (const sheet of sheets) {
-		blocks.push(`**${escapeName(sheet.name)}**`)
+		blocks.push([valuesLine('tab', sheet.name)])
 		const range = ranges.get(sheet.sheet) ?? null
 		const cellText = (row: number, col: number) => {
 			const text = display(sheet.sheet, row, col)
 			return options.outsideText?.(sheet.sheet, row, col) ? escapeTextCell(text) : escapeTableCell(text)
 		}
-		const body = tables ? (range ? sheetTable(range, cellText) : '') : cellList(spreadsheet, sheet.sheet, display, cellText)
-		if (body) blocks.push(body)
+		const body = tables ? (range ? sheetTable(range, cellText) : []) : cellList(spreadsheet, sheet.sheet, display, cellText)
+		if (body.length) blocks.push(body)
 		const charts = spreadsheet.charts.filter((chart) => chart.sheet === sheet.sheet).sort((a, b) => compareText(a.chart, b.chart))
-		if (charts.length) blocks.push(charts.map(chartLine).join('\n'))
+		if (charts.length) blocks.push(charts.map(chartLine))
 	}
-	return [valuesSectionStart, '', ...blocks.flatMap((block) => [block, '']), valuesSectionEnd].join('\n')
+	const lines: (ValuesLine | '')[] = [valuesLine('edge', 'start'), '', ...blocks.flatMap((block) => [...block, '' as const]), valuesLine('edge', 'end')]
+	return lines.join('\n')
 }
 
 /** How many cells a range covers. */
@@ -632,21 +668,21 @@ function areaOf(range: CellRange): number {
  * A sheet's used area as a Markdown table, with column letters as the header and row numbers as the first column.
  * @param cellText - a cell's text as a table cell, escaped
  */
-function sheetTable(range: CellRange, cellText: (row: number, col: number) => string): string {
+function sheetTable(range: CellRange, cellText: (row: number, col: number) => string): ValuesLine[] {
 	const cols: number[] = []
 	for (let col = range.start.col; col <= range.end.col; col++) cols.push(col)
-	const lines = [`| | ${cols.map(columnName).join(' | ')} |`, `| --- | ${cols.map(() => '---').join(' | ')} |`]
+	const lines = [valuesLine('row', '', cols.map(columnName)), valuesLine('row', '---', cols.map(() => '---'))]
 	for (let row = range.start.row; row <= range.end.row; row++) {
-		lines.push(`| ${row + 1} | ${cols.map((col) => cellText(row, col)).join(' | ')} |`)
+		lines.push(valuesLine('row', String(row + 1), cols.map((col) => cellText(row, col))))
 	}
-	return lines.join('\n')
+	return lines
 }
 
 /**
  * A sheet's stored cells worth listing, as `B3: text` lines in row then column order.
  * @param cellText - a cell's text as a table cell, escaped
  */
-function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayText, cellText: (row: number, col: number) => string): string {
+function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayText, cellText: (row: number, col: number) => string): ValuesLine[] {
 	return spreadsheet.cells
 		.filter((cell) => cell.sheet === sheetId)
 		.map((cell) => parseCell(cell.cell))
@@ -654,28 +690,24 @@ function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayTex
 		.sort((a, b) => a.row - b.row || a.col - b.col)
 		.map((at) => ({ at, text: display(sheetId, at.row, at.col) }))
 		.filter(({ text }) => worthListing(text))
-		.map(({ at }) => `${formatCell(at)}: ${cellText(at.row, at.col)}`)
-		.join('\n')
+		.map(({ at }) => valuesLine('cell', formatCell(at), cellText(at.row, at.col)))
 }
 
 /**
  * A chart's line: `Chart: Sales (A1:C12)`, with the range only when its data is a range. A chart whose name
  * differs from its title says both, `Chart Spending: Money out (A1:C12)`, so search finds either.
  */
-function chartLine(chart: SheetChartData): string {
+function chartLine(chart: SheetChartData): ValuesLine {
 	// (A link's alias is a PDF title as the PDF has it, raw: written as words, as text read from outside is.)
-	if (isSheetPdfPart(chart)) return `PDF part: ${escapeTextCell(linkLabel(chart.definition.link))}`
-	if (isSheetPlot(chart)) {
-		const name = chart.name?.trim()
-		return `Plot: ${escapeTableCell(name || 'Untitled')}`
-	}
+	if (isSheetPdfPart(chart)) return valuesLine('drawn', 'PDF part', '', escapeTextCell(linkLabel(chart.definition.link)))
+	if (isSheetPlot(chart)) return valuesLine('drawn', 'Plot', '', escapeTableCell(chart.name?.trim() || 'Untitled'))
 	const titleText = chart.definition.title?.trim() ?? ''
 	const title = escapeTableCell(titleText || 'Untitled')
 	const name = chart.name?.trim() ?? ''
-	const label = name && name.toLowerCase() !== titleText.toLowerCase() ? `Chart ${escapeTableCell(name)}` : 'Chart'
+	const besides = name.toLowerCase() === titleText.toLowerCase() ? '' : escapeTableCell(name)
 	const data = chartDefinitionOf(chart)?.data as { range?: unknown } | undefined
 	const range = typeof data?.range === 'string' ? ` (${escapeTableCell(data.range)})` : ''
-	return `${label}: ${title}${range}`
+	return valuesLine('drawn', 'Chart', besides, `${title}${range}`)
 }
 
 /** A sheet name for its bold line: Markdown punctuation escaped, so `*Q1*` doesn't end the bold early. */

@@ -5301,13 +5301,17 @@ describe('two people in one spreadsheet, live', () => {
 		})
 
 		test.each([
-			[140, true],
-			[110, false]
-		])('apart, he sorts %i rows and she types one value: where their texts are combined as one piece, rows of the table of values end up among the sheet’s lines, and both are told that; else he can undo his sort', async (count, combined) => {
+			[140, 'a table', true],
+			[110, 'a table', false],
+			[140, 'a list', true]
+		] as const)('apart, he sorts %i rows and she types one value, the sheet’s values written under it as %s: where their texts are combined as one piece, lines of those end up among the sheet’s own, and both are told that; else he can undo his sort', async (count, as, combined) => {
+			const { isValuesLine } = await import('./format')
 			const { sortRange } = await import('./sort')
 			const { writeSheetWithValues } = await import('./note-values')
 			const rows = Array.from({ length: count }, (_, i) => i + 1)
-			const table = spreadsheetWith(Object.fromEntries([['A1', 'name'], ['B1', 'key'], ['C1', 'price'], ['D1', 'note'], ...rows.flatMap((n) => [[`A${n + 1}`, `r${n}`], [`B${n + 1}`, String((n * 7919) % 10007)], [`C${n + 1}`, `c${n}`]])]))
+			// (A list, not a table, past 5,000 cells used: `defaultMaxCells`.)
+			const far = as === 'a list' ? [['J600', 'far']] : []
+			const table = spreadsheetWith(Object.fromEntries([['A1', 'name'], ['B1', 'key'], ['C1', 'price'], ['D1', 'note'], ...far, ...rows.flatMap((n) => [[`A${n + 1}`, `r${n}`], [`B${n + 1}`, String((n * 7919) % 10007)], [`C${n + 1}`, `c${n}`]])]))
 			// (As Oxidian writes it, its table of values under the sheet: without one, the first save would rewrite all of it.)
 			const text = writeSheetWithValues(`---\noxidian-sheet: true\n---\n${sheetBlock(table)}\n`, table, new Workbook(table))
 			const people = await realSessions(() => pair(text, 3, {}, [10, 20]))
@@ -5328,7 +5332,7 @@ describe('two people in one spreadsheet, live', () => {
 			expect(a.ytext.toString()).toBe(b.ytext.toString())
 			for (const side of [a, b]) {
 				const { broken } = real(side).spreadsheet
-				expect([broken.length > 0, broken.every((line) => line.startsWith('|'))]).toEqual([combined, true])
+				expect([broken.length > 0, broken.every((line) => isValuesLine(line, as === 'a list' ? 'cell' : 'row'))]).toEqual([combined, true])
 				expect(real(side).history.canUndo).toBe(!combined)
 				// (Her value beside the record she typed it for, wherever the sort put that.)
 				const shown = grid(side)
