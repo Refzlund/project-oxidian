@@ -377,6 +377,12 @@ export function lineKey(line: string): string | null {
 }
 
 /**
+ * Whether this version knows the kind of a line it keeps apart (`Spreadsheet.broken`): one more for a tab, a named range, a
+ * chart or the header that has a line already, or one for a tab that isn't there. Else it can't read it.
+ */
+export const knowsLine = (line: string): boolean => lineKind(parseJson(line.trim())) !== null
+
+/**
  * `lineKey` for ordering lines, without parsing JSON for a cell line as `serializeSheet` writes it
  * (`{"sheet":…,"cell":…`): on every edit of a sheet of thousands of cells, parsing each line twice was most of the
  * cost. (A line that only looks like one, broken further on, is ranked as that cell: it is moved, never changed.)

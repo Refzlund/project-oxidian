@@ -5238,6 +5238,32 @@ describe('two people in one spreadsheet, live', () => {
 			for (const side of [both.a, both.b]) expect([grid(side).A1, grid(side).A2, side.view.liveAgreeing]).toEqual([undefined, 'name6', false])
 		})
 
+		test('at the same moment both widen a column: the text has two lines for the tab, nothing unreadable; nobody is told as it arrives, and what each did before is not undone, told; what they do after is', async () => {
+			const { setSizes } = await import('./edit')
+			const people = await realSessions(() => pair(records(true), 3, {}, [10, 20]))
+			const { a, b } = people
+			const besides = (what: string) => `Oxidian: your undo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its ${what} belong.`
+			real(a).apply(typed('D1', 'his'))
+			await atRest(people)
+			expect(await toldBy(async () => {
+				real(a).apply((s) => setSizes(s, 's1', 'col', [0], 200))
+				real(b).apply((s) => setSizes(s, 's1', 'col', [1], 90))
+				await atRest(people)
+			})).toEqual([])
+			// (The one kept is the same on both; the other is kept apart, of a kind this version knows.)
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+			const { broken } = real(a).spreadsheet
+			expect(broken.map((line) => [(JSON.parse(line) as { sheet: string }).sheet, typeof (JSON.parse(line) as { cols?: unknown }).cols])).toEqual([['s1', 'object']])
+			for (const side of [a, b]) expect(await toldBy(async () => (real(side).undo(), await atRest(people)))).toEqual([besides('changes')])
+			// (What he does since undoes as ever, and the step from before still doesn't.)
+			real(a).apply(typed('D2', 'later'))
+			await atRest(people)
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual([])
+			for (const side of [a, b]) expect([grid(side).D1, grid(side).D2]).toEqual(['his', undefined])
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual([besides('changes')])
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+		})
+
 		test.each([
 			[140, true],
 			[110, false]

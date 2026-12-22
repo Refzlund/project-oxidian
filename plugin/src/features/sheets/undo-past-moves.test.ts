@@ -395,6 +395,14 @@ describe('which part besides cells changed, and what it does to the history', ()
 		['such a row, and one it could not read gone', (s) => ({ ...s, broken: ['| 71 | r70 |'] }), 'unread'],
 		['such a row and a resize', all(added('| 71 | r70 |'), (s) => setSizes(s, 's1', 'col', [1], 200)), 'combined'],
 		['such a row and a rename', all(added('| 71 | r70 |'), (s) => renameSheetTo(s, 's2', 'Rates')), 'tabs'],
+		['a second line for a tab', added('{"sheet":"s1","name":"Sheet 1","order":0,"cols":{"1":90}}'), 'settings'],
+		['a second line for a named range', added('{"name":"rate","range":"\'Sheet 1\'!A2"}'), 'settings'],
+		['a second line for a chart, a plot, a PDF part', added('{"chart":"c1","sheet":"s1","anchor":{},"definition":{}}', '{"plot":"p1","on":"s1","anchor":{},"source":"y = x"}', '{"pdfPart":"d1","on":"s1","anchor":{},"link":"[[a.pdf]]"}'), 'settings'],
+		['a second header', added('{"type":"oxidian-sheet","version":1}'), 'settings'],
+		['a chart and a cell on a tab that is not there', added('{"chart":"c9","sheet":"s9","anchor":{},"definition":{}}', '{"sheet":"s9","cell":"A1","input":"x"}'), 'settings'],
+		['a second line for a tab, and a line it cannot read', added('{"sheet":"s1","name":"Sheet 1"}', '{"other":"line"}'), 'unread'],
+		['a second line for a tab, and a damaged one', added('{"sheet":"s1","name":"Sheet 1"}', '{"sheet":"s1","na'), 'unread'],
+		['a second line for a tab, and a row of a table', added('{"sheet":"s1","name":"Sheet 1"}', '| 71 | r70 |'), 'combined'],
 		['a rename and an unknown field', all(onSheet({ theme: 'night' }), (s) => renameSheetTo(s, 's2', 'Rates')), 'tabs'],
 		['a resize and an unknown field', all(onSheet({ theme: 'night' }), (s) => setSizes(s, 's1', 'col', [1], 200)), 'unread'],
 		['a cell alone', typeIn('A1', '2'), null]
@@ -408,8 +416,14 @@ describe('which part besides cells changed, and what it does to the history', ()
 		const change = (broken: string[]) => changedBeyondCells(changedSettings(left, { ...left, broken: [...shown.broken, ...broken] }))
 		expect([change([]), change(['| 71 | r70 |'])]).toEqual(['unread', 'unread'])
 		expect([change(['| 71 | r70 |', '| 72 | r71 |', '| 71 | r70 |']), change(['| 73 | r72 |'])]).toEqual(['combined', 'combined'])
-		expect(change(['| 72 | r71 |', '| 71 | r70 |'])).toBe('unread')
 		expect(change(['| 71 | r70 |', '| 72 | r71 |'])).toBeNull()
+		// (The same lines in another order: something besides cells changed, and that is all that is known.)
+		expect(change(['| 72 | r71 |', '| 71 | r70 |'])).toBe('settings')
+	})
+
+	test('a second line for a tab taken away again, as the next write of the sheet does: a setting', () => {
+		const spare = '{"sheet":"s1","name":"Sheet 1","order":0,"cols":{"1":90}}'
+		expect(changedBeyondCells(changedSettings(added(spare)(shown), shown))).toBe('settings')
 	})
 })
 

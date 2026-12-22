@@ -38,6 +38,7 @@ import { columnName, maxCols, maxRows, parseCell, parseRange } from './address'
 import { byKey, canonical, cellKey, changedCells, contentOf, typedCells, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
 import { formulaRanges, formulaShape, relativeFormula, type FormulaRange } from './engine/refs'
+import { knowsLine } from './format'
 import type { CellData, SheetData, Spreadsheet } from './model'
 import { replayOp } from './op-replay'
 import type { LineOp } from './sheet-ops'
@@ -544,7 +545,7 @@ export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | 
 /**
  * Which part of a spreadsheet besides its cells changed: `settings`, which keeps the history; or one that ends it, as
  * `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read, any other,
- * merged cells that only moved, or two changes combined as one piece of text (`tableRowsAdded`).
+ * merged cells that only moved, or two changes combined as one piece of text (`changedLinesApart`).
  */
 export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other' | 'mergesMoved' | 'combined'
 
@@ -556,7 +557,7 @@ const placed: Record<Axis, readonly string[]> = {
 
 /** What each part besides cells is told as (`BeyondCells`), by its name in `changedSettings`; any other is `unread`. */
 const partKinds = new Map<string, BeyondCells>([
-	...['added', 'order', 'color', 'gridlines', 'headings', 'charts', 'names', ...placed.row, ...placed.col].map((part) => [part, 'settings'] as const),
+	...['added', 'order', 'color', 'gridlines', 'headings', 'charts', 'names', 'spareLines', ...placed.row, ...placed.col].map((part) => [part, 'settings'] as const),
 	...['gone', 'name', 'merges'].map((part) => [part, 'tabs'] as const),
 	['namesGone', 'other'],
 	['tableRows', 'combined']
@@ -566,12 +567,12 @@ const partKinds = new Map<string, BeyondCells>([
  * @description What besides cells differs between two versions of a spreadsheet: `tab!part` for a part of a tab, by its
  * id (`added` and `gone` for a tab only one of them has; `mergesMoved` for merged cells of the same sizes, only
  * elsewhere), and `charts`, `names` (`namesGone` too, where one is no
- * longer there), `header`, `broken` or, of the lines kept there, `tableRows` (`tableRowsAdded`) for the rest.
+ * longer there), `header` and what `changedLinesApart` finds for the rest.
  */
 export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<string> {
 	const changed = new Set<string>()
 	for (const part of ['charts', 'names', 'header'] as const) if (!sameData(before[part], after[part])) changed.add(part)
-	if (!sameData(before.broken, after.broken)) changed.add(tableRowsAdded(before.broken, after.broken) ? 'tableRows' : 'broken')
+	if (!sameData(before.broken, after.broken)) for (const part of changedLinesApart(before.broken, after.broken)) changed.add(part)
 	const names = new Set(after.names.map(({ name }) => name.toLowerCase()))
 	if (before.names.some(({ name }) => !names.has(name.toLowerCase()))) changed.add('namesGone')
 	if (before.sheets === after.sheets) return changed
@@ -587,18 +588,30 @@ export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<st
 }
 
 /**
- * @description Whether all that differs among the lines this version can't read (`Spreadsheet.broken`) is rows of a
- * Markdown table, some of them added. A sheet's own lines are JSON, so nobody's version writes one there.
- * → KEY: Oxidian's own merge does: a change of more lines than it compares one by one (`MAX_LINE_EDITS` in the notes
- *   package's `segments.ts`) goes in as one piece, from the first line it changed down into the table of values under the
- *   sheet, and someone else's row of that table, changed at the same time, then stands among the sheet's lines: a sort of
- *   140 rows, and one value typed. Told as a part this version can't read, it was untrue.
- * → GOTCHA: rows only taken away don't count: somebody cleaned the note by hand, and nothing was combined.
+ * @description What differs among the lines `parseSheet` keeps apart (`Spreadsheet.broken`), which are not all ones this
+ * version can't read. By what came or went, one or more of:
+ * - `spareLines`: lines of a kind it knows (`knowsLine`). Two people changing something of one tab at the same moment, each
+ *   a width, leave two lines for it, and the second is kept here: something besides cells changed, nothing unreadable. The
+ *   same lines in another order too.
+ * - `tableRows`: rows of a Markdown table added. A sheet's own lines are JSON, so nobody's version writes one there, but
+ *   Oxidian's own merge does: a change of more lines than it compares one by one (`MAX_LINE_EDITS` in the notes package's
+ *   `segments.ts`) goes in as one piece, from the first line it changed down into the table of values under the sheet, and
+ *   someone else's row of that table, changed at the same time, then stands among the sheet's lines: a sort of 140 rows,
+ *   and one value typed.
+ * - `broken`: any other, and such rows only taken away: somebody cleaned the note by hand, and nothing was combined.
+ *
+ * → KEY: each is told in a sentence of its own (`partKinds`). Told as a part this version can't read, the first two were
+ *   untrue: Oxidian wrote those lines itself.
  */
-function tableRowsAdded(before: readonly string[], after: readonly string[]): boolean {
+function changedLinesApart(before: readonly string[], after: readonly string[]): Set<string> {
 	const [was, now] = [countOf(before), countOf(after)]
 	const changed = [...new Set([...before, ...after])].filter((line) => was.get(line) !== now.get(line))
-	return changed.every((line) => line.startsWith('|')) && changed.some((line) => (now.get(line) ?? 0) > (was.get(line) ?? 0))
+	const rows = changed.filter((line) => line.startsWith('|'))
+	const rowsAdded = rows.some((line) => (now.get(line) ?? 0) > (was.get(line) ?? 0))
+	const parts = new Set<string>()
+	if (rows.length) parts.add(rowsAdded ? 'tableRows' : 'broken')
+	for (const line of changed) if (!line.startsWith('|')) parts.add(knowsLine(line) ? 'spareLines' : 'broken')
+	return parts.size ? parts : new Set(['spareLines'])
 }
 
 /** How often each line is among `lines`. */
