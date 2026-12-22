@@ -83,7 +83,7 @@ const mixes = {
 const startTags = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6']
 const startHeads = ['tag', 'h1', 'h2', 'h3']
 /** The values there from the start, by key. */
-const startValues = new Map(startTags.flatMap((tag, i) => [[`${tag}/h1`, String((i * 7) % 5)] as const, [`${tag}/h2`, `c${i}`] as const]))
+const startValues = new Map(startTags.flatMap((tag, i): [string, string][] => [[`${tag}/h1`, String((i * 7) % 5)], [`${tag}/h2`, `c${i}`]]))
 const startText = serializeSheet(
 	parseSheet(
 		[
