@@ -1643,10 +1643,21 @@ export class VaultCore {
 			// A refused edit names its note, so the device can deal with it rather than lose it.
 			const frame = typeof data === 'string' ? null : decodeFrame(data);
 			const file = frame && frame.type !== FRAME.awareness ? fileOfKey(frame.file) : undefined;
+			if (file && code === 'too-large') this.tooLarge.set(conn, new Set(this.tooLarge.get(conn)).add(file));
+			if (file && code === 'conflict' && this.tooLarge.get(conn)?.has(file)) return this.deliverSubs();
 			conn.send(JSON.stringify({ t: 'error', code, ...(file ? { file } : {}) } satisfies ServerMessage));
 		}
 		this.deliverSubs();
 	}
+
+	/**
+	 * The notes each connection was just told an edit of is too large, until it opens them again: every device keeps such an
+	 * edit aside, puts the note back, and opens it again.
+	 * → KEY: until then an edit that builds on the refused one gets no answer. Told `conflict`, the device would catch up
+	 *   with the note as it still has it, the refused edit in it, and be refused a second time. Up to 0.8.3 it then writes
+	 *   what was typed since over the copy it had just kept.
+	 */
+	private readonly tooLarge = new WeakMap<Conn, Set<string>>();
 
 	private control(conn: Conn, reader: Reader, text: string): void {
 		const msg = parse(ClientMessage, safeJson(text));
@@ -1706,6 +1717,7 @@ export class VaultCore {
 		}
 		const level = this.readable(reader, msg.file);
 		const layout = this.segments.layout(msg.file);
+		this.tooLarge.get(conn)?.delete(msg.file);
 		conn.open.add(msg.file);
 		conn.save();
 		const lvl = level === 'edit' ? 'edit' : 'read';
@@ -1786,7 +1798,13 @@ export class VaultCore {
 		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
 		const level = this.sharing.level(reader, row);
 		if (level === 'hidden') throw new SyncError('not-found');
-		if (level !== 'edit') throw new SyncError('forbidden');
+		if (level !== 'edit') {
+			// → GOTCHA: an update Yjs makes holds every deletion its document knows. Up to 0.8.3 a device sends that as its answer to
+			//   an opening and in each catch-up, also for someone who wrote nothing. Refused, a new device never got the note, and
+			//   an open one started over, to send the same again.
+			if (parts.every(([key, update]) => this.segments.has(key, update))) return;
+			throw new SyncError('forbidden');
+		}
 		let split: { layout: number; keys: string[] } | null = null;
 		let logged = true;
 		const changed: [string, Uint8Array][] = [];
@@ -1799,9 +1817,12 @@ export class VaultCore {
 				const post = new Map<string, string>();
 				let facts: NoteFacts | null = null;
 				for (const [key, update] of parts) {
-					const applied = this.segments.apply(key, update, row.path, false);
+					// Over the socket, an edit whose own beginning was refused or lost is refused too: the device then catches up,
+					// with all of it. In a catch-up there is nothing more to ask for: a piece that can't be used even then is
+					// one the device can't use either.
+					const applied = this.segments.apply(key, update, row.path, false, from !== null);
 					if (!applied) continue;
-					changed.push([key, update]);
+					changed.push([key, applied.update]);
 					if (!pre.has(key)) pre.set(key, applied.before);
 					post.set(key, applied.after);
 					// Each is the whole note's facts after that part: the last one stands.
@@ -1842,8 +1863,9 @@ export class VaultCore {
 				return true;
 			});
 		} catch (e) {
-			// The transaction stored none of it; the documents in memory may hold the parts before the refused one.
-			if (parts.length > 1) this.segments.forget(fileId);
+			// The transaction stored none of it; the documents in memory may hold it, or the parts before the refused one. Left
+			// there, the device's catch-up would find nothing missing, and it would never be stored.
+			if (changed.length) this.segments.forget(fileId);
 			throw e;
 		}
 		if (!result) return;
