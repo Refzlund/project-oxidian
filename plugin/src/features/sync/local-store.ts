@@ -19,39 +19,46 @@ export class IndexedDbStore implements LocalStore {
 		})
 	}
 
-	private async run<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+	private async read<T>(fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
 		const db = await this.db
 		return new Promise((resolve, reject) => {
-			const request = fn(db.transaction(STORE, mode).objectStore(STORE))
+			const request = fn(db.transaction(STORE, 'readonly').objectStore(STORE))
 			request.onsuccess = () => resolve(request.result)
 			request.onerror = () => reject(request.error)
 		})
 	}
 
-	get<T>(key: string): Promise<T | undefined> {
-		return this.run('readonly', (s) => s.get(key) as IDBRequest<T | undefined>)
-	}
-
-	async set(key: string, value: unknown, sure = false): Promise<void> {
-		if (!sure) return void (await this.run('readwrite', (s) => s.put(value, key)))
-		// → GOTCHA: a request that succeeded isn't on the disk yet: its transaction still has to end. An app that ends in
-		//   between, or a transaction that fails then, loses the value. `strict`: written through to the disk itself.
+	/**
+	 * → GOTCHA: resolves once the transaction has ended, not once its request succeeded. Chromium finds out that there is no
+	 *   room as the transaction ends: every request in it has succeeded by then, and nothing of it is kept. (Waiting for the
+	 *   end costs nothing: 0.5 ms a write either way.)
+	 */
+	private async write(fn: (store: IDBObjectStore) => void, durability: IDBTransactionDurability = 'default'): Promise<void> {
 		const db = await this.db
 		await new Promise<void>((resolve, reject) => {
-			const transaction = db.transaction(STORE, 'readwrite', { durability: 'strict' })
+			const transaction = db.transaction(STORE, 'readwrite', { durability })
 			transaction.oncomplete = () => resolve()
-			transaction.onabort = () => reject(transaction.error)
-			transaction.objectStore(STORE).put(value, key)
+			transaction.onabort = () => reject(transaction.error ?? new Error("This device's store stopped the write"))
+			fn(transaction.objectStore(STORE))
 		})
 	}
 
+	get<T>(key: string): Promise<T | undefined> {
+		return this.read((s) => s.get(key) as IDBRequest<T | undefined>)
+	}
+
+	async set(key: string, value: unknown, sure = false): Promise<void> {
+		// (`strict`: written through to the disk itself, so an app that ends or a power cut right after can't lose it.)
+		await this.write((s) => s.put(value, key), sure ? 'strict' : 'default')
+	}
+
 	async delete(key: string): Promise<void> {
-		await this.run('readwrite', (s) => s.delete(key))
+		await this.write((s) => s.delete(key))
 	}
 
 	async keys(prefix: string): Promise<string[]> {
 		const range = IDBKeyRange.bound(prefix, prefix + '\uffff')
-		const keys = await this.run('readonly', (s) => s.getAllKeys(range))
+		const keys = await this.read((s) => s.getAllKeys(range))
 		return keys.map(String)
 	}
 

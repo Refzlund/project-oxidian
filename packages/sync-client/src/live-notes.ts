@@ -16,6 +16,12 @@ export const REMOTE = Symbol('remote');
  * server never got.
  */
 export const EDITED_NOTES = 'edited-notes';
+/** What a segment's document is stored under, before the segment's own key. */
+const DOC = 'doc:';
+/** The note a key in the store is of; null for the edit count and the edited-notes list, which are of all of them. */
+const noteOf = (key: string) => (key.startsWith(DOC) ? fileOfKey(key.slice(DOC.length)) : null);
+/** How soon a write the store refused is tried again, and how long that wait may grow. */
+const [FIRST_RETRY_MS, LAST_RETRY_MS] = [1000, 60_000];
 
 export interface LiveNote {
 	fileId: string;
@@ -112,7 +118,16 @@ export class NoteDocs {
 	private readonly live = new Map<string, Live>();
 	private readonly dirty = new Set<string>();
 	private cancelFlush: (() => void) | null = null;
-	private saving = Promise.resolve();
+	/** The writes to the store, one after the other (`keep`). Never rejects: what the store refused is in `owed`. */
+	private saving: Promise<void> = Promise.resolve();
+	/** What the store refused (it's full, say), by its key there: what to write for it now. In memory until it's in. */
+	private readonly owed = new Map<string, () => unknown>();
+	/** The store's last refusal. */
+	private refusal: unknown = null;
+	/** The notes `saved` threw for: once theirs is in, their files are written after all (`onRemoteChange`). */
+	private readonly waiting = new Set<string>();
+	private cancelRetry: (() => void) | null = null;
+	private retryWait = FIRST_RETRY_MS;
 	private flushing: Promise<void> | null = null;
 	/** Live note edits this device has made, counted for the commit marker, and the last count the server was told. */
 	private made = 0;
@@ -128,6 +143,11 @@ export class NoteDocs {
 	batches = false;
 	/** Counts note bytes sent and received. */
 	progress: Progress | null = null;
+	/**
+	 * Called when the store first refuses a note's changes (or, with no note, the list of notes with edits not sent
+	 * yet), and with no error once everything it refused is in it.
+	 */
+	unkept: (fileId: string | null, error?: unknown) => void = () => {};
 	/** Each note's segments, as this device last agreed with the server (a note not here: one segment). */
 	private readonly layouts = new Map<string, Layout>();
 	private readonly layoutChecks = new Map<string, () => void>();
@@ -165,6 +185,7 @@ export class NoteDocs {
 		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
 		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
+		this.retrySoon();
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -215,8 +236,59 @@ export class NoteDocs {
 	}
 
 	private saveEdited(): void {
-		const entries = [...this.edited];
-		this.saving = this.saving.then(() => this.store.set(EDITED_NOTES, entries));
+		this.keep(EDITED_NOTES, () => [...this.edited]);
+	}
+
+	/**
+	 * @description Queues a write to the store. One it refuses is reported and tried again; the writes after it go on.
+	 * @param now - what to write when its turn comes, the latest there is; undefined: nothing any more
+	 */
+	private keep(key: string, now: () => unknown): void {
+		this.saving = this.saving
+			.then(() => this.write(key, now))
+			// REPORT: a bug in whoever was told of a refusal. It mustn't stop the writes after this one.
+			.catch((e: unknown) => console.error('[Oxidian] Sync: telling that a note could not be kept failed.', e));
+	}
+
+	/** One write to the store, in its turn (see `keep`). */
+	private async write(key: string, now: () => unknown): Promise<void> {
+		try {
+			const value = now();
+			if (value !== undefined) await this.store.set(key, value);
+		} catch (e) {
+			const known = [...this.owed.keys()].some((k) => noteOf(k) === noteOf(key));
+			this.owed.set(key, now);
+			this.refusal = e;
+			this.retrySoon();
+			if (!known) this.unkept(noteOf(key), e);
+			return;
+		}
+
+		if (!this.owed.delete(key)) return;
+		for (const id of this.waiting) if (!this.stopped && !this.owedOf(id).length && this.waiting.delete(id)) this.onRemoteChange(id);
+		if (this.owed.size) return;
+		this.retryWait = FIRST_RETRY_MS;
+		this.unkept(null);
+	}
+
+	/** What the store refused of a note's documents (none: of every note's), and of the two lists. */
+	private owedOf(fileId?: string): [string, () => unknown][] {
+		return [...this.owed].filter(([key]) => !fileId || (noteOf(key) ?? fileId) === fileId);
+	}
+
+	/** Tries what the store refused again in a while: after a second, then after twice as long each time, up to a minute. */
+	private retrySoon(): void {
+		if (this.stopped || this.cancelRetry || !this.owed.size) return;
+		this.cancelRetry = this.clock.after(this.retryWait, () => {
+			this.cancelRetry = null;
+			this.retryWait = Math.min(this.retryWait * 2, LAST_RETRY_MS);
+			for (const [key, now] of [...this.owed]) this.keep(key, now);
+		});
+	}
+
+	/** The notes whose changes the store refuses now, and why. */
+	get refusedNotes(): { fileIds: string[]; why: unknown } {
+		return { fileIds: [...new Set([...this.owed.keys()].flatMap((key) => noteOf(key) ?? []))], why: this.refusal };
 	}
 
 	/** One segment's document (a note in one segment: keyed by its file id). */
@@ -278,7 +350,7 @@ export class NoteDocs {
 			this.made++;
 			const made = this.made;
 			this.edited.set(fileId, made);
-			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			this.keep('edit-mark', () => this.made);
 			this.saveEdited();
 			this.scheduleMark();
 			this.checkLayoutSoon(fileId);
@@ -352,9 +424,21 @@ export class NoteDocs {
 		this.scheduleFlush();
 	}
 
-	/** Resolves once every document, edit count and edited-notes list queued so far is in the store. */
-	saved(): Promise<void> {
-		return this.saving;
+	/**
+	 * @description Resolves once the note's documents, the edit count and the edited-notes list are in the store. What it
+	 *   refused of them before is tried again first.
+	 * @param fileId - none: every note's
+	 * @throws what the store said when it refuses them: nothing may count on those words being kept here
+	 */
+	async saved(fileId?: string): Promise<void> {
+		await this.saving;
+		const refused = this.owedOf(fileId);
+		if (!refused.length) return;
+		for (const [key, now] of refused) this.keep(key, now);
+		await this.saving;
+		if (!this.owedOf(fileId).length) return;
+		if (fileId) this.waiting.add(fileId);
+		throw this.refusal;
 	}
 
 	/** A note's whole text, its segments joined. */
@@ -1189,7 +1273,8 @@ export class NoteDocs {
 
 	async idle(): Promise<void> {
 		await this.flush();
-		await this.saving;
+		// RECOVER: what the store refuses still was reported, and is tried again.
+		await this.saved().catch(() => undefined);
 		// Everything sent: say so now rather than after the short delay, so held new files start their wait.
 		this.markWanted = true;
 		this.sendMark();
@@ -1215,9 +1300,10 @@ export class NoteDocs {
 	 */
 	async stop(): Promise<void> {
 		this.stopped = true;
-		for (const cancel of [this.cancelFlush, this.cancelMark, ...this.sendTimers.values(), ...this.layoutChecks.values()]) cancel?.();
+		for (const cancel of [this.cancelFlush, this.cancelMark, this.cancelRetry, ...this.sendTimers.values(), ...this.layoutChecks.values()]) cancel?.();
 		this.cancelFlush = null;
 		this.cancelMark = null;
+		this.cancelRetry = null;
 		this.sendTimers.clear();
 		this.layoutChecks.clear();
 		// Gathered for a socket that is gone: the next start's catch-up sends them.
@@ -1338,11 +1424,10 @@ export class NoteDocs {
 	}
 
 	private save(key: string, doc: Y.Doc): void {
-		this.saving = this.saving.then(() =>
-			this.docs.get(key) === doc ? this.store.set(`doc:${key}`, Y.encodeStateAsUpdate(doc)) : undefined
-		);
+		this.keep(DOC + key, () => (this.docs.get(key) === doc ? Y.encodeStateAsUpdate(doc) : undefined));
 	}
 }
+
 
 /**
  * Whether a sync failure is one that comes and goes on its own and is tried again anyway: the network down, or the

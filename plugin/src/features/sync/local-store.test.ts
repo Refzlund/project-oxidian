@@ -2,8 +2,9 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { IndexedDbStore } from './local-store'
 
 /*
-	What sync writes down before it touches a file must be on the disk first. IndexedDB says a write succeeded before its
-	transaction has ended; an app that ends in between has lost it. (Only as much of IndexedDB as the store asks for.)
+	What sync writes down before it touches a file must be on the disk first, and a write the store has no room for must
+	never be taken for one that's in it. IndexedDB says a write succeeded before its transaction has ended; an app that ends
+	in between, or a full disk, has lost it. (Only as much of IndexedDB as the store asks for.)
 */
 
 /** One transaction under way: `end` ends it, as the browser does once its data is written. */
@@ -78,14 +79,20 @@ test('a value written for sure waits until it is on the disk', async () => {
 	expect(kept.get('tree:a.png')).toBe('being freed')
 })
 
-test('one whose transaction fails after all is not taken for written', async () => {
-	const written = new IndexedDbStore('s').set('tree:a.png', 'being freed', true)
+test('any other write does not wait for the disk, only for its own end', async () => {
+	const written = new IndexedDbStore('s').set('position', 7)
 	expect(await state(written)).toBe('waiting')
-	under[0].fail(new Error('no room'))
-	expect(await state(written)).toBe('no room')
+	expect(under.map((t) => t.durability)).toEqual(['default'])
+	under[0].end()
+	expect(await state(written)).toBe('written')
 })
 
-test('any other write does not wait', async () => {
-	expect(await state(new IndexedDbStore('s').set('position', 7))).toBe('written')
-	expect(under.map((t) => t.durability)).toEqual([undefined])
-})
+// (As Chromium does it on a full disk: the request succeeds, then its transaction is aborted.)
+for (const sure of [true, false])
+	test(`with no room left, a write ${sure ? 'for sure' : 'as any'} is not taken for written`, async () => {
+		const written = new IndexedDbStore('s').set('doc:n1', 'words', sure)
+		expect(await state(written)).toBe('waiting')
+		under[0].fail(new Error('no room'))
+		expect(await state(written)).toBe('no room')
+		expect(kept.has('doc:n1')).toBe(false)
+	})

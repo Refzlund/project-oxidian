@@ -4,7 +4,7 @@ import { joinTexts, textOf, Y } from '@oxidian/notes';
 import { decodeFrame, FRAME, fromBase64, LIMITS, SyncError, toBase64 } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Connection } from './connection';
-import { EDITED_NOTES, NoteDocs } from './live-notes';
+import { EDITED_NOTES, NoteDocs, REMOTE } from './live-notes';
 import { MemoryStore } from './memory';
 /**
  * A note's documents with no network: `hasState` reads only what this device holds.
@@ -91,12 +91,16 @@ function overHttp() {
 		}
 	};
 	let timers: (() => void)[] = [];
-	const clock = { now: () => 0, after: (_ms: number, fn: () => void) => (timers.push(fn), () => (timers = timers.filter((t) => t !== fn))) };
+	/** Each wait asked of the clock. */
+	const waits: number[] = [];
+	const clock = { now: () => 0, after: (ms: number, fn: () => void) => (waits.push(ms), timers.push(fn), () => (timers = timers.filter((t) => t !== fn))) };
+	/** The notes whose files it asked to be written. */
+	const changed: string[] = [];
 	const store = new MemoryStore();
 	// No socket: what would go on it is kept (control messages, as text), and nothing is sent.
 	const sent: string[] = [];
 	const conn = { connected: false, send: (data: unknown) => (typeof data === 'string' && sent.push(data), false) };
-	const notes = new NoteDocs(api as unknown as Api, store, conn as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
+	const notes = new NoteDocs(api as unknown as Api, store, conn as unknown as Connection, clock, (fileId) => void changed.push(fileId), { name: 'd', color: '#000' });
 	const hold = (what: 'update' | 'mark') => {
 		let release = () => {};
 		held[what] = new Promise((resolve) => (release = resolve));
@@ -129,7 +133,7 @@ function overHttp() {
 	};
 	/** The note's whole text on the server, in its layout. */
 	const noteText = (fileId: string) => layoutOf(fileId).keys.map((k) => textOf(serverDoc(k)).toString()).join('');
-	return { notes, store, hold, runTimers, marks, api, relayout, noteText, sent, text: (key: string) => textOf(serverDoc(key)).toString() };
+	return { notes, store, waits, changed, hold, runTimers, marks, api, relayout, noteText, sent, text: (key: string) => textOf(serverDoc(key)).toString() };
 }
 
 describe('edits over HTTP, with no socket', () => {
@@ -170,6 +174,123 @@ describe('edits over HTTP, with no socket', () => {
 		await s.notes.saved();
 		expect(s.marks).toEqual([1]);
 		expect((await s.store.get<[string, number][]>(EDITED_NOTES))?.map(([id]) => id)).toEqual(['n2']);
+	});
+});
+
+describe('a store that refuses a write', () => {
+	/** Has the store refuse what `refuses` says; returns the keys it refused so far, and what the note documents told of it. */
+	function refusing(s: ReturnType<typeof overHttp>, refuses: (key: string) => boolean) {
+		const refused: string[] = [];
+		const told: (string | null)[] = [];
+		const set = s.store.set.bind(s.store);
+		s.store.set = async (key, value) => {
+			if (!refuses(key)) return set(key, value);
+			refused.push(key);
+			throw new Error('no room');
+		};
+		s.notes.unkept = (fileId, error) => told.push(error === undefined ? 'all in' : fileId);
+		return { refused, told };
+	}
+	/** Edits a note, and gives the store its turn. */
+	async function edit(s: ReturnType<typeof overHttp>, fileId: string, text: string): Promise<void> {
+		textOf(await s.notes.doc(fileId)).insert(0, text);
+		await Bun.sleep(1);
+	}
+	/** The note's text as the store has it. */
+	async function kept(s: ReturnType<typeof overHttp>, fileId: string): Promise<string> {
+		const doc = new Y.Doc();
+		Y.applyUpdate(doc, (await s.store.get<Uint8Array>(`doc:${fileId}`)) ?? new Uint8Array(2));
+		return textOf(doc).toString();
+	}
+
+	test('once: what is written after it is kept, and so is the note a moment later, told once', async () => {
+		const s = overHttp();
+		let left = 0;
+		await s.notes.doc('n1');
+		const { told } = refusing(s, (key) => key === 'doc:n1' && left-- > 0);
+		left = 1;
+		await edit(s, 'n1', 'one');
+		await edit(s, 'n2', 'two');
+		expect([await kept(s, 'n1'), await kept(s, 'n2')]).toEqual(['', 'two']);
+		expect((await s.store.get<[string, number][]>(EDITED_NOTES))?.map(([id]) => id)).toEqual(['n1', 'n2']);
+		s.runTimers();
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toBe('one');
+		expect(told).toEqual(['n1', 'all in']);
+	});
+
+	test('a note it refuses is never said to be in it, until it is; other notes are', async () => {
+		const s = overHttp();
+		let full = true;
+		const { refused, told } = refusing(s, (key) => full && key === 'doc:n1');
+		await edit(s, 'n1', 'one');
+		await edit(s, 'n2', 'two');
+		await s.notes.saved('n2');
+		const before = refused.length;
+		for (let i = 0; i < 2; i++) expect(await s.notes.saved('n1').then(() => 'in it', (e: Error) => e.message)).toBe('no room');
+		// Each time it was asked for, it was tried again.
+		expect(refused.length).toBe(before + 2);
+		expect(s.notes.refusedNotes.fileIds).toEqual(['n1']);
+		full = false;
+		await s.notes.saved('n1');
+		expect(await kept(s, 'n1')).toBe('one');
+		expect(s.notes.refusedNotes.fileIds).toEqual([]);
+		expect(told).toEqual(['n1', 'all in']);
+	});
+
+	test('the list of notes with edits not sent yet counts for every note', async () => {
+		const s = overHttp();
+		let full = true;
+		const { told } = refusing(s, (key) => full && key === EDITED_NOTES);
+		await edit(s, 'n1', 'one');
+		await expect(s.notes.saved('n1')).rejects.toThrow('no room');
+		full = false;
+		await s.notes.saved('n1');
+		expect((await s.store.get<[string, number][]>(EDITED_NOTES))?.map(([id]) => id)).toEqual(['n1']);
+		expect(told).toEqual([null, 'all in']);
+	});
+
+	test('who waited for a note hears of it once it is in the store, and only then', async () => {
+		const s = overHttp();
+		let full = true;
+		refusing(s, (key) => full && key === 'doc:n1');
+		await edit(s, 'n1', 'one');
+		await s.notes.saved('n1').catch(() => {});
+		await edit(s, 'n2', 'two');
+		s.runTimers();
+		await Bun.sleep(1);
+		expect(s.changed).toEqual([]);
+		full = false;
+		s.runTimers();
+		await Bun.sleep(1);
+		expect(s.changed).toEqual(['n1']);
+	});
+
+	test('however long it goes on: tried again after 1, 2, 4 seconds and so on up to a minute, and never once stopped', async () => {
+		const s = overHttp();
+		let full = true;
+		refusing(s, (key) => full && key === 'doc:n1');
+		// (Somebody else's change: one made here waits for its own sending too.)
+		const his = new Y.Doc();
+		textOf(his).insert(0, 'one');
+		Y.applyUpdate(await s.notes.doc('n1'), Y.encodeStateAsUpdate(his), REMOTE);
+		await Bun.sleep(1);
+		for (let i = 0; i < 8; i++) {
+			s.runTimers();
+			await Bun.sleep(1);
+		}
+		expect(s.waits).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000, 60_000]);
+		await s.notes.idle();
+		await s.notes.stop();
+		s.runTimers();
+		full = false;
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toBe('');
+		// Started again: it's still in memory.
+		await s.notes.load();
+		s.runTimers();
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toBe('one');
 	});
 });
 

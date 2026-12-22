@@ -27,7 +27,7 @@ async function agree(ctx: Ctx, path: string, fileId: string, version: number, te
 	const stat = onDisk ? await ctx.fs.stat(path) : null;
 	// The edit just put into the document is listed as not sent (`EDITED_NOTES`) before it's agreed: a crash in
 	// between must never leave an agreed edit the list doesn't name (a start over would read it as sent).
-	await ctx.notes.saved();
+	await ctx.notes.saved(fileId);
 	await ctx.store.set(`text:${fileId}`, text);
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? (onDisk ? 0 : -1) });
 }

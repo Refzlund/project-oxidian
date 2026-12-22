@@ -311,6 +311,16 @@ export class SyncEngine {
 				}
 			});
 		this.notes.progress = this.progressOf;
+		const unkept = (what: string, why: unknown) => `${what} couldn't be kept on this device (${why instanceof Error ? why.message : String(why)}). Trying again.`;
+		this.notes.unkept = (fileId, error) => {
+			if (fileId) this.events.emit('error', { message: unkept('Its changes', error), path: this.tree.byFile(fileId)?.path });
+			else if (error !== undefined) this.events.emit('error', { message: unkept('The list of notes with changes not sent yet', error) });
+			this.status();
+		};
+		this.progressOf.unkept = () => {
+			const { fileIds, why } = this.notes.refusedNotes;
+			return fileIds.flatMap((id) => this.tree.byFile(id)?.path ?? []).map((path) => ({ path, message: unkept('Its changes', why) }));
+		};
 		this.events.on('error', ({ message, path }) => {
 			this.progressOf.lastError = { message, path, at: clock.now() };
 			this.problem(path, message);
