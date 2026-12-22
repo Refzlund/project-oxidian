@@ -1,5 +1,5 @@
 import { annotationLine, companionPathFor, emptyCompanion } from './companion'
-import { canonical, sameJson } from './merge'
+import { canonical, inNoteOrder, sameJson } from './merge'
 import type { Annotation, Companion } from './types'
 
 /*
@@ -159,6 +159,9 @@ const homeOf = (annotation: Annotation): PartKey => (annotation.type === 'commen
  *   says nothing about that part's pages any more. A note that still holds some of that part's pages (the
  *   main note after a join) dropped it: deleted, whatever a part not yet emptied still holds.
  * - The main note's header is the whole's; a part's header changes nothing.
+ * - The note's annotations are in the note's order from then on, new ones after the one they follow there.
+ *   → GOTCHA: kept in the order this device had, two devices that drew at the same moment each had their own order
+ *     for good, and every save moved the other's lines (`merge.ts`'s notes on order: what that brought back).
  *
  * @param whole - what the notes held together before (as last read or written)
  * @param key - the note that changed
@@ -177,26 +180,24 @@ export function withNoteChange(whole: Companion, key: PartKey, before: Companion
 		if (stillHolds.has(home)) return undefined
 		return allOf(others.get(home) ?? emptyCompanion()).find((a) => a.id === annotation.id)
 	}
-	const result: Annotation[] = []
-	const kept = new Set<string>()
+	const kept = new Map<string, Annotation>()
 	for (const annotation of allOf(whole)) {
 		const old = had.get(annotation.id)
 		const now = has.get(annotation.id)
 		if (old && !now) {
 			const moved = movedTo(old)
 			if (moved) {
-				result.push(moved)
-				kept.add(annotation.id)
+				kept.set(annotation.id, moved)
 				continue
 			}
 		}
 		if (old && !now && sameJson(annotation, old)) continue
 		// (Unchanged in the note and held as the note has it: the note's own object, so it reads as unchanged there.)
 		const same = old && now && sameJson(now, old)
-		result.push(now && (!same || sameJson(annotation, old)) ? now : annotation)
-		kept.add(annotation.id)
+		kept.set(annotation.id, now && (!same || sameJson(annotation, old)) ? now : annotation)
 	}
-	for (const [id, annotation] of has) if (!kept.has(id)) result.push(annotation)
+	const order = inNoteOrder([...has.keys()], [...kept.keys()])
+	const result = order.map((id) => kept.get(id) ?? has.get(id)!)
 	const broken = [...whole.broken]
 	for (const line of before.broken) {
 		const at = broken.indexOf(line)

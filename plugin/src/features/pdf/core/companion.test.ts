@@ -60,14 +60,13 @@ describe('the block', () => {
 		expect(companionTextSection(c)).not.toContain('2026-12-12T18:40')
 	})
 
-	test('keeps broken lines, unknown kinds and repeated ids, verbatim', () => {
+	test('keeps broken lines and unknown kinds, verbatim', () => {
 		const source = [
 			'{"version":1,"pageMap":0,"remaps":[]}',
 			'not json at all',
 			'{"id":"x1","type":"stamp","page":1,"map":0}',
 			'{"id":"h2","type":"highlight","page":0,"map":0,"color":"red","quads":[],"quote":{"exact":"","prefix":"","suffix":""}}',
 			'{"id":"b1","type":"bookmark","page":1,"map":0,"y":5,"name":"A"}',
-			'{"id":"b1","type":"bookmark","page":2,"map":0,"y":5,"name":"B"}',
 			'\t{"id":"c1","type":"comment","page":1,"map":0}\r'
 		].join('\n')
 		const c = parseCompanion(source)
@@ -76,10 +75,19 @@ describe('the block', () => {
 			'not json at all',
 			'{"id":"x1","type":"stamp","page":1,"map":0}',
 			'{"id":"h2","type":"highlight","page":0,"map":0,"color":"red","quads":[],"quote":{"exact":"","prefix":"","suffix":""}}',
-			'{"id":"b1","type":"bookmark","page":2,"map":0,"y":5,"name":"B"}',
 			'\t{"id":"c1","type":"comment","page":1,"map":0}'
 		])
 		expect(serializeCompanion(c).split('\n').slice(2)).toEqual(c.broken)
+	})
+
+	test('a second version of an annotation (two devices changed it at once) is dropped, so deleting it deletes it', () => {
+		const versions = ['{"id":"b1","type":"bookmark","page":1,"map":0,"y":5,"name":"A"}', '{"id":"b1","type":"bookmark","page":2,"map":0,"y":5,"name":"B"}']
+		// (A line no version of Oxidian here can read says nothing about which annotation it is: kept, id or not.)
+		const newer = '{"id":"b1","type":"stamp","page":1,"map":0}'
+		const c = parseCompanion(['{"version":1,"pageMap":0,"remaps":[]}', ...versions, newer].join('\n'))
+		expect(c.annotations).toMatchObject([{ id: 'b1', name: 'A' }])
+		expect(c.broken).toEqual([newer])
+		expect(parseCompanion(serializeCompanion({ ...c, annotations: [] }))).toMatchObject({ annotations: [], broken: [newer] })
 	})
 
 	test('keeps unknown fields on annotations and on the header', () => {

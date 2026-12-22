@@ -19,9 +19,14 @@ import { isCommentMark, isPdfKind, type Annotation, type Companion, type Compani
 	  doesn't own). Only their pins are, as `comment` lines naming a `thread` (`types.ts`). A `comment` line
 	  from before that change (no `thread`) fails the kind's check, so it is kept as a broken line.
 
-	→ KEY: reading never throws and never loses a line. A line that doesn't parse, an annotation of a kind
-	  this version doesn't know, or a second line with an id already read, is kept in `broken` and written
-	  back as it was. Unknown fields on known annotations and on the header are kept too.
+	→ KEY: reading never throws, and never loses a line it can't read. A line that doesn't parse, or an annotation
+	  of a kind this version doesn't know, is kept in `broken` and written back as it was. Unknown fields on known
+	  annotations and on the header are kept too.
+	→ KEY: a second line with an id already read is another version of that annotation (two devices changed it at
+	  once, and Yjs keeps both lines): the first one stands, the later one is dropped, and the next save takes it out
+	  of the note. Kept as an unread line, it came back as the annotation once the first was deleted.
+	  → GOTCHA: this is safe only while every device has the note's lines in one order (`merge.ts` `inNoteOrder`):
+	    with an order of its own, each device dropped the copy the other one kept, and the annotation was gone.
 	→ KEY: `writeCompanionNote` replaces only the block and the text section (and keeps the frontmatter's
 	  `oxidian-pdf` property right); anything else the user wrote in the note stays.
 	→ NOTE: redaction marks' covered text is never written into the text section: that section is what search
@@ -144,7 +149,7 @@ const isHeaderLine = (value: unknown): value is Record<string, unknown> => isRec
  * Reads an `oxidian-pdf` block's content. Never throws.
  * @param source - the text between the fences
  * @returns the header (a fresh one when the block has none), the placed annotations, the unplaced ones (those
- *   with `unplaced` set) and the lines that couldn't be used, verbatim
+ *   with `unplaced` set) and the lines that couldn't be read, verbatim; of two lines with one id, the first
  */
 export function parseCompanion(source: string): Companion {
 	const companion = emptyCompanion()
@@ -164,7 +169,9 @@ export function parseCompanion(source: string): Companion {
 		if (!sawHeader && isHeaderLine(value)) {
 			sawHeader = true
 			companion.header = readHeader(value)
-		} else if (isAnnotation(value) && !seen.has(value.id)) {
+		} else if (isAnnotation(value)) {
+			// (Another version of one already read: dropped, see the file's notes.)
+			if (seen.has(value.id)) continue
 			seen.add(value.id)
 			;(value.unplaced ? companion.unplaced! : companion.annotations).push(value)
 		} else {

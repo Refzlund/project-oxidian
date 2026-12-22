@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion, parseCompanion, serializeCompanion } from './companion'
-import { mergeAnnotations } from './merge'
+import { inNoteOrder, mergeAnnotations } from './merge'
 import { makeRemap, pdfVersionState, recordRemap, remapWinner, shiftTable } from './remap'
 import type { Annotation, Companion } from './types'
 
@@ -201,6 +201,18 @@ describe('field by field', () => {
 		expect(mergeAnnotations(base, mine, yours).companion.annotations.map((a) => a.id)).toEqual(['h1', 't', 'h2', 'm'])
 	})
 
+	test("the order is the note's (theirs), ours new ones where they stood", () => {
+		const mine = stored({ ...base, annotations: [...base.annotations, highlight('m', 1, 0)] })
+		const yours = stored({ ...base, annotations: [base.annotations[1], base.annotations[0]] })
+		expect(mergeAnnotations(base, mine, yours).companion.annotations.map((a) => a.id)).toEqual(['h2', 'h1', 'm'])
+	})
+
+	test('an order we changed (brought to the front) stays, their additions where they stood', () => {
+		const mine = stored({ ...base, annotations: [base.annotations[1], base.annotations[0]] })
+		const yours = stored({ ...base, annotations: [...base.annotations, highlight('t', 1, 0)] })
+		expect(mergeAnnotations(base, mine, yours).companion.annotations.map((a) => a.id)).toEqual(['h2', 'h1', 't'])
+	})
+
 	test('header fields merge field by field; broken lines from both are kept', () => {
 		const mine = stored({ ...base, header: { ...base.header, roomToWrite: 0.5 }, broken: ['mine'] })
 		const yours = stored({ ...base, header: { ...base.header, extra: 'x' }, broken: ['yours'] })
@@ -213,6 +225,32 @@ describe('field by field', () => {
 		const cropped = stored({ ...base, header: { ...base.header, crops: { '4': [0, 0, 10, 10] } } })
 		const { companion } = mergeAnnotations(base, desktop, cropped)
 		expect(companion.header.crops).toEqual({ '3': [0, 0, 10, 10] })
+	})
+})
+
+describe('one order for two lists (inNoteOrder)', () => {
+	test('what the note has is in its order, whatever else is held stays where it stood', () => {
+		expect(inNoteOrder(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual(['a', 'b', 'c'])
+		expect(inNoteOrder(['b', 'a'], ['m1', 'a', 'm2', 'b', 'm3'])).toEqual(['m1', 'b', 'm2', 'a', 'm3'])
+		expect(inNoteOrder(['first', 'a', 'after a', 'b', 'last'], ['a', 'mine', 'b'])).toEqual(['first', 'a', 'after a', 'mine', 'b', 'last'])
+		expect(inNoteOrder(['a'], [])).toEqual(['a'])
+		expect(inNoteOrder([], ['a'])).toEqual(['a'])
+		// (An id held twice is one annotation.)
+		expect(inNoteOrder(['a', 'b'], ['b', 'a', 'b', 'mine', 'mine'])).toEqual(['a', 'b', 'mine'])
+	})
+
+	test('any two lists: each id once, the note’s in its order, the others in theirs', () => {
+		const random = seeded(11)
+		const shuffled = (ids: string[]) => ids.map((id) => ({ id, at: random() })).sort((a, b) => a.at - b.at).map(({ id }) => id)
+		const every = Array.from({ length: 12 }, (_, i) => `i${i}`)
+		for (let round = 0; round < 500; round++) {
+			const note = shuffled(every.filter(() => random() < 0.6))
+			const held = shuffled(every.filter(() => random() < 0.6))
+			const order = inNoteOrder(note, held)
+			expect([...order].sort()).toEqual(every.filter((id) => note.includes(id) || held.includes(id)).sort())
+			expect(order.filter((id) => note.includes(id))).toEqual(note)
+			expect(order.filter((id) => !note.includes(id))).toEqual(held.filter((id) => !note.includes(id)))
+		}
 	})
 })
 

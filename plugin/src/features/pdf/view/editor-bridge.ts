@@ -91,7 +91,9 @@ export class EditorBridge {
 		// Only when the ink itself changed is the editor given the drawing again (its undo history kept and
 		// rebased, as `show` says): a highlight added by a tool leaves the editor as it is.
 		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length && !opened.arrangement.slots[a.page - 1]?.hidden)
-		const sameInk = ink.length === this.#shown.size && ink.every((a) => sameStored(this.#shown.get(a.id)?.stored, a))
+		// (Its order too: the editor's order is what its next change writes, so an old one moved every line back.)
+		const order = [...this.#shown.keys()]
+		const sameInk = ink.length === order.length && ink.every((a, i) => a.id === order[i] && sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
 			this.show(opened)
 			return

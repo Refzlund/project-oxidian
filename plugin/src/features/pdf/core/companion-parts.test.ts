@@ -157,6 +157,20 @@ describe('one note changed, the others as they are (withNoteChange)', () => {
 		expect(ids(result)).toEqual(['b', 'x', 'y'])
 	})
 
+	test('its annotations are in the note’s order from then on, so the next save moves no line in it', () => {
+		// Drawn at the same moment on two devices: `mine` after `a` here, the other's before it in the note.
+		const before = companion([early[0], stroke('mine', 3), early[1]])
+		const after = companion([stroke('theirs', 3), stroke('mine', 3), early[0], early[1], stroke('last', 3)])
+		expect(allIds(withNoteChange(before, mainPart, before, after))).toBe('theirs mine a b last')
+
+		// In parts: each note's own order, whatever the other holds between.
+		const { main, part, whole } = staleMain()
+		const reordered = withNoteChange(whole, '51-100', part, companion([late[1], late[0]], { header: part.header }), new Map([[mainPart, main]]))
+		const layout = layoutCompanion(reordered, true)
+		expect(allIds(layout.get('51-100')!)).toBe('y x')
+		expect(allIds(layout.get(mainPart)!)).toBe('a b')
+	})
+
 	test('a copy in the part that differs in one field: still a move, and the part’s version stays', () => {
 		const { main, whole } = staleMain()
 		const recoloured = { ...late[0], color: '#ff0000' } as Annotation
