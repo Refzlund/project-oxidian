@@ -280,17 +280,28 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 		device.undone = []
 	}
 
+	/** Everyone's sheet and text, and what `device` can undo and redo. */
+	const stateOf = (device: Device) => JSON.stringify([devices.map(({ session, text }) => [serializeSheet(session.spreadsheet), text]), device.session.history.canUndo, device.session.history.canRedo])
+
 	const travel = (device: Device, back: boolean): Done | null => {
 		const list = back ? device.steps : device.undone
 		const step = list.at(-1)
 		if (!step) return null
 		const told = device.notices.length
 		const was = device.text
-		const ops = doing(device, () => (back ? device.session.undo() : device.session.redo()))
+		const state = stateOf(device)
+		const go = () => doing(device, () => (back ? device.session.undo() : device.session.redo()))
+		const ops = go()
 		// (Not made, said why: it stays the next one.)
 		const refusal = device.notices.slice(told).find((notice) => notice.includes("wasn't made"))
 		if (refusal) {
-			if (device.text !== was) fault(`not made, but changed: ${refusal}`)
+			// (As if the key had never been pressed, on every device: and pressed again, the same step says the same.)
+			if (stateOf(device) !== state) fault(`not made, but changed: ${refusal}`)
+			const said = device.notices.slice(told)
+			if (said.length !== 1) fault(`not made, told ${said.length} notices: ${said.join('; ')}`)
+			go()
+			const again = device.notices.splice(told + said.length)
+			if (again.join() !== said.join() || stateOf(device) !== state) fault(`not made, and pressed again: ${again.join('; ') || 'nothing said'}`)
 			if (!/could end up in the wrong|could read the wrong|would take some of that back/.test(refusal)) return null
 			graded.refusals++
 			if (![...step.since].some((claim) => refusal.includes(claim))) fault(`untrue: ${refusal}`)
