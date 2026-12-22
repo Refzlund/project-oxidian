@@ -126,9 +126,9 @@ const byQty: Change = (s) => {
 }
 
 /** What Arthur's undo is told of the cells it didn't give back. */
-const undoTold = (cells: string) => `Your undo didn't give back what ${cells} held before the change: it was changed elsewhere after the change was made.`
+const undoTold = (cells: string) => `Your undo didn't give back what ${cells} held before the change: it was also changed elsewhere.`
 /** What his redo is told of a cell it didn't make its change to. */
-const redoTold = (cells: string) => `Your redo didn't make its change to ${cells}: it was changed elsewhere after the change was undone.`
+const redoTold = (cells: string) => `Your redo didn't make its change to ${cells}: it was also changed elsewhere.`
 
 /** A qty in B2, C2 reading it times ten. */
 const qtyTimes = sheet([
@@ -240,7 +240,7 @@ describe("an undo of a command that changed a cell another device changed since:
 		pair.act(pair.basia, (s) => typeIn('B3', 'hers3')(typeIn('B2', 'hers2')(s)))
 		pair.act(pair.arthur, 'undo')
 		expect([inputAt(pair.arthur, 'C2'), inputAt(pair.arthur, 'C3')]).toEqual(['hers2', 'hers3'])
-		pair.told("Your undo didn't give back what 2 cells held before the change: they were changed elsewhere after the change was made: Sheet 1!C2; Sheet 1!C3.")
+		pair.told("Your undo didn't give back what 2 cells held before the change: they were also changed elsewhere: Sheet 1!C2; Sheet 1!C3.")
 	})
 })
 
@@ -328,7 +328,7 @@ describe("what the command's undo gave, kept for its redo, can't go stale as a r
 		pair.act(pair.arthur, 'redo')
 		pair.act(pair.arthur, 'redo')
 		expect([inputAt(pair.arthur, 'C2'), inputAt(pair.arthur, 'A4')]).toEqual(['hers', 'b'])
-		pair.told('Your redo left Sheet 1!C2 as it is: it was changed elsewhere after the change was undone.', redoTold('Sheet 1!C2'))
+		pair.told('Your redo left Sheet 1!C2 as it is: it was also changed elsewhere.', redoTold('Sheet 1!C2'))
 	})
 })
 
@@ -439,8 +439,8 @@ describe('nothing said where the command changed nothing there, or the cell come
 describe('a cut rewrote or moved the cell, a step of cells: undone or redone, what another device typed there since stays as it is, named', () => {
 	const cutQty: Change = (s) => moveCells(s, 's1', parseRange('B2:B2')!, 's1', parseCell('F2')!)
 	const cutFormula: Change = (s) => moveCells(s, 's1', parseRange('D2:D2')!, 's1', parseCell('F5')!)
-	const undoLeft = (at: string) => `Your undo left Sheet 1!${at} as it is: it was changed elsewhere after the change was made.`
-	const redoLeft = (at: string) => `Your redo left Sheet 1!${at} as it is: it was changed elsewhere after the change was undone.`
+	const undoLeft = (at: string) => `Your undo left Sheet 1!${at} as it is: it was also changed elsewhere.`
+	const redoLeft = (at: string) => `Your redo left Sheet 1!${at} as it is: it was also changed elsewhere.`
 	const cases: { label: string; cut: Change; types: [at: string, input: string]; redo?: true; stands: Record<string, string | undefined>; told: string }[] = [
 		{ label: 'undone, the formula reading the cut cell retyped: hers as typed, reading the place the qty left', cut: cutQty, types: ['D2', '=F2*20'], stands: { B2: '7', F2: undefined, D2: '=F2*20' }, told: undoLeft('D2') },
 		{ label: 'redone, that formula typed over with a value: hers stays', cut: cutQty, types: ['D2', 'hers'], redo: true, stands: { B2: undefined, F2: '7', D2: 'hers' }, told: redoLeft('D2') },

@@ -99,6 +99,8 @@ export interface StepReach {
 	settings: ReadonlySet<string>
 	/** Whether anything typed is among what it changes: only then can a value end up in a wrong place. */
 	typed: boolean
+	/** Whether a chart comes back with it, one gone since or one as it was: an undo of adding one only takes it away. */
+	chartBack: boolean
 	/** The change of lines it makes itself, when it is one. */
 	own?: LineOp
 }
@@ -117,8 +119,9 @@ export interface StepReach {
  * @param change - what else is known of the change: the lines it moves itself, what it changed besides cells
  *   (`changedSettings`), and the cells it touched, as it left them (`Snapshot.touched`): by address they are other cells
  *   now, where lines moved since
+ * @param charts - the charts there are now
  */
-export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: LineOp; settings?: ReadonlySet<string>; touched?: ReadonlyMap<string, CellData | null> }): StepReach {
+export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: LineOp; settings?: ReadonlySet<string>; touched?: ReadonlyMap<string, CellData | null> }, charts: Spreadsheet['charts'] = other.charts): StepReach {
 	const { own } = change
 	const settings = own ? changedSettings(replayOp({ ...other, cells: [] }, own), step) : (change.settings ?? new Set<string>())
 	const changed = changedCells(step, other)
@@ -131,7 +134,9 @@ export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: L
 	const tabs = new Set([...changed.keys()].map(tabOfKey))
 	if (own) tabs.add(own.sheet)
 	const typed = !!own || typedCells(step, change.touched ?? changed).size > 0
-	return { sheets: other.sheets, held: new Set([...other.cells, ...back]), back, tabs, settings, typed, ...(own && { own }) }
+	const shown = new Set(charts.map(({ chart }) => chart))
+	const chartsStay = step.charts.length < shown.size && step.charts.every(({ chart }) => shown.has(chart))
+	return { sheets: other.sheets, held: new Set([...other.cells, ...back]), back, tabs, settings, typed, chartBack: settings.has('charts') && !chartsStay, ...(own && { own }) }
 }
 
 /**
@@ -181,7 +186,7 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 		if (by) return { by, harms: 'formula' }
 	}
 	const lost = moves.find((move) => placedByLines(settings, move))
-	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : 'changes' } : null
+	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: step.chartBack ? 'chart' : 'changes' } : null
 }
 
 /**
@@ -722,16 +727,18 @@ export function movedPastNotice(back: boolean, { by, harms }: MovedPast): string
 /**
  * @description What the person is told where an undo or redo of a sort or Remove duplicates isn't made because of columns
  * filled in beside its rows since (`filledBeside`).
+ * → GOTCHA: "could", never "would". Typed without the sort having arrived there, a note stands beside another row already,
+ *   and the undo would put it right (review, R1): whether it had isn't known here, so the step isn't made either way.
  * @param back - an undo (else a redo)
  * @param cols - the columns
  * @param tab - the name of the tab they are on
  * @param command - what is undone or done again: a sort reorders the rows, Remove duplicates moves them
- * @example filledBesideNotice(true, [2], 'Sheet 1', { kind: 'rows', sheet: 's1', first: 1, cols: [0, 1], order: [2, 1] }) // → "your undo wasn't made: column C on “Sheet 1” was filled in since, beside the rows it would reorder, so those values would end up beside other rows."
+ * @example filledBesideNotice(true, [2], 'Sheet 1', { kind: 'rows', sheet: 's1', first: 1, cols: [0, 1], order: [2, 1] }) // → "your undo wasn't made: column C on “Sheet 1” was filled in since, beside the rows it would reorder, so those values could end up beside other rows."
  */
 export function filledBesideNotice(back: boolean, cols: readonly number[], tab: string, command: LineOp): string {
 	const names = cols.map(columnName)
 	const named = names.length === 1 ? `column ${names[0]} on “${tab}” was` : `columns ${names.slice(0, -1).join(', ')} and ${names.at(-1)} on “${tab}” were`
-	return `your ${back ? 'undo' : 'redo'} wasn't made: ${named} filled in since, beside the rows it would ${doneTo(command) === 'removed' ? 'move' : 'reorder'}, so those values would end up beside other rows.`
+	return `your ${back ? 'undo' : 'redo'} wasn't made: ${named} filled in since, beside the rows it would ${doneTo(command) === 'removed' ? 'move' : 'reorder'}, so those values could end up beside other rows.`
 }
 
 /**

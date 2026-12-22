@@ -175,9 +175,9 @@ class Pair {
 }
 
 /** What Arthur is told when his undo leaves a cell of Sheet 1 as it is. */
-const undoLeft = (at = 'B2') => `Your undo left Sheet 1!${at} as it is: it was changed elsewhere after the change was made.`
+const undoLeft = (at = 'B2') => `Your undo left Sheet 1!${at} as it is: it was also changed elsewhere.`
 /** What Arthur is told when his redo leaves a cell of Sheet 1 as it is. */
-const redoLeft = (at = 'B2') => `Your redo left Sheet 1!${at} as it is: it was changed elsewhere after the change was undone.`
+const redoLeft = (at = 'B2') => `Your redo left Sheet 1!${at} as it is: it was also changed elsewhere.`
 
 describe('a cut to another sheet undone and redone: the values go back to the sheet they came from, and a cell changed elsewhere since stays, told', () => {
 	const start = sheet([['tag', 'qty'], ['a', '7'], ['b', '5']]).replace('\n', '\n{"sheet":"s2","name":"Sheet 2","order":1}\n')
@@ -199,7 +199,7 @@ describe('a cut to another sheet undone and redone: the values go back to the sh
 			if (hers) pair.basiaDoes(hers)
 			pair.undo()
 			expect(held(pair.arthur)).toEqual(undone)
-			const told = left ? [`Your undo left ${left} as it is: it was changed elsewhere after the change was made.`] : []
+			const told = left ? [`Your undo left ${left} as it is: it was also changed elsewhere.`] : []
 			pair.agreeTold(...told)
 			pair.redo()
 			expect(held(pair.arthur)).toEqual(redone)
@@ -350,6 +350,18 @@ describe('a comment on a cell he cut, gone from where he put it: with its cell i
 			else pair.agreeTold(undoLeft('C7'))
 		})
 	}
+
+	for (const [label, hers] of cases.slice(0, 2)) {
+		test(`a cell that held nothing but the comment: ${label}`, () => {
+			const pair = new Pair(sheet([['tag', 'qty'], ['a', '7'], ['b', '5']], [{ sheet: 's1', cell: 'C2', comments: [{ thread: 't0' }] }]))
+			pair.arthurDoes((s) => moveCells(s, 's1', parseRange('C2')!, 's1', parseCell('C7')!))
+			expect(threadsAt(pair.arthur, 'C7')).toEqual(['t0'])
+			pair.basiaDoes(hers)
+			pair.undo()
+			expect([threadsAt(pair.arthur, 'C2'), cellAt(pair.arthur, 'C7')]).toEqual([['t0'], undefined])
+			pair.agreeUntold()
+		})
+	}
 })
 
 describe('guards: the undo of a cell nobody changed since', () => {
@@ -385,7 +397,7 @@ describe('an undo or redo that leaves a cell as it is, because it changed elsewh
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
 		expect(pair.arthur.session.history.canUndo).toBe(false)
-		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
+		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was also changed elsewhere.'])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 
@@ -396,7 +408,7 @@ describe('an undo or redo that leaves a cell as it is, because it changed elsewh
 		pair.basiaDoes(typeIn('B2', 'hers'))
 		pair.redo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
-		expect(pair.arthur.notices).toEqual(['Your redo left Sheet 1!B2 as it is: it was changed elsewhere after the change was undone.'])
+		expect(pair.arthur.notices).toEqual(['Your redo left Sheet 1!B2 as it is: it was also changed elsewhere.'])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 
@@ -407,7 +419,7 @@ describe('an undo or redo that leaves a cell as it is, because it changed elsewh
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
 		expect(inputAt(pair.arthur, 'C2')).toBe('old2')
-		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
+		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was also changed elsewhere.'])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 
@@ -419,7 +431,7 @@ describe('an undo or redo that leaves a cell as it is, because it changed elsewh
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
 		expect(inputAt(pair.arthur, 'C2')).toBe('hers2')
-		expect(pair.arthur.notices).toEqual(['Your undo left 2 cells as they are: they were changed elsewhere after the change was made: Sheet 1!B2; Sheet 1!C2.'])
+		expect(pair.arthur.notices).toEqual(['Your undo left 2 cells as they are: they were also changed elsewhere: Sheet 1!B2; Sheet 1!C2.'])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 

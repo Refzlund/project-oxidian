@@ -165,8 +165,8 @@ describe('a value or formula typed elsewhere, through an undo or redo of a cut h
 		{ label: 'an undo puts a qty back where her formula reads an empty cell: it reads the qty', at: 'D3', types: '=B3*10', value: 50, cells: { B3: '5', F3: undefined } },
 		{ label: "a redo cuts a's qty again: her formula typed while it was undone reads the place it left", at: 'D2', types: '=B2*10', redo: true, value: 0, cells: { B2: undefined, F2: '7' } },
 		{ label: 'a redo pastes the qtys again: her sum over some of the cells they land on takes those in', at: 'D3', types: '=SUM(F1:F2)', redo: true, value: 7, cells: { B2: undefined, F2: '7' } },
-		{ label: "a value typed where an undo puts a cell back stays, told, and b's own qty is on no cell", at: 'B3', types: '9', cells: { B2: '7', B4: '2', F3: undefined }, told: 'Your undo left Sheet 1!B3 as it is: it was changed elsewhere after the change was made.' },
-		{ label: "a value typed where a redo pastes stays, told, and b's own qty is on no cell", at: 'F3', types: 'x', redo: true, cells: { F2: '7', F4: '2', B3: undefined }, told: 'Your redo left Sheet 1!F3 as it is: it was changed elsewhere after the change was undone.' }
+		{ label: "a value typed where an undo puts a cell back stays, told, and b's own qty is on no cell", at: 'B3', types: '9', cells: { B2: '7', B4: '2', F3: undefined }, told: 'Your undo left Sheet 1!B3 as it is: it was also changed elsewhere.' },
+		{ label: "a value typed where a redo pastes stays, told, and b's own qty is on no cell", at: 'F3', types: 'x', redo: true, cells: { F2: '7', F4: '2', B3: undefined }, told: 'Your redo left Sheet 1!F3 as it is: it was also changed elsewhere.' }
 	]
 	for (const { label, at, types: typed, redo, value, cells, told } of limits) {
 		test(label, () => {
@@ -197,7 +197,7 @@ describe('a value or formula typed elsewhere, through an undo or redo of a cut h
 		expect(stands()).toEqual(['5', '8'])
 		arthur.session.redo()
 		expect(stands()).toEqual([undefined, '8'])
-		expect(arthur.notices).toEqual(['Your undo left Sheet 1!F3 as it is: it was changed elsewhere after the change was made.'])
+		expect(arthur.notices).toEqual(['Your undo left Sheet 1!F3 as it is: it was also changed elsewhere.'])
 		arthur.session.undo()
 		expect(stands()).toEqual(['5', '8'])
 	})
@@ -325,7 +325,7 @@ describe('comments that arrived, through an undo or redo of a cut', () => {
 */
 describe('a cell of the cut only styled or commented elsewhere since: left whole, as it is, told', () => {
 	/** What Arthur is told when his step leaves a cell as it is. */
-	const left = (step: 'undo' | 'redo', at: string) => `Your ${step} left Sheet 1!${at} as it is: it was changed elsewhere after the change was ${step === 'undo' ? 'made' : 'undone'}.`
+	const left = (step: 'undo' | 'redo', at: string) => `Your ${step} left Sheet 1!${at} as it is: it was also changed elsewhere.`
 
 	/**
 	 * Each: Arthur cuts b's qty (B3) onto F3 (`withOld`), Basia changes a cell's look or comments, Arthur undoes the cut

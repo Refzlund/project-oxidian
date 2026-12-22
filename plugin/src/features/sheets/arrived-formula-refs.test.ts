@@ -659,7 +659,7 @@ describe('a formula there before a command here, changed elsewhere since in its 
 describe("a value typed elsewhere that an undo or redo of Remove duplicates here would take away: it isn't made, said", () => {
 	/** The notice of an undo or redo not made for values it would take away, written out in full. */
 	const takesAway = (step: 'undo' | 'redo', values: readonly string[]) =>
-		`your ${step} wasn't made: it would take away ${values.length === 1 ? 'a value put in this cell' : `${values.length} values put in these cells`} after the change was ${step === 'undo' ? 'made' : 'undone'}: ${values.join('; ')}.`
+		`your ${step} wasn't made: it would take away ${values.length === 1 ? 'a value that is in this cell now' : `${values.length} values that are in these cells now`}: ${values.join('; ')}.`
 
 	// (The edit kept is graded on the gate's retry: pressed while typing, an undo drops the typing and makes no step,
 	// tab-edit call 6.)
@@ -784,7 +784,7 @@ describe("a value typed elsewhere that an undo or redo of Remove duplicates here
 describe("a value typed elsewhere in lines an undo of an insertion or a redo of a deletion here would take away: it isn't made, said", () => {
 	/** The notice of an undo or redo not made for one value it would take away, written out in full. */
 	const takesAway = (step: 'undo' | 'redo', value: string) =>
-		`your ${step} wasn't made: it would take away a value put in this cell after the change was ${step === 'undo' ? 'made' : 'undone'}: ${value}.`
+		`your ${step} wasn't made: it would take away a value that is in this cell now: ${value}.`
 	/** Labels tag, h1 and h2, and two records, r1 and r2. */
 	const lined = sheet([
 		['tag', 'h1', 'h2'],
@@ -947,7 +947,7 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 			expect(inputAt(side, 'C4')).toBe('**mine**')
 		}
 		expect(basia.text).toBe(arthur.text)
-		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!C2 as it is: it was changed elsewhere after the change was made.'], []])
+		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!C2 as it is: it was also changed elsewhere.'], []])
 	})
 
 	test("the guard: Arthur's own formula, typed after his sort and made bold elsewhere, keeps its input through both undos, the first told", () => {
@@ -969,7 +969,7 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 			expect(inputAt(side, 'G2')).toMatch(/^\*\*=B\d\*10\*\*$/)
 		}
 		expect(basia.text).toBe(arthur.text)
-		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!G2 as it is: it was changed elsewhere after the change was made.'], []])
+		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!G2 as it is: it was also changed elsewhere.'], []])
 	})
 
 	test("the same formula beside the table: his typing undone leaves it, told, and the sort's undo, that would put it beside another record, isn't made, told", () => {
@@ -988,7 +988,7 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 			expect([inputAt(side, 'E2'), inputAt(side, 'A2')]).toEqual(['**=B4*10**', 'c'])
 		}
 		expect(basia.text).toBe(arthur.text)
-		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!E2 as it is: it was changed elsewhere after the change was made.', "your undo wasn't made: column E on “Sheet 1” was filled in since, beside the rows it would reorder, so those values would end up beside other rows."], []])
+		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!E2 as it is: it was also changed elsewhere.', "your undo wasn't made: column E on “Sheet 1” was filled in since, beside the rows it would reorder, so those values could end up beside other rows."], []])
 	})
 })
 
