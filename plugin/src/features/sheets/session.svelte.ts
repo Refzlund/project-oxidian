@@ -182,7 +182,7 @@ interface ArrivedCell {
 interface ThreadMoved {
 	/** The count (`SheetSession.#arrivals`) when it last moved. */
 	at: number
-	/** Whether it was on a cell after: false when it was taken off every cell. */
+	/** False when it was taken off; true where it is on a cell, or went with the whole cell it was on. */
 	on: boolean
 }
 
@@ -440,8 +440,8 @@ export class SheetSession {
 	#arrived = new Map<string, ArrivedCell>()
 	/**
 	 * Per comment thread those changes moved (put on a cell, taken off, moved), the count of the last that did, and
-	 * whether it was on a cell after (`ThreadMoved`). One taken off since stays off in every step gone back to, as a cell
-	 * cleared elsewhere stays cleared (`#travel`).
+	 * whether it was taken off (`ThreadMoved`). One taken off since stays off in every step gone back to, as a cell
+	 * cleared elsewhere stays cleared (`#travel`); one that went with its cell comes back with it.
 	 * → GOTCHA: by thread, never by cell. A cut puts a comment on a cell it pastes over onto the cell landing there
 	 *   (`moveCells`), so the step before it has the thread on another cell than the one it was taken off: by cell, a
 	 *   cut's undo or redo brought back a comment taken off since, on every device, unsaid (review 1, 🟡D1).

@@ -122,18 +122,31 @@ export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, Cel
 }
 
 /**
- * @description The comment threads another device's change moved: put on a cell, taken off every cell, or moved to
- * another cell or to another spot on its own. Each with whether it is on a cell after (`SheetSession`'s `#threads`).
+ * @description The comment threads another device's change moved: put on a cell, moved to another cell or to another spot
+ * on its own, or gone from every cell. Each with false where it was taken off (`SheetSession`'s `#threads`), else true.
+ * → KEY: one that is gone was taken off only where its cell still says the same but for its comments. Else it went with
+ *   its cell, cleared or on a row deleted, and comes back with it: his undo of a cut gave back the value without the
+ *   comment, unsaid, where 0.8.0 gave back both (the coordinator's ruling, 2026-12-22).
+ * → NOTE: where the two look alike, a cell that held only the comment counts as taken off, and one whose text was changed
+ *   as well, in the same change, as gone with its cell: the comment is back after an undo then, as in 0.8.0.
  * @param before - the spreadsheet shown before the change
  * @param after - the spreadsheet with it
  */
 export function threadsChanged(before: Spreadsheet, after: Spreadsheet): Map<string, boolean> {
 	const anchors = (spreadsheet: Spreadsheet) =>
-		new Map(spreadsheet.cells.flatMap((cell) => (cell.comments ?? []).map((comment) => [comment.thread, `${cellKey(cell)} ${canonical(comment)}`] as const)))
+		new Map(spreadsheet.cells.flatMap((cell) => (cell.comments ?? []).map((comment) => [comment.thread, { cell, as: `${cellKey(cell)} ${canonical(comment)}` }] as const)))
 	const was = anchors(before)
 	const now = anchors(after)
+
+	const besideComments = (cell: CellData | undefined) => contentOf(cell && { ...cell, comments: undefined })
+	let left: Map<string, CellData> | undefined
+	const takenOff = (cell: CellData) => {
+		left ??= byKey(after.cells)
+		return besideComments(left.get(cellKey(cell))) === besideComments(cell)
+	}
+
 	const changed = new Map<string, boolean>()
-	for (const thread of new Set([...was.keys(), ...now.keys()])) if (was.get(thread) !== now.get(thread)) changed.set(thread, now.has(thread))
+	for (const thread of new Set([...was.keys(), ...now.keys()])) if (was.get(thread)?.as !== now.get(thread)?.as) changed.set(thread, now.has(thread) || !takenOff(was.get(thread)!.cell))
 	return changed
 }
 

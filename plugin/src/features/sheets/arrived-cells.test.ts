@@ -163,6 +163,13 @@ describe('the comment threads another device moved (threadsChanged)', () => {
 			])
 		)
 	})
+
+	test('one gone with its cell, cleared or another cell’s content there now, isn’t taken off; one gone from a cell that says the same is, and from one that held nothing else', () => {
+		const before = withCells(spreadsheetWith({}), [b2({ input: 'x', style: { bold: true }, comments: [{ thread: 't' }] })])
+		const off = (after: CellData[], from = before) => threadsChanged(from, withCells(before, after)).get('t')
+		expect([off([]), off([b2({ input: 'y' })]), off([b2({ input: 'x' })])]).toEqual([true, true, true])
+		expect([off([b2({ style: { bold: true }, input: 'x' })]), off([], withCells(before, [b2({ comments: [{ thread: 't' }] })]))]).toEqual([false, false])
+	})
 })
 
 describe("cells an undo or redo leaves as they are (changedCells, leftAsTheyAre, leftAsItIsNotice)", () => {
