@@ -20,11 +20,14 @@ let arthur: TestDevice;
 let basia: TestDevice;
 /** The addresses her device asked at. */
 let asked: string[];
+/** What of the note her device sent the server: each update, base64. */
+let sent: string[];
 
 /** The server behind Cloudflare. */
-const behindCloudflare = (addresses: string[]) =>
+const behindCloudflare = (addresses: string[], updates: string[] = []) =>
 	(async (url: string, init?: RequestInit) => {
 		addresses.push(url);
+		if (init?.method === 'POST' && url.includes('/notes/')) updates.push((JSON.parse(init.body as string) as { update: string }).update);
 		if (url.length > LONGEST) throw new TypeError('Failed to fetch');
 		return fetch(url, init);
 	}) as typeof fetch;
@@ -32,9 +35,10 @@ const behindCloudflare = (addresses: string[]) =>
 beforeEach(async () => {
 	world = new World();
 	asked = [];
+	sent = [];
 	arthur = await world.setup('Arthur', { fetch: behindCloudflare([]) });
 	await online(arthur);
-	basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { fetch: behindCloudflare(asked) });
+	basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { fetch: behindCloudflare(asked, sent) });
 	await online(basia);
 	await until(() => arthur.engine.connected && basia.engine.connected);
 }, 30_000);
@@ -80,6 +84,7 @@ async function edited(start: string): Promise<void> {
 	expect(encodeURIComponent(toBase64(Y.encodeStateVector(kept(idOf())))).length).toBeGreaterThan(LONGEST);
 	expect(basia.fs.text(PATH)).toBe(textOf(await onServer(idOf())).toString());
 	asked.length = 0;
+	sent.length = 0;
 }
 
 /** Both have the server's text, her device its whole document, and nothing was too long, told, or left to do. */
@@ -161,6 +166,42 @@ test("her own change, and one that isn't there, aren't taken for someone else's:
 	expect(vectors().length).toBeGreaterThan(0);
 	expect(writes.filter((w) => w.endsWith(PATH))).toEqual([]);
 	expect(basia.engine.progress.downloaded.files).toBe(files);
+}, 60_000);
+
+test('only something taken out, with no connection: it goes up, and nothing else of the note does', async () => {
+	await edited('To do\n');
+	await offline(basia);
+	basia.fs.put(PATH, basia.fs.text(PATH)!.replace('- [ ] 1500 again again\n', ''));
+	await online(basia);
+	await world.settle(3);
+
+	expect(await expectSame()).not.toContain('[ ] 1500');
+	expect(vectors().some((v) => v.size < SESSIONS)).toBe(true);
+	expect(sent.length).toBeGreaterThan(0);
+	for (const update of sent) expect(Y.decodeUpdate(fromBase64(update)).structs).toEqual([]);
+}, 60_000);
+
+// (The server's answer always has all that was ever taken out. Taken for hers, it would be sent back, and refused, each time.)
+test("she may only read the note: others' changes arrive, and her device sends nothing of it", async () => {
+	await edited('To do\n');
+	await arthur.engine.api.setRules([{ id: 'ro', filter: 'file.inFolder("Notes")', who: [basia.info.personId], level: 'read' }]);
+	await world.settle(2);
+	expect((await basia.engine.api.file(idOf())).level).toBe('read');
+	await inSession(3, (text) => {
+		text.insert(6, 'his, at the top\n');
+		text.delete(text.toString().indexOf('- [ ] 1200'), '- [ ] 1200'.length);
+	});
+	await world.settle(3);
+	await offline(basia);
+	await inSession(4, (text) => text.delete(text.toString().indexOf('- [ ] 1300'), '- [ ] 1300'.length));
+	await online(basia);
+	await world.settle(3);
+
+	const text = await expectSame();
+	expect(text.startsWith('To do\nhis, at the top\n')).toBe(true);
+	expect(text).not.toMatch(/\[ \] 1[23]00/);
+	expect(vectors().some((v) => v.size < SESSIONS)).toBe(true);
+	expect(sent).toEqual([]);
 }, 60_000);
 
 test('its segment replaced while she had words in it that never went up: they move onto the new ones', async () => {
