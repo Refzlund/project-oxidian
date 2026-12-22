@@ -1065,14 +1065,16 @@ export class SheetSession {
 				? onlyItsCells(this.spreadsheet, stepped.spreadsheet, stepped.touched?.keys() ?? [], since, besides)
 				: withArrivedCells(besides ? { ...besides, cells: stepped.spreadsheet.cells } : stepped.spreadsheet, since, this.spreadsheet)
 		// (And a comment taken off since stays off: `#threads`.)
-		for (const [thread, { at, on }] of this.#threads) if (!on && at > stepped.arrivals) spreadsheet = withoutThread(spreadsheet, thread)
+		const takenOff = [...this.#threads].filter(([, { at, on }]) => !on && at > stepped.arrivals)
+		const without = (one: Spreadsheet) => takenOff.reduce((rest, [thread]) => withoutThread(rest, thread), one)
+		spreadsheet = without(spreadsheet)
 		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
 		// (The cells it can't change as it would, changed elsewhere since: told, the rest made. One list for the step, so one
 		// notice: a cell step's, left as they are (`leftAsTheyAre`); a structural change's, not changed as the command
 		// would (`changesNotMade`), its redo reading what its undo gave, `Snapshot.undoneTo`, and its undo what its last
 		// doing made, `Snapshot.madeTo`.)
 		const told = !op
-			? leftAsTheyAre(since, stepped.touched ?? new Set(), stepped.spreadsheet, this.spreadsheet)
+			? leftAsTheyAre(since.keys(), stepped.touched ?? new Set(), without(stepped.spreadsheet), this.spreadsheet, spreadsheet)
 			: from && made
 				? changesNotMade(this.#arrived, this.spreadsheet, op, from, back, target.spreadsheet, stepped.arrivals, made)
 				: []
