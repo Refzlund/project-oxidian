@@ -3,7 +3,7 @@
 	from it too, so the two can't disagree.
 */
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { parse, VaultPathSchema } from '@oxidian/protocol';
+import { KEY_VARIABLE, parse, VaultPathSchema } from '@oxidian/protocol';
 import { usage } from './failure';
 import { inside } from './state';
 
@@ -58,7 +58,7 @@ export const COMMANDS: Record<string, Command> = {
 		args: '',
 		takes: [0, 0],
 		about: 'Sends everything, and succeeds only when all of it is on the server. Run it before you say you\'re done.',
-		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
+		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, 'allow-moves': { about: 'also move the files of a moved folder that aren\'t on this machine' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
 	},
 	claim: { args: '<folder>', takes: [1, 1], about: 'Keeps other agents from changing a folder while you work in it. People always can. It frees itself 5 minutes after this machine stops syncing.' },
 	release: { args: '<folder>', takes: [1, 1], about: 'Gives a claimed folder back.' },
@@ -123,6 +123,8 @@ export function readArgs(argv: readonly string[]): Asked {
 		if (option.many) options[name] = [...((options[name] as string[] | undefined) ?? []), value!];
 		else options[name] = value ?? true;
 	}
+	// It runs for as long as its agent does, its arguments there for everyone on the machine to read.
+	if (command === 'mcp' && args.some((arg) => arg.includes('oxw1.'))) throw usage('`oxidian mcp` takes no key as an argument: everyone on this machine could read it for as long as it runs.', `Put the link, or its key, in the environment variable ${KEY_VARIABLE} of the program that starts it; or join first, and leave the link out.`);
 	if (!options.help && (args.length < known.takes[0] || args.length > known.takes[1]))
 		throw usage(args.length < known.takes[0] ? `\`oxidian ${command}\` needs ${known.args || 'nothing more'}.` : `\`oxidian ${command}\` got ${args.length} arguments; it takes ${known.takes[1]}.`, `Usage: oxidian ${command} ${known.args}`.trimEnd());
 	return { command, args, options };
@@ -139,10 +141,11 @@ export function numberOf(options: Asked['options'], name: string, min: number, m
 
 /**
  * @description A path as the vault names it, from what someone typed: a path in the vault (`Projects/Site`), or one on
- *   the disk that leads into the synced folder (`vault/Projects/Site` from beside it, or an absolute one).
+ *   the disk that leads into the synced folder (`vault/Projects/Site` from beside it, an absolute one, or from inside it one
+ *   that starts at `.`: `.` there is the folder the caller stands in).
  * @param folder - the synced folder
  * @param cwd - where the caller stands
- * @returns '' for the whole vault (`.`)
+ * @returns '' for the whole vault (`.` in the synced folder itself, or outside it)
  * @throws Failure `usage` for one that leads out of it
  */
 export function vaultPath(typed: string, folder: string, cwd: string): string {
@@ -152,7 +155,10 @@ export function vaultPath(typed: string, folder: string, cwd: string): string {
 	if (isAbsolute(typed)) {
 		if (!inside(onDisk, folder)) throw wrong();
 		path = relative(folder, onDisk);
-	} else if (!inside(cwd, folder) && inside(onDisk, folder)) path = relative(folder, onDisk);
+	} else if (inside(cwd, folder) ? /^\.\.?([\\/]|$)/.test(typed) : inside(onDisk, folder)) {
+		if (!inside(onDisk, folder)) throw wrong();
+		path = relative(folder, onDisk);
+	}
 	const clean = (sep === '\\' ? path.replaceAll('\\', '/') : path).replace(/^(\.\/)+/, '').replace(/\/+$/, '');
 	if (clean === '' || clean === '.') return '';
 	if (parse(VaultPathSchema, clean) === null) throw wrong();

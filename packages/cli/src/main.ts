@@ -48,6 +48,8 @@ async function background(id: string | undefined): Promise<number> {
 async function main(argv: string[]): Promise<number> {
 	// Read from the words themselves, so that even arguments that make no sense are answered in the form asked for.
 	const asJson = argv.includes('--json');
+	// On Linux and macOS this writes over the arguments that others on the machine can read: a link given to `join` holds the key.
+	if (argv.some((arg) => arg.includes('oxw1.'))) process.title = 'oxidian';
 	try {
 		const [first] = argv;
 		if (first === BACKGROUND) return await background(argv[1]);

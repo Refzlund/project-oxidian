@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { appendFile, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readdir, readFile, rename, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeValue, encodeValue, FileStore } from './store';
@@ -78,6 +78,24 @@ test('killed in the middle of a write: wherever the last line was cut off, all b
 		expect([length, await after.get('a'), await after.get('b')]).toEqual([length, 1, 3]);
 		await after.close();
 	}
+});
+
+test('a write that fails is told to who has the store open, and nothing more is taken until it\'s opened anew', async () => {
+	const store = await FileStore.open(dir);
+	await store.set('a', 1);
+	const told: unknown[] = [];
+	store.onBroken = (e) => told.push(e);
+	await rename(join(dir, 'values'), join(dir, 'away'));
+	await expect(store.set('big', big(1))).rejects.toThrow('ENOENT');
+	await rename(join(dir, 'away'), join(dir, 'values'));
+	await expect(store.set('a', 2)).rejects.toThrow('ENOENT');
+	expect(told).toHaveLength(1);
+	await store.close();
+	expect(await valueOf('a')).toBe(1);
+	const again = await FileStore.open(dir);
+	await again.set('big', big(1));
+	await again.close();
+	expect(await valueOf('big')).toEqual(big(1));
 });
 
 test('a value\'s file without its line is removed at the next start', async () => {

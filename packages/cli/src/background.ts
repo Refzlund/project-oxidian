@@ -124,6 +124,8 @@ export async function runBackground(state: State, version: string): Promise<void
 		log(`started, version ${version}, on ${runtime().bun ? 'Bun' : `Node ${runtime().node}`}`);
 		const machine = await Machine.open(state, { version, log }, true);
 		machine.onSignedOut = (code) => end(code === 'agent-ended' ? 'the workspace ended' : 'its key no longer works');
+		// The next command starts another, which opens what is on the disk.
+		machine.onBroken = () => end('what it remembers can\'t be written');
 		const at = new Work(machine, log, end);
 		await machine.lookAround();
 		await machine.begin();

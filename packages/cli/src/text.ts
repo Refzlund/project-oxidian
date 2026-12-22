@@ -4,7 +4,7 @@
 */
 import { ERROR_MESSAGES, type AgentFolder, type LaneFile } from '@oxidian/protocol';
 import { COMMANDS, EVERYWHERE, type Option } from './args';
-import type { ClaimJson, DoneJson, FailureJson, FlushJson, JoinJson, KeepJson, LaneJson, ListJson, LogJson, PathWhy, StatusJson } from './index';
+import type { ClaimJson, DoneJson, FailureJson, FlushJson, HeldMove, JoinJson, KeepJson, LaneJson, ListJson, LogJson, PathWhy, StatusJson } from './index';
 import { count } from './machine';
 
 /** Lines of a list shown before the rest is only counted; `--json` has them all. */
@@ -75,10 +75,13 @@ export function flushText(a: FlushJson): string[] {
 		...list('Can\'t go to the vault as it is', reasons(a.refused)),
 		...list('Not sent yet', reasons(a.waiting)),
 		...list('Left out, and so only on this machine', reasons(a.leftOut)),
+		...moveLines(a.moves),
 		...conflictLines(a.conflicts),
 		...ending(a)
 	];
 }
+
+const moveLines = (moves: readonly HeldMove[]): string[] => list('Moved here, not in the vault', moves.map((m) => `${m.from} to ${m.to}: ${count(m.others, 'file')} in it ${m.others === 1 ? 'isn\'t' : 'aren\'t'} on this machine`));
 
 const conflictLines = (conflicts: readonly { path: string; copy: string }[]): string[] =>
 	list('Changed in the vault too; look at both and keep what is right', conflicts.map((c) => `${c.path} (the vault's), ${c.copy} (from here)`));
@@ -96,13 +99,15 @@ export function statusText(a: StatusJson): string[] {
 		`Workspace "${a.workspace}" on ${a.server}, until ${dayOf(a.expires)}.`,
 		`Folder: ${a.folder}`,
 		`Server: ${CONNECTION[a.connection]}.`,
-		unsent || a.deletesHeld ? `Not on the server: ${count(unsent, 'file')}${a.deletesHeld ? `; ${count(a.deletesHeld, 'file')} missing here and not deleted there` : ''}.` : `${allThere(a.leftOut)}.`,
+		unsent || a.deletesHeld || a.moves.length
+			? `Not on the server: ${[unsent ? count(unsent, 'file') : '', a.deletesHeld ? `${count(a.deletesHeld, 'file')} missing here and not deleted there` : '', a.moves.length ? `${count(a.moves.length, 'folder')} moved here` : ''].filter(Boolean).join('; ')}.` : `${allThere(a.leftOut)}.`,
 		...(a.newer ? [`The server has a newer oxidian (${a.newer}; this is ${a.version}): fetch it again, as the last line here says.`] : []),
 		...list('Kept here', a.kept.map((k) => `${k.path || 'the whole vault'} (${count(k.files, 'file')}, ${size(k.bytes)})`)),
 		...list('You may use', a.folders.map(folderText)),
 		...list('Not sent yet', reasons(a.waiting)),
 		...list('Can\'t go to the vault as it is', reasons(a.refused)),
 		...list('Left out, and so only on this machine', reasons(a.leftOut)),
+		...moveLines(a.moves),
 		...conflictLines(a.conflicts),
 		...list('Claimed folders', a.claims.map((c) => `${c.folder}: ${c.mine ? 'this machine' : `${c.name} (${c.machine})`}, until ${new Date(c.until).toISOString()}`))
 	];
@@ -140,7 +145,7 @@ const optionLines = (options: Record<string, Option>): string[] => {
 	return names.map(([n, about]) => `  ${n.padEnd(width)}  ${about}`);
 };
 
-const EXITS = 'Exit codes: 0 done, 1 failed, 2 wrong command, 3 not joined, 4 the workspace ended or its key changed, 5 not everything is on the server, 6 server out of reach, 7 refused, 8 many files missing here (nothing deleted).';
+const EXITS = 'Exit codes: 0 done, 1 failed, 2 wrong command, 3 not joined, 4 the workspace ended or its key changed, 5 not everything is on the server, 6 server out of reach, 7 refused, 8 held back until you say it was meant (many files missing here, or a folder moved), 9 this machine is in the way (a full disk, a file it may not use).';
 
 export function helpText(command: string | null, version: string): string[] {
 	if (command !== null) {

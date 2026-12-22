@@ -96,8 +96,10 @@ export class FileStore implements LocalStore {
 	private staleLines = STALE_LINES;
 	private waiting: Change[] = [];
 	private writing: Promise<void> | null = null;
-	/** Set once a write failed: memory is then ahead of the disk, so nothing more may be built on it. */
+	/** Set once a write failed: memory is then ahead of the disk, so nothing more may be built on it, until it's opened anew. */
 	private broken: unknown = null;
+	/** Told of that failure, once. Whoever has the store open must stop, or it would go on without ever syncing again. */
+	onBroken: (e: unknown) => void = () => {};
 	/** The log couldn't be read to its end when it was opened, so the store began anew (see `load`). */
 	damaged = false;
 
@@ -226,6 +228,7 @@ export class FileStore implements LocalStore {
 				// Half a line would hide every later one, had there been any. The next start drops it as well.
 				await this.file.truncate(this.end).catch(() => undefined);
 				for (const c of [...changes, ...this.waiting.splice(0)]) c.failed(e);
+				this.onBroken(e);
 				break;
 			}
 			for (const c of changes) c.done();

@@ -41,10 +41,11 @@ export const programAddress = (server: string): string => `${withoutSlash(server
 
 /**
  * @description The command that fetches the program.
- * @param file - where to put it: a path with `/` between folders, of plain characters only
+ * @param file - where to put it: a path with `/` between folders. A character that ends something in one of the shells, or in
+ *   the program text it stands in, is written as its code there (`\u0027`), which all of them pass on as it is
  */
 export const fetchCommand = (server: string, runtime: ProgramRuntime = 'node', file = PROGRAM_FILE): string =>
-	`${runtime} -e "fetch('${programAddress(server)}').then(r=>{if(r.status>299)throw Error('HTTP '+r.status);return r.text()}).then(t=>require('fs').writeFileSync('${file}',t))"`;
+	`${runtime} -e "fetch('${programAddress(server)}').then(r=>{if(r.status>299)throw Error('HTTP '+r.status);return r.text()}).then(t=>require('fs').writeFileSync('${file.replace(/[^\w./:@+=, ()-]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}',t))"`;
 
 /** The two lines that fetch the program and join, for a machine with Node 20 or later, or with Bun. */
 export function joinCommands(target: Pick<InstructionFor, 'server' | 'vault' | 'key'>, runtime: ProgramRuntime = 'node'): string[] {
@@ -87,7 +88,7 @@ Nothing is downloaded until you ask for it:
 - \`${run} add <folder or file>\` fetches it into \`vault/\` and keeps it in step; \`drop\` stops.
 - Work on the files under \`vault/\` as ordinary files. Changes go up by themselves while it runs.
 - \`${run} status\` says what is synced and what is waiting.
-- \`${run} flush\` returns only when everything is on the server. **Run it before you say you're done**, and whenever your machine may stop. If it fails, it says what is missing: fix that and run it again.
+- \`${run} flush\` returns 0 only when everything is on the server, except what it lists as left out. **Run it before you say you're done**, and whenever your machine may stop. If it fails, it says what is missing: fix that and run it again.
 
 On a new machine, run the same two commands again: everything you wrote is still there.
 

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { COMMANDS, numberOf, readArgs, vaultPath } from './args';
-import { Failure } from './failure';
+import { Failure, failureOf, localFailure } from './failure';
 import { mayRepeat } from './commands';
 import { argsOf, targetOf } from './join';
 import { flushText, helpText } from './text';
@@ -36,6 +36,12 @@ test('what makes no sense is named, and does nothing', () => {
 	expect(wrong(() => readArgs(['constructor']))).toContain('no command');
 	expect(wrong(() => numberOf({ wait: 'soon' }, 'wait', 0, 10))).toContain('--wait must be a number from 0 to 10');
 	expect(numberOf({ wait: '0' }, 'wait', 0, 10)).toBe(0);
+	// What runs for hours never has the key among its arguments.
+	for (const arg of [`https://s/agent/v#oxw1.aB3dE5gH7jK9.${'x'.repeat(43)}`, `oxw1.aB3dE5gH7jK9.${'x'.repeat(43)}`]) {
+		expect(wrong(() => readArgs(['mcp', arg]))).toContain('takes no key as an argument');
+		expect(wrong(() => readArgs(['mcp', arg]))).not.toContain('aB3dE5gH7jK9');
+	}
+	expect(readArgs(['mcp', 'https://s/agent/v'])).toMatchObject({ command: 'mcp' });
 	// A link where the command should be: its key isn't said back.
 	expect(wrong(() => readArgs([`https://s/agent/v#oxw1.aB3dE5gH7jK9.${'x'.repeat(43)}`]))).not.toContain('oxw1');
 });
@@ -49,6 +55,11 @@ test('a path is the vault\'s own, or one on the disk that leads into the folder'
 	expect(['.', 'vault', './', folder].map((p) => vaultPath(p, folder, cwd))).toEqual(['', '', '', '']);
 	// Inside the folder a path is the vault's, wherever in it the caller stands.
 	expect(vaultPath('Projects/Site', folder, join(folder, 'Projects'))).toBe('Projects/Site');
+	// But one that says "from here" is.
+	const inside = join(folder, 'Projects', 'Site');
+	expect(['.', './', './a.md', '..', '../b.md', '.hidden'].map((p) => vaultPath(p, folder, inside))).toEqual(['Projects/Site', 'Projects/Site', 'Projects/Site/a.md', 'Projects', 'Projects/b.md', '.hidden']);
+	expect([vaultPath('.', folder, folder), vaultPath('../..', folder, inside)]).toEqual(['', '']);
+	expect(wrong(() => vaultPath('../../..', folder, inside))).toContain('isn\'t a path in the vault');
 	for (const path of ['../x', 'Projects/../../x', resolve('/elsewhere/x'), 'a//b']) expect([path, wrong(() => vaultPath(path, folder, cwd))]).toEqual([path, expect.stringContaining('isn\'t a path in the vault')]);
 });
 
@@ -75,10 +86,19 @@ test('a link, a key, and where each may come from', () => {
 	expect(half).not.toContain(key.agentId);
 });
 
+test('a failure of this machine\'s own is told as that, whatever it was', () => {
+	const error = (code: string) => Object.assign(new Error(`${code}: no`), { code });
+	expect(localFailure(error('ENOSPC')).json).toMatchObject({ exit: 9, code: 'disk-full', message: 'This machine\'s disk is full.' });
+	expect(localFailure(error('EACCES')).json).toMatchObject({ exit: 9, code: 'no-permission' });
+	// Met by any command, not only while syncing.
+	expect([failureOf(error('ENOSPC')).exit, failureOf(error('EROFS')).exit]).toEqual([9, 9]);
+	expect(localFailure(error('EIO')).json).toMatchObject({ exit: 9, message: 'EIO: no', hint: expect.stringContaining('on this machine') });
+});
+
 test('nothing says that everything is on the server while something was left out', () => {
-	const did = { ok: true, exit: 0, sent: 1, waiting: [], refused: [], conflicts: [], seconds: 1 } as const;
-	expect(flushText({ ...did, waiting: [], refused: [], conflicts: [], leftOut: [] })[0]).toBe('Everything here is on the server (1 file sent just now).');
-	expect(flushText({ ...did, waiting: [], refused: [], conflicts: [], leftOut: [{ path: 'code', why: 'A Git repository' }] })[0]).toBe('Everything here is on the server, except what is left out (below) (1 file sent just now).');
+	const did = { ok: true, exit: 0, sent: 1, waiting: [], refused: [], moves: [], conflicts: [], seconds: 1 } as const;
+	expect(flushText({ ...did, waiting: [], refused: [], moves: [], conflicts: [], leftOut: [] })[0]).toBe('Everything here is on the server (1 file sent just now).');
+	expect(flushText({ ...did, waiting: [], refused: [], moves: [], conflicts: [], leftOut: [{ path: 'code', why: 'A Git repository' }] })[0]).toBe('Everything here is on the server, except what is left out (below) (1 file sent just now).');
 });
 
 test('only what does no more when done twice is asked for again', () => {

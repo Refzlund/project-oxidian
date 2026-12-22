@@ -30,8 +30,13 @@ export const EXIT = {
 	offline: 6,
 	/** The server said no: a folder the workspace may not change, one another agent claimed, a lane's conflicts. */
 	refused: 7,
-	/** Too many files are missing here; they weren't deleted from the vault. `--allow-deletes` if that was meant. */
-	deletesHeld: 8
+	/**
+	 * Held back until it's said that it was meant: many files missing here, not deleted from the vault (`--allow-deletes`), or
+	 * a folder moved here with files in the vault that aren't on this machine (`--allow-moves`).
+	 */
+	held: 8,
+	/** This machine is in the way, not the server or the network: its disk is full, or a file or folder can't be used. */
+	machine: 9
 } as const;
 export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 
@@ -39,6 +44,13 @@ export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 export interface PathWhy {
 	path: string;
 	why: string;
+}
+
+/** A folder moved here, which wasn't moved in the vault: `others` of its files there aren't on this machine. */
+export interface HeldMove {
+	from: string;
+	to: string;
+	others: number;
 }
 
 /** What a failed command prints with `--json`, on standard output like every answer; its exit code is `exit`. */
@@ -95,6 +107,8 @@ export interface StatusJson {
 	/** Files changed on both sides at once, since the last `flush`: the vault's is at `path`, the one from here at `copy`. */
 	conflicts: { path: string; copy: string }[];
 	deletesHeld: number;
+	/** Folders moved here and not in the vault, until `flush --allow-moves`. */
+	moves: HeldMove[];
 	claims: Claim[];
 	expires: string;
 	/** This program's version, and the one the server hands out when it's another: fetch it again then (`joinCommands`). */
@@ -109,6 +123,7 @@ export type FlushJson = Outcome & {
 	waiting: PathWhy[];
 	refused: PathWhy[];
 	leftOut: PathWhy[];
+	moves: HeldMove[];
 	conflicts: { path: string; copy: string }[];
 	seconds: number;
 };
