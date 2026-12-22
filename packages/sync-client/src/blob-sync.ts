@@ -362,8 +362,11 @@ class Arrival {
 			await backUpConfig(ctx, path, true);
 			return { path, over: here };
 		}
-		// Two files made with one name, or one this person may not change: as for any clash, the server's has the path.
-		const theirsStays = !saved || !ctx.tree.get(path) || remote.level === 'read';
+		// Two files made with one name, or one this person may not change: as for any clash, the server's has the path. So
+		// too where the file here was an empty stand-in ("on demand"): what was saved into it isn't an edit of the
+		// server's version, and would take the name from it, for everyone.
+		const rec = ctx.tree.get(path);
+		const theirsStays = !saved || !rec || !!rec.placeholder || remote.level === 'read';
 		if (theirsStays && !this.moved) {
 			const copy = await conflictPath(ctx, path);
 			await ctx.fs.rename(path, copy);

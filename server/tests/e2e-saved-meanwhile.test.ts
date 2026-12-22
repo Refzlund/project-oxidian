@@ -411,6 +411,31 @@ describe('a canvas both have, saved here while his version comes down', () => {
 	});
 });
 
+for (const before of [false, true])
+	test(`a canvas kept on demand, a card added to the empty page ${before ? 'before and ' : ''}while it comes down: the whole canvas keeps the name, hers is the copy, and she is told`, async () => {
+		const BOARD = 'Boards/Plan.canvas';
+		const CARDS = { a: 'one', b: 'two', c: 'three', d: 'four' };
+		await sharing(BOARD, canvas(CARDS));
+		await basia.engine.setDeviceMode('Boards', 'demand');
+		await basia.engine.markUsed(BOARD);
+		await basia.engine.evictIdle(0);
+		expect(basia.engine.placeholders()).toEqual([BOARD]);
+		if (before) basia.fs.put(BOARD, canvas({ mine: 'her first' }));
+		let saved = false;
+		net.watch(() => {
+			if (!saved) basia.fs.put(BOARD, canvas({ mine: 'her first card' }));
+			saved = true;
+		});
+		await basia.engine.downloadNow(BOARD);
+		await world.settle(6);
+		expect(saved).toBe(true);
+		for (const d of [arthur, basia]) {
+			expect(cardsOf(d, BOARD)).toEqual(CARDS);
+			expect(copies(d).map((p) => cardsOf(d, p))).toEqual([{ mine: 'her first card' }]);
+		}
+		expect(told(basia)).toHaveLength(1);
+	});
+
 test('an old version restored while the file is saved here goes beside it', async () => {
 	await sharing(PIC, FIRST);
 	arthur.fs.put(PIC, HIS);
