@@ -840,6 +840,7 @@
 						"too-many",
 						"delete-brake",
 						"history-full",
+						"no-private",
 						"rate-limited",
 						"server-error",
 						"network"
