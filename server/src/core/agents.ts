@@ -2,6 +2,7 @@ import { agentFolderLevel, agentMayWrite } from '@oxidian/access';
 import { foldPath } from '@oxidian/paths';
 import {
 	AGENT_COLORS,
+	AGENTS_MAY_GET_CLOSED,
 	LIMITS,
 	randomId,
 	stricter,
@@ -153,6 +154,8 @@ export class Agents {
 	private readonly refusals = new Map<string, { n: number; written: number }>();
 	/** Workspaces whose delete was just refused by the brake (`logBrakes`). */
 	private readonly braked = new Set<string>();
+	/** `AGENTS_MAY_GET_CLOSED`, for tests of what stands behind it to turn on. Asked where a file's level is worked out (`Sharing`). */
+	closedToo = AGENTS_MAY_GET_CLOSED;
 
 	constructor(
 		private readonly sql: Sql,
@@ -166,10 +169,11 @@ export class Agents {
 	 *   never more than the caller may (`Sharing.level`).
 	 * @param secretHash - SHA-256 of the key's secret, as the Worker made it
 	 * @param device - the caller's, which is shown the key
-	 * @throws forbidden for an agent (the RPC list refuses it first); conflict past `LIMITS.agentsMax`
+	 * @throws forbidden for an agent (the RPC list refuses it first); conflict past `LIMITS.agentsMax`; no-private
 	 */
 	create(reader: Reader, req: AgentCreateRequest, secretHash: string, device: string): Agent {
 		if (reader.agent) throw new SyncError('forbidden');
+		this.mayBe(req);
 		const now = this.now();
 		const mine = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents WHERE person_id = ? AND ended IS NULL AND expires > ?', reader.person, now)[0].n;
 		if (mine >= LIMITS.agentsMax) throw new SyncError('conflict');
@@ -214,10 +218,12 @@ export class Agents {
 	/**
 	 * Changes a workspace; what isn't named stays. Its person only.
 	 * @returns the workspace, and whether what it may see changed (its machines are then told: `Files.rescope`)
+	 * @throws no-private, agent-ended
 	 */
 	edit(reader: Reader, agentId: string, req: AgentEditRequest): { agent: Agent; rescoped: boolean } {
 		const row = this.own(reader, agentId);
 		if (row.ended !== null) throw new SyncError('agent-ended');
+		this.mayBe(req);
 		const folders = req.folders ? JSON.stringify(strictestEach([...req.folders, ...unshown(row, req.folders)])) : row.folders;
 		const include = req.includePrivate === undefined ? row.include_private : req.includePrivate ? 1 : 0;
 		this.sql.tx(() => {
@@ -634,7 +640,7 @@ export class Agents {
 		const row = this.sql.all<AgentRow>('SELECT a.* FROM agent_machines m JOIN agents a ON a.agent_id = m.agent_id WHERE m.device_id = ?', principal.device)[0];
 		if (!row || row.person_id !== principal.person) return null;
 		if (!this.works(row)) throw new SyncError('agent-ended');
-		return readerOf(row);
+		return this.readerOf(row);
 	}
 
 	/** What a machine is told about its workspace. */
@@ -666,14 +672,29 @@ export class Agents {
 	 * them, which has to hold when its person gives it more time.
 	 */
 	notEnded(): AgentReader[] {
-		return this.sql.all<AgentRow>('SELECT * FROM agents WHERE ended IS NULL').map(readerOf);
+		return this.sql.all<AgentRow>('SELECT * FROM agents WHERE ended IS NULL').map((row) => this.readerOf(row));
 	}
 
 	/** Every workspace that works now, each as the reader its machines are: for telling them that what they may see changed. */
 	working(): AgentReader[] {
 		return this.sql
 			.all<AgentRow>('SELECT a.* FROM agents a JOIN people p ON p.person_id = a.person_id WHERE a.ended IS NULL AND a.expires > ? AND p.removed = 0', this.now())
-			.map(readerOf);
+			.map((row) => this.readerOf(row));
+	}
+
+	/** An agent of a workspace, as a reader. */
+	private readerOf(row: AgentRow): AgentReader {
+		return { person: row.person_id, admin: false, agent: { agentId: row.agent_id, folders: foldersOf(row), includePrivate: this.seesPrivate(row) } };
+	}
+
+	/** Whether a workspace sees its person's Private notes: chosen for it, and allowed at all. */
+	private seesPrivate(row: AgentRow): boolean {
+		return this.closedToo && !!row.include_private;
+	}
+
+	/** @throws no-private when it asks for what no workspace may have */
+	private mayBe({ includePrivate }: Pick<AgentEditRequest, 'includePrivate'>): void {
+		if (includePrivate && !this.closedToo) throw new SyncError('no-private');
 	}
 
 	// ── What it changed ──
@@ -751,7 +772,7 @@ export class Agents {
 			color: row.color,
 			personName,
 			folders: shownFolders(row).filter((f) => f.level !== 'hidden'),
-			includePrivate: !!row.include_private,
+			includePrivate: this.seesPrivate(row),
 			expires: row.expires
 		};
 	}
@@ -769,7 +790,7 @@ export class Agents {
 			name: row.name,
 			color: row.color,
 			folders: shownFolders(row),
-			includePrivate: !!row.include_private,
+			includePrivate: this.seesPrivate(row),
 			created: row.created,
 			keyMade: row.key_made,
 			expires: row.expires,
@@ -808,12 +829,6 @@ export class Agents {
 
 /** An agent as a reader: `agent` is always there. */
 export type AgentReader = Reader & { agent: NonNullable<Reader['agent']> };
-
-const readerOf = (row: AgentRow): AgentReader => ({
-	person: row.person_id,
-	admin: false,
-	agent: { agentId: row.agent_id, folders: foldersOf(row), includePrivate: !!row.include_private }
-});
 
 /** Of a workspace's folders, those at or below a renamed one, and where they are then. */
 function moving(folders: readonly StoredFolder[], from: string, to: string): { at: StoredFolder[]; there: (f: StoredFolder) => StoredFolder } {

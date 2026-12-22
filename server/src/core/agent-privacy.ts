@@ -1,12 +1,13 @@
 import { agentSees } from '@oxidian/access';
 import { classifyPath } from '@oxidian/paths';
 import { isPrivate } from '@oxidian/metadata';
-import { LIMITS } from '@oxidian/protocol';
+import { LIMITS, type Level } from '@oxidian/protocol';
 import { AGENT_EDITOR, editorOf, type Reader } from './access';
 import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
 import { inFolder, relativeTo } from './folder-state';
 import { keepClosed, UNTIL_READ, type Change, type Standing } from './kept-closed';
+import type { NoteHistory } from './note-history';
 import { getFile, pathKey, type FileRow } from './rows';
 import { factsOf, normaliseTarget, REREAD, type Editor, type Sharing } from './sharing';
 import type { Sql } from './sql';
@@ -24,6 +25,10 @@ import type { Sql } from './sql';
 	→ GOTCHA: `Sharing.resolve` and `files.embedded_ever` say an embed points at every attachment its owner has (its LIKE stops
 	  at the NUL in `path_key`; being repaired apart from this). Neither is used here: pictures and embeds are matched by file
 	  name, in JavaScript.
+
+	Beside Private there is what is only narrower than its place: kept from somebody who would see a new file in its folder
+	(`narrower`). An agent gets none of those either: a machine that takes such a file for a new one sends it up open. A
+	folder somebody can't see at all is another matter: a new file there is kept from them too.
 */
 
 /** Whether a person's files are Private to their agents, and telling the agents' machines when that changes. */
@@ -33,6 +38,7 @@ export class AgentPrivacy {
 		private readonly sharing: Sharing,
 		private readonly files: Files,
 		private readonly agents: Agents,
+		private readonly history: NoteHistory,
 		private readonly configDir: string,
 		private readonly now: () => number
 	) {}
@@ -49,6 +55,50 @@ export class AgentPrivacy {
 		if (!row) return true;
 		const held = row.owner === person && this.sharing.newFileHeld(row) && !this.agents.touched(agentId, row.file_id);
 		return held || this.saysPrivate(row, agentId);
+	}
+
+	/**
+	 * @description Whether a file is narrower than its place: kept from somebody who would see a new file `person` made in its
+	 *   folder now. When that can't be told, it is (`Sharing.newFile`).
+	 *   Not the agent's own work that nobody closed: a picture it made waits for the note it is in, a note can't be read until
+	 *   the agent has finished it, or people wait until its person shares it. Taking those away would take its unfinished work
+	 *   off its disk. One somebody else wrote in since, or that a rule, a mark or its note keeps from them, is as any other.
+	 * @param person - whose agent it is, and so who its new files belong to
+	 */
+	narrower(given: Pick<FileRow, 'file_id' | 'owner' | 'path'>, person: string, agentId: string): boolean {
+		const folder = given.path.slice(0, Math.max(0, given.path.lastIndexOf('/')));
+		const shut = this.sharing.shutOut(given).filter((other) => this.sharing.newFile(person, other, { in: folder }) !== 'kept');
+		if (!shut.length) return false;
+		const row = getFile(this.sql, given.file_id);
+		return !row || !this.isOwnWork(row, agentId) || shut.some((other) => this.ownSays(other, row, agentId) === 'hidden');
+	}
+
+	/**
+	 * Whether files stay out of a workspace though they're in its folders and its person reads them, only for being narrower
+	 * than their place: for telling the person (`AgentChanges.leftOut`). What others hide from them isn't theirs to know.
+	 */
+	leavesOut({ person, admin }: Reader, agentId: string): boolean {
+		const agent = this.agents.notEnded().find((reader) => reader.agent.agentId === agentId)?.agent;
+		if (!agent || this.agents.closedToo) return false;
+		return this.sql
+			.all<FileRow>("SELECT * FROM files f WHERE deleted = 0 AND scope = 'vault' AND EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.level = 'hidden')")
+			.some((row) => agentSees(row.path, agent.folders) !== 'hidden' && this.narrower(row, person, agentId) && !this.kept(row, person, agentId) && this.sharing.level({ person, admin }, row) !== 'hidden');
+	}
+
+	/** Whether an agent made a file and was the last to write in it. */
+	private isOwnWork(row: FileRow, agentId: string): boolean {
+		if (!this.agents.made(agentId, row.file_id)) return false;
+		const by = AGENT_EDITOR + agentId;
+		if (row.kind === 'note') return this.history.isOwn(row.file_id, by);
+		return this.sql.all<{ by_person: string | null }>('SELECT by_person FROM blob_versions WHERE file_id = ? ORDER BY version DESC LIMIT 1', row.file_id)[0]?.by_person === by;
+	}
+
+	/** What an agent's own file says somebody may do with it, a note of its own that embeds it counting by what that says too. */
+	private ownSays(person: string, row: FileRow, agentId: string): Level {
+		return this.sharing.says(person, row, (note) => {
+			if (!this.sharing.shutOut(note).includes(person)) return 'edit';
+			return this.isOwnWork(note, agentId) ? this.sharing.says(person, note, () => 'hidden') : 'hidden';
+		});
 	}
 
 	/** Whether a file is Private: by what it says itself (`saysItself`), or until its owner shares it (kept-closed.ts). */
@@ -207,6 +257,49 @@ export class AgentPrivacy {
 	}
 
 	// ── Telling their machines ──
+
+	/** Files that somebody was just kept from, or no more, and how each stood to the agents before, by the agent's id. */
+	private turned = new Map<string, Map<string, ReturnType<AgentPrivacy['seenBy']>>>();
+
+	/**
+	 * Somebody is about to be kept from a file, or no more (`Sharing.change`), or someone writes in it: whether agents get it
+	 * may turn on that (`narrower`). Told once the request is done (`tellTurned`), as several people may be in it.
+	 */
+	turning(fileId: string): void {
+		if (this.agents.closedToo || this.turned.has(fileId)) return;
+		const row = getFile(this.sql, fileId);
+		this.turned.set(fileId, new Map(this.toTell().map((reader) => [reader.agent.agentId, this.seenBy(reader, row)])));
+	}
+
+	/** Someone writes in a file: what an agent made and is kept from somebody is its own work no more (`isOwnWork`). */
+	writing(row: FileRow, editor: string): void {
+		if (!editor.startsWith(AGENT_EDITOR) && this.sql.all('SELECT 1 FROM agent_files WHERE file_id = ? AND made = 1', row.file_id).length && this.sharing.shutOut(row).length) this.turning(row.file_id);
+	}
+
+	/**
+	 * Tells each agent's machines what `turning` was called for: a file they get now by a log entry of its own, and one they
+	 * don't any more by comparing (`Files.rescope`), which names nothing. Returns whether the log has new entries.
+	 */
+	tellTurned(): boolean {
+		if (!this.turned.size) return false;
+		const turned = [...this.turned].map(([id, seen]) => ({ row: getFile(this.sql, id), seen })).filter((t): t is { row: FileRow; seen: typeof t.seen } => !!t.row && !t.row.deleted);
+		this.turned = new Map();
+		let told = false;
+		for (const reader of turned.length ? this.toTell() : []) {
+			const { agentId } = reader.agent;
+			const flipped = turned.filter(({ row, seen }) => seen.has(agentId) && (seen.get(agentId) === 'seen') !== (this.seenBy(reader, row) === 'seen'));
+			const gained = flipped.filter(({ seen }) => seen.get(agentId) !== 'seen');
+			if (gained.length < flipped.length || gained.length > TOLD_ONE_BY_ONE) this.files.rescope(agentId);
+			else for (const { row } of gained) this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, editorOf(reader));
+			told ||= gained.length > 0;
+		}
+		return told;
+	}
+
+	/** Who is in the vault, or somebody's rules, changed: agents compare what they have. `person`: only that person's. */
+	lookAgain(person?: string): void {
+		for (const reader of this.toTell()) if (person === undefined || reader.person === person) this.files.rescope(reader.agent.agentId);
+	}
 
 	/** The change being made, and what is watched for it (`telling`). */
 	private watch: Watch | null = null;
@@ -444,6 +537,9 @@ export class AgentPrivacy {
 		return times.length ? Math.min(...times) : null;
 	}
 }
+
+/** Files an agent gets at once are told each by a log entry; past this many, its machines compare instead. */
+const TOLD_ONE_BY_ONE = 20;
 
 /** A change being made, and how the files it can affect stood before it. */
 interface Watch {

@@ -68,6 +68,15 @@ export type LogEntry =
 	/** The reader lost access: remove the file without the trash. */
 	| { seq: number; action: 'hidden'; fileId: FileId; path: string };
 
+/** What `GET changes` and `GET snapshot` also say, to an agent's machine alone. */
+export interface AgentAudience {
+	/**
+	 * Nothing the workspace gets can open to anybody by being taken for a new file: each other person either sees every file
+	 * it gets, or would see no new file anywhere it may write. Absent: that isn't so, or can't be told, or an older server.
+	 */
+	oneAudience?: true;
+}
+
 export type CommitOp =
 	| {
 			op: 'put';

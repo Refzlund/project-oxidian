@@ -7,11 +7,11 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import TextInput from '../../../ui/TextInput.svelte'
 	import Toggle from '../../../ui/Toggle.svelte'
-	import type { Level } from '@oxidian/protocol'
+	import { AGENTS_MAY_GET_CLOSED, type Level } from '@oxidian/protocol'
 	import { tick } from 'svelte'
 	import { treeKey, type FolderRow } from './folders'
 	import type { AgentsModel } from './model.svelte'
-	import { DAY_CHOICES, foldersSummary, FORM, LEVELS, runsOut, wholeVaultWarning } from './wording'
+	import { DAY_CHOICES, foldersSummary, FORM, LEFT_OUT, LEVELS, runsOut, wholeVaultWarning } from './wording'
 
 	interface Props {
 		model: AgentsModel
@@ -91,6 +91,7 @@
 	</div>
 	<p class="oxidian-agent-hint">{foldersSummary(form.chosen)}</p>
 	{#if warning}<p class="oxidian-agent-hint is-warning">{warning}</p>{/if}
+	{#if agent && model.work.leftOutOf === agent.agentId}<p class="oxidian-agent-hint">{LEFT_OUT}</p>{/if}
 </div>
 <SettingItem name="A folder of its own" description={FORM.newFolder}>
 	<input
@@ -105,9 +106,11 @@
 	/>
 	<button disabled={!form.typed.trim()} onclick={() => form.addTyped()}>Add</button>
 </SettingItem>
-<SettingItem name="Also my Private notes" description={FORM.includePrivate}>
-	<Toggle label="Also my Private notes" checked={form.includePrivate} onchange={(v) => (form.includePrivate = v)} />
-</SettingItem>
+{#if AGENTS_MAY_GET_CLOSED}
+	<SettingItem name="Also my Private notes" description={FORM.includePrivate}>
+		<Toggle label="Also my Private notes" checked={form.includePrivate} onchange={(v) => (form.includePrivate = v)} />
+	</SettingItem>
+{/if}
 <SettingItem name="How long it lasts" description={FORM.days}>
 	<select class="dropdown" aria-label="How long it lasts" value={form.days === null ? '' : String(form.days)} onchange={(e) => (form.days = e.currentTarget.value === '' ? null : Number(e.currentTarget.value))}>
 		{#if agent}

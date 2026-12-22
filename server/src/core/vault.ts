@@ -274,7 +274,7 @@ export class VaultCore {
 		this.history = new NoteHistory(sql, now);
 		this.sharing = new Sharing(sql, this.files, this.people, this.configDir, now);
 		this.files.sharing = this.sharing;
-		this.agentPrivacy = new AgentPrivacy(sql, this.sharing, this.files, this.people.agents, this.configDir, now);
+		this.agentPrivacy = new AgentPrivacy(sql, this.sharing, this.files, this.people.agents, this.history, this.configDir, now);
 		this.sharing.agentPrivacy = this.agentPrivacy;
 		this.subs = new Subscriptions(sql, {
 			// Every device alike, a phone's widget key included: what its person may (the key's limit is on the
@@ -663,6 +663,8 @@ export class VaultCore {
 		const joined = this.sql.tx(() => {
 			const j = this.people.claim(code, personName, deviceName, publicKey, recoveryHash, phone === true);
 			this.sharing.addPerson(j.personId);
+			// Somebody more to be kept from files, though no file changed.
+			this.agentPrivacy.lookAgain();
 			return j;
 		});
 		// Joined with a recovery link: the person's devices that are connected now are told at once.
@@ -684,6 +686,8 @@ export class VaultCore {
 	setRules(p: Principal, rules: Omit<Rule, 'owner'>[]): void {
 		const reader = this.people.authorize(p);
 		this.sharing.setRules(reader.person, rules);
+		// What a new file of theirs would get changed too, which decides on files no rule names (`AgentPrivacy.narrower`).
+		this.agentPrivacy.lookAgain(reader.person);
 		this.enforceOpen();
 		this.announceHead();
 	}
@@ -978,8 +982,9 @@ export class VaultCore {
 	 * closed at once, and their machines told. Called when each request is done (rpc.ts, `message`, `tick`).
 	 */
 	tellRescoped(): void {
-		if (!this.files.writeRescopes()) return;
-		this.enforceOpen();
+		const told = this.agentPrivacy.tellTurned();
+		if (this.files.writeRescopes()) this.enforceOpen();
+		else if (!told) return;
 		this.announceHead();
 	}
 
@@ -1009,6 +1014,7 @@ export class VaultCore {
 			const now = this.visibleFile(reader, change.fileId);
 			if (now) change.path = this.files.shownPath(reader, now.row);
 		}
+		if (before === undefined && this.agentPrivacy.leavesOut(reader, agentId)) page.leftOut = true;
 		return page;
 	}
 
@@ -1774,6 +1780,7 @@ export class VaultCore {
 			this.sql.run('DELETE FROM access WHERE person_id = ?', personId);
 			this.sharing.handOverRules(personId, reader.person);
 			for (const row of rows) if (row.scope !== 'person') this.sharing.recompute(row.file_id, null);
+			this.agentPrivacy.lookAgain();
 		});
 		this.enforceOpen();
 		this.kick((c) => c.principal.person === personId);
@@ -1829,7 +1836,7 @@ export class VaultCore {
 		return this.files.changes(this.people.authorize(p), since);
 	}
 
-	snapshot(p: Principal): { files: FileMeta[]; head: number } {
+	snapshot(p: Principal): ReturnType<Files['snapshot']> {
 		return this.files.snapshot(this.people.authorize(p));
 	}
 
@@ -2239,6 +2246,7 @@ export class VaultCore {
 					if (applied.facts) facts = applied.facts;
 				}
 				if (!changed.length) return null;
+				this.agentPrivacy.writing(row, editorOf(reader));
 				if (source !== null) {
 					// How much this edit took out: worked out only when the cheaper checks leave it to decide.
 					const cut = () => {
