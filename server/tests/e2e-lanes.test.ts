@@ -430,16 +430,15 @@ test('what an agent’s machine wrote while its lane was being merged isn’t lo
 	agent.fs.put(`${LANE}/data.csv`, 'late\n');
 	expect((await accept(laptop, laneId)).lane.state).toBe('merged');
 	await online(agent);
+	const report = await agent.engine.flush();
 	await world.settle(4);
 
 	expect(contents('Site')['Site/pages/home.md']).toBe(HOME.replace('Five', '5'));
-	const texts = Object.entries(contents('Agents')).filter(([path]) => path.startsWith(LANE));
-	expect(texts.some(([, text]) => text.includes('late words'))).toBe(true);
-	expect(texts.some(([path]) => path.startsWith(`${LANE}/data`))).toBe(true);
-	// Opened again, the lane has them, and nothing merges by itself.
-	const again = await open(agent);
-	expect([again.laneId, again.folder]).toEqual([laneId, LANE]);
-	expect((await agent.calls.laneDiff(laneId)).files.every((f) => f.state === 'conflict')).toBe(true);
+	// The merged lane's files are gone from the vault, and an edit on an agent's machine never makes one anew: it's kept beside, and said.
+	expect(Object.keys(contents('Agents')).filter((path) => path.startsWith(LANE))).toEqual([]);
+	expect(report.refused.map((f) => f.path).sort()).toEqual([`${LANE}/data.csv`, `${LANE}/pages/home.md`]);
+	expect(agent.fs.text(`.oxidian/unsaved/${LANE}/pages/home.md`)).toContain('late words');
+	expect(agent.fs.text(`.oxidian/unsaved/${LANE}/data.csv`)).toBe('late\n');
 });
 
 test('a .md kept whole in an exact folder is taken and merged byte for byte, never line by line', async () => {
