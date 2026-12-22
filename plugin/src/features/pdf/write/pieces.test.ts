@@ -462,6 +462,37 @@ describe('redaction', () => {
 		}, 180_000)
 	}
 
+	test('an ordinary line moved whole and marked: no box at its old place but the marks’ own, and the label is in it', async () => {
+		const bytes = await pdf(async (page, doc) => {
+			const font = await doc.embedFont(StandardFonts.Helvetica)
+			for (const [i, text] of ['Paid by the joint party', `Account number ${secret}`, 'Signed on the day given'].entries()) page.drawText(text, { x: 72, y: 684 - i * 14, size: 12, font })
+			doc.addPage([612, 792])
+		})
+		const moved = piece([70, 666, 320, 681.5], 100, 300, { page: 2, original: true })
+		const number: UserRect = [160, 666, 250, 681.5]
+		const red = { ...mark([number]), color: '#ff0000', label: 'Exemption 6' }
+		const { bytes: copy } = await buildCopy(bytes, companion(moved, red), options({ pieces: true, redactions: true }), deps)
+		// (Red, and nothing green or blue: the boxes. The labels on them are white.)
+		const count = async (page: number, [l, b, r, t]: UserRect, is: (green: number, red: number) => boolean) => {
+			const { data } = await renderer.renderArea(copy!, page, [l, b, r, t])
+			return data.filter((value, i) => i % 4 === 1 && is(value, data[i - 1])).length
+		}
+		const isBox = (green: number, red: number) => red > 200 && green < 60
+		expect(await count(1, [60, 640, 560, 665], isBox)).toBe(0)
+		expect(await count(1, [60, 682.5, 560, 700], isBox)).toBe(0)
+		// The label, in both places.
+		for (const [page, rect] of [[1, number], [2, mappedRect(pieceMatrix(moved), number)]] as [number, UserRect][]) {
+			const [l, b, r, t] = rect
+			const inside: UserRect = [l + 2, b + 2, r - 2, t - 2]
+			expect(await count(page, inside, isBox)).toBeGreaterThan(1000)
+			expect(await count(page, inside, (green) => green > 200)).toBeGreaterThan(50)
+		}
+		// A part cut through its letters gets a box over the rest of them: the label still shows.
+		const cut = await buildCopy(bytes, companion({ ...moved, from: { ...moved.from, rect: [70, 666, 320, 676] }, h: 10 }, { ...red, rects: [[160, 666, 250, 676]] }), options({ pieces: true, redactions: true }), deps)
+		const { data } = await renderer.renderArea(cut.bytes!, 1, [162, 668, 248, 674])
+		expect(data.filter((value, i) => i % 4 === 1 && value > 200).length).toBeGreaterThan(50)
+	}, 60_000)
+
 	test('marked on one of two copies of a part: gone from the other, and from where both came from', async () => {
 		const { bytes } = await corpusFile('text')
 		const first = piece(account, 270, 295, { page: 2 })
