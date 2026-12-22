@@ -23,6 +23,7 @@ import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.mobiledata.MobileData
 import com.uidini.oxidian.companion.reminders.MIDNIGHT_CODE
 import com.uidini.oxidian.companion.reminders.Notifier
+import com.uidini.oxidian.companion.vault.guard.OxidianGuard
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
@@ -104,6 +105,8 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         if (Core.pairing() == null) return Result.success()
         Core.refreshNow()
         MobileData.refreshQuietly(applicationContext)
+        // Oxidian in the vault can't mend itself once its files are gone (vault/guard/).
+        OxidianGuard.check(applicationContext)
         return Result.success()
     }
 
