@@ -210,6 +210,11 @@ export interface AgentLogEntry {
 
 const agentFolder = v.object({ path: v.union([v.literal(''), VaultPathSchema]), level: v.picklist(['hidden', 'read', 'edit']) });
 const agentFolders = v.pipe(v.array(agentFolder), v.minLength(1), v.maxLength(LIMITS.agentFoldersMax));
+/**
+ * Colours for a workspace nobody chose one for, in turn: apart from each other, and readable on light and dark. The plugin
+ * offers them; the server gives them to one made without a colour.
+ */
+export const AGENT_COLORS = ['#e8590c', '#0c8599', '#5f3dc4', '#2b8a3e', '#c2255c', '#1864ab', '#a61e4d', '#846358'] as const;
 const agentColor = v.pipe(v.string(), v.regex(/^#[0-9a-fA-F]{6}$/));
 /** Days from now until it expires. There is no "never": a key nobody thinks of any more must stop by itself. */
 const agentDays = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(LIMITS.agentDaysMax));

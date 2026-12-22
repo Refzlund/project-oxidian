@@ -105,6 +105,47 @@ export function folderRows(folders: readonly string[], inVault: readonly string[
 		}))
 }
 
+/** What a key does in the folder list: moves to a row, opens or closes a folder, or goes to the row's choice. */
+export type TreeMove = { go: string } | { toggle: string } | { choose: string } | null
+
+/**
+ * @description What a key does on a row, as in every tree: up and down through the rows, Home and End to the first and
+ *   last, right opens a folder and then goes into it, left closes it and then goes to the folder above. Enter and Space go
+ *   to what the agent may do there.
+ * @param rows - the rows on screen, in order
+ * @param open - whether a folder is open
+ * @param fixed - everything is shown whatever is open (a search), so there is nothing to open or close
+ * @returns null for any other key, or where there's nowhere to go
+ */
+export function treeKey(key: string, rows: readonly FolderRow[], at: string, open: (path: string) => boolean, fixed = false): TreeMove {
+	const i = rows.findIndex((r) => r.path === at)
+	const row = rows[i]
+	if (!row) return null
+	const go = (to: FolderRow | undefined): TreeMove => (to && to !== row ? { go: to.path } : null)
+	const shut = row.parent && !fixed && !open(row.path)
+	switch (key) {
+		case 'ArrowDown':
+			return go(rows[i + 1])
+		case 'ArrowUp':
+			return go(rows[i - 1])
+		case 'Home':
+			return go(rows[0])
+		case 'End':
+			return go(rows[rows.length - 1])
+		case 'ArrowRight':
+			if (shut) return { toggle: row.path }
+			return rows[i + 1]?.depth > row.depth ? go(rows[i + 1]) : null
+		case 'ArrowLeft':
+			if (row.parent && !fixed && !shut) return { toggle: row.path }
+			return go(rows.slice(0, i).reverse().find((r) => r.depth < row.depth))
+		case 'Enter':
+		case ' ':
+			return { choose: row.path }
+		default:
+			return null
+	}
+}
+
 const nameOf = (path: string) => (path === '' ? 'The whole vault' : path.slice(path.lastIndexOf('/') + 1))
 
 /**

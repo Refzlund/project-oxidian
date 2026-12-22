@@ -192,7 +192,7 @@ describe('making one', () => {
 		await set('select[aria-label="What the agent may do in Site"]', 'read', 'change')
 		await set('input[aria-label="New folder"]', 'Site/Agents/Claude')
 		await press('Add')
-		expect(text()).toContain('It can read and edit Site/Agents/Claude. It can read Site.')
+		expect(text()).toContain('It can read and edit Site/Agents/Claude. It can only read the rest of Site.')
 		await press('Make the agent')
 		expect(w.state.created).toHaveLength(1)
 		expect(w.state.created[0]).toMatchObject({
@@ -204,6 +204,39 @@ describe('making one', () => {
 			includePrivate: false,
 			days: 30
 		})
+	})
+
+	test('the folder list by keyboard: one stop for Tab, arrows through it, Enter to the choice, whose own arrows stay its own', async () => {
+		await openAgents({ at: 'form', id: null })
+		const rows = () => [...target.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+		const stops = () => target.querySelectorAll('.oxidian-agent-tree [tabindex="0"]').length
+		const at = () => document.activeElement!.closest('[role="treeitem"]')!.querySelector('.oxidian-agent-folder-name')!.textContent
+		const key = async (name: string) => {
+			document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }) as unknown as Event)
+			await settle(10)
+		}
+		rows()[0].focus()
+		// (A row and its own choice.)
+		expect(stops()).toBe(2)
+		for (const name of ['ArrowDown', 'ArrowDown']) await key(name)
+		expect(at()).toBe('Site')
+		await key('ArrowRight')
+		expect(rows()).toHaveLength(4)
+		await key('ArrowRight')
+		expect(at()).toBe('Docs')
+		expect(stops()).toBe(2)
+		await key('Enter')
+		expect(document.activeElement!.tagName).toBe('SELECT')
+		await key('ArrowUp')
+		expect(at()).toBe('Docs')
+	})
+
+	test('the whole vault says what that means, and what is kept out of it', async () => {
+		await openAgents({ at: 'form', id: null })
+		await set('select[aria-label="What the agent may do in the whole vault"]', 'edit', 'change')
+		await set('select[aria-label="What the agent may do in Diary"]', 'hidden', 'change')
+		expect(text()).toContain("It can read and edit the whole vault. Except Diary, which it can't see.")
+		expect(text()).toContain('give it only the folders it needs')
 	})
 
 	test('changing one sends only what changed; saving it as it was sends nothing', async () => {

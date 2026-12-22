@@ -132,7 +132,7 @@ describe('ObsidianVaultFs', () => {
 	})
 
 	test('nothing is written by another name of the settings folder, whichever way it comes', async () => {
-		const { app, store, calls } = fakeApp({ 'a.md': 'a', 'OBSIDI~1/plugins/x/main.js': 'the plugin' })
+		const { app, store, calls } = fakeApp({ 'a.md': 'a', 'main.js': 'b', 'OBSIDI~1/plugins/x/main.js': 'the plugin' })
 		const fs = new ObsidianVaultFs(app, false)
 		const path = 'OBSIDI~1/plugins/x/main.js'
 		for (const write of [
@@ -145,8 +145,10 @@ describe('ObsidianVaultFs', () => {
 			() => fs.rename('a.md', path)
 		])
 			await expect(write()).rejects.toThrow('hidden folder')
+		// The new version beside `main.js`, written and cleared away again, and nothing else.
 		expect(calls.filter((call) => !call.includes('main.js.'))).toEqual([])
-		expect([...store.keys()].sort()).toEqual(['OBSIDI~1/plugins/x/main.js', 'a.md'])
+		expect(store.get('main.js')).toEqual(fakeApp({ 'main.js': 'b' }).store.get('main.js'))
+		expect([...store.keys()].sort()).toEqual(['OBSIDI~1/plugins/x/main.js', 'a.md', 'main.js'])
 		await fs.writeText('notes~1.md', 'fine')
 		expect(calls).toContain('write notes~1.md')
 	})
