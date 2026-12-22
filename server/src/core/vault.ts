@@ -1902,6 +1902,8 @@ export class VaultCore {
 		if (msg.t === 'close') {
 			conn.open.delete(msg.file);
 			conn.save();
+			// An agent's machine having had it open says nothing about whether its person is done typing.
+			if (reader.agent) return;
 			// A new note of theirs that they left (its editor closed, not let go in Reading view or as sync stopped),
 			// open on none of their other devices: its hold ends now (see `Sharing.closed`).
 			const person = conn.principal.person;

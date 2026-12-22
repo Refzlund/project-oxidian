@@ -169,6 +169,22 @@ test('over the socket it may only follow and edit its notes', async () => {
 	]);
 });
 
+test('an agent closing its person’s new note doesn’t end the wait before others get it', async () => {
+	const laptop = await vaultWithProject();
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', FOLDERS));
+	const [made] = await laptop.engine.api.commit([{ op: 'note', path: 'Site/idea.md', update: 'AAA=', mtime: 1, madeEmpty: true }], 0);
+	const file = made.ok ? made.fileId : '';
+	await onSocket(agent, [
+		{ t: 'open', file, sv: 'AA==' },
+		{ t: 'close', file, left: true },
+		{ t: 'open', file: 'nothing', sv: 'AA==' }
+	], 3);
+	expect((await rawAs(world, basia, 'GET', `files/${file}`)).status).toBe(404);
+	world.server.advance(31_000);
+	expect((await rawAs(world, basia, 'GET', `files/${file}`)).status).toBe(200);
+});
+
 test('its key: a wrong one, a new one, and the end', async () => {
 	const laptop = await vaultWithProject();
 	const calls = new AgentApi(laptop.engine.api);
@@ -295,8 +311,11 @@ test('an admin may end another person’s agent, but isn’t shown its folders',
 /** SHA-256 of a file's content hash with no chunks, as `contentHash([])` makes it. */
 const EMPTY = await (await import('@oxidian/content')).contentHash([]);
 
-/** Opens a socket of its own as an agent's machine, sends `messages` after hello, and returns every JSON answer. */
-async function onSocket(agent: AgentDevice, messages: object[]): Promise<{ t: string; code?: string; notices?: unknown[] }[]> {
+/**
+ * Opens a socket of its own as an agent's machine, sends `messages` after hello, and returns every JSON answer once
+ * `answers` of them came (the welcome, and one per message unless said otherwise).
+ */
+async function onSocket(agent: AgentDevice, messages: object[], answers = messages.length + 1): Promise<{ t: string; code?: string; notices?: unknown[] }[]> {
 	const ws = new WebSocket(agent.engine.api.socketUrl(await agent.engine.api.ticket()));
 	const got: { t: string }[] = [];
 	ws.onmessage = (ev) => {
@@ -304,7 +323,7 @@ async function onSocket(agent: AgentDevice, messages: object[]): Promise<{ t: st
 	};
 	await new Promise((resolve) => (ws.onopen = resolve));
 	for (const m of [{ t: 'hello', v: 1 }, ...messages]) ws.send(JSON.stringify(m));
-	await until(() => got.filter((m) => m.t !== 'head').length > messages.length);
+	await until(() => got.filter((m) => m.t !== 'head').length >= answers);
 	ws.close();
 	return got;
 }

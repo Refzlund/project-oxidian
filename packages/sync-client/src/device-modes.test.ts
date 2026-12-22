@@ -28,6 +28,24 @@ describe('modeFor (the nearest setting wins)', () => {
 	});
 });
 
+describe("the whole vault ('')", () => {
+	const nothing = withMode([], '', 'skip');
+
+	test('is what everything follows, and any other setting is nearer', () => {
+		expect(nothing).toEqual([{ path: '', mode: 'skip' }]);
+		const some = withMode(withMode(nothing, 'Site', 'keep'), 'Site/Big', 'skip');
+		expect(['a.md', 'Other/a.md', 'Site/a.md', 'Site/Big/a.bin', 'Site2/a.md'].map((p) => modeFor(p, some))).toEqual(['skip', 'skip', 'keep', 'skip', 'skip']);
+	});
+
+	test('going back to keeping everything leaves the exceptions', () => {
+		const some = withMode(withMode(nothing, 'Site', 'keep'), 'Archive', 'demand');
+		const all = withMode(some, '', 'keep');
+		expect(all.map((s) => s.path)).toEqual(['Site', 'Archive']);
+		expect(modeFor('Other/a.md', all)).toBe('keep');
+		expect(modeFor('Archive/a.md', all)).toBe('demand');
+	});
+});
+
 describe('withMode', () => {
 	test('sets, replaces and clears a setting', () => {
 		expect(withMode([], 'Archive/', 'skip')).toEqual([{ path: 'Archive', mode: 'skip' }]);
