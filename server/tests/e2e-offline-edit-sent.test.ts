@@ -291,40 +291,83 @@ describe('what a start and a pass ask for', () => {
 		expect(run.store.data.get(EDITED_NOTES)).toEqual([]);
 	});
 
-	test('one note the server fails every time: her new notes reach the others all the same, and it goes up once the server takes it', async () => {
-		const state = await wrote({ 'Note.md': HERS['Note.md'], 'Other.md': 'two\nhers\n' }, false);
-		const id = arthur.engine.fileIdOf('Note.md');
-		let [failing, connected] = [true, () => true];
+	/** Her device started on `from`, whose requests go through `answer` (null: as ever); the socket is up only after the first pass, or first of all. */
+	async function startWith(from: DeviceState, answer: (url: string) => Response | null, socket: 'late' | 'first'): Promise<Run> {
+		let connected = () => socket === 'late';
 		const ports = {
 			fetch: (async (url: string, init?: RequestInit) => {
-				if (!failing || ofNote(url) !== id) return fetch(url, init);
-				// (At the first start after the welcome, at the second mostly before it.)
-				await until(connected, 20_000);
-				return new Response('{"error":"server-error"}', { status: 500 });
+				const { pathname } = new URL(url);
+				if (socket === 'late' && pathname.endsWith('/ticket')) await Bun.sleep(400);
+				if (!/\/(ticket|session)$/.test(pathname)) await until(connected, 20_000);
+				return answer(url) ?? fetch(url, init);
 			}) as typeof fetch
 		};
-		let from = state;
-		for (const name of ['First.md', 'Second.md']) {
-			const run = startFrom(from, pairing, { ports });
-			runs.push(run);
-			connected = name === 'First.md' ? () => run.engine.connected : () => true;
-			await run.engine.start();
-			await until(() => run.engine.connected, 20_000);
+		const run = startFrom(from, pairing, { ports });
+		runs.push(run);
+		connected = () => socket === 'late' || run.engine.connected;
+		await run.engine.start();
+		await run.engine.syncNow();
+		await until(() => run.engine.connected, 20_000);
+		await Bun.sleep(300);
+		await run.engine.idle();
+		return run;
+	}
+	const failed = () => new Response('{"error":"server-error"}', { status: 500 });
+
+	for (const socket of ['late', 'first'] as const) {
+		test(`a note the server fails only as Obsidian starts, just being updated say (the socket ${socket}): it is sent all the same`, async () => {
+			const state = await wrote({ 'Note.md': HERS['Note.md'] }, false);
+			const id = arthur.engine.fileIdOf('Note.md');
+			let once = true;
+			const starting = () => (socket === 'late' ? !runs.at(-1)!.engine.connected : once && !(once = false));
+			const run = await startWith(state, (url) => (ofNote(url) === id && starting() ? failed() : null), socket);
+			// (The next pass, a minute later at most; and the next start.)
 			await run.engine.syncNow();
-			run.fs.put(name, 'a new note\n');
-			run.engine.fileChanged(name);
-			await run.engine.idle();
-			await Bun.sleep(500);
-			await run.engine.idle();
-			world.server.advance(31_000);
-			expect(await theirs([name, 'Note.md', 'Other.md'])).toEqual({ [name]: 'a new note\n', 'Note.md': START['Note.md'], 'Other.md': 'two\nhers\n' });
 			await run.engine.stop();
-			from = stateOf(run);
-		}
-		failing = false;
-		const run = await startAgain(from);
+			await startAgain(stateOf(run));
+			expect(await theirs(['Note.md'])).toEqual({ 'Note.md': HERS['Note.md'] });
+		});
+
+		test(`a picture pasted offline into her private note, and the server fails that note (the socket ${socket}): nobody gets the picture`, async () => {
+			await online(basia);
+			basia.fs.put('Diary.md', '---\nprivate: true\n---\nmine\n');
+			basia.engine.fileChanged('Diary.md');
+			await world.settle();
+			await leave();
+			const id = basia.engine.fileIdOf('Diary.md');
+			const state = await wrote({ 'Diary.md': '---\nprivate: true\n---\nmine\n![[secret.png]]\n', 'secret.png': 'her secret' }, false);
+			let failing = true;
+			const run = await startWith(state, (url) => (failing && ofNote(url) === id ? failed() : null), socket);
+			for (const works of [false, true]) {
+				failing = !works;
+				await run.engine.syncNow();
+				await run.engine.idle();
+				world.server.advance(61_000);
+				await Bun.sleep(100);
+				expect(await theirs(['Diary.md', 'secret.png'])).toEqual({ 'Diary.md': undefined, 'secret.png': undefined });
+			}
+			expect((await run.engine.api.snapshot()).files.map((f) => f.path)).toContain('secret.png');
+		});
+	}
+
+	test('one note whose request is cut off every time: those behind it go up, and it does once it gets through', async () => {
+		const state = await wrote({ 'Note.md': HERS['Note.md'], 'Other.md': 'two\nhers\n', 'Sheet.md': HERS['Sheet.md'] }, false);
+		const [first] = (state.data.get(EDITED_NOTES) as [string, number][])[0];
+		expect(first).toBe(arthur.engine.fileIdOf('Note.md')!);
+		let cut = true;
+		const run = await startWith(
+			state,
+			(url) => {
+				if (cut && ofNote(url) === first) throw new TypeError('cut off');
+				return null;
+			},
+			'late'
+		);
+		await run.engine.syncNow();
+		expect(await theirs(['Note.md', 'Other.md', 'Sheet.md'])).toEqual({ 'Note.md': START['Note.md'], 'Other.md': 'two\nhers\n', 'Sheet.md': HERS['Sheet.md'] });
+		cut = false;
+		await run.engine.syncNow();
 		expect(await theirs(['Note.md'])).toEqual({ 'Note.md': HERS['Note.md'] });
-		expect(run.store.data.get(EDITED_NOTES)).toEqual([]);
 	});
 
 	test("the device's own count is behind the server's (its folder was replaced, or the count wasn't written down): the edit goes up", async () => {

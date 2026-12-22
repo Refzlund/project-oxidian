@@ -17,12 +17,6 @@ export const REMOTE = Symbol('remote');
  */
 export const EDITED_NOTES = 'edited-notes';
 
-/**
- * The count of a listed note that is set aside: the server answered for it, and failed. No mark covers it, so it stays
- * listed until it goes up, and it holds no mark back either: one such note kept every new note from the others.
- */
-const SET_ASIDE = Number.MAX_SAFE_INTEGER;
-
 export interface LiveNote {
 	fileId: string;
 	/** The first segment as it is now (a note in one segment: the whole note). */
@@ -126,8 +120,6 @@ export class NoteDocs {
 	private readonly unsure = new Map<string, number>();
 	/** The highest count this device can have told the server: what it remembered at the start, or sent since. */
 	private told = 0;
-	/** The last count of the session before this one. */
-	private madeBefore = 0;
 	/**
 	 * The last catch-up left notes unsent (no connection, or the server failed one). They wait for the next edit, pass or
 	 * welcome: tried again at once they'd only fail again, and on a phone that costs battery.
@@ -178,7 +170,7 @@ export class NoteDocs {
 		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
 		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) {
-			if (n !== SET_ASIDE) this.made = Math.max(this.made, n);
+			this.made = Math.max(this.made, n);
 			this.edited.set(id, n);
 			// → KEY: to be sent until the server's count says it has them (`welcomed`). The first pass is often done before the
 			//   socket is up, and with nothing in line it told the server over HTTP that it had every edit: the list was
@@ -186,7 +178,7 @@ export class NoteDocs {
 			this.dirty.add(id);
 			this.unsure.set(id, n);
 		}
-		this.told = this.madeBefore = this.made;
+		this.told = this.made;
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -232,13 +224,12 @@ export class NoteDocs {
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
-			const before = this.unsure.get(id);
 			if (behind) {
 				if (n <= mark) this.edited.set(id, ++this.made);
-			} else if (n <= mark || (n === SET_ASIDE && (before ?? n) <= mark)) {
+			} else if (n <= mark) {
 				this.edited.delete(id);
 				// (Written in again since, it may be waiting for that.)
-				if (before === n || n === SET_ASIDE) this.dirty.delete(id);
+				if (this.unsure.get(id) === n) this.dirty.delete(id);
 				continue;
 			}
 			if (!this.live.get(id)) this.dirty.add(id);
@@ -445,11 +436,8 @@ export class NoteDocs {
 				traffic.changed ||= adopted.changed;
 			}
 		}
-		if (this.edited.get(fileId) === editedBefore) {
-			this.dirty.delete(fileId);
-			// (No mark will take it off the list.)
-			if (editedBefore === SET_ASIDE && this.edited.delete(fileId)) this.saveEdited();
-		} else this.scheduleFlush();
+		if (this.edited.get(fileId) === editedBefore) this.dirty.delete(fileId);
+		else this.scheduleFlush();
 		if (this.progress) {
 			this.progress.downloaded.bytes += traffic.received;
 			this.progress.uploaded.bytes += traffic.sent;
@@ -1224,9 +1212,12 @@ export class NoteDocs {
 					// Otherwise it stays dirty and is tried again on the next flush; reported unless that's expected.
 					if (!expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
 					this.stalled = true;
-					// Out of reach, or past the server's limits: so are the others.
-					if (e instanceof SyncError && (e.code === 'network' || e.code === 'rate-limited')) break;
-					this.setAside(fileId);
+					// Out of reach, or past the server's limits: so are the others. (Or its request alone is cut off, every time:
+					// the others go before it in the next round.)
+					if (e instanceof SyncError && (e.code === 'network' || e.code === 'rate-limited')) {
+						if (this.dirty.delete(fileId)) this.dirty.add(fileId);
+						break;
+					}
 				}
 			}
 		})().finally(() => {
@@ -1235,23 +1226,6 @@ export class NoteDocs {
 			if (!this.stopped) this.sayLeft();
 		});
 		return this.flushing;
-	}
-
-	/**
-	 * Sets a listed note aside (`SET_ASIDE`) that the server failed.
-	 * → KEY: only one the last session left, and not written in since. The mark also says that a picture just pasted may be
-	 *   shown to others, because the note it's in has arrived: for a note written in now that has to stay true.
-	 */
-	private setAside(fileId: string): void {
-		const count = this.edited.get(fileId);
-		if (count === undefined || count > this.madeBefore) return;
-		this.edited.set(fileId, SET_ASIDE);
-		this.saveEdited();
-	}
-
-	/** Whether a note waits to go over HTTP that a mark would wrongly count as arrived. */
-	private holdsMark(): boolean {
-		return [...this.dirty].some((fileId) => this.edited.get(fileId) !== SET_ASIDE);
 	}
 
 	async idle(): Promise<void> {
@@ -1327,7 +1301,7 @@ export class NoteDocs {
 		if (this.stopped) return;
 		// A new file waits for the mark: gathered edits go now rather than at the end of their second.
 		if (this.markWanted && this.made > this.markSent) for (const fileId of [...this.outgoing.keys()]) this.sendNow(fileId);
-		if ((this.made <= this.markSent && !this.markAgain) || this.holdsMark() || this.flushing || this.outgoing.size) return;
+		if ((this.made <= this.markSent && !this.markAgain) || this.dirty.size || this.flushing || this.outgoing.size) return;
 		if (!this.markWanted && this.clock.now() - this.markAt < this.markEveryMs) {
 			this.scheduleMark();
 			return;
