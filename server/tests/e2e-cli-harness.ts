@@ -87,10 +87,17 @@ export class Box {
 	text(path: string): Promise<string | undefined> {
 		return readFile(this.at(path), 'utf8').catch(() => undefined);
 	}
-	/** Every file under a folder of this machine, by path from it. */
+	/** Every file under a folder of this machine, by path from it. (Bun's own `recursive` follows links on some systems.) */
 	async files(under: string): Promise<string[]> {
-		const found = await readdir(under, { recursive: true, withFileTypes: true }).catch(() => []);
-		return found.filter((e) => e.isFile()).map((e) => relative(under, join(e.parentPath, e.name)).split(sep).join('/')).sort();
+		const out: string[] = [];
+		const walk = async (dir: string): Promise<void> => {
+			for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+				if (e.isDirectory()) await walk(join(dir, e.name));
+				else if (e.isFile()) out.push(relative(under, join(dir, e.name)).split(sep).join('/'));
+			}
+		};
+		await walk(under);
+		return out.sort();
 	}
 	/** The files of the vault on this machine, less the program's own. */
 	async vault(): Promise<string[]> {
