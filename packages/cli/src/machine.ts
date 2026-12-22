@@ -13,9 +13,9 @@ import { agentFolderLevel } from '@oxidian/access';
 import { LIMITS, SyncError, type AgentListEntry, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
 import { AgentApi, joinWorkspace, modeFor, settingFor, SyncEngine, within, type DeviceModeSetting, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
 import { DiskRefusal, NodeFs } from './disk';
-import { claimedBy, Failure, failureOf, offline, signedOut } from './failure';
+import { claimedBy, Failure, failureOf, localFailure, offline, signedOut } from './failure';
 import { Gate } from './gate';
-import { EXIT, type ClaimJson, type FlushJson, type KeepJson, type LaneJson, type ListJson, type PathWhy, type StatusJson } from './index';
+import { EXIT, type ClaimJson, type FlushJson, type HeldMove, type KeepJson, type LaneJson, type ListJson, type PathWhy, type StatusJson } from './index';
 import { changesBetween, lookOf, type Look } from './looks';
 import { Net, proxyHint } from './net';
 import { clearLeftovers, MARKER, saveState, stateDir, type State } from './state';
@@ -59,6 +59,9 @@ export class Machine {
 	/** Told once the server gave this machine another id, or signed it out: the engine must be made anew, or stop. */
 	onMoved: () => void = () => {};
 	onSignedOut: (code: 'unauthorized' | 'agent-ended') => void = () => {};
+	/** Told when what this machine remembers couldn't be written: nothing syncs from then on, until it's opened anew. */
+	onBroken: (f: Failure) => void = () => {};
+	private broken: Failure | null = null;
 
 	private constructor(
 		public state: State,
@@ -95,6 +98,11 @@ export class Machine {
 		const { state } = this;
 		await clearLeftovers(state.id);
 		this.store = await FileStore.open(join(stateDir(state.id), 'store'));
+		this.store.onBroken = (e) => {
+			this.broken = localFailure(e);
+			this.log(`what this machine remembers can't be written: ${this.broken.message}`);
+			this.onBroken(this.broken);
+		};
 		if (this.store.damaged) this.log('what this machine remembered was damaged, and begins anew; run `oxidian add` for what it should keep');
 		const synced = () => this.store.keysNow(RECORD).map((key) => key.slice(RECORD.length));
 		// The two need each other: the gate reads files from the disk, which asks the gate what to leave alone.
@@ -104,7 +112,7 @@ export class Machine {
 			synced,
 			lastSynced: (path) => this.lastSynced(path),
 			fileMax: state.fileMax,
-			known: (path) => [...state.self.folders.map((f) => f.path), ...(this.engine?.fileIdOf(path) ? [path] : [])]
+			known: (path) => [...this.state.self.folders.map((f) => f.path), ...(this.engine?.fileIdOf(path) ? [path] : [])]
 		});
 		const { gate } = this;
 		gate.learnProjects(synced());
@@ -135,6 +143,7 @@ export class Machine {
 			if (code === 'delete-brake') this.serverBraked = true;
 			this.log(`refused (${code}): ${path}`);
 		});
+		this.engine.on('move-held', ({ from, to, others }) => this.log(`${from} was moved to ${to} here only: ${others} files in it aren't on this machine`));
 		this.engine.on('paused', ({ deletes }) => this.log(`${deletes} files are missing here; not deleted from the vault`));
 		this.engine.on('error', ({ message, path }) => this.log(`${path ? `${path}: ` : ''}${message}`));
 		this.engine.on('signed-out', ({ code }) => this.onSignedOut(code));
@@ -150,6 +159,15 @@ export class Machine {
 		return null;
 	}
 
+	/**
+	 * What a call needs said before the first pass (`begin`): a file asked for again may be missing here, and the pass would tell
+	 * the server it was deleted.
+	 * @returns to be called once the call is done, however it ended: until then nothing missing there is told as deleted
+	 */
+	prepare(call: string, args: unknown): () => void {
+		return call === 'add' ? this.engine.wantBack((args as { paths: string[] }).paths) : () => {};
+	}
+
 	/** Starts syncing: a pass over everything is queued. */
 	async begin(): Promise<void> {
 		await this.engine.start();
@@ -158,8 +176,14 @@ export class Machine {
 	}
 
 	async end(): Promise<void> {
-		await this.engine.stop();
-		await this.store.close();
+		try {
+			await this.engine.stop();
+		} catch (e) {
+			// With the store broken it can't end cleanly either; that failure is told already, and is the one to tell.
+			if (!this.broken) throw e;
+		} finally {
+			await this.store.close();
+		}
 	}
 
 	/** Stops, and starts as the machine the server knows this one by now, over the same folder and store. */
@@ -228,10 +252,13 @@ export class Machine {
 		};
 		if (!Object.hasOwn(calls, call)) throw new Failure(EXIT.failed, 'unknown-call', `The background process doesn't know "${call}".`, 'It may be of another version: run `oxidian stop`, then the command again.');
 		try {
-			return await calls[call](args as never);
+			const answer = await calls[call](args as never);
+			// (`flush` says it beside what it did.)
+			if (this.broken && call !== 'flush') throw this.broken;
+			return answer;
 		} catch (e) {
 			const about = args as { path?: string } | null;
-			throw this.failure(e, about?.path || undefined);
+			throw this.broken ?? this.failure(e, about?.path || undefined);
 		}
 	}
 
@@ -295,8 +322,17 @@ export class Machine {
 		return files.filter((f) => !f.deleted && paths.some((p) => within(f.path, p)));
 	}
 
-	/** Fetches files or folders, and keeps them in step from now on. */
-	async add({ paths }: { paths: string[] }): Promise<KeepJson> {
+	/** Fetches files or folders, those removed here included, and keeps them in step from now on. */
+	async add(args: { paths: string[] }): Promise<KeepJson> {
+		const done = this.prepare('add', args);
+		try {
+			return await this.addNow(args);
+		} finally {
+			done();
+		}
+	}
+
+	private async addNow({ paths }: { paths: string[] }): Promise<KeepJson> {
 		const there = await this.filesUnder(paths);
 		const { folders } = this.state.self;
 		for (const path of paths) {
@@ -363,9 +399,12 @@ export class Machine {
 	}
 
 	private async isHere(e: AgentListEntry, modes: readonly DeviceModeSetting[]): Promise<boolean> {
-		if (e.kind === 'folder') return modeFor(e.path, modes) !== 'skip';
+		return e.kind === 'folder' ? modeFor(e.path, modes) !== 'skip' : this.isOnDisk(e.path);
+	}
+
+	private async isOnDisk(path: string): Promise<boolean> {
 		try {
-			return (await this.fs.stat(e.path)) !== null;
+			return (await this.fs.stat(path)) !== null;
 		} catch (error) {
 			// RECOVER: a link where the file would be, or a name this disk can't hold: it isn't here.
 			if (error instanceof DiskRefusal) return false;
@@ -393,10 +432,11 @@ export class Machine {
 			watching: this.watching,
 			kept,
 			folders: self.folders,
-			...this.told(unsent),
+			...(await this.told(unsent)),
 			leftOut: this.leftOut(),
 			conflicts: this.conflicts,
 			deletesHeld: unsent.deletes,
+			moves: unsent.moves,
 			claims,
 			expires: new Date(self.expires).toISOString(),
 			version: this.options.version,
@@ -404,8 +444,21 @@ export class Machine {
 		};
 	}
 
-	private told({ waiting, refused }: Unsent): Unsent {
-		return { waiting, refused: [...refused, ...this.unsendable()].sort((a, b) => a.path.localeCompare(b.path)) };
+	/** What isn't on the server, with what the engine can't know: links, names, changes in a folder left out, and how a file comes back. */
+	private async told({ waiting, refused }: Unsent): Promise<Unsent> {
+		const all = [...refused, ...this.unsendable(), ...(await this.changedLeftOut())];
+		// Refused, and not here: deleted where this workspace may only read.
+		const told = await Promise.all(all.map(async (r) => (this.engine.fileIdOf(r.path) && !(await this.isOnDisk(r.path)) ? { ...r, why: `${r.why} \`oxidian add "${r.path}"\` gets it back.` } : r)));
+		return { waiting, refused: told.sort((a, b) => a.path.localeCompare(b.path)) };
+	}
+
+	/** Synced files whose content changed here in a folder that is left out by now: nothing would ever send that. */
+	private async changedLeftOut(): Promise<PathWhy[]> {
+		const repos = this.fs.gitRepos();
+		return (await this.engine.changedLeftAlone()).flatMap((path) => {
+			const why = this.gate.changeStays(path, repos);
+			return why === null ? [] : [{ path, why }];
+		});
 	}
 
 	/** The version of the server, which is the version of the program it hands out; null when it can't be asked. */
@@ -431,7 +484,7 @@ export class Machine {
 	}
 
 	/** Sends everything, and says for certain whether the server has it. */
-	async flush({ allowDeletes = false, waitMs }: { allowDeletes?: boolean; waitMs?: number } = {}): Promise<FlushJson> {
+	async flush({ allowDeletes = false, allowMoves = false, waitMs }: { allowDeletes?: boolean; allowMoves?: boolean; waitMs?: number } = {}): Promise<FlushJson> {
 		const started = performance.now();
 		const before = this.engine.progress.uploaded.files;
 		this.gate.hurry = true;
@@ -439,29 +492,30 @@ export class Machine {
 		let report;
 		try {
 			await this.catchUp();
-			report = await this.engine.flush({ allowDeletes, waitMs });
+			report = await this.engine.flush({ allowDeletes, allowMoves, waitMs });
 		} finally {
 			this.gate.hurry = false;
 		}
 		// Stopped early, it didn't look at everything: what is here and not there is then worked out from the disk.
 		const seen = report.stopped === null ? report : withoutTwice(report, await this.engine.unsent());
-		const { waiting, refused } = this.told(seen);
+		const { waiting, refused } = await this.told(seen);
 		const did = {
 			sent: this.engine.progress.uploaded.files - before,
 			waiting,
 			refused,
 			leftOut: this.leftOut(),
+			moves: report.moves,
 			conflicts: this.conflicts,
 			seconds: Math.round((performance.now() - started) / 100) / 10
 		};
 		this.conflicts = [];
 		// A pass after the one the server cut short finds the rest missing, and holds it back as if nobody had allowed it.
 		const stopped = report.stopped === 'delete-brake' && this.serverBraked ? 'deletes-refused' : report.stopped;
-		const f = await this.flushFailure(stopped, report.done, did);
+		const f = this.broken ?? (stopped === 'local' ? (report.error instanceof SyncError ? this.failure(report.error) : localFailure(report.error)) : await this.flushFailure(stopped, report.done, did));
 		return f ? { ...partly(f), ...did } : { ...settled, ...did };
 	}
 
-	private async flushFailure(stopped: FlushReport['stopped'], done: boolean, { waiting, refused }: { waiting: PathWhy[]; refused: PathWhy[] }): Promise<Failure | null> {
+	private async flushFailure(stopped: Exclude<FlushReport['stopped'], 'local'>, done: boolean, { waiting, refused, moves }: { waiting: PathWhy[]; refused: PathWhy[]; moves: HeldMove[] }): Promise<Failure | null> {
 		const again = 'Then run `oxidian flush` again.';
 		switch (stopped) {
 			case 'signed-out':
@@ -480,12 +534,21 @@ export class Machine {
 			case 'delete-brake': {
 				const { deletes } = await this.engine.unsent();
 				return new Failure(
-					EXIT.deletesHeld,
+					EXIT.held,
 					'deletes-held',
 					`${count(deletes, 'file')} this machine keeps ${deletes === 1 ? 'is' : 'are'} missing here, too many to take for meant. None was deleted from the vault.`,
-					'If you meant to delete them, run `oxidian flush --allow-deletes` (they stay under Recently deleted for 30 days). If not, get them again with `oxidian drop <folder>` and `oxidian add <folder>`.'
+					'If you meant to delete them, run `oxidian flush --allow-deletes` (they stay under Recently deleted for 30 days). If not, `oxidian add <folder>` gets them again.'
 				);
 			}
+		}
+		if (moves.length) {
+			const [{ from, to, others }] = moves;
+			return new Failure(
+				EXIT.held,
+				'move-held',
+				`Moving "${from}" to "${to}" in the vault would also move ${count(others, 'file')} there that ${others === 1 ? 'isn\'t' : 'aren\'t'} on this machine, for everyone. The vault is as it was${moves.length > 1 ? `; ${count(moves.length - 1, 'more folder')} likewise` : ''}.`,
+				`If you meant the whole folder, run \`oxidian flush --allow-moves\`. If not, move it back to "${from}", and make a new folder for the files you mean.`
+			);
 		}
 		if (refused.length) return new Failure(EXIT.notSent, 'not-sent', `${count(refused.length, 'file')} can't go to the vault as ${refused.length === 1 ? 'it is' : 'they are'}${waiting.length ? `, and ${count(waiting.length, 'more')} not sent yet` : ''}.`, `Do what is said about each. ${again}`);
 		if (waiting.length) return new Failure(EXIT.notSent, 'not-sent', `${count(waiting.length, 'file')} ${waiting.length === 1 ? 'isn\'t' : 'aren\'t'} on the server yet.`, `Let whatever writes to them finish, or see what is said about each. ${again}`);

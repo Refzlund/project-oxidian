@@ -239,8 +239,8 @@ export async function proxy(): Promise<{ url: string; asked: string[]; stop(): P
 /** The program's own text, for a server to hand out. */
 export const programText = async (): Promise<string> => readFile(await program(), 'utf8');
 
-/** A server that passes everything on to `to`, and may look at, hold or change what passes. Sockets don't get through it. */
-export function inFront(to: string, act: { program?: string; ask?: (path: string) => Promise<void> | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
+/** A server that passes everything on to `to`, and may look at, hold, answer itself (`ask`) or change what passes. Sockets don't get through it. */
+export function inFront(to: string, act: { program?: string; ask?: (path: string) => Promise<Response | void> | Response | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
 	const paths: string[] = [];
 	const server = Bun.serve({
 		port: 0,
@@ -252,7 +252,8 @@ export function inFront(to: string, act: { program?: string; ask?: (path: string
 			paths.push(path);
 			if (request.headers.get('upgrade')) return new Response('no sockets here', { status: 400 });
 			if (act.program !== undefined && path === '/agent/oxidian.mjs') return new Response(act.program);
-			await act.ask?.(path);
+			const own = await act.ask?.(path);
+			if (own) return own;
 			const headers = new Headers(request.headers);
 			headers.delete('host');
 			// Asked for as it is, so that it can be read here.

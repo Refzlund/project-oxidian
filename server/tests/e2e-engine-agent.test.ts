@@ -79,7 +79,7 @@ test('an ignored file is neither sent, fetched nor deleted, and catches up once 
 	await laptop.engine.syncNow();
 	await shared(agent, 'Work/dist/theirs.js');
 	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
 	expect(Object.keys(filesOn(agent)).sort()).toEqual(['Work/a.md', 'Work/dist/new.js']);
 	expect(await onServer(laptop)).toEqual(['Work/a.md', 'Work/dist/old.js', 'Work/dist/theirs.js']);
 
@@ -162,7 +162,7 @@ test('a file told to wait stays here untold as a failure, whichever way it would
 	expect(laptop.fs.text('Work/note.md')).toBe('one\n');
 
 	g.answer = () => 'send';
-	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], stopped: null });
+	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], moves: [], stopped: null });
 	await laptop.engine.syncNow();
 	for (const path of paths) expect(laptop.fs.text(path)).toBe(`${path} edited\n`);
 	// Never about a file that is as last synced.
@@ -306,6 +306,7 @@ test('content that may never go is told once per content, listed by flush, and g
 			{ path: 'Work/key.txt', why: 'It holds a login.' },
 			{ path: 'Work/note.md', why: 'It holds a login.' }
 		],
+		moves: [],
 		stopped: null
 	});
 	await agent.engine.syncNow();
@@ -334,7 +335,7 @@ test('flush waits for a file to be quiet, and says so when its time is up first'
 	const agent = await agentOf(laptop, { outgoing: g.outgoing });
 	agent.fs.put('Work/log.txt', 'line 1');
 	const early = await agent.engine.flush({ waitMs: 0 });
-	expect(early).toEqual({ done: false, waiting: [{ path: 'Work/log.txt', why: 'Something is still writing to it.' }], refused: [], stopped: null });
+	expect(early).toEqual({ done: false, waiting: [{ path: 'Work/log.txt', why: 'Something is still writing to it.' }], refused: [], moves: [], stopped: null });
 
 	setTimeout(() => (g.answer = () => 'send'), 700);
 	expect((await agent.engine.flush({ waitMs: 20_000 })).done).toBe(true);
@@ -396,7 +397,7 @@ test('flush has the server answer for an open note’s edits, whatever became of
 	const live = (await agent.engine.openNote('Work/a.md'))!;
 	dropping = true;
 	live.text.insert(0, 'typed: ');
-	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], stopped: null });
+	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], moves: [], stopped: null });
 	await laptop.engine.syncNow();
 	expect(laptop.fs.text('Work/a.md')).toBe('typed: a\n');
 	live.close();
@@ -426,7 +427,7 @@ test('unsent lists what a pass would send and delete, and asks the server nothin
 	const agent = await agentOf(laptop, { deleteBrake: BRAKE }, { options: { fetch: counted } });
 	await until(() => agent.engine.connected);
 	await agent.engine.syncNow();
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
 	const before = requests;
 	agent.fs.put('Work/a.md', 'changed\n');
 	agent.fs.put('Work/new.txt', 'new');
@@ -662,7 +663,7 @@ test('keeping nothing of the vault goes with placeholders for a folder, which co
 	await agent.engine.setDeviceMode('', 'demand');
 	expect([filesOn(agent)['Read/later.txt'], filesOn(agent)['Read/c.md']]).toEqual(['', '']);
 	expect(await agent.engine.flush()).toMatchObject({ done: true });
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
 	await laptop.engine.syncNow();
 	expect([laptop.fs.text('Read/c.md'), laptop.fs.text('Read/later.txt')]).toEqual(['c\n', 'later']);
 	expect(await onServer(laptop)).toHaveLength(5);

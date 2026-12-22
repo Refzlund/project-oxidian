@@ -4,7 +4,7 @@ import { codeCopyDir, UNSAVED, type OwnUpdates } from './plugin-code';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
-import { LIMITS, utf8, type Claim, type CommitResult, type FileMeta } from '@oxidian/protocol';
+import { LIMITS, utf8, type Claim, type CommitResult, type FileKind, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
 import type { NoteDocs } from './live-notes';
@@ -272,11 +272,15 @@ export function mayDelete(ctx: Ctx, path: string): boolean {
 	return false;
 }
 
-/** Reports a delete the server refused, once; until this person may edit there (`SyncEngine.learnLevel`) it isn't tried again. */
-export function deleteRefused(ctx: Ctx, path: string, result: Extract<CommitResult, { ok: false }>): void {
+/**
+ * Reports a delete the server refused, once; until this person may edit there (`SyncEngine.learnLevel`) it isn't tried again.
+ * A person isn't told of an attachment they may only read: deleting it on their own device never said anything.
+ */
+export function deleteRefused(ctx: Ctx, path: string, result: Extract<CommitResult, { ok: false }>, kind: FileKind = 'note'): void {
 	if (result.code === 'forbidden') {
 		ctx.refused.set(path, REFUSED_DELETE);
 		ctx.leaving.forbid(path, NOT_DELETED);
+		if (kind === 'blob' && !ctx.counted) return;
 	}
 	reportRefused(ctx, path, result);
 }

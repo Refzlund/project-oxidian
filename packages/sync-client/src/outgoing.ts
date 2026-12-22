@@ -23,9 +23,10 @@ import type { Clock, Outgoing, Stat, VaultFs } from './ports';
 /**
  * Why a file's content here isn't on the server though nothing failed: `wait`, something still writes to it;
  * `refused`, `Ports.outgoing` said never as it is; `claimed`, another agent's machine holds the folder; `forbidden`,
- * the server doesn't let this person or workspace change it.
+ * the server doesn't let this person or workspace change it; `moved`, the vault doesn't have its move, or its folder's
+ * (owed-moves.ts).
  */
-export type HeldKind = 'wait' | 'refused' | 'claimed' | 'forbidden';
+export type HeldKind = 'wait' | 'refused' | 'claimed' | 'forbidden' | 'moved';
 
 /** A file held here (see `HeldKind`), and the sentence that says so. */
 export interface HeldFileHere {
@@ -58,6 +59,8 @@ export class OutgoingGate {
 	private claims: { claim: Claim; learned: number }[] = [];
 	/** The claim each path was last reported held by, so each is reported once. */
 	private readonly toldClaims = new Map<string, string>();
+	/** Why nothing at a path may go up yet, whatever it holds (null: nothing in the way): see `OwedMoves.whyAt`. */
+	unmoved: (path: string) => string | null = () => null;
 
 	/**
 	 * @param ask - `Ports.outgoing`; none: everything goes at once
@@ -80,6 +83,11 @@ export class OutgoingGate {
 	 */
 	async mayGo(path: string, stat: Stat, hash?: string): Promise<boolean> {
 		this.held.delete(path);
+		const unmoved = this.unmoved(path);
+		if (unmoved !== null) {
+			this.held.set(path, { kind: 'moved', why: unmoved });
+			return false;
+		}
 		const claim = this.claimOn(path);
 		if (claim) {
 			this.refusedByClaim(path, claim);
@@ -162,6 +170,11 @@ export class OutgoingGate {
 		return [...this.held].filter(([path, h]) => h.kind === 'claimed' && !this.claimOn(path)).map(([path]) => path);
 	}
 
+	/** Paths a move was in the way of that no longer is. */
+	cleared(): string[] {
+		return [...this.held].filter(([path, h]) => h.kind === 'moved' && this.unmoved(path) === null).map(([path]) => path);
+	}
+
 	// ── Claims (agents' machines only: people are never held back by one) ──
 
 	/** The claims other machines hold, as the server just listed them. */
@@ -191,7 +204,8 @@ export class OutgoingGate {
 		this.events.emit('refused', { path, code: 'claimed', claim });
 	}
 
-	private claimOn(path: string): Claim | null {
+	/** The claim another machine is believed to have on a path, or null. */
+	claimOn(path: string): Claim | null {
 		const now = this.clock.now();
 		this.claims = this.claims.filter((c) => now - c.learned < CLAIM_BELIEVED_MS);
 		return this.claims.find((c) => within(path, c.claim.folder))?.claim ?? null;

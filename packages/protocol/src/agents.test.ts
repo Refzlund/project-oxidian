@@ -67,5 +67,8 @@ test('the commands mean the same in a Unix shell, PowerShell and cmd, under Node
 		expect([command, command.replace(/"[^"]*"/g, '').includes("'")]).toEqual([command, false]);
 	}
 	expect(joinCommands(target, 'bun').join('\n')).not.toContain('node');
+	// Where the program is kept may be named anything.
+	const odd = fetchCommand('https://s.example', 'node', "C:/it's $HOME/a`b.mjs");
+	expect(odd).toContain("writeFileSync('C:/it\\u0027s \\u0024HOME/a\\u0060b.mjs',t)");
 	expect(fetchCommand('https://s.example/', 'bun', 'tools/oxidian.mjs')).toContain("fetch('https://s.example/agent/oxidian.mjs')");
 });

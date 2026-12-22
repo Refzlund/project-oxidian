@@ -53,6 +53,13 @@ export function claimedBy(claim: unknown): string {
 	return `"${c.folder}" is claimed by ${c.name}${c.machine ? ` (${c.machine})` : ''}${minutes ? `, for at most ${minutes} more minute${minutes === 1 ? '' : 's'} unless it renews` : ''}.`;
 }
 
+/** What stopped a flush on this machine itself, in its own words: never told as the server's or the network's doing. */
+export function localFailure(e: unknown): Failure {
+	const f = failureOf(e);
+	// (The folder being gone has its own code, which `leave` heeds.)
+	return new Failure(EXIT.machine, f.code, f.message, f.hint ?? 'Put that right on this machine, then run the command again. What you changed is still in the folder.');
+}
+
 /**
  * @description Any error a command met, as its failure.
  * @param server - named when it couldn't be reached
@@ -65,8 +72,8 @@ export function failureOf(e: unknown, server = 'of this workspace', about?: stri
 	if (!(e instanceof SyncError)) {
 		const system = (e as NodeJS.ErrnoException | null)?.code;
 		const message = e instanceof Error ? e.message : String(e);
-		if (system === 'ENOSPC') return new Failure(EXIT.failed, 'disk-full', 'This machine\'s disk is full.', 'Free some space, then run the command again.');
-		if (system === 'EACCES' || system === 'EPERM' || system === 'EROFS') return new Failure(EXIT.failed, 'no-permission', `This machine doesn't allow that: ${message}.`, 'Give this user write access there, or join in another folder.');
+		if (system === 'ENOSPC') return new Failure(EXIT.machine, 'disk-full', 'This machine\'s disk is full.', 'Free some space, then run the command again.');
+		if (system === 'EACCES' || system === 'EPERM' || system === 'EROFS') return new Failure(EXIT.machine, 'no-permission', `This machine doesn't allow that: ${message}.`, 'Give this user write access there, or join in another folder.');
 		return new Failure(EXIT.failed, 'error', message);
 	}
 	const it = about ? `"${about}"` : 'That';

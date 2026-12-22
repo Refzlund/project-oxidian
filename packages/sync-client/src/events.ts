@@ -1,4 +1,5 @@
 import type { Claim, FoldersState, PersonNotice, ServerMessage } from '@oxidian/protocol';
+import type { HeldFolderMove } from './owed-moves';
 
 export interface EngineEvents {
 	/** A subscription's first answer or a change to it, over the socket. */
@@ -37,11 +38,17 @@ export interface EngineEvents {
 	'conflict-cap': { path: string; kind: 'pass' | 'file' | 'vault' };
 	/**
 	 * The server refused what this device did to a file. `claimed` (an agent's machine only): another machine holds its
-	 * folder (`claim`); the file waits and goes once the folder is free, and it's said once per file and claim.
+	 * folder (`claim`); the file waits and goes once the folder is free, and it's said once per file and claim. A move refused
+	 * on an agent's machine (owed-moves.ts) is told once, with its new path.
 	 */
 	refused: { path: string; code: string; claim?: Claim };
 	/** What this person may do with a note changed between editing and only reading it (see `mayOnlyRead`). */
 	'read-only': { path: string; readOnly: boolean };
+	/**
+	 * A folder moved on an agent's machine holds `others` files that aren't there: its move waits until `SyncEngine.flush` is
+	 * told that they may go along (`allowMoves`), or it's moved back.
+	 */
+	'move-held': HeldFolderMove;
 	/** Edits the server never took, kept on this device only. */
 	unsaved: { path: string; copy: string };
 	/** The server's change was written to (or removed from) this device's disk: for apps to pick it up. */

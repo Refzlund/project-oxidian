@@ -1,52 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { joinCommands, LIMITS } from '@oxidian/protocol';
+import { LIMITS } from '@oxidian/protocol';
 import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
-import { makeAgent, type MadeAgent } from './agent-harness';
-import { addressOf, Box, inFront, linkTo, programText, proxy, type Runtime } from './e2e-cli-harness';
-import { online, randomBytes, until, World, type JoinOptions, type TestDevice } from './harness';
+import { addressOf, linkTo, proxy } from './e2e-cli-harness';
+import { clearStage, FOLDERS, front, has, LONG, newBox, start, toStop, world } from './e2e-cli-stage';
+import { randomBytes, until } from './harness';
 
 /**
  * The built program, run by Node and Bun as processes of their own, against the real server: what an agent sees of it, and
- * what its person gets. A run takes seconds (each command is a process), so each test tells one story.
+ * what its person gets. Each test tells one story. What it must never do to the vault is in e2e-cli-safety.test.ts, the lines an
+ * agent pastes in e2e-cli-shells.test.ts, and claims, lanes and tools in e2e-cli-folders.test.ts.
  */
-const LONG = 600_000;
-let world: World;
-const boxes: Box[] = [];
-const fronts: { stop(): Promise<void> }[] = [];
-afterEach(async () => {
-	for (const box of boxes.splice(0)) await box.destroy();
-	for (const f of fronts.splice(0)) await f.stop();
-	await world?.stop();
-}, LONG);
-
-const FOLDERS = [
-	{ path: 'Site', level: 'read' as const },
-	{ path: 'Site/Claude', level: 'edit' as const }
-];
-
-async function start(files: Record<string, string | Uint8Array> = {}): Promise<{ laptop: TestDevice; made: MadeAgent }> {
-	world = new World();
-	// Cuts files as every real device does, the program among them: with the tests' small pieces the same bytes would have
-	// another content hash here, and each side would send the other's file back as changed.
-	const laptop = await world.setup('Arthur', { agent: { chunking: undefined } as JoinOptions['agent'] });
-	await online(laptop);
-	for (const [path, content] of Object.entries({ 'Site/readme.md': '# Site\n', 'Site/Claude/notes.md': 'start\n', 'Diary/monday.md': 'secret diary words\n', ...files })) laptop.fs.put(path, content);
-	await world.settle();
-	return { laptop, made: await makeAgent(laptop, 'Claude', FOLDERS) };
-}
-async function newBox(runtime?: Runtime): Promise<Box> {
-	const box = await Box.make(runtime);
-	boxes.push(box);
-	return box;
-}
-function front(...args: Parameters<typeof inFront>): ReturnType<typeof inFront> {
-	const f = inFront(...args);
-	fronts.push(f);
-	return f;
-}
-const has = (laptop: TestDevice, path: string, text: string) => until(async () => (await laptop.engine.syncNow(), laptop.fs.text(path) === text), 60_000);
+afterEach(clearStage, LONG);
 
 describe.each(['node', 'bun'] as const)('under %s', (runtime) => {
 	test.skipIf(runtime === 'node' && !Bun.which('node'))(
@@ -169,100 +135,6 @@ test(
 );
 
 test(
-	'many files deleted here aren\'t deleted there until it\'s said that was meant; a moved folder isn\'t deleted at all',
-	async () => {
-		const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`Site/Claude/many/${i}.txt`, `file ${i}`]));
-		const { laptop, made } = await start(files);
-		const box = await newBox();
-		await box.ask('join', linkTo(world, made));
-		expect((await box.ask('add', 'Site/Claude')).json.downloaded).toHaveLength(31);
-		const idOf = async (path: string) => (await laptop.engine.api.snapshot()).files.find((x) => x.path === path)?.fileId;
-		const id = await idOf('Site/Claude/many/7.txt');
-
-		// Seen by the background process: a move, with every file's history.
-		await Bun.sleep(2_500);
-		await rename(box.at('Site/Claude/many'), box.at('Site/Claude/few'));
-		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
-		expect([await idOf('Site/Claude/few/7.txt'), await idOf('Site/Claude/many/7.txt')]).toEqual([id, undefined]);
-
-		await rm(box.at('Site/Claude/few'), { recursive: true });
-		const held = await box.ask('flush');
-		expect(held).toMatchObject({ code: 8, json: { ok: false, exit: 8, code: 'deletes-held', hint: expect.stringContaining('--allow-deletes') } });
-		expect(held.json.message).toContain('30 files');
-		expect((await box.ask('status')).json.deletesHeld).toBe(30);
-		expect(await idOf('Site/Claude/few/7.txt')).toBe(id);
-
-		// Not meant: they come again.
-		expect((await box.ask('drop', 'Site/Claude')).code).toBe(0);
-		expect((await box.ask('add', 'Site/Claude')).json.downloaded).toHaveLength(31);
-		expect(await idOf('Site/Claude/few/7.txt')).toBe(id);
-
-		await rm(box.at('Site/Claude/few'), { recursive: true });
-		expect((await box.ask('flush', '--allow-deletes')).code).toBe(0);
-		expect((await laptop.engine.api.deletedFiles()).filter((x) => x.path.startsWith('Site/Claude/few/'))).toHaveLength(30);
-
-		// `drop` never deletes anything there, and leaves what isn't on the server.
-		await box.put('Site/Claude/.env', 'x');
-		const dropped = await box.ask('drop', 'Site/Claude');
-		expect(dropped.json).toMatchObject({ ok: true, removed: ['Site/Claude/notes.md'], left: [{ path: 'Site/Claude/.env' }] });
-		expect(await idOf('Site/Claude/notes.md')).toBeDefined();
-		expect((await box.ask('drop', 'Nowhere')).json).toMatchObject({ ok: false, exit: 1, code: 'not-kept' });
-	},
-	LONG
-);
-
-test(
-	'files left alone after they were synced are never deleted there: a build cleaned away, and a folder made a repository',
-	async () => {
-		const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`Site/Claude/tool/${i}.txt`, `file ${i}`]));
-		const { laptop, made } = await start({ ...files, 'Site/Claude/app/dist/a.js': 'built', 'Site/Claude/app/src/a.js': 'source' });
-		const box = await newBox();
-		await box.ask('join', linkTo(world, made), 'vault', '--no-watch');
-		// Not a project yet: `dist` is a folder as any other, and comes down.
-		expect((await box.ask('add', 'Site/Claude')).json.downloaded).toContain('Site/Claude/app/dist/a.js');
-		const there = async () => (await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted).map((f) => f.path);
-
-		// It becomes one, and its build is cleaned before any process looked again; and once more after that.
-		await box.put('Site/Claude/app/package.json', '{}');
-		await rm(box.at('Site/Claude/app/dist'), { recursive: true });
-		for (let i = 0; i < 2; i++) {
-			expect((await box.ask('flush')).json).toMatchObject({ ok: true, waiting: [], refused: [] });
-			expect(await there()).toContain('Site/Claude/app/dist/a.js');
-			expect(await box.text('Site/Claude/app/dist/a.js')).toBeUndefined();
-		}
-
-		// Thirty files at once, which the brake would hold as deletes.
-		await mkdir(box.at('Site/Claude/tool/.git'));
-		await writeFile(box.at('Site/Claude/tool/.git/HEAD'), 'ref: refs/heads/main');
-		for (let i = 0; i < 2; i++) expect((await box.ask('flush')).json).toMatchObject({ ok: true, exit: 0, leftOut: [{ path: 'Site/Claude/tool', why: expect.stringContaining('Git repository') }] });
-		expect((await box.run(['flush'])).out).toContain('except what is left out');
-		expect((await box.ask('status')).json.deletesHeld).toBe(0);
-		await rm(box.at('Site/Claude/tool'), { recursive: true });
-		expect((await box.ask('flush')).json.ok).toBe(true);
-		expect((await there()).filter((p) => p.startsWith('Site/Claude/tool/'))).toHaveLength(30);
-	},
-	LONG
-);
-
-test(
-	'the server\'s own limit on deletes is told as what it is',
-	async () => {
-		const files = Object.fromEntries(Array.from({ length: LIMITS.agentDeletesHour + 5 }, (_, i) => [`Site/Claude/many/${i}.txt`, `file ${i}`]));
-		const { laptop, made } = await start(files);
-		const box = await newBox();
-		await box.ask('join', linkTo(world, made), 'vault', '--no-watch');
-		await box.ask('add', 'Site/Claude');
-		await rm(box.at('Site/Claude/many'), { recursive: true });
-		expect(await box.ask('flush')).toMatchObject({ code: 8, json: { code: 'deletes-held' } });
-		const refused = await box.ask('flush', '--allow-deletes');
-		expect(refused).toMatchObject({ code: 7, json: { ok: false, exit: 7, code: 'delete-brake', message: expect.stringContaining('The server stopped'), hint: expect.stringContaining('wait an hour') } });
-		expect(refused.json.hint).not.toContain('--allow-deletes');
-		expect((await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted && f.path.startsWith('Site/Claude/many/')).length).toBeGreaterThan(0);
-	},
-	LONG
-);
-
-test(
 	'two that join one folder at once end as one: the same machine, and one background process',
 	async () => {
 		const { made } = await start();
@@ -276,36 +148,6 @@ test(
 		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
 		expect((await box.ask('stop')).json.watching).toBe(false);
 		await until(async () => (await box.running()).length === 0, 30_000);
-	},
-	LONG
-);
-
-const SHELLS = (['sh', 'powershell', 'pwsh', 'cmd'] as const).filter((shell) => Bun.which(shell));
-const PASTED = SHELLS.flatMap((shell) => (['node', 'bun'] as const).filter((r) => Bun.which(r)).map((runtime) => ({ shell, runtime })));
-test.each(PASTED)(
-	'the lines an agent is given work as they stand, and let go of the shell: $shell, $runtime',
-	async ({ shell, runtime }) => {
-		const { made } = await start();
-		const f = front(world.server.url, { program: await programText() });
-		const box = await newBox(runtime);
-		const ran = await box.paste(shell, joinCommands({ server: f.url, vault: world.vault, key: made.key }, runtime));
-		expect([ran.code, ran.err]).toEqual([0, '']);
-		expect(ran.out).toContain(`appear in ${box.at('').replace(/[\\/]$/, '')}`);
-		// What it says to run next is what runs here.
-		expect(ran.out).toContain(`\`${runtime} oxidian.mjs ls\``);
-		expect(ran.out).not.toContain('`oxidian ');
-		expect((await box.paste(shell, [`${runtime} oxidian.mjs ls Site`])).out).toContain('Site/readme.md');
-	},
-	LONG
-);
-
-test(
-	'the line that fetches the program fails where there is none, and leaves nothing behind',
-	async () => {
-		await start();
-		const none = await newBox();
-		const failed = await none.paste(SHELLS[0], [joinCommands({ server: world.server.url, vault: 'x', key: null }, none.runtime)[0]]);
-		expect([failed.code === 0, failed.err.includes('HTTP 404'), await readdir(none.work)]).toEqual([false, true, []]);
 	},
 	LONG
 );
@@ -385,6 +227,34 @@ test(
 );
 
 test(
+	'a folder given to the workspace while its machine runs may be written in, by whatever name it has',
+	async () => {
+		// A name an agent may not make up, but may use where a person did.
+		const { laptop, made } = await start({ 'Site/CLIENT~1/plan.md': 'plan\n' });
+		let turnAway = false;
+		const f = front(world.server.url, {
+			ask: (path) => {
+				if (!turnAway || !path.includes('/snapshot')) return;
+				turnAway = false;
+				return Response.json({ error: 'unauthorized' }, { status: 401 });
+			}
+		});
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made, f.url));
+		await box.ask('add', 'Site/Claude');
+		await new AgentApi(laptop.engine.api).edit(made.agent.agentId, { folders: [...FOLDERS, { path: 'Site/CLIENT~1', level: 'edit' }] });
+		// It has to sign in again, as every ten minutes, and is told of the folder then.
+		turnAway = true;
+		expect((await box.ask('add', 'Site/CLIENT~1')).json).toMatchObject({ ok: true, downloaded: ['Site/CLIENT~1/plan.md'] });
+		expect(turnAway).toBe(false);
+		await box.put('Site/CLIENT~1/new.md', 'new\n');
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true, refused: [] });
+		await has(laptop, 'Site/CLIENT~1/new.md', 'new\n');
+	},
+	LONG
+);
+
+test(
 	'a machine the server dropped for newer ones goes on under a new id, over the same files',
 	async () => {
 		const { laptop, made } = await start();
@@ -416,7 +286,7 @@ test.skipIf(!nodeCan)(
 	async () => {
 		const { laptop, made } = await start();
 		const p = await proxy();
-		fronts.push(p);
+		toStop(p);
 		for (const runtime of ['node', 'bun'] as const) {
 			const box = await newBox(runtime);
 			// (The server could be reached without it here; that it wasn't is told by what the proxy was asked for.)

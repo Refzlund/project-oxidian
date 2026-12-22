@@ -96,10 +96,12 @@ export const mayRepeat = (name: string, args: unknown): boolean => name !== 'lan
 /** Does something with nobody else at work in the folder, whose lock the caller holds. */
 async function alone<T>(state: State, ctx: Context, name: string, args: unknown): Promise<T> {
 	const machine = await Machine.open(state, { version: ctx.version });
+	const done = machine.prepare(name, args);
 	try {
 		if (!Machine.SERVER_ALONE.has(name)) await machine.begin();
 		return (await machine.run(name, args)) as T;
 	} finally {
+		done();
 		await machine.end();
 	}
 }
@@ -145,7 +147,7 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 		}
 		case 'flush': {
 			const wait = numberOf(options, 'wait', 0, 86_400);
-			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], waitMs: wait === undefined ? undefined : wait * 1000 });
+			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], allowMoves: !!options['allow-moves'], waitMs: wait === undefined ? undefined : wait * 1000 });
 			return { json, text: flushText(json) };
 		}
 		case 'claim':

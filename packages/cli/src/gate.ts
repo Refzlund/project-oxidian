@@ -50,6 +50,8 @@ export interface LeftOut {
 }
 
 export class Gate {
+	/** What `.oxidianignore` says, and all rules: the built-in ones before it. */
+	private ownRules: IgnoreRule[] = [];
 	private rules: IgnoreRule[] = [...BUILT_IN_IGNORES];
 	private ignoreText = '';
 	/**
@@ -90,7 +92,8 @@ export class Gate {
 		}
 		if (text === this.ignoreText) return false;
 		this.ignoreText = text;
-		this.rules = [...BUILT_IN_IGNORES, ...parseIgnore(text)];
+		this.ownRules = parseIgnore(text);
+		this.rules = [...BUILT_IN_IGNORES, ...this.ownRules];
 		return true;
 	}
 
@@ -138,6 +141,18 @@ export class Gate {
 	whyIgnored(path: string): string {
 		const output = this.outputAround(path, false);
 		return output !== null ? outputWhy(output) : (this.unholdable.get(path) ?? `This machine leaves it alone: see ${IGNORE_FILE}.`);
+	}
+
+	/**
+	 * What to say of a synced file that changed here in a folder that is left out by now, so the change goes nowhere; null when
+	 * `.oxidianignore` leaves it out: whoever wrote that line knows it stays here.
+	 */
+	changeStays(path: string, repos: readonly string[]): string | null {
+		if (ignoredBy(this.ownRules, path)) return null;
+		const repo = repos.find((r) => path.startsWith(`${r}/`));
+		const folder = repo ?? this.outputAround(path, false);
+		const why = repo !== undefined ? `"${repo}" is a Git repository now, which isn't synced: put a copy somewhere else in this folder to send it` : folder !== null ? `"${folder}" is left out as build output: a line \`!/${folder}/\` in ${IGNORE_FILE} sends it` : 'its name is left out here';
+		return `It is in the vault as it was before you changed it. ${why}. If it's meant to stay on this machine, add the line \`/${folder ?? path}\` to ${IGNORE_FILE}.`;
 	}
 
 	/** What was left out of the last look for a reason an agent might not expect. */

@@ -135,7 +135,7 @@ async function execute(
 			if (result.ok) await ctx.tree.delete(path);
 			// Changed or gone there meanwhile: planned again with what is there now.
 			else if ((result.code === 'conflict' || result.code === 'not-found') && depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
-			else deleteRefused(ctx, path, result);
+			else deleteRefused(ctx, path, result, 'blob');
 			return;
 		}
 		case 'conflict':

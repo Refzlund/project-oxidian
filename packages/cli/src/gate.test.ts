@@ -155,6 +155,18 @@ test('build output is known by its name beside a project, on the disk or only sy
 	expect(g.ignored('App/target/x')).toBe(true);
 });
 
+test('a synced file changed in a folder left out by now is told, with what to do, unless the ignore file says it stays', async () => {
+	const g = gate();
+	g.learn([{ path: 'Site/package.json' }], ['Site/dist']);
+	expect(g.changeStays('code/a.md', ['code'])).toContain('"code" is a Git repository now');
+	expect(g.changeStays('Site/dist/a.js', [])).toContain('`!/Site/dist/`');
+	// The line it advises does what it says.
+	expect(g.changeStays('code/a.md', ['code'])).toContain('`/code`');
+	await writeFile(join(root, '.oxidianignore'), '/code\n/Site/dist\n');
+	await g.refresh();
+	expect([g.changeStays('code/a.md', ['code']), g.changeStays('Site/dist/a.js', [])]).toEqual([null, null]);
+});
+
 test('what stays on this machine: built-in, the ignore file, build output beside a project, and names it can\'t hold', async () => {
 	const g = gate({ platform: 'win32' });
 	expect(g.ignored('a/node_modules/x.js')).toBe(true);

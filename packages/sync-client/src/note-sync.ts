@@ -265,7 +265,9 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	if (file.deleted) {
 		if (!rec) return;
 		const stat = await ctx.fs.stat(rec.path);
-		const unchanged = !stat || (await textHash(await ctx.fs.readText(rec.path))) === rec.hash;
+		// → GOTCHA: an edit read in and not sent is in the record and the document already, so the disk looks unchanged. Only
+		//   the document knows, and only until it's dropped.
+		const unchanged = !stat || (!ctx.notes.notSent(file.fileId) && (await textHash(await ctx.fs.readText(rec.path))) === rec.hash);
 		await ctx.tree.delete(rec.path);
 		await ctx.notes.drop(file.fileId);
 		await ctx.store.delete(`text:${file.fileId}`);

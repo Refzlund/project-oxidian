@@ -1273,9 +1273,12 @@ export class NoteDocs {
 		this.sendMark();
 	}
 
-	/** The last catch-up met the server's request limit: trying again at once would only use up more of it. */
-	get limited(): boolean {
-		return this.flushError === 'rate-limited';
+	/**
+	 * The last catch-up met the server's request limit, or didn't reach it: trying again at once would only use up more of the
+	 * limit, or fail the same way for every note. The next pass, or the socket once it's back, tries again.
+	 */
+	get cutOff(): boolean {
+		return this.flushError === 'rate-limited' || this.flushError === 'network' || this.flushError === 'server-error';
 	}
 
 	pending(): boolean {

@@ -125,7 +125,7 @@ export async function saveState(state: State): Promise<void> {
 		await mkdir(dir, { recursive: true, mode: 0o700 });
 		await writeJson(join(dir, STATE), state);
 	} catch (e) {
-		throw new Failure(EXIT.failed, 'no-state', `What this program remembers can't be saved in ${dir}: ${e instanceof Error ? e.message : String(e)}.`, `Set ${process.platform === 'win32' ? 'LOCALAPPDATA' : 'XDG_STATE_HOME'} to a folder this user may write to, outside the synced one, and run the command again.`);
+		throw new Failure(EXIT.machine, 'no-state', `What this program remembers can't be saved in ${dir}: ${e instanceof Error ? e.message : String(e)}.`, `Set ${process.platform === 'win32' ? 'LOCALAPPDATA' : 'XDG_STATE_HOME'} to a folder this user may write to, outside the synced one, and run the command again.`);
 	}
 }
 
