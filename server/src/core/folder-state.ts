@@ -2,7 +2,7 @@ import { agentFolderLevel, agentMayWrite } from '@oxidian/access';
 import { adminOnly, classifyPath, scopeOf, syncs } from '@oxidian/paths';
 import { LIMITS, SyncError, type Claim, type FoldersState, type Principal } from '@oxidian/protocol';
 import type { Reader } from './access';
-import { pathKey, type FileRow } from './rows';
+import { getFile, pathKey, type FileRow } from './rows';
 import type { Sql } from './sql';
 import type { VaultHost, WriteKind } from './vault-host';
 
@@ -124,18 +124,30 @@ export class FolderState {
 	}
 
 	/**
-	 * Turns exact files on or off for a folder: an admin, or whoever owns every shared file in it. Told to every device.
-	 * @throws forbidden, as above; bad-request for a folder inside the settings folder
+	 * Turns exact files on or off for a folder. On: an admin, or whoever owns every shared file they see in it (one hidden
+	 * from them isn't told of). Off: an admin, or whoever turned it on. Told to every device.
+	 * @throws forbidden, as above; bad-request for a folder inside the settings folder. Turning off what the caller doesn't
+	 *   know to be exact does nothing, as for a folder that isn't
 	 */
 	setExact(p: Principal, path: string, on: boolean): void {
 		const reader = this.host.people.authorize(p);
 		if (reader.agent) throw new SyncError('forbidden');
 		if (!isVaultFolder(path, this.host.configDir)) throw new SyncError('bad-request');
-		if (!reader.admin && filesIn(this.host.sql, path).some((row) => row.owner !== reader.person)) throw new SyncError('forbidden');
+		const { sql, sharing } = this.host;
 		const key = path.toLowerCase();
+		const was = sql.all<{ path: string; by_person: string }>('SELECT path, by_person FROM exact_folders WHERE folder_key = ?', key)[0];
+		if (on) {
+			if (!reader.admin && filesIn(sql, path).some((row) => row.owner !== reader.person && sharing.level(reader, row) !== 'hidden')) throw new SyncError('forbidden');
+			this.markExact(path, reader.person);
+		} else {
+			if (!was) return;
+			if (!reader.admin && was.by_person !== reader.person) {
+				if (this.asked.has(askedKey(reader, key)) || knowsFolder(this.host, reader, was.path)) throw new SyncError('forbidden');
+				return;
+			}
+			sql.run('DELETE FROM exact_folders WHERE folder_key = ?', key);
+		}
 		this.leaving.delete(key);
-		if (on) this.markExact(path, reader.person);
-		else this.host.sql.run('DELETE FROM exact_folders WHERE folder_key = ?', key);
 		this.exact = null;
 		this.host.nudge('folders');
 	}
@@ -179,14 +191,14 @@ export class FolderState {
 	}
 
 	/**
-	 * Gives a claim back: the machine that holds it, or the person its workspace works for. Fine when there is none.
+	 * Gives a claim back: the machine that holds it, the person its workspace works for, or an admin. Fine when there is none.
 	 * @throws forbidden for a claim the caller knows of that isn't theirs; one they don't know of is as good as none
 	 */
 	release(p: Principal, folder: string): void {
 		const reader = this.host.people.authorize(p);
 		const claim = this.claims().find((c) => c.folder_key === folder.toLowerCase());
 		if (!claim) return;
-		if (reader.agent ? claim.device_id !== p.device : claim.person_id !== reader.person) {
+		if (reader.agent ? claim.device_id !== p.device : claim.person_id !== reader.person && !reader.admin) {
 			if (knowsFolder(this.host, reader, claim.path)) throw new SyncError('forbidden');
 			return;
 		}
@@ -198,9 +210,10 @@ export class FolderState {
 	 * Asked before every write, by every route (`Files.beforeWrite`, and the vault's live edits).
 	 * @param device - the caller's device or machine id, null for a change the server makes itself
 	 * @throws claimed, when another machine holds the folder and the caller is an agent (people always may); bad-request
-	 *   for a live note made in an exact folder (`note`): the device then learns the folder is exact and sends the file whole
+	 *   for a live note made in an exact folder (`note`): the device then learns the folder is exact and sends the file whole;
+	 *   exact-folder for one moved into such a folder from outside it (`move`, with its `fileId`)
 	 */
-	beforeWrite(reader: Reader, device: string | null, path: string, kind: WriteKind): void {
+	beforeWrite(reader: Reader, device: string | null, path: string, kind: WriteKind, fileId?: string): void {
 		if (kind === 'note') {
 			const over = this.exactOver(path);
 			if (over !== null) {
@@ -208,6 +221,10 @@ export class FolderState {
 				this.asked.set(askedKey(reader, over.toLowerCase()), over);
 				throw new SyncError('bad-request');
 			}
+		}
+		if (kind === 'move' && fileId && this.isExact(path)) {
+			const row = getFile(this.host.sql, fileId);
+			if (row?.kind === 'note' && !this.isExact(row.path)) throw new SyncError('exact-folder');
 		}
 		if (!reader.agent) return;
 		// Its folder is above the path the caller named, so its name tells them nothing.
@@ -280,8 +297,9 @@ export class FolderState {
 		return foldersOver(path).find((folder) => this.exact!.has(folder.toLowerCase())) ?? null;
 	}
 
+	/** Already so: whose it is to turn off stays as it was. */
 	private markExact(path: string, person: string): void {
-		this.host.sql.run('INSERT OR REPLACE INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, ?)', path.toLowerCase(), path, person, this.host.now());
+		this.host.sql.run('INSERT INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, ?) ON CONFLICT (folder_key) DO UPDATE SET path = excluded.path', path.toLowerCase(), path, person, this.host.now());
 	}
 
 	/** Drops the old places of renamed exact folders that hold nothing any more. */

@@ -170,8 +170,21 @@ test('who may claim and who may free', async () => {
 	expect(await claimsSeenBy(laptop)).toHaveLength(1);
 	expect(await codeOf(calls.releaseClaim('work/log'))).toBe('ok');
 	expect(await claimsSeenBy(laptop)).toEqual([]);
+	// An admin frees another person's agent's too, as for one whose person is away.
+	const hers = await machine(await makeAgent(basia, 'Hers', EDIT));
+	await hers.calls.claim('Work/Log');
+	expect(await codeOf(calls.releaseClaim('Work/Log'))).toBe('ok');
+	expect(await claimsSeenBy(basia)).toEqual([]);
 	// None there: fine.
 	expect(await codeOf(calls.releaseClaim('Work/Log'))).toBe('ok');
+
+	// A folder it may only read from now on isn't kept from the others; one it still edits is.
+	await holder.calls.claim('Work/Log');
+	await second.calls.claim('Work/Site');
+	await calls.edit(made.agent.agentId, { folders: [{ path: 'Work', level: 'read' }, { path: 'Work/Site', level: 'edit' }] });
+	expect((await claimsSeenBy(laptop)).map((c) => c.folder)).toEqual(['Work/Site']);
+	await calls.edit(made.agent.agentId, { folders: EDIT });
+	expect((await claimsSeenBy(laptop)).map((c) => c.folder)).toEqual(['Work/Site']);
 
 	// A machine that's gone holds nothing.
 	await holder.calls.claim('Work/Log');

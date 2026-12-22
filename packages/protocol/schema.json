@@ -836,6 +836,8 @@
 						"changed",
 						"agent-ended",
 						"claimed",
+						"exact-folder",
+						"too-many",
 						"delete-brake",
 						"rate-limited",
 						"server-error",

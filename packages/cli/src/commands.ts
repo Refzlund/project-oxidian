@@ -201,7 +201,7 @@ function laneArgs(args: string[], options: Asked['options'], pathOf: (typed: str
 	if (what === 'open') {
 		const base = text('base');
 		if (rest.length !== 1 || !base) throw usage('`oxidian lane open` needs a name and the folder it changes.', 'Usage: oxidian lane open <name> --base <folder>');
-		return { do: what, args: rest, base: folderOf(base), folder: options.in ? folderOf(text('in')!) : undefined };
+		return { do: what, args: rest, base: folderOf(base) };
 	}
 	const keep: Record<string, 'lane' | 'base'> = {};
 	for (const choice of (options.keep as string[] | undefined) ?? []) {
