@@ -1,5 +1,13 @@
 # @oxidian/app
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [2fe9d62]
+- Updated dependencies [5282232]
+  - @oxidian/drawing@0.2.0
+
 ## 0.4.0
 
 ### Minor Changes
