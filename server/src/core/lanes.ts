@@ -211,10 +211,13 @@ export class Lanes {
 	 * @description Puts the lane's changes into the base, file by file; what merged leaves the lane. One file's refusal is
 	 *   that file's answer. The lane is merged once this took its last file.
 	 *   With `seen`, a file that isn't as it was shown is left as it is (`changed`).
+	 * @throws bad-request from a person without `seen`
 	 */
 	merge(p: Principal, laneId: string, req: LaneMergeRequest): LaneMergeResult {
 		const reader = this.host.people.authorize(p);
 		const lane = this.own(reader, laneId);
+		// A person accepts what they saw, whichever client asks for them.
+		if (!reader.agent && !req.seen) throw new SyncError('bad-request');
 		const result: Omit<LaneMergeResult, 'lane'> = { merged: [], conflicts: [], refused: [], changed: [] };
 		if (lane.state !== 'open') return { lane: this.view(reader, lane), ...result };
 
