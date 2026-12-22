@@ -116,6 +116,7 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 				'Work/b.md': '---\nPrivate: true\n---\nthe zebra list\n',
 				'Work/c.md': '---\nPrivate: true\n---\nthe zebra notes\n',
 				'Work/e.md': '---\nPrivate: true\n---\nthe zebra end\n',
+				'Work/f.txt': 'the f',
 				'Work/keep.md': 'keep\n',
 				'Work/more.md': 'more\n'
 			});
@@ -126,7 +127,7 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 			const text = (name: string) => laptop.fs.text(`Work/${name}.md`)!;
 			const [a, b, c, e] = ['a', 'b', 'c', 'e'].map(text);
 			await offline(agent);
-			// One moved and written to, one of another kind now, one of two, and one copied before it was removed.
+			// One moved and written to, one of another kind now, one of two, and two copied before they were removed.
 			agent.fs.files.delete('Work/a.md');
 			agent.fs.put('Work/New/a.md', `${a}and more\n`);
 			await agent.fs.rename('Work/b.md', 'Work/b.txt');
@@ -135,9 +136,11 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 			agent.fs.put('Work/2/c.md', `${c}and still more\n`);
 			agent.fs.files.delete('Work/e.md');
 			agent.fs.put('Work/end.md', e);
+			agent.fs.files.delete('Work/f.txt');
+			agent.fs.put('Work/f2.txt', 'the f');
 			agent.fs.put('Work/up.md', 'up\n');
-			const copies = ['Work/New/a.md', 'Work/b.txt', 'Work/1/c.md', 'Work/2/c.md', 'Work/end.md'];
-			for (const name of ['a', 'b', 'c', 'e']) laptop.fs.files.delete(`Work/${name}.md`);
+			const copies = ['Work/New/a.md', 'Work/b.txt', 'Work/1/c.md', 'Work/2/c.md', 'Work/end.md', 'Work/f2.txt'];
+			for (const name of ['a.md', 'b.md', 'c.md', 'e.md', 'f.txt']) laptop.fs.files.delete(`Work/${name}`);
 			await laptop.engine.syncNow();
 			laptop.fs.put('Work/down.md', 'down\n');
 			await laptop.engine.syncNow();
@@ -160,7 +163,7 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 			for (const path of copies) agent.engine.fileChanged(path);
 			for (let i = 0; i < 2; i++) await agent.engine.flush();
 			expect([label, await agent.engine.flush()]).toEqual([label, DONE]);
-			expect([label, aside(agent)]).toEqual([label, { 'Work/1/c.md': `${c}and more\n`, 'Work/2/c.md': `${c}and still more\n`, 'Work/New/a.md': `${a}and more\n`, 'Work/b.txt': b, 'Work/end.md': e }]);
+			expect([label, aside(agent)]).toEqual([label, { 'Work/1/c.md': `${c}and more\n`, 'Work/2/c.md': `${c}and still more\n`, 'Work/New/a.md': `${a}and more\n`, 'Work/b.txt': b, 'Work/end.md': e, 'Work/f2.txt': 'the f' }]);
 			await world.settle(4);
 			expect([label, await onServer(laptop)]).toEqual([label, ['Work/down.md', 'Work/keep.md', 'Work/more.md', 'Work/up.md']]);
 			expect([label, sentTo(world, basia).includes('zebra')]).toEqual([label, false]);
