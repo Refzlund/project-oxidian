@@ -106,16 +106,24 @@ export class ObsidianVaultFs implements VaultFs {
 			await this.replace(temp, path)
 			return path
 		}
+		// The old file is gone and the new one couldn't take its place (another program holds the name, or the new file):
+		// what came down is then all there is of it here, so it's kept until the next download brings it again.
+		let alone = false
 		try {
 			for (let i = 0; i < LANDING_TRIES; i++) {
 				const to = await where()
 				if (!to) return null
-				if (await this.land(temp, to)) return to.path
+				try {
+					if (await this.land(temp, to)) return to.path
+				} catch (e) {
+					alone = !!to.over && !(await this.adapter.exists(to.path))
+					throw e
+				}
 			}
 			throw new Error(`${path} kept changing`)
 		} finally {
 			// Dropped, or refused: a file that landed was renamed away.
-			if (await this.adapter.exists(temp)) await this.adapter.remove(temp)
+			if (!alone && (await this.adapter.exists(temp))) await this.adapter.remove(temp)
 		}
 	}
 

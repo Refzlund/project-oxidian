@@ -227,6 +227,43 @@ describe('ObsidianVaultFs', () => {
 			expect([...made.store.keys()]).toEqual(['Board.canvas'])
 		})
 
+		/** Lands over the file here on a disk that refuses `step`, as Windows does for a file another program has open. */
+		async function refusing(step: 'remove' | 'rename'): Promise<{ files: string[]; again: () => Promise<Record<string, string>> }> {
+			let refuse = true
+			const made = fakeApp({ 'Board.canvas': 'old' }, (call) => {
+				if (refuse && call.startsWith(step)) throw new Error('EPERM')
+			})
+			const fs = new ObsidianVaultFs(made.app, false)
+			const land = () => fs.write('Board.canvas', pieces(...NEW), async () => asIs(made.store))
+			// (Only the landing's own step is refused, not the clearing up after it.)
+			const real = made.vault.adapter.remove
+			made.vault.adapter.remove = async (path: string) => {
+				if (path.endsWith('.oxidian-part')) refuse = false
+				return real(path)
+			}
+			await expect(land()).rejects.toThrow('EPERM')
+			const files = [...made.store.keys()]
+			refuse = false
+			return {
+				files,
+				again: async () => {
+					await land()
+					return Object.fromEntries([...made.store].map(([p, b]) => [p, new TextDecoder().decode(b)]))
+				}
+			}
+		}
+
+		test('the old file gone and the new one refused its place: what came down is kept, and the next download takes its place', async () => {
+			const { files, again } = await refusing('rename')
+			expect(files).toEqual(['Board.canvas.oxidian-part'])
+			expect(await again()).toEqual({ 'Board.canvas': 'his version' })
+		})
+
+		test('the old file refuses to go: it stays, with no temporary file', async () => {
+			const { files } = await refusing('remove')
+			expect(files).toEqual(['Board.canvas'])
+		})
+
 		test('it gives up on a file that never is as answered, rather than asking for ever', async () => {
 			const made = fakeApp({ 'Board.canvas': 'old' })
 			const write = new ObsidianVaultFs(made.app, false).write('Board.canvas', pieces(...NEW), async () => ({ path: 'Board.canvas', over: null }))

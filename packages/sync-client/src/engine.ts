@@ -2201,6 +2201,7 @@ export class SyncEngine {
 						const before = await this.ports.fs.stat(path);
 						const synced = this.tree.get(path);
 						const file = path;
+						let landed = false;
 						try {
 							const at = await this.ctx.transfers.download(old, file, async () => {
 								const now = await this.ports.fs.stat(file);
@@ -2211,8 +2212,11 @@ export class SyncEngine {
 								return { path: file, over: now };
 							});
 							path = at ?? file;
+							landed = true;
 						} finally {
-							if (synced && (await this.ports.fs.stat(file))) await this.tree.set(synced);
+							// Failed, the file may be on its way out though the disk still lists it (Windows, while another program
+							// has it open): it stays recorded as older, and the look decides.
+							if (synced && landed && (await this.ports.fs.stat(file))) await this.tree.set(synced);
 							else if (synced) this.ctx.again(file);
 						}
 						await this.syncPath(path);

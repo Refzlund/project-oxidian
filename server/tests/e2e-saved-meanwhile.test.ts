@@ -533,7 +533,8 @@ describe('Obsidian closed between the removal of the old file and the arrival of
 		}
 	});
 
-	test('as an old version of it is restored: the file comes back, and is not deleted for everyone', async () => {
+	/** An old version of `PIC` on Basia's device, whose newest is `HERS`, and how to bring it back. */
+	async function withOldVersion(): Promise<() => Promise<string>> {
 		await sharing('Other.png', FIRST);
 		basia.fs.put(PIC, FIRST);
 		await world.settle();
@@ -541,7 +542,39 @@ describe('Obsidian closed between the removal of the old file and the arrival of
 		await world.settle();
 		const file = (await basia.engine.api.snapshot()).files.find((f) => f.path === PIC)!;
 		const old = (await basia.engine.api.versions(file.fileId)).versions.at(-1)!;
-		basia = await closedAsItLands(basia, pairing, () => basia.engine.restoreVersion(file.fileId, old.version));
+		return () => basia.engine.restoreVersion(file.fileId, old.version);
+	}
+
+	/** The next landing at `PIC` fails as Windows has it fail while another program has the file open; `gone`: it was removed, and goes once that program closes it. */
+	function heldOpen(gone: boolean): () => void {
+		const write = basia.fs.write.bind(basia.fs);
+		basia.fs.write = async (path, pieces, where?: () => Promise<unknown>) => {
+			for await (const _ of pieces);
+			await where?.();
+			throw new Error(`EPERM: ${path}`);
+		};
+		return () => {
+			basia.fs.write = write;
+			if (gone) basia.fs.files.delete(PIC);
+		};
+	}
+
+	for (const gone of [true, false])
+		test(`an old version restored while another program has the file open, ${gone ? 'which goes once it is closed: it comes back, and is not deleted for everyone' : 'and stays: it is as it was'}`, async () => {
+			const restore = await withOldVersion();
+			const closed = heldOpen(gone);
+			await expect(restore()).rejects.toThrow('EPERM');
+			closed();
+			await world.settle(6);
+			for (const d of [arthur, basia]) {
+				expect(holding(d, HERS)).toEqual([PIC]);
+				expect(copies(d)).toEqual([]);
+			}
+		});
+
+	test('as an old version of it is restored: the file comes back, and is not deleted for everyone', async () => {
+		const restore = await withOldVersion();
+		basia = await closedAsItLands(basia, pairing, restore);
 		for (const d of [arthur, basia]) expect(holding(d, HERS)).toEqual([PIC]);
 	});
 });
