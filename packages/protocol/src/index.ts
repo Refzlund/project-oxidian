@@ -106,3 +106,6 @@ export * from './auth';
 export * from './relay';
 export * from './join';
 export * from './awareness';
+export * from './agents';
+export * from './agent-tools';
+export * from './agent-text';

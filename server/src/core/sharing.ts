@@ -1,7 +1,7 @@
-import { accessFor, attachmentAccess, compileRule, loosens, type AccessFile, type CompiledRule, type Rule } from '@oxidian/access';
-import { classifyPath } from '@oxidian/paths';
+import { accessFor, agentSees, attachmentAccess, compileRule, isPrivate, loosens, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
+import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, type FilterAst } from '@oxidian/filters';
-import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
+import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
 import { levelFor, type Reader } from './access';
 import type { Files } from './files';
 import type { People } from './people';
@@ -32,7 +32,7 @@ const SETTING_RULE = 'setting:';
  */
 export const REREAD = Symbol('read again by a newer reader');
 
-/** Who made a change, for `recompute`: a person, null for the system, or REREAD. */
+/** Who made a change, for `recompute`: a person or an agent (`editorOf`), null for the system, or REREAD. */
 export type Editor = string | null | typeof REREAD;
 const TRUE_AST: FilterAst = { expr: { k: 'lit', v: true }, source: 'true' } as FilterAst;
 
@@ -75,7 +75,40 @@ export class Sharing {
 				? null
 				: (this.sql.all<{ level: Level }>('SELECT level FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person)[0]
 						?.level ?? 'hidden');
-		return levelFor(reader, row, this.configDir, stored);
+		const level = levelFor(reader, row, this.configDir, stored);
+		return reader.agent ? this.agentLevel(reader.agent, row, level) : level;
+	}
+
+	/**
+	 * What one of a person's agents may do with a file, from what the person may (`level`): never more, only in its
+	 * workspace's folders, never a personal file, a hidden folder or a file holding logins (`agentSees`), and none of the
+	 * person's own files they keep Private, unless they chose otherwise.
+	 */
+	private agentLevel(agent: AgentScope, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, level: Level): Level {
+		if (row.scope !== 'vault' || adminOnly(classifyPath(row.path, { configDir: this.configDir }))) return 'hidden';
+		const capped = stricter(level, agentSees(row.path, agent.folders));
+		if (capped === 'hidden' || agent.includePrivate) return capped;
+		return this.keptPrivate(row, agent.agentId) ? 'hidden' : capped;
+	}
+
+	/**
+	 * @description Whether a file is kept Private by its owner, for their agents (for other people `access` holds this): a
+	 *   Private mark covers it, its note says `Private: true`, or it's a picture only such notes embed. What can't be told
+	 *   counts as private (a note whose frontmatter can't be read, a picture no note embeds any more), except to an agent
+	 *   that made or changed the file itself (`Agents.touched`).
+	 * @param given - a row, or the few columns of one `findNotes` reads (the rest is then read here)
+	 */
+	keptPrivate(given: Pick<FileRow, 'file_id'>, agentId: string): boolean {
+		const row = 'facts' in given ? (given as FileRow) : getFile(this.sql, given.file_id);
+		if (!row || this.settingsCovering(row).length) return true;
+		const touched = () => this.people.agents.touched(agentId, row.file_id);
+		if (this.isNote(row)) {
+			const facts = factsOf(row);
+			return 'error' in facts ? !touched() : isPrivate(facts.properties);
+		}
+		const notes = this.embedders(row);
+		if (!notes.length) return !!row.embedded_ever && !touched();
+		return notes.every((note) => this.keptPrivate(note, agentId));
 	}
 
 	/**

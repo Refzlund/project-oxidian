@@ -834,6 +834,9 @@
 						"path-taken",
 						"plugin-too-old",
 						"changed",
+						"agent-ended",
+						"claimed",
+						"delete-brake",
 						"rate-limited",
 						"server-error",
 						"network"

@@ -1,5 +1,7 @@
 import type { Scope } from '@oxidian/protocol';
 
+export { agentPathProblem, hiddenFromAgents, isSecretFile, secretIn, type AgentPathProblem } from './agent-path';
+
 export type PathClass =
 	| 'note'
 	| 'text'

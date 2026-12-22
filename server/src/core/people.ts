@@ -13,6 +13,7 @@ import {
 	type Principal
 } from '@oxidian/protocol';
 import type { Reader } from './access';
+import { Agents } from './agents';
 import type { Sql } from './sql';
 
 interface PersonRow {
@@ -108,10 +109,15 @@ export const isPhoneNotice = (kind: string): boolean => PHONE_NOTICE_KINDS.has(k
 
 /** People, devices and invites. Signatures and tokens are checked in the Worker; this keeps the records. */
 export class People {
+	/** Their AI agents' workspaces and machines, which sign in and are authorized here too (agents.ts). */
+	readonly agents: Agents;
+
 	constructor(
 		private readonly sql: Sql,
 		private readonly now: () => number
-	) {}
+	) {
+		this.agents = new Agents(sql, now);
+	}
 
 	isSetUp(): boolean {
 		return this.sql.all("SELECT 1 FROM meta WHERE key = 'setup'").length > 0;
@@ -545,6 +551,21 @@ export class People {
 		this.sql.run('UPDATE devices SET step_up_at = ? WHERE device_id = ?', at, deviceId);
 	}
 
+	/**
+	 * Records how many live edits of a device (or an agent's machine) the server has, up to `n`; and reads that count.
+	 * See the commit marker.
+	 */
+	applyMark(deviceId: string, n: number): void {
+		const table = this.device(deviceId) ? 'devices' : 'agent_machines';
+		this.sql.run(`UPDATE ${table} SET applied_mark = MAX(applied_mark, ?) WHERE device_id = ?`, n, deviceId);
+	}
+
+	appliedMark(deviceId: string): number {
+		return (
+			this.sql.all<{ m: number }>('SELECT applied_mark AS m FROM devices WHERE device_id = ? UNION ALL SELECT applied_mark FROM agent_machines WHERE device_id = ?', deviceId, deviceId)[0]?.m ?? 0
+		);
+	}
+
 	device(deviceId: string): DeviceRow | null {
 		return this.sql.all<DeviceRow>('SELECT * FROM devices WHERE device_id = ?', deviceId)[0] ?? null;
 	}
@@ -553,9 +574,16 @@ export class People {
 		return this.sql.all<PersonRow>('SELECT * FROM people WHERE person_id = ?', personId)[0] ?? null;
 	}
 
-	/** Every call from a device passes through here, so a removed device stops at once, token or not. */
+	/**
+	 * Every call from a device passes through here, so a removed device stops at once, token or not. An agent's machine
+	 * too: it reads as its person, limited to its workspace (`Reader.agent`).
+	 */
 	authorize(principal: Principal): Reader {
 		const device = this.device(principal.device);
+		if (!device) {
+			const agent = this.agents.reader(principal);
+			if (agent) return agent;
+		}
 		if (!device || device.person_id !== principal.person) throw new SyncError('unauthorized');
 		const person = this.person(device.person_id);
 		if (device.revoked || !person || person.removed) throw new SyncError('revoked');
@@ -614,6 +642,7 @@ export class People {
 		if (!this.person(personId)) throw new SyncError('not-found');
 		this.sql.run('UPDATE people SET removed = 1 WHERE person_id = ?', personId);
 		this.sql.run('UPDATE devices SET revoked = 1 WHERE person_id = ?', personId);
+		this.agents.endOf(personId);
 		// Their unused links go too (a removed admin's links for others would otherwise still add devices).
 		this.sql.run("DELETE FROM invites WHERE created_by = ? AND used = 0 AND kind != 'recovery'", personId);
 	}

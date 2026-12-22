@@ -13,6 +13,7 @@
 	"dependencies": {
 		"@oxidian/protocol": "workspace:*",
 		"@oxidian/metadata": "workspace:*",
-		"@oxidian/filters": "workspace:*"
+		"@oxidian/filters": "workspace:*",
+		"@oxidian/paths": "workspace:*"
 	}
 }

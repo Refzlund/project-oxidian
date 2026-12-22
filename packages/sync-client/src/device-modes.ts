@@ -17,14 +17,19 @@ import type { DeviceMode } from '@oxidian/protocol';
 /** What a device keeps of a part of the vault (declared in `protocol`, so a ready vault's join file can carry it). */
 export type { DeviceMode };
 
-/** One choice: a file or folder path (no trailing slash) and its mode. */
+/**
+ * One choice: a file or folder path (no trailing slash) and its mode. The path '' is the whole vault, which every other
+ * setting is nearer than: `{ path: '', mode: 'skip' }` makes a device keep nothing except what it asks for (an agent's
+ * machine starts so).
+ */
 export interface DeviceModeSetting {
 	path: string;
 	mode: DeviceMode;
 }
 
-/** Whether `path` is `folder` itself or inside it, in any letter case. */
+/** Whether `path` is `folder` itself or inside it, in any letter case. Everything is inside '' (the whole vault). */
 export function within(path: string, folder: string): boolean {
+	if (folder === '') return true;
 	const p = path.toLowerCase();
 	const f = folder.toLowerCase();
 	return p === f || p.startsWith(f + '/');

@@ -44,7 +44,7 @@ export function plan(tree: TreeRecord | undefined, disk: DiskState, remote: File
 	return { do: 'conflict' };
 }
 
-/** The safety brake: a scan that would delete too much of the vault at once stops and asks first. */
-export function brakeTripped(deletes: number, tracked: number, share: number, min: number): boolean {
-	return deletes >= min && deletes > tracked * share;
+/** The safety brake: a scan that would delete too much of the vault at once stops and asks first. `max`: whatever the share. */
+export function brakeTripped(deletes: number, tracked: number, share: number, min: number, max = Infinity): boolean {
+	return deletes > max || (deletes >= min && deletes > tracked * share);
 }

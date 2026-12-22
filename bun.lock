@@ -43,6 +43,7 @@
       "dependencies": {
         "@oxidian/filters": "workspace:*",
         "@oxidian/metadata": "workspace:*",
+        "@oxidian/paths": "workspace:*",
         "@oxidian/protocol": "workspace:*",
       },
     },
@@ -51,6 +52,17 @@
       "version": "0.1.3",
       "dependencies": {
         "@oxidian/metadata": "workspace:*",
+      },
+    },
+    "packages/cli": {
+      "name": "@oxidian/cli",
+      "version": "0.1.0",
+      "dependencies": {
+        "@oxidian/access": "workspace:*",
+        "@oxidian/content": "workspace:*",
+        "@oxidian/paths": "workspace:*",
+        "@oxidian/protocol": "workspace:*",
+        "@oxidian/sync-client": "workspace:*",
       },
     },
     "packages/comments": {
@@ -214,6 +226,7 @@
         "yjs": "^13.6.33",
       },
       "devDependencies": {
+        "@oxidian/cli": "workspace:*",
         "@oxidian/sync-client": "workspace:*",
         "@types/bun": "^1.5.0",
         "devflare": "1.0.0-next.113",
@@ -471,6 +484,8 @@
     "@oxidian/app": ["@oxidian/app@workspace:app"],
 
     "@oxidian/calendar": ["@oxidian/calendar@workspace:packages/calendar"],
+
+    "@oxidian/cli": ["@oxidian/cli@workspace:packages/cli"],
 
     "@oxidian/comments": ["@oxidian/comments@workspace:packages/comments"],
 

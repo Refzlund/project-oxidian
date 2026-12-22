@@ -22,9 +22,10 @@ import {
 	type SubscriptionSpec,
 	type WidgetCommand
 } from '@oxidian/protocol';
-import type { DeviceInfo, Fetch, Keys } from './ports';
+import type { DeviceInfo, Fetch, Keys, SessionSource } from './ports';
 
-async function request<T>(fetcher: Fetch, url: string, init: RequestInit = {}): Promise<T> {
+/** One request to a server, its refusal thrown as a `SyncError` (`detail`: what it carried besides the code). */
+export async function request<T>(fetcher: Fetch, url: string, init: RequestInit = {}): Promise<T> {
 	const headers = new Headers(init.headers);
 	headers.set('x-oxidian-protocol', String(PROTOCOL_VERSION));
 	if (init.body && typeof init.body === 'string') headers.set('content-type', 'application/json');
@@ -36,15 +37,15 @@ async function request<T>(fetcher: Fetch, url: string, init: RequestInit = {}): 
 		throw new SyncError('network', 0);
 	}
 	if (!res.ok) {
-		const body = (await res.json().catch(() => null)) as { error?: string; removed?: unknown } | null;
+		const body = (await res.json().catch(() => null)) as { error?: string; removed?: unknown; current?: unknown } | null;
 		const code = isErrorCode(body?.error) ? body.error : res.status === 429 ? 'rate-limited' : res.status >= 500 ? 'server-error' : 'bad-request';
-		throw new SyncError(code, res.status, body?.removed);
+		throw new SyncError(code, res.status, body?.removed ?? body?.current);
 	}
 	const type = res.headers.get('content-type') ?? '';
 	return (type.includes('json') ? await res.json() : new Uint8Array(await res.arrayBuffer())) as T;
 }
 
-const vaultUrl = (server: string, vault: string, rest: string) => `${server.replace(/\/$/, '')}/api/vaults/${vault}/${rest}`;
+export const vaultUrl = (server: string, vault: string, rest: string) => `${server.replace(/\/$/, '')}/api/vaults/${vault}/${rest}`;
 
 /** Pairing, before the device has a session. */
 export async function setupVault(
@@ -84,14 +85,14 @@ export interface DeviceRemoval {
 	byRecovery: boolean;
 }
 
-/** The typed HTTP API, with a session token that renews itself by signing a challenge. */
+/** The typed HTTP API, with a session token that renews itself: by signing a challenge, or as `SessionSource` does. */
 export class Api {
 	private token: { value: string; expires: number } | null = null;
 
 	constructor(
 		private readonly fetcher: Fetch,
 		private readonly device: DeviceInfo,
-		private readonly keys: Keys,
+		private readonly keys: Keys | SessionSource,
 		private readonly now: () => number = Date.now,
 		/** This device's build, reported at each sign-in (`SessionRequest.build`); absent: none is reported. */
 		private readonly build?: string
@@ -107,6 +108,11 @@ export class Api {
 
 	private async session(): Promise<string> {
 		if (this.token && this.token.expires - 30_000 > this.now()) return this.token.value;
+		if ('signIn' in this.keys) {
+			const res = await this.keys.signIn();
+			this.token = { value: res.token, expires: res.expires };
+			return res.token;
+		}
 		const at = Date.now();
 		const signature = await this.keys.sign(sessionChallenge(this.device.vault, this.device.deviceId, at));
 		const res = await request<{ token: string; expires: number }>(this.fetcher, this.url('session'), {
@@ -137,6 +143,14 @@ export class Api {
 			throw e;
 		}
 	}
+
+	/** This is an agent's machine: what only a person's device may ask for is refused it. */
+	get forAgent(): boolean {
+		return 'signIn' in this.keys;
+	}
+
+	/** Any call on this vault, signed in as this device: for those kept in files of their own (agent-api.ts). */
+	call = <T>(rest: string, init?: RequestInit): Promise<T> => this.authed<T>(rest, init);
 
 	ticket = () => this.authed<{ ticket: string }>('ticket', { method: 'POST' }).then((r) => r.ticket);
 
@@ -266,7 +280,11 @@ export class Api {
 		return results;
 	};
 
-	changes = (since: number) => this.authed<{ entries: LogEntry[]; next: number; more: boolean }>(`changes?since=${since}`);
+	/**
+	 * `rescope`: only to an agent's machine, whose workspace may see other files now: it drops those it has that the
+	 * snapshot no longer lists (as when access is lost), and gets the ones it keeps that are new there.
+	 */
+	changes = (since: number) => this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true }>(`changes?since=${since}`);
 
 	snapshot = () => this.authed<{ files: FileMeta[]; head: number }>('snapshot');
 

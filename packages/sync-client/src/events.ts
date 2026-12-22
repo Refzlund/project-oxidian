@@ -45,6 +45,10 @@ export interface EngineEvents {
 	/** A note made on this device is now on the server and can be edited live. */
 	'note-created': { path: string };
 	error: { message: string; path?: string };
+	/** A file wasn't sent because `Ports.outgoing` refused it as it is; it goes once its content changes and passes. */
+	'held-back': { path: string; why: string };
+	/** This agent's machine can't sign in any more (`SessionSource.signIn` said so): the engine stops trying. */
+	'signed-out': { code: 'unauthorized' | 'agent-ended' };
 }
 
 type Handler<T> = (value: T) => void;

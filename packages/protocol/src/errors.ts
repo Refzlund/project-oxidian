@@ -18,6 +18,12 @@ export const ERROR_MESSAGES = {
 	'plugin-too-old': "This vault's copy of Oxidian is too old to take choices made while installing.",
 	/** A widget's set-properties found a property it sets changed since the device saw it; the answer carries `current`. */
 	changed: 'That changed on another device since you last saw it.',
+	/** Its key is right, but the workspace was ended or ran out (agents.ts). Only the holder of the key is told so. */
+	'agent-ended': 'This workspace has ended. Ask the person it works for to make a new one, or a new key.',
+	/** Another agent's machine holds the folder (`POST claims`); the answer carries that claim as `current`. */
+	claimed: 'Another agent is working in that folder.',
+	/** An agent deleted more than `LIMITS.agentDeletesHour`; nothing more is deleted until its person allows it. */
+	'delete-brake': 'Too many files deleted in a short time. The person this workspace works for must allow more.',
 	// Never sent by the server: what the client calls an answer without a code of ours (Cloudflare's own pages).
 	'rate-limited': "The server is over its request limit (on Cloudflare's free plan, about 100,000 a day). Sync carries on when the limit resets.",
 	'server-error': 'The server had a problem. Sync tries again shortly.',
@@ -42,6 +48,7 @@ export function statusFor(code: ErrorCode): number {
 			return 401;
 		case 'revoked':
 		case 'forbidden':
+		case 'agent-ended':
 			return 403;
 		case 'not-found':
 			return 404;
@@ -51,6 +58,8 @@ export function statusFor(code: ErrorCode): number {
 		case 'already-set-up':
 		case 'invite-used':
 		case 'plugin-too-old':
+		case 'claimed':
+		case 'delete-brake':
 			return 409;
 		case 'too-large':
 			return 413;
@@ -66,6 +75,9 @@ export function statusFor(code: ErrorCode): number {
 			return 400;
 	}
 }
+
+/** Refusals whose answer carries what is in the way (`current`); any other detail stays in the server's log. */
+export const CODES_WITH_CURRENT: ReadonlySet<ErrorCode> = new Set<ErrorCode>(['changed', 'claimed']);
 
 export function isErrorCode(value: unknown): value is ErrorCode {
 	return typeof value === 'string' && value in ERROR_MESSAGES;

@@ -26,7 +26,6 @@ import {
 	type FileMeta,
 	type FindNotesAnswer,
 	type Level,
-	type LogEntry,
 	type NoteHead,
 	type NoteTextsAnswer,
 	type PathSetting,
@@ -36,7 +35,23 @@ import {
 	type Principal,
 	type ServerMessage,
 	type SubscriptionSpec,
-	type WidgetCommand
+	type WidgetCommand,
+	type Agent,
+	type AgentChanges,
+	type AgentCreateRequest,
+	type AgentEditRequest,
+	type AgentLogEntry,
+	type AgentSelf,
+	type AgentTool,
+	type AgentToolArgs,
+	type Claim,
+	type FoldersState,
+	type Lane,
+	type LaneDiff,
+	type LaneMergeRequest,
+	type LaneMergeResult,
+	type LaneOpenRequest,
+	type LaneTexts
 } from '@oxidian/protocol';
 import { Subscriptions, type SubscriptionAnswer } from './subscriptions';
 import { addTask, noteText, toggleTask, widgetInkPath, widgetNotePath } from './widgets';
@@ -47,7 +62,12 @@ import { addStrokes, fitsInkLimit, isInkNoteDisposable, newInkNote, parseInkDay,
 import { isElement, type StrokeElement } from '@oxidian/drawing/model';
 import { frontmatterBlock, isPrivate, readFacts } from '@oxidian/metadata';
 import { textOf, Y } from '@oxidian/notes';
-import { mayWritePath, type Reader } from './access';
+import { editorOf, mayWritePath, type Reader } from './access';
+import { AgentFiles, type AgentToolReply } from './agent-files';
+import { FolderState } from './folder-state';
+import { Lanes } from './lanes';
+import type { MachineInfo } from './agents';
+import type { VaultHost } from './vault-host';
 import { Files } from './files';
 import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
@@ -71,7 +91,7 @@ export { OXIDIAN_PLUGIN_ID };
 export const OXIDIAN_CODE_FILES = ['main.js', 'manifest.json', 'styles.css'];
 import { REREAD, Sharing, type Editor } from './sharing';
 import type { Rule } from '@oxidian/access';
-import { embedsOf, type BaseToRead, type WorkerBaseFacts, type WorkerFacts } from './files';
+import { embedsOf, type BaseToRead, type LogPage, type WorkerBaseFacts, type WorkerFacts } from './files';
 import { migrate } from './schema';
 import { Meter } from './meter';
 import type { Sql } from './sql';
@@ -198,6 +218,10 @@ export class VaultCore {
 	readonly history: NoteHistory;
 	readonly sharing: Sharing;
 	readonly subs: Subscriptions;
+	/** Exact folders and claims. */
+	readonly folderState: FolderState;
+	readonly laneBook: Lanes;
+	private readonly agentFiles: AgentFiles;
 	/** Stored notes' facts read again once after the reader changed (facts-reread.ts). */
 	private readonly factsReread: FactsReread;
 	private readonly configDir: string;
@@ -248,6 +272,30 @@ export class VaultCore {
 			}
 		});
 		this.files.onLog = (fileId) => this.subs.touched(fileId);
+		const host: VaultHost = {
+			sql,
+			configDir: this.configDir,
+			people: this.people,
+			files: this.files,
+			sharing: this.sharing,
+			segments: this.segments,
+			history: this.history,
+			now,
+			commit: (p, ops, facts) => this.commit(p, ops, facts),
+			setNoteText: (p, fileId, text) => this.setNoteText(p, fileId, text),
+			announceHead: () => this.announceHead(),
+			nudge: (what, personId) => this.nudge(what, personId)
+		};
+		this.folderState = new FolderState(host);
+		this.laneBook = new Lanes(host);
+		this.agentFiles = new AgentFiles(host);
+		this.files.beforeWrite = (reader, device, path, kind) => this.folderState.beforeWrite(reader, device, path, kind);
+		this.files.afterWrite = (reader, row, kind, made, from) => {
+			if (!reader.agent) return;
+			const action = kind === 'delete' ? 'deleted' : made ? 'new' : kind === 'move' ? 'moved' : 'changed';
+			this.people.agents.changed(reader.agent.agentId, row.file_id, action, row.path, from);
+			this.nudge('agents', reader.person);
+		};
 		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId));
 	}
 
@@ -350,7 +398,7 @@ export class VaultCore {
 		const row = getFile(this.sql, fileId)!;
 		const layout = this.sql.tx(() => {
 			const r = this.segments.rewrite(fileId, text, row.path, !!row.private);
-			this.noteFactsChanged(reader.person, row, r.facts);
+			this.noteFactsChanged(editorOf(reader), row, r.facts);
 			this.files.log(fileId, 'note', row.path);
 			return r.layout;
 		});
@@ -572,7 +620,7 @@ export class VaultCore {
 		const notice = this.people.lastNotice(joined.personId);
 		if (notice && notice.deviceId === joined.deviceId) {
 			const msg = JSON.stringify({ t: 'notice', notice } satisfies ServerMessage);
-			for (const c of this.fullConns()) if (c.principal.person === joined.personId && c.principal.device !== joined.deviceId) c.send(msg);
+			for (const c of this.personConns()) if (c.principal.person === joined.personId && c.principal.device !== joined.deviceId) c.send(msg);
 		}
 		return joined;
 	}
@@ -772,10 +820,174 @@ export class VaultCore {
 		return this.people.builds(this.sharing.readers(row), min, companion);
 	}
 
-	/** A widget app's limited key may only use its own calls (see rpc.ts); this refuses it everything else. */
+	/** A widget app's limited key may only use its own calls (see rpc.ts); this refuses it, and an agent, everything else. */
 	requireFull(p: Principal): void {
-		this.people.authorize(p);
+		if (this.people.authorize(p).agent) throw new SyncError('forbidden');
 		if (this.people.limited(p.device)) throw new SyncError('forbidden');
+	}
+
+	// ── Agents (agents.ts) ──
+
+	/** Whether a call is made by an agent's machine: it is then held to `AGENT_METHODS` (rpc.ts). */
+	isAgent(p: Principal | undefined): boolean {
+		return typeof p?.device === 'string' && this.people.agents.isMachine(p.device);
+	}
+
+	/**
+	 * Every call an agent's machine makes over HTTP, before it runs.
+	 * → TODO(owner, server): count it (`LIMITS.agentRequestsHour`, `rate-limited` past it) and log what was refused.
+	 * @param allowed - the method is one of `AGENT_METHODS`
+	 * @throws agent-ended, or forbidden for a method that isn't its to call
+	 */
+	agentCalls(p: Principal, allowed: boolean): void {
+		this.people.authorize(p);
+		if (!allowed) throw new SyncError('forbidden');
+		this.folderState.heard(p.device);
+	}
+
+	/** Before sign-in: a machine showing a workspace's key (the Worker hashed its secret). See `Agents.signIn`. */
+	agentSignIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
+		return this.people.agents.signIn(agentId, secretHash, info);
+	}
+
+	agentCreate(p: Principal, req: AgentCreateRequest, secretHash: string): Agent {
+		return this.people.agents.create(this.people.authorize(p), req, secretHash);
+	}
+
+	agentList(p: Principal): Agent[] {
+		return this.people.agents.list(this.people.authorize(p));
+	}
+
+	/** Changes a workspace; when what it may see changed, its open notes are closed and its machines told, at once. */
+	agentEdit(p: Principal, agentId: string, req: AgentEditRequest): Agent {
+		const { agent, rescoped } = this.people.agents.edit(this.people.authorize(p), agentId, req);
+		if (rescoped) {
+			this.files.rescope(agentId);
+			this.enforceOpen();
+			this.announceHead();
+		}
+		return agent;
+	}
+
+	agentRotate(p: Principal, agentId: string, secretHash: string): Agent {
+		const agent = this.people.agents.rotate(this.people.authorize(p), agentId, secretHash);
+		this.dropGoneMachines();
+		return agent;
+	}
+
+	agentEnd(p: Principal, agentId: string): void {
+		this.people.agents.end(this.people.authorize(p), agentId);
+		this.dropGoneMachines();
+	}
+
+	/** Closes the sockets of machines that are no longer joined (their workspace ended, or has a new key). */
+	private dropGoneMachines(): void {
+		this.kick((c) => !this.people.device(c.principal.device) && !this.people.agents.isMachine(c.principal.device));
+	}
+
+	agentChanges(p: Principal, agentId: string, before?: number): AgentChanges {
+		return this.people.agents.changes(this.people.authorize(p), agentId, before);
+	}
+
+	agentLog(p: Principal, agentId: string): AgentLogEntry[] {
+		return this.people.agents.entries(this.people.authorize(p), agentId);
+	}
+
+	agentSeen(p: Principal, agentId: string, at: number): void {
+		this.people.agents.seen(this.people.authorize(p), agentId, at);
+	}
+
+	/**
+	 * Its person lets a workspace delete again for an hour, after `delete-brake`.
+	 * → TODO(owner, server): the brake.
+	 */
+	agentAllowDeletes(p: Principal, agentId: string): void {
+		this.people.agents.entries(this.people.authorize(p), agentId);
+	}
+
+	agentSelf(p: Principal): AgentSelf {
+		if (!this.people.authorize(p).agent) throw new SyncError('forbidden');
+		return this.people.agents.selfOf(p.device);
+	}
+
+	/** One agent tool, as far as the vault alone can take it (agent-files.ts). For full devices too: a person's own use. */
+	agentTool<T extends AgentTool>(p: Principal, tool: T, args: AgentToolArgs<T>): AgentToolReply<T> {
+		return this.agentFiles.run(p, tool, args);
+	}
+
+	folders(p: Principal): FoldersState {
+		return this.folderState.state(p);
+	}
+
+	setExactFolder(p: Principal, path: string, on: boolean): void {
+		this.folderState.setExact(p, path, on);
+	}
+
+	claimFolder(p: Principal, folder: string): Claim {
+		return this.folderState.claim(p, folder);
+	}
+
+	releaseClaim(p: Principal, folder: string): void {
+		this.folderState.release(p, folder);
+	}
+
+	lanes(p: Principal): Lane[] {
+		return this.laneBook.list(p);
+	}
+
+	laneOpen(p: Principal, req: LaneOpenRequest): Lane {
+		return this.laneBook.open(p, req);
+	}
+
+	laneDiff(p: Principal, laneId: string): LaneDiff {
+		return this.laneBook.diff(p, laneId);
+	}
+
+	laneTexts(p: Principal, laneId: string, path: string): LaneTexts {
+		return this.laneBook.texts(p, laneId, path);
+	}
+
+	laneTake(p: Principal, laneId: string, paths: string[], remove: boolean): LaneDiff {
+		return this.laneBook.take(p, laneId, paths, remove);
+	}
+
+	laneMerge(p: Principal, laneId: string, req: LaneMergeRequest): LaneMergeResult {
+		return this.laneBook.merge(p, laneId, req);
+	}
+
+	laneDiscard(p: Principal, laneId: string): void {
+		this.laneBook.discard(p, laneId);
+	}
+
+	/** See `VaultHost.setNoteText`. A text too large for one segment's edit is stored as new segments, as a restore does. */
+	private setNoteText(p: Principal, fileId: string, text: string): void {
+		const reader = this.people.authorize(p);
+		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
+		try {
+			this.editSegments(p, reader, fileId, (texts) => setSegmentsText(texts, text, 'widget'));
+		} catch (e) {
+			if (!(e instanceof SyncError && e.code === 'too-large')) throw e;
+			this.folderState.beforeWrite(reader, p.device, getFile(this.sql, fileId)!.path, 'edit');
+			this.rewriteNote(reader, fileId, text);
+		}
+	}
+
+	/** When each kind of nudge last went to a person (or everyone), for `LIMITS.agentNudgeMs`. Memory only. */
+	private readonly nudged = new Map<string, number>();
+
+	/**
+	 * See `VaultHost.nudge`. The first goes at once; others within the gap are dropped.
+	 * → TODO(owner, server): send the last one of a burst when the gap ends (`tick`, `nextDue`), so a mark that came last
+	 *   shows, and the folder an agent stopped working in loses its mark.
+	 */
+	private nudge(what: 'agents' | 'folders', personId?: string): void {
+		const key = `${what} ${personId ?? ''}`;
+		const now = this.now();
+		if (now - (this.nudged.get(key) ?? -Infinity) < LIMITS.agentNudgeMs) return;
+		this.nudged.set(key, now);
+		const msg = JSON.stringify({ t: 'changed', what } satisfies ServerMessage);
+		const conns = what === 'agents' ? this.personConns() : this.fullConns();
+		for (const c of conns) if (!personId || c.principal.person === personId) c.send(msg);
 	}
 
 	// ── Widget commands (the companion app) ──
@@ -1101,8 +1313,10 @@ export class VaultCore {
 	}
 
 	/** The calling device as the server knows it, with its person's name. */
-	device(p: Principal): { deviceId: string; personId: string; personName: string; name: string; kind: 'full' | 'widget'; folders: string[] | null } {
-		this.people.authorize(p);
+	device(p: Principal): { deviceId: string; personId: string; personName: string; name: string; kind: 'full' | 'widget' | 'agent'; folders: string[] | null } {
+		const { agent, person } = this.people.authorize(p);
+		// An agent's machine asks for its ticket through here too; what it may do is in `agentSelf`.
+		if (agent) return { deviceId: p.device, personId: person, personName: this.people.person(person)?.name ?? '', name: this.people.agents.machineName(p.device), kind: 'agent', folders: null };
 		const d = this.people.device(p.device)!;
 		const kind = this.people.limited(p.device) ? 'widget' : 'full';
 		const personName = this.people.person(d.person_id)?.name ?? '';
@@ -1142,7 +1356,10 @@ export class VaultCore {
 
 	/** The calling device removes itself (the phone app's "Unpair"; a widget key can't use `revokeDevice`). */
 	unpair(p: Principal): void {
-		this.people.revokeDevice(this.people.authorize(p), p.device, p.device);
+		const reader = this.people.authorize(p);
+		// An agent's machine leaves its workspace; it can join again with the key.
+		if (reader.agent) this.people.agents.leave(p.device);
+		else this.people.revokeDevice(reader, p.device, p.device);
 		this.subs.dropDevices({ device: p.device });
 		this.kick((c) => c.principal.device === p.device);
 	}
@@ -1226,7 +1443,7 @@ export class VaultCore {
 		const notice = this.people.lastNotice(personId);
 		if (!notice) return;
 		const msg = JSON.stringify({ t: 'notice', notice } satisfies ServerMessage);
-		for (const c of this.fullConns()) {
+		for (const c of this.personConns()) {
 			const device = c.principal.device;
 			if (c.principal.person !== personId || device === about) continue;
 			if (isPhoneNotice(notice.kind) && !this.people.showsPhoneNotices(device)) continue;
@@ -1424,23 +1641,25 @@ export class VaultCore {
 			ops,
 			{ create: (fileId, updates, path) => this.segments.create(fileId, updates, path) },
 			facts,
-			hold
+			hold,
+			p.device
 		);
 		for (const [i, r] of results.entries()) {
 			const op = ops[i];
 			if (r.ok && op.op === 'delete') {
 				const text = deleting.get(r.fileId);
-				if (text) this.history.keep(r.fileId, text, reader.person);
+				if (text) this.history.keep(r.fileId, text, editorOf(reader));
 				this.closeEverywhere(r.fileId, 'deleted');
 			}
 		}
 		// A folder's marks moving can hide files from others at once: close their open copies, as a rule change does.
 		if (ops.some((op) => op.op === 'folder')) this.enforceOpen();
+		for (const [i, op] of ops.entries()) if (op.op === 'folder' && results[i].ok) this.folderState.folderMoved(op.from, op.to);
 		if (results.some((r) => r.ok)) this.announceHead();
 		return results;
 	}
 
-	changes(p: Principal, since: number): { entries: LogEntry[]; next: number; more: boolean } {
+	changes(p: Principal, since: number): LogPage {
 		return this.files.changes(this.people.authorize(p), since);
 	}
 
@@ -1543,9 +1762,10 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
 		const row = getFile(this.sql, fileId)!;
+		this.folderState.beforeWrite(reader, p.device, row.path, 'edit');
 		const result = this.sql.tx(() => {
 			const r = this.segments.propose(fileId, base, replace, svs.map(fromBase64), updates.map(fromBase64), row.path, !!row.private);
-			this.noteFactsChanged(reader.person, row, r.facts);
+			this.noteFactsChanged(editorOf(reader), row, r.facts);
 			this.files.log(fileId, 'note', row.path);
 			return r.layout;
 		});
@@ -1624,6 +1844,14 @@ export class VaultCore {
 		return [...this.options.conns()].filter((c) => !this.people.limited(c.principal.device));
 	}
 
+	/**
+	 * `fullConns` less agents' machines: a person's own devices, for what is theirs alone to know (a device joined as them,
+	 * what their agents did).
+	 */
+	private personConns(): Conn[] {
+		return this.fullConns().filter((c) => !this.isAgent(c.principal));
+	}
+
 	message(conn: Conn, data: string | ArrayBuffer | Uint8Array): void {
 		this.meter.message();
 		this.tick();
@@ -1651,6 +1879,8 @@ export class VaultCore {
 	private control(conn: Conn, reader: Reader, text: string): void {
 		const msg = parse(ClientMessage, safeJson(text));
 		if (!msg) throw new SyncError('bad-request');
+		// Subscriptions are worked out for a person, not within a workspace's folders.
+		if (reader.agent && !AGENT_MESSAGES.has(msg.t)) throw new SyncError('forbidden');
 		if (msg.t === 'hello') {
 			// The welcome answers the device's hello, so it can't be sent before the device is listening.
 			if (msg.v !== PROTOCOL_VERSION) {
@@ -1664,7 +1894,7 @@ export class VaultCore {
 				head: this.files.head(),
 				mark: this.appliedMark(conn.principal.device),
 				version: SERVER_VERSION,
-				notices: this.people.notices(conn.principal.person, conn.principal.device)
+				notices: reader.agent ? [] : this.people.notices(conn.principal.person, conn.principal.device)
 			};
 			conn.send(JSON.stringify(welcome));
 			return;
@@ -1787,6 +2017,8 @@ export class VaultCore {
 		const level = this.sharing.level(reader, row);
 		if (level === 'hidden') throw new SyncError('not-found');
 		if (level !== 'edit') throw new SyncError('forbidden');
+		// `source` starts with the device's id, but for a widget's own and the server's: only an agent needs it told apart.
+		this.folderState.beforeWrite(reader, from?.principal.device ?? source?.replace(/^widget:/, '').split(':')[0] ?? null, row.path, 'edit');
 		let split: { layout: number; keys: string[] } | null = null;
 		let logged = true;
 		const changed: [string, Uint8Array][] = [];
@@ -1822,18 +2054,18 @@ export class VaultCore {
 					if (this.history.due(fileId, source, cut)) {
 						// The whole note as it was: the changed segments' earlier texts, the rest as they are.
 						const before = keysBefore.map((k) => pre.get(k) ?? this.notes.text(k)).join('');
-						if (before !== '') this.history.keep(fileId, before, reader.person);
+						if (before !== '') this.history.keep(fileId, before, editorOf(reader));
 					}
 					this.history.changedBy(fileId, source);
 				}
-				if (facts) this.noteFactsChanged(reader.person, row, facts);
+				if (facts) this.noteFactsChanged(editorOf(reader), row, facts);
 				// Typed into while new: its first hold starts again (see `Sharing.typed`).
 				this.sharing.typed(row, reader.person);
 				// Near the hard cap, the server splits the segment itself, from its own current text.
 				for (const [key] of changed) {
 					const near = this.segments.splitIfNear(key, row.path, false);
 					if (near) {
-						this.noteFactsChanged(reader.person, getFile(this.sql, fileId)!, near.facts);
+						this.noteFactsChanged(editorOf(reader), getFile(this.sql, fileId)!, near.facts);
 						split = near.layout;
 						break;
 					}
@@ -1860,6 +2092,7 @@ export class VaultCore {
 		}
 		if (split) this.announceLayout(fileId, split);
 		if (logged) this.announceHead();
+		this.files.afterWrite(reader, updated, 'edit', false);
 	}
 
 	/**
@@ -1912,13 +2145,13 @@ export class VaultCore {
 
 	private applyMark(device: string, n: number): void {
 		this.sql.tx(() => {
-			this.sql.run('UPDATE devices SET applied_mark = MAX(applied_mark, ?) WHERE device_id = ?', n, device);
+			this.people.applyMark(device, n);
 			this.sharing.marked(device, n);
 		});
 	}
 
 	private appliedMark(device: string): number {
-		return this.sql.all<{ m: number }>('SELECT applied_mark AS m FROM devices WHERE device_id = ?', device)[0]?.m ?? 0;
+		return this.people.appliedMark(device);
 	}
 
 	private readable(reader: Reader, fileId: string) {
@@ -1947,8 +2180,25 @@ export class VaultCore {
 	}
 
 	private levelOf(conn: Conn, row: FileRow) {
-		const reader = this.people.readerFor(conn.principal.person);
+		// An agent's machine sees only its workspace's part of what its person does.
+		const reader = this.agentReader(conn.principal) ?? this.people.readerFor(conn.principal.person);
 		return reader ? this.sharing.level(reader, row) : 'hidden';
+	}
+
+	/**
+	 * The reader of an agent's machine; null for a person's device. A machine whose workspace just ran out sees nothing,
+	 * rather than what its person sees.
+	 */
+	private agentReader(p: Principal): Reader | null {
+		if (!this.isAgent(p)) return null;
+		try {
+			const reader = this.people.agents.reader(p);
+			if (reader) return reader;
+		} catch (e) {
+			// RECOVER: ended between two messages: nothing is passed on to it, and its next message closes its socket.
+			if (!(e instanceof SyncError)) throw e;
+		}
+		return { person: p.person, admin: false, agent: { agentId: '', folders: [], includePrivate: false } };
 	}
 
 	private closeEverywhere(fileId: string, reason: 'deleted' | 'hidden'): void {
@@ -1983,6 +2233,9 @@ export class VaultCore {
 		for (const c of this.options.conns()) if (match(c)) c.close(4003, 'revoked');
 	}
 }
+
+/** What an agent's machine may send over its socket. */
+const AGENT_MESSAGES: ReadonlySet<ClientMessage['t']> = new Set(['hello', 'open', 'close', 'mark'] as const);
 
 function safeJson(text: string): unknown {
 	try {

@@ -12,7 +12,7 @@ import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
 import { brakeTripped } from './planner';
-import { realClock, type LocalStore, type Ports, type TraceEvent } from './ports';
+import { realClock, type DeleteBrake, type LocalStore, type Ports, type TraceEvent } from './ports';
 import { KeyedPool } from './pool';
 import { batchable, uploadNewFiles } from './new-files';
 import { Progress, PullCount, type SyncProgress } from './progress';
@@ -127,7 +127,8 @@ function partFinder(parts: readonly string[]): (path: string) => string | undefi
 			const part = byKey.get(lower.slice(0, at));
 			if (part !== undefined) return part;
 		}
-		return byKey.get(lower);
+		// '' is the whole vault.
+		return byKey.get(lower) ?? byKey.get('');
 	};
 }
 
@@ -150,6 +151,16 @@ export interface DeviceModeResult {
 	kept: { path: string; reason: 'open' | 'unsent' }[];
 	/** Files downloaded because this device keeps them again. */
 	downloaded: string[];
+}
+
+/** What `SyncEngine.flush` found. */
+export interface FlushReport {
+	/** The server has everything on this device that syncs. */
+	done: boolean;
+	/** Files whose content here the server doesn't have, and why, for whoever asked. */
+	waiting: { path: string; why: string }[];
+	/** What kept the rest from being tried: null when nothing did. */
+	stopped: 'offline' | 'limited' | 'delete-brake' | 'signed-out' | null;
 }
 
 /**
@@ -180,6 +191,10 @@ export class SyncEngine {
 	private ready: Promise<void> | null = null;
 	private deletesAllowed = false;
 	private readonly again = new Set<string>();
+	/** When a pass's deletes stop and ask (`Ports.deleteBrake`). */
+	private get brake(): DeleteBrake {
+		return this.ports.deleteBrake ?? { share: LIMITS.deleteBrakeShare, min: LIMITS.deleteBrakeMin };
+	}
 	/** The last scan looked at every path (it wasn't stopped, braked or cut short by the request limit). */
 	private scanFinished = false;
 	private readonly progressOf = new Progress();
@@ -668,7 +683,7 @@ export class SyncEngine {
 		if (!choices) return;
 		if ((await this.ports.store.get<string>(JOIN_CHOICES_FOR)) === this.ports.device.deviceId) return;
 		if (choices.quietDays !== undefined) await this.setDemandDays(choices.quietDays);
-		const depth = (path: string) => path.split('/').length;
+		const depth = (path: string) => (path === '' ? 0 : path.split('/').length);
 		const folders = [...(choices.folders ?? [])].sort((a, b) => depth(a.path) - depth(b.path));
 		for (const { path, mode } of folders) await this.applyDeviceModeNow(path, mode);
 		await this.ports.store.set(JOIN_CHOICES_FOR, this.ports.device.deviceId);
@@ -710,6 +725,23 @@ export class SyncEngine {
 	async syncNow(): Promise<void> {
 		this.queuePass();
 		await this.idle();
+	}
+
+	/**
+	 * @description Sends everything on this device that syncs, and says whether the server has it all: for a machine about to
+	 *   go away. Unlike `syncNow` it never takes silence for success: it's done only when a whole pass, begun after the
+	 *   call, looked at every file, every upload was answered, and the server's log was read.
+	 *   → TODO(owner, engine): files `outgoing` told to wait or refused, waiting until quiet ones have gone, the socket's
+	 *     unconfirmed edits, and `signed-out`; this first version reports only what `progress` knows.
+	 * @param options - `allowDeletes`: deletes the brake holds back go too
+	 */
+	async flush(options: { allowDeletes?: boolean } = {}): Promise<FlushReport> {
+		if (options.allowDeletes) this.confirmDeletes();
+		await this.syncNow();
+		const { failed, notTried, pullFailed, paused } = this.progressOf;
+		const stopped = paused ? 'delete-brake' : pullFailed !== null ? 'offline' : notTried > 0 ? 'limited' : null;
+		const waiting = [...failed].map(([path, why]) => ({ path, why }));
+		return { done: stopped === null && !waiting.length && this.scanFinished, waiting, stopped };
 	}
 
 	/** Waits until nothing is queued, pulled or waiting to be sent. */
@@ -840,6 +872,8 @@ export class SyncEngine {
 	private sendColor(): void {
 		const color = this.color;
 		const serverKeepsColors = !!this.serverVersion && !olderVersion(this.serverVersion, PERSON_COLOR_SERVER);
+		// An agent's colour is its workspace's, never its person's.
+		if (this.api.forAgent) return;
 		if (!color || !/^#[0-9a-fA-F]{6}$/.test(color) || !this.conn.connected || !serverKeepsColors) return;
 		this.api.setColor(color).catch((e: unknown) => {
 			// REPORT: others keep seeing the colour worked out from the id; the next connect sends it again.
@@ -1457,8 +1491,8 @@ export class SyncEngine {
 	 *   queue: it would wait for itself, and `start` would never finish.
 	 */
 	private async applyDeviceModeNow(path: string, mode: DeviceMode | null): Promise<DeviceModeResult> {
+		// '' chooses for the whole vault (see `DeviceModeSetting`).
 		const folder = path.replace(/\/+$/, '');
-		if (!folder) throw new Error('Choose a file or folder, not the whole vault.');
 		const before = this.modes;
 		this.modes = withMode(this.modes, folder, mode);
 		await this.ports.store.set(DEVICE_MODES, this.modes);
@@ -1556,7 +1590,7 @@ export class SyncEngine {
 		const partOf = partFinder(parts);
 		this.headsAhead.clear();
 		await this.fetchHeadsAhead(files.filter((f) => partOf(f.path) !== undefined));
-		const wanted = files.filter((file) => partOf(file.path) && !file.deleted && modeFor(file.path, this.modes) !== 'skip' && !this.tree.byFile(file.fileId));
+		const wanted = files.filter((file) => partOf(file.path) !== undefined && !file.deleted && modeFor(file.path, this.modes) !== 'skip' && !this.tree.byFile(file.fileId));
 		const count = new PullCount();
 		for (const file of wanted) {
 			const bytes = this.arriving(file);
@@ -3113,7 +3147,7 @@ export class SyncEngine {
 		// Whatever the brake's thresholds, none of it is deleted; the files come down again instead.
 		if (gone.length && gone.length === this.tree.size) gone = await this.refill(gone);
 		this.scanGone = new Set(gone.filter((r) => r.placeholder).map((r) => r.path));
-		const braked = !this.deletesAllowed && brakeTripped(gone.length, this.tree.size, LIMITS.deleteBrakeShare, LIMITS.deleteBrakeMin);
+		const braked = !this.deletesAllowed && brakeTripped(gone.length, this.tree.size, this.brake.share, this.brake.min, this.brake.max);
 		this.deletesAllowed = false;
 		// The pile of new files waiting for Wi-Fi is judged again from what this scan finds.
 		for (const [path, why] of this.mobile.waiting) if (why === 'files') this.mobile.waiting.delete(path);

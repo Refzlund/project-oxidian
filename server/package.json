@@ -25,6 +25,7 @@
 	"devDependencies": {
 		"devflare": "1.0.0-next.113",
 		"@types/bun": "^1.5.0",
+		"@oxidian/cli": "workspace:*",
 		"@oxidian/sync-client": "workspace:*"
 	}
 }

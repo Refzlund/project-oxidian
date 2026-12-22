@@ -285,7 +285,45 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 		addColumn(sql, 'devices', 'step_up_key', 'TEXT');
 		addColumn(sql, 'devices', 'step_up_at', 'INTEGER');
 		addColumn(sql, 'notices', 'link', 'TEXT');
-	}
+	},
+	// 30 (agents): workspaces and the machines joined to them (agents.ts; never rows in `devices`, so a server rolled
+	// back to before this refuses their tokens), what each changed and what is written down about it, the chunks each
+	// uploaded in the last day (what an agent may commit without being able to read it), exact folders and claims
+	// (folder-state.ts), and lanes with what each file was taken from (lanes.ts). Folder keys are lower case.
+	`
+	CREATE TABLE IF NOT EXISTS agents (
+		agent_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL, folders TEXT NOT NULL,
+		include_private INTEGER NOT NULL DEFAULT 0, secret_hash TEXT NOT NULL, key_made INTEGER NOT NULL, created INTEGER NOT NULL,
+		expires INTEGER NOT NULL, ended INTEGER, seen_at INTEGER NOT NULL DEFAULT 0, deletes_free_until INTEGER
+	);
+	CREATE INDEX IF NOT EXISTS agents_person ON agents (person_id);
+	CREATE TABLE IF NOT EXISTS agent_machines (
+		device_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+		build TEXT, country TEXT, applied_mark INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX IF NOT EXISTS agent_machines_agent ON agent_machines (agent_id);
+	CREATE TABLE IF NOT EXISTS agent_files (
+		agent_id TEXT NOT NULL, file_id TEXT NOT NULL, action TEXT NOT NULL, path TEXT NOT NULL, from_path TEXT,
+		first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (agent_id, file_id)
+	);
+	CREATE INDEX IF NOT EXISTS agent_files_last ON agent_files (agent_id, last_at);
+	CREATE TABLE IF NOT EXISTS agent_log (id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT);
+	CREATE INDEX IF NOT EXISTS agent_log_agent ON agent_log (agent_id, id);
+	CREATE TABLE IF NOT EXISTS agent_chunks (agent_id TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (agent_id, hash));
+	CREATE TABLE IF NOT EXISTS exact_folders (folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, by_person TEXT NOT NULL, at INTEGER NOT NULL);
+	CREATE TABLE IF NOT EXISTS claims (
+		folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, agent_id TEXT NOT NULL, device_id TEXT NOT NULL, since INTEGER NOT NULL, heard INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS lanes (
+		lane_id TEXT PRIMARY KEY, name TEXT NOT NULL, base TEXT NOT NULL, folder TEXT NOT NULL, person_id TEXT NOT NULL, agent_id TEXT,
+		created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', closed INTEGER
+	);
+	CREATE TABLE IF NOT EXISTS lane_files (
+		lane_id TEXT NOT NULL, path_key TEXT NOT NULL, path TEXT NOT NULL, base_file_id TEXT NOT NULL, base_version INTEGER NOT NULL,
+		base_hash TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (lane_id, path_key)
+	);
+	CREATE TABLE IF NOT EXISTS lane_texts (lane_id TEXT NOT NULL, path_key TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (lane_id, path_key, part))
+	`
 ];
 
 function addColumn(sql: Sql, table: string, column: string, type: string): void {

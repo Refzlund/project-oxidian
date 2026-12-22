@@ -1,4 +1,4 @@
-import { isErrorCode, SyncError, type ErrorCode, type Principal } from '@oxidian/protocol';
+import { CODES_WITH_CURRENT, isErrorCode, SyncError, type ErrorCode, type Principal } from '@oxidian/protocol';
 import type { BaseToRead } from './files';
 import type { VaultCore } from './vault';
 
@@ -74,13 +74,37 @@ export const RPC_METHODS = [
 	'presyncNoteTexts',
 	'presyncCanReadChunk',
 	'bundleChunks',
-	'presyncBundleChunks'
+	'presyncBundleChunks',
+	// ── Agents (agents.ts, folder-state.ts, lanes.ts, agent-files.ts) ──
+	'agentSignIn',
+	'agentCreate',
+	'agentList',
+	'agentEdit',
+	'agentRotate',
+	'agentEnd',
+	'agentChanges',
+	'agentLog',
+	'agentSeen',
+	'agentAllowDeletes',
+	'agentSelf',
+	'agentTool',
+	'folders',
+	'setExactFolder',
+	'claimFolder',
+	'releaseClaim',
+	'lanes',
+	'laneOpen',
+	'laneDiff',
+	'laneTexts',
+	'laneTake',
+	'laneMerge',
+	'laneDiscard'
 ] as const;
 
 export type RpcMethod = (typeof RPC_METHODS)[number];
 
 /** Before sign-in (no principal), and what a widget app's limited key may call. Everything else needs a full device. */
-const OPEN = new Set<string>(['setup', 'claim', 'deviceKey', 'removal', 'peekInvite', 'joinPluginFile', 'joinFolders', 'signedIn']);
+const OPEN = new Set<string>(['setup', 'claim', 'deviceKey', 'removal', 'peekInvite', 'joinPluginFile', 'joinFolders', 'signedIn', 'agentSignIn']);
 // Reading through its subscriptions and find-notes (whatever its person may, as on any device), its own device,
 // widget commands, its push token and its reminder report, and removing itself. No snapshot, log or socket talk:
 // the phone fetches only what its calendar, widgets and chosen notes need.
@@ -106,6 +130,46 @@ const WIDGET = new Set<string>([
 	'presyncBundleChunks'
 ]);
 /**
+ * All an agent's machine may call: syncing within its workspace, its own workspace, claims, lanes and the tools. Anything
+ * else, a method added later included, is `forbidden` to it, also what a phone's limited key may call.
+ * → KEY: before adding one here, check that everything it reads or changes is decided by `sharing.level` or
+ *   `mayWritePath` with the CALLER's reader (`Reader.agent`), never by `reader.person` owning a file: an agent reads as
+ *   its person, so an owner's check lets it through to everything they have.
+ */
+export const AGENT_METHODS: ReadonlySet<string> = new Set<RpcMethod>([
+	'device',
+	'unpair',
+	'missing',
+	'chunkPresent',
+	'canReadChunk',
+	'bundleChunks',
+	'commit',
+	'mark',
+	'changes',
+	'snapshot',
+	'file',
+	'noteState',
+	'noteUpdate',
+	'noteLayout',
+	'noteRetired',
+	'proposeLayout',
+	'noteHeads',
+	'noteTexts',
+	'findNotes',
+	'agentSelf',
+	'agentTool',
+	'folders',
+	'claimFolder',
+	'releaseClaim',
+	'lanes',
+	'laneOpen',
+	'laneDiff',
+	'laneTexts',
+	'laneTake',
+	'laneMerge',
+	'laneDiscard'
+]);
+/**
  * The Worker's own upkeep, called with no principal and never on a device's behalf: storing the facts of bases
  * stored before the server read them (router `answerReadingBases`). Reachable only through the Worker, as every
  * method here is; what a device's request may do is decided by the route that calls them.
@@ -114,7 +178,7 @@ const INTERNAL = new Set<string>(['setBaseFacts']);
 /** Answers that carry the bases due for reading (`bases`), so the Worker reads them without asking separately. */
 const CARRY_BASES = new Set<string>(['subscribe', 'subscription']);
 /**
- * `detail`: what a refusal carries besides its code (`changed`: the current values). `bases`: on a subscription
+ * `detail`: what a refusal carries besides its code (`CODES_WITH_CURRENT`: the current values, or the claim in the way). `bases`: on a subscription
  * answer, bases whose facts the Worker should read and store (`setBaseFacts`); for the Worker alone, never sent
  * on to a device (it names files the device may not see).
  */
@@ -126,7 +190,11 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 	try {
 		core.meter.request();
 		core.tick();
-		if (!OPEN.has(method) && !WIDGET.has(method) && !INTERNAL.has(method)) core.requireFull(args[0] as Principal);
+		if (!OPEN.has(method) && !INTERNAL.has(method)) {
+			const p = args[0] as Principal;
+			if (core.isAgent(p)) core.agentCalls(p, AGENT_METHODS.has(method));
+			else if (!WIDGET.has(method)) core.requireFull(p);
+		}
 		const vault = (args[0] as Partial<Principal> | undefined)?.vault;
 		if (typeof vault === 'string') core.rememberVault(vault);
 		const fn = (core as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
@@ -136,8 +204,8 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		const bases = CARRY_BASES.has(method) ? core.basesToRead() : [];
 		return bases.length ? { ok: true, value, bases } : { ok: true, value };
 	} catch (e) {
-		// Only `changed` sends its detail on: other details are for the server's own log, never the device.
-		if (e instanceof SyncError) return e.code === 'changed' ? { ok: false, code: e.code, detail: e.detail } : { ok: false, code: e.code };
+		// Only these send their detail on: other details are for the server's own log, never the device.
+		if (e instanceof SyncError) return CODES_WITH_CURRENT.has(e.code) ? { ok: false, code: e.code, detail: e.detail } : { ok: false, code: e.code };
 		if (e instanceof Error && isErrorCode(e.message)) return { ok: false, code: e.message };
 		console.error('vault call failed', method, e);
 		return { ok: false, code: 'bad-request' };

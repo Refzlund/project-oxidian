@@ -6,19 +6,23 @@
  *   bun scripts/bundle.ts <out-dir>
  */
 import { join, resolve } from 'node:path';
+import { buildProgram } from '@oxidian/cli/build';
 import { DEPLOY_URL, SERVER_REPO } from '@oxidian/protocol';
 import { SERVER_VERSION } from '../src/version';
 import { UPDATE_SCRIPT, UPDATE_WORKFLOW } from './update-files';
 
 export async function bundle(out: string): Promise<void> {
 	const root = resolve(import.meta.dir, '..');
+	// The program agents run is handed out by the server itself, so theirs is always the one that fits it.
+	const program = await buildProgram();
 	const result = await Bun.build({
 		entrypoints: [join(root, 'src/worker/entry.ts')],
 		target: 'browser',
 		format: 'esm',
 		external: ['cloudflare:workers'],
 		minify: false,
-		sourcemap: 'none'
+		sourcemap: 'none',
+		define: { OXIDIAN_PROGRAM: JSON.stringify(program.code), OXIDIAN_PROGRAM_HASH: JSON.stringify(program.hash) }
 	});
 	if (!result.success) throw new AggregateError(result.logs, 'bundle failed');
 	const code = await result.outputs[0].text();

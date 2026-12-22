@@ -50,6 +50,8 @@ export interface JoinOptions {
 	/** Files it syncs at once, and the chunk bytes they may hold (`Ports.transfers`, `Ports.transferBytes`). */
 	transfers?: number;
 	transferBytes?: number;
+	/** What an agent's machine has besides (`Ports.outgoing`, `ignored`, `deleteBrake`, `poll`). */
+	agent?: Pick<Ports, 'outgoing' | 'ignored' | 'deleteBrake' | 'poll'>;
 	/** Its network and mobile-data limits (`Ports.network`, `Ports.mobileData`), for a test of the limits. */
 	network?: Ports['network'];
 	mobileData?: Ports['mobileData'];
@@ -82,7 +84,7 @@ export class World {
 		this.vault = vault;
 	}
 
-	private async boot(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, joined = false, options: JoinOptions = {}): Promise<TestDevice> {
+	private async boot(name: string, info: DeviceInfo, keys: Ports['keys'], joined = false, options: JoinOptions = {}): Promise<TestDevice> {
 		const fs = options.fs ?? new MemoryFs(undefined, this.caseInsensitive);
 		const store = options.storeFor?.(info) ?? options.store ?? new MemoryStore();
 		const joinChoices = options.joinChoices;
@@ -106,7 +108,8 @@ export class World {
 			joinChoices,
 			merges: options.merges,
 			network: options.network,
-			mobileData: options.mobileData
+			mobileData: options.mobileData,
+			...options.agent
 		});
 		const events: TestDevice['events'] = [];
 		for (const type of ['conflict', 'conflict-cap', 'notice', 'removed', 'plugin-waiting', 'config-adopted', 'file-removed', 'paused', 'refused', 'error', 'unsaved'] as const)
@@ -126,7 +129,7 @@ export class World {
 	 * A device that joined outside any engine (as the Windows setup program joins), with its pairing and keys: its
 	 * engine is made as for `join`, not started.
 	 */
-	async joined(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, options?: JoinOptions): Promise<TestDevice> {
+	async joined(name: string, info: DeviceInfo, keys: Ports['keys'], options?: JoinOptions): Promise<TestDevice> {
 		return this.boot(name, info, keys, true, options);
 	}
 

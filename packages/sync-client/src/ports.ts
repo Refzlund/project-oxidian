@@ -68,6 +68,31 @@ export interface Keys {
 	sign(message: Uint8Array): Promise<string>;
 }
 
+/**
+ * How an agent's machine signs in, in place of a device's own keys: it shows its workspace's key (`workspaceSessions`).
+ * An engine given one never does what only a person's device may (it sends no sync colour).
+ */
+export interface SessionSource {
+	/** A new session. @throws SyncError unauthorized (a wrong or replaced key) or agent-ended: no use trying again */
+	signIn(): Promise<{ token: string; expires: number }>;
+}
+
+/** What to do with a file that is about to go up (`Ports.outgoing`). */
+export type Outgoing =
+	| 'send'
+	/** Not now (something still writes to it): the engine looks at it again on a later pass. It isn't a failure. */
+	| 'wait'
+	/** Never, as it is: `why` is for the person or the agent. Reported once per content (`held-back`), and by `flush`. */
+	| { refuse: string };
+
+/** When a pass that would delete much stops and asks (`brakeTripped`). */
+export interface DeleteBrake {
+	share: number;
+	min: number;
+	/** More than this many always stops, whatever share they are. */
+	max?: number;
+}
+
 export interface SocketLike {
 	binaryType: string;
 	readyState: number;
@@ -118,7 +143,8 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 export interface Ports {
 	fs: VaultFs;
 	store: LocalStore;
-	keys: Keys;
+	/** A device's own keys, or an agent's machine's way to sign in. */
+	keys: Keys | SessionSource;
 	device: DeviceInfo;
 	fetch: Fetch;
 	socket: (url: string) => SocketLike;
@@ -180,4 +206,21 @@ export interface Ports {
 	 * @throws what reading them throws: the limits read before stay in force, and it is reported
 	 */
 	mobileData?: () => Promise<MobileDataSettings>;
+	/**
+	 * Paths this device leaves alone, beside `exclusions`, asked per path: an ignore file's patterns. Neither sent nor
+	 * fetched; ignoring a file that was synced is never a deletion.
+	 */
+	ignored?: (path: string) => boolean;
+	/**
+	 * Asked just before a new or changed file's content is sent, by every way it may go (a pass, a vault event, a batch of
+	 * new files). None: everything goes at once. An agent's machine waits until a file is quiet, and refuses logins.
+	 */
+	outgoing?: (path: string, stat: Stat) => Promise<Outgoing>;
+	/** The brake on deletes (default `LIMITS.deleteBrakeShare` and `deleteBrakeMin`). */
+	deleteBrake?: DeleteBrake;
+	/**
+	 * How often the log is read while the socket is down (default: always every `LIMITS.offlinePollMs`). `idleMs`: slowed
+	 * to, step by step, while the reads bring nothing and nothing is sent; the first that does goes back to `activeMs`.
+	 */
+	poll?: { activeMs: number; idleMs: number };
 }

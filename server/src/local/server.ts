@@ -19,6 +19,8 @@ export interface LocalServer {
 	core(vault: string): VaultCore;
 	/** Every byte sent to a person's devices (HTTP responses and socket frames), for leak tests. */
 	sentTo(person: string): Uint8Array[];
+	/** The same for one device, or one agent's machine (which signs in as its person, so `sentTo` can't tell them apart). */
+	sentToDevice(device: string): Uint8Array[];
 	blobs: Map<string, Uint8Array>;
 	setup: ServerSetup;
 	/** Runs each vault's daily clean-up when due, as the Durable Object's alarm does. */
@@ -42,6 +44,8 @@ export function startLocalServer(
 		repo?: string;
 		noteLogMs?: number;
 		fetchOut?: (url: string) => Promise<Response>;
+		/** The `oxidian` program to hand out (`Platform.program`); none: as a server built without one. */
+		program?: Platform['program'];
 		/**
 		 * Where the vaults' clock starts (ms since the epoch); it runs on in real time from there, and `advance` moves
 		 * it further. Unset: today's real time. A test whose answers depend on the date (`today()`, midnight) pins it,
@@ -54,10 +58,14 @@ export function startLocalServer(
 	const sockets = new Map<string, Set<ServerWebSocket<SocketData>>>();
 	const sent = new Map<string, Uint8Array[]>();
 	const store = new Map<string, Uint8Array>();
-	const record = (person: string, data: string | Uint8Array) => {
-		const list = sent.get(person) ?? [];
-		list.push(typeof data === 'string' ? new TextEncoder().encode(data) : data);
-		sent.set(person, list);
+	const record = ({ person, device }: Principal, data: string | Uint8Array) => {
+		const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+		// People's and devices' ids are both random, so one map holds both.
+		for (const who of [person, device]) {
+			const list = sent.get(who);
+			if (list) list.push(bytes);
+			else sent.set(who, [bytes]);
+		}
 	};
 
 	const pushes: { device: string; token: string }[] = [];
@@ -115,6 +123,7 @@ export function startLocalServer(
 		setupKey: options.setupKey ?? 'local-setup',
 		repo: options.repo,
 		fetchOut: options.fetchOut,
+		program: options.program,
 		upgrade(request, vault, principal) {
 			const ok = server.upgrade(request, { data: { vault, principal, open: new Set<string>() } });
 			return ok ? (undefined as unknown as Response) : new Response('upgrade failed', { status: 400 });
@@ -131,7 +140,7 @@ export function startLocalServer(
 			const vault = /\/api\/vaults\/([^/]+)\//.exec(new URL(request.url).pathname)?.[1];
 			if (response && auth.startsWith('Bearer ') && vault) {
 				const who = await verifyToken(platform.secret || (await setup.secret()), auth.slice(7), 's', vault);
-				if (who) record(who.person, new Uint8Array(await response.clone().arrayBuffer()));
+				if (who) record(who, new Uint8Array(await response.clone().arrayBuffer()));
 			}
 			return response;
 		},
@@ -144,7 +153,7 @@ export function startLocalServer(
 					principal: ws.data.principal,
 					open: ws.data.open,
 					send(data) {
-						record(ws.data.principal.person, data);
+						record(ws.data.principal, data);
 						ws.send(data);
 					},
 					close(code, reason) {
@@ -188,6 +197,7 @@ export function startLocalServer(
 		url: `http://127.0.0.1:${server.port}`,
 		core,
 		sentTo: (person) => sent.get(person) ?? [],
+		sentToDevice: (device) => sent.get(device) ?? [],
 		blobs: store,
 		pushes,
 		collect,

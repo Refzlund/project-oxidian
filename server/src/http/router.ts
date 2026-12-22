@@ -43,9 +43,9 @@ import {
 	SetupRequest,
 	sessionChallenge,
 	statusFor,
+	CODES_WITH_CURRENT,
 	SyncError,
 	verifyEd25519,
-	type ErrorCode,
 	type Principal
 } from '@oxidian/protocol';
 import { contentHash, sha256 } from '@oxidian/content';
@@ -53,6 +53,9 @@ import { createFactsReader, isPrivate, storedFacts } from '@oxidian/metadata';
 import { classifyPath } from '@oxidian/paths';
 import type { CommitOp } from '@oxidian/protocol';
 import type { RpcMethod, RpcReply } from '../core/rpc';
+import { agentPage, type AgentProgram } from './agent-page';
+import { agentRoutes, openAgentRoutes, type VaultRequest } from './agents';
+import { fail, json } from './answer';
 import { issueToken, verifyToken } from './tokens';
 import { stepUpPassed, stepUpPublicKey } from './step-up';
 import { bundlePlan, bundleResponse, type BlobBody } from './bundle';
@@ -93,14 +96,13 @@ export interface Platform {
 	vaults: { has(id: string): Promise<boolean>; add(id: string): Promise<void> };
 	/** Outside requests (the join page fetching the setup program from GitHub); tests pass a stand-in. */
 	fetchOut?: (url: string) => Promise<Response>;
+	/** The `oxidian` program this server hands out (agent-page.ts); null when it was built without one. */
+	program?(): Promise<AgentProgram | null>;
 	/** Hands an authenticated socket request to the vault. */
 	upgrade(request: Request, vaultId: string, principal: Principal): Promise<Response> | Response;
 }
 
-const json = (value: unknown, status = 200) =>
-	new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json', 'x-oxidian-protocol': String(PROTOCOL_VERSION) } });
-
-export const fail = (code: ErrorCode) => json({ error: code }, statusFor(code));
+export { fail };
 
 // Vault ids never start with '_': R2 keys starting with '_' are the server's own.
 const ROUTE = /^\/api\/vaults\/([A-Za-z0-9-][A-Za-z0-9_-]{0,63})\/(.+)$/;
@@ -113,8 +115,8 @@ export async function handle(request: Request, platform: Platform): Promise<Resp
 	try {
 		response = await route(request, platform);
 	} catch (e) {
-		// `changed` carries the values that differ, so the device can show both.
-		if (e instanceof SyncError && e.code === 'changed') response = json({ error: e.code, current: e.detail ?? {} }, statusFor(e.code));
+		// `changed` carries the values that differ, so the device can show both; `claimed` the claim in the way.
+		if (e instanceof SyncError && CODES_WITH_CURRENT.has(e.code)) response = json({ error: e.code, current: e.detail ?? {} }, statusFor(e.code));
 		else if (e instanceof SyncError) response = fail(e.code);
 		else {
 			console.error(e);
@@ -129,7 +131,7 @@ export async function handle(request: Request, platform: Platform): Promise<Resp
 const CORS: Record<string, string> = {
 	'access-control-allow-origin': '*',
 	'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
-	'access-control-allow-headers': 'authorization,content-type,x-oxidian-protocol'
+	'access-control-allow-headers': 'authorization,content-type,x-oxidian-protocol,mcp-protocol-version,mcp-session-id'
 };
 
 async function route(request: Request, platform: Platform): Promise<Response> {
@@ -147,6 +149,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	const join = JOIN.exec(url.pathname);
 	if (join && request.method === 'GET') return joinRoute(request, platform, join[1], join[2], join[3] ?? '');
+	const page = request.method === 'GET' ? await agentPage(request, platform) : null;
+	if (page) return page;
 	const secret = platform.secret || (await platform.setup.secret());
 	const m = ROUTE.exec(url.pathname);
 	if (!m) return fail('not-found');
@@ -191,6 +195,9 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	// Nothing below wakes a vault that was never set up.
 	if (!(await platform.vaults.has(vaultId))) return fail('not-found');
+	const agents: VaultRequest = { request, url, method, rest, platform, vaultId, secret, call, body };
+	const byKey = await openAgentRoutes(agents);
+	if (byKey) return byKey;
 	if (method === 'POST' && rest === 'claim') {
 		const req = await body<ClaimRequest>(ClaimRequest);
 		const recoveryHash = await sha256(utf8.encode(req.code));
@@ -226,6 +233,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	const p = auth.startsWith('Bearer ') ? await verifyToken(secret, auth.slice(7), 's', vaultId) : null;
 	if (!p) return fail('unauthorized');
 
+	const forAgents = await agentRoutes(agents, p);
+	if (forAgents) return forAgents;
 	if (method === 'POST' && rest === 'ticket') {
 		// Any device that is still paired, a phone's widget key included: its socket only listens (VaultCore.fullConns).
 		await call('device', p);

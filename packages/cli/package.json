@@ -1,0 +1,22 @@
+{
+	"name": "@oxidian/cli",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"main": "src/index.ts",
+	"exports": {
+		".": "./src/index.ts",
+		"./build": "./scripts/build.ts"
+	},
+	"scripts": {
+		"build": "bun scripts/build.ts",
+		"test": "bun test"
+	},
+	"dependencies": {
+		"@oxidian/access": "workspace:*",
+		"@oxidian/content": "workspace:*",
+		"@oxidian/paths": "workspace:*",
+		"@oxidian/protocol": "workspace:*",
+		"@oxidian/sync-client": "workspace:*"
+	}
+}

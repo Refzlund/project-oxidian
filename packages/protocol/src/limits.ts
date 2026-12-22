@@ -155,5 +155,49 @@ export const LIMITS = {
 	chunkBundleBytes: 16 * 1024 * 1024,
 	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */
 	deleteBrakeShare: 0.5,
-	deleteBrakeMin: 20
+	deleteBrakeMin: 20,
+
+	// ── Agents (agents.ts) ──
+	/** How long a new workspace lasts unless chosen otherwise, and the longest it may, in days. */
+	agentDaysDefault: 30,
+	agentDaysMax: 365,
+	/** Working workspaces one person may have, machines joined to one (past it the one unseen longest goes), and folders. */
+	agentsMax: 50,
+	agentMachinesMax: 20,
+	agentFoldersMax: 50,
+	/**
+	 * Calls one workspace may make in an hour, all its machines together, before it's answered `rate-limited`: a loop
+	 * can't run up its person's bill. Syncing one changed file takes about five, so this is over a thousand writes.
+	 */
+	agentRequestsHour: 6_000,
+	/** Files one workspace may delete in an hour before its deletes are refused (`delete-brake`) until its person allows them. */
+	agentDeletesHour: 100,
+	/** The program's own brake, stricter than a person's: a pass deleting this many and this share, or more than `max`, stops. */
+	agentDeleteBrakeShare: 0.2,
+	agentDeleteBrakeMin: 5,
+	agentDeleteBrakeMax: 50,
+	/** A folder counts as being worked in this long after a change; one file's change is written down at most this often. */
+	agentWorkingMs: 2 * 60_000,
+	agentChangeEveryMs: 30_000,
+	/** The plugin is told at most this often that its agents, or the vault's folder settings, changed. */
+	agentNudgeMs: 10_000,
+	/** A file on an agent's disk goes up once nothing wrote to it for this long, and one file at most this often. */
+	agentQuietMs: 2_000,
+	agentFileEveryMs: 10_000,
+	/** Without a socket the program reads the log every `offlinePollMs`, slowing to this once nothing changes. */
+	agentPollIdleMs: 60_000,
+	/** The largest file the program sends unless told otherwise. */
+	agentFileMax: 100 * 1024 * 1024,
+	/** A claim frees itself this long after its machine was last heard from; the program renews it well before. */
+	claimMs: 5 * 60_000,
+	claimRenewMs: 2 * 60_000,
+	/** Paths one lane call may name. */
+	laneBatch: 200,
+	/** The largest text a tool writes, most characters one read answers, and most entries one list or search page holds. */
+	agentWriteChars: 2 * 1024 * 1024,
+	agentReadChars: 200_000,
+	agentPage: 500,
+	/** Notes and characters one search call reads at most before it answers with `next`. */
+	agentSearchFiles: 400,
+	agentSearchChars: 8 * 1024 * 1024
 } as const;

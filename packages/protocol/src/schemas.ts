@@ -395,7 +395,16 @@ export type ServerMessage =
 	/** A note's segments changed (split or joined): updates for the old ones are refused from now on. */
 	| { t: 'layout'; file: string; layout: number; keys: string[] }
 	| { t: 'closed'; file: string; reason: 'hidden' | 'deleted' }
+	/**
+	 * Something to fetch again, at most every `LIMITS.agentNudgeMs`: `agents`, one of this person's agents did something
+	 * (`GET agents`); `folders`, the vault's exact folders or claims changed (`GET folders`). Older plugins ignore it.
+	 */
+	| { t: 'changed'; what: 'agents' | 'folders' }
 	| { t: 'error'; code: string; file?: string };
+
+/** Any schema here, and what one parses to: for packages that check with `parse` without depending on valibot. */
+export type Schema = v.GenericSchema;
+export type Parsed<S extends Schema> = v.InferOutput<S>;
 
 export function parse<T extends v.GenericSchema>(schema: T, value: unknown): v.InferOutput<T> | null {
 	const result = v.safeParse(schema, value);

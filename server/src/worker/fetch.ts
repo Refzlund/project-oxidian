@@ -13,6 +13,10 @@ export interface Env {
 	OXIDIAN_REPO?: string;
 }
 
+/** The `oxidian` program, built into a released server (scripts/bundle.ts); neither name exists in one run from source. */
+declare const OXIDIAN_PROGRAM: string;
+declare const OXIDIAN_PROGRAM_HASH: string | undefined;
+
 /** The server's own state lives in one small R2 object, read once per Worker instance and cached. */
 let setupCache: ServerSetup | null = null;
 function serverSetup(env: Env): ServerSetup {
@@ -68,6 +72,8 @@ function platform(env: Env): Platform {
 		secret: env.SESSION_SECRET || undefined,
 		setupKey: env.SETUP_KEY,
 		repo: env.OXIDIAN_REPO || undefined,
+		// Asked by the hash, so the code itself is written into the bundle once.
+		program: async () => (typeof OXIDIAN_PROGRAM_HASH === 'undefined' ? null : { code: OXIDIAN_PROGRAM, hash: OXIDIAN_PROGRAM_HASH }),
 		upgrade(request, vaultId, principal) {
 			// A fresh URL the Worker builds itself: nothing from the client's URL reaches the vault.
 			const url = new URL('https://vault.internal/socket');
