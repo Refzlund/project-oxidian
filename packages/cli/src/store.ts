@@ -15,7 +15,7 @@ import { mkdir, open, readdir, readFile, rename, rm, type FileHandle } from 'nod
 import { join } from 'node:path';
 import { fromBase64, randomId, toBase64 } from '@oxidian/protocol';
 import type { LocalStore } from '@oxidian/sync-client';
-import { replaceFile } from './disk';
+import { replaceFile, syncFolder } from './disk';
 
 /** Encoded values longer than this get a file of their own, read when asked for. */
 const LARGE = 4096;
@@ -117,7 +117,7 @@ export class FileStore implements LocalStore {
 
 	/**
 	 * Reads the log. A cut-off last line is what a kill leaves, and is dropped. A bad line with good ones after it is a
-	 * damaged file: what follows was built on it, so the store begins anew. That loses no work: the engine then takes the
+	 * damaged file: what follows was built on it, so the store begins anew, as it does when a value's file is gone. That loses no work: the engine then takes the
 	 * folder's files for ones it hasn't met, and compares each with the server's.
 	 */
 	private async load(): Promise<void> {
@@ -142,6 +142,9 @@ export class FileStore implements LocalStore {
 			if (to < 0) break;
 			from = to + 1;
 		}
+		// A power cut may keep a line and lose the file it names, on a disk that doesn't write in the order it's asked to.
+		const kept = new Set(await readdir(this.at('values')));
+		if ([...this.held.values()].some((h) => h.file !== undefined && !kept.has(h.file))) this.damaged = true;
 		if (this.damaged) {
 			this.held.clear();
 			this.end = this.lines = 0;
@@ -154,7 +157,7 @@ export class FileStore implements LocalStore {
 		await this.file.truncate(this.end);
 		const used = new Set([...this.held.values()].map((h) => h.file));
 		// Left by a kill between a value's file and its line, or between a line and the removal of what it replaced.
-		for (const name of await readdir(this.at('values'))) if (!used.has(name)) await rm(this.at('values', name), { force: true });
+		for (const name of kept) if (!used.has(name)) await rm(this.at('values', name), { force: true });
 	}
 
 	async get<T>(key: string): Promise<T | undefined> {
@@ -188,6 +191,11 @@ export class FileStore implements LocalStore {
 	}
 
 	async keys(prefix: string): Promise<string[]> {
+		return this.keysNow(prefix);
+	}
+
+	/** `keys`, for who can't wait. */
+	keysNow(prefix: string): string[] {
 		return [...this.held.keys()].filter((k) => k.startsWith(prefix));
 	}
 
@@ -246,6 +254,8 @@ export class FileStore implements LocalStore {
 		} finally {
 			await file.close();
 		}
+		// Its name too, which some disks keep apart from what is in it.
+		await syncFolder(this.at('values'));
 		held.file = name;
 		held.text = undefined;
 		return { k: record.k, f: name };

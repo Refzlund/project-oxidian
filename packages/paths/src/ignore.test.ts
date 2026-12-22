@@ -58,6 +58,12 @@ describe('patterns, as Git reads them', () => {
 		['\uFEFFa.md', 'a.md', true],
 		['/', 'a', false],
 		['', 'a', false],
+		['a[[:space:]]b', 'a b', true],
+		['a[[:space:]]b', 'a:b', false],
+		['v[[:digit:]_].md', 'v7.md', true],
+		['v[[:digit:]_].md', 'v_.md', true],
+		['v[![:digit:]].md', 'v7.md', false],
+		['v[[:nothing:]].md', 'vn.md', false],
 		// Letter case counts, as in Git on Linux.
 		['A.md', 'a.md', false]
 	];

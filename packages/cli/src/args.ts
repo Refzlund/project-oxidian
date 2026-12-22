@@ -34,11 +34,11 @@ export const EVERYWHERE: Record<string, Option> = {
 
 export const COMMANDS: Record<string, Command> = {
 	join: {
-		args: '<link> [folder]',
+		args: '[link] [folder]',
 		takes: [0, 2],
-		about: 'Joins a workspace with the link its person gave you, and starts syncing in the background. Downloads nothing. The folder is "vault" unless you name one; run it again in the same folder, or on a new machine, to carry on.',
+		about: 'Joins a workspace with the link its person gave you, best handed over with --stdin (\`echo "<link>" | …\`): everyone on a machine can read a program\'s arguments. Starts syncing in the background. Downloads nothing. The folder is "vault" unless you name one; run it again in the same folder, or on a new machine, to carry on.',
 		options: {
-			stdin: { about: 'read the key (or the whole link) from standard input, when it isn\'t in the link or in OXIDIAN_KEY' },
+			stdin: { about: 'read the link, or its key alone, from standard input' },
 			name: { value: 'name', about: 'what to call this machine (its host name otherwise)' },
 			'use-existing': { about: 'join in a folder that has files in it; those then go to the vault' },
 			'no-watch': { about: 'sync only while a command runs, not in the background' },

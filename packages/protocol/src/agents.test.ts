@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentInstruction, joinCommands } from './agent-text';
+import { agentInstruction, fetchCommand, joinCommands } from './agent-text';
 import { AgentCreateRequest, AgentEditRequest, parseWorkspaceKey, parseWorkspaceLink, workspaceKey, workspaceLink } from './agents';
 import { AGENT_TOOLS } from './agent-tools';
 import { randomId } from './encoding';
@@ -49,10 +49,23 @@ test('the tools take what they say', () => {
 
 test('the instruction holds the key only when it is given one', () => {
 	const about = { server: 'https://s.example/', vault: 'v', key, name: 'Claude', folders: [{ path: 'Site', level: 'read' as const }, { path: '', level: 'hidden' as const }] };
-	expect(joinCommands(about)[1]).toContain(`'${workspaceLink({ ...about, key })}'`);
+	// Never an argument of the program's: everyone on the machine can read those.
+	expect(joinCommands(about)[1]).toBe(`echo "${workspaceLink({ ...about, key })}" | node oxidian.mjs join vault --stdin`);
 	expect(agentInstruction(about)).toContain('`Site`: read only');
 	const without = agentInstruction({ ...about, key: null });
 	expect(without).not.toContain('oxw1');
 	expect(without).toContain('OXIDIAN_KEY');
-	expect(without).toContain("join 'https://s.example/agent/v' vault");
+	expect(without).toContain('node oxidian.mjs join https://s.example/agent/v vault');
+});
+
+test('the commands mean the same in a Unix shell, PowerShell and cmd, under Node and Bun', () => {
+	const target = { server: 'https://s.example', vault: 'v', key };
+	for (const command of [...joinCommands(target), ...joinCommands({ ...target, key: null }), ...joinCommands(target, 'bun')]) {
+		// PowerShell 5.1 has another `curl`; cmd takes `'` for a letter; the rest mean something in one of them.
+		expect([command, /curl|npx|[$`!%^\\]/.test(command)]).toEqual([command, false]);
+		expect([command, (command.match(/"/g) ?? []).length % 2]).toEqual([command, 0]);
+		expect([command, command.replace(/"[^"]*"/g, '').includes("'")]).toEqual([command, false]);
+	}
+	expect(joinCommands(target, 'bun').join('\n')).not.toContain('node');
+	expect(fetchCommand('https://s.example/', 'bun', 'tools/oxidian.mjs')).toContain("fetch('https://s.example/agent/oxidian.mjs')");
 });

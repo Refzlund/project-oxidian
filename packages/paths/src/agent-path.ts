@@ -82,7 +82,8 @@ export function agentPathProblem(path: string): AgentPathProblem | null {
 
 /** Texts that are a login by their shape: what each is called, and what gives it away. */
 const SECRET_TEXTS: readonly (readonly [kind: string, pattern: RegExp])[] = [
-	['a private key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/],
+	// With the start of its data: the line alone stands in many a guide.
+	['a private key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:(?!-----END)[^]){0,300}?[A-Za-z0-9+/]{40,}/],
 	['an Oxidian workspace key', /\boxw1\.[A-Za-z0-9_-]{8,32}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/],
 	['a GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/],
 	['an API key', /\bsk-(?:ant-|proj-)[A-Za-z0-9_-]{20,}/],
@@ -93,12 +94,22 @@ const SECRET_TEXTS: readonly (readonly [kind: string, pattern: RegExp])[] = [
 	['an npm token', /\bnpm_[A-Za-z0-9]{36}\b/]
 ];
 
+/** What a guide writes in place of a key, as `AKIAIOSFODNN7EXAMPLE` is. */
+const EXAMPLE = /EXAMPLE(?:KEY)?$/i;
+
+/**
+ * @description Every login a text holds, by its shape: what each is, and the login itself.
+ *   → KEY: for comparing with another text only. It must never be printed, logged or kept.
+ */
+export function secretsIn(text: string): { kind: string; secret: string }[] {
+	return SECRET_TEXTS.flatMap(([kind, pattern]) =>
+		[...text.matchAll(new RegExp(pattern, 'g'))].filter(([secret]) => !EXAMPLE.test(secret)).map(([secret]) => ({ kind, secret }))
+	);
+}
+
 /**
  * @description Whether a text holds something that is a login by its shape, for refusing to put it in the vault.
  * @returns what it is, for the message ("a private key"); null when nothing in it looks like one. Never the text itself:
  *   the message is logged.
  */
-export function secretIn(text: string): string | null {
-	for (const [kind, pattern] of SECRET_TEXTS) if (pattern.test(text)) return kind;
-	return null;
-}
+export const secretIn = (text: string): string | null => secretsIn(text)[0]?.kind ?? null;

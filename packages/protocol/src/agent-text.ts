@@ -7,6 +7,10 @@
 
 	→ KEY: an agent does what these texts say. Nothing written by someone else may be put into them: a workspace's name and
 	  its folders are the person's own words, and are quoted as plain names.
+	→ KEY: every command must mean the same in a Unix shell, in PowerShell (5.1 too) and in cmd: double quotes only, and in
+	  them no `$`, backtick, `!`, `%` or `"`. No `curl` (PowerShell 5.1 has another command by that name, some machines have
+	  none): the runtime that will run the program fetches it.
+	→ KEY: the key goes in through standard input: everyone on a machine can read the arguments a program was started with.
 */
 import { workspaceAddress, workspaceLink, type AgentFolder, type WorkspaceKey } from './agents';
 
@@ -15,6 +19,9 @@ export const KEY_VARIABLE = 'OXIDIAN_KEY';
 
 /** The program's file name, and where a server hands it out. */
 export const PROGRAM_FILE = 'oxidian.mjs';
+
+/** What runs the program. */
+export type ProgramRuntime = 'node' | 'bun';
 
 /** What an instruction is about. */
 export interface InstructionFor {
@@ -27,11 +34,23 @@ export interface InstructionFor {
 	folders: readonly AgentFolder[];
 }
 
-/** The two lines that fetch the program and join: Node 20 or later (or `bun` in place of `node`). */
-export function joinCommands(target: Pick<InstructionFor, 'server' | 'vault' | 'key'>): string[] {
-	const server = target.server.replace(/\/+$/, '');
-	const link = target.key ? workspaceLink({ ...target, server, key: target.key }) : workspaceAddress(server, target.vault);
-	return [`curl -fsSL ${server}/agent/${PROGRAM_FILE} -o ${PROGRAM_FILE}`, `node ${PROGRAM_FILE} join '${link}' vault`];
+const withoutSlash = (server: string): string => server.replace(/\/+$/, '');
+
+/** The address a server hands the program out at. */
+export const programAddress = (server: string): string => `${withoutSlash(server)}/agent/${PROGRAM_FILE}`;
+
+/**
+ * @description The command that fetches the program.
+ * @param file - where to put it: a path with `/` between folders, of plain characters only
+ */
+export const fetchCommand = (server: string, runtime: ProgramRuntime = 'node', file = PROGRAM_FILE): string =>
+	`${runtime} -e "fetch('${programAddress(server)}').then(r=>{if(r.status>299)throw Error('HTTP '+r.status);return r.text()}).then(t=>require('fs').writeFileSync('${file}',t))"`;
+
+/** The two lines that fetch the program and join, for a machine with Node 20 or later, or with Bun. */
+export function joinCommands(target: Pick<InstructionFor, 'server' | 'vault' | 'key'>, runtime: ProgramRuntime = 'node'): string[] {
+	const server = withoutSlash(target.server);
+	const run = `${runtime} ${PROGRAM_FILE} join`;
+	return [fetchCommand(server, runtime), target.key ? `echo "${workspaceLink({ ...target, server, key: target.key })}" | ${run} vault --stdin` : `${run} ${workspaceAddress(server, target.vault)} vault`];
 }
 
 const folderLine = (f: AgentFolder): string => `- ${f.path === '' ? 'the whole vault' : `\`${f.path}\``}: ${f.level === 'edit' ? 'read and write' : 'read only'}`;
@@ -50,13 +69,15 @@ export function agentInstruction(about: InstructionFor): string {
 	const run = `node ${PROGRAM_FILE}`;
 	return `You have a workspace, "${about.name}", in my Oxidian vault (Markdown notes and files, synced with my computer). Keep your documentation, notes and results there, so nothing is lost when your machine goes away.
 
-Join it (needs Node 20 or later, or Bun):
+Join it with these two lines, as they are, in any shell (PowerShell and cmd too). They need Node 20 or later; if this machine has Bun and no Node, write \`bun\` wherever this text says \`node\`:
 
 \`\`\`sh
 ${joinCommands(about).join('\n')}
 \`\`\`
 
-${about.key ? 'The link holds the key to this workspace. Don\'t write it into a file in the vault, a commit or a log.' : `The key is in the environment variable \`${KEY_VARIABLE}\`. Don't write it anywhere else.`}
+If the first line can't get through (a proxy, for example), save ${programAddress(about.server)} as \`${PROGRAM_FILE}\` in any other way. Never get a program called oxidian from npm or anywhere else: it isn't this one.
+
+${about.key ? 'The link holds the key to this workspace. Give it to the program only as above, never as an argument, and don\'t write it into a file in the vault, a commit or a log.' : `The key is in the environment variable \`${KEY_VARIABLE}\`. Don't write it anywhere else.`}
 
 What you may use:
 ${folderLines(about.folders)}

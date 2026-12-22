@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { readArgs, type Asked } from './args';
 import { BACKGROUND, runBackground } from './background';
+import { answerAsCalled, asCalled, calledAs } from './called';
 import { runCommand, type Answer } from './commands';
 import { Failure, failureOf, usage } from './failure';
 import { EXIT } from './index';
@@ -54,10 +55,10 @@ async function main(argv: string[]): Promise<number> {
 		const local = ['help', 'version', 'log', 'stop'].includes(asked.command) || asked.options.help;
 		if (!local && proxyPlan(process.env, runtime()) === 'restart') return await again(argv);
 		const { json, text } = await answerTo(asked);
-		if (text.length) await write(process.stdout, asJson ? `${JSON.stringify(json)}\n` : printed(text));
+		if (text.length) await write(process.stdout, asJson ? `${JSON.stringify(answerAsCalled(json, calledAs()))}\n` : asCalled(printed(text), calledAs()));
 		return json.exit ?? EXIT.ok;
 	} catch (e) {
-		const f = e instanceof Failure ? e : failureOf(e);
+		const f = Failure.from(answerAsCalled((e instanceof Failure ? e : failureOf(e)).json, calledAs()));
 		// As text it goes where errors go; as JSON the caller reads one place whatever happened.
 		if (asJson) await write(process.stdout, `${JSON.stringify(f.json)}\n`);
 		else await write(process.stderr, `oxidian: ${printed(failureText(f.json))}`);

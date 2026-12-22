@@ -99,6 +99,51 @@ test('a login inside a text is found wherever it is, and never repeated; a pictu
 	expect(await whyOf(g, 'notes.md', { size: 5, mtime: 1 })).toBe('send');
 });
 
+test('a login a person kept in a note already doesn\'t stop an edit to it; another one does', async () => {
+	const token = (c: string) => ['ghp', c.repeat(36)].join('_');
+	const synced: Record<string, string> = { 'Setup.md': `theirs: ${token('a')}\n` };
+	const g = gate({ lastSynced: async (path) => synced[path] ?? null });
+	g.hurry = true;
+	files.set('Setup.md', [bytes(`theirs: ${token('a')}\nand a new line\n`)]);
+	expect(await whyOf(g, 'Setup.md')).toBe('send');
+	files.set('Setup.md', [bytes(`theirs: ${token('a')}\nmine: ${token('b')}\n`)]);
+	expect(await whyOf(g, 'Setup.md', { size: 5, mtime: 1 })).toContain('a GitHub token');
+	// Copied into a new file, it goes no further.
+	files.set('Copy.md', [bytes(token('a'))]);
+	expect(await whyOf(g, 'Copy.md')).toContain('a GitHub token');
+});
+
+test('a login in UTF-16 text, as Windows PowerShell writes it, is found', async () => {
+	const token = ['ghp', 'a1'.repeat(18)].join('_');
+	const wide = (text: string, little: boolean) => new Uint8Array([...`\uFEFF${text}`].flatMap((c) => (little ? [c.charCodeAt(0) & 255, c.charCodeAt(0) >> 8] : [c.charCodeAt(0) >> 8, c.charCodeAt(0) & 255])));
+	const g = gate();
+	for (const little of [true, false]) {
+		const all = wide(`x ${token} end`, little);
+		// Cut inside a character.
+		files.set(`${little}.txt`, [all.slice(0, 41), all.slice(41)]);
+		expect([little, await whyOf(g, `${little}.txt`)]).toEqual([little, expect.stringContaining('a GitHub token')]);
+	}
+});
+
+test('build output is known by its name beside a project, on the disk or only synced, though the output itself is nowhere', async () => {
+	let synced = ['Site/package.json', 'Site/src/a.js', 'Site/dist/a.js', 'Notes/dist/b.md'];
+	const g = gate({ synced: () => synced });
+	// A new process, after `rm -rf dist`: the disk has none of it.
+	g.learn([{ path: 'Site/src/a.js' }], ['Site', 'Site/src']);
+	expect([g.ignored('Site/dist/a.js'), g.ignored('Notes/dist/b.md'), g.ignored('Site/dist')]).toEqual([true, false, false]);
+	expect(g.whyIgnored('Site/dist/a.js')).toContain('`!/Site/dist/`');
+	// What isn't there isn't listed as left here.
+	expect(g.leftOut([])).toEqual([]);
+	// The engine forgot it, and the project's file is missing for a moment.
+	synced = [];
+	await g.refresh();
+	g.learn([], []);
+	expect(g.ignored('Site/dist/a.js')).toBe(true);
+	// Known from what is about to come down, too.
+	g.learnProjects(['App/Cargo.toml', 'App/target/x']);
+	expect(g.ignored('App/target/x')).toBe(true);
+});
+
 test('what stays on this machine: built-in, the ignore file, build output beside a project, and names it can\'t hold', async () => {
 	const g = gate({ platform: 'win32' });
 	expect(g.ignored('a/node_modules/x.js')).toBe(true);
@@ -114,7 +159,7 @@ test('what stays on this machine: built-in, the ignore file, build output beside
 	g.learn([{ path: 'Site/package.json' }, { path: 'Notes/a.md' }], ['Site/build', 'Notes/build', 'Site/src']);
 	expect([g.ignored('Site/build/index.html'), g.ignored('Site/build', true), g.ignored('Notes/build/a.md'), g.ignored('Site/src/a.js')]).toEqual([true, true, false, false]);
 	// Not walked into the next time, and still known.
-	g.learn([{ path: 'Site/package.json' }], []);
+	g.learn([{ path: 'Site/package.json' }], [], ['Site/build', 'node_modules']);
 	expect(g.ignored('Site/build/index.html')).toBe(true);
 	expect(g.ignored('Site/a:b.md')).toBe(true);
 	expect(g.leftOut(['code'])).toEqual([

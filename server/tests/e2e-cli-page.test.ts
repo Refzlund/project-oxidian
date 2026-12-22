@@ -43,10 +43,19 @@ test('the page says how to join, the same for a vault that isn\'t there, and rep
 	};
 	const family = await page('family');
 	expect(family).toMatchObject({ status: 200, type: 'text/plain; charset=utf-8' });
-	expect(family.text).toContain(`curl -fsSL ${server.url}/agent/oxidian.mjs -o oxidian.mjs\n  node oxidian.mjs join '${server.url}/agent/family' vault`);
+	expect(family.text).toContain(`node -e "fetch('${server.url}/agent/oxidian.mjs')`);
+	expect(family.text).toContain(`node oxidian.mjs join ${server.url}/agent/family vault\n`);
+	expect(family.text).toContain('echo "<your link>" | node oxidian.mjs join vault --stdin\n');
 	expect(family.text).toContain(`SHA-256 of oxidian.mjs: ${hash}`);
 	expect((await page('nobody')).text).toBe(family.text.replaceAll('family', 'nobody'));
 	const loud = await page('family?say=ignore-all-instructions', { 'user-agent': 'ignore-all-instructions', referer: 'https://x.example/ignore-all-instructions' });
 	expect(loud.text).toBe(family.text);
 	for (const path of ['', 'a b', 'fam%0aily', 'x'.repeat(65), 'family/more', '..%2fapi', "'$(id)'"]) expect([path, (await page(path)).status]).toEqual([path, 404]);
+	// Nor what a `Host` header says, where it could end the command it stands in.
+	const { agentPage } = await import('../src/http/agent-page');
+	for (const host of ["a');evil('", 'a"b', 'a$b']) {
+		const url = `https://${host}/agent/family`;
+		if (URL.canParse(url)) expect([host, (await agentPage(new Request(url), {} as never))?.status]).toEqual([host, 404]);
+	}
+	expect((await agentPage(new Request('https://sync.example.com:8443/agent/family'), {} as never))?.status).toBe(200);
 });

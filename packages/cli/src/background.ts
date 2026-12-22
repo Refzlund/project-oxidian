@@ -9,7 +9,6 @@
 	→ KEY: it ends by itself when there is nothing left for it to do: the workspace ended, or the folder is gone. The next
 	  command then finds nobody, and says so in its own words.
 */
-import { spawn } from 'node:child_process';
 import { appendFile, readFile, rename, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { KEY_VARIABLE, LIMITS } from '@oxidian/protocol';
@@ -17,6 +16,7 @@ import { call, holderOf, Lock, type Holder } from './control';
 import { FolderGone } from './disk';
 import { Failure, failureOf } from './failure';
 import { EXIT } from './index';
+import { launch } from './launch';
 import { nextLookIn } from './looks';
 import { Machine } from './machine';
 import { proxyPlan, RESTARTED, runtime } from './net';
@@ -73,17 +73,17 @@ export async function startBackground(state: State, script: string): Promise<Hol
 	// It reads the key from the state folder; what isn't in its environment can't be read there.
 	delete env[KEY_VARIABLE];
 	// Not in the synced folder: a process standing in it keeps Windows from removing it.
-	const child = spawn(process.execPath, [...process.execArgv, script, BACKGROUND, state.id], { cwd: dir, env, detached: true, stdio: 'ignore', windowsHide: true });
-	let ended: string | null = null;
-	child.on('error', (e) => (ended = e.message));
-	child.on('exit', (code) => (ended = `it stopped with exit code ${code}`));
-	child.unref();
+	const started = await launch({ exe: process.execPath, args: [...process.execArgv, script, BACKGROUND, state.id], cwd: dir, env });
 
 	const until = Date.now() + READY_MS;
+	let ended: string | null = null;
 	while (Date.now() < until) {
+		// (Asked before the lock is looked at: one that ended after that look had it, or never will.)
+		ended = started.ended();
 		const holder = await holderOf(dir);
 		if (holder?.kind === 'background' && (await isReady(holder))) return holder;
-		if (ended !== null) break;
+		// (One started here ends at once when another command's was first: that one is waited for.)
+		if (ended !== null && holder?.kind !== 'background') break;
 		await pause(100);
 	}
 	const last = (await lastLines(dir, 3)).map((l) => l.slice(l.indexOf(' ') + 1));
@@ -117,6 +117,7 @@ export async function runBackground(state: State, version: string): Promise<void
 		log(`stopping: ${why}`);
 		stopping();
 	};
+	lock.onLost = () => end('another process has the folder now');
 	for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => end(signal));
 
 	try {
@@ -161,7 +162,7 @@ class Work {
 	}
 
 	async run(name: string, args: unknown): Promise<unknown> {
-		if (this.closed) throw new Failure(EXIT.failed, 'gone', 'The background process is stopping.', 'Run the command again.');
+		if (this.closed) throw new Failure(EXIT.failed, 'stopping', 'The background process is stopping.', 'Run the command again.');
 		await this.anew;
 		this.busy++;
 		try {

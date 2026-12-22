@@ -59,9 +59,25 @@ export class Box {
 		return join(this.work, 'vault', ...path.split('/'));
 	}
 
+	/** How the program calls itself to someone who started it from outside its folder, as `run` does. */
+	get called(): string {
+		return `${this.runtime} ${this.script.replaceAll('\\', '/')}`;
+	}
+
+	/** Runs lines as someone pastes them into a shell, from a file of its own kind, where the machine's work is done. */
+	async paste(shell: 'sh' | 'powershell' | 'pwsh' | 'cmd', lines: string[]): Promise<Ran> {
+		const file = join(this.dir, `lines.${{ sh: 'sh', powershell: 'ps1', pwsh: 'ps1', cmd: 'cmd' }[shell]}`);
+		await writeFile(file, `${shell === 'cmd' ? '@echo off\r\n' : ''}${lines.join(shell === 'sh' ? '\n' : '\r\n')}\n`);
+		const how = { sh: ['sh', file], powershell: ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], pwsh: ['pwsh', '-NoProfile', '-File', file], cmd: ['cmd', '/d', '/c', file] }[shell];
+		const env: Record<string, string | undefined> = { ...process.env, XDG_STATE_HOME: this.state, LOCALAPPDATA: this.state, OXIDIAN_KEY: undefined };
+		const child = Bun.spawn(how, { cwd: this.work, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', windowsHide: true });
+		const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+		return { code, out, err, json: null };
+	}
+
 	/** Runs the program and waits for it to end. */
 	async run(args: string[], options: { env?: Record<string, string>; stdin?: string; cwd?: string; exe?: string } = {}): Promise<Ran> {
-		const env: Record<string, string | undefined> = { ...process.env, XDG_STATE_HOME: this.state, HTTP_PROXY: undefined, http_proxy: undefined, HTTPS_PROXY: undefined, https_proxy: undefined, OXIDIAN_KEY: undefined, ...options.env };
+		const env: Record<string, string | undefined> = { ...process.env, XDG_STATE_HOME: this.state, LOCALAPPDATA: this.state, HTTP_PROXY: undefined, http_proxy: undefined, HTTPS_PROXY: undefined, https_proxy: undefined, OXIDIAN_KEY: undefined, ...options.env };
 		const child = Bun.spawn([options.exe ?? (this.runtime === 'bun' ? process.execPath : 'node'), this.script, ...args], {
 			cwd: options.cwd ?? this.work,
 			env,
@@ -109,6 +125,14 @@ export class Box {
 		const at = (await this.files(this.state)).find((p) => p.endsWith('/process.json'));
 		return at ? JSON.parse(await readFile(join(this.state, at), 'utf8')) : null;
 	}
+	/** The background processes of this program that run now, whatever `process.json` says (one box at a time: they share it). */
+	async running(): Promise<number[]> {
+		const list = process.platform === 'win32' ? ['powershell', '-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'] : ['ps', '-eo', 'pid,args'];
+		const text = await new Response(Bun.spawn(list, { stdout: 'pipe', windowsHide: true }).stdout).text();
+		const built = join(dirname(this.script).split(sep).at(-1)!, 'oxidian.mjs background ');
+		return text.split('\n').filter((line) => line.includes(built)).map((line) => Number.parseInt(line, 10));
+	}
+
 	/** Ends that process as a machine that goes away does. */
 	async kill(): Promise<void> {
 		const holder = await this.holder();
@@ -185,8 +209,11 @@ export async function proxy(): Promise<{ url: string; asked: string[]; stop(): P
 	};
 }
 
+/** The program's own text, for a server to hand out. */
+export const programText = async (): Promise<string> => readFile(await program(), 'utf8');
+
 /** A server that passes everything on to `to`, and may look at, hold or change what passes. Sockets don't get through it. */
-export function inFront(to: string, act: { ask?: (path: string) => Promise<void> | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
+export function inFront(to: string, act: { program?: string; ask?: (path: string) => Promise<void> | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
 	const paths: string[] = [];
 	const server = Bun.serve({
 		port: 0,
@@ -197,6 +224,7 @@ export function inFront(to: string, act: { ask?: (path: string) => Promise<void>
 			const path = url.pathname + url.search;
 			paths.push(path);
 			if (request.headers.get('upgrade')) return new Response('no sockets here', { status: 400 });
+			if (act.program !== undefined && path === '/agent/oxidian.mjs') return new Response(act.program);
 			await act.ask?.(path);
 			const headers = new Headers(request.headers);
 			headers.delete('host');

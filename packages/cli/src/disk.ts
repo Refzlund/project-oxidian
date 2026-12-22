@@ -15,7 +15,7 @@
 	  checked, which leaves that race to a write's last rename.
 */
 import { constants } from 'node:fs';
-import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { nameProblem } from '@oxidian/paths';
@@ -46,10 +46,10 @@ export class DiskRefusal extends Error {
 	}
 }
 
-/** The synced folder itself isn't there (deleted, replaced by another, or its disk is gone). */
+/** The synced folder itself isn't there (deleted, replaced by another, or its disk is gone), or another process joined it anew. */
 export class FolderGone extends Error {
 	constructor(readonly folder: string) {
-		super(`The folder ${folder} is gone, or was replaced by another one. Nothing in the vault was deleted.`);
+		super(`The folder ${folder} is gone, was replaced by another one, or was joined anew. Nothing in the vault was deleted.`);
 	}
 }
 
@@ -64,11 +64,13 @@ export interface DiskOptions {
 	/** Runs before each look at the whole folder: the ignore file may have changed. */
 	refresh?: () => Promise<unknown>;
 	/** Told what each such look found, before it's answered: some folders are only then known to be left alone. */
-	learn?: (files: readonly Entry[], folders: Iterable<string>) => void;
+	learn?: (files: readonly Entry[], folders: Iterable<string>, skipped: Iterable<string>) => void;
 	/** Told of a file that can't be here beside the ones there are (see `spelled`), and why. */
 	cannotHold?: (path: string, why: string) => void;
 	/** A file at this path marks the folder as the one that was joined; without it, the folder counts as gone. */
 	marker?: string;
+	/** The `id` that file must hold: another one says that another process joined the folder since, and has it now. */
+	id?: string;
 	/** Paths the engine knows from an earlier run, for a disk that doesn't tell letter case apart (see `spelled`). */
 	known?: Iterable<string>;
 	platform?: NodeJS.Platform;
@@ -111,6 +113,8 @@ export class NodeFs implements VaultFs {
 	private readonly left = new Map<string, Stat | null>();
 	/** Temporary files being written now; any other one is left from a process that was killed. */
 	private readonly temps = new Set<string>();
+	/** The marker as it was when it was last read and right (`here`). */
+	private marked: Pick<Stats, 'ino' | 'size' | 'mtimeMs'> | null = null;
 
 	private constructor(
 		/** The folder's real path. */
@@ -137,12 +141,15 @@ export class NodeFs implements VaultFs {
 			if (codeOf(e) !== 'EEXIST') throw e;
 		});
 		if (!(await lstat(join(root, OWN_FOLDER))).isDirectory()) throw fs.linked(OWN_FOLDER);
+		// An `.oxidian` that came with the folder from somewhere else isn't this program's to tidy.
+		if (options.marker) await fs.here();
 		fs.caseless = await lstat(join(root, OWN_FOLDER.toUpperCase())).then(
 			() => true,
 			() => false
 		);
 		if (fs.caseless) for (const path of options.known ?? []) fs.spelled.set(path.toLowerCase(), path);
 		await fs.emptyTrash();
+		await fs.clearParts(join(root, OWN_FOLDER));
 		return fs;
 	}
 
@@ -150,9 +157,19 @@ export class NodeFs implements VaultFs {
 
 	/** @throws FolderGone unless the joined folder is still here */
 	private async here(): Promise<void> {
+		const { marker, id } = this.options;
 		try {
-			const s = await lstat(this.options.marker ? join(this.root, this.options.marker) : this.root);
-			if (this.options.marker ? s.isFile() : s.isDirectory()) return;
+			const at = marker ? join(this.root, marker) : this.root;
+			const s = await lstat(at);
+			if (!marker && s.isDirectory()) return;
+			if (marker && s.isFile()) {
+				const { ino, size, mtimeMs } = s;
+				if (id === undefined || (this.marked && this.marked.ino === ino && this.marked.size === size && this.marked.mtimeMs === mtimeMs)) return;
+				if (idIn(await readFile(at, 'utf8')) === id) {
+					this.marked = { ino, size, mtimeMs };
+					return;
+				}
+			}
 		} catch (e) {
 			if (!isMissing(e)) throw e;
 		}
@@ -254,6 +271,7 @@ export class NodeFs implements VaultFs {
 		const links: string[] = [];
 		const unreadable: string[] = [];
 		const folders = new Map<string, number>();
+		const skipped: string[] = [];
 		const ignored = this.options.ignored ?? (() => false);
 		await this.options.refresh?.();
 
@@ -286,7 +304,7 @@ export class NodeFs implements VaultFs {
 					return;
 				}
 				if (s.isDirectory()) {
-					if (ignored(path, true)) return;
+					if (ignored(path, true)) return void skipped.push(path);
 					folders.set(path, s.ino);
 					inside.push(path);
 				} else if (!ignored(path, false)) {
@@ -305,7 +323,7 @@ export class NodeFs implements VaultFs {
 		this.unreadable = unreadable;
 		this.folders = folders;
 		if (!this.options.learn) return out;
-		this.options.learn(out, folders.keys());
+		this.options.learn(out, folders.keys(), skipped);
 		return out.filter((e) => !ignored(e.path, false));
 	}
 
@@ -512,6 +530,16 @@ export class NodeFs implements VaultFs {
 		for (const day of await readdir(trash)) if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day < oldest) await removeTree(join(trash, day));
 	}
 
+	/** Removes temporary files a killed process left in the engine's own folder, where `list` doesn't look. */
+	private async clearParts(dir: string): Promise<void> {
+		for (const name of await readdir(dir)) {
+			const at = join(dir, name);
+			if (TEMP.test(name)) await this.dropStale(at);
+			// (Nothing is ever written into the trash: files are moved there.)
+			else if (at !== join(this.root, ...TRASH.split('/')) && (await isRealFolder(at))) await this.clearParts(at);
+		}
+	}
+
 	async removeEmptyFolders(path: string): Promise<void> {
 		await this.here();
 		let at = this.root;
@@ -555,8 +583,19 @@ export async function replaceFile(from: string, to: string): Promise<void> {
 	}
 }
 
+/** The `id` a marker holds, or null for a file that isn't one. */
+function idIn(text: string): string | null {
+	try {
+		const { id } = JSON.parse(text) as { id?: unknown };
+		return typeof id === 'string' ? id : null;
+	} catch {
+		// RECOVER: not JSON: whatever wrote it, it isn't this folder's marker.
+		return null;
+	}
+}
+
 /** Puts a file where none is, in one step where the disk can (a hard link refuses an existing name). False: one is there. */
-async function placeNew(temp: string, at: string): Promise<boolean> {
+export async function placeNew(temp: string, at: string): Promise<boolean> {
 	try {
 		await link(temp, at);
 		return true;
@@ -578,7 +617,7 @@ async function placeNew(temp: string, at: string): Promise<boolean> {
 }
 
 /** Flushes a folder's list of names, so a file put there survives a power cut. */
-async function syncFolder(dir: string): Promise<void> {
+export async function syncFolder(dir: string): Promise<void> {
 	// Windows has nothing to call for this; NTFS keeps its own log of names.
 	if (process.platform === 'win32') return;
 	const handle = await open(dir, 'r');
@@ -592,11 +631,24 @@ async function syncFolder(dir: string): Promise<void> {
 	}
 }
 
-/** Deletes a folder and all in it, without following links. */
-async function removeTree(dir: string): Promise<void> {
-	for (const e of await readdir(dir, { withFileTypes: true })) {
-		if (e.isDirectory()) await removeTree(join(dir, e.name));
-		else await unlink(join(dir, e.name));
+/** Whether a folder itself is there, rather than a link to one. Asked of the disk: what a listing says of a link varies. */
+const isRealFolder = (at: string): Promise<boolean> =>
+	lstat(at).then(
+		(s) => s.isDirectory() && !s.isSymbolicLink(),
+		(e: unknown) => {
+			if (isMissing(e)) return false;
+			throw e;
+		}
+	);
+
+/** Deletes a folder and all in it. A link, itself or in it, is removed as a link: what it leads to is never looked at. */
+async function removeTree(at: string): Promise<void> {
+	if (await isRealFolder(at)) {
+		for (const name of await readdir(at)) await removeTree(join(at, name));
+		return rmdir(at);
 	}
-	await rmdir(dir);
+	// Some systems remove a link to a folder as they do a folder.
+	await unlink(at).catch((e: unknown) => {
+		if (!isMissing(e)) return rmdir(at);
+	});
 }

@@ -1,6 +1,6 @@
 import type { Scope } from '@oxidian/protocol';
 
-export { agentPathProblem, hiddenFromAgents, isSecretFile, nameProblem, secretIn, type AgentPathProblem } from './agent-path';
+export { agentPathProblem, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn, type AgentPathProblem } from './agent-path';
 export { BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, type IgnoreRule } from './ignore';
 
 export type PathClass =
