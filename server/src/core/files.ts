@@ -648,9 +648,7 @@ export class Files {
 			);
 			this.recordVersion(fileId, version, op, reader.person);
 			if (facts) {
-				const closed = this.sharing.closedBefore(editorOf(reader), [getFile(this.sql, fileId)]);
 				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
-				this.sharing.holdOpened(closed);
 				this.sharing.recompute(fileId, editorOf(reader));
 				this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 			}
@@ -721,9 +719,7 @@ export class Files {
 		const key = pathKey(op.to, row.scope, row.owner);
 		if (key !== row.path_key) this.taken(reader, key, op.to);
 		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];
-		const closed = this.sharing.closedBefore(editorOf(reader), [row]);
 		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
-		this.sharing.holdOpened(closed);
 		this.log(row.file_id, 'rename', op.to, row.path);
 		if (key !== row.path_key) {
 			this.tellWitnesses(row.file_id, row.path_key, leaving);

@@ -2,7 +2,7 @@ import { accessFor, agentSees, attachmentAccess, compileRule, loosens, type Acce
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, type FilterAst } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
-import { isAgentEditor, levelFor, type Reader } from './access';
+import { levelFor, type Reader } from './access';
 import type { AgentPrivacy } from './agent-privacy';
 import type { Files } from './files';
 import type { People } from './people';
@@ -20,12 +20,6 @@ interface SettingRow {
 	/** A renamed folder's old mark, kept while the owner still has files there. */
 	moving: number;
 }
-
-/**
- * Whoever isn't in the vault yet, as `access` names them: never a person's id, which holds no NUL. A `held` row of theirs
- * holds the file itself (`Sharing.holdOpened`).
- */
-const NEWCOMER = '\u0000newcomer';
 
 /** The id prefix of the rules made from Sharing-view marks (`setting:folder:Journal`), never a stored rule's. */
 const SETTING_RULE = 'setting:';
@@ -60,8 +54,6 @@ interface AccessRow {
  *   about a second, see `Files.holdNew`);
  * - only the owner's own changes (edits, rules, renames) can open a file up. Someone else's edit that would loosen
  *   it leaves it as strict, `held`, until the owner shares it again or their own edit brings it back;
- * - an agent works in its person's own files, also in a vault with nobody else in it yet, so what its change would open is
- *   held on the file itself (`holdOpened`): from everyone there, and from whoever is invited later;
  * - attachments are no more visible than the notes of their owner that embed them.
  * Every read of vault data asks `level`, so nothing can skip the check.
  */
@@ -343,12 +335,6 @@ export class Sharing {
 		// → GOTCHA: pushing `loosen_at` alone (below) left `created` behind: the next edit found the hold over and
 		//   didn't restart it, and the note went out mid-typing.
 		else if (editor !== null && editor === row.owner) this.typed(row, editor);
-		let heldForAll = !!this.row(fileId, NEWCOMER)?.held;
-		// As closed again as before an agent opened it: nothing is left to hold back.
-		if (heldForAll && this.surelyClosed(row)) {
-			this.write(fileId, NEWCOMER, 'hidden', null, null, 0);
-			heldForAll = false;
-		}
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -386,10 +372,6 @@ export class Sharing {
 				if (prev.pending || prev.held) this.write(fileId, person, prev.level, null, null, 0);
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
-			} else if (heldForAll) {
-				// An agent's change did, whoever's change this is: the system's own too, as when the wait of a new note that
-				// embeds this picture ends (`tick`).
-				this.write(fileId, person, prev.level, null, null, 1);
 			} else if (editor === row.owner || editor === null) {
 				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
 				// opening up by its owner, 30 quiet seconds.
@@ -404,37 +386,6 @@ export class Sharing {
 		}
 		if (row.kind === 'note') for (const pic of this.embeddedBy(row)) this.recompute(pic, editor);
 		return tightened;
-	}
-
-	/**
-	 * Whether nobody but its owner may see a file, for a reason that can be read off it now: a mark, a rule, its `Private`, or
-	 * only Private notes embedding it. A note whose frontmatter can't be read (someone is halfway through it) says nothing.
-	 */
-	private surelyClosed(row: FileRow): boolean {
-		if (row.deleted || row.scope !== 'vault') return false;
-		if (this.settingsCovering(row).some((mark) => mark.level === 'hidden')) return true;
-		const facts = factsOf(row);
-		if (this.isNote(row)) return !('error' in facts) && this.levelBy(NEWCOMER, row, null, () => 'hidden') === 'hidden';
-		if (this.agentPrivacy.saysPrivate(row, '')) return true;
-		return attachmentAccess(NEWCOMER, { path: row.path, owner: row.owner, scope: row.scope, facts }, this.rulesFor(row), null, null) === 'hidden';
-	}
-
-	/** The files of these that a change may not open, asked right before one: none, unless an agent makes it. For `holdOpened`. */
-	closedBefore(editor: Editor, rows: readonly (FileRow | null)[]): string[] {
-		if (typeof editor !== 'string' || !isAgentEditor(editor)) return [];
-		return rows.filter((row) => row !== null && this.surelyClosed(row)).map((row) => row!.file_id);
-	}
-
-	/**
-	 * @description Holds back what an agent's change just opened, before anyone's access is worked out: on the file itself, so it
-	 *   also holds in a vault nobody else is in yet. Until its owner shares it (`release`), or it's as closed again (`recompute`).
-	 * @param closed - what `closedBefore` answered before the change
-	 */
-	holdOpened(closed: readonly string[]): void {
-		for (const fileId of closed) {
-			const row = getFile(this.sql, fileId);
-			if (row && !row.deleted && !this.surelyClosed(row)) this.write(fileId, NEWCOMER, 'hidden', null, null, 1);
-		}
 	}
 
 	/**
@@ -634,14 +585,11 @@ export class Sharing {
 	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const before = this.embeddedByIds(noteId);
 		const targets = [...new Set(embeds.map(normaliseTarget))];
-		const note = getFile(this.sql, noteId);
-		const closed = note ? this.closedBefore(editor, this.agentPrivacy.picturesNamed(note.owner, targets).map((id) => getFile(this.sql, id))) : [];
 		this.agentPrivacy.embedsChanged(noteId, targets);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
 		for (const target of targets) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
 		const after = this.embeddedByIds(noteId);
 		for (const id of after) this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ?', id);
-		this.holdOpened(closed);
 		for (const id of new Set([...before, ...after])) this.recompute(id, editor);
 	}
 
@@ -698,14 +646,15 @@ export class Sharing {
 	 * server as such: callers reduce it to counts, or to what the newcomer may see.
 	 */
 	newcomerLevels(): { row: FileRow; level: Level }[] {
+		const ghost = '\u0000newcomer';
 		const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault'");
 		const notes = new Map<string, Level>();
 		// Held back from those already here: a newcomer starts held too (see addPerson).
 		const held = (row: FileRow) => this.heldBack(row.file_id);
-		for (const row of rows) if (this.isNote(row)) notes.set(row.file_id, held(row) ? 'hidden' : this.levelBy(NEWCOMER, row, null, () => 'hidden'));
+		for (const row of rows) if (this.isNote(row)) notes.set(row.file_id, held(row) ? 'hidden' : this.levelBy(ghost, row, null, () => 'hidden'));
 		return rows.map((row) => ({
 			row,
-			level: notes.get(row.file_id) ?? (held(row) ? 'hidden' : this.levelBy(NEWCOMER, row, null, (n) => notes.get(n.file_id) ?? 'hidden'))
+			level: notes.get(row.file_id) ?? (held(row) ? 'hidden' : this.levelBy(ghost, row, null, (n) => notes.get(n.file_id) ?? 'hidden'))
 		}));
 	}
 

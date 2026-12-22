@@ -125,7 +125,7 @@ export class AgentPrivacy {
 	}
 
 	/** The attachments of `owner` these embeds (as a note's facts hold them) may mean, by file name alone. Reads all of them. */
-	picturesNamed(owner: string, embeds: readonly string[]): string[] {
+	private picturesFor(owner: string, embeds: readonly string[]): string[] {
 		const names = new Set(embeds.map((embed) => baseName(plain(normaliseTarget(embed)))));
 		if (!names.size) return [];
 		return this.sql
@@ -140,7 +140,7 @@ export class AgentPrivacy {
 	 */
 	picturesOf(note: Pick<FileRow, 'file_id' | 'owner'>, next: readonly string[] = []): string[] {
 		// Without an agent to tell, all that's noted down is what a note lets go of (`private_pictures`).
-		return this.picturesNamed(note.owner, [...this.embedsIn(note.file_id), ...(next.length && this.toTell().length ? next : [])]);
+		return this.picturesFor(note.owner, [...this.embedsIn(note.file_id), ...(next.length && this.toTell().length ? next : [])]);
 	}
 
 	/** The files a note's new facts can make Private for agents or stop it: none when it's as Private as before and embeds the same. */
@@ -221,7 +221,7 @@ export class AgentPrivacy {
 		const agents = this.toTell().filter((reader) => reader.person === owner);
 		if (!agents.length) return;
 		const rows = this.sharing.ownFilesIn(owner, folder.replace(/\/+$/, ''));
-		const pictures = this.picturesNamed(owner, rows.flatMap((row) => (this.isNote(row) ? this.embedsIn(row.file_id) : [])));
+		const pictures = this.picturesFor(owner, rows.flatMap((row) => (this.isNote(row) ? this.embedsIn(row.file_id) : [])));
 		const paths = [...rows.map((row) => row.path), ...pictures.map((id) => getFile(this.sql, id)?.path ?? '')];
 		for (const { agent } of agents) if (paths.some((path) => agentSees(path, agent.folders) !== 'hidden')) this.files.rescope(agent.agentId);
 	}
