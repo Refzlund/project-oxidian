@@ -925,7 +925,7 @@ export class OwnChanges {
 	 * through a change it had followed already. A third device gets a race's losing change twice, as first made and as done
 	 * again after the winner's (the module GOTCHA): the second time it takes the edit on to another record's cell.
 	 * → KEY: that second case only where a change was done again, and only where nothing in its row differs from what was
-	 *   shown before: another row's formula that says the same, come to stand there, would hide a true loss.
+	 *   shown before, and no other row says the same: another row's formula, come to stand there, would hide a true loss.
 	 * @param redone - `Fix.redone`
 	 * @param next - what is about to be shown
 	 * @returns its cell, the formula as it should read there, and whether its author was asked to check it there already;
@@ -937,7 +937,7 @@ export class OwnChanges {
 		const last = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)
 		const formula = last?.value?.input
 		if (!redone || !formula || splitInput(formula).kind !== 'formula' || !this.#known) return null
-		if (typedChanged(formula, inputAt(move.from)) || !sameRow(this.#known, next, move.sheet, move.from)) return null
+		if (typedChanged(formula, inputAt(move.from)) || !sameRow(this.#known, next, move.sheet, move.from) || hasTwin(this.#known, move.sheet, move.from)) return null
 		return { at: move.from, formula, asked: !!last.asked }
 	}
 
@@ -1158,6 +1158,18 @@ export function throughChange(sheets: Spreadsheet, cell: CellData, op: LineOp, f
 function standsAsCopied(move: OwnMove, standing: string | undefined): boolean {
 	const copied = move.copied?.input
 	return !!copied && !!move.value?.input && typedChanged(copied, move.value.input) && !typedChanged(copied, standing)
+}
+
+/** Whether another row of `sheet` holds the same as the one of the cell at `address`, column by column: which of the two stands there can't be told then. */
+function hasTwin(spreadsheet: Spreadsheet, sheet: string, address: string): boolean {
+	const rows = new Map<number, string[]>()
+	for (const cell of spreadsheet.cells) {
+		const at = cell.sheet === sheet && cell.input ? parseCell(cell.cell) : null
+		if (at) rows.set(at.row, [...(rows.get(at.row) ?? []), `${at.col} ${cell.input}`].sort())
+	}
+	const { row } = parseCell(address)!
+	const own = rows.get(row)?.join('\n')
+	return [...rows].some(([other, cells]) => other !== row && cells.join('\n') === own)
 }
 
 /** Whether the row of the cell at `address` on `sheet` holds the same in both spreadsheets, cell by cell. */

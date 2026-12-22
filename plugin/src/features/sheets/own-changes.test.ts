@@ -23,9 +23,8 @@ const names = () => spreadsheetWith(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n
 const insertion = (id = 'zzzz'): SheetOp => ({ kind: 'lines', sheet: 's1', axis: 'row', at: 2, count: 1, id, before: 'any' })
 
 /** This device's own edit of B5 to `text`, sent: the tracker, and the edit's line. */
-function sentEdit(text: string) {
+function sentEdit(text: string, start = names()) {
 	const own = new OwnChanges()
-	const start = names()
 	own.reset(start)
 	const edited = setInput(start, 's1', { row: 4, col: 1 }, text)
 	own.changed(edited)
@@ -253,9 +252,10 @@ describe('a formula whose edit ended, still where it was: asked to check it ther
 	 * What the author of `typed` in B5 is told, the edit taken on to B6, where someone else wrote.
 	 * @param shows - what the note holds then, by address, besides: undefined takes a cell out
 	 * @param redone - whether a change was one done again (`Fix.redone`)
+	 * @param before - what the note held already, by address, besides the names
 	 */
-	function told(typed: string, redone: boolean, shows: Record<string, string | undefined> = {}) {
-		const { own, start } = sentEdit(typed)
+	function told(typed: string, redone: boolean, shows: Record<string, string | undefined> = {}, before: Record<string, string> = {}) {
+		const { own, start } = sentEdit(typed, spreadsheetWith({ ...Object.fromEntries(names().cells.map((cell) => [cell.cell, cell.input!])), ...before }))
 		const cells = { ...Object.fromEntries(start.cells.map((cell) => [cell.cell, cell.input])), B5: typed, B6: "Carl's", ...shows }
 		const next = spreadsheetWith(Object.fromEntries(Object.entries(cells).filter((entry): entry is [string, string] => entry[1] !== undefined)))
 		const move = { sheet: 's1', from: 'B5', line: null, to: 'B6', value: { sheet: 's1', cell: 'B6', input: typed }, expected: null }
@@ -268,6 +268,12 @@ describe('a formula whose edit ended, still where it was: asked to check it ther
 
 	test("another record in its row now, whose formula says the same: told it wasn't saved", () => {
 		expect(told(formula, true, { A5: 'name6', A6: 'name5' })).toEqual([lost(formula)])
+	})
+
+	// (Which of the two stands there isn't known: the other gone, hers may be the one that is.)
+	test("another row that said the same as hers, its formula too, gone: told it wasn't saved", () => {
+		const twin = { A8: 'name5', B8: formula }
+		expect(told(formula, true, { A8: undefined, B8: undefined }, twin)).toEqual([lost(formula)])
 	})
 
 	test("no change done again: told it wasn't saved", () => {
