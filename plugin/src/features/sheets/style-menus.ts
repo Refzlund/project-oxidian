@@ -30,10 +30,11 @@ export const activeLook = (session: SheetSession): CellStyle & { highlight: bool
 	return { ...(shownStyle(cell) ?? {}), highlight: !!emphasisOf(cell?.input).highlight }
 }
 
-/** The active cell's own number format. */
+/** The active cell's own number format; none for one with no `kind`, which means nothing (so the toolbar shows none on). */
 export const activeFormat = (session: SheetSession): NumberFormat | undefined => {
 	const { row, col } = session.selection.active
-	return session.cellAt(row, col)?.format
+	const format = session.cellAt(row, col)?.format
+	return format?.kind ? format : undefined
 }
 
 /** What the pickers read and do, for a session: the active cell's look, and commands on the selection. */

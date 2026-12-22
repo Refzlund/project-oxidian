@@ -111,10 +111,13 @@ const KEPT_ALL = 50;
 const KEPT_SENDS = 200;
 /**
  * A state vector of more clients than this (a note edited in that many sessions) goes into an entry cut to the
- * clients seen sending while this binding was bound, so an entry stays a few hundred bytes. A device whose client
- * isn't in a cut one can't tell what the author had of its sends: it takes the change as a `gap`.
+ * clients seen sending while this binding was bound, so an entry stays small: about 8 bytes a client, 0.5 KB at 70,
+ * 8 KB at this many. A device whose client isn't in a cut one can't tell what the author had of its sends: it takes
+ * the change as a `gap`.
+ * → GOTCHA: at 64, a note edited often went past it. What somebody typed right after opening it, before the
+ *   author of a change of rows had heard of them, was then left where it was, beside another record, unsaid.
  */
-const SEEN_CLIENTS = 64;
+const SEEN_CLIENTS = 1000;
 
 /**
  * A state vector of `clients`, written as `Y.encodeStateVector` writes one (a count, then each client and clock as

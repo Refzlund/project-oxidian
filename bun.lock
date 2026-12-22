@@ -121,7 +121,7 @@
     },
     "packages/sync-client": {
       "name": "@oxidian/sync-client",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "dependencies": {
         "@noble/curves": "^2.5.0",
         "@oxidian/content": "workspace:*",
@@ -135,7 +135,7 @@
     },
     "plugin": {
       "name": "@oxidian/plugin",
-      "version": "0.8.2",
+      "version": "0.8.3",
       "dependencies": {
         "@cantoo/fontkit": "2.0.12",
         "@cantoo/pdf-lib": "2.11.1",
