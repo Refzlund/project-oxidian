@@ -17,13 +17,14 @@ import {
 	type ErrorCode,
 	type Principal
 } from '@oxidian/protocol';
-import { CHANGED, editText, NOT_TEXT, readAnswer, type AgentToolReply, type SearchedFile, type StoredFile } from '../core/agent-files';
+import { CHANGED, editText, NOT_TEXT, READ_CHUNKS, readAnswer, type AgentToolReply, type SearchedFile, type StoredFile } from '../core/agent-files';
 import { decodeText, matchingLines, TEXT_FILE_MAX, textVersion, writeCursor, type Cursor } from '../core/agent-text-tools';
 import { baseFactsText, BASE_READ_MAX, isBasePath, TOO_LARGE } from '../core/base-facts';
 import type { WorkerBaseFacts, WorkerFacts } from '../core/files';
 import { toolCaller, type VaultRequest } from './agents';
 import { FROM_THE_VAULT, TOOL_LIST } from './agent-tool-list';
 import { json, NO_STORE } from './answer';
+import { bodyText } from './body';
 import { forgetCaller } from './key-cache';
 
 /*
@@ -112,10 +113,9 @@ export async function agentToolRoute(r: VaultRequest, tool: AgentTool): Promise<
 	try {
 		const p = await toolCaller(r);
 		if (!p) throw new SyncError('unauthorized');
-		const input = await r.request.json().catch(() => null);
 		let args: AgentToolArgs<AgentTool>;
 		try {
-			args = toolArguments(tool, input);
+			args = toolArguments(tool, await jsonBody(r.request));
 		} catch (e) {
 			// Refused here, without the vault, which is what counts requests.
 			await countRequest(r, p);
@@ -124,11 +124,30 @@ export async function agentToolRoute(r: VaultRequest, tool: AgentTool): Promise<
 		answer = json(withAbout(tool, await runAgentTool(r, p, tool, args)));
 	} catch (e) {
 		if (!(e instanceof SyncError)) throw e;
-		answer = json({ error: e.code, message: adviceFor(e, tool), ...(e.code === 'changed' || e.code === 'claimed' ? { current: e.detail ?? {} } : {}) }, statusFor(e.code));
+		answer = json({ error: e.code, message: adviceFor(e, tool), ...inTheWay(e) }, statusFor(e.code));
 		if (e.code === 'unauthorized') answer.headers.set('www-authenticate', 'Bearer');
 	}
 	for (const [name, value] of Object.entries(NO_STORE)) answer.headers.set(name, value);
 	return answer;
+}
+
+/** @throws too-large past `MESSAGE_MAX`. What isn't JSON is null, which `toolArguments` refuses in words. */
+async function jsonBody(request: Request): Promise<unknown> {
+	const text = await bodyText(request);
+	if (text === null) throw new SyncError('too-large');
+	try {
+		return JSON.parse(text);
+	} catch {
+		// RECOVER: refused as arguments that don't fit; the parser's own message would quote the text.
+		return null;
+	}
+}
+
+/** What a refusal carries for a program: the version there is now, or the claim, without its machine's name (`claimedBy`). */
+function inTheWay(e: SyncError): { current?: object } {
+	if (e.code !== 'changed' && e.code !== 'claimed') return {};
+	const { machine: _, ...current } = (e.detail ?? {}) as Record<string, unknown>;
+	return { current };
 }
 
 /** A tool's answer, marked as what it is where it holds a vault's own names or texts. */
@@ -225,7 +244,7 @@ async function storedBytes(r: VaultRequest, file: StoredFile): Promise<Uint8Arra
 
 /** @throws too-large past `TEXT_FILE_MAX`; bad-request for a file that isn't text; server-error when storage lacks some of it */
 async function storedText(r: VaultRequest, file: StoredFile): Promise<string> {
-	if (file.size > TEXT_FILE_MAX) throw new ToolRefusal('too-large', 'That file is too large for these tools: the `oxidian` program fetches it.');
+	if (file.size > TEXT_FILE_MAX || file.chunks.length > READ_CHUNKS) throw new ToolRefusal('too-large', 'That file is too large for these tools: the `oxidian` program fetches it.');
 	const bytes = await storedBytes(r, file);
 	if (!bytes) throw new SyncError('server-error');
 	const text = decodeText(bytes);

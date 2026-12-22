@@ -1,9 +1,10 @@
-import { AGENT_TOOLS, LIMITS, randomId, statusFor, SyncError, type AgentTool, type AgentToolAnswers, type Principal } from '@oxidian/protocol';
+import { AGENT_TOOLS, randomId, statusFor, SyncError, type AgentTool, type AgentToolAnswers, type Principal } from '@oxidian/protocol';
 import { SERVER_VERSION } from '../version';
 import { toolCaller, type VaultRequest } from './agents';
 import { adviceFor, countRequest, runAgentTool, toolArguments, withAbout } from './agent-tools';
 import { FROM_THE_VAULT, TOOL_LIST, TOOLS_ABOUT } from './agent-tool-list';
 import { json, NO_STORE } from './answer';
+import { bodyText } from './body';
 
 /*
 	──────────────────────────────
@@ -30,8 +31,6 @@ const MODERN: readonly string[] = ['2026-07-28'];
 const HANDSHAKE: readonly string[] = ['2025-11-25', '2025-06-18'];
 
 const META = 'io.modelcontextprotocol/';
-/** Largest message read, in bytes: `edit` with two texts of `LIMITS.agentWriteChars`, each character taking three. */
-const MESSAGE_MAX = 6 * LIMITS.agentWriteChars + 64 * 1024;
 /** The tools and what is said about them change only with the server's version. */
 const LISTS_FRESH_MS = 3_600_000;
 
@@ -84,7 +83,7 @@ export async function mcp(r: VaultRequest): Promise<Response> {
 		return withAbout(tool, await runAgentTool(r, caller, tool, args));
 	};
 	try {
-		const text = await messageText(r.request);
+		const text = await bodyText(r.request);
 		const answer = text === null ? null : await answerMessage(text, r.request.headers, run);
 		if (caller && !counted) await countRequest(r, caller).catch(toldByTools);
 		else if (!counted && stopped) toldByTools(stopped);
@@ -126,13 +125,6 @@ function refuse(status: number, error: string, message: string, headers: Record<
 function noStore(response: Response): Response {
 	for (const [name, value] of Object.entries(NO_STORE)) response.headers.set(name, value);
 	return response;
-}
-
-/** The request's body, or null when it's over `MESSAGE_MAX`. */
-async function messageText(request: Request): Promise<string | null> {
-	if (Number(request.headers.get('content-length') ?? 0) > MESSAGE_MAX) return null;
-	const bytes = await request.arrayBuffer();
-	return bytes.byteLength > MESSAGE_MAX ? null : new TextDecoder().decode(bytes);
 }
 
 // ── One message ──
