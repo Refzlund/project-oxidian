@@ -402,9 +402,9 @@ describe('a formula standing as copied: the one that reads the cells meant is gi
 	}
 
 	test('cells it works out itself, which following the ones it names does not follow: quoted as typed', () => {
-		for (const typed of ['=OFFSET(C4,1,0)', '=C4*indirect("C2")', '=C4+INDEX(C6:C8,ROW()-1)']) expect(told(2, typed, [turned])!.told).toEqual([youTyped('B4', typed)])
-		// (A row it names is followed like any cell.)
-		expect(told(2, '=C4*ROW(C4)', [turned])!.told).toEqual([shouldBe('B4', '=C2*ROW(C2)')])
+		for (const typed of ['=OFFSET(C4,1,0)', '=C4*indirect("C2")', '=C4+INDEX(C6:C8,ROW()-1)', '=INDEX(C6:C9,ROW(C4))']) expect(told(2, typed, [turned])!.told).toEqual([youTyped('B4', typed)])
+		// (A range followed keeps its size.)
+		expect(told(2, '=C4*ROWS(C6:C8)', [turned])!.told).toEqual([shouldBe('B4', '=C2*ROWS(C6:C8)')])
 	})
 
 	test('a sort done again, which it may have been through already: quoted as typed', () => {

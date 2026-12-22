@@ -1226,10 +1226,10 @@ function hasTwin(spreadsheet: Spreadsheet, sheet: string, address: string): bool
 }
 
 /**
- * A formula that works out which cells it reads (`=OFFSET(C4,1,0)`), or may by its own row or column
- * (`=INDEX(C6:C8,ROW())`): following those it names doesn't follow these.
+ * A formula that works out which cells it reads (`=OFFSET(C4,1,0)`), or may by a row's or column's number, its own or a
+ * cell's (`=INDEX(Rates!B1:B9,ROW(C4))`): following the cells it names keeps neither these nor that number.
  */
-const computedCells = /\b(?:OFFSET|INDIRECT)\s*\(|\b(?:ROW|COLUMN)\s*\(\s*\)/i
+const computedCells = /\b(?:OFFSET|INDIRECT|ROW|COLUMN)\s*\(/i
 
 /** Whether the row of the cell at `address` on `sheet` holds the same in both spreadsheets, cell by cell. */
 function sameRow(before: Spreadsheet, after: Spreadsheet, sheet: string, address: string): boolean {
