@@ -1,7 +1,9 @@
 import { agentFolderLevel } from '@oxidian/access';
 import {
+	LEVEL_ORDER,
 	LIMITS,
 	randomId,
+	stricter,
 	SyncError,
 	type Agent,
 	type AgentChange,
@@ -38,7 +40,7 @@ interface AgentRow {
 	person_id: string;
 	name: string;
 	color: string;
-	/** JSON, `AgentFolder[]`. */
+	/** JSON, `StoredFolder[]`. */
 	folders: string;
 	include_private: number;
 	/** SHA-256 of the key's secret, lower-case hex. The secret is 256 random bits, so it needs no salt or slow hash. */
@@ -52,6 +54,12 @@ interface AgentRow {
 	/** Its deletes aren't counted by the brake until then (its person allowed them), or null. */
 	deletes_free_until: number | null;
 }
+
+/**
+ * A workspace's folder as its row keeps it. `moving`: where a folder its person renamed used to be, kept with its level
+ * until no file is left there (`Agents.moveFolder`), and shown to nobody.
+ */
+type StoredFolder = AgentFolder & { moving?: true };
 
 interface MachineRow {
 	device_id: string;
@@ -83,12 +91,33 @@ const SEEN_WRITE_MS = 60_000;
 /** Entries kept in one workspace's log; the oldest go first. */
 const LOG_MAX = 200;
 const DAY_MS = 86_400_000;
+/** What both hourly brakes count over. */
+const HOUR_MS = 3_600_000;
+/** SQL: whether the file of an `agent_files` row `f` is in the folder of a lane its workspace opened (lanes.ts). */
+const IN_ITS_LANE = "EXISTS (SELECT 1 FROM lanes l WHERE l.agent_id = f.agent_id AND lower(substr(f.path, 1, length(l.folder) + 1)) = lower(l.folder || '/'))";
+/** What was refused is written at most this often, after the first of an hour. */
+const REFUSED_WRITE_MS = 60_000;
 
 /** The folder a file is in; '' at the top of the vault. */
 const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+/** A folder as folders are compared: no slash at its end, any letter case. */
+const folderKey = (path: string): string => path.replace(/\/+$/, '').toLowerCase();
+const foldersOf = (row: Pick<AgentRow, 'folders'>): StoredFolder[] => JSON.parse(row.folders) as StoredFolder[];
+/** A workspace's folders as its person gave them, a renamed one's old place left out. */
+const givenFolders = (row: Pick<AgentRow, 'folders'>): AgentFolder[] => foldersOf(row).filter((f) => !f.moving);
 
 /** Workspaces, their machines, what they changed, and what is written down about them. */
 export class Agents {
+	/**
+	 * Calls and messages of each workspace in the clock hour they were made in. Memory only: a vault put to sleep starts
+	 * again from none, and it only sleeps when nobody calls it.
+	 */
+	private readonly calls = new Map<string, { hour: number; n: number }>();
+	/** What each workspace was refused and isn't in its log yet, and when that was last written. */
+	private readonly refusals = new Map<string, { n: number; written: number }>();
+	/** Workspaces whose delete was just refused by the brake (`logBrakes`). */
+	private readonly braked = new Set<string>();
+
 	constructor(
 		private readonly sql: Sql,
 		private readonly now: () => number
@@ -117,7 +146,7 @@ export class Agents {
 				reader.person,
 				req.name,
 				color,
-				JSON.stringify(req.folders),
+				JSON.stringify(strictestEach(req.folders)),
 				req.includePrivate ? 1 : 0,
 				secretHash,
 				now,
@@ -151,7 +180,7 @@ export class Agents {
 	edit(reader: Reader, agentId: string, req: AgentEditRequest): { agent: Agent; rescoped: boolean } {
 		const row = this.own(reader, agentId);
 		if (row.ended !== null) throw new SyncError('agent-ended');
-		const folders = req.folders ? JSON.stringify(req.folders) : row.folders;
+		const folders = req.folders ? JSON.stringify([...strictestEach(req.folders), ...stillMoving(row, req.folders)]) : row.folders;
 		const include = req.includePrivate === undefined ? row.include_private : req.includePrivate ? 1 : 0;
 		this.sql.tx(() => {
 			this.sql.run(
@@ -165,7 +194,50 @@ export class Agents {
 			);
 			this.log(agentId, 'edited');
 		});
-		return { agent: this.view(this.row(agentId)!), rescoped: folders !== row.folders || include !== row.include_private };
+		// Given more time after it ran out: nobody told its machines what left its folders meanwhile.
+		const back = row.expires <= this.now();
+		return { agent: this.view(this.row(agentId)!), rescoped: back || folders !== row.folders || include !== row.include_private };
+	}
+
+	/**
+	 * @description A person renamed a folder: their workspaces' folders at or below it are at the new place from now on,
+	 *   before any of its files is. The old place keeps its level too, unseen, for as long as a file is left there
+	 *   (`settleMoved`): a rename that's refused, or a batch that never arrives, leaves its file as it was for the agent. A
+	 *   `hidden` folder inside a read one would otherwise open up.
+	 * @param personId - who renamed it. Only their own workspaces follow: someone else renaming a shared folder must not
+	 *   point another person's agent at a folder that person never gave it.
+	 * @returns the workspaces whose folders changed
+	 */
+	moveFolder(personId: string, from: string, to: string): string[] {
+		const fromPath = from.replace(/\/+$/, '');
+		const fromKey = folderKey(from);
+		const toPath = to.replace(/\/+$/, '');
+		const changed: string[] = [];
+		// One that ran out too: given more time, it must not go by the names its folders had.
+		for (const row of this.sql.all<AgentRow>('SELECT * FROM agents WHERE person_id = ? AND ended IS NULL', personId)) {
+			const folders = foldersOf(row);
+			const moved = folders.filter((f) => !f.moving && (folderKey(f.path) === fromKey || folderKey(f.path).startsWith(fromKey + '/')));
+			if (!moved.length) continue;
+			const there = moved.map((f): StoredFolder => ({ path: toPath + f.path.slice(fromPath.length), level: f.level }));
+			const kept = folders.filter((f) => !moved.includes(f));
+			// Only the letter case changed: the same place, spelled anew.
+			const left = folderKey(toPath) === fromKey ? [] : moved.map((f): StoredFolder => ({ ...f, moving: true }));
+			this.sql.run('UPDATE agents SET folders = ? WHERE agent_id = ?', JSON.stringify(strictestEach([...there, ...kept, ...left])), row.agent_id);
+			changed.push(row.agent_id);
+		}
+		return changed;
+	}
+
+	/**
+	 * Forgets a renamed folder's old place once no file is left there.
+	 * @param empty - whether no live file is in a folder, whoever's it is
+	 */
+	settleMoved(empty: (folder: string) => boolean): void {
+		for (const row of this.sql.all<AgentRow>(`SELECT * FROM agents WHERE ended IS NULL AND folders LIKE '%"moving":true%'`)) {
+			const folders = foldersOf(row);
+			const kept = folders.filter((f) => !f.moving || !empty(f.path));
+			if (kept.length < folders.length) this.sql.run('UPDATE agents SET folders = ? WHERE agent_id = ?', JSON.stringify(kept), row.agent_id);
+		}
 	}
 
 	/** Replaces the key: the old one, and every machine joined with it, stops at once. Its person only. */
@@ -180,11 +252,12 @@ export class Agents {
 		return this.view(this.row(agentId)!);
 	}
 
-	/** Ends a workspace for good: its person, or an admin. Ending it twice is fine. */
-	end(reader: Reader, agentId: string): void {
+	/** Ends a workspace for good: its person, or an admin. Ending it twice is fine. Returns whose it was. */
+	end(reader: Reader, agentId: string): string {
 		const row = this.row(agentId);
 		if (reader.agent || !row || (row.person_id !== reader.person && !reader.admin)) throw new SyncError('not-found');
 		if (row.ended === null) this.finish(agentId);
+		return row.person_id;
 	}
 
 	/** Ends every workspace of a person being removed. */
@@ -207,21 +280,23 @@ export class Agents {
 		this.sql.run('DELETE FROM agent_chunks WHERE agent_id = ?', agentId);
 	}
 
-	/** What a workspace changed, newest first, `LIMITS.agentPage` at a time. Its person only. */
+	/**
+	 * What a workspace changed, newest first, `LIMITS.agentPage` at a time and the rest of its last moment: files changed
+	 * together have one time, and the next page starts before it. Its person only.
+	 */
 	changes(reader: Reader, agentId: string, before = Number.MAX_SAFE_INTEGER): AgentChanges {
 		const row = this.own(reader, agentId);
-		const rows = this.sql.all<{ file_id: string; action: AgentChange['action']; path: string; from_path: string | null; first_at: number; last_at: number }>(
-			'SELECT * FROM agent_files WHERE agent_id = ? AND last_at < ? ORDER BY last_at DESC LIMIT ?',
-			agentId,
-			before,
-			LIMITS.agentPage
-		);
-		const changes = rows.map((r) => {
+		type ChangeRow = { file_id: string; action: AgentChange['action']; path: string; from_path: string | null; first_at: number; last_at: number };
+		const rows = this.sql.all<ChangeRow>('SELECT * FROM agent_files WHERE agent_id = ? AND last_at < ? ORDER BY last_at DESC LIMIT ?', agentId, before, LIMITS.agentPage);
+		const more = rows.length === LIMITS.agentPage;
+		const last = rows[rows.length - 1]?.last_at;
+		const whole = more ? [...rows.filter((r) => r.last_at > last), ...this.sql.all<ChangeRow>('SELECT * FROM agent_files WHERE agent_id = ? AND last_at = ?', agentId, last)] : rows;
+		const changes = whole.map((r) => {
 			const change: AgentChange = { fileId: r.file_id, path: r.path, action: r.action, first: r.first_at, last: r.last_at };
 			if (r.from_path !== null) change.from = r.from_path;
 			return change;
 		});
-		return { seen: row.seen_at, changes, ...(rows.length === LIMITS.agentPage ? { next: rows[rows.length - 1].last_at } : {}) };
+		return { seen: row.seen_at, changes, ...(more ? { next: last } : {}) };
 	}
 
 	/** Its person has looked at its changes up to `at`. */
@@ -233,6 +308,7 @@ export class Agents {
 	/** What was written down about a workspace, newest first. Its person only. */
 	entries(reader: Reader, agentId: string): AgentLogEntry[] {
 		this.own(reader, agentId);
+		this.writeRefused(agentId);
 		return this.sql
 			.all<{ at: number; kind: AgentLogEntry['kind']; detail: string | null }>('SELECT at, kind, detail FROM agent_log WHERE agent_id = ? ORDER BY id DESC', agentId)
 			.map((r) => (r.detail === null ? { at: r.at, kind: r.kind } : { at: r.at, kind: r.kind, detail: r.detail }));
@@ -242,6 +318,122 @@ export class Agents {
 	log(agentId: string, kind: AgentLogEntry['kind'], detail?: string): void {
 		this.sql.run('INSERT INTO agent_log (agent_id, at, kind, detail) VALUES (?, ?, ?, ?)', agentId, this.now(), kind, detail ?? null);
 		this.sql.run('DELETE FROM agent_log WHERE agent_id = ? AND id NOT IN (SELECT id FROM agent_log WHERE agent_id = ? ORDER BY id DESC LIMIT ?)', agentId, agentId, LOG_MAX);
+	}
+
+	/** `log`, unless its newest entry of that kind is no older than `since`. Returns whether it wrote one. */
+	private logOnce(agentId: string, kind: AgentLogEntry['kind'], since: number): boolean {
+		if (this.sql.all('SELECT 1 FROM agent_log WHERE agent_id = ? AND kind = ? AND at >= ? LIMIT 1', agentId, kind, since).length) return false;
+		this.log(agentId, kind);
+		return true;
+	}
+
+	// ── Its brakes ──
+
+	/**
+	 * @description Counts one call or message of a workspace, all its machines together, in this clock hour.
+	 * @returns `just-over` for the first past `LIMITS.agentRequestsHour`, which is written in its log, and `over` for those
+	 *   after it: the caller refuses both
+	 */
+	countCall(agentId: string): 'ok' | 'just-over' | 'over' {
+		const hour = Math.floor(this.now() / HOUR_MS);
+		const had = this.calls.get(agentId);
+		const n = had?.hour === hour ? had.n + 1 : 1;
+		this.calls.set(agentId, { hour, n });
+		if (n <= LIMITS.agentRequestsHour) return 'ok';
+		if (n > LIMITS.agentRequestsHour + 1) return 'over';
+		this.logOnce(agentId, 'limited', hour * HOUR_MS);
+		return 'just-over';
+	}
+
+	/** When a workspace past its requests may go on (the next clock hour); null when it isn't. */
+	private limitedUntil(agentId: string): number | null {
+		const had = this.calls.get(agentId);
+		return had && had.n > LIMITS.agentRequestsHour && had.hour === Math.floor(this.now() / HOUR_MS) ? (had.hour + 1) * HOUR_MS : null;
+	}
+
+	/**
+	 * Notes that a workspace was refused something outside what it may do. Its log gets one entry an hour, saying how
+	 * often: the first at once, more at most once a minute, all of them when its person reads the log.
+	 */
+	refused(agentId: string, times = 1): void {
+		const had = this.refusals.get(agentId) ?? { n: 0, written: -Infinity };
+		had.n += times;
+		this.refusals.set(agentId, had);
+		if (this.now() - had.written >= REFUSED_WRITE_MS) this.writeRefused(agentId);
+	}
+
+	private writeRefused(agentId: string): void {
+		const had = this.refusals.get(agentId);
+		if (!had?.n) return;
+		const last = this.sql.all<{ id: number; detail: string | null }>(
+			"SELECT id, detail FROM agent_log WHERE agent_id = ? AND kind = 'refused' AND at > ? ORDER BY id DESC LIMIT 1",
+			agentId,
+			this.now() - HOUR_MS
+		)[0];
+		if (last) this.sql.run('UPDATE agent_log SET detail = ? WHERE id = ?', String(Number(last.detail ?? 0) + had.n), last.id);
+		else this.log(agentId, 'refused', String(had.n));
+		this.refusals.set(agentId, { n: 0, written: this.now() });
+	}
+
+	/**
+	 * @description Asked before a workspace deletes a file.
+	 * @throws delete-brake once it deleted `LIMITS.agentDeletesHour` files in an hour, until the oldest of them is an hour
+	 *   ago or its person allows more. A file it made itself, within the hour before or in one of its lanes (whose files go
+	 *   as they're merged), is no loss: deleting that one neither counts nor is refused, so an agent cleans up after itself.
+	 */
+	mayDelete(agentId: string, fileId: string | null): void {
+		const row = this.row(agentId);
+		if (!row || this.deletesHeldUntil(row) === null) return;
+		if (fileId && this.sql.all(`SELECT 1 FROM agent_files f WHERE agent_id = ? AND file_id = ? AND made = 1 AND (? - first_at < ? OR ${IN_ITS_LANE})`, agentId, fileId, this.now(), HOUR_MS).length) return;
+		this.braked.add(agentId);
+		throw new SyncError('delete-brake');
+	}
+
+	/**
+	 * Writes down whose deletes the brake just refused, once an hour. Apart from `mayDelete`, whose refusal undoes the
+	 * transaction it was asked in, a log line written there included. Returns the persons to tell.
+	 */
+	logBrakes(): string[] {
+		const told: string[] = [];
+		for (const agentId of this.braked) if (this.logOnce(agentId, 'deletes-held', this.now() - HOUR_MS)) told.push(this.row(agentId)!.person_id);
+		this.braked.clear();
+		return told;
+	}
+
+	/** Its person lets a workspace delete again: nothing it deletes in the next hour counts. */
+	allowDeletes(reader: Reader, agentId: string): void {
+		if (this.own(reader, agentId).ended !== null) throw new SyncError('agent-ended');
+		this.sql.run('UPDATE agents SET deletes_free_until = ? WHERE agent_id = ?', this.now() + HOUR_MS, agentId);
+	}
+
+	/** Until when a workspace's deletes are refused: an hour after the oldest of its last `LIMITS.agentDeletesHour`; null when they aren't. */
+	private deletesHeldUntil(row: AgentRow): number | null {
+		const since = Math.max(this.now() - HOUR_MS, row.deletes_free_until ?? 0);
+		const oldest = this.sql.all<{ last_at: number }>(
+			`SELECT last_at FROM agent_files f WHERE agent_id = ? AND action = 'deleted' AND last_at > ?
+			 AND NOT (made = 1 AND (last_at - first_at < ? OR ${IN_ITS_LANE})) ORDER BY last_at DESC LIMIT 1 OFFSET ?`,
+			row.agent_id,
+			since,
+			HOUR_MS,
+			LIMITS.agentDeletesHour - 1
+		)[0];
+		return oldest ? oldest.last_at + HOUR_MS : null;
+	}
+
+	// ── Content it brought itself ──
+
+	/** A workspace uploaded a chunk: for a day it may put it in a file, though it can read it nowhere (`Files.missing`). */
+	uploaded(agentId: string, hash: string): void {
+		this.sql.run('INSERT OR REPLACE INTO agent_chunks (agent_id, hash, at) VALUES (?, ?, ?)', agentId, hash, this.now());
+	}
+
+	hasUploaded(agentId: string, hash: string): boolean {
+		return this.sql.all('SELECT 1 FROM agent_chunks WHERE agent_id = ? AND hash = ?', agentId, hash).length > 0;
+	}
+
+	/** The daily clean-up: uploads a day old, in a file by now or never to be. */
+	forgetUploads(): void {
+		this.sql.run('DELETE FROM agent_chunks WHERE at < ?', this.now() - DAY_MS);
 	}
 
 	// ── For its machines ──
@@ -257,7 +449,8 @@ export class Agents {
 		const row = this.sql.all<AgentRow>('SELECT * FROM agents WHERE agent_id = ? AND secret_hash = ?', agentId, secretHash)[0];
 		if (!row) throw new SyncError('unauthorized');
 		if (!this.works(row)) throw new SyncError('agent-ended');
-		const id = info.tools ? `tools-${agentId}` : info.machine;
+		// Named after the key too: whoever remembers this machine for an old key (http/key-cache.ts) never gets the new one's.
+		const id = info.tools ? `tools-${agentId}-${secretHash.slice(0, 12)}` : info.machine;
 		const known = id ? this.machine(id) : null;
 		const device = known?.agent_id === agentId ? this.again(known, info) : this.join(agentId, info, info.tools ? id! : randomId(9));
 		return { person: row.person_id, device, agent: this.self(row) };
@@ -317,7 +510,7 @@ export class Agents {
 		const row = this.sql.all<AgentRow>('SELECT a.* FROM agent_machines m JOIN agents a ON a.agent_id = m.agent_id WHERE m.device_id = ?', principal.device)[0];
 		if (!row || row.person_id !== principal.person) return null;
 		if (!this.works(row)) throw new SyncError('agent-ended');
-		return { person: row.person_id, admin: false, agent: { agentId: row.agent_id, folders: JSON.parse(row.folders) as AgentFolder[], includePrivate: !!row.include_private } };
+		return readerOf(row);
 	}
 
 	/** What a machine is told about its workspace. */
@@ -338,11 +531,11 @@ export class Agents {
 		this.sql.run('DELETE FROM agent_machines WHERE device_id = ?', deviceId);
 	}
 
-	/** The workspaces of a person that work now, for telling their machines that what they may see changed. */
-	workingOf(personId: string): { agentId: string; folders: AgentFolder[]; includePrivate: boolean }[] {
+	/** Every workspace that works now, each as the reader its machines are: for telling them that what they may see changed. */
+	working(): AgentReader[] {
 		return this.sql
-			.all<AgentRow>('SELECT * FROM agents WHERE person_id = ? AND ended IS NULL AND expires > ?', personId, this.now())
-			.map((row) => ({ agentId: row.agent_id, folders: JSON.parse(row.folders) as AgentFolder[], includePrivate: !!row.include_private }));
+			.all<AgentRow>('SELECT a.* FROM agents a JOIN people p ON p.person_id = a.person_id WHERE a.ended IS NULL AND a.expires > ? AND p.removed = 0', this.now())
+			.map(readerOf);
 	}
 
 	// ── What it changed ──
@@ -359,7 +552,7 @@ export class Agents {
 		const next = had?.action === 'new' && action !== 'deleted' ? 'new' : action;
 		if (had && had.action === next && had.path === path && now - had.last_at < LIMITS.agentChangeEveryMs) return;
 		this.sql.run(
-			`INSERT INTO agent_files (agent_id, file_id, action, path, from_path, first_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO agent_files (agent_id, file_id, action, path, from_path, first_at, last_at, made) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (agent_id, file_id) DO UPDATE SET action = excluded.action, path = excluded.path, from_path = excluded.from_path, last_at = excluded.last_at`,
 			agentId,
 			fileId,
@@ -367,7 +560,8 @@ export class Agents {
 			path,
 			next === 'moved' ? from : null,
 			now,
-			now
+			now,
+			next === 'new' ? 1 : 0
 		);
 	}
 
@@ -402,6 +596,10 @@ export class Agents {
 		return row;
 	}
 
+	/**
+	 * What a machine may know of its own workspace. The folders kept from it aren't in it: their names are among what it
+	 * may not see, and what it asks for there is refused as anything else outside its folders is.
+	 */
 	private self(row: AgentRow): AgentSelf {
 		const personName = this.sql.all<{ name: string }>('SELECT name FROM people WHERE person_id = ?', row.person_id)[0]?.name ?? '';
 		return {
@@ -409,7 +607,7 @@ export class Agents {
 			name: row.name,
 			color: row.color,
 			personName,
-			folders: JSON.parse(row.folders) as AgentFolder[],
+			folders: givenFolders(row).filter((f) => f.level !== 'hidden'),
 			includePrivate: !!row.include_private,
 			expires: row.expires
 		};
@@ -427,22 +625,30 @@ export class Agents {
 			personId: row.person_id,
 			name: row.name,
 			color: row.color,
-			folders: JSON.parse(row.folders) as AgentFolder[],
+			folders: givenFolders(row),
 			includePrivate: !!row.include_private,
 			created: row.created,
 			keyMade: row.key_made,
 			expires: row.expires,
 			ended: row.ended,
 			machines,
-			working: this.working(row.agent_id),
+			working: this.workingIn(row.agent_id),
 			unseen: this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agent_files WHERE agent_id = ? AND last_at > ?', row.agent_id, row.seen_at)[0].n,
-			deletesHeldUntil: null,
-			limitedUntil: null
+			deletesHeldUntil: this.works(row) ? this.deletesHeldUntil(row) : null,
+			limitedUntil: this.works(row) ? this.limitedUntil(row.agent_id) : null
 		};
 	}
 
+	/** When the next folder one of a person's workspaces is working in stops counting as that; null when there is none. */
+	workStops(personId: string): number | null {
+		const stops = this.sql
+			.all<{ agent_id: string }>('SELECT agent_id FROM agents WHERE person_id = ?', personId)
+			.flatMap(({ agent_id }) => this.workingIn(agent_id).map((work) => work.at + LIMITS.agentWorkingMs));
+		return stops.length ? Math.min(...stops) : null;
+	}
+
 	/** The folders it changed something in just now, the latest first. */
-	private working(agentId: string): AgentWork[] {
+	private workingIn(agentId: string): AgentWork[] {
 		const at = new Map<string, number>();
 		for (const r of this.sql.all<{ path: string; last_at: number }>(
 			'SELECT path, last_at FROM agent_files WHERE agent_id = ? AND last_at > ? ORDER BY last_at DESC LIMIT 200',
@@ -454,6 +660,37 @@ export class Agents {
 		}
 		return [...at].map(([folder, last]) => ({ folder, at: last }));
 	}
+}
+
+/** An agent as a reader: `agent` is always there. */
+export type AgentReader = Reader & { agent: NonNullable<Reader['agent']> };
+
+const readerOf = (row: AgentRow): AgentReader => ({
+	person: row.person_id,
+	admin: false,
+	agent: { agentId: row.agent_id, folders: foldersOf(row), includePrivate: !!row.include_private }
+});
+
+/**
+ * The old places of renamed folders to keep when a workspace is given new folders: those that hold their files to less than
+ * the new list would. Its person never saw them in the list they changed, so they can't have meant to open them, unless
+ * they name one themselves.
+ */
+function stillMoving(row: AgentRow, folders: readonly AgentFolder[]): StoredFolder[] {
+	const named = new Set(folders.map((f) => folderKey(f.path)));
+	return foldersOf(row).filter((f) => f.moving && !named.has(folderKey(f.path)) && LEVEL_ORDER[f.level] < LEVEL_ORDER[agentFolderLevel(f.path, folders)]);
+}
+
+/** Folders listed once each: of two for one place (in another letter case, or a folder moved onto another), the stricter level stands. */
+function strictestEach(folders: readonly StoredFolder[]): StoredFolder[] {
+	const byKey = new Map<string, StoredFolder>();
+	for (const f of folders) {
+		const had = byKey.get(folderKey(f.path));
+		if (!had) byKey.set(folderKey(f.path), f);
+		// Given and moving at once: it stays given, or it would go with the last file.
+		else byKey.set(folderKey(f.path), { path: had.path, level: stricter(had.level, f.level), ...(had.moving && f.moving ? { moving: true as const } : {}) });
+	}
+	return [...byKey.values()];
 }
 
 /** The first of a workspace's folders it may edit, for where a lane's files go when it names none; null when it has none. */

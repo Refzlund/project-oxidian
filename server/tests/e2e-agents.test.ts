@@ -54,7 +54,7 @@ test('an agent joins with nothing, fetches what it asks for, and its work reache
 	agent.fs.put('Site/Agents/Claude/result.md', 'done\n');
 	agent.fs.put('Site/Agents/Claude/data.csv', 'a,b\n');
 	agent.fs.put('Site/Agents/Claude/notes.md', 'start\nand more\n');
-	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], stopped: null });
+	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
 	await until(() => laptop.fs.text('Site/Agents/Claude/result.md') === 'done\n' && laptop.fs.text('Site/Agents/Claude/notes.md') === 'start\nand more\n');
 	expect(laptop.fs.text('Site/Agents/Claude/data.csv')).toBe('a,b\n');
 
@@ -283,8 +283,9 @@ test('files leaving and entering its folders, and its folders changing', async (
 		{ op: 'rename', fileId: diary.fileId, to: 'Site/monday.md', base: diary.version }
 	]);
 	const { entries } = await agent.engine.api.changes(at);
-	expect(entries.map((e) => (e.action === 'hidden' ? [e.action, e.path] : [e.action, e.file.path]))).toEqual([
-		['hidden', 'Site/readme.md'],
+	// What left is named by its id alone: an old path is never told (`Files.agentChanges`).
+	expect(entries.map((e) => (e.action === 'hidden' ? [e.action, e.fileId, e.path] : [e.action, e.file.path]))).toEqual([
+		['hidden', readme.fileId, ''],
 		['note', 'Site/monday.md']
 	]);
 	expect(JSON.stringify(entries)).not.toContain('Diary');

@@ -1,4 +1,4 @@
-import { CODES_WITH_CURRENT, isErrorCode, SyncError, type ErrorCode, type Principal } from '@oxidian/protocol';
+import { CODES_WITH_CURRENT, isErrorCode, SyncError, type AgentTool, type CommitResult, type ErrorCode, type Principal } from '@oxidian/protocol';
 import type { BaseToRead } from './files';
 import type { VaultCore } from './vault';
 
@@ -170,6 +170,25 @@ export const AGENT_METHODS: ReadonlySet<string> = new Set<RpcMethod>([
 	'laneDiscard'
 ]);
 /**
+ * What an agent past its requests for the hour (`LIMITS.agentRequestsHour`) may still call: what it is told to do then
+ * (its workspace), saying how far its edits got, giving a folder back, leaving, and a ticket, whose socket tells it when
+ * something changes without a request each time.
+ */
+const PAST_LIMIT: ReadonlySet<string> = new Set<RpcMethod>(['agentSelf', 'mark', 'releaseClaim', 'device', 'unpair']);
+/** An agent's calls that write: one refused is counted in its workspace's log (`Agents.refused`). */
+const AGENT_WRITES: ReadonlySet<string> = new Set<RpcMethod>(['noteUpdate', 'proposeLayout', 'claimFolder', 'laneOpen', 'laneTake', 'laneMerge', 'laneDiscard']);
+const WRITING_TOOLS: ReadonlySet<unknown> = new Set<AgentTool>(['write', 'edit', 'move', 'delete']);
+/** A refusal because of where something is, not of what state it is in. */
+const outOfBounds = (code: ErrorCode): boolean => code === 'forbidden' || code === 'not-found';
+
+/** How many writes of an agent's call were refused for being outside what it may see or change. */
+function refusedWrites(method: string, args: unknown[], reply: RpcReply): number {
+	if (method === 'commit') return reply.ok ? (reply.value as CommitResult[]).filter((r) => !r.ok && outOfBounds(r.code)).length : 0;
+	const writes = AGENT_WRITES.has(method) || (method === 'agentTool' && WRITING_TOOLS.has(args[1]));
+	return writes && !reply.ok && outOfBounds(reply.code) ? 1 : 0;
+}
+
+/**
  * The Worker's own upkeep, called with no principal and never on a device's behalf: storing the facts of bases
  * stored before the server read them (router `answerReadingBases`). Reachable only through the Worker, as every
  * method here is; what a device's request may do is decided by the route that calls them.
@@ -188,11 +207,31 @@ export type RpcReply = { ok: true; value: unknown; bases?: BaseToRead[] } | { ok
 export function callCore(core: VaultCore, method: string, args: unknown[]): RpcReply {
 	if (!(RPC_METHODS as readonly string[]).includes(method)) return { ok: false, code: 'bad-request' };
 	try {
+		const reply = callMethod(core, method, args);
+		const p = args[0] as Principal | undefined;
+		const refused = refusedWrites(method, args, reply);
+		if (refused && core.isAgent(p)) core.agentRefused(p!, refused);
+		return reply;
+	} finally {
+		// What the call changed for agents and for subscriptions goes out now, also when it threw after saving something.
+		try {
+			core.tellRescoped();
+			core.deliverSubs();
+		} catch (e) {
+			// REPORT: a bug; the call's own reply stands, and the next request's tick sends what's still waiting.
+			console.error('delivering what a call changed failed', method, e);
+		}
+	}
+}
+
+/** The call itself: who may make it, then what it answers or why not. */
+function callMethod(core: VaultCore, method: string, args: unknown[]): RpcReply {
+	try {
 		core.meter.request();
 		core.tick();
 		if (!OPEN.has(method) && !INTERNAL.has(method)) {
 			const p = args[0] as Principal;
-			if (core.isAgent(p)) core.agentCalls(p, AGENT_METHODS.has(method));
+			if (core.isAgent(p)) core.agentCalls(p, AGENT_METHODS.has(method), PAST_LIMIT.has(method));
 			else if (!WIDGET.has(method)) core.requireFull(p);
 		}
 		const vault = (args[0] as Partial<Principal> | undefined)?.vault;
@@ -209,13 +248,5 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		if (e instanceof Error && isErrorCode(e.message)) return { ok: false, code: e.message };
 		console.error('vault call failed', method, e);
 		return { ok: false, code: 'bad-request' };
-	} finally {
-		// What the call changed for subscriptions goes out now, also when it threw after saving something.
-		try {
-			core.deliverSubs();
-		} catch (e) {
-			// REPORT: a bug; the call's own reply stands, and the next request's tick sends what's still waiting.
-			console.error('delivering subscription changes failed', method, e);
-		}
 	}
 }

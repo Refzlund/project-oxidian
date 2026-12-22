@@ -79,6 +79,31 @@ for (const from of ['before migration 7', 'after migration 7 (0.1.12)'] as const
 	});
 }
 
+test('a vault from server 0.3.0 (before agents) works after updating, and its person can make one', () => {
+	const sql = bunSql();
+	let now = Date.now();
+	const options = { conns: () => [], now: () => now };
+	const earlier = new VaultCore(sql, options);
+	const admin = earlier.setup('Arthur', 'Laptop', 'AAAA');
+	const p = { vault: 'v', person: admin.personId, device: admin.deviceId };
+	const [made] = earlier.commit(p, [{ op: 'note', path: 'Site/a.md', update: 'AAA=', mtime: 1 }]);
+	expect(made.ok).toBe(true);
+	// As 0.3.0 left it: its last migration was 29, and none of these tables were there.
+	for (const table of ['agents', 'agent_machines', 'agent_files', 'agent_log', 'agent_chunks', 'agent_waits', 'private_pictures', 'exact_folders', 'claims', 'lanes', 'lane_files', 'lane_texts']) sql.db.run(`DROP TABLE ${table}`);
+	sql.run('DELETE FROM _migrations WHERE n >= 30');
+
+	now += 60_000;
+	const core = new VaultCore(sql, options);
+	expect(columns(sql)).toEqual(columns(fresh()));
+	expect(core.snapshot(p).files.map((f) => f.path)).toEqual(['Site/a.md']);
+	const agent = core.agentCreate(p, { name: 'Claude', folders: [{ path: 'Site', level: 'read' }], includePrivate: false, days: 1 }, 'hash');
+	const machine = core.agentSignIn(agent.agentId, 'hash', { name: 'cloud' });
+	expect(core.snapshot({ vault: 'v', person: machine.person, device: machine.device }).files.map((f) => [f.path, f.level])).toEqual([['Site/a.md', 'read']]);
+	// Running the migrations again changes nothing.
+	new VaultCore(sql, { conns: () => [] });
+	expect(columns(sql)).toEqual(columns(fresh()));
+});
+
 test("server 0.1.2's single hand-over id still scopes the removed person's rules", () => {
 	const sql = databaseFrom('0.1.2');
 	const core = new VaultCore(sql, { conns: () => [] });

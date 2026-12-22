@@ -1,6 +1,19 @@
 import { AgentApi, joinWorkspace, workspaceSessions } from '@oxidian/sync-client';
-import { parseWorkspaceKey, type Agent, type AgentFolder, type AgentSession, type WorkspaceKey } from '@oxidian/protocol';
-import { online, type JoinOptions, type TestDevice, type World } from './harness';
+import { textOf, Y } from '@oxidian/notes';
+import {
+	fromBase64,
+	parseWorkspaceKey,
+	PROTOCOL_VERSION,
+	toBase64,
+	type Agent,
+	type AgentFolder,
+	type AgentSession,
+	type CommitOp,
+	type CommitResult,
+	type FileMeta,
+	type WorkspaceKey
+} from '@oxidian/protocol';
+import { online, until, type JoinOptions, type TestDevice, type World } from './harness';
 
 /** A workspace as its person made it, with the key they'd hand over. */
 export interface MadeAgent {
@@ -36,6 +49,78 @@ export async function joinAgent(world: World, made: MadeAgent, keep: string[] = 
 	const joined = await world.joined(made.agent.name, device, sessions, { ...options, joinChoices: { folders } });
 	await online(joined);
 	return Object.assign(joined, { session, calls: new AgentApi(joined.engine.api) });
+}
+
+/** Commits as a device or machine, past its engine, which then hears of it from the log as the others do. */
+export async function commitAs(world: World, d: TestDevice, ...ops: CommitOp[]): Promise<CommitResult[]> {
+	return (await rawAs(world, d, 'POST', 'commit', { ops })).body.results;
+}
+
+/** A file as a device sees it, by its path. */
+export async function fileAt(d: TestDevice, path: string): Promise<FileMeta> {
+	const file = (await d.engine.api.snapshot()).files.find((f) => f.path === path);
+	if (!file) throw new Error(`${d.name} sees no ${path}`);
+	return file;
+}
+
+/** A rename of a file from where a device sees it now, for `commitAs`. */
+export async function renameOp(d: TestDevice, from: string, to: string): Promise<CommitOp> {
+	const { fileId, version } = await fileAt(d, from);
+	return { op: 'rename', fileId, to, base: version };
+}
+
+/** The update that writes a whole text into an empty note, base64. */
+export function noteOf(text: string): string {
+	const doc = new Y.Doc();
+	textOf(doc).insert(0, text);
+	return toBase64(Y.encodeStateAsUpdate(doc));
+}
+
+/**
+ * Everything the server ever sent one device or machine once it was signed in, HTTP and sockets, as text: what JSON holds in
+ * base64 (note updates, whole texts) is there decoded as well, so a search finds a word however it travelled.
+ */
+export function sentTo(world: World, d: TestDevice): string {
+	return world.server
+		.sentToDevice(d.info.deviceId)
+		.map((bytes) => {
+			const text = new TextDecoder().decode(bytes);
+			const inside = [...text.matchAll(/"([A-Za-z0-9+/]{8,}={0,2})"/g)].map((m) => new TextDecoder().decode(fromBase64(m[1].slice(0, m[1].length - (m[1].length % 4)))));
+			return [text, ...inside].join('\n');
+		})
+		.join('\n');
+}
+
+/** A socket of a device's or machine's own, beside its engine's: what the server says to it, and what it answers. */
+export interface TestSocket {
+	/** Every JSON message so far. */
+	got: { t: string; [key: string]: unknown }[];
+	send(message: object | Uint8Array): void;
+	/** The messages of one kind, once there are `n` of them. */
+	heard(t: string, n?: number): Promise<{ t: string; [key: string]: unknown }[]>;
+	close(): void;
+}
+
+/** Opens one and says hello. */
+export async function socketOf(d: TestDevice): Promise<TestSocket> {
+	const ws = new WebSocket(d.engine.api.socketUrl(await d.engine.api.ticket()));
+	const got: TestSocket['got'] = [];
+	ws.onmessage = (ev) => {
+		if (typeof ev.data === 'string') got.push(JSON.parse(ev.data));
+	};
+	await new Promise((resolve) => (ws.onopen = resolve));
+	const socket: TestSocket = {
+		got,
+		send: (message) => ws.send(message instanceof Uint8Array ? message.slice() : JSON.stringify(message)),
+		async heard(t, n = 1) {
+			await until(() => got.filter((m) => m.t === t).length >= n, 10_000);
+			return got.filter((m) => m.t === t);
+		},
+		close: () => ws.close()
+	};
+	socket.send({ t: 'hello', v: PROTOCOL_VERSION });
+	await socket.heard('welcome');
+	return socket;
 }
 
 /** A raw request to the vault, signed in as a device or machine: its status and its JSON (null when it has none). */

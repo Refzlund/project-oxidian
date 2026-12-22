@@ -1,8 +1,9 @@
-import { accessFor, agentSees, attachmentAccess, compileRule, isPrivate, loosens, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
+import { accessFor, agentSees, attachmentAccess, compileRule, loosens, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, type FilterAst } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
 import { levelFor, type Reader } from './access';
+import type { AgentPrivacy } from './agent-privacy';
 import type { Files } from './files';
 import type { People } from './people';
 import { getFile, handedFrom, pathKey, type FileRow } from './rows';
@@ -59,6 +60,8 @@ interface AccessRow {
 export class Sharing {
 	private readonly cache = new Map<string, (CompiledRule & { from?: string })[]>();
 	private readonly settingCache = new Map<string, SettingRow[]>();
+	/** What a person's own files being Private means to their agents (agent-privacy.ts). */
+	agentPrivacy!: AgentPrivacy;
 
 	constructor(
 		private readonly sql: Sql,
@@ -76,39 +79,19 @@ export class Sharing {
 				: (this.sql.all<{ level: Level }>('SELECT level FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person)[0]
 						?.level ?? 'hidden');
 		const level = levelFor(reader, row, this.configDir, stored);
-		return reader.agent ? this.agentLevel(reader.agent, row, level) : level;
+		return reader.agent ? this.agentLevel(reader.agent, reader.person, row, level) : level;
 	}
 
 	/**
 	 * What one of a person's agents may do with a file, from what the person may (`level`): never more, only in its
 	 * workspace's folders, never a personal file, a hidden folder or a file holding logins (`agentSees`), and none of the
-	 * person's own files they keep Private, unless they chose otherwise.
+	 * person's own files they keep Private or only just made (agent-privacy.ts), unless they chose otherwise.
 	 */
-	private agentLevel(agent: AgentScope, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, level: Level): Level {
+	private agentLevel(agent: AgentScope, person: string, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, level: Level): Level {
 		if (row.scope !== 'vault' || adminOnly(classifyPath(row.path, { configDir: this.configDir }))) return 'hidden';
 		const capped = stricter(level, agentSees(row.path, agent.folders));
 		if (capped === 'hidden' || agent.includePrivate) return capped;
-		return this.keptPrivate(row, agent.agentId) ? 'hidden' : capped;
-	}
-
-	/**
-	 * @description Whether a file is kept Private by its owner, for their agents (for other people `access` holds this): a
-	 *   Private mark covers it, its note says `Private: true`, or it's a picture only such notes embed. What can't be told
-	 *   counts as private (a note whose frontmatter can't be read, a picture no note embeds any more), except to an agent
-	 *   that made or changed the file itself (`Agents.touched`).
-	 * @param given - a row, or the few columns of one `findNotes` reads (the rest is then read here)
-	 */
-	keptPrivate(given: Pick<FileRow, 'file_id'>, agentId: string): boolean {
-		const row = 'facts' in given ? (given as FileRow) : getFile(this.sql, given.file_id);
-		if (!row || this.settingsCovering(row).length) return true;
-		const touched = () => this.people.agents.touched(agentId, row.file_id);
-		if (this.isNote(row)) {
-			const facts = factsOf(row);
-			return 'error' in facts ? !touched() : isPrivate(facts.properties);
-		}
-		const notes = this.embedders(row);
-		if (!notes.length) return !!row.embedded_ever && !touched();
-		return notes.every((note) => this.keptPrivate(note, agentId));
+		return this.agentPrivacy.kept(row, person, agent.agentId) ? 'hidden' : capped;
 	}
 
 	/**
@@ -320,7 +303,7 @@ export class Sharing {
 	 * The owner's files anywhere under a folder. Matched on `path_key` (lower-cased by JavaScript, as marks are):
 	 * SQLite's own `lower()` and `LIKE` fold only ASCII, so `Økonomi` would never match `økonomi`.
 	 */
-	private ownFilesIn(owner: string, folder: string): FileRow[] {
+	ownFilesIn(owner: string, folder: string): FileRow[] {
 		const prefix = pathKey(folder, 'vault', owner) + '/';
 		// Every key starting with `prefix`: from it up to the same text with its last character ('/') raised by one.
 		const end = prefix.slice(0, -1) + '0';
@@ -332,12 +315,16 @@ export class Sharing {
 	/**
 	 * Works out every other person's access to a file after something about it changed. `editor` is who made the
 	 * change (null: the system, such as a hand-over; REREAD: the file read again by a newer reader).
-	 * `created`: a new file, held from others at first. Returns the people whose access got stricter.
+	 * `created`: a new file, held from others at first. `was`: where it was before the move that asks for this. Returns the
+	 * people whose access got stricter.
 	 */
-	recompute(fileId: string, editor: Editor, created = false): string[] {
+	recompute(fileId: string, editor: Editor, created = false, was?: string): string[] {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.scope === 'person') return [];
-		if (created) this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
+		if (created) {
+			this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
+			this.agentPrivacy.awaitHold(row);
+		}
 		// Its owner's change (a rename, a move into a folder) to a new file still in its first hold: the hold starts
 		// again, as for typing (`typed`), so typing after it still restarts it.
 		// → GOTCHA: pushing `loosen_at` alone (below) left `created` behind: the next edit found the hold over and
@@ -370,7 +357,8 @@ export class Sharing {
 			if (LEVEL_ORDER[target] < LEVEL_ORDER[prev.level]) {
 				this.write(fileId, person, target, null, null, 0);
 				if (target === 'hidden') {
-					this.files.log(fileId, 'hidden', row.path, null, person);
+					// A file moved out of their sight left the place they knew: where it is now isn't theirs to know.
+					this.files.log(fileId, 'hidden', was ?? row.path, null, person);
 					this.files.touchClashes(fileId, [row.path_key], person);
 				}
 				tightened.push(person);
@@ -538,9 +526,10 @@ export class Sharing {
 	 */
 	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held'; device: string | null; embedded: boolean }[] {
 		const rows = this.sql.all<FileRow & { device_name: string | null; held_any: number }>(
-			`SELECT f.*, d.name AS device_name,
+			`SELECT f.*, COALESCE(d.name, m.name) AS device_name,
 				EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1) AS held_any
 			 FROM files f LEFT JOIN devices d ON d.device_id = f.wait_device
+			 LEFT JOIN agent_machines m ON m.device_id = f.wait_device
 			 WHERE f.owner = ? AND f.deleted = 0 AND f.scope = 'vault'
 			   AND (f.wait_device IS NOT NULL OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1))
 			 ORDER BY f.path`,
@@ -584,9 +573,16 @@ export class Sharing {
 	 * embedding the owner's private picture in a shared note is held, as for any loosening by someone else.
 	 */
 	setEmbeds(noteId: string, embeds: string[], editor: Editor): void {
+		const note = getFile(this.sql, noteId);
+		const pictures = note ? [...this.agentPrivacy.picturesOf(note), ...this.agentPrivacy.picturesFor(note.owner, embeds)] : [];
+		this.agentPrivacy.telling(pictures, () => this.storeEmbeds(noteId, embeds, editor));
+	}
+
+	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const before = this.embeddedByIds(noteId);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
 		for (const target of new Set(embeds.map(normaliseTarget))) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
+		this.agentPrivacy.forgetEmbeds();
 		const after = this.embeddedByIds(noteId);
 		for (const id of after) this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ?', id);
 		for (const id of new Set([...before, ...after])) this.recompute(id, editor);
@@ -728,7 +724,8 @@ export class Sharing {
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
-function factsOf(row: FileRow): FileFacts | { error: string } {
+/** A file's stored facts, read; an error when it has none it should have, or they can't be read. */
+export function factsOf(row: FileRow): FileFacts | { error: string } {
 	if (!row.facts) return row.kind === 'note' ? { error: 'unread' } : EMPTY_FACTS;
 	try {
 		const parsed = JSON.parse(row.facts) as FileFacts | { error: string };

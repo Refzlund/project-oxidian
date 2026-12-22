@@ -15,6 +15,7 @@ import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
 import type { Level } from '@oxidian/protocol';
 import type { AgentScope } from '@oxidian/access';
 import type { Sql } from './sql';
+import type { Agents } from './agents';
 import type { Sharing } from './sharing';
 import { isBasePath } from './base-facts';
 import type { WriteKind } from './vault-host';
@@ -54,7 +55,8 @@ export class Files {
 	constructor(
 		private readonly sql: Sql,
 		private readonly configDir: string,
-		private readonly now: () => number
+		private readonly now: () => number,
+		private readonly agents: Agents
 	) {}
 
 	head(): number {
@@ -65,8 +67,10 @@ export class Files {
 	 * Which of these chunks the server lacks. A chunk being cleaned up counts as missing (so it's uploaded again,
 	 * and a commit can't use it until the clean-up is done); a present one is marked as offered, so clean-up
 	 * leaves it alone for a day.
+	 * → KEY: to an agent, a chunk it can't read and didn't upload itself is missing too. A hash says what a content is, so
+	 *   "there" would tell it that the vault holds a file it may not see, and a commit naming the hash would hand it over.
 	 */
-	missing(hashes: string[]): string[] {
+	missing(reader: Reader, hashes: string[]): string[] {
 		const present = new Set<string>();
 		const now = this.now();
 		for (let i = 0; i < hashes.length; i += 90) {
@@ -79,11 +83,13 @@ export class Files {
 				present.add(r.hash);
 			this.sql.run(`UPDATE chunks SET offered = ? WHERE hash IN (${marks})`, now, ...batch);
 		}
-		return [...new Set(hashes)].filter((h) => !present.has(h));
+		const usable = (h: string) => present.has(h) && (!reader.agent || this.agents.hasUploaded(reader.agent.agentId, h) || this.canReadChunk(reader, h));
+		return [...new Set(hashes)].filter((h) => !usable(h));
 	}
 
-	chunkPresent(hash: string, size: number): void {
+	chunkPresent(reader: Reader, hash: string, size: number): void {
 		const now = this.now();
+		if (reader.agent) this.agents.uploaded(reader.agent.agentId, hash);
 		this.sql.run('INSERT OR IGNORE INTO chunks (hash, size, created) VALUES (?, ?, ?)', hash, size, now);
 		this.sql.run('UPDATE chunks SET offered = ?, unused_since = NULL WHERE hash = ?', now, hash);
 	}
@@ -303,9 +309,12 @@ export class Files {
 
 	/**
 	 * `changes` for an agent's machine, which may see only part of what its person's own devices do. An entry about a file
-	 * it may not see says nothing, except that a file it could see has left its folders: that one is `hidden`, at the path
-	 * it had there. A move into its folders is a new file, without saying from where. `rescope`: what it may see changed
-	 * for another reason since (its folders, or a file made Private): it compares what it has with the snapshot.
+	 * it may not see says nothing, except that a file it could see has left its folders: that one is `hidden`, by its id
+	 * alone. `rescope`: what it may see changed for another reason since (its folders, or a file made Private): it compares
+	 * what it has with the snapshot.
+	 * → KEY: only where a file is NOW is ever told, and only one it may see. An entry is read long after it was written, and
+	 *   its old path may be of a folder that was Private or hidden then and isn't any more: so a move is told as the file
+	 *   at its new place (its id says which one it was), and one that left without a path (`path` is '').
 	 */
 	private agentChanges(reader: Reader, agent: AgentScope, since: number): LogPage {
 		const rows = this.sql.all<LogRow>(
@@ -322,36 +331,52 @@ export class Files {
 				page.rescope = true;
 				continue;
 			}
-			const hidden = (path: string) => page.entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path });
+			const gone = () => page.entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path: '' });
 			if (r.action === 'hidden') {
-				if (inFolders(r.path)) hidden(r.path);
+				if (inFolders(r.path)) gone();
 				continue;
 			}
 			const row = getFile(this.sql, r.file_id);
 			if (!row) continue;
 			const level = this.sharing.level(reader, row);
-			const from = r.action === 'rename' ? (r.from_path ?? '') : null;
 			if (level === 'hidden') {
 				// Asked about the file as it was before the move: one it couldn't see there either stays unsaid.
-				if (from && this.sharing.level(reader, { ...row, path: from }) !== 'hidden') hidden(from);
+				if (r.action === 'rename' && r.from_path && this.sharing.level(reader, { ...row, path: r.from_path }) !== 'hidden') gone();
 				continue;
 			}
-			const file = this.meta(reader, row, level);
-			if (from === null) page.entries.push({ seq: r.seq, action: r.action as 'put' | 'note' | 'delete', file });
-			else if (inFolders(from)) page.entries.push({ seq: r.seq, action: 'rename', file, from });
-			else page.entries.push({ seq: r.seq, action: row.kind === 'note' ? 'note' : 'put', file });
+			const action = r.action === 'delete' ? 'delete' : row.kind === 'note' ? 'note' : 'put';
+			page.entries.push({ seq: r.seq, action, file: this.meta(reader, row, level) });
 		}
 		page.next = page.more ? rows[rows.length - 1].seq : Math.max(since, this.head());
 		return page;
 	}
 
+	private readonly rescoped = new Set<string>();
+
 	/**
 	 * Tells an agent's machines that what they may see changed other than by a file moving (see `agentChanges`): one log
-	 * entry for them alone, which each reads once however many there are. The caller announces the head.
+	 * entry for them alone, written once the request is done (`writeRescopes`), however many of its changes asked for it.
 	 */
 	rescope(agentId: string): void {
-		const person = editorOf({ person: '', admin: false, agent: { agentId, folders: [], includePrivate: false } });
-		this.sql.run('INSERT INTO log (file_id, action, path, person, at) VALUES (?, ?, ?, ?, ?)', '', RESCOPE, '', person, this.now());
+		this.rescoped.add(agentId);
+	}
+
+	/** Writes the entries `rescope` asked for. Returns whether there were any: the caller then announces the head. */
+	writeRescopes(): boolean {
+		if (!this.rescoped.size) return false;
+		for (const agentId of this.rescoped) {
+			const person = editorOf({ person: '', admin: false, agent: { agentId, folders: [], includePrivate: false } });
+			this.sql.run('INSERT INTO log (file_id, action, path, person, at) VALUES (?, ?, ?, ?, ?)', '', RESCOPE, '', person, this.now());
+		}
+		this.rescoped.clear();
+		return true;
+	}
+
+	/** Whether any live shared file, whoever's, is in a folder or below it. */
+	holdsFiles(folder: string): boolean {
+		const prefix = pathKey(folder, 'vault', '') + '/';
+		// Every key starting with `prefix`: from it up to the same text with its last character ('/') raised by one.
+		return this.sql.all("SELECT 1 FROM files WHERE deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ? LIMIT 1", prefix, prefix.slice(0, -1) + '0').length > 0;
 	}
 
 	/** Every file a reader may see, for a first sync. */
@@ -388,9 +413,10 @@ export class Files {
 
 	/**
 	 * Asked before anything is written to a path, by `commit` here and by the vault for live edits: throws to refuse it (a
-	 * claimed folder, a live note in an exact one, an agent's deletes held). A move asks about both its paths.
+	 * claimed folder, a live note in an exact one, an agent's deletes held). A move asks about both its paths. `fileId`:
+	 * the file being deleted, for `delete` alone.
 	 */
-	beforeWrite: (reader: Reader, device: string | null, path: string, kind: WriteKind) => void = () => {};
+	beforeWrite: (reader: Reader, device: string | null, path: string, kind: WriteKind, fileId?: string) => void = () => {};
 	/** Told after a commit changed a file: what an agent did is listed for its person. `from`: where a moved one was. */
 	afterWrite: (reader: Reader, row: FileRow, kind: WriteKind, made: boolean, from?: string) => void = () => {};
 
@@ -419,6 +445,23 @@ export class Files {
 	}
 
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
+		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(op, facts), () => this.applyOne(reader, op, notes, facts));
+	}
+
+	/**
+	 * Files whose being Private for agents (agent-privacy.ts) an op on a file that's already there can change without a log
+	 * entry saying so: the pictures a note embeds, and a picture given another name than its notes embed it by. What a new
+	 * note embeds is told by `Sharing.setEmbeds`.
+	 */
+	private mayOpenOrHide(op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
+		const row = op.op !== 'note' && op.op !== 'folder' && op.fileId ? getFile(this.sql, op.fileId) : null;
+		if (!row || (op.op === 'put' && !(facts && 'facts' in facts))) return [];
+		const privacy = this.sharing.agentPrivacy;
+		const read = facts && 'facts' in facts ? privacy.picturesFor(row.owner, embedsOf(facts.facts)) : [];
+		return [row.file_id, ...privacy.picturesOf(row), ...read];
+	}
+
+	private applyOne(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
 		switch (op.op) {
 			case 'put':
 				return this.put(reader, op, facts);
@@ -433,6 +476,9 @@ export class Files {
 				if (reader.agent) throw new SyncError('forbidden');
 				// Not a file: moves the caller's folder marks (see Sharing.moveFolder). No file id or version to report.
 				this.sharing.moveFolder(reader.person, op.from, op.to);
+				// Their agents' folders go along, before the files do; what was at the new place already is the agents' now, or Private.
+				for (const agentId of this.agents.moveFolder(reader.person, op.from, op.to)) this.rescope(agentId);
+				this.sharing.agentPrivacy.tellUnder(reader.person, op.to);
 				return { ok: true, fileId: '', version: 0 };
 		}
 	}
@@ -549,7 +595,7 @@ export class Files {
 		const cls = this.classify(reader, op.path);
 		// A note too large for live editing syncs as a whole file, with its facts read by the Worker.
 		if (cls === 'note' && !facts) throw new SyncError('bad-request');
-		if (this.missing(op.chunks.map((c) => c.hash)).length) throw new SyncError('missing-chunks');
+		if (this.missing(reader, op.chunks.map((c) => c.hash)).length) throw new SyncError('missing-chunks');
 		if (op.chunks.reduce((n, c) => n + c.size, 0) !== op.size) throw new SyncError('bad-request');
 		this.beforeWrite(reader, this.device, op.path, 'put');
 		const scope = scopeOf(cls);
@@ -649,7 +695,7 @@ export class Files {
 
 	private remove(reader: Reader, op: Extract<CommitOp, { op: 'delete' }>): CommitResult {
 		const row = this.editable(reader, op.fileId, op.base);
-		this.beforeWrite(reader, this.device, row.path, 'delete');
+		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
 		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
 		// Its last content is kept for a while too, like any replaced version.
@@ -679,8 +725,9 @@ export class Files {
 			this.tellWitnesses(row.file_id, row.path_key, leaving);
 			this.tellWitnesses(row.file_id, key, this.clashWitnesses(getFile(this.sql, row.file_id)!, key));
 		}
-		// A new path can match other rules (by folder, by name), and change which embeds point at it.
-		this.sharing.recompute(row.file_id, editorOf(reader));
+		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
+		// is told it left the place they knew, never the new one.
+		this.sharing.recompute(row.file_id, editorOf(reader), false, row.path);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
 		this.sharing.dropMoved(row.owner);
 		this.afterWrite(reader, getFile(this.sql, row.file_id)!, 'move', false, row.path);
