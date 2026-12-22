@@ -8,7 +8,7 @@ import { formatCell, parseCell, parseRange } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
-import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
+import { cellLine, findSheetBlocks, readSheetNote, sheetBlock } from './format'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import type { CellValue, Spreadsheet } from './model'
 import type { Selection } from './selection'
@@ -1887,6 +1887,12 @@ describe('two people in one spreadsheet, live', () => {
 		const faults: string[] = []
 		const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
 		if (people.some((person) => person.ytext.toString() !== people[0].ytext.toString())) faults.push('the texts differ')
+		// (One still holding what arrived, or who closed the note, shows something older, rightly.)
+		const lines = (s: Spreadsheet) => s.cells.flatMap((cell) => cellLine(cell) ?? []).sort().join('\n')
+		for (const person of people) {
+			const settled = person.view.file && !person.view.liveHeld()
+			if (settled && lines(person.session.spreadsheet) !== lines(readSheetNote(person.ytext.toString()).spreadsheet)) faults.push(`the screen of person ${people.indexOf(person) + 1} differs from the text`)
+		}
 		const deletions = changes.filter((c) => c.label.startsWith('delete row')).length
 		const columnDeleted = changes.some((c) => c.label.startsWith('delete col'))
 		const sheet = people[0].session.spreadsheet.cells.filter((c) => c.sheet === 's1')
