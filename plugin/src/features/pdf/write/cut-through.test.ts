@@ -337,8 +337,8 @@ describe('letters that are text, cut anywhere: gone whole, and the page is named
 		expect(look).toEqual(named)
 	}, 60_000)
 
-	test.each([[0, 4.8], [4.8, 0]] as [number, number][])('at the side of the first or the last, 3 of its 7.8 points in the part (%d, %d)', async (...sides) => {
-		const { copy, look, ink } = await cut(14, [-3, 15], { sides })
+	test.each([[0, 4.8], [4.8, 0]] as [number, number][])('at the side of the first or the last, 3 of its 7.8 points in the part (%d, %d)', async (left, right) => {
+		const { copy, look, ink } = await cut(14, [-3, 15], { sides: [left, right] })
 		expect(await darkest(copy, ink)).toBeGreaterThan(200)
 		expect(look).toEqual(named)
 	}, 60_000)
