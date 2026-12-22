@@ -408,10 +408,10 @@ export class NoteDocs {
 					} finally {
 						doc.off('update', changed);
 					}
-					const ours = Y.encodeStateAsUpdate(doc, fromBase64(state.sv));
-					if (hasContent(ours)) await this.api.noteUpdate(key, toBase64(ours));
+					const ours = lacking(doc, theirs, fromBase64(state.sv));
+					if (ours) await this.api.noteUpdate(key, toBase64(ours));
 					if (hasContent(theirs)) traffic.received += theirs.length;
-					if (hasContent(ours)) traffic.sent += ours.length;
+					if (ours) traffic.sent += ours.length;
 				}
 				break;
 			} catch (e) {
@@ -617,10 +617,8 @@ export class NoteDocs {
 		const answer = await this.api.noteRetired(key, toBase64(Y.encodeStateVector(mine)));
 		const missing = fromBase64(answer.update);
 		const sv = fromBase64(answer.sv);
-		// The server's copy as a snapshot: its state vector, and every deletion (an answer carries all of them).
-		const server = Y.createSnapshot(Y.mergeDeleteSets([Y.decodeUpdate(missing).ds]), Y.decodeStateVector(sv));
 		const copy = new Y.Doc();
-		if (Y.snapshotContainsUpdate(server, Y.encodeStateAsUpdate(mine, sv))) {
+		if (!lacking(mine, missing, sv)) {
 			Y.applyUpdate(copy, Y.encodeStateAsUpdate(mine));
 			Y.applyUpdate(copy, missing);
 			return copy;
@@ -1047,12 +1045,15 @@ export class NoteDocs {
 				);
 				return;
 			}
+			// Whether what is said below leaves out something of ours: a catch-up that waits then still goes.
+			let leftOut = false;
 			if (keys.length === 1 && keys[0] === msg.file) {
 				const doc = this.docs.get(msg.file);
 				if (!doc) return;
-				Y.applyUpdate(doc, fromBase64(msg.update), REMOTE);
-				const ours = Y.encodeStateAsUpdate(doc, fromBase64(msg.sv));
-				if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: msg.file, payload: ours }));
+				const theirs = fromBase64(msg.update);
+				Y.applyUpdate(doc, theirs, REMOTE);
+				const ours = lacking(doc, theirs, fromBase64(msg.sv));
+				if (ours) this.conn.send(encodeFrame({ type: FRAME.update, file: msg.file, payload: ours }));
 			} else {
 				// What the server lacks, per segment; what we lack arrives as frames.
 				for (const key of keys) {
@@ -1060,7 +1061,12 @@ export class NoteDocs {
 					const sv = msg.svs?.[key];
 					if (!doc || !sv) continue;
 					const ours = Y.encodeStateAsUpdate(doc, fromBase64(sv));
-					if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
+					if (!hasContent(ours)) continue;
+					// The deletions the server has come after this, so these may all be old ones. From someone who may edit that
+					// does no harm; from anyone else they'd be refused, over and over. One made here is known by the catch-up it
+					// waits for, which compares.
+					if (msg.level === 'read' && !Y.decodeUpdate(ours).structs.length) leftOut = true;
+					else this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
 				}
 			}
 			const levelWas = live.level;
@@ -1069,7 +1075,7 @@ export class NoteDocs {
 			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
 			this.leveled(msg.file, msg.level);
 			live.settle();
-			this.dirty.delete(msg.file);
+			if (!leftOut) this.dirty.delete(msg.file);
 			const local = live.awareness.getLocalState();
 			if (local) live.awareness.setLocalState(local);
 			this.scheduleMark();
@@ -1507,3 +1513,17 @@ function writeMoved(texts: readonly Y.Text[], text: string): void {
 /** An update that carries nothing encodes as two zero bytes. */
 const NO_UPDATE = new Uint8Array(2);
 const hasContent = (update: Uint8Array) => !(update.length <= 2 && update.every((b) => b === 0));
+
+/**
+ * @description What the server lacks of a document, as an update; null when it has all of it.
+ * → GOTCHA: an update Yjs makes against a state vector is no sign of that: it holds every deletion the document knows,
+ *   whoever has them already. Sent all the same, it's refused to anyone who may only read the note, who then never got it.
+ *   And a deletion alone leaves the state vectors equal, so those can't tell either: the deletions are compared too.
+ * @param theirs - the server's answer for the document: whatever else is in it, it carries every deletion the server has
+ * @param sv - the server's state vector in that answer
+ */
+function lacking(doc: Y.Doc, theirs: Uint8Array, sv: Uint8Array): Uint8Array | null {
+	const ours = Y.encodeStateAsUpdate(doc, sv);
+	const server = Y.createSnapshot(Y.mergeDeleteSets([Y.decodeUpdate(theirs).ds]), Y.decodeStateVector(sv));
+	return Y.snapshotContainsUpdate(server, ours) ? null : ours;
+}
