@@ -254,7 +254,8 @@ function decimalsOn(session: SheetSession, next: (now: number) => number) {
 	const ranges = session.targetRanges()
 	session.apply((s) =>
 		setFormat(s, sheetId, ranges, (current, at) => {
-			const shown = current ?? effectiveFormat(session.cellAt(at.row, at.col), (r, c) => session.cellAt(r, c))
+			// (A format with no `kind` is none: "More decimals" goes on from what the cell shows, not from settings it ignores.)
+			const shown = current?.kind ? current : effectiveFormat(session.cellAt(at.row, at.col), (r, c) => session.cellAt(r, c))
 			return withDecimals(shown, session.value(at.row, at.col), next)
 		})
 	)
@@ -626,15 +627,13 @@ export function selectionEmbedLink(session: SheetSession): string | null {
 /** Adds a sheet after the last tab and shows it. */
 export function addTab(session: SheetSession) {
 	let added = ''
-	session.apply(
-		(s) => {
-			const result = addSheet(s)
-			added = result.sheetId
-			return result.spreadsheet
-		},
-		{ selection: selectCell({ row: 0, col: 0 }, session.gridInfo()) }
-	)
-	if (added) session.sheetId = added
+	session.apply((s) => {
+		const result = addSheet(s)
+		added = result.sheetId
+		return result.spreadsheet
+	})
+	// (Typing, the selection stays on the cell typed in: Ctrl+Enter never fills its tab at the new one's A1.)
+	if (added) session.showMadeSheet(added)
 }
 
 /** Renames a tab; a name that can't be used is refused with a notice. Links in other notes follow. */
@@ -664,10 +663,7 @@ export function duplicateTab(session: SheetSession, sheetId: string) {
 		copy = result.sheetId
 		return result.spreadsheet
 	})
-	if (copy) {
-		session.sheetId = copy
-		session.select({ row: 0, col: 0 })
-	}
+	if (copy) session.showMadeSheet(copy)
 }
 
 /** Moves a tab to a place among the tabs. */

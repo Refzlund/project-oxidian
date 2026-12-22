@@ -1,15 +1,18 @@
-import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
 import type { CommentsStore as Store } from '../comments/store.svelte'
-import { formatCell, parseCell } from './address'
-import { setInput } from './edit'
+import { formatCell, parseCell, parseRange } from './address'
+import { setInput, setStyle } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
-import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
-import { lineOpBetween, madeBy } from './sheet-ops'
-import type { Spreadsheet } from './model'
+import { cellLine, findSheetBlocks, readSheetNote, serializeSheet, sheetBlock } from './format'
+import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
+import type { CellValue, Spreadsheet } from './model'
+import type { Selection } from './selection'
+import type { Arrival, SheetSession } from './session.svelte'
 import { appendLines, readLines } from '@oxidian/comments/section'
 import type { CommentLine } from '@oxidian/comments/lines'
 import { withThreadOn } from './comment-cells'
@@ -83,6 +86,13 @@ class TextFileViewStandIn {
 		this.contentEl.empty()
 		await this.loadFile(null)
 	}
+	/**
+	 * Obsidian 1.15.1's `View.close`, as a tab closing or `WorkspaceLeaf.open` (another kind of note in the pane) runs
+	 * it: the view detached and unloaded (nothing here to detach), then `onClose`.
+	 */
+	async close() {
+		await this.onClose()
+	}
 	async loadFile(file: TFile | null) {
 		const previous = this.file
 		if (previous === file) return false
@@ -136,13 +146,22 @@ class SessionStandIn {
 		}
 		return new Workbook(this.spreadsheet)
 	}
-	load(spreadsheet: Spreadsheet, _fresh: boolean) {
+	load(spreadsheet: Spreadsheet, _fresh: boolean, arrival?: Arrival) {
 		this.spreadsheet = spreadsheet
+		this.arrivals.push(arrival)
 	}
+	/** What came with each spreadsheet loaded, in order (`SheetSession.load`). */
+	arrivals: (Arrival | undefined)[] = []
 	/** A change made in the grid. */
 	type(cell: string, text: string) {
 		this.spreadsheet = setInput(this.spreadsheet, 's1', parseCell(cell)!, text)
 		this.onChange(this.spreadsheet)
+	}
+	/** Nothing typed in the cell editor: a command acts on the selection (`toggleEmphasis`). */
+	editing = null
+	/** The ranges a command acts on, as `SheetSession.targetRanges` gives them: here the selection's, unclipped. */
+	targetRanges() {
+		return (this.selection as Selection).ranges
 	}
 	/** As `SheetSession.gate`: asked before a change made through `apply` (the view's structural barrier). */
 	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel?: boolean) => boolean) | null = null
@@ -150,9 +169,17 @@ class SessionStandIn {
 	travel(change: (spreadsheet: Spreadsheet) => Spreadsheet): boolean {
 		const before = this.spreadsheet
 		const next = change(before)
-		if (this.gate && !this.gate(before, next, () => this.apply(change, {}, false), true)) return false
+		// (Once agreed, as `#travel` goes again: refused, it says why itself, as when a formula would read apart.)
+		const again = () => {
+			if (this.refuseAgreedTravel === null) return this.apply(change, {}, false)
+			;(this.host as { notify(message: string): void }).notify(this.refuseAgreedTravel)
+			return false
+		}
+		if (this.gate && !this.gate(before, next, again, true)) return false
 		return this.apply(change, {}, false)
 	}
+	/** What a held undo or redo says, not made once agreed (`travel`), as `SheetSession.#travel` refuses one; null: made. */
+	refuseAgreedTravel: string | null = null
 	/** A change made through the session (a comment's anchor, a structural change), held back as `SheetSession.apply` holds it. */
 	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: unknown = {}, gated = true): boolean {
 		const before = this.spreadsheet
@@ -175,7 +202,23 @@ class SessionStandIn {
 		const typing = this.typing
 		this.typing = null
 		if (typing) this.type(typing.cell, typing.text)
+		this.calls.push('commitEdit')
+		const after = this.afterCommit
+		this.afterCommit = null
+		after?.()
 	}
+	/** As `SheetSession.noteClosing`: no more input until the next note loads. Recorded in `calls`. */
+	noteClosing() {
+		this.calls.push('noteClosing')
+	}
+	/** As `SheetSession.noteResumed`: input taken in again. Recorded in `calls`. */
+	noteResumed() {
+		this.calls.push('noteResumed')
+	}
+	/** The calls made of `commitEdit`, `noteClosing` and `noteResumed`, in order. */
+	calls: string[] = []
+	/** Run once after the next `commitEdit`, then forgotten: a test's typing begun just after a commit. */
+	afterCommit: (() => void) | null = null
 	refreshExternal() {
 		this.refreshes++
 	}
@@ -202,17 +245,63 @@ const notices: string[] = []
  */
 const noticesBy: { who: string | null; message: string }[] = []
 let acting: string | null = null
+/** happy-dom's, for the notices' elements alone, which `sheetNotice` adds a Copy button to: no globals are set. */
+const noticeWindow = new Window()
+
+/**
+ * Obsidian's Notice, as far as the view's use it: each one's sentence and who showed it (`notices`, `noticesBy`), and
+ * the elements a notice offering text to copy adds its Copy button to (`sheet-notice.ts`), kept in `noticesShown`.
+ */
+class NoticeStandIn {
+	/** The notice's element, where `sheetNotice` puts a Copy button. */
+	containerEl: HTMLElement
+	/** Its sentence's element. */
+	messageEl: HTMLElement
+	/** How long it shows, as given (undefined: Obsidian's 4 s; 0: until dismissed). */
+	duration: number | undefined
+	constructor(message: string, duration?: number) {
+		this.duration = duration
+		notices.push(message)
+		noticesBy.push({ who: acting, message })
+		const document = noticeWindow.document as unknown as Document
+		this.containerEl = document.createElement('div')
+		this.messageEl = document.createElement('div')
+		this.messageEl.textContent = message
+		this.containerEl.appendChild(this.messageEl)
+		noticesShown.push(this)
+	}
+	/** Taken off the screen: one refreshed takes its place (`NoticeOptions.refreshed`). */
+	hide() {}
+}
+/** Every notice shown, in the order of `noticesBy`. */
+const noticesShown: NoticeStandIn[] = []
+
+/**
+ * @description What each notice shown since `from` offers to copy, its Copy button pressed: the text it writes to the
+ * clipboard, exactly (`sheet-notice.ts`), or undefined for a notice with no Copy button.
+ * @param from - where the notices begin (`noticesBy.length` before what told them)
+ * @returns each one's sentence, who showed it, and the text it offers
+ */
+async function offered(from: number): Promise<{ who: string | null; message: string; copy: string | undefined }[]> {
+	const told: Awaited<ReturnType<typeof offered>> = []
+	for (const [index, notice] of noticesShown.slice(from).entries()) {
+		const written: string[] = []
+		Object.defineProperty(noticeWindow.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void written.push(text) } })
+		const button = notice.containerEl.querySelector('button.oxidian-notice-copy') as HTMLButtonElement | null
+		button?.click()
+		await Bun.sleep(0)
+		// (A button that wrote nothing offers '', never the text.)
+		told.push({ ...noticesBy[from + index], copy: button ? written.join('') : undefined })
+	}
+	return told
+}
+
 mock.module('obsidian', () => ({
 	...obsidianStandIns,
 	TextFileView: TextFileViewStandIn,
 	Component: class {},
 	Scope: class {},
-	Notice: class {
-		constructor(message: string) {
-			notices.push(message)
-			noticesBy.push({ who: acting, message })
-		}
-	},
+	Notice: NoticeStandIn,
 	MarkdownRenderer: {},
 	Menu: class {},
 	Modal: class {},
@@ -222,7 +311,14 @@ mock.module('obsidian', () => ({
 	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
 }))
 mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
-mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
+/** What a view opened next makes its session with: the stand-in, but where a test needs a real undo history (`realSessions`). */
+let sessionClass: new (host: never, onChange: never) => object = SessionStandIn
+mock.module('./session.svelte', () => ({
+	SheetSession: function (host: never, onChange: never) {
+		return new sessionClass(host, onChange)
+	},
+	registerShortcuts: () => {}
+}))
 /** This device's formula bar choice (`formula-bar.svelte.ts`, whose rune can't run here): shown until switched. */
 const deviceBar = {
 	shown: true,
@@ -418,6 +514,98 @@ describe('a save that throws', () => {
 		await view.save()
 		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
 	})
+
+	/*
+		During a switch to another note: Obsidian's `loadFile` awaits `onUnloadFile` outside its try, so the switch is
+		cancelled and the pane keeps the note. Input must come back (`noteResumed`), and the person be told, unless
+		Obsidian's own failed write told them.
+	*/
+	const keptHere = 'Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.'
+	const lostOnClose = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note\u2019s text with them in.'
+
+	/*
+		Closing, or another kind of note opened in the pane, the view is gone before its last save runs (`View.close`
+		detaches it first; `WorkspaceLeaf.open` replaces it even when its close fails): the note can't stay open here, so
+		the notice says the changes aren't in it and offers the note with them to copy (0.6.1 review, 3-delta 🟡A).
+	*/
+	for (const [how, leave] of [
+		['the tab closed (onClose)', (view: { onClose(): Promise<void> }) => view.onClose()],
+		['a Markdown note opened in the pane (View.close)', (view: { close(): Promise<void> }) => view.close()]
+	] as const) {
+		test(`${how}, the values section failing: told the changes aren't in the note, offered the note with them to copy`, async () => {
+			const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+			session.type('A2', '2')
+			session.failNextSave = true
+			const from = noticesBy.length
+			await expect(leave(view as never)).rejects.toThrow('Maximum call stack size exceeded')
+			const told = await offered(from)
+			expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => one.message), told.map((one) => inputIn(one.copy ?? '', 'A2'))]).toEqual([undefined, [lostOnClose], ['2']])
+		})
+	}
+
+	test("the tab closed, the note's text not even writable without its values: no Copy clause, no button, kept until dismissed", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		// (A spreadsheet that nothing can write out: the save's text and the text to copy both throw, as `writeSheetNote` would.)
+		session.spreadsheet = { ...session.spreadsheet, cells: null as never }
+		const logged: unknown[][] = []
+		const error = console.error
+		console.error = (...args: unknown[]) => void logged.push(args)
+		const from = noticesBy.length
+		try {
+			await expect(view.onClose()).rejects.toThrow()
+		} finally {
+			console.error = error
+		}
+		const told = await offered(from)
+		const lostOnly = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.'
+		expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => [one.message, one.copy]), noticesShown.at(-1)?.duration, logged.length]).toEqual([undefined, [[lostOnly, undefined]], 0, 1])
+	})
+
+	test('switching to another spreadsheet, the values section failing: told it stays open, nothing to copy', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		const from = noticesBy.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('Maximum call stack size exceeded')
+		const told = await offered(from)
+		expect([view.file?.path, told.map((one) => [one.message, one.copy])]).toEqual(['Budget.md', [[keptHere, undefined]]])
+	})
+
+	test('during a switch, the values section failing: the note stays, input comes back, told; the next save writes it', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		const from = notices.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('Maximum call stack size exceeded')
+		expect([view.file?.path, session.calls.slice(-2), notices.slice(from)]).toEqual(['Budget.md', ['noteClosing', 'noteResumed'], [keptHere]])
+		await view.save()
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
+	})
+
+	test("during a switch, Obsidian's own write failing: input comes back, and Obsidian's notice is left to tell it", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		session.type('A2', '2')
+		vault.state.duringWrite = async () => {
+			throw new Error('EBUSY: the file is locked')
+		}
+		const from = notices.length
+		await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('EBUSY')
+		expect([view.file?.path, session.calls.slice(-2), notices.slice(from)]).toEqual(['Budget.md', ['noteClosing', 'noteResumed'], []])
+	})
+})
+
+describe('an ordinary save', () => {
+	// (Only the last save, as the note is let go, commits what is being typed and stops input: `#saveNow`'s `clear`.)
+	test('a save asked for, or the timer\u2019s, commits nothing being typed and leaves input open', async () => {
+		const { view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		session.typing = { cell: 'A3', text: 'still typing' }
+		await view.save()
+		view.requestSave()
+		await settle()
+		expect([session.calls, session.typing]).toEqual([[], { cell: 'A3', text: 'still typing' }])
+	})
 })
 
 describe('closing the view', () => {
@@ -454,6 +642,21 @@ describe('renaming the open note', () => {
 		session.selection = null
 		await view.loadFile(vault.file('Other'))
 		expect(session.selection).toBeNull()
+	})
+})
+
+/*
+	Another note opened in the pane: Obsidian's unload (`onUnloadFile` → `save(true)`). What is typed after the view's
+	own commit, before that save takes the text, goes into the save; nothing after it is taken in
+	(`SheetSession.noteClosing`) until the next note loads.
+*/
+describe('letting a note go while typing', () => {
+	test("typing begun after the unload's commit is saved with the note, and the session takes no more input after", async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		// (Typing begun just after `onUnloadFile` commits: Obsidian's save has not taken the text yet.)
+		session.afterCommit = () => (session.typing = { cell: 'B1', text: 'late' })
+		await view.loadFile(vault.file('Other'))
+		expect([inputIn(vault.disk('Budget'), 'B1'), session.calls]).toEqual(['late', ['commitEdit', 'commitEdit', 'noteClosing']])
 	})
 })
 
@@ -750,6 +953,9 @@ describe('two people in one spreadsheet, live', () => {
 		who.live.close()
 	}
 
+	/** Updates of the latest `pair` sent and not delivered yet (`atRest`); those held back while offline aren't on the way. */
+	let onTheWay = 0
+
 	/**
 	 * Two people with the same starting document (the server's), whose updates reach each other after `ms`. While
 	 * `offline()`, each one's updates wait, in order, until `online()`.
@@ -757,6 +963,7 @@ describe('two people in one spreadsheet, live', () => {
 	 *   moment, Yjs orders them by these
 	 */
 	async function pair(text: string, ms = 3, devices: { a?: Device; b?: Device } = {}, clients?: [number, number]) {
+		onTheWay = 0
 		const first = new Y.Doc()
 		if (clients) first.clientID = clients[0]
 		first.getText('content').insert(0, text)
@@ -768,7 +975,13 @@ describe('two people in one spreadsheet, live', () => {
 		const relay = (from: InstanceType<typeof Y.Doc>, to: InstanceType<typeof Y.Doc>) =>
 			from.on('update', (update: Uint8Array, origin: unknown) => {
 				if (origin === 'net') return
-				const deliver = () => setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				const deliver = () => {
+					onTheWay++
+					setTimeout(() => {
+						onTheWay--
+						Y.applyUpdate(to, update, 'net')
+					}, ms)
+				}
 				if (away) held.push(deliver)
 				else deliver()
 			})
@@ -783,15 +996,23 @@ describe('two people in one spreadsheet, live', () => {
 	}
 
 	const cells = (s: { session: SessionStandIn }) => Object.fromEntries(s.session.spreadsheet.cells.map((c) => [c.cell, c.input]))
+	/** What each line for `cell` in a person's text says, in order: the first is shown, any other is hidden. */
+	const linesOf = (s: { ytext: { toString(): string } }, cell: string) =>
+		s.ytext
+			.toString()
+			.split('\n')
+			.filter((line) => line.includes(`"cell":"${cell}"`))
+			.map((line) => (JSON.parse(line) as { input: string }).input)
 
 	test("a cell committed while someone inserts a row above it stays with its record, on both sides", async () => {
 		const names = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`A${n}`, `name${n}`]))
-		const { a, b } = await pair(noteText(names), 20)
+		const people = await pair(noteText(names), 20)
+		const { a, b } = people
 		const { insertLines } = await import('./structure')
 		// At the same moment: Arthur inserts a row at row 3; Basia sets name5's B cell.
 		a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 		b.session.type('B5', 'for name5')
-		await Bun.sleep(150)
+		await atRest(people)
 		expect(a.ytext.toString()).toBe(b.ytext.toString())
 		for (const side of [a, b]) {
 			const byCell = cells(side)
@@ -805,25 +1026,67 @@ describe('two people in one spreadsheet, live', () => {
 	/** Names in A1:A6, each a record; with `values`, its value beside it in B (`v1`…). */
 	const records = (values = false) => noteText(Object.fromEntries([1, 2, 3, 4, 5, 6].flatMap((n) => [[`A${n}`, `name${n}`], ...(values ? [[`B${n}`, `v${n}`]] : [])])))
 
-	/** Every row's cells by column letter, keyed by the name in its A cell: where each record's cells are. */
-	const byRecord = (side: { session: SessionStandIn }) => {
+	/**
+	 * Every row's cells by column letter, keyed by the name in its A cell: where each record's cells are. Every cell of the
+	 * sheet is counted: a row with no name holding something, or a name standing in two rows, fails here unless `expected`
+	 * says so.
+	 * → GOTCHA: such a row was once left out, and a second row with a name written over the first: a value shown twice, once
+	 *   beside no name, passed every check made through this.
+	 * @param expected - the cells a test expects in rows with no name, row by row, and the names it expects twice
+	 */
+	const byRecord = (side: { session: SessionStandIn }, expected: { nameless?: Record<string, string>[]; twice?: string[] } = {}) => {
 		const rows = new Map<number, Record<string, string>>()
 		for (const { cell, input } of side.session.spreadsheet.cells) {
 			const at = parseCell(cell)!
 			rows.set(at.row, { ...rows.get(at.row), [cell.replace(/\d+$/, '')]: input ?? '' })
 		}
+		const inOrder = [...rows].sort(([a], [b]) => a - b).map(([, row]) => row)
+		const names = inOrder.flatMap((row) => (row.A ? [row.A] : []))
+		const nameless = inOrder.filter((row) => !row.A && Object.values(row).some((value) => value !== ''))
+		const twice = [...new Set(names.filter((name, i) => names.indexOf(name) !== i))]
+		expect({ nameless, twice }).toEqual({ nameless: expected.nameless ?? [], twice: expected.twice ?? [] })
 		return Object.fromEntries([...rows.values()].filter((row) => row.A).map(({ A, ...rest }) => [A, rest]))
 	}
 
 	/** One of `pair`'s people. */
 	type Person = Awaited<ReturnType<typeof pair>>['a']
 
+	/**
+	 * @description Waits until both are at rest: nothing on the way between them, neither view holding anything back
+	 * (`liveHeld`), and neither text changing nor anything told, for 20 turns of 20 ms. (Turns, not a time: a machine
+	 * under load does less in each, and a fixed wait compared the texts before they had met.)
+	 * → KEY: whether the two agree is never asked here: two that stay apart come to rest too, and the test says so.
+	 * @throws where they aren't at rest after four seconds, with both texts
+	 */
+	async function atRest({ a, b }: { a: Person; b: Person }): Promise<void> {
+		const until = Date.now() + 4000
+		const texts = () => [a.ytext.toString(), b.ytext.toString()]
+		let last = ''
+		for (let still = 0; still < 20; ) {
+			await Bun.sleep(20)
+			const now = [...texts(), notices.length].join('\0')
+			const moving = onTheWay > 0 || a.view.liveHeld() || b.view.liveHeld() || now !== last
+			still = moving ? 0 : still + 1
+			last = now
+			if (Date.now() > until) throw new Error(`not at rest: ${onTheWay} on the way, held by a ${a.view.liveHeld()}, by b ${b.view.liveHeld()}\n\na has\n${texts().join('\n\nb has\n')}`)
+		}
+	}
+
+	test('waiting for rest never waits for two devices to agree: one update lost, they come to rest apart (guard: of every test that compares after it)', async () => {
+		const people = await pair(records(), 20)
+		people.offline()
+		people.a.session.type('B5', 'never arrives')
+		await atRest(people)
+		expect(people.a.ytext.toString()).toContain('never arrives')
+		expect(people.b.ytext.toString()).not.toContain('never arrives')
+	})
+
 	/** Arthur's change and Basia's at the same moment; then their updates meet. Both end with the same text. */
 	async function race(start: string, arthur: (a: Person) => void, basia: (b: Person) => void, devices: { a?: Device; b?: Device } = {}) {
 		const people = await pair(start, 20, devices)
 		arthur(people.a)
 		basia(people.b)
-		await Bun.sleep(200)
+		await atRest(people)
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
 		return people
 	}
@@ -885,7 +1148,7 @@ describe('two people in one spreadsheet, live', () => {
 		b.session.type('B5', 'yes')
 		await Bun.sleep(80)
 		a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-		await Bun.sleep(150)
+		await atRest({ a, b })
 		expect(a.ytext.toString()).toBe(b.ytext.toString())
 		for (const side of [a, b]) expect(byRecord(side)).toMatchObject({ name4: { B: 'yes' }, name5: { B: 'yes' } })
 	})
@@ -937,7 +1200,7 @@ describe('two people in one spreadsheet, live', () => {
 			const both = await pair(start, 20)
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -957,7 +1220,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('B6', 'by Arthur')
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
 			both.b.session.type('C4', 'by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -977,7 +1240,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('B3', 'new by Arthur')
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 2))
 			both.b.session.type('B4', 'new by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -997,7 +1260,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('B5', 'by Arthur')
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.type('C6', 'by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1023,7 +1286,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply((s) => insertLines(s, 's1', 'col', 5, 1))
 			await Bun.sleep(10)
 			both.online()
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1045,7 +1308,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.type('D1', 'note by Arthur')
 			both.b.session.apply(sortBy(1, false))
 			both.b.session.type('D2', 'note by Basia')
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1064,7 +1327,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
 			both.a.session.type('C5', 'note for name5')
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1081,7 +1344,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.a.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1104,7 +1367,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 5, 1))
 			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
-			await Bun.sleep(250)
+			await atRest(both)
 		} finally {
 			Math.random = random
 		}
@@ -1127,11 +1390,11 @@ describe('two people in one spreadsheet, live', () => {
 			await Bun.sleep(80)
 			const before = both.a.ytext.toString()
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 20, 1))
-			await Bun.sleep(80)
+			await atRest(both)
 			expect(both.a.ytext.toString()).toBe(before)
 			both.a.session.type('B5', 'for name5')
 			both.b.session.apply(theirs)
-			await Bun.sleep(200)
+			await atRest(both)
 			return both
 		})
 	}
@@ -1180,7 +1443,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply(theirs === 'a sort' ? sorted : (s) => insertLines(s, 's1', 'row', 4, 1))
 			await Bun.sleep(ms)
 			both.a.session.type(`C${rowOf(both.a, 'name5')}`, 'by Arthur')
-			await Bun.sleep(400)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1206,7 +1469,7 @@ describe('two people in one spreadsheet, live', () => {
 			const both = await pair(`---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith(start, ['Data']))}\n`, 20)
 			both.a.session.apply((s) => insertLines(s, 's2', 'row', 2, 1))
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1239,7 +1502,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply(sorted)
 			await Bun.sleep(10)
 			both.online()
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1261,7 +1524,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => deleteLines(s, 's1', 'col', 2, 1))
 			both.b.session.apply((s) => moveLines(s, 's1', 'col', 1, 1, 2))
 			both.b.session.type(`C${rowOf(both.b, 'name5')}`, 'second')
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1285,7 +1548,7 @@ describe('two people in one spreadsheet, live', () => {
 				await Bun.sleep(ms)
 				both.a.session.type(`C${rowOf(both.a, 'name5')}`, 'by Arthur')
 			}
-			await Bun.sleep(400)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1305,7 +1568,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
 			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.type(`C${rowOf(both.b, 'name4')}`, 'by Basia')
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1340,7 +1603,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
 			both.b.session.type('B5', '=Data!A5')
 			both.b.session.apply((s) => insertLines(s, 's2', 'row', 2, 1))
-			await Bun.sleep(300)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1372,7 +1635,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.type(`C${rowOf(both.b, 'name5')}`, 'by Basia')
 			await Bun.sleep(40)
 			both.a.session.type(`C${rowOf(both.a, 'name5')}`, 'by Arthur')
-			await Bun.sleep(400)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1389,7 +1652,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
 			both.a.session.type('B2', '')
 			both.b.session.apply(sorted)
-			await Bun.sleep(400)
+			await atRest(both)
 			return both
 		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
@@ -1665,6 +1928,12 @@ describe('two people in one spreadsheet, live', () => {
 		const faults: string[] = []
 		const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
 		if (people.some((person) => person.ytext.toString() !== people[0].ytext.toString())) faults.push('the texts differ')
+		// (One still holding what arrived, or who closed the note, shows something older, rightly.)
+		const lines = (s: Spreadsheet) => s.cells.flatMap((cell) => cellLine(cell) ?? []).sort().join('\n')
+		for (const person of people) {
+			const settled = person.view.file && !person.view.liveHeld()
+			if (settled && lines(person.session.spreadsheet) !== lines(readSheetNote(person.ytext.toString()).spreadsheet)) faults.push(`the screen of person ${people.indexOf(person) + 1} differs from the text`)
+		}
 		const deletions = changes.filter((c) => c.label.startsWith('delete row')).length
 		const columnDeleted = changes.some((c) => c.label.startsWith('delete col'))
 		const sheet = people[0].session.spreadsheet.cells.filter((c) => c.sheet === 's1')
@@ -2293,6 +2562,865 @@ describe('two people in one spreadsheet, live', () => {
 				expect(cells(side).A5).toBe('name4')
 			}
 			expect(notices.slice(told)).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
+		})
+
+		/*
+			Edited while holding for a change to the rows: a sort, Remove duplicates, or an undo of one (`own-changes.ts`).
+			Basia's edit reaches Arthur only after his change was made, so her own device puts it where its record went, a
+			formula's references shifted as when copied, as the change shifts the formulas it moves. What she typed into a row
+			the change takes away or fills goes, and she is told, with the text to copy.
+			→ GOTCHA: three known limits, all as in 0.8.0 (each case below run on it, but for the Copy button, which it has not),
+			  pinned here so that a change to one is seen:
+			  a formula reading another row than its own reads another cell after the change, on both devices, and nobody is
+			  told; text typed into the row an undo of Remove duplicates fills again is lost, told; an edit he had already,
+			  edited again while she holds, stays as he had it, told. Better ends were built for 0.6.1 and taken out before
+			  release (`fix/sheets-races-later`; coordinator, 2026-12-22).
+		*/
+		describe('edited while holding for a change to the rows (a sort, Remove duplicates, an undo of one): moved with its record as the change moves any cell, or gone with its row, told', () => {
+			/** Prices by tag: a twice (5, then 7), c once (3); `extra` cells besides. */
+			const prices = (extra: Record<string, string> = {}) => noteText({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', ...extra })
+			/** The cells' inputs as a spreadsheet holds them, by address. */
+			const inputs = (s: Spreadsheet) => s.cells.filter((c) => c.sheet === 's1').map((c) => `${c.cell}=${c.input ?? ''}`)
+
+			/** Everything both sent, delivered a frame at a time as `drain` does, each notice told to whoever received what set it off. */
+			async function drainTold(both: Awaited<ReturnType<typeof steppedPair>>) {
+				for (let round = 0; round < 50 && (both.queued.a.length || both.queued.b.length); round++) {
+					for (const sender of ['a', 'b'] as const) {
+						if (!both.queued[sender].length) continue
+						acting = sender === 'a' ? 'b' : 'a'
+						both.deliver(sender, true)
+						await settle()
+					}
+				}
+				acting = null
+			}
+
+			/**
+			 * @description Arthur (2) asks for `step`, which waits for Basia's (7) answer; she answers and, holding, makes
+			 * `edit` through her session (`edit` gets it: one change, or a command such as Ctrl+B's); then everything is
+			 * delivered, each device's notices told apart.
+			 * @param step - Arthur's structural change, asked for through his session: false, as it waits
+			 * @returns each one's notices, and what Basia showed right after her edit
+			 */
+			async function racedBy(both: Awaited<ReturnType<typeof steppedPair>>, step: () => boolean, edit: (session: SessionStandIn) => void) {
+				const toldBy = noticesBy.length
+				expect(step()).toBe(false)
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				// (She answered, and holds what she does now.)
+				expect(both.b.view.liveAgreeing).toBe(true)
+				edit(both.b.session)
+				await settle()
+				const typed = inputs(both.b.session.spreadsheet)
+				await drainTold(both)
+				const told = (who: 'a' | 'b') => noticesBy.slice(toldBy).filter((notice) => notice.who === who).map((notice) => notice.message)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) expect(side.view.liveAgreeing).toBe(false)
+				return { arthur: told('a'), basia: told('b'), typed }
+			}
+
+			/**
+			 * @description Arthur makes `command` with Basia present (agreed, made, delivered), then undoes it, racing `edit`
+			 * (`racedBy`).
+			 * @param text - the note both have open
+			 * @param command - Arthur's command, made through the session
+			 * @param edit - what Basia does while holding (`racedBy`)
+			 * @returns the two people, each one's notices, and what Basia showed right after her edit
+			 */
+			async function undoneWhileEditing(text: string, command: (s: Spreadsheet) => Spreadsheet, edit: (session: SessionStandIn) => void) {
+				const { inverseOp } = await import('./line-transform')
+				const both = await steppedPair(text, [2, 7], true)
+				let made: { from: Spreadsheet; to: Spreadsheet } | null = null
+				both.a.session.apply((s) => {
+					const to = command(s)
+					made = { from: s, to }
+					return to
+				})
+				await settle()
+				await drain(both)
+				// (His undo, as `#travel` makes it: the step's spreadsheet, made by the command's inverse.)
+				const { from, to } = made as unknown as { from: Spreadsheet; to: Spreadsheet }
+				const op = lineOpBetween(from, to)!
+				const undo = () => both.a.session.travel((s) => madeBy({ ...from }, s, inverseOp(op)))
+				return { both, ...(await racedBy(both, undo, edit)) }
+			}
+
+			/** A change to what a session shows, made as one edit (as the grid makes one). */
+			const changing = (change: (s: Spreadsheet) => Spreadsheet) => (session: SessionStandIn) => {
+				session.spreadsheet = change(session.spreadsheet)
+				session.onChange(session.spreadsheet)
+			}
+
+			/** Remove duplicates by tag over A2:C4 (the second a goes, and c moves up to row 3). */
+			const byTag = async () => {
+				const { removeDuplicateRows } = await import('./remove-duplicates')
+				const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 2 } }
+				return (s: Spreadsheet) => removeDuplicateRows(s, 's1', range, { header: false, columns: [0] }, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? '').spreadsheet
+			}
+			/** `mark` turned on at `address` as Ctrl/Cmd+B or Ctrl/Cmd+I does it (`toggleStyle`), that cell selected first. */
+			const marking = async (address: string, mark: 'bold' | 'italic') => {
+				const { toggleStyle } = await import('./commands')
+				const at = parseCell(address)!
+				return (session: SessionStandIn) => {
+					session.selection = { ranges: [{ start: at, end: at }], active: at, focus: at }
+					toggleStyle(session as unknown as Parameters<typeof toggleStyle>[0], mark)
+				}
+			}
+			/** `input` typed into `address`, as one edit. */
+			const typing = (...cells: [string, string][]) => changing((s) => cells.reduce((next, [address, input]) => setInput(next, 's1', parseCell(address)!, input), s))
+			/** The value each device shows at `address`. */
+			const shown = (both: { a: { session: SessionStandIn }; b: { session: SessionStandIn } }, address: string) => {
+				const at = parseCell(address)!
+				return [both.a.session.workbook.value('s1', at.row, at.col), both.b.session.workbook.value('s1', at.row, at.col)]
+			}
+
+			test("=B2*10 typed in c's price, reading a's qty, goes with c shifted as when copied, reading the duplicate's: 70 on both devices, nobody told, as in 0.8.0", async () => {
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), await byTag(), typing(['C3', '=B2*10']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C4: '=B3*10' })
+				expect([shown(both, 'C4'), arthur, basia]).toEqual([[70, 70], [], []])
+			})
+
+			for (const [mark, marked] of [['bold', '**=B2*10**'], ['italic', '*=B2*10*']] as const) {
+				test(`a formula from before the command, only made ${mark} while holding (its Ctrl/Cmd key), moves as the command moves it: as first typed, nobody told`, async () => {
+					// (c's price read the second a's qty: Remove duplicates shifted it to =B2*10 with c's row, as copied.)
+					const { both, arthur, basia, typed } = await undoneWhileEditing(prices({ C4: '=B3*10' }), await byTag(), await marking('C3', mark))
+					expect(typed).toContain(`C3=${marked}`)
+					for (const side of [both.a, both.b]) expect(cells(side).C4).toBe(marked.replace('B2', 'B3'))
+					expect([shown(both, 'C4'), arthur, basia]).toEqual([[70, 70], [], []])
+				})
+			}
+
+			test('text typed into the row the undo of Remove duplicates fills goes, and she is told of each, with the text to copy, as in 0.8.0; the rest is as he undid it', async () => {
+				const toldBy = noticesBy.length
+				const { both } = await undoneWhileEditing(prices({ A5: 'note' }), await byTag(), typing(['A4', 'd'], ['B4', '**4**']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', A5: 'note' })
+				expect(await offered(toldBy)).toEqual([
+					{ who: 'b', message: "Oxidian: The row or column of A4 was deleted elsewhere at the same moment, so your text wasn't saved: d", copy: 'd' },
+					{ who: 'b', message: "Oxidian: The row or column of B4 was deleted elsewhere at the same moment, so your text wasn't saved: **4**", copy: '**4**' }
+				])
+			})
+
+			test('only bold set on an empty cell of that row: gone, told, no text to copy, as in 0.8.0', async () => {
+				const toldBy = noticesBy.length
+				const { both } = await undoneWhileEditing(prices(), await byTag(), await marking('A4', 'bold'))
+				for (const side of [both.a, both.b]) expect(side.session.spreadsheet.cells.some((c) => c.style?.bold)).toBe(false)
+				expect(await offered(toldBy)).toEqual([{ who: 'b', message: "Oxidian: The row or column of A4 was deleted elsewhere at the same moment, so the formatting you set on A4 wasn't kept", copy: undefined }])
+			})
+
+			/*
+				An edit of Basia's that Arthur had, edited again while she holds for his change: his change moves the one he had
+				with its record, and the new one, looked for as no line at all, ends: she is told, with what she typed to copy.
+			*/
+			describe('an edit he had, edited again while she holds: the one he had stays, and she is told, as in 0.8.0', () => {
+				/**
+				 * @description Arthur removes duplicates with Basia present; she types `=B2*10` in c's price (row 3), and he has
+				 * it; then he undoes Remove duplicates as his session does it (her formula, arrived since, shifted with its row:
+				 * `=B3*10` in C4), racing `edit` (`racedBy`).
+				 */
+				async function receivedThenUndone(edit: (session: SessionStandIn) => void) {
+					const { inverseOp } = await import('./line-transform')
+					const both = await steppedPair(prices(), [2, 7], true)
+					const from = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const op = lineOpBetween(from, both.a.session.spreadsheet)!
+					both.b.session.type('C3', '=B2*10')
+					await settle()
+					await drain(both)
+					const undo = () => both.a.session.travel((s) => madeBy(setInput({ ...from }, 's1', parseCell('C4')!, '=B3*10'), s, inverseOp(op)))
+					const toldBy = noticesBy.length
+					await racedBy(both, undo, edit)
+					return { both, told: await offered(toldBy) }
+				}
+
+				test('only made bold: not bold, and she is told, her formula to copy with its bold', async () => {
+					const { both, told } = await receivedThenUndone(await marking('C3', 'bold'))
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3', C4: '=B3*10' })
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: C4 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*10**", copy: '**=B3*10**' }])
+				})
+
+				test('typed again: the first formula stays, and she is told, the second to copy', async () => {
+					const { both, told } = await receivedThenUndone(typing(['C3', '=B2*20']))
+					for (const side of [both.a, both.b]) expect(cells(side).C4).toBe('=B3*10')
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: C4 was changed elsewhere at the same moment, so your text wasn't saved: =B3*20", copy: '=B3*20' }])
+				})
+
+				test('a value typed again while a row is inserted above it: the first stays in its record, and she is told, the second to copy', async () => {
+					const { insertLines } = await import('./structure')
+					const toldBy = noticesBy.length
+					const both = await steppedPair(records(), [10, 5], true)
+					both.b.session.type('B5', 'before')
+					await settle()
+					await drain(both)
+					both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+					await settle()
+					both.deliver('a', true)
+					await settle()
+					expect(both.b.view.liveAgreeing).toBe(true)
+					both.b.session.type('B5', 'after')
+					await settle()
+					await drainTold(both)
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					for (const side of [both.a, both.b]) expect([cells(side).B6, byRecord(side).name5]).toEqual(['before', { B: 'before' }])
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: "Oxidian: B6 was changed elsewhere at the same moment, so your text wasn't saved: after", copy: 'after' }])
+				})
+
+				/*
+					Nobody present, so his undo isn't agreed first: her edit goes out before it reaches her, and his undo didn't have
+					it, so it is taken where the undo takes its record and kept there. In a race (her row inserted too), so whichever wins.
+					→ GOTCHA: a known loss of this release, the same as in 0.8.0 (run on it, cell for cell): where hers wins, his undo
+					  is done again from its op alone, and the duplicate it brought back is gone, unsaid. To be cured with
+					  `fix/sheets-put-back-raced`.
+				*/
+				describe('nobody present: her edit out before his undo reaches her', () => {
+					/**
+					 * @description As `receivedThenUndone`, nobody present: at the same moment, neither having the other's, Arthur
+					 * undoes Remove duplicates and Basia makes `edit`, first inserting a row at `at` when `winner` is given (whose
+					 * change wins the race, by the ids), else making no change to the rows; then everything is delivered.
+					 * @returns the two people, and the notices since
+					 */
+					async function receivedThenRaced(edit: (session: SessionStandIn) => void, winner: 'arthur' | 'basia' | null, at = 9) {
+						const { inverseOp } = await import('./line-transform')
+						const { insertLines } = await import('./structure')
+						const both = await steppedPair(prices(), [2, 7])
+						const from = both.a.session.spreadsheet
+						both.a.session.apply(await byTag())
+						await settle()
+						await drain(both)
+						const op = lineOpBetween(from, both.a.session.spreadsheet)!
+						both.b.session.type('C3', '=B2*10')
+						await settle()
+						await drain(both)
+						const toldBy = noticesBy.length
+						const [arthurId, basiaId] = winner === 'arthur' ? [0.1, 0.9] : [0.9, 0.1]
+						seeded(arthurId, () => both.a.session.travel((s) => madeBy(setInput({ ...from }, 's1', parseCell('C4')!, '=B3*10'), s, inverseOp(op))))
+						if (winner) seeded(basiaId, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', at, 1)))
+						edit(both.b.session)
+						await settle()
+						await drainTold(both)
+						// (Premise: raced as asked, the loser's change done again; or, with no change of hers, nothing done again.)
+						const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+						expect(redone.map((entry) => entry.op.kind)).toEqual(winner ? [winner === 'arthur' ? 'lines' : 'rows'] : [])
+						expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+						return { both, toldBy }
+					}
+
+					for (const winner of [null, 'arthur', 'basia'] as const) {
+						const how = winner ? `her row lower down racing it, ${winner} winning` : 'no change of hers to the rows'
+						// (The duplicate's qty, or the empty row it was in: the known loss above.)
+						const [duplicate, reads, qty] = winner === 'basia' ? [{}, 'the empty row the duplicate was in', 0] : [{ A3: 'a', B3: '7' }, "the duplicate's qty", 7]
+						test(`${how}: only made bold, kept bold where its record went, reading ${reads}; nobody told, as in 0.8.0`, async () => {
+							const { both, toldBy } = await receivedThenRaced(await marking('C3', 'bold'), winner)
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', ...duplicate, A4: 'c', B4: '3', C4: '**=B3*10**' })
+							expect([shown(both, 'C4'), noticesBy.slice(toldBy)]).toEqual([[qty * 10, qty * 10], []])
+						})
+
+						test(`${how}: typed again, the second formula kept where its record went, reading ${reads}; nobody told, as in 0.8.0`, async () => {
+							const { both, toldBy } = await receivedThenRaced(typing(['C3', '=B2*20']), winner)
+							for (const side of [both.a, both.b]) expect(cells(side).C4).toBe('=B3*20')
+							expect([shown(both, 'C4'), noticesBy.slice(toldBy)]).toEqual([[qty * 20, qty * 20], []])
+						})
+					}
+
+					test('her row lower down racing it, basia winning, her formula not touched since: it reads the empty row too; nobody told, as in 0.8.0', async () => {
+						const { both, toldBy } = await receivedThenRaced(() => {}, 'basia')
+						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A4: 'c', B4: '3', C4: '=B3*10' })
+						expect([shown(both, 'C4'), noticesBy.slice(toldBy)]).toEqual([[0, 0], []])
+					})
+
+					test("her row at the top racing it, arthur winning: only made bold, kept bold where his undo and her row leave c's price; nobody told, as in 0.8.0", async () => {
+						// (Her row at the top takes everything down one: c's price is C4 in her view as she makes it bold.)
+						const { both, toldBy } = await receivedThenRaced(await marking('C4', 'bold'), 'arthur', 0)
+						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', C5: '**=B4*10**' })
+						expect([shown(both, 'C5'), noticesBy.slice(toldBy)]).toEqual([[70, 70], []])
+					})
+
+					/*
+						A formula the change he undoes had rewritten: Arthur deletes b's row, so D1's =B3*2 reads #REF!, and both have
+						it. Then at the same moment he undoes the delete, which writes =B3*2 back (`stepInputsBack`), and Basia makes D1
+						bold, no change of hers to the rows. Both lines stay, the first is shown, and nobody is told that the other is
+						lost: his line first, her bold; hers first, the formula he brought back, so D1 stays `#REF!` on both devices
+						though the row is back.
+						→ GOTCHA: that is 0.8.0's fault (run on it), back by ruling (coordinator, 2026-12-22) until edits like this are
+						  told. Her bold isn't written onto his formula: with three people, that could put it on another record.
+					*/
+					for (const [clients, kept, shows, hidden, lost] of [
+						[[2, 7], '=B3*2', 14, '**=#REF!*2**', 'her bold'],
+						[[7, 2], '**=#REF!*2**', { error: '#REF!' }, '=B3*2', 'the formula it brings back']
+					] as [[number, number], string, CellValue, string, string][]) {
+						test(`D1 made #REF! by a delete, made bold by her as his undo of it reaches her (clients ${clients.join('/')}): ${kept} on both devices, ${lost} is lost as a hidden line and nobody is told, as in 0.8.0`, async () => {
+							const { deleteLines } = await import('./structure')
+							const { inverseOp } = await import('./line-transform')
+							const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', C1: 'price', D1: '=B3*2', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' }), clients)
+							const from = both.a.session.spreadsheet
+							both.a.session.apply((s) => deleteLines(s, 's1', 'row', 2, 1))
+							await settle()
+							await drain(both)
+							// (The premise: the delete left D1 reading #REF!, on both devices.)
+							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('=#REF!*2')
+							const op = lineOpBetween(from, both.a.session.spreadsheet)!
+							const toldBy = noticesBy.length
+							both.a.session.travel((s) => madeBy({ ...from }, s, inverseOp(op)))
+							;(await marking('D1', 'bold'))(both.b.session)
+							await settle()
+							await drainTold(both)
+							expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: kept, A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
+							expect(linesOf(both.a, 'D1')).toEqual([kept, hidden])
+							expect([shown(both, 'D1'), noticesBy.slice(toldBy)]).toEqual([[shows, shows], []])
+						})
+					}
+				})
+			})
+
+			test('a sort (not an undo) racing her edit: =B4*C4 moves with its record and reads it there', async () => {
+				const { sortRange } = await import('./sort')
+				const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 3 } }
+				const byQty = (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 1, descending: false }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+				const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' }), [2, 7], true)
+				// (By qty, smallest first: c to row 2, a to row 3, b to row 4.)
+				const { arthur, basia } = await racedBy(both, () => both.a.session.apply(byQty), typing(['D4', '=B4*C4']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'c', B2: '3', C2: '4', D2: '=B2*C2', A3: 'a', B3: '5', C3: '2', A4: 'b', B4: '7', C4: '3' })
+				expect([shown(both, 'D2'), arthur, basia]).toEqual([[12, 12], [], []])
+			})
+
+			test('text typed into a row the undo of an insertion deletes goes with the row, said', async () => {
+				const { insertLines } = await import('./structure')
+				const { both, arthur, basia } = await undoneWhileEditing(prices(), (s) => insertLines(s, 's1', 'row', 2, 1), typing(['A3', 'x']))
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'a', B3: '7', A4: 'c', B4: '3' })
+				expect([arthur, basia]).toEqual([[], ["Oxidian: The row or column of A3 was deleted elsewhere at the same moment, so your text wasn't saved: x"]])
+			})
+
+			test('text typed into a duplicate Remove duplicates deletes goes with it, said', async () => {
+				const toldBy = noticesBy.length
+				const both = await steppedPair(prices(), [2, 7], true)
+				both.a.session.apply(await byTag())
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				expect(both.b.view.liveAgreeing).toBe(true)
+				both.b.session.type('B3', '8')
+				await settle()
+				await drainTold(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A3: 'c', B3: '3' })
+				expect(noticesBy.slice(toldBy)).toEqual([{ who: 'b', message: "Oxidian: The row or column of B3 was deleted elsewhere at the same moment, so your text wasn't saved: 8" }])
+			})
+			/** `act` run with every new id answering from `value` (`newId` reads `Math.random`): the lower wins a race. */
+			function seeded<T>(value: number, act: () => T): T {
+				const real = Math.random
+				Math.random = () => value
+				try {
+					return act()
+				} finally {
+					Math.random = real
+				}
+			}
+
+			/*
+				Nobody present: a formula typed while somebody else sorts, found by the comparisons with 0.8.0 (2026-12-22).
+				→ GOTCHA: a known limit, as in 0.8.0 (each case run on it): the formula stands as typed in its cell, and the sort
+				  moved the row it read, so it reads another record's cell, on both devices, whichever change wins a race (seeds 4
+				  and 89) and without one (seed 908), and nobody is told.
+				→ KEY: where it is gone, it is told once, with the text to copy, however often the sort comes (seed 31), and where
+				  another cell shows the same formula in its place (the guard).
+			*/
+			describe('nobody present, a formula typed while somebody else sorts: it stands as typed, or is gone, told', () => {
+				/**
+				 * @description The sort Basia makes: rows 2 to 4, by column A, Z to A. Their order turns round, row 3 stays.
+				 * @param s - the spreadsheet sorted
+				 */
+				async function zToA() {
+					const { sortRange } = await import('./sort')
+					const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 3 } }
+					return (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+				}
+
+				/**
+				 * @description Nobody present: Arthur types `formula` in `at` and changes rows or columns (`his`), and at the same
+				 * moment Basia sorts. Then everything is delivered.
+				 * @param winner - whose change wins the race, or null: he changes no rows or columns, so there is none
+				 * @param clients - the two devices' client ids
+				 * @returns the two people, and what each was told, offered to copy
+				 */
+				async function typedWhileSorted(text: string, clients: [number, number], at: string, formula: string, winner: 'arthur' | 'basia' | null, his?: (s: Spreadsheet) => Spreadsheet) {
+					const both = await steppedPair(text, clients)
+					const toldBy = noticesBy.length
+					const sorts = await zToA()
+					both.a.session.type(at, formula)
+					if (his) seeded(winner === 'arthur' ? 0.1 : 0.9, () => both.a.session.apply(his))
+					seeded(winner === 'arthur' ? 0.9 : 0.1, () => both.b.session.apply(sorts))
+					await settle()
+					await drainTold(both)
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					// (The premise: a race, or none.)
+					const redone = both.a.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.length).toBe(his ? 1 : 0)
+					return { both, told: await offered(toldBy) }
+				}
+
+				/** Records a, b and c in rows 2 to 4, b's price (D3) empty; column B holds nothing. */
+				const priced = noteText({ A1: 'tag', C1: 'qty', D1: 'price', A2: 'a', C2: '7', A3: 'b', C3: '5', A4: 'c', C4: '2' })
+
+				for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+					const ids = `clients ${clients.join('/')}`
+
+					for (const winner of ['basia', 'arthur'] as const) {
+						test(`seed 4, a row: he types =C4*10 and inserts a row below, ${winner} winning the race (${ids}): it stands, reading a's qty, nobody told, as in 0.8.0`, async () => {
+							const { insertLines } = await import('./structure')
+							const { both, told } = await typedWhileSorted(priced, clients, 'D3', '=C4*10', winner, (s) => insertLines(s, 's1', 'row', 9, 1))
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', C1: 'qty', D1: 'price', A2: 'c', C2: '2', A3: 'b', C3: '5', D3: '=C4*10', A4: 'a', C4: '7' })
+							expect([shown(both, 'D3'), told]).toEqual([[70, 70], []])
+						})
+					}
+
+					test(`seed 89, a column: he types =C4*10 and deletes an empty column, her sort winning the race (${ids}): it stands, reading a's qty, nobody told, as in 0.8.0`, async () => {
+						const { deleteLines } = await import('./structure')
+						const { both, told } = await typedWhileSorted(priced, clients, 'D3', '=C4*10', 'basia', (s) => deleteLines(s, 's1', 'col', 1, 1))
+						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'c', B2: '2', A3: 'b', B3: '5', C3: '=B4*10', A4: 'a', B4: '7' })
+						expect([shown(both, 'C3'), told]).toEqual([[70, 70], []])
+					})
+
+					test(`seed 908: he types =C4*10 over b's price while she sorts, no race (${ids}): it stands, reading a's qty, nobody told, as in 0.8.0`, async () => {
+						const { both, told } = await typedWhileSorted(noteText({ A1: 'tag', C1: 'qty', D1: 'price', A2: 'a', C2: '7', A3: 'b', C3: '5', D3: '50', A4: 'c', C4: '2' }), clients, 'D3', '=C4*10', null)
+						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', C1: 'qty', D1: 'price', A2: 'c', C2: '2', A3: 'b', C3: '5', D3: '=C4*10', A4: 'a', C4: '7' })
+						expect([shown(both, 'D3'), told]).toEqual([[70, 70], []])
+					})
+				}
+
+				// (A true loss, a neighbour's formula that says the same coming to stand where his was: he must hear of it.)
+				test("guard: his =$B$1*10 typed over by her in the row she moves away, a row that looks the same moving up into its place: told his text wasn't saved", async () => {
+					const { moveLines } = await import('./structure')
+					const both = await steppedPair(noteText({ A1: 'tag', B1: '3', C3: '=$B$1*10' }), [2, 7])
+					const toldBy = noticesBy.length
+					both.a.session.type('C2', '=$B$1*10')
+					both.b.session.apply((s) => moveLines(s, 's1', 'row', 1, 1, 4))
+					both.b.session.type('C5', 'hers')
+					await settle()
+					await drainTold(both)
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: '3', C2: '=$B$1*10', C5: 'hers' })
+					expect(await offered(toldBy)).toEqual([{ who: 'a', message: "Oxidian: C5 was changed elsewhere at the same moment, so your text wasn't saved: =$B$1*10", copy: '=$B$1*10' }])
+				})
+
+				/**
+				 * @description Seed 31, three people, nobody present: at the same moment Basia types `formula` over n2's note (C2),
+				 * Carl sorts rows 1 to 6 by column A, Z to A, and Arthur inserts a column at D, his change winning the race with
+				 * Carl's. Basia gets the sort twice: as Carl first made it, and as he did it again after Arthur's column.
+				 * @param clients - the three devices' client ids
+				 * @returns the people, and what Basia was told, offered to copy
+				 */
+				async function sortedTwice(clients: [number, number, number], formula: string) {
+					const { insertLines } = await import('./structure')
+					const { sortRange } = await import('./sort')
+					const rows = [1, 2, 3, 4, 5, 6].flatMap((n) => [[`A${n}`, `n${n}`], [`B${n}`, String(n)]])
+					const group = await steppedGroup(noteText(Object.fromEntries([...rows, ['C2', 'Open'], ['C3', 'Open']])), clients, false)
+					const { a, b, c } = group.people
+					const toldBy = noticesBy.length
+					const range = { start: { row: 0, col: 0 }, end: { row: 5, col: 3 } }
+					const valueOf = (s: Spreadsheet) => (row: number, col: number) => s.cells.find((cell) => cell.cell === formatCell({ row, col }))?.input ?? null
+					b.session.type('C2', formula)
+					await settle()
+					seeded(0.9, () => c.session.apply((s) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, valueOf(s))))
+					await settle()
+					seeded(0.1, () => a.session.apply((s) => insertLines(s, 's1', 'col', 3, 1)))
+					await settle()
+					await drainGroup(group)
+					acting = null
+					// (The premise: Carl's sort was done again, and all three end alike.)
+					const redone = b.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['rows'])
+					expect([a.ytext.toString(), c.ytext.toString()]).toEqual([b.ytext.toString(), b.ytext.toString()])
+					for (const side of [a, b, c]) expect(cells(side)).toMatchObject({ A5: 'n2', B5: '2' })
+					return { group, told: (await offered(toldBy)).filter(({ who }) => who === 'b') }
+				}
+
+				for (const clients of [[2, 5, 9], [9, 5, 2], [5, 2, 9]] as [number, number, number][]) {
+					const ids = `clients ${clients.join('/')}`
+
+					test(`seed 31, three people: her =SUM(B1:B4) as the sort comes a second time (${ids}): gone, and she is told once, with it to copy, as in 0.8.0`, async () => {
+						const { group, told } = await sortedTwice(clients, '=SUM(B1:B4)')
+						for (const side of Object.values(group.people)) expect(Object.values(cells(side)).filter((input) => input?.startsWith('='))).toEqual([])
+						expect(told).toEqual([{ who: 'b', message: "Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: =SUM(B1:B4)", copy: '=SUM(B1:B4)' }])
+					})
+				}
+			})
+			/*
+				Nobody present: at the same moment Arthur retypes D1 and inserts a row lower down, and Basia changes D1's look,
+				and inserts a row lower down too or not. Where their changes to the rows race, the loser's edit ends, and its author
+				is told of the text it held, to copy, whether it changed the text or its look (0.8.0's rule).
+				→ GOTCHA: where only one of them changed the rows there is no race, and it is as in 0.8.0 (each run on it), a fault
+				  back by ruling (coordinator, 2026-12-22) until it is told: both edits' lines stay in the text, the first is shown
+				  (whose depends on the devices' client ids), the other is hidden, and nobody is told that one was lost.
+				→ KEY: never written together, his text in her look (tried on the way to this release, and taken out). Where a
+				  third device changes rows at the same moment, the cell an edit is taken to may be another record's: her look
+				  went onto that record's text, or was carried there later on his, unsaid.
+			*/
+			describe('nobody present, a look and a text given one cell at the same moment: one is lost, told to its author where their changes to the rows race', () => {
+				/**
+				 * @description Nobody present: D1 reads `=B3*2`. At the same moment Arthur makes `his` in D1 and (unless `hisOp`
+				 * is false) inserts a row lower down, and Basia makes `hers` in D1 and, given `winner`, inserts a row lower down too.
+				 * @param winner - whose change to the rows wins their race, or null: Basia changes no rows, so there is none
+				 * @param clients - the two devices' client ids: whose line comes first in the text depends on them
+				 * @param his - what Arthur types in D1, or his change to it
+				 * @param hers - Basia's change to D1
+				 * @param hisOp - false: Arthur changes no rows, so Basia's row (`winner` 'basia') races nothing
+				 * @param others - cells the note holds besides, by address
+				 * @returns the two people, and each one's notices, offered to copy
+				 */
+				async function lookAndText(winner: 'arthur' | 'basia' | null, clients: [number, number], his: string | ((session: SessionStandIn) => void), hers: (session: SessionStandIn) => void, hisOp = true, others: Record<string, string> = {}) {
+					const { insertLines } = await import('./structure')
+					const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', D1: '=B3*2', A2: 'a', B2: '5', A3: 'b', B3: '7', ...others }), clients)
+					const toldBy = noticesBy.length
+					const [arthurId, basiaId] = winner === 'basia' ? [0.9, 0.1] : [0.1, 0.9]
+					if (typeof his === 'string') both.a.session.type('D1', his)
+					else his(both.a.session)
+					if (hisOp) seeded(arthurId, () => both.a.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					hers(both.b.session)
+					if (winner) seeded(basiaId, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 10, 1)))
+					await settle()
+					await drainTold(both)
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					// (The premise, where there is a race: it was had, and only the loser's change was done again.)
+					const redone = both.a.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.length).toBe(winner && hisOp ? 1 : 0)
+					return { both, told: await offered(toldBy) }
+				}
+
+				for (const winner of ['arthur', 'basia'] as const) {
+					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+						const race = `${winner} winning the race`
+						const [kept, value, loser] = winner === 'basia' ? ['**=B3*2**', 14, 'he is told his text'] : ['=B2*2', 10, 'she is told the text she made bold']
+						test(`he retypes it, she makes it bold, ${race} (clients ${clients.join('/')}): ${kept} on both devices, ${loser} was not kept`, async () => {
+							const { both, told } = await lookAndText(winner, clients, '=B2*2', await marking('D1', 'bold'))
+							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe(kept)
+							expect(shown(both, 'D1')).toEqual([value, value])
+							expect(told).toEqual([
+								winner === 'basia'
+									? { who: 'a', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: =B2*2", copy: '=B2*2' }
+									: { who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*2**", copy: '**=B3*2**' }
+							])
+						})
+					}
+				}
+
+				// (No race: 0.8.0's fault, see the GOTCHA above. The change that is lost stays as a second, hidden line.)
+				for (const [clients, kept, value, hidden, lost] of [[[2, 7], '=B2*2', 10, '**=B3*2**', 'her bold'], [[7, 2], '**=B3*2**', 14, '=B2*2', 'his text']] as [[number, number], string, number, string, string][]) {
+					test(`he retypes it, she makes it bold, no race (she changes no rows; clients ${clients.join('/')}): ${kept} on both devices, ${lost} is lost and nobody is told, as in 0.8.0`, async () => {
+						const { both, told } = await lookAndText(null, clients, '=B2*2', await marking('D1', 'bold'))
+						for (const side of [both.a, both.b]) expect(cells(side).D1).toBe(kept)
+						expect(shown(both, 'D1')).toEqual([value, value])
+						expect(linesOf(both.a, 'D1')).toEqual([kept, hidden])
+						expect(told).toEqual([])
+					})
+				}
+
+				test('he retypes it, she retypes it and makes it bold, no race: his kept, hers is lost as a hidden line and nobody is told, as in 0.8.0', async () => {
+					const { both, told } = await lookAndText(null, [2, 7], '=B2*2', typing(['D1', '**=B3*3**']))
+					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('=B2*2')
+					expect(linesOf(both.a, 'D1')).toEqual(['=B2*2', '**=B3*3**'])
+					expect(told).toEqual([])
+				})
+
+				test('he retypes it and makes it italic, she makes it bold, no race: his kept, her bold is lost as a hidden line and nobody is told, as in 0.8.0', async () => {
+					const { both, told } = await lookAndText(null, [2, 7], '*=B2*2*', await marking('D1', 'bold'))
+					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('*=B2*2*')
+					expect(linesOf(both.a, 'D1')).toEqual(['*=B2*2*', '**=B3*2**'])
+					expect(told).toEqual([])
+				})
+
+				// (His bold is on her text, so nothing of his was lost, and he is told his text wasn't saved, and offered the
+				// formula she had just replaced: 0.8.0's rule (run on it), which goes by the edit having ended.)
+				const boldEnded = [{ who: 'a', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*2**", copy: '**=B3*2**' }]
+				for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+					test(`he makes it bold, she retypes it and makes it bold, her row winning the race (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, he is told, as in 0.8.0`, async () => {
+						const { both, told } = await lookAndText('basia', clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']))
+						for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('**=B3*3**')
+						expect(told).toEqual(boldEnded)
+					})
+				}
+
+				// (Her row alone is no race: 0.8.0's fault, see the GOTCHA above. With his line first, her text is lost, unsaid.)
+				for (const { others, where } of [{ others: {}, where: '' }, { others: { D2: '**=B3*3**' }, where: ' as D2 shows it' }]) {
+					for (const [clients, kept, hidden, lost] of [[[2, 7], '**=B3*2**', '**=B3*3**', 'her text is lost'], [[7, 2], '**=B3*3**', '**=B3*2**', 'his bold is on it']] as [[number, number], string, string, string][]) {
+						test(`he makes it bold, she retypes it and makes it bold${where}, her row alone (clients ${clients.join('/')}): ${kept} on both devices, ${lost}, nobody told, as in 0.8.0`, async () => {
+							const { both, told } = await lookAndText('basia', clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), false, others)
+							for (const side of [both.a, both.b]) expect(cells(side)).toMatchObject({ D1: kept, ...others })
+							expect(linesOf(both.a, 'D1')).toEqual([kept, hidden])
+							expect(told).toEqual([])
+						})
+					}
+				}
+
+				// (What she made says what another cell says: the same.)
+				for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+					test(`he makes it bold, she retypes it and makes it bold as D2 shows it, her row winning the race (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, he is told, as in 0.8.0`, async () => {
+						const { both, told } = await lookAndText('basia', clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), true, { D2: '**=B3*3**' })
+						for (const side of [both.a, both.b]) expect([cells(side).D1, cells(side).D2]).toEqual(['**=B3*3**', '**=B3*3**'])
+						expect(told).toEqual(boldEnded)
+					})
+				}
+			})
+			/*
+				Nobody present, so nothing is agreed first: Arthur undoes Remove duplicates while Basia inserts a row lower down
+				and edits c's row, neither having the other's. The two changes to the rows race (`own-changes.ts`), the lower id
+				winning; the loser takes its own out and does it again after the winner's (`#yieldRun`, `#doAgain`). Whichever
+				wins, her edit ends as when agreed: moved with its record, or gone with its row, told.
+				→ GOTCHA: a known loss of this release, the same as in 0.8.0 (each case run on it): where Basia wins, Arthur's
+				  undo is done again from its op alone, and the duplicate it brought back is gone, unsaid (`duplicate`). To be
+				  cured with `fix/sheets-put-back-raced`.
+			*/
+			describe('nobody present, so the two changes race: as when agreed, whichever wins, but for the duplicate', () => {
+				/** The duplicate Arthur's undo brought back, in row 3: there where his undo won, gone where it lost. */
+				const duplicate = (winner: 'arthur' | 'basia') => (winner === 'arthur' ? { A3: 'a', B3: '7' } : {})
+
+				/**
+				 * @description Nobody present: Arthur removes duplicates by tag, and both have it. Then at the same moment, neither
+				 * having the other's, Arthur undoes it and Basia inserts a row lower down and makes `edit`; `winner`'s change gets
+				 * the lower id. Then everything is delivered.
+				 * @param winner - whose change to the rows wins the race
+				 * @param edit - Basia's edit, after her insertion
+				 * @returns the two people, and what each was told, offered to copy
+				 */
+				async function racing(winner: 'arthur' | 'basia', edit: (session: SessionStandIn) => void, text = prices()) {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					const both = await steppedPair(text, [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					const [arthurId, basiaId] = winner === 'arthur' ? [0.1, 0.9] : [0.9, 0.1]
+					seeded(arthurId, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					seeded(basiaId, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					edit(both.b.session)
+					await settle()
+					await drainTold(both)
+					// (Premise: the race was had and decided as asked: the loser's change done again, marked so.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual([winner === 'arthur' ? 'lines' : 'rows'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					return { both, told: await offered(toldBy) }
+				}
+
+				/*
+					Review 2's 🟢, three people: Arthur inserts a row at the top and Carl deletes row 3 at the same moment, their
+					changes racing, while Basia makes name5's B bold; the updates go round in the order below, one of review 2's
+					probe's (its order 1). Her device misjudges where her record went (three devices: the module GOTCHA in
+					`own-changes.ts`): the cell her edit lands on is name6's. Her edit ends there, said, also where that was bold
+					already, and it never goes onto another record's text.
+				*/
+				/**
+				 * @description The race above, from `values` in column B (name1 to name6 in A): everything delivered, in that
+				 * order, then the rest.
+				 * @param values - B1 to B6, B5 plain (`v5`, the one she makes bold)
+				 * @returns the three people and what each was told
+				 */
+				async function lookRaced(values: readonly string[]) {
+					const { insertLines, deleteLines } = await import('./structure')
+					const group = await steppedGroup(noteText(Object.fromEntries(values.flatMap((value, i) => [[`A${i + 1}`, `name${i + 1}`], [`B${i + 1}`, value]]))), [2, 5, 9], false)
+					const { a, b, c } = group.people as Record<'a' | 'b' | 'c', Person>
+					const toldBy = noticesBy.length
+					seeded(0.2578987693414092, () => a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					const bold = await marking('B5', 'bold')
+					bold(b.session)
+					seeded(0.18510598200373352, () => c.session.apply((s) => deleteLines(s, 's1', 'row', 2, 1)))
+					await settle()
+					const order = ['c → server (all)', 'server → a (all)', 'a → server', 'server → c (all)', 'b → server', 'server → b (all)', 'a → server', 'server → b', 'server → a', 'b → server (all)', 'server → a (all)', 'server → c', 'server → c (all)']
+					for (const step of order) {
+						const label = step.replace(' (all)', '')
+						group.hops().find((one) => one.label === label)!.run(step.endsWith(' (all)'))
+						await settle()
+					}
+					await drainGroup(group)
+					// (Premise: all three agree, so what each shows is what all do.)
+					expect(new Set([a, b, c].map((one) => one.ytext.toString())).size).toBe(1)
+					return { people: [a, b, c], told: noticesBy.slice(toldBy) }
+				}
+
+				test("three people, two changes to the rows racing as she makes a cell bold: her bold never goes silently onto another record's text", async () => {
+					const { people, told } = await lookRaced(['v1', 'v2', 'v3', 'v4', 'v5', 'v6'])
+					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: 'v1' }, name2: { B: 'v2' }, name4: { B: 'v4' }, name5: { B: 'v5' }, name6: { B: 'v6' } })
+					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
+					// record has it. As in 0.8.0 the cell named is the one her edit was taken to, name6's: her record's is B5.)
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: B6 was changed elsewhere at the same moment, so your text wasn't saved: **v5**" }])
+				})
+
+				test("three people, two changes to the rows racing as she makes a cell bold: another record's text already bold isn't taken for hers", async () => {
+					const { people, told } = await lookRaced(['**v1**', '**v2**', '**v3**', '**v4**', 'v5', '**v6**'])
+					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: '**v1**' }, name2: { B: '**v2**' }, name4: { B: '**v4**' }, name5: { B: 'v5' }, name6: { B: '**v6**' } })
+					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
+					// record has it. As in 0.8.0 the cell named is the one her edit was taken to, name6's: her record's is B5.)
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: B6 was changed elsewhere at the same moment, so your text wasn't saved: **v5**" }])
+				})
+
+				// (Every other race here has the winner insert lower down, which moves nothing ours made: these have the winner's
+				// change move what ours made, and ours lose as a run of two, so what grades the move is a test.)
+				test("basia wins with a row at the top: Arthur's undo, done again after it, takes c's price from before the command where it made it: =B4*10, reading the duplicate's row, now empty: 0", async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					// (c's price read the second a's qty; Remove duplicates shifted it to =B2*10 with c's row, as copied.)
+					const both = await steppedPair(prices({ C4: '=B3*10' }), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.9, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					seeded(0.1, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					await settle()
+					await drainTold(both)
+					// (Premise: his undo lost, and was done again after her row.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['rows'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A5: 'c', B5: '3', C5: '=B4*10' })
+					expect([shown(both, 'C5'), noticesBy.slice(toldBy)]).toEqual([[0, 0], []])
+				})
+
+				test.each([
+					{ what: 'a row', axis: 'row', at: 2, left: { A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', A4: 'c', B4: '3' } },
+					{ what: 'a column', axis: 'col', at: 1, left: { A1: 'tag', C1: 'price', A2: 'a', A3: 'a', A4: 'c' } }
+				] as const)("basia wins over Arthur's undo of deleting $what: what it brought back is gone, unsaid, its place empty (a known loss of this release, as in 0.8.0)", async ({ axis, at, left }) => {
+					const { inverseOp } = await import('./line-transform')
+					const { deleteLines, insertLines } = await import('./structure')
+					const both = await steppedPair(prices(), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply((s) => deleteLines(s, 's1', axis, at, 1))
+					await settle()
+					await drain(both)
+					const deletion = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.9, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(deletion))))
+					seeded(0.1, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					await settle()
+					await drainTold(both)
+					// (Premise: his undo lost, and was done again after her row.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['lines'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual(left)
+					expect(noticesBy.slice(toldBy)).toEqual([])
+				})
+
+				test("basia wins over Arthur's undo and his sort by qty, done again as two: her =B2*10 goes with c through both, and the duplicate his undo brought back is gone; nobody told, as in 0.8.0", async () => {
+					const { inverseOp } = await import('./line-transform')
+					const { insertLines } = await import('./structure')
+					const { sortRange } = await import('./sort')
+					const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 2 } }
+					const byQty = (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 1, descending: false }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+					const both = await steppedPair(prices(), [2, 7])
+					const start = both.a.session.spreadsheet
+					both.a.session.apply(await byTag())
+					await settle()
+					await drain(both)
+					const removal = lineOpBetween(start, both.a.session.spreadsheet)!
+					const toldBy = noticesBy.length
+					seeded(0.8, () => both.a.session.travel((s) => madeBy({ ...start }, s, inverseOp(removal))))
+					seeded(0.9, () => both.a.session.apply(byQty))
+					seeded(0.1, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					both.b.session.type('C3', '=B2*10')
+					await settle()
+					await drainTold(both)
+					// (Premise: both of his lost, and were done again after hers.)
+					const redone = both.a.ytext.doc!.getArray<{ op: { redo?: boolean; kind?: string } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.map((entry) => entry.op.kind)).toEqual(['rows', 'rows'])
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					// (Down a row with the undo, up two with the sort: a formula reading the row above its own reads the header.)
+					for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'c', B2: '3', C2: '=B1*10', A3: 'a', B3: '5' })
+					expect(noticesBy.slice(toldBy)).toEqual([])
+				})
+
+				for (const winner of ['arthur', 'basia'] as const) {
+					describe(`${winner} wins`, () => {
+						test("=B2*10 typed in c's price, reading a's qty, goes with c shifted as when copied; nobody told, as in 0.8.0", async () => {
+							const { both, told } = await racing(winner, typing(['C3', '=B2*10']))
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', ...duplicate(winner), A4: 'c', B4: '3', C4: '=B3*10' })
+							// (Ten times the duplicate's qty, or the empty row it was in.)
+							const price = winner === 'arthur' ? 70 : 0
+							expect([shown(both, 'C4'), told]).toEqual([[price, price], []])
+						})
+
+						test('text typed into the row the undo fills goes, and Basia alone is told, with the text to copy, as in 0.8.0', async () => {
+							const { both, told } = await racing(winner, typing(['A4', 'd'], ['B4', '**4**']))
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', A2: 'a', B2: '5', ...duplicate(winner), A4: 'c', B4: '3' })
+							expect(told).toEqual([
+								{ who: 'b', message: "Oxidian: The row or column of A4 was deleted elsewhere at the same moment, so your text wasn't saved: d", copy: 'd' },
+								{ who: 'b', message: "Oxidian: The row or column of B4 was deleted elsewhere at the same moment, so your text wasn't saved: **4**", copy: '**4**' }
+							])
+						})
+
+						for (const [mark, marked] of [['bold', '**=B2*10**'], ['italic', '*=B2*10*']] as const) {
+							test(`a formula from before Remove duplicates, only made ${mark} (its Ctrl/Cmd key), moves as the undo moves it: as first typed, nobody told`, async () => {
+								// (c's price read the second a's qty: Remove duplicates shifted it to =B2*10 with c's row, as copied.)
+								const { both, told } = await racing(winner, await marking('C3', mark), prices({ C4: '=B3*10' }))
+								for (const side of [both.a, both.b]) expect(cells(side).C4).toBe(marked.replace('B2', 'B3'))
+								// (Ten times the duplicate's qty.)
+								const price = winner === 'arthur' ? 70 : 0
+								expect([shown(both, 'C4'), told]).toEqual([[price, price], []])
+							})
+						}
+					})
+				}
+			})
+
+			/*
+				A notice of the view's saying text typed here wasn't saved offers that text on its Copy button, whole and as
+				typed (`OwnNotice.copy`, `sheetNotice`), through both ways the view tells of an own edit (`place`, `lostOwn`);
+				one that loses no text offers nothing.
+			*/
+			describe('what a notice says wasn’t saved, offered to copy whole', () => {
+				/** About 500 characters over two lines, as a long note typed into a cell. */
+				const long = `${'a long first line, '.repeat(13)}\n${'and a second one after the break, '.repeat(8)}`
+
+				test('text typed into a duplicate Remove duplicates deletes: offered whole (about 500 characters, a line break in it)', async () => {
+					const toldBy = noticesBy.length
+					const both = await steppedPair(prices(), [2, 7], true)
+					both.a.session.apply(await byTag())
+					await settle()
+					both.deliver('a', true)
+					await settle()
+					both.b.session.type('B3', long)
+					await settle()
+					await drainTold(both)
+					// (The premise: long, and over a line break.)
+					expect([long.length > 490, long.includes('\n')]).toEqual([true, true])
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: The row or column of B3 was deleted elsewhere at the same moment, so your text wasn't saved: ${long}`, copy: long }])
+				})
+
+				test("one typed while another's value for the cell came in, written over hers: offered whole (`lostOwn`)", async () => {
+					const toldBy = noticesBy.length
+					const both = await steppedPair(records(true), [10, 5])
+					both.b.session.type('C2', long)
+					await settle()
+					both.a.session.type('C2', 'arthur')
+					both.deliver('b', true)
+					await settle()
+					await drainTold(both)
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, copy: long }])
+				})
+			})
+		})
+
+		// (The session refuses an undo or redo once agreed when it would take away a value that arrived meanwhile, and says so
+		// itself (`SheetSession.#travel`, `takenAwayNotice`): the view adds nothing, least of all a race that wasn't.)
+		test('an undo held back and agreed, as asked, but not made by the session: only the session says why', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			const why = "your undo wasn't made: it would take away a value that is in this cell now: d at Sheet 1!A4."
+			both.b.session.refuseAgreedTravel = why
+			both.b.session.travel((s) => insertLines(s, 's1', 'row', 3, 1))
+			await settle()
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(Object.keys(byRecord(both.b))).toEqual(['name1', 'name2', 'name3', 'name4', 'name5', 'name6'])
+			expect(notices.slice(told)).toEqual([`Oxidian: ${why}`])
 		})
 
 		test("answered while its own waited, and its author gone: it still holds for that change rather than going first", async () => {
@@ -3474,7 +4602,7 @@ describe('two people in one spreadsheet, live', () => {
 		a.session.apply((s) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null))
 		await Bun.sleep(10)
 		people.online()
-		await Bun.sleep(200)
+		await atRest(people)
 		expect(a.ytext.toString()).toBe(b.ytext.toString())
 		for (const side of [a, b]) {
 			expect(cells(side).A1).toBe('name6')
@@ -3497,7 +4625,7 @@ describe('two people in one spreadsheet, live', () => {
 		a.session.type('A2', 'Arthur')
 		b.session.type('B5', 'Basia')
 		a.session.type('A3', 'Arthur again')
-		await Bun.sleep(150)
+		await atRest({ a, b })
 		expect(cells(a)).toMatchObject({ A1: '1', A2: 'Arthur', A3: 'Arthur again', B5: 'Basia' })
 		expect(cells(b)).toEqual(cells(a))
 		expect(a.ytext.toString()).toBe(b.ytext.toString())
@@ -3513,13 +4641,13 @@ describe('two people in one spreadsheet, live', () => {
 			const { a, b } = await pair(noteText({ A1: '40' }), 20, {}, [first, second])
 			a.session.type('A1', '25')
 			b.session.type('A1', '70')
-			await Bun.sleep(150)
+			await atRest({ a, b })
 			expect(['25', '70']).toContain(cells(a).A1!)
 			expect(cells(b).A1).toBe(cells(a).A1)
 			// The one whose line is read takes the other out when it next writes (the other keeps it: see the view).
 			a.session.type('C1', 'later')
 			b.session.type('D1', 'later too')
-			await Bun.sleep(80)
+			await atRest({ a, b })
 			for (const side of [a, b]) expect(side.ytext.toString().split('\n').filter((l) => l.includes('"cell":"A1"')).length).toBe(1)
 		}
 	)
@@ -3546,6 +4674,642 @@ describe('two people in one spreadsheet, live', () => {
 		await Bun.sleep(40)
 		expect(b.ytext.toString()).toContain('status: done')
 		expect(cells(b).A1).toBe('1')
+	})
+
+	/*
+		Open item O-cut-live, pinned as it is: a formula typed at the same moment as an undo or redo of a cut, reading the
+		cells the cut moved, stays as typed and reads the place they left, on both devices, unsaid. A cut goes to the
+		others as cells, with no op beside the text and no gate, so nothing here judges it (`own-changes.ts` takes an
+		own edit through arriving structural changes alone); the merge is the text's. Past an undo or redo made after the formula arrived it
+		stays as typed too (`arrived-cut-refs.test.ts`). Its fix needs a cut and its undo or redo to carry an op: when it
+		lands, these turn into the cases it must pass.
+	*/
+	describe('O-cut-live (open): a formula typed while a cut is undone or redone', () => {
+		/** Labels tag and qty; a (qty 7), b (qty 5), c (qty 2). Column F is empty. */
+		const start = noteText({ A1: 'tag', B1: 'qty', A2: 'a', B2: '7', A3: 'b', B3: '5', A4: 'c', B4: '2' })
+		/** The value a device calculates at `address`. */
+		const value = (side: { session: SessionStandIn }, address: string) => {
+			const at = parseCell(address)!
+			return new Workbook(side.session.spreadsheet).value('s1', at.row, at.col)
+		}
+
+		/**
+		 * @description Arthur cuts a's, b's and c's qtys to F2:F4, and both have it. Then at the same moment: Arthur's undo
+		 * of it (with `redo`: undone first, both having that, then redone), handed to the view as the session's step over
+		 * cells only hands it, and Basia's `formula` typed at `at`.
+		 * @returns both people once their updates met, and the notices shown meanwhile
+		 */
+		async function travelWhileTyping(at: string, formula: string, redo = false) {
+			const { moveCells } = await import('./move')
+			const { a, b } = await pair(start, 20)
+			const before = a.session.spreadsheet
+			a.session.apply((s) => moveCells(s, 's1', parseRange('B2:B4')!, 's1', parseCell('F2')!))
+			await Bun.sleep(100)
+			const after = a.session.spreadsheet
+			if (redo) {
+				a.session.apply(() => before)
+				await Bun.sleep(100)
+			}
+			const told = notices.length
+			a.session.apply(() => (redo ? after : before))
+			b.session.type(at, formula)
+			await atRest({ a, b })
+			return { a, b, told: notices.slice(told) }
+		}
+
+		const cases = [
+			{ label: 'an undo, a formula reading a cell where the cut put it', at: 'D2', formula: '=F2*10', redo: false, qtyAt: 'B2' },
+			{ label: 'an undo, a range over the cells where the cut put them', at: 'D3', formula: '=SUM(F2:F4)', redo: false, qtyAt: 'B2' },
+			{ label: 'a redo, a formula reading a cell the redo cuts', at: 'D2', formula: '=B2*10', redo: true, qtyAt: 'F2' },
+			{ label: 'a redo, a range over the cells the redo cuts', at: 'D3', formula: '=SUM(B2:B4)', redo: true, qtyAt: 'F2' }
+		]
+		for (const { label, at, formula, redo, qtyAt } of cases) {
+			test(`${label}: kept as typed, reading the emptied place (0), on both devices, unsaid`, async () => {
+				const { a, b, told } = await travelWhileTyping(at, formula, redo)
+				expect(a.ytext.toString()).toBe(b.ytext.toString())
+				for (const side of [a, b]) {
+					expect(cells(side)[at]).toBe(formula)
+					expect(value(side, at)).toBe(0)
+					expect(cells(side)[qtyAt]).toBe('7')
+				}
+				expect(told).toEqual([])
+			})
+		}
+	})
+
+	/*
+		The same views over the product's own sessions (`SheetSession`, compiled for bun), so an undo is a real one: what a
+		change of rows or columns by one person does to the other's undo (`undo-past-moves.ts`), from the change to the notice.
+	*/
+	describe("another person's change of rows or columns, and this one's undo", () => {
+		let compiled: Awaited<ReturnType<typeof compileRunes>>
+		let RealSession: typeof SheetSession
+		beforeAll(async () => {
+			compiled = await compileRunes(import.meta.dir, ['session', 'markdown-cells'])
+			RealSession = (await compiled.load<{ SheetSession: typeof SheetSession }>('session')).SheetSession
+		})
+		afterAll(() => compiled.remove())
+
+		/** Runs `open`, the views it opens having real sessions. */
+		async function realSessions<T>(open: () => Promise<T>): Promise<T> {
+			sessionClass = RealSession as never
+			try {
+				return await open()
+			} finally {
+				sessionClass = SessionStandIn
+			}
+		}
+		/** A person's real session. */
+		const real = (side: { session: SessionStandIn }) => side.session as unknown as SheetSession
+		/** What each cell of a person's sheet holds. */
+		const grid = (side: { session: SessionStandIn }) => cells(side)
+		/** What `act` had someone told, whoever it was. */
+		async function toldBy(act: () => unknown) {
+			const from = notices.length
+			await act()
+			return notices.slice(from)
+		}
+
+		const inserted = "Oxidian: your undo wasn't made: rows were inserted elsewhere since that change, so its values could end up in the wrong rows."
+		const inAnother = "Oxidian: your undo wasn't made: what one row of this spreadsheet held was in another row after a change made elsewhere, so its values could end up in the wrong rows."
+
+		/** Sorts the six names Z to A, their values with them. */
+		const sortNames = async () => {
+			const { sortRange } = await import('./sort')
+			return (s: Spreadsheet) => sortRange(s, 's1', parseRange('A1:B6')!, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? '')
+		}
+		/** Inserts a row above row `row`. */
+		const insertAbove = async (row: number) => {
+			const { insertLines } = await import('./structure')
+			return (s: Spreadsheet) => insertLines(s, 's1', 'row', row - 1, 1)
+		}
+		/** Types `text` in `cell`. */
+		const typed = (cell: string, text: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(cell)!, text)
+
+		/** Two people live, each step of either reaching the other before the next. */
+		async function livePair(clients: [number, number] = [10, 5], present = false) {
+			const both = await realSessions(() => steppedPair(records(true), clients, present))
+			const does = async (who: 'a' | 'b', act: (session: SheetSession) => unknown) => {
+				act(real(both[who]))
+				await settle()
+				await drain(both)
+			}
+			return { both, does }
+		}
+
+		/** Two devices of one note nobody has open live: what each saves reaches the other as the file's text. */
+		async function restPair() {
+			const text = records(true)
+			const [a, b] = await realSessions(async () => [await openView({ Budget: text }, 'Budget'), await openView({ Budget: text }, 'Budget')])
+			const does = async (who: 'a' | 'b', act: (session: SheetSession) => unknown) => {
+				const [by, to] = who === 'a' ? [a, b] : [b, a]
+				act(real(by))
+				await by.view.save()
+				await Bun.sleep(5)
+				if (by.vault.disk('Budget') !== to.vault.disk('Budget')) to.vault.outside('Budget', by.vault.disk('Budget'))
+				await Bun.sleep(20)
+			}
+			return { both: { a, b }, does }
+		}
+
+		for (const [how, open, sentence] of [
+			['live', livePair, inserted],
+			['at rest', restPair, inAnother]
+		] as const) {
+			test(`${how}: he sorts, she inserts a row above: his undo writes nothing over anyone's rows, and he is told why`, async () => {
+				const { both, does } = await open()
+				const [sort, insert] = [await sortNames(), await insertAbove(1)]
+				await does('a', (session) => session.apply(sort))
+				expect(grid(both.a).A1).toBe('name6')
+				expect(await toldBy(() => does('b', (session) => session.apply(insert)))).toEqual([])
+				const after = grid(both.a)
+				expect([after.A1, after.A2, after.B2]).toEqual([undefined, 'name6', 'v6'])
+				expect(await toldBy(() => does('a', (session) => session.undo()))).toEqual([sentence])
+				for (const side of [both.a, both.b]) expect(grid(side)).toEqual(after)
+			})
+
+			test(`${how}: he types, she inserts a row above: his undo does nothing, and he is told why`, async () => {
+				const { both, does } = await open()
+				const insert = await insertAbove(1)
+				await does('a', (session) => session.apply(typed('D3', 'mine')))
+				expect(await toldBy(() => does('b', (session) => session.apply(insert)))).toEqual([])
+				expect(await toldBy(() => does('a', (session) => session.undo()))).toEqual([sentence])
+				for (const side of [both.a, both.b]) expect(grid(side).D4).toBe('mine')
+			})
+
+			test(`${how}: guard: she inserts a row below everything, and types there: his undo still takes back his typing`, async () => {
+				const { both, does } = await open()
+				const insert = await insertAbove(8)
+				const told = await toldBy(async () => {
+					await does('a', (session) => session.apply(typed('B3', 'mine')))
+					await does('b', (session) => session.apply(insert))
+					await does('b', (session) => session.apply(typed('A8', 'name8')))
+					await does('a', (session) => session.undo())
+				})
+				expect(told).toEqual([])
+				for (const side of [both.a, both.b]) expect([grid(side).B3, grid(side).A8]).toEqual(['v3', 'name8'])
+			})
+		}
+
+		test("live: an empty row inserted elsewhere above what only his redo holds changes no text, and his redo is still not made, told", async () => {
+			const { both, does } = await livePair()
+			const insert = await insertAbove(8)
+			await does('a', (session) => session.apply(typed('B9', 'mine')))
+			await does('a', (session) => session.undo())
+			const text = both.a.ytext.toString()
+			expect(await toldBy(() => does('b', (session) => session.apply(insert)))).toEqual([])
+			expect(both.a.ytext.toString()).toBe(text)
+			expect(await toldBy(() => does('a', (session) => session.redo()))).toEqual([inserted.replace('undo', 'redo')])
+			expect(grid(both.a).B9).toBeUndefined()
+		})
+
+		test('an undo waiting for the others to agree, their insertion going first: told it was not made; asked for again, told why it is not', async () => {
+			// (Basia's client id is the lower: of two asked for at once, hers is made first.)
+			const { both, does } = await livePair([7, 2], true)
+			const [sort, insert] = [await sortNames(), await insertAbove(1)]
+			await does('a', (session) => session.apply(sort))
+			const told = await toldBy(async () => {
+				real(both.a).undo()
+				real(both.b).apply(insert)
+				await settle()
+				await drain(both)
+			})
+			expect(told).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
+			expect(await toldBy(() => does('a', (session) => session.undo()))).toEqual([inserted])
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) expect([grid(side).A1, grid(side).A2, side.view.liveAgreeing]).toEqual([undefined, 'name6', false])
+		})
+
+		test('she deletes the last row and undoes that while they are apart: it comes as one change, and his undo of a frozen row, that left a range and its sum a row short, is not made, told (review, R1)', async () => {
+			const { setFrozen } = await import('./edit')
+			const { deleteLines } = await import('./structure')
+			const table = spreadsheetWith({ ...Object.fromEntries([1, 2, 3, 4, 5].flatMap((n) => [[`A${n + 1}`, `r${n}`], [`B${n + 1}`, String(n)]])), D1: '=SUM(Area)' })
+			const start = { ...table, sheets: [{ ...table.sheets[0], rows: { '3': 60 }, filter: { range: 'A1:B6', columns: { '1': { hidden: ['none'] } } } }], names: [{ name: 'Area', range: "'Sheet 1'!B2:B6" }] }
+			const people = await realSessions(() => pair(`---\noxidian-sheet: true\n---\n${sheetBlock(start)}\n`, 3, {}, [10, 20]))
+			const { a, b } = people
+			real(a).apply((s) => setFrozen(s, 's1', { rows: 1 }))
+			await atRest(people)
+			const stood = serializeSheet(real(a).spreadsheet)
+			people.offline()
+			real(b).apply((s) => deleteLines(s, 's1', 'row', 5, 1))
+			real(b).undo()
+			people.online()
+			await atRest(people)
+			expect(serializeSheet(real(a).spreadsheet)).toBe(stood)
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual(["Oxidian: your undo wasn't made: rows were deleted elsewhere since that change, so its changes could end up in the wrong rows."])
+			for (const side of [a, b]) expect([serializeSheet(real(side).spreadsheet), real(side).workbook.value('s1', 0, 3)]).toEqual([stood, 15])
+		})
+
+		test('he makes a filter while she types a value: nothing besides the cells was changed elsewhere, and his undo of what he did before is made', async () => {
+			const { createFilter } = await import('./filter')
+			const people = await realSessions(() => pair(records(true), 3, {}, [10, 20]))
+			const { a, b } = people
+			real(a).apply(typed('D2', 'his'))
+			await atRest(people)
+			people.offline()
+			real(b).apply(typed('D4', 'hers'))
+			real(a).apply((s) => createFilter(s, 's1', parseRange('A1:B6')!))
+			people.online()
+			await atRest(people)
+			expect(await toldBy(async () => (real(a).undo(), real(a).undo(), await atRest(people)))).toEqual([])
+			for (const side of [a, b]) expect([real(side).spreadsheet.sheets[0].filter, grid(side).D2, grid(side).D4]).toEqual([undefined, undefined, 'hers'])
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+		})
+
+		test('at the same moment both widen a column: the text has two lines for the tab, nothing unreadable; nobody is told as it arrives, and what each did before is not undone, told; what they do after is', async () => {
+			const { setSizes } = await import('./edit')
+			const people = await realSessions(() => pair(records(true), 3, {}, [10, 20]))
+			const { a, b } = people
+			const besides = (what: string) => `Oxidian: your undo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its ${what} belong.`
+			real(a).apply(typed('D1', 'his'))
+			await atRest(people)
+			expect(await toldBy(async () => {
+				real(a).apply((s) => setSizes(s, 's1', 'col', [0], 200))
+				real(b).apply((s) => setSizes(s, 's1', 'col', [1], 90))
+				await atRest(people)
+			})).toEqual([])
+			// (The one kept is the same on both; the other is kept apart, of a kind this version knows.)
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+			const { broken } = real(a).spreadsheet
+			expect(broken.map((line) => [(JSON.parse(line) as { sheet: string }).sheet, typeof (JSON.parse(line) as { cols?: unknown }).cols])).toEqual([['s1', 'object']])
+			for (const side of [a, b]) expect(await toldBy(async () => (real(side).undo(), await atRest(people)))).toEqual([besides('changes')])
+			// (What he does since undoes as ever, and the step from before still doesn't.)
+			real(a).apply(typed('D2', 'later'))
+			await atRest(people)
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual([])
+			for (const side of [a, b]) expect([grid(side).D1, grid(side).D2]).toEqual(['his', undefined])
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual([besides('changes')])
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+		})
+
+		test.each([
+			[140, 'a table', true],
+			[110, 'a table', false],
+			[140, 'a list', true]
+		] as const)('apart, he sorts %i rows and she types one value, the sheet’s values written under it as %s: where their texts are combined as one piece, lines of those end up among the sheet’s own, and both are told that; else he can undo his sort', async (count, as, combined) => {
+			const { isValuesLine } = await import('./format')
+			const { sortRange } = await import('./sort')
+			const { writeSheetWithValues } = await import('./note-values')
+			const rows = Array.from({ length: count }, (_, i) => i + 1)
+			// (A list, not a table, past 5,000 cells used: `defaultMaxCells`.)
+			const far = as === 'a list' ? [['J600', 'far']] : []
+			const table = spreadsheetWith(Object.fromEntries([['A1', 'name'], ['B1', 'key'], ['C1', 'price'], ['D1', 'note'], ...far, ...rows.flatMap((n) => [[`A${n + 1}`, `r${n}`], [`B${n + 1}`, String((n * 7919) % 10007)], [`C${n + 1}`, `c${n}`]])]))
+			// (As Oxidian writes it, its table of values under the sheet: without one, the first save would rewrite all of it.)
+			const text = writeSheetWithValues(`---\noxidian-sheet: true\n---\n${sheetBlock(table)}\n`, table, new Workbook(table))
+			const people = await realSessions(() => pair(text, 3, {}, [10, 20]))
+			const { a, b } = people
+			const told = await toldBy(async () => {
+				people.offline()
+				real(a).apply((s) => {
+					const inputs = new Map(s.cells.map((cell) => [cell.cell, cell.input]))
+					return sortRange(s, 's1', parseRange(`A1:D${count + 1}`)!, [{ col: 1, descending: false }], true, (row, col) => Number(inputs.get(formatCell({ row, col }))) || (inputs.get(formatCell({ row, col })) ?? ''))
+				})
+				real(b).apply(typed(`D${count / 2 + 1}`, 'hers'))
+				await settle()
+				people.online()
+				await atRest(people)
+			})
+			const combinedNotice = "Oxidian: your earlier changes can't be undone any more: a change that touched many cells of this spreadsheet was combined with another one."
+			expect(told).toEqual(combined ? [combinedNotice, combinedNotice] : [])
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+			for (const side of [a, b]) {
+				const { broken } = real(side).spreadsheet
+				expect([broken.length > 0, broken.every((line) => isValuesLine(line, as === 'a list' ? 'cell' : 'row'))]).toEqual([combined, true])
+				expect(real(side).history.canUndo).toBe(!combined)
+				// (Her value beside the record she typed it for, wherever the sort put that.)
+				const shown = grid(side)
+				expect(shown[`D${Object.entries(shown).find(([, input]) => input === `r${count / 2}`)![0].slice(1)}`]).toBe('hers')
+			}
+			if (combined) return
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual([])
+			for (const side of [a, b]) expect([grid(side).A2, grid(side)[`D${count / 2 + 1}`]]).toEqual(['r1', 'hers'])
+		})
+
+		test("his own values taking the place of others' lines for their cells, read back, hold back no undo: they came from him", async () => {
+			// He inserts a row and types two cells of it; she, without it, types the same two addresses: his text has two lines
+			// for each, hers read first. His next change of rows moves both, and his take their place (`writtenLive`).
+			const { both } = await livePair([10, 5])
+			const [insert, top] = [await insertAbove(3), await insertAbove(1)]
+			real(both.a).apply(insert)
+			real(both.a).apply((s) => typed('B3', 'a2')(typed('A3', 'a1')(s)))
+			real(both.b).apply((s) => typed('B3', 'b2')(typed('A3', 'b1')(s)))
+			await settle()
+			both.deliver('b', true)
+			await settle()
+			expect([grid(both.a).A3, grid(both.a).B3]).toEqual(['b1', 'b2'])
+			const told = await toldBy(async () => {
+				real(both.a).apply(top)
+				await settle()
+			})
+			expect([grid(both.a).A4, grid(both.a).B4]).toEqual(['a1', 'a2'])
+			expect(told).toEqual([])
+			expect(await toldBy(async () => (real(both.a).undo(), await settle()))).toEqual([])
+			expect(grid(both.a).A3).toBe('a1')
+		})
+	})
+
+	test("the changes of rows and columns that came with a text are handed to the session with it, and only those; none at rest", async () => {
+		const { insertLines } = await import('./structure')
+		const both = await steppedPair(records(true), [10, 5])
+		both.b.session.type('B5', 'typed')
+		await settle()
+		await drain(both)
+		both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+		await settle()
+		await drain(both)
+		expect(both.a.session.arrivals.map((arrival) => arrival?.ops?.map(({ kind, sheet }) => `${kind} ${sheet}`))).toEqual([undefined, [], ['lines s1']])
+
+		const { session, vault } = await openView({ Budget: records() }, 'Budget')
+		vault.outside('Budget', records(true))
+		await Bun.sleep(20)
+		expect(session.arrivals.map((arrival) => arrival?.ops ?? 'none')).toEqual(['none', []])
+	})
+
+	/*
+		Seed 140 of the comparisons with 0.8.0 (2026-12-22): nobody present, Basia clears or types over a formula that reads
+		another row and then sorts, while Arthur inserts a row or a column. The two changes race.
+		→ KEY: the loser's change is done again (`#doAgain`) with every cell as copied, as in 0.8.0: her edit, made before it,
+		  looks for what it replaced so. Rewritten to follow what it reads (kept: `fix/sheets-races-later`), the old formula wasn't found: it came
+		  back on every device, unsaid, or stood where she had typed, her text lost and said "changed elsewhere", which it wasn't.
+		Every end below is 0.8.0's, each run on it (the bold one in the comparison only).
+		→ GOTCHA: a fault of 0.8.0's own, pinned as it is (`sheWins`): where her change wins and his insertion had rewritten the
+		  formula she cleared, the formula is back on every device, unsaid.
+	*/
+	describe('nobody present, an edit made just before the sort, which races a change of rows or columns: the edit stays (seed 140)', () => {
+		/** `act` run with every new id answering from `value` (`newId` reads `Math.random`): the lower wins a race. */
+		function withIds<T>(value: number, act: () => T): T {
+			const real = Math.random
+			Math.random = () => value
+			try {
+				return act()
+			} finally {
+				Math.random = real
+			}
+		}
+		/** What one person does: each step made at once, on what they show by then. */
+		type Step = (session: SessionStandIn) => void
+		const edit = (change: (s: Spreadsheet) => Spreadsheet): Step => (session) => {
+			session.spreadsheet = change(session.spreadsheet)
+			session.onChange(session.spreadsheet)
+		}
+		const typed = (address: string, input: string) => edit((s) => setInput(s, 's1', parseCell(address)!, input))
+		const cleared = (address: string) => typed(address, '')
+		const inserted = async (axis: 'row' | 'col', at: number): Promise<Step> => {
+			const { insertLines } = await import('./structure')
+			return (session) => void session.apply((s) => insertLines(s, 's1', axis, at, 1))
+		}
+		/** Rows 2 and 3 by column A, Z to A: r5 comes above r2. */
+		const sorted = async (): Promise<Step> => {
+			const { sortRange } = await import('./sort')
+			const range = { start: { row: 1, col: 0 }, end: { row: 2, col: 2 } }
+			return (session) => void session.apply((s) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null))
+		}
+		/** Row 3 (r5) moved above row 2 (r2), as Move row up does it. */
+		const movedUp = async (): Promise<Step> => {
+			const { moveLines } = await import('./structure')
+			return (session) => void session.apply((s) => moveLines(s, 's1', 'row', 2, 1, 1))
+		}
+		const bold = async (address: string): Promise<Step> => {
+			const { toggleStyle } = await import('./commands')
+			const at = parseCell(address)!
+			return (session) => {
+				session.selection = { ranges: [{ start: at, end: at }], active: at, focus: at }
+				toggleStyle(session as unknown as Parameters<typeof toggleStyle>[0], 'bold')
+			}
+		}
+
+		/** Records r2 and r5 under cA, cB and cC, with `extra` besides: C2, r2's cC, is the cell Basia edits. */
+		const records = (extra: Record<string, string>) => noteText({ A1: 'cA', B1: 'cB', C1: 'cC', A2: 'r2', A3: 'r5', ...extra })
+		/** r2's cC, reading r5's cB. */
+		const otherRow = { C2: '=B3*1200' }
+
+		/**
+		 * @description Nobody present: Arthur makes `his` and Basia `hers` at the same moment, neither having the other's;
+		 * then everything is delivered.
+		 * @param winner - whose change of rows or columns gets the lower id, and so wins the race
+		 * @param pause - each of hers goes out on its own, instead of all together
+		 * @returns what both show, how many changes were done again, and every notice
+		 */
+		async function atOnce(start: Record<string, string>, his: Step[], hers: Step[], winner: 'arthur' | 'basia', clients: [number, number], pause = false) {
+			const both = await steppedPair(records(start), clients)
+			const toldBy = noticesBy.length
+			for (const step of his) withIds(winner === 'arthur' ? 0.1 : 0.9, () => step(both.a.session))
+			for (const step of hers) {
+				withIds(winner === 'arthur' ? 0.9 : 0.1, () => step(both.b.session))
+				if (pause) await settle()
+			}
+			await settle()
+			for (let round = 0; round < 50 && (both.queued.a.length || both.queued.b.length); round++) {
+				for (const sender of ['a', 'b'] as const) {
+					if (!both.queued[sender].length) continue
+					acting = sender === 'a' ? 'b' : 'a'
+					both.deliver(sender, true)
+					await settle()
+				}
+			}
+			acting = null
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(cells(both.b)).toEqual(cells(both.a))
+			const redone = both.a.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo).length
+			return { shown: cells(both.a), redone, told: noticesBy.slice(toldBy) }
+		}
+
+		/** The headers and names once a column was inserted before cB, and once a row was inserted above r2; r5 above r2 in both. */
+		const column = { A1: 'cA', C1: 'cB', D1: 'cC', A2: 'r5', A3: 'r2' }
+		const row = { A1: 'cA', B1: 'cB', C1: 'cC', A3: 'r5', A4: 'r2' }
+
+		interface Variant {
+			name: string
+			start: Record<string, string>
+			his: () => Promise<Step[]>
+			hers: () => Promise<Step[]>
+			/** What both show at the end, as 0.8.0 leaves it, whoever wins. */
+			end: Record<string, string>
+			/** The formula that is back besides, where her change wins: 0.8.0's own fault (the GOTCHA above). */
+			sheWins?: Record<string, string>
+			/** No race: only one of the two changes rows or columns. */
+			alone?: true
+			/** Each of hers goes out on its own. */
+			pause?: true
+		}
+		const hisColumn = async () => [await inserted('col', 1)]
+		const hisRow = async () => [await inserted('row', 1)]
+		const variants: Variant[] = [
+			// The two faces: red with the race repairs in (`fix/sheets-races-later`) where her sort loses.
+			{ name: 'FIRST FACE: she clears a formula that reads another row, then sorts: it stays cleared, and nobody is told anything', start: otherRow, his: hisColumn, hers: async () => [cleared('C2'), await sorted()], end: column },
+			{ name: 'SECOND FACE: she types over a formula that reads another row, then sorts: her text stays, and she isn’t told it was changed elsewhere', start: otherRow, his: hisColumn, hers: async () => [typed('C2', 'new'), await sorted()], end: { ...column, D3: 'new' } },
+			{ name: 'first face, he inserts a row', start: otherRow, his: hisRow, hers: async () => [cleared('C2'), await sorted()], end: row, sheWins: { C4: '=B5*1200' } },
+			{ name: 'second face, he inserts a row', start: otherRow, his: hisRow, hers: async () => [typed('C2', 'new'), await sorted()], end: { ...row, C4: 'new' } },
+			{ name: 'first face, the cells it reads filled', start: { B2: '2', B3: '5', ...otherRow }, his: hisColumn, hers: async () => [cleared('C2'), await sorted()], end: { ...column, C2: '5', C3: '2' }, sheWins: { D3: '=C4*1200' } },
+			{ name: 'first face, he inserts a column before the first', start: otherRow, his: async () => [await inserted('col', 0)], hers: async () => [cleared('C2'), await sorted()], end: { B1: 'cA', C1: 'cB', D1: 'cC', B2: 'r5', B3: 'r2' } },
+			{ name: 'first face, her clearing sent before she sorts', start: otherRow, his: hisColumn, hers: async () => [cleared('C2'), await sorted()], end: column, pause: true },
+			{ name: 'second face, a formula reading its own row typed over it', start: otherRow, his: hisColumn, hers: async () => [typed('C2', '=B2*7'), await sorted()], end: { ...column, D3: '=C3*7' } },
+			// Beside them, right before too.
+			{ name: 'a plain value cleared', start: { C2: 'old' }, his: hisColumn, hers: async () => [cleared('C2'), await sorted()], end: column },
+			{ name: 'a formula reading its own row cleared, he inserts a column', start: { C2: '=B2*1200' }, his: hisColumn, hers: async () => [cleared('C2'), await sorted()], end: column },
+			{ name: 'a formula reading its own row cleared, he inserts a row', start: { C2: '=B2*1200' }, his: hisRow, hers: async () => [cleared('C2'), await sorted()], end: row, sheWins: { C4: '=B4*1200' } },
+			{ name: 'cleared, and no sort', start: otherRow, his: hisColumn, hers: async () => [cleared('C2')], end: { ...column, A2: 'r2', A3: 'r5' }, alone: true },
+			{ name: 'cleared, and the other row moved up instead of a sort', start: otherRow, his: hisColumn, hers: async () => [cleared('C2'), await movedUp()], end: column },
+			{ name: 'cleared, and a row inserted instead of a sort', start: otherRow, his: hisColumn, hers: async () => [cleared('C2'), await inserted('row', 1)], end: { A1: 'cA', C1: 'cB', D1: 'cC', A3: 'r2', A4: 'r5' } },
+			{ name: 'made bold, then sorted: shifted as copied, in bold', start: otherRow, his: hisColumn, hers: async () => [await bold('C2'), await sorted()], end: { ...column, D3: '**=C4*1200**' } },
+			{ name: 'sorted first, then cleared', start: otherRow, his: hisColumn, hers: async () => [await sorted(), cleared('C3')], end: column },
+			{ name: 'he sorts, she clears and inserts a row', start: otherRow, his: async () => [await sorted()], hers: async () => [cleared('C2'), await inserted('row', 1)], end: row, sheWins: { C4: '=B5*1200' } }
+		]
+		for (const variant of variants) {
+			for (const winner of ['arthur', 'basia'] as const) {
+				for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+					const back = winner === 'basia' ? variant.sheWins : undefined
+					test(`${variant.name} (${variant.alone ? 'no race' : `${winner}'s change wins`}, clients ${clients.join('/')})${back ? ': but the formula is back, unsaid, as in 0.8.0' : ''}`, async () => {
+						const { shown, redone, told } = await atOnce(variant.start, await variant.his(), await variant.hers(), winner, clients, variant.pause)
+						expect({ shown, told }).toEqual({ shown: { ...variant.end, ...back }, told: [] })
+						// (Premise: the two changes raced, and the loser's was done again.)
+						expect(redone).toBe(variant.alone ? 0 : 1)
+					})
+				}
+			}
+		}
+	})
+
+	/*
+		The other cases in which the comparisons with 0.8.0 found the race repairs taken out for 0.6.1 worse than it
+		(2026-12-22), each by its seed, its steps shortened: each ends as 0.8.0 ends it, run on it.
+	*/
+	describe('cases the comparisons with 0.8.0 found, by their seeds: each ends as it does there', () => {
+		/** A change to what a session shows, made as one edit (as the grid makes one). */
+		const edits = (session: SessionStandIn, change: (s: Spreadsheet) => Spreadsheet) => {
+			session.spreadsheet = change(session.spreadsheet)
+			session.onChange(session.spreadsheet)
+		}
+		/** `address` filled with one colour, as the fill button does it. */
+		const coloured = (address: string) => (s: Spreadsheet) => setStyle(s, 's1', [parseRange(address)!], { fill: '#0000cb' })
+		/** The fill of the cell at `address`, on what a person shows. */
+		const fillAt = (person: { session: SessionStandIn }, address: string) => person.session.spreadsheet.cells.find((c) => c.cell === address)?.style?.fill
+		/** Rows 2 to 5 by cB, smallest first, a formula there as 0: r2, the one record with one, comes first, r4 stays last. */
+		const byB = async () => {
+			const { sortRange } = await import('./sort')
+			const valueOf = (s: Spreadsheet) => (row: number, col: number): CellValue => (s.cells.some((c) => c.cell === formatCell({ row, col }) && c.input) ? 0 : '')
+			return (s: Spreadsheet) => sortRange(s, 's1', parseRange('A2:C5')!, [{ col: 1, descending: false }], false, valueOf(s))
+		}
+
+		/** Everything two people sent, delivered to the other, each notice told to whoever received what set it off; then what each shows is the same. */
+		async function settled(both: Awaited<ReturnType<typeof steppedPair>>) {
+			await settle()
+			for (let round = 0; round < 50 && (both.queued.a.length || both.queued.b.length); round++) {
+				for (const sender of ['a', 'b'] as const) {
+					if (!both.queued[sender].length) continue
+					acting = sender === 'a' ? 'b' : 'a'
+					both.deliver(sender, true)
+					await settle()
+				}
+			}
+			acting = null
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(cells(both.b)).toEqual(cells(both.a))
+		}
+
+		for (const [seed, look] of [['816', ''], ['207', ', in a coloured cell']] as const) {
+			test(`seed ${seed}: Basia types a formula over another${look}, in a row Arthur's sort leaves in place at the same moment, nobody present: hers stays${look ? ', with the colour' : ''}, nobody told`, async () => {
+				const both = await steppedPair(noteText({ A1: 'cA', B1: 'cB', C1: 'cC', A2: 'r1', A3: 'r2', B3: '=B5*1200', A4: 'r3', A5: 'r4', C5: '=B4*1202' }), [10, 20])
+				if (look) {
+					edits(both.a.session, coloured('C5'))
+					await settled(both)
+				}
+				const toldBy = noticesBy.length
+				both.a.session.apply(await byB())
+				both.b.session.type('C5', '=C3*1009')
+				await settled(both)
+				// (The premise: his sort put r2 first and left r4 where it was.)
+				for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'cA', B1: 'cB', C1: 'cC', A2: 'r2', B2: '=B4*1200', A3: 'r1', A4: 'r3', A5: 'r4', C5: '=C3*1009' })
+				for (const side of [both.a, both.b]) expect(fillAt(side, 'C5')).toBe(look ? '#0000cb' : undefined)
+				expect(noticesBy.slice(toldBy)).toEqual([])
+			})
+		}
+
+		test('seed 1050: Basia colours a cell and takes that back while holding for a move of rows, Arthur gives it the same colour meanwhile: it stays coloured, nobody told', async () => {
+			const { moveLines } = await import('./structure')
+			const both = await steppedPair(noteText({ A1: 'cA', B1: 'cD', A2: 'r1', A3: 'r2', A4: 'r3' }), [20, 10], true)
+			const toldBy = noticesBy.length
+			const uncoloured = both.b.session.spreadsheet
+			edits(both.b.session, coloured('B3'))
+			both.a.session.apply((s) => moveLines(s, 's1', 'row', 1, 1, 2))
+			await settle()
+			acting = 'b'
+			both.deliver('a', true)
+			await settle()
+			expect(both.b.view.liveAgreeing).toBe(true)
+			edits(both.b.session, () => uncoloured)
+			edits(both.a.session, coloured('B3'))
+			await settled(both)
+			for (const side of [both.a, both.b]) {
+				expect(cells(side)).toMatchObject({ A2: 'r2', A3: 'r1', A4: 'r3' })
+				expect(fillAt(side, 'B2')).toBe('#0000cb')
+			}
+			expect(noticesBy.slice(toldBy)).toEqual([])
+		})
+
+		test("seed 608: Basia retypes a text Arthur had, holding for his deletion of the row above, and he colours it: his colour and her first text stay, and she is told of the second, to copy", async () => {
+			const { deleteLines } = await import('./structure')
+			const both = await steppedPair(noteText({ A1: 'cA', B1: 'cD', A2: 'r2' }), [10, 20], true)
+			const toldBy = noticesBy.length
+			both.a.session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+			both.b.session.type('A3', 'n26')
+			both.b.session.type('B3', 'no')
+			await settle()
+			acting = 'b'
+			both.deliver('a', true)
+			await settle()
+			expect(both.b.view.liveAgreeing).toBe(true)
+			// (Her answer brings him her record, and his deletion is made; it isn't with her yet.)
+			acting = 'a'
+			both.deliver('b', true)
+			await settle()
+			expect(cells(both.a)).toEqual({ A1: 'cA', B1: 'cD', A2: 'n26', B2: 'no' })
+			both.b.session.type('B3', 't50')
+			await settle()
+			// (His deletion reaches her, who writes her second text where the row went, as he colours the first.)
+			acting = 'b'
+			both.deliver('a', true)
+			await settle()
+			edits(both.a.session, coloured('B2'))
+			await settled(both)
+			for (const side of [both.a, both.b]) {
+				expect(cells(side)).toEqual({ A1: 'cA', B1: 'cD', A2: 'n26', B2: 'no' })
+				expect(fillAt(side, 'B2')).toBe('#0000cb')
+				expect(linesOf(side, 'B2')).toEqual(['no'])
+			}
+			expect(await offered(toldBy)).toEqual([{ who: 'b', message: "Oxidian: B2 was changed elsewhere at the same moment, so your text wasn't saved: t50", copy: 't50' }])
+		})
+
+		test('seed 435, three people: Arthur retypes his text while holding for the row Carl inserts at the top, and Basia, who had the first, types a formula over it: hers stays, and he is told, his text to copy', async () => {
+			const { insertLines } = await import('./structure')
+			const group = await steppedGroup(noteText({ A1: 'cA', B1: 'cB', C1: 'cE', A2: 'r2' }), [20, 30, 10], true)
+			const { a, b, c } = group.people
+			const toldBy = noticesBy.length
+			const hop = async (label: string) => {
+				group.hops().find((one) => one.label === label)!.run(true)
+				await settle()
+			}
+			c.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			a.session.type('C2', 'first')
+			await settle()
+			await hop('c → server')
+			await hop('server → a')
+			await hop('a → server')
+			await hop('server → b')
+			// (Both answered, and hold.)
+			expect([a.view.liveAgreeing, b.view.liveAgreeing, cells(b).C2]).toEqual([true, true, 'first'])
+			a.session.type('C2', 't30')
+			b.session.type('C2', '=B2*1100')
+			await settle()
+			await drainGroup(group)
+			acting = null
+			expect(new Set([a, b, c].map((one) => one.ytext.toString())).size).toBe(1)
+			for (const side of [a, b, c]) {
+				expect(cells(side)).toEqual({ A2: 'cA', B2: 'cB', C2: 'cE', A3: 'r2', C3: '=B3*1100' })
+				expect(linesOf(side, 'C3')).toEqual(['=B3*1100'])
+			}
+			expect(await offered(toldBy)).toEqual([{ who: 'a', message: "Oxidian: C3 was changed elsewhere at the same moment, so your text wasn't saved: t30", copy: 't30' }])
+		})
 	})
 })
 

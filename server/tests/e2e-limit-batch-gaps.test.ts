@@ -28,7 +28,10 @@ function kindOf(input: string | URL | Request, init?: RequestInit): string {
  */
 function limiting() {
 	const seen: string[] = [];
-	/** Requests made from the first one refused on, the refused one included. */
+	/**
+	 * Requests about a file made from the first one refused on, the refused one included. Not the reads of the log: the
+	 * socket asks for one whenever a commit went in, beside the pass, so how many fall in here is chance.
+	 */
 	const afterLimit: string[] = [];
 	let armed: { kind: string; left: number } | null = null;
 	let limited = false;
@@ -36,7 +39,7 @@ function limiting() {
 		const kind = kindOf(input, init);
 		seen.push(kind);
 		if (limited) {
-			afterLimit.push(kind);
+			if (kind !== 'GET changes') afterLimit.push(kind);
 			return new Response('error code: 1027', { status: 429 });
 		}
 		if (armed && kind === armed.kind && armed.left-- <= 0) {

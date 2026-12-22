@@ -49,6 +49,7 @@
 */
 
 import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
+import { sheetNotice } from './sheet-notice'
 import type OxidianPlugin from '../../main'
 import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
@@ -58,7 +59,7 @@ import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
 import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
-import { cellLine, findSheetBlocks, parseSheet, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern, writtenLive } from './format'
+import { cellLine, findSheetBlocks, parseSheet, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern, writeSheetNote, writtenLive } from './format'
 import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
 import { mergeAroundSheet } from './around-sheet'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
@@ -216,6 +217,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	#pending = false
 	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
 	#diskText = ''
+	/** The view is closing (`onClose`): already gone from its pane, so a failed last save can't keep the note here. */
+	#leaving = false
 	/** Bound to the note's live document by sync, or null. */
 	#live: LiveLink | null = null
 	/** The spreadsheet changed since `data` was last written from it. */
@@ -293,7 +296,7 @@ export class SheetView extends TextFileView implements LiveHost {
 					variable: (name) => this.cells.resolver(path()).variable(name),
 					reference: (raw) => this.cells.resolver(path()).reference(raw)
 				},
-				notify: (message) => new Notice(message.startsWith('Oxidian') ? message : `Oxidian: ${message}`),
+				notify: sheetNotice,
 				app: this.app,
 				colors: pluginColorHost(plugin),
 				// (A getter, read once the grid is drawn: made here, its `$state` would run uncompiled where `view.test.ts`
@@ -407,6 +410,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	async onClose() {
+		// (Obsidian has detached the view already, `View.close`: whatever its last save does, this note won't stay here.)
+		this.#leaving = true
 		this.#unmount?.()
 		this.#unmount = null
 		this.#detachComments?.()
@@ -468,16 +473,39 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	/** Saves now; only from inside `#serial`. */
 	async #saveNow(clear?: boolean) {
-		this.#writeData()
-		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
-		const written = this.data
-		if (this.#live) savedHere(this.#live.awareness, written)
-		// Bound live, text written straight into `data` (comments) goes to the live document too.
-		if (this.#live && written !== this.#onDisk) {
-			this.#pending = true
-			this.#live.changed()
+		// Obsidian's last save as this view lets the note go (`onUnloadFile`): what is being typed now goes into it,
+		// begun after `onUnloadFile` committed or not, and nothing after it is taken in, as nothing after it would be
+		// saved before the next note loads here (`SheetSession.noteClosing`).
+		if (clear) {
+			this.#session.commitEdit(null)
+			this.#session.noteClosing()
 		}
-		await super.save(clear)
+		// (Whether the text to write was made: a failure after that is Obsidian's write, which tells it itself.)
+		let made = false
+		let written = ''
+		try {
+			this.#writeData()
+			made = true
+			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
+			written = this.data
+			if (this.#live) savedHere(this.#live.awareness, written)
+			// Bound live, text written straight into `data` (comments) goes to the live document too.
+			if (this.#live && written !== this.#onDisk) {
+				this.#pending = true
+				this.#live.changed()
+			}
+			await super.save(clear)
+		} catch (error) {
+			// A last save that fails, switching to another spreadsheet, keeps the note here: Obsidian cancels the switch
+			// (`loadFile` awaits `onUnloadFile` outside its try). So the person can go on: input comes back, and they are
+			// told, unless Obsidian was (`#tellNotSaved`).
+			// → GOTCHA: left stopped, every key, change, undo and redo did nothing on the note still shown, unsaid.
+			if (clear) {
+				this.#session.noteResumed()
+				if (!made) this.#tellNotSaved()
+			}
+			throw error
+		}
 		// (This view's reads of the file wait for its save, `#serial`: one telling of a change that landed mid-write comes
 		// after this.)
 		this.#diskText = written
@@ -487,6 +515,44 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#pending = this.#dirty || this.data !== written
 		}
 		this.#comments?.textChanged()
+	}
+
+	/**
+	 * @description The last save, as the note was let go, couldn't make the note's text (`#writeData` threw), so
+	 * Obsidian's write never ran and told nothing. Switching to another spreadsheet, Obsidian cancels the switch and the
+	 * note stays here with the changes. Closing, or opening another kind of note in the pane, the view is gone already
+	 * (`View.close` detaches it before `onClose`; `WorkspaceLeaf.open` replaces it even when its close fails), so the
+	 * changes are lost from it: the note as it would have read is offered to copy, or, when even that can't be made, the
+	 * notice says only that they aren't in the note, and stays until dismissed all the same.
+	 * → GOTCHA: told "stays open here with your changes" on every path, the sentence was false on these two, as the
+	 *   changes were lost (0.6.1 review, 3-delta 🟡A). And with nothing to copy, its Copy clause was false, and it went
+	 *   after 4 s (3-delta 🟡C).
+	 * @sideeffect tells the person
+	 */
+	#tellNotSaved() {
+		if (!this.#leaving) return void new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
+		const name = this.file ? `\u201c${this.file.basename}\u201d` : 'This spreadsheet'
+		const lost = `${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.`
+		const copy = this.#unsavedText()
+		if (copy !== undefined) return void sheetNotice(`${lost} Copy gives the note\u2019s text with them in.`, { copy })
+		// (0: kept until dismissed, as a notice of changes lost should be, though there is nothing to copy.)
+		new Notice(`Oxidian: ${lost}`, 0)
+	}
+
+	/**
+	 * @description The note's text with the spreadsheet as it stands written in, its values section left out (making
+	 * that is what can fail): what the person can take the changes from. Undefined when even that can't be made, the
+	 * cause logged.
+	 * → NOTE: not offered as text to paste over the note: that would write over what other devices changed in it since.
+	 */
+	#unsavedText(): string | undefined {
+		try {
+			return writeSheetNote(this.data ?? '', this.#session.spreadsheet, '')
+		} catch (error) {
+			// (The notice then leaves out its Copy clause and offers nothing, `#tellNotSaved`; the cause goes to the console.)
+			console.error('[Oxidian] Could not write out the spreadsheet\u2019s unsaved changes to copy:', error)
+			return undefined
+		}
 	}
 
 	/**
@@ -702,7 +768,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (this.#held || !this.#lostIn.length) return
 		for (const line of this.#lostIn.splice(0)) {
 			const told = this.#own.lostOwn(line, this.data)
-			if (told) new Notice(`Oxidian: ${told}`)
+			if (told) sheetNotice(told.message, { copy: told.copy })
 		}
 	}
 
@@ -1073,7 +1139,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!live.reread) return
 		// An own value took a record's place: shown, and the values section written again from it.
 		const read = readSheetNote(this.data).spreadsheet
-		this.#session.load(read, false)
+		this.#session.load(read, false, { own: true })
 		this.#own.seen(this.#session.spreadsheet)
 		this.#dirty = true
 		this.#writeData()
@@ -1187,16 +1253,19 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (fix) {
 			const placed = this.#own.place(fix, next)
 			next = placed.spreadsheet
-			for (const message of placed.notices) new Notice(`Oxidian: ${message}`)
+			// (One saying typed text wasn't saved offers that text to copy, and stays until dismissed: `sheetNotice`.)
+			for (const { message, copy } of placed.notices) sheetNotice(message, { copy })
 			// What this device shows now differs from the note's text: it goes out as this device's change.
 			this.#dirty = true
 			this.#pending = true
 			this.requestSave()
 		}
 		this.#onDisk = text
+		const ops = (arrived ?? []).map((one) => one.op).filter(isSheetOp)
 		// Only frontmatter or text around the sheet changed (such as the saved `variables`, or a comment
-		// thread's lines): the sheet and its undo history stay as they are.
-		if (serializeSheet(next) !== serializeSheet(ours)) session.load(next, false)
+		// thread's lines): the sheet and its undo history stay as they are. (Not so for a change of rows or columns: of
+		// empty ones, it changes no text, yet may move what an undo would write.)
+		if (ops.length || serializeSheet(next) !== serializeSheet(ours)) session.load(next, false, { ops })
 		this.#own.seen(session.spreadsheet)
 		if (this.#dirty) this.#writeData()
 		this.#comments?.textChanged()

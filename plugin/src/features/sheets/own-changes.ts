@@ -71,6 +71,7 @@ import type { CellData, Spreadsheet } from './model'
 import { placeMoves, withoutOwnLines, type CellMove, type Undo } from './op-rebase'
 import { linesByRecord, movedAddress, movedCell, replayOp, sameCell, sheetHash } from './op-replay'
 import { isRaceAnswer, isSheetOp, lineOpBetween, type LineOp, type RaceAnswer, type SheetOp } from './sheet-ops'
+import type { NoticeOptions } from './sheet-notice'
 import type { LiveArrival } from '../../shared/live-view'
 
 /** Own cell edits kept (the oldest go first). */
@@ -137,8 +138,18 @@ export interface Fix {
 	theirs: Spreadsheet
 	/** Own edits to put where their records went. */
 	moves: CellMove[]
-	/** What to tell the person besides (a change undone, a sheet to check). */
+	/** What to tell the person besides (a change undone, a sheet to check): none of it loses text. */
 	notices: string[]
+}
+
+/**
+ * Something to tell the person of their own edits (`OwnChanges.place`, `OwnChanges.lostOwn`), and, where it says text
+ * they typed wasn't saved, that text apart (`copy`), whole and as typed, so the notice can offer it to copy
+ * (`sheetNotice`). Formatting lost has no text: it has none.
+ */
+export interface OwnNotice extends NoticeOptions {
+	/** The sentence, without "Oxidian: ", which the notice adds. */
+	message: string
 }
 
 /** Own changes that lost a race, worked out (`#yieldRun`): what to take out and put back, and what to do again. */
@@ -275,12 +286,14 @@ export class OwnChanges {
 	 * Another device took `line` out, or wrote over it, as a value that lost to one written at the same moment
 	 * (`LostLine`): when this device typed that text lately on that sheet (`#typed`) and its cell (followed to where
 	 * it is now) no longer holds it in `text` (what this device has, what came with it taken in), what to tell the
-	 * person, once; else null. Of several such, the one in the cell the line names.
+	 * person, once, with that text to copy; else null. Of several such, the one in the cell the line names.
+	 * → KEY: 0.8.0's own rule and words, and so are those of `place` (coordinator, 2026-12-22): a look lost alone said as
+	 *   formatting, or not said where nothing of it was missing, left other losses unsaid.
 	 * → GOTCHA: the line names the cell as the other device had it, which a structural change between the two may
 	 *   move (one that reached one of them and not yet the other): so the text decides, and the cell only between
 	 *   several. The same text typed lately in two cells, both since taken out, may name the wrong one of them.
 	 */
-	lostOwn(line: string, text: string): string | null {
+	lostOwn(line: string, text: string): OwnNotice | null {
 		const lost = parseSheet(line).cells[0]
 		if (!lost?.input) return null
 		const cells = readSheetNote(text).spreadsheet.cells
@@ -293,7 +306,7 @@ export class OwnChanges {
 		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
 		if (!which) return null
 		this.#typed.splice(this.#typed.indexOf(which), 1)
-		return `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`
+		return { message: `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`, copy: lost.input }
 	}
 
 	/** Text typed here lately, each where `op` (done on `sheets`) takes its cell: one it deletes is forgotten. */
@@ -388,6 +401,8 @@ export class OwnChanges {
 			for (const [key, cell] of this.#cells) this.#follow(key, cell, op, raced, unseen, read, moves)
 		}
 		const last = (move: CellMove) => this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value
+		// → NOTE: one left where it was, as it was, isn't placed, as in 0.8.0: where the author's line for its cell is in the
+		//   text too, both stay there, the first shown and the other hidden, and nobody is told which edit that lost.
 		const wanted = [...moves.values()].filter((move) => move.again || move.to !== move.from || !sameCell(move.value, last(move)))
 		if (!wanted.length && !yielded && !notices.length) return null
 		// (Each moves, its line found or written over; one whose line someone cleared ends, told of: `withoutOwnLines`.)
@@ -404,23 +419,26 @@ export class OwnChanges {
 	 * Writes a fix's moves into what the view is about to show (`placeMoves`), and keeps the moved edits as own edits
 	 * at their new places, to go out with the next send.
 	 * @param next - what the view would show: `fix.theirs`, with its unsent changes merged in
-	 * @returns what to show, and what to tell the person
+	 * @returns what to show, and what to tell the person: with the text each edit that ended had typed, to copy
 	 */
-	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: string[] } {
+	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: OwnNotice[] } {
 		const done = placeMoves(next, fix.theirs, fix.moves)
 		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
 		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value, left.get(move))
-		const notices = [...fix.notices]
+		const notices: OwnNotice[] = fix.notices.map((message) => ({ message }))
 		for (const move of done.lost) {
 			const typed = move.value?.input
 			// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
 			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
 			if (!tail) continue
-			if (move.to !== null) notices.push(`${move.to} was changed elsewhere at the same moment, so ${tail}`)
-			else if (move.cleared) notices.push(`${move.from} was cleared elsewhere at the same moment, so ${tail}`)
-			else if (move.undone) notices.push(`${move.from} was on a row or column your undone change added, so ${tail}`)
-			else notices.push(`The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`)
+			let message: string
+			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
+			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
+			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
+			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
+			// (Copied with its emphasis's Markdown and all: pasted into a cell, it comes back bold or italic as it was.)
+			notices.push(typed ? { message, copy: typed } : { message })
 		}
 		return { spreadsheet: done.spreadsheet, notices }
 	}
@@ -564,6 +582,12 @@ export class OwnChanges {
 	/**
 	 * Does own changes again on `spreadsheet` (what the text holds with ours taken out), as new own changes: they go
 	 * out at the next send, and race like any other.
+	 * → GOTCHA: from their ops alone: an undo's content comes from history, never from its op, so what one brought back
+	 *   (the row or column a delete took, the duplicate Remove duplicates took) is gone after a race it lost, on both
+	 *   devices, and nobody is told. Nor is anyone told of a formula typed after the command, which the undo took along
+	 *   so that it kept reading its cells: done again, it moves as copied, and may read the row left empty. Repairs of
+	 *   both were tried on the way to 0.6.1 and taken out again, each having cost more than it mended:
+	 *   `fix/sheets-races-later`.
 	 */
 	#doAgain(ops: readonly LineOp[], spreadsheet: Spreadsheet): Spreadsheet {
 		let state = spreadsheet
