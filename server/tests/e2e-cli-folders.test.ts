@@ -105,7 +105,9 @@ test(
 
 		const calls = new AgentApi(laptop.engine.api);
 		const [lane] = await calls.lanes();
-		expect((await calls.laneMerge(lane.laneId)).merged).toEqual(['readme.md']);
+		// A person merges what they were shown, as the plugin does.
+		const seen = Object.fromEntries((await calls.laneDiff(lane.laneId)).files.map((f) => [f.path, f.version]));
+		expect((await calls.laneMerge(lane.laneId, { seen })).merged).toEqual(['readme.md']);
 		await until(async () => (await laptop.engine.syncNow(), laptop.fs.text('Site/readme.md')?.includes('three, better') ?? false), 60_000);
 	},
 	LONG

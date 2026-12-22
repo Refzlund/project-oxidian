@@ -45,6 +45,7 @@ export async function request<T>(fetcher: Fetch, url: string, init: RequestInit 
 	return (type.includes('json') ? await res.json() : new Uint8Array(await res.arrayBuffer())) as T;
 }
 
+/** An address of a vault's API on its server. */
 export const vaultUrl = (server: string, vault: string, rest: string) => `${server.replace(/\/$/, '')}/api/vaults/${vault}/${rest}`;
 
 /** Pairing, before the device has a session. */

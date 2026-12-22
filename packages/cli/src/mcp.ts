@@ -7,7 +7,7 @@
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { utf8, toBase64, workspaceKey, type WorkspaceKey } from '@oxidian/protocol';
-import { vaultUrlOf } from './join';
+import { vaultUrl } from '@oxidian/sync-client';
 
 /** JSON-RPC's code for what went wrong on the way rather than in the message. */
 const INTERNAL = -32603;
@@ -37,7 +37,7 @@ export function headersFor(message: Fields, version: string | null): Record<stri
  * @param target - the workspace: its server, vault and key
  */
 export async function serveMcp(target: { server: string; vault: string; key: WorkspaceKey }, input: Readable, output: Writable, fetcher: (url: string, init: RequestInit) => Promise<Response>): Promise<void> {
-	const url = vaultUrlOf(target, 'mcp');
+	const url = vaultUrl(target.server, target.vault, 'mcp');
 	const authorization = `Bearer ${workspaceKey(target.key)}`;
 	/** The version agreed at `initialize`, which every later message names. */
 	let version: string | null = null;

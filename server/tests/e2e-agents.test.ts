@@ -202,11 +202,13 @@ test('its key: a wrong one, a new one, and the end', async () => {
 	expect(await join({ ...made.key, agentId: 'nobodyknows1' })).toBe('unauthorized');
 	expect(await join()).toBe('joined');
 
+	const held = `Bearer ${await (agent.engine.api as unknown as { session(): Promise<string> }).session()}`;
+	expect((await raw(world, held, 'GET', 'snapshot')).status).toBe(200);
 	const next = await calls.newKey(made.agent.agentId);
 	expect(next.agent.machines).toEqual([]);
 	expect(await join()).toBe('unauthorized');
 	// The session it still holds stops too, not only its next sign-in.
-	expect(await rawAs(world, agent, 'GET', 'snapshot')).toEqual({ status: 401, body: { error: 'unauthorized' } });
+	expect(await raw(world, held, 'GET', 'snapshot')).toEqual({ status: 401, body: { error: 'unauthorized' } });
 	await until(() => !agent.engine.connected);
 
 	const key = { agentId: made.key.agentId, secret: next.key.split('.')[2] };
