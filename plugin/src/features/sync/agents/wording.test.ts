@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { ERROR_MESSAGES, SyncError, type Agent, type AgentLogEntry, type Claim, type Lane } from '@oxidian/protocol'
+import { ERROR_MESSAGES, SyncError, type Agent, type AgentLogEntry, type Claim, type Lane, type LaneFile } from '@oxidian/protocol'
 import {
 	agentLine,
 	agentState,
@@ -149,7 +149,7 @@ test('folders: how many notes go on working as before, and who has one', () => {
 })
 
 test("a file nobody can merge: why, and no way to choose the lane's", () => {
-	const file = { path: 'a.md', change: 'new' as const, state: 'conflict' as const, version: 'v' }
+	const file: LaneFile = { path: 'a.md', change: 'new', state: 'conflict', version: 'v' }
 	expect(keepChoices(file, 'Site').map((c) => c.value)).toEqual(['', 'lane', 'base'])
 	expect(keepChoices({ ...file, blocked: 'exact-folder' }, 'Site').map((c) => c.value)).toEqual(['', 'base'])
 	expect(laneStateText({ ...file, blocked: 'exact-folder' }, 'Site')).toBe(ERROR_MESSAGES['exact-folder'])
