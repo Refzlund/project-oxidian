@@ -1,4 +1,5 @@
-import type { Entry, LocalStore, Stat, VaultFs } from './ports';
+import { LANDING_TRIES, sameStat } from './landing';
+import type { Entry, Landing, LocalStore, Stat, VaultFs } from './ports';
 
 /**
  * An in-memory vault, for tests and for trying the engine without Obsidian. `caseInsensitive` behaves like
@@ -62,7 +63,7 @@ export class MemoryFs implements VaultFs {
 		if (!f) throw new Error(`no such file: ${path}`);
 		return new TextDecoder().decode(f.bytes);
 	}
-	async write(path: string, pieces: AsyncIterable<Uint8Array>): Promise<void> {
+	async write(path: string, pieces: AsyncIterable<Uint8Array>, where?: () => Promise<Landing | null>): Promise<string | null> {
 		const parts: Uint8Array[] = [];
 		for await (const p of pieces) parts.push(p.slice());
 		const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -71,10 +72,27 @@ export class MemoryFs implements VaultFs {
 			bytes.set(p, o);
 			o += p.length;
 		}
-		this.set(path, bytes);
+		if (!where) {
+			this.set(path, bytes);
+			return path;
+		}
+		for (let i = 0; i < LANDING_TRIES; i++) {
+			const to = await where();
+			if (!to) return null;
+			if (!sameStat(await this.stat(to.path), to.over)) continue;
+			this.set(to.path, bytes);
+			return to.path;
+		}
+		throw new Error(`${path} kept changing`);
 	}
 	async writeText(path: string, text: string): Promise<void> {
 		this.set(path, new TextEncoder().encode(text));
+	}
+	async replaceText(path: string, expected: string | null, text: string): Promise<boolean> {
+		const now = this.get(path) ? await this.readText(path) : null;
+		if (now !== expected) return false;
+		await this.writeText(path, text);
+		return true;
 	}
 	async rename(from: string, to: string): Promise<void> {
 		const key = this.key(from);

@@ -1,5 +1,11 @@
 # @oxidian/app
 
+## 0.3.1
+
+### Patch Changes
+
+- 82744b3: "What to keep on this phone": an open folder's arrow points down, and a folder with one file says "1 file".
+
 ## 0.3.0
 
 ### Minor Changes

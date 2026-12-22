@@ -25,7 +25,9 @@
 
 	/** @description A row's second line: what a folder holds, or a file's size. */
 	function detail(entry: KeepEntry): string {
-		return entry.folder ? `${entry.files.toLocaleString('en-US')} files · ${megabytes(entry.size)}` : megabytes(entry.size)
+		if (!entry.folder) return megabytes(entry.size)
+		const files = entry.files === 1 ? '1 file' : `${entry.files.toLocaleString('en-US')} files`
+		return `${files} · ${megabytes(entry.size)}`
 	}
 
 	/** @description Back to the confirm screen. */
@@ -85,7 +87,7 @@
 	<li class="row" style:padding-left="{depth * 18}px">
 		{#if entry.folder && !flat}
 			<button type="button" class="name" aria-expanded={open} onclick={() => void keep.toggle(entry.path)}>
-				<Icon name={open ? 'back' : 'forward'} />
+				<span class="arrow" class:open><Icon name="forward" /></span>
 				<span>{entry.name}</span>
 			</button>
 		{:else}
@@ -192,5 +194,14 @@
 		background: var(--danger-container);
 		color: var(--danger);
 		margin: 0;
+	}
+
+	/* Right while closed, down while open. */
+	.arrow {
+		display: inline-flex;
+	}
+
+	.arrow.open {
+		transform: rotate(90deg);
 	}
 </style>

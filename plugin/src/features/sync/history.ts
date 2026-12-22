@@ -1,6 +1,6 @@
 import { Modal, Notice, Setting, TFile, type App } from 'obsidian'
 import type { FileVersion } from '@oxidian/sync-client'
-import { describeNoteVersion, describeVersion } from './history-text'
+import { describeNoteVersion, describeRestored, describeVersion } from './history-text'
 import { formatAgo } from './status-text'
 import type { SyncController } from './index'
 
@@ -41,8 +41,9 @@ export class HistoryModal extends Modal {
 					b.setButtonText('Restore').onClick(async () => {
 						b.setDisabled(true)
 						try {
-							await engine.restoreVersion(fileId, v.version)
-							new Notice(`${this.file.name} is back to the version from ${v.created ? formatAgo(v.created, Date.now()) : 'before'}.`)
+							const path = this.file.path
+							const at = await engine.restoreVersion(fileId, v.version)
+							new Notice(describeRestored(path, at, v.created, Date.now()))
 							this.close()
 						} catch (e) {
 							new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)

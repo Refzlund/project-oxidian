@@ -1,5 +1,5 @@
 import type { App, DataAdapter, FileSystemAdapter } from 'obsidian'
-import type { Entry, Stat, VaultFs } from '@oxidian/sync-client'
+import { LANDING_TRIES, sameStat, type Entry, type Landing, type Stat, type VaultFs } from '@oxidian/sync-client'
 
 const PIECE = 4 * 1024 * 1024
 const TEMP_SUFFIX = '.oxidian-part'
@@ -91,7 +91,7 @@ export class ObsidianVaultFs implements VaultFs {
 		return this.adapter.read(path)
 	}
 
-	async write(path: string, pieces: AsyncIterable<Uint8Array>): Promise<void> {
+	async write(path: string, pieces: AsyncIterable<Uint8Array>, where?: () => Promise<Landing | null>): Promise<string | null> {
 		await this.ensureFolder(path)
 		const temp = path + TEMP_SUFFIX
 		let first = true
@@ -102,7 +102,29 @@ export class ObsidianVaultFs implements VaultFs {
 			first = false
 		}
 		if (first) await this.adapter.writeBinary(temp, new ArrayBuffer(0))
-		await this.replace(temp, path)
+		if (!where) {
+			await this.replace(temp, path)
+			return path
+		}
+		// The old file is gone and the new one couldn't take its place (another program holds the name, or the new file):
+		// what came down is then all there is of it here, so it's kept until the next download brings it again.
+		let alone = false
+		try {
+			for (let i = 0; i < LANDING_TRIES; i++) {
+				const to = await where()
+				if (!to) return null
+				try {
+					if (await this.land(temp, to)) return to.path
+				} catch (e) {
+					alone = !!to.over && !(await this.adapter.exists(to.path))
+					throw e
+				}
+			}
+			throw new Error(`${path} kept changing`)
+		} finally {
+			// Dropped, or refused: a file that landed was renamed away.
+			if (!alone && (await this.adapter.exists(temp))) await this.adapter.remove(temp)
+		}
 	}
 
 	async writeText(path: string, text: string): Promise<void> {
@@ -111,6 +133,33 @@ export class ObsidianVaultFs implements VaultFs {
 		// Through the vault for notes Obsidian knows, so open editors and the metadata cache follow.
 		if (file) await this.app.vault.modify(file, text)
 		else await this.adapter.write(path, text)
+	}
+
+	/**
+	 * → KEY: `process` reads and writes in one step of Obsidian's file queue (1.15.1, desktop and phone), so nothing
+	 *   that writes through Obsidian (an editor, another plugin) comes in between.
+	 * → GOTCHA: another program can, in the moment between that read and that write, and so can anything between the look
+	 *   for a file that must not be there and its making: what it wrote then is still lost.
+	 */
+	async replaceText(path: string, expected: string | null, text: string): Promise<boolean> {
+		if (expected === null) {
+			if (await this.adapter.exists(path)) return false
+			await this.writeText(path, text)
+			return true
+		}
+		let same = false
+		const swap = (now: string) => ((same = now === expected) ? text : now)
+		const file = this.app.vault.getFileByPath(path)
+		try {
+			// Through the vault for notes Obsidian knows (see `writeText`).
+			if (file) await this.app.vault.process(file, swap)
+			else await this.adapter.process(path, swap)
+		} catch (e) {
+			// Deleted or moved since it was read.
+			if (!(await this.adapter.exists(path))) return false
+			throw e
+		}
+		return same
 	}
 
 	async rename(from: string, to: string): Promise<void> {
@@ -139,6 +188,25 @@ export class ObsidianVaultFs implements VaultFs {
 		if (!(await this.adapter.exists(path))) return
 		if (trash) await this.app.vault.adapter.trashLocal(path)
 		else await this.adapter.remove(path)
+	}
+
+	/**
+	 * @description Puts an arrived file in place, unless the file there is no longer the one it was to replace.
+	 * → GOTCHA: Obsidian's adapter renames onto no existing file, so the old one is removed first. A file made at `path`
+	 *   in between makes the rename refuse, and is kept. What is left is the moment between the look and the removal:
+	 *   two steps of Obsidian's file queue, in which a save is still lost.
+	 * @returns false when it wasn't put there, and `where` must be asked again
+	 */
+	private async land(temp: string, { path, over }: Landing): Promise<boolean> {
+		if (!sameStat(await this.stat(path), over)) return false
+		if (over) await this.adapter.remove(path)
+		try {
+			await this.adapter.rename(temp, path)
+		} catch (e) {
+			if (await this.adapter.exists(path)) return false
+			throw e
+		}
+		return true
 	}
 
 	private async replace(temp: string, path: string): Promise<void> {
