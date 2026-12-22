@@ -1,7 +1,7 @@
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
-import { conflictPath, freePath, lookAgain, textHash, type Ctx } from './context';
+import { conflictPath, freePath, lookAgain, reportRefused, textHash, type Ctx } from './context';
 import { unchanged, type TreeRecord } from './tree';
 
 /**
@@ -43,13 +43,19 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		return;
 	}
 	if (!byContent && unchanged(rec, stat)) return;
+	if (await ctx.leaving.stillWaits(path, stat)) return;
 	const text = await ctx.fs.readText(path);
-	if (!rec) return createNote(ctx, path, text);
 	const hash = await textHash(text);
+	if (!rec) {
+		if (await ctx.leaving.mayGo(path, stat, hash)) await createNote(ctx, path, text);
+		return;
+	}
 	if (hash === rec.hash) {
 		await ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
 		return;
 	}
+	// An edit put into the document goes up by itself: held, it stays on the disk alone.
+	if (!(await ctx.leaving.mayGo(path, stat, hash))) return;
 	// A note with a record but no Yjs state here (imported from the setup program's list, or kept through a folder
 	// reset) would read as an empty document, and the disk's edit merged into it would send the whole text again:
 	// the server's state comes first. Offline, that throws, and the edit waits for the next look.
@@ -60,6 +66,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	if (current === last) {
 		setSegmentsText(texts, text, 'disk');
 		await agree(ctx, path, rec.fileId, rec.version, text);
+		ctx.leaving.went(path);
 		return;
 	}
 	// The document moved on too (the server's changes not yet written): merge both into it.
@@ -115,7 +122,21 @@ async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
 	const made = await newNote(ctx, path, text);
 	if (!made) return syncBlob(ctx, path, undefined);
 	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
+	if (!result.ok && result.code === 'bad-request' && (await exactAfterAll(ctx, path))) {
+		made.docs.forEach((d) => d.destroy());
+		return syncBlob(ctx, path, undefined);
+	}
 	await noteCreated(ctx, path, made, result);
+}
+
+/**
+ * Whether the server refused a new note because its folder became exact and this device hadn't heard: the note then goes
+ * up as a whole file.
+ */
+async function exactAfterAll(ctx: Ctx, path: string): Promise<boolean> {
+	if (ctx.isExact(path)) return false;
+	await ctx.learnFolders();
+	return ctx.isExact(path);
 }
 
 /** A new note ready to go up: its commit op, the documents it was made from (one per segment), its text and disk state. */
@@ -161,6 +182,7 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 	const { docs, text } = made;
 	if (result.ok) {
 		ctx.madeEmpty.forget(path);
+		ctx.leaving.went(path);
 		ctx.progress.uploaded.files++;
 		ctx.progress.uploaded.bytes += utf8.encode(text).length;
 		if (docs.length > 1) {
@@ -177,6 +199,8 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 		return;
 	}
 	docs.forEach((d) => d.destroy());
+	// A file kept whole has the path (made while its folder was exact, or too large for live editing): not a note to join.
+	if (result.code === 'path-taken' && result.current?.kind === 'blob') return syncBlob(ctx, path, undefined);
 	if (result.code === 'path-taken' && !result.current) {
 		// Someone else's file we can't see holds this path: ours moves to a free name.
 		const free = await freePath(ctx, path);
@@ -200,10 +224,11 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 		await agree(ctx, path, result.current.fileId, result.current.version, theirText);
 		return;
 	}
-	ctx.events.emit('refused', { path, code: result.code });
+	reportRefused(ctx, path, result);
 }
 
 async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void> {
+	if (ctx.deletesHeld) return;
 	const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
 	if (result.ok || result.code === 'not-found') {
 		await ctx.tree.delete(path);
@@ -217,7 +242,7 @@ async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void
 		await syncNoteRemote(ctx, result.current);
 		return;
 	}
-	ctx.events.emit('refused', { path, code: result.code });
+	reportRefused(ctx, path, result);
 }
 
 /** The server says a note changed, moved or went away. */
@@ -331,10 +356,27 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}
+	// Merged into the document, the disk's edit would go up: held, both stay as they are, and a later look merges them
+	// against the text last agreed on.
+	if (!(await ctx.leaving.mayGo(path, stat!, await textHash(disk)))) {
+		await keepHeld(ctx, { ...rec, version });
+		return null;
+	}
 	// Tried again, it merges against what this try took into the document, no longer against `base`.
 	const last = base ?? (await agreed(ctx, fileId)) ?? '';
 	const now = await ctx.notes.texts(fileId);
 	return (await mergeIntoDoc(ctx, path, { ...rec, version }, now, last, disk, joinTexts(now))) ? null : { ...how, base: undefined };
+}
+
+/**
+ * Records a note whose disk edit is held (`OutgoingGate`) while the server's version moved on: still the text last agreed
+ * on, at a time no file has, so every later look reads the disk again. No placeholder any more, if it was one: the whole
+ * note is here now, and its body was put under what was written (`bodyUnderWrittenPlaceholder`), which a second download
+ * would put there again.
+ */
+async function keepHeld(ctx: Ctx, rec: TreeRecord): Promise<void> {
+	const last = (await agreed(ctx, rec.fileId)) ?? '';
+	await ctx.tree.set({ path: rec.path, fileId: rec.fileId, kind: 'note', version: rec.version, hash: await textHash(last), size: 0, mtime: -1 });
 }
 
 /** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */

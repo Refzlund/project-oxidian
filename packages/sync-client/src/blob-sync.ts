@@ -1,7 +1,7 @@
 import { checkStructured, merge3 } from '@oxidian/content';
 import { adminOnly, isText } from '@oxidian/paths';
 import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, lookAgain, mayConflict, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, lookAgain, mayConflict, reportRefused, type Ctx } from './context';
 import { sameStat } from './landing';
 import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
@@ -52,9 +52,14 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 	// read whole to hash (a large video, at every pass). Nothing is known from the server here (`remote` undefined).
 	if (remote === undefined) {
 		const stat = await ctx.fs.stat(path);
-		if (stat && !(rec && unchanged(rec, stat))) await ctx.transfers.allow(path, stat.size);
+		if (stat && !(rec && unchanged(rec, stat))) {
+			await ctx.transfers.allow(path, stat.size);
+			// Still being written, or new and not to go: before it's read whole, or anything is asked of the server.
+			if ((await ctx.leaving.stillWaits(path, stat)) || (!rec && !(await ctx.leaving.mayGo(path, stat)))) return;
+		}
 	}
 	const disk = await diskState(ctx, path, rec);
+	if (remote === undefined && rec && disk.exists && disk.hash !== rec.hash && !(await ctx.leaving.mayGo(path, disk, disk.hash))) return;
 	const server = remote === undefined ? await remoteOf(ctx, rec) : remote;
 	// Left by servers before 0.1.11, which sent some files without their chunks: an empty file written here,
 	// recorded with the real size and hash. It's fetched again, never uploaded over the real one.
@@ -101,9 +106,10 @@ async function execute(
 			// Moved in the vault, with the move still queued behind this (renamed again before sync ran the rename
 			// before it): a delete now would make the move a new file, without the file's id, history and sharing.
 			// The move decides. Notes have the same guard (`syncNoteLocal`).
-			if (ctx.movingFrom(path)) return;
+			if (ctx.movingFrom(path) || ctx.deletesHeld) return;
 			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
 			if (result.ok) await ctx.tree.delete(path);
+			else if (result.code === 'claimed' || result.code === 'delete-brake') reportRefused(ctx, path, result);
 			else if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
 			return;
 		}
@@ -131,7 +137,9 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	}
 	const refused = ctx.refused.get(path);
 	const read = disk?.exists && disk.chunks ? disk : null;
-	if (refused && refused === (read?.hash ?? (await ctx.transfers.hashFile(path)).hash)) return;
+	if (refused && refused === (read?.hash ?? (await ctx.transfers.hashFile(path)).hash)) return ctx.leaving.forbid(path);
+	// Asked for the content about to be read below: a clash can bring other content here than the look began with.
+	if (!(await ctx.leaving.mayGo(path, before, read?.hash))) return;
 	const known = read?.chunks ? { hashes: new Set(read.chunks), missing: await ctx.transfers.missing(read.chunks) } : undefined;
 	// Read with the upload, not after the commit: a save made here meanwhile isn't what was sent (see `keepBase`).
 	const text = keepsBase(ctx, path, before.size) ? await ctx.fs.readText(path) : null;
@@ -158,6 +166,9 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		if (!rec) ctx.notes.markAfterCommit();
 		await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: after.mtime });
 		if (text !== null) await ctx.store.set(`base:${result.fileId}`, text);
+		else if (ctx.isExact(path)) await ctx.store.delete(`base:${result.fileId}`);
+		ctx.leaving.went(path);
+		ctx.madeEmpty.forget(path);
 		ctx.progress.uploaded.files++;
 		return;
 	}
@@ -170,6 +181,12 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		return;
 	}
 	if ((result.code === 'conflict' || result.code === 'path-taken') && result.current && depth < 2) {
+		if (!rec && result.current.kind === 'note') {
+			// A live note has the path, from before its folder was exact: it comes down as a note does, by the log.
+			const copy = await conflictPath(ctx, path);
+			await ctx.fs.rename(path, copy);
+			return keptBoth(ctx, path, copy);
+		}
 		if (!rec && result.current) {
 			// Someone else made a file at this path first: theirs takes the path, ours becomes a copy.
 			await syncBlobAgainst(ctx, path, result.current, depth + 1);
@@ -191,7 +208,10 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 			return;
 		}
 	}
-	if (result.code === 'forbidden') ctx.refused.set(path, up.hash);
+	if (result.code === 'forbidden') {
+		ctx.refused.set(path, up.hash);
+		ctx.leaving.forbid(path);
+	}
 	if (result.code === 'forbidden' && !rec && obsidianMade(ctx, path)) {
 		// Obsidian's own file, new to the vault, that only an admin may add. Made as Obsidian opened the vault this
 		// device is joining, it's nobody's change: it just stays here, untold, and its content is kept, so the
@@ -201,7 +221,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		await ctx.store.set(key, up.hash);
 		if (ctx.adoptConfig || known) return;
 	}
-	ctx.events.emit('refused', { path, code: result.code });
+	reportRefused(ctx, path, result);
 }
 
 /**
@@ -223,7 +243,7 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 		}
 		const disk = await diskState(ctx, path, rec);
 		const step = plan(rec, disk, await remoteOf(ctx, rec));
-		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path)) {
+		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path) || !(await ctx.leaving.mayGo(path, disk, disk.hash))) {
 			rest.push(path);
 			continue;
 		}
@@ -249,6 +269,7 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 		}
 		await ctx.tree.set({ path: r.path, fileId: result.fileId, kind: 'blob', version: result.version, hash: r.hash, size: r.size, mtime: r.mtime });
 		await keepBase(ctx, r.path, result.fileId);
+		ctx.leaving.went(r.path);
 		ctx.progress.uploaded.files++;
 	}
 	// New files among them are held until this device's next mark (see `upload`).
@@ -421,7 +442,7 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 		return;
 	}
 	const cls = classify(ctx, path);
-	if (rec && isText(cls, path) && remote.size <= BASE_TEXT_MAX) {
+	if (rec && isText(cls, path) && remote.size <= BASE_TEXT_MAX && !ctx.isExact(path)) {
 		const base = await ctx.store.get<string>(`base:${rec.fileId}`);
 		if (base !== undefined) {
 			// → KEY: ours is read last: theirs takes a request, and a save made here during it would be written over.
@@ -489,6 +510,9 @@ async function backUpConfig(ctx: Ctx, path: string, copy = false): Promise<void>
  */
 export async function keepBase(ctx: Ctx, path: string, fileId: string, from = path): Promise<void> {
 	const rec = ctx.tree.get(path);
+	// An exact folder's files have no base, one kept from before it was exact included: older than the record, it would
+	// merge wrongly once the folder is an ordinary one again.
+	if (ctx.isExact(path)) return ctx.store.delete(`base:${fileId}`);
 	if (!rec || !keepsBase(ctx, path, rec.size)) return;
 	const text = (await ctx.fs.stat(from)) ? await ctx.fs.readText(from) : null;
 	const synced = text !== null && (from !== path || sameStat(await ctx.fs.stat(path), rec));
@@ -496,5 +520,5 @@ export async function keepBase(ctx: Ctx, path: string, fileId: string, from = pa
 	else await ctx.store.delete(`base:${fileId}`);
 }
 
-/** Whether a file is merged line by line, so its synced text is kept: text, and small enough. */
-const keepsBase = (ctx: Ctx, path: string, size: number): boolean => size <= BASE_TEXT_MAX && isText(classify(ctx, path), path);
+/** Whether a file is merged line by line, so its synced text is kept: text, small enough, and not in an exact folder. */
+const keepsBase = (ctx: Ctx, path: string, size: number): boolean => size <= BASE_TEXT_MAX && isText(classify(ctx, path), path) && !ctx.isExact(path);

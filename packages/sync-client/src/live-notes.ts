@@ -1,4 +1,4 @@
-import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, SyncError, toBase64, type Frame, type ServerMessage } from '@oxidian/protocol';
+import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, SyncError, toBase64, type ErrorCode, type Frame, type ServerMessage } from '@oxidian/protocol';
 import { fileOfKey, joinTexts, layoutText, recordLinesOf, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { rebaseLines } from '@oxidian/content';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
@@ -118,6 +118,13 @@ export class NoteDocs {
 	private edited = new Map<string, number>();
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
+	/**
+	 * Called when another agent's machine holds the folder of a note edited here (`detail`: its `Claim`). The edit stays in
+	 * the document and isn't tried again until `retryParked`.
+	 */
+	claimed: (fileId: string, detail: unknown) => void = () => {};
+	/** Notes whose edits wait for a claimed folder to be free (see `claimed`). */
+	private readonly parked = new Set<string>();
 	/** Called with the level the server gave this person on a note it opened (every "opened", changed or not). */
 	leveled: (fileId: string, level: 'read' | 'edit') => void = () => {};
 	/** Whether the server takes one edit over several segments as one message (0.1.17+). */
@@ -1106,6 +1113,7 @@ export class NoteDocs {
 			})
 		).catch(() => null);
 		this.dirty.delete(fileId);
+		this.parked.delete(fileId);
 		this.outgoing.delete(fileId);
 		this.sendTimers.get(fileId)?.();
 		this.sendTimers.delete(fileId);
@@ -1150,6 +1158,7 @@ export class NoteDocs {
 			this.docs.delete(key);
 		}
 		this.dirty.delete(fileId);
+		this.parked.delete(fileId);
 		this.layouts.delete(fileId);
 		if (this.edited.delete(fileId)) this.saveEdited();
 		await this.saving;
@@ -1171,6 +1180,12 @@ export class NoteDocs {
 						this.refused(fileId, e.code);
 						continue;
 					}
+					if (e instanceof SyncError && e.code === 'claimed') {
+						this.dirty.delete(fileId);
+						this.parked.add(fileId);
+						this.claimed(fileId, e.detail);
+						continue;
+					}
 					// Otherwise it stays dirty and is tried again on the next flush; reported unless that's expected.
 					if (!expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
 				}
@@ -1181,6 +1196,58 @@ export class NoteDocs {
 			if (!this.stopped) this.sayLeft();
 		});
 		return this.flushing;
+	}
+
+	/** Edits parked by a claimed folder go with the next catch-up again. */
+	retryParked(): void {
+		for (const fileId of this.parked) this.dirty.add(fileId);
+		this.parked.clear();
+	}
+
+	/** Whether edits of a note made here certainly haven't reached the server (`unsent` counts unconfirmed ones too). */
+	notSent(fileId: string): boolean {
+		return this.dirty.has(fileId) || this.parked.has(fileId) || !!this.outgoing.get(fileId)?.length;
+	}
+
+	/** The notes with edits made here that the server hasn't confirmed (as `unsent` tells for one). */
+	unsentNotes(): string[] {
+		const known = new Set([...this.dirty, ...this.parked, ...this.outgoing.keys(), ...this.edited.keys()]);
+		return [...known].filter((fileId) => this.unsent(fileId));
+	}
+
+	/**
+	 * @description Has the server answer for every edit made here so far. An edit sent over the socket is never answered, so
+	 *   a note open here is compared with the server's copy over HTTP; once nothing is left the count is told, answered too.
+	 * @returns `left`: the notes whose edits the server hasn't confirmed; `error`: what the first of them failed on
+	 */
+	async confirm(): Promise<{ left: string[]; error?: ErrorCode }> {
+		const made = this.made;
+		await this.flush();
+		await this.markingHttp;
+		const left = new Set([...this.dirty, ...this.parked]);
+		let error: ErrorCode | undefined;
+		for (const fileId of [...this.edited.keys()]) {
+			if (!this.live.get(fileId) || left.has(fileId)) continue;
+			this.sendNow(fileId);
+			try {
+				await this.sync(fileId);
+			} catch (e) {
+				if (!(e instanceof SyncError)) throw e;
+				error ??= e.code;
+				left.add(fileId);
+			}
+		}
+		if (left.size || !this.edited.size) return { left: [...left], error };
+		try {
+			await this.api.mark(made);
+		} catch (e) {
+			if (!(e instanceof SyncError)) throw e;
+			return { left: [...this.edited.keys()], error: e.code };
+		}
+		this.markSent = Math.max(this.markSent, made);
+		for (const [fileId, n] of this.edited) if (n <= made) this.edited.delete(fileId);
+		this.saveEdited();
+		return { left: [] };
 	}
 
 	async idle(): Promise<void> {
@@ -1229,7 +1296,7 @@ export class NoteDocs {
 	 * or sent but not yet counted by the server.
 	 */
 	unsent(fileId: string): boolean {
-		return this.dirty.has(fileId) || !!this.outgoing.get(fileId)?.length || (this.edited.get(fileId) ?? 0) > this.markSent;
+		return this.notSent(fileId) || (this.edited.get(fileId) ?? 0) > this.markSent;
 	}
 
 	/**
@@ -1256,7 +1323,7 @@ export class NoteDocs {
 		if (this.stopped) return;
 		// A new file waits for the mark: gathered edits go now rather than at the end of their second.
 		if (this.markWanted && this.made > this.markSent) for (const fileId of [...this.outgoing.keys()]) this.sendNow(fileId);
-		if ((this.made <= this.markSent && !this.markAgain) || this.dirty.size || this.flushing || this.outgoing.size) return;
+		if ((this.made <= this.markSent && !this.markAgain) || this.dirty.size || this.parked.size || this.flushing || this.outgoing.size) return;
 		if (!this.markWanted && this.clock.now() - this.markAt < this.markEveryMs) {
 			this.scheduleMark();
 			return;
