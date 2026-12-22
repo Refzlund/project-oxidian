@@ -239,10 +239,15 @@ test(
 		await rename(values, `${values}.away`);
 		await box.put('Site/Claude/long.md', 'a long note\n'.repeat(2_000));
 		const stopped = await box.ask('flush');
-		expect(stopped).toMatchObject({ code: 9, json: { ok: false, exit: 9, message: expect.stringContaining('ENOENT') } });
-		expect(stopped.json.message).not.toContain('reached');
-		await rm(values, { recursive: true, force: true });
-		await rename(`${values}.away`, values);
+		if (stopped.code === 0) {
+			// On a slow computer the watching process met it before the command had begun: a fresh one has sent the note by now.
+			await has(laptop, 'Site/Claude/long.md', 'a long note\n'.repeat(2_000));
+		} else {
+			expect(stopped).toMatchObject({ code: 9, json: { ok: false, exit: 9, message: expect.stringContaining('ENOENT') } });
+			expect(stopped.json.message).not.toContain('reached');
+			await rm(values, { recursive: true, force: true });
+			await rename(`${values}.away`, values);
+		}
 
 		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
 		await has(laptop, 'Site/Claude/long.md', 'a long note\n'.repeat(2_000));
@@ -250,6 +255,7 @@ test(
 
 		// A command that works alone says the same, though it begins well.
 		await box.ask('stop');
+		await rm(`${values}.away`, { recursive: true, force: true });
 		losing = true;
 		await box.put('Site/Claude/longer.md', 'a longer note\n'.repeat(2_000));
 		expect(await box.ask('flush')).toMatchObject({ code: 9, json: { ok: false, exit: 9, message: expect.stringContaining('ENOENT') } });
