@@ -2368,7 +2368,7 @@ describe('two people in one spreadsheet, live', () => {
 		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 		// (The values section the two wrote at once is there twice: only the block is graded here.)
 		expect(findSheetBlocks(both.a.ytext.toString())[0].source).not.toContain(lost)
-		expect(notices.slice(told)).toEqual([`Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${lost}`])
+		expect(notices.slice(told)).toEqual([`Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: ${lost}`])
 	})
 
 	test("one typed in a cell while another's value for it came in: his is kept, written over hers, and she is told", async () => {
@@ -2383,7 +2383,7 @@ describe('two people in one spreadsheet, live', () => {
 		await drain(both)
 		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 		for (const side of [both.a, both.b]) expect(cells(side).C2).toBe('arthur')
-		expect(notices.slice(told)).toEqual(["Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: basia"])
+		expect(notices.slice(told)).toEqual(["Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: basia"])
 	})
 
 	describe('with the others present, a structural change is agreed first', () => {
@@ -2844,8 +2844,7 @@ describe('two people in one spreadsheet, live', () => {
 						expect([shown(both, 'C5'), await offered(toldBy)]).toEqual([[50, 50], []])
 					})
 
-					// (Typed again, not only made bold: a look and a text made at the same moment, written together
-					// (`lookAndTextMerged`), can't keep it where his line is looked for in the wrong place, as it can the bold.)
+					// (Typed again, not only made bold.)
 					test("her row at the top racing it, arthur winning: typed again, =B3*20 kept where his undo and her row leave c's price, 100; nobody told", async () => {
 						const { both, toldBy } = await receivedThenRaced(typing(['C4', '=B3*20']), 'arthur', 0)
 						for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A2: 'tag', B2: 'qty', C2: 'price', A3: 'a', B3: '5', A4: 'a', B4: '7', A5: 'c', B5: '3', C5: '=B3*20' })
@@ -2919,11 +2918,12 @@ describe('two people in one spreadsheet, live', () => {
 					/*
 						The same, the formula rewritten in place by the change his undo undoes: Arthur deletes b's row, so D1's =B3*2
 						reads #REF!, and both have it. Then at the same moment he undoes the delete, which writes =B3*2 back
-						(`stepInputsBack`), and Basia makes D1 bold, no change of hers to the rows. Her bold was lost, on both
-						devices and without a word (measured at 0a79a561, review 2's T-A2 "no change of hers").
+						(`stepInputsBack`), and Basia makes D1 bold, no change of hers to the rows. The formula he brought back stands,
+						and her bold doesn't: she is told. (0.8.0 told nobody, and with her line read first, D1 stayed `**=#REF!*2**` on
+						both devices. Her bold isn't written onto his formula: with three people, that could put it on another record.)
 					*/
 					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
-						test(`D1 made #REF! by a delete, made bold by her as his undo of it reaches her (clients ${clients.join('/')}): her bold on the formula it brings back, 14 on both devices; nobody told`, async () => {
+						test(`D1 made #REF! by a delete, made bold by her as his undo of it reaches her (clients ${clients.join('/')}): the formula it brings back, 14 on both devices; she is told her bold wasn't kept`, async () => {
 							const { deleteLines } = await import('./structure')
 							const { inverseOp } = await import('./line-transform')
 							const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', C1: 'price', D1: '=B3*2', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' }), clients)
@@ -2940,8 +2940,8 @@ describe('two people in one spreadsheet, live', () => {
 							await settle()
 							await drainTold(both)
 							expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
-							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: '**=B3*2**', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
-							expect([shown(both, 'D1'), await offered(toldBy)]).toEqual([[14, 14], []])
+							for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'tag', B1: 'qty', C1: 'price', D1: '=B3*2', A2: 'a', B2: '5', C2: '2', A3: 'b', B3: '7', C3: '3', A4: 'c', B4: '3', C4: '4' })
+							expect([shown(both, 'D1'), await offered(toldBy)]).toEqual([[14, 14], [{ who: 'b', message: "Oxidian: Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept.", copy: undefined }]])
 						})
 					}
 				})
@@ -3290,27 +3290,32 @@ describe('two people in one spreadsheet, live', () => {
 			})
 			/*
 				Nobody present: at the same moment Arthur retypes D1 and inserts a row lower down, and Basia changes D1's look,
-				and inserts a row lower down too or not. The coordinator's ruling (t3, Call 1 (a)): where one changed only the
-				look and the other only what was typed, both are kept, her look on his text, whichever way the race goes. Before,
-				one of the two ended: the race's loser's, said, or hers, said, where only he changed the rows.
+				and inserts a row lower down too or not. One of the two edits ends, the race's loser's, or hers where only he
+				changed the rows, and its author is told what it lost: the text, to copy, or the formatting.
+				→ KEY: never written together, his text in her look (tried on the way to this release, and taken out). Where a
+				  third device changes rows at the same moment, the cell an edit is taken to may be another record's: her look
+				  went onto that record's text, or was carried there later on his, unsaid.
 			*/
-			describe('nobody present, a look and a text given one cell at the same moment: both kept, whichever way the race goes', () => {
+			describe('nobody present, a look and a text given one cell at the same moment: one ends, and its author is told what was lost', () => {
 				/**
-				 * @description Nobody present: D1 reads `=B3*2`. At the same moment Arthur types `his` in D1 and inserts a row
-				 * lower down, and Basia makes `hers` in D1 and, given `winner`, inserts a row lower down too.
+				 * @description Nobody present: D1 reads `=B3*2`. At the same moment Arthur makes `his` in D1 and (unless `hisOp`
+				 * is false) inserts a row lower down, and Basia makes `hers` in D1 and, given `winner`, inserts a row lower down too.
 				 * @param winner - whose change to the rows wins their race, or null: Basia changes no rows, so there is none
 				 * @param clients - the two devices' client ids: whose line comes first in the text depends on them
-				 * @param his - what Arthur types in D1
+				 * @param his - what Arthur types in D1, or his change to it
 				 * @param hers - Basia's change to D1
+				 * @param hisOp - false: Arthur changes no rows, so Basia's row (`winner` 'basia') races nothing
+				 * @param others - cells the note holds besides, by address
 				 * @returns the two people, and each one's notices, offered to copy
 				 */
-				async function lookAndText(winner: 'arthur' | 'basia' | null, clients: [number, number], his: string, hers: (session: SessionStandIn) => void) {
+				async function lookAndText(winner: 'arthur' | 'basia' | null, clients: [number, number], his: string | ((session: SessionStandIn) => void), hers: (session: SessionStandIn) => void, hisOp = true, others: Record<string, string> = {}) {
 					const { insertLines } = await import('./structure')
-					const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', D1: '=B3*2', A2: 'a', B2: '5', A3: 'b', B3: '7' }), clients)
+					const both = await steppedPair(noteText({ A1: 'tag', B1: 'qty', D1: '=B3*2', A2: 'a', B2: '5', A3: 'b', B3: '7', ...others }), clients)
 					const toldBy = noticesBy.length
 					const [arthurId, basiaId] = winner === 'basia' ? [0.9, 0.1] : [0.1, 0.9]
-					both.a.session.type('D1', his)
-					seeded(arthurId, () => both.a.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
+					if (typeof his === 'string') both.a.session.type('D1', his)
+					else his(both.a.session)
+					if (hisOp) seeded(arthurId, () => both.a.session.apply((s) => insertLines(s, 's1', 'row', 9, 1)))
 					hers(both.b.session)
 					if (winner) seeded(basiaId, () => both.b.session.apply((s) => insertLines(s, 's1', 'row', 10, 1)))
 					await settle()
@@ -3318,32 +3323,66 @@ describe('two people in one spreadsheet, live', () => {
 					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 					// (The premise, where there is a race: it was had, and only the loser's change was done again.)
 					const redone = both.a.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo)
-					expect(redone.length).toBe(winner ? 1 : 0)
+					expect(redone.length).toBe(winner && hisOp ? 1 : 0)
 					return { both, told: await offered(toldBy) }
 				}
 
 				for (const winner of ['arthur', 'basia', null] as const) {
 					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
 						const race = winner ? `${winner} winning the race` : 'no race (she changes no rows)'
-						test(`he retypes it, she makes it bold, ${race} (clients ${clients.join('/')}): **=B2*2** on both devices, 10, nobody told`, async () => {
+						const [kept, value, loser] = winner === 'basia' ? ['**=B3*2**', 14, 'he is told his text'] : ['=B2*2', 10, 'she is told her formatting']
+						test(`he retypes it, she makes it bold, ${race} (clients ${clients.join('/')}): ${kept} on both devices, ${loser} was not kept`, async () => {
 							const { both, told } = await lookAndText(winner, clients, '=B2*2', await marking('D1', 'bold'))
-							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('**=B2*2**')
-							expect([shown(both, 'D1'), told]).toEqual([[10, 10], []])
+							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe(kept)
+							expect(shown(both, 'D1')).toEqual([value, value])
+							expect(told).toEqual([
+								winner === 'basia'
+									? { who: 'a', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: =B2*2", copy: '=B2*2' }
+									: { who: 'b', message: "Oxidian: Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept.", copy: undefined }
+							])
 						})
 					}
 				}
 
-				test('he retypes it, she retypes it and makes it bold (not a look alone): his kept, and she is told, offered hers', async () => {
+				test('he retypes it, she retypes it and makes it bold: his kept, and she is told, offered hers', async () => {
 					const { both, told } = await lookAndText(null, [2, 7], '=B2*2', typing(['D1', '**=B3*3**']))
 					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('=B2*2')
 					expect(told).toEqual([{ who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*3**", copy: '**=B3*3**' }])
 				})
 
-				test('he retypes it and makes it italic, she makes it bold (his look is changed too): his kept, and she is told', async () => {
+				// (Her bold was all she lost: said as formatting, nothing to copy. The coordinator's `place()` lost-look wording (a).)
+				test('he retypes it and makes it italic, she makes it bold: his kept, and she is told her formatting was not kept', async () => {
 					const { both, told } = await lookAndText(null, [2, 7], '*=B2*2*', await marking('D1', 'bold'))
 					for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('*=B2*2*')
-					expect(told).toEqual([{ who: 'b', message: "Oxidian: D1 was changed elsewhere at the same moment, so your text wasn't saved: **=B3*2**", copy: '**=B3*2**' }])
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!D1 was also changed elsewhere, so the formatting you set on it wasn't kept.", copy: undefined }])
 				})
+
+				// (Review 2's D2-2: his bold is on her text, so nothing of his was lost. He was told his text wasn't saved, and
+				// offered the formula she had just replaced, to paste back.)
+				for (const [shape, winner, hisOp] of [['her row alone', 'basia', false], ['her row winning the race', 'basia', true]] as const) {
+					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+						test(`he makes it bold, she retypes it and makes it bold, ${shape} (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, nobody told`, async () => {
+							const { both, told } = await lookAndText(winner, clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), hisOp)
+							for (const side of [both.a, both.b]) expect(cells(side).D1).toBe('**=B3*3**')
+							expect(told).toEqual([])
+						})
+					}
+				}
+
+				/*
+					Review 2's R-3: what she made says what another cell says, so it was taken for text his device already had, as
+					another record's untouched text is where `to` is misjudged (`shownBefore`). One more cell says it than before,
+					so it was made at the same moment, and it holds his look. Before, his bold, on her text, was said not kept.
+				*/
+				for (const [shape, hisOp] of [['her row alone', false], ['her row winning the race', true]] as const) {
+					for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+						test(`he makes it bold, she retypes it and makes it bold as D2 shows it, ${shape} (clients ${clients.join('/')}): **=B3*3** on both devices, his bold on it, nobody told`, async () => {
+							const { both, told } = await lookAndText('basia', clients, await marking('D1', 'bold'), typing(['D1', '**=B3*3**']), hisOp, { D2: '**=B3*3**' })
+							for (const side of [both.a, both.b]) expect([cells(side).D1, cells(side).D2]).toEqual(['**=B3*3**', '**=B3*3**'])
+							expect(told).toEqual([])
+						})
+					}
+				}
 			})
 			/*
 				Nobody present, so nothing is agreed first: Arthur undoes Remove duplicates while Basia inserts a row lower down
@@ -3391,6 +3430,58 @@ describe('two people in one spreadsheet, live', () => {
 					const told = (who: 'a' | 'b') => noticesBy.slice(toldBy).filter((notice) => notice.who === who).map((notice) => notice.message)
 					return { both, arthur: told('a'), basia: told('b'), arthurMidway }
 				}
+
+				/*
+					Review 2's 🟢, three people: Arthur inserts a row at the top and Carl deletes row 3 at the same moment, their
+					changes racing, while Basia makes name5's B bold; the updates go round in the order below, one of review 2's
+					probe's (its order 1). Her device misjudges where her record went (three devices: the module GOTCHA in
+					`own-changes.ts`): the cell her edit lands on is name6's. Where that was bold already, her look was taken
+					as placed (`endedNotices`), silently. Now text her device already showed is not taken for her record's, and her
+					look ends, said. And it never goes onto another record's text.
+				*/
+				/**
+				 * @description The race above, from `values` in column B (name1 to name6 in A): everything delivered, in that
+				 * order, then the rest.
+				 * @param values - B1 to B6, B5 plain (`v5`, the one she makes bold)
+				 * @returns the three people and what each was told
+				 */
+				async function lookRaced(values: readonly string[]) {
+					const { insertLines, deleteLines } = await import('./structure')
+					const group = await steppedGroup(noteText(Object.fromEntries(values.flatMap((value, i) => [[`A${i + 1}`, `name${i + 1}`], [`B${i + 1}`, value]]))), [2, 5, 9], false)
+					const { a, b, c } = group.people as Record<'a' | 'b' | 'c', Person>
+					const toldBy = noticesBy.length
+					seeded(0.2578987693414092, () => a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1)))
+					const bold = await marking('B5', 'bold')
+					bold(b.session)
+					seeded(0.18510598200373352, () => c.session.apply((s) => deleteLines(s, 's1', 'row', 2, 1)))
+					await settle()
+					const order = ['c → server (all)', 'server → a (all)', 'a → server', 'server → c (all)', 'b → server', 'server → b (all)', 'a → server', 'server → b', 'server → a', 'b → server (all)', 'server → a (all)', 'server → c', 'server → c (all)']
+					for (const step of order) {
+						const label = step.replace(' (all)', '')
+						group.hops().find((one) => one.label === label)!.run(step.endsWith(' (all)'))
+						await settle()
+					}
+					await drainGroup(group)
+					// (Premise: all three agree, so what each shows is what all do.)
+					expect(new Set([a, b, c].map((one) => one.ytext.toString())).size).toBe(1)
+					return { people: [a, b, c], told: noticesBy.slice(toldBy) }
+				}
+
+				test("three people, two changes to the rows racing as she makes a cell bold: her bold never goes silently onto another record's text", async () => {
+					const { people, told } = await lookRaced(['v1', 'v2', 'v3', 'v4', 'v5', 'v6'])
+					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: 'v1' }, name2: { B: 'v2' }, name4: { B: 'v4' }, name5: { B: 'v5' }, name6: { B: 'v6' } })
+					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
+					// record has it.)
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!B5 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+				})
+
+				test("three people, two changes to the rows racing as she makes a cell bold: another record's text already bold isn't taken for hers", async () => {
+					const { people, told } = await lookRaced(['**v1**', '**v2**', '**v3**', '**v4**', 'v5', '**v6**'])
+					for (const one of people) expect(byRecord(one)).toEqual({ name1: { B: '**v1**' }, name2: { B: '**v2**' }, name4: { B: '**v4**' }, name5: { B: 'v5' }, name6: { B: '**v6**' } })
+					// (Her bold is lost to the misjudged race, the GOTCHA's: what is pinned is that it is said, and that no other
+					// record has it.)
+					expect(told).toEqual([{ who: 'b', message: "Oxidian: Sheet 1!B5 was also changed elsewhere, so the formatting you set on it wasn't kept." }])
+				})
 
 				// (When Basia wins, Arthur's undo is done again on his device on a text that holds her formula, before her device
 				// hears of it: it goes through as on the agreed path there too, so he never shows it reading another record.)
@@ -3705,7 +3796,7 @@ describe('two people in one spreadsheet, live', () => {
 					await settle()
 					await drainTold(both)
 					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
-					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${long}`, copy: long }])
+					expect(await offered(toldBy)).toEqual([{ who: 'b', message: `Oxidian: Sheet 1!C2 was also changed elsewhere, so your text wasn't saved: ${long}`, copy: long }])
 				})
 			})
 		})
