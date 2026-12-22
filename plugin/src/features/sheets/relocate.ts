@@ -57,7 +57,11 @@ export interface Relocation {
 export function relocateReferences(input: string, formulaSheet: string, move: Relocation): string {
 	const from = move.fromSheet.toLowerCase()
 	const to = move.toSheet.toLowerCase()
-	const target = landedRange(move)
+	const target: CellRange = {
+		start: { row: move.range.start.row + move.dRow, col: move.range.start.col + move.dCol },
+		end: { row: move.range.end.row + move.dRow, col: move.range.end.col + move.dCol }
+	}
+	const within = (area: CellRange, covered: CellRange) => inRange(area, covered.start) && inRange(area, covered.end)
 	return rewriteReferences(input, (ref) => {
 		const refSheet = (ref.sheet ?? formulaSheet).toLowerCase()
 		const covered = referenceRange(ref)
@@ -74,47 +78,6 @@ export function relocateReferences(input: string, formulaSheet: string, move: Re
 		if (ref.end) next.end = shift(ref.end)
 		if (sheet !== undefined) next.sheet = sheet
 		return formatReference(next)
-	})
-}
-
-/** Where a move's cells landed: its range shifted, on the sheet they were pasted on. */
-export function landedRange(move: Pick<Relocation, 'range' | 'dRow' | 'dCol'>): CellRange {
-	const { range, dRow, dCol } = move
-	return { start: { row: range.start.row + dRow, col: range.start.col + dCol }, end: { row: range.end.row + dRow, col: range.end.col + dCol } }
-}
-
-/** Whether every cell `covered` names is in `area`. */
-const within = (area: CellRange, covered: CellRange) => inRange(area, covered.start) && inRange(area, covered.end)
-
-/** Whether `covered` names any cell of `area`. */
-const meets = (area: CellRange, covered: CellRange) => covered.start.row <= area.end.row && area.start.row <= covered.end.row && covered.start.col <= area.end.col && area.start.col <= covered.end.col
-
-/**
- * @description Whether a formula reads cells a cut and paste leaves it nowhere to follow to: a reference or a named
- * range over some but not all of the moved cells, or over any cell the paste replaces. Each reference wholly inside the
- * moved cells follows them (`relocateReferences`), and a name over them does too, as the move rewrites the names. For a
- * formula typed elsewhere after the cut was first made, taken through an undo or redo of it (`followedCell`,
- * op-replay.ts): the cut's own rewrite leaves the first kind as written, so read where it stands it would show another
- * value, and either way it reads other cells than its typist read.
- * @param formulaSheet - the name of the sheet the formula is on, before the move
- * @param move - the move, its sheets by name
- * @param names - the spreadsheet's named ranges, by their names in lower case, each with its sheet (`namedReference`,
- *   engine/refs.ts)
- * @example readsAcrossMove('=SUM(F1:F3)', 'Sheet 1', { fromSheet: 'Sheet 1', range: B2:B4, toSheet: 'Sheet 1', dRow: 0, dCol: 4 }) // → true
- */
-export function readsAcrossMove(input: string, formulaSheet: string, move: Relocation, names: ReadonlyMap<string, ReferenceText> = new Map()): boolean {
-	const tokens = formulaTokens(input)
-	if (!tokens) return false
-	const from = move.fromSheet.toLowerCase()
-	const to = move.toSheet.toLowerCase()
-	const target = landedRange(move)
-	return tokens.some((token) => {
-		const ref = token.kind === 'reference' ? token.ref : token.kind === 'name' ? names.get(token.name.toLowerCase()) : undefined
-		if (!ref) return false
-		const sheet = (ref.sheet ?? formulaSheet).toLowerCase()
-		const covered = referenceRange(ref)
-		if (sheet === from && within(move.range, covered)) return false
-		return (sheet === from && meets(move.range, covered)) || (sheet === to && meets(target, covered))
 	})
 }
 

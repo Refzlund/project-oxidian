@@ -927,10 +927,9 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		expect(basia.text).toBe(arthur.text)
 	})
 
-	test("Arthur's own value typed over a note after his sort, made bold elsewhere: his typing undone gives the note back inside her bold, and the sort's undo takes it to its record", () => {
-		// (Before O-arrived-undo-noop, Call 1, his typing's undo left 'mine' there, the cell taken whole, and this was the
-		// guard's case: the sort's step has an input there, c's note n, that the sort doesn't make 'mine' of. Now his typing
-		// goes first, part by part (`cellSinceStep`), and the sort's undo meets c's note, which it did make.)
+	test("the guard: Arthur's own value typed over a note after his sort, made bold elsewhere, stays his through both undos, the first told", () => {
+		// (The step has an input there, c's note n, but the sort doesn't make 'mine' of it: the value is Arthur's own, typed
+		// after the sort, kept whole as any cell that arrived changed is.)
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply(byQty)
 		// (The premise: sorted, c's note is in C2.)
@@ -945,17 +944,15 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		arthur.session.undo()
 		receive(basia, arthur.text, bold)
 		for (const side of [arthur, basia]) {
-			expect(side.notices).toEqual([])
-			expect(inputAt(side, 'C4')).toBe('**n**')
-			expect(side.session.spreadsheet.cells.some((cell) => cell.input?.includes('mine'))).toBe(false)
+			expect(inputAt(side, 'C4')).toBe('**mine**')
 		}
 		expect(basia.text).toBe(arthur.text)
+		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!C2 as it is: it was changed elsewhere after the change was made.'], []])
 	})
 
-	test("Arthur's own formula typed after his sort into an empty cell, made bold elsewhere: his typing undone leaves the cell empty, and the sort's undo too", () => {
-		// (Before O-arrived-undo-noop, Call 1, his typing's undo left the formula there and this was the guard's other case:
-		// the sort's step has no input at E2. Now his typing goes first, and her bold has no value left to go round: the
-		// coordinator's ruling, the cell empty and nothing said.)
+	test("the guard: Arthur's own formula, typed after his sort and made bold elsewhere, keeps its input through both undos, the first told", () => {
+		// (The sort's step has no input at E2: the formula is Arthur's own, typed after it, and the step's input (none) would
+		// erase it. What it reads after the sort's undo is a known limit, apart from this.)
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply(byQty)
 		arthur.session.apply((s) => setInput(s, 's1', parseCell('E2')!, '=B4*10'))
@@ -968,10 +965,10 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		arthur.session.undo()
 		receive(basia, arthur.text, bold)
 		for (const side of [arthur, basia]) {
-			expect(side.notices).toEqual([])
-			expect(side.session.spreadsheet.cells.some((cell) => cell.input?.includes('*10'))).toBe(false)
+			expect(inputAt(side, 'E2')).toMatch(/^\*\*=B\d\*10\*\*$/)
 		}
 		expect(basia.text).toBe(arthur.text)
+		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!E2 as it is: it was changed elsewhere after the change was made.'], []])
 	})
 })
 

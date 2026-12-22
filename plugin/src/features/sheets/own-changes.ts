@@ -79,7 +79,7 @@ import { cellLine, cellRecordKey, lineKey, parseSheet, readSheetNote } from './f
 import { inverseOp, transformRuns } from './line-transform'
 import type { CellData, Spreadsheet } from './model'
 import { placeMoves, withoutOwnLines, type CellMove, type Undo } from './op-rebase'
-import { followedCell, linesByRecord, movedAddress, movedCell, readsApart, replayOp, sameCell, sheetHash, type CellChange } from './op-replay'
+import { followedCell, linesByRecord, movedAddress, movedCell, readsApart, replayOp, sameCell, sheetHash } from './op-replay'
 import { isRaceAnswer, isSheetOp, lineOpBetween, type LineOp, type RaceAnswer, type SheetOp } from './sheet-ops'
 import type { NoticeOptions } from './sheet-notice'
 import type { LiveArrival } from '../../shared/live-view'
@@ -1277,18 +1277,16 @@ function followed(move: OwnMove, op: LineOp, read: Spreadsheet, follows = false,
  * @description Where `op` takes a cell typed elsewhere, and what it makes of it: the one judgement for an own edit an
  * arriving change's author never had (`followed`, on the agreed path and in a race), and for a cell a change done
  * again received after it was first made (`#doAgain`); and, at rest, for a cell that arrived from elsewhere taken
- * through an undo or redo (`entryThrough`, arrived-cells.ts), a cut and paste's included. One that went through the
- * change's command (`follows` false) moves as the command moves lines, a sort's formulas shifted as when copied, a
- * cut's references to the moved cells following them (`movedCell`). One that never did has
+ * through an undo or redo (`entryThrough`, arrived-cells.ts). One that went through the change's command (`follows`
+ * false) moves as the command moves lines, a sort's formulas shifted as when copied (`movedCell`). One that never did has
  * its references follow the cells they read (`followedCell`); where they have nowhere to follow to (a range whose
- * rows `op` scatters or reorders, a cell it deletes, a range over some of the cells a cut moves or any its paste
- * replaces), it is kept as typed where its record went (`apart`).
+ * rows `op` scatters or reorders, a cell it deletes), it is kept as typed where its record went (`apart`).
  * @param sheets - the spreadsheet whose sheets (their ids and names) the change is done among
  * @param cell - the cell, at its address before `op`
  * @param follows - it never went through the change's command
  * @returns the cell (null where `op` deletes it), and whether it was kept as typed
  */
-export function throughChange(sheets: Spreadsheet, cell: CellData, op: CellChange, follows: boolean): { cell: CellData | null; apart: boolean } {
+export function throughChange(sheets: Spreadsheet, cell: CellData, op: LineOp, follows: boolean): { cell: CellData | null; apart: boolean } {
 	const moved = movedCell(sheets, cell, op)
 	if (!follows || !moved) return { cell: moved, apart: false }
 	const followed = followedCell(sheets, cell, op)

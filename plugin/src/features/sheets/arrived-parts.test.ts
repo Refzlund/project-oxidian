@@ -13,18 +13,17 @@ import { sortRange } from './sort'
 
 /*
 	──────────────────────────────
-	  This person's own change undone past a cell changed elsewhere in part
+	  This person's own change undone past a cell changed elsewhere since
 	──────────────────────────────
-	An undo or redo of a step that isn't a structural change or a cut puts in a cell changed elsewhere since part by
-	part (`cellSinceStep`): each part another device changed since (the input, each style or number-format key, each
-	comment thread) as it is now, every other part as the step has it. So this person's typing goes back where another
-	device only commented, restyled or formatted the cell, and their bold goes round the value the undo gives back.
+	An undo or redo of a step that isn't a structural change leaves a cell another device changed since the step whole, as
+	it is now, whatever changed of it: typed over, or only commented, styled, formatted or made bold. So this person's own
+	change to it stays there too, and they are told which cells (`leftAsTheyAre`); the rest is made. The cells are as in
+	0.8.0, which said nothing.
 	Drawn by hand with two devices, as `arrived-cut-refs.test.ts` draws its own: real sessions whose saves are written
 	over their own text, versions meeting as the view takes one in (`mergeSheets`, then loaded).
 
-	→ NOTE: before 0.6.1 such a cell was taken whole: the undo of this person's typing did nothing to it, used the step
-	  up and said nothing, on both devices; the redo the same (5a403dc1 and f8122985 alike,
-	  `sweep-out/frefs/zz-probe-uncomment-undo.test.ts`; O-arrived-undo-noop).
+	→ NOTE: putting such a cell in part by part, what the other device changed as it is now and the rest the step's, was
+	  built for 0.6.1 and taken out before release (coordinator, 2026-12-22).
 */
 
 let runes: CompiledRunes
@@ -144,29 +143,6 @@ class Pair {
 		this.#send(this.basia, this.arthur)
 	}
 
-	/**
-	 * Arthur types over a cell as the grid does, a key pressed on it (`startEdit` with the text, then Enter): the cell
-	 * keeps its emphasis (`keepingEmphasis`). A step of his; Basia takes it in.
-	 */
-	arthurTypesOver(address: string, text: string) {
-		this.arthur.session.select(parseCell(address)!)
-		this.arthur.session.startEdit({ text })
-		this.arthur.session.commitEdit('enter')
-		this.#send(this.arthur, this.basia)
-	}
-
-	/**
-	 * Arthur opens a cell on its input (F2), which shows its emphasis as Markdown, replaces all of it with `text` and
-	 * enters it: written as it stands, so the asterisks he deleted take the emphasis off. A step of his; Basia takes it in.
-	 */
-	arthurRetypes(address: string, text: string) {
-		this.arthur.session.select(parseCell(address)!)
-		this.arthur.session.startEdit()
-		this.arthur.session.updateEdit(text, text.length)
-		this.arthur.session.commitEdit('enter')
-		this.#send(this.arthur, this.basia)
-	}
-
 	/** Arthur undoes; Basia takes it in. */
 	undo() {
 		this.arthur.session.undo()
@@ -185,333 +161,114 @@ class Pair {
 		this.#shared = from.text
 	}
 
+	/** Both devices show the same note, and Arthur was told these, in order. */
+	agreeTold(...told: string[]) {
+		expect(this.basia.text).toBe(this.arthur.text)
+		expect(this.arthur.notices).toEqual(told)
+	}
+
 	/** Both devices show the same note, and Arthur was told nothing. */
 	agreeUntold() {
-		expect(this.basia.text).toBe(this.arthur.text)
-		expect(this.arthur.notices).toEqual([])
+		this.agreeTold()
 	}
 }
 
-describe("Arthur's typing undone after Basia changed the cell only in part", () => {
-	test('she took a comment off it: his value goes, the comment stays off; the redo brings his value back', () => {
-		const pair = new Pair(withT0)
+/** What Arthur is told when his undo leaves a cell of Sheet 1 as it is. */
+const undoLeft = (at = 'B2') => `Your undo left Sheet 1!${at} as it is: it was changed elsewhere after the change was made.`
+/** What Arthur is told when his redo leaves a cell of Sheet 1 as it is. */
+const redoLeft = (at = 'B2') => `Your redo left Sheet 1!${at} as it is: it was changed elsewhere after the change was undone.`
+
+describe("a cell Basia changed in part alone since Arthur's step: his undo or redo leaves it whole, his own change there too, told", () => {
+	/** A cell holding `0.5` in B2. */
+	const half = sheet([['tag'], ['', '0.5']])
+	const italic: Change = (s) => setEmphasis(s, 's1', range('B2'), 'italic', true)
+	/** Each: Arthur's step, Basia's change after it (or, for a redo, after its undo), and B2 as it stands on both, his step gone to or done again. */
+	const cases: { label: string; start: string; his: Change; hers: Change; redo?: true; stands: Partial<CellData> }[] = [
+		{ label: 'his value, her comment', start: plain, his: typeIn('B2', 'mine'), hers: comment('B2', 't1'), stands: { input: 'mine', comments: [{ thread: 't1' }] } },
+		{ label: 'his value, a comment she took off', start: withT0, his: typeIn('B2', 'mine'), hers: uncomment('t0'), stands: { input: 'mine' } },
+		{ label: 'his value, her bold', start: plain, his: typeIn('B2', 'mine'), hers: bold('B2'), stands: { input: '**mine**' } },
+		{ label: 'his value in a cell empty before, her bold', start: emptyB2, his: typeIn('B2', 'mine'), hers: bold('B2'), stands: { input: '**mine**' } },
+		{ label: 'his value, her underline', start: plain, his: typeIn('B2', 'mine'), hers: styled('B2', { underline: true }), stands: { input: 'mine', style: { underline: true } } },
+		{ label: 'his value, her percent format', start: plain, his: typeIn('B2', 'mine'), hers: formatted('B2', { kind: 'percent' }), stands: { input: 'mine', format: { kind: 'percent' } } },
+		{ label: 'his underline, her value', start: plain, his: styled('B2', { underline: true }), hers: typeIn('B2', 'hers'), stands: { input: 'hers', style: { underline: true } } },
+		{ label: 'his bold, her italic', start: plain, his: bold('B2'), hers: italic, stands: { input: '***old***' } },
+		{ label: 'his percent format, her decimals on it', start: half, his: formatted('B2', { kind: 'percent' }), hers: formatted('B2', { kind: 'percent', decimals: 3 }), stands: { input: '0.5', format: { kind: 'percent', decimals: 3 } } },
+		{ label: 'his comment, her own beside it', start: plain, his: comment('B2', 't1'), hers: comment('B2', 't2'), stands: { input: 'old', comments: [{ thread: 't1' }, { thread: 't2' }] } },
+		{ label: 'his value and underline in one step, her value', start: plain, his: (s) => styled('B2', { underline: true })(typeIn('B2', 'mine')(s)), hers: typeIn('B2', 'hers'), stands: { input: 'hers', style: { underline: true } } },
+		{ label: 'redone, his value, her comment', start: plain, his: typeIn('B2', 'mine'), hers: comment('B2', 't1'), redo: true, stands: { input: 'old', comments: [{ thread: 't1' }] } },
+		{ label: 'redone, his value, her bold', start: plain, his: typeIn('B2', 'mine'), hers: bold('B2'), redo: true, stands: { input: '**old**' } },
+		{ label: 'redone, his underline, her value', start: plain, his: styled('B2', { underline: true }), hers: typeIn('B2', 'hers'), redo: true, stands: { input: 'hers' } }
+	]
+	for (const { label, start, his, hers, redo, stands } of cases) {
+		test(label, () => {
+			const pair = new Pair(start)
+			pair.arthurDoes(his)
+			if (redo) pair.undo()
+			pair.basiaDoes(hers)
+			if (redo) pair.redo()
+			else pair.undo()
+			expect(cellAt(pair.arthur, 'B2')).toEqual({ sheet: 's1', cell: 'B2', ...stands })
+			pair.agreeTold(redo ? redoLeft() : undoLeft())
+		})
+	}
+
+	test('two steps of his there, her bold after both: each undo leaves the cell, and each says so', () => {
+		const pair = new Pair(plain)
 		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes(uncomment('t0'))
+		pair.arthurDoes(styled('B2', { underline: true }))
+		pair.basiaDoes(bold('B2'))
 		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('old')
-		expect(threadsAt(pair.arthur, 'B2')).toEqual([])
-		expect(pair.arthur.session.history.canUndo).toBe(false)
-		pair.agreeUntold()
-		pair.redo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
-		expect(threadsAt(pair.arthur, 'B2')).toEqual([])
-		pair.agreeUntold()
+		pair.undo()
+		expect(cellAt(pair.arthur, 'B2')).toEqual({ sheet: 's1', cell: 'B2', input: '**mine**', style: { underline: true } })
+		pair.agreeTold(undoLeft(), undoLeft())
 	})
 
-	test('she put a comment on it: his value goes, her comment stays', () => {
+	test('the other way again: the redo after that undo changes nothing there, and says nothing', () => {
 		const pair = new Pair(plain)
 		pair.arthurDoes(typeIn('B2', 'mine'))
 		pair.basiaDoes(comment('B2', 't1'))
 		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('old')
-		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t1'])
-		pair.agreeUntold()
+		pair.redo()
+		expect(cellAt(pair.arthur, 'B2')).toEqual({ sheet: 's1', cell: 'B2', input: 'mine', comments: [{ thread: 't1' }] })
+		pair.agreeTold(undoLeft())
 	})
 
-	test('she made it italic: the value before his comes back inside her italic', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes((s) => setEmphasis(s, 's1', range('B2'), 'italic', true))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('*old*')
-		pair.agreeUntold()
-	})
+	for (const order of ['hers lands first', 'his undo lands first'] as const) {
+		test(`his undo and her comment made at the same moment, ${order}: his old value back and her comment on it; the redo leaves the cell, told`, () => {
+			const [arthur, basia] = [device(plain), device(plain)]
+			expect(arthur.session.apply(typeIn('B2', 'mine'))).toBe(true)
+			receive(basia, arthur.text, plain)
+			const shared = arthur.text
+			arthur.session.undo()
+			expect(basia.session.apply(comment('B2', 't1'))).toBe(true)
+			// (Each made before the other's arrived: the second to land is merged onto the first, then goes back.)
+			if (order === 'hers lands first') {
+				receive(arthur, basia.text, shared)
+				receive(basia, arthur.text, basia.text)
+			} else {
+				receive(basia, arthur.text, shared)
+				receive(arthur, basia.text, arthur.text)
+			}
+			const agreed = arthur.text
+			arthur.session.redo()
+			receive(basia, arthur.text, agreed)
+			for (const made of [arthur, basia]) expect(cellAt(made, 'B2')).toEqual({ sheet: 's1', cell: 'B2', input: 'old', comments: [{ thread: 't1' }] })
+			expect(basia.text).toBe(arthur.text)
+			expect(arthur.notices).toEqual([redoLeft()])
+		})
+	}
 
-	test('his own bold undone after she made it italic: his bold goes, her italic stays, mark by mark, untold', () => {
-		// (Emphasis is written into the input as Markdown, one part with the typed text (`cellParts`), but merged mark by
-		// mark against the cell as his step left it (`inMarksSinceStep`). Before that ruling the two marks were one part,
-		// hers, and the cell was left `***old***`, told. Coordinator, Call 2 (a): the step's marks, plus those added
-		// since, minus those taken off since.)
+	test('his italic, which she took off before making the cell bold: his undo would only have taken it off, so nothing of his is left there, told all the same', () => {
 		const pair = new Pair(plain)
-		pair.arthurDoes(bold('B2'))
-		pair.basiaDoes((s) => setEmphasis(s, 's1', range('B2'), 'italic', true))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('*old*')
-		pair.agreeUntold()
-	})
-
-	test('she made it bold: the value before his comes back inside her bold', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes(bold('B2'))
+		pair.arthurDoes(italic)
+		pair.basiaDoes((s) => bold('B2')(setEmphasis(s, 's1', range('B2'), 'italic', false)))
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('**old**')
-		pair.agreeUntold()
-	})
-
-	test('she underlined it (a style key): his value goes, her underline stays', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes(styled('B2', { underline: true }))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('old')
-		expect(cellAt(pair.arthur, 'B2')?.style).toEqual({ underline: true })
-		pair.agreeUntold()
-	})
-
-	test("she moved her comment's pin within the cell: his value goes, the pin stays where she put it", () => {
-		// (A thread moved on its own cell is a thread moved elsewhere since, as one moved to another cell is: `threadsChanged`.)
-		const pinned = sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: 'old', comments: [{ thread: 't0', x: ['left', 3], y: ['top', 4] }] }])
-		const repin: Change = (s) => ({
-			...s,
-			cells: s.cells.map((cell) => (cell.cell === 'B2' ? { ...cell, comments: cell.comments?.map((k) => (k.thread === 't0' ? { ...k, x: ['left', 9] as ['left', number] } : k)) } : cell))
-		})
-		const pair = new Pair(pinned)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes(repin)
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('old')
-		expect(cellAt(pair.arthur, 'B2')?.comments).toEqual([{ thread: 't0', x: ['left', 9], y: ['top', 4] }])
-		pair.agreeUntold()
-	})
-
-	test('she underlined it, then commented it, two changes: his value goes, both of hers stay', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes(styled('B2', { underline: true }))
-		pair.basiaDoes(comment('B2', 't1'))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('old')
-		expect(cellAt(pair.arthur, 'B2')?.style).toEqual({ underline: true })
-		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t1'])
-		pair.agreeUntold()
-	})
-
-	test('she gave it a percent format (a format key): his value goes, her format stays', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes(formatted('B2', { kind: 'percent' }))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('old')
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent' })
-		pair.agreeUntold()
+		pair.agreeTold(undoLeft())
 	})
 })
 
-describe("Arthur's own look undone after Basia changed another part of the cell", () => {
-	test('his underline undone after she typed over the value: her value stays, his underline goes', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(styled('B2', { underline: true }))
-		pair.basiaDoes(typeIn('B2', 'hers'))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
-		expect(cellAt(pair.arthur, 'B2')?.style).toBeUndefined()
-		pair.agreeUntold()
-	})
-
-	test('his percent format undone after she commented the cell: his format goes, her comment stays', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
-		pair.basiaDoes(comment('B2', 't1'))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toBeUndefined()
-		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t1'])
-		pair.agreeUntold()
-	})
-
-	test('style key by key: his underline undone, her italic on the same cell kept', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(styled('B2', { underline: true }))
-		pair.basiaDoes(styled('B2', { italic: true }))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.style).toEqual({ italic: true })
-		pair.agreeUntold()
-	})
-
-	// (Was "format key by key: his kind undone, her decimals on the same format kept", `{ kind: 'number', decimals: 1 }`
-	// untold: her decimals moved onto a kind she never set them on. Coordinator: F1 (d)+(b), with the clause.)
-	test('format, its settings with its kind: his percent undone after she gave it a decimal, her whole format stays, told', () => {
-		const pair = new Pair(sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: '0.5', format: { kind: 'number' } }]))
-		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
-		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 1 }))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 1 })
-		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
-		expect(pair.basia.text).toBe(pair.arthur.text)
-	})
-
-	test('comments thread by thread: his own thread undone, hers anchored on the same cell since kept', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(comment('B2', 't1'))
-		pair.basiaDoes(comment('B2', 't2'))
-		pair.undo()
-		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t2'])
-		pair.agreeUntold()
-	})
-})
-
-describe("a number format's settings go with its kind: where the step's kind isn't the one now, whichever side changed it, a format she changed since stays whole", () => {
-	/** What B2 shows on Arthur's device. */
-	const shownB2 = (pair: Pair) => pair.arthur.session.shown(1, 1)
-	/** What Arthur is told when his undo leaves B2 as it is. */
-	const leftB2 = 'Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'
-
-	test("his percent picked over a USD currency, then her decimal, undone (R1's C4): her whole format, no USD of his under her percent, told", () => {
-		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
-		pair.arthurDoes(formatted('B2', { kind: 'currency', currency: 'USD', decimals: 2 }))
-		pair.arthurDoes(formatted('B2', { kind: 'percent', decimals: 2 }))
-		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 3 })
-		expect(shownB2(pair)).toBe('50.000%')
-		expect(pair.arthur.notices).toEqual([leftB2])
-		expect(pair.basia.text).toBe(pair.arthur.text)
-	})
-
-	test("his More decimals (1 to 2), then her Percent pick, its decimals the same 2, undone (R1's C1): her whole format, not his 1 under her kind, told", () => {
-		// (She changed the kind and not the decimals, which her pick set to what they were: the kinds differ, so the whole
-		// format is hers. Key by key it would be his 1 under her percent. Coordinator: whichever side changed the kind.)
-		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
-		pair.arthurDoes(formatted('B2', { kind: 'number', decimals: 1 }))
-		pair.arthurDoes(formatted('B2', { kind: 'number', decimals: 2 }))
-		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 2 }))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 2 })
-		expect(shownB2(pair)).toBe('50.00%')
-		expect(pair.arthur.notices).toEqual([leftB2])
-		expect(pair.basia.text).toBe(pair.arthur.text)
-	})
-
-	test('his percent undone after she gave it 3 decimals (R1, F1): her whole format stays, never one with no kind, told', () => {
-		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
-		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
-		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 3 })
-		expect(shownB2(pair)).toBe('50.000%')
-		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
-		expect(pair.basia.text).toBe(pair.arthur.text)
-	})
-
-	test('his value and percent in one step, then her 3 decimals, undone: his old value comes back in her whole format, untold', () => {
-		const pair = new Pair(sheet([['tag'], ['', '0.5']]))
-		pair.arthurDoes((s) => formatted('B2', { kind: 'percent' })(typeIn('B2', '0.25')(s)))
-		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('0.5')
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 3 })
-		expect(shownB2(pair)).toBe('50.000%')
-		// (Not "left as it is": his value went back. The coordinator ruled no notice here.)
-		pair.agreeUntold()
-	})
-
-	test('his percent redone after she gave the number he undid back to a decimal: her whole format stays, told', () => {
-		const pair = new Pair(sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: '0.5', format: { kind: 'number' } }]))
-		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
-		pair.undo()
-		pair.basiaDoes(formatted('B2', { kind: 'number', decimals: 1 }))
-		pair.redo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'number', decimals: 1 })
-		expect(shownB2(pair)).toBe('0.5')
-		expect(pair.arthur.notices).toEqual(['Your redo left Sheet 1!B2 as it is: it was changed elsewhere after the change was undone.'])
-		expect(pair.basia.text).toBe(pair.arthur.text)
-	})
-
-	test('the kind the same either way: his decimals undone after she turned grouping off, key by key, untold', () => {
-		const pair = new Pair(sheet([['tag']], [{ sheet: 's1', cell: 'B2', input: '1234.5', format: { kind: 'number', decimals: 2 } }]))
-		pair.arthurDoes(formatted('B2', { kind: 'number', decimals: 0 }))
-		pair.basiaDoes(formatted('B2', { kind: 'number', decimals: 0, grouping: false }))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'number', decimals: 2, grouping: false })
-		expect(shownB2(pair)).toBe('1234.50')
-		pair.agreeUntold()
-	})
-})
-
-describe("Arthur's typing redone after Basia changed the cell only in part while it was undone", () => {
-	test('she took a comment off it: his value comes back, the comment stays off', () => {
-		const pair = new Pair(withT0)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.undo()
-		pair.basiaDoes(uncomment('t0'))
-		pair.redo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
-		expect(threadsAt(pair.arthur, 'B2')).toEqual([])
-		pair.agreeUntold()
-	})
-
-	test('she put a comment on it: his value comes back, her comment stays', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.undo()
-		pair.basiaDoes(comment('B2', 't1'))
-		pair.redo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
-		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t1'])
-		pair.agreeUntold()
-	})
-
-	test('she underlined it: his value comes back underlined', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.undo()
-		pair.basiaDoes(styled('B2', { underline: true }))
-		pair.redo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
-		expect(cellAt(pair.arthur, 'B2')?.style).toEqual({ underline: true })
-		pair.agreeUntold()
-	})
-
-	test('she made it bold: his value comes back inside her bold', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.undo()
-		pair.basiaDoes(bold('B2'))
-		pair.redo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('**mine**')
-		pair.agreeUntold()
-	})
-})
-
-describe('a redo after an undo and her change made at the same moment', () => {
-	const kinds: [string, string, Change, (made: Device) => void][] = [
-		['a comment taken off', withT0, uncomment('t0'), (made) => expect(threadsAt(made, 'B2')).toEqual([])],
-		['an underline', plain, styled('B2', { underline: true }), (made) => expect(cellAt(made, 'B2')?.style).toEqual({ underline: true })],
-		['a comment put on', plain, comment('B2', 't1'), (made) => expect(threadsAt(made, 'B2')).toEqual(['t1'])]
-	]
-	for (const [kind, start, theirs, kept] of kinds) {
-		for (const order of ['hers lands first', 'his undo lands first'] as const) {
-			test(`${kind}, ${order}: the undo gives the value back, and the redo his own again, hers kept`, () => {
-				const [arthur, basia] = [device(start), device(start)]
-				expect(arthur.session.apply(typeIn('B2', 'mine'))).toBe(true)
-				receive(basia, arthur.text, start)
-				const shared = arthur.text
-				arthur.session.undo()
-				expect(basia.session.apply(theirs)).toBe(true)
-				// (Each made before the other's arrived: the second to land is merged onto the first, then goes back.)
-				if (order === 'hers lands first') {
-					receive(arthur, basia.text, shared)
-					receive(basia, arthur.text, basia.text)
-				} else {
-					receive(basia, arthur.text, shared)
-					receive(arthur, basia.text, arthur.text)
-				}
-				expect(inputAt(arthur, 'B2')).toBe('old')
-				const agreed = arthur.text
-				arthur.session.redo()
-				receive(basia, arthur.text, agreed)
-				for (const made of [arthur, basia]) {
-					expect(inputAt(made, 'B2')).toBe('mine')
-					kept(made)
-				}
-				expect(basia.text).toBe(arthur.text)
-				expect(arthur.notices).toEqual([])
-			})
-		}
-	}
-})
-
-describe('guards: the undo acts as before', () => {
+describe('guards: the undo of a cell nobody changed since', () => {
 	test('nothing arrived: his typing goes', () => {
 		const pair = new Pair(plain)
 		pair.arthurDoes(typeIn('B2', 'mine'))
@@ -529,21 +286,9 @@ describe('guards: the undo acts as before', () => {
 		expect(threadsAt(pair.arthur, 'B2')).toEqual(['t1'])
 		pair.agreeUntold()
 	})
-
-	test('his own value from before the step keeps her bold when his later underline is undone', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.arthurDoes(styled('B2', { underline: true }))
-		pair.basiaDoes(bold('B2'))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('**mine**')
-		expect(cellAt(pair.arthur, 'B2')?.style).toBeUndefined()
-		pair.agreeUntold()
-	})
-
 })
 
-describe('an undo or redo that leaves a cell wholly as it is, because everything it would change there changed elsewhere since: told', () => {
+describe('an undo or redo that leaves a cell as it is, because it changed elsewhere since: told', () => {
 	/** As `plain`, with `old2` in C2. */
 	const twoValues = sheet([['tag'], ['', 'old', 'old2']])
 	/** One step of Arthur's typing into B2 and C2 at once, as a paste does. */
@@ -611,16 +356,6 @@ describe('an undo or redo that leaves a cell wholly as it is, because everything
 		expect(inputAt(pair.arthur, 'H5')).toBe('hers')
 		pair.agreeUntold()
 	})
-
-	test('a cell partly put back is not left as it is: his value and underline in one step, she typed over the value, his underline goes, nothing said', () => {
-		const pair = new Pair(plain)
-		pair.arthurDoes((s) => styled('B2', { underline: true })(typeIn('B2', 'mine')(s)))
-		pair.basiaDoes(typeIn('B2', 'hers'))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
-		expect(cellAt(pair.arthur, 'B2')?.style).toBeUndefined()
-		pair.agreeUntold()
-	})
 })
 
 describe('the step as last done: a cell its undo or redo left as it is is no part of the step it records, so the next one never names it again', () => {
@@ -629,21 +364,18 @@ describe('the step as last done: a cell its undo or redo left as it is is no par
 		as last done). The first notice is true and stays; the next travel the other way named the cell again after she
 		changed it again, though it would only have put back her own earlier value.
 	*/
-	/** What Arthur's undo is told when it leaves B2 as it is. */
-	const undoLeft = 'Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'
-
 	test('his typing undone past hers (told), redone (her value stays), she types again, undone: hers stays, nothing more said (fr 31, f1o 496)', () => {
 		const pair = new Pair(plain)
 		pair.arthurDoes(typeIn('B2', 'mine'))
 		pair.basiaDoes(typeIn('B2', 'hers'))
 		pair.undo()
-		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.arthur.notices).toEqual([undoLeft()])
 		pair.redo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
 		pair.basiaDoes(typeIn('B2', 'hers again'))
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers again')
-		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.arthur.notices).toEqual([undoLeft()])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 
@@ -655,7 +387,7 @@ describe('the step as last done: a cell its undo or redo left as it is is no par
 		pair.basiaDoes(typeIn('B2', 'hers again'))
 		pair.redo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers again')
-		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.arthur.notices).toEqual([undoLeft()])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 
@@ -664,11 +396,11 @@ describe('the step as last done: a cell its undo or redo left as it is is no par
 		pair.arthurDoes(formatted('B2', { kind: 'percent' }))
 		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 3 }))
 		pair.undo()
-		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.arthur.notices).toEqual([undoLeft()])
 		pair.basiaDoes(formatted('B2', { kind: 'percent', decimals: 4 }))
 		pair.redo()
 		expect(cellAt(pair.arthur, 'B2')?.format).toEqual({ kind: 'percent', decimals: 4 })
-		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.arthur.notices).toEqual([undoLeft()])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 
@@ -681,94 +413,14 @@ describe('the step as last done: a cell its undo or redo left as it is is no par
 		pair.basiaDoes(typeIn('B2', 'hers'))
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
-		expect(pair.arthur.notices).toEqual([undoLeft])
+		expect(pair.arthur.notices).toEqual([undoLeft()])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 	// (The undo's own side, an undo that gave his old value back recording it for the redo: 'the redo: she typed over
 	// the value his undo gave back', above.)
 })
 
-describe('an emphasis changed elsewhere since is merged mark by mark against the cell as the change left it: the step\'s marks, plus those added since, minus those taken off since', () => {
-	/*
-		Coordinator, Call 2 (a). The checked fuzz found the first at 47089487 (fr seed 929): her italic, dropped by his
-		writing over it as it stands (a cell opened on its input, its asterisks deleted), then her bold on his value; his
-		undo gave her value back bold only, on both devices, unsaid.
-	*/
-	/** B2 holding her italic `*old*`. */
-	const italicOld = sheet([['tag'], ['', '*old*']])
-	/** Turns a mark on B2 on, or off. */
-	const marked =
-		(mark: 'bold' | 'italic', on = true): Change =>
-		(s) =>
-			setEmphasis(s, 's1', range('B2'), mark, on)
-
-	test('fr 929: her italic dropped by his writing over it, her bold on his value since, his writing undone: her old value bold and italic', () => {
-		const pair = new Pair(italicOld)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
-		pair.basiaDoes(marked('bold'))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('***old***')
-		pair.agreeUntold()
-	})
-
-	test('the same through F2: he opens it on `*old*`, replaces it all with his, she makes it bold, undone: bold and italic', () => {
-		const pair = new Pair(italicOld)
-		pair.arthurRetypes('B2', 'mine')
-		expect(inputAt(pair.arthur, 'B2')).toBe('mine')
-		pair.basiaDoes(marked('bold'))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('***old***')
-		pair.agreeUntold()
-	})
-
-	test('typed over, her italic kept on his value, she takes it off, undone: her old value without it, as she left the look', () => {
-		const pair = new Pair(italicOld)
-		pair.arthurTypesOver('B2', 'a3')
-		expect(inputAt(pair.arthur, 'B2')).toBe('*a3*')
-		pair.basiaDoes(marked('italic', false))
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('old')
-		pair.agreeUntold()
-	})
-
-	test('the redo, against the cell as the undo left it: his F2 retype undone (her italic back), she makes it bold, redone: his value bold, without the italic he took off', () => {
-		const pair = new Pair(italicOld)
-		pair.arthurRetypes('B2', 'mine')
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('*old*')
-		pair.basiaDoes(marked('bold'))
-		pair.redo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('**mine**')
-		pair.agreeUntold()
-	})
-
-	test('where the marks come out as they are now, her own markers stay as she wrote them', () => {
-		const pair = new Pair(sheet([['tag'], ['', '__old__']]))
-		pair.arthurTypesOver('B2', 'a3')
-		pair.basiaDoes(marked('italic'))
-		const hers = inputAt(pair.arthur, 'B2')
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe(hers.replace('a3', 'old'))
-		expect(inputAt(pair.arthur, 'B2')).toContain('__old__')
-		pair.agreeUntold()
-	})
-
-	test('his italic undone after she took it off and made the cell bold: the marks come out as they are now, so the cell is left as it is, told', () => {
-		// (A notice needed where only the marks differ: his undo would have taken his italic off, and she already had. The
-		// checked fuzz grades the notices given, never one missing. Review 1-undotruth, L1.)
-		const pair = new Pair(plain)
-		pair.arthurDoes(marked('italic'))
-		pair.basiaDoes((s) => marked('bold')(marked('italic', false)(s)))
-		expect(inputAt(pair.arthur, 'B2')).toBe('**old**')
-		pair.undo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('**old**')
-		expect(pair.arthur.notices).toEqual(['Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.'])
-		expect(pair.basia.text).toBe(pair.arthur.text)
-	})
-})
-
-describe('a cell put back part by part is noted as it is now', () => {
+describe('what his undo left there goes with its row through the undo or redo of an older command of his', () => {
 	/** Labels tag, qty, note and price; a (qty 7), b (qty 5) and c (qty 2, its note n). */
 	const threeRecords = sheet([
 		['tag', 'qty', 'note', 'price'],
@@ -776,52 +428,30 @@ describe('a cell put back part by part is noted as it is now', () => {
 		['b', '5', '', ''],
 		['c', '2', 'n', '']
 	])
-	/** Sorts the three records by qty, ascending: c, b, a. */
-	const byQty: Change = (s) => {
-		const valueOf = (row: number, col: number): CellValue => {
-			const input = s.cells.find((cell) => cell.sheet === 's1' && cell.cell === `${columnName(col)}${row + 1}`)?.input
-			return input === undefined ? '' : Number(input)
+	/** Sorts rows by qty, ascending. */
+	const byQty =
+		(rows: string): Change =>
+		(s) => {
+			const valueOf = (row: number, col: number): CellValue => {
+				const input = s.cells.find((cell) => cell.sheet === 's1' && cell.cell === `${columnName(col)}${row + 1}`)?.input
+				return input === undefined ? '' : Number(input)
+			}
+			return sortRange(s, 's1', parseRange(rows)!, [{ col: 1, descending: false }], false, valueOf)
 		}
-		return sortRange(s, 's1', parseRange('A2:D4')!, [{ col: 1, descending: false }], false, valueOf)
-	}
 
-	test('his typing undone after she commented it, then his older sort undone: his value never comes back', () => {
+	test('his typing after a sort, commented by her: left by its undo, told, and with its record through the undo of the sort', () => {
 		const pair = new Pair(threeRecords)
-		pair.arthurDoes(byQty)
+		pair.arthurDoes(byQty('A2:D4'))
 		// (The premise: sorted, c's record is in row 2.)
 		expect(inputAt(pair.arthur, 'A2')).toBe('c')
 		pair.arthurDoes(typeIn('D2', 'mine'))
 		pair.basiaDoes(comment('D2', 't1'))
 		pair.undo()
+		pair.undo()
+		expect([inputAt(pair.arthur, 'A4'), inputAt(pair.arthur, 'D4'), threadsAt(pair.arthur, 'D4')]).toEqual(['c', 'mine', ['t1']])
 		expect(inputAt(pair.arthur, 'D2')).toBe('')
-		pair.undo()
-		for (const made of [pair.arthur, pair.basia]) {
-			expect(inputAt(made, 'A4')).toBe('c')
-			expect(threadsAt(made, 'D4')).toEqual(['t1'])
-			expect(made.session.spreadsheet.cells.some((cell) => cell.input === 'mine')).toBe(false)
-		}
-		pair.agreeUntold()
+		pair.agreeTold(undoLeft('D2'))
 	})
-})
-
-describe('a cell he typed into, empty before, that she then made bold', () => {
-	test('the undo leaves it empty, unsaid; the redo gives back the cell as it was before the undo, her bold with it', () => {
-		const pair = new Pair(emptyB2)
-		pair.arthurDoes(typeIn('B2', 'mine'))
-		pair.basiaDoes(bold('B2'))
-		pair.undo()
-		expect(cellAt(pair.arthur, 'B2')).toBeUndefined()
-		pair.agreeUntold()
-		pair.redo()
-		expect(inputAt(pair.arthur, 'B2')).toBe('**mine**')
-		pair.agreeUntold()
-	})
-})
-
-describe('his typing undone and redone around her change, then an older cut or sort he had undone redone: his typing stays', () => {
-	// (Every record of what arrived is noted as the step shows it after a part-by-part undo or redo. Noted only where the
-	// undo put a cell in, his redone typing kept the record of its undo, and the cut or sort redone, which takes records
-	// whole, wrote it back over his typing: review 1-noop, 🔴1.)
 
 	/**
 	 * @description Arthur types `mine` at `at`, makes `older` (a cut or a sort) and undoes it; Basia makes `hers`; he
@@ -840,32 +470,28 @@ describe('his typing undone and redone around her change, then an older cut or s
 		return pair
 	}
 
-	test('a cut of other cells redone after her bold: B2 stays his, inside her bold', () => {
+	test('his typing undone and redone around her bold, then a cut of other cells he had undone redone: his value stays, bold', () => {
 		const start = sheet([['tag'], ['', 'old'], [], [], ['', '', '', '', '', '', '', 'x']])
 		const pair = redoneAround(start, 'B2', (s) => moveCells(s, 's1', parseRange('H5')!, 's1', parseCell('H6')!), bold('B2'))
 		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'H6')]).toEqual(['**mine**', 'x'])
-		pair.agreeUntold()
+		pair.agreeTold(undoLeft())
 	})
 
-	test('a cut of B2 itself redone after her bold: his typing goes with it, inside her bold', () => {
-		const pair = redoneAround(plain, 'B2', (s) => moveCells(s, 's1', parseRange('B2')!, 's1', parseCell('F2')!), bold('B2'))
-		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'F2')]).toEqual(['', '**mine**'])
-		pair.agreeUntold()
-	})
-
-	test('a sort of other rows redone after her underline: D2 stays his, underlined', () => {
+	test('the same with a sort of other rows, and her underline', () => {
 		const start = sheet([
 			['tag', 'qty'],
 			['a', '7', '', 'old'],
 			['b', '5']
 		])
-		const byQty: Change = (s) => {
-			const valueOf = (row: number, col: number): CellValue => Number(s.cells.find((cell) => cell.cell === `${columnName(col)}${row + 1}`)?.input ?? 0)
-			return sortRange(s, 's1', parseRange('A2:B3')!, [{ col: 1, descending: false }], false, valueOf)
-		}
-		const pair = redoneAround(start, 'D2', byQty, styled('D2', { underline: true }))
-		expect([inputAt(pair.arthur, 'D2'), inputAt(pair.arthur, 'A2')]).toEqual(['mine', 'b'])
-		expect(cellAt(pair.arthur, 'D2')?.style).toEqual({ underline: true })
-		pair.agreeUntold()
+		const pair = redoneAround(start, 'D2', byQty('A2:B3'), styled('D2', { underline: true }))
+		expect(inputAt(pair.arthur, 'A2')).toBe('b')
+		expect(cellAt(pair.arthur, 'D2')).toEqual({ sheet: 's1', cell: 'D2', input: 'mine', style: { underline: true } })
+		pair.agreeTold(undoLeft('D2'))
+	})
+
+	test('a cut of the cell itself redone after her bold: his value goes with it as it was, and stays where she made it bold too, told', () => {
+		const pair = redoneAround(plain, 'B2', (s) => moveCells(s, 's1', parseRange('B2')!, 's1', parseCell('F2')!), bold('B2'))
+		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'F2')]).toEqual(['**mine**', 'mine'])
+		pair.agreeTold(undoLeft(), redoLeft())
 	})
 })
