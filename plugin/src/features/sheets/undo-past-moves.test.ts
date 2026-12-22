@@ -266,9 +266,15 @@ describe('a change nobody named, judged by what the lines hold', () => {
 		expect(judged(lookups, (s) => moveLines(s, 's1', 'row', 0, 1, 2))).toEqual({ kind: 'whole', axis: 'row' })
 	})
 
-	test('a line emptied while an empty one is filled is in doubt: it may be the same one, typed in as it moved', () => {
-		expect(judged(shown, all(insertRow(5), typeIn('A6', ''), typeIn('B6', '40'), typeIn('A5', 'new')))).toEqual({ kind: 'doubt', axis: 'row' })
-		expect(judged(shown, all(typeIn('A5', ''), typeIn('B5', ''), typeIn('C5', ''), typeIn('A7', 'e')))).toEqual({ kind: 'doubt', axis: 'row' })
+	test('a line emptied while an empty one is filled that holds one of its cells is in doubt: it may be the same one, typed in as it moved', () => {
+		const emptied = all(typeIn('A5', ''), typeIn('B5', ''), typeIn('C5', ''))
+		expect(judged(shown, all(insertRow(5), typeIn('B6', '40')))).toEqual({ kind: 'doubt', axis: 'row' })
+		expect(judged(shown, all(emptied, typeIn('A8', 'e'), typeIn('B8', '40'), typeIn('C8', 'nd')))).toEqual({ kind: 'doubt', axis: 'row' })
+		const total = spreadsheetWith({ A1: 'x', B1: '1', A2: 'Total', B2: '=SUM(B1:B1)' })
+		expect(judged(total, all(insertRow(2), typeIn('A3', 'Sum')))).toEqual({ kind: 'doubt', axis: 'row' })
+		// (A record cleared and another typed in at the end: nothing of it is there, or not in its column.)
+		expect(judged(shown, all(emptied, typeIn('A8', 'e'), typeIn('B8', '40'), typeIn('C8', 'ne')))).toBeNull()
+		expect(judged(shown, all(emptied, typeIn('B8', 'd')))).toBeNull()
 		// (Emptied alone, or filled alone, it moved nothing.)
 		expect(judged(shown, all(typeIn('A5', ''), typeIn('B5', ''), typeIn('C5', '')))).toBeNull()
 		expect(judged(shown, all(typeIn('A6', 'e'), typeIn('B6', '0')))).toBeNull()
@@ -1066,6 +1072,16 @@ test('at rest, one cell of a record put into the row his Remove duplicates empti
 	pair.basiaDoes(all(cut('A8', 'A4'), typeIn('B4', '33')))
 	expect([his(pair, 'A8'), his(pair, 'B8')]).toEqual(['', '3'])
 	isRefused(pair, 'undo', "your undo wasn't made: it would take away 2 values put in these cells after the change was made: x at Sheet 1!A4; 33 at Sheet 1!B4.")
+})
+
+test('at rest, a record cleared elsewhere and another typed in at the end, in one save: his undo is made, above it and below it', () => {
+	for (const cell of ['C2', 'C5']) {
+		const pair = new Pair(spreadsheetWith(records), false)
+		pair.arthurDoes(typeIn(cell, 'mine'))
+		pair.basiaDoes(all((s) => clearRanges(s, 's1', [parseRange('A4:C4')!], 'contents'), typeIn('A8', 'e'), typeIn('B8', '99'), typeIn('C8', 'ne')))
+		isMade(pair, 'undo')
+		expect([his(pair, 'C2'), his(pair, 'C5'), his(pair, 'A4'), his(pair, 'C8')]).toEqual(['na', 'nd', '', 'ne'])
+	}
 })
 
 describe.each([

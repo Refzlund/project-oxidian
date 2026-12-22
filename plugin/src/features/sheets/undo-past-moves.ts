@@ -317,7 +317,9 @@ export function filledBeside(now: Spreadsheet, made: Spreadsheet, op: LineOp): n
 	  they were, reads as typing, and an undo past it is made. Counting one cell would catch it, but held back ordinary
 	  undos where two people each fill a column of a few repeated values down the rows (Yes, No).
 	→ NOTE: a line wholly emptied is not in doubt by itself. It reads the same as the last line deleted, which moves nothing.
-	  With an empty line filled at once it is: a line moved and typed in looks so.
+	  With an empty line filled at once, one that still holds a cell of it, it is: a line moved and typed in looks so. Where
+	  they share nothing, a record was cleared and another typed, or a line moved and every cell of it rewritten, which
+	  nothing here can recognise: the undo is made.
 */
 
 /** What one line's filled cells hold, comparable wherever the line is, each by its place across the line. */
@@ -344,8 +346,9 @@ export function judgeArrival(before: Spreadsheet, after: Spreadsheet, changed: R
 		const found = (['row', 'col'] as const).flatMap((axis) => {
 			const across = lines[axis === 'row' ? 'col' : 'row']
 			const read = (as: ReadFormula) => [before, after].map((one) => lineContents(one, sheet, axis, lines[axis], as)) as [LineContents, LineContents]
-			const [was, now] = read(relativeFormula)
-			return [...movedLines(was, now, across), ...movedLines(...read(formulaShape), across), ...(inDoubt(was, now) ? (['doubt'] as const) : [])].map((kind) => ({ kind, axis }))
+			const [exact, shapes] = [read(relativeFormula), read(formulaShape)]
+			const doubt = overwritten(...exact) || refilled(...exact) || refilled(...shapes)
+			return [...movedLines(...exact, across), ...movedLines(...shapes, across), ...(doubt ? (['doubt'] as const) : [])].map((kind) => ({ kind, axis }))
 		})
 		const worst = (['whole', 'part', 'doubt'] as const).flatMap((kind) => found.filter((one) => one.kind === kind))[0]
 		if (worst) judged.set(sheet, worst)
@@ -392,16 +395,18 @@ function movedLines(was: LineContents, now: LineContents, across: ReadonlySet<nu
 	return kinds
 }
 
-/**
- * @description Whether a changed line may have moved, though its content is found nowhere: every cell of one of two or
- * more changed and some of it is still filled, or one was emptied whole while an empty one was filled.
- */
-function inDoubt(was: LineContents, now: LineContents): boolean {
-	const overwritten = ([index, old]: [number, LineContent]) => {
+/** Whether every cell of a line of two or more changed, some of it still filled: it may be another line now. */
+function overwritten(was: LineContents, now: LineContents): boolean {
+	return [...was].some(([index, old]) => {
 		const fresh = now.get(index)
 		return old.size >= 2 && !!fresh && [...old].every(([place, content]) => fresh.get(place) !== content)
-	}
-	return [...was].some(overwritten) || ([...was.keys()].some((index) => !now.has(index)) && [...now.keys()].some((index) => !was.has(index)))
+	})
+}
+
+/** Whether a line was emptied whole while an empty one was filled that holds one of its cells: it may be that line, typed in. */
+function refilled(was: LineContents, now: LineContents): boolean {
+	const emptied = new Set([...was].flatMap(([index, old]) => (now.has(index) ? [] : [...old].map(String))))
+	return emptied.size > 0 && [...now].some(([index, fresh]) => !was.has(index) && [...fresh].some((one) => emptied.has(String(one))))
 }
 
 /** Lines by what they hold (`textOf`), each with the indexes of those holding just that. */
