@@ -41,6 +41,13 @@ async function since(files: Files, gone: string[] = []): Promise<OnDemand> {
 	return on
 }
 
+// (The desktop's file reading asks `window.require`: put back, as later test files look whether there is a window.)
+const windowBefore = Object.getOwnPropertyDescriptor(globalThis, 'window')
+afterAll(() => {
+	if (windowBefore) Object.defineProperty(globalThis, 'window', windowBefore)
+	else delete (globalThis as { window?: unknown }).window
+})
+
 let on: OnDemand
 beforeAll(async () => {
 	on = await onDemand()
