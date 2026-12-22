@@ -4,7 +4,7 @@ Several people can work in a spreadsheet at the same time. Some things can still
 
 **Four habits avoid most of it:**
 
-1. If you've worked offline and somebody else has inserted, deleted, moved or sorted rows or columns meanwhile, check that what you typed stands in the right rows. Leaving the spreadsheet and Obsidian open until you're connected again doesn't reliably help in a spreadsheet that's been in use for some time. After opening a spreadsheet, or once your connection is back, wait a few seconds before you type.
+1. If you've worked offline and somebody else has inserted, deleted, moved or sorted rows or columns meanwhile, check that what you typed stands in the right rows. Leaving the spreadsheet and Obsidian open until you're connected again doesn't reliably help in a spreadsheet that's been in use for some time. After opening a spreadsheet, or once your connection is back, wait a few seconds before you type. When others are working in it, leave it open for a few seconds after you've typed.
 2. While somebody else is working in a spreadsheet, change rows and columns only in the opened sheet itself. That means not in an embed, and not in the note's text.
 3. Let one person at a time sort, insert, move or delete rows and columns, and wait until the others have the change.
 4. If a value is missing or looks wrong, type it again.
@@ -15,7 +15,7 @@ Several people can work in a spreadsheet at the same time. Some things can still
 
 ## Working offline
 
-**What you typed offline ends up beside other records.** You change a spreadsheet while you're offline, and somebody else inserts, deletes, moves or sorts rows or columns meanwhile. If you've closed the spreadsheet or Obsidian before you're connected again, one value in a small table is enough. On a phone the system may close Obsidian by itself. Formulas can then read other cells, too. Nobody is told.
+**What you typed offline ends up beside other records.** You change a spreadsheet while you're offline, and somebody else inserts, deletes, moves or sorts rows or columns meanwhile. The same goes for a laptop that has just woken up, or a phone where you've just come back to Obsidian, until it's connected again. If you've closed the spreadsheet or Obsidian before you're connected again, one value in a small table is enough. On a phone the system may close Obsidian by itself. Formulas can then read other cells, too. Nobody is told.
 
 It can also happen with both left open:
 
@@ -23,11 +23,11 @@ It can also happen with both left open:
 - if you've pasted or filled more than 200 cells at once;
 - if you've typed more than 200 values one by one: then the ones you typed first end up in the wrong place;
 - if somebody else has sorted more than 1,000 rows;
-- if somebody else has changed rows about ten times, sometimes fewer. Inserting twenty rows in one go counts as one.
+- if somebody else has changed rows about ten times while you weren't connected. If the spreadsheet is open on a third device as well, about four times is enough. Each person's changes are counted separately, and inserting twenty rows in one go counts as one. What you typed can then also be missing altogether.
 
-The same can happen when you've only just opened the spreadsheet or your connection has just come back, if you type within the first few seconds while somebody else is changing rows. That's above all so if you close the spreadsheet again at once; if it's been in use for some time, also when you leave it open.
+The same can happen when one of you has only just opened the spreadsheet or has just been connected again: one of you types within the first few seconds while the other changes rows. That's above all so if whoever typed closes the spreadsheet again at once; if it's been in use for some time, also when it's left open.
 
-*What to do:* after opening a spreadsheet, or once your connection is back, wait a few seconds before you type. After working offline, check that what you typed stands in the right rows. If it doesn't, delete it and type or paste it again.
+*What to do:* after opening a spreadsheet, or once your connection is back, wait a few seconds before you type. When others are working in it, leave it open for a few seconds after you've typed. After working offline, check that what you typed stands in the right rows. If it doesn't, delete it and type or paste it again. If it's missing, type it again.
 
 ## Undoing
 
@@ -105,9 +105,9 @@ After such a merge, the note's text can hold leftover rows that begin with `|` i
 
 ## Two people in one cell, or typing at the same moment
 
-**Your typing ends.** Text you're typing while somebody else moves rows often stays with its record. Where Oxidian can't tell which one that is, the typing ends and a notice quotes it. It can still end up in another row or column, or be lost, without a word, if somebody's change and your text cross, such as offline or just after you've opened the spreadsheet. If somebody deletes the last column while you're typing in it, and it held nothing but its title, your text stays beside its record, in a column without a title.
+**Your typing ends.** Text you're typing while somebody else moves rows often stays with its record. Where Oxidian can't tell which one that is, the typing ends and a notice quotes it. It can still end up in another row or column, or be lost, without a word, if somebody's change and your text cross, such as offline or just after one of you has opened the spreadsheet. If somebody deletes the row or column you're typing in at that moment, what you typed goes with it, and you're not always told. The version history may not have it. The last column is an exception: if it held nothing but its title, your text stays beside its record, in a column without a title.
 
-*What to do:* copy the text from the notice and enter it again in the right row.
+*What to do:* copy the text from the notice and enter it again in the right row. Ask before you delete a row or column somebody may be working in.
 
 **What you typed in an emptied row isn't saved.** Somebody uses "Remove duplicates", you type in a row it emptied, and they undo it at the same moment. A notice quotes your text.
 
@@ -128,9 +128,9 @@ Here `250` is what you typed, and `Anna` stood in the other cell. The spreadshee
 
 *What to do:* look for a conflict copy beside the note, named like `Budget (conflict Anna 2026-12-22 0839).md`. Your row is in it. Add only that row again, in the opened sheet itself. Don't put the copy in place of the note, because what the other person typed just before is missing from it.
 
-**Only one of two changes is kept.** Two people change the same cell at the same moment. The other person isn't always told, and on any sheet but the first in the spreadsheet, usually nobody is.
+**Only one of two changes is kept.** Two people change the same cell at the same moment. The other person isn't always told, and on any sheet but the first in the spreadsheet, usually nobody is. A colour, a number format, bold or a comment counts as a change too: what you typed can be gone even if the other person only coloured the cell. If you clear or cut a cell just as somebody colours it, its old content can come back.
 
-*What to do:* agree who fills in which cells. Look at the cell again after a moment, and type the value again if it isn't yours.
+*What to do:* agree who works in which cells. Look at the cell again after a moment. Type the value again if it isn't yours, or clear the cell again if its old content is back.
 
 **A cell shows a mix of two values,** such as 2540 from 25 and 40. Two people change the same cell at the same moment or while offline, both in an embedded sheet, in a spreadsheet block in a note or in the file itself. A value can also end up in the wrong cell. Nobody is told.
 
