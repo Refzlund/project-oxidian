@@ -1,6 +1,6 @@
 import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type ErrorCode, type FileMeta, type Level, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { mendWrites, PART } from './cut-short';
-import { clearOwnCopies, ownCodeDir, OwnUpdates, runsOxidian, UNSAVED } from './plugin-code';
+import { clearOwnCopies, isOwnCode, ownCodeDir, OwnUpdates, runsOxidian, UNSAVED } from './plugin-code';
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, isText, pluginCodeDir, syncs } from '@oxidian/paths';
 import { Api } from './api';
@@ -386,6 +386,7 @@ export class SyncEngine {
 			configAdopted: [],
 			saveConflictLog: () => ports.store.set('conflict-log', this.ctx.conflictLog),
 			refused: new Map(),
+			keptOwn: new Map(),
 			held: new Set(),
 			letGo: new Map(),
 			merges: ports.merges ?? new NoteMerges(),
@@ -1430,6 +1431,8 @@ export class SyncEngine {
 	 *   sync neither puts a build in place nor reads one to send it meanwhile, so the two never write the same files at
 	 *   once and no device is sent half of an update. What it changed is marked as the updater's, and goes to the vault
 	 *   (see `Ports.ownCodeByUpdaterOnly`). It waits for what sync is doing now.
+	 *   Of someone who may only read Oxidian's code in the vault, it stays on this device while it is the newer
+	 *   (`keepsOwnBuild`): a build still on its way here is then let go of, and looked at again against the new one.
 	 * @param run - `coming`: another build is on its way here from the vault and hasn't gone in yet, so whatever `run`
 	 *   wrote would only be replaced by it
 	 * @returns what `run` returns
@@ -1443,13 +1446,34 @@ export class SyncEngine {
 					await this.ready;
 					if (!this.started) throw new Error('Sync stopped on this device before Oxidian could be updated.');
 					const dir = ownCodeDir(this.ctx);
-					const coming = this.ctx.staging!.coming(dir) || this.waitingUnder(dir, (p) => pluginCodeDir(p, this.ctx.configDir) !== null);
-					resolve(await this.ctx.ownUpdates!.during(() => run(coming)));
+					const staysHere = this.onlyReads(this.tree.all().map((rec) => rec.path).filter((path) => isOwnCode(this.ctx, path)));
+					const coming = !staysHere && (this.ctx.staging!.coming(dir) || this.waitingUnder(dir, (p) => pluginCodeDir(p, this.ctx.configDir) !== null));
+					const { result, changed } = await this.ctx.ownUpdates!.during(() => run(coming));
+					if (staysHere && changed) await this.lookAgainAtOwnCode(dir);
+					resolve(result);
 				} catch (e) {
 					reject(e);
 				}
 			});
 		});
+	}
+
+	/**
+	 * Lets go of the vault's build of Oxidian that was on its way into `dir`, staged or waiting for Wi-Fi, now that the
+	 * updater put another there: each of its files is looked at again, against that one.
+	 */
+	private async lookAgainAtOwnCode(dir: string): Promise<void> {
+		const waiting = [...this.wifiPaths].filter(([, path]) => isOwnCode(this.ctx, path));
+		await this.waitForWifi({}, new Set(waiting.map(([fileId]) => fileId)));
+		for (const path of [...(await this.ctx.staging!.letGo(dir)), ...waiting.map(([, path]) => path)]) {
+			this.mobile.waiting.delete(path);
+			this.ctx.again(path);
+		}
+	}
+
+	/** Whether `paths` are Oxidian's own code, and this person may only read it in the vault (only an admin changes it). */
+	private onlyReads(paths: readonly string[]): boolean {
+		return paths.every((path) => isOwnCode(this.ctx, path)) && paths.some((path) => this.mayOnlyRead(path));
 	}
 
 	/**
@@ -3554,7 +3578,8 @@ export class SyncEngine {
 			for (const paths of groups.values()) {
 				if (paths.length < 2 || !this.started) continue;
 				// One of them over the mobile-data limits: all wait, or its small manifest.json would go up without its main.js.
-				const why = await this.holdTogether(paths);
+				// (Not Oxidian's own code of someone who can't send it: an update of theirs stays here, so it waits for nothing.)
+				const why = this.onlyReads(paths) ? null : await this.holdTogether(paths);
 				if (why) {
 					for (const p of paths) held.add(p);
 					continue;

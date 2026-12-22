@@ -733,16 +733,17 @@ export class SyncController {
 	}
 
 	/** The connected server's release, and whether its repository may update it on its schedule. */
-	async serverHealth(): Promise<{ version: string; autoUpdate: boolean; repo?: string } | null> {
+	async serverHealth(): Promise<{ version: string; autoUpdate: boolean; protocol: number | null; repo?: string } | null> {
 		const state = this.device
 		if (!state) return null
 		try {
 			const body = (await (await fetch(`${state.device.server}/api/health`, { cache: 'no-store' })).json()) as {
 				version?: string
 				autoUpdate?: boolean
+				protocol?: number
 				repo?: string
 			}
-			return { version: body.version ?? '0.0.0', autoUpdate: body.autoUpdate !== false, ...(typeof body.repo === 'string' ? { repo: body.repo } : {}) }
+			return { version: body.version ?? '0.0.0', autoUpdate: body.autoUpdate !== false, protocol: body.protocol ?? null, ...(typeof body.repo === 'string' ? { repo: body.repo } : {}) }
 		} catch {
 			return null
 		}

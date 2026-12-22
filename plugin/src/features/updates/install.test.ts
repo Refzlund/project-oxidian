@@ -46,18 +46,24 @@ function phone({ starts = async () => true, sync = null }: { starts?: () => Prom
 	const log: string[] = []
 	const { app } = phoneAdapter(disk, (what) => void log.push(what))
 	const plugins = {
-		loadManifests: async () => void log.push('read the manifests'),
+		// As Obsidian 1.15.1: the manifest of a plugin it knows stays as it is, until that one is read by itself.
+		manifests: { 'project-oxidian': { id: 'project-oxidian', version: '0.1.0', dir: DIR } } as Record<string, { id: string; version: string; dir: string }>,
+		loadManifests: async () => {},
+		loadManifest: async (dir: string) => {
+			log.push('read the manifest again')
+			plugins.manifests['project-oxidian'] = { ...JSON.parse(text('manifest.json')), dir }
+		},
 		disablePlugin: async () => void log.push('stop'),
 		enablePlugin: async () => (log.push('start'), starts())
 	}
 	Object.assign(app, { plugins, saveLocalStorage: () => {} })
 	const updates = new Updates({ app, manifest: { id: 'project-oxidian', version: '0.1.0', dir: DIR }, sync } as never)
 	const text = (name: string) => new TextDecoder().decode(disk.get(`${DIR}/${name}`)?.bytes)
-	return { updates, log, disk, text }
+	return { updates, log, disk, text, known: () => plugins.manifests['project-oxidian'].version }
 }
 
-test('a release takes the place of each old file, the manifest last, then Oxidian starts from the manifests read again', async () => {
-	const { updates, log, disk, text } = phone()
+test('a release takes the place of each old file, the manifest last, then Oxidian starts as the new version, from its manifest read again', async () => {
+	const { updates, log, disk, text, known } = phone()
 	expect(await updates.check(true)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
 	await Bun.sleep(5)
 	expect(Object.keys(release).map(text)).toEqual(Object.values(release))
@@ -66,10 +72,11 @@ test('a release takes the place of each old file, the manifest last, then Oxidia
 		`rename ${DIR}/styles.css.oxidian-part → ${DIR}/styles.css`,
 		`replace ${DIR}/main.js`,
 		`replace ${DIR}/manifest.json`,
-		'read the manifests',
+		'read the manifest again',
 		'stop',
 		'start'
 	])
+	expect(known()).toBe('0.2.0')
 	expect(notices).toEqual(['Project Oxidian updated to 0.2.0.'])
 })
 
@@ -93,6 +100,7 @@ test('asked for again while a check waits for its turn (every 15 minutes, or the
 	const sync = {
 		device: { device: {} },
 		whoAmI: async () => ({ name: 'Arthur', admin: true }),
+		serverHealth: async () => ({ protocol: 1 }),
 		changeOwnCode: async (run: (coming: boolean) => Promise<unknown>) => {
 			await new Promise<void>((resolve) => (turn = resolve))
 			return run(false)
@@ -123,6 +131,7 @@ test("on a device that syncs, it writes only in the turn sync gives it", async (
 	const sync = {
 		device: { device: {} },
 		whoAmI: async () => ({ name: 'Arthur', admin: true }),
+		serverHealth: async () => ({ protocol: 1 }),
 		changeOwnCode: async (run: (coming: boolean) => Promise<unknown>) => {
 			turn = true
 			const result = await run(false)
@@ -138,14 +147,38 @@ test("on a device that syncs, it writes only in the turn sync gives it", async (
 
 	// Sync couldn't start: nobody can say whether this person is an admin, and the update may be what mends it.
 	const stuck = phone({ sync: { ...sync, startFailed: true, whoAmI: async () => null } })
-	expect((await stuck.updates.check(true)).kind).toBe('installed')
+	expect((await stuck.updates.check(false)).kind).toBe('installed')
 
 	// (Not once sync runs after all: then the server says who may.)
 	const runs = phone({ sync: { ...sync, startFailed: true, engine: {}, whoAmI: async () => null } })
-	expect((await runs.updates.check(true)).kind).toBe('available')
+	expect((await runs.updates.check(false)).kind).toBe('available')
 
 	// Sync refuses it a turn (it isn't running yet): nothing is written, and the reason is told.
 	const refused = phone({ sync: { ...sync, changeOwnCode: async () => Promise.reject(new Error("Sync isn't running on this device yet.")) } })
 	expect(await refused.updates.check(true)).toEqual({ kind: 'failed', message: "Sync isn't running on this device yet." })
 	expect(refused.log).toEqual([])
+})
+
+test("the button updates the device of someone who isn't an admin, also while an automatic check is leaving it to the admins", async () => {
+	let answer = () => {}
+	const sync = {
+		device: { device: {} },
+		whoAmI: async () => {
+			await new Promise<void>((resolve) => (answer = resolve))
+			return { name: 'Basia', admin: false }
+		},
+		serverHealth: async () => ({ protocol: 1 }),
+		changeOwnCode: async (run: (coming: boolean) => Promise<unknown>) => run(false)
+	}
+	const { updates, text } = phone({ sync })
+	const automatic = updates.check(false)
+	await Bun.sleep(5)
+	const asked = updates.check(true)
+	// Pressed twice: the one update answers both.
+	expect(updates.check(true)).toBe(asked)
+	answer()
+	expect((await automatic).kind).toBe('available')
+	expect(text('main.js')).toBe('old code')
+	expect(await asked).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
+	expect(text('main.js')).toBe(MAIN)
 })

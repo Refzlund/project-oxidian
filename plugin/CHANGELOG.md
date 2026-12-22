@@ -1,5 +1,19 @@
 # @oxidian/plugin
 
+## 0.9.5
+
+### Patch Changes
+
+- bf46ff8: Anyone can update Oxidian on their own device with Settings → Updates → Update now, admin or not. Oxidian also says the version it really runs: after an update it could go on naming the old one until Obsidian restarted, and so offer the same update again. Other plugins updated through sync show their new version at once too.
+- Updated dependencies [bf46ff8]
+  - @oxidian/sync-client@0.1.9
+
+## 0.9.4
+
+### Patch Changes
+
+- 983513c: On phones, the style buttons (a pen's colour, size and style, in PDFs, drawings and spreadsheets, and the formatting bar in notes) open their sheet once and leave it open. On some phones the sheet opened and closed over and over.
+
 ## 0.9.3
 
 ### Patch Changes

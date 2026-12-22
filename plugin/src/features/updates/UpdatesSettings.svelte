@@ -24,6 +24,8 @@
 	let tick = $state(0)
 	$effect(() => updates.onChange(() => tick++))
 	let busy = $state(false)
+	/** The plugin's own check, or its update, is under way. */
+	let checking = $state(false)
 	let server = $state<{ version: string; autoUpdate: boolean; latest: string | null; repo?: string } | null>(null)
 	let serverBusy = $state(false)
 	let admin = $state(false)
@@ -37,6 +39,13 @@
 		if (r.kind === 'installed') return `Updated from ${r.from} to ${r.to}; reloading.`
 		if (r.kind === 'available') return `Version ${r.version} is available (you have ${version}). ${r.reason}`
 		return `Couldn't check: ${r.message}${when}`
+	})
+
+	/** The button installs what it finds, so once an update is known it says so. */
+	const pluginButton = $derived.by(() => {
+		void tick
+		if (checking) return 'Updating…'
+		return updates.last?.kind === 'available' ? 'Update now' : 'Check now'
 	})
 
 	async function loadServer() {
@@ -89,10 +98,13 @@
 
 	async function checkNow() {
 		busy = true
+		checking = true
 		try {
 			await updates.check(true)
+			checking = false
 			await loadServer()
 		} finally {
+			checking = false
 			busy = false
 		}
 	}
@@ -113,7 +125,7 @@
 	const serverText = $derived.by(() => {
 		if (!server) return 'Shown once this device is connected to its sync server.'
 		const behind = server.latest && olderVersion(server.version, server.latest)
-		const state = behind ? `Your server runs ${server.version}; ${server.latest} is out.` : `Your server runs ${server.version}${server.latest ? ', the newest' : ''}.`
+		const state = behind ? `Your server runs ${server.version}; ${server.latest} is out.` : `Your server runs ${server.version}${server.latest ? ', the newest' : ''}. (The server has version numbers of its own.)`
 		const how = server.autoUpdate
 			? ' Your copy of the server repository updates it every 6 hours; to update now, run its workflow "Update Oxidian server".'
 			: ' Automatic updates are off; run the workflow "Update Oxidian server" in your copy of the server repository to update.'
@@ -121,7 +133,7 @@
 	})
 </script>
 
-<SettingItem name="Update Oxidian automatically" description={`Checks every 6 hours for a new release of ${PLUGIN_REPO} and installs it. On a vault that syncs, admins' devices install it and sync brings it to everyone.`}>
+<SettingItem name="Update Oxidian automatically" description={`Checks every 6 hours for a new release of ${PLUGIN_REPO} and installs it. On a vault that syncs, admins' devices do this and sync brings it to everyone; anyone can update their own device below.`}>
 	<Toggle
 		label="Update Oxidian automatically"
 		checked={settings.data.updates.auto}
@@ -132,7 +144,7 @@
 	/>
 </SettingItem>
 <SettingItem name="Check for updates" description={status}>
-	<button disabled={busy} onclick={checkNow}>Check now</button>
+	<button disabled={busy} onclick={checkNow}>{pluginButton}</button>
 </SettingItem>
 {#if sync?.device}
 	<SettingItem name="Update the server automatically" description={serverText}>

@@ -1,5 +1,11 @@
 # @oxidian/sync-client
 
+## 0.1.9
+
+### Patch Changes
+
+- bf46ff8: An update of Oxidian that someone who is not an admin installs stays on their device, until the vault has a build at least as new.
+
 ## 0.1.8
 
 ### Patch Changes

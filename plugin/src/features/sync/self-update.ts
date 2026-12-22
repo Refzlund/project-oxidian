@@ -1,5 +1,6 @@
 import { Notice, type Plugin } from 'obsidian'
 import type { EngineEvents, SyncEngine, SyncProgress } from '@oxidian/sync-client'
+import { readManifestsAgain, type ManifestManager } from './plugin-manifests'
 
 /*
 	──────────────────────────────
@@ -139,8 +140,7 @@ export function offerSelfUpdates(engine: SelfUpdateEngine, plugin: Pick<Plugin, 
 }
 
 /** Obsidian's plugin manager: not in the public API (see `PluginSync`), only the calls a reload needs. */
-interface PluginManager {
-	loadManifests(): Promise<void>
+interface PluginManager extends ManifestManager {
 	/** False when the plugin didn't start (Obsidian has said why). */
 	enablePlugin(id: string): Promise<boolean>
 	disablePlugin(id: string): Promise<void>
@@ -148,7 +148,7 @@ interface PluginManager {
 
 /**
  * @description Reloads Oxidian after its files changed on the disk, once the caller has returned: the old code stops
- *   (sync finishing its work first), then the new code starts. The manifests are read again before that, so Obsidian
+ *   (sync finishing its work first), then the new code starts. Its manifest is read again before that, so Obsidian
  *   knows the new version. A reload that fails is said, as Oxidian may be left off until Obsidian restarts.
  */
 export function reloadOxidian(plugin: Pick<Plugin, 'app' | 'manifest'>): void {
@@ -156,7 +156,7 @@ export function reloadOxidian(plugin: Pick<Plugin, 'app' | 'manifest'>): void {
 	const id = plugin.manifest.id
 	window.setTimeout(() => {
 		void (async () => {
-			await pm.loadManifests()
+			await readManifestsAgain(pm, plugin.app.vault.adapter, plugin.app.vault.configDir, [id])
 			await pm.disablePlugin(id)
 			if ((await pm.enablePlugin(id)) === false) throw new Error("Obsidian didn't start it")
 		})().catch((error: unknown) => {

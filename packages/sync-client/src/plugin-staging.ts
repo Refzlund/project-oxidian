@@ -183,6 +183,24 @@ export class PluginStaging {
 	}
 
 	/**
+	 * @description Lets go of whatever waits here for the plugin in `dir`: other files were just put in its place.
+	 * → KEY: the log is read past what is let go of, so the caller has each of these paths looked at again.
+	 * @returns the paths let go of
+	 */
+	async letGo(dir: string): Promise<string[]> {
+		const staged = this.stagedIn(dir);
+		const paths = [...new Set([...staged, ...this.leftIn(dir)])];
+		if (!paths.length) return [];
+		for (const path of paths) {
+			this.staged.delete(path);
+			this.left.delete(path);
+		}
+		await this.save();
+		await this.dropStale(staged.map((path) => ({ path: STAGING + path })));
+		return paths;
+	}
+
+	/**
 	 * @description Asks, before anything is done for it, whether the server's `remote` may be fetched now (the
 	 *   mobile-data limits). One that must wait keeps the rest of its plugin waiting with it, whoever asked: a new
 	 *   `manifest.json` is small enough to come where its `main.js` isn't.
