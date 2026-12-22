@@ -215,15 +215,16 @@ export interface FileBuilds {
  * ('recovery-used'), or with a join link someone else made for them ('device-joined'); or one of their phones (a
  * widget key) made a join link that adds a full device or a person ('phone-link'), or set up its link confirmation
  * (registered its step-up key) more than 10 minutes after it was paired ('step-up-key'), which someone holding the
- * phone's leaked key could do first. `deviceId` and `deviceName` are the device that joined, or for 'phone-link'
- * and 'step-up-key' the phone.
- * → GOTCHA: only plugins from 0.6.2 show 'phone-link' and 'step-up-key' as themselves; up to 0.6.1 every kind but
- *   'device-joined' reads as a recovery link used. So the server sends those two only to devices that reported 0.6.2
- *   or later, and holds them back from older ones (server/src/core/people.ts `showsPhoneNotices`).
+ * phone's leaked key could do first; or one of their devices made a workspace for an AI agent ('agent-made'), which gives
+ * whoever holds its key part of what they see. `deviceId` and `deviceName` are the device that joined, or that did it.
+ * → GOTCHA: only plugins from 0.6.2 show 'phone-link' and 'step-up-key' as themselves, and one from before agents shows
+ *   'agent-made' as news about the device; up to 0.6.1 every kind but 'device-joined' reads as a recovery link used. So the
+ *   server sends those three only to devices that reported 0.6.2 or later, and holds them back from older ones
+ *   (server/src/core/people.ts `showsPhoneNotices`).
  */
 export interface PersonNotice {
 	id: number;
-	kind: 'recovery-used' | 'device-joined' | 'phone-link' | 'step-up-key';
+	kind: 'recovery-used' | 'device-joined' | 'phone-link' | 'step-up-key' | 'agent-made';
 	deviceId: DeviceId;
 	deviceName: string;
 	at: number;
@@ -231,6 +232,8 @@ export interface PersonNotice {
 	by?: string;
 	/** 'phone-link' only: the kind of link the phone made (a device of the person's own, or a new person). */
 	link?: 'device' | 'person';
+	/** 'agent-made' only: the workspace's name. */
+	agent?: string;
 }
 
 /**

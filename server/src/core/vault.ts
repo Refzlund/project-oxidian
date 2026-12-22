@@ -6,6 +6,7 @@ import {
 	encodeFrame,
 	IN_HAND_FIELDS,
 	withoutFields,
+	withUser,
 	FRAME,
 	fromBase64,
 	parse,
@@ -253,8 +254,9 @@ export class VaultCore {
 				try {
 					return counted.tx(fn);
 				} catch (e) {
-					// What was read inside it may never have been: the one thing kept in memory of what it writes.
+					// What was read inside it may never have been: the two things kept in memory of what it writes.
 					this.agentPrivacy.forgetEmbeds();
+					this.sharing.keptClosed.forget();
 					throw e;
 				}
 			}
@@ -338,6 +340,7 @@ export class VaultCore {
 		}
 		if (this.logDueNotes() > 0) this.announceHead();
 		if (this.agentPrivacy.tick()) this.announceHead();
+		if (this.people.agents.ranOut()) this.dropGoneMachines();
 		this.tellRescoped();
 		this.sendDueNudges();
 		this.subs.tick();
@@ -358,7 +361,7 @@ export class VaultCore {
 		const wake = this.sql.all<{ t: number | null }>('SELECT MIN(wake_due) AS t FROM devices WHERE wake_due IS NOT NULL')[0]?.t ?? null;
 		const logDue = this.sql.all<{ t: number | null }>('SELECT MIN(log_due) AS t FROM files WHERE log_due IS NOT NULL')[0]?.t ?? null;
 		const reread = this.factsReread.pending() ? this.now() : null;
-		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue, reread, this.nudgeDue(), this.agentPrivacy.nextDue()].filter((t): t is number => t !== null);
+		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue, reread, this.nudgeDue(), this.agentPrivacy.nextDue(), this.people.agents.nextExpiry()].filter((t): t is number => t !== null);
 		return due.length ? Math.min(...due) : null;
 	}
 
@@ -676,7 +679,7 @@ export class VaultCore {
 	setPathSetting(p: Principal, kind: PathSetting['kind'], target: string, level: 'hidden' | null): void {
 		const reader = this.people.authorize(p);
 		const change = () => this.sharing.setPathSetting(reader.person, kind, target, level);
-		if (kind === 'file') this.agentPrivacy.telling([target, ...this.agentPrivacy.picturesOf({ file_id: target, owner: reader.person })], change);
+		if (kind === 'file') this.agentPrivacy.telling([target, ...this.agentPrivacy.picturesOf({ file_id: target, owner: reader.person }, reader.person)], reader.person, change);
 		else {
 			change();
 			this.agentPrivacy.tellUnder(reader.person, target);
@@ -895,19 +898,25 @@ export class VaultCore {
 	 * the workspace's log. Nothing for a machine whose workspace just ended.
 	 */
 	agentRefused(p: Principal, times: number): void {
-		const agentId = this.agentReader(p)?.agent?.agentId;
+		const agentId = this.readerNow(p)?.agent?.agentId;
 		if (agentId && times > 0) this.people.agents.refused(agentId, times);
 	}
 
 	/** Before sign-in: a machine showing a workspace's key (the Worker hashed its secret). See `Agents.signIn`. */
 	agentSignIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
-		return this.people.agents.signIn(agentId, secretHash, info);
+		const joined = this.people.agents.signIn(agentId, secretHash, info);
+		// Past the machines a workspace may have, the one unseen longest is out: its socket too.
+		this.dropGoneMachines();
+		return joined;
 	}
 
 	agentCreate(p: Principal, req: AgentCreateRequest, secretHash: string): Agent {
-		const agent = this.people.agents.create(this.people.authorize(p), req, secretHash);
+		const agent = this.people.agents.create(this.people.authorize(p), req, secretHash, p.device);
 		this.agentPrivacy.awaitAll(p.person);
 		this.nudge('agents', p.person);
+		// As when a device joins: someone at a device that isn't theirs must not get themselves a way in unnoticed.
+		this.people.noteAgent(p.person, p.device, agent.agentId);
+		this.announceNotice(p.person, p.device);
 		return agent;
 	}
 
@@ -950,9 +959,9 @@ export class VaultCore {
 		this.nudge('agents', whose);
 	}
 
-	/** Closes the sockets of machines that are no longer joined (their workspace ended, or has a new key). */
+	/** Closes the sockets of agents' machines that may see nothing any more: dropped, or of a workspace that is over. */
 	private dropGoneMachines(): void {
-		this.kick((c) => !this.people.device(c.principal.device) && !this.people.agents.isMachine(c.principal.device));
+		this.kick((c) => !this.people.device(c.principal.device) && !this.readerNow(c.principal));
 	}
 
 	/** What a workspace changed (`Agents.changes`), each file at the place its person sees it at now, when they still do. */
@@ -978,6 +987,23 @@ export class VaultCore {
 	agentAllowDeletes(p: Principal, agentId: string): void {
 		this.people.agents.allowDeletes(this.people.authorize(p), agentId);
 		this.nudge('agents', p.person);
+	}
+
+	/**
+	 * Nothing but one request, for the Worker to say of one it answers by itself (`countRequest` in http/agent-tools.ts): what
+	 * counts it, and refuses it past the workspace's requests, is what every call goes through (`agentCalls`).
+	 */
+	agentRequest(p: Principal): void {
+		this.people.authorize(p);
+	}
+
+	/** Whether agents' requests were counted that a sleep would forget: `saveAgentCalls` is then due (do.vault.ts). */
+	agentCallsUnsaved(): boolean {
+		return this.people.agents.callsUnsaved();
+	}
+
+	saveAgentCalls(): void {
+		this.people.agents.saveCalls();
 	}
 
 	agentSelf(p: Principal): AgentSelf {
@@ -1918,7 +1944,7 @@ export class VaultCore {
 		const embedsBefore = embedsOf(row.facts ?? '{}');
 		const embeds = embedsOf(facts.facts);
 		// Private or not now, for agents too: the note, and the pictures it embedded and embeds.
-		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts), () => {
+		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts, editor), editor, () => {
 			this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
 			this.sharing.recompute(row.file_id, editor);
 			if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, editor);
@@ -1970,7 +1996,13 @@ export class VaultCore {
 	 * (`deliverSubs`), and is closed with the rest when its device is removed (`kick`).
 	 */
 	private fullConns(): Conn[] {
-		return [...this.options.conns()].filter((c) => !this.people.limited(c.principal.device));
+		return [...this.options.conns()].filter((c) => this.isFull(c.principal) || this.isAgent(c.principal));
+	}
+
+	/** Whether a caller is a full device of a person's, still theirs. One the vault doesn't know is nobody's. */
+	private isFull({ device }: Principal): boolean {
+		const row = this.people.device(device);
+		return !!row && !row.revoked && row.kind !== 'widget';
 	}
 
 	/**
@@ -1978,7 +2010,7 @@ export class VaultCore {
 	 * what their agents did).
 	 */
 	private personConns(): Conn[] {
-		return this.fullConns().filter((c) => !this.isAgent(c.principal));
+		return [...this.options.conns()].filter((c) => this.isFull(c.principal));
 	}
 
 	message(conn: Conn, data: string | ArrayBuffer | Uint8Array): void {
@@ -2130,7 +2162,9 @@ export class VaultCore {
 		// preview nothing.
 		const seen = this.visibleFile(reader, fileId);
 		if (!seen) throw new SyncError('not-found');
-		const payload = seen.level === 'edit' ? frame.payload : withoutFields(frame.payload, IN_HAND_FIELDS);
+		let payload = seen.level === 'edit' ? frame.payload : withoutFields(frame.payload, IN_HAND_FIELDS);
+		// An agent's cursor says whose it is by the name its person gave it, never one it picks: it could pick a person's.
+		if (payload && reader.agent) payload = withUser(payload, this.people.agents.shownAs(reader.agent.agentId));
 		if (!payload) return;
 		const row = getFile(this.sql, fileId)!;
 		const out = encodeFrame(payload === frame.payload ? frame : { ...frame, payload });
@@ -2325,25 +2359,24 @@ export class VaultCore {
 	}
 
 	private levelOf(conn: Conn, row: FileRow) {
-		// An agent's machine sees only its workspace's part of what its person does.
-		const reader = this.agentReader(conn.principal) ?? this.people.readerFor(conn.principal.person);
+		const reader = this.readerNow(conn.principal);
 		return reader ? this.sharing.level(reader, row) : 'hidden';
 	}
 
 	/**
-	 * The reader of an agent's machine; null for a person's device. A machine whose workspace just ran out sees nothing,
-	 * rather than what its person sees.
+	 * Who a connection reads as at this moment, as if it called now; null when that is nobody: a device that was removed, a
+	 * machine that was dropped or whose workspace is over.
+	 * → KEY: never worked out from the person alone. A socket outlives its row for a moment, and a machine without one would
+	 *   then be taken for the person it works for, who sees everything.
 	 */
-	private agentReader(p: Principal): Reader | null {
-		if (!this.isAgent(p)) return null;
+	private readerNow(p: Principal): Reader | null {
 		try {
-			const reader = this.people.agents.reader(p);
-			if (reader) return reader;
+			return this.people.authorize(p);
 		} catch (e) {
-			// RECOVER: ended between two messages: nothing is passed on to it, and its next message closes its socket.
+			// RECOVER: it may see nothing: nothing is passed on to it, and its next message closes its socket.
 			if (!(e instanceof SyncError)) throw e;
+			return null;
 		}
-		return { person: p.person, admin: false, agent: { agentId: '', folders: [], includePrivate: false } };
 	}
 
 	private closeEverywhere(fileId: string, reason: 'deleted' | 'hidden'): void {

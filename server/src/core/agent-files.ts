@@ -77,7 +77,7 @@ const SEARCH_CHUNKS = 40;
 const PATH_PROBLEMS: Record<AgentPathProblem, string> = {
 	secret: "Files with a name like that hold logins or private keys, which don't belong in the vault: leave it out.",
 	hidden: "Files and folders whose name starts with a dot can't be made here: pick a name without it.",
-	unsafe: 'Some computers can\'t hold that name: leave out < > : " \\ | ? *, names such as con or nul, and a dot or space at the end.'
+	unsafe: 'Some computers can\'t hold that name: leave out < > : " \\ | ? *, names such as con or nul, one with ~ and a number, characters nobody sees, and a dot or space at the end. Write an accented letter as one character.'
 };
 
 /** Why a text may not go into the vault, as one sentence; null when it may. */
@@ -225,10 +225,10 @@ export class AgentFiles {
 	// ── Writing ──
 
 	private write(p: Principal, reader: Reader, args: AgentToolArgs<'write'>): AgentToolReply<'write'> {
-		this.checkNewPath(args.path);
+		const seen = this.lookUp(reader, args.path);
+		this.checkPath(reader, seen?.path ?? args.path, seen?.path);
 		const problem = secretProblem(args.text);
 		if (problem) throw new Refused('forbidden', problem);
-		const seen = this.lookUp(reader, args.path);
 		if (!seen) return this.make(p, reader, args);
 
 		if (seen.level !== 'edit') throw new SyncError('forbidden');
@@ -278,7 +278,7 @@ export class AgentFiles {
 
 	private move(p: Principal, reader: Reader, args: AgentToolArgs<'move'>): AgentToolReply<'move'> {
 		const { row, level } = this.find(reader, args.from);
-		this.checkNewPath(args.to);
+		this.checkPath(reader, args.to, row.path.slice(0, Math.max(0, row.path.lastIndexOf('/'))));
 		if (level !== 'edit') throw new SyncError('forbidden');
 		// A note is a live document and any other file isn't: a move alone can't turn one into the other.
 		if ((extensionOf(args.to) === 'md') !== (extensionOf(row.path) === 'md'))
@@ -299,9 +299,12 @@ export class AgentFiles {
 		if (!result.ok) throw new SyncError(result.code, undefined, result.current);
 	}
 
-	/** @throws forbidden, saying why, for a name no file may be given (`agentPathProblem`) or that holds a login itself */
-	private checkNewPath(path: string): void {
-		const problem = agentPathProblem(path);
+	/**
+	 * @param known - the file or folder that is there already (`mayWritePath`)
+	 * @throws forbidden, saying why, for a name no file may be given (`agentPathProblem`) or that holds a login itself
+	 */
+	private checkPath(reader: Reader, path: string, known = ''): void {
+		const problem = agentPathProblem(path, [known, ...(reader.agent?.folders ?? []).map((f) => f.path)]);
 		if (problem) throw new Refused('forbidden', PATH_PROBLEMS[problem]);
 		const secret = secretProblem(path);
 		if (secret) throw new Refused('forbidden', secret);

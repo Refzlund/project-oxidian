@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { PING, PONG, type Principal } from '@oxidian/protocol';
+import { CALLS_SAVED_AFTER_MS } from '../core/agents';
 import { callCore, type RpcReply } from '../core/rpc';
 import type { Sql, SqlValue } from '../core/sql';
 import { RelayClient, relayAddress, relaySettingProblem } from '../core/push';
@@ -23,6 +24,8 @@ interface Env {
 export class VaultRoom extends DurableObject<Env> {
 	private readonly core: VaultCore;
 	private readonly conns = new WeakMap<WebSocket, Conn>();
+	/** Until agents' requests are written down (`saveCallsSoon`). */
+	private saving: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -83,7 +86,20 @@ export class VaultRoom extends DurableObject<Env> {
 		await this.schedule();
 	}
 
+	/**
+	 * Agents' requests are counted in memory, which a sleep forgets: a moment after the last one the count is written. By a
+	 * timer rather than the alarm, which is billed as a write and a request each time; the object sleeps no sooner than ten
+	 * seconds after a request anyway, and never with a timer waiting.
+	 */
+	private saveCallsSoon(): void {
+		if (!this.core.agentCallsUnsaved()) return;
+		clearTimeout(this.saving);
+		this.saving = setTimeout(() => this.core.saveAgentCalls(), CALLS_SAVED_AFTER_MS);
+	}
+
+	/** After every request, message and alarm: when the vault next has work by itself. */
 	private async schedule(): Promise<void> {
+		this.saveCallsSoon();
 		const due = this.core.nextDue();
 		if (due === null) return;
 		const current = await this.ctx.storage.getAlarm();

@@ -82,7 +82,7 @@ interface NoticeRow {
 	device_name: string;
 	at: number;
 	by_person: string | null;
-	/** 'phone-link': the kind of link the phone made ('device' or 'person'); null for every other kind. */
+	/** 'phone-link': the kind of link the phone made ('device' or 'person'); 'agent-made': the workspace's id; else null. */
 	link: string | null;
 }
 
@@ -100,8 +100,11 @@ const NOTICE_COLUMNS = 'id, kind, device_id, device_name, at, by_person, link';
  */
 export const PHONE_LINK_PLUGIN = '0.6.2';
 
-/** The notice kinds about a person's phone, sent only to plugins from `PHONE_LINK_PLUGIN`. */
-const PHONE_NOTICES = ['phone-link', 'step-up-key'] as const;
+/**
+ * The notice kinds about a person's phone, sent only to plugins from `PHONE_LINK_PLUGIN`; and that a workspace for an agent
+ * was made, which a plugin from then until agents shows as news about the device.
+ */
+const PHONE_NOTICES = ['phone-link', 'step-up-key', 'agent-made'] as const;
 const PHONE_NOTICE_KINDS = new Set<string>(PHONE_NOTICES);
 
 /** Whether a notice kind is one of `PHONE_NOTICES`. */
@@ -360,10 +363,11 @@ export class People {
 	}
 
 	private notice(r: NoticeRow): PersonNotice {
-		const kind = r.kind === 'device-joined' || r.kind === 'phone-link' || r.kind === 'step-up-key' ? r.kind : 'recovery-used';
+		const kind = r.kind === 'device-joined' || r.kind === 'phone-link' || r.kind === 'step-up-key' || r.kind === 'agent-made' ? r.kind : 'recovery-used';
 		const n: PersonNotice = { id: r.id, kind, deviceId: r.device_id, deviceName: r.device_name, at: r.at };
 		if (r.by_person) n.by = this.person(r.by_person)?.name ?? '';
 		if (kind === 'phone-link' && (r.link === 'device' || r.link === 'person')) n.link = r.link;
+		if (kind === 'agent-made' && r.link) n.agent = this.agents.shownAs(r.link).name;
 		return n;
 	}
 
@@ -385,6 +389,18 @@ export class People {
 			this.device(deviceId)?.name ?? '',
 			this.now(),
 			notice.kind === 'phone-link' ? notice.link : null
+		);
+	}
+
+	/** Records that a device of a person's made a workspace: whoever holds its key gets part of what they see (`notePhone`). */
+	noteAgent(personId: string, deviceId: string, agentId: string): void {
+		this.sql.run(
+			"INSERT INTO notices (person_id, kind, device_id, device_name, at, link) VALUES (?, 'agent-made', ?, ?, ?, ?)",
+			personId,
+			deviceId,
+			this.device(deviceId)?.name ?? '',
+			this.now(),
+			agentId
 		);
 	}
 

@@ -280,7 +280,7 @@ export class Lanes {
 	 * another kind now, or is kept from someone the copy was open to.
 	 */
 	private refresh(p: Principal, base: FileRow, content: Content, copy: FileRow): boolean {
-		if (base.kind !== copy.kind || this.openedTo(base, copy.file_id).length) return false;
+		if (base.kind !== copy.kind || this.openedTo(base, copy.file_id).length || this.openedToComing(base, copy.file_id)) return false;
 		if (content.note) this.host.setNoteText(p, copy.file_id, content.text);
 		else if (copy.hash !== base.hash) this.put(p, base, { path: copy.path, fileId: copy.file_id, base: copy.version });
 		return true;
@@ -306,14 +306,23 @@ export class Lanes {
 	/**
 	 * Keeps a new copy from everyone its original is kept from: Private when the original is, by a mark or by the notes that
 	 * embed it (its own `Private: true` came along), and held (`Sharing`: until its person shares it) from each person who
-	 * has less of the original (one still waiting for it included: the wait may end with them not getting it). The copy is
-	 * seconds old and hidden from everyone else still, so nobody loses anything.
+	 * has less of the original (one still waiting for it included: the wait may end with them not getting it), whoever is
+	 * invited later included. The copy is seconds old and hidden from everyone else still, so nobody loses anything.
 	 */
 	private guard(reader: Reader, base: FileRow, copyId: string): void {
 		const { sharing, sql } = this.host;
 		const agentId = reader.agent?.agentId ?? '';
 		if (sharing.keptPrivate(base, agentId) && !sharing.keptPrivate(getFile(sql, copyId)!, '')) sharing.setPathSetting(reader.person, 'file', copyId, 'hidden');
 		for (const person of this.openedTo(base, copyId)) sql.run('UPDATE access SET pending = NULL, loosen_at = NULL, held = 1 WHERE file_id = ? AND person_id = ?', copyId, person);
+		const level = this.openedToComing(base, copyId);
+		if (level) sharing.keptClosed.set(copyId, { level, says: null, was: null });
+	}
+
+	/** What someone invited now would get of the original, when the copy would give them more; null when it wouldn't. */
+	private openedToComing(base: FileRow, copyId: string): FileLevel | null {
+		const { sharing, sql } = this.host;
+		const [had, has] = [base, getFile(sql, copyId)!].map((row) => sharing.newcomerLevel(row));
+		return LEVEL_ORDER[has] > LEVEL_ORDER[had] ? had : null;
 	}
 
 	/** The people a copy is, or is about to be, more open to than its original. */

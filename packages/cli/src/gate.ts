@@ -9,7 +9,7 @@
 */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentPathProblem, BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, nameProblem, parseIgnore, secretIn, type IgnoreRule } from '@oxidian/paths';
+import { agentNameProblem, agentPathProblem, BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, secretIn, type IgnoreRule } from '@oxidian/paths';
 import { LIMITS } from '@oxidian/protocol';
 import type { Outgoing, Stat } from '@oxidian/sync-client';
 import { cannotHold } from './disk';
@@ -30,6 +30,8 @@ export interface GateOptions {
 	/** Largest file sent, in bytes. */
 	fileMax?: number;
 	platform?: NodeJS.Platform;
+	/** What of a path is there already, whose names weren't chosen here: the workspace's folders, and the file itself (`agentPathProblem`). */
+	known?: (path: string) => readonly string[];
 	quietMs?: number;
 	everyMs?: number;
 }
@@ -119,7 +121,7 @@ export class Gate {
 
 	/** `Ports.outgoing`. */
 	outgoing = async (path: string, stat: Stat): Promise<Outgoing> => {
-		const name = pathRefusal(path);
+		const name = pathRefusal(path, this.options.known?.(path));
 		if (name) return { refuse: name };
 		const max = this.options.fileMax ?? LIMITS.agentFileMax;
 		if (stat.size > max) return { refuse: `It is ${megabytes(stat.size)}, over the ${megabytes(max)} this machine sends. Keep it somewhere else, or join again with --max-file <MB>.` };
@@ -171,9 +173,9 @@ export class Gate {
 
 const megabytes = (bytes: number): string => `${Math.ceil(bytes / 1024 / 1024)} MB`;
 
-/** Why a file can't go to the vault under its name, or null. */
-export function pathRefusal(path: string): string | null {
-	switch (agentPathProblem(path)) {
+/** Why a file can't go to the vault under its name, or null. `known`: see `GateOptions`. */
+export function pathRefusal(path: string, known: readonly string[] = []): string | null {
+	switch (agentPathProblem(path, known)) {
 		case null:
 			return null;
 		case 'secret':
@@ -181,8 +183,9 @@ export function pathRefusal(path: string): string | null {
 		case 'hidden':
 			return `Names that start with a dot never go to the vault. Rename it, keep it outside this folder, or list it in ${IGNORE_FILE}.`;
 		case 'unsafe': {
-			const part = path.split('/').find((p) => nameProblem(p) !== null) ?? path;
-			return `Some of the vault's computers can't hold it: "${part}" ${nameProblem(part) ?? 'isn\'t a name'}. Rename it.`;
+			const parts = path.split('/');
+			const part = parts.find((_, i) => agentPathProblem(parts.slice(0, i + 1).join('/'), known) === 'unsafe') ?? path;
+			return `Not every computer of the vault can hold it: "${part}" ${agentNameProblem(part) ?? 'isn\'t a name'}. Rename it.`;
 		}
 	}
 }

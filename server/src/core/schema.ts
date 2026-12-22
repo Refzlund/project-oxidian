@@ -289,13 +289,15 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	// 30 (agents): workspaces and the machines joined to them (agents.ts; never rows in `devices`, so a server rolled
 	// back to before this refuses their tokens), what each changed (`made`: it made the file) and what is written down about it, the chunks each
 	// uploaded in the last day (what an agent may commit without being able to read it), new files to tell agents of once
-	// their first hold is over, and pictures only Private notes embedded until they let go (agent-privacy.ts), exact folders and claims
-	// (folder-state.ts), and lanes with what each file was taken from (lanes.ts). Folder keys are lower case.
+	// their first hold is over, and pictures only Private notes embedded until they let go (agent-privacy.ts), files someone
+	// other than their owner would have opened up (kept-closed.ts), exact folders and claims (folder-state.ts), and lanes with what each file was taken from (lanes.ts). Folder keys are lower case.
 	`
 	CREATE TABLE IF NOT EXISTS agents (
 		agent_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL, folders TEXT NOT NULL,
 		include_private INTEGER NOT NULL DEFAULT 0, secret_hash TEXT NOT NULL, key_made INTEGER NOT NULL, created INTEGER NOT NULL,
-		expires INTEGER NOT NULL, ended INTEGER, seen_at INTEGER NOT NULL DEFAULT 0, deletes_free_until INTEGER
+		expires INTEGER NOT NULL, ended INTEGER, seen_at INTEGER NOT NULL DEFAULT 0, deletes_free_until INTEGER,
+		calls_hour INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, calls_day INTEGER NOT NULL DEFAULT 0,
+		day_calls INTEGER NOT NULL DEFAULT 0, made_on TEXT
 	);
 	CREATE INDEX IF NOT EXISTS agents_person ON agents (person_id);
 	CREATE TABLE IF NOT EXISTS agent_machines (
@@ -313,6 +315,7 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	CREATE TABLE IF NOT EXISTS agent_chunks (agent_id TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (agent_id, hash));
 	CREATE TABLE IF NOT EXISTS agent_waits (file_id TEXT PRIMARY KEY);
 	CREATE TABLE IF NOT EXISTS private_pictures (file_id TEXT PRIMARY KEY);
+	CREATE TABLE IF NOT EXISTS kept_closed (file_id TEXT PRIMARY KEY, level TEXT, says TEXT, was TEXT);
 	CREATE TABLE IF NOT EXISTS exact_folders (folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, by_person TEXT NOT NULL, at INTEGER NOT NULL);
 	CREATE TABLE IF NOT EXISTS claims (
 		folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, agent_id TEXT NOT NULL, device_id TEXT NOT NULL, since INTEGER NOT NULL, heard INTEGER NOT NULL

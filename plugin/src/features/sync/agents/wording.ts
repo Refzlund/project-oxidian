@@ -162,13 +162,13 @@ export function logLine(entry: AgentLogEntry): string {
 		case 'deletes-held':
 			return `It deleted ${LIMITS.agentDeletesHour} files in an hour, so its deletes were stopped.`
 		case 'limited':
-			return `It made ${LIMITS.agentRequestsHour.toLocaleString('en-US')} requests in an hour, so it was made to wait.`
+			return 'It made too many requests, so it was made to wait.'
 	}
 }
 
 export const DELETES_HELD = `It deleted ${LIMITS.agentDeletesHour} files in an hour, so the server stopped its deletes. If that's what you wanted, let it go on for another hour. Everything it deleted is under Recently deleted for 30 days.`
 export const limitedText = (until: number) =>
-	`It made ${LIMITS.agentRequestsHour.toLocaleString('en-US')} requests in an hour, so the server makes it wait until ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It goes on by itself then.`
+	`It made more than ${LIMITS.agentRequestsHour.toLocaleString('en-US')} requests in an hour, or your agents together more than ${LIMITS.agentRequestsDay.toLocaleString('en-US')} today, so the server makes it wait until ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It goes on by itself then.`
 
 // ── The form ──
 

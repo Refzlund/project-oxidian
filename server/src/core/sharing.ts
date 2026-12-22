@@ -5,6 +5,7 @@ import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type F
 import { levelFor, type Reader } from './access';
 import type { AgentPrivacy } from './agent-privacy';
 import type { Files } from './files';
+import { KeptClosed } from './kept-closed';
 import type { People } from './people';
 import { getFile, handedFrom, pathKey, type FileRow } from './rows';
 import type { Sql } from './sql';
@@ -35,6 +36,8 @@ export const REREAD = Symbol('read again by a newer reader');
 
 /** Who made a change, for `recompute`: a person or an agent (`editorOf`), null for the system, or REREAD. */
 export type Editor = string | null | typeof REREAD;
+/** Whoever is invited next, as a person's id: nobody's. */
+const NEWCOMER = '\u0000newcomer';
 const TRUE_AST: FilterAst = { expr: { k: 'lit', v: true }, source: 'true' } as FilterAst;
 
 interface AccessRow {
@@ -62,6 +65,8 @@ export class Sharing {
 	private readonly settingCache = new Map<string, SettingRow[]>();
 	/** What a person's own files being Private means to their agents (agent-privacy.ts). */
 	agentPrivacy!: AgentPrivacy;
+	/** What someone other than a file's owner would have opened up, for those without a row in `access`. */
+	readonly keptClosed: KeptClosed;
 
 	constructor(
 		private readonly sql: Sql,
@@ -69,7 +74,9 @@ export class Sharing {
 		private readonly people: People,
 		private readonly configDir: string,
 		private readonly now: () => number
-	) {}
+	) {
+		this.keptClosed = new KeptClosed(sql);
+	}
 
 	/** What `reader` may do with a file: personal and own files directly, everyone else's from `access`. */
 	level(reader: Reader, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>): Level {
@@ -328,13 +335,16 @@ export class Sharing {
 		if (!row || row.deleted || row.scope === 'person') return [];
 		if (created) {
 			this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
-			this.agentPrivacy.awaitHold(row);
+			this.agentPrivacy.made(row, editor);
 		}
 		// Its owner's change (a rename, a move into a folder) to a new file still in its first hold: the hold starts
 		// again, as for typing (`typed`), so typing after it still restarts it.
 		// → GOTCHA: pushing `loosen_at` alone (below) left `created` behind: the next edit found the hold over and
 		//   didn't restart it, and the note went out mid-typing.
 		else if (editor !== null && editor === row.owner) this.typed(row, editor);
+		// What someone else once opened up stays closed on the file itself (kept-closed.ts), whoever's change this is: the
+		// system's own too, as when the wait of an agent's new note that embeds this picture ends (`tick`).
+		const keptClosed = !!this.keptClosed.of(fileId)?.level;
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -372,6 +382,8 @@ export class Sharing {
 				if (prev.pending || prev.held) this.write(fileId, person, prev.level, null, null, 0);
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
+			} else if (keptClosed) {
+				this.write(fileId, person, prev.level, null, null, 1);
 			} else if (editor === row.owner || editor === null) {
 				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
 				// opening up by its owner, 30 quiet seconds.
@@ -437,9 +449,12 @@ export class Sharing {
 	release(fileId: string, owner: string): void {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.owner !== owner) throw new SyncError('forbidden');
-		this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
-		this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
-		this.recompute(fileId, owner);
+		this.agentPrivacy.telling([fileId, ...this.agentPrivacy.picturesOf(row, owner)], owner, () => {
+			this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
+			this.keptClosed.set(fileId, null);
+			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
+			this.recompute(fileId, owner);
+		});
 	}
 
 	/** Opens up what's due. Each is worked out again from the file as it is now. Returns how many opened. */
@@ -530,13 +545,13 @@ export class Sharing {
 	 * `embedded`: an attachment no note of the owner's embeds (sharing it then follows the rules alone).
 	 */
 	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held'; device: string | null; embedded: boolean }[] {
-		const rows = this.sql.all<FileRow & { device_name: string | null; held_any: number }>(
-			`SELECT f.*, COALESCE(d.name, m.name) AS device_name,
-				EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1) AS held_any
+		const rows = this.sql.all<FileRow & { device_name: string | null }>(
+			`SELECT f.*, COALESCE(d.name, m.name) AS device_name
 			 FROM files f LEFT JOIN devices d ON d.device_id = f.wait_device
 			 LEFT JOIN agent_machines m ON m.device_id = f.wait_device
 			 WHERE f.owner = ? AND f.deleted = 0 AND f.scope = 'vault'
-			   AND (f.wait_device IS NOT NULL OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1))
+			   AND (f.wait_device IS NOT NULL OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1)
+			     OR EXISTS (SELECT 1 FROM kept_closed k WHERE k.file_id = f.file_id AND (k.says IS NOT NULL OR k.level IS NOT NULL)))
 			 ORDER BY f.path`,
 			owner
 		);
@@ -559,6 +574,7 @@ export class Sharing {
 
 	/** Whether someone else's change to this file is held back (until its owner shares it). */
 	private heldBack(fileId: string): boolean {
+		if (this.keptClosed.of(fileId)?.level) return true;
 		return this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM access WHERE file_id = ? AND held = 1', fileId)[0].n > 0;
 	}
 
@@ -579,7 +595,7 @@ export class Sharing {
 	 */
 	setEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const note = getFile(this.sql, noteId);
-		this.agentPrivacy.telling(note ? this.agentPrivacy.picturesOf(note, embeds) : [], () => this.storeEmbeds(noteId, embeds, editor));
+		this.agentPrivacy.telling(note ? this.agentPrivacy.picturesOf(note, editor, embeds) : [], editor, () => this.storeEmbeds(noteId, embeds, editor));
 	}
 
 	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
@@ -646,16 +662,25 @@ export class Sharing {
 	 * server as such: callers reduce it to counts, or to what the newcomer may see.
 	 */
 	newcomerLevels(): { row: FileRow; level: Level }[] {
-		const ghost = '\u0000newcomer';
 		const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault'");
 		const notes = new Map<string, Level>();
 		// Held back from those already here: a newcomer starts held too (see addPerson).
 		const held = (row: FileRow) => this.heldBack(row.file_id);
-		for (const row of rows) if (this.isNote(row)) notes.set(row.file_id, held(row) ? 'hidden' : this.levelBy(ghost, row, null, () => 'hidden'));
+		for (const row of rows) if (this.isNote(row)) notes.set(row.file_id, held(row) ? 'hidden' : this.levelBy(NEWCOMER, row, null, () => 'hidden'));
 		return rows.map((row) => ({
 			row,
-			level: notes.get(row.file_id) ?? (held(row) ? 'hidden' : this.levelBy(ghost, row, null, (n) => notes.get(n.file_id) ?? 'hidden'))
+			level: notes.get(row.file_id) ?? (held(row) ? 'hidden' : this.levelBy(NEWCOMER, row, null, (n) => notes.get(n.file_id) ?? 'hidden'))
 		}));
+	}
+
+	/** What someone invited now would get of one file (`newcomerLevels`). */
+	newcomerLevel(row: FileRow): Level {
+		return this.heldBack(row.file_id) ? 'hidden' : this.newcomerSays(row);
+	}
+
+	/** What someone invited now would get of one file going by what it says itself, whatever is held back of it. */
+	newcomerSays(row: FileRow): Level {
+		return this.levelBy(NEWCOMER, row, null, (note) => (this.heldBack(note.file_id) ? 'hidden' : this.levelBy(NEWCOMER, note, null, () => 'hidden')));
 	}
 
 	/** The owner's live notes that embed this attachment. */

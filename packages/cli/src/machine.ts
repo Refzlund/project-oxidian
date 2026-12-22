@@ -92,7 +92,7 @@ export class Machine {
 		if (this.store.damaged) this.log('what this machine remembered was damaged, and begins anew; run `oxidian add` for what it should keep');
 		const known = (await this.store.keys('tree:')).map((key) => key.slice('tree:'.length));
 		// The two need each other: the gate reads files from the disk, which asks the gate what to leave alone.
-		this.gate = new Gate({ root: state.folder, read: (path) => this.fs.read(path), fileMax: state.fileMax });
+		this.gate = new Gate({ root: state.folder, read: (path) => this.fs.read(path), fileMax: state.fileMax, known: (path) => [...state.self.folders.map((f) => f.path), ...(this.engine?.fileIdOf(path) ? [path] : [])] });
 		const { gate } = this;
 		this.fs = await NodeFs.open(state.folder, { marker: MARKER, known, ignored: gate.ignored, refresh: () => gate.refresh(), learn: (files, folders) => gate.learn(files, folders), cannotHold: (path, why) => gate.unholdable.set(path, why) });
 		this.engine = new SyncEngine({

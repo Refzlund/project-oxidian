@@ -94,6 +94,7 @@ function fakeApp(files: Record<string, string>, before: (call: string) => void =
 		}
 	}
 	const vault = {
+		configDir: '.obsidian',
 		adapter,
 		/** Files Obsidian knows: those outside hidden folders, where `known` says so. */
 		known: false,
@@ -121,6 +122,26 @@ describe('ObsidianVaultFs', () => {
 		for await (const piece of fs.read('Pics/a.bin')) parts.push(piece)
 		expect(new TextDecoder().decode(Buffer.concat(parts))).toBe('phone bytes')
 		expect(fs.readsWhole).toBe(true)
+	})
+
+	test('nothing is written by another name of the settings folder, whichever way it comes', async () => {
+		const { app, store, calls } = fakeApp({ 'a.md': 'a', 'OBSIDI~1/plugins/x/main.js': 'the plugin' })
+		const fs = new ObsidianVaultFs(app, false)
+		const path = 'OBSIDI~1/plugins/x/main.js'
+		for (const write of [
+			() => fs.write(path, pieces('evil')),
+			// Named only once it has arrived.
+			() => fs.write('main.js', pieces('evil'), async () => ({ path, over: { size: 10, mtime: 1 } })),
+			() => fs.writeText(path, 'evil'),
+			() => fs.replaceText(path, 'the plugin', 'evil'),
+			() => fs.replaceText('.obsidian\\snippets\\x.css', null, 'evil'),
+			() => fs.rename('a.md', path)
+		])
+			await expect(write()).rejects.toThrow('hidden folder')
+		expect(calls.filter((call) => !call.includes('main.js.'))).toEqual([])
+		expect([...store.keys()].sort()).toEqual(['OBSIDI~1/plugins/x/main.js', 'a.md'])
+		await fs.writeText('notes~1.md', 'fine')
+		expect(calls).toContain('write notes~1.md')
 	})
 
 	test('on the desktop, files stream from disk, so a file is never held whole', () => {

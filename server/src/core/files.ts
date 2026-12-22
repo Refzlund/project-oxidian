@@ -445,20 +445,22 @@ export class Files {
 	}
 
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
-		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(op, facts), () => this.applyOne(reader, op, notes, facts));
+		const editor = editorOf(reader);
+		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(editor, op, facts), editor, () => this.applyOne(reader, op, notes, facts));
 	}
 
 	/**
 	 * Files whose being Private for agents (agent-privacy.ts) an op on a file that's already there can change without a log
-	 * entry saying so: the pictures a note embeds, and a picture given another name than its notes embed it by. What a new
-	 * note embeds is told by `Sharing.setEmbeds`.
+	 * entry saying so: the pictures a note embeds, a picture given another name than its notes embed it by, and those with the
+	 * name of a file that is made, moved or deleted (`namedAs`). What a new note embeds is told by `Sharing.setEmbeds`.
 	 */
-	private mayOpenOrHide(op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
-		const row = op.op !== 'note' && op.op !== 'folder' && op.fileId ? getFile(this.sql, op.fileId) : null;
-		if (!row) return [];
+	private mayOpenOrHide(editor: string, op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
+		if (op.op === 'folder') return [];
 		const privacy = this.sharing.agentPrivacy;
-		if (op.op === 'put') return facts && 'facts' in facts ? privacy.touchedBy(row, facts.facts) : [];
-		return [row.file_id, ...privacy.picturesOf(row)];
+		const row = op.op !== 'note' && op.fileId ? getFile(this.sql, op.fileId) : null;
+		if (!row) return 'path' in op ? privacy.namedAs(editor, op.path) : [];
+		if (op.op === 'put') return facts && 'facts' in facts ? privacy.touchedBy(row, facts.facts, editor) : [];
+		return [row.file_id, ...privacy.picturesOf(row, editor), ...privacy.namedAs(editor, row.path, ...(op.op === 'rename' ? [op.to] : []))];
 	}
 
 	private applyOne(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
@@ -483,10 +485,11 @@ export class Files {
 		}
 	}
 
-	private classify(reader: Reader, path: string) {
+	/** @param known - see `mayWritePath` */
+	private classify(reader: Reader, path: string, known = '') {
 		const cls = classifyPath(path, { configDir: this.configDir });
 		if (!syncs(cls)) throw new SyncError('bad-request');
-		if (!mayWritePath(reader, path, this.configDir)) throw new SyncError('forbidden');
+		if (!mayWritePath(reader, path, this.configDir, known)) throw new SyncError('forbidden');
 		return cls;
 	}
 
@@ -592,7 +595,9 @@ export class Files {
 		// A base's facts are stored on their own and touch no sharing; everything below about `facts` is a note's.
 		const facts = read && 'facts' in read ? read : null;
 		const baseFacts = read && 'base' in read ? read.base : null;
-		const cls = this.classify(reader, op.path);
+		// (What the caller can't see says nothing here either.)
+		const there = op.fileId ? getFile(this.sql, op.fileId) : null;
+		const cls = this.classify(reader, op.path, there && this.sharing.level(reader, there) !== 'hidden' ? there.path : '');
 		// A note too large for live editing syncs as a whole file, with its facts read by the Worker.
 		if (cls === 'note' && !facts) throw new SyncError('bad-request');
 		if (this.missing(reader, op.chunks.map((c) => c.hash)).length) throw new SyncError('missing-chunks');
@@ -711,9 +716,9 @@ export class Files {
 
 	private rename(reader: Reader, op: Extract<CommitOp, { op: 'rename' }>): CommitResult {
 		const row = this.editable(reader, op.fileId, op.base);
-		const cls = this.classify(reader, op.to);
+		const cls = this.classify(reader, op.to, row.path.slice(0, Math.max(0, row.path.lastIndexOf('/'))));
 		if (scopeOf(cls) !== row.scope || (row.kind === 'note' && cls !== 'note')) throw new SyncError('bad-request');
-		if (!mayWritePath(reader, row.path, this.configDir)) throw new SyncError('forbidden');
+		if (!mayWritePath(reader, row.path, this.configDir, row.path)) throw new SyncError('forbidden');
 		this.beforeWrite(reader, this.device, row.path, 'move');
 		this.beforeWrite(reader, this.device, op.to, 'move');
 		const key = pathKey(op.to, row.scope, row.owner);

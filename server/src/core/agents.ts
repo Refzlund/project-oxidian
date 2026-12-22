@@ -1,4 +1,5 @@
 import { agentFolderLevel } from '@oxidian/access';
+import { foldPath } from '@oxidian/paths';
 import {
 	LEVEL_ORDER,
 	LIMITS,
@@ -53,6 +54,13 @@ interface AgentRow {
 	seen_at: number;
 	/** Its deletes aren't counted by the brake until then (its person allowed them), or null. */
 	deletes_free_until: number | null;
+	/** The clock hour its requests were last counted in and how many were by then, and the same for the day (`Agents.countCall`). */
+	calls_hour: number;
+	calls: number;
+	calls_day: number;
+	day_calls: number;
+	/** The device its person made it on; null from before that was kept. */
+	made_on: string | null;
 }
 
 /**
@@ -69,6 +77,18 @@ interface MachineRow {
 	last_seen: number;
 	build: string | null;
 	country: string | null;
+}
+
+/** Requests of a workspace: in this clock hour, and in this day. */
+interface Calls {
+	hour: number;
+	n: number;
+	day: number;
+	today: number;
+	/** Of those, the ones its row doesn't say yet. */
+	unsaved: number;
+	/** It was stopped this hour, and that is in its log. */
+	told: boolean;
 }
 
 /** What a machine says about itself when it signs in; `country` is what the platform saw. */
@@ -88,31 +108,39 @@ const COLORS = ['#e8590c', '#0c8599', '#5f3dc4', '#2b8a3e', '#c2255c', '#1864ab'
 const ENDED_KEPT_MS = 30 * 86_400_000;
 /** A machine's `last_seen` is written at most this often. */
 const SEEN_WRITE_MS = 60_000;
-/** Entries kept in one workspace's log; the oldest go first. */
+/**
+ * Entries kept in one workspace's log; the oldest go first. Machines joining are counted apart: anyone with the key can
+ * write those, and must not push out what it was refused.
+ */
 const LOG_MAX = 200;
+const JOINED_MAX = 50;
 const DAY_MS = 86_400_000;
 /** What both hourly brakes count over. */
 const HOUR_MS = 3_600_000;
 /** SQL: whether the file of an `agent_files` row `f` is in the folder of a lane its workspace opened (lanes.ts). */
 const IN_ITS_LANE = "EXISTS (SELECT 1 FROM lanes l WHERE l.agent_id = f.agent_id AND lower(substr(f.path, 1, length(l.folder) + 1)) = lower(l.folder || '/'))";
+/** Requests of a workspace that are counted in memory before they are written. */
+const CALLS_SAVED_EVERY = 100;
+/**
+ * The rest are written this long after its last one (do.vault.ts): the vault may be put to sleep from ten seconds after it,
+ * which forgets what is only in memory.
+ */
+export const CALLS_SAVED_AFTER_MS = 2_000;
 /** What was refused is written at most this often, after the first of an hour. */
 const REFUSED_WRITE_MS = 60_000;
 
 /** The folder a file is in; '' at the top of the vault. */
 const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
-/** A folder as folders are compared: no slash at its end, any letter case. */
-const folderKey = (path: string): string => path.replace(/\/+$/, '').toLowerCase();
+/** A folder as folders are compared: no slash at its end, any letter case, accents however they are stored. */
+const folderKey = (path: string): string => foldPath(path.replace(/\/+$/, ''));
 const foldersOf = (row: Pick<AgentRow, 'folders'>): StoredFolder[] => JSON.parse(row.folders) as StoredFolder[];
 /** A workspace's folders as its person gave them, a renamed one's old place left out. */
 const givenFolders = (row: Pick<AgentRow, 'folders'>): AgentFolder[] => foldersOf(row).filter((f) => !f.moving);
 
 /** Workspaces, their machines, what they changed, and what is written down about them. */
 export class Agents {
-	/**
-	 * Calls and messages of each workspace in the clock hour they were made in. Memory only: a vault put to sleep starts
-	 * again from none, and it only sleeps when nobody calls it.
-	 */
-	private readonly calls = new Map<string, { hour: number; n: number }>();
+	/** Calls and messages of each workspace, read from the rows once (`callsNow`). */
+	private calls: Map<string, Calls> | null = null;
 	/** What each workspace was refused and isn't in its log yet, and when that was last written. */
 	private readonly refusals = new Map<string, { n: number; written: number }>();
 	/** Workspaces whose delete was just refused by the brake (`logBrakes`). */
@@ -129,9 +157,10 @@ export class Agents {
 	 * @description Makes a workspace for the caller. Its folders may name anything, seen or not: what it may do there is
 	 *   never more than the caller may (`Sharing.level`).
 	 * @param secretHash - SHA-256 of the key's secret, as the Worker made it
+	 * @param device - the caller's, which is shown the key
 	 * @throws forbidden for an agent (the RPC list refuses it first); conflict past `LIMITS.agentsMax`
 	 */
-	create(reader: Reader, req: AgentCreateRequest, secretHash: string): Agent {
+	create(reader: Reader, req: AgentCreateRequest, secretHash: string, device: string): Agent {
 		if (reader.agent) throw new SyncError('forbidden');
 		const now = this.now();
 		const mine = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents WHERE person_id = ? AND ended IS NULL AND expires > ?', reader.person, now)[0].n;
@@ -140,8 +169,8 @@ export class Agents {
 		const color = req.color?.toLowerCase() ?? COLORS[this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents')[0].n % COLORS.length];
 		this.sql.tx(() => {
 			this.sql.run(
-				`INSERT INTO agents (agent_id, person_id, name, color, folders, include_private, secret_hash, key_made, created, expires, seen_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO agents (agent_id, person_id, name, color, folders, include_private, secret_hash, key_made, created, expires, seen_at, made_on)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				id,
 				reader.person,
 				req.name,
@@ -152,7 +181,8 @@ export class Agents {
 				now,
 				now,
 				now + req.days * DAY_MS,
-				now
+				now,
+				device
 			);
 			this.log(id, 'made');
 		});
@@ -204,25 +234,33 @@ export class Agents {
 	 *   before any of its files is. The old place keeps its level too, unseen, for as long as a file is left there
 	 *   (`settleMoved`): a rename that's refused, or a batch that never arrives, leaves its file as it was for the agent. A
 	 *   `hidden` folder inside a read one would otherwise open up.
-	 * @param personId - who renamed it. Only their own workspaces follow: someone else renaming a shared folder must not
-	 *   point another person's agent at a folder that person never gave it.
+	 * @param personId - who renamed it. Of another person's workspaces only the `hidden` folders follow, which are then at both
+	 *   places: that opens nothing, where anything else would point an agent at a folder its person never gave it.
 	 * @returns the workspaces whose folders changed
 	 */
 	moveFolder(personId: string, from: string, to: string): string[] {
-		const fromPath = from.replace(/\/+$/, '');
 		const fromKey = folderKey(from);
 		const toPath = to.replace(/\/+$/, '');
+		const depth = fromKey.split('/').length;
+		const within = (f: StoredFolder) => folderKey(f.path) === fromKey || folderKey(f.path).startsWith(fromKey + '/');
 		const changed: string[] = [];
 		// One that ran out too: given more time, it must not go by the names its folders had.
-		for (const row of this.sql.all<AgentRow>('SELECT * FROM agents WHERE person_id = ? AND ended IS NULL', personId)) {
+		for (const row of this.sql.all<AgentRow>('SELECT * FROM agents WHERE ended IS NULL')) {
+			const theirs = row.person_id === personId;
 			const folders = foldersOf(row);
-			const moved = folders.filter((f) => !f.moving && (folderKey(f.path) === fromKey || folderKey(f.path).startsWith(fromKey + '/')));
+			// What is left at an earlier old place may be moved on from there: kept from it as it was, and never opened by that.
+			const moved = folders.filter((f) => within(f) && (f.level === 'hidden' || (theirs && !f.moving)));
 			if (!moved.length) continue;
-			const there = moved.map((f): StoredFolder => ({ path: toPath + f.path.slice(fromPath.length), level: f.level }));
-			const kept = folders.filter((f) => !moved.includes(f));
-			// Only the letter case changed: the same place, spelled anew.
-			const left = folderKey(toPath) === fromKey ? [] : moved.map((f): StoredFolder => ({ ...f, moving: true }));
-			this.sql.run('UPDATE agents SET folders = ? WHERE agent_id = ?', JSON.stringify(strictestEach([...there, ...kept, ...left])), row.agent_id);
+			const there = moved.map((f): StoredFolder => ({ path: [toPath, ...f.path.split('/').slice(depth)].join('/'), level: f.level }));
+			let next = [...folders, ...there];
+			if (theirs) {
+				// Only the letter case changed: the same place, spelled anew.
+				const left = folderKey(toPath) === fromKey ? [] : moved.map((f): StoredFolder => ({ ...f, moving: true }));
+				next = [...there, ...folders.filter((f) => !moved.includes(f)), ...left];
+			}
+			const text = JSON.stringify(strictestEach(next));
+			if (text === row.folders) continue;
+			this.sql.run('UPDATE agents SET folders = ? WHERE agent_id = ?', text, row.agent_id);
 			changed.push(row.agent_id);
 		}
 		return changed;
@@ -317,7 +355,16 @@ export class Agents {
 	/** Writes one line in a workspace's log. `detail` never holds the key, or a path the person may not see. */
 	log(agentId: string, kind: AgentLogEntry['kind'], detail?: string): void {
 		this.sql.run('INSERT INTO agent_log (agent_id, at, kind, detail) VALUES (?, ?, ?, ?)', agentId, this.now(), kind, detail ?? null);
-		this.sql.run('DELETE FROM agent_log WHERE agent_id = ? AND id NOT IN (SELECT id FROM agent_log WHERE agent_id = ? ORDER BY id DESC LIMIT ?)', agentId, agentId, LOG_MAX);
+		const joined = kind === 'joined' ? 1 : 0;
+		this.sql.run(
+			`DELETE FROM agent_log WHERE agent_id = ? AND (kind = 'joined') = ?
+			 AND id NOT IN (SELECT id FROM agent_log WHERE agent_id = ? AND (kind = 'joined') = ? ORDER BY id DESC LIMIT ?)`,
+			agentId,
+			joined,
+			agentId,
+			joined,
+			joined ? JOINED_MAX : LOG_MAX
+		);
 	}
 
 	/** `log`, unless its newest entry of that kind is no older than `since`. Returns whether it wrote one. */
@@ -330,25 +377,88 @@ export class Agents {
 	// ── Its brakes ──
 
 	/**
-	 * @description Counts one call or message of a workspace, all its machines together, in this clock hour.
-	 * @returns `just-over` for the first past `LIMITS.agentRequestsHour`, which is written in its log, and `over` for those
-	 *   after it: the caller refuses both
+	 * @description Counts one call or message of a workspace, all its machines together, in this clock hour and this day.
+	 * @returns `just-over` for the first past `LIMITS.agentRequestsHour`, or past `agentRequestsDay` with those of every other
+	 *   workspace, which is written in its log, and `over` for those after it in the hour: the caller refuses both
 	 */
 	countCall(agentId: string): 'ok' | 'just-over' | 'over' {
-		const hour = Math.floor(this.now() / HOUR_MS);
-		const had = this.calls.get(agentId);
-		const n = had?.hour === hour ? had.n + 1 : 1;
-		this.calls.set(agentId, { hour, n });
-		if (n <= LIMITS.agentRequestsHour) return 'ok';
-		if (n > LIMITS.agentRequestsHour + 1) return 'over';
-		this.logOnce(agentId, 'limited', hour * HOUR_MS);
+		const calls = this.callsNow(agentId);
+		if (this.limitedUntil(agentId) === null) {
+			calls.n++;
+			calls.today++;
+			calls.unsaved++;
+			if (calls.unsaved >= CALLS_SAVED_EVERY) this.saveCallsOf(agentId, calls);
+			if (this.limitedUntil(agentId) === null) return 'ok';
+		}
+		if (calls.told) return 'over';
+		calls.told = true;
+		this.saveCallsOf(agentId, calls);
+		this.logOnce(agentId, 'limited', calls.hour * HOUR_MS);
 		return 'just-over';
 	}
 
-	/** When a workspace past its requests may go on (the next clock hour); null when it isn't. */
+	/** Every workspace's requests, from the rows when the vault just woke. */
+	private allCalls(): Map<string, Calls> {
+		this.calls ??= new Map(
+			this.sql
+				.all<AgentRow>('SELECT * FROM agents WHERE calls_day >= ?', Math.floor(this.now() / DAY_MS) - 1)
+				.map((r) => [r.agent_id, { hour: r.calls_hour, n: r.calls, day: r.calls_day, today: r.day_calls, unsaved: 0, told: false }])
+		);
+		return this.calls;
+	}
+
+	/** A workspace's requests, begun again when the hour or the day did. */
+	private callsNow(agentId: string): Calls {
+		const hour = Math.floor(this.now() / HOUR_MS);
+		const day = Math.floor(this.now() / DAY_MS);
+		let calls = this.allCalls().get(agentId);
+		if (!calls) this.allCalls().set(agentId, (calls = { hour, n: 0, day, today: 0, unsaved: 0, told: false }));
+		if (calls.hour !== hour) Object.assign(calls, { hour, n: 0, told: false });
+		if (calls.day !== day) Object.assign(calls, { day, today: 0 });
+		return calls;
+	}
+
+	private saveCallsOf(agentId: string, calls: Calls): void {
+		this.sql.run('UPDATE agents SET calls_hour = ?, calls = ?, calls_day = ?, day_calls = ? WHERE agent_id = ?', calls.hour, calls.n, calls.day, calls.today, agentId);
+		calls.unsaved = 0;
+	}
+
+	/** Whether there are requests a sleep would forget (`saveCalls`). */
+	callsUnsaved(): boolean {
+		return [...(this.calls?.values() ?? [])].some((calls) => calls.unsaved > 0);
+	}
+
+	/** Writes how many requests each workspace made, where its row doesn't say. */
+	saveCalls(): void {
+		for (const [agentId, calls] of this.calls ?? []) if (calls.unsaved > 0) this.saveCallsOf(agentId, calls);
+	}
+
+	/** When a workspace past its requests may go on: the next clock hour, or the next day (UTC) when all together are; null when it may. */
 	private limitedUntil(agentId: string): number | null {
-		const had = this.calls.get(agentId);
-		return had && had.n > LIMITS.agentRequestsHour && had.hour === Math.floor(this.now() / HOUR_MS) ? (had.hour + 1) * HOUR_MS : null;
+		const day = Math.floor(this.now() / DAY_MS);
+		let today = 0;
+		for (const calls of this.allCalls().values()) if (calls.day === day) today += calls.today;
+		if (today > LIMITS.agentRequestsDay) return (day + 1) * DAY_MS;
+		const { hour, n } = this.callsNow(agentId);
+		return n > LIMITS.agentRequestsHour ? (hour + 1) * HOUR_MS : null;
+	}
+
+	// ── Running out ──
+
+	/** Up to when workspaces that ran out have been seen to (`ranOut`). */
+	private lookedAt = 0;
+
+	/** When the next workspace runs out by itself; null when none will. */
+	nextExpiry(): number | null {
+		return this.sql.all<{ t: number | null }>('SELECT MIN(expires) AS t FROM agents WHERE ended IS NULL AND expires > ?', this.lookedAt)[0]?.t ?? null;
+	}
+
+	/** Whether one ran out since this was last asked: its machines' sockets are then closed. */
+	ranOut(): boolean {
+		const next = this.nextExpiry();
+		if (next === null || next > this.now()) return false;
+		this.lookedAt = this.now();
+		return true;
 	}
 
 	/**
@@ -443,12 +553,14 @@ export class Agents {
 	 *   other joins as a new one, which is written in the log. Past `LIMITS.agentMachinesMax` the one unseen longest goes.
 	 * @param secretHash - SHA-256 of the secret it sent. Compared by the database: how long that takes tells nothing about
 	 *   the secret, since whoever is guessing can't choose the hash of what they send.
-	 * @throws unauthorized for an unknown workspace or a wrong key (one answer for both); agent-ended only with the right key
+	 * @throws unauthorized for an unknown workspace or a wrong key (one answer for both); agent-ended, and rate-limited past its
+	 *   requests (a sign-in is one), only with the right key
 	 */
 	signIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
 		const row = this.sql.all<AgentRow>('SELECT * FROM agents WHERE agent_id = ? AND secret_hash = ?', agentId, secretHash)[0];
 		if (!row) throw new SyncError('unauthorized');
 		if (!this.works(row)) throw new SyncError('agent-ended');
+		if (this.countCall(agentId) !== 'ok') throw new SyncError('rate-limited');
 		// Named after the key too: whoever remembers this machine for an old key (http/key-cache.ts) never gets the new one's.
 		const id = info.tools ? `tools-${agentId}-${secretHash.slice(0, 12)}` : info.machine;
 		const known = id ? this.machine(id) : null;
@@ -518,6 +630,12 @@ export class Agents {
 		const machine = this.machine(deviceId);
 		if (!machine) throw new SyncError('unauthorized');
 		return this.self(this.row(machine.agent_id)!);
+	}
+
+	/** How a workspace is shown to people: the name and colour its person gave it. */
+	shownAs(agentId: string): { name: string; color: string } {
+		const row = this.row(agentId);
+		return { name: row?.name ?? '', color: row?.color ?? COLORS[0] };
 	}
 
 	/** A machine's own name, as it said it. */
@@ -635,7 +753,8 @@ export class Agents {
 			working: this.workingIn(row.agent_id),
 			unseen: this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agent_files WHERE agent_id = ? AND last_at > ?', row.agent_id, row.seen_at)[0].n,
 			deletesHeldUntil: this.works(row) ? this.deletesHeldUntil(row) : null,
-			limitedUntil: this.works(row) ? this.limitedUntil(row.agent_id) : null
+			limitedUntil: this.works(row) ? this.limitedUntil(row.agent_id) : null,
+			...(row.made_on ? { madeOn: row.made_on } : {})
 		};
 	}
 

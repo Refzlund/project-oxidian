@@ -1,0 +1,438 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { contentHash, sha256 } from '@oxidian/content';
+import { AgentApi } from '@oxidian/sync-client';
+import { encodeFrame, FRAME, LIMITS, utf8, type AgentFolder, type CommitOp, type PersonNotice, type Principal } from '@oxidian/protocol';
+import { callCore } from '../src/core/rpc';
+import type { Sql } from '../src/core/sql';
+import { VaultCore } from '../src/core/vault';
+import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, rawAs, renameOp, sentTo, socketOf, type AgentDevice, type MadeAgent } from './agent-harness';
+import { online, until, World, type TestDevice } from './harness';
+
+/**
+ * What stays shut to an agent when something around it changes: its machine is dropped or its time is up, a file beside a
+ * Private one comes or goes, someone else edits or renames, or a name is written so that it reads as another. And what one
+ * with a key can't do to people: use up their server, hide what it did from its log, or go by a person's name.
+ */
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const SITE: AgentFolder[] = [{ path: 'Site', level: 'edit' }];
+
+let world: World;
+let laptop: TestDevice;
+let calls: AgentApi;
+
+beforeEach(async () => {
+	// Five past an hour in the morning, so neither an hour nor a day that is counted ends in the middle of a test.
+	world = new World(undefined, false, { startAt: Math.floor(Date.now() / DAY) * DAY + 9 * HOUR + 5 * 60_000 });
+	laptop = await world.setup('Arthur');
+	await online(laptop);
+	calls = new AgentApi(laptop.engine.api);
+});
+afterEach(() => world.stop());
+
+const pastHold = () => world.server.advance(LIMITS.holdMs + 1000);
+const core = (): VaultCore => world.server.core(world.vault);
+const sql = (): Sql => (core() as unknown as { sql: Sql }).sql;
+const asCaller = (d: TestDevice): Principal => ({ vault: world.vault, person: d.info.personId, device: d.info.deviceId });
+const callAs = (d: TestDevice, method: string, ...args: unknown[]) => callCore(core(), method, [asCaller(d), ...args]);
+const sees = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => f.path).sort();
+const secretOf = (made: MadeAgent) => sha256(utf8.encode(made.key.secret));
+const kinds = async (made: MadeAgent): Promise<string[]> => (await calls.log(made.agent.agentId)).map((e) => e.kind);
+/** Whether the server still holds a socket of this device or machine. */
+const connected = (d: TestDevice) => [...(core() as unknown as { options: { conns(): Iterable<{ principal: Principal }> } }).options.conns()].some((c) => c.principal.device === d.info.deviceId);
+const put = async (path: string): Promise<CommitOp> => ({ op: 'put', path, base: null, hash: await contentHash([]), size: 0, mtime: 1, chunks: [] });
+
+/** Puts files in the vault, lets the laptop send them, and waits out their hold. */
+async function vaultOf(files: Record<string, string>): Promise<void> {
+	// (A vault whose one file is a note with an embed is refused for now: that is being repaired apart from this.)
+	laptop.fs.put('first.txt', 'first');
+	await laptop.engine.syncNow();
+	for (const [path, content] of Object.entries(files)) laptop.fs.put(path, content);
+	await laptop.engine.syncNow();
+	pastHold();
+}
+
+const claude = async (folders = SITE, more: Parameters<typeof makeAgent>[3] = {}, name = 'Claude'): Promise<[MadeAgent, AgentDevice]> => {
+	const made = await makeAgent(laptop, name, folders, more);
+	return [made, await joinAgent(world, made)];
+};
+
+/** Stops a machine's own engine, which would sign in again when it's shut out. */
+async function stop(d: AgentDevice): Promise<void> {
+	await d.engine.stop();
+	d.online = false;
+}
+
+/** Someone else in the vault, who edits what everyone shares. */
+async function basia(): Promise<TestDevice> {
+	const device = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(device);
+	return device;
+}
+
+test('past the machines a workspace may have the one unseen longest is out, its socket too, and a socket nobody has sees nothing', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n', 'Diary/a.md': 'a\n' });
+	const [made, agent] = await claude();
+	const { fileId } = await fileAt(laptop, 'Site/readme.md');
+	const socket = await socketOf(agent);
+	await stop(agent);
+	socket.send({ t: 'open', file: fileId, sv: 'AA==' });
+	await socket.heard('opened');
+
+	const join = async (i: number) => core().agentSignIn(made.agent.agentId, await secretOf(made), { name: `m${i}` });
+	world.server.advance(60_000);
+	for (let i = 1; i < LIMITS.agentMachinesMax; i++) await join(i);
+	expect(connected(agent)).toBe(true);
+	await join(0);
+	expect(connected(agent)).toBe(false);
+
+	// Whatever forgot to close a socket: once its workspace is over it gets no more of a note it had open, and once nobody
+	// knows its machine nothing at all, rather than what its person sees.
+	const next = await joinAgent(world, made);
+	const other = await socketOf(next);
+	await stop(next);
+	other.send({ t: 'open', file: fileId, sv: 'AA==' });
+	await other.heard('opened');
+	const say = (text: string) => rawAs(world, laptop, 'POST', `notes/${fileId}`, { update: noteOf(text) });
+	await say('heardwords ');
+	expect(sentTo(world, next)).toContain('heardwords');
+	sql().run('UPDATE agents SET ended = 1 WHERE agent_id = ?', made.agent.agentId);
+	await say('overwords ');
+	expect(await other.heard('closed')).toMatchObject([{ file: fileId, reason: 'hidden' }]);
+	expect(sentTo(world, next)).not.toContain('overwords');
+	const had = other.got.length;
+	const bytes = sentTo(world, next).length;
+	sql().run('DELETE FROM agent_machines WHERE device_id = ?', next.info.deviceId);
+	expect(connected(next)).toBe(true);
+	await say('laterwords ');
+	await commitAs(world, laptop, { op: 'note', path: 'Diary/b.md', update: 'AAA=', mtime: 1 });
+	await makeAgent(laptop, 'Another', SITE);
+	expect([other.got.length, sentTo(world, next).length]).toEqual([had, bytes]);
+}, 30_000);
+
+test('a machine is cut off the moment its workspace runs out', async () => {
+	const [made, agent] = await claude(SITE, { days: 1 });
+	const [, longer] = await claude(SITE, { days: 2 }, 'Longer');
+	for (const d of [agent, longer]) await stop(d);
+	await socketOf(agent);
+	await socketOf(longer);
+	// Whatever else wakes the vault before, it's due again at that moment.
+	const { expires } = (await calls.list()).find((a) => a.agentId === made.agent.agentId)!;
+	for (let i = 0; core().nextDue()! < expires && i < 100; i++) world.server.advance(Math.max(1, core().nextDue()! - core()['now']()));
+	expect(core().nextDue()).toBe(expires);
+	expect([connected(agent), connected(longer)]).toEqual([true, true]);
+	world.server.advance(expires - core()['now']());
+	expect([connected(agent), connected(longer)]).toEqual([false, true]);
+	world.server.advance(DAY + HOUR);
+	expect(connected(longer)).toBe(false);
+	// Nothing left to wake up for.
+	expect((core().people.agents as unknown as { nextExpiry(): number | null }).nextExpiry()).toBeNull();
+}, 30_000);
+
+test('a Private picture stays kept from agents when a file beside it comes or goes, or someone else embeds it', async () => {
+	await vaultOf({
+		'Site/secret.md': '---\nPrivate: true\n---\n![[a/one.png]] ![[1/two.png]] ![[three.png]] ![[1/four.png]]\n',
+		'Site/x/a/one.png': 'one',
+		'Site/1/two.png': 'two',
+		'Site/2/two.png': 'other two',
+		'Site/three.png': 'three',
+		'Site/1/four.png': 'four',
+		'Site/2/four.png': 'other four',
+		'Site/open.md': '![[two.png]] ![[four.png]]\n',
+		'Site/shared.md': 'shared\n'
+	});
+	const friend = await basia();
+	pastHold();
+	const [, agent] = await claude([...SITE, { path: 'a', level: 'edit' }]);
+	const seen = ['Site/2/four.png', 'Site/2/two.png', 'Site/open.md', 'Site/shared.md'];
+	expect(await sees(agent)).toEqual(seen);
+
+	// A file at an embed's whole path: from then on the embed means that one, which is Private in its turn.
+	expect(await commitAs(world, agent, await put('a/one.png'))).toMatchObject([{ ok: true }]);
+	expect(await sees(agent)).toEqual(seen);
+	// The other file of the name goes, deleted or renamed: an open note's bare name now surely means the Private one.
+	const { fileId, version } = await fileAt(laptop, 'Site/2/two.png');
+	expect(await commitAs(world, agent, { op: 'delete', fileId, base: version })).toMatchObject([{ ok: true }]);
+	expect(await commitAs(world, agent, await renameOp(laptop, 'Site/2/four.png', 'Site/2/five.png'))).toMatchObject([{ ok: true }]);
+	const left = ['Site/2/five.png', 'Site/open.md', 'Site/shared.md'];
+	expect(await sees(agent)).toEqual(left);
+
+	// Another person puts it in a note that isn't Private: the picture isn't theirs to open.
+	const shared = await fileAt(friend, 'Site/shared.md');
+	expect((await rawAs(world, friend, 'POST', `notes/${shared.fileId}`, { update: noteOf('![[Site/three.png]] ') })).status).toBe(200);
+	expect(await sees(agent)).toEqual(left);
+	const held = (await laptop.engine.api.heldFiles()).filter((f) => f.reason === 'held').map((f) => f.path);
+	// (The first is no note's any more: let go of by a Private one, which says so by itself.)
+	expect(held.sort()).toEqual(['Site/1/four.png', 'Site/1/two.png', 'Site/three.png']);
+
+	// Its owner does the same: theirs to open.
+	laptop.fs.put('Site/mine.md', '![[Site/three.png]]\n');
+	await laptop.engine.syncNow();
+	await laptop.engine.api.release((await fileAt(laptop, 'Site/three.png')).fileId);
+	pastHold();
+	expect(await sees(agent)).toEqual([...left, 'Site/mine.md', 'Site/three.png'].sort());
+}, 60_000);
+
+test('a note an older server read as Private stays kept when it’s read again, unless its owner wrote it so', async () => {
+	await vaultOf({ 'Site/was.md': 'waswords\n', 'Site/never.md': 'neverwords\n', 'Site/pic.png': 'pic' });
+	const [, agent] = await claude();
+	const all = ['Site/never.md', 'Site/pic.png', 'Site/was.md'];
+	expect(await sees(agent)).toEqual(all);
+	/** What an older reader made of one, and the pass over every note due again. */
+	const older = (path: string, facts: object | null) => sql().run('UPDATE files SET facts = ? WHERE path = ?', facts && JSON.stringify(facts), path);
+	older('Site/was.md', { properties: { Private: true }, tags: [], embeds: [] });
+	older('Site/never.md', null);
+	sql().run("DELETE FROM meta WHERE key = 'facts_read'");
+	Object.assign((core() as unknown as { factsReread: object }).factsReread, { finished: false, retried: false });
+	world.server.advance(1000);
+	expect(sql().all<{ facts: string }>("SELECT facts FROM files WHERE path = 'Site/was.md'")[0].facts).not.toContain('Private');
+	// One nobody had read before says nothing of what its person wants: it goes by its first reading.
+	expect(await sees(agent)).toEqual(['Site/never.md', 'Site/pic.png']);
+	await laptop.engine.api.release((await fileAt(laptop, 'Site/was.md')).fileId);
+	expect(await sees(agent)).toEqual(all);
+}, 30_000);
+
+test('a lane’s copies are as closed to someone invited later as what they were taken from', async () => {
+	await vaultOf({ 'Site/quiet/rule.md': 'ruledwords\n', 'Site/about.md': 'about\n' });
+	const setRule = (folder: string) => laptop.engine.api.setRules([{ id: 'quiet', filter: `file.inFolder("${folder}")`, who: 'everyone', level: 'hidden' }]);
+	await setRule('Site/quiet');
+	const [, agent] = await claude([{ path: 'Agents/Claude', level: 'edit' }, ...SITE]);
+	const { laneId, folder } = await agent.calls.openLane({ name: 'try', base: 'Site' });
+	await agent.calls.laneTake(laneId, ['quiet/rule.md', 'about.md']);
+	/** What someone invited now would get of the lane. */
+	expect(folder).toBe('Agents/Claude/Lanes/try');
+	const invited = () => Object.fromEntries(core().sharing.newcomerLevels().filter(({ row }) => row.path.startsWith(folder + '/')).map(({ row, level }) => [row.path.slice(folder.length + 1), level]));
+	expect(invited()).toEqual({ 'quiet/rule.md': 'hidden', 'about.md': 'edit' });
+	// Kept from them since it was taken: brought up to date, the copy is too.
+	await setRule('Site');
+	laptop.fs.put('Site/about.md', 'about, for him alone\n');
+	await laptop.engine.syncNow();
+	await agent.calls.laneTake(laneId, ['about.md']);
+	expect(invited()).toEqual({ 'quiet/rule.md': 'hidden', 'about.md': 'hidden' });
+	expect(await sees(agent)).toEqual([`${folder}/about.md`, `${folder}/quiet/rule.md`, 'Site/about.md', 'Site/quiet/rule.md'].sort());
+}, 30_000);
+
+test('a folder kept from an agent stays kept whoever renames it, and nobody else moves the folders it works in', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n', 'Site/Secret/plan.md': 'plan\n', 'Site/Secret/deep/x.md': 'x\n' });
+	const friend = await basia();
+	pastHold();
+	const folders: AgentFolder[] = [...SITE, { path: 'Site/Secret', level: 'hidden' }, { path: 'Work', level: 'read' }];
+	const [made, agent] = await claude(folders);
+	const at = (await agent.engine.api.changes(0)).next;
+	expect(await sees(agent)).toEqual(['Site/readme.md']);
+	const move = async (d: TestDevice, from: string, to: string) => {
+		const paths = (await d.engine.api.snapshot()).files.map((f) => f.path).filter((path) => path.startsWith(from + '/'));
+		const results = await commitAs(world, d, { op: 'folder', from, to }, ...(await Promise.all(paths.map((path) => renameOp(d, path, to + path.slice(from.length))))));
+		expect(results.every((r) => r.ok)).toBe(true);
+	};
+	const stored = () => JSON.parse(sql().all<{ folders: string }>('SELECT folders FROM agents WHERE agent_id = ?', made.agent.agentId)[0].folders) as AgentFolder[];
+	const hidden = () => stored().filter((f) => f.level === 'hidden').map((f) => f.path).sort();
+
+	await move(friend, 'Site/Secret', 'Site/Open');
+	expect(await sees(agent)).toEqual(['Site/readme.md']);
+	expect(hidden()).toEqual(['Site/Open', 'Site/Secret']);
+	await move(friend, 'Site/Open', 'Site/Again');
+	expect(await sees(agent)).toEqual(['Site/readme.md']);
+	// The whole of it into a folder the agent may read: what was kept is, there too, and the folder it works in stays where it was.
+	await move(friend, 'Site', 'Work');
+	expect(await sees(agent)).toEqual(['Work/readme.md']);
+	expect(stored().filter((f) => f.level !== 'hidden')).toEqual([SITE[0], { path: 'Work', level: 'read' }]);
+	// Its own person's rename moves them on from there.
+	await move(laptop, 'Work/Again', 'Work/Final');
+	expect(await sees(agent)).toEqual(['Work/readme.md']);
+	expect(hidden()).toContain('Work/Final');
+	for (const word of ['plan.md', 'x.md']) expect([word, sentTo(world, agent).includes(word)]).toEqual([word, false]);
+	const { entries } = await agent.engine.api.changes(at);
+	expect([...new Set(entries.map((e) => (e.action === 'hidden' ? e.path : e.file.path)))].sort()).toEqual(['', 'Work/readme.md']);
+	// Somewhere it was never given: it doesn't come along.
+	await move(friend, 'Work', 'Elsewhere');
+	expect(await sees(agent)).toEqual([]);
+	expect(stored().filter((f) => f.level !== 'hidden')).toEqual([SITE[0], { path: 'Work', level: 'read' }]);
+}, 60_000);
+
+test('a name that is another folder’s on some computer is refused, a person’s only where it opens a hidden one', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n', 'Site/Caf\u00e9/plan.md': 'plan\n', 'Site/Cafe\u0301s/plan.md': 'plan\n' });
+	const friend = await basia();
+	const [, agent] = await claude([{ path: '', level: 'edit' }, { path: 'Site/Cafe\u0301', level: 'hidden' }, { path: 'Site/Caf\u00e9s', level: 'hidden' }]);
+	expect(await sees(agent)).toEqual(['Site/readme.md', 'first.txt']);
+
+	const code = async (d: TestDevice, path: string) => {
+		const [result] = await commitAs(world, d, await put(path));
+		return result.ok ? 'ok' : result.code;
+	};
+	const hidden = ['OBSIDI~1/plugins/x/main.js', 'obsidi~1/community-plugins.json', '.obsidian\\plugins\\x\\main.js', 'Site\\..\\OXIDIA~1/a.txt', '\ufeff.obsidian/snippets/x.css', 'Code/GIT~1/hooks/pre-commit'];
+	for (const path of hidden) for (const d of [laptop, friend, agent]) expect([d.name, path, await code(d, path)]).toEqual([d.name, path, 'bad-request']);
+	const { fileId, version } = await fileAt(laptop, 'Site/readme.md');
+	expect(await commitAs(world, friend, { op: 'rename', fileId, to: hidden[0], base: version })).toMatchObject([{ ok: false, code: 'bad-request' }]);
+
+	// People have files with odd names; an agent picks its own, and picks plain ones.
+	const odd = ['Site/notes~1.txt', 'Site/CLIENT~1/a.txt', 'Site/plans\u00a0/a.txt', 'Site/pla\u200bns/a.txt', 'Site/Cafe\u0301 plans/a.txt'];
+	for (const path of odd) expect([path, await code(agent, path), await code(friend, path)]).toEqual([path, 'forbidden', 'ok']);
+	expect(callAs(agent, 'agentTool', 'write', { path: 'Site/CLIENT~1/a.md', text: 'x' })).toMatchObject({ ok: true, value: { refused: { why: expect.stringContaining('~ and a number') } } });
+	expect(await code(agent, 'Site/plain ~ name.txt')).toBe('ok');
+}, 30_000);
+
+test('an agent goes on working in a folder and a file whose odd names a person chose, and gives none itself', async () => {
+	// As a Mac stores an accent, and names its screenshots.
+	const [folder, shot] = ['Site/Cafe\u0301', 'Shot at 10.15.24\u202fAM.png'];
+	await vaultOf({ [`${folder}/${shot}`]: 'old', [`${folder}/${shot}.txt`]: 'old text', [`${folder}/note\u00a0.md`]: 'old note\n' });
+	const [, agent] = await claude([{ path: folder, level: 'edit' }]);
+	const code = async (op: CommitOp) => {
+		const [result] = await commitAs(world, agent, op);
+		return result.ok ? 'ok' : result.code;
+	};
+	const { fileId, version } = await fileAt(laptop, `${folder}/${shot}`);
+	expect(await code(await put(`${folder}/new.png`))).toBe('ok');
+	expect(await code({ ...(await put(`${folder}/${shot}`)), fileId, base: version } as CommitOp)).toBe('ok');
+	expect(await code(await put(`${folder}/${shot}2`))).toBe('forbidden');
+	const tool = (name: string, args: object) => callAs(agent, 'agentTool', name, args) as { ok: boolean; value: { done?: object; store?: object; refused?: object } };
+	expect(tool('write', { path: `${folder}/${shot}.txt`, text: 'new' }).value.store).toBeDefined();
+	expect(tool('write', { path: `${folder}/note\u00a0.md`, text: 'new' }).value.done).toBeDefined();
+	expect(tool('write', { path: `${folder}/other\u00a0.md`, text: 'new' }).value.refused).toMatchObject({ code: 'forbidden' });
+	expect(tool('move', { from: `${folder}/${shot}`, to: `${folder}/other${shot}` }).value.refused).toMatchObject({ code: 'forbidden' });
+	expect(tool('move', { from: `${folder}/${shot}`, to: `${folder}/shot.png` }).value.done).toBeDefined();
+	// A file it can't see answers as one that isn't there, whatever is guessed of its name.
+	const secret = 'Site/Caf\u00e9\u00a0/x.png';
+	laptop.fs.put(secret, 'x');
+	await laptop.engine.syncNow();
+	const hidden = await fileAt(laptop, secret);
+	for (const path of [secret, 'Site/Caf\u00e9\u00a0/y.png']) expect(await code({ ...(await put(path)), fileId: hidden.fileId, base: hidden.version } as CommitOp)).toBe('forbidden');
+}, 30_000);
+
+test('signing in is counted with its other requests, and joining over and over erases nothing from its log', async () => {
+	const { agent, key } = await makeAgent(laptop, 'Claude', SITE);
+	const made = { agent, key, bearer: '' };
+	const secret = await secretOf(made);
+	await calls.edit(agent.agentId, { name: 'Claude two' });
+	const before = await kinds(made);
+	expect(before).toContain('made');
+	for (let i = 0; i < 260; i++) core().agentSignIn(agent.agentId, secret, { name: `m${i}` });
+	const after = await kinds(made);
+	expect(after.filter((k) => k !== 'joined')).toEqual(before);
+	expect(after.filter((k) => k === 'joined')).toHaveLength(50);
+
+	let answered = 260;
+	const signIn = () => {
+		try {
+			return !!core().agentSignIn(agent.agentId, secret, { tools: true, name: 'Agent tools' });
+		} catch (e) {
+			expect((e as { code: string }).code).toBe('rate-limited');
+			return false;
+		}
+	};
+	while (answered < 2 * LIMITS.agentRequestsHour && signIn()) answered++;
+	expect(answered).toBe(LIMITS.agentRequestsHour);
+	// With another key it's told nothing of that.
+	expect(() => core().agentSignIn(agent.agentId, 'f'.repeat(64), { name: 'x' })).toThrow(expect.objectContaining({ code: 'unauthorized' }));
+
+	// Over HTTP: a tool call says why where the agent reads it, everything else is refused.
+	const send = (path: string, body: unknown) => raw(world, `Bearer oxw1.${agent.agentId}.${key.secret}`, 'POST', path, body);
+	const rpc = (method: string, params: object) => ({ jsonrpc: '2.0', id: 1, method, params });
+	const read = await send('mcp', rpc('tools/call', { name: 'read', arguments: { path: 'Site/readme.md' } }));
+	expect(read.body.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('too many requests') }] });
+	expect(await send('mcp', rpc('tools/list', {}))).toMatchObject({ status: 429, body: { error: 'rate-limited' } });
+	expect(await send('agent-tools/read', { path: 'Site/readme.md' })).toMatchObject({ status: 429, body: { error: 'rate-limited' } });
+	world.server.advance(HOUR);
+	expect(signIn()).toBe(true);
+}, 60_000);
+
+test('all agents together may make no more requests in a day than leaves room for people, and a sleep forgets none', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n' });
+	const [one, first] = await claude();
+	const [two, second] = await claude(SITE, {}, 'Two');
+	const today = () => Math.floor(core()['now']() / DAY);
+	const woken = () => new VaultCore(sql(), { conns: () => [], now: core()['now'] });
+	core().saveAgentCalls();
+	// What they did since this morning, as their rows say it: under the hour's limit now, ten left of the day's.
+	const had = LIMITS.agentRequestsDay - 10;
+	sql().run('UPDATE agents SET calls_hour = 0, calls = 0, calls_day = ?, day_calls = CASE agent_id WHEN ? THEN ? ELSE 0 END', today(), one.agent.agentId, had);
+	const vault = woken();
+	const ask = (v: VaultCore, d: TestDevice) => callCore(v, 'noteHeads', [asCaller(d), []]);
+	for (let i = 0; i < 10; i++) expect(ask(vault, first).ok).toBe(true);
+	for (const d of [second, first]) expect(ask(vault, d)).toEqual({ ok: false, code: 'rate-limited' });
+	expect(ask(vault, laptop).ok).toBe(true);
+
+	// Still so after a sleep, and said to its person, once each.
+	const again = woken();
+	for (const d of [second, first]) expect(ask(again, d)).toEqual({ ok: false, code: 'rate-limited' });
+	expect(again.agentList(asCaller(laptop)).map((a) => a.limitedUntil)).toEqual([(today() + 1) * DAY, (today() + 1) * DAY]);
+	for (const made of [one, two]) expect((await kinds(made)).filter((k) => k === 'limited')).toHaveLength(1);
+	// The next hour doesn't end it; the next day does.
+	world.server.advance(HOUR);
+	expect(ask(again, first)).toEqual({ ok: false, code: 'rate-limited' });
+	world.server.advance((today() + 1) * DAY - core()['now']());
+	for (const d of [second, first]) expect(ask(again, d).ok).toBe(true);
+	expect(again.agentList(asCaller(laptop)).map((a) => a.limitedUntil)).toEqual([null, null]);
+	// Counted by the hour within it all the same.
+	expect(LIMITS.agentRequestsDay).toBeLessThan(50_000);
+}, 60_000);
+
+test('its person hears on their other devices that a workspace was made, and which device made it', async () => {
+	const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+	await online(phone);
+	const old = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Old');
+	const friend = await basia();
+	for (const [d, build] of [[phone, '0.9.0'], [laptop, '0.9.0'], [old, '0.6.1']] as const) core().signedIn(d.info.deviceId, build);
+	const { agent } = await makeAgent(laptop, 'Claude', SITE);
+	expect((await calls.list()).map((a) => a.madeOn)).toEqual([laptop.info.deviceId]);
+	// At once, over its socket.
+	const heard = (d: TestDevice) => d.events.filter((e) => e.type === 'notice').map((e) => e.value as PersonNotice);
+	await until(() => heard(phone).length > 0);
+	expect(heard(phone)[0]).toMatchObject({ kind: 'agent-made', deviceId: laptop.info.deviceId, deviceName: "Arthur's laptop", agent: 'Claude' });
+	const told = async (d: TestDevice) => [...heard(d), ...(await d.engine.api.notices())].filter((n) => n.kind === 'agent-made');
+	// Not on the device it was made on, nor to anyone else, nor to a plugin that would call it a recovery link used.
+	for (const d of [laptop, friend, old]) expect([d.name, await told(d)]).toEqual([d.name, []]);
+	// The workspace itself never hears who has which device.
+	const machine = await joinAgent(world, { agent, key: (await makeAgent(laptop, 'Other', SITE)).key, bearer: '' });
+	expect(callAs(machine, 'notices')).toMatchObject({ ok: false });
+}, 30_000);
+
+test('at its cursor an agent goes by the name its person gave it, whatever it says of itself', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n' });
+	const [, agent] = await claude();
+	const { fileId } = await fileAt(laptop, 'Site/readme.md');
+	const [mine, theirs] = [await socketOf(laptop), await socketOf(agent)];
+	for (const socket of [mine, theirs]) {
+		socket.send({ t: 'open', file: fileId, sv: 'AA==' });
+		await socket.heard('opened');
+	}
+	// One state as y-protocols writes it: how many, whose, its count, and the JSON with its length (all under 128 here).
+	const state = utf8.encode(JSON.stringify({ user: { name: 'Basia', color: '#123456' }, place: { tag: 'herecursor' } }));
+	theirs.send(encodeFrame({ type: FRAME.awareness, file: fileId, payload: new Uint8Array([1, 7, 1, state.length, ...state]) }));
+	await until(() => sentTo(world, laptop).includes('herecursor'));
+	const { color } = (await calls.list())[0];
+	expect(sentTo(world, laptop)).toContain(JSON.stringify({ user: { name: 'Claude', color }, place: { tag: 'herecursor' } }));
+	expect(sentTo(world, laptop)).not.toContain('Basia');
+}, 30_000);
+
+test('no route reads a body without an end: little before someone signed in, a whole note after', async () => {
+	const url = (rest: string) => `${world.server.url}/api/vaults/${world.vault}/${rest}`;
+	/** A body of so many pieces of 64 KiB that doesn't say how long it is. */
+	const unsaid = (pieces: number) => {
+		let sent = 0;
+		return new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (sent++ >= pieces) return controller.close();
+				controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+			}
+		});
+	};
+	const post = async (rest: string, body: BodyInit, headers: Record<string, string> = {}) => {
+		const res = await fetch(url(rest), { method: 'POST', body, headers, duplex: 'half' } as RequestInit);
+		return [res.status, ((await res.json().catch(() => null)) as { error?: string } | null)?.error];
+	};
+	for (const rest of ['claim', 'setup', 'session', 'agents/session']) {
+		expect([rest, ...(await post(rest, '{}'))]).toEqual([rest, 400, 'bad-request']);
+		expect([rest, ...(await post(rest, JSON.stringify({ code: 'x'.repeat(70_000) })))]).toEqual([rest, 413, 'too-large']);
+		expect([rest, ...(await post(rest, unsaid(4)))]).toEqual([rest, 413, 'too-large']);
+	}
+	const token = await (laptop.engine.api as unknown as { session(): Promise<string> }).session();
+	const auth = { authorization: `Bearer ${token}` };
+	// Past what a stranger may send, as a commit is.
+	const update = noteOf('a line of a long note\n'.repeat(10_000));
+	expect(await post('commit', JSON.stringify({ ops: [{ op: 'note', path: 'long.md', update, mtime: 1 }] }), auth)).toEqual([200, undefined]);
+	expect(await post('commit', new Uint8Array(4 * LIMITS.noteLiveMax + 2 * 1024 * 1024), auth)).toEqual([413, 'too-large']);
+	const chunk = new Uint8Array(LIMITS.chunkMax + 1);
+	const res = await fetch(url(`chunks/${await sha256(chunk)}`), { method: 'PUT', body: unsaid(LIMITS.chunkMax / (64 * 1024) + 1), headers: auth, duplex: 'half' } as RequestInit);
+	expect(res.status).toBe(413);
+}, 60_000);

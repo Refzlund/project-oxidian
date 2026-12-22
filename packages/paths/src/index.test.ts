@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { MOBILE_DATA_FILE, NETWORK_FILE, PAIRED_FILE } from '@oxidian/protocol';
-import { classifyPath, conflictName, deviceFilesOf, parseConflictName, pluginCodeDir, scopeOf, syncs } from './index';
+import { classifyPath, conflictName, deviceFilesOf, opensHiddenFolder, parseConflictName, pluginCodeDir, scopeOf, syncs } from './index';
 
 const ctx = { configDir: '.obsidian', exclusions: ['Private stuff'], gitRepos: ['Code/repo'] };
 
@@ -40,6 +40,50 @@ describe('classifyPath', () => {
 			expect(classifyPath(path, ctx)).toBe('device-local');
 			expect(syncs(classifyPath(path, ctx))).toBe(false);
 		}
+	});
+
+	test("another name of the settings folder, or of a `.git`, never syncs: on some computer it's that folder", () => {
+		const code = 'plugins/x/main.js';
+		for (const path of [
+			`OBSIDI~1/${code}`,
+			`obsidi~2/${code}`,
+			`OBSID~10/${code}`,
+			`OB4F2A~1/${code}`,
+			`OBSIDI~1. /${code}`,
+			`OBSIDI~1::$INDEX_ALLOCATION/${code}`,
+			'OXIDIA~1/paired.json',
+			`\ufeff.obsidian/${code}`,
+			`.obsi\u200cdian/${code}`,
+			// One name on Linux and a Mac, a path on Windows.
+			'.obsidian\\plugins\\x\\main.js',
+			'Notes\\..\\.obsidian\\plugins\\x\\main.js',
+			'OBSIDI~1\\plugins\\x\\main.js',
+			'.\\.obsidian/snippets/x.css',
+			'Code/tool/GIT~1/hooks/pre-commit',
+			'Code/tool/.GIT/hooks/pre-commit',
+			'Code/tool/.git./hooks/pre-commit'
+		])
+			expect([path, classifyPath(path, { configDir: '.obsidian' })]).toEqual([path, 'skipped']);
+		expect(opensHiddenFolder('MYCONF~1/plugins/x/main.js', '.my config')).toBe(true);
+		expect(opensHiddenFolder('NAME~1/plugins/x/main.js', '.name.d')).toBe(true);
+		expect(opensHiddenFolder('CAF\u00c9~1/plugins/x/main.js', '.caf\u00e9')).toBe(true);
+	});
+
+	test('ordinary files with names like those do sync', () => {
+		for (const [path, cls] of [
+			['notes~1.md', 'note'],
+			['Notes/OBSIDI~1.md', 'note'],
+			['OBSIDIAN/plugins/x/main.js', 'text'],
+			['obsidian~1.md', 'note'],
+			['OBSERV~1/a.md', 'note'],
+			['OB~1/a.md', 'note'],
+			['a\\b.md', 'note'],
+			['Code/tool/.github/workflows/ci.yml', 'text'],
+			['Code/tool/.gitignore', 'binary'],
+			['.obsidian/snippets/x.css', 'shared-config'],
+			['settings/app.json', 'personal']
+		] as const)
+			expect([path, classifyPath(path, { configDir: path.startsWith('settings') ? 'settings' : '.obsidian' })]).toEqual([path, cls]);
 	});
 
 	test('what syncs', () => {

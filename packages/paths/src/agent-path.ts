@@ -43,6 +43,17 @@ const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
 /** Characters a Windows file name can't hold (`:` would also write into an alternate stream), and control characters. */
 // eslint-disable-next-line no-control-regex
 const FORBIDDEN = /[<>:"\\|?*\u0000-\u001f\u007f]/;
+/**
+ * The shape of a short name Windows gives beside a long one (`CLIENT~1`, `PLAN~2.MD`): writing to it writes to the file that
+ * has it, whose own name says something else.
+ */
+const SHORT_NAME = /^[^.]{0,6}~\d{1,6}(\.[^.]{0,3})?$/;
+/** Spaces that aren't the space bar's, which Obsidian and people take for it. */
+const ODD_SPACE = /[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+/** Characters nobody sees in a name. */
+const INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/;
+/** The two joiners, nobody sees either, where they join nothing: between two emoji, or two letters of a script that joins its letters, they are spelling. */
+const LOOSE_JOINER = /(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\p{Script=Arabic}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Tamil}\p{Script=Telugu}])[\u200c\u200d]|[\u200c\u200d](?![\p{L}\p{Extended_Pictographic}])/u;
 /** Longest file or folder name most file systems take, in UTF-8 bytes. */
 const PART_BYTES = 255;
 
@@ -62,22 +73,44 @@ export function nameProblem(part: string): string | null {
 }
 
 /**
+ * @description `nameProblem`, and what makes a name look like another, or be another file on some computer: the same letters
+ *   stored in another way, and characters nobody sees. An agent picks its names, so it is held to what everyone reads alike;
+ *   a person's own files may have any of these.
+ */
+export function agentNameProblem(part: string): string | null {
+	const problem = nameProblem(part);
+	if (problem) return problem;
+	if (SHORT_NAME.test(part)) return 'is written as the short names Windows gives files (~ and a number), and could open another one';
+	if (part !== part.normalize('NFC')) return 'has an accent stored apart from its letter: write it as one character (Unicode NFC)';
+	if (ODD_SPACE.test(part)) return 'has a space that isn\'t an ordinary one (such as a no-break space)';
+	if (INVISIBLE.test(part) || LOOSE_JOINER.test(part)) return 'has a character nobody can see';
+	return null;
+}
+
+/** A path as folders are compared: in any letter case, and an accented letter however it is stored. */
+export const foldPath = (path: string): string => path.normalize('NFC').toLowerCase();
+
+/**
  * @description Why an agent may not make a file at `path`, or null when it may (its folders still decide). Stricter than
  *   for a person's device: a name that one of the vault's computers can't hold is refused at once, where an agent can
  *   simply pick another, rather than failing on that computer later.
  * @param path - inside the vault, parts joined by `/`
+ * @param known - folders and files that are there already, spelled as they are. Below one, or at it, its own names aren't
+ *   held to `agentNameProblem`: a person chose them (a Mac names its screenshots with a no-break space), and an agent goes on
+ *   working there.
  * @returns `secret`: its name says it holds a login; `hidden`: a part starts with a dot; `unsafe`: an empty, `.` or `..`
- *   part, a character or name Windows can't hold, a part ending in a dot or a space, or one too long
+ *   part, or one with an `agentNameProblem` (in `known`, a `nameProblem`)
  * @example agentPathProblem('Projects/Site/.env') // 'secret'
  * @example agentPathProblem('.obsidian/plugins/x/main.js') // 'hidden'
  * @example agentPathProblem('Notes/con.md') // 'unsafe'
  */
-export function agentPathProblem(path: string): AgentPathProblem | null {
+export function agentPathProblem(path: string, known: readonly string[] = []): AgentPathProblem | null {
 	const parts = path.split('/');
 	if (parts.some((part) => part === '' || part === '.' || part === '..')) return 'unsafe';
 	if (isSecretFile(path)) return 'secret';
 	if (parts.some((part) => part.startsWith('.'))) return 'hidden';
-	return parts.some((part) => nameProblem(part) !== null) ? 'unsafe' : null;
+	const there = Math.max(0, ...known.filter((at) => at !== '' && (path === at || path.startsWith(at + '/'))).map((at) => at.split('/').length));
+	return parts.some((part, i) => (i < there ? nameProblem(part) : agentNameProblem(part)) !== null) ? 'unsafe' : null;
 }
 
 /** Texts that are a login by their shape: what each is called, and what gives it away. */

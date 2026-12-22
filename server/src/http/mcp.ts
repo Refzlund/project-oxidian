@@ -1,7 +1,7 @@
 import { AGENT_TOOLS, LIMITS, randomId, statusFor, SyncError, type AgentTool, type AgentToolAnswers, type Principal } from '@oxidian/protocol';
 import { SERVER_VERSION } from '../version';
 import { toolCaller, type VaultRequest } from './agents';
-import { adviceFor, runAgentTool, toolArguments, withAbout } from './agent-tools';
+import { adviceFor, countRequest, runAgentTool, toolArguments, withAbout } from './agent-tools';
 import { FROM_THE_VAULT, TOOL_LIST, TOOLS_ABOUT } from './agent-tool-list';
 import { json, NO_STORE } from './answer';
 
@@ -61,32 +61,45 @@ export async function mcp(r: VaultRequest): Promise<Response> {
 	if (r.method !== 'POST') return refuse(405, 'bad-request', 'Send messages with POST.', { allow: 'POST' });
 
 	let caller: Principal | null = null;
-	// A workspace that has ended is told so in a tool's own answer, where the agent reads it.
-	let ended: SyncError | null = null;
+	// That a workspace has ended, or has asked too much, is told in a tool's own answer, where the agent reads it.
+	let stopped: SyncError | null = null;
 	try {
 		caller = await toolCaller(r);
 	} catch (e) {
 		if (!(e instanceof SyncError)) throw e;
-		if (e.code === 'agent-ended') ended = e;
+		if (e.code === 'agent-ended' || e.code === 'rate-limited') stopped = e;
 		else if (e.code !== 'unauthorized') return refuse(statusFor(e.code), e.code, adviceFor(e, 'read'));
 	}
-	if (!caller && !ended) return signIn();
+	if (!caller && !stopped) return signIn();
 
-	const text = await messageText(r.request);
-	if (text === null) return refuse(413, 'too-large', 'That message is too large.');
+	// Whether this message is counted with the workspace's other requests: the vault does that when it's asked.
+	let counted = false;
 	const run: RunTool = async (tool, input) => {
-		if (ended || !caller) throw ended ?? new SyncError('unauthorized');
-		return withAbout(tool, await runAgentTool(r, caller, tool, toolArguments(tool, input)));
+		if (stopped || !caller) {
+			counted = true;
+			throw stopped ?? new SyncError('unauthorized');
+		}
+		const args = toolArguments(tool, input);
+		counted = true;
+		return withAbout(tool, await runAgentTool(r, caller, tool, args));
 	};
 	try {
-		const { status, body } = await answerMessage(text, r.request.headers, run);
-		const response = body === null ? new Response(null, { status }) : json(body, status);
-		return noStore(response);
+		const text = await messageText(r.request);
+		const answer = text === null ? null : await answerMessage(text, r.request.headers, run);
+		if (caller && !counted) await countRequest(r, caller).catch(toldByTools);
+		else if (!counted && stopped) toldByTools(stopped);
+		if (!answer) return refuse(413, 'too-large', 'That message is too large.');
+		return noStore(answer.body === null ? new Response(null, { status: answer.status }) : json(answer.body, answer.status));
 	} catch (e) {
-		// The key stopped being right while the message was read.
-		if (e instanceof SyncError && e.code === 'unauthorized') return signIn();
-		throw e;
+		if (!(e instanceof SyncError)) throw e;
+		// The key stopped being right while the message was read; anything else is why the request may not be made at all.
+		return e.code === 'unauthorized' ? signIn() : refuse(statusFor(e.code), e.code, adviceFor(e, 'read'));
 	}
+}
+
+/** Passes over a workspace having ended since its key was remembered: a tool's own answer says that (`mcp`). */
+function toldByTools(e: unknown): void {
+	if (!(e instanceof SyncError) || e.code !== 'agent-ended') throw e;
 }
 
 /**

@@ -1,6 +1,8 @@
 import type { Scope } from '@oxidian/protocol';
+import { opensHiddenFolder } from './hidden-names';
 
-export { agentPathProblem, hiddenFromAgents, isSecretFile, nameProblem, secretIn, type AgentPathProblem } from './agent-path';
+export { opensHiddenFolder } from './hidden-names';
+export { agentNameProblem, agentPathProblem, foldPath, hiddenFromAgents, isSecretFile, nameProblem, secretIn, type AgentPathProblem } from './agent-path';
 export { BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, type IgnoreRule } from './ignore';
 
 export type PathClass =
@@ -71,6 +73,8 @@ const within = (path: string, dir: string) => path === dir || path.startsWith(di
 export function classifyPath(path: string, ctx: PathContext): PathClass {
 	const parts = path.split('/');
 	if (parts[0] === '.oxidian') return 'device-local';
+	// Another name of the settings folder, or of a `.git`: never synced, so nobody's file lands among anyone's plugins by it.
+	if (opensHiddenFolder(path, ctx.configDir)) return 'skipped';
 	if (parts.some((p) => p === '.git' || p === 'node_modules')) return 'skipped';
 	if (ctx.gitRepos?.some((dir) => within(path, dir))) return 'skipped';
 	if (ctx.exclusions?.some((dir) => within(path, dir))) return 'skipped';

@@ -1,12 +1,13 @@
 import { agentSees } from '@oxidian/access';
 import { classifyPath } from '@oxidian/paths';
 import { isPrivate } from '@oxidian/metadata';
-import { LIMITS } from '@oxidian/protocol';
+import { LIMITS, stricter } from '@oxidian/protocol';
 import { editorOf } from './access';
 import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
+import { keepClosed, type Standing } from './kept-closed';
 import { getFile, pathKey, type FileRow } from './rows';
-import { factsOf, normaliseTarget, type Sharing } from './sharing';
+import { factsOf, normaliseTarget, REREAD, type Editor, type Sharing } from './sharing';
 import type { Sql } from './sql';
 
 /*
@@ -49,14 +50,20 @@ export class AgentPrivacy {
 		return held || this.saysPrivate(row, agentId);
 	}
 
+	/** Whether a file is Private: by what it says itself (`saysItself`), or until its owner shares it (kept-closed.ts). */
+	saysPrivate(row: FileRow, agentId: string): boolean {
+		const kept = this.sharing.keptClosed.of(row.file_id)?.says;
+		if (kept === 'private' || (kept === 'unread' && !this.agents.touched(agentId, row.file_id))) return true;
+		return this.saysItself(row, agentId);
+	}
+
 	/**
 	 * Whether a Private mark covers a file, its note says `Private: true`, or it's a picture Private notes embed and no other
 	 * note surely does. What can't be told counts as Private (a note whose frontmatter can't be read, a picture its Private
 	 * note let go of), except to an agent that made or changed the file itself (`Agents.touched`).
 	 */
-	saysPrivate(row: FileRow, agentId: string): boolean {
-		// Only a mark that hides: one that shares a file says nothing of the sort.
-		if (this.sharing.settingsCovering(row).some((mark) => mark.level === 'hidden')) return true;
+	private saysItself(row: FileRow, agentId: string): boolean {
+		if (this.marked(row)) return true;
 		if (this.isNote(row)) {
 			const facts = factsOf(row);
 			return 'error' in facts ? !this.agents.touched(agentId, row.file_id) : isPrivate(facts.properties);
@@ -68,14 +75,43 @@ export class AgentPrivacy {
 		return !open.some(({ target }) => this.surelyMeans(target, row));
 	}
 
+	/** Whether a Private mark covers a file. Only a mark that hides: one that shares it says nothing of the sort. */
+	private marked(row: FileRow): boolean {
+		return this.sharing.settingsCovering(row).some((mark) => mark.level === 'hidden');
+	}
+
 	private isNote(row: FileRow): boolean {
 		return row.kind === 'note' || classifyPath(row.path, { configDir: this.configDir }) === 'note';
 	}
 
 	// ── Which notes embed a picture ──
 
-	/** Every embed in the vault by the file name it ends in. Memory only, read when first asked for, then kept up (`embedsChanged`). */
+	/** Every embed in the vault by the file name it ends in. Memory only, read when first asked for (`embedded`), then kept up (`embedsChanged`). */
 	private byName: Map<string, Named[]> | null = null;
+
+	private embedded(): Map<string, Named[]> {
+		if (!this.byName) {
+			this.byName = new Map();
+			for (const { note_id, target } of this.sql.all<{ note_id: string; target: string }>('SELECT note_id, target FROM embeds')) addTo(this.byName, note_id, target);
+		}
+		return this.byName;
+	}
+
+	/**
+	 * @description The attachments an embed may mean, or stop meaning, once a file comes to these paths or leaves them, for
+	 *   `telling`: every one with its name. An embed that is some file's whole path means that file and no other, and a bare
+	 *   name surely means a file only while no other has it, so a file made or deleted here can open a Private picture there.
+	 */
+	namedAs(editor: Editor, ...paths: string[]): string[] {
+		// An owner alone may open what is theirs, and there is nobody to tell.
+		const alone = (typeof editor !== 'string' || !editor.startsWith('agent:')) && !this.toTell().length && this.sql.all('SELECT 1 FROM people WHERE removed = 0 LIMIT 2').length < 2;
+		const names = alone ? [] : paths.map((path) => baseName(plain(path))).filter((name) => this.embedded().get(name)?.length);
+		if (!names.length) return [];
+		return this.sql
+			.all<{ file_id: string; path: string }>("SELECT file_id, path FROM files WHERE deleted = 0 AND kind = 'blob' AND scope = 'vault'")
+			.filter((f) => names.includes(baseName(plain(f.path))))
+			.map((f) => f.file_id);
+	}
 
 	/** The embeds may have been put back as they were (a transaction undone): read again when asked for. */
 	forgetEmbeds(): void {
@@ -98,12 +134,8 @@ export class AgentPrivacy {
 	 * another file's whole path.
 	 */
 	private notesNaming(row: FileRow): { note: FileRow; target: string }[] {
-		if (!this.byName) {
-			this.byName = new Map();
-			for (const { note_id, target } of this.sql.all<{ note_id: string; target: string }>('SELECT note_id, target FROM embeds')) addTo(this.byName, note_id, target);
-		}
 		const path = plain(row.path);
-		return (this.byName.get(baseName(path)) ?? []).flatMap(({ noteId, target }) => {
+		return (this.embedded().get(baseName(path)) ?? []).flatMap(({ noteId, target }) => {
 			if (!target.split('/').includes('..') && !endsIn(path, target)) return [];
 			if (target !== path && this.isWholePath(target)) return [];
 			const note = getFile(this.sql, noteId);
@@ -138,17 +170,20 @@ export class AgentPrivacy {
 	 * The attachments a note's embeds may mean, for `telling`: those it has now, and those it's about to have.
 	 * @param next - what its new facts say it embeds
 	 */
-	picturesOf(note: Pick<FileRow, 'file_id' | 'owner'>, next: readonly string[] = []): string[] {
-		// Without an agent to tell, all that's noted down is what a note lets go of (`private_pictures`).
-		return this.picturesFor(note.owner, [...this.embedsIn(note.file_id), ...(next.length && this.toTell().length ? next : [])]);
+	picturesOf(note: Pick<FileRow, 'file_id' | 'owner'>, editor: Editor, next: readonly string[] = []): string[] {
+		// Its owner may open a picture by embedding it. Without an agent to tell, all that's then noted down is what a note
+		// lets go of (`private_pictures`).
+		const all = next.length && (byOthers(note, editor) || this.toTell().length);
+		return this.picturesFor(note.owner, [...this.embedsIn(note.file_id), ...(all ? next : [])]);
 	}
 
-	/** The files a note's new facts can make Private for agents or stop it: none when it's as Private as before and embeds the same. */
-	touchedBy(note: FileRow, facts: string): string[] {
+	/** The files a note's new facts can make Private or open, for `telling`. */
+	touchedBy(note: FileRow, facts: string, editor: Editor): string[] {
 		const after = { ...note, facts };
 		const [had, next] = [note, after].map((row) => (row.facts ? embedsOf(row.facts) : []));
-		if (standing(note) === standing(after) && had.join('\n') === next.join('\n')) return [];
-		return [note.file_id, ...this.picturesOf(note, next)];
+		if (saysOf(note) !== saysOf(after) || had.join('\n') !== next.join('\n')) return [note.file_id, ...this.picturesOf(note, editor, next)];
+		// As Private as before, and embedding the same: only a rule can go by what changed.
+		return byOthers(note, editor) || this.sharing.keptClosed.of(note.file_id) ? [note.file_id] : [];
 	}
 
 	/** The agents working now that don't see Private files: the ones there is something to tell. */
@@ -174,17 +209,24 @@ export class AgentPrivacy {
 	 * @description Makes a change that can turn files Private or stop it, and tells the machines of every agent for whom one of
 	 *   them appeared or went by it (`Files.rescope`). The log says nothing of it to them: what changed is the reading of a
 	 *   file, not the file. A file that came into an agent's folders or left them is told by the log itself, and an agent
-	 *   that may see Private notes has nothing to be told.
+	 *   that may see Private notes has nothing to be told. What someone other than the owner opened up by it stays closed
+	 *   (kept-closed.ts).
 	 * @param files - ids of all the change can affect: the note or picture itself, and the pictures the note embeds, before
 	 *   and after
+	 * @param editor - who makes the change
 	 */
-	telling<T>(files: Iterable<string>, change: () => T): T {
+	telling<T>(files: Iterable<string>, editor: Editor, change: () => T): T {
 		const ids = this.watched ? [] : [...new Set(files)];
 		if (!ids.length) return change();
 		const rows = () => ids.map((id) => getFile(this.sql, id));
 		const agents = this.toTell();
-		const before = agents.map((reader) => rows().map((row) => this.stands(reader, row)));
+		const before = agents.map((reader) => rows().map((row) => this.seenBy(reader, row)));
 		const embedded = rows().filter((row): row is FileRow => !!row && !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, ''));
+		const stood = new Map<string, Standing>();
+		for (const row of rows()) {
+			// A note nobody ever read before says nothing of what its person wants: it goes by its first reading.
+			if (row && byOthers(row, editor) && !(editor === REREAD && !row.facts)) stood.set(row.file_id, this.stands(row));
+		}
 		this.watched = true;
 		let result: T;
 		try {
@@ -196,10 +238,11 @@ export class AgentPrivacy {
 			const row = getFile(this.sql, file_id);
 			if (row && !row.deleted && !this.notesNaming(row).length) this.sql.run('INSERT OR IGNORE INTO private_pictures (file_id) VALUES (?)', file_id);
 		}
+		this.keepClosed(rows(), stood, editor);
 		agents.forEach((reader, i) => {
 			const flipped = rows().some((row, j) => {
 				const was = before[i][j];
-				const is = this.stands(reader, row);
+				const is = this.seenBy(reader, row);
 				return was !== is && was !== 'outside' && is !== 'outside';
 			});
 			if (flipped) this.files.rescope(reader.agent.agentId);
@@ -208,9 +251,35 @@ export class AgentPrivacy {
 	}
 
 	/** How a file stands to an agent: not in its folders, kept from it there, or there for it to see. */
-	private stands(reader: AgentReader, row: FileRow | null): 'outside' | 'kept' | 'seen' {
+	private seenBy(reader: AgentReader, row: FileRow | null): 'outside' | 'kept' | 'seen' {
 		if (!row || agentSees(row.path, reader.agent.folders) === 'hidden') return 'outside';
 		return this.sharing.level(reader, row) === 'hidden' ? 'kept' : 'seen';
+	}
+
+	/** How a file stands by itself. */
+	private standing(row: FileRow): Standing {
+		const unread = this.isNote(row) && saysOf(row) === 'unread' && !this.marked(row);
+		return { says: unread ? 'unread' : this.saysItself(row, '') ? 'private' : 'open', level: this.sharing.newcomerSays(row) };
+	}
+
+	/** How a file stands, what is kept of it included. */
+	private stands(row: FileRow): Standing {
+		const kept = this.sharing.keptClosed.of(row.file_id);
+		const { says, level } = this.standing(row);
+		if (says === 'unread' && kept?.was) return { says: 'open', level: kept.was };
+		return { says: says === 'private' ? says : (kept?.says ?? says), level: stricter(level, kept?.level ?? 'edit') };
+	}
+
+	/** Keeps closed what a change opened up that wasn't its owner's to make, and lets go of what is as strict again by itself. */
+	private keepClosed(rows: (FileRow | null)[], stood: ReadonlyMap<string, Standing>, editor: Editor): void {
+		const { keptClosed } = this.sharing;
+		const live = rows.filter((row): row is FileRow => !!row && !row.deleted && row.scope === 'vault');
+		// Notes first: a picture goes by the notes that embed it, and by what is kept of those.
+		for (const row of [...live.filter((r) => this.isNote(r)), ...live.filter((r) => !this.isNote(r))]) {
+			const had = keptClosed.of(row.file_id);
+			const before = stood.get(row.file_id) ?? null;
+			if (had || before) keptClosed.set(row.file_id, keepClosed(had, before, this.standing(row)));
+		}
 	}
 
 	/**
@@ -228,8 +297,12 @@ export class AgentPrivacy {
 
 	// ── New files, once their hold is over ──
 
-	/** A person made a file: their agents are told of it when its first hold ends (`tick`), as the log's own entry tells them nothing. */
-	awaitHold(row: Pick<FileRow, 'file_id' | 'owner'>): void {
+	/**
+	 * A file was made: its person's agents are told of it when its first hold ends (`tick`), as the log's own entry tells them
+	 * nothing. One an agent uploads halfway through writing its frontmatter was never Private: it opens once it's whole.
+	 */
+	made(row: FileRow, editor: Editor): void {
+		if (byOthers(row, editor) && this.isNote(row) && saysOf(row) === 'unread') this.sharing.keptClosed.set(row.file_id, { level: null, says: null, was: 'edit' });
 		if (!this.toTell().some((reader) => reader.person === row.owner)) return;
 		this.sql.run('INSERT OR IGNORE INTO agent_waits (file_id) VALUES (?)', row.file_id);
 	}
@@ -288,8 +361,11 @@ function addTo(byName: Map<string, Named[]>, noteId: string, target: string): vo
 	else byName.set(baseName(spelled), [{ noteId, target: spelled }]);
 }
 
+/** Whether a change to a file isn't its owner's own, nor the system's (a hand-over). */
+const byOthers = (row: Pick<FileRow, 'owner'>, editor: Editor): boolean => editor !== null && editor !== row.owner;
+
 /** What a note's own facts say of its being Private. */
-function standing(note: FileRow): 'unread' | 'private' | 'open' {
+function saysOf(note: FileRow): Standing['says'] {
 	const facts = factsOf(note);
 	return 'error' in facts ? 'unread' : isPrivate(facts.properties) ? 'private' : 'open';
 }

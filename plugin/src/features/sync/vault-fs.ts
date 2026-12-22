@@ -1,4 +1,5 @@
 import type { App, DataAdapter, FileSystemAdapter } from 'obsidian'
+import { opensHiddenFolder } from '@oxidian/paths'
 import { LANDING_TRIES, sameStat, type Entry, type Landing, type Stat, type VaultFs } from '@oxidian/sync-client'
 
 const PIECE = 4 * 1024 * 1024
@@ -142,6 +143,7 @@ export class ObsidianVaultFs implements VaultFs {
 	 *   for a file that must not be there and its making: what it wrote then is still lost.
 	 */
 	async replaceText(path: string, expected: string | null, text: string): Promise<boolean> {
+		this.refuseHidden(path)
 		if (expected === null) {
 			if (await this.adapter.exists(path)) return false
 			await this.writeText(path, text)
@@ -198,6 +200,7 @@ export class ObsidianVaultFs implements VaultFs {
 	 * @returns false when it wasn't put there, and `where` must be asked again
 	 */
 	private async land(temp: string, { path, over }: Landing): Promise<boolean> {
+		this.refuseHidden(path)
 		if (!sameStat(await this.stat(path), over)) return false
 		if (over) await this.adapter.remove(path)
 		try {
@@ -214,7 +217,13 @@ export class ObsidianVaultFs implements VaultFs {
 		await this.adapter.rename(temp, path)
 	}
 
+	/** By another name of the settings folder (Windows' `OBSIDI~1`) someone else's file would land among this one's plugins. */
+	private refuseHidden(path: string): void {
+		if (opensHiddenFolder(path, this.app.vault.configDir)) throw new Error(`${path} is another name of a hidden folder`)
+	}
+
 	private async ensureFolder(path: string): Promise<void> {
+		this.refuseHidden(path)
 		const slash = path.lastIndexOf('/')
 		if (slash <= 0) return
 		const dir = path.slice(0, slash)
