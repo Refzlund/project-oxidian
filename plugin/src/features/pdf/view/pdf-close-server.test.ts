@@ -1,0 +1,136 @@
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
+import { NoteMerges } from '@oxidian/sync-client'
+import { online, until, World, type TestDevice } from '../../../../../server/tests/harness'
+import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
+import { ViewBindings } from '../../sync/view-binding'
+import { emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
+import type { Annotation } from '../core/types'
+import type { CompanionStore as Store } from '../store/companion-store.svelte'
+import { registerPdfSyncMerge } from '../store/sync-merge'
+import { fakeVault } from '../testing/fake-vault'
+
+/*
+	A PDF open on two devices, then closed on hers, through the real store, sync's own `ViewBindings`, the real engine and
+	server. Her store writes the companion note itself, so nothing tells sync what it last saved (`lastSavedData`, which
+	only Obsidian's text views have): the note's document has the last word at the close, as for any view that can't say.
+	Store and sync share one disk per device here.
+*/
+
+const pdfPath = 'Papers/Paper.pdf'
+const notePath = 'Papers/Paper.pdf.annotations.md'
+const source = { say: () => {}, fingerprint: async () => ({ sha256: 'abc', size: 100 }), pageCount: () => 2, texts: () => null }
+const box = (id: string, x: number): Annotation => ({ id, type: 'rectangle', page: 1, map: 0, x, y: 500, w: 60, h: 40 }) as Annotation
+const start = writeCompanionNote(null, { ...emptyCompanion(), header: { ...emptyCompanion().header, sha256: 'abc', size: 100, pages: 2 }, annotations: [box('first', 100)] }, 'Paper.pdf')
+
+let world: World
+let runes: CompiledRunes
+let CompanionStore: typeof Store
+beforeAll(async () => {
+	runes = await compileRunes(import.meta.dir + '/../store', ['companion-store'])
+	;({ CompanionStore } = await runes.load<{ CompanionStore: typeof Store }>('companion-store'))
+}, 60_000)
+afterEach(() => world.stop())
+afterAll(() => runes.remove())
+
+/** The PDF feature's own merge, as the plugin registers it. */
+function merges(): NoteMerges {
+	const registered = new NoteMerges()
+	registerPdfSyncMerge({ register: () => {}, sync: { merges: registered } } as never)
+	return registered
+}
+
+/** The PDF open on a device. `refuse`: its note's next writes fail that many times (another program has it). */
+async function open(device: TestDevice) {
+	const vault = fakeVault()
+	const pdf = vault.pdf(pdfPath)
+	vault.put(notePath, device.fs.text(notePath)!)
+	let refused = 0
+	let views: ViewBindings | null = null
+	Object.assign(vault.app.vault, {
+		read: async ({ path }: { path: string }) => device.fs.text(path) ?? '',
+		process: async ({ path }: { path: string }, edit: (text: string) => string) => {
+			if (refused-- > 0) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+			const next = edit(device.fs.text(path) ?? '')
+			if (next !== device.fs.text(path)) device.fs.put(path, next)
+			vault.put(path, next)
+			// Obsidian's `modify`.
+			views?.fileSaved(path)
+			device.engine.fileChanged(path)
+			return next
+		}
+	})
+	const store = CompanionStore.open(vault.app as never, pdf as never, source) as unknown as Store
+	await store.ready
+	let shown: Store | null = store
+	let link: unknown = null
+	const view = {
+		liveFile: () => shown?.liveFile() ?? null,
+		liveText: () => shown?.liveText() ?? '',
+		liveIncoming: (text: string) => shown?.liveIncoming(text) ?? false,
+		liveSent: (text: string) => shown?.liveSent(text),
+		liveAttach(next: unknown) {
+			const before = link
+			link = next
+			shown?.attachLive(next as never, before as never)
+		}
+	}
+	const bindings = new ViewBindings({ workspace: { iterateAllLeaves: (each: (leaf: unknown) => void) => each({ view }) } } as never, () => device.engine)
+	views = bindings
+	await bindings.refresh()
+	return {
+		store,
+		refuse: (times: number) => void (refused = times),
+		/** In `PdfView`'s order: what it holds is written, its live side let go, then its store. */
+		async close() {
+			await store.flush()
+			await Promise.resolve()
+			if (link) store.attachLive(null, link as never)
+			shown = null
+			void bindings.refresh()
+			await store.close(source)
+		}
+	}
+}
+
+/** The marks in a device's note, each with where it is. */
+const marks = (device: TestDevice) =>
+	readCompanionNote(device.fs.text(notePath)!)
+		.companion.annotations.map((a) => `${a.id} at ${(a as { x: number }).x}`)
+		.sort()
+
+for (const [what, change, left] of [
+	['deletes', (marks: Annotation[]) => marks.filter((a) => a.id !== 'hers'), ['first at 100']],
+	['moves', (marks: Annotation[]) => marks.map((a) => (a.id === 'hers' ? { ...a, x: 555 } : a)) as Annotation[], ['first at 100', 'hers at 555']]
+] as const)
+	for (const refused of [false, true])
+		test(`he ${what} the mark she made${refused ? ', which her disk refuses to write once' : ''}, and she closes the PDF: his change stays, on both`, async () => {
+			world = new World()
+			const arthur = await world.setup('Arthur', { merges: merges() })
+			await online(arthur)
+			const basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { merges: merges() })
+			await online(basia)
+			arthur.fs.put(pdfPath, new Uint8Array([37, 80, 68, 70]))
+			arthur.fs.put(notePath, start)
+			await world.settle()
+			const his = await open(arthur)
+			const hers = await open(basia)
+
+			hers.store.change((c) => ({ ...c, annotations: [...c.annotations, box('hers', 200)] }))
+			await until(() => his.store.companion.annotations.some((a) => a.id === 'hers') && marks(basia).includes('hers at 200'), 10_000)
+			await Bun.sleep(100)
+			if (refused) hers.refuse(1)
+			his.store.change((c) => ({ ...c, annotations: change(c.annotations as Annotation[]) as never }))
+			await until(() => !hers.store.companion.annotations.some((a) => a.id === 'hers' && (a as { x: number }).x === 200), 10_000)
+			await Bun.sleep(200)
+			// (Her file still has her mark where she made it: that is the case.)
+			expect(marks(basia).includes('hers at 200')).toBe(refused)
+
+			await hers.close()
+			await world.settle()
+			await his.close()
+			await world.settle()
+			for (const device of [arthur, basia]) {
+				expect(marks(device)).toEqual([...left])
+				expect([...device.fs.files.keys()].filter((p) => p.includes('(conflict'))).toEqual([])
+			}
+		}, 60_000)

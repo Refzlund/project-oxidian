@@ -24,6 +24,8 @@ async function opened(): Promise<LiveNote> {
 	({ world, arthur, basia, net } = await share(NOTE, note('100')));
 	return (await basia.engine.openNote(NOTE))!;
 }
+/** What the plugin says of an editor nothing was saved from since it was bound: the text it had loaded. */
+const loaded = () => note('100');
 /** She types at the end of the note. */
 const type = (live: LiveNote, text: string) => live.text.insert(live.text.length, text);
 /** Runs `then` as a picture is on its way down to Basia, which keeps her sync busy until it's through. */
@@ -42,7 +44,7 @@ async function whileBusy(then: () => Promise<void> | void): Promise<void> {
 describe('another program saves the note', () => {
 	test('right after its tab closed: the save stays, on both devices', async () => {
 		const live = await opened();
-		live.close();
+		live.close(loaded);
 		basia.fs.put(NOTE, note('100', '25'));
 		await world.settle();
 		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('100', '25')]);
@@ -52,7 +54,7 @@ describe('another program saves the note', () => {
 		test(`${wait} ms after its tab closed, with sync busy: the save stays, and what she typed too`, async () => {
 			const live = await opened();
 			type(live, 'A cat.\n');
-			let saved: string | undefined;
+			let saved = loaded();
 			await whileBusy(async () => {
 				live.close(() => saved);
 				// Obsidian's own last save, then the program's.
@@ -70,7 +72,7 @@ describe('another program saves the note', () => {
 		arthur.fs.put(NOTE, note('40'));
 		await world.settle();
 		basia.fs.put(NOTE, note('100', '25'));
-		live.close();
+		live.close(loaded);
 		await world.settle();
 		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('40', '25')]);
 	});
@@ -115,7 +117,7 @@ describe('another program saves the note', () => {
 			}
 			return replace(path, ...rest);
 		};
-		live.close();
+		live.close(loaded);
 		await world.settle();
 		expect(saved).toBe(true);
 		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('40', '25')]);
@@ -124,7 +126,7 @@ describe('another program saves the note', () => {
 	test('on the very line she typed in: hers is the note, the other is kept as a copy, and she is told', async () => {
 		const live = await opened();
 		live.text.insert(live.text.toString().indexOf('100') + 3, ' or more');
-		live.close();
+		live.close(loaded);
 		basia.fs.put(NOTE, note('55'));
 		await world.settle();
 		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('100 or more'), note('55')]);
@@ -151,7 +153,7 @@ describe("the editor's own saves are not another program's", () => {
 		live.text.insert(live.text.toString().indexOf('100') + 3, ' or more');
 		const last = live.text.toString();
 		await whileBusy(async () => {
-			live.close();
+			live.close(loaded);
 			basia.fs.put(NOTE, last);
 			arthur.fs.put(NOTE, arthur.fs.text(NOTE)!.replace('Food is 7', 'Food is 30'));
 			await arthur.engine.syncNow();

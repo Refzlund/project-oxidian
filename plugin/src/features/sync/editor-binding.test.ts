@@ -1500,8 +1500,8 @@ describe("a reader's editor that isn't bound", () => {
 describe("what a closed tab's note is told Obsidian last saved from it", () => {
 	const saves = (view: MarkdownView, text: string | null) => ((view as unknown as { lastSavedData: string | null }).lastSavedData = text)
 
-	/** A tab bound to N, which Obsidian then saves with `text`; `shut` closes it, its view still there. */
-	async function bound(text: string) {
+	/** A tab bound to N, which Obsidian then saves with `text` (null: unloads instead); `shut` closes it, its view still there. */
+	async function bound(text: string | null) {
 		const t = tabs({ 'N.md': 'one\n' }, [['N.md', 'one\n']])
 		const { view } = t.eds[0]
 		saves(view, 'one\n')
@@ -1534,6 +1534,22 @@ describe("what a closed tab's note is told Obsidian last saved from it", () => {
 		t.bindings.fileSaved('N.md')
 		saves(t.view, null)
 		expect(t.n.saves[0]()).toBe('one\ntwo\nthree\n')
+	})
+
+	test('its saves after the note was renamed too', async () => {
+		const t = await bound('one\ntwo\n')
+		t.view.file = { path: 'M.md' } as MarkdownView['file']
+		t.bindings.fileRenamed('N.md', 'M.md')
+		saves(t.view, 'one\ntwo\nthree\n')
+		t.bindings.fileSaved('M.md')
+		await t.shut()
+		expect(t.n.saves[0]()).toBe('one\ntwo\nthree\n')
+	})
+
+	test('never saved since it was bound: the text it had loaded, also once its view is unloaded', async () => {
+		const t = await bound(null)
+		await t.shut()
+		expect(t.n.saves[0]()).toBe('one\n')
 	})
 
 	test('never what the view saved of another note, nor a save of another note', async () => {

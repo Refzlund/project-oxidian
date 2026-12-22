@@ -51,9 +51,9 @@ export interface LiveNote {
 	 * The editor is done with the note it was bound to: the document is written over the file, where that holds a save of
 	 * the editor's own. Anything else in it another program saved, and that is merged in. This opening's `onLayout`,
 	 * `onClosed` and `onLevel` callbacks are dropped (as on `release`).
-	 * `saved`: the text Obsidian last saved from the editor, or loaded into it (undefined: not known), asked for as the
-	 * file is written, since Obsidian's last save may land after the close. A save of the editor's own is known by it, and
-	 * another program's is merged against it.
+	 * `saved`: the text Obsidian last saved from the editor, or loaded into it, asked for as the file is written, since
+	 * Obsidian's last save may land after the close. A save of the editor's own is known by it, and another program's is
+	 * merged against it. Not known (undefined, at the close): the document is written over whatever the file holds.
 	 */
 	close(saved?: () => string | undefined): void;
 	/**

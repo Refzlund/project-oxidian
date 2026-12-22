@@ -56,7 +56,7 @@ interface Binding {
 	live: LiveNote
 	/** The tab it's bound in: what Obsidian last saved from it is the merge base when it's let go (see `unbind`). */
 	view: MarkdownView
-	/** What Obsidian last saved from it, or loaded into it, as of the file's last change (see `fileSaved`). */
+	/** What Obsidian last saved from it, or loaded into it, as it was bound or as of the file's last change (see `fileSaved`). */
 	saved?: string
 	/** Yjs's undo, for a note in one segment; a note in several uses the editor's own. */
 	undo: Y.UndoManager | null
@@ -345,7 +345,7 @@ export class EditorBindings {
 				return this.waitToBind(cm, path, !!holder)
 			}
 			this.soon.delete(cm)
-			const binding: Binding = { path, live, view, undo: null }
+			const binding: Binding = { path, live, view, saved: lastSaved(view, path), undo: null }
 			// Bound: the note's own level decides (`configure`), once the server answered (see the class banner).
 			this.guard(cm, live.answered === false && engine.mayOnlyRead(path))
 			this.configure(cm, binding)

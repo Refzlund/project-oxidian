@@ -321,6 +321,21 @@ test("a view closed: its note is told what Obsidian last saved from it, also wha
 	expect(saved!()).toBe('a\nb\nc\n')
 })
 
+test("a view closed that saved nothing since it was bound: what it had loaded; one that can't say (a PDF): not known", async () => {
+	for (const [loaded, says] of [['a\n', 'a\n'], [undefined, undefined]] as const) {
+		const host = new TextHost('Budget.md', 'a\n')
+		host.lastSavedData = loaded as never
+		const hosts = [host]
+		const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+		await bindings.refresh()
+		host.lastSavedData = null
+		bindings.fileSaved('Budget.md')
+		hosts.length = 0
+		await bindings.refresh()
+		expect(notes.get('Budget.md')!.saved!()).toBe(says)
+	}
+})
+
 test('a renamed note keeps its view bound: never closed (written over the file) for having "moved"', async () => {
 	const host = new TextHost('Budget.md', 'a\n')
 	const { bindings, notes, opened } = setup([host], { 'Budget.md': 'a\n', 'Plans/Budget.md': 'a\n' })

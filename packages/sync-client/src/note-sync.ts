@@ -277,7 +277,10 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 
 /** How `writeNote` treats what the disk holds. */
 export interface WriteHow {
-	/** The document is written over the file, whatever it holds (the server refused what this device wrote). */
+	/**
+	 * The document is written over the file, whatever it holds: the server refused what this device wrote, or an editor
+	 * closed that can't say what was saved from it.
+	 */
 	docWins?: boolean;
 	/** The note was let go (an editor, or a refusal), or has nothing new: a file missing now was deleted or moved meanwhile, and that stands. */
 	leaving?: boolean;
