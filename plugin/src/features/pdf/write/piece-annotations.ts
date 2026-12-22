@@ -153,6 +153,8 @@ function threadOf(first: Listed, all: readonly Listed[], gone: ReadonlySet<Liste
  */
 export function moveAnnotations(doc: PDFDocument, pages: readonly PDFPage[], parts: readonly PieceItem[], covered: ReadonlySet<string>): StayedBehind[] {
 	const added: { page: PDFPage; annotations: { entry: PDFObject; dict: PDFDict }[] }[] = []
+	/** The copies made for each part, by what they're of. */
+	const copies = new Map<PieceItem, Map<PDFObject, { entry: PDFRef; dict: PDFDict }>>(parts.map((part) => [part, new Map()]))
 	const stayed: StayedBehind[] = []
 	for (const number of new Set(parts.map((part) => part.from.page))) {
 		const page = pages[number - 1]
@@ -178,18 +180,30 @@ export function moveAnnotations(doc: PDFDocument, pages: readonly PDFPage[], par
 			shown.forEach((part, i) => {
 				// (It goes with the last of them itself; the copies for the others are made from it first.)
 				const moved = moves && i === shown.length - 1
-				const annotations = (moved ? thread : [one]).map((each) => {
-					const copy = moved ? each : { ...each, dict: dict.clone(doc.context) }
-					if (!moved) for (const key of ['Popup', 'NM', 'StructParent']) copy.dict.delete(name(key))
-					placeAt(doc, copy, part.matrix)
-					return moved ? each : { ...copy, entry: doc.context.register(copy.dict) }
-				})
-				added.push({ page: pages[part.page - 1], annotations })
+				if (moved) {
+					for (const each of thread) placeAt(doc, each, part.matrix)
+					return void added.push({ page: pages[part.page - 1], annotations: thread })
+				}
+				const copy = { ...one, dict: dict.clone(doc.context) }
+				for (const key of ['Popup', 'NM', 'StructParent']) copy.dict.delete(name(key))
+				placeAt(doc, copy, part.matrix)
+				const made = { entry: doc.context.register(copy.dict), dict: copy.dict }
+				copies.get(part)!.set(one.entry, made)
+				added.push({ page: pages[part.page - 1], annotations: [made] })
 			})
 			if (moves) for (const each of thread) gone.add(each)
 		}
 		if (gone.size) page.node.set(name('Annots'), doc.context.obj(all.filter((each) => !gone.has(each)).map(({ entry }) => entry) as never))
 		if (left.fields || left.others) stayed.push(left)
+	}
+	// A reply's copy answers the copy of what it was a reply to, or nothing: the original has its own reply already.
+	for (const ofPart of copies.values()) {
+		for (const { dict } of ofPart.values()) {
+			const first = dict.get(name('IRT'))
+			const copy = first && ofPart.get(first)
+			if (copy) dict.set(name('IRT'), copy.entry)
+			else for (const key of ['IRT', 'RT']) dict.delete(name(key))
+		}
 	}
 	for (const { page, annotations } of added) addTo(page, annotations)
 	return stayed
