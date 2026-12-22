@@ -432,7 +432,7 @@ const holds = (line: LineContent | undefined, part: LineContent) => !!line && [.
  * @param now - the spreadsheet shown
  * @param step - the spreadsheet the step has
  * @param touched - the cells the step's change touched, by `cellKey` (`Snapshot.touched`)
- * @param since - the cells changed elsewhere since, as the step puts them in (`cellsSinceStep`)
+ * @param since - the cells changed elsewhere since, whole, as they are now
  * @param besides - everything besides its cells, as it is to be (`besidesCells`)
  */
 export function onlyItsCells(now: Spreadsheet, step: Spreadsheet, touched: Iterable<string>, since: ReadonlyMap<string, CellData | null>, besides: Spreadsheet): Spreadsheet {

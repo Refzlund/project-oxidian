@@ -5113,9 +5113,9 @@ describe('two people in one spreadsheet, live', () => {
 		Open item O-cut-live, pinned as it is: a formula typed at the same moment as an undo or redo of a cut, reading the
 		cells the cut moved, stays as typed and reads the place they left, on both devices, unsaid. A cut goes to the
 		others as cells, with no op beside the text and no gate, so nothing here judges it (`throughChange` runs for
-		arriving structural changes alone); the merge is the text's. An undo or redo taken after the formula arrived is
-		judged (`arrived-cut-refs.test.ts`). Its fix needs a cut and its undo or redo to carry an op: when it lands, these
-		turn into the cases it must pass.
+		arriving structural changes alone); the merge is the text's. Past an undo or redo made after the formula arrived it
+		stays as typed too (`arrived-cut-refs.test.ts`). Its fix needs a cut and its undo or redo to carry an op: when it
+		lands, these turn into the cases it must pass.
 	*/
 	describe('O-cut-live (open): a formula typed while a cut is undone or redone', () => {
 		/** Labels tag and qty; a (qty 7), b (qty 5), c (qty 2). Column F is empty. */
