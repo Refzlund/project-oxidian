@@ -258,6 +258,37 @@ export function takenAwayThrough<T extends { cell: CellData | null }>(arrived: R
 }
 
 /**
+ * @description For an undo or redo of a command (a structural change): whether a cell that arrived holds what the
+ * command, or its undo, last left there, as the command made it: his formula, which a sort shifted as when copied, cleared
+ * elsewhere and put back. Nothing in it is anybody else's, so it goes through the undo or redo as if it had never been
+ * changed (`arrivedThrough`'s `follows` is false for it). What was typed is asked, never how it came to be there: the
+ * same typed again by hand counts, as in 0.8.0; and emphasis alone is no difference (`typedChanged`).
+ * → GOTCHA: that the command made it is asked too, not only that it is what was left there. A formula typed after a sort
+ *   follows its cells through the sort's undo and redo, so it is what the redo left there and the sort never shifted it:
+ *   undone as copied, it read another row (`arrived-taken-back.test.ts`, the last two guards).
+ * @param sheets - the spreadsheet shown now (the undo or redo is done on it)
+ * @param change - what the undo or redo does: the command, or its inverse
+ * @param command - the command, as it was made
+ * @param back - an undo (else a redo)
+ * @param from - the cells the command was last made from: for an undo its step, for a redo what its undo gave
+ * @param made - the cells the command last made of them
+ * @returns the question, asked of each cell as it is shown now
+ */
+export function leftByCommand(sheets: Spreadsheet, change: LineOp, command: LineOp, back: boolean, from: Spreadsheet, made: Spreadsheet): (cell: CellData) => boolean {
+	const fromCells = byKey(from.cells)
+	const madeCells = byKey(made.cells)
+	return (cell) => {
+		const here = cellKey(cell)
+		const moved = movedCell(sheets, { sheet: cell.sheet, cell: cell.cell }, change)
+		const there = moved ? cellKey(moved) : ''
+		const was = fromCells.get(back ? there : here)
+		const commanded = madeCells.get(back ? here : there)
+		if (typedChanged(cell.input, (back ? commanded : was)?.input)) return false
+		return !typedChanged(commanded?.input, was && movedCell(from, was, command)?.input)
+	}
+}
+
+/**
  * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it: a
  * cell gone (null) by its key's address.
  * → KEY: the one judgement the live and race paths make of a cell typed elsewhere (`throughChange`, own-changes.ts),

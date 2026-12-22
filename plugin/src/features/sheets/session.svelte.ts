@@ -31,7 +31,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { apartThrough, arrivedCells, arrivedThrough, changedCells, changesNotMade, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, changedCells, changesNotMade, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, leftByCommand, readsApartNotice, stepInputsBack, takenAwayNotice, takenAwayThrough, threadsChanged, typedCells, withArrivedCells } from './arrived-cells'
 import { beyondCellsNotice, beyondCellsRefusedNotice, besidesCells, carriedThrough, cellsBesides, changedBeyondCells, changedSettings, filledBeside, filledBesideNotice, judgeArrival, movedPast, movedPastNotice, onlyItsCells, reachOf, tabOfKey, type JudgedMove, type LineFrame, type MoveElsewhere, type StepReach } from './undo-past-moves'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
@@ -1009,8 +1009,12 @@ export class SheetSession {
 		}
 		const besides = reach && besidesCells(this.spreadsheet, stepped.spreadsheet, op, reach.settings, moves, this.#frame)
 		// (A cell whose input arrived after the step's command was first made never went through it: its references follow
-		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`.)
-		const follows = ({ typedAt }: ArrivedCell) => typedAt > opArrivals
+		// the cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`. But one that
+		// holds again what the command left there, cleared elsewhere and put back, goes back as the command took it.)
+		const from = back ? stepped.spreadsheet : stepped.undoneTo
+		const made = back ? stepped.madeTo : stepped.spreadsheet
+		const asLeft = op && stepped.op && from && made ? leftByCommand(this.spreadsheet, op, stepped.op, back, from, made) : () => false
+		const follows = ({ typedAt, cell }: ArrivedCell) => typedAt > opArrivals && !(cell && asLeft(cell))
 		// (Of what arrived since the step, which the step takes through its op: one whose formula it would leave nowhere to
 		// read the same cells (a range over rows it scatters, a cell it takes away, a name over rows it moves), and a value
 		// typed after its command that it would take away. Format v1 holds nothing aside, so the step isn't made, said, the
@@ -1067,8 +1071,6 @@ export class SheetSession {
 		// notice: a cell step's, left as they are (`leftAsTheyAre`); a structural change's, not changed as the command
 		// would (`changesNotMade`), its redo reading what its undo gave, `Snapshot.undoneTo`, and its undo what its last
 		// doing made, `Snapshot.madeTo`.)
-		const from = back ? stepped.spreadsheet : stepped.undoneTo
-		const made = back ? stepped.madeTo : stepped.spreadsheet
 		const told = !op
 			? leftAsTheyAre(since, stepped.touched ?? new Set(), stepped.spreadsheet, this.spreadsheet)
 			: from && made
