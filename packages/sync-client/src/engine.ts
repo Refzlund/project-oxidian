@@ -3351,6 +3351,10 @@ export class SyncEngine {
 		// date: acting on them would look like both sides changed and make a conflict copy.
 		const known = this.tree.byFile(file.fileId);
 		if (known && file.version < known.version) return;
+		// → KEY: a file that was deleted, and that this device has nothing of. One it has at that path is another: changed here
+		//   before the deletion was heard of, and sent as a new file. Taken away for the old one, to come down again, it was
+		//   gone for good when the disk refused that once: tried again later, nothing brought it back.
+		if (!known && file.deleted) return;
 		if (file.kind === 'note') return syncNoteRemote(this.ctx, file);
 		const rec = this.tree.byFile(file.fileId);
 		// On mobile data, a new file of the person's own over the limits arrives as a placeholder (the person sees it,
