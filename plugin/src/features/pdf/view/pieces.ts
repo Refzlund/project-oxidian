@@ -266,10 +266,11 @@ export interface PiecesFollower {
 /**
  * Keeps the pages in step with the moved parts shown on them (none while the view hides them): their originals
  * covered, and the pages' text with them (`PageLayer.setPieces`).
+ * @param follow - follows `$state` (a stand-in in tests, where runes aren't compiled)
  * @returns a function that stops it
  */
-export function followPieces(host: PiecesFollower): () => void {
-	return watch(
+export function followPieces(host: PiecesFollower, follow: typeof watch = watch): () => void {
+	return follow(
 		() => {
 			const opened = host.opened()
 			const annotations = opened?.store.companion.annotations ?? []

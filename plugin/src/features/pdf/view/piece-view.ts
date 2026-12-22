@@ -51,15 +51,17 @@ export class PieceView implements PieceDrawing {
 		private ctx: PdfViewContext,
 		private holders: PieceHolders,
 		private el: PieceElement,
-		private blend: (el: PieceElement) => PieceBlend
+		private blend: (el: PieceElement) => PieceBlend,
+		/** Follows `$state` (`watch`; a stand-in in tests, where runes aren't compiled). */
+		follow: typeof watch = watch
 	) {
 		this.#stops.push(
-			watch(
+			follow(
 				() => ({ pdf: ctx.pdf, annotations: ctx.pdf?.store.companion.annotations ?? [] }),
 				({ pdf, annotations }) => this.#follow(pdf, annotations)
 			),
 			// (The pages' look, and which paper the part lies on, change with their places.)
-			watch(
+			follow(
 				() => ctx.pagesPlaced,
 				() => this.#look()
 			)

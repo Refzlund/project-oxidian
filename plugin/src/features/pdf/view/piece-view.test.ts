@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import type { DrawingElement, PieceElement } from '../../drawings/model'
 import { emptyCompanion } from '../core/companion'
 import type { PieceAnnotation, PieceSource } from '../core/pieces'
@@ -14,27 +14,17 @@ import { PieceView } from './piece-view'
 	A moved part in the editor (`PieceView`), its pages kept in step with the parts on them (`followPieces`), and whether
 	originals show: wired to a stand-in for the open PDF that says what it was asked.
 
-	→ GOTCHA: runes aren't compiled in a plain test (`watch.svelte.ts` reads `$effect` as a global), so `watch` gets a
-	  stand-in whose effects run again when `flush` says something changed.
+	→ GOTCHA: runes aren't compiled in a plain test, and what `$effect` is here depends on the test files run before this
+	  one. So both are given a `watch` of this file's own, which runs again when `flush` says something changed.
 */
 const effects = new Set<() => void>()
 const flush = () => effects.forEach((effect) => effect())
-const rune = (fn: () => void) => {
-	effects.add(fn)
-	fn()
+function watch<T>(read: () => T, run: (value: T) => void): () => void {
+	const effect = () => run(read())
+	effects.add(effect)
+	effect()
+	return () => void effects.delete(effect)
 }
-beforeAll(() => {
-	const root = (fn: () => void) => {
-		const before = new Set(effects)
-		fn()
-		const made = [...effects].filter((effect) => !before.has(effect))
-		return () => made.forEach((effect) => effects.delete(effect))
-	}
-	Object.assign(globalThis, { $effect: Object.assign(rune, { root }) })
-})
-afterAll(() => {
-	delete (globalThis as { $effect?: unknown }).$effect
-})
 
 const piece = (extra: Partial<PieceAnnotation> = {}): PieceAnnotation => ({ id: 'p1', type: 'piece', page: 1, map: 0, x: 100, y: 300, w: 200, h: 30, from: { page: 1, map: 0, rect: [100, 690, 300, 720] }, paper: '#ffffff', ...extra })
 const cover = { id: 'c1', type: 'cover', page: 1, map: 0, rect: [100, 690, 150, 720], paper: '#ffffff' } as Annotation
@@ -110,7 +100,7 @@ describe('a moved part in the editor', () => {
 	test('is drawn at the size it’s shown at, and again only when that or what it shows changes', async () => {
 		const view = viewOf([piece()])
 		const at = holders()
-		const shown = new PieceView(view.ctx, at, element(), () => 'darken')
+		const shown = new PieceView(view.ctx, at, element(), () => 'darken', watch)
 		shown.update(element(), 2)
 		await settle()
 		expect(view.since()).toEqual(['picture of 100,690,300,720 blank 0', 'draw 2'])
@@ -133,7 +123,7 @@ describe('a moved part in the editor', () => {
 		const view = viewOf([piece()])
 		const at = holders()
 		const go = view.hold()
-		const shown = new PieceView(view.ctx, at, element(), () => 'darken')
+		const shown = new PieceView(view.ctx, at, element(), () => 'darken', watch)
 		shown.update(element(), 2)
 		await settle()
 		shown.destroy()
@@ -149,7 +139,7 @@ describe('a moved part in the editor', () => {
 		const view = viewOf([piece()])
 		const at = holders()
 		let blend: PieceBlend = 'normal'
-		const shown = new PieceView(view.ctx, at, element({ angle: 90 }), () => blend)
+		const shown = new PieceView(view.ctx, at, element({ angle: 90 }), () => blend, watch)
 		expect(view.since()).toContain('marks of 1')
 		const page = () => at.paper.querySelector<HTMLElement>('.oxidian-pdf-piece-page')
 		// The page's corner is 100 left of and 462 above the part's, which is turned about its own middle.
@@ -172,7 +162,7 @@ describe('a moved part in the editor', () => {
 		const paperOf = (paper: string, blend: PieceBlend) => {
 			const view = viewOf([piece({ paper })])
 			const at = holders()
-			const shown = new PieceView(view.ctx, at, element({ paper }), () => blend)
+			const shown = new PieceView(view.ctx, at, element({ paper }), () => blend, watch)
 			const { backgroundColor } = at.paper.querySelector<HTMLElement>('.oxidian-pdf-piece-sheet')!.style
 			shown.destroy()
 			return backgroundColor
@@ -187,7 +177,7 @@ describe('a moved part in the editor', () => {
 		}
 		const errors = spyOn(console, 'error').mockImplementation(() => {})
 		const at = holders()
-		const shown = new PieceView(view.ctx, at, element(), () => 'darken')
+		const shown = new PieceView(view.ctx, at, element(), () => 'darken', watch)
 		shown.update(element(), 2)
 		await settle()
 		expect(at.paper.classList.contains('is-failed')).toBe(true)
@@ -205,7 +195,7 @@ test('the pages follow the parts shown on them, not those hidden, and hear whose
 		return pieces.map(({ from }) => from.page)
 	}
 	const changed: number[] = []
-	const stop = followPieces({ opened: () => view.pdf, hides: (a) => a.id === 'p2', textChanged: (opened, page) => (expect(opened).toBe(view.pdf), void changed.push(page)) })
+	const stop = followPieces({ opened: () => view.pdf, hides: (a) => a.id === 'p2', textChanged: (opened, page) => (expect(opened).toBe(view.pdf), void changed.push(page)) }, watch)
 	expect(set).toEqual([['p1', 'of 3']])
 	view.change([cover])
 	expect([set.at(-1), changed]).toEqual([['of 1'], [1]])
