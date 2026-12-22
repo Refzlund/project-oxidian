@@ -27,8 +27,11 @@ const nearby = 18
 /** The thickest a line is that may lie along the edge, or cross another (points). */
 const thickest = 2
 
-/** How wide, and how far across the edge, one colour is that's a shaded area, not a stroke of a letter (points): a table's lowest rows. */
+/** How wide one colour is, along the edge and across it, that's a shaded area (points): a table's lowest rows. It's as long as `longestBar` one way, or it may be a stroke of a title's letter. */
 const shade = { wide: 11, deep: 12 }
+
+/** How far apart what's on both sides of the edge may be and still be one letter's (points): between the dots of a printed figure, or the bars of a display's. */
+const letterGap = 1
 
 /** How far short of a part's edge a mark may stop and still leave some of what it's on beside the part (points), where that goes on through the edge. */
 const farShort = 12
@@ -235,8 +238,9 @@ class Edge {
 		if (this.#past < 2) return found
 		const first = Int32Array.from({ length: this.#length }, (_, along) => this.#rowFrom(0, 1, along))
 		const crossing: Run[] = []
-		// (A badly printed letter may have a gap of a row, right there: on either side of the edge.)
-		for (const gap of [0, 1]) {
+		// (The edge may be right in a gap of a letter.)
+		const gaps = Math.round(letterGap * this.#scale)
+		for (let gap = 0; gap <= gaps; gap++) {
 			const isInk = (along: number) => this.#row(first[along] + gap).ink[along] > this.#apart
 			for (let start = 0, end = 0; start < this.#length; start = end + 1) {
 				end = start
@@ -246,16 +250,21 @@ class Edge {
 				const run: Run = { start, end, row: first[centre] + gap }
 				const last = this.#rowFrom(-1, -1, centre)
 				// (Slanted, it goes on beside where it was; and a row further out, or nobody could read what's left.)
-				const room = run.row - last
-				if ((this.#hasInk(last, run, room) || this.#hasInk(last - 1, run, room + 1)) && this.#hasInk(run.row + 1, run, 1)) crossing.push(run)
+				const isBefore = Array.from({ length: gaps - gap + 1 }, (_, more) => last - more).some((row) => this.#hasInk(row, run, run.row - row))
+				if (isBefore && this.#hasInk(run.row + 1, run, 1)) crossing.push(run)
 			}
 		}
 
-		const lines = crossing.filter((run) => this.#thick(run) < shade.wide).map((run) => (run.start + run.end) / 2 / this.#scale)
+		// (What's on a shaded area, or a ruled line along its side, is told by itself.)
+		const each = crossing.flatMap((run) => {
+			const onShade = this.#onShade(run)
+			return [{ run, isShade: !!onShade }, ...(onShade ?? []).map((other) => ({ run: other, isShade: false }))]
+		})
+		const lines = each.filter(({ run, isShade }) => !isShade && this.#thick(run) < shade.wide).map(({ run }) => (run.start + run.end) / 2 / this.#scale)
 		const isMarked = (run: Run) => run.start + this.#from < this.#own && run.end + this.#from > 0
 		const areas: Run[] = []
-		for (const run of crossing) {
-			const isPlain = this.#isShade(run) || this.#isRule(run, lines)
+		for (const { run, isShade } of each) {
+			const isPlain = isShade || this.#isRule(run, lines)
 			if (isPlain && this.#thick(run) > thickest) areas.push(run)
 			if (isMarked(run)) (isPlain ? found.plain : found.letters).push(run)
 		}
@@ -326,9 +335,13 @@ class Edge {
 		return !isOneOfMany((run.start + run.end) / 2 / this.#scale, length, lines)
 	}
 
-	/** Whether a run is of a shaded area that goes on straight across: one colour, wide and far, whatever is written on it further on. */
-	#isShade(run: Run): boolean {
-		if (this.#thick(run) < shade.wide) return false
+	/**
+	 * What of a run has another colour than the shaded area it's of, one that goes on straight across: wide and far, whatever is
+	 * written on it further on. Null when it's of none.
+	 */
+	#onShade(run: Run): Run[] | null {
+		const thick = this.#thick(run)
+		if (thick < shade.wide) return null
 		const [start, end] = [run.start + 2, run.end - 2]
 		const colour = channels.map((c) => {
 			const { at } = this.#row(run.row)
@@ -339,6 +352,17 @@ class Edge {
 			for (let i = start; i < end; i++) if (this.#difference(row, i, colour) <= this.#apart) same++
 			return same / (end - start)
 		}
-		return share(run.row) > 0.97 && this.#goesFar(run.row, (row) => share(row) >= 0.5) >= shade.deep
+		if (share(run.row) < 0.5) return null
+		// (One that goes on past what's looked at is longer than can be told. And there's some of it over and under any word on it.)
+		const isLong = thick >= longestBar || (thick >= nearby && (run.start === 0 || run.end === this.#length))
+		if (this.#goesFar(run.row, (row) => share(row) >= 0.2) < (isLong ? shade.deep : longestBar)) return null
+
+		const others: Run[] = []
+		for (let from = start, to = start; from < end; from = to + 1) {
+			to = from
+			while (to < end && this.#difference(run.row, to, colour) > this.#apart) to++
+			if (to > from) others.push({ start: from, end: to, row: run.row })
+		}
+		return others
 	}
 }

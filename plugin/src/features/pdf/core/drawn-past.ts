@@ -18,8 +18,8 @@ import type { UserRect } from './types'
 	  askew to have a gap) is taken up to there and reported: nobody can tell then what belongs to the marked words.
 	→ KEY: words the PDF has as text are left out of this (`settled`): where their letters are is known, and the line
 	  above a tightly cut one is not to go too.
-	→ KEY: a part drawn by hand often has a sliver of the next line in it, which isn't what's marked: that line stays. Of
-	  text, a letter counts by its middle; here, by how little of it is in the part (`sliver`).
+	→ KEY: a part drawn by hand often has a sliver of the next line in it, which isn't what's marked: that line stays. As
+	  with text (`letters.ts`), what counts is how little of it is in the part (`sliver`).
 	→ NOTE: lines of a table or under words are no letters: they don't count as drawn, but go with letters they cross.
 */
 

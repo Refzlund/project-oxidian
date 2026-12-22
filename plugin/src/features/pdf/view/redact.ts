@@ -2,7 +2,7 @@ import { newId } from '@oxidian/drawing/model'
 import { Notice } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import type { PageSeen } from '../core/beside-parts'
-import { farthest } from '../core/drawn-page'
+import { longestBar } from '../core/drawn-shapes'
 import type { RedactionAnnotation, UserRect } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { placesUnder, rectsToRedact, redactionLook, redactionsFromSelection, redactToolId, seenIn, type PartArea } from './area-marks'
@@ -68,7 +68,8 @@ async function seenAround(pdf: OpenedPdf, { page, rect }: PartArea): Promise<Pag
 		const { layer } = pdf
 		// (One after the other: what PDF.js reads of a page for one may be let go again by the next.)
 		const shapes = await layer.drawnOn(page)
-		const drawn = await layer.drawnAround(page, rect, farthest + 8)
+		// (As far around it as tells a ruled line or a shaded row from a letter's stroke: a copy has all of the page.)
+		const drawn = await layer.drawnAround(page, rect, longestBar)
 		return seenIn(text, drawn, shapes)
 	} catch (error) {
 		// (Recovered: the person is told to look at the page themselves.)

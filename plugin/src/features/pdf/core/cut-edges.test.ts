@@ -62,9 +62,13 @@ describe('something crosses the edge a mark ends at', () => {
 		expect(asks(word.map(([l, , r]): UserRect => [l, 111, r, 119]), { part: whole.part, mark: [48, 95, 104, 109.5] })).toBe(true)
 	})
 
-	test('a letter with a gap of a row in it, right at the edge', () => {
+	test('a letter with a gap in it, as between the bars of a display’s figures, right at the edge', () => {
 		// (A row is 0.36 points; the mark takes up to 105.7.)
-		for (const gap of [105.36, 105.72] as const) expect([gap, asks(word.flatMap(([l, b, r, t]): UserRect[] => [[l, b, r, gap], [l, gap + 0.36, r, t]]), cut)]).toEqual([gap, true])
+		for (const [from, to] of [[105.36, 105.72], [105.72, 106.08], [104.7, 105.7], [105.2, 106.2], [105.7, 106.7]]) {
+			expect([from, asks(word.flatMap(([l, b, r, t]): UserRect[] => [[l, b, r, from], [l, to, r, t]]), cut)]).toEqual([from, true])
+		}
+		// (Two lines of text are further apart.)
+		expect(asks(word.flatMap(([l, b, r]): UserRect[] => [[l, b - 5, r, 104.8], [l, 106.6, r, 114]]), cut)).toBe(false)
 	})
 
 	test('a thin straight line much longer than a letter is none, also where others cross it or its page is speckled; a short one may be one', () => {
@@ -116,9 +120,16 @@ describe('something crosses the edge a mark ends at', () => {
 			// (White on it, as the paper around it is.)
 			expect([colour, asks([row(colour), { rect: [55, 104, 66, 106], colour: '#ffffff' }], side)]).toEqual([colour, true])
 		}
-		// Two rows with a ruled line between them, and one that's only a bar.
+		// Two rows with a ruled line between them, one with a line along its side, and one that's only a bar.
 		expect(asks([{ rect: [20, 84, 300, 98], colour: '#ccd9f2' }, { rect: [20, 98.8, 300, 112], colour: '#ccd9f2' }], side)).toBe(false)
+		expect(asks([row('#ccd9f2'), [20, 111.4, 300, 112]], side)).toBe(false)
+		expect(asks([row('#ccd9f2'), [54, 110, 66, 112]], side)).toBe(true)
 		expect(asks([{ rect: [56, 98, 66, 112], colour: '#ccd9f2' }], side)).toBe(true)
+		// The strokes of a title's letters, as thick as a row is high.
+		const title: UserRect[] = [[70, 80, 84, 140], [110, 80, 124, 140]]
+		expect([asks(title, side), asks(title, { part: [60, 60, 200, 110], mark: [60, 60, 200, 110] })]).toEqual([true, true])
+		// (Seen from a word in a row, that's as wide as can be told.)
+		expect(asks([{ rect: [20, 60, 300, 84], colour: '#ccd9f2' }], { part: [60, 74, 200, 130], mark: [90, 74, 110, 130] })).toBe(false)
 	})
 
 	test('what plainly is no letter is told apart from nothing at all: there’s nothing to look for past it', () => {

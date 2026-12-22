@@ -262,6 +262,18 @@ describe('over a part of a page moved elsewhere', () => {
 		}
 	})
 
+	test('past both sides of the gap: what’s marked on the page is one mark, the larger side of it first', async () => {
+		const view = viewWith({ pieces: [part()], gaps: [[90, 303, 310, 328]] })
+		const made = marks(await over(view, redact(view), [120, 296, 200, 340]))
+		expect(made.map(({ rects }) => rects)).toEqual([
+			[
+				[120, 328, 200, 340],
+				[120, 296, 200, 303]
+			],
+			[[120, 690, 200, 720]]
+		])
+	})
+
 	test('one reaching past its page’s edge: what’s over the edge is marked too, also by a drag beginning beside the page', async () => {
 		// (100 points of it are past the page's right edge, at 612.)
 		const hanging = part({ x: 512 })
@@ -292,6 +304,9 @@ describe('over a part of a page moved elsewhere', () => {
 			[146, 695, 180, 720],
 			[148, 712, 172, 724.5]
 		])
+		// (3 points of them, the part being over their middle: it has a good part of their ink.)
+		const high = viewWith({ pieces: [part()], own: [{ ...line, transform: [10, 0, 0, 10, 100, 717] }] })
+		expect(marks(await over(high, redact(high), [146, 305, 180, 330]))[0].rects[1]).toEqual([148, 714.5, 172, 727])
 		// Words whole in the part add nothing.
 		const whole = viewWith({ pieces: [part()], own: [{ ...line, transform: [10, 0, 0, 10, 100, 700] }] })
 		expect(marks(await over(whole, redact(whole), [146, 305, 180, 325]))[0].rects).toHaveLength(1)
