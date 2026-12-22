@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from 'bun:test';
 import { sha256 } from '@oxidian/content';
 import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
-import { utf8 } from '@oxidian/protocol';
+import { textOf, Y } from '@oxidian/notes';
+import { encodeFrame, FRAME, LIMITS, utf8 } from '@oxidian/protocol';
 import { AGENT_METHODS, callCore, RPC_METHODS } from '../src/core/rpc';
 import type { Sql } from '../src/core/sql';
-import { joinAgent, makeAgent, raw, rawAs, type AgentDevice } from './agent-harness';
+import { joinAgent, makeAgent, noteOf, raw, rawAs, socketOf, type AgentDevice } from './agent-harness';
 import { offline, online, snapshot, until, World, type TestDevice } from './harness';
 
 /**
@@ -133,7 +134,7 @@ test('it changes files only in the folders it may edit, and never a hidden or a 
 	expect(await commit({ op: 'delete', fileId: readme.fileId, base: readme.version })).toMatchObject({ ok: false, code: 'forbidden' });
 	expect(await commit({ op: 'rename', fileId: notes.fileId, to: 'Site/notes.md', base: notes.version })).toMatchObject({ ok: false, code: 'forbidden' });
 	expect(await commit({ op: 'folder', from: 'Site', to: 'Elsewhere' })).toMatchObject({ ok: false, code: 'forbidden' });
-	expect((await rawAs(world, agent, 'POST', `notes/${readme.fileId}`, { update: 'AAA=' })).status).toBe(403);
+	expect((await rawAs(world, agent, 'POST', `notes/${readme.fileId}`, { update: noteOf('its words') })).status).toBe(403);
 	expect(await note('Site/Agents/Claude/ok.md')).toMatchObject({ ok: true });
 	expect(await put('Site/Agents/Claude/ok.txt')).toMatchObject({ ok: true });
 });
@@ -149,6 +150,33 @@ test('every vault method that isn’t listed for agents is refused, those of a p
 	expect((await rawAs(world, agent, 'POST', 'invites', { kind: 'device' })).status).toBe(403);
 	expect((await rawAs(world, agent, 'POST', 'rules', { rules: [] })).status).toBe(403);
 	expect((await rawAs(world, agent, 'POST', 'agents', { name: 'B', folders: FOLDERS })).status).toBe(403);
+});
+
+test('an edit of its that gets no answer, as it builds on one that was too large, is over all the same: what others write next isn\'t counted as its', async () => {
+	const laptop = await vaultWithProject();
+	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', FOLDERS));
+	const { fileId } = (await laptop.engine.api.snapshot()).files.find((f) => f.path === 'Site/Agents/Claude/notes.md')!;
+	const core = world.server.core(world.vault);
+	const take = core.message.bind(core);
+	/** Whose message the server still thinks it answers, after each one it took. */
+	const after: unknown[] = [];
+	core.message = (...args: Parameters<typeof take>) => {
+		take(...args);
+		after.push((core as unknown as { answering: unknown }).answering);
+	};
+	const socket = await socketOf(agent);
+	socket.send({ t: 'open', file: fileId, sv: 'AA==' });
+	await socket.heard('opened');
+
+	const doc = new Y.Doc();
+	doc.on('update', (payload: Uint8Array) => socket.send(encodeFrame({ type: FRAME.update, file: fileId, payload })));
+	const before = after.length;
+	textOf(doc).insert(0, 'y'.repeat(LIMITS.segmentHardCap));
+	textOf(doc).insert(0, 'more');
+	await until(() => after.length === before + 2, 10_000);
+	expect(after.slice(before)).toEqual([null, null]);
+	expect(await socket.heard('error')).toMatchObject([{ code: 'too-large', file: fileId }]);
+	socket.close();
 });
 
 test('over the socket it may only follow and edit its notes', async () => {
