@@ -49,6 +49,19 @@ const PART_BYTES = 255;
 const encoder = new TextEncoder();
 
 /**
+ * @description What stops one of the vault's computers from holding a file or folder by this name (one part of a path), or
+ *   null when they all can. For the message: it finishes "its name …".
+ * @example nameProblem('a:b.md') // 'holds a character Windows can't: <>:"\\|?*'
+ */
+export function nameProblem(part: string): string | null {
+	if (FORBIDDEN.test(part)) return 'holds a character Windows can’t use in a name: < > : " \\ | ? * or a control character';
+	if (RESERVED.test(part)) return 'is one Windows keeps for itself (con, prn, aux, nul, com1, lpt1 and the like)';
+	if (/[. ]$/.test(part)) return 'ends in a dot or a space, which Windows drops';
+	if (encoder.encode(part).length > PART_BYTES) return 'is too long (255 bytes at most)';
+	return null;
+}
+
+/**
  * @description Why an agent may not make a file at `path`, or null when it may (its folders still decide). Stricter than
  *   for a person's device: a name that one of the vault's computers can't hold is refused at once, where an agent can
  *   simply pick another, rather than failing on that computer later.
@@ -64,8 +77,7 @@ export function agentPathProblem(path: string): AgentPathProblem | null {
 	if (parts.some((part) => part === '' || part === '.' || part === '..')) return 'unsafe';
 	if (isSecretFile(path)) return 'secret';
 	if (parts.some((part) => part.startsWith('.'))) return 'hidden';
-	const unsafe = (part: string) => FORBIDDEN.test(part) || RESERVED.test(part) || /[. ]$/.test(part) || encoder.encode(part).length > PART_BYTES;
-	return parts.some(unsafe) ? 'unsafe' : null;
+	return parts.some((part) => nameProblem(part) !== null) ? 'unsafe' : null;
 }
 
 /** Texts that are a login by their shape: what each is called, and what gives it away. */

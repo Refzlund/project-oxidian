@@ -1,0 +1,211 @@
+/*
+	──────────────────────────────
+	        Ignore files
+	──────────────────────────────
+	`.oxidianignore`, in the folder an agent's machine syncs, says what stays on that machine, written as a `.gitignore` is
+	(https://git-scm.com/docs/gitignore): one pattern a line, the last one that matches decides, `!` takes a file back in,
+	`/` at the start or inside ties a pattern to the folder the file is in, `/` at the end means folders only, `*`, `?` and
+	`[…]` stay inside a name and `**` crosses folders. As with Git, nothing inside an ignored folder can be taken back in.
+
+	→ KEY: matched name by name, without building a regular expression: a line in the file can't make a check slow.
+*/
+
+/** One line of an ignore file. */
+export interface IgnoreRule {
+	/** The line as written, for saying which one left a file out. */
+	line: string;
+	/** `!`: files it matches are synced after all. */
+	negated: boolean;
+	/** Ends in `/`: folders only (and with them everything inside). */
+	foldersOnly: boolean;
+	/** The pattern's parts between slashes. One that isn't tied to the top starts with `**`. */
+	parts: string[];
+}
+
+/** Spaces at a line's end don't count, unless the last one is written `\ `. */
+function withoutTrailingSpaces(line: string): string {
+	let end = line.length;
+	while (end > 0 && line[end - 1] === ' ' && !escaped(line, end - 1)) end--;
+	return line.slice(0, end);
+}
+
+/** Whether the character at `at` has an odd number of `\` right before it. */
+function escaped(line: string, at: number): boolean {
+	let slashes = 0;
+	while (line[at - 1 - slashes] === '\\') slashes++;
+	return slashes % 2 === 1;
+}
+
+/**
+ * @description Reads an ignore file.
+ * @returns its rules in order; blank lines, comments (`#`) and patterns that name nothing (`/`) are left out
+ * @example parseIgnore('*.log\n!keep.log\n/drafts/')
+ */
+export function parseIgnore(text: string): IgnoreRule[] {
+	const rules: IgnoreRule[] = [];
+	for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+		const line = withoutTrailingSpaces(raw);
+		if (!line || line.startsWith('#')) continue;
+		const negated = line.startsWith('!');
+		let pattern = negated ? line.slice(1) : line;
+		const foldersOnly = pattern.endsWith('/');
+		pattern = pattern.replace(/\/+$/, '');
+		const tied = pattern.includes('/');
+		const parts = pattern.split('/').filter((part) => part !== '');
+		if (!parts.length) continue;
+		rules.push({ line, negated, foldersOnly, parts: tied ? parts : ['**', ...parts] });
+	}
+	return rules;
+}
+
+/** Whether one character is in a `[…]` whose inside is `body` (`!` or `^` first: every other character). */
+function inClass(char: string, body: string): boolean {
+	const not = body[0] === '!' || body[0] === '^';
+	let found = false;
+	for (let i = not ? 1 : 0; i < body.length; i++) {
+		if (body[i] === '\\' && i + 1 < body.length) i++;
+		const low = body[i];
+		if (body[i + 1] === '-' && i + 2 < body.length) {
+			i += 2;
+			if (body[i] === '\\' && i + 1 < body.length) i++;
+			if (low <= char && char <= body[i]) found = true;
+		} else if (low === char) found = true;
+	}
+	return found !== not;
+}
+
+/** Where a `[…]` that starts at `at` ends (its `]`), or -1 when it never does: the `[` is then an ordinary character. */
+function classEnd(pattern: string, at: number): number {
+	let i = at + 1;
+	if (pattern[i] === '!' || pattern[i] === '^') i++;
+	// A `]` right at the start is a member, not the end.
+	if (pattern[i] === ']') i++;
+	for (; i < pattern.length; i++) {
+		if (pattern[i] === '\\') i++;
+		else if (pattern[i] === ']') return i;
+	}
+	return -1;
+}
+
+/** Whether one name (no slash) fits one part of a pattern. At most `name.length × pattern.length` steps. */
+function nameFits(name: string, pattern: string): boolean {
+	let n = 0;
+	let p = 0;
+	// Where the last `*` was, and how much of the name it has taken: on a mismatch it takes one character more.
+	let star = -1;
+	let taken = 0;
+	while (n < name.length) {
+		let next = -1;
+		if (pattern[p] === '*') {
+			star = p++;
+			taken = n;
+			continue;
+		}
+		if (pattern[p] === '?') next = p + 1;
+		else if (pattern[p] === '[' && classEnd(pattern, p) > 0) {
+			const end = classEnd(pattern, p);
+			if (inClass(name[n], pattern.slice(p + 1, end))) next = end + 1;
+		} else if (pattern[p] === '\\' && p + 1 < pattern.length) {
+			if (pattern[p + 1] === name[n]) next = p + 2;
+		} else if (p < pattern.length && pattern[p] === name[n]) next = p + 1;
+		if (next >= 0) {
+			p = next;
+			n++;
+		} else if (star >= 0) {
+			p = star + 1;
+			n = ++taken;
+		} else return false;
+	}
+	while (pattern[p] === '*') p++;
+	return p === pattern.length;
+}
+
+/** Whether a path's names fit a pattern's parts, `**` standing for any number of names (at the end: at least one). */
+function partsFit(names: readonly string[], parts: readonly string[]): boolean {
+	// `reach[n]`: the parts so far fit exactly the first n names.
+	let reach = new Array<boolean>(names.length + 1).fill(false);
+	reach[0] = true;
+	for (const [i, part] of parts.entries()) {
+		const next = new Array<boolean>(names.length + 1).fill(false);
+		if (part === '**') {
+			let open = false;
+			for (let n = 0; n <= names.length; n++) {
+				const before = reach[n];
+				next[n] = open || (before && i < parts.length - 1);
+				open ||= before;
+			}
+		} else for (let n = 0; n < names.length; n++) if (reach[n] && nameFits(names[n], part)) next[n + 1] = true;
+		reach = next;
+	}
+	return reach[names.length];
+}
+
+/** The rule that decides one entry by itself (its folders not looked at), or null when none matches it. */
+function decides(rules: readonly IgnoreRule[], names: readonly string[], folder: boolean): IgnoreRule | null {
+	for (let i = rules.length - 1; i >= 0; i--) if ((folder || !rules[i].foldersOnly) && partsFit(names, rules[i].parts)) return rules[i];
+	return null;
+}
+
+/**
+ * @description Whether an ignore file's rules leave a path out: one of its folders is ignored, or it is itself.
+ * @param path - inside the synced folder, parts joined by `/`
+ * @param folder - the path is a folder (a pattern ending in `/` matches only those)
+ * @returns the rule that left it out, or null when it syncs
+ * @example ignoredBy(parseIgnore('build/'), 'site/build/index.html') // the rule `build/`
+ */
+export function ignoredBy(rules: readonly IgnoreRule[], path: string, folder = false): IgnoreRule | null {
+	if (!rules.length) return null;
+	const names = path.split('/');
+	for (let depth = 1; depth <= names.length; depth++) {
+		const rule = decides(rules, names.slice(0, depth), folder || depth < names.length);
+		if (rule && !rule.negated) return rule;
+	}
+	return null;
+}
+
+/** The ignore file's name, at the top of the synced folder. It stays on its machine itself, as every hidden file does. */
+export const IGNORE_FILE = '.oxidianignore';
+
+/**
+ * What an agent's machine never syncs, before its own `.oxidianignore` (whose `!` can take most of it back in): what
+ * version control, package managers, editors and systems keep for themselves. Only names nobody gives a folder of notes:
+ * `build` or `dist` is left out only beside a project's own files (the program looks at the disk for that).
+ */
+export const BUILT_IN_IGNORES: readonly IgnoreRule[] = parseIgnore(`
+.git
+.hg/
+.svn/
+.jj/
+node_modules/
+bower_components/
+__pycache__/
+*.py[co]
+.venv/
+.tox/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.cache/
+.parcel-cache/
+.turbo/
+.next/
+.nuxt/
+.svelte-kit/
+.gradle/
+.terraform/
+.idea/
+.vscode/
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.#*
+~$*
+*.crdownload
+*.oxidian-part
+${IGNORE_FILE}
+`);
