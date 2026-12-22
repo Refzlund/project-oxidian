@@ -537,15 +537,16 @@ export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | 
 	Besides its cells, a spreadsheet has tabs, their settings (sizes, hidden and frozen lines, a filter), charts and
 	named ranges. Any of them changed elsewhere, no step from before is gone to (`SheetSession.#settingsAt`). Settings keep
 	the history all the same: each step says so when it is asked for (`besidesCellsNotice`). A tab gone or renamed, merged
-	cells, a named range gone or renamed, or a part this version can't read end it, told at once (`beyondCellsNotice`).
+	cells, a named range gone or renamed, a part this version can't read, or rows of the table of values left among the
+	sheet's lines end it, told at once (`beyondCellsNotice`).
 */
 
 /**
  * Which part of a spreadsheet besides its cells changed: `settings`, which keeps the history; or one that ends it, as
- * `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read, any other, or
- * merged cells that only moved.
+ * `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read, any other,
+ * merged cells that only moved, or two changes combined as one piece of text (`tableRowsAdded`).
  */
-export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other' | 'mergesMoved'
+export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other' | 'mergesMoved' | 'combined'
 
 /** What of a tab, besides its cells, is placed by its rows, or by its columns: moved with them. */
 const placed: Record<Axis, readonly string[]> = {
@@ -557,18 +558,20 @@ const placed: Record<Axis, readonly string[]> = {
 const partKinds = new Map<string, BeyondCells>([
 	...['added', 'order', 'color', 'gridlines', 'headings', 'charts', 'names', ...placed.row, ...placed.col].map((part) => [part, 'settings'] as const),
 	...['gone', 'name', 'merges'].map((part) => [part, 'tabs'] as const),
-	['namesGone', 'other']
+	['namesGone', 'other'],
+	['tableRows', 'combined']
 ])
 
 /**
  * @description What besides cells differs between two versions of a spreadsheet: `tab!part` for a part of a tab, by its
  * id (`added` and `gone` for a tab only one of them has; `mergesMoved` for merged cells of the same sizes, only
  * elsewhere), and `charts`, `names` (`namesGone` too, where one is no
- * longer there), `header` or `broken` for the rest.
+ * longer there), `header`, `broken` or, of the lines kept there, `tableRows` (`tableRowsAdded`) for the rest.
  */
 export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<string> {
 	const changed = new Set<string>()
-	for (const part of ['charts', 'names', 'header', 'broken'] as const) if (!sameData(before[part], after[part])) changed.add(part)
+	for (const part of ['charts', 'names', 'header'] as const) if (!sameData(before[part], after[part])) changed.add(part)
+	if (!sameData(before.broken, after.broken)) changed.add(tableRowsAdded(before.broken, after.broken) ? 'tableRows' : 'broken')
 	const names = new Set(after.names.map(({ name }) => name.toLowerCase()))
 	if (before.names.some(({ name }) => !names.has(name.toLowerCase()))) changed.add('namesGone')
 	if (before.sheets === after.sheets) return changed
@@ -581,6 +584,28 @@ export function changedSettings(before: Spreadsheet, after: Spreadsheet): Set<st
 	}
 	for (const id of now.keys()) changed.add(`${id}!added`)
 	return changed
+}
+
+/**
+ * @description Whether all that differs among the lines this version can't read (`Spreadsheet.broken`) is rows of a
+ * Markdown table, some of them added. A sheet's own lines are JSON, so nobody's version writes one there.
+ * → KEY: Oxidian's own merge does: a change of more lines than it compares one by one (`MAX_LINE_EDITS` in the notes
+ *   package's `segments.ts`) goes in as one piece, from the first line it changed down into the table of values under the
+ *   sheet, and someone else's row of that table, changed at the same time, then stands among the sheet's lines: a sort of
+ *   140 rows, and one value typed. Told as a part this version can't read, it was untrue.
+ * → GOTCHA: rows only taken away don't count: somebody cleaned the note by hand, and nothing was combined.
+ */
+function tableRowsAdded(before: readonly string[], after: readonly string[]): boolean {
+	const [was, now] = [countOf(before), countOf(after)]
+	const changed = [...new Set([...before, ...after])].filter((line) => was.get(line) !== now.get(line))
+	return changed.every((line) => line.startsWith('|')) && changed.some((line) => (now.get(line) ?? 0) > (was.get(line) ?? 0))
+}
+
+/** How often each line is among `lines`. */
+function countOf(lines: readonly string[]): Map<string, number> {
+	const count = new Map<string, number>()
+	for (const line of lines) count.set(line, (count.get(line) ?? 0) + 1)
+	return count
 }
 
 /** The sizes of a tab's merged cells, in one text, wherever they are. */
@@ -613,7 +638,7 @@ export function changedBeyondCells(changed: ReadonlySet<string>, moved: { has(ta
 		return partKinds.get(part) ?? 'unread'
 	}
 	const kinds = new Set([...changed].map(kindOf))
-	return (['tabs', 'unread', 'other', 'mergesMoved', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
+	return (['tabs', 'unread', 'other', 'mergesMoved', 'combined', 'settings'] as const).find((kind) => kinds.has(kind)) ?? null
 }
 
 /** Whether something of `settings` (`changedSettings`) is placed by the lines `move` moved, or reads cells by them. */
@@ -694,7 +719,8 @@ export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>, undone
 		tabs: `${changed} in its tabs' names, its tabs or its merged cells`,
 		unread: `${changed} in a part this version of Oxidian can't read`,
 		other: `${changed} in more than its cells`,
-		mergesMoved: 'merged cells of this spreadsheet are in another place after a change made elsewhere'
+		mergesMoved: 'merged cells of this spreadsheet are in another place after a change made elsewhere',
+		combined: 'a change that touched many cells of this spreadsheet was combined with another one'
 	}
 	return `${undone ? "your undone changes can't be made again" : "your earlier changes can't be undone"} any more: ${told[what]}.`
 }

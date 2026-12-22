@@ -5238,6 +5238,45 @@ describe('two people in one spreadsheet, live', () => {
 			for (const side of [both.a, both.b]) expect([grid(side).A1, grid(side).A2, side.view.liveAgreeing]).toEqual([undefined, 'name6', false])
 		})
 
+		test.each([
+			[140, true],
+			[110, false]
+		])('apart, he sorts %i rows and she types one value: where their texts are combined as one piece, rows of the table of values end up among the sheet’s lines, and both are told that; else he can undo his sort', async (count, combined) => {
+			const { sortRange } = await import('./sort')
+			const { writeSheetWithValues } = await import('./note-values')
+			const rows = Array.from({ length: count }, (_, i) => i + 1)
+			const table = spreadsheetWith(Object.fromEntries([['A1', 'name'], ['B1', 'key'], ['C1', 'price'], ['D1', 'note'], ...rows.flatMap((n) => [[`A${n + 1}`, `r${n}`], [`B${n + 1}`, String((n * 7919) % 10007)], [`C${n + 1}`, `c${n}`]])]))
+			// (As Oxidian writes it, its table of values under the sheet: without one, the first save would rewrite all of it.)
+			const text = writeSheetWithValues(`---\noxidian-sheet: true\n---\n${sheetBlock(table)}\n`, table, new Workbook(table))
+			const people = await realSessions(() => pair(text, 3, {}, [10, 20]))
+			const { a, b } = people
+			const told = await toldBy(async () => {
+				people.offline()
+				real(a).apply((s) => {
+					const inputs = new Map(s.cells.map((cell) => [cell.cell, cell.input]))
+					return sortRange(s, 's1', parseRange(`A1:D${count + 1}`)!, [{ col: 1, descending: false }], true, (row, col) => Number(inputs.get(formatCell({ row, col }))) || (inputs.get(formatCell({ row, col })) ?? ''))
+				})
+				real(b).apply(typed(`D${count / 2 + 1}`, 'hers'))
+				await settle()
+				people.online()
+				await atRest(people)
+			})
+			const combinedNotice = "Oxidian: your earlier changes can't be undone any more: a change that touched many cells of this spreadsheet was combined with another one."
+			expect(told).toEqual(combined ? [combinedNotice, combinedNotice] : [])
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+			for (const side of [a, b]) {
+				const { broken } = real(side).spreadsheet
+				expect([broken.length > 0, broken.every((line) => line.startsWith('|'))]).toEqual([combined, true])
+				expect(real(side).history.canUndo).toBe(!combined)
+				// (Her value beside the record she typed it for, wherever the sort put that.)
+				const shown = grid(side)
+				expect(shown[`D${Object.entries(shown).find(([, input]) => input === `r${count / 2}`)![0].slice(1)}`]).toBe('hers')
+			}
+			if (combined) return
+			expect(await toldBy(async () => (real(a).undo(), await atRest(people)))).toEqual([])
+			for (const side of [a, b]) expect([grid(side).A2, grid(side)[`D${count / 2 + 1}`]]).toEqual(['r1', 'hers'])
+		})
+
 		test("his own values taking the place of others' lines for their cells, read back, hold back no undo: they came from him", async () => {
 			// He inserts a row and types two cells of it; she, without it, types the same two addresses: his text has two lines
 			// for each, hers read first. His next change of rows moves both, and his take their place (`writtenLive`).

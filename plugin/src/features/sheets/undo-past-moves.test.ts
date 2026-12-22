@@ -366,6 +366,7 @@ describe('which part besides cells changed, and what it does to the history', ()
 		].join('\n')
 	)
 	const onSheet = (patch: object): Change => (s) => updateSheet(s, 's1', (sheet) => ({ ...sheet, ...patch }))
+	const added = (...lines: string[]): Change => (s) => ({ ...s, broken: [...s.broken, ...lines] })
 
 	test.each<[string, Change, ReturnType<typeof changedBeyondCells>]>([
 		['a tab renamed', (s) => renameSheetTo(s, 's2', 'Rates'), 'tabs'],
@@ -388,12 +389,27 @@ describe('which part besides cells changed, and what it does to the history', ()
 		['the headings hidden', (s) => setFramePart(s, 's1', 'headings', false), 'settings'],
 		['a named range pointed elsewhere', (s) => ({ ...s, names: [{ name: 'Rate', range: "'Sheet 1'!A2" }] }), 'settings'],
 		['a chart', (s) => ({ ...s, charts: s.charts.map((chart) => ({ ...chart, anchor: { ...chart.anchor, dx: 40 } })) }), 'settings'],
+		['a line it cannot read', added('{"other":"line"}'), 'unread'],
+		['rows of a table among the lines it cannot read', added('| 71 | r70 |', '| 72 | r71 |'), 'combined'],
+		['such a row and a line it cannot read', added('| 71 | r70 |', '{"other":"line"}'), 'unread'],
+		['such a row, and one it could not read gone', (s) => ({ ...s, broken: ['| 71 | r70 |'] }), 'unread'],
+		['such a row and a resize', all(added('| 71 | r70 |'), (s) => setSizes(s, 's1', 'col', [1], 200)), 'combined'],
+		['such a row and a rename', all(added('| 71 | r70 |'), (s) => renameSheetTo(s, 's2', 'Rates')), 'tabs'],
 		['a rename and an unknown field', all(onSheet({ theme: 'night' }), (s) => renameSheetTo(s, 's2', 'Rates')), 'tabs'],
 		['a resize and an unknown field', all(onSheet({ theme: 'night' }), (s) => setSizes(s, 's1', 'col', [1], 200)), 'unread'],
 		['a cell alone', typeIn('A1', '2'), null]
 	])('%s', (_label, change, part) => {
 		// (As it arrives: written by the other device, and read here.)
 		expect(changedBeyondCells(changedSettings(shown, parseSheet(serializeSheet(change(shown)))))).toBe(part)
+	})
+
+	test('rows of a table that stood among them taken away, some or all: a part it cannot read; one more of the same added: combined', () => {
+		const left = added('| 71 | r70 |', '| 72 | r71 |')(shown)
+		const change = (broken: string[]) => changedBeyondCells(changedSettings(left, { ...left, broken: [...shown.broken, ...broken] }))
+		expect([change([]), change(['| 71 | r70 |'])]).toEqual(['unread', 'unread'])
+		expect([change(['| 71 | r70 |', '| 72 | r71 |', '| 71 | r70 |']), change(['| 73 | r72 |'])]).toEqual(['combined', 'combined'])
+		expect(change(['| 72 | r71 |', '| 71 | r70 |'])).toBe('unread')
+		expect(change(['| 71 | r70 |', '| 72 | r71 |'])).toBeNull()
 	})
 })
 
@@ -415,6 +431,8 @@ test('the sentences, word for word', () => {
 	expect(beyondCellsNotice('unread')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in a part this version of Oxidian can't read.")
 	expect(beyondCellsNotice('other')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in more than its cells.")
 	expect(beyondCellsNotice('other', true)).toBe("your undone changes can't be made again any more: this spreadsheet was changed elsewhere in more than its cells.")
+	expect(beyondCellsNotice('combined')).toBe("your earlier changes can't be undone any more: a change that touched many cells of this spreadsheet was combined with another one.")
+	expect(beyondCellsNotice('combined', true)).toBe("your undone changes can't be made again any more: a change that touched many cells of this spreadsheet was combined with another one.")
 	expect(besidesCellsNotice(true, true)).toBe("your undo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its values belong.")
 	expect(besidesCellsNotice(false, true)).toBe("your redo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its values belong.")
 	expect(besidesCellsNotice(true, false)).toBe("your undo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its changes belong.")
