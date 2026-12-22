@@ -121,10 +121,13 @@ export const WAKE_GAP_MS = 7_500;
 /** How long a widget command's id is remembered, so a retry of it returns its first result. */
 export const COMMAND_KEEP_MS = 7 * 86_400_000;
 
-/** `meta` rows holding when a folder a person's agent works in counts as left, by the person's id (`watchWork`). */
-const WORK = 'agent-work:';
-/** Past every key starting with `WORK` (its last character raised by one). */
-const WORK_END = 'agent-work;';
+/**
+ * `meta` rows holding when a nudge is next due, by what it's about and whose it is (`nudge:agents:<person>`; nobody's is
+ * everyone's): one held back as one of a burst (`nudge`), or the end of an agent's work in a folder (`watchWork`).
+ */
+const NUDGE = 'nudge:';
+/** Past every key starting with `NUDGE` (its last character raised by one). */
+const NUDGE_END = 'nudge;';
 
 /** Most files one page of a find-notes answer lists; its `next` leads to the rest. */
 export const FIND_PAGE = 200;
@@ -1077,25 +1080,19 @@ export class VaultCore {
 		}
 	}
 
-	/**
-	 * When each kind of nudge last went to a person (or everyone), and when the last of a burst since is due. Memory only:
-	 * a vault that slept through a gap loses that one, and the plugin hears at the latest when the work stops (`WORK`).
-	 */
-	private readonly nudged = new Map<string, { what: 'agents' | 'folders'; personId?: string; last: number; due: number | null }>();
+	/** When each kind of nudge last went to a person (or everyone). Memory only: after a sleep the next one just goes at once. */
+	private readonly nudged = new Map<string, number>();
 
 	/** See `VaultHost.nudge`. The first goes at once, and one more when the gap ends if others came within it. */
 	private nudge(what: 'agents' | 'folders', personId?: string): void {
 		const conns = (what === 'agents' ? this.personConns() : this.fullConns()).filter((c) => !personId || c.principal.person === personId);
 		// Nobody to tell: they ask when they connect.
 		if (!conns.length) return;
-		const key = `${what} ${personId ?? ''}`;
+		const key = `${NUDGE}${what}:${personId ?? ''}`;
 		const now = this.now();
-		const last = this.nudged.get(key)?.last ?? -Infinity;
-		if (now - last < LIMITS.agentNudgeMs) {
-			this.nudged.set(key, { what, personId, last, due: last + LIMITS.agentNudgeMs });
-			return;
-		}
-		this.nudged.set(key, { what, personId, last: now, due: null });
+		const last = this.nudged.get(key) ?? -Infinity;
+		if (now - last < LIMITS.agentNudgeMs) return this.nudgeAt(key, last + LIMITS.agentNudgeMs);
+		this.nudged.set(key, now);
 		const msg = JSON.stringify({ t: 'changed', what } satisfies ServerMessage);
 		for (const c of conns) c.send(msg);
 		if (what === 'agents' && personId) this.watchWork(personId);
@@ -1103,38 +1100,39 @@ export class VaultCore {
 
 	/**
 	 * Has a person's plugin told once more when the next folder an agent works in counts as left (`LIMITS.agentWorkingMs`),
-	 * so its mark goes. Stored: by then the vault has slept. An earlier time already stored stands: that nudge asks again.
+	 * so its mark goes.
 	 */
 	private watchWork(personId: string): void {
 		const stops = this.people.agents.workStops(personId);
-		if (stops === null) return;
-		const stored = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', WORK + personId)[0];
-		if (stored && Number(stored.value) > this.now() && Number(stored.value) <= stops) return;
-		this.sql.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', WORK + personId, String(stops));
+		if (stops !== null) this.nudgeAt(`${NUDGE}agents:${personId}`, stops);
 	}
 
-	private workDue(): { key: string; at: number }[] {
-		return this.sql.all<{ key: string; value: string }>('SELECT key, value FROM meta WHERE key >= ? AND key < ?', WORK, WORK_END).map((r) => ({ key: r.key, at: Number(r.value) }));
+	/**
+	 * Has a nudge go at a time (`sendDueNudges`). Stored: the vault can have slept by then, its sockets kept, and nothing else
+	 * would tell them. An earlier time already stored stands: that nudge asks again when the work stops.
+	 */
+	private nudgeAt(key: string, at: number): void {
+		const stored = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
+		if (stored && Number(stored.value) > this.now() && Number(stored.value) <= at) return;
+		this.sql.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', key, String(at));
 	}
 
-	/** When the next nudge held back, or the end of an agent's work in a folder, is due. */
+	private nudgesDue(): { key: string; at: number }[] {
+		return this.sql.all<{ key: string; value: string }>('SELECT key, value FROM meta WHERE key >= ? AND key < ?', NUDGE, NUDGE_END).map((r) => ({ key: r.key, at: Number(r.value) }));
+	}
+
 	private nudgeDue(): number | null {
-		const due = [...this.workDue().map((w) => w.at), ...[...this.nudged.values()].flatMap((n) => n.due ?? [])];
+		const due = this.nudgesDue().map((n) => n.at);
 		return due.length ? Math.min(...due) : null;
 	}
 
 	private sendDueNudges(): void {
-		const now = this.now();
-		for (const { key, at } of this.workDue()) {
-			if (at > now) continue;
+		for (const { key, at } of this.nudgesDue()) {
+			if (at > this.now()) continue;
+			// Forgotten first: with nobody left to tell, `nudge` does nothing, and this would stay due for ever.
 			this.sql.run('DELETE FROM meta WHERE key = ?', key);
-			this.nudge('agents', key.slice(WORK.length));
-		}
-		for (const n of [...this.nudged.values()]) {
-			if (n.due === null || n.due > now) continue;
-			// Cleared first: with nobody left to tell, `nudge` does nothing, and this would stay due for ever.
-			n.due = null;
-			this.nudge(n.what, n.personId);
+			const [what, personId] = key.slice(NUDGE.length).split(':');
+			this.nudge(what as 'agents' | 'folders', personId || undefined);
 		}
 	}
 

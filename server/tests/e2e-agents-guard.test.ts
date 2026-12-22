@@ -4,7 +4,7 @@ import { AgentApi } from '@oxidian/sync-client';
 import { encodeFrame, FRAME, fromBase64, LIMITS, utf8, type AgentFolder, type CommitOp, type CommitResult, type Principal } from '@oxidian/protocol';
 import { callCore } from '../src/core/rpc';
 import type { Sql } from '../src/core/sql';
-import { VaultCore } from '../src/core/vault';
+import { VaultCore, type Conn } from '../src/core/vault';
 import { getFile } from '../src/core/rows';
 import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, rawAs, renameOp, sentTo, socketOf, type AgentDevice, type MadeAgent } from './agent-harness';
 import { online, until, World, type JoinOptions, type TestDevice } from './harness';
@@ -586,9 +586,36 @@ test('its person’s plugin is told that it works, when a burst ends, and when i
 	expect((await listed(made)).working).toEqual([]);
 	world.server.advance(HOUR);
 	expect(await settled()).toBe(3);
-	expect(sql().all("SELECT key FROM meta WHERE key LIKE 'agent-work%'")).toEqual([]);
+	expect(sql().all("SELECT key FROM meta WHERE key LIKE 'nudge:%'")).toEqual([]);
 	// The agent's own machine hears nothing of it.
 	expect(sentTo(world, agent)).not.toContain('"changed"');
+}, 30_000);
+
+test('folders changed in a burst are told of though the vault slept before the last of it was sent', async () => {
+	const [, agent] = await claude();
+	world.server.advance(LIMITS.agentNudgeMs);
+	const socket = await socketOf(agent);
+	await calls.setExact('Site/Raw', true);
+	await calls.setExact('Site/More', true);
+	// The first is told at once, the second waits. (An answer to a message sent after it shows nothing else was sent.)
+	socket.send({ t: 'open', file: 'nothing', sv: 'AA==' });
+	await socket.heard('error');
+	const changed = () => socket.got.filter((m) => m.t === 'changed').map((m) => m.what);
+	expect(changed()).toEqual(['folders']);
+
+	// As it wakes for its alarm: nothing in memory, the machines still connected.
+	const now = core()['now']();
+	let later = 0;
+	const { conns } = (core() as unknown as { options: { conns(): Conn[] } }).options;
+	const woken = new VaultCore(sql(), { conns, now: () => now + later });
+	woken.tick();
+	later = woken.nextDue()! - now;
+	expect(later).toBeGreaterThan(0);
+	expect(later).toBeLessThanOrEqual(LIMITS.agentNudgeMs);
+	woken.tick();
+	await socket.heard('changed', 2);
+	expect(changed()).toEqual(['folders', 'folders']);
+	expect(sql().all("SELECT key FROM meta WHERE key LIKE 'nudge:folders:%'")).toEqual([]);
 }, 30_000);
 
 test('what it was refused is written once an hour, with how often', async () => {
