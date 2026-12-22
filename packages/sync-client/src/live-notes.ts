@@ -116,6 +116,8 @@ export class NoteDocs {
 	private cancelMark: (() => void) | null = null;
 	/** Each note's count at its last edit here, until the server's count passes it: those are synced again on connect. */
 	private edited = new Map<string, number>();
+	/** Of those, the ones the last session left, until a welcome says what the server has. */
+	private readonly fromBefore = new Set<string>();
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
 	/**
@@ -169,7 +171,13 @@ export class NoteDocs {
 	async load(): Promise<void> {
 		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
-		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
+		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) {
+			this.edited.set(id, n);
+			// → KEY: to be sent, until the server's count says it has them (`welcomed`). Without a socket no welcome comes, and a mark
+			//   sent past them would tell this device as well as the server that edits which never left are there.
+			this.dirty.add(id);
+			this.fromBefore.add(id);
+		}
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -211,9 +219,12 @@ export class NoteDocs {
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
-			if (n <= mark) this.edited.delete(id);
-			else if (!this.live.get(id)) this.dirty.add(id);
+			if (n <= mark) {
+				this.edited.delete(id);
+				if (this.fromBefore.has(id)) this.dirty.delete(id);
+			} else if (!this.live.get(id)) this.dirty.add(id);
 		}
+		this.fromBefore.clear();
 		this.saveEdited();
 		if (this.dirty.size) this.scheduleFlush();
 		this.scheduleMark();

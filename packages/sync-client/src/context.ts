@@ -6,10 +6,11 @@ import { LIMITS, utf8, type Claim, type CommitResult } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
 import type { NoteDocs } from './live-notes';
+import { sameStat } from './landing';
 import type { NoteMerges } from './note-merges';
 import type { OutgoingGate } from './outgoing';
 import type { Progress } from './progress';
-import type { Clock, LocalStore, VaultFs } from './ports';
+import type { Clock, LocalStore, Stat, VaultFs } from './ports';
 import type { Transfers } from './transfers';
 import type { TreeStore } from './tree';
 
@@ -44,6 +45,13 @@ export interface Ctx {
 	learnFolders(): Promise<void>;
 	/** The server refuses this agent's deletes for now (`delete-brake`): no more are sent in this pass. */
 	deletesHeld: boolean;
+	/**
+	 * On a machine that counts its deletes (`Ports.deleteBrake`), the missing files the scan under way counted and may delete in
+	 * the vault; empty outside one. Null on people's devices, where any look may.
+	 * → KEY: a missing file met anywhere else is no delete yet. The server's log tells of this machine's own uploads as well:
+	 *   read after `rm -rf`, it met the files one by one, and deleted each past the brake.
+	 */
+	counted: ReadonlySet<string> | null;
 	/** Conflict copies made in this pass: past the cap, the pass stops making more. */
 	conflicts: number;
 	/** Conflict copies this device made in the last day, by original path (kept across restarts). */
@@ -51,7 +59,10 @@ export interface Ctx {
 	/** Files the person allowed one more copy of past the day's or the vault's cap (after being asked). */
 	conflictAllowed: Set<string>;
 	saveConflictLog(): Promise<void>;
-	/** Paths the server refused (only an admin may change them), with the content refused, so they aren't retried. */
+	/**
+	 * Paths the server refused (only an admin may change them), with the content refused, or `REFUSED_DELETE`, so they aren't
+	 * retried.
+	 */
 	refused: Map<string, string>;
 	/** File ids of notes an editor holds (by id, so a rename keeps the hold): the engine never writes them. */
 	held: Set<string>;
@@ -174,15 +185,55 @@ export async function lookAgain(ctx: Ctx, path: string): Promise<void> {
 	ctx.again(path);
 }
 
-/** Another free name, for a file whose path someone else's hidden file already holds. */
-export async function freePath(ctx: Ctx, path: string): Promise<string> {
+/** `Notes/Plan.md`, 2 → `Notes/Plan 2.md`. */
+function numbered(path: string, n: number): string {
 	const dot = path.lastIndexOf('.');
 	const slash = path.lastIndexOf('/');
 	const [base, ext] = dot > slash + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ''];
+	return `${base} ${n}${ext}`;
+}
+
+/** Another free name, for a file whose path someone else's hidden file already holds. */
+export async function freePath(ctx: Ctx, path: string): Promise<string> {
 	for (let i = 2; ; i++) {
-		const name = `${base} ${i}${ext}`;
+		const name = numbered(path, i);
 		if (!(await ctx.fs.stat(name)) && !ctx.tree.get(name)) return name;
 	}
+}
+
+/** Where changes the server never took are kept on this device. Never syncs. */
+const UNSAVED = '.oxidian/unsaved/';
+
+/**
+ * @description Where to keep what the server never took of the file at `path`: under its own path in `UNSAVED`, or numbered
+ *   while that name holds something else.
+ * → KEY: never over an earlier copy: what it holds may be nowhere else.
+ * @param holdsIt - whether a copy that's there holds the very same content
+ * @returns the copy's path, and whether it's `there` already (kept before, by a try that is now repeated)
+ */
+export async function unsavedCopy(ctx: Pick<Ctx, 'fs'>, path: string, holdsIt: (copy: string) => Promise<boolean>): Promise<{ copy: string; there: boolean }> {
+	for (let i = 1; ; i++) {
+		const copy = UNSAVED + (i === 1 ? path : numbered(path, i));
+		if (!(await ctx.fs.stat(copy))) return { copy, there: false };
+		if (await holdsIt(copy)) return { copy, there: true };
+	}
+}
+
+/**
+ * @description Moves the file at `path`, which holds a change the server never took, out of the vault (see `unsavedCopy`).
+ * @param hash - its content, as it was read when the file was as `seen`
+ * @returns where that content is kept
+ */
+export async function moveToUnsaved(ctx: Pick<Ctx, 'fs' | 'transfers'>, path: string, hash: string, seen: Stat): Promise<string> {
+	const { copy, there } = await unsavedCopy(ctx, path, async (at) => (await ctx.transfers.hashFile(at)).hash === hash);
+	if (there && sameStat(await ctx.fs.stat(path), seen)) {
+		await ctx.fs.remove(path, false);
+		return copy;
+	}
+	// Saved again since it was read: not what the copy that's there holds.
+	const free = there ? (await unsavedCopy(ctx, path, async () => false)).copy : copy;
+	await ctx.fs.rename(path, free);
+	return free;
 }
 
 /**
@@ -194,6 +245,31 @@ export function reportRefused(ctx: Ctx, path: string, result: Extract<CommitResu
 	if (result.code === 'claimed' && result.current) return ctx.leaving.refusedByClaim(path, result.current as unknown as Claim);
 	if (result.code === 'delete-brake') ctx.deletesHeld = true;
 	ctx.events.emit('refused', { path, code: result.code });
+}
+
+/** In `Ctx.refused`, a delete the server refused as read-only (any other value there is a content's hash). */
+export const REFUSED_DELETE = 'delete';
+const NOT_DELETED = 'You may only read there, so it wasn’t deleted in the vault.';
+
+/**
+ * @description Whether a delete at `path` may be asked of the server now: not one no scan counted (`Ctx.counted`), not while
+ *   the server holds this workspace's deletes back, nor one it refused as read-only, which stays said (`OutgoingGate`) without
+ *   being asked over and over.
+ */
+export function mayDelete(ctx: Ctx, path: string): boolean {
+	if (ctx.deletesHeld || (ctx.counted && !ctx.counted.has(path))) return false;
+	if (ctx.refused.get(path) !== REFUSED_DELETE) return true;
+	ctx.leaving.forbid(path, NOT_DELETED);
+	return false;
+}
+
+/** Reports a delete the server refused, once; until this person may edit there (`SyncEngine.learnLevel`) it isn't tried again. */
+export function deleteRefused(ctx: Ctx, path: string, result: Extract<CommitResult, { ok: false }>): void {
+	if (result.code === 'forbidden') {
+		ctx.refused.set(path, REFUSED_DELETE);
+		ctx.leaving.forbid(path, NOT_DELETED);
+	}
+	reportRefused(ctx, path, result);
 }
 
 /** Text files keep their last agreed text, so the next clash can be merged line by line. */

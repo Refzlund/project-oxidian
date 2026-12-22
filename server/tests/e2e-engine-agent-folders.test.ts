@@ -282,7 +282,7 @@ test('deletes the server holds back stop the rest of the pass, and flush says so
 	});
 	for (const path of [...agent.fs.files.keys()].filter((p) => p.startsWith('Work/'))) agent.fs.files.delete(path);
 	agent.fs.put('Work/new.txt', 'new');
-	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'deletes-refused' });
 	expect(asked).toBe(1);
 	const there = (await laptop.engine.api.snapshot()).files.map((f) => f.path);
 	expect(there).toHaveLength(8);
