@@ -11,7 +11,7 @@
 	  nothing here may pull it into the plugin's start.
 */
 
-import { saysLeftOut } from '../core/left-out'
+import { saysLeftOut, saysLook } from '../core/left-out'
 import type { ExportComment } from '../write/annotations'
 import type { CopyInclude, CopyOptions, CopyPassword } from '../write/copy'
 import type { CheckName, RedactionCheck } from '../write/redact-check'
@@ -166,10 +166,11 @@ export function freePath(folder: string, fileName: string, exists: (path: string
 	}
 }
 
-/** What to say before printing: the marks the paper won't have. Null when nothing is left out (how others look on paper isn't worth stopping for). */
+/** What to say before printing: where to look at the pages, and the marks they won't have. Null when there's neither (how others look on paper isn't worth stopping for). */
 export function printNotice(notes: readonly string[]): string | null {
 	const missing = notes.filter(saysLeftOut)
-	return missing.length ? ['Not on the printed pages:', ...missing].join('\n') : null
+	const lines = [...notes.filter(saysLook), ...(missing.length ? ['Not on the printed pages:', ...missing] : [])]
+	return lines.length ? lines.join('\n') : null
 }
 
 /*

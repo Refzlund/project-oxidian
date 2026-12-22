@@ -633,6 +633,8 @@ export type ContentEvent =
 	| {
 			kind: 'glyph'
 			box: UserRect
+			/** The box its whole type fills, an accent over a capital too: as `box`, and where the font says less, a quarter below the line to the full size above. */
+			type: UserRect
 			/** The font's resource name and base name. */
 			font: string
 			code: number
@@ -751,6 +753,9 @@ export interface WalkedForm {
 	seen: Set<PDFObject>
 }
 
+/** How far type reaches from its line, as shares of its size (`render/page-text.ts` `typeBox`). */
+const typeReach = { below: -0.25, above: 1 }
+
 /** The operators that make, clip to and paint a path (§8.5). */
 const pathOperators = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're', 'W', 'W*', 'S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n'])
 
@@ -831,10 +836,12 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			if (font.vertical) glyph = [(-width / 2) * size * scale, -size + gs.rise, (width / 2) * size * scale, gs.rise]
 			else glyph = [0, font.descent * size + gs.rise, width * size * scale, font.ascent * size + gs.rise]
 			const unicode = font.unicode(code)
-			const box = transformBox(multiply(textMatrix, gs.ctm), glyph)
+			const toUser = multiply(textMatrix, gs.ctm)
+			const box = transformBox(toUser, glyph)
+			const type = font.vertical ? box : transformBox(toUser, [0, Math.min(font.descent, typeReach.below) * size + gs.rise, glyph[2], Math.max(font.ascent, typeReach.above) * size + gs.rise])
 			text += unicode
 			glyphs.push({ box, moves: size ? (-1000 * (font.vertical ? -size + spacing : width * size + spacing)) / size : 0 })
-			visit({ kind: 'glyph', box, font: font.name, code, unicode, invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code) })
+			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code) })
 			const advance = font.vertical ? -size + spacing : (width * size + spacing) * scale
 			textMatrix = multiply(font.vertical ? [1, 0, 0, 1, 0, advance] : [1, 0, 0, 1, advance, 0], textMatrix)
 		}

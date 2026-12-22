@@ -174,7 +174,7 @@ const markedOn = (annotations: readonly Annotation[], page: PageNumber): MarkedP
  * The parts of a piece's source marked for redaction by marks over the piece where it is now: what's marked there are
  * the source's words, so the source is where they have to be removed.
  * @returns rectangles in the source page's user space, within the piece's source (a copy covers what the piece cut off
- *   its letters too: `write/pieces.ts` `lettersCutOff`)
+ *   its letters too: `write/cut-through.ts`)
  */
 export function markedThroughPiece(piece: PieceAnnotation, annotations: readonly Annotation[]): MarkedPart[] {
 	return markedOn(annotations, piece.page).flatMap(({ rect, mark }) => {

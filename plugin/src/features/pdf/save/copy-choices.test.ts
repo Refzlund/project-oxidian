@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { lookNote } from '../core/left-out'
 import type { RedactionCheck } from '../write/redact-check'
 import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, includeRows, passwordProblem, printNotice } from './copy-choices'
 
@@ -103,6 +104,9 @@ test('printing says what the pages won’t have, and nothing about how the rest 
 	const missing = "Page 1: a picture (Signature.png) is left out: its file isn't in the vault, or can't be read"
 	expect(printNotice(['Page 2: a rectangle has square corners in the copy', missing])).toBe(`Not on the printed pages:\n${missing}`)
 	expect(printNotice(['Page 2: a rectangle has square corners in the copy'])).toBeNull()
+	// So is a page to look at: the dialog, whose notes would say it, closes on printing.
+	const look = lookNote(3, 'something couldn’t be told')
+	expect(printNotice([missing, look])).toBe(`${look}\nNot on the printed pages:\n${missing}`)
 })
 
 test('the check report: only the parts that passed are listed as done; the rest with why', () => {

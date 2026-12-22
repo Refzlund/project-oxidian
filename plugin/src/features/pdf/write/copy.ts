@@ -14,21 +14,22 @@
 	  bookmark whose words hold one is left out with a note, and form values are left out (a redacted copy
 	  has no form fields). A part of a page moved elsewhere is made from the checked pages, so it holds
 	  only what they do; a mark lying over one is applied to the page it's from as well (`planCopy`), and what
-	  the part cut off marked letters goes with them (`withCutLetters`).
+	  the part cut off marked letters goes with them (`cut-through.ts`).
 	→ KEY: the password choice is the ORIGINAL's and is applied once, at the end: every step in between
 	  works on open bytes.
 */
 
 import { isPiece } from '@oxidian/drawing/model'
-import { leftOutNote } from '../core/left-out'
+import { leftOutNote, lookNote } from '../core/left-out'
 import { markedThroughPiece, placedPieces, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/types'
 import { isPdfKind, isShownHighlight } from '../core/types'
 import { companionToExport, exportAnnotations, type ExportComment, type ExportItem, type ExportOptions } from './annotations'
+import { cutThrough } from './cut-through'
 import { drawingItems, type DrawingItemDeps } from './drawing-items'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type Passwords } from './encrypt'
-import { openForWrite, readEncryption } from './load'
-import { lettersCutOff, pieceItems } from './pieces'
+import { readEncryption } from './load'
+import { pieceItems } from './pieces'
 import { pictureEngine, saveRedactedCopy, type RedactEngine, type RedactionArea } from './redact'
 import { squeeze, type RedactionCheck, type RenderArea } from './redact-check'
 import type { RenderPage } from './render'
@@ -232,29 +233,6 @@ function afterRedaction(plan: CopyPlan): ExportItem[] {
 	})
 }
 
-/**
- * The areas to redact, and over the letters in them that moved parts were cut through, what's left of those beside the
- * parts (`lettersCutOff`).
- * @param password - what the original opens with
- */
-async function withCutLetters(bytes: Uint8Array, password: string | undefined, marks: RedactionArea[], annotations: readonly Annotation[]): Promise<RedactionArea[]> {
-	const sources = placedPieces(annotations).map((piece) => piece.from)
-	const pages = [...new Set(marks.map((mark) => mark.page))].filter((page) => sources.some((from) => from.page === page))
-	if (!pages.length) return marks
-	const { doc } = await openForWrite(bytes, password)
-	const all = doc.getPages()
-	const cut = pages.flatMap((page) => {
-		if (!all[page - 1]) return []
-		const onPage = <T extends { page: PageNumber }>(each: T) => each.page === page
-		return lettersCutOff(
-			all[page - 1],
-			sources.filter(onPage).map(({ rect }) => rect),
-			marks.filter(onPage)
-		)
-	})
-	return [...marks, ...cut]
-}
-
 /** The password choice in `encrypt.ts`'s terms, and the password the original opens with. */
 function passwordsOf(password: CopyPassword | undefined): { choice: PasswordChoice; open: string | undefined } {
 	if (!password) return { choice: {}, open: undefined }
@@ -285,15 +263,21 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 	let items = plan.items
 	let redactionReport: CopyResult['redactionReport']
 	if (plan.marks.length) {
-		if (!deps.renderPage || !deps.renderArea) throw new Error('A redacted copy needs renderPage and renderArea to remove and check what is under the marks')
+		const { renderPage, renderArea } = deps
+		if (!renderPage || !renderArea) throw new Error('A redacted copy needs renderPage and renderArea to remove and check what is under the marks')
 		const redacted = await saveRedactedCopy(pdfBytes, {
-			areas: await withCutLetters(pdfBytes, open, plan.marks, companion.annotations),
+			areas: plan.marks,
+			besides: async (stripped) => {
+				const { areas, unsure } = await cutThrough(stripped, placedPieces(companion.annotations), plan.marks, renderPage)
+				plan.notes.push(...unsure.map((page) => lookNote(page, 'a part was moved from here through something drawn, and what of it belongs to what you marked couldn’t be told. Up to a line’s height beside the part is removed with it: check that nothing you marked can still be read there')))
+				return areas
+			},
 			phrases: plan.phrases,
 			password: open,
 			// Open until the end, where the original's choice is applied once.
 			dropPassword: true,
-			engine: deps.engine ?? pictureEngine(deps.renderPage),
-			renderArea: deps.renderArea
+			engine: deps.engine ?? pictureEngine(renderPage),
+			renderArea
 		})
 		redactionReport = { check: redacted.check, finishProblems: redacted.finishProblems }
 		if (!redacted.bytes) return { notes: [...plan.notes, 'The redacted copy failed its check, so no copy was written'], redactionReport }

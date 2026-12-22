@@ -14,7 +14,7 @@
 	  Pictures hide what's under them: white is put under each first, which `Darken` leaves them on. (Drawn a second time
 	  over the rest instead, every word of the part would be in the copy twice.)
 	→ KEY: where a part was cut through its letters, what it left of them is beside it: words marked for redaction in the
-	  part are marked there too, whole (`lettersCutOff`).
+	  part are removed there too, whole (`cut-through.ts`).
 	→ NOTE: the PDF's own comments, stamps and links on the part are the page's annotations, not its content: they're
 	  moved on their own (`piece-annotations.ts`).
 */
@@ -23,13 +23,11 @@ import type { PDFDict, PDFDocument, PDFPage, PDFRef } from '@cantoo/pdf-lib'
 import { PDFName, PDFStream } from '@cantoo/pdf-lib'
 import type { Matrix } from '../core/coords'
 import { isScannedPage } from '../core/paper'
-import { coversOriginal, holds, isWhite, mappedRect, pieceMatrix, seeThrough, shared, sourceOf, type Blank, type PieceAnnotation } from '../core/pieces'
+import { coversOriginal, isWhite, mappedRect, pieceMatrix, seeThrough, shared, sourceOf, type Blank, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, PageNumber, UserRect } from '../core/types'
 import type { ExportItem } from './annotations'
 import { pageContentBytes, walkPage } from './content'
 import { addXObject, cutContent, readContent, type ReadContent } from './piece-content'
-import type { RedactionArea } from './redact'
-import { markRects } from './redaction-marks'
 
 /** A moved part as `exportAnnotations` writes it. */
 export interface PieceItem {
@@ -150,29 +148,6 @@ function picturesOn(page: PDFPage): UserRect[] {
 	const { width, height } = page.getCropBox()
 	if (isScannedPage({ textItems: words, images: boxes.map(([l, b, r, t]) => ({ w: r - l, h: t - b })), pageArea: width * height })) return []
 	return boxes
-}
-
-/** How much a letter's box is grown to hold its whole type, accents too, as a share of it (`page-text.ts` `typeBox`). */
-const wholeType = 0.3
-
-/**
- * What the parts moved from a page left behind of letters marked for redaction in them (see the file's notes): marks
- * over each such letter whole. A letter counts by its middle, as everywhere.
- * @param sources - where the parts are from, on this page
- * @param marked - what is marked on this page
- */
-export function lettersCutOff(page: PDFPage, sources: readonly UserRect[], marked: readonly RedactionArea[]): RedactionArea[] {
-	const letters = new Map<RedactionArea, UserRect[]>()
-	walkPage(page, (event) => {
-		if (event.kind !== 'glyph' || event.blank) return
-		const [left, bottom, right, top] = event.box
-		const [x, y] = [(left + right) / 2, (bottom + top) / 2]
-		const more = Math.max(right - left, top - bottom) * wholeType
-		const whole: UserRect = [left - more, bottom - more, right + more, top + more]
-		if (!sources.some((rect) => isIn(rect, x, y) && !holds(rect, whole))) return
-		for (const mark of marked) if (isIn(mark.rect, x, y) && !holds(mark.rect, whole)) letters.set(mark, [...(letters.get(mark) ?? []), whole])
-	})
-	return [...letters].flatMap(([mark, boxes]) => markRects(boxes, 0).map((rect) => ({ page: mark.page, rect, color: mark.color })))
 }
 
 /** Whether an image is a mask painted in the fill colour (`/ImageMask true`, `/IM` inline). */
