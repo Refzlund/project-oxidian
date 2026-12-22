@@ -316,12 +316,12 @@ describe('over a part of a page moved elsewhere', () => {
 	})
 
 	test('figures drawn over typed underscores that the part was cut through are marked too, though the PDF has a text there', async () => {
-		const typed: TextItem = { str: '____________', dir: 'ltr', transform: [10, 0, 0, 10, 100, 712], width: 72, height: 10, fontName: 'f', hasEOL: false }
-		// (The figures reach from 712 up to 726, all within the type's height; the part ends at 720.)
-		const figures = [150, 158, 166].map((x): UserRect => [x, 712, x + 2, 721.5])
+		const typed: TextItem = { str: '____________', dir: 'ltr', transform: [10, 0, 0, 10, 100, 718], width: 72, height: 10, fontName: 'f', hasEOL: false }
+		// (All within the height of the type, whose middle is past the part, which ends at 720.)
+		const figures = [150, 158, 166].map((x): UserRect => [x, 716, x + 2, 727])
 		const view = viewWith({ pieces: [part()], own: [typed], ink: figures })
 		const [mark] = marks(await over(view, redact(view), [146, 305, 180, 330]))
-		expect(mark.rects.slice(1).some(([left, bottom, right, top]) => left <= 150 && bottom <= 720 && right >= 168 && top >= 721.5)).toBe(true)
+		expect(mark.rects.slice(1).some(([left, bottom, right, top]) => left <= 150 && bottom <= 720 && right >= 168 && top >= 727)).toBe(true)
 		expect(notices).toEqual([expect.stringContaining('cut through')])
 	})
 

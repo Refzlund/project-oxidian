@@ -76,15 +76,26 @@ describe('what may be letters', () => {
 		expect(about(inView).letters).toEqual(rounded([[99.5, 99.5, 100.5, 109.5], [200, 100, 206, 101], [299, 99, 341, 141], [399.5, 99.5, 400.5, 116.5], [459.5, 99.5, 460.5, 116.5]]))
 	})
 
+	test('what a form draws is where its own matrix puts it; the lines after it are as thick as before', async () => {
+		const { inView, inCopy } = await read((page) => {
+			const { context } = page.doc
+			const form = context.register(context.flateStream('8 w 0 0 m 10 10 l S', { Type: 'XObject', Subtype: 'Form', BBox: [-20, -20, 50, 50], Matrix: [2, 0, 0, 3, 100, 200] }))
+			page.node.set(PDFName.of('Resources'), context.obj({ XObject: { F1: form } }))
+			operators(page, '1 w /F1 Do 300 400 m 310 420 l S')
+		})
+		expect(about(inView)).toEqual({ letters: rounded([[76, 176, 144, 254], [299, 399, 311, 421]]), plain: [] })
+		expect(about(inView)).toEqual(about(inCopy))
+	})
+
 	test('what a pattern fills is, whatever its shape: there may be letters in it', async () => {
 		const { inView, inCopy } = await read((page) => {
 			const { context } = page.doc
 			const tile = context.register(context.flateStream('0 0 5 5 re f', { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, 10, 10], XStep: 10, YStep: 10, Resources: {} }))
 			page.node.set(PDFName.of('Resources'), context.obj({ Pattern: { P1: tile } }))
-			operators(page, 'q /Pattern cs /P1 scn 100 100 300 40 re f Q 100 200 300 40 re f')
+			operators(page, 'q /Pattern cs /P1 scn 100 100 300 40 re f 0 g 100 300 300 40 re f /Pattern cs /P1 scn Q 100 200 300 40 re f')
 		})
 		expect(about(inView)).toEqual(about(inCopy))
-		expect(about(inView)).toEqual({ letters: ['100 100 400 140'], plain: ['100 200 400 240'] })
+		expect(about(inView)).toEqual({ letters: ['100 100 400 140'], plain: ['100 200 400 240', '100 300 400 340'] })
 	})
 
 	test('an annotation is, whole, whatever it’s drawn with', async () => {

@@ -143,7 +143,7 @@ function isCrossed(pixels: DrawnPage, { known, drawn }: OnPage, mark: UserRect, 
 			for (let row = from; row !== to && Math.abs(row - same) <= thickest * scale; row += onwards) if (difference(colourOf(at(row, centre)), colour) < inkAt(first, centre) / 2) same = row
 			return Math.abs(same)
 		}
-		const length = howFar(first, 1, strip.rows) + howFar(last, -1, -strip.inner - 1)
+		const length = howFar(first, 1, strip.rows) + howFar(last, -1, strip.rows - (side % 2 ? pixels.height : width) - 1)
 		// (Its sides are soft: a pixel of them isn't counted.)
 		const thick = (end - start - 1) / scale
 		if (thick > thickest || !isLine(length / scale, thick)) return true

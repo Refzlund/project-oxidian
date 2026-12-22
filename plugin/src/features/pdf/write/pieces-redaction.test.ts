@@ -311,7 +311,9 @@ test.each([
 
 	const include = { highlights: false, ink: false, shapes: false, text: false, comments: false, bookmarks: false, snippets: false, fields: false, covers: false, pieces: true, redactions: true }
 	const companion: Companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [first, secret, ...marks] as unknown as Annotation[], unplaced: [], broken: [] }
-	const { bytes: copy } = await buildCopy(bytes, companion, { include, mode: 'editable', outside: 'leave', covers: 'paint' }, deps)
+	const { bytes: copy, notes } = await buildCopy(bytes, companion, { include, mode: 'editable', outside: 'leave', covers: 'paint' }, deps)
+	// (Speckles crossing an edge are nothing to look at.)
+	expect(notes.some(saysLook)).toBe(!!cut)
 	// The secret, where it was and where it is now.
 	expect(await darkest(bytes, 1, [72, 495, 190, 513])).toBeLessThan(60)
 	expect(await darkest(copy!, 1, [72, 495, 190, 513])).toBeGreaterThan(180)

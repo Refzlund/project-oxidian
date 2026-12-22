@@ -18,7 +18,7 @@ const whole = { part: [40, 95, 120, 112] as UserRect, mark: [48, 95, 104, 112] a
 /** Asks it, nothing being known of what's drawn there unless told otherwise. */
 const asks = (ink: readonly Ink[], { part, mark }: typeof cut, { known = [] as UserRect[], drawn = [] as UserRect[], added = [] as UserRect[], speckle = 0 } = {}) => {
 	const pixels = drawnWith(page, ink)
-	if (speckle) for (let i = 0; i < pixels.data.length; i++) if (i % 4 < 3) pixels.data[i] = Math.min(255, Math.max(0, pixels.data[i] - 12 + ((Math.floor(i / 4) * 7919) % speckle)))
+	if (speckle) for (let i = 0; i < pixels.data.length; i++) if (i % 4 < 3) pixels.data[i] = Math.min(255, Math.max(0, pixels.data[i] - 12 + (((Math.floor(i / 4) * 7919) % 1009) % speckle)))
 	return hasToBeSeen(pixels, { known, drawn }, [part], [mark], added)
 }
 
@@ -45,6 +45,11 @@ describe('something crosses the edge a mark ends at', () => {
 		expect(asks(flat, cut)).toBe(true)
 	})
 
+	test('those that begin right past it, or end so close to it that nobody could read what’s left, don’t', () => {
+		expect(asks(word.map(([l, , r]): UserRect => [l, 105.7, r, 113]), cut)).toBe(false)
+		expect(asks(word.map(([l, , r]): UserRect => [l, 98, r, 105.9]), cut)).toBe(false)
+	})
+
 	test('nor does it matter where a mark ends in the part, out of reach of its edge', () => {
 		expect(asks(word, { part: whole.part, mark: [48, 95, 104, 105] })).toBe(false)
 		expect(asks(word, { part: whole.part, mark: [48, 95, 104, 109.5] })).toBe(false)
@@ -67,7 +72,7 @@ describe('something crosses the edge a mark ends at', () => {
 		expect(asks([[75, 97, 75.8, 113]], cut)).toBe(true)
 		expect(asks([upright, word[3]], cut)).toBe(true)
 		// (Long, but as thick as a heading's strokes.)
-		expect(asks([[75, 20, 79, 180]], cut)).toBe(true)
+		expect(asks([[75, 0, 79, 200]], cut)).toBe(true)
 	})
 
 	test('speckles aren’t anything; letters among them are, faint ones on clean paper too', () => {

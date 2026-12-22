@@ -645,6 +645,8 @@ export class PageLayer implements DrawingBackground {
 	async drawnOn(page: number): Promise<Shapes> {
 		const pdfPage = await this.#page(page - 1)
 		const { fnArray, argsArray } = await pdfPage.getOperatorList()
+		// (Reading what a page draws decodes its pictures: let go again, unless it's shown.)
+		if (!this.#shown.has(page - 1)) pdfPage.cleanup()
 		return drawnOnPage(fnArray, argsArray, this.lib.OPS, pdfPage.view as UserRect)
 	}
 

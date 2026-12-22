@@ -87,9 +87,9 @@ test('the dots over the letters go with them, over those that end in the part to
 })
 
 test('how much of a letter is in the part counts from the part’s edge, where the mark stops short of it', () => {
-	// (Small print, 6 points high: the part has 4.5 of them, the mark 2.)
-	const small = word.map(([l, , r]): UserRect => [l, 100.5, r, 106.5])
-	expect(reach(look(small, { marks: [[48, 95, 104, 102.5]] }))).toBeGreaterThanOrEqual(106.5)
+	// (Small print, 6.5 points high: the part has 4 of them, the mark 1.5.)
+	const small = word.map(([l, , r]): UserRect => [l, 101, r, 107.5])
+	expect(covers(look(small, { marks: [[48, 95, 104, 102.5]] }), [61, 107.2])).toBe(true)
 })
 
 test('stretches set aside as another line’s aren’t taken back through letters beside them that were', () => {
