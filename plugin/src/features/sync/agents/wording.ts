@@ -9,7 +9,7 @@
 	  (never as HTML); in the marks' stylesheet it goes through `cssString` (`marks.ts`).
 */
 
-import { LIMITS, SyncError, type Agent, type AgentChange, type AgentFolder, type AgentLogEntry, type AgentMachine, type Claim, type Lane, type LaneFile, type LaneMergeResult, type Level } from '@oxidian/protocol'
+import { ERROR_MESSAGES, LIMITS, SyncError, type Agent, type AgentChange, type AgentFolder, type AgentLogEntry, type AgentMachine, type Claim, type Lane, type LaneFile, type LaneMergeResult, type Level } from '@oxidian/protocol'
 import { formatAgo } from '../status-text'
 
 const DAY_MS = 86_400_000
@@ -34,13 +34,14 @@ export const UPDATE_SERVER = 'Update your server to work with agents. Settings �
 export const isOldServer = (e: unknown) => e instanceof SyncError && e.code === 'not-found'
 
 /** What a failed action says. `what`: what the refusal is about, where the server's own words are too general. */
-export function errorText(e: unknown, what: 'agent' | 'exact' | 'claim' | 'lane' | 'new-agent'): string {
+export function errorText(e: unknown, what: 'agent' | 'exact' | 'exact-off' | 'claim' | 'lane' | 'new-agent'): string {
 	if (e instanceof SyncError) {
 		if (e.code === 'not-found') return what === 'agent' ? "That agent isn't there any more." : what === 'lane' ? "That lane isn't there any more." : UPDATE_SERVER
 		if (e.code === 'agent-ended') return 'That agent has been ended. Make a new one instead.'
 		if (e.code === 'conflict' && what === 'new-agent') return `You already have ${LIMITS.agentsMax} agents. End one you no longer use first.`
 		if (e.code === 'forbidden' && what === 'exact') return 'Only an admin, or whoever owns every file in the folder, can change that.'
-		if (e.code === 'forbidden' && what === 'claim') return "Only the person that agent works for can free the folder. It also frees itself 5 minutes after the agent's computer is gone."
+		if (e.code === 'forbidden' && what === 'exact-off') return 'Only an admin, or whoever turned this on, can turn it off.'
+		if (e.code === 'forbidden' && what === 'claim') return "Only the person that agent works for, or an admin, can free the folder. It also frees itself 5 minutes after the agent's computer is gone."
 	}
 	return e instanceof Error ? e.message : String(e)
 }
@@ -208,7 +209,7 @@ export const KEY = {
 } as const
 
 export const newKeyConfirm = (name: string) => `${name}'s old key stops working at once, and every computer it's on is signed out. Give it the new instruction afterwards. What it made stays.`
-export const endConfirm = (name: string) => `${name} stops at once, on every computer, and its key never works again. What it made stays in the vault.`
+export const endConfirm = (name: string) => `${name} stops at once, on every computer, and its key never works again. Its open lanes close too. What it made stays in the vault, in its lanes as well.`
 
 // ── What it made ──
 
@@ -248,7 +249,7 @@ export const freeConfirm = (claim: Claim) =>
 
 // ── Lanes ──
 
-export const LANES_HELP = "A lane holds an agent's changes to a folder without touching the folder. Look at them here, then merge what you want, or discard it all."
+export const LANES_HELP = "A lane holds an agent's changes to a folder without touching the folder. Look at them here, then merge what you want, or discard the lane."
 
 /** The line under a lane's name. */
 export function laneLine(lane: Lane, now: number): string {
@@ -261,19 +262,25 @@ export const laneChangeWord = (file: LaneFile) => CHANGE_WORDS[file.change]
 
 /** What a lane's file needs, beside its name. */
 export function laneStateText(file: LaneFile, base: string): string {
+	if (file.blocked) return ERROR_MESSAGES[file.blocked]
 	if (file.state === 'same') return `Already the same in ${base}`
 	if (file.state === 'conflict') return `Also changed in ${base}: choose which to keep`
 	return ''
 }
 
-export const keepChoices = (base: string) => [
-	{ value: '', label: 'Choose…' },
-	{ value: 'lane', label: "Keep the lane's" },
-	{ value: 'base', label: `Keep what's in ${base}` }
-] as const
+/** Whose version of a file can stand. One nobody can merge can only be left in the lane, or given up for the folder's. */
+export function keepChoices(file: Pick<LaneFile, 'blocked'>, base: string): { value: '' | 'lane' | 'base'; label: string }[] {
+	const theirs = { value: 'base' as const, label: `Keep what's in ${base}` }
+	if (file.blocked) return [{ value: '', label: 'Leave it in the lane' }, theirs]
+	return [{ value: '', label: 'Choose…' }, { value: 'lane', label: "Keep the lane's" }, theirs]
+}
 
 export const mergeButton = (n: number) => (n ? `Merge ${count(n, 'file')}` : 'Merge')
-export const discardConfirm = (lane: Lane) => `${lane.files ? `The ${count(lane.files, 'file')} in ${lane.folder} ${lane.files === 1 ? 'goes' : 'go'} to Recently deleted for 30 days. ` : ''}${lane.base} stays as it is.`
+/** No count of files: those a person put in the lane's folder stay, and only the server knows which they are. */
+export const discardConfirm = (lane: Lane) =>
+	`${lane.files ? `What ${lane.by} made in ${lane.folder} goes to Recently deleted for 30 days. Files anyone else put there stay. ` : ''}${lane.base} stays as it is.`
+/** Nothing was discarded: files aren't as they were shown. */
+export const discardLeft = (n: number) => `Nothing was discarded: ${n ? count(n, 'file') : 'the lane'} changed while you were looking. Look again, then discard it.`
 
 /** What a merge did, over all its calls. */
 export function mergedNotice(result: Pick<LaneMergeResult, 'merged' | 'conflicts' | 'refused' | 'changed'>, base: string): string {

@@ -5,7 +5,7 @@
 	The lanes waiting for the person, the open one's files with what each changes, what was chosen for the files that
 	changed in both places, and merging or discarding.
 
-	→ KEY: only what is on screen is merged. A merge names its files, never "everything", and says which version of each
+	→ KEY: only what is on screen is merged, or deleted by discarding. A merge names its files, never "everything", and says which version of each
 	  was shown (`LaneMergeRequest.seen`): of the texts when they're open, of the row otherwise. The server leaves a file
 	  that is anything else by now (`changed`), and it is shown again.
 	→ KEY: a file that moves on while the window is open says so on its row, and loses the choice made about it: the lane is
@@ -14,10 +14,10 @@
 */
 
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
-import { LIMITS, type Lane, type LaneFile, type LaneMergeResult } from '@oxidian/protocol'
+import { LIMITS, SyncError, type Lane, type LaneFile, type LaneMergeResult } from '@oxidian/protocol'
 import { laneParts, type DiffPart } from './lane-diff'
 import type { AgentPorts } from './ports'
-import { discardConfirm, errorText, isOldServer, mergedNotice, UPDATE_SERVER } from './wording'
+import { discardConfirm, discardLeft, errorText, isOldServer, mergedNotice, UPDATE_SERVER } from './wording'
 
 export type LanePorts = Pick<AgentPorts, 'api' | 'confirm' | 'notice' | 'open' | 'now' | 'onChanged'>
 
@@ -152,7 +152,9 @@ export class LanesModel {
 
 	choose(path: string, keep: string): void {
 		const chosen = KEEP.find((k) => k === keep)
-		if (chosen) this.keep.set(path, chosen)
+		// The lane's version of a blocked file can't be merged by anyone: it isn't offered, and not taken either.
+		const blocked = this.files.some((f) => f.path === path && f.blocked)
+		if (chosen && !(blocked && chosen === 'lane')) this.keep.set(path, chosen)
 		else this.keep.delete(path)
 	}
 
@@ -194,20 +196,38 @@ export class LanesModel {
 				// Also when a later call failed: what the earlier ones merged is merged.
 				if (Object.values(total).some((list) => list.length)) this.ports.notice(mergedNotice(total, lane.base))
 				// Those left because they changed are on screen again as the server just said, marked, then as it says now.
-				const changed = new Map(total.changed.map((f) => [f.path, f]))
-				if (changed.size) this.took(this.files.map((f) => changed.get(f.path) ?? f))
+				this.showAgain(total.changed)
 				await this.load()
 			}
 		})
 	}
 
-	/** Deletes the lane's folder, after asking. */
+	/** Puts files the server says are different by now on screen as they are, marked; those that came since are added. */
+	private showAgain(changed: readonly LaneFile[]): void {
+		if (!changed.length) return
+		const now = new Map(changed.map((f) => [f.path, f]))
+		const known = new Set(this.files.map((f) => f.path))
+		this.took([...this.files.map((f) => now.get(f.path) ?? f), ...changed.filter((f) => !known.has(f.path))])
+	}
+
+	/** Closes the lane and deletes what was made in it, after asking; nothing, when any of it isn't as it was shown. */
 	async discard(): Promise<void> {
 		const { lane } = this
-		if (!lane || !(await this.ports.confirm(`Discard ${lane.name}?`, discardConfirm(lane), 'Discard'))) return
+		if (!lane) return
+		// Taken before asking: news may arrive behind the question, and nobody has looked at that.
+		const seen = Object.fromEntries(this.files.map((f) => [f.path, this.onScreen(f)]))
+		if (!(await this.ports.confirm(`Discard ${lane.name}?`, discardConfirm(lane), 'Discard'))) return
 		await this.run(async () => {
-			await this.ports.api.laneDiscard(lane.laneId)
-			this.ports.notice(`${lane.name} is discarded.`)
+			try {
+				await this.ports.api.laneDiscard(lane.laneId, seen)
+				this.ports.notice(`${lane.name} is discarded.`)
+			} catch (e) {
+				if (!(e instanceof SyncError && e.code === 'changed')) throw e
+				// RECOVER: nothing was deleted; what changed is shown again, and Discard asks again.
+				const changed = Array.isArray(e.detail) ? (e.detail as LaneFile[]) : []
+				this.ports.notice(discardLeft(changed.length))
+				if (this.selected === lane.laneId) this.showAgain(changed)
+			}
 			await this.load()
 		})
 	}

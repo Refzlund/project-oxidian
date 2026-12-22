@@ -222,6 +222,15 @@ describe('the folder menu', () => {
 		expect(titles('Logs')[0]).toBe('Claude is working in this folder (off)')
 	})
 
+	test("an admin, who is shown everyone's agents, may free anyone's folder", async () => {
+		w.answers.agents = () => ({ agents: [agent, { ...agent, agentId: 'other001', personId: 'basia' }] })
+		w.answers.folders = () => ({ exact: [], claims: [{ ...claim, agentId: 'other001' }] })
+		w.say('agents-changed')
+		w.say('folders-changed')
+		await Bun.sleep(5)
+		expect(titles('Logs')[0]).toBe('Free this folder (Claude has it)')
+	})
+
 	test('a file has none of it, nor the whole vault', () => {
 		expect(w.menu('Site', File)).toEqual([])
 		expect(w.menu('/')).toEqual([])
@@ -254,6 +263,8 @@ describe('the folder menu', () => {
 		}
 		w.menu('Site').at(-1)!.click!()
 		await Bun.sleep(5)
-		expect(notices).toEqual(['Agents: Only an admin, or whoever owns every file in the folder, can change that.'])
+		w.menu('Exact').at(-1)!.click!()
+		await Bun.sleep(5)
+		expect(notices).toEqual(['Agents: Only an admin, or whoever owns every file in the folder, can change that.', 'Agents: Only an admin, or whoever turned this on, can turn it off.'])
 	})
 })
