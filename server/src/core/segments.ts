@@ -79,6 +79,12 @@ export class NoteSegments {
 		return texts.join('');
 	}
 
+	/** Whether the segment holds everything `update` says (`NoteHost.has`). Refused, as an edit is, once it isn't in the layout. */
+	has(key: string, update: Uint8Array): boolean {
+		if (!this.layout(fileOfKey(key)).keys.includes(key)) throw new SyncError('old-epoch');
+		return this.notes.has(key, update);
+	}
+
 	/**
 	 * One live edit to one segment. Refused when the segment isn't in the note's current layout (the device then
 	 * fetches the new one), or when it would push the segment past the hard cap. Returns the note's facts when its

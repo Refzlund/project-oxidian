@@ -120,6 +120,16 @@ export class NoteHost {
 		return { facts: textChanged && options.facts !== false ? factsOf(path, text, wasPrivate) : null, textChanged, before: textBefore, after: text, update: change };
 	}
 
+	/** Whether the document holds everything `update` says: applied, it would change nothing. */
+	has(key: string, update: Uint8Array): boolean {
+		const { doc } = this.load(key);
+		try {
+			return Y.snapshotContainsUpdate(Y.snapshot(doc), update);
+		} catch {
+			throw new SyncError('bad-request');
+		}
+	}
+
 	forget(fileId: string): void {
 		this.loaded.get(fileId)?.doc.destroy();
 		this.loaded.delete(fileId);

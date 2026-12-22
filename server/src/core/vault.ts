@@ -1798,7 +1798,13 @@ export class VaultCore {
 		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
 		const level = this.sharing.level(reader, row);
 		if (level === 'hidden') throw new SyncError('not-found');
-		if (level !== 'edit') throw new SyncError('forbidden');
+		if (level !== 'edit') {
+			// → GOTCHA: an update Yjs makes holds every deletion its document knows. Up to 0.8.3 a device sends that as its answer to
+			//   an opening and in each catch-up, also for someone who wrote nothing. Refused, a new device never got the note, and
+			//   an open one started over, to send the same again.
+			if (parts.every(([key, update]) => this.segments.has(key, update))) return;
+			throw new SyncError('forbidden');
+		}
 		let split: { layout: number; keys: string[] } | null = null;
 		let logged = true;
 		const changed: [string, Uint8Array][] = [];
