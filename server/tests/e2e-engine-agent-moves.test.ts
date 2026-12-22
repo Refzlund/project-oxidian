@@ -126,9 +126,16 @@ test('a Private note moved into a folder someone works in waits, and nobody it w
 	expect(await ids(laptop)).toEqual(before);
 	expect(refused.map((r) => [r.path, r.code])).toEqual([['Work/Held/plan.md', 'claimed']]);
 
-	// The folder is free: it moves by itself, still the same note, and still Private.
+	agent.fs.put('Work/Held/plan.md', 'the zebra plan, longer\n');
+	expect((await agent.engine.flush()).waiting.map((f) => f.path)).toEqual(['Work/Held/plan.md']);
+
+	// The folder is free: it moves by itself, still the same note, and still Private, and what was written in it goes with it.
+	await until(() => agent.engine.connected && laptop.engine.connected);
+	// (Told at once: the server tells of folders at most so often.)
+	world.server.advance(LIMITS.agentNudgeMs);
 	await codex.calls.releaseClaim('Work/Held');
-	await until(async () => (await ids(laptop))['Work/Held/plan.md'] === before['Work/Quiet/plan.md'], 10_000);
+	await until(() => laptop.fs.text('Work/Held/plan.md') === 'the zebra plan, longer\n', 10_000);
+	expect((await ids(laptop))['Work/Held/plan.md']).toBe(before['Work/Quiet/plan.md']);
 	expect((await agent.engine.flush()).done).toBe(true);
 	await world.settle(3);
 	expect(await deleted(laptop)).toEqual([]);
@@ -211,7 +218,8 @@ test('a move refused as read-only goes once the workspace may write there', asyn
 }, 20_000);
 
 test('a note given a name that makes it another kind of file is deleted only once the vault has it under that name', async () => {
-	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n' });
+	// (Of different sizes: made in the same millisecond, two alike couldn't be told apart.)
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'the b\n', 'Work/c.md': 'c\n' });
 	const agent = await agentOf(laptop);
 	await agent.fs.rename('Work/a.md', 'Work/a.txt');
 	await agent.fs.rename('Work/b.md', 'Work/b: x.txt');
