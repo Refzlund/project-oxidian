@@ -95,6 +95,25 @@ export class NoteHistory {
 		return this.recent.get(fileId) ?? this.sql.all<{ source: string; at: number }>('SELECT source, at FROM note_sources WHERE file_id = ?', fileId)[0];
 	}
 
+	/**
+	 * @description Keeps a note's text from just before an agent replaces it, when someone else changed it last: however
+	 *   recent the newest version is, so what they just wrote can always be brought back. Asked before the write, while
+	 *   the note's last source is still theirs.
+	 * → KEY: not when another agent's machine changed it last. Two agents writing in turn would otherwise push a person's
+	 *   versions out of the ones kept; between agents, `due` alone decides.
+	 * @param text - the whole note's text now
+	 * @param device - the device or machine about to write. A last change from an unknown place counts as someone else's
+	 * @param by - who is about to write (`editorOf`), as in `keep`
+	 * @returns the version's number; null when nothing was kept
+	 */
+	keepOthers(fileId: string, text: string, device: string, by: string | null): number | null {
+		// A source is a device and what it did: `<device>:live`, `<device>:sync`, `widget:<device>`.
+		const last = this.lastSource(fileId)?.source.replace(/^widget:/, '').split(':')[0];
+		if (last === device) return null;
+		if (last !== undefined && this.sql.all('SELECT 1 FROM agent_machines WHERE device_id = ?', last).length) return null;
+		return this.keep(fileId, text, by);
+	}
+
 	/** Keeps `text` as a version, unless it's the same as the newest kept one. Returns its number, or null. */
 	keep(fileId: string, text: string, by: string | null): number | null {
 		const latest = this.sql.all<{ n: number }>('SELECT MAX(n) AS n FROM note_versions WHERE file_id = ?', fileId)[0]?.n ?? null;
