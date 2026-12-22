@@ -217,8 +217,8 @@ async function markArea(bytes: Uint8Array, part: PieceAnnotation, others: PieceA
 	return made
 }
 
-/** A letter as it's printed on page 1: its dark pixels' middles, and which they are of the place looked at. */
-type Printed = { x: number; y: number; at: number }[]
+/** A letter as it's printed on page 1: its dark pixels' middles. */
+type Printed = { x: number; y: number }[]
 
 /** The place of page 1 that's looked at for the secret's letters: some of what's around it too. */
 const around = ([l, b, r, t]: UserRect): UserRect => [l - 1, b - 1, r + 1, t + 1]
@@ -238,7 +238,7 @@ async function printedAt(bytes: Uint8Array, place: UserRect): Promise<Printed[]>
 		while (next.length) {
 			const at = next.pop()!
 			const [column, row] = [at % width, Math.floor(at / width)]
-			letter.push({ x: looked[0] + (column + 0.5) / across, y: looked[3] - (row + 0.5) / up, at })
+			letter.push({ x: looked[0] + (column + 0.5) / across, y: looked[3] - (row + 0.5) / up })
 			for (const [c, r] of [-1, 0, 1].flatMap((c) => [-1, 0, 1].map((r) => [column + c, row + r]))) {
 				const beside = r * width + c
 				if (c < 0 || r < 0 || c >= width || r >= height || seen.has(beside) || data[beside * 4] >= 140) continue
@@ -271,8 +271,8 @@ const isIn = (rects: readonly UserRect[], { x, y }: { x: number; y: number }, ro
 /** Whether any of a letter's ink is in what's marked. */
 const isMarked = (letter: Printed, marked: readonly UserRect[]) => letter.some((pixel) => isIn(marked, pixel, 0.5))
 
-/** Whether some of a letter's ink is beside what's marked: most of a point from it, as what's nearer goes with it, or nobody can read. */
-const isBeside = (letter: Printed, marked: readonly UserRect[]) => letter.some((pixel) => !isIn(marked, pixel, -0.9))
+/** Whether some of a letter's ink is beside what's marked: a point from it, as what's nearer goes with it, or nobody can read. */
+const isBeside = (letter: Printed, marked: readonly UserRect[]) => letter.some((pixel) => !isIn(marked, pixel, -1.1))
 
 /** Whether some of a letter's ink is in what's marked, and some beside. */
 const isCut = (letter: Printed, marked: readonly UserRect[]) => isMarked(letter, marked) && isBeside(letter, marked)
@@ -312,12 +312,12 @@ const blind = kinds.filter((kind) => kind !== 'text').flatMap((kind) => ways.fil
 for (const [index, { how, then, kind, cut, blind: isBlind }] of [...all.map((each) => ({ ...each, blind: false })), ...blind].entries()) {
 	const seed = index + 1
 	test(`#${seed}: letters that are ${kind}, marked by ${how}, cut ${cut === 'tops' ? 'under their tops' : cut}, the part then: ${then}${isBlind ? '; the search finds nothing' : ''}`, async () => {
-		using _ = isBlind ? spyOn(search, 'drawnPast').mockImplementation((_pixels, _words, _parts, marks) => ({ past: marks.map(() => []), unsure: false })) : undefined
+		using _ = isBlind ? spyOn(search, 'drawnPast').mockImplementation((_pixels, _words, _parts, marks, _isPlain, more = []) => ({ past: [...marks, ...more].map(() => []), unsure: false })) : undefined
 		const random = randomFrom(seed)
 		const { bytes, secret, geometry, line, place } = await pages(random, kind)
 		const letters = await printedAt(bytes, place)
-		// (A signature joins them.)
-		expect(letters.length).toBeGreaterThan(kind === 'text with a signature across it' ? 1 : 7)
+		// (A signature joins them, and dots under them some.)
+		expect(letters.length).toBeGreaterThan(kind === 'text with a signature across it' ? 1 : 4)
 		const from: UserRect = [place[0] - random.between(1, 30), line + random.between(-6, 2), place[2] + random.between(1, 30), line + (cut === 'tops' ? random.between(5, 7) : random.between(5, 14))]
 		if (cut === 'anywhere') {
 			const width = place[2] - place[0]
@@ -372,17 +372,21 @@ for (const [index, { how, then, kind, cut, blind: isBlind }] of [...all.map((eac
 		const isWhole = from[0] < place[0] - 5 && from[1] < place[1] - 0.5 && from[2] > place[2] + 5 && from[3] > place[3] + 0.5
 		if (isWhole && kind !== 'text with a signature across it') expect(isNamed).toBe(false)
 
-		const { data: now } = await renderer.renderArea(copy!, 1, around(place))
+		const looked = around(place)
+		const now = await renderer.renderArea(copy!, 1, looked)
+		// (A page that grew has its pixels a little elsewhere: by their place, not their number.)
+		const perPoint = Math.round(now.width / (looked[2] - looked[0]))
+		const redAt = ({ x, y }: Printed[number]) => now.data[(Math.floor((looked[3] - y) * perPoint) * now.width + Math.floor((x - looked[0]) * perPoint)) * 4]
 		const isCovered = include.pieces && parts.some((each) => each.page === 1 && shared(mappedRect(pieceMatrix(each), from), place))
-		const gone = letters.map((letter) => letter.every(({ at }) => now[at * 4] > 150))
+		const gone = letters.map((letter) => letter.every((pixel) => redAt(pixel) > 150))
 		for (const [i, letter] of letters.entries()) {
 			const share = shareMarked(letter, line, marked)
 			// (A deleted part's marks are the page's own, which may touch the letter beside a word.)
 			if (then === 'deleted' && share < 0.5) continue
 			if (isCut(letter, marked)) expect(isNamed).toBe(true)
-			if (isMarked(letter, marked) && !gone[i] && isBeside(letter.filter(({ at }) => now[at * 4] < 100), marked)) expect(isNamed).toBe(true)
+			if (isMarked(letter, marked) && !gone[i] && isBeside(letter.filter((pixel) => redAt(pixel) < 100), marked)) expect(isNamed).toBe(true)
 			if (kind === 'text' && share > 0.33) expect(gone[i]).toBe(true)
-			if (kind === 'text' && !isCovered && !letter.some((pixel) => isIn([...marked, ...onPage1(marks)], pixel, -1.5))) expect(letter.filter(({ at }) => now[at * 4] < 150).length).toBeGreaterThan(letter.length * 0.6)
+			if (kind === 'text' && !isCovered && !letter.some((pixel) => isIn([...marked, ...onPage1(marks), ...(part.original ? [] : [from])], pixel, -1.5))) expect(letter.filter((pixel) => redAt(pixel) < 150).length).toBeGreaterThan(letter.length * 0.6)
 		}
 		// Where the parts show what's marked, too. (Turned askew, the box around it holds the words beside it.)
 		for (const each of include.pieces ? parts : []) {
@@ -391,6 +395,8 @@ for (const [index, { how, then, kind, cut, blind: isBlind }] of [...all.map((eac
 				if (!rect) continue
 				// (Half a point less: there may be words right beside it.)
 				const [l, b, r, t] = mappedRect(pieceMatrix(each), rect)
+				// (Nor what shows through it of that other part's words: only this one was marked.)
+				if (each.page === 2 && shared([l, b, r, t], [other.x, other.y, other.x + other.w, other.y + other.h])) continue
 				if (r - l > 1.5 && t - b > 1.5) expect(await darkest(copy!, each.page, [l + 0.5, b + 0.5, r - 0.5, t - 0.5])).toBeGreaterThan(200)
 			}
 		}

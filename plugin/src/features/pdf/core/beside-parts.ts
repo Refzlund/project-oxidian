@@ -52,15 +52,15 @@ export function besideParts({ pixels, letters, shapes }: PageSeen, parts: readon
 
 	const cut = lettersCut(text, cuts, marks, (letter) => sure.has(letter)).map((each) => joined(each.map(({ type }) => type)))
 	if (!pixels) return { letters: cut, drawn: marks.map(() => []), unsure: false, look: true }
-	const all = [...marks, ...cut.flat()]
 	// (Where all that meets an edge is text and a table there's nothing to look for; nor where a table goes on across it.)
 	const isPlain = (mark: UserRect, part: UserRect, side: Side) => !near.letters.some((box) => touches(edgeOf(mark, part, side), box)) || whatCrosses(pixels, mark, side) === 'plain'
 	const { past, unsure } = drawnPast(
 		pixels,
 		[...sure].map(({ type }) => type),
 		parts,
-		all,
-		isPlain
+		marks,
+		isPlain,
+		cut.flat()
 	)
 
 	// (What's past a mark's letters is that mark's.)

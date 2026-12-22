@@ -120,6 +120,11 @@ describe('something crosses the edge a mark ends at', () => {
 			// (White on it, as the paper around it is.)
 			expect([colour, asks([row(colour), { rect: [55, 104, 66, 106], colour: '#ffffff' }], side)]).toEqual([colour, true])
 		}
+		// (On speckled paper, from hardly to well darker than that: more or less of it is seen.)
+		for (const red of ['c0', 'c8', 'cd', 'd0', 'd3', 'd8']) {
+			expect([red, asks([row(`#${red}dff3`), ...inIt], side, { speckle: 20 })]).toEqual([red, false])
+			expect([red, asks([row(`#${red}dff3`), [55, 104, 66, 106]], side, { speckle: 20 })]).toEqual([red, true])
+		}
 		// Two rows with a ruled line between them, one with a line along its side, and one that's only a bar.
 		expect(asks([{ rect: [20, 84, 300, 98], colour: '#ccd9f2' }, { rect: [20, 98.8, 300, 112], colour: '#ccd9f2' }], side)).toBe(false)
 		expect(asks([row('#ccd9f2'), [20, 111.4, 300, 112]], side)).toBe(false)

@@ -42,9 +42,10 @@ interface Drawn {
  * @param parts - the parts taken from this page
  * @param marks - the marks on it
  * @param isPlain - whether nothing has to be looked for past an edge a mark ends at
- * @returns for each mark, rectangles over it; and whether something reached too far to tell
+ * @param more - marks besides, over words that may only stand for what's drawn there: that may go on beside them
+ * @returns for each mark (those besides last), rectangles over it; and whether something reached too far to tell
  */
-export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: readonly CutFrom[], marks: readonly UserRect[], isPlain: (mark: UserRect, part: UserRect, side: Side) => boolean = () => false): { past: UserRect[][]; unsure: boolean } {
+export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: readonly CutFrom[], marks: readonly UserRect[], isPlain: (mark: UserRect, part: UserRect, side: Side) => boolean = () => false, more: readonly UserRect[] = []): { past: UserRect[][]; unsure: boolean } {
 	const drawn: Drawn = { pixels, scale: scaleOf(pixels), settled: new Uint8Array(pixels.width * pixels.height) }
 	const settle = (rect: UserRect, more: number) => {
 		const { left, top, right, bottom } = pixelsOf(pixels, rect, more)
@@ -58,7 +59,7 @@ export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: 
 	let unsure = false
 	// (Copies of a part are cut from the same place.)
 	const cuts = parts.filter(({ from }, i) => parts.findIndex((other) => other.from.rect.join() === from.rect.join()) === i)
-	const past = marks.map((mark) =>
+	const past = [...marks, ...more].map((mark) =>
 		cuts.flatMap(({ from, paper }) => {
 			const found = around(drawn, mark, from.rect, paper, isPlain)
 			unsure ||= found.unsure
@@ -108,6 +109,9 @@ const gap = 2
  */
 const sliver = { most: 3, apart: 1.5 }
 
+/** How far what's found begins within the mark (points): so no hair's breadth is left between them, and it's never so thin that the copy's check (`write/redact-check.ts`) sees what's rightly beside it. */
+const within = 2.2
+
 /** The dot of an i, or an accent, as far as it may be from its letter and as high as it may be (points). */
 const dot = { apart: 2.5, high: 3 }
 
@@ -120,8 +124,7 @@ function pastEdge(drawn: Drawn, mark: UserRect, part: UserRect, side: Side, pape
 	const { stretches, unsure } = reach(drawn, strip, paper, { short: Math.max(0, -beyond) * drawn.scale, dots: side % 2 === 1 })
 	const { box } = drawn.pixels
 	const rects = stretches.map(({ from, to, rows }): UserRect => {
-		// (Into the mark too, so no hair's breadth is left between them.)
-		const [first, last] = [strip.place(-2, from), strip.place(rows, to)]
+		const [first, last] = [strip.place(-Math.min(strip.inner, Math.ceil(within * drawn.scale)), from), strip.place(rows, to)]
 		const [left, right] = [Math.min(first.x, last.x), Math.max(first.x, last.x) + 1]
 		const [top, bottom] = [Math.min(first.y, last.y), Math.max(first.y, last.y) + 1]
 		return [box[0] + left / drawn.scale, box[3] - bottom / drawn.scale, box[0] + right / drawn.scale, box[3] - top / drawn.scale]
@@ -240,7 +243,7 @@ function reach({ pixels, scale, settled }: Drawn, strip: Strip, paper: string, {
 		if (blank < gap && !strip.toPageEdge) endless.add(each)
 	}
 	/** How far something at the edge of a stretch goes back into the mark, up to where that's blank for a while; endless when it never is. */
-	const within = (each: Stretch) => {
+	const goesIn = (each: Stretch) => {
 		let last = 0
 		for (let row = -1; row >= -inner && -row - last <= sliver.apart * scale; row--) if (isDrawn(row, each)) last = -row
 		return inner - last > sliver.apart * scale ? last : Infinity
@@ -249,7 +252,7 @@ function reach({ pixels, scale, settled }: Drawn, strip: Strip, paper: string, {
 	const others = new Set<Stretch>()
 	for (const each of stretches) {
 		take(each, 0)
-		const own = within(each) + short
+		const own = goesIn(each) + short
 		// (The mark's own rows are a pixel more than it: `pixelsOf`. When in doubt, it's the marked line's.)
 		if (own > sliver.most * scale + 1 || own * 2 >= each.rows) continue
 		each.rows = 0

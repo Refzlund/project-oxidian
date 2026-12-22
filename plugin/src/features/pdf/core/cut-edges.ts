@@ -1,4 +1,4 @@
-import { channels, endsAt, near, scaleOf, sides, stripPast, type DrawnPage, type Side } from './drawn-page'
+import { channels, endsAt, middle, near, scaleOf, sides, stripPast, type DrawnPage, type Side } from './drawn-page'
 import { isLine, isOneOfMany, longestBar } from './drawn-shapes'
 import type { UserRect } from './types'
 
@@ -237,7 +237,8 @@ class Edge {
 		const found: { letters: Run[]; plain: Run[] } = { letters: [], plain: [] }
 		if (this.#past < 2) return found
 		const first = Int32Array.from({ length: this.#length }, (_, along) => this.#rowFrom(0, 1, along))
-		const crossing: Run[] = []
+		const inked: Run[] = []
+		const crossing = new Set<Run>()
 		// (The edge may be right in a gap of a letter.)
 		const gaps = Math.round(letterGap * this.#scale)
 		for (let gap = 0; gap <= gaps; gap++) {
@@ -251,14 +252,19 @@ class Edge {
 				const last = this.#rowFrom(-1, -1, centre)
 				// (Slanted, it goes on beside where it was; and a row further out, or nobody could read what's left.)
 				const isBefore = Array.from({ length: gaps - gap + 1 }, (_, more) => last - more).some((row) => this.#hasInk(row, run, run.row - row))
-				if (isBefore && this.#hasInk(run.row + 1, run, 1)) crossing.push(run)
+				if (isBefore && this.#hasInk(run.row + 1, run, 1) && !this.#isSpeck(run)) crossing.add(run)
+				inked.push(run)
 			}
 		}
 
 		// (What's on a shaded area, or a ruled line along its side, is told by itself.)
-		const each = crossing.flatMap((run) => {
+		const told = (run: Run) => {
 			const onShade = this.#onShade(run)
-			return [{ run, isShade: !!onShade }, ...(onShade ?? []).map((other) => ({ run: other, isShade: false }))]
+			return onShade && [{ run, isShade: true }, ...onShade.map((other) => ({ run: other, isShade: false }))]
+		}
+		const each = this.#together(inked).flatMap((runs) => {
+			const cross = runs.filter((run) => crossing.has(run))
+			return cross.length ? (told({ ...cross[0], start: runs[0].start, end: runs.at(-1)!.end }) ?? cross.flatMap((run) => told(run) ?? [{ run, isShade: false }])) : []
 		})
 		const lines = each.filter(({ run, isShade }) => !isShade && this.#thick(run) < shade.wide).map(({ run }) => (run.start + run.end) / 2 / this.#scale)
 		const isMarked = (run: Run) => run.start + this.#from < this.#own && run.end + this.#from > 0
@@ -275,6 +281,33 @@ class Edge {
 			if (between.end > end && this.#thick(between) < shade.wide && isMarked(between) && !this.#isRule(between, lines)) found.letters.push(between)
 		}
 		return found
+	}
+
+	/**
+	 * Whether a run is only a speckle of a shade so light that most of it can't be told from the paper: right beside it is that
+	 * shade, and it's hardly another colour. (A letter's stroke is, from what it's on.)
+	 */
+	#isSpeck({ start, end, row }: Run): boolean {
+		const room = Math.round(letterGap * this.#scale)
+		if (end - start > room) return false
+		const { usual } = this.#row(row)
+		const [colour, more] = [this.#colour(row, (start + end - 1) >> 1), room * 3]
+		return [start - more, end].some((from) => {
+			if (from < 0 || from + more > this.#length) return false
+			const beside = channels.map((c) => middle(Uint8Array.from({ length: more }, (_, i) => this.#colour(row, from + i)[c])))
+			return channels.every((c) => Math.abs(beside[c] - usual[c][start]) <= this.#apart * 1.25 && Math.abs(beside[c] - colour[c]) <= this.#apart)
+		})
+	}
+
+	/** Runs of one row with hardly anything between them: on speckled paper, one light shade may be in pieces. */
+	#together(runs: readonly Run[]): Run[][] {
+		const groups: Run[][] = []
+		for (const run of runs) {
+			const before = groups.at(-1)?.at(-1)
+			if (before?.row === run.row && run.start > before.end && run.start - before.end <= letterGap * this.#scale) groups.at(-1)!.push(run)
+			else groups.push([run])
+		}
+		return groups
 	}
 
 	/** Whether some of the runs go on through the rows past the edge, as many as told, without a gap. */
@@ -352,7 +385,10 @@ class Edge {
 			for (let i = start; i < end; i++) if (this.#difference(row, i, colour) <= this.#apart) same++
 			return same / (end - start)
 		}
-		if (share(run.row) < 0.5) return null
+		// (Nor is the paper between letters one.)
+		const { usual } = this.#row(run.row)
+		const centre = (start + end) >> 1
+		if (share(run.row) < 0.5 || channels.every((c) => Math.abs(usual[c][centre] - colour[c]) <= this.#apart / 2)) return null
 		// (One that goes on past what's looked at is longer than can be told. And there's some of it over and under any word on it.)
 		const isLong = thick >= longestBar || (thick >= nearby && (run.start === 0 || run.end === this.#length))
 		if (this.#goesFar(run.row, (row) => share(row) >= 0.2) < (isLong ? shade.deep : longestBar)) return null

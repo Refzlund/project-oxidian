@@ -435,7 +435,7 @@ describe('what can’t be told is said', () => {
 		const bytes = await pages(kind, threeLines)
 		const part = piece([70, 666, 300, 675.5])
 		// (It finds nothing at all, nor any letter of the text: a page nobody thought of.)
-		using drawn = spyOn(search, 'drawnPast').mockImplementation((_pixels, _words, _parts, marks) => ({ past: marks.map(() => []), unsure: false }))
+		using drawn = spyOn(search, 'drawnPast').mockImplementation((_pixels, _words, _parts, marks, _isPlain, more = []) => ({ past: [...marks, ...more].map(() => []), unsure: false }))
 		using letters = spyOn(text, 'lettersCut').mockImplementation((_letters, _parts, marks) => marks.map(() => []))
 		const { copy, look } = await redacted(bytes, part, over(part))
 		expect([drawn.mock.calls.length, letters.mock.calls.length]).toEqual([1, 1])

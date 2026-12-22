@@ -197,3 +197,19 @@ describe('something that goes on past a line’s height', () => {
 test('copies of a part are cut from one place: what’s beside it is marked once', () => {
 	expect(look(word, { parts: [from(part), from(part)] }).past.flat()).toHaveLength(1)
 })
+
+test('a letter drawn past the end of the words marked besides, whose stem is under them: all of it is taken', () => {
+	// (An E over the last of some typed underscores: its stem is under their box, and right over the edge there's only that.)
+	const letter: UserRect[] = [[92, 100, 94, 109], [92, 107.5, 101, 109], [92, 100, 101, 101.5]]
+	const typed: UserRect = [48, 97, 95, 110]
+	const found = drawnPast(drawnWith(page, letter), [], [from(part)], [mark], undefined, [typed])
+	expect(found.past).toHaveLength(2)
+	expect(covers(found, [100, 108.5])).toBe(true)
+})
+
+test('what’s found at a side is as wide as a mark can be checked, reaching into the mark: little of a letter may be there', () => {
+	const side: UserRect = [60, 95, 120, 112]
+	const [[found]] = look([[59.2, 100, 61, 109]], { parts: [from(side)], marks: [side] }).past
+	expect(found[0]).toBeLessThan(59.3)
+	expect(found[2] - found[0]).toBeGreaterThan(2)
+})
