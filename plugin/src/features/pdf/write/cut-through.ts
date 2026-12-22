@@ -59,6 +59,19 @@ export async function cutThrough(bytes: Uint8Array, parts: readonly CutFrom[], m
 }
 
 /**
+ * The pages that show another part taken from right beside what's marked: what was marked may go on in that one, further
+ * than is removed there, as a tall bar code cut in two does.
+ * @param parts - the parts in the copy, each with the page it's on
+ * @returns their numbers, each once
+ */
+export function pagesOfPartsBeside(parts: readonly (CutFrom & { page: PageNumber })[], marks: readonly RedactionArea[]): PageNumber[] {
+	const isMarkedAll = ({ from }: CutFrom) => marks.some(({ page, rect }) => page === from.page && rect[0] <= from.rect[0] && rect[1] <= from.rect[1] && rect[2] >= from.rect[2] && rect[3] >= from.rect[3])
+	const near = (mark: RedactionArea) => parts.filter(({ from }) => from.page === mark.page && touches(mark.rect, from.rect, nearPart))
+	const beside = marks.map(near).filter((each) => each.length > 1)
+	return [...new Set(beside.flat().filter((part) => !isMarkedAll(part)).map(({ page }) => page))].sort((a, b) => a - b)
+}
+
+/**
  * Reads a page's letters, and what else it draws. (Text in a font that can't be measured may be anywhere, and so may what
  * can't be read: all of the page may be letters then.)
  */

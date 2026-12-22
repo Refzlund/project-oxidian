@@ -91,6 +91,11 @@ test('a page is always named where something was marked on a part moved from it,
 	const part = piece(line)
 	const notesOf = async (...annotations: unknown[]) => (await buildCopy(bytes, companion(...annotations), { include, mode: 'editable', outside: 'grow', covers: 'paint' }, deps)).notes.filter(saysLook)
 	expect(await notesOf(part, over(part))).toEqual([expect.stringContaining('Look at page 1 of the copy: you marked something on a part you moved from it')])
+	// A second part, from right below what's marked, is on page 3: what was marked may go on there.
+	const under = piece([70, 640, 300, 663], { id: 'p2', page: 3, x: 50, y: 50 })
+	expect(await notesOf(part, under, over(part))).toEqual([expect.stringContaining('Look at page 1 of the copy'), expect.stringContaining('Look at page 3 of the copy: it shows a moved part taken from right beside something you marked')])
+	// One from further away isn't named.
+	expect(await notesOf(part, piece([70, 400, 300, 420], { id: 'p2', page: 3, x: 50, y: 50 }), over(part))).toHaveLength(1)
 	// Marked on a page with no part moved from it, there's nothing to look at.
 	expect(await notesOf(over(part))).toEqual([])
 }, 60_000)

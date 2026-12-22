@@ -25,7 +25,7 @@ import { markedThroughPiece, placedPieces, type PieceAnnotation } from '../core/
 import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/types'
 import { isPdfKind, isShownHighlight } from '../core/types'
 import { companionToExport, exportAnnotations, type ExportComment, type ExportItem, type ExportOptions } from './annotations'
-import { cutThrough } from './cut-through'
+import { cutThrough, pagesOfPartsBeside } from './cut-through'
 import { drawingItems, type DrawingItemDeps } from './drawing-items'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type Passwords } from './encrypt'
 import { readEncryption } from './load'
@@ -268,9 +268,11 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 		const redacted = await saveRedactedCopy(pdfBytes, {
 			areas: plan.marks,
 			besides: async (stripped) => {
-				const { areas, look, moved } = await cutThrough(stripped, placedPieces(companion.annotations), plan.marks, renderPage)
+				const parts = placedPieces(companion.annotations)
+				const { areas, look, moved } = await cutThrough(stripped, parts, plan.marks, renderPage)
 				plan.notes.push(...look.map((page) => lookNote(page, 'a part you moved from it was cut through something, so what you marked may go on beside the part’s old place. What seems to belong to it there is removed as well, up to a line’s height. Check that nothing you marked can still be read there, and that nothing else is missing')))
 				plan.notes.push(...moved.map((page) => lookNote(page, 'you marked something on a part you moved from it. Check that none of it can still be read at the part’s old place.')))
+				if (options.include.pieces) plan.notes.push(...pagesOfPartsBeside(parts, plan.marks).map((page) => lookNote(page, 'it shows a moved part taken from right beside something you marked. Check that none of what you marked goes on in that part.')))
 				return areas
 			},
 			phrases: plan.phrases,
