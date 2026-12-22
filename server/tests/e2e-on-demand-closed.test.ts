@@ -380,6 +380,40 @@ for (const step of ['store tree:Notes/1.md', 'empty Notes/1.md', 'fill Notes/1.m
 		await end(basia);
 	});
 
+for (const [what, written] of [['nothing', 0], ['half of it', 0.5]] as const)
+	test(`the disk takes ${what} of a note his change is written into, until there is room: nobody loses the rest, and nothing clashes`, async () => {
+		const path = 'Notes/1.md';
+		const lines = (first: string, last: string) => [first, ...Array.from({ length: 20 }, (_, i) => `Line ${i}`), last, ''].join('\n');
+		const arthur = on.arthur;
+		arthur.fs.put(path, lines('First', 'Last'));
+		await arthur.engine.syncNow();
+		let full = false;
+		const vault: MakeVault = (disk, power, engine) =>
+			Object.assign(steppedVault(disk, power, engine), {
+				async replaceText(p: string, expected: string | null, text: string) {
+					if (disk.text(p) !== expected) return false;
+					disk.put(p, full && p === path ? text.slice(0, text.length * written) : text);
+					if (full && p === path) throw new Error('ENOSPC');
+					return true;
+				}
+			});
+		const basia = await again(copy(on.whole), vault);
+		await settle(on, basia);
+		expect(basia.fs.text(path)).toBe(lines('First', 'Last'));
+
+		full = true;
+		arthur.fs.put(path, lines('His', 'Last'));
+		await settle(on, basia);
+		// (While it can't be finished, more comes in for it.)
+		arthur.fs.put(path, lines('His', 'His too'));
+		await settle(on, basia);
+		full = false;
+		await settle(on, basia);
+		for (const { files } of [arthur.fs, basia.fs]) expect([...files.keys()].filter((p) => p.startsWith('Notes/1 '))).toEqual([]);
+		expect([his(path), basia.fs.text(path)]).toEqual([lines('His', 'His too'), lines('His', 'His too')]);
+		await end(basia);
+	});
+
 test('a stand-in another program has open is opened: deleted for nobody once that program lets go', async () => {
 	const { vault, letGo } = heldOpen(PIC);
 	const basia = startFrom(copy(on.freed), on.pairing, vault);

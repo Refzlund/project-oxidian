@@ -274,8 +274,15 @@ export class SyncEngine {
 			ports.store,
 			this.conn,
 			clock,
-			// A placeholder's note isn't written out by a late remote change: only its download writes it.
-			(fileId) => this.enqueue(async () => (this.tree.byFile(fileId)?.placeholder && !this.fetching.has(fileId) ? undefined : writeNote(this.ctx, fileId))),
+			(fileId) => this.enqueue(async () => {
+				const rec = this.tree.byFile(fileId);
+				// A placeholder's note isn't written out by a late remote change: only its download writes it.
+				if (rec?.placeholder && !this.fetching.has(fileId)) return;
+				// What such a file lacks would read as taken out by her, and go for everyone. Once it's settled, the change is
+				// written as the server's log names it (`apply` turned it down meanwhile, to be tried again).
+				if (rec && this.unsettled(rec)) return;
+				await writeNote(this.ctx, fileId);
+			}),
 			ports.presence ?? { name: ports.device.deviceId, color: '#7c3aed' }
 		);
 		if (ports.liveBatchMs !== undefined) {
