@@ -1,5 +1,13 @@
 # @oxidian/plugin
 
+## 0.9.5
+
+### Patch Changes
+
+- bf46ff8: Anyone can update Oxidian on their own device with Settings → Updates → Update now, admin or not. Oxidian also says the version it really runs: after an update it could go on naming the old one until Obsidian restarted, and so offer the same update again. Other plugins updated through sync show their new version at once too.
+- Updated dependencies [bf46ff8]
+  - @oxidian/sync-client@0.1.9
+
 ## 0.9.4
 
 ### Patch Changes
