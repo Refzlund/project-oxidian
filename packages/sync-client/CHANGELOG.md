@@ -1,5 +1,14 @@
 # @oxidian/sync-client
 
+## 0.1.10
+
+### Patch Changes
+
+- 57437c8: What you typed offline no longer appears in the note twice, for everyone, when your device's storage had been full for a while and had room again by the time you were back online, and Obsidian was closed within a minute of that.
+- 475783a: A note you delete while it's open, just as someone else renames it, is on every device again under its new name. Lately it was missing on yours, and nobody was told.
+- 9d0143c: A file that isn't a note, like a canvas, a base or a picture, stays on your device too when you change it just as someone else deletes it. Your version of such a file was always kept for everyone, but it could go missing on your own device for good, when another program had the file open at that moment.
+- 40828e6: When you type in a spreadsheet without a connection and leave it open, what you typed now usually stays beside its record, even if somebody changes the rows up to ten times meanwhile. Until now that held for only three changes if the spreadsheet was open on another device as well: from the fourth on, a notice said that your text wasn't saved, or it stood beside another record and nobody was told. It helps once the person who changes the rows has this version.
+
 ## 0.1.9
 
 ### Patch Changes
