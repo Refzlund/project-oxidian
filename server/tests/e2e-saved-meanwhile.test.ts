@@ -277,6 +277,20 @@ describe('what happens to the file here meanwhile, other than a save', () => {
 		}
 	});
 
+	test('renamed in the vault with a pass waiting before the move: his version is not fetched in between, only to be dropped again', async () => {
+		await sharing(PIC, FIRST);
+		net.watch(async (n) => {
+			if (n !== 2) return;
+			void basia.engine.syncNow();
+			await basia.fs.rename(PIC, 'Pics/renamed.png');
+			basia.engine.fileRenamed(PIC, 'Pics/renamed.png');
+		});
+		arthur.fs.put(PIC, HIS);
+		await world.settle(6);
+		for (const d of [arthur, basia]) expect(holding(d, HIS)).toHaveLength(1);
+		expect(net.asked.length).toBe(2 * new Set(net.asked).size);
+	});
+
 	test('its folder renamed in the vault: the same', async () => {
 		await sharing(PIC, FIRST);
 		net.watch(async (n) => {

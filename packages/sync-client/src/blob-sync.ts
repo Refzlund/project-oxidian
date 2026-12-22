@@ -276,7 +276,8 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	if (rec && rec.fileId !== remote.fileId) await ctx.tree.delete(path);
 	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
 	const now = await ctx.fs.stat(path);
-	if (!sameStat(now, seen.exists ? seen : null)) return lookAgain(ctx, path);
+	// Nor is one fetched for a name it's being moved from: the look after the move brings it where it went.
+	if (!sameStat(now, seen.exists ? seen : null) || (!now && ctx.movingFrom(path))) return lookAgain(ctx, path);
 	if (ctx.staging?.wants(path)) return ctx.staging.stage(path, remote, seen);
 
 	const arrival = new Arrival(ctx, path, remote, seen, clash);
