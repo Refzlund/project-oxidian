@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { eraseFromStroke, PalmRejection, pressureOf, simplify, straightened, strokeFrom, strokePath } from './pen'
+import { eraseFromStroke, PalmRejection, pressureOf, simplify, straightened, strokeFrom, strokePath, widthFrom } from './pen'
 
 const line = (n: number, y = 0): [number, number, number][] => Array.from({ length: n }, (_, i) => [i * 2, y, 0.5])
 
@@ -244,6 +244,19 @@ describe('palm rejection', () => {
 		expect(pressureOf({ pointerType: 'mouse', pressure: 0.5 })).toBeNull()
 		expect(pressureOf({ pointerType: 'pen', pressure: 0 })).toBeNull()
 		expect(pressureOf({ pointerType: 'pen', pressure: 0.7 })).toBe(0.7)
+	})
+})
+
+describe('the width of the next point', () => {
+	test("a pen that reports no pressure for a moment keeps its width; a stroke without pressure is even", () => {
+		expect(widthFrom(0.3, 0.2)).toBe(0.3)
+		expect(widthFrom(null, 0.2)).toBe(0.2)
+		expect(widthFrom(0.3, null)).toBe(0.5)
+	})
+
+	test('a stroke that swells steadily keeps only its ends; a swell in its middle is kept', () => {
+		expect(simplify([[0, 0, 0.1], [2, 0, 0.18], [10, 0, 0.5]], 0.05, 0.04)).toHaveLength(2)
+		expect(simplify([[0, 0, 0.3], [5, 0, 0.4], [10, 0, 0.3]], 0.05, 0.04)).toHaveLength(3)
 	})
 })
 

@@ -20,7 +20,7 @@ export interface SavedBrush {
 	brush: Brush
 	/** What its width follows (`ink.ts`); none for an even width. */
 	widthBy: WidthSource[]
-	/** Its size, in drawing units (as the pen's size). */
+	/** Its size, in pixels on screen (as the pen's size: at 100% also drawing units). */
 	size: number
 	/** Its colour: a colour name (with an opacity, `red/60`) or `#rrggbb`. */
 	stroke: string

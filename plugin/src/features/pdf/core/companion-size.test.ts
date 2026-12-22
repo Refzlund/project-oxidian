@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cornersOf, fairLine, inkPoint, type InkPoint } from '@oxidian/drawing/ink'
-import { strokeFrom } from '../../drawings/pen'
+import { steadyLine } from '@oxidian/drawing/ink'
+import { strokeDrawn } from '../../drawings/pen'
 import { emptyCompanion, readCompanionNote, writeCompanionNote } from './companion'
 import { layoutCompanion, partOfPage, splitAbove } from './companion-parts'
 import type { InkAnnotation } from './types'
@@ -52,12 +52,9 @@ function handwriting(random: () => number, x0: number, y0: number, length: numbe
 	return samples
 }
 
-/** A stroke as the drawing editor stores it at zoom 1 (`Drawing.svelte` `inkedLive`, then `strokeFrom`). */
-function storedStroke(samples: number[][], size: number): ReturnType<typeof strokeFrom> {
-	const corners = cornersOf(samples, 6)
-	const marked: InkPoint[] = samples.map((p, i) => inkPoint(p[0], p[1], Math.min(1, Math.max(0.05, p[2])), corners[i] ? 1 : 0))
-	const points = fairLine(marked, Math.max(2.5, size * 0.25), 6)
-	return strokeFrom(points, { size, stroke: 'default', pressure: true, tolerance: 0.05 })
+/** A stroke as the drawing editor stores it at zoom 1 (`Drawing.svelte` `inkedLive`, then `strokeDrawn`). */
+function storedStroke(samples: number[][], size: number): ReturnType<typeof strokeDrawn> {
+	return strokeDrawn(steadyLine(samples, 1), 1, { size, stroke: 'default', pressure: true })
 }
 
 /** Every page of a 300-page letter-size textbook inked with 50 strokes: words along its lines. */

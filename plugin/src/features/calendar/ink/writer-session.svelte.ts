@@ -19,10 +19,10 @@
 */
 
 import type { Day } from '@oxidian/calendar'
-import { cornersOf, fairLine, inkPath, inkPoint, type InkPoint, type WidthSource } from '@oxidian/drawing/ink'
+import { inkPath, steadyLine, type WidthSource } from '@oxidian/drawing/ink'
 import { inkDayWidth } from '@oxidian/drawing/ink-day'
 import type { StrokeElement } from '@oxidian/drawing/model'
-import { eraseFromStroke, strokeFrom, strokePath } from '../../drawings/pen'
+import { eraseFromStroke, strokeDrawn, strokePath, widthFrom } from '../../drawings/pen'
 import { boundsOfStrokes, type Box, cellOfStroke, dayGrid, lassoPicks, monthGrid, type MonthGrid } from './geometry'
 import { fullDays, type LoadedDay, type PageStroke, pageFrom } from './plan'
 
@@ -329,7 +329,7 @@ export class InkSession {
 	livePath(): string {
 		const live = this.live
 		if (!live) return ''
-		return inkPath(live.points, { size: this.penSize, widthBy: live.pressure ? ['pressure'] : [], brush: 'clean', seed: 'live', complete: false })
+		return inkPath(steadyLine(live.points, 1 / this.scale), { size: this.penSize, widthBy: live.pressure ? ['pressure'] : [], brush: 'clean', seed: 'live', complete: false })
 	}
 
 	/*
@@ -356,7 +356,7 @@ export class InkSession {
 		const last = live.points[live.points.length - 1]
 		// Points closer than a quarter pixel add nothing but weight.
 		if (Math.hypot(x - last[0], y - last[1]) * this.scale < 0.25) return
-		this.live = { ...live, points: [...live.points, [x, y, pressure ?? 0.5]], times: [...live.times, time] }
+		this.live = { ...live, points: [...live.points, [x, y, widthFrom(pressure, live.pressure ? last[2] : null)]], times: [...live.times, time] }
 	}
 
 	/**
@@ -373,11 +373,8 @@ export class InkSession {
 		if (points.length === 1) points = [points[0], [points[0][0] + 0.05, points[0][1] + 0.05, points[0][2]]]
 
 		const pixel = 1 / this.scale
-		const corners = cornersOf(points, 6 * pixel)
-		const marked: InkPoint[] = points.map((p, i) => inkPoint(p[0], p[1], live.pressure ? Math.min(1, Math.max(0.05, p[2])) : 0.5, corners[i] ? 1 : 0))
-		const error = Math.max(2.5 * pixel, this.penSize * 0.25)
 		const widthBy: WidthSource[] = live.pressure ? ['pressure'] : []
-		const stroke = strokeFrom(fairLine(marked, error, 6 * pixel), { size: this.penSize, stroke: this.color, pressure: live.pressure, widthBy, tolerance: 0.05 * pixel })
+		const stroke = strokeDrawn(steadyLine(points, pixel), pixel, { size: this.penSize, stroke: this.color, pressure: live.pressure, widthBy })
 
 		const next = [...this.page, { stroke }]
 		const full = fullDays(this.grid, this.loaded, next, [cellOfStroke(this.grid.cells, stroke).date])
