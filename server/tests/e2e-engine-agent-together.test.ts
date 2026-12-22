@@ -44,3 +44,25 @@ test('a session log in an exact folder one machine holds: the other waits, takes
 	expect(laptop.fs.text('Work/Logs/session.md')).toBe('line 1\nline 2\n');
 	expect([...laptop.fs.files.keys()].filter((p) => p.startsWith('Work/Logs/'))).toEqual(['Work/Logs/session.md']);
 });
+
+test('its folders changed, a note made Private, and one taken out again reach the machine’s disk', async () => {
+	world = new World();
+	const laptop = await world.setup('Ada');
+	await online(laptop);
+	laptop.fs.put('Work/a.md', 'a\n');
+	laptop.fs.put('Work/b.md', 'b\n');
+	await world.settle(2);
+	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work']);
+	await agent.engine.syncNow();
+	const here = () => [...agent.fs.files.keys()].filter((p) => p.startsWith('Work/')).sort();
+	expect(here()).toEqual(['Work/a.md', 'Work/b.md']);
+	laptop.fs.put('Work/a.md', '---\nPrivate: true\n---\na\n');
+	await laptop.engine.syncNow();
+	await agent.engine.syncNow();
+	expect(here()).toEqual(['Work/b.md']);
+	laptop.fs.put('Work/a.md', 'a\n');
+	await laptop.engine.syncNow();
+	world.server.advance(61_000);
+	await world.settle(2);
+	expect(here()).toEqual(['Work/a.md', 'Work/b.md']);
+});

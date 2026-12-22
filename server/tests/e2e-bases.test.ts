@@ -222,6 +222,9 @@ test('more bases than one batch are read over the next answers, 20 at a time', a
 	const many = MANY;
 	for (const path of many) laptop.fs.put(path, `views:\n  - type: table\n    name: ${path.slice(-8, -5)}\n`);
 	await world.settle();
+	// Unread in the order the vault stored them, which files sent together may not have kept.
+	const stored = sql().all<{ path: string }>("SELECT path FROM files WHERE deleted = 0 AND path LIKE '%/Many/%' ORDER BY rowid").map((r) => r.path);
+	many.sort((a, b) => stored.indexOf(a) - stored.indexOf(b));
 	unread(...many);
 	const start = (await heldAnswer('bases')).version;
 	const viewed = (a: Answer) => a.items.filter((i) => many.includes(i.path) && viewsOf(i)?.length === 1).length;
@@ -253,7 +256,7 @@ test('a whole batch of bases that fail never stalls the ones after it', async ()
 		const first = await answer('bases', (await heldAnswer('bases')).version);
 		expect(first.items).toEqual([]);
 		const second = await answer('bases', first.version);
-		expect(paths(second.items).sort()).toEqual(MANY.slice(20));
+		expect(paths(second.items).sort()).toEqual(MANY.slice(20).sort());
 	});
 	restart();
 	await answer('bases');

@@ -577,6 +577,7 @@ test('given more time after it ran out, a workspace’s machines compare what th
 	laptop.fs.put('Site/readme.md', '---\nPrivate: true\n---\nr\n');
 	await laptop.engine.syncNow();
 	await calls.edit(made.agent.agentId, { days: 1 });
+	agent.engine.api.tryKeyAgain();
 	expect((await agent.engine.api.changes(at)).rescope).toBe(true);
 	expect(await sees(agent)).toEqual(['Site/other.md']);
 
@@ -584,5 +585,6 @@ test('given more time after it ran out, a workspace’s machines compare what th
 	world.server.advance(DAY + HOUR);
 	await commitAs(world, laptop, { op: 'folder', from: 'Site/Secret', to: 'Site/Open' }, await renameOp(laptop, 'Site/Secret/plan.md', 'Site/Open/plan.md'));
 	await calls.edit(made.agent.agentId, { days: 5 });
+	agent.engine.api.tryKeyAgain();
 	expect(await sees(agent)).toEqual(['Site/other.md']);
 }, 30_000);
