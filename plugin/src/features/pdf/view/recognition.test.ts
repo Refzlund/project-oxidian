@@ -256,6 +256,31 @@ describe('reading', () => {
 		logged.mockRestore()
 	})
 
+	test('renamed while it is read, the pages after are kept under its new name only, in the languages it was started in', async () => {
+		const names: (string | undefined)[] = []
+		const { recognition, log, kept, key, pdf } = setup()
+		// (Page 3 was read in another pane, under the new name already.)
+		await kept.keep({ ...key, place: 'New.pdf' }, 3, { words: [], picture: { width: 1, height: 1 } })
+		const keep = kept.keep.bind(kept)
+		kept.keep = async (one, page, read) => (names.push(`${one.place} ${one.languages}`), keep(one, page, read))
+		pdf.kept = async () => ({ ...key, place: log.recognised.length ? 'New.pdf' : 'Old.pdf', languages: log.recognised.length ? ['dan'] : key.languages })
+		await recognition.start()
+		expect(names).toEqual(['New.pdf eng', 'New.pdf eng'])
+		// Deleted: nothing is left of it.
+		await kept.left('New.pdf')
+		expect((await kept.total()).pdfs).toBe(0)
+	})
+
+	test('a PDF saved over while it is read ends the run, and says so', async () => {
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		const { recognition, log, kept, key, pdf } = setup()
+		pdf.kept = async () => (log.recognised.length ? null : key)
+		await recognition.start()
+		expect(recognition.bar).toEqual({ kind: 'failed', problem: 'This PDF changed since it was opened. Open it again first.' })
+		expect([log.recognised.length, (await kept.total()).pdfs]).toEqual([1, 0])
+		logged.mockRestore()
+	})
+
 	test('a page the engine fails on twice is left out and named, the rest read', async () => {
 		const logged = spyOn(console, 'error').mockImplementation(() => {})
 		const { recognition, log } = setup({ recognise: async (png) => (png[0] === 1 ? Promise.reject(new Error('Bad page')) : [])})

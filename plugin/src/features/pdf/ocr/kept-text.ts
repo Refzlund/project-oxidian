@@ -77,8 +77,11 @@ export interface KeptEntry {
 /** A file, in any vault on this computer: the vault's own id on this device, and the path in it. */
 export const placeIn = (vault: string, path: string): string => `${vault}|${path}`
 
-/** Whether a place is a file, or lies in a folder. */
-const isAt = (place: string, at: string) => place === at || place.startsWith(`${at}/`)
+/** The path a place names in its vault (`placeIn`; a vault's id has no `|` in it). */
+export const pathIn = (place: string): string => place.slice(place.indexOf('|') + 1)
+
+/** Whether a place is a file, or lies in a folder, or in a vault (`placeIn(vault, '')`). */
+const isAt = (place: string, at: string) => place === at || place.startsWith(pathIn(at) ? `${at}/` : at)
 
 /** An entry with one more place (as it was when it has it, or there is none to add). */
 const withPlace = (entry: KeptEntry, place: string | undefined): KeptEntry => (place === undefined || entry.places?.includes(place) ? entry : { ...entry, places: [...(entry.places ?? []), place] })
@@ -145,6 +148,7 @@ export class KeptText {
 	/** The last write: writes go one after another, each on the entries the one before left. */
 	#writing: Promise<unknown> = Promise.resolve()
 	#listeners = new Set<(pdf: KeptPdf, page: number) => void>()
+	/** The PDFs, and files, whose use was remembered (`#touch`); forgotten when a file leaves its text. */
 	#touched = new Set<string>()
 
 	/**
@@ -205,10 +209,13 @@ export class KeptText {
 		})
 	}
 
-	/** Whether any text is kept for a file (or, for a folder, one in it): when not, nothing need be looked at as it changes. */
-	async holds(place: string): Promise<boolean> {
-		const at = (places: Iterable<string> | undefined) => [...(places ?? [])].some((one) => isAt(one, place))
-		return [...this.#session.values()].some((held) => at(held.places)) || (await this.storage.entries()).some((entry) => at(entry.places))
+	/**
+	 * The files text is kept for, among a file, a folder's, or a vault's (`placeIn(vault, '')`). When there are none,
+	 * nothing need be looked at as they change.
+	 */
+	async places(at: string): Promise<string[]> {
+		const all = [...[...this.#session.values()].flatMap((held) => [...held.places]), ...(await this.storage.entries()).flatMap((entry) => entry.places ?? [])]
+		return [...new Set(all)].filter((place) => isAt(place, at))
 	}
 
 	/**
@@ -218,6 +225,8 @@ export class KeptText {
 	 */
 	async left(place: string, sha256: string | null = null): Promise<void> {
 		const stays = (key: string) => sha256 !== null && key.startsWith(`${sha256}|`)
+		// (A file put back, and opened again, is linked to its text again.)
+		this.#touched.clear()
 		for (const [key, held] of this.#session) {
 			if (stays(key)) continue
 			const before = held.places.size

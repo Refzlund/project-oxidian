@@ -35,7 +35,13 @@ export class RedactDialogModel {
 	/** The pages' texts, once read. */
 	pages: PageText[] | null = $state.raw(null)
 
+	/** The pages with text of their own that are mostly a picture, as far as they were looked at. */
+	pictured: number[] = $state.raw([])
+	/** Whether some page wasn't looked at for pictures (yet, or because it couldn't be). */
+	unlooked = $state(false)
+
 	#timer: ReturnType<typeof setTimeout> | null = null
+	#closed = false
 
 	constructor(
 		private ctx: SaveContext,
@@ -58,10 +64,30 @@ export class RedactDialogModel {
 			this.pages = await texts.pages()
 			// What was typed while the pages were being read.
 			if (this.search.query.trim()) this.#run()
+			void this.#lookForPictures(this.pages)
 		} catch (error) {
 			console.error('[Oxidian] PDFs: reading the pages’ text to redact failed', error)
 			this.problem = `The PDF’s text couldn’t be read: ${error instanceof Error ? error.message : String(error)}`
 		}
+	}
+
+	/** Finds the pages whose own text may be only a page number or a stamp on a scan (`pictured`), in the background. */
+	async #lookForPictures(pages: readonly PageText[]): Promise<void> {
+		if (!this.ctx.mostlyPicture) return
+		this.unlooked = true
+		let failure: unknown = null
+		for (const [i, page] of pages.entries()) {
+			// (The others are named already.)
+			if (!page.text.trim() || page.recognised) continue
+			try {
+				if (await this.ctx.mostlyPicture(i + 1)) this.pictured = [...this.pictured, i + 1]
+			} catch (error) {
+				failure ??= error
+			}
+			if (this.#closed) return
+		}
+		if (failure) console.error('[Oxidian] PDFs: pages could not be looked at for pictures before redacting', failure)
+		else this.unlooked = false
 	}
 
 	/** Changes the search, and searches again a moment later. */
@@ -88,8 +114,8 @@ export class RedactDialogModel {
 
 	/**
 	 * What the search can't have seen, in words, however many matches it shows: pages with no text (a scan not read, or
-	 * not read to its end), and pages whose text was recognised, where a word may be misread or missing. Null when
-	 * every page has text of its own.
+	 * not read to its end), pages whose text was recognised, where a word may be misread or missing, and pages that
+	 * are mostly a picture, whose own text may be just a page number. Null when there are none.
 	 */
 	get unsure(): string | null {
 		const pages = this.pages ?? []
@@ -100,7 +126,12 @@ export class RedactDialogModel {
 		const said: string[] = []
 		if (textless.length) said.push(`${capital(pagesInWords(textless))} ${textless.length === 1 ? 'has no text, so it wasn’t' : 'have no text, so they weren’t'} searched: anything you see there isn’t marked.`)
 		if (recognised.length) said.push(`The text on ${pagesInWords(recognised)} was recognised from a picture, so words may be misread or missing.`)
-		return said.length ? `${said.join(' ')} Check ${textless.length + recognised.length === 1 ? 'that page' : 'those pages'} yourself.` : null
+		const { pictured } = this
+		if (pictured.length) said.push(`${capital(pagesInWords(pictured))} ${pictured.length === 1 ? 'is' : 'are'} mostly a picture, so only the text stored with it was searched: words you see in the picture may not be marked.`)
+		if (said.length) said.push(`Check ${textless.length + recognised.length + pictured.length === 1 ? 'that page' : 'those pages'} yourself.`)
+		// (Said once something is searched for: usually it's known before that.)
+		if (this.unlooked && this.search.query.trim()) said.push('Not every page has been checked for pictures, whose words can’t be searched.')
+		return said.length ? said.join(' ') : null
 	}
 
 	/** Why Mark can't run, in words; null when it can. */
@@ -134,8 +165,9 @@ export class RedactDialogModel {
 		this.close()
 	}
 
-	/** Stops a search still waiting to run. */
+	/** Stops a search still waiting to run, and looking for pictures. */
 	dispose() {
+		this.#closed = true
 		if (this.#timer !== null) clearTimeout(this.#timer)
 	}
 }

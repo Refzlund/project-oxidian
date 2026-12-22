@@ -44,6 +44,8 @@ export interface SaveContext {
 	 * every match* starts from; black and unlabelled when not given.
 	 */
 	redaction?: { color: string; label: string }
+	/** Whether pictures cover most of a page (1-based), whatever text it has: words in them can't be searched. */
+	mostlyPicture?(page: number): Promise<boolean>
 	/**
 	 * Changes the companion as one step of the pane's undo (`view/mark-history.ts`), as `store.change` otherwise
 	 * does: what *Redact every match* marks is undone by Ctrl/Cmd+Z in the pane. False when changes are refused.
