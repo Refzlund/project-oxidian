@@ -14,6 +14,7 @@
 	import PairPhone from './PairPhone.svelte'
 	import MobileDataSettings from './MobileDataSettings.svelte'
 	import People from './People.svelte'
+	import Agents from './agents/Agents.svelte'
 	import { DEPLOY_URL } from '@oxidian/protocol'
 	import { QUIET_DAY_CHOICES, quietLabel } from './on-demand-words'
 	import { DEVICE_PLUGIN_FILES } from '@oxidian/paths'
@@ -31,6 +32,12 @@
 	const device = $derived.by(() => {
 		void tick
 		return sync.device
+	})
+
+	/** What the agents list works through: the same one for as long as sync runs, null without it. */
+	const agentPorts = $derived.by(() => {
+		void tick
+		return sync.agents?.ports() ?? null
 	})
 
 	let server = $state('')
@@ -213,6 +220,11 @@
 		<SettingItem name="Your recovery link" description={recoveryLink} />
 	{/if}
 	<People {sync} />
+	{#key agentPorts}
+		{#if agentPorts}
+			<Agents ports={agentPorts} onopen={(screen) => sync.agents?.open(screen)} onlanes={() => sync.agents?.openLanes()} />
+		{/if}
+	{/key}
 	<PairPhone {sync} />
 	<RulesEditor {sync} me={device.device.personId} />
 	<SettingItem name="Stop syncing on this device" description="Files stay on this device; it forgets its key.">

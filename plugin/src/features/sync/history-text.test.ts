@@ -20,3 +20,10 @@ test('a note version says whose changes came after it, how big it is and until w
 	expect(describeNoteVersion({ created: now, size: 1, by: null }, names, now, 0).name).toContain('before a restore')
 	expect(describeNoteVersion({ created: now, size: 1, by: 'gone' }, names, now, 0).name).toContain("before someone's changes")
 })
+
+test("an agent's changes carry its name, or say it was an agent when its name isn't the reader's to know", () => {
+	const names = new Map([['agent:a1', 'Claude']])
+	const now = Date.UTC(2026, 0, 10)
+	expect(describeNoteVersion({ created: now, size: 1, by: 'agent:a1' }, names, now, 0).name).toContain("before Claude's changes")
+	expect(describeNoteVersion({ created: now, size: 1, by: 'agent:b2' }, names, now, 0).name).toContain("before an agent's changes")
+})

@@ -33,6 +33,7 @@ import { bigDownload, describe } from './status-text'
 import { SyncProgressNotice, SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
+import { registerAgents, type AgentsFeature } from './agents/register'
 import { offerSelfUpdates } from './self-update'
 import { desktopPorts, removeSetupBackup, type SetupBackupPorts } from './setup-backup'
 import { OnDemand } from './on-demand'
@@ -53,6 +54,8 @@ export class SyncController {
 	readonly merges = new NoteMerges()
 	/** The Sharing view and the vault's marks for Private folders. */
 	sharing: SharingFeature | null = null
+	/** AI agents: their marks on folders, menus and windows. */
+	agents: AgentsFeature | null = null
 	/** Files on demand: downloading placeholders when used, clearing unused ones, the explorer's marks. */
 	onDemand: OnDemand | null = null
 	/** What removing setup's copy of localStorage goes through, or null off the desktop (see setup-backup.ts). Tests replace it. */
@@ -127,7 +130,7 @@ export class SyncController {
 			checkCallback: (checking) => {
 				const file = app.workspace.getActiveFile()
 				if (!hasHistory(file)) return false
-				if (!checking) (this.engine?.kindOf(file.path) === 'note' ? new NoteHistoryModal(app, this, file) : new HistoryModal(app, this, file)).open()
+				if (!checking) this.showHistory(file)
 				return true
 			}
 		})
@@ -138,7 +141,7 @@ export class SyncController {
 					item
 						.setTitle('Version history')
 						.setIcon('history')
-						.onClick(() => (this.engine?.kindOf(file.path) === 'note' ? new NoteHistoryModal(app, this, file) : new HistoryModal(app, this, file)).open())
+						.onClick(() => this.showHistory(file))
 				)
 			})
 		)
@@ -226,6 +229,13 @@ export class SyncController {
 				// REPORT: a tidy-up only; the copy stays for the next start, or setup's 30-day removal.
 				.catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
 		})
+	}
+
+	/** Shows a synced file's earlier versions: a note's texts, or another file's versions. */
+	showHistory(file: TFile): void {
+		const { app } = this.plugin
+		const modal = this.engine?.kindOf(file.path) === 'note' ? new NoteHistoryModal(app, this, file) : new HistoryModal(app, this, file)
+		modal.open()
 	}
 
 	/** An invite link opened from outside Obsidian, waiting for the user to confirm in settings. */
@@ -941,6 +951,7 @@ export function registerSync(plugin: OxidianPlugin): SyncController {
 	controller.onDemand = new OnDemand(plugin, controller)
 	controller.onDemand.register()
 	controller.sharing = registerSharing(plugin, controller)
+	controller.agents = registerAgents(plugin, controller)
 	plugin.register(() => void controller.stop())
 	return controller
 }

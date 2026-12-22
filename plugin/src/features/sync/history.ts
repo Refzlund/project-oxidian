@@ -1,5 +1,5 @@
 import { Modal, Notice, Setting, TFile, type App } from 'obsidian'
-import type { FileVersion } from '@oxidian/sync-client'
+import { AgentApi, type FileVersion } from '@oxidian/sync-client'
 import { describeNoteVersion, describeVersion } from './history-text'
 import { formatAgo } from './status-text'
 import type { SyncController } from './index'
@@ -90,6 +90,10 @@ export class NoteHistoryModal extends Modal {
 			const [list, people] = await Promise.all([engine.api.noteVersions(fileId), engine.api.people().catch(() => null)])
 			versions = list.versions
 			if (people) names = new Map(people.people.map((p) => [p.personId, p.name]))
+			// Agents' names, only when one of them changed this note. RECOVER: without an answer it says "an agent".
+			if (versions.some((v) => v.by?.startsWith('agent:'))) {
+				for (const a of await new AgentApi(engine.api).list().catch(() => [])) names.set(`agent:${a.agentId}`, a.name)
+			}
 		} catch (e) {
 			this.contentEl.setText(`No history: ${e instanceof Error ? e.message : String(e)}`)
 			return
