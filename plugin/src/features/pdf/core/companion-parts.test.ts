@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { annotationLine, pdfPathForCompanion } from './companion'
-import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, layoutInPlace, mainPart, notesBytes, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove, withNoteChange } from './companion-parts'
+import { joinBelow, joinCompanion, keepEditsOverMoves, keepsSplit, layoutCompanion, layoutInPlace, mainPart, notesBytes, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove, withNoteChange } from './companion-parts'
 import type { Annotation, Companion } from './types'
 
 const stroke = (id: string, page: number): Annotation => ({ id, type: 'stroke', page, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] }) as Annotation
@@ -187,6 +187,22 @@ describe('one note changed, the others as they are (withNoteChange)', () => {
 		const whole = joinCompanion(new Map([[mainPart, joinedMain], ['51-100', stalePart]]))
 		const result = withNoteChange(whole, mainPart, joinedMain, companion([...early, late[1]]), new Map([['51-100', stalePart]]))
 		expect(ids(result)).toEqual(['a', 'b', 'y'])
+	})
+
+	test('thousands of annotations moved between the notes at once are gone through once, not once for each', () => {
+		// (Looked through once for each, 20,000 took longer than this test is given.)
+		const many = Array.from({ length: 20_000 }, (_, i) => stroke(`m${i}`, 51 + (i % 50)))
+		const edited = many.map((a) => ({ ...a, x: 9 }) as Annotation)
+		const [nothing, held] = [companion([]), companion(edited)]
+		const others = new Map([['51-100', held]])
+		const joined = withNoteChange(joinCompanion(new Map([[mainPart, nothing], ['51-100', held]])), mainPart, nothing, companion(many), others)
+		expect(joined.annotations).toEqual(many)
+		// (Edited here since they were agreed, the edits stand over the copies the join moved.)
+		const kept = keepEditsOverMoves(joined, nothing, companion(many), new Map([['51-100', { held, agreed: companion(many) }]]))
+		expect(kept).toMatchObject({ kept: true })
+		expect(kept.companion.annotations).toEqual(edited)
+		// And back: the main note trimmed by a split.
+		expect(withNoteChange(companion(many), mainPart, companion(many), nothing, others).annotations).toEqual(edited)
 	})
 
 	test('a deletion in a part stays deleted, though the main note here still holds it from before the split', () => {

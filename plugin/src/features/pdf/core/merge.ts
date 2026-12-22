@@ -91,7 +91,7 @@ export const canonical = (value: unknown): string =>
 	)
 
 /** Whether two values are the same JSON, whatever order their fields are in. */
-export const sameJson = (a: unknown, b: unknown) => canonical(a) === canonical(b)
+export const sameJson = (a: unknown, b: unknown) => a === b || canonical(a) === canonical(b)
 
 /**
  * Three-way merge of one object's fields: each takes the side that changed it; a field both sides changed
@@ -206,6 +206,9 @@ export function mergeAnnotations(base: Companion, ours: Companion, theirs: Compa
 			if (sameJson(o, b)) continue
 			kept.set(o.id, o)
 			conflicts.push(o.id)
+		} else if (o === b || t === b) {
+			// (Changed on one side at most: that side's, as it is.)
+			kept.set(o.id, o === b ? t : o)
 		} else {
 			const merged = mergeFields(folded(b), folded(o), folded(t))
 			if (merged.conflict) conflicts.push(o.id)

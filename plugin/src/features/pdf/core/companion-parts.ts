@@ -104,6 +104,9 @@ export function layoutCompanion(companion: Companion, split: boolean): Map<PartK
 /** A companion's annotations, placed and not, as one list. */
 const allOf = (companion: Companion): Annotation[] => [...companion.annotations, ...(companion.unplaced ?? [])]
 
+/** A companion's annotations, placed and not, by id. */
+const idsTo = (companion: Companion): Map<string, Annotation> => new Map(allOf(companion).map((annotation) => [annotation.id, annotation]))
+
 /**
  * The one companion a PDF's notes hold together: the main note's header, then every note's annotations in page
  * order of the notes, *Couldn't place* and unread lines from all of them (each line once).
@@ -171,14 +174,15 @@ const homeOf = (annotation: Annotation): PartKey => (annotation.type === 'commen
  *   move)
  */
 export function withNoteChange(whole: Companion, key: PartKey, before: Companion, after: Companion, others: ReadonlyMap<PartKey, Companion> = new Map()): Companion {
-	const had = new Map(allOf(before).map((a) => [a.id, a]))
-	const has = new Map(allOf(after).map((a) => [a.id, a]))
+	const had = idsTo(before)
+	const has = idsTo(after)
 	const stillHolds = new Set(allOf(after).map(homeOf))
+	const inOther = new Map([...others].map(([other, note]) => [other, idsTo(note)]))
 	// The copy a part it belongs in holds, if this note let go of that part's pages altogether.
 	const movedTo = (annotation: Annotation): Annotation | undefined => {
 		const home = homeOf(annotation)
 		if (stillHolds.has(home)) return undefined
-		return allOf(others.get(home) ?? emptyCompanion()).find((a) => a.id === annotation.id)
+		return inOther.get(home)?.get(annotation.id)
 	}
 	const kept = new Map<string, Annotation>()
 	for (const annotation of allOf(whole)) {
@@ -283,11 +287,13 @@ export function keepEditsOverMoves(
 ): { companion: Companion; kept: boolean } {
 	const had = new Set(allOf(before).map((annotation) => annotation.id))
 	const mine = new Map<string, Annotation>()
+	// (By id: a join moves thousands at once, and looking through every list for each froze the app for seconds.)
+	const copies = [...others.values()].map(({ held, agreed, wrote }) => ({ held: idsTo(held), agreed: agreed && idsTo(agreed), wrote }))
 	for (const moved of allOf(after)) {
 		if (had.has(moved.id)) continue
-		for (const { held, agreed, wrote } of others.values()) {
-			const agreedCopy = agreed && allOf(agreed).find((annotation) => annotation.id === moved.id)
-			const heldCopy = allOf(held).find((annotation) => annotation.id === moved.id)
+		for (const { held, agreed, wrote } of copies) {
+			const agreedCopy = agreed?.get(moved.id)
+			const heldCopy = held.get(moved.id)
 			if (!heldCopy || sameJson(heldCopy, moved)) continue
 			const seen = (agreedCopy && sameJson(moved, agreedCopy)) || !!wrote?.[moved.id]?.some((copy) => sameJson(copy, moved))
 			if (seen) mine.set(moved.id, heldCopy)

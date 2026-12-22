@@ -168,6 +168,17 @@ describe('field by field', () => {
 		}
 	})
 
+	test('one changed on one side is that side’s, and one neither changed stays the same object', () => {
+		const recoloured = highlight('h1', 5, 0, 'red')
+		const mine = { ...base, annotations: [recoloured, base.annotations[1]] }
+		const yours = { ...base, annotations: [base.annotations[0], base.annotations[1], highlight('t', 1, 0)] }
+		for (const { companion, conflicts } of [mergeAnnotations(base, mine, yours), mergeAnnotations(base, yours, mine)]) {
+			expect(companion.annotations[0]).toBe(recoloured)
+			expect(companion.annotations[1]).toBe(base.annotations[1])
+			expect(conflicts).toEqual([])
+		}
+	})
+
 	test('a field both changed differently: ours, reported', () => {
 		const mine = stored({ ...base, annotations: [{ ...base.annotations[0], color: 'red' }, base.annotations[1]] })
 		const yours = stored({ ...base, annotations: [{ ...base.annotations[0], color: 'blue' }, base.annotations[1]] })

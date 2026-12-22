@@ -80,16 +80,6 @@ describe('the block', () => {
 		expect(serializeCompanion(c).split('\n').slice(2)).toEqual(c.broken)
 	})
 
-	test('a second version of an annotation (two devices changed it at once) is dropped, so deleting it deletes it', () => {
-		const versions = ['{"id":"b1","type":"bookmark","page":1,"map":0,"y":5,"name":"A"}', '{"id":"b1","type":"bookmark","page":2,"map":0,"y":5,"name":"B"}']
-		// (A line no version of Oxidian here can read says nothing about which annotation it is: kept, id or not.)
-		const newer = '{"id":"b1","type":"stamp","page":1,"map":0}'
-		const c = parseCompanion(['{"version":1,"pageMap":0,"remaps":[]}', ...versions, newer].join('\n'))
-		expect(c.annotations).toMatchObject([{ id: 'b1', name: 'A' }])
-		expect(c.broken).toEqual([newer])
-		expect(parseCompanion(serializeCompanion({ ...c, annotations: [] }))).toMatchObject({ annotations: [], broken: [newer] })
-	})
-
 	test('keeps unknown fields on annotations and on the header', () => {
 		const c = parseCompanion('{"version":1,"pageMap":0,"remaps":[],"future":{"a":1}}\n{"id":"b1","type":"bookmark","page":1,"map":0,"y":5,"name":"A","colour":"blue"}')
 		expect(c.header.future).toEqual({ a: 1 })
@@ -125,6 +115,30 @@ describe('the block', () => {
 		expect(c.annotations.map((a) => a.id)).toEqual(['b1'])
 		expect(c.unplaced!.map((a) => a.id)).toEqual(['u1'])
 		expect(serializeCompanion(c).split('\n')[2]).toContain('"id":"u1"')
+	})
+
+	test('a second version of an annotation (two devices changed it at once) is dropped, so deleting it deletes it', () => {
+		const versions = ['{"id":"b1","type":"bookmark","page":1,"map":0,"y":5,"name":"A"}', '{"id":"b1","type":"bookmark","page":2,"map":0,"y":5,"name":"B"}']
+		// (A line no version of Oxidian here can read says nothing about which annotation it is: kept, id or not.)
+		const newer = '{"id":"b1","type":"stamp","page":1,"map":0}'
+		const c = parseCompanion(['{"version":1,"pageMap":0,"remaps":[]}', ...versions, newer].join('\n'))
+		expect(c.annotations).toMatchObject([{ id: 'b1', name: 'A' }])
+		expect(c.broken).toEqual([newer])
+		expect(parseCompanion(serializeCompanion({ ...c, annotations: [] }))).toMatchObject({ annotations: [], broken: [newer] })
+	})
+
+	test('read again after a change, what didn’t change is the same object, and the rest is as reading it alone gives', () => {
+		const stroke = (id: string, x: number) => ({ id, type: 'stroke', page: 1, map: 0, x, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] }) as Annotation
+		const was = parseCompanion(serializeCompanion({ ...emptyCompanion(), annotations: [stroke('a', 1), stroke('b', 1)], unplaced: [{ ...stroke('u', 1), unplaced: 'page-deleted' }] }))
+		const source = serializeCompanion({ ...was, annotations: [stroke('n', 1), was.annotations[0], stroke('b', 9)], broken: ['left over'] })
+		const now = parseCompanion(source, was)
+		expect(now).toEqual(parseCompanion(source))
+		expect(now.annotations[1]).toBe(was.annotations[0])
+		expect(now.unplaced![0]).toBe(was.unplaced![0])
+
+		// One made here holds more than its line does (its coordinates aren't rounded yet): read, never taken for it.
+		const made = { ...emptyCompanion(), annotations: [stroke('a', 1.23456)] }
+		expect(parseCompanion(serializeCompanion(made), made).annotations[0]).toMatchObject({ x: 1.23 })
 	})
 
 	test('validates each kind', () => {

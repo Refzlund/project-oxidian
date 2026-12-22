@@ -146,25 +146,49 @@ function readHeader(value: Record<string, unknown>): CompanionHeader {
 const isHeaderLine = (value: unknown): value is Record<string, unknown> => isRecord(value) && 'version' in value && !('type' in value)
 
 /**
+ * The annotations read from a note, each with its line as `annotationLine` writes it once that was asked for (null
+ * before): what `parseCompanion` knows an unchanged one by. One made here is never in it: its coordinates aren't
+ * rounded, as the ones its line holds are, so it isn't what reading that line gives.
+ */
+const linesRead = new WeakMap<Annotation, string | null>()
+
+/** The annotations of `was` that were read from a note, by their lines. */
+function byLine(was: Companion): Map<string, Annotation> {
+	const known = new Map<string, Annotation>()
+	for (const annotation of [...was.annotations, ...(was.unplaced ?? [])]) {
+		let line = linesRead.get(annotation)
+		if (line === undefined) continue
+		if (line === null) linesRead.set(annotation, (line = annotationLine(annotation)))
+		known.set(line, annotation)
+	}
+	return known
+}
+
+/**
  * Reads an `oxidian-pdf` block's content. Never throws.
  * @param source - the text between the fences
+ * @param was - what the note held when last read, for a note read again after every change: an annotation whose
+ *   line is unchanged is the same object as then, so telling what changed doesn't compare each one's every point
  * @returns the header (a fresh one when the block has none), the placed annotations, the unplaced ones (those
  *   with `unplaced` set) and the lines that couldn't be read, verbatim; of two lines with one id, the first
  */
-export function parseCompanion(source: string): Companion {
+export function parseCompanion(source: string, was?: Companion): Companion {
 	const companion = emptyCompanion()
+	const known = was && byLine(was)
 	const seen = new Set<string>()
 	let sawHeader = false
 	for (const raw of source.split('\n')) {
 		const line = raw.trim()
 		if (!line) continue
 		const kept = raw.replace(/\r$/, '')
-		let value: unknown
-		try {
-			value = JSON.parse(line)
-		} catch {
-			companion.broken.push(kept)
-			continue
+		let value: unknown = known?.get(line)
+		if (value === undefined) {
+			try {
+				value = JSON.parse(line)
+			} catch {
+				companion.broken.push(kept)
+				continue
+			}
 		}
 		if (!sawHeader && isHeaderLine(value)) {
 			sawHeader = true
@@ -173,6 +197,7 @@ export function parseCompanion(source: string): Companion {
 			// (Another version of one already read: dropped, see the file's notes.)
 			if (seen.has(value.id)) continue
 			seen.add(value.id)
+			if (!linesRead.has(value)) linesRead.set(value, null)
 			;(value.unplaced ? companion.unplaced! : companion.annotations).push(value)
 		} else {
 			companion.broken.push(kept)
@@ -397,14 +422,15 @@ function withProperty(text: string, pdfLinkpath: string): string {
 
 /**
  * Reads a companion note.
+ * @param was - what it held when last read (`parseCompanion`)
  * @returns its companion (an empty one when the note has no block yet), where the block is, and the PDF its
  *   frontmatter names (the wikilink's path, without subpath or alias), or null
  */
-export function readCompanionNote(text: string): { companion: Companion; block: FencedBlock | null; pdf: string | null } {
+export function readCompanionNote(text: string, was?: Companion): { companion: Companion; block: FencedBlock | null; pdf: string | null } {
 	const block = findFencedBlocks(text)[0] ?? null
 	const frontmatter = text.slice(0, frontmatterEnd(text))
 	const named = new RegExp(`^${companionProperty}[ \\t]*:[ \\t]*["']?\\[\\[([^\\]|#\\n]+)`, 'm').exec(frontmatter)
-	return { companion: block ? parseCompanion(block.source) : emptyCompanion(), block, pdf: named ? named[1].trim().replace(/\\(["\\])/g, '$1') : null }
+	return { companion: block ? parseCompanion(block.source, was) : emptyCompanion(), block, pdf: named ? named[1].trim().replace(/\\(["\\])/g, '$1') : null }
 }
 
 /**
