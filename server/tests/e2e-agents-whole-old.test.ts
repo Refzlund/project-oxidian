@@ -173,8 +173,8 @@ describe.skipIf(!OLD)('beside an earlier release', () => {
 
 			// What the plugin takes for "update your server" (`isOldServer`), for everything about agents it asks.
 			const calls = new AgentApi(laptop.engine.api);
-			for (const ask of [calls.list(), calls.lanes(), calls.folders(), calls.setExact('Site', true), calls.create({ name: 'Claude', folders: [{ path: 'Site', level: 'edit' }] })]) {
-				const e = await ask.then(() => null, (e: unknown) => e);
+			for (const ask of [() => calls.list(), () => calls.lanes(), () => calls.folders(), () => calls.setExact('Site', true), () => calls.create({ name: 'Claude', folders: [{ path: 'Site', level: 'edit' }] })]) {
+				const e = await ask().then(() => null, (e: unknown) => e);
 				expect([e instanceof SyncError, (e as SyncError).code]).toEqual([true, 'not-found']);
 			}
 			expect(laptop.engine.folderState()).toEqual({ exact: [], claims: [] });
