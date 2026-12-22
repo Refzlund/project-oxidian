@@ -46,6 +46,12 @@ export function signView(ctx: PdfViewContext): SignView {
 				hint.hide()
 			}
 		},
+		pageOf: (area) => {
+			// (By its middle: a drag may start or end beside the page.)
+			const middle = { x: area.x + area.w / 2, y: area.y + area.h / 2 }
+			const slot = ctx.pdf?.arrangement.slots.find(({ page, hidden }) => !hidden && middle.x >= page.x && middle.x <= page.x + page.w && middle.y >= page.y && middle.y <= page.y + page.h)
+			return slot?.page ?? null
+		},
 		place: (elements) => placeIn(ctx, elements),
 		back: () => void ctx.zoomBack()
 	}

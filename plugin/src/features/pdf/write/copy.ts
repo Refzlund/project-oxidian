@@ -19,6 +19,7 @@
 */
 
 import { isPiece } from '@oxidian/drawing/model'
+import { leftOutNote } from '../core/left-out'
 import { markedThroughPiece, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/types'
 import { isPdfKind, isShownHighlight } from '../core/types'
@@ -218,12 +219,12 @@ function afterRedaction(plan: CopyPlan): ExportItem[] {
 	const wanted = plan.phrases.map(squeeze).filter((p) => p.length >= 3)
 	return plan.items.filter((item) => {
 		if (item.kind === 'field') {
-			plan.notes.push(`${describeItem(item)} is left out: a redacted copy has no form fields`)
+			plan.notes.push(leftOutNote(describeItem(item), 'a redacted copy has no form fields'))
 			return false
 		}
 		const words = squeeze(wordsOf(item))
 		if (words && wanted.some((phrase) => words.includes(phrase))) {
-			plan.notes.push(`${describeItem(item)} is left out: its words hold a redacted phrase`)
+			plan.notes.push(leftOutNote(describeItem(item), 'its words hold a redacted phrase'))
 			return false
 		}
 		return true
@@ -294,8 +295,8 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 function exportNotes(exported: Awaited<ReturnType<typeof exportAnnotations>>, described: Map<string, string>, outside: CopyOptions['outside']): string[] {
 	const name = (id: string) => described.get(id) ?? `An annotation (${id})`
 	const why = outside === 'leave' ? "it lies outside its page, or its page isn't in the PDF" : "its page isn't in the PDF"
-	const notes = exported.leftOut.map((id) => (described.get(id)?.startsWith('The form value') ? `${name(id)} is left out: the PDF has no such field` : `${name(id)} is left out: ${why}`))
-	notes.push(...exported.unreadable.map((id) => `${name(id)} is left out, and its original shows: the content of the page it's from can't be read`))
+	const notes = exported.leftOut.map((id) => leftOutNote(name(id), described.get(id)?.startsWith('The form value') ? 'the PDF has no such field' : why))
+	notes.push(...exported.unreadable.map((id) => leftOutNote(name(id), "the content of the page it's from can't be read", 'and its original shows')))
 	notes.push(...exported.pictured.map((id) => `${name(id)} is written as a picture: the font lacks some of its letters`))
 	notes.push(...exported.unshowable.map((id) => `${name(id)} has letters no font here can show; they are missing`))
 	const grown = Object.keys(exported.grown).map(Number) as PageNumber[]
