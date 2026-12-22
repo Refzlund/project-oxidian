@@ -5,8 +5,8 @@ import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import type { PaperArea } from '../../drawings/paper-split'
 import { displayMatrix, multiplyMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
-import { farthest, lookDpi, type DrawnPage } from '../core/drawn-page'
-import type { Shapes } from '../core/drawn-shapes'
+import { lookDpi, type DrawnPage } from '../core/drawn-page'
+import { longestBar, type Shapes } from '../core/drawn-shapes'
 import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion, type PixelBox } from '../core/paper'
 import { mappedRect, pieceMatrix, placedPieces, placeShown, redactedInSource, takenFrom, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
@@ -331,7 +331,8 @@ export class PageLayer implements DrawingBackground {
 	async ownShown(page: number, rect: UserRect): Promise<UserRect[]> {
 		const taken = takenFrom(this.#pieces, page)
 		const content = await this.textContent(page)
-		const drawn = await this.drawnAround(page, rect, farthest)
+		// (As far around it as tells a ruled line or a shaded row from a letter's stroke.)
+		const drawn = await this.drawnAround(page, rect, longestBar)
 		return drawn ? ownShown(content, rect, taken, drawn) : [rect]
 	}
 

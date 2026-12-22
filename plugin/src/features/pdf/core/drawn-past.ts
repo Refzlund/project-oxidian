@@ -1,5 +1,5 @@
 import { channels, endsAt, farthest, middle, near, pixelsOf, scaleOf, stripPast, type DrawnPage, type Side, type Strip } from './drawn-page'
-import { longestBar } from './drawn-shapes'
+import { isOneOfMany, longestBar } from './drawn-shapes'
 import { luminance, parseHex } from './paper'
 import type { PieceAnnotation } from './pieces'
 import type { UserRect } from './types'
@@ -18,8 +18,8 @@ import type { UserRect } from './types'
 	  askew to have a gap) is taken up to there and reported: nobody can tell then what belongs to the marked words.
 	→ KEY: words the PDF has as text are left out of this (`settled`): where their letters are is known, and the line
 	  above a tightly cut one is not to go too.
-	→ KEY: a part drawn by hand often has a sliver of the next line in it, which isn't what's marked: that line stays. Of
-	  text, a letter counts by its middle; here, by how little of it is in the part (`sliver`).
+	→ KEY: a part drawn by hand often has a sliver of the next line in it, which isn't what's marked: that line stays. As
+	  with text (`letters.ts`), what counts is how little of it is in the part (`sliver`).
 	→ NOTE: lines of a table or under words are no letters: they don't count as drawn, but go with letters they cross.
 */
 
@@ -41,9 +41,11 @@ interface Drawn {
  * @param words - where its text certainly is what's seen there (user space)
  * @param parts - the parts taken from this page
  * @param marks - the marks on it
- * @returns for each mark, rectangles over it; and whether something reached too far to tell
+ * @param isPlain - whether nothing has to be looked for past an edge a mark ends at
+ * @param more - marks besides, over words that may only stand for what's drawn there: that may go on beside them
+ * @returns for each mark (those besides last), rectangles over it; and whether something reached too far to tell
  */
-export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: readonly CutFrom[], marks: readonly UserRect[]): { past: UserRect[][]; unsure: boolean } {
+export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: readonly CutFrom[], marks: readonly UserRect[], isPlain: (mark: UserRect, part: UserRect, side: Side) => boolean = () => false, more: readonly UserRect[] = []): { past: UserRect[][]; unsure: boolean } {
 	const drawn: Drawn = { pixels, scale: scaleOf(pixels), settled: new Uint8Array(pixels.width * pixels.height) }
 	const settle = (rect: UserRect, more: number) => {
 		const { left, top, right, bottom } = pixelsOf(pixels, rect, more)
@@ -57,9 +59,9 @@ export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: 
 	let unsure = false
 	// (Copies of a part are cut from the same place.)
 	const cuts = parts.filter(({ from }, i) => parts.findIndex((other) => other.from.rect.join() === from.rect.join()) === i)
-	const past = marks.map((mark) =>
+	const past = [...marks, ...more].map((mark) =>
 		cuts.flatMap(({ from, paper }) => {
-			const found = around(drawn, mark, from.rect, paper)
+			const found = around(drawn, mark, from.rect, paper, isPlain)
 			unsure ||= found.unsure
 			return found.rects
 		})
@@ -68,12 +70,13 @@ export function drawnPast(pixels: DrawnPage, words: readonly UserRect[], parts: 
 }
 
 /** What's drawn past each edge of a part that a mark ends at. */
-function around(drawn: Drawn, mark: UserRect, part: UserRect, paper: string): { rects: UserRect[]; unsure: boolean } {
+function around(drawn: Drawn, mark: UserRect, part: UserRect, paper: string, isPlain: (mark: UserRect, part: UserRect, side: Side) => boolean): { rects: UserRect[]; unsure: boolean } {
 	const rects: UserRect[] = []
 	let unsure = false
 	/** The mark, and what was found above and below it: a letter cut at a corner is past two edges. */
 	const whole: UserRect = [...mark]
 	for (const side of [1, 3, 0, 2] as const) {
+		if (endsAt(whole, part, side) === null || isPlain(whole, part, side)) continue
 		const past = pastEdge(drawn, whole, part, side, paper)
 		unsure ||= past.unsure
 		rects.push(...past.rects)
@@ -106,6 +109,9 @@ const gap = 2
  */
 const sliver = { most: 3, apart: 1.5 }
 
+/** How far what's found begins within the mark (points): so no hair's breadth is left between them, and it's never so thin that the copy's check (`write/redact-check.ts`) sees what's rightly beside it. */
+const within = 2.2
+
 /** The dot of an i, or an accent, as far as it may be from its letter and as high as it may be (points). */
 const dot = { apart: 2.5, high: 3 }
 
@@ -118,8 +124,7 @@ function pastEdge(drawn: Drawn, mark: UserRect, part: UserRect, side: Side, pape
 	const { stretches, unsure } = reach(drawn, strip, paper, { short: Math.max(0, -beyond) * drawn.scale, dots: side % 2 === 1 })
 	const { box } = drawn.pixels
 	const rects = stretches.map(({ from, to, rows }): UserRect => {
-		// (Into the mark too, so no hair's breadth is left between them.)
-		const [first, last] = [strip.place(-2, from), strip.place(rows, to)]
+		const [first, last] = [strip.place(-Math.min(strip.inner, Math.ceil(within * drawn.scale)), from), strip.place(rows, to)]
 		const [left, right] = [Math.min(first.x, last.x), Math.max(first.x, last.x) + 1]
 		const [top, bottom] = [Math.min(first.y, last.y), Math.max(first.y, last.y) + 1]
 		return [box[0] + left / drawn.scale, box[3] - bottom / drawn.scale, box[0] + right / drawn.scale, box[3] - top / drawn.scale]
@@ -186,11 +191,17 @@ function reach({ pixels, scale, settled }: Drawn, strip: Strip, paper: string, {
 			() => true
 		)
 	)
-	/** The same: whether it's of a line (or of its soft sides), or of a band the mark reaches a little into (a table's next row). */
-	const isLine = thickness(
+	/** The same: whether it's of a line, or of a band. */
+	const across = thickness(
 		goingOut.map((colour) => !!colour),
 		scale
-	).map((_, i, all) => all.slice(Math.max(0, i - 1), i + 2).includes('line'))
+	)
+	// (Lines side by side may be a bar code's.)
+	const lines = across.flatMap((kind, i) => (kind === 'line' && across[i - 1] !== 'line' ? [{ first: i, last: across.findIndex((other, k) => k >= i && across[k + 1] !== 'line') }] : []))
+	const middles = lines.map(({ first, last }) => (first + last) / 2 / scale)
+	for (const [i, { first, last }] of lines.entries()) if (isOneOfMany(middles[i], longestBar, middles)) across.fill(null, first, last + 1)
+	/** The same: whether it's of a line (or of its soft sides), or of a band the mark reaches a little into (a table's next row). */
+	const isLine = across.map((_, i) => across.slice(Math.max(0, i - 1), i + 2).includes('line'))
 	for (const end of [-1, 1] as const) {
 		const first = end < 0 ? 0 : length - 1
 		const colour = goingOut[first]
@@ -232,7 +243,7 @@ function reach({ pixels, scale, settled }: Drawn, strip: Strip, paper: string, {
 		if (blank < gap && !strip.toPageEdge) endless.add(each)
 	}
 	/** How far something at the edge of a stretch goes back into the mark, up to where that's blank for a while; endless when it never is. */
-	const within = (each: Stretch) => {
+	const goesIn = (each: Stretch) => {
 		let last = 0
 		for (let row = -1; row >= -inner && -row - last <= sliver.apart * scale; row--) if (isDrawn(row, each)) last = -row
 		return inner - last > sliver.apart * scale ? last : Infinity
@@ -241,7 +252,7 @@ function reach({ pixels, scale, settled }: Drawn, strip: Strip, paper: string, {
 	const others = new Set<Stretch>()
 	for (const each of stretches) {
 		take(each, 0)
-		const own = within(each) + short
+		const own = goesIn(each) + short
 		// (The mark's own rows are a pixel more than it: `pixelsOf`. When in doubt, it's the marked line's.)
 		if (own > sliver.most * scale + 1 || own * 2 >= each.rows) continue
 		each.rows = 0

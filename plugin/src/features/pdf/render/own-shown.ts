@@ -37,8 +37,7 @@ export function ownShown(content: TextContent, area: UserRect, taken: readonly U
 
 	const gaps = taken.flatMap((rect) => {
 		const part = shared(rect, area)
-		// (Whatever is drawn there, text too.)
-		return part && !isWordIn(part) && !hasToBeSeen(drawn, { known: [], drawn: [] }, [rect], [part], []) ? [part] : []
+		return part && !isWordIn(part) && !hasToBeSeen(drawn, [rect], [part]) ? [part] : []
 	})
 	return outside(area, gaps)
 }

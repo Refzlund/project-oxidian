@@ -262,6 +262,18 @@ describe('over a part of a page moved elsewhere', () => {
 		}
 	})
 
+	test('past both sides of the gap: what’s marked on the page is one mark, the larger side of it first', async () => {
+		const view = viewWith({ pieces: [part()], gaps: [[90, 303, 310, 328]] })
+		const made = marks(await over(view, redact(view), [120, 296, 200, 340]))
+		expect(made.map(({ rects }) => rects)).toEqual([
+			[
+				[120, 328, 200, 340],
+				[120, 296, 200, 303]
+			],
+			[[120, 690, 200, 720]]
+		])
+	})
+
 	test('one reaching past its page’s edge: what’s over the edge is marked too, also by a drag beginning beside the page', async () => {
 		// (100 points of it are past the page's right edge, at 612.)
 		const hanging = part({ x: 512 })
@@ -284,16 +296,17 @@ describe('over a part of a page moved elsewhere', () => {
 	})
 
 	test('letters the part was cut through are marked whole where they are: their tops could be read beside the mark', async () => {
-		const line: TextItem = { str: 'Account 1234', dir: 'ltr', transform: [10, 0, 0, 10, 100, 712], width: 72, height: 10, fontName: 'f', hasEOL: false }
+		const line: TextItem = { str: 'Account 1234', dir: 'ltr', transform: [10, 0, 0, 10, 100, 714.5], width: 72, height: 10, fontName: 'f', hasEOL: false }
 		const view = viewWith({ pieces: [part()], own: [line] })
-		// (6 points a letter: "1234" from 148 to 172; the part ends at 720, 8 above the line.)
+		// (6 points a letter: "1234" from 148 to 172; the part ends at 720, 5.5 above the line.)
 		const [mark] = marks(await over(view, redact(view), [146, 305, 180, 330]))
 		expect(mark.rects).toEqual([
 			[146, 695, 180, 720],
-			[148, 709.5, 172, 722]
+			[148, 712, 172, 724.5]
 		])
-		// (Nothing is drawn in this test: what goes on past the part is empty paper, as the feet of these letters are.)
-		expect(notices).toEqual([])
+		// (3 points of them, the part being over their middle: it has a good part of their ink.)
+		const high = viewWith({ pieces: [part()], own: [{ ...line, transform: [10, 0, 0, 10, 100, 717] }] })
+		expect(marks(await over(high, redact(high), [146, 305, 180, 330]))[0].rects[1]).toEqual([148, 714.5, 172, 727])
 		// Words whole in the part add nothing.
 		const whole = viewWith({ pieces: [part()], own: [{ ...line, transform: [10, 0, 0, 10, 100, 700] }] })
 		expect(marks(await over(whole, redact(whole), [146, 305, 180, 325]))[0].rects).toHaveLength(1)

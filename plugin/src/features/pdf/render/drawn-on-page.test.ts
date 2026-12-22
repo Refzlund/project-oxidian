@@ -98,6 +98,33 @@ describe('what may be letters', () => {
 		expect(about(inView)).toEqual({ letters: ['100 100 400 140'], plain: ['100 200 400 240', '100 300 400 340'] })
 	})
 
+	test('what’s seen through a clip of another shape than a rectangle, or a soft mask, is, whatever its own shape', async () => {
+		const { inView, inCopy } = await read(async (page, doc) => {
+			const { context } = doc
+			const group = context.register(context.flateStream('1 g 150 405 50 9 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 600, 800], Group: { S: 'Transparency', CS: 'DeviceGray' } }))
+			const form = context.register(context.flateStream('100 500 300 40 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 600, 800] }))
+			page.drawText('Words', { x: 500, y: 20, size: 12, font: await doc.embedFont(StandardFonts.Helvetica) })
+			const resources = page.node.normalizedEntries().Resources
+			resources.set(PDFName.of('ExtGState'), context.obj({ Masked: { SMask: { S: 'Luminosity', G: group } }, Unmasked: { SMask: 'None' } }))
+			resources.set(PDFName.of('XObject'), context.obj({ F1: form }))
+			const [font] = [...page.node.normalizedEntries().Font.keys()]
+			operators(
+				page,
+				[
+					// (Two rectangles are no rectangle; nor is a triangle, or letters.)
+					'q 100 100 40 40 re 200 100 40 40 re W n 100 100 300 40 re f Q',
+					'q 0 0 m 600 0 l 300 800 l h W n 100 200 300 40 re f Q',
+					`q BT ${font} 40 Tf 7 Tr 100 300 Td (1234) Tj ET 100 300 300 40 re f Q`,
+					'q /Masked gs 100 400 300 40 re f /F1 Do /Unmasked gs 100 600 300 40 re f Q',
+					'q 0 0 600 800 re W n 100 650 300 40 re f Q 100 700 300 40 re f'
+				].join('\n')
+			)
+		})
+		expect(about(inCopy)).toEqual({ letters: [100, 200, 300, 400, 500].map((y) => `100 ${y} 400 ${y + 40}`), plain: [600, 650, 700].map((y) => `100 ${y} 400 ${y + 40}`) })
+		// (PDF.js draws the mask as well, in what's seen through it.)
+		expect(about(inView)).toEqual({ ...about(inCopy), letters: rounded([...inCopy.letters, [150, 405, 200, 414]]) })
+	})
+
 	test('an annotation is, whole, whatever it’s drawn with', async () => {
 		const { inView } = await read((page) => {
 			const { context } = page.doc

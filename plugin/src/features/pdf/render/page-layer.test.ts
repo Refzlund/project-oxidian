@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { longestBar } from '../core/drawn-shapes'
 import type { PieceAnnotation } from '../core/pieces'
 import type { PageGeometry, UserRect } from '../core/types'
 import type { RecognisedText } from '../ocr/text-content'
@@ -473,9 +474,9 @@ test('a place on a page shows nothing of its own when no words are there, seen o
 	const { doc } = await import('../../../testing/obsidian-dom')
 	const proto = Object.getPrototypeOf(doc.createElement('canvas')) as HTMLCanvasElement
 	const ownContext = proto.getContext
-	/** What the page draws, as far as 24 points around the area: a spot at 10 points into it from its left and top, or nothing. */
+	/** What the page draws, as far around the area as it's looked at: a spot at 10 points into it from its left and top, or nothing. */
 	let inked = false
-	const spot = Math.round((34 * 200) / 72)
+	const spot = Math.round(((longestBar + 10) * 200) / 72)
 	proto.getContext = (() => ({ getImageData: (_x: number, _y: number, width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255).fill(inked ? 200 : 255, (spot * width + spot) * 4, (spot * width + spot + 1) * 4) }) })) as never
 	const page = {
 		rotate: 0,

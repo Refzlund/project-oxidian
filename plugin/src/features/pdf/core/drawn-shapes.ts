@@ -24,8 +24,23 @@ const block = 12
 /** How long a bar is that no letter has (points), however thick. */
 export const longestBar = 72
 
+/** How near each other the bars of a code are, and lines of a table not three of them (points). */
+const barsApart = 12
+
 /** Whether something straight is too long, and for that too thin, to be a stroke of a letter (sizes in points). */
 export const isLine = (length: number, thick: number): boolean => length >= 24 && length >= thick * 40
+
+/**
+ * Whether a line isn't by itself, but one of several side by side: a bar code's, or a 1 beside an l. Shorter than any bar
+ * of a letter, one other beside it will do, as near as letters of that height stand.
+ * @param at - where it is, across its direction, and the others (points; the same line drawn twice is one)
+ */
+export function isOneOfMany(at: number, length: number, others: readonly number[]): boolean {
+	const room = length < longestBar ? Math.max(barsApart, length / 2) : barsApart
+	const near = others.filter((other) => Math.abs(other - at) > 1 && Math.abs(other - at) <= room)
+	if (length < longestBar) return near.length > 0
+	return near.some((a) => near.some((b) => Math.abs(a - b) > 1 && Math.max(at, a, b) - Math.min(at, a, b) <= room))
+}
 
 /** Whether a solid upright rectangle is a line, a bar or a block of colour, not a letter or a stroke of one. */
 function isPlain([l, b, r, t]: UserRect): boolean {
@@ -47,18 +62,20 @@ export interface Painted {
 	fill: boolean
 	/** How thick its line is, in user space; 0 when it has none. */
 	line: number
-	/** Whether it's filled with a pattern, which may be of letters whatever its shape. */
-	pattern: boolean
+	/**
+	 * Whether what's seen has another shape than the path: filled with a pattern, clipped by more than an upright rectangle,
+	 * or under a soft mask. There may be letters in it, whatever it is.
+	 */
+	shaped: boolean
 }
 
 /** Adds where a painted path is to what its page draws, each of its outlines by itself. */
-export function addPath(to: Shapes, outlines: readonly Outline[], { fill, line, pattern }: Painted): void {
+export function addPath(to: Shapes, outlines: readonly Outline[], { fill, line, shaped }: Painted): void {
 	for (const { points, curved } of outlines) {
 		// (Only gone to, a point paints nothing.)
 		if (points.length < 2) continue
-		const [xs, ys] = [points.map(({ x }) => x), points.map(({ y }) => y)]
-		const [l, b, r, t] = [lowest(xs), lowest(ys), highest(xs), highest(ys)]
-		if (pattern || curved || !isUpright(points, [l, b, r, t])) {
+		const [l, b, r, t] = boxAround(points)
+		if (shaped || curved || !isUpright(points)) {
 			// (As far as its line reaches, at a sharp corner too.)
 			to.letters.push(grown([l, b, r, t], line))
 			continue
@@ -68,8 +85,28 @@ export function addPath(to: Shapes, outlines: readonly Outline[], { fill, line, 
 	}
 }
 
+/**
+ * What a page draws, its lines side by side (`isOneOfMany`) counted among what may be letters: a bar code's bars are each as
+ * thin and straight as a table's lines.
+ */
+export function withoutBars({ letters, plain }: Shapes): Shapes {
+	const ways = ([l, b, r, t]: UserRect) => (r - l < t - b ? { at: (l + r) / 2, from: b, to: t, isUpright: true, thick: r - l } : { at: (b + t) / 2, from: l, to: r, isUpright: false, thick: t - b })
+	const lines = plain.map(ways)
+	const isBar = lines.map((line) => {
+		if (line.thick >= block) return false
+		const beside = lines.filter((other) => other.isUpright === line.isUpright && other.thick < block && Math.min(line.to, other.to) - Math.max(line.from, other.from) > Math.min(line.to - line.from, other.to - other.from) / 2)
+		return isOneOfMany(
+			line.at,
+			line.to - line.from,
+			beside.map(({ at }) => at)
+		)
+	})
+	return { letters: [...letters, ...plain.filter((_, i) => isBar[i])], plain: plain.filter((_, i) => !isBar[i]) }
+}
+
 /** Whether an outline is an upright rectangle or a straight line along or up the page: every point a corner of its box, each beside the next. */
-function isUpright(points: readonly UserPoint[], [l, b, r, t]: UserRect): boolean {
+export function isUpright(points: readonly UserPoint[]): boolean {
+	const [l, b, r, t] = boxAround(points)
 	const same = (a: number, b: number) => Math.abs(a - b) < 0.01
 	return points.every((point, i) => {
 		const next = points[(i + 1) % points.length]
@@ -80,12 +117,8 @@ function isUpright(points: readonly UserPoint[], [l, b, r, t]: UserRect): boolea
 /** A rectangle with room around it on every side. */
 export const grown = ([l, b, r, t]: UserRect, room: number): UserRect => [l - room, b - room, r + room, t + room]
 
-/** (Of any number of values: `Math.min(...values)` takes only so many.) */
-const lowest = (values: readonly number[]) => values.reduce((least, value) => Math.min(least, value), Infinity)
-const highest = (values: readonly number[]) => values.reduce((most, value) => Math.max(most, value), -Infinity)
+/** The box around points. (Any number of them: `Math.min(...values)` takes only so many.) */
+const boxAround = (points: readonly UserPoint[]): UserRect => points.reduce(([l, b, r, t], { x, y }): UserRect => [Math.min(l, x), Math.min(b, y), Math.max(r, x), Math.max(t, y)], [Infinity, Infinity, -Infinity, -Infinity] as UserRect)
 
 /** Whether two rectangles are over or right beside each other, `room` points between them at most. */
 export const touches = (a: UserRect, b: UserRect, room = 0): boolean => a[0] <= b[2] + room && b[0] <= a[2] + room && a[1] <= b[3] + room && b[1] <= a[3] + room
-
-/** Those of a page's letters (or words) whose text is certainly what's seen there: nothing drawn is at them, or a point from them. */
-export const certain = <T>(letters: readonly T[], boxOf: (letter: T) => UserRect, drawn: readonly UserRect[]): T[] => letters.filter((letter) => !drawn.some((box) => touches(boxOf(letter), box, 1)))

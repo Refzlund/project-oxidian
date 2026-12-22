@@ -1,16 +1,14 @@
 import { rectToUser, type DisplayBox, type DisplayPoint, type Matrix } from '../core/coords'
 import type { PageSlot } from '../core/layout'
 import type { PdfSettings } from '../../../settings/settings'
-import { hasToBeSeen } from '../core/cut-edges'
+import { besideParts, type PageSeen } from '../core/beside-parts'
 import type { DrawnPage } from '../core/drawn-page'
-import { drawnPast } from '../core/drawn-past'
-import { certain, touches, type Shapes } from '../core/drawn-shapes'
-import { holds, mappedRect, pieceAt, pieceMatrix, placedPieces, placeShown, shared, throughPiece, type PieceAnnotation } from '../core/pieces'
+import type { Shapes } from '../core/drawn-shapes'
+import { mappedRect, pieceAt, pieceMatrix, placedPieces, placeShown, shared, throughPiece, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, CoverAnnotation, RedactionAnnotation, UserPoint, UserRect } from '../core/types'
-import { coverRects, type PageText } from '../render/page-text'
-import { lettersWhole } from '../render/piece-text'
+import { lettersOf, type PageText } from '../render/page-text'
 import { redactionsFromMatches } from '../write/redaction-marks'
-import { lineQuads, type PdfTextSelection } from './text-selection'
+import type { PdfTextSelection } from './text-selection'
 
 /*
 	──────────────────────────────
@@ -115,27 +113,16 @@ export async function placesUnder({ page, parts }: DraggedArea, ownShown: (page:
 	return [...own.map((rect) => ({ page: page.page, rect: rect.map(hundredth) as UserRect })), ...parts]
 }
 
-/** What's seen of a page around an area of it. */
-export interface SeenAround {
-	/** The page's own text, its characters placed; null when it can't be read. */
-	text: PageText | null
-	/**
-	 * The page as drawn there, where the letters of its text are, and what it draws besides (user space,
-	 * `render/drawn-on-page.ts`); null when it can't be drawn.
-	 */
-	drawn: { page: DrawnPage; text: UserRect[]; shapes: Shapes } | null
-}
-
 /**
- * What's seen of a page drawn around an area.
- * @param text - the page's own text; without it, any letter may be a drawn one
- * @param shapes - what it draws besides its text
+ * What's seen of a page around an area of it.
+ * @param text - the page's own text, its characters placed; null when it can't be read: any letter may be a drawn one then
+ * @param pixels - the page as drawn there; null when it can't be
+ * @param shapes - what it draws besides its text (`render/drawn-on-page.ts`)
  */
-export function seenIn(text: PageText | null, page: DrawnPage, shapes: Shapes): SeenAround {
-	if (!text) return { text, drawn: { page, text: [], shapes: { letters: [page.box], plain: [] } } }
+export function seenIn(text: PageText | null, pixels: DrawnPage | null, shapes: Shapes): PageSeen {
+	if (!text) return { pixels, letters: [], shapes: { letters: pixels ? [pixels.box] : [], plain: [] } }
 	// (Words recognised in a picture aren't quite where its letters are.)
-	const runs = text.recognised ? [] : text.runs.filter(({ start, end }) => coverRects(text, start, end).some((box) => touches(page.box, box)))
-	return { text, drawn: { page, text: runs.flatMap(({ start, end }) => Array.from({ length: end - start }, (_, i) => coverRects(text, start + i, start + i + 1)).flat()), shapes } }
+	return { pixels, letters: lettersOf(text).map((letter) => ({ ...letter, unseen: text.recognised })), shapes }
 }
 
 /** What a dragged area marks for redaction on one place. */
@@ -146,26 +133,18 @@ export interface ToRedact {
 }
 
 /**
- * What a dragged area marks for redaction on one place it's over: the area, and of a moved part's letters in it what
- * the part was cut through and left where it was, or their tops could still be read beside the mark. A copy looks for
- * these too (`write/cut-through.ts`); marked at once, they're still marked when the part is deleted.
+ * What a dragged area marks for redaction on one place it's over: the area, and what of a moved part's letters in it the
+ * part was cut through and left where it was, or their tops could still be read beside the mark. A copy looks for these too
+ * (`write/cut-through.ts`); marked at once, they're still marked when the part is deleted.
  * @param around - what's seen of the page a part is from
  */
-export async function rectsToRedact(place: PageArea | PartArea, around: (place: PartArea) => Promise<SeenAround>): Promise<ToRedact> {
+export async function rectsToRedact(place: PageArea | PartArea, around: (place: PartArea) => Promise<PageSeen>): Promise<ToRedact> {
 	if (!('piece' in place)) return { rects: [place.rect], look: null }
-	const { text, drawn } = await around(place)
-	const round = (rect: UserRect) => rect.map(hundredth) as UserRect
-	const { rect: part } = place.piece.from
-	const cut = text ? lettersWhole(text, place.rect).filter((letters) => !holds(part, letters)) : []
-	const rects = [place.rect, ...lineQuads(cut).map(round)]
-	if (!drawn) return { rects, look: 'not drawn' }
-	const words = certain(drawn.text, (letter) => letter, drawn.shapes.letters)
-	const { past, unsure } = drawnPast(drawn.page, words, [place.piece], rects)
-	const added = [...rects.slice(1), ...past.flat().map(round)]
-	const onPage = { known: [...words, ...drawn.shapes.plain], drawn: drawn.shapes.letters }
-	const look = hasToBeSeen(drawn.page, onPage, [part], [place.rect], added) ? 'cut' : null
+	const seen = await around(place)
+	const { letters, drawn, unsure, look } = besideParts(seen, [place.piece], [place.rect])
 	// (What goes on too far to tell is left for them to mark: a copy takes a line's height of it.)
-	return { rects: unsure ? rects : [place.rect, ...added], look }
+	const besides = [...letters[0], ...(unsure ? [] : drawn[0])]
+	return { rects: [place.rect, ...besides.map((rect) => rect.map(hundredth) as UserRect)], look: !seen.pixels ? 'not drawn' : look ? 'cut' : null }
 }
 
 /** A cleared area or a redaction mark: what the area tools make, and what a click on one selects. */

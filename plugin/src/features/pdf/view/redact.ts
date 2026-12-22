@@ -1,10 +1,11 @@
 import { newId } from '@oxidian/drawing/model'
 import { Notice } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import { farthest } from '../core/drawn-page'
-import type { RedactionAnnotation } from '../core/types'
+import type { PageSeen } from '../core/beside-parts'
+import { longestBar } from '../core/drawn-shapes'
+import type { RedactionAnnotation, UserRect } from '../core/types'
 import type { PageText } from '../render/page-text'
-import { placesUnder, rectsToRedact, redactionLook, redactionsFromSelection, redactToolId, seenIn, type PartArea, type SeenAround } from './area-marks'
+import { placesUnder, rectsToRedact, redactionLook, redactionsFromSelection, redactToolId, seenIn, type PartArea } from './area-marks'
 import { addToCompanion, areaTool, isClosedFor, pickTool } from './area-tool'
 import { activePdfView, registerPdfViewExtension, type PdfSelectionItem, type PdfViewContext, type PdfViewExtension } from './extensions'
 import type { OpenedPdf } from './opened-pdf.svelte'
@@ -40,7 +41,11 @@ function redactTool(ctx: PdfViewContext) {
 		const marked = await Promise.all(places.map((place) => rectsToRedact(place, (part) => seenAround(pdf, part))))
 		if (isClosed(ctx, pdf)) return
 		const look = redactionLook(ctx.plugin.settings.data.pdf)
-		addToCompanion(ctx, (companion) => places.map(({ page }, i): RedactionAnnotation => ({ id: i ? newId() : id, type: 'redaction', page, map: companion.header.pageMap, rects: marked[i].rects, ...look })))
+		// (What's outside a gap on the page is one mark, the largest of it first: that one gets the label.)
+		const own = places.filter((place) => !('piece' in place)).map(({ rect }) => rect)
+		const marks = places.map(({ page }, i) => ({ page, rects: marked[i].rects })).slice(own.length)
+		if (own.length) marks.unshift({ page: places[0].page, rects: own.sort((a, b) => sizeOf(b) - sizeOf(a)) })
+		addToCompanion(ctx, (companion) => marks.map(({ page, rects }, i): RedactionAnnotation => ({ id: i ? newId() : id, type: 'redaction', page, map: companion.header.pageMap, rects, ...look })))
 		for (const page of new Set(places.map(({ page }) => page))) {
 			const looks = marked.filter((_, i) => places[i].page === page).map(({ look }) => look)
 			const from = `Look at page ${page}, where the part you marked was moved from: `
@@ -50,22 +55,26 @@ function redactTool(ctx: PdfViewContext) {
 	})
 }
 
+/** How large a rectangle is. */
+const sizeOf = ([left, bottom, right, top]: UserRect) => (right - left) * (top - bottom)
+
 /** Whether the PDF something was being marked in was closed meanwhile, which is said. */
 const isClosed = (ctx: PdfViewContext, pdf: OpenedPdf) => isClosedFor(ctx, pdf, 'The PDF was closed before the last mark for redaction was made, so that isn’t marked. Open it and mark it again.')
 
 /** What's seen of the page a moved part is from, around an area of it (`rectsToRedact`). */
-async function seenAround(pdf: OpenedPdf, { page, rect }: PartArea): Promise<SeenAround> {
+async function seenAround(pdf: OpenedPdf, { page, rect }: PartArea): Promise<PageSeen> {
 	const text = await ownTextOf(pdf, page)
 	try {
 		const { layer } = pdf
 		// (One after the other: what PDF.js reads of a page for one may be let go again by the next.)
 		const shapes = await layer.drawnOn(page)
-		const drawn = await layer.drawnAround(page, rect, farthest + 8)
-		return drawn ? seenIn(text, drawn, shapes) : { text, drawn: null }
+		// (As far around it as tells a ruled line or a shaded row from a letter's stroke: a copy has all of the page.)
+		const drawn = await layer.drawnAround(page, rect, longestBar)
+		return seenIn(text, drawn, shapes)
 	} catch (error) {
 		// (Recovered: the person is told to look at the page themselves.)
 		console.error(`[Oxidian] PDFs: page ${page} couldn't be drawn to see what a part moved from it was cut through`, error)
-		return { text, drawn: null }
+		return seenIn(text, null, { letters: [], plain: [] })
 	}
 }
 
