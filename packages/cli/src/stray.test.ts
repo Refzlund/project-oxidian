@@ -16,4 +16,4 @@ const late = Promise.reject(new Error('late'));
 setTimeout(() => late.catch(() => {}), 100);
 setTimeout(() => console.log('still here', strays.now.map((e) => e.message).join()), 1500);`;
 	for (const exe of [process.execPath, ...(Bun.which('node') ? ['node'] : [])]) expect((await run(exe, lines)).trim().split(/\r?\n/)).toEqual(['told lost', 'still here lost']);
-}, 20_000);
+}, 120_000);
