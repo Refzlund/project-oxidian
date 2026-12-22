@@ -178,6 +178,35 @@ const undoLeft = (at = 'B2') => `Your undo left Sheet 1!${at} as it is: it was c
 /** What Arthur is told when his redo leaves a cell of Sheet 1 as it is. */
 const redoLeft = (at = 'B2') => `Your redo left Sheet 1!${at} as it is: it was changed elsewhere after the change was undone.`
 
+describe('a cut to another sheet undone and redone: the values go back to the sheet they came from, and a cell changed elsewhere since stays, told', () => {
+	const start = sheet([['tag', 'qty'], ['a', '7'], ['b', '5']]).replace('\n', '\n{"sheet":"s2","name":"Sheet 2","order":1}\n')
+	/** Every cell of both sheets under the titles, by its place. */
+	const held = (made: Device) => Object.fromEntries(made.session.spreadsheet.cells.filter(({ input, cell }) => input && !/^[AB]1$/.test(cell)).map(({ sheet: on, cell, input }) => [`${on}!${cell}`, input]))
+	const onSecond = (address: string, input: string): Change => (s) => setInput(s, 's2', parseCell(address)!, input)
+	const tags = { 's1!A2': 'a', 's1!A3': 'b' }
+	/** Each: what Basia does after his cut of B2:B3 to C1:C2 of Sheet 2, and what both devices hold after his undo, and after his redo of it. */
+	const cases: { label: string; hers?: Change; undone: Record<string, string>; redone: Record<string, string>; left?: string }[] = [
+		{ label: 'nothing changed since', undone: { ...tags, 's1!B2': '7', 's1!B3': '5' }, redone: { ...tags, 's2!C1': '7', 's2!C2': '5' } },
+		{ label: 'she typed over one he had pasted: hers stays there, and his value is back as well', hers: onSecond('C1', '9'), undone: { ...tags, 's1!B2': '7', 's1!B3': '5', 's2!C1': '9' }, redone: { ...tags, 's2!C1': '9', 's2!C2': '5' }, left: 'Sheet 2!C1' },
+		{ label: 'she typed where one had been: hers stays there', hers: typeIn('B2', '9'), undone: { ...tags, 's1!B2': '9', 's1!B3': '5' }, redone: { ...tags, 's1!B2': '9', 's2!C1': '7', 's2!C2': '5' }, left: 'Sheet 1!B2' },
+		{ label: 'a formula of hers reading one there: it goes on reading that place', hers: onSecond('E1', '=C1*10'), undone: { ...tags, 's1!B2': '7', 's1!B3': '5', 's2!E1': '=C1*10' }, redone: { ...tags, 's2!C1': '7', 's2!C2': '5', 's2!E1': '=C1*10' } }
+	]
+	for (const { label, hers, undone, redone, left } of cases) {
+		test(label, () => {
+			const pair = new Pair(start)
+			pair.arthurDoes((s) => moveCells(s, 's1', parseRange('B2:B3')!, 's2', parseCell('C1')!))
+			if (hers) pair.basiaDoes(hers)
+			pair.undo()
+			expect(held(pair.arthur)).toEqual(undone)
+			const told = left ? [`Your undo left ${left} as it is: it was changed elsewhere after the change was made.`] : []
+			pair.agreeTold(...told)
+			pair.redo()
+			expect(held(pair.arthur)).toEqual(redone)
+			pair.agreeTold(...told)
+		})
+	}
+})
+
 describe("a cell Basia changed in part alone since Arthur's step: his undo or redo leaves it whole, his own change there too, told", () => {
 	/** A cell holding `0.5` in B2. */
 	const half = sheet([['tag'], ['', '0.5']])
