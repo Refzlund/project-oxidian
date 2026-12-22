@@ -105,7 +105,7 @@ test('a live edit over the socket is refused in a claimed folder, and the note n
 	ws.send(JSON.stringify({ t: 'open', file: note.fileId, sv: 'AA==' }));
 	const doc = new Y.Doc();
 	textOf(doc).insert(0, 'other ');
-	ws.send(encodeFrame({ type: FRAME.update, file: note.fileId, payload: Y.encodeStateAsUpdate(doc) }));
+	ws.send(encodeFrame({ type: FRAME.update, file: note.fileId, payload: Y.encodeStateAsUpdate(doc) }) as Uint8Array<ArrayBuffer>);
 	await until(() => heard.some((m) => m.t === 'error'));
 	ws.close();
 	expect(heard.find((m) => m.t === 'error')).toMatchObject({ code: 'claimed', file: note.fileId });
@@ -182,7 +182,7 @@ test('who may claim and who may free', async () => {
 test('a claim names its folder only to someone who may know of it', async () => {
 	const laptop = await start();
 	laptop.fs.put('Work/Secret plan/a.md', '---\nPrivate: true\n---\nmine\n');
-	await laptop.engine.syncNow();
+	await world.settle(2);
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
 	const holder = await machine(await makeAgent(laptop, 'Trusted', EDIT, { includePrivate: true }));
 	const other = await machine(await makeAgent(laptop, 'Other', EDIT));

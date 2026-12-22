@@ -34,6 +34,7 @@ async function start(): Promise<TestDevice> {
 	laptop.fs.put('Site/logo.png', new Uint8Array([1, 2, 3]));
 	laptop.fs.put('Diary/monday.md', 'diary\n');
 	await laptop.engine.syncNow();
+	world.server.advance(FIRST_WAIT);
 	return laptop;
 }
 
@@ -41,7 +42,10 @@ const as = (d: TestDevice) => new AgentApi(d.engine.api);
 const codeOf = (call: Promise<unknown>) => call.then(() => 'ok', (e: { code: string }) => e.code);
 const states = (diff: LaneDiff) => diff.files.map((f) => `${f.path}: ${f.change} ${f.state}`);
 
-/** Writes files on a device and sends them. */
+/** Past the first wait of a file just made, in which only its owner's own devices have it. */
+const FIRST_WAIT = 31_000;
+
+/** Writes files on a device and sends them; others may have them when this returns. */
 async function write(d: TestDevice, files: Record<string, string | Uint8Array | null>): Promise<void> {
 	for (const [path, content] of Object.entries(files)) {
 		if (content === null) d.fs.files.delete(path);
@@ -49,6 +53,7 @@ async function write(d: TestDevice, files: Record<string, string | Uint8Array | 
 	}
 	await d.engine.syncNow();
 	await d.engine.syncNow();
+	world.server.advance(FIRST_WAIT);
 }
 
 /** Everything the vault holds under a folder, as it's stored: id, version, and a note's text or a file's hash. */
@@ -183,7 +188,8 @@ test('a conflict leaves both sides as they are until someone chooses', async () 
 	expect(chosen).toMatchObject({ conflicts: [], refused: [], lane: { state: 'merged' } });
 	const now = contents('Site');
 	expect(now).toMatchObject({ 'Site/about.md': 'lane\n', 'Site/both.md': 'lane\n', 'Site/pages/home.md': HOME.replace('Five', 'base'), 'Site/pages/old.md': 'lane\n' });
-	expect([now['Site/data.csv'], now['Site/logo.png']]).toEqual([base['Site/data.csv'].split(' ')[2], undefined]);
+	expect(now['Site/data.csv']).toBe(base['Site/data.csv'].split(' ')[2]);
+	expect(now['Site/logo.png']).toBeUndefined();
 	expect(contents('Diary')['Diary/about.md']).toBe('About\n');
 	expect(stored(LANE)).toEqual({});
 });
@@ -422,6 +428,7 @@ test('a .md kept whole in an exact folder is taken and merged byte for byte, nev
 	await as(laptop).setExact('Site/Logs', true);
 	const put = { op: 'put', path: 'Site/Logs/day.md', base: null, hash: await contentHash([{ hash, size }]), size, mtime: 1, chunks: [{ hash, size }] };
 	expect((await rawAs(world, laptop, 'POST', 'commit', { ops: [put] })).body.results[0]).toMatchObject({ ok: true });
+	world.server.advance(FIRST_WAIT);
 	const agent = await claude(laptop, EDITS);
 	const { laneId } = await agent.calls.openLane({ name: 'redesign', base: 'Site' });
 	await agent.calls.laneTake(laneId, ['Logs/day.md']);
