@@ -12,16 +12,13 @@
 */
 
 import { SvelteSet } from 'svelte/reactivity'
-import { agentInstruction, LIMITS, parseWorkspaceKey, parseWorkspaceLink, workspaceLink, type Agent, type AgentChange, type AgentFolder, type AgentLogEntry, type AgentEditRequest, type Level, type PersonId } from '@oxidian/protocol'
+import { AGENT_COLORS, agentInstruction, LIMITS, parseWorkspaceKey, parseWorkspaceLink, workspaceLink, type Agent, type AgentChange, type AgentFolder, type AgentLogEntry, type AgentEditRequest, type Level, type PersonId } from '@oxidian/protocol'
 import { above, allFolders, chooseLevel, folderRows, foldersProblem, typedFolder, type FolderRow } from './folders'
 import type { AgentPorts } from './ports'
 import { DELETES_HELD, endConfirm, errorText, isOldServer, nameProblem, newKeyConfirm, UPDATE_SERVER } from './wording'
 
 /** Which screen is shown. */
 export type Screen = { at: 'list' } | { at: 'agent'; id: string } | { at: 'form'; id: string | null } | { at: 'key' }
-
-/** Colours offered for a new agent, in turn: apart from each other, and readable on light and dark. */
-const COLORS = ['#e8590c', '#0c8599', '#5f3dc4', '#2b8a3e', '#c2255c', '#1864ab', '#846358'] as const
 
 /** The agents window, and the list in settings. */
 export class AgentsModel {
@@ -209,7 +206,7 @@ export class AgentsModel {
 /** The form that makes an agent, or changes one. */
 export class AgentForm {
 	name = $state('')
-	color = $state<string>(COLORS[0])
+	color = $state<string>(AGENT_COLORS[0])
 	/** Kept short by `chooseLevel`. */
 	chosen = $state<AgentFolder[]>([])
 	includePrivate = $state(false)
@@ -233,7 +230,7 @@ export class AgentForm {
 	fill(agent: Agent | null, had: number): void {
 		this.was = agent
 		this.name = agent?.name ?? ''
-		this.color = agent?.color ?? COLORS[had % COLORS.length]
+		this.color = agent?.color ?? AGENT_COLORS[had % AGENT_COLORS.length]
 		this.chosen = agent ? agent.folders.map((f) => ({ ...f })) : []
 		this.includePrivate = agent?.includePrivate ?? false
 		this.days = agent ? null : LIMITS.agentDaysDefault

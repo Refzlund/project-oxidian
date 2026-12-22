@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { agentFolderLevel } from '@oxidian/access'
 import { LIMITS, type AgentFolder } from '@oxidian/protocol'
-import { allFolders, chooseLevel, folderRows, foldersProblem, tidy, typedFolder } from './folders'
+import { allFolders, chooseLevel, folderRows, foldersProblem, tidy, treeKey, typedFolder } from './folders'
 
 const VAULT = ['Site plan', 'Site', 'Site/Docs', 'Site/Agents', 'Diary', '.trash', '/']
 const rows = (chosen: AgentFolder[], open: string[] = [], query = '') =>
@@ -36,6 +36,41 @@ describe('the folder list', () => {
 
 	test('searching shows matches in closed folders, and what is above them', () => {
 		expect(rows([], [], 'docs')).toEqual(['The whole vault: hidden', '  Site: hidden', '    Docs: hidden'])
+	})
+})
+
+describe('keys in the list', () => {
+	const open = new Set<string>()
+	const press = (key: string, at: string, fixed = false) => treeKey(key, folderRows(allFolders(VAULT, []), VAULT, [], open, fixed ? 'docs' : ''), at, (p) => open.has(p), fixed)
+
+	test('up, down, first and last, stopping at the ends', () => {
+		open.clear()
+		expect(press('ArrowDown', '')).toEqual({ go: 'Diary' })
+		expect(press('ArrowUp', 'Diary')).toEqual({ go: '' })
+		expect(press('ArrowUp', '')).toBeNull()
+		expect(press('End', '')).toEqual({ go: 'Site plan' })
+		expect(press('ArrowDown', 'Site plan')).toBeNull()
+		expect(press('Home', 'Site')).toEqual({ go: '' })
+	})
+
+	test('right opens, then goes in; left closes, then goes up', () => {
+		open.clear()
+		expect(press('ArrowRight', 'Site')).toEqual({ toggle: 'Site' })
+		open.add('Site')
+		expect(press('ArrowRight', 'Site')).toEqual({ go: 'Site/Agents' })
+		expect(press('ArrowRight', 'Site/Agents')).toBeNull()
+		expect(press('ArrowLeft', 'Site/Docs')).toEqual({ go: 'Site' })
+		expect(press('ArrowLeft', 'Site')).toEqual({ toggle: 'Site' })
+		open.clear()
+		expect(press('ArrowLeft', 'Site')).toEqual({ go: '' })
+	})
+
+	test("searching shows everything, so nothing opens or closes; other keys aren't the list's", () => {
+		expect(press('ArrowRight', 'Site', true)).toEqual({ go: 'Site/Docs' })
+		expect(press('ArrowLeft', 'Site', true)).toEqual({ go: '' })
+		expect(press('Enter', 'Site')).toEqual({ choose: 'Site' })
+		expect(press('Tab', 'Site')).toBeNull()
+		expect(press('ArrowDown', 'Gone')).toBeNull()
 	})
 })
 
