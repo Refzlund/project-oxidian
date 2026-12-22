@@ -1,7 +1,7 @@
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
-import { conflictPath, freePath, lookAgain, reportRefused, textHash, type Ctx } from './context';
+import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, reportRefused, textHash, type Ctx } from './context';
 import { unchanged, type TreeRecord } from './tree';
 
 /**
@@ -51,7 +51,10 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		return;
 	}
 	if (hash === rec.hash) {
-		await ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
+		// → KEY: a record with a time no file has says the document may be ahead (`keepHeld`, `agree`): with the edit that was in
+		//   the way taken back, the file is only as last agreed on, not as the note is now.
+		if (rec.mtime !== -1 || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
+		if ((await ctx.notes.hasState(rec.fileId)) || (await fetched(ctx, rec.fileId))) await writeNote(ctx, rec.fileId);
 		return;
 	}
 	// An edit put into the document goes up by itself: held, it stays on the disk alone.
@@ -71,6 +74,17 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	}
 	// The document moved on too (the server's changes not yet written): merge both into it.
 	if (!(await mergeIntoDoc(ctx, path, rec, texts, last, text, current))) await writeNote(ctx, rec.fileId);
+}
+
+/** Brings a note's document down. False when it's gone, or not for this person any more: the log says so, and what then becomes of it. */
+async function fetched(ctx: Ctx, fileId: string): Promise<boolean> {
+	try {
+		await ctx.notes.sync(fileId);
+		return true;
+	} catch (e) {
+		if (e instanceof SyncError && e.code === 'not-found') return false;
+		throw e;
+	}
 }
 
 /**
@@ -228,7 +242,7 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 }
 
 async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void> {
-	if (ctx.deletesHeld) return;
+	if (!mayDelete(ctx, path)) return;
 	const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
 	if (result.ok || result.code === 'not-found') {
 		await ctx.tree.delete(path);
@@ -242,7 +256,7 @@ async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void
 		await syncNoteRemote(ctx, result.current);
 		return;
 	}
-	reportRefused(ctx, path, result);
+	deleteRefused(ctx, path, result);
 }
 
 /** The server says a note changed, moved or went away. */
@@ -277,6 +291,8 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	}
 	// Disk edits not yet read in go into the document first, so Yjs merges them character by character.
 	if (rec && !ctx.held.has(rec.fileId)) await syncNoteLocal(ctx, rec.path);
+	// Missing here, and not deleted by that look: a scan says whether it was (`Ctx.counted`).
+	const missing = rec && ctx.counted && !(await ctx.fs.stat(rec.path)) && ctx.tree.byFile(file.fileId);
 	if (!ctx.notes.isLive(file.fileId)) {
 		try {
 			const traffic = await ctx.notes.sync(file.fileId);
@@ -289,6 +305,8 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 			throw e;
 		}
 	}
+	// Nothing in it that wasn't on this disk before it went: it isn't put back, only for being told of. Changed elsewhere, it is.
+	if (missing && (await textHash(await ctx.notes.text(file.fileId))) === missing.hash) return ctx.tree.set({ ...missing, version: file.version });
 	await writeNote(ctx, file.fileId, file);
 }
 

@@ -1,7 +1,7 @@
 import { checkStructured, merge3 } from '@oxidian/content';
 import { adminOnly, isText } from '@oxidian/paths';
 import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, lookAgain, mayConflict, reportRefused, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, moveToUnsaved, reportRefused, type Ctx } from './context';
 import { sameStat } from './landing';
 import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
@@ -106,11 +106,12 @@ async function execute(
 			// Moved in the vault, with the move still queued behind this (renamed again before sync ran the rename
 			// before it): a delete now would make the move a new file, without the file's id, history and sharing.
 			// The move decides. Notes have the same guard (`syncNoteLocal`).
-			if (ctx.movingFrom(path) || ctx.deletesHeld) return;
+			if (ctx.movingFrom(path) || !mayDelete(ctx, path)) return;
 			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
 			if (result.ok) await ctx.tree.delete(path);
-			else if (result.code === 'claimed' || result.code === 'delete-brake') reportRefused(ctx, path, result);
-			else if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
+			// Changed or gone there meanwhile: planned again with what is there now.
+			else if ((result.code === 'conflict' || result.code === 'not-found') && depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
+			else deleteRefused(ctx, path, result);
 			return;
 		}
 		case 'conflict':
@@ -200,8 +201,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		// `.oxidian/unsaved/`, and the file goes back to the shared version.
 		const remote = await remoteOf(ctx, rec);
 		if (remote && !remote.deleted) {
-			await ctx.fs.rename(path, `.oxidian/unsaved/${path}`);
-			ctx.events.emit('unsaved', { path, copy: `.oxidian/unsaved/${path}` });
+			ctx.events.emit('unsaved', { path, copy: await moveToUnsaved(ctx, path, up.hash, after) });
 			await ctx.tree.delete(path);
 			await download(ctx, path, remote, { exists: false });
 			ctx.events.emit('refused', { path, code: result.code });

@@ -124,9 +124,9 @@ export class OutgoingGate {
 		this.toldClaims.delete(path);
 	}
 
-	/** The server doesn't let this device send the file at `path`. */
-	forbid(path: string): void {
-		this.held.set(path, { kind: 'forbidden', why: 'You may only read there, so it stays on this device.' });
+	/** The server doesn't let this device send the file at `path`, or (as `why` then says) delete it. */
+	forbid(path: string, why = 'You may only read there, so it stays on this device.'): void {
+		this.held.set(path, { kind: 'forbidden', why });
 	}
 
 	/** A look at `path` begins: what was held is decided again. */
