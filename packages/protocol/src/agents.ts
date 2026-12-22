@@ -322,6 +322,11 @@ export interface LaneFile {
 	 * file the base has that was never taken from it: someone must choose (`LaneMergeRequest.keep`).
 	 */
 	state: 'ready' | 'same' | 'conflict';
+	/**
+	 * What was compared, and what merging it would do, as one opaque value: it differs once the lane's file or the base's
+	 * does. Sent back as `LaneMergeRequest.seen`, it keeps a merge to what someone looked at.
+	 */
+	version: string;
 }
 
 export interface LaneDiff {
@@ -335,6 +340,8 @@ export interface LaneTexts {
 	taken: string | null;
 	base: string | null;
 	lane: string | null;
+	/** The file's `LaneFile.version` for exactly these texts. */
+	version: string;
 }
 
 export interface LaneMergeResult {
@@ -344,6 +351,11 @@ export interface LaneMergeResult {
 	conflicts: LaneFile[];
 	/** The caller may not change these in the base (a read-only folder): its person can merge them. */
 	refused: string[];
+	/**
+	 * Left as they were because they aren't what the caller saw (`LaneMergeRequest.seen`), each as it is now: show it again.
+	 * Empty when the request had no `seen`.
+	 */
+	changed: LaneFile[];
 }
 
 /** `POST lanes`: opens a lane, or answers the open one of that name on that base (so a new machine carries on). */
@@ -356,10 +368,16 @@ export const LaneOpenRequest = v.object({
 const lanePaths = v.pipe(v.array(VaultPathSchema), v.minLength(1), v.maxLength(LIMITS.laneBatch));
 /** `POST lanes/<id>/take`: copies base files into the lane to change them. `remove`: marks them deleted by the lane. */
 export const LaneTakeRequest = v.object({ paths: lanePaths, remove: v.optional(v.boolean(), false) });
-/** `POST lanes/<id>/merge`. No `paths`: everything. `keep`: for conflicts, whose version stands. */
+/**
+ * `POST lanes/<id>/merge`. No `paths`: everything. `keep`: for conflicts, whose version stands.
+ * `seen`: the `version` of each file as it was shown. Only a file named here that is still that version is merged (or, by
+ * `keep`, dropped); any other, one that came since included, answers in `changed`. Whoever merges what an agent proposes
+ * sends it for every file they were shown; left out, everything is merged as it is now, for an agent's own lane.
+ */
 export const LaneMergeRequest = v.object({
 	paths: v.optional(lanePaths),
-	keep: v.optional(v.record(VaultPathSchema, v.picklist(['lane', 'base'])))
+	keep: v.optional(v.record(VaultPathSchema, v.picklist(['lane', 'base']))),
+	seen: v.optional(v.record(VaultPathSchema, v.pipe(v.string(), v.maxLength(64))))
 });
 export type LaneOpenRequest = v.InferOutput<typeof LaneOpenRequest>;
 export type LaneTakeRequest = v.InferOutput<typeof LaneTakeRequest>;
