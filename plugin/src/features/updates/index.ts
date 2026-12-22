@@ -11,8 +11,9 @@ const LOOK_EVERY_MS = 15 * 60_000
 
 /**
  * Keeps Project Oxidian up to date from its public releases: every 6 hours (when "Update Oxidian automatically"
- * is on) and from the "Check for updates" button. On a device that syncs, only admins install: the update then
- * reaches every other device through plugin sync, which they couldn't change themselves.
+ * is on) and from the "Check for updates" button. By themselves, of the devices that sync only admins' install: the
+ * update then reaches every other device through plugin sync. The button installs for anyone, at once: someone who isn't
+ * an admin gets it on their own device, where sync leaves it (`keepsOwnBuild` in the sync client).
  */
 export class Updates {
 	last: CheckResult | null = null
@@ -36,25 +37,35 @@ export class Updates {
 
 	async checkIfDue(): Promise<void> {
 		if (!checkDue(this.plugin.settings.data.updates.auto, this.lastCheck, Date.now())) return
-		await this.check(true)
+		await this.check(false)
 	}
 
 	/** The check under way, if any. */
-	private checking: Promise<CheckResult> | null = null
+	private checking: { asked: boolean; result: Promise<CheckResult> } | null = null
 
 	/**
 	 * @description Checks for a newer release of Oxidian. One check at a time: asked again meanwhile, it answers with the
 	 *   one under way. An install waits for its turn behind sync, for minutes on a phone's first sync, and the checks
-	 *   asked for in that time would each install the release again, and reload Oxidian each.
-	 * @param install - install a newer one when this device may (the button does, even with automatic updates off)
+	 *   asked for in that time would each install the release again, and reload Oxidian each. The person's own request
+	 *   isn't answered by an automatic check, which may leave the update to others: it follows that one.
+	 * @param asked - the person pressed the button (see `checkPlugin`)
 	 */
-	check(install: boolean): Promise<CheckResult> {
-		this.checking ??= this.runCheck(install).finally(() => (this.checking = null))
-		return this.checking
+	check(asked: boolean): Promise<CheckResult> {
+		const under = this.checking
+		if (under && (under.asked || !asked)) return under.result
+		const run = async () => {
+			const before = await under?.result
+			return before?.kind === 'installed' ? before : this.runCheck(asked)
+		}
+		const checking = { asked, result: run().finally(() => {
+			if (this.checking === checking) this.checking = null
+		}) }
+		this.checking = checking
+		return checking.result
 	}
 
-	private async runCheck(install: boolean): Promise<CheckResult> {
-		const result = await checkPlugin(this.ports(), install)
+	private async runCheck(asked: boolean): Promise<CheckResult> {
+		const result = await checkPlugin(this.ports(), asked)
 		this.plugin.app.saveLocalStorage(LAST_CHECK, String(Date.now()))
 		this.last = result
 		if (result.kind === 'installed') new Notice(`Project Oxidian updated to ${result.to}.`)
@@ -143,7 +154,7 @@ export class Updates {
 			id: manifest.id,
 			version: manifest.version,
 			appVersion: apiVersion,
-			mayInstall: async () => {
+			installsByItself: async () => {
 				const sync = this.plugin.sync
 				if (!sync?.device) return { ok: true }
 				// Nobody can be asked who this person is, and sync can't bring the update either.
@@ -151,8 +162,9 @@ export class Updates {
 				const me = await sync.whoAmI().catch(() => null)
 				if (me?.admin) return { ok: true }
 				if (!me) return { ok: false, reason: 'Waiting to reach your sync server, to know whether this device installs updates.' }
-				return { ok: false, reason: "Your vault's admins update its plugins; the update reaches this device through sync." }
+				return { ok: false, reason: "Your vault's admins' devices install it for everyone. To have it on this device now, press Update now." }
 			},
+			serverProtocol: async () => (await this.plugin.sync?.serverHealth())?.protocol ?? null,
 			alone: (run) => (this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(run) : run(false)),
 			read: async (file) => ((await app.vault.adapter.exists(`${dir}/${file}`)) ? app.vault.adapter.read(`${dir}/${file}`) : null),
 			write: async (file, text) => void (await files.write(`${dir}/${file}`, inPieces(new TextEncoder().encode(text)))),

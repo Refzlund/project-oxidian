@@ -81,7 +81,7 @@ test('applied to the running app once sync is quiet: enable, update, disable, an
 			}
 		}
 	}
-	const app = { plugins: pm, vault: { configDir: '.obsidian', adapter: { read: async () => list } } }
+	const app = { plugins: pm, vault: { configDir: '.obsidian', adapter: { exists: async () => true, read: async () => list } } }
 	let busy = true
 	const notices: string[] = []
 	const sync = new PluginSync(app as never, 'project-oxidian', () => busy, { notify: (m) => notices.push(m), isMobile: false })
@@ -169,7 +169,7 @@ test('a plugin held back (its code not all here) is retried, the person is told 
 		enablePlugin: async (id: string) => (calls.push(`+${id}`), true),
 		disablePlugin: async (id: string) => void calls.push(`-${id}`)
 	}
-	const app = { plugins: pm, vault: { configDir: '.obsidian', adapter: { read: async () => '["dataview","project-oxidian"]' } } }
+	const app = { plugins: pm, vault: { configDir: '.obsidian', adapter: { exists: async () => true, read: async () => '["dataview","project-oxidian"]' } } }
 	const notices: string[] = []
 	let waiting = true
 	const asked: string[] = []
@@ -188,4 +188,28 @@ test('a plugin held back (its code not all here) is retried, the person is told 
 	await apply()
 	expect(calls).toEqual(['-dataview', '+dataview'])
 	sync.unload()
+})
+
+test('Obsidian learns the new version of an updated plugin, and that a removed one is gone: it keeps both as they were by itself', async () => {
+	;(globalThis as unknown as { window: typeof globalThis }).window ??= globalThis
+	const disk: Record<string, { id: string; version: string }> = { dataview: { id: 'dataview', version: '2' }, 'project-oxidian': { id: 'project-oxidian', version: '1' } }
+	const known = (id: string) => ({ id, version: '1', dir: `.obsidian/plugins/${id}` })
+	const calls: string[] = []
+	const pm = {
+		manifests: { dataview: known('dataview'), tasks: known('tasks'), 'project-oxidian': known('project-oxidian') } as Record<string, ReturnType<typeof known>>,
+		plugins: { dataview: {}, tasks: {}, 'project-oxidian': {} } as Record<string, object>,
+		enabledPlugins: new Set(['dataview', 'tasks', 'project-oxidian']),
+		loadManifests: async () => {},
+		loadManifest: async (dir: string) => void (pm.manifests[dir.split('/')[2]] = { ...disk[dir.split('/')[2]], dir }),
+		enablePlugin: async (id: string) => (calls.push(`+${id} ${pm.manifests[id].version}`), true),
+		disablePlugin: async (id: string) => void calls.push(`-${id}`)
+	}
+	const adapter = { exists: async (path: string) => !!disk[path.split('/')[2]], read: async () => '["dataview","tasks","project-oxidian"]' }
+	const sync = new PluginSync({ plugins: pm, vault: { configDir: '.obsidian', adapter } } as never, 'project-oxidian', () => false, { notify: () => {}, isMobile: false })
+	sync.remoteFile('.obsidian/plugins/dataview/manifest.json')
+	sync.remoteFile('.obsidian/plugins/tasks/manifest.json')
+	await (sync as unknown as { apply(): Promise<void> }).apply()
+	sync.unload()
+	expect(calls).toEqual(['-tasks', '-dataview', '+dataview 2'])
+	expect(Object.keys(pm.manifests).sort()).toEqual(['dataview', 'project-oxidian'])
 })

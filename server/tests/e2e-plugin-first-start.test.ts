@@ -356,18 +356,18 @@ describe('the vault has a newer build than the one the phone starts with', () =>
 	}, 20_000);
 });
 
-test("on the phone of someone who isn't an admin, the vault's goes in, untold", async () => {
+test("on the phone of someone who isn't an admin, the newer build stays, untold, and goes to nobody", async () => {
 	install(owner, old('0.7.0'));
 	await owner.engine.syncNow();
 	const basia = await closedPhone('Basia');
-	// Her updater installs nothing; the phone app put the release back.
+	// Put there by the phone app; her own Update now leaves the same.
 	const run = startFrom(restore(stateOf(basia), release), pairingOf(basia), phoneOnly);
 	const told: string[] = [];
 	for (const event of ['refused', 'unsaved', 'conflict', 'error'] as const) run.engine.on(event, () => told.push(event));
 	await run.done();
 	await run.engine.syncNow();
 	await run.engine.stop();
-	expect(notJust(run.fs, old('0.7.0'))).toEqual([]);
+	expect(notJust(run.fs, release)).toEqual([]);
 	expect(told).toEqual([]);
 	await vaultHas(old('0.7.0'));
 });
