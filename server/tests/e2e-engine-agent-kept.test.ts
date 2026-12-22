@@ -75,6 +75,11 @@ test('deletes the brake holds stay held however many files are made or fetched s
 	const second = await joinAgent(world, made, ['Work'], { fs: first.fs, store: first.store, agent: { deleteBrake: BRAKE, formerDevice: first.info.deviceId } as JoinOptions['agent'] });
 	expect(await second.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
 	expect(await onServer(laptop)).toEqual(expect.arrayContaining(gone));
+	// Asked for again, and then not fetched after all: still held.
+	const end = second.engine.wantBack(['Work/n']);
+	await second.engine.syncNow();
+	end();
+	expect(await second.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
 	// Some put back, the rest is still what was held.
 	for (const path of gone.slice(0, 3)) second.fs.put(path, laptop.fs.text(path)!);
 	expect(await second.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
@@ -127,6 +132,24 @@ test('a file deleted here and asked for again comes back, and is never deleted i
 	second.engine.wantBack(['Work'])();
 	expect((await second.engine.flush()).done).toBe(true);
 	expect(await onServer(laptop)).not.toContain('Work/lost.md');
+});
+
+test('only what was missing when it was asked for comes back: a file deleted since, in a folder still coming down, is deleted', async () => {
+	const laptop = await laptopWith({ 'Work/In/a.md': 'a\n', 'Work/In/b.md': 'b\n', 'Work/In/x.txt': 'x', 'Work/keep.md': 'keep\n', 'Work/keep2.md': 'keep\n' });
+	let cut = false;
+	const net = ((url: string, init?: RequestInit) => (cut && /\/chunks\//.test(url) ? Promise.resolve(new Response('{"error":"bad-request"}', { status: 400 })) : fetch(url, init))) as typeof fetch;
+	const agent = await agentOf(laptop, { keep: ['Work/keep.md', 'Work/keep2.md'], options: { fetch: net } });
+	cut = true;
+	await agent.engine.setDeviceMode('Work/In', 'keep');
+	await agent.engine.idle();
+	expect([agent.fs.text('Work/In/a.md'), agent.fs.text('Work/In/x.txt')]).toEqual(['a\n', undefined]);
+	agent.fs.files.delete('Work/In/a.md');
+	await agent.engine.flush();
+	expect(agent.fs.text('Work/In/a.md')).toBeUndefined();
+	expect(await onServer(laptop)).not.toContain('Work/In/a.md');
+	cut = false;
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(agent.fs.text('Work/In/x.txt')).toBe('x');
 });
 
 test('a note deleted here with an edit that hasn’t gone up comes back with that edit', async () => {

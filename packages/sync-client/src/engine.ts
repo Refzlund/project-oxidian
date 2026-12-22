@@ -35,6 +35,10 @@ import { joinTexts } from '@oxidian/notes';
 const FOLDER_MOVES = 'folder-moves';
 /** Store key: what this device keeps of the vault (see `device-modes.ts`). Never sent anywhere. */
 const DEVICE_MODES = 'device-modes';
+/**
+ * Store key: files deleted on an agent's machine that it asked for again (ids): forgotten before the next scan, and fetched.
+ */
+const TAKE_BACK = 'device-take-back';
 /** Store keys: files still to leave this device (ids), parts still to download again, removals under way (paths). */
 const TO_REMOVE = 'device-to-remove';
 const TO_FETCH = 'device-to-fetch';
@@ -1449,8 +1453,9 @@ export class SyncEngine {
 		for (let i = 0; i < ready.length; i += LIMITS.commitBatch) {
 			const batch = ready.slice(i, i + LIMITS.commitBatch);
 			const answers = await this.renamed(batch.map(({ rec }) => ({ op: 'rename' as const, fileId: rec.fileId, to: rec.path, base: rec.placeholder?.version ?? rec.version })));
-			for (const [j, { move, rec }] of batch.entries()) await this.moveAnswered(move, rec, answers[j]);
+			await this.movesAnswered(batch, answers);
 		}
+		for (const path of this.leaving.cleared()) this.ctx.again(path);
 	}
 
 	/** Renames in one request; when one of them is so wrong that the server refuses them all, one at a time. */
@@ -1466,26 +1471,35 @@ export class SyncEngine {
 		return answers;
 	}
 
-	private async moveAnswered(move: OwedMove, rec: TreeRecord, answer: CommitResult): Promise<void> {
-		if (answer.ok) {
-			await this.tree.set(movedRecord(rec, rec.path, answer.version));
-			return this.owed.settle([move.fileId]);
-		}
-		let { code } = answer;
-		if (code === 'conflict') {
-			// Changed there meanwhile: moved as it is now, and then the change comes to where it went.
-			const refused = await this.sendRename({ ...rec, path: move.from }, rec.path);
-			if (refused === null) {
-				this.ctx.again(rec.path);
-				return this.owed.settle([move.fileId]);
+	/** What the server said to moves: taken, they're over; refused, they stay owed, and each refusal is told once. */
+	private async movesAnswered(moves: readonly { move: OwedMove; rec: TreeRecord }[], answers: readonly CommitResult[]): Promise<void> {
+		const done: string[] = [];
+		const refused: (Partial<OwedMove> & { fileId: string })[] = [];
+		const told: (() => void)[] = [];
+		for (const [i, { move, rec }] of moves.entries()) {
+			const answer = answers[i];
+			if (answer.ok) {
+				await this.tree.set(movedRecord(rec, rec.path, answer.version));
+				done.push(move.fileId);
+				continue;
 			}
-			code = refused;
+			// Changed there meanwhile: moved as it is now, and then the change comes to where it went.
+			const code = answer.code === 'conflict' ? await this.sendRename({ ...rec, path: move.from }, rec.path) : answer.code;
+			if (code === null) {
+				this.ctx.again(rec.path);
+				done.push(move.fileId);
+				continue;
+			}
+			// → GOTCHA: with `claimed`, what the answer carries is the claim in the way, never a file.
+			const claim = answer.code === 'claimed' ? (answer.current as unknown as Claim | undefined) : undefined;
+			refused.push({ fileId: move.fileId, code, ...whyNotMoved(code, { from: move.from, to: rec.path, readOnly: this.readOnly.has(move.fileId) }, claim) });
+			if (claim) told.push(() => this.leaving.refusedByClaim(rec.path, claim));
+			else if (code !== move.code && code !== 'claimed') told.push(() => this.events.emit('refused', { path: rec.path, code }));
 		}
-		// → GOTCHA: with `claimed`, what the answer carries is the claim in the way, never a file.
-		const claim = answer.code === 'claimed' ? (answer.current as unknown as Claim | undefined) : undefined;
-		await this.owed.update(move.fileId, { code, ...whyNotMoved(code, { from: move.from, to: rec.path, readOnly: this.readOnly.has(move.fileId) }, claim) });
-		if (claim) this.leaving.refusedByClaim(rec.path, claim);
-		else if (code !== move.code && code !== 'claimed') this.events.emit('refused', { path: rec.path, code });
+		await this.owed.settle(done);
+		await this.owed.update(refused);
+		// (Once it's written down as a move: told of a file, it would be taken for one this workspace may only read.)
+		for (const tell of told) tell();
 	}
 
 	/**
@@ -1505,11 +1519,12 @@ export class SyncEngine {
 				for (let i = 0; i < others.length; i += LIMITS.commitBatch)
 					answers.push(...(await this.renamed(others.slice(i, i + LIMITS.commitBatch).map((f) => ({ op: 'rename' as const, fileId: f.fileId, to: folder.to + f.path.slice(folder.from.length), base: f.version })))));
 				// Changed there meanwhile, or in a folder someone works in: the folder waits for those. What this workspace may not
-				// move at all stays where it is, and its own files say why.
-				others = others.filter((_, i) => {
-					const answer = answers[i];
-					return !answer.ok && (answer.code === 'conflict' || answer.code === 'claimed');
-				});
+				// move at all stays where it is.
+				const refused = answers.flatMap((answer, i) => (answer.ok ? [] : [{ file: others[i], code: answer.code }]));
+				const waits = refused.filter(({ code }) => code === 'conflict' || code === 'claimed');
+				const stays = refused.filter((r) => !waits.includes(r));
+				if (stays.length) this.events.emit('error', { message: `${stays.length} files that aren't on this machine stay in "${folder.from}" in the vault: ${ERROR_MESSAGES[stays[0].code]}` });
+				others = waits.map(({ file }) => file);
 			}
 			if (!others.length) await this.owed.folderGoes(folder);
 			else if (await this.owed.countOthers(folder, others.length)) this.events.emit('move-held', { from: folder.from, to: folder.to, others: others.length });
@@ -1566,6 +1581,11 @@ export class SyncEngine {
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
+		this.renamedInTurn(from, to, true);
+	}
+
+	/** @param first - not put off yet: a move to where another file is still to leave goes after that one's */
+	private renamedInTurn(from: string, to: string, first: boolean): void {
 		this.trace('local', { op: 'renamed', path: from, to });
 		// Typing a new note's name renames it: still the note made empty.
 		if (this.started) this.ctx.madeEmpty.moved(from, to);
@@ -1574,6 +1594,8 @@ export class SyncEngine {
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
 			const sameKind = !!rec && this.movesAsIs(rec, to);
+			// Before that one's record has left, this file's text would be sent as an edit of it.
+			if (this.api.forAgent && first && this.tree.get(to) && this.ctx.movingFrom(to)) return this.renamedInTurn(from, to, false);
 			// (Moved over another synced file, it's that file's new content, and this one is gone.)
 			if (this.api.forAgent && rec && sameKind && !rec.placeholder && !this.tree.get(to)) {
 				await this.moveHere([{ rec, to }]);
@@ -2206,11 +2228,11 @@ export class SyncEngine {
 
 		// Newly kept: what's there on the server comes down, now or on a later pass. On an agent's machine, kept already, so does
 		// what it deleted here and now asks for again.
-		const back = mode === 'keep' && !!this.ports.deleteBrake && (await this.missingIn([folder])).length > 0;
-		if (back || before.some((m) => m.mode === 'skip' && (within(m.path, folder) || within(folder, m.path)))) {
-			await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), folder])]);
-			result.downloaded.push(...(await this.fetchPending()));
-		}
+		const back = mode === 'keep' && this.ports.deleteBrake ? await this.missingIn(folder) : [];
+		if (back.length) await this.addListed(TAKE_BACK, back.map((r) => r.fileId));
+		const kept = before.some((m) => m.mode === 'skip' && (within(m.path, folder) || within(folder, m.path)));
+		if (kept) await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), folder])]);
+		if (kept || back.length) result.downloaded.push(...(await this.fetchPending()));
 		if (mode === 'keep') for (const asked of this.wanted) if (asked.includes(folder)) asked.splice(asked.indexOf(folder), 1);
 		this.status();
 		return result;
@@ -2257,9 +2279,9 @@ export class SyncEngine {
 	 * has moved past them). A part stays waiting until every file in it came down; returns the paths downloaded.
 	 */
 	private async fetchPending(): Promise<string[]> {
+		const downloaded = this.ports.deleteBrake ? await this.takeBack() : [];
 		const parts = await this.toFetch();
-		if (!parts.length) return [];
-		const downloaded = this.ports.deleteBrake ? await this.takeBack(parts) : [];
+		if (!parts.length) return downloaded;
 		let files: FileMeta[];
 		try {
 			files = (await this.api.snapshot()).files;
@@ -2302,26 +2324,31 @@ export class SyncEngine {
 		return downloaded;
 	}
 
-	/** The synced files missing from the disk below some paths, that this machine keeps. */
-	private async missingIn(parts: readonly string[]): Promise<TreeRecord[]> {
+	/** The synced files missing from the disk in a folder (or the file itself), that this machine keeps. */
+	private async missingIn(folder: string): Promise<TreeRecord[]> {
+		if (!this.tree.size) return [];
 		const entries = await this.ports.fs.list();
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));
-		const partOf = partFinder(parts);
-		const missing = this.keptRecords().filter((r) => partOf(r.path) !== undefined && !onDisk.has(r.path) && !this.ctx.movingFrom(r.path) && modeFor(r.path, this.modes) !== 'skip');
+		const missing = this.keptRecords().filter((r) => within(r.path, folder) && !onDisk.has(r.path) && !this.ctx.movingFrom(r.path) && modeFor(r.path, this.modes) !== 'skip');
 		// One moved while nothing looked isn't missing: it's somewhere else.
 		if (this.api.forAgent) await this.sendMissedMoves(missing, entries);
 		return missing.filter((r) => this.tree.get(r.path)?.fileId === r.fileId);
 	}
 
 	/**
-	 * Files deleted on an agent's machine that it asked for again: their records are forgotten, so they're fetched as new ones
-	 * and never told as deleted. A note with an edit that isn't on the server is put back from its document, edit and all.
+	 * Files deleted on an agent's machine that it asked for again (`TAKE_BACK`): their records are forgotten, so they're fetched
+	 * as new ones and never told as deleted. A note with an edit that isn't on the server is put back from its document, edit
+	 * and all.
 	 * @returns the notes put back
 	 */
-	private async takeBack(parts: readonly string[]): Promise<string[]> {
+	private async takeBack(): Promise<string[]> {
+		const recs = (await this.listed(TAKE_BACK)).flatMap((fileId) => this.tree.byFile(fileId) ?? []);
+		// Listed before the records go: killed in between, they're fetched all the same.
+		if (recs.length) await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), ...recs.map((r) => r.path)])]);
 		const back: string[] = [];
-		for (const rec of await this.missingIn(parts)) {
+		for (const rec of recs) {
+			if (await this.ports.fs.stat(rec.path)) continue;
 			this.ctx.refused.delete(rec.path);
 			this.leaving.release(rec.path);
 			if (rec.kind === 'note' && this.notes.unsent(rec.fileId)) {
@@ -2329,6 +2356,7 @@ export class SyncEngine {
 				back.push(rec.path);
 			} else await this.forget(rec);
 		}
+		if (recs.length) await this.ports.store.delete(TAKE_BACK);
 		return back;
 	}
 
@@ -2393,7 +2421,7 @@ export class SyncEngine {
 	/** What a pass does for this device's choices: removals and downloads still waiting. */
 	private async catchUpDeviceModes(): Promise<void> {
 		if ((await this.toRemove()).length) await this.removePending();
-		if ((await this.toFetch()).length) await this.fetchPending();
+		if ((await this.toFetch()).length || (this.ports.deleteBrake && (await this.listed(TAKE_BACK)).length)) await this.fetchPending();
 		if ((await this.listed(TO_DOWNLOAD)).length) await this.downloadPending();
 		if ((await this.listed(STALE_HEADS)).length) await this.refreshHeads();
 	}
@@ -3984,7 +4012,7 @@ export class SyncEngine {
 		// arrives as a placeholder. Unless it's being downloaded right now (`fetching`).
 		// Moved here and not sent yet: this device's move wins, and goes up at the next pass.
 		const mine = this.tree.byFile(file.fileId);
-		if (!here && mine && !file.deleted && file.version >= mine.version) await this.owed.update(file.fileId, { from: file.path });
+		if (!here && mine && !file.deleted && file.version >= mine.version) await this.owed.update([{ fileId: file.fileId, from: file.path }]);
 		if (mine && !file.deleted && mine.path !== file.path && (this.owed.has(file.fileId) || (await this.moveWaiting(file.fileId)))) return this.apply({ ...entry, file: { ...file, path: mine.path } } as LogEntry, true);
 		if (!this.fetching.has(file.fileId)) {
 			const held = this.tree.byFile(file.fileId);
@@ -4178,7 +4206,8 @@ export class SyncEngine {
 			entries
 		);
 		if (this.api.forAgent) gone = await this.sendMissedMoves(gone, entries);
-		gone = gone.filter((r) => !this.isWanted(r.path));
+		const wanted = gone.filter((r) => this.isWanted(r.path));
+		gone = gone.filter((r) => !wanted.includes(r));
 		// Whatever was waiting for a check of its own: this scan has just done it.
 		this.placeholdersGone.clear();
 		this.maybeMoved.clear();
@@ -4195,7 +4224,7 @@ export class SyncEngine {
 		const heldBefore = gone.some((r) => this.heldDeletes.has(r.fileId));
 		const braked = !this.deletesAllowed && (taken || heldBefore || brakeTripped(gone.length, kept, this.brake.share, this.brake.min, this.brake.max));
 		this.deletesAllowed = false;
-		if (this.ports.deleteBrake) await this.holdDeletes(braked ? gone : []);
+		if (this.ports.deleteBrake) await this.holdDeletes([...(braked ? gone : []), ...wanted.filter((r) => this.heldDeletes.has(r.fileId))]);
 		// The pile of new files waiting for Wi-Fi is judged again from what this scan finds.
 		for (const [path, why] of this.mobile.waiting) if (why === 'files') this.mobile.waiting.delete(path);
 		const changed = this.newFilesMayGo(

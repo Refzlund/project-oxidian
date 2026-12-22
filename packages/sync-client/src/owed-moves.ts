@@ -78,12 +78,16 @@ export class OwedMoves {
 		await this.save();
 	}
 
-	/** What the server said to a move, or where it now has the file. */
-	async update(fileId: string, change: Partial<OwedMove>): Promise<void> {
-		const move = this.files.get(fileId);
-		if (!move || Object.entries(change).every(([key, value]) => move[key as keyof OwedMove] === value)) return;
-		this.files.set(fileId, { ...move, ...change });
-		await this.save();
+	/** What the server said to moves, or where it now has the files. */
+	async update(changes: readonly (Partial<OwedMove> & { fileId: string })[]): Promise<void> {
+		let any = false;
+		for (const change of changes) {
+			const move = this.files.get(change.fileId);
+			if (!move || Object.entries(change).every(([key, value]) => move[key as keyof OwedMove] === value)) continue;
+			this.files.set(change.fileId, { ...move, ...change });
+			any = true;
+		}
+		if (any) await this.save();
 	}
 
 	/** Moves that are over: the vault has them, or the file is gone, or back where it was. */

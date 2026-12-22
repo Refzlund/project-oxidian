@@ -170,6 +170,11 @@ export class OutgoingGate {
 		return [...this.held].filter(([path, h]) => h.kind === 'claimed' && !this.claimOn(path)).map(([path]) => path);
 	}
 
+	/** Paths a move was in the way of that no longer is. */
+	cleared(): string[] {
+		return [...this.held].filter(([path, h]) => h.kind === 'moved' && this.unmoved(path) === null).map(([path]) => path);
+	}
+
 	// ── Claims (agents' machines only: people are never held back by one) ──
 
 	/** The claims other machines hold, as the server just listed them. */

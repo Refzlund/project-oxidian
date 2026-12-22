@@ -187,7 +187,6 @@ test('while a move waits, others’ changes reach the file where it is, its own 
 	// Moved on to where they may be: the change goes, and the new files at the old paths are files of their own.
 	await move(agent, 'Read/a.md', 'Work/first.md');
 	await agent.fs.rename('Read/b.txt', 'Work/first.txt');
-	await agent.engine.flush();
 	expect((await agent.engine.flush()).done).toBe(true);
 	const after = await ids(laptop);
 	expect([after['Work/first.md'], after['Work/first.txt']]).toEqual([before['Work/a.md'], before['Work/b.txt']]);
@@ -222,6 +221,36 @@ test('a note given a name that makes it another kind of file is deleted only onc
 	await agent.fs.rename('Work/b: x.txt', 'Work/b.txt');
 	expect((await agent.engine.flush()).done).toBe(true);
 	expect(Object.keys(await ids(laptop))).toEqual(['Work/a.txt', 'Work/b.txt', 'Work/c.md']);
+});
+
+test('two files moved one after the other, seen in one look, are two moves: neither’s text goes into the other', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'the text of a\n', 'Work/b.md': 'the text of b\n', 'Work/c.txt': 'c', 'Work/d.txt': 'd' });
+	const sent: string[] = [];
+	const net = ((url: string, init?: RequestInit) => (init?.method === 'POST' && sent.push(`${url} ${init.body}`), fetch(url, init))) as typeof fetch;
+	const agent = await agentOf(laptop, { options: { fetch: net } });
+	const before = await ids(laptop);
+	sent.length = 0;
+	for (const [a, b, later] of [['Work/a.md', 'Work/b.md', 'Work/b2.md'], ['Work/c.txt', 'Work/d.txt', 'Work/d2.txt']]) {
+		await agent.fs.rename(b, later);
+		await agent.fs.rename(a, b);
+		agent.engine.fileRenamed(a, b);
+		agent.engine.fileRenamed(b, later);
+	}
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(sent.filter((r) => /\/notes\/|"op":"(put|note|delete)"/.test(r))).toEqual([]);
+	expect(await ids(laptop)).toEqual({ 'Work/b.md': before['Work/a.md'], 'Work/b2.md': before['Work/b.md'], 'Work/d.txt': before['Work/c.txt'], 'Work/d2.txt': before['Work/d.txt'] });
+});
+
+test('one file moved over another is that one’s new text, and is gone itself', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n' });
+	const agent = await agentOf(laptop);
+	const before = await ids(laptop);
+	await agent.fs.rename('Work/a.md', 'Work/b.md');
+	agent.engine.fileRenamed('Work/a.md', 'Work/b.md');
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(await ids(laptop)).toEqual({ 'Work/b.md': before['Work/b.md'], 'Work/c.md': before['Work/c.md'] });
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Work/b.md')).toBe('a\n');
 });
 
 // ── Folders ──
