@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { centerPath, inkPath, inkReach, inkReachLimit } from './ink';
+import { centerPath, inkPath, inkReach, inkReachLimit, type InkOptions } from './ink';
 
 /** The width and height of SVG path data (every number pair in it). */
 function size(d: string): { w: number; h: number } {
@@ -157,4 +157,20 @@ describe('a calligraphy nib: broad across its slant, thin along it', () => {
 		const b = across(draw(100, -100, []), 100, -100);
 		expect(a).toBeCloseTo(b, 1);
 	});
+});
+
+describe('a pen picked up zoomed in or out looks as it does at 100%, only smaller or bigger', () => {
+	const wave = (k: number) => Array.from({ length: 60 }, (_, i) => [i * 2 * k, Math.sin(i / 6) * 12 * k, 0.5]);
+	const looks: Pick<InkOptions, 'widthBy' | 'brush'>[] = [
+		{ widthBy: [], brush: 'rough' },
+		{ widthBy: ['varied'], brush: 'clean' }
+	];
+	for (const look of looks) {
+		test(`${look.brush} ${look.widthBy.join()}`, () => {
+			// A pen of 2 at 100%, and the same line drawn at 400% (all of it a quarter as big), seen at the same size.
+			const at100 = pointsOf(inkPath(wave(1), { ...look, size: 2, seed: 's' }));
+			const at400 = pointsOf(inkPath(wave(1 / 4), { ...look, size: 0.5, seed: 's' })).map(([x, y]) => [x * 4, y * 4]);
+			for (const p of at100) expect(Math.min(...at400.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1])))).toBeLessThan(0.9);
+		});
+	}
 });

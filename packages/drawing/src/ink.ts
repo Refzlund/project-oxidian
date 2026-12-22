@@ -1,5 +1,4 @@
 import { getStroke } from 'perfect-freehand';
-import { fitCurves, pointOn } from './curve-fit';
 
 /*
 	How a pen stroke's ink is drawn from its points: a smooth curve through them that stays sharp at
@@ -8,9 +7,8 @@ import { fitCurves, pointOn } from './curve-fit';
 	→ KEY: points are saved already cleaned up, so they can be far apart. Nothing here may lag behind
 	  them: perfect-freehand's `streamline` did, and on three points (an "L") it cut the whole corner
 	  into one long curve.
-	→ KEY: a stroke is made smooth once, when it's drawn (`fairLine`: Bézier curves fitted to what the
-	  pen did, within a couple of screen pixels), not when it's drawn on screen; afterwards its points
-	  are drawn through as they are.
+	→ KEY: a stroke is made smooth as it's drawn (`steadyLine`), and saved so; afterwards its points are
+	  drawn through as they are.
 	→ A point's fourth value marks a corner, found where the stroke was drawn (`cornersOf`); saved
 	  strokes without marks still get a corner wherever the line turns sharply between two points.
 	→ The width at each point is the point's third value (0–1), as recorded from the pen's pressure
@@ -82,13 +80,24 @@ export function inkPath(points: readonly (readonly number[])[], options: InkOpti
 
 	if (options.brush === 'rough') {
 		// Two loose passes over the line, as a quick hand would draw it.
-		const wobble = 0.8 + options.size * 0.3;
-		const first = outline(wobbled(line, `${options.seed}:a`, wobble), options.size * 0.85, options);
-		const second = outline(wobbled(line, `${options.seed}:b`, wobble * 1.4), options.size * 0.5, options);
+		const wobble = wobbleOf(options.size);
+		const first = outline(wobbled(line, `${options.seed}:a`, wobble, options.size), options.size * 0.85, options);
+		const second = outline(wobbled(line, `${options.seed}:b`, wobble * 1.4, options.size), options.size * 0.5, options);
 		return `${first} ${second}`.trim();
 	}
 	return outline(line, options.brush === 'pencil' ? options.size * 0.8 : options.size, options);
 }
+
+/**
+ * @description How a pen's fixed distances (its wobble, how often it swells, a pencil's grain) scale with it. A pen
+ *   much finer or broader than those picked at 100% (2 to 14 units) was drawn zoomed in or out, where a unit is many
+ *   pixels or few, and must look there as any pen does at 100%. Those from 2 to 14 keep the look they always had: 1.
+ * @param size - the pen's width, in drawing units
+ */
+export const penScale = (size: number) => (size < 2 ? size / 2 : size > 14 ? size / 14 : 1);
+
+/** How far the rough brush's first pass strays from the line, in drawing units. */
+const wobbleOf = (size: number) => 0.8 * penScale(size) + size * 0.3;
 
 /** How much thinner perfect-freehand draws a low width than a high one, when a stroke's width varies (`outline`). */
 const thinning = 0.6;
@@ -131,7 +140,7 @@ function reachAtWidth(widest: number, options: Pick<InkOptions, 'size' | 'widthB
 	// perfect-freehand's radius at a width: size × (0.5 − thinning × (0.5 − width)).
 	const radius = (size: number) => size * (0.5 - thin * (0.5 - Math.min(1, widest)));
 	if (options.brush === 'rough') {
-		const wobble = 0.8 + options.size * 0.3;
+		const wobble = wobbleOf(options.size);
 		return Math.max(radius(options.size * 0.85) + wobble, radius(options.size * 0.5) + wobble * 1.4);
 	}
 	return radius(options.brush === 'pencil' ? options.size * 0.8 : options.size);
@@ -169,46 +178,60 @@ function outline(line: number[][], size: number, options: InkOptions): string {
 	──────────────────────────────
 	   Smoothing what was drawn
 	──────────────────────────────
-	The pen's points, cut at their corners, each piece fitted with as few Bézier curves as stay within
-	`error` of it (`curve-fit.ts`), then set down as points along those curves. Wobble smaller than
-	`error` is gone; a squiggle bigger than it is kept.
+	The pen's points, cut at their corners, each eased with its near neighbours only, so a hand's tremble and
+	the screen's own jitter go and the line stays under the pen.
+
+	→ KEY: ink already on the page must not move. Each point's place is decided by what's near it on the line
+	  (a corner within 2 × `cornerReach`, then 3 × `easing`), so once the pen is some 17 screen pixels past (or a few points, where a fast pen's are
+	  further apart), no later point can change it, and what the pen's lift saves is what was being shown. Never fit or thin the whole stroke while it's drawn: this once fitted Bézier curves
+	  to all of it on every move, which redrew finished letters as the pen went on (by 3–5 px a frame).
+	→ KEY: everything here is measured in SCREEN pixels (`pixel`), never in pen widths: how steady a hand is has
+	  nothing to do with how thick its pen is. Allowing a share of the pen's width put a zoomed-in marker 11 px
+	  from the finger.
 */
 
-/**
- * The points of a smooth line through what was drawn: within `error` of every drawn point, sharp at
- * its corners (kept, marked), about `spacing` apart along curves and only at the ends of straight runs.
- * Widths are eased along the way, so a jittery pen doesn't make a lumpy line.
- *
- * @param error - How far the smooth line may stray from the drawn one, in drawing units (a couple of screen pixels).
- * @param spacing - About how far apart its points are along curves, in drawing units.
- */
-export function fairLine(points: readonly (readonly number[])[], error: number, spacing: number): InkPoint[] {
-	if (points.length < 3) return points.map((p) => inkPoint(p[0], p[1], p[2] ?? 0.5, p[3]));
-	const widths = eased(points.map((p) => p[2] ?? 0.5), 3);
-	const cuts = [0, ...points.flatMap((p, i) => (p[3] === 1 && i > 0 && i < points.length - 1 ? [i] : [])), points.length - 1];
-	const out: InkPoint[] = [inkPoint(points[0][0], points[0][1], widths[0], points[0][3])];
+/** How strongly the line is eased, in screen pixels (the Gaussian's spread): a tremble goes, a 5 px loop stays. */
+const easing = 1.5;
+/** How far along the line a corner is looked for either way, in screen pixels. */
+const cornerReach = 6;
+/** Points closer together than this, in screen pixels, are one: a pen resting in place sends dozens. */
+const nearest = 1;
 
-	for (let k = 1; k < cuts.length; k++) {
-		const from = cuts[k - 1];
-		const piece = steadied(points.slice(from, cuts[k] + 1).map((p) => ({ x: p[0], y: p[1] })), error);
-		for (const curve of fitCurves(piece, error)) {
-			// A straight curve (handles on the line) needs only its end.
-			const chord = Math.hypot(curve.p3.x - curve.p0.x, curve.p3.y - curve.p0.y);
-			const bend = Math.max(offLine(curve.c1, curve.p0, curve.p3), offLine(curve.c2, curve.p0, curve.p3));
-			const n = bend < error / 4 ? 1 : Math.min(24, Math.max(2, Math.ceil(chord / spacing)));
-			for (let s = 1; s <= n; s++) {
-				const t = s / n;
-				const at = pointOn(curve, t);
-				// The width where along the drawn points this part of the curve came from.
-				const index = from + curve.from + (curve.to - curve.from) * t;
-				const lower = Math.floor(index);
-				const width = widths[lower] + (widths[Math.min(widths.length - 1, lower + 1)] - widths[lower]) * (index - lower);
-				const end = s === n && curve.to + from === cuts[k];
-				out.push(inkPoint(at.x, at.y, Math.round(width * 1000) / 1000, end ? points[cuts[k]][3] : 0));
-			}
-		}
+/**
+ * @description The line a pen is drawing, as it's shown and saved: steadied, sharp at its corners (marked),
+ *   starting and ending exactly where the pen did. Only the ink nearest the pen
+ *   can still change when points are added (see above).
+ * @param points - where the pen was, in drawing units, each with its width (0–1)
+ * @param pixel - the size of one screen pixel in drawing units (1 / zoom) while it was drawn
+ */
+export function steadyLine(points: readonly (readonly number[])[], pixel: number): InkPoint[] {
+	const pts = points.filter(farFromLast(nearest * pixel));
+	// (The pen's own place is always the line's end, however close to the point before.)
+	const tip = points[points.length - 1];
+	if (tip && pts[pts.length - 1] !== tip) pts.push(tip);
+	if (pts.length < 3) return pts.map((p) => inkPoint(p[0], p[1], p[2] ?? 0.5));
+
+	const corner = cornersOf(pts, cornerReach * pixel);
+	const widths = eased(pts.map((p) => p[2] ?? 0.5), 3);
+	const out: InkPoint[] = [inkPoint(pts[0][0], pts[0][1], widths[0])];
+	let from = 0;
+	for (let to = 1; to < pts.length; to++) {
+		if (!corner[to] && to < pts.length - 1) continue;
+		const piece = steadied(pts.slice(from, to + 1).map((p) => ({ x: p[0], y: p[1] })), easing * pixel);
+		for (let i = 1; i < piece.length; i++) out.push(inkPoint(piece[i].x, piece[i].y, widths[from + i], corner[from + i] ? 1 : 0));
+		from = to;
 	}
 	return out;
+}
+
+/** A filter that keeps the first point, then each one at least `gap` from the last it kept. */
+function farFromLast(gap: number): (p: readonly number[]) => boolean {
+	let last: readonly number[] | null = null;
+	return (p) => {
+		if (last && Math.hypot(p[0] - last[0], p[1] - last[1]) < gap) return false;
+		last = p;
+		return true;
+	};
 }
 
 /**
@@ -216,10 +239,9 @@ export function fairLine(points: readonly (readonly number[])[], error: number, 
  * they are. A hand's tremble, a few units across, mostly goes; a squiggle many times wider than
  * `spread` keeps nearly all its size (one 20 × `spread` across keeps 95%).
  *
- * → Needed before fitting: curves must pass through the points they're split at, and on a trembling
- *   line those are the tremble's peaks, so a fit alone splits again and again.
+ * → KEY: a point is eased only by points within 3 × `spread` of it, so adding points further on never moves it.
  */
-export function steadied(pts: readonly { x: number; y: number }[], spread: number): { x: number; y: number }[] {
+function steadied(pts: readonly { x: number; y: number }[], spread: number): { x: number; y: number }[] {
 	if (pts.length < 3 || spread <= 0) return [...pts];
 	const along = [0];
 	for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
@@ -245,13 +267,6 @@ export function steadied(pts: readonly { x: number; y: number }[], spread: numbe
 		}
 		return { x: x / total, y: y / total };
 	});
-}
-
-/** How far `p` is from the line through `a` and `b`. */
-function offLine(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }): number {
-	const length = Math.hypot(b.x - a.x, b.y - a.y);
-	if (!length) return Math.hypot(p.x - a.x, p.y - a.y);
-	return Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / length;
 }
 
 /** Each value averaged with `reach` neighbours either side. */
@@ -454,7 +469,7 @@ function distances(line: number[][]): number[] {
 function varied(line: number[][], seed: string, size: number): number[][] {
 	const start = hash(seed);
 	const along = distances(line);
-	const span = 30 + size * 4;
+	const span = 30 * penScale(size) + size * 4;
 	return line.map(([x, y, p], i) => [x, y, Math.min(1, Math.max(0.05, p * (0.3 + 1.6 * noise(start, along[i] / span))))]);
 }
 
@@ -479,8 +494,8 @@ function nibbed(line: number[][]): number[][] {
 	});
 }
 
-/** The line moved a little to and fro, slowly along its length. */
-function wobbled(line: number[][], seed: string, amount: number): number[][] {
+/** The line moved a little to and fro (by up to `amount`), slowly along its length; `size` is its pen's. */
+function wobbled(line: number[][], seed: string, amount: number, size: number): number[][] {
 	const start = hash(seed);
 	const along = distances(line);
 	return line.map(([x, y, p], i) => {
@@ -488,7 +503,7 @@ function wobbled(line: number[][], seed: string, amount: number): number[][] {
 		const b = line[Math.min(line.length - 1, i + 1)];
 		const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
 		// Across the line, so it wobbles sideways.
-		const shift = (noise(start, along[i] / 45) - 0.5) * 2 * amount;
+		const shift = (noise(start, along[i] / (45 * penScale(size))) - 0.5) * 2 * amount;
 		return [x - ((b[1] - a[1]) / d) * shift, y + ((b[0] - a[0]) / d) * shift, p];
 	});
 }

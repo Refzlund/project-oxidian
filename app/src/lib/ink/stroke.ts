@@ -35,8 +35,9 @@ function distanceToSegment(p: { x: number; y: number }, a: { x: number; y: numbe
  * @description Drops points that don't change the line's shape (Ramer–Douglas–Peucker), keeping widths and corners.
  * @param points - the drawn points: x, y, width 0–1, and 1 at a corner
  * @param tolerance - how far the line may move, in the points' units
+ * @param widthTolerance - how far a point's width (0–1) may move
  */
-export function simplify(points: readonly InkPoint[], tolerance = 0.6): InkPoint[] {
+export function simplify(points: readonly InkPoint[], tolerance = 0.6, widthTolerance = 0.15): InkPoint[] {
 	if (points.length < 3) return [...points]
 	const keep = new Uint8Array(points.length)
 	keep[0] = keep[points.length - 1] = 1
@@ -50,10 +51,13 @@ export function simplify(points: readonly InkPoint[], tolerance = 0.6): InkPoint
 		let index = -1
 		for (let i = a + 1; i < b; i++) {
 			const d = distanceToSegment(pt(i), pt(a), pt(b))
-			// A point whose pressure differs a lot is kept, so thickness changes survive.
-			const pressureJump = Math.abs(points[i][2] - (points[a][2] + points[b][2]) / 2) > 0.15 ? tolerance * 2 : 0
-			if (d + pressureJump > worst) {
-				worst = d + pressureJump
+			// A point whose width differs from what the line would have there is kept, so thickness changes survive.
+			const before = Math.hypot(points[i][0] - points[a][0], points[i][1] - points[a][1])
+			const after = Math.hypot(points[b][0] - points[i][0], points[b][1] - points[i][1])
+			const between = points[a][2] + ((points[b][2] - points[a][2]) * before) / (before + after || 1)
+			const widthJump = Math.abs(points[i][2] - between) > widthTolerance ? tolerance * 2 : 0
+			if (d + widthJump > worst) {
+				worst = d + widthJump
 				index = i
 			}
 		}

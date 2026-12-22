@@ -60,9 +60,9 @@ fun inkOutlines(points: List<DoubleArray>, options: InkOptions): List<List<Doubl
     if ("varied" in options.widthBy) line = varied(line, options.seed, options.size)
 
     if (options.brush == "rough") {
-        val wobble = 0.8 + options.size * 0.3
-        val first = outline(wobbled(line, "${options.seed}:a", wobble), options.size * 0.85, options)
-        val second = outline(wobbled(line, "${options.seed}:b", wobble * 1.4), options.size * 0.5, options)
+        val wobble = 0.8 * penScale(options.size) + options.size * 0.3
+        val first = outline(wobbled(line, "${options.seed}:a", wobble, options.size), options.size * 0.85, options)
+        val second = outline(wobbled(line, "${options.seed}:b", wobble * 1.4, options.size), options.size * 0.5, options)
         return listOf(first, second)
     }
     return listOf(outline(line, if (options.brush == "pencil") options.size * 0.8 else options.size, options))
@@ -74,6 +74,9 @@ fun inkOutlines(points: List<DoubleArray>, options: InkOptions): List<List<Doubl
  */
 fun inkPath(points: List<DoubleArray>, options: InkOptions): String =
     inkOutlines(points, options).joinToString(" ") { svgPath(it) }.trim()
+
+/** How a pen's fixed distances scale with it, for one drawn zoomed in or out (`penScale` in ink.ts). */
+private fun penScale(size: Double) = if (size < 2) size / 2 else if (size > 14) size / 14 else 1.0
 
 /** The distance between the smoothed line's points (`stepFor` in ink.ts). */
 private fun stepFor(size: Double) = min(2.0, max(min(0.75, size / 2), size / 4))
@@ -225,19 +228,19 @@ private fun distances(line: List<DoubleArray>): DoubleArray {
 private fun varied(line: List<DoubleArray>, seed: String, size: Double): List<DoubleArray> {
     val start = hash(seed)
     val along = distances(line)
-    val span = 30 + size * 4
+    val span = 30 * penScale(size) + size * 4
     return line.mapIndexed { i, p -> doubleArrayOf(p[0], p[1], min(1.0, max(0.05, p[2] * (0.3 + 1.6 * noise(start, along[i] / span))))) }
 }
 
 /** The line moved a little to and fro across itself, slowly along its length. */
-private fun wobbled(line: List<DoubleArray>, seed: String, amount: Double): List<DoubleArray> {
+private fun wobbled(line: List<DoubleArray>, seed: String, amount: Double, size: Double): List<DoubleArray> {
     val start = hash(seed)
     val along = distances(line)
     return line.mapIndexed { i, p ->
         val a = line[max(0, i - 1)]
         val b = line[min(line.size - 1, i + 1)]
         val d = hypot(b[0] - a[0], b[1] - a[1]).let { if (it == 0.0) 1.0 else it }
-        val shift = (noise(start, along[i] / 45) - 0.5) * 2 * amount
+        val shift = (noise(start, along[i] / (45 * penScale(size))) - 0.5) * 2 * amount
         doubleArrayOf(p[0] - ((b[1] - a[1]) / d) * shift, p[1] + ((b[0] - a[0]) / d) * shift, p[2])
     }
 }
