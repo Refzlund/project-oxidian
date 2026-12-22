@@ -7,6 +7,7 @@ import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } 
 import { LIMITS, utf8, type Claim, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
+import type { LatelyGone } from './lately-gone';
 import type { NoteDocs } from './live-notes';
 import { sameStat } from './landing';
 import type { NoteMerges } from './note-merges';
@@ -60,6 +61,8 @@ export interface Ctx {
 	 * often only keeps a copy. Agents' machines alone: on a person's device the disk decides, and this is never true.
 	 */
 	notTaken(fileId: string): boolean;
+	/** What went missing on an agent's machine: told before a file is put back there, or read in from the disk. Null on a person's. */
+	gone: LatelyGone | null;
 	/** Conflict copies made in this pass: past the cap, the pass stops making more. */
 	conflicts: number;
 	/** Conflict copies this device made in the last day, by original path (kept across restarts). */

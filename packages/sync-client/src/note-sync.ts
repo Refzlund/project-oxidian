@@ -428,6 +428,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// Nothing in the file that the document lacks: it's as last agreed or as the editor saved it, gives way, or (new to
 	// this device) holds a beginning of this text at most, as it does when Obsidian ended while it was first written.
 	if (disk === null || docWins || disk === editor || disk === base || own?.(disk) || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
+		if (disk === null && rec && ctx.gone) await ctx.gone.comesBack([rec]);
 		if (!(await (rec ? replaceNote(ctx, rec, version, disk, current) : ctx.fs.replaceText(path, disk, current)))) return how;
 		await agree(ctx, path, fileId, version, current);
 		return null;
@@ -442,6 +443,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}
+	if (ctx.gone) await ctx.gone.look(rec);
 	// Merged into the document, the disk's edit would go up: held, both stay as they are, and a later look merges them
 	// against the text last agreed on.
 	if (!(await ctx.leaving.mayGo(path, stat!, await textHash(disk)))) {

@@ -550,6 +550,7 @@ export class SyncEngine {
 			learnFolders: () => this.readFolders(),
 			deletesHeld: false,
 			counted: ports.deleteBrake || ports.ignored ? new Set() : null,
+			gone: this.gone,
 			notTaken: (fileId) => this.api.forAgent && (this.notes.notSent(fileId) || this.refusing.has(fileId)),
 			conflicts: 0,
 			conflictLog: [],
@@ -1978,7 +1979,7 @@ export class SyncEngine {
 		// (Known by its text alone, it's kept aside, as a copy is, rather than removed as the file itself.)
 		const sure = !!at && (nameOf(at.path) === nameOf(rec.path) || (at.size === rec.size && at.mtime === rec.mtime));
 		if (to === undefined || (goes && !sure)) {
-			await (goes ? this.gone!.taken(rec, false) : this.gone!.comesBack([rec]));
+			await (goes ? this.gone!.taken(rec, false) : this.gone!.missing([rec]));
 			if (goes) await this.putCopiesAside(fileId, rec, fresh);
 			return;
 		}
@@ -2797,12 +2798,7 @@ export class SyncEngine {
 		// What such a file lacks would read as taken out by her, and go for everyone. Once it's settled, the change is written as the
 		// server's log names it (`apply` turned it down meanwhile, to be tried again).
 		if (rec && this.unsettled(rec)) return;
-		if (rec && this.gone) await this.lookBefore(this.gone, rec);
-		if (rec && this.ctx.counted && (await this.isGone(rec.path))) {
-			if ((await textHash(await this.notes.text(fileId))) === rec.hash) return;
-			this.missingNow = null;
-			await this.findMoved(fileId, false);
-		}
+		if (rec && this.ctx.counted && (await this.isGone(rec.path)) && (await textHash(await this.notes.text(fileId))) === rec.hash) return;
 		await writeNote(this.ctx, fileId);
 	}
 
@@ -4325,7 +4321,8 @@ export class SyncEngine {
 		if (entry.action !== 'hidden') this.progressOf.notesChanged.delete(entry.file.fileId);
 		try {
 			const rec = this.gone && entry.action !== 'hidden' && this.tree.byFile(entry.file.fileId);
-			if (rec) await this.lookBefore(this.gone!, rec, entry.file.deleted);
+			if (rec) await this.gone!.look(rec);
+			if (rec && entry.file.deleted) await this.gone!.taken(rec, false);
 			if (alone) await this.findMoved(entry.action === 'hidden' ? entry.fileId : entry.file.fileId, entry.action === 'hidden' || entry.file.deleted);
 			await this.apply(entry);
 			this.trace('applied', { seq: entry.seq, action: entry.action, path });
@@ -4597,13 +4594,6 @@ export class SyncEngine {
 
 	private rememberWifiPaths(waiting: Record<string, WaitingRemote>): void {
 		this.wifiPaths = new Map(Object.entries(waiting).map(([fileId, { path }]) => [fileId, path]));
-	}
-
-	/** Before a change from elsewhere is read into a file here: what was put in its place here since is known as such (`LatelyGone.heard`). */
-	private async lookBefore(gone: LatelyGone, rec: TreeRecord, deleted = false): Promise<void> {
-		gone.tell(rec);
-		await gone.heard();
-		if (deleted) await gone.taken(rec, false);
 	}
 
 	/** @param here - `entry` has the file's path here already, in place of the vault's: its move hasn't gone up yet */

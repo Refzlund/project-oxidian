@@ -157,6 +157,12 @@ export class LatelyGone {
 		this.told.add(rec);
 	}
 
+	/** A change from elsewhere is about to be read into a file here: what whoever works here put in its place is known as that first. */
+	look(rec: TreeRecord): Promise<void> {
+		this.tell(rec);
+		return this.heard();
+	}
+
 	/** This program kept a copy of a file beside it, as two texts of it clashed: whoever may not read the one may not read the other. */
 	copied(path: string, copy: string): void {
 		this.copies.push({ of: this.ports.tree.get(path) ?? path, copy });
@@ -461,7 +467,6 @@ export class LatelyGone {
 			kept += text?.length ?? 0;
 
 			const g: Gone = { fileId, path, size, hash, text, bytes: before.bytes, at: now, left: now, ...how };
-			if (known?.here) g.here ??= known.here;
 			// Missing before, with another text: a new file may hold that one.
 			const was = !known || known.bytes || known.text === text ? known?.was : known.text === null || known.was === null ? null : `${known.text}\n${known.was ?? ''}`.slice(0, TEXT_MAX);
 			if (was !== undefined) g.was = was;

@@ -435,7 +435,10 @@ class Arrival {
 		if (!here) {
 			// Moved in the vault, with the move queued behind this: written here, it would stay beside the moved file,
 			// whose own look brings it down. Deleted: the server's version is the newer, and comes back (see `plan`).
-			return movesAlong(ctx, path) ? null : { path, over: null };
+			if (movesAlong(ctx, path)) return null;
+			const rec = ctx.tree.get(path);
+			if (rec && ctx.gone) await ctx.gone.comesBack([rec]);
+			return { path, over: null };
 		}
 		const saved = await this.savedMeanwhile(here);
 		if (this.same) return null;

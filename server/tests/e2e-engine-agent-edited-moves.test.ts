@@ -571,6 +571,60 @@ test('moved out of a folder that this machine then no longer keeps, a file is st
 	expect(await ids(at.laptop)).toEqual(before);
 }, 30_000);
 
+test('a new file that holds a part of one that moved waits under the name it gets when the vault has another at its path', async () => {
+	const at = await place({ 'Work/letter.md': LETTER });
+	const mine = 'Bread, cheese, two lamps for the hall, and a card for Ines, whose birthday is on the ninth. ';
+	await does(at, async (sh) => {
+		sh.write('Work/both.md', `${mine.repeat(3)}\n${LETTER.split('\n').slice(7).join('\n')}`);
+		sh.add('Work/letter.md', 'one more line\n');
+		await sh.mv('Work/letter.md', 'Work/moved.md');
+	});
+	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/both.md'] });
+	expect(Object.keys(await ids(at.laptop))).toContain('Work/moved.md');
+	at.laptop.fs.put('Work/both.md', 'Hers.\n');
+	await at.laptop.engine.syncNow();
+	const { waiting } = await flushed(at);
+	expect(waiting).toEqual([expect.stringContaining('Work/both (conflict')]);
+	expect(at.agent.fs.text('Work/both.md')).toBe('Hers.\n');
+	expect((await flushed(at)).waiting).toEqual(waiting);
+}, 40_000);
+
+for (const [how, instead] of [['', null], [', with another text in its place', 'Moved.\n']] as const)
+	test(`moved here${how} while the answer to its last change is on its way, which brings its owner’s, a note is still that one`, async () => {
+		let meanwhile: (() => Promise<void>) | null = null;
+		const at = await place({ 'Work/letter.md': LETTER, 'Work/list.md': ZEBRA }, undefined, {
+			fetch: (async (url: string, init?: RequestInit) => {
+				if (meanwhile && init?.method === 'POST' && /\/notes\//.test(url)) {
+					const act = meanwhile;
+					meanwhile = null;
+					await act();
+				}
+				return fetch(url, init);
+			}) as typeof fetch
+		});
+		const before = await ids(at.laptop);
+		const sh = shell(at);
+		meanwhile = async () => {
+			at.laptop.fs.put('Work/letter.md', `${LETTER}Water the garden.\n`);
+			await at.laptop.engine.syncNow();
+			sh.add('Work/letter.md', 'and one more\n');
+			await sh.mv('Work/letter.md', 'Work/note.md');
+			if (instead) sh.write('Work/letter.md', instead);
+		};
+		await does(at, (sh) => sh.write('Work/letter.md', LETTER.replace('Tuesday', 'Friday')));
+		expect(meanwhile).toBeNull();
+		await at.agent.engine.syncNow();
+		const { waiting } = await flushed(at);
+		// (Which is looked at first, the move or the answer, isn't given: a move seen first is made, and nothing waits.)
+		const after = await ids(at.laptop);
+		const moved = !instead && after['Work/note.md'] === before['Work/letter.md'];
+		if (!moved) expect(waiting).toContain('Work/note.md');
+		const { 'Work/letter.md': letter, ...others } = before;
+		expect(after).toEqual(moved ? { ...others, 'Work/note.md': letter } : before);
+		if (!instead) expect(await textOf(at.laptop, moved ? 'Work/note.md' : 'Work/letter.md')).toContain('garden');
+		expect(await leaked(at)).toBe(false);
+	}, 40_000);
+
 test('a file whose delete the vault refuses, as it changed there, is back here: a new one with its text waits all the same', async () => {
 	let meanwhile: (() => Promise<void>) | null = null;
 	const net = (async (url: string, init?: RequestInit) => {
@@ -606,17 +660,17 @@ test('a file whose delete the vault refuses, as it changed there, is back here: 
 test('where two changes to one file clash, the copy that is made here waits, unless nothing can open by it', async () => {
 	let said = false;
 	const open = 'a list for the garden: seeds, soil, a spade\n';
-	const at = await place({ 'Work/letter.md': 'the list\nwith the usual things on it\n', 'Work/list.md': open, 'Work/names.csv': 'horse,1\n', 'Work/cow.png': '\u0000PNG a cow' }, undefined, saying(() => said));
+	const at = await place({ 'Work/letter.md': 'the list\nwith the usual things on it\n', 'Work/list.md': open, 'Work/empty.md': '', 'Work/names.csv': 'horse,1\n', 'Work/cow.png': '\u0000PNG a cow' }, undefined, saying(() => said));
 	const before = await ids(at.laptop);
-	for (const path of ['Work/letter.md', 'Work/names.csv', 'Work/cow.png']) await at.laptop.engine.api.setPathSetting('file', before[path], 'hidden');
+	for (const path of ['Work/letter.md', 'Work/empty.md', 'Work/names.csv', 'Work/cow.png']) await at.laptop.engine.api.setPathSetting('file', before[path], 'hidden');
 	await at.agent.engine.syncNow();
-	const notes = new Set(['Work/letter.md', 'Work/list.md']);
+	const notes = new Set(['Work/letter.md', 'Work/list.md', 'Work/empty.md']);
 	const write = ({ fs }: TestDevice, whose: string, path: string) => fs.put(path, path.endsWith('png') ? `\u0000PNG a cow ${whose}` : `${fs.text(path)}and ${whose}\n`);
 	const { fs } = at.agent;
 	const replace = fs.replaceText.bind(fs);
 	// (A note only clashes written to in the moment before the program writes the owner's own change down.)
 	fs.replaceText = (path, was, text) => {
-		if (notes.delete(path)) write(at.agent, path.includes('letter') ? 'the zebra' : 'mine', path);
+		if (notes.delete(path)) write(at.agent, path.includes('list') ? 'mine' : 'the zebra', path);
 		return replace(path, was, text);
 	};
 	for (const path of ['Work/names.csv', 'Work/cow.png']) write(at.agent, 'the zebra', path);
@@ -626,7 +680,7 @@ test('where two changes to one file clash, the copy that is made here waits, unl
 	await at.agent.engine.flush();
 	const { waiting } = await at.agent.engine.flush();
 	const copies = [...at.agent.fs.files.keys()].filter((path) => path.includes('(conflict ')).sort();
-	expect(copies).toHaveLength(4);
+	expect(copies).toHaveLength(5);
 	expect(waiting.map((f) => f.path)).toEqual(copies);
 	expect(waiting.find((f) => f.path.includes('letter'))!.why).toContain('It\'s a copy of "Work/letter.md"');
 	for (const { why } of waiting) expect(why).not.toMatch(/private|hidden|closed|not everyone|allowed/i);
