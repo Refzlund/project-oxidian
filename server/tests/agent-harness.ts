@@ -13,7 +13,7 @@ import {
 	type FileMeta,
 	type WorkspaceKey
 } from '@oxidian/protocol';
-import { online, until, type JoinOptions, type TestDevice, type World } from './harness';
+import { online, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /** A workspace as its person made it, with the key they'd hand over. */
 export interface MadeAgent {
@@ -30,8 +30,15 @@ export interface AgentDevice extends TestDevice {
 	calls: AgentApi;
 }
 
-/** Makes a workspace as `owner`'s plugin would. */
+/**
+ * Makes a workspace as `owner`'s plugin would. `includePrivate`: this server then goes on as if `AGENTS_MAY_GET_CLOSED` were on,
+ * for what stands behind it: an agent with Private and narrower files, and an engine that must keep those closed.
+ */
 export async function makeAgent(owner: TestDevice, name: string, folders: AgentFolder[], more: { includePrivate?: boolean; days?: number } = {}): Promise<MadeAgent> {
+	if (more.includePrivate) {
+		const world = World.of(owner);
+		world.server.core(world.vault).people.agents.closedToo = true;
+	}
 	const { agent, key } = await new AgentApi(owner.engine.api).create({ name, folders, ...more });
 	return { agent, key: parseWorkspaceKey(key)!, bearer: key };
 }

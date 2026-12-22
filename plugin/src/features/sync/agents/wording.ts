@@ -202,10 +202,13 @@ export const DAY_CHOICES: readonly { days: number; label: string }[] = [
 	{ days: 365, label: 'A year' }
 ]
 
+/** Beside an agent's folders, when files in them stay out of it (`AgentChanges.leftOut`). */
+export const LEFT_OUT = "Some files in these folders aren't given to the agent: somebody who can see the folder can't see those files."
+
 export const FORM = {
 	name: 'What you call it. Shown on its cursor, its files and its folders.',
 	folders:
-		'The agent sees nothing else in the vault. A folder has what the folder above it has, unless you choose something else for it. Rename a folder you keep from it in Obsidian only: renamed in another program, or while Obsidian is closed, it counts as a new folder and has what the folder above it has.',
+		"The agent sees nothing else in the vault, and never a note you marked Private. A folder has what the folder above it has, unless you choose something else for it. Rename a folder you keep from it in Obsidian only: renamed in another program, or while Obsidian is closed, it counts as a new folder and has what the folder above it has.",
 	includePrivate: 'Off, it never sees notes you marked Private, not even in its folders.',
 	days: "After this it can't get in any more. You can give it more time whenever you want. What it made stays.",
 	newFolder: "Add a folder that isn't in the vault yet. It appears when the agent first writes there."

@@ -6,6 +6,7 @@ import {
 	sessionChallenge,
 	SyncError,
 	toBase64,
+	type AgentAudience,
 	type CommitOp,
 	type CommitResult,
 	type Device,
@@ -354,9 +355,9 @@ export class Api {
 	 * `rescope`: only to an agent's machine, whose workspace may see other files now: it drops those it has that the
 	 * snapshot no longer lists (as when access is lost), and gets the ones it keeps that are new there.
 	 */
-	changes = (since: number) => this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true }>(`changes?since=${since}`);
+	changes = (since: number) => this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true } & AgentAudience>(`changes?since=${since}`);
 
-	snapshot = () => this.authed<{ files: FileMeta[]; head: number }>('snapshot');
+	snapshot = () => this.authed<{ files: FileMeta[]; head: number } & AgentAudience>('snapshot');
 
 	rules = () => this.authed<{ rules: RuleInput[] }>('rules').then((r) => r.rules);
 

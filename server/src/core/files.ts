@@ -3,6 +3,7 @@ import {
 	LIMITS,
 	randomId,
 	SyncError,
+	type AgentAudience,
 	type CommitOp,
 	type CommitResult,
 	type FileMeta,
@@ -339,6 +340,7 @@ export class Files {
 			LIMITS.changesPage
 		);
 		const page: LogPage = { entries: [], next: 0, more: rows.length === LIMITS.changesPage };
+		if (this.sharing.oneAudience(reader)) page.oneAudience = true;
 		const inFolders = (path: string) => agentSees(path, agent.folders) !== 'hidden';
 		for (const r of rows) {
 			if (r.action === RESCOPE) {
@@ -347,7 +349,8 @@ export class Files {
 			}
 			const gone = () => page.entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path: '' });
 			if (r.action === 'hidden') {
-				if (inFolders(r.path)) gone();
+				// Its person lost it. Whether the agent ever had it isn't said here either: it compares.
+				if (inFolders(r.path)) page.rescope = true;
 				continue;
 			}
 			const row = getFile(this.sql, r.file_id);
@@ -355,7 +358,10 @@ export class Files {
 			const level = this.sharing.level(reader, row);
 			if (level === 'hidden') {
 				// Asked about the file as it was before the move: one it couldn't see there either stays unsaid.
-				if (r.action === 'rename' && r.from_path && this.sharing.level(reader, { ...row, path: r.from_path }) !== 'hidden') gone();
+				if (r.action !== 'rename' || !r.from_path) continue;
+				if (this.sharing.level(reader, { ...row, path: r.from_path }) !== 'hidden') gone();
+				// Moved away and kept from it now by more than its place: whether it had the file nobody knows, so it compares.
+				else if (inFolders(r.from_path) && !inFolders(row.path)) page.rescope = true;
 				continue;
 			}
 			const action = r.action === 'delete' ? 'delete' : row.kind === 'note' ? 'note' : 'put';
@@ -398,14 +404,14 @@ export class Files {
 	}
 
 	/** Every file a reader may see, for a first sync. */
-	snapshot(reader: Reader): { files: FileMeta[]; head: number } {
+	snapshot(reader: Reader): { files: FileMeta[]; head: number } & AgentAudience {
 		const head = this.head();
 		const files = this.sql
 			.all<FileRow>('SELECT * FROM files WHERE deleted = 0')
 			.map((row) => ({ row, level: this.sharing.level(reader, row) }))
 			.filter((x) => x.level !== 'hidden')
 			.map((x) => this.meta(reader, x.row, x.level));
-		return { files, head };
+		return { files, head, ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}) };
 	}
 
 	/** Called for every change logged (what subscriptions watch). */
@@ -670,6 +676,7 @@ export class Files {
 			if (row.kind !== 'blob' || (row.path !== op.path && this.shownPath(reader, row) !== op.path)) throw new SyncError('bad-request');
 			fileId = row.file_id;
 			version = row.version + 1;
+			this.sharing.agentPrivacy.writing(row, editorOf(reader));
 			// Base facts always replaced with the content's, so they never outlive what they were read from.
 			this.sql.run(
 				'UPDATE files SET version = ?, content_version = ?, hash = ?, size = ?, mtime = ?, base_facts = ?, base_hash = ? WHERE file_id = ?',
@@ -790,7 +797,7 @@ export interface DeletedFile {
 const RESCOPE = 'scope';
 
 /** One page of the log. */
-export interface LogPage {
+export interface LogPage extends AgentAudience {
 	entries: LogEntry[];
 	next: number;
 	more: boolean;
