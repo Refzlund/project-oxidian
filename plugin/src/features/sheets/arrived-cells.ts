@@ -55,13 +55,25 @@ export function byKey(cells: readonly CellData[]): Map<string, CellData> {
 }
 
 /**
+ * @description Whether two versions of a spreadsheet are the same in everything besides their cells, as the file writes
+ * it: its tabs with their sizes, hidden and frozen lines, filters and merged cells, its named ranges and charts, and what
+ * this version can't read.
+ * → KEY: 0.8.0 ended the undo history at every arriving change where they aren't, and nowhere else. An undo or redo from
+ *   before such a change isn't made (`SheetSession.#settingsAt`), so none can go wrong there that 0.8.0 didn't make: only
+ *   while this stays that comparison, whole. Never a list of what counts.
+ */
+export function sameBesidesCells(before: Spreadsheet, after: Spreadsheet): boolean {
+	return serializeSheet({ ...before, cells: [] }) === serializeSheet({ ...after, cells: [] })
+}
+
+/**
  * @description The cells that differ between two versions of a spreadsheet, by `cellKey`, each with its
- * new line (null: it says nothing now). Null when anything besides cells differs, as the file writes it.
+ * new line (null: it says nothing now). Null when anything besides cells differs (`sameBesidesCells`).
  * @param before - the spreadsheet shown before another device's change
  * @param after - the spreadsheet with it
  */
 export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<string, CellData | null> | null {
-	if (serializeSheet({ ...before, cells: [] }) !== serializeSheet({ ...after, cells: [] })) return null
+	if (!sameBesidesCells(before, after)) return null
 	const old = byKey(before.cells)
 	const changed = new Map<string, CellData | null>()
 	for (const [key, cell] of byKey(after.cells)) {

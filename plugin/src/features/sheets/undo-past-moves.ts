@@ -11,10 +11,17 @@
 
 	→ KEY: the history stays. The step is refused when it is asked for, said, and waits where it was, the older ones
 	  behind it: each is judged only by what came after it, so the steps made since undo as ever.
+	→ KEY: past anything besides cells changed elsewhere (`SheetSession.#settingsAt`) no step is gone to, whatever it or
+	  that change is: 0.8.0 had ended the history there, so nothing can go wrong there that didn't then.
+	→ GOTCHA: each narrower rule let one more through (the coordinator's ruling, 2026-12-22). As a file, a last row deleted
+	  reads as that row emptied, and another record typed there next as that row typed over: his value came back beside
+	  hers, unsaid. The rules tried: only a step that changed something besides cells itself; an empty row too; a row that
+	  no longer holds what it did too, past which a formula he brought back still read her record.
 	→ KEY: refused unless nothing moved, proved line by line (`movedPast`). Bound live, the changes of rows and columns
 	  are known; at rest, or where one came without being named, they are judged from what the lines hold
 	  (`judgeArrival`). So is every arrival: named changes never prove nothing else moved.
-	→ KEY: past any such change, a step of cells puts back the cells it changed and nothing else (`onlyItsCells`).
+	→ KEY: past a change of rows or columns, a step of cells puts back the cells it changed and nothing else
+	  (`onlyItsCells`).
 	→ KEY: every sentence is true on the device that shows it. It names what changed elsewhere, never who changed it nor
 	  "at the same moment", which this device can't tell; and where a row's content was, never where it is: what a change
 	  did elsewhere may have been taken back since.
@@ -472,13 +479,13 @@ const holds = (line: LineContent | undefined, part: LineContent) => !!line && [.
 	──────────────────────────────
 	    Gone to, all the same
 	──────────────────────────────
-	Where nothing of a step moved, yet lines or settings changed elsewhere since, the spreadsheet the step has isn't put
-	back whole: what it never changed stays as it is now.
+	Where nothing of a step moved, yet lines did elsewhere since, the spreadsheet the step has isn't put back whole: what
+	it never changed stays as it is now.
 */
 
 /**
- * @description The spreadsheet a step of cells gives past changes made elsewhere of lines or of anything besides cells:
- * the one shown now, with the cells the step changed put back and nothing else.
+ * @description The spreadsheet a step of cells gives past changes of lines made elsewhere: the one shown now, with the
+ * cells the step changed put back and nothing else.
  * @param now - the spreadsheet shown
  * @param step - the spreadsheet the step has
  * @param touched - the cells the step's change touched, by `cellKey` (`Snapshot.touched`)
@@ -506,8 +513,9 @@ export function cellsBesides(now: Spreadsheet, step: Spreadsheet, tabs: Readonly
 }
 
 /**
- * @description Everything besides cells as a step gives it past changes made elsewhere: as it is now, taken through the
- * step's own change of lines; or, where the step's change changed some of it, as the step has it, taken through theirs.
+ * @description Everything besides cells as a step gives it past changes of lines made elsewhere, none of which changed any
+ * of it as shown (past one that did no step is gone to): as it is now, taken through the step's own change of lines; or,
+ * where the step's change changed some of it, as the step has it, taken through theirs.
  * @param now - the spreadsheet shown
  * @param step - the spreadsheet the step has
  * @param own - the change of lines going to the step makes, if it is one
@@ -527,16 +535,15 @@ export function besidesCells(now: Spreadsheet, step: Spreadsheet, own: LineOp | 
 	        Beyond cells
 	──────────────────────────────
 	Besides its cells, a spreadsheet has tabs, their settings (sizes, hidden and frozen lines, a filter), charts and
-	named ranges. Changed elsewhere, settings stay as they are now whichever step is gone to (`besidesCells`), but where
-	the step changed some itself: then it isn't made, told. A tab gone or renamed, merged cells, a named range gone or
-	renamed, or a part this version can't read can leave a step's cells or formulas nowhere to go: those end the history,
-	told.
+	named ranges. Any of them changed elsewhere, no step from before is gone to (`SheetSession.#settingsAt`). Settings keep
+	the history all the same: each step says so when it is asked for (`besidesCellsNotice`). A tab gone or renamed, merged
+	cells, a named range gone or renamed, or a part this version can't read end it, told at once (`beyondCellsNotice`).
 */
 
 /**
- * Which part of a spreadsheet besides its cells changed: `settings`, which a step can be gone past; or one that ends the
- * history, as `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read,
- * any other, or merged cells that only moved.
+ * Which part of a spreadsheet besides its cells changed: `settings`, which keeps the history; or one that ends it, as
+ * `beyondCellsNotice` names it: a tab gone or renamed or its merged cells, a part this version can't read, any other, or
+ * merged cells that only moved.
  */
 export type BeyondCells = 'settings' | 'tabs' | 'unread' | 'other' | 'mergesMoved'
 
@@ -593,7 +600,7 @@ const sameData = (a: unknown, b: unknown) => a === b || canonical(a) === canonic
  * told: a tab first, then a part this version can't read (a field of the header or of a tab it doesn't know, a line of a
  * kind it doesn't know, or a damaged one), as each says more than that something besides cells changed.
  * → NOTE: merged cells that only moved are a setting where the lines show rows or columns of their tab moved (a row
- *   inserted above them, at rest): nobody changed them, and a step from before is held back by those lines.
+ *   inserted above them, at rest): nobody changed them, and the steps from before wait, held back by those lines.
  * → NOTE: a known limit: where no line shows it (nothing typed on the lines that moved, or rows alike in every cell), the
  *   history ends, told only that they are in another place: whether somebody moved them or their rows can't be told.
  * @param changed - what changed (`changedSettings`)
@@ -663,15 +670,14 @@ export function filledBesideNotice(back: boolean, cols: readonly number[], tab: 
 }
 
 /**
- * @description What the person is told where an undo or redo isn't made because its step changed more than cells and so
- * did another device since: the step would write its own over what is there now.
- * → GOTCHA: rows and columns are named, since nobody need have changed a setting. As a file, a column put in before one
- *   with a width of its own moves that width to another column, and that is all that shows here.
+ * @description What the person is told where an undo or redo isn't made because anything besides cells was changed
+ * elsewhere since (`SheetSession.#settingsAt`).
  * @param back - an undo (else a redo)
+ * @param typed - whether anything typed is among what the step changes (`StepReach.typed`): only then has it values
+ * @example besidesCellsNotice(true, true) // → "your undo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its values belong."
  */
-export function beyondCellsRefusedNotice(back: boolean): string {
-	const [step, doing] = back ? ['undo', 'undoing'] : ['redo', 'redoing']
-	return `your ${step} wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns, and ${doing} it would take some of that back too.`
+export function besidesCellsNotice(back: boolean, typed: boolean): string {
+	return `your ${back ? 'undo' : 'redo'} wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width, so Oxidian can't be sure where its ${typed ? 'values' : 'changes'} belong.`
 }
 
 /**

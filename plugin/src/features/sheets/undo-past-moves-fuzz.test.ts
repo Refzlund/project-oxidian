@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { columnName, formatCell, parseCell } from './address'
-import { mergeCells, setInput, setSizes } from './edit'
+import { mergeCells, setHidden, setInput, setSizes } from './edit'
 import { parseSheet, serializeSheet } from './format'
 import type { Spreadsheet } from './model'
 import { moveCells } from './move'
@@ -26,6 +26,8 @@ import { renameSheetTo } from './tabs'
 	under test (`undo-past-moves.ts`, `SheetSession.#keepHistory`, `#travel`):
 	- an undo or redo that isn't made changes nothing and says why, and what it says changed elsewhere since did;
 	- a history ends only for a tab renamed or cells merged elsewhere, exactly when its person is told so;
+	- no undo or redo is made past an arrival 0.8.0 ended the history at, and none is said to be held back by one that
+	  0.8.0 didn't end it at (`endedIn080`);
 	- a value stands under its record and header, whoever moved them, or is gone by its own typist's undo (I3), and a sort
 	  or move undone or redone puts its records in the order that step had them in;
 	- no record or header is ever there twice, and every device shows the same;
@@ -57,6 +59,8 @@ interface Step {
 	deleted?: string[]
 	/** What was done elsewhere since it was last made or undone, as a refusal may say it (`claimsOf`). */
 	since: Set<string>
+	/** 0.8.0 would have ended the history since it was made (`endedIn080`): it is never gone to. */
+	lost?: boolean
 }
 
 /** One person's device, and their history as the test models it. */
@@ -68,14 +72,23 @@ interface Device {
 	undone: Step[]
 }
 
-/** What one action did, as it reaches the others: its changes of rows and columns, and whether it changed more than cells. */
+/** What one action did, as it reaches the others: its changes of rows and columns. */
 interface Done {
 	ops: LineOp[]
-	beyond?: boolean
 }
 
-/** How often each action is drawn: people at work on a table, or everything at once. */
+/**
+ * @description Whether 0.8.0 ended the undo history as `after` arrived over `before`: its own condition, word for word
+ * (`arrivedCells` at 71b8964a, whose `serializeSheet` is today's).
+ */
+const endedIn080 = (before: Spreadsheet, after: Spreadsheet) => serializeSheet({ ...before, cells: [] }) !== serializeSheet({ ...after, cells: [] })
+
+/**
+ * How often each action is drawn: people at work on a table, or everything at once; or (`settings`) on a table with a
+ * named range, a height and a width of their own and a hidden row, which its rows and columns take along.
+ */
 const mixes = {
+	settings: { type: 24, paste: 3, cut: 3, sort: 5, dedupe: 1, move: 4, insert: 5, delete: 7, colInsert: 1, colDelete: 2, colMove: 1, beyond: 8, undo: 26, redo: 10 },
 	ordinary: { type: 62, paste: 6, cut: 3, sort: 4, dedupe: 1, move: 2, insert: 4, delete: 3, colInsert: 1, colDelete: 0.5, colMove: 0.5, beyond: 1, undo: 10, redo: 4 },
 	mixed: { type: 18, paste: 4, cut: 5, sort: 9, dedupe: 5, move: 8, insert: 9, delete: 6, colInsert: 4, colDelete: 3, colMove: 2, beyond: 2, undo: 23, redo: 7 }
 }
@@ -93,6 +106,14 @@ const startText = serializeSheet(
 			...startTags.flatMap((tag, i) => ['tag', 'h1', 'h2'].map((head, col) => JSON.stringify({ sheet: 's1', cell: `${columnName(col)}${i + 2}`, input: head === 'tag' ? tag : startValues.get(`${tag}/${head}`) })))
 		].join('\n')
 	)
+)
+
+/** The same table with settings its lines place (`mixes`). */
+const settledText = serializeSheet(
+	[(s: Spreadsheet) => setSizes(s, 's1', 'row', [6], 60), (s: Spreadsheet) => setSizes(s, 's1', 'col', [3], 90), (s: Spreadsheet) => setHidden(s, 's1', 'row', [12], true)].reduce((s, change) => change(s), {
+		...parseSheet(startText),
+		names: [{ name: 'Area', range: "'Sheet 1'!A1:D7" }]
+	})
 )
 
 /** Numbers from 0 to 1, the same ones for the same seed. */
@@ -149,7 +170,7 @@ function claimsOf(before: Spreadsheet, after: Spreadsheet, done: Done): string[]
 		const did = op.kind === 'move' ? 'moved' : op.kind === 'lines' ? (op.count > 0 ? 'inserted' : 'deleted') : op.order.includes(-1) ? 'removed' : 'reordered'
 		return `${line}s were ${did} elsewhere since that change`
 	})
-	if (done.beyond || done.ops.length) claims.push('something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns')
+	if (endedIn080(before, after)) claims.push("something besides the cells of this spreadsheet was changed elsewhere since, such as a column's width")
 	for (const line of ['row', 'column'] as const) {
 		const [was, now] = [linesOf(inputsOf(before), line), linesOf(inputsOf(after), line)]
 		const holds = (cells: ReadonlyMap<number, string> | undefined, part: Iterable<[number, string]>) => !!cells && [...part].every(([across, input]) => cells.get(across) === input)
@@ -162,14 +183,15 @@ function claimsOf(before: Spreadsheet, after: Spreadsheet, done: Done): string[]
 	return claims
 }
 
-/** Runs one seed: every fault found, with the log of what was done, and how much was graded. */
+/** Runs one seed: every fault found, with the log of what was done, how much was graded, and the rows in the end. */
 function run(seed: number, mix: keyof typeof mixes, people: number, live: boolean) {
 	const random = randomFrom(seed)
 	const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)]
 	const upTo = (count: number) => Math.floor(random() * Math.max(1, count))
 	const log: string[] = []
 	const faults: string[] = []
-	const graded = { refusals: 0, travels: 0, orders: 0 }
+	const graded = { refusals: 0, travels: 0, orders: 0, lost: 0 }
+	const opened = mix === 'settings' ? settledText : startText
 	const fault = (text: string) => void faults.push(`${text} (after: ${log.at(-1)})`)
 	let serial = 0
 
@@ -193,11 +215,11 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 
 	const devices = Array.from({ length: people }, (): Device => {
 		const notices: string[] = []
-		const device: Device = { text: startText, notices, session: undefined as unknown as Session, steps: [], undone: [] }
+		const device: Device = { text: opened, notices, session: undefined as unknown as Session, steps: [], undone: [] }
 		device.session = new SheetSession({ openLink() {}, notify: (message: string) => notices.push(message) } as unknown as ConstructorParameters<typeof Session>[0], (spreadsheet) => {
 			device.text = serializeSheet(spreadsheet)
 		})
-		device.session.load(parseSheet(startText), true)
+		device.session.load(parseSheet(opened), true)
 		return device
 	})
 
@@ -236,7 +258,10 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			if (ended !== changed && (live || !ended || !differs(before))) fault('a history ended, or stood, that should not')
 			if (to.notices.length > told + ends.length) fault(`told as it arrived: ${to.notices.slice(told).join('; ')}`)
 			const claims = claimsOf(before, to.session.spreadsheet, done)
-			for (const step of [...to.steps, ...to.undone]) for (const claim of claims) step.since.add(claim)
+			for (const step of [...to.steps, ...to.undone]) {
+				for (const claim of claims) step.since.add(claim)
+				step.lost ||= endedIn080(before, to.session.spreadsheet)
+			}
 			if (!ended) continue
 			unnamedLeft ||= unnamed(to)
 			for (const step of [...to.steps, ...to.undone]) leaves(step)
@@ -302,13 +327,14 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			go()
 			const again = device.notices.splice(told + said.length)
 			if (again.join() !== said.join() || stateOf(device) !== state) fault(`not made, and pressed again: ${again.join('; ') || 'nothing said'}`)
-			if (!/could end up in the wrong|could read the wrong|would take some of that back/.test(refusal)) return null
+			if (!/could end up in the wrong|could read the wrong|can't be sure where its (values|changes) belong/.test(refusal)) return null
 			graded.refusals++
+			if (step.lost) graded.lost++
 			if (![...step.since].some((claim) => refusal.includes(claim))) fault(`untrue: ${refusal}`)
 			return null
 		}
 		graded.travels++
-		const beyond = step.since.size > 0 && JSON.stringify(parseSheet(was).sheets) !== JSON.stringify(device.session.spreadsheet.sheets)
+		if (step.lost) fault(`${back ? 'an undo' : 'a redo'} made where 0.8.0 had ended the history`)
 		step.since = new Set()
 		list.pop()
 		;(back ? device.undone : device.steps).push(step)
@@ -324,7 +350,7 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			const stand = [...wanted].sort((a, b) => rowOf.get(a)! - rowOf.get(b)!)
 			if (stand.join() !== wanted.join()) fault(`records stand ${stand.join()}, not ${wanted.join()}`)
 		}
-		return { ops, beyond }
+		return { ops }
 	}
 
 	const weights = Object.entries(mixes[mix])
@@ -432,16 +458,16 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			log.push(`${who} moves ${head.input}`)
 			return { ops }
 		}
-		const beyond = pick(['resize', 'rename', 'merge'] as const)
+		const beyond = pick(mix === 'settings' ? (['resize', 'height', 'hide'] as const) : (['resize', 'rename', 'merge'] as const))
 		const far = { start: { row: lastRow + 3, col: 0 }, end: { row: lastRow + 3, col: 1 } }
-		make((x) => (beyond === 'resize' ? setSizes(x, 's1', 'col', [upTo(4)], 60 + upTo(200)) : beyond === 'rename' ? renameSheetTo(x, 's1', `Sheet ${serial++}`) : mergeCells(x, 's1', [far])))
+		make((x) => (beyond === 'height' ? setSizes(x, 's1', 'row', [upTo(lastRow + 3)], 40 + upTo(80)) : beyond === 'hide' ? setHidden(x, 's1', 'row', [lastRow + 4 + upTo(3)], true) : beyond === 'resize' ? setSizes(x, 's1', 'col', [upTo(4)], 60 + upTo(200)) : beyond === 'rename' ? renameSheetTo(x, 's1', `Sheet ${serial++}`) : mergeCells(x, 's1', [far])))
 		if (!changed) return null
 		made(device)
 		log.push(`${who} does a ${beyond}`)
-		return { ops: [], beyond: true }
+		return { ops: [] }
 	}
 
-	for (let round = 0; round < (mix === 'mixed' ? 16 : 30); round++) {
+	for (let round = 0; round < (mix === 'ordinary' ? 30 : 16); round++) {
 		for (const device of devices) {
 			const done = act(device)
 			if (done) reach(device, done)
@@ -468,8 +494,27 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 		const input = shown.get(formatCell({ row: rowOf.get(tag)!, col: colOf.get(head)! })) ?? ''
 		if (/^v\d+$/.test(input) && !left.has(input)) fault(`${key} still holds ${input} in the end`)
 	}
-	return { faults, log, graded }
+	const rows = [...linesOf(shown, 'row')].sort(([a], [b]) => a - b).map(([row, cells]) => `${row + 1}: ${[...cells].sort(([a], [b]) => a - b).map(([, input]) => input).join(' ')}`)
+	return { faults, log, graded, rows }
 }
+
+/**
+ * Seeds of mixed editing by three people, at rest, that go wrong and stay so: a known limit (the coordinator's ruling,
+ * 2026-12-22). Every value stays with its record, but records end in another order than an undo or redo should give them,
+ * unsaid; over the same steps 0.8.0 ends so too (2155) or with a record twice (1328, 1371). At rest a row deleted at the
+ * table's end looks like cleared cells: put back by an undo, it leaves an empty row the sort undone next then moves.
+ * → KEY: each with the faults and the rows it ends in, so that one going wrong otherwise fails.
+ */
+const known = new Map<number, { faults: string[]; rows: string[] }>([
+	[1328, { faults: Array(2).fill('records stand r1,r3, not r3,r1 (after: 2 undoes an order)'), rows: ['1: tag h1 h3 h2', '2: v4', '3: r1 0 v2', '7: r3 4 v5'] }],
+	[1371, { faults: ['records stand r3,r2,r5, not r5,r3,r2 (after: 1 undoes an order)'], rows: ['1: tag h1 h3', '3: r3 4 v9', '4: r2 v6 v1', '5: r5'] }],
+	[2155, { faults: ['records stand r1,r5,r6,r3,r4,r2, not r1,r4,r5,r6,r3,r2 (after: 1 redoes an order)'], rows: ['1: tag k5 h2 k1 k7 h1 h3', '2: r5 v3 v0', '3: n2', '4: r1 c0', '5: r3 v9 c2 0 v6', '6: r4 c3 1', '7: n4', '8: r2 c1 2', '9: n10'] }]
+])
+
+test.each([...known])('seed %i, a known limit: it ends as it did, no worse', (seed, ends) => {
+	const { faults, rows } = run(seed, 'mixed', 3, false)
+	expect({ faults, rows }).toEqual(ends)
+})
 
 /** Seeds per run: `HISTORY_FUZZ=first,count` runs others, or more. */
 const [first, count] = (Bun.env.HISTORY_FUZZ ?? '0,25').split(',').map(Number)
@@ -480,20 +525,27 @@ test.each([
 	['mixed', 2, true],
 	['mixed', 2, false],
 	['mixed', 3, true],
-	['mixed', 3, false]
+	['mixed', 3, false],
+	['settings', 2, true],
+	['settings', 2, false]
 ] as const)(
 	'%s editing, %i people, live %p: no undo or redo misplaces a value, and one not made says why, truly',
 	(mix, people, live) => {
 		const failed: string[] = []
-		const total = { refusals: 0, travels: 0, orders: 0 }
+		const total = { refusals: 0, travels: 0, orders: 0, lost: 0 }
 		for (let seed = first; seed < first + count; seed++) {
+			// (Those in `known` have a test of their own.)
+			if (mix === 'mixed' && people === 3 && !live && known.has(seed)) continue
 			const { faults, log, graded } = run(seed, mix, people, live)
 			for (const key of Object.keys(total) as (keyof typeof total)[]) total[key] += graded[key]
 			if (faults.length) failed.push(`seed ${seed}: ${faults.slice(0, 3).join('; ')}\n  ${log.slice(-12).join('\n  ')}`)
 		}
 		expect(failed).toEqual([])
-		// (Something was graded: undos and redos not made, and made past what arrived.)
-		for (const graded of Object.values(total)) expect(graded).toBeGreaterThan(count / 2)
+		// (Something was graded: undos and redos not made, and made past what arrived; and past what 0.8.0 ended the history
+		// at, which is rare but where her rows take a range, a height or a width along.)
+		const { lost, ...often } = total
+		for (const graded of Object.values(often)) expect(graded).toBeGreaterThan(count / 2)
+		expect(lost).toBeGreaterThan(mix === 'settings' ? count * 5 : 0)
 	},
 	60_000 * Math.max(1, count / 25)
 )
