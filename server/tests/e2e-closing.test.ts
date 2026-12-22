@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { LiveNote } from '@oxidian/sync-client';
-import type { TestDevice, World } from './harness';
+import { until, type TestDevice, type World } from './harness';
 import { copies, sharing as share, told, type WatchedNet } from './saved-meanwhile';
 
 /**
@@ -239,3 +239,64 @@ test('a note deleted right after its tab closed stays deleted', async () => {
 	await world.settle();
 	for (const d of [arthur, basia]) expect(d.fs.files.has(NOTE)).toBe(false);
 });
+
+describe('a note he renames, and she deletes it before her device has that: it is at his name on both, as his is the later wish', () => {
+	const HIS = 'His.md';
+	async function hisRename(): Promise<void> {
+		await arthur.fs.rename(NOTE, HIS);
+		arthur.engine.fileRenamed(NOTE, HIS);
+		await arthur.engine.idle();
+	}
+
+	for (const open of [true, false])
+		for (const first of ['her deletion', 'his rename'] as const)
+			test(`${open ? 'with its tab open, which closes' : 'with no tab on it'}, ${first} being on its way first`, async () => {
+				const live = await opened();
+				if (!open) {
+					live.close(loaded);
+					await world.settle();
+				}
+				let deleted = false;
+				let renamed = false;
+				const deletes = () => {
+					deleted = true;
+					basia.fs.files.delete(NOTE);
+					basia.engine.fileDeleted(NOTE);
+					if (open) live.close(loaded);
+				};
+				if (first === 'her deletion') {
+					net.onCommit = async (body) => {
+						if (!renamed && body.includes('"delete"')) await hisRename();
+						renamed = true;
+					};
+					deletes();
+				} else {
+					net.onAnswer = (url) => void (!deleted && url.includes('/changes') && deletes());
+					await hisRename();
+					renamed = true;
+				}
+				await until(() => deleted && renamed);
+				await world.settle(5);
+				for (const d of [arthur, basia]) expect([d.fs.text(NOTE), d.fs.text(HIS)]).toEqual([undefined, note('100')]);
+			});
+});
+
+for (const open of [true, false])
+	test(`a note she deletes as her device reads the server's log, ${open ? 'with its tab open, which closes' : 'with no tab on it'}, and nobody renames: it stays deleted, on both`, async () => {
+		const live = await opened();
+		// (With nothing else in the vault, its only file gone would read as the folder being emptied.)
+		for (let i = 0; i < 4; i++) arthur.fs.put(`Other ${i}.md`, 'Other.\n');
+		if (!open) live.close(loaded);
+		await world.settle();
+		let deleted = false;
+		net.onAnswer = (url) => {
+			if (deleted || !url.includes('/changes')) return;
+			deleted = true;
+			basia.fs.files.delete(NOTE);
+			basia.engine.fileDeleted(NOTE);
+			if (open) live.close(loaded);
+		};
+		await world.settle(6);
+		expect(deleted).toBe(true);
+		for (const d of [arthur, basia]) expect(d.fs.text(NOTE)).toBeUndefined();
+	});

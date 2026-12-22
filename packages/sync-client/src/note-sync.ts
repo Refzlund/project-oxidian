@@ -360,8 +360,9 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	const version = file?.version ?? rec?.version ?? 1;
 	const current = joinTexts(await ctx.notes.texts(fileId));
 	const stat = await ctx.fs.stat(path);
-	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back.
-	if (!stat && leaving) return null;
+	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back. With no record it's
+	// no longer that file: someone renamed the note, that wins over the deletion, and it's written where it went.
+	if (!stat && leaving && rec) return null;
 	// Nor one whose file was moved in the vault, with the move queued behind this: written back here, it would stay
 	// next to the moved file. The move's own change, read back from the server's log, writes it where it went.
 	if (!stat && rec && ctx.movingFrom(path)) return null;
