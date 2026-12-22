@@ -159,6 +159,27 @@ describe('the store refuses the list alone, with a connection, and Obsidian ends
 	});
 });
 
+describe('the store refuses the list alone, and words typed with no connection go up once it is back', () => {
+	test('Obsidian ends before the list is tried again: they are there once, on both', async () => {
+		const live = (await basia.engine.openNote(PATH))!;
+		basia.unplug();
+		await until(() => !basia.engine.connected);
+		const refused = refusing((key) => key === 'edited-notes');
+		live.text.insert(live.text.length, 'her words\n');
+		basia.fs.put(PATH, live.text.toString());
+		basia.engine.fileChanged(PATH);
+		await basia.engine.idle();
+		expect([refused.length > 0, keptOf(basia)]).toEqual([true, 'just text\n']);
+		// (Its next try is a minute away by then, as it has been refused for a while.)
+		(basia.engine as unknown as { notes: { cancelRetry(): void } }).notes.cancelRetry();
+		basia.plugIn();
+		await until(() => on.arthur.fs.text(PATH) === 'just text\nher words\n');
+		await Bun.sleep(100);
+		basia.end();
+		await expectNote(await again(), 'just text\nher words\n');
+	});
+});
+
 describe('the store refuses everything for a moment, and then has room again', () => {
 	// → GOTCHA: no whole pass here (`settle`): it asks for every note's document again, and hides one that nothing tries.
 	test('his words come into a note she has open: they are kept a few seconds later, and once for everyone after Obsidian ended', async () => {

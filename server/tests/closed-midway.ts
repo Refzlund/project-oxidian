@@ -104,6 +104,8 @@ export interface Run {
 	ready: Promise<void>;
 	/** Takes its connection away: no request and no message reaches the server any more. */
 	unplug(): void;
+	/** Gives it back. */
+	plugIn(): void;
 	/** Ends it as the phone does: no goodbye, only its socket closed so the server lets go of it. */
 	end(): void;
 }
@@ -236,10 +238,14 @@ export function startFrom(from: DeviceState, pairing: Pairing, vault: MakeVault 
 	});
 	for (const type of ['conflict', 'conflict-cap', 'paused', 'refused', 'error', 'unsaved', 'folder-reset'] as const) engine.on(type, (value) => events.push({ type, value }));
 	run.engine = engine;
-	const inside = engine as unknown as { started: boolean; conn: { stop(): void }; cancelPoll(): void };
+	const inside = engine as unknown as { started: boolean; conn: { start(): void; stop(): void }; cancelPoll(): void };
 	run.unplug = () => {
 		run.offline = true;
 		inside.conn.stop();
+	};
+	run.plugIn = () => {
+		run.offline = false;
+		inside.conn.start();
 	};
 	run.end = () => {
 		inside.started = false;
