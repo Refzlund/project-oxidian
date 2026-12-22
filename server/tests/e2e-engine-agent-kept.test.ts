@@ -91,6 +91,23 @@ test('deletes the brake holds stay held however many files are made or fetched s
 	expect(await onServer(laptop)).not.toContain('Work/n/11.md');
 });
 
+test('allowed deletes cut short are asked about again', async () => {
+	const laptop = await laptopWith(notesIn('Work/n', 20));
+	let left = Infinity;
+	const net = ((url: string, init?: RequestInit) => (init?.method === 'POST' && String(init.body).includes('"op":"delete"') && left-- <= 0 ? Promise.reject(new TypeError('no network')) : fetch(url, init))) as typeof fetch;
+	const agent = await agentOf(laptop, { options: { fetch: net, transfers: 1 } });
+	const gone = Object.keys(notesIn('Work/n', 6));
+	for (const path of gone) agent.fs.files.delete(path);
+	left = 4;
+	expect(await agent.engine.flush({ allowDeletes: true })).toMatchObject({ done: false, stopped: 'offline' });
+	left = Infinity;
+	expect(await onServer(laptop)).toHaveLength(16);
+	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(await onServer(laptop)).toHaveLength(16);
+	expect((await agent.engine.flush({ allowDeletes: true })).done).toBe(true);
+	expect(await onServer(laptop)).toHaveLength(14);
+});
+
 test('held deletes are over once every file is back, or no longer kept', async () => {
 	const laptop = await laptopWith(notesIn('Work/n', 12));
 	const agent = await agentOf(laptop);
@@ -262,23 +279,16 @@ test('a store that can’t be written isn’t the network: flush says what it wa
 	expect(String(stopped.error)).toContain('stopped');
 });
 
-test('a store broken for good, as after a failed write of a note, is said by flush too, which doesn’t throw', async () => {
+test('a write of a note that failed outside the pass is said by flush too, which doesn’t throw', async () => {
 	const laptop = await laptopWith({ 'Work/a.md': 'a\n' });
-	class BrokenStore extends MemoryStore {
-		broken = false;
-		override async set(key: string, value: unknown): Promise<void> {
-			if (this.broken) throw new Error('ENOSPC: no space left on device, write');
-			return super.set(key, value);
-		}
-	}
-	const store = new BrokenStore();
-	const agent = await agentOf(laptop, { options: { store } });
-	store.broken = true;
-	agent.fs.put('Work/a.md', 'a, edited\n');
+	const agent = await agentOf(laptop);
+	// What waiting for the notes' own writes ends in, from then on, once one of them failed.
+	const { notes } = agent.engine as unknown as { notes: { idle(): Promise<void> } };
+	notes.idle = () => Promise.reject(new Error('ENOSPC: no space left on device, write'));
 	const report = await agent.engine.flush();
-	expect([report.done, report.stopped]).toEqual([false, 'local']);
-	expect(String(report.error)).toContain('ENOSPC');
-	store.broken = false;
+	expect([report.done, report.stopped, String(report.error)]).toEqual([false, 'local', 'Error: ENOSPC: no space left on device, write']);
+	Reflect.deleteProperty(notes, 'idle');
+	expect((await agent.engine.flush()).done).toBe(true);
 });
 
 // ── Smaller ones ──
@@ -312,9 +322,10 @@ test('a synced file changed in what became a repository is told of, though it st
 
 test('a person’s device that starts out of reach tries each edited note once, not over and over', async () => {
 	const laptop = await laptopWith(notesIn('n', 5));
-	const files = Object.keys(notesIn('n', 5));
+	const ids = Object.keys(notesIn('n', 5)).map((path) => laptop.engine.fileIdOf(path));
+	expect(ids).not.toContain(null);
 	await offline(laptop);
-	const ids = files.map((path) => laptop.engine.fileIdOf(path)!);
+	// Edited last session, and not known to be on the server.
 	await laptop.store.set('edited-notes', ids.map((id, i) => [id, 1_000 + i]));
 	let requests = 0;
 	const down = (async () => {

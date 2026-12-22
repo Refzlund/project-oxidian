@@ -4222,9 +4222,11 @@ export class SyncEngine {
 		this.scanGone = new Set(gone.filter((r) => r.placeholder).map((r) => r.path));
 		// One held before holds them all until it's back, forgotten (`setDeviceMode`) or allowed, whatever share of the vault it is now.
 		const heldBefore = gone.some((r) => this.heldDeletes.has(r.fileId));
-		const braked = !this.deletesAllowed && (taken || heldBefore || brakeTripped(gone.length, kept, this.brake.share, this.brake.min, this.brake.max));
+		const tripped = taken || heldBefore || brakeTripped(gone.length, kept, this.brake.share, this.brake.min, this.brake.max);
+		const braked = tripped && !this.deletesAllowed;
 		this.deletesAllowed = false;
-		if (this.ports.deleteBrake) await this.holdDeletes([...(braked ? gone : []), ...wanted.filter((r) => this.heldDeletes.has(r.fileId))]);
+		// (Allowed ones too: what this pass doesn't get to, cut short, is asked about again.)
+		if (this.ports.deleteBrake) await this.holdDeletes([...(tripped ? gone : []), ...wanted.filter((r) => this.heldDeletes.has(r.fileId))]);
 		// The pile of new files waiting for Wi-Fi is judged again from what this scan finds.
 		for (const [path, why] of this.mobile.waiting) if (why === 'files') this.mobile.waiting.delete(path);
 		const changed = this.newFilesMayGo(
