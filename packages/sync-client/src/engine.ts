@@ -10,6 +10,7 @@ import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live
 import { NoteMerges } from './note-merges';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
+import { sameStat } from './landing';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
 import { brakeTripped } from './planner';
 import { realClock, type DeleteBrake, type LocalStore, type Ports, type TraceEvent } from './ports';
@@ -941,7 +942,11 @@ export class SyncEngine {
 				const sent = new Set<string>();
 				for (const [j, result] of renamed.entries()) {
 					const { rec, to: dest } = batch[j];
-					if (!result.ok || !rec) continue;
+					if (!rec) continue;
+					if (!result.ok) {
+						if (result.code === 'conflict') await this.sendRename(rec, dest);
+						continue;
+					}
 					// The record as moved here already (a placeholder's, by movePlaceholdersHere), now on the server too.
 					await this.tree.set(movedRecord({ ...(this.tree.byFile(rec.fileId) ?? rec), path: rec.path }, dest, result.version));
 					if (rec.placeholder) sent.add(rec.fileId);
@@ -1007,13 +1012,22 @@ export class SyncEngine {
 		});
 	}
 
-	/** Sends one file's rename, and moves its record when the server took it. Returns the refusal's code, or null. */
+	/**
+	 * Sends one file's rename, and moves its record when the server took it. Returns the refusal's code, or null.
+	 * A file whose content changed elsewhere, with that change not here yet (it was moved while it came down), is
+	 * renamed as it now is: refused, it would become two files. Its record stays behind, so the look after a move
+	 * brings the change to where the file went.
+	 */
 	private async sendRename(rec: TreeRecord, to: string): Promise<ErrorCode | null> {
-		const [result] = await this.api.commit([{ op: 'rename', fileId: rec.fileId, to, base: rec.placeholder?.version ?? rec.version }]);
+		const send = async (base: number) => (await this.api.commit([{ op: 'rename', fileId: rec.fileId, to, base }]))[0];
+		let result = await send(rec.placeholder?.version ?? rec.version);
+		const newer = !result.ok && result.code === 'conflict' && rec.kind === 'blob' && !rec.placeholder ? result.current : undefined;
+		const behind = newer && !newer.deleted && newer.path === rec.path;
+		if (behind) result = await send(newer.version);
 		if (!result.ok) return result.code;
 		// The record as it is now (downloaded or re-recorded meanwhile, perhaps), moved.
 		const now = this.tree.byFile(rec.fileId) ?? rec;
-		const moved = movedRecord({ ...now, path: rec.path }, to, result.version);
+		const moved = behind ? { ...now, path: to, version: rec.version, mtime: -1 } : movedRecord({ ...now, path: rec.path }, to, result.version);
 		await this.tree.set(moved);
 		await this.wantWholeIfKept(moved);
 		return null;
@@ -2215,7 +2229,30 @@ export class SyncEngine {
 					let path = rec?.path ?? info.path;
 					if (!rec && ((await this.ports.fs.stat(path)) || this.tree.get(path))) path = await freePath(this.ctx, path);
 					if (!v.current || !rec) {
-						await this.ctx.transfers.download({ fileId, path, kind: 'blob', scope: 'vault', owner: '', version, hash: v.hash, size: v.size, mtime: v.mtime, deleted: false, level: 'edit', chunks: v.chunks }, path);
+						const old: FileMeta = { fileId, path, kind: 'blob', scope: 'vault', owner: '', version, hash: v.hash, size: v.size, mtime: v.mtime, deleted: false, level: 'edit', chunks: v.chunks };
+						// The file as just synced is in the history too, so it may be replaced. One saved (or made)
+						// while the old version comes down isn't: the old one goes beside it.
+						const before = await this.ports.fs.stat(path);
+						const synced = this.tree.get(path);
+						const file = path;
+						let landed = false;
+						try {
+							const at = await this.ctx.transfers.download(old, file, async () => {
+								const now = await this.ports.fs.stat(file);
+								if (now && !sameStat(now, before)) return { path: await freePath(this.ctx, file), over: null };
+								// The file is away for a moment as it's replaced. If the app closes then, it must be read as one to bring
+								// down, not as one deleted here (for everyone): so it's recorded as older than the server's.
+								if (synced) await this.tree.set({ ...synced, version: 0 });
+								return { path: file, over: now };
+							});
+							path = at ?? file;
+							landed = true;
+						} finally {
+							// Failed, the file may be on its way out though the disk still lists it (Windows, while another program
+							// has it open): it stays recorded as older, and the look decides.
+							if (synced && landed && (await this.ports.fs.stat(file))) await this.tree.set(synced);
+							else if (synced) this.ctx.again(file);
+						}
 						await this.syncPath(path);
 					}
 					resolve(path);
