@@ -349,14 +349,15 @@ describe('a canvas both have, saved here while his version comes down', () => {
 
 	test('in the same card, again and again: his is kept, and it ends', async () => {
 		await sharing(BOARD, canvas(CARDS));
+		// (Each save longer than the last: two of one size in one millisecond look the same, and are then kept the other way round.)
 		let n = 0;
-		net.watch(() => basia.fs.put(BOARD, canvas({ ...CARDS, a: `hers ${n++}` })));
+		net.watch(() => basia.fs.put(BOARD, canvas({ ...CARDS, a: `hers${'!'.repeat(n++)}` })));
 		arthur.fs.put(BOARD, canvas({ ...CARDS, a: 'his' }));
 		await world.settle(6);
 		// Once as it came, once to merge, once for the copy: no more, however often she saves.
 		expect(net.asked.length).toBeLessThanOrEqual(3);
 		for (const d of [arthur, basia]) {
-			expect(cardsOf(d, BOARD).a).toBe(`hers ${n - 1}`);
+			expect(cardsOf(d, BOARD).a).toBe(`hers${'!'.repeat(n - 1)}`);
 			expect(copies(d).map((p) => cardsOf(d, p).a)).toEqual(['his']);
 		}
 		expect(told(basia)).toHaveLength(1);
@@ -365,7 +366,7 @@ describe('a canvas both have, saved here while his version comes down', () => {
 	test('and he saves once more before hers has gone up: the two are merged from his version, not over hers', async () => {
 		await sharing(BOARD, canvas(CARDS));
 		let n = 0;
-		net.watch(() => basia.fs.put(BOARD, canvas({ ...CARDS, a: `hers ${n++}` })));
+		net.watch(() => basia.fs.put(BOARD, canvas({ ...CARDS, a: `hers${'!'.repeat(n++)}` })));
 		let more = true;
 		net.onCommit = async (body) => {
 			if (!more || !body.includes(`"path":"${BOARD}"`)) return;
@@ -378,7 +379,7 @@ describe('a canvas both have, saved here while his version comes down', () => {
 		await world.settle(6);
 		expect(more).toBe(false);
 		for (const d of [arthur, basia]) {
-			expect(cardsOf(d, BOARD)).toEqual({ ...CARDS, a: `hers ${n - 1}`, d: 'his later' });
+			expect(cardsOf(d, BOARD)).toEqual({ ...CARDS, a: `hers${'!'.repeat(n - 1)}`, d: 'his later' });
 			expect(copies(d).map((c) => cardsOf(d, c).a)).toEqual(['his']);
 		}
 	});
