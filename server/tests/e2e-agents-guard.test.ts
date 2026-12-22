@@ -515,14 +515,58 @@ test('the machine single requests share belongs to one key: a new key makes anot
 	expect(callCore(core(), 'snapshot', [{ vault: world.vault, person: now.person, device: now.device }]).ok).toBe(true);
 });
 
+test('a note stays with an agent halfway through writing its frontmatter, and goes when its person’s can’t be read', async () => {
+	await vaultOf({ [`${EDIT}/notes.md`]: 'start\n', [`${EDIT}/theirs.md`]: 'theirs\n' });
+	const [, agent] = await claude();
+	const { fileId } = await fileAt(laptop, `${EDIT}/notes.md`);
+	const at = (await agent.engine.api.changes(0)).next;
+	const broken = '---\nstatus: [half\n---\n';
+	expect((await rawAs(world, agent, 'POST', `notes/${fileId}`, { update: noteOf(broken) })).status).toBe(200);
+	expect(await sees(agent)).toEqual([`${EDIT}/notes.md`, `${EDIT}/theirs.md`]);
+	expect((await agent.engine.api.changes(at)).rescope).toBeUndefined();
+	laptop.fs.put(`${EDIT}/theirs.md`, broken);
+	await laptop.engine.syncNow();
+	expect(await sees(agent)).toEqual([`${EDIT}/notes.md`]);
+	expect((await agent.engine.api.changes(at)).rescope).toBe(true);
+}, 30_000);
+
+test('its changes are listed whole over pages, and a note rewritten at once is one of them, its old text kept', async () => {
+	await vaultOf({ [`${EDIT}/long.md`]: 'the old text\n' });
+	const [made, agent] = await claude();
+	const { fileId } = await fileAt(laptop, `${EDIT}/long.md`);
+	const long = 'a line of the new text\n'.repeat(60_000);
+	(core() as unknown as { setNoteText(p: Principal, fileId: string, text: string): void }).setNoteText(asCaller(agent), fileId, long);
+	expect((await calls.changes(made.agent.agentId)).changes).toMatchObject([{ fileId, action: 'changed' }]);
+	const { versions } = await laptop.engine.api.noteVersions(fileId);
+	expect(versions.map((v) => v.by)).toEqual([`agent:${made.agent.agentId}`]);
+	expect((await laptop.engine.api.noteVersion(fileId, versions[0].n)).text).toBe('the old text\n');
+
+	// Files changed in one commit have one time: a page never ends in the middle of them.
+	const total = LIMITS.agentPage + 100;
+	for (let i = 0; i < total; i++)
+		sql().run("INSERT INTO agent_files (agent_id, file_id, action, path, first_at, last_at) VALUES (?, ?, 'changed', 'x.md', 1, ?)", made.agent.agentId, `f${i}`, i < 10 ? 2000 : 1000);
+	const listedIds: string[] = [];
+	for (let before: number | undefined; ; ) {
+		const page = await calls.changes(made.agent.agentId, before);
+		listedIds.push(...page.changes.map((c) => c.fileId));
+		if (page.next === undefined) break;
+		before = page.next;
+	}
+	expect(listedIds).toHaveLength(total + 1);
+	expect(new Set(listedIds).size).toBe(total + 1);
+}, 30_000);
+
 test('given more time after it ran out, a workspace’s machines compare what they have', async () => {
-	await vaultOf({ 'Site/readme.md': 'r\n' });
-	const [made, agent] = await claude(FOLDERS, { days: 1 });
+	await vaultOf({ 'Site/readme.md': 'r\n', 'Site/Secret/plan.md': 'plan\n' });
+	const [made, agent] = await claude([...FOLDERS, { path: 'Site/Secret', level: 'hidden' }], { days: 1 });
 	const at = (await agent.engine.api.changes(0)).next;
 	await calls.edit(made.agent.agentId, { name: 'Still Claude' });
 	expect((await agent.engine.api.changes(at)).rescope).toBeUndefined();
 	world.server.advance(DAY + HOUR);
 	expect((await rawAs(world, agent, 'GET', `changes?since=${at}`)).body).toEqual({ error: 'agent-ended' });
+	// The folder kept from it is renamed meanwhile: kept from it all the same.
+	await commitAs(world, laptop, { op: 'folder', from: 'Site/Secret', to: 'Site/Open' }, await renameOp(laptop, 'Site/Secret/plan.md', 'Site/Open/plan.md'));
 	await calls.edit(made.agent.agentId, { days: 5 });
 	expect((await agent.engine.api.changes(at)).rescope).toBe(true);
+	expect(await sees(agent)).toEqual(['Site/readme.md']);
 }, 30_000);
