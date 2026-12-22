@@ -266,7 +266,7 @@ export class NoteDocs {
 			} else if (n <= mark) {
 				this.edited.delete(id);
 				// (Written in again since, it may be waiting for that.)
-				if (this.unsure.get(id) === n) this.dirty.delete(id);
+				if (this.unsure.get(id) === n) this.sent(id);
 				continue;
 			}
 			if (!this.live.get(id)) this.dirty.add(id);
@@ -294,35 +294,51 @@ export class NoteDocs {
 
 	/** One write to the store, in its turn (see `keep`). */
 	private async write(key: string, now: () => unknown): Promise<void> {
-		// → KEY: a document with edits not sent never goes in before the list of such notes. That one refused, it's tried again
-		//   first, and refused again, the document waits: Obsidian ending with the document in and the list not, the next start
-		//   would take its edits for sent, and nobody would get them.
+		// → KEY: a document with edits this device knows aren't sent never goes in before the list of such notes. That one
+		//   refused, it's tried again first, and refused again, the document waits: Obsidian ending with the document in and the
+		//   list not, the next start would take its edits for sent, and nobody would get them until the note is opened.
 		// → GOTCHA: only such a document, and only behind the list. One that waits without need is behind its file, and as Obsidian
 		//   ends, the next start reads what everyone has already in from the file as new: it's in the note twice, for everyone.
+		// → NOTE: that it isn't sent isn't always known: not on a line that died unnoticed (up to 35 s), nor in the 50 ms in
+		//   which typing is gathered. So the list is tried again before any document of a note on it, waiting or not.
 		const list = this.owed.get(EDITED_NOTES);
-		if (list && key.startsWith(DOC) && this.dirty.has(noteOf(key)!)) {
+		const fileId = noteOf(key);
+		if (list && key.startsWith(DOC) && this.edited.has(fileId!)) {
 			await this.write(EDITED_NOTES, list.now);
-			if (this.owed.has(EDITED_NOTES)) return void this.owed.set(key, { now, told: !!this.owed.get(key)?.told });
+			if (this.owed.has(EDITED_NOTES) && this.dirty.has(fileId!)) return void this.owed.set(key, { now, told: !!this.owed.get(key)?.told });
 		}
 		try {
 			const value = now();
 			if (value !== undefined) await this.store.set(key, value);
 		} catch (e) {
-			const told = [...this.owed].some(([k, other]) => other.told && noteOf(k) === noteOf(key));
+			const told = [...this.owed].some(([k, other]) => other.told && noteOf(k) === fileId);
 			this.owed.set(key, { now, told: true });
 			this.refusal = e;
 			this.retrySoon();
-			if (!told) this.unkept(noteOf(key), e);
+			if (!told) this.unkept(fileId, e);
 			return;
 		}
 
 		if (!this.owed.delete(key)) return;
-		// What waited for the list needn't wait for the next try. (In by then, there's nothing left to write.)
-		if (key === EDITED_NOTES) for (const [k, other] of this.owed) if (!other.told) this.keep(k, () => (this.owed.has(k) ? other.now() : undefined));
+		if (key === EDITED_NOTES) this.keepWaiting();
 		for (const id of this.waiting) if (!this.stopped && !this.owedOf(id).length && this.waiting.delete(id)) this.onRemoteChange(id);
 		if (this.owed.size) return;
 		this.retryWait = FIRST_RETRY_MS;
 		this.unkept(null);
+	}
+
+	/** Keeps the documents that wait for the list (`write`), of one note or of all: they needn't wait for the next try. */
+	private keepWaiting(fileId?: string): void {
+		for (const [key, { now, told }] of this.owed) {
+			if (told || (fileId && noteOf(key) !== fileId)) continue;
+			// (In by its turn, there's nothing left to write.)
+			this.keep(key, () => (this.owed.has(key) ? now() : undefined));
+		}
+	}
+
+	/** The server has all of a note's edits. Its document waits for the list no more: it'd be behind its file (`write`). */
+	private sent(fileId: string): void {
+		if (this.dirty.delete(fileId)) this.keepWaiting(fileId);
 	}
 
 	/** What isn't in the store yet of a note's documents (none: of every note's), and of the two lists. */
@@ -548,7 +564,7 @@ export class NoteDocs {
 				traffic.changed ||= adopted.changed;
 			}
 		}
-		if (this.edited.get(fileId) === editedBefore) this.dirty.delete(fileId);
+		if (this.edited.get(fileId) === editedBefore) this.sent(fileId);
 		else this.scheduleFlush();
 		if (this.progress) {
 			this.progress.downloaded.bytes += traffic.received;
@@ -1199,7 +1215,7 @@ export class NoteDocs {
 			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
 			this.leveled(msg.file, msg.level);
 			live.settle();
-			if (!leftOut) this.dirty.delete(msg.file);
+			if (!leftOut) this.sent(msg.file);
 			const local = live.awareness.getLocalState();
 			if (local) live.awareness.setLocalState(local);
 			this.scheduleMark();
