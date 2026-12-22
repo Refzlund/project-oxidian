@@ -1,8 +1,10 @@
+import { ofAWrite } from './cut-short';
 import type { MadeEmpty } from './made-empty';
+import { codeCopyDir, type OwnUpdates } from './plugin-code';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
-import { LIMITS, utf8 } from '@oxidian/protocol';
+import { LIMITS, utf8, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
 import type { NoteDocs } from './live-notes';
@@ -60,6 +62,10 @@ export interface Ctx {
 	configAdopted: string[];
 	/** Where a plugin's new code files wait until all of them are here (see `PluginStaging`). */
 	staging?: PluginStaging;
+	/** Which of this device's changes to Oxidian's own code may go to the vault. */
+	ownUpdates?: OwnUpdates;
+	/** Oxidian's own code as the server had it when this pass first asked (see `ownCodeOnServer`). */
+	ownCodeThere?: Promise<Map<string, FileMeta>> | null;
 	/** How a note no editor holds is merged when it changed on the disk and in its document at once. */
 	merges: NoteMerges;
 	/** New notes Obsidian made empty, until their first upload (it says so: see `MadeEmpty`). */
@@ -72,7 +78,11 @@ export const CONFIG_BACKUP = '.oxidian/config-backup/';
 export type PathScope = Pick<Ctx, 'configDir' | 'exclusions' | 'gitRepos' | 'deviceFiles'>;
 
 export const classify = (ctx: PathScope, path: string): PathClass =>
-	classifyPath(path, { configDir: ctx.configDir, exclusions: ctx.exclusions, gitRepos: ctx.gitRepos, deviceFiles: ctx.deviceFiles });
+	// → NOTE: only here, not in `classifyPath`, which the server asks too: a server that turned such copies down would
+	//   have devices on an older Oxidian offer them again at every pass.
+	ofAWrite(path) || codeCopyDir(ctx, path) !== null
+		? 'device-local'
+		: classifyPath(path, { configDir: ctx.configDir, exclusions: ctx.exclusions, gitRepos: ctx.gitRepos, deviceFiles: ctx.deviceFiles });
 
 /**
  * Whether sync sends `path` to the server at all, by the same rule its passes use: a file in a git repository

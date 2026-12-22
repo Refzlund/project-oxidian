@@ -5,6 +5,7 @@ const MAIN = 'module.exports = class extends Plugin {};'.padEnd(200, ' ')
 
 function ports(over: Partial<UpdatePorts> & { release?: Record<string, unknown>; files?: Record<string, string> } = {}) {
 	const written: [string, string][] = []
+	const disk = new Map<string, string>(Object.entries(OLD))
 	let reloads = 0
 	const files: Record<string, string> = {
 		'main.js': MAIN,
@@ -25,12 +26,20 @@ function ports(over: Partial<UpdatePorts> & { release?: Record<string, unknown>;
 		version: '0.1.0',
 		appVersion: '1.15.1',
 		mayInstall: async () => ({ ok: true }),
-		write: async (file, text) => void written.push([file, text]),
+		alone: (run) => run(false),
+		read: async (file) => disk.get(file) ?? null,
+		write: async (file, text) => {
+			written.push([file, text])
+			disk.set(file, text)
+		},
 		reload: () => void reloads++,
 		...over
 	}
-	return { p, written, reloads: () => reloads }
+	return { p, written, disk, reloads: () => reloads }
 }
+
+/** The files of the version installed before. */
+const OLD = { 'main.js': 'the old code', 'manifest.json': JSON.stringify({ id: 'project-oxidian', version: '0.1.0' }), 'styles.css': '.old{}' }
 
 test('a newer release is downloaded, checked, written with the manifest last, and the plugin reloads', async () => {
 	const { p, written, reloads } = ports()
@@ -68,6 +77,106 @@ test("nothing is written when the release isn't right: another plugin, a mismatc
 	const missing = ports({ release: { tag_name: '0.2.0', assets: [{ name: 'manifest.json', browser_download_url: 'https://dl/manifest.json' }] } })
 	expect(await checkPlugin(missing.p, true)).toEqual({ kind: 'failed', message: 'The release lacks main.js.' })
 	expect(missing.written).toEqual([])
+})
+
+test("a file that doesn't arrive on the disk whole, or can't be written, puts the old ones back, and nothing reloads", async () => {
+	for (const bad of ['styles.css', 'main.js', 'manifest.json']) {
+		for (const how of ['cut short', 'throws'] as const) {
+			const { p, disk, reloads } = ports()
+			const write = p.write
+			let failed = false
+			p.write = async (file, text) => {
+				if (file !== bad || failed) return write(file, text)
+				failed = true
+				await write(file, text.slice(0, 2))
+				if (how === 'throws') throw new Error('No space left on device.')
+			}
+			expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: how === 'throws' ? 'No space left on device.' : `${bad} could not be written whole.` })
+			expect(Object.fromEntries(disk)).toEqual(OLD)
+			expect(reloads()).toBe(0)
+		}
+	}
+})
+
+test("the old files that can't be put back are said along with what went wrong first", async () => {
+	const { p } = ports()
+	p.write = async () => Promise.reject(new Error('No space left on device.'))
+	expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: 'No space left on device. The old files could not all be put back either: No space left on device.' })
+})
+
+test('stopped after any of its writes, it leaves code that loads: the manifest goes last', async () => {
+	for (let last = 0; last <= 3; last++) {
+		const { p, disk } = ports()
+		const write = p.write
+		let n = 0
+		p.write = (file, text) => (n++ < last ? write(file, text) : new Promise(() => {}))
+		await Promise.race([checkPlugin(p, true), Bun.sleep(5)])
+		expect(disk.get('manifest.json')).toBe(last < 3 ? OLD['manifest.json'] : JSON.stringify({ id: 'project-oxidian', version: '0.2.0', minAppVersion: '1.14.0' }))
+		expect(disk.get('main.js')).toBe(last < 2 ? OLD['main.js'] : MAIN)
+	}
+})
+
+test("every write is made in the updater's turn, none before or after, and the reload only once it is over", async () => {
+	let turn = false
+	const { p, written } = ports()
+	const write = p.write
+	p.alone = async (run) => {
+		turn = true
+		try {
+			return await run(false)
+		} finally {
+			turn = false
+		}
+	}
+	p.write = (file, text) => (expect([file, turn]).toEqual([file, true]), write(file, text))
+	let reloaded = false
+	p.reload = () => {
+		expect(turn).toBe(false)
+		reloaded = true
+	}
+	expect(await checkPlugin(p, true)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
+	expect(written).toHaveLength(3)
+	expect(reloaded).toBe(true)
+})
+
+test("a build on its way from the vault goes in first: nothing is written over it", async () => {
+	const { p, written, reloads } = ports({ alone: (run) => run(true) })
+	expect(await checkPlugin(p, true)).toEqual({ kind: 'available', version: '0.2.0', reason: 'Another version is on its way from your vault to this device; it goes in first.' })
+	expect(written).toEqual([])
+	expect(reloads()).toBe(0)
+})
+
+test("a build went in from the vault while it waited for its turn: the release goes in only when it is newer than that one", async () => {
+	for (const [there, result] of [
+		['0.3.0', { kind: 'current', version: '0.3.0' }],
+		['0.2.0', { kind: 'current', version: '0.2.0' }],
+		['0.1.5', { kind: 'installed', from: '0.1.0', to: '0.2.0' }]
+	] as const) {
+		const { p, written, disk, reloads } = ports()
+		p.alone = (run) => {
+			disk.set('manifest.json', JSON.stringify({ id: 'project-oxidian', version: there }))
+			return run(false)
+		}
+		expect(await checkPlugin(p, true)).toEqual(result)
+		expect([written.length, reloads()]).toEqual(result.kind === 'installed' ? [3, 1] : [0, 0])
+	}
+})
+
+test('uninstalled while it downloaded: its folder is not written back', async () => {
+	const { p, written, disk, reloads } = ports()
+	p.alone = (run) => (disk.clear(), run(false))
+	expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: 'Oxidian was uninstalled before its update could go in.' })
+	expect([written, reloads()]).toEqual([[], 0])
+})
+
+test("its manifest gone or cut off, and the rest there: that is no uninstalling, and the update mends it", async () => {
+	for (const manifest of [null, '{"id":']) {
+		const { p, disk } = ports()
+		if (manifest === null) disk.delete('manifest.json')
+		else disk.set('manifest.json', manifest)
+		expect((await checkPlugin(p, true)).kind).toBe('installed')
+		expect(disk.get('manifest.json')).toContain('0.2.0')
+	}
 })
 
 test('a release needing a newer Obsidian waits', async () => {

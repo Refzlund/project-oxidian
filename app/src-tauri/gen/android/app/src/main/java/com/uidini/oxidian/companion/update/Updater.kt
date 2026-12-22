@@ -58,7 +58,7 @@ object Updater {
      */
     private val MAX_APK = if (BuildConfig.DEBUG) 1024L * 1024 * 1024 else 200L * 1024 * 1024
 
-    /** A download bigger than any APK of this app: refused, not taken for a broken connection. */
+    /** A download bigger than it can be: refused, not taken for a broken connection. */
     private class TooLarge(message: String) : IOException(message)
     private const val STATE = "update"
 
@@ -163,7 +163,7 @@ object Updater {
             val part = File(dir, "download-${System.nanoTime()}.part")
             try {
                 val actual = try {
-                    downloadTo(release.apkUrl, part, progress)
+                    downloadTo(release.apkUrl, part, MAX_APK, progress)
                 } catch (e: TooLarge) {
                     throw CompanionException("update-corrupt", "The download is bigger than any version of this app, so it isn't installed.", e)
                 } catch (e: IOException) {
@@ -219,8 +219,12 @@ object Updater {
         return ours.isNotEmpty() && ours == theirs
     }
 
-    /** A small text download (the API's answer, SHA256SUMS); null on 404 (no release yet). */
-    private fun fetchText(url: String, api: Boolean): String? {
+    /**
+     * @description A small text download (the API's answer, SHA256SUMS); null on 404 (no release yet). Also how
+     * Oxidian's own releases are read (vault/guard/OxidianGuard.kt), as is `downloadTo`.
+     * @throws IOException when it can't be fetched
+     */
+    internal fun fetchText(url: String, api: Boolean): String? {
         val connection = open(url, api)
         try {
             if (connection.responseCode == HttpURLConnection.HTTP_NOT_FOUND) return null
@@ -231,13 +235,19 @@ object Updater {
         }
     }
 
-    /** Streams a download to a file. @returns its SHA-256, lower-case hex */
-    private fun downloadTo(url: String, file: File, progress: (Long, Long) -> Unit): String {
+    /**
+     * @description Streams a download to a file.
+     * @param max - the most bytes it may be; more is refused
+     * @param progress - called with bytes received and the total (0 when unknown)
+     * @returns its SHA-256, lower-case hex
+     * @throws IOException when it can't be fetched, or is bigger than `max`
+     */
+    internal fun downloadTo(url: String, file: File, max: Long, progress: (Long, Long) -> Unit): String {
         val connection = open(url, api = false)
         try {
             if (connection.responseCode !in 200..299) throw IOException("HTTP ${connection.responseCode} from $url")
             val total = connection.contentLengthLong.coerceAtLeast(0)
-            if (total > MAX_APK) throw TooLarge("The download is $total bytes, more than any APK of this app.")
+            if (total > max) throw TooLarge("The download is $total bytes, more than the $max it may be.")
             val digest = MessageDigest.getInstance("SHA-256")
             var received = 0L
             var reported = 0L
@@ -248,7 +258,7 @@ object Updater {
                         val n = input.read(buffer)
                         if (n < 0) break
                         received += n
-                        if (received > MAX_APK) throw TooLarge("The download passed $MAX_APK bytes.")
+                        if (received > max) throw TooLarge("The download passed $max bytes.")
                         digest.update(buffer, 0, n)
                         output.write(buffer, 0, n)
                         // About every 256 KB, so the bar moves without flooding the webview.

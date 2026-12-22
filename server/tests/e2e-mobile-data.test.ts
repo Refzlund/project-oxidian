@@ -184,6 +184,23 @@ describe('on mobile data', () => {
 		expect(whole('Hour/second.png')).toBe(true);
 	});
 
+	test("a plugin's files that fit the hour one by one, but not all of them, wait together: no half of an update goes up", async () => {
+		const files = { 'main.js': bytes(3000, 'm'), 'manifest.json': '{"id":"together","version":"1"}'.padEnd(1500), 'styles.css': bytes(1500, 's') };
+		const at = (name: string) => `.obsidian/plugins/together/${name}`;
+		limits.home = { ...OPEN, bytesPerHour: 5000 };
+		net.mobile = true;
+		// (An hour with nothing in it yet.)
+		shift.ms += 2 * 60 * 60_000;
+		for (const [name, text] of Object.entries(files)) phone.fs.put(at(name), text);
+		await world.settle();
+		expect([...laptop.fs.files.keys()].filter((p) => p.startsWith(at('')))).toEqual([]);
+		for (const name of Object.keys(files)) expect(phone.engine.waitingForWifi().get(at(name))).toBe('hour');
+
+		limits.home = { ...OPEN, bytesPerHour: 6000 };
+		await world.settle();
+		for (const [name, text] of Object.entries(files)) expect(laptop.fs.text(at(name))).toBe(text);
+	});
+
 	test("a settings or plugin file never arrives as an empty stand-in: it waits whole, and the vault's version survives", async () => {
 		limits.roaming = { ...OPEN, maxFileBytes: 'never' };
 		Object.assign(net, { mobile: true, roaming: true });
@@ -239,9 +256,9 @@ describe('on mobile data', () => {
 		await world.settle();
 		// The phone's copy can't be written once (another program holds it): the change is set aside for a retry.
 		const write = phone.fs.write.bind(phone.fs);
-		phone.fs.write = async (path, pieces) => {
+		phone.fs.write = async (path, pieces, where) => {
 			if (path === 'Retry/locked.png') throw new Error('locked');
-			return write(path, pieces);
+			return write(path, pieces, where);
 		};
 		laptop.fs.put('Retry/locked.png', bytes(100, 'b'));
 		await world.settle();
@@ -311,6 +328,68 @@ describe('on mobile data', () => {
 		await world.settle();
 		expect(laptop.fs.text('.obsidian/plugins/clock/main.js')).toBe('module.exports = 2;');
 		expect(laptop.fs.text('.obsidian/plugins/clock/manifest.json')).toBe('{"id":"clock","version":"1.0.1"}');
+	});
+
+	/** Both of a plugin's files on the phone, as Obsidian would load them. */
+	const clockCode = () => [phone.fs.text('.obsidian/plugins/clock/manifest.json'), phone.fs.text('.obsidian/plugins/clock/main.js')];
+	const release = (version: string) => {
+		const files = [`{"id":"clock","version":"${version}"}`, `module.exports = '${version}';`.padEnd(3000)] as const;
+		laptop.fs.put('.obsidian/plugins/clock/manifest.json', files[0]);
+		laptop.fs.put('.obsidian/plugins/clock/main.js', files[1]);
+		return [...files];
+	};
+
+	test("a plugin's update whose main.js waits for Wi-Fi goes in whole or not at all: its small manifest.json waits with it", async () => {
+		const old = release('2.0.0');
+		await world.settle();
+		expect(clockCode()).toEqual(old);
+		limits.home = { ...OPEN, maxFileBytes: 1000 };
+		net.mobile = true;
+		const told: unknown[] = [];
+		const off = phone.engine.on('plugin-waiting', (e) => told.push(e));
+		const next = release('3.0.0');
+		await world.settle();
+		expect(phone.engine.waitingForWifi().get('.obsidian/plugins/clock/main.js')).toBe('size');
+		expect(clockCode()).toEqual(old);
+		for (let i = 0; i < 10; i++) await phone.engine.syncNow();
+		expect(clockCode()).toEqual(old);
+		expect(told).toEqual([{ plugin: 'clock', files: ['main.js'], reason: 'fetch' }]);
+		off();
+
+		// Obsidian closed and opened again, still on mobile data: nothing but the store says main.js is due. (A new
+		// engine remembers nothing, so this one is made to forget.)
+		await phone.engine.stop();
+		(phone.engine as unknown as { wifiPaths: Map<string, string> }).wifiPaths = new Map();
+		await phone.engine.start();
+		expect(phone.engine.waitingUnder('.obsidian/plugins/clock')).toBe(true);
+		await phone.engine.syncNow();
+		expect(clockCode()).toEqual(old);
+
+		net.mobile = false;
+		phone.engine.networkChanged();
+		await world.settle();
+		expect(clockCode()).toEqual(next);
+	});
+
+	test("a plugin that changed on both sides, its new main.js waiting for Wi-Fi: this phone's stays whole until it goes in", async () => {
+		release('4.0.0');
+		await world.settle();
+		limits.home = { ...OPEN, maxFileBytes: 1000 };
+		net.mobile = true;
+		const mine = ['{"id":"clock","version":"4.0.0","mine":true}', 'module.exports = "mine";'];
+		phone.fs.put('.obsidian/plugins/clock/manifest.json', mine[0]);
+		phone.fs.put('.obsidian/plugins/clock/main.js', mine[1]);
+		const next = release('5.0.0');
+		await laptop.engine.syncNow();
+		await world.settle();
+		expect(clockCode()).toEqual(mine);
+
+		net.mobile = false;
+		phone.engine.networkChanged();
+		await world.settle();
+		expect(clockCode()).toEqual(next);
+		expect(phone.events.filter((e) => e.type === 'conflict')).toHaveLength(2);
+		phone.events.length = 0;
 	});
 
 	test('a placeholder renamed to another kind while it waits is not fetched, nor the server asked about it', async () => {

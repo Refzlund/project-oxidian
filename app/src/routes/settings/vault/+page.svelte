@@ -1,7 +1,7 @@
 <!--
 	Settings · Vault and sync: the vault this phone is paired with and when it last synced (tap to sync now), the
 	vault on this phone the app reads note texts from (Use the vault on this phone, Stop), Mobile data (a subpage: how
-	much syncs on mobile data, at home and abroad), Links (a subpage: join links and pairing another phone), and Unpair,
+	much syncs on mobile data, at home and abroad), once an offer to let the app look after Oxidian in that vault, Links (a subpage: join links and pairing another phone), and Unpair,
 	which asks first.
 -->
 <script lang="ts">
@@ -54,12 +54,13 @@
 	/**
 	 * @description Asks for the vault's folder on this phone, then reads note texts from it. Says why not when the
 	 * folder isn't this vault (or can't be read).
+	 * @param done - what to say once it is linked
 	 */
-	async function useVault() {
+	async function useVault(done = 'Notes are read from the vault on this phone') {
 		linking = true
 		try {
 			const result = await call('linkVault', {})
-			if (result.state === 'linked') notices.show('Notes are read from the vault on this phone')
+			if (result.state === 'linked') notices.show(done)
 		} catch (error) {
 			// REPORT: the native side's words (another vault, not synced yet, can't be read); nothing changed.
 			console.error('[oxidian-companion] linking the vault on this phone failed', error)
@@ -67,6 +68,17 @@
 		} finally {
 			linking = false
 			await app.reload(false)
+		}
+	}
+
+	/** @description "Not now" to looking after Oxidian: the offer doesn't come again. */
+	async function declineCare() {
+		try {
+			app.status = await call('dismissOxidian', { what: 'offer' })
+		} catch (error) {
+			// REPORT: said in a notice; the offer stays.
+			console.error('[oxidian-companion] closing the offer to look after Oxidian failed', error)
+			notices.show(failureText(error), { tone: 'error' })
 		}
 	}
 
@@ -129,6 +141,18 @@
 				<SettingRow icon="folder" label={linking ? 'Choosing the folder…' : 'Use the vault on this phone'} detail="Pick the vault’s folder once" onclick={linking ? undefined : () => void useVault()} />
 			{/if}
 		</SettingsGroup>
+
+		{#if status.oxidian?.offer}
+			<SettingsGroup title="Oxidian in your vault" footer="If Oxidian goes missing from the vault on this phone, the app can put it back. The app then also reads notes from that folder.">
+				<SettingRow
+					icon="folder"
+					label="Let the app look after Oxidian"
+					detail="Pick the vault’s folder once"
+					onclick={linking ? undefined : () => void useVault('The app looks after Oxidian in your vault now')}
+				/>
+				<SettingRow label="Not now" onclick={() => void declineCare()} />
+			</SettingsGroup>
+		{/if}
 
 		<SettingsGroup title="Mobile data">
 			<SettingRow icon="globe" label="Mobile data" detail="How much syncs on mobile data, at home and abroad" onclick={() => void goto('/settings/vault/mobile-data')} />

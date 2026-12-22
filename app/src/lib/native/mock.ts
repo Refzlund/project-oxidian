@@ -26,6 +26,11 @@
 	  skipped   the server left out a filter of the shown calendar view (its warning line)
 	  dismissed the "Vault not on your phone" card was dismissed: the menu offers the install, with its dot
 	            (`reset` forgets that, and the dot seen, again)
+	  missing   Oxidian is missing from the vault on the phone, and the app may write there (the card's Repair works)
+	  missingfolder  the same, but Repair asks for the vault's folder first (a vault from app 0.2)
+	  oldrelease  the same as missing, but the newest release is too old to put back (Repair answers `waiting`)
+	  repaired  the app put Oxidian back in the vault
+	  lookafter Settings → Vault and sync offers "Let the app look after Oxidian"
 	A join link to try: `?launch={"to":"join","link":"oxidian://join?s=x&v=y&c=person123&n=Family"}`
 	("person" in the code invites someone new, "expired" in it is refused).
 	`?launch=<json>` hands one Launch to `takeLaunch`.
@@ -52,7 +57,7 @@ import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote,
 import { nowParts } from '../calendar/now'
 import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
 import { isJoinLink } from '../join-link'
-import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, InstallState, JoinPreview, Launch, MobileDataView, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultLink, VaultSetup, WidgetKind, WidgetOptions } from './contract'
+import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, InstallState, JoinPreview, Launch, MobileDataView, NativeEvents, NativeMethods, NoteItem, OxidianCare, Prefs, Snapshot, Status, UpdateInfo, VaultLink, VaultSetup, WidgetKind, WidgetOptions } from './contract'
 import { mockId, seedBases, seedCalendars, seedEvents, seedNotes, seedPeople } from './mock-seed'
 import { DEADLINE_DEFAULTS } from '../settings/widget-options'
 import { MOBILE_DATA_DEFAULTS } from '../settings/mobile-data'
@@ -196,6 +201,16 @@ function emit<E extends keyof NativeEvents>(event: E, payload: NativeEvents[E]) 
 	for (const handler of listeners.get(event) ?? []) (handler as (p: NativeEvents[E]) => void)(payload)
 }
 
+/** Oxidian in the vault, as the switches ask; it lasts until the page reloads. */
+let care: OxidianCare = {
+	card: switches.has('missing') || switches.has('missingfolder') || switches.has('oldrelease') ? 'missing' : switches.has('repaired') ? 'repaired' : null,
+	location: 'Documents/Family',
+	needsFolder: switches.has('missingfolder'),
+	offer: switches.has('lookafter'),
+	tooOld: switches.has('oldrelease') ? '0.7.0' : null,
+	byItself: !switches.has('missingfolder')
+}
+
 /*
 	──────────────────────────────
 	       Status and data
@@ -217,6 +232,7 @@ function status(): Status {
 		sleeping: warn && !p.unrestricted,
 		queued: 0,
 		vault: vaultSetup(),
+		oxidian: { ...care },
 		flavor: switches.has('play') ? 'play' : 'direct',
 		version: '0.1.0-mock'
 	}
@@ -627,12 +643,22 @@ const handlers: Handlers = {
 	linkVault: () => {
 		const folder = state.vault.installed?.folder ?? 'Family'
 		state.vault.link = { state: 'linked', folder, location: state.vault.installed?.location ?? `Documents/${folder}` }
+		care = { ...care, offer: false }
 		save()
 		return { state: 'linked', vault: vaultSetup() }
 	},
 	unlinkVault: () => {
 		state.vault.link = null
 		save()
+		return status()
+	},
+	repairOxidian: () => {
+		if (care.tooOld) return { state: 'waiting', status: status() }
+		care = { ...care, card: 'repaired', needsFolder: false }
+		return { state: 'repaired', status: status() }
+	},
+	dismissOxidian: ({ what }) => {
+		care = what === 'offer' ? { ...care, offer: false } : { ...care, card: null }
 		return status()
 	},
 	// The mock's notes are its "vault": what Kotlin would read from the folder.
