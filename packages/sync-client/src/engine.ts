@@ -135,6 +135,12 @@ function partFinder(parts: readonly string[]): (path: string) => string | undefi
 	};
 }
 
+/** Whether a path is one of `moves`' ends, or in a folder that is (a folder's ends in `/`). */
+function amongMoves(moves: ReadonlyMap<string, number>, path: string): boolean {
+	for (const end of moves.keys()) if (end.endsWith('/') ? path.startsWith(end) : path === end) return true;
+	return false;
+}
+
 /**
  * A record after its file was renamed on the server: a placeholder keeps the server's new version apart.
  * → GOTCHA: the record keeps its own recorded time and size, never the disk's: the file may have been written into
@@ -220,6 +226,8 @@ export class SyncEngine {
 	private readonly movesTo = new Map<string, number>();
 	/** Moves queued and not started yet, per source (a folder's ends in `/`): see `Ctx.movingFrom`. */
 	private readonly movesFrom = new Map<string, number>();
+	/** The same moves, per destination: a file there that sync doesn't know is the one moved, never a new one. */
+	private readonly movesAhead = new Map<string, number>();
 	/** Passes clearing unused files (`evictIdle`) queued or running. */
 	private evictions = 0;
 	/**
@@ -350,10 +358,7 @@ export class SyncEngine {
 			merges: ports.merges ?? new NoteMerges(),
 			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),
-			movingFrom: (path) => {
-				for (const from of this.movesFrom.keys()) if (from.endsWith('/') ? path.startsWith(from) : path === from) return true;
-				return false;
-			}
+			movingFrom: (path) => amongMoves(this.movesFrom, path)
 		};
 		this.ctx.staging = new PluginStaging(this.ctx);
 	}
@@ -1739,9 +1744,7 @@ export class SyncEngine {
 	 * behind the queue (uploads, downloads) to know it.
 	 */
 	placeholderMayChange(path: string): boolean {
-		if (this.evictions > 0) return true;
-		for (const to of this.movesTo.keys()) if (to.endsWith('/') ? path.startsWith(to) : path === to) return true;
-		return false;
+		return this.evictions > 0 || amongMoves(this.movesTo, path);
 	}
 
 	private quietDays: number = LIMITS.demandDays;
@@ -2537,12 +2540,14 @@ export class SyncEngine {
 		};
 		count(this.movesTo, to, 1);
 		count(this.movesFrom, from, 1);
+		count(this.movesAhead, to, 1);
 		let recorded!: () => void;
 		this.lastMove = new Promise((resolve) => (recorded = resolve));
 		this.enqueue(async () => {
 			// Not pending at `from` from here on: the move's own look at `from` (a note renamed to `.txt`) is a delete.
 			// → NOTE: kept until the end, that delete would only wait for the next pass's scan; no test tells the two apart.
 			count(this.movesFrom, from, -1);
+			count(this.movesAhead, to, -1);
 			try {
 				await task();
 			} finally {
@@ -3217,6 +3222,10 @@ export class SyncEngine {
 			if (!(await this.ports.fs.stat(path)) && !this.scanGone.delete(path)) return this.checkPlaceholdersSoon(path, null);
 			if (await this.placeholderStays(stand)) return;
 		}
+		// Moved here, with the move still queued behind this look (a pass that was asked for just before it). Sent now it
+		// would be a new file, and the move would find its new path taken: with it went whatever else had just come in for
+		// the file. The move looks here once it has run.
+		if (!stand && amongMoves(this.movesAhead, path)) return;
 		if (!stand && (await this.mayBeMovedPlaceholder(path))) return this.checkPlaceholdersSoon(null, path);
 		if (cls === 'note') {
 			const rec = this.tree.get(path);
@@ -3389,7 +3398,7 @@ export class SyncEngine {
 		progress: (sent: string[]) => void
 	): Promise<{ sent: Set<string>; limited: { path: string; error: SyncError } | null }> {
 		const fresh: typeof changed = [];
-		for (const e of changed) if (batchable(this.ctx, e) && !(await this.mayBeMovedPlaceholder(e.path))) fresh.push(e);
+		for (const e of changed) if (batchable(this.ctx, e) && !amongMoves(this.movesAhead, e.path) && !(await this.mayBeMovedPlaceholder(e.path))) fresh.push(e);
 		if (fresh.length < 2) return { sent: new Set(), limited: null };
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		const { left, limited } = await uploadNewFiles(this.ctx, fresh, pool, {
