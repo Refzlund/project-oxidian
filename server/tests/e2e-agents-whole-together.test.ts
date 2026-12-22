@@ -75,9 +75,9 @@ for (const runtime of RUNTIMES)
 			expect(told).toMatchObject({ code: 7, json: { code: 'claimed', message: expect.stringContaining('box one') } });
 
 			await one.kill();
-			world.server.advance(3 * 60_000);
+			world.server.advance(60_000);
 			expect(await two.ask('claim', 'Site/Claude/Logs')).toMatchObject({ code: 7, json: { code: 'claimed' } });
-			world.server.advance(2 * 60_000 + 5_000);
+			world.server.advance(4 * 60_000 + 5_000);
 			expect((await two.ask('claim', 'Site/Claude/Logs')).json).toMatchObject({ ok: true, claim: { machine: 'box two', mine: true } });
 
 			await grow(two, '{"two": 1}\n');

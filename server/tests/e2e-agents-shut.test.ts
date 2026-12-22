@@ -290,8 +290,10 @@ test('the server reads no content for an agent before the vault says it may have
 	const guess = async (path: string): Promise<CommitOp> => ({ op: 'put', path, base: null, hash: await contentHash(chunks!), size: 10, mtime: 1, chunks: chunks! });
 	for (const path of ['Site/guess.md', 'Site/guess.base'])
 		expect((await rawAs(world, agent, 'POST', 'commit', { ops: [await guess(path)] })).body).toMatchObject({ results: [{ ok: false, code: 'missing-chunks' }] });
+	// With the session it had: asking its engine for one may find it signed out already.
+	const session = await (agent.engine.api as unknown as { session(): Promise<string> }).session();
 	await calls.end(made.agent.agentId);
-	expect((await rawAs(world, agent, 'POST', 'commit', { ops: [await guess('Site/guess.md')] })).status).toBe(401);
+	expect((await raw(world, `Bearer ${session}`, 'POST', 'commit', { ops: [await guess('Site/guess.md')] })).status).toBe(401);
 	expect(read).toEqual([]);
 	// Someone who may have it is read as before.
 	expect((await rawAs(world, laptop, 'POST', 'commit', { ops: [await guess('Diary/copy.md')] })).body).toMatchObject({ results: [{ ok: true }] });
