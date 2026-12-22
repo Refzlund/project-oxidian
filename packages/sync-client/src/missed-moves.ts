@@ -34,21 +34,17 @@ export function missedMoves(gone: readonly TreeRecord[], fresh: readonly Entry[]
 }
 
 /**
- * @description The rest, by name alone: a file moved and written to within one look has another size and time. Nothing else says
- *   it's the same, so it's asked only about files that went missing and appeared in that same look.
- * @returns `pairs`: one missing and one new file of a name; `unsure`: a missing file with several it may be, or sharing the one
- *   there is
+ * @description The rest, by name alone: a file moved and written to within one look has another size and time. Asked only about
+ *   files that went missing and appeared in that same look.
+ * @returns the missing files that may be a new one: `places`, the new files of that name; `alone`: neither has another of its name
  */
-export function sameNames(gone: readonly TreeRecord[], fresh: readonly Entry[]): { pairs: { rec: TreeRecord; to: string }[]; unsure: { rec: TreeRecord; places: string[] }[] } {
+export function sameNames(gone: readonly TreeRecord[], fresh: readonly Entry[]): { rec: TreeRecord; places: string[]; alone: boolean }[] {
 	const places = byName(fresh.map((e) => e.path));
 	const missing = byName(gone.map((rec) => rec.path));
-	const out: ReturnType<typeof sameNames> = { pairs: [], unsure: [] };
-	for (const rec of gone) {
-		const found = places.get(nameOf(rec.path)) ?? [];
-		if (found.length === 1 && missing.get(nameOf(rec.path))!.length === 1) out.pairs.push({ rec, to: found[0] });
-		else if (found.length) out.unsure.push({ rec, places: found });
-	}
-	return out;
+	return gone.flatMap((rec) => {
+		const found = places.get(nameOf(rec.path));
+		return found ? [{ rec, places: found, alone: found.length === 1 && missing.get(nameOf(rec.path))!.length === 1 }] : [];
+	});
 }
 
 function byName(paths: readonly string[]): Map<string, string[]> {
@@ -59,4 +55,29 @@ function byName(paths: readonly string[]): Map<string, string[]> {
 		else out.set(nameOf(path), [path]);
 	}
 	return out;
+}
+
+/**
+ * @description Whether one text is the other with changes made to it: at least half of the shorter one's pairs of neighbouring words
+ *   are in the other too. Files that only share a name (`README.md`, `index.md`) share words as well, but seldom two in a row.
+ */
+export function alikeTexts(a: string, b: string): boolean {
+	const [short, long] = [neighbours(a), neighbours(b)].sort((x, y) => x.length - y.length);
+	const left = new Map<string, number>();
+	for (const pair of long) left.set(pair, (left.get(pair) ?? 0) + 1);
+
+	let shared = 0;
+	for (const pair of short) {
+		const there = left.get(pair) ?? 0;
+		if (!there) continue;
+		shared++;
+		left.set(pair, there - 1);
+	}
+	return shared * 2 >= short.length;
+}
+
+/** A text's words, each with the one after it; its beginning and its end count as words. */
+function neighbours(text: string): string[] {
+	const words = ['', ...(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []), ''];
+	return words.slice(1).map((word, i) => `${words[i]} ${word}`);
 }

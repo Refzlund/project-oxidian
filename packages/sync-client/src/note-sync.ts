@@ -268,12 +268,15 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 		const unchanged = !stat || (await textHash(await ctx.fs.readText(rec.path))) === rec.hash;
 		// → KEY: on an agent's machine an edit never makes the note anew. It would be back for everyone though its owner deleted it,
 		//   and open though it was Private. (An edit read in is in the record already, so the disk looks unchanged.)
-		const aside = ctx.api.forAgent && !!stat && (!unchanged || ctx.notTaken(file.fileId));
-		if (aside) await putAside(ctx, rec.path, (await ctx.transfers.hashFile(rec.path)).hash, stat);
+		//   So is one left on the disk with its record gone, which is why the file goes first there: locked, it's tried again.
+		if (ctx.api.forAgent && stat) {
+			if (!unchanged || ctx.notTaken(file.fileId)) await putAside(ctx, rec.path, (await ctx.transfers.hashFile(rec.path)).hash, stat);
+			else await ctx.fs.remove(rec.path, true);
+		}
 		await ctx.tree.delete(rec.path);
 		await ctx.notes.drop(file.fileId);
 		await ctx.store.delete(`text:${file.fileId}`);
-		if (aside) return;
+		if (ctx.api.forAgent) return;
 		// Edited here while deleted there: the edit wins, as a new note.
 		if (unchanged) await ctx.fs.remove(rec.path, true);
 		else ctx.again(rec.path);
