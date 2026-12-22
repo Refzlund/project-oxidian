@@ -347,7 +347,7 @@ describe('over a part of a page moved elsewhere', () => {
 		expect(notices).toHaveLength(2)
 		expect(notices[1]).toContain('Look at page 1')
 		expect(notices[1]).toContain('couldn’t be drawn')
-		expect(notices[1]).not.toContain('cut through something')
+		expect(notices[1]).not.toContain('it was cut through something')
 	})
 
 	test('the PDF closed while its page is still read: the mark can’t be made any more, which is said', async () => {

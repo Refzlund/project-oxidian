@@ -29,12 +29,11 @@ export function ownShown(content: TextContent, area: UserRect, taken: readonly U
 	const words = text.runs.flatMap(({ item, start }) => [...item.str.matchAll(/\S+/g)].flatMap(({ index, 0: word }) => matchRects(text, start + index, start + index + word.length)))
 	const isWordIn = (rect: UserRect) => words.some((box) => shared(box, rect))
 
-	const pixels = { ...drawn, data: Uint8ClampedArray.from(drawn.data) }
 	const place = (rect: UserRect, more: number) => {
 		const { left, top, right, bottom } = pixelsOf(drawn, rect, more)
 		return { x: left, y: top, w: right - left, h: bottom - top }
 	}
-	if (!isWordIn(area) && isOneColour(pixels, place(area, 0), taken.map((rect) => place(rect, -1)))) return []
+	if (!isWordIn(area) && isOneColour(drawn, place(area, 0), taken.map((rect) => place(rect, -1)))) return []
 
 	const gaps = taken.flatMap((rect) => {
 		const part = shared(rect, area)

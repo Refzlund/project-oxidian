@@ -1,12 +1,12 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test'
-import { concatTransformationMatrix, degrees, PDFDocument, popGraphicsState, pushGraphicsState, rgb, setTextRenderingMode, StandardFonts, TextRenderingMode, type PDFPage } from '@cantoo/pdf-lib'
+import { concatTransformationMatrix, degrees, PDFDocument, PDFName, popGraphicsState, pushGraphicsState, rgb, setTextRenderingMode, StandardFonts, TextRenderingMode, type PDFPage } from '@cantoo/pdf-lib'
 import type { Matrix } from '../core/coords'
 import * as search from '../core/drawn-past'
 import { saysLook } from '../core/left-out'
 import { mappedRect, pieceMatrix, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, UserRect } from '../core/types'
 import { buildCopy, type CopyDeps, type CopyInclude } from './copy'
-import { drawOutlined, scanned, speckled } from './drawn-letters-in-tests'
+import { drawOutlined, outlined, outlineFont, scanned, speckled } from './drawn-letters-in-tests'
 import { testRenderer } from './pdfjs-in-tests'
 
 /*
@@ -264,12 +264,18 @@ describe('what isn’t the marked words’', () => {
 })
 
 describe('what’s drawn over text', () => {
-	/** A form's line: typed underscores or dots, and figures over them in 18 points, as shapes or as a picture of them. */
-	const form = (typed: string, figures: 'shapes' | 'a picture') =>
+	/** A form's line: typed underscores or dots, and figures over them in 18 points, as shapes, filled with a shading, or as a picture of them. */
+	const form = (typed: string, figures: 'shapes' | 'a shading' | 'a picture') =>
 		pages('text', async (draw, page) => {
 			await draw(`Account no.: ${typed}`, 72, 672, 12)
 			await draw('Signed in Aarhus', 72, 640, 12)
 			if (figures === 'shapes') return drawOutlined(page, '1234 5678 9012', { x: 150, y: 673, size: 18 })
+			if (figures === 'a shading') {
+				const { context } = page.doc
+				page.node.normalizedEntries().Resources.set(PDFName.of('Shading'), context.obj({ Dark: { ShadingType: 2, ColorSpace: 'DeviceGray', Coords: [150, 0, 290, 0], Extend: [true, true], Function: { FunctionType: 2, Domain: [0, 1], C0: [0], C1: [0.15], N: 1 } } }))
+				const outlines = outlined(await outlineFont(), '1234 5678 9012', 150, 673, 18).replaceAll(' f', '')
+				return page.node.addContentStream(context.register(context.flateStream(`q ${outlines} W n /Dark sh Q`)))
+			}
 			const inks = await PDFDocument.create()
 			await drawOutlined(inks.addPage([140, 20]), '1234 5678 9012', { x: 1, y: 3, size: 18 })
 			const picture = await scanned(await inks.save(), 1, renderer.renderPage)
@@ -282,6 +288,7 @@ describe('what’s drawn over text', () => {
 	test.each([
 		['underscores', underscores, 'shapes', 9],
 		['underscores', underscores, 'a picture', 9],
+		['underscores', underscores, 'a shading', 9],
 		['dots', dots, 'shapes', 7],
 		['dots', dots, 'a picture', 7]
 	] as const)('figures over typed %s (%#): what a part was cut through of them goes', async (_, typed, figures, up) => {
@@ -294,6 +301,18 @@ describe('what’s drawn over text', () => {
 		expect(await darkest(copy, figure)).toBeGreaterThan(200)
 		expect(await darkest(copy, [72, 672, 130, 681])).toBeLessThan(60)
 		expect(await darkest(copy, [72, 640, 160, 649])).toBeLessThan(60)
+		expect(look).toEqual(named)
+	}, 60_000)
+
+	test('text in a font the PDF doesn’t have, so nobody knows how far its letters reach: it’s looked for as well', async () => {
+		const bytes = await pages('text', async (draw, page) => {
+			await draw('The line above this', 72, 700)
+			page.node.addContentStream(page.doc.context.register(page.doc.context.flateStream('BT /Nowhere 14 Tf 72 669 Td (1234 5678 9012) Tj ET')))
+		})
+		const part = piece([70, 662, 300, 674])
+		const { copy, look } = await redacted(bytes, part, over(part))
+		expect(await darkest(bytes, [70, 675, 200, 682])).toBeLessThan(60)
+		expect(await darkest(copy, [70, 662, 200, 684])).toBeGreaterThan(200)
 		expect(look).toEqual(named)
 	}, 60_000)
 

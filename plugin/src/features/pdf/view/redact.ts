@@ -44,8 +44,8 @@ function redactTool(ctx: PdfViewContext) {
 		for (const page of new Set(places.map(({ page }) => page))) {
 			const looks = marked.filter((_, i) => places[i].page === page).map(({ look }) => look)
 			const from = `Look at page ${page}, where the part you marked was moved from: `
-			if (looks.includes('not drawn')) new Notice(`${from}it couldn’t be drawn just now, so nobody checked whether some of what you marked is still beside its old place. Mark that too.`, 0)
-			else if (looks.includes('cut')) new Notice(`${from}it was cut through something there, and some of what you marked may still be seen beside its old place. Mark that too.`, 0)
+			if (looks.includes('not drawn')) new Notice(`${from}it couldn’t be drawn just now, to check whether the part was cut through what you marked. If any of that can still be read beside its old place, mark that too.`, 0)
+			else if (looks.includes('cut')) new Notice(`${from}it was cut through something there. If any of what you marked can still be read beside its old place, mark that too.`, 0)
 		}
 	})
 }
