@@ -75,7 +75,7 @@
 import { formatCell, parseCell } from './address'
 import { typedChanged } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
-import { cellLine, cellRecordKey, lineKey, parseSheet, readSheetNote } from './format'
+import { cellLine, cellRecordKey, parseSheet, readSheetNote } from './format'
 import { inverseOp, transformRuns } from './line-transform'
 import type { CellData, Spreadsheet } from './model'
 import { placeMoves, withoutOwnLines, type CellMove, type Undo } from './op-rebase'
@@ -563,19 +563,10 @@ export class OwnChanges {
 			followedSoFar.push(op)
 		}
 		const last = (move: OwnMove) => this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value
-		// (One kept as typed where it was is placed too: its author is told, `place`. So is one left where it was, as it was,
-		// beside another line for its cell: its author's, rewritten in place by their change, both in the text and the first
-		// shown. Dropped, the two stayed: Basia's bold `=B3*10` in E2, which Arthur's undo had rewritten to `=B4*10`, showed
-		// 70 on both devices, reading the duplicate, unsaid.)
-		const changed = (move: OwnMove) => move.again || move.apart || move.to !== move.from || !sameCell(move.value, last(move))
-		const keyOf = (move: OwnMove) => cellRecordKey(move.sheet, move.lineAt ?? move.from)
-		const idle = [...moves.values()].filter((move) => !changed(move) && move.line)
-		const keyed = idle.length ? blockLinesAt(text, new Set(idle.map(keyOf))) : new Map<string, string[]>()
-		const beside = (move: OwnMove) => {
-			const there = keyed.get(keyOf(move)) ?? []
-			return there.includes(move.line!) && there.some((line) => line !== move.line)
-		}
-		const wanted = [...moves.values()].filter((move) => changed(move) || (!!move.line && beside(move)))
+		// (One kept as typed where it was is placed too: its author is told, `place`.)
+		// → NOTE: one left where it was, as it was, isn't, as in 0.8.0: where the author's line for its cell is in the text
+		//   too, both stay there, the first shown and the other hidden, and nobody is told which edit that lost.
+		const wanted = [...moves.values()].filter((move) => move.again || move.apart || move.to !== move.from || !sameCell(move.value, last(move)))
 		if (!wanted.length && !yielded && !notices.length) return null
 		// (Each moves, its line found or written over; one whose line someone cleared ends, told of: `withoutOwnLines`.)
 		const { spreadsheet, cleared } = withoutOwnLines(text, wanted, yielded?.undo ?? null)
@@ -1337,22 +1328,6 @@ function differing<T>(a: readonly T[], b: readonly T[]): [readonly T[], readonly
 
 /** The last of some edits that was sent: its line is the one in the text. */
 const lastSent = (edits: readonly OwnEdit[]): OwnEdit | undefined => [...edits].reverse().find((edit) => edit.send !== null)
-
-/**
- * @description Every line the note's block holds for some records, trimmed, by record (`lineKey`): a record with two is
- * shown by the first (`arrived`'s `beside`).
- * @param keys - the records, by `cellRecordKey`
- */
-function blockLinesAt(text: string, keys: ReadonlySet<string>): Map<string, string[]> {
-	const lines = new Map<string, string[]>()
-	for (const line of readSheetNote(text).block?.source.split('\n') ?? []) {
-		// (Most lines aren't one of these: their JSON isn't read.)
-		if (![...keys].some((key) => line.includes(`"cell":"${key.slice(key.lastIndexOf('!') + 1)}"`))) continue
-		const key = lineKey(line)
-		if (key && keys.has(key)) lines.set(key, [...(lines.get(key) ?? []), line.trim()])
-	}
-	return lines
-}
 
 /**
  * A move carried by `op`, whose author had its line: that line is where `op` moved it (`CellMove.lineAt`,
