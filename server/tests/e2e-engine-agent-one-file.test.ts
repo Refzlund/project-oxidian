@@ -308,12 +308,15 @@ interface Stuck {
 	laptop: TestDevice;
 	agent: AgentDevice;
 	/** Starts the program again; its requests about that note go through `net` (null: as ever). */
-	restart(net?: (url: string) => Response | null): Promise<AgentDevice>;
+	restart(net?: Net): Promise<AgentDevice>;
+	/** From now on they do. */
+	through(net?: Net): void;
 	/** From now on it can be kept aside. */
 	mend(): void;
 	/** Whether someone it was closed to has its text. */
 	leaked(): Promise<boolean>;
 }
+type Net = (url: string) => Response | null;
 /** Where the copy is at first. */
 const AT = 'Work/In/b.txt';
 
@@ -334,13 +337,16 @@ async function stuckCopy(closed = true): Promise<Stuck> {
 	// `.oxidian/unsaved` can't be written, made by root once: whoever works here may still save and move the file.
 	const rename = first.fs.rename.bind(first.fs);
 	first.fs.rename = (from, to) => (to.startsWith('.oxidian/unsaved/') ? Promise.reject(new Error(`EACCES: permission denied, rename '${from}'`)) : rename(from, to));
+	let now: Net | undefined;
+	const asked = ((url: string, init?: RequestInit) => (now && url.includes(fileId) ? Promise.resolve().then(() => now?.(url) ?? fetch(url, init)) : fetch(url, init))) as typeof fetch;
 	const stuck: Stuck = {
 		laptop,
-		agent: await restarted(first, made),
+		agent: await restarted(first, made, { fetch: asked }),
 		async restart(net) {
-			const through = ((url: string, init?: RequestInit) => (url.includes(fileId) ? Promise.resolve().then(() => net!(url) ?? fetch(url, init)) : fetch(url, init))) as typeof fetch;
-			return (stuck.agent = await restarted(stuck.agent, made, net && { fetch: through }));
+			now = net;
+			return (stuck.agent = await restarted(stuck.agent, made, { fetch: asked }));
 		},
+		through: (net) => void (now = net),
 		mend: () => void (first.fs.rename = rename),
 		async leaked() {
 			world.server.advance(31_000);
@@ -460,6 +466,122 @@ for (const [label, meanwhile] of Object.entries(MEANWHILE))
 		expect(await onServer(stuck.laptop)).toEqual(expect.arrayContaining(later));
 		expect(await stuck.leaked()).toBe(false);
 	}, 60_000);
+
+/** Fails the next `times` requests: the server is busy. */
+const busy = (times = 1): Net => {
+	let left = times;
+	return () => (left-- > 0 ? refusal(503, 'server-error') : null);
+};
+const quiet: Net = () => {
+	throw new TypeError('fetch failed');
+};
+for (const to of ['Work/In/b.old.txt', 'Work/In/plan.txt'])
+	for (const how of ['running', 'running, one 503', 'running, no answer', 'off, one 503'] as const)
+		test(`a held copy moved away, and a new file where it was, are told apart by what they hold: ${to}, ${how}`, async () => {
+			for (const saved of [false, true]) {
+				const stuck = await stuckCopy();
+				if (saved) await saves(stuck);
+				// Between two looks of the program: both are changed files to it, none is moved.
+				await stuck.agent.fs.rename(AT, to);
+				stuck.agent.fs.put(AT, 'a new and shorter one');
+				if (how === 'off, one 503') await stuck.restart(busy());
+				else {
+					if (how !== 'running') stuck.through(how === 'running, one 503' ? busy() : quiet);
+					for (const path of [to, AT]) stuck.agent.engine.fileChanged(path);
+					await stuck.agent.engine.idle();
+					await stuck.agent.engine.syncNow();
+					stuck.through();
+				}
+				expect([await stuck.leaked(), (await waiting(stuck.agent)).waiting]).toEqual([false, [to, 'Work/b.md'].sort()]);
+				expect(await onServer(stuck.laptop)).toContain(AT);
+				if (!saved) await world.stop();
+			}
+		}, 60_000);
+
+/** One stuck copy goes through random steps beside other work. @returns what went wrong, or null */
+async function randomly(seed: number): Promise<string | null> {
+	let state = seed;
+	const random = (n: number) => ((state = (state * 1103515245 + 12345) & 0x7fffffff) >>> 8) % n;
+	const stuck = await stuckCopy();
+	const { fs } = stuck.agent;
+	const steps: string[] = [];
+	const mine = new Set<string>();
+	let at = AT;
+	let n = 0;
+	const kinds: Record<string, () => Promise<unknown> | void> = {
+		save: async () => {
+			fs.put(at, `${fs.text(at)}line ${n++}\n`);
+			if (random(3)) await does(() => stuck.agent.engine.fileChanged(at));
+		},
+		'move told': () => moved(true),
+		'move untold': () => moved(false),
+		folder: async () => {
+			const from = at.slice(0, at.lastIndexOf('/'));
+			const to = `Work/f${n++}`;
+			for (const path of [...fs.files.keys()].filter((p) => p.startsWith(`${from}/`))) {
+				await fs.rename(path, to + path.slice(from.length));
+				if (mine.delete(path)) mine.add(to + path.slice(from.length));
+			}
+			at = to + at.slice(from.length);
+			await does(() => stuck.agent.engine.folderRenamed(from, to));
+		},
+		restart: () => stuck.restart(),
+		'restart, busy': () => stuck.restart(busy(1 + random(2))),
+		pass: () => stuck.agent.engine.syncNow(),
+		'own file': async () => {
+			const path = `Work/${['In', 'Out', 'mine'][random(3)]}/${['b.md', 'b.txt', `new ${n}.txt`][random(3)]}`;
+			if (fs.files.has(path)) return;
+			fs.put(path, `${'quite another matter '.repeat(1 + random(3))}${n++}`);
+			mine.add(path);
+			await does(() => random(2) && stuck.agent.engine.fileChanged(path));
+		},
+		elsewhere: () => {
+			stuck.laptop.fs.put('Work/more.md', `more ${n++}\n`);
+			return stuck.laptop.engine.syncNow();
+		}
+	};
+	async function does(tell: () => unknown): Promise<void> {
+		tell();
+		await stuck.agent.engine.idle();
+	}
+	async function moved(told: boolean): Promise<void> {
+		const from = at;
+		at = `Work/${['In', 'Out', 'Deep/er'][random(3)]}/plan ${n++}.txt`;
+		await fs.rename(from, at);
+		await does(() => (told ? stuck.agent.engine.fileRenamed(from, at) : random(2) && stuck.agent.engine.fileChanged(at)));
+	}
+	for (let i = 0; i < 9; i++) {
+		const name = Object.keys(kinds)[random(9)];
+		steps.push(name);
+		await kinds[name]();
+	}
+	const wrong = (what: string) => `seed ${seed}: ${what}; the copy is at ${at}; ${steps.join(', ')}`;
+	const held = await waiting(stuck.agent);
+	if (await stuck.leaked()) return wrong('it got out');
+	if (held.stopped !== null || !held.waiting.includes(at)) return wrong(`not said to wait: ${JSON.stringify(held)}`);
+	const text = fs.text(at)!;
+	stuck.mend();
+	stuck.through();
+	for (let i = 0; i < 2; i++) await stuck.agent.engine.flush();
+	const end = (await waiting(stuck.agent)).waiting;
+	// Kept aside, or, with more in it by now than it ever had, still there and named.
+	if (!(Object.values(aside(stuck.agent)).includes(text) ? !end.length : end.join() === at)) return wrong(`neither aside nor held: ${JSON.stringify([end, aside(stuck.agent)])}`);
+	if (await stuck.leaked()) return wrong('it got out at the end');
+	const there = await onServer(stuck.laptop);
+	const lost = [...mine].filter((path) => !there.includes(path));
+	return lost.length ? wrong(`own files not sent: ${lost}`) : null;
+}
+test('a held copy never gets out, and nothing else stays behind, whatever happens to it', async () => {
+	// (`SEEDS=1-400` looks further.)
+	const [from, to] = (process.env.SEEDS ?? '1-12').split('-').map(Number);
+	const wrong: string[] = [];
+	for (let seed = from; seed <= to && wrong.length < 6; seed++) {
+		const what = await randomly(seed);
+		if (what) wrong.push(what);
+		if (seed < to) await world.stop();
+	}
+	expect(wrong).toEqual([]);
+}, 600_000);
 
 test('a held copy moved to where nothing syncs is waited for no more', async () => {
 	const { agent, laptop } = await stuckCopy();

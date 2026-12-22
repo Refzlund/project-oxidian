@@ -24,7 +24,7 @@ import type { Clock, Outgoing, Stat, VaultFs } from './ports';
  * Why a file's content here isn't on the server though nothing failed: `wait`, something still writes to it;
  * `refused`, `Ports.outgoing` said never as it is; `claimed`, another agent's machine holds the folder; `forbidden`,
  * the server doesn't let this person or workspace change it; `moved`, the vault doesn't have its move, or its folder's
- * (owed-moves.ts).
+ * (owed-moves.ts), or it may be a file that went missing (lately-gone.ts).
  */
 export type HeldKind = 'wait' | 'refused' | 'claimed' | 'forbidden' | 'moved';
 
@@ -59,11 +59,10 @@ export class OutgoingGate {
 	private claims: { claim: Claim; learned: number }[] = [];
 	/** The claim each path was last reported held by, so each is reported once. */
 	private readonly toldClaims = new Map<string, string>();
-	/**
-	 * Why nothing at a path may go up yet, whatever it holds (null: nothing in the way): see `OwedMoves.whyAt` and
-	 * `SyncEngine.whyLeftCopy`, which is given the file as it is now when it's about to go.
-	 */
-	unmoved: (path: string, stat?: Stat) => string | null = () => null;
+	/** Why nothing at a path may go up yet, whatever it holds (null: nothing in the way): see `OwedMoves.whyAt`. */
+	unmoved: (path: string) => string | null = () => null;
+	/** Asked last, once the content at a path may go: why it may not yet all the same (null: it goes). See `LatelyGone.why`. */
+	last: ((path: string, stat: Stat) => Promise<string | null>) | null = null;
 
 	/**
 	 * @param ask - `Ports.outgoing`; none: everything goes at once
@@ -85,8 +84,16 @@ export class OutgoingGate {
 	 * @param hash - its content's hash, when the caller has it (any hash that is the same for the same content)
 	 */
 	async mayGo(path: string, stat: Stat, hash?: string): Promise<boolean> {
+		if (!(await this.mayGoNow(path, stat, hash))) return false;
+		const why = this.last && (await this.last(path, stat));
+		if (!why) return true;
+		this.held.set(path, { kind: 'moved', why });
+		return false;
+	}
+
+	private async mayGoNow(path: string, stat: Stat, hash?: string): Promise<boolean> {
 		this.held.delete(path);
-		const unmoved = this.unmoved(path, stat);
+		const unmoved = this.unmoved(path);
 		if (unmoved !== null) {
 			this.held.set(path, { kind: 'moved', why: unmoved });
 			return false;

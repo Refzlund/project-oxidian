@@ -57,8 +57,8 @@ export const COMMANDS: Record<string, Command> = {
 	flush: {
 		args: '',
 		takes: [0, 0],
-		about: 'Sends everything, and succeeds only when all of it is on the server. Run it before you say you\'re done.',
-		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, 'allow-moves': { about: 'also move the files of a moved folder that aren\'t on this machine' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
+		about: 'Sends everything, and succeeds only when all of it is on the server. Run it before you say you\'re done. A new file can be read by everyone who can see its folder, whatever it was copied from.',
+		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, 'allow-moves': { about: 'also move the files of a moved folder that aren\'t on this machine' }, 'allow-new': { about: 'also send new files that may hold the text of one that went missing here' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
 	},
 	claim: { args: '<folder>', takes: [1, 1], about: 'Keeps other agents from changing a folder while you work in it. People always can. It frees itself 5 minutes after this machine stops syncing.' },
 	release: { args: '<folder>', takes: [1, 1], about: 'Gives a claimed folder back.' },
