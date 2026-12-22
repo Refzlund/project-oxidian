@@ -1107,7 +1107,7 @@ export class SheetSession {
 		const { spreadsheet, settings, touched } = stepped
 		const made = back ? stepped.madeTo : stepped.undoneTo
 		const other = op ? (made ?? this.spreadsheet) : withArrivedCells(spreadsheet, touched ?? new Map(), this.spreadsheet)
-		return reachOf(spreadsheet, other, { ...(op && { own: op }), ...(settings && { settings }), ...(touched && { touched }) })
+		return reachOf(spreadsheet, other, { ...(op && { own: op }), ...(settings && { settings }), ...(touched && { touched }) }, this.spreadsheet.charts)
 	}
 
 	/** A step just taken off one stack put back as it was (`#travel`, which didn't go): the other stack's top undone. */

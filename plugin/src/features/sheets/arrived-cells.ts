@@ -121,11 +121,12 @@ export function typedCells(before: Spreadsheet, changed: ReadonlyMap<string, Cel
 /**
  * @description The comment threads another device's change moved: put on a cell, moved to another cell or to another spot
  * on its own, or gone from every cell. Each with false where it was taken off (`SheetSession`'s `#threads`), else true.
- * → KEY: one that is gone was taken off only where its cell still says the same but for its comments. Else it went with
- *   its cell, cleared or on a row deleted, and comes back with it: his undo of a cut gave back the value without the
- *   comment, unsaid, where 0.8.0 gave back both (the coordinator's ruling, 2026-12-22).
- * → NOTE: where the two look alike, a cell that held only the comment counts as taken off, and one whose text was changed
- *   as well, in the same change, as gone with its cell: the comment is back after an undo then, as in 0.8.0.
+ * → KEY: one that is gone was taken off only where its cell is still there and says the same but for its comments. Else it
+ *   went with its cell, cleared or on a row deleted, and comes back with it: his undo of a cut gave back the value without
+ *   the comment, unsaid, where 0.8.0 gave back both (the coordinator's ruling, 2026-12-22).
+ * → NOTE: where the two look alike, a cell that held only that comment, or one whose text was changed as well in the same
+ *   change, it counts as gone with its cell: the comment is back after an undo then, as in 0.8.0. Taken off by hand its
+ *   thread is deleted, lines and all, so such a one back on its cell shows nothing (`comments/pane.svelte.ts`, `drawn`).
  * @param before - the spreadsheet shown before the change
  * @param after - the spreadsheet with it
  */
@@ -139,7 +140,8 @@ export function threadsChanged(before: Spreadsheet, after: Spreadsheet): Map<str
 	let left: Map<string, CellData> | undefined
 	const takenOff = (cell: CellData) => {
 		left ??= byKey(after.cells)
-		return besideComments(left.get(cellKey(cell))) === besideComments(cell)
+		const there = left.get(cellKey(cell))
+		return contentOf(there) !== null && besideComments(there) === besideComments(cell)
 	}
 
 	const changed = new Map<string, boolean>()
@@ -198,28 +200,29 @@ const mostNamed = 5
 /**
  * @description The cells a notice is about, as its end lists them: each of them, or the first five and how many others,
  * so an undo of a large paste can't fill the screen.
- * @param cells - each cell, where it is shown (`Sheet 1!B2`)
+ * @param cells - each cell, where it is shown (`Sheet 1!B2`), after what it holds where the notice quotes that
+ * @param what - what one of the others is counted as
  * @example cellList(['Sheet 1!B2', 'Sheet 1!B3']) // → 'Sheet 1!B2; Sheet 1!B3'
  */
-function cellList(cells: readonly string[]): string {
+function cellList(cells: readonly string[], what: 'cell' | 'value' = 'cell'): string {
 	const others = cells.length - mostNamed
 	if (others <= 0) return cells.join('; ')
-	return `${cells.slice(0, mostNamed).join('; ')}; and ${others} other ${others === 1 ? 'cell' : 'cells'}`
+	return `${cells.slice(0, mostNamed).join('; ')}; and ${others} other ${others === 1 ? what : `${what}s`}`
 }
 
 /**
  * @description What the person whose undo or redo left cells as they are (`leftAsTheyAre`) is told. The rest of it is
- * made. An undo's were changed after the change was made, a redo's after it was undone. (O-arrived-undo-noop, Call 2.)
- * → GOTCHA: never who changed them, nor "at the same moment" (`takenAwayNotice`); and no instruction.
+ * made. (O-arrived-undo-noop, Call 2.)
+ * → GOTCHA: never who changed them, nor when: made while they were apart, that change may be older than the one undone
+ *   (the coordinator, 2026-12-22). Nor "at the same moment" (`takenAwayNotice`); and no instruction.
  * @param back - an undo (else a redo)
  * @param cells - each cell, where it is shown (`Sheet 1!B2`)
- * @example leftAsItIsNotice(true, ['Sheet 1!B2']) // → "Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made."
+ * @example leftAsItIsNotice(true, ['Sheet 1!B2']) // → "Your undo left Sheet 1!B2 as it is: it was also changed elsewhere."
  */
 export function leftAsItIsNotice(back: boolean, cells: readonly string[]): string {
 	const step = back ? 'undo' : 'redo'
-	const when = `after the change was ${back ? 'made' : 'undone'}`
-	if (cells.length === 1) return `Your ${step} left ${cells[0]} as it is: it was changed elsewhere ${when}.`
-	return `Your ${step} left ${cells.length} cells as they are: they were changed elsewhere ${when}: ${cellList(cells)}.`
+	if (cells.length === 1) return `Your ${step} left ${cells[0]} as it is: it was also changed elsewhere.`
+	return `Your ${step} left ${cells.length} cells as they are: they were also changed elsewhere: ${cellList(cells)}.`
 }
 
 /**
@@ -414,39 +417,38 @@ export function changesNotMade(arrived: ReadonlyMap<string, { cell: CellData | n
  * @description What the person whose undo or redo of a command couldn't change some cells as it would (`changesNotMade`)
  * is told, in the sentences the coordinator approved. The rest of it is made. An undo didn't give back what they held
  * before the change; a redo didn't make its change to them.
- * → GOTCHA: never who changed them, nor "at the same moment" (`takenAwayNotice`); and no instruction.
+ * → GOTCHA: never who changed them, nor when (`leftAsItIsNotice`); and no instruction.
  * @param back - an undo (else a redo)
  * @param cells - each cell, where it is shown after the undo or redo (`Sheet 1!C2`)
- * @example changesNotMadeNotice(true, ['Sheet 1!C2']) // → "Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made."
+ * @example changesNotMadeNotice(true, ['Sheet 1!C2']) // → "Your undo didn't give back what Sheet 1!C2 held before the change: it was also changed elsewhere."
  */
 export function changesNotMadeNotice(back: boolean, cells: readonly string[]): string {
 	const one = cells.length === 1
 	const what = one ? cells[0] : `${cells.length} cells`
-	const was = one ? 'it was' : 'they were'
-	const list = one ? '' : `: ${cellList(cells)}`
-	if (back) return `Your undo didn't give back what ${what} held before the change: ${was} changed elsewhere after the change was made${list}.`
-	return `Your redo didn't make its change to ${what}: ${was} changed elsewhere after the change was undone${list}.`
+	const why = one ? 'it was also changed elsewhere' : `they were also changed elsewhere: ${cellList(cells)}`
+	if (back) return `Your undo didn't give back what ${what} held before the change: ${why}.`
+	return `Your redo didn't make its change to ${what}: ${why}.`
 }
 
 /**
  * @description What the person whose undo or redo wasn't made because it would take away values put in those cells since
- * (`takenAwayThrough`) is told: which values, and where each is. Format v1 holds nothing aside, so the step isn't made.
- * An undo's came after the change was made, a redo's after it was undone.
+ * (`takenAwayThrough`) is told: which values, and where each is now. Format v1 holds nothing aside, so the step isn't made.
  * → GOTCHA: never where the values came from: what arrived since the step is anything changed elsewhere, a value another
  *   device's sort moved in as well as one typed there. Never "at the same moment": nothing raced.
  * → GOTCHA: no instruction. Telling the reader to edit the cell and try again promised what they can't do: their own edit of
  *   it is a step of theirs, which undoes first and puts it back, and the next undo is refused again; only a change
  *   arriving from elsewhere lets it go (review 🔴2, ruled).
- * → GOTCHA: never "typed" since. At rest a value may have come there with its record, rows deleted above it elsewhere, and
- *   was typed long before (the designer's comparison).
+ * → GOTCHA: only that they are there now, never "typed" nor "put in" since. At rest a value may have come there with its
+ *   record, rows deleted above it elsewhere, and was typed long before (the designer's comparison; the coordinator,
+ *   2026-12-22).
  * @param back - an undo (else a redo)
  * @param values - each value, as typed, and where it is shown (`Sheet 1!A4`); quoted without the Markdown of its emphasis
  *   (`**d**` as `d`), as the notice is plain text
  */
 export function takenAwayNotice(back: boolean, values: readonly { value: string; at: string }[]): string {
-	const what = values.length === 1 ? 'a value put in this cell' : `${values.length} values put in these cells`
-	const which = values.map(({ value, at }) => `${typedOf(value)} at ${at}`).join('; ')
-	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what} after the change was ${back ? 'made' : 'undone'}: ${which}.`
+	const what = values.length === 1 ? 'a value that is in this cell now' : `${values.length} values that are in these cells now`
+	const which = cellList(values.map(({ value, at }) => `${typedOf(value)} at ${at}`), 'value')
+	return `your ${back ? 'undo' : 'redo'} wasn't made: it would take away ${what}: ${which}.`
 }
 
 /**

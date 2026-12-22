@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { arrivedCells, changedCells, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, sameBesidesCells, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
+import { arrivedCells, changedCells, changesNotMadeNotice, leftAsItIsNotice, leftAsTheyAre, sameBesidesCells, takenAwayNotice, threadsChanged, typedCells, typedChanged, withArrivedCells } from './arrived-cells'
 import { setEmphasis } from './emphasis'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { serializeSheet } from './format'
@@ -164,11 +164,11 @@ describe('the comment threads another device moved (threadsChanged)', () => {
 		)
 	})
 
-	test('one gone with its cell, cleared or another cell’s content there now, isn’t taken off; one gone from a cell that says the same is, and from one that held nothing else', () => {
+	test('one gone with its cell, cleared, or another cell’s content there now, isn’t taken off, though the cell held nothing else; one gone from a cell that still says the same is', () => {
 		const before = withCells(spreadsheetWith({}), [b2({ input: 'x', style: { bold: true }, comments: [{ thread: 't' }] })])
 		const off = (after: CellData[], from = before) => threadsChanged(from, withCells(before, after)).get('t')
 		expect([off([]), off([b2({ input: 'y' })]), off([b2({ input: 'x' })])]).toEqual([true, true, true])
-		expect([off([b2({ style: { bold: true }, input: 'x' })]), off([], withCells(before, [b2({ comments: [{ thread: 't' }] })]))]).toEqual([false, false])
+		expect([off([], withCells(before, [b2({ comments: [{ thread: 't' }] })])), off([b2({ style: { bold: true }, input: 'x' })])]).toEqual([true, false])
 	})
 })
 
@@ -194,10 +194,10 @@ describe("cells an undo or redo leaves as they are (changedCells, leftAsTheyAre,
 	})
 
 	test("what the person is told: the approved sentences, one cell or several", () => {
-		expect(leftAsItIsNotice(true, ["Sheet 1!B2"])).toBe("Your undo left Sheet 1!B2 as it is: it was changed elsewhere after the change was made.")
-		expect(leftAsItIsNotice(false, ["Sheet 1!B2"])).toBe("Your redo left Sheet 1!B2 as it is: it was changed elsewhere after the change was undone.")
-		expect(leftAsItIsNotice(true, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your undo left 2 cells as they are: they were changed elsewhere after the change was made: Sheet 1!B2; Sheet 1!C3.")
-		expect(leftAsItIsNotice(false, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your redo left 2 cells as they are: they were changed elsewhere after the change was undone: Sheet 1!B2; Sheet 1!C3.")
+		expect(leftAsItIsNotice(true, ["Sheet 1!B2"])).toBe("Your undo left Sheet 1!B2 as it is: it was also changed elsewhere.")
+		expect(leftAsItIsNotice(false, ["Sheet 1!B2"])).toBe("Your redo left Sheet 1!B2 as it is: it was also changed elsewhere.")
+		expect(leftAsItIsNotice(true, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your undo left 2 cells as they are: they were also changed elsewhere: Sheet 1!B2; Sheet 1!C3.")
+		expect(leftAsItIsNotice(false, ["Sheet 1!B2", "Sheet 1!C3"])).toBe("Your redo left 2 cells as they are: they were also changed elsewhere: Sheet 1!B2; Sheet 1!C3.")
 	})
 })
 
@@ -207,26 +207,37 @@ describe('many cells in one notice: five named, then a count', () => {
 	const five = 'Sheet 1!B2; Sheet 1!B3; Sheet 1!B4; Sheet 1!B5; Sheet 1!B6'
 
 	test('the sentence the coordinator approved, word for word: 100 cells left as they are', () => {
-		expect(leftAsItIsNotice(true, column(100))).toBe(`Your undo left 100 cells as they are: they were changed elsewhere after the change was made: ${five}; and 95 other cells.`)
+		expect(leftAsItIsNotice(true, column(100))).toBe(`Your undo left 100 cells as they are: they were also changed elsewhere: ${five}; and 95 other cells.`)
 	})
 
 	test('five are each named, a sixth is one other cell', () => {
-		expect(leftAsItIsNotice(true, column(5))).toBe(`Your undo left 5 cells as they are: they were changed elsewhere after the change was made: ${five}.`)
-		expect(leftAsItIsNotice(true, column(6))).toBe(`Your undo left 6 cells as they are: they were changed elsewhere after the change was made: ${five}; and 1 other cell.`)
+		expect(leftAsItIsNotice(true, column(5))).toBe(`Your undo left 5 cells as they are: they were also changed elsewhere: ${five}.`)
+		expect(leftAsItIsNotice(true, column(6))).toBe(`Your undo left 6 cells as they are: they were also changed elsewhere: ${five}; and 1 other cell.`)
 	})
 
 	test('the same for a redo, for "didn\'t give back" and for "didn\'t make its change"', () => {
-		expect(leftAsItIsNotice(false, column(7))).toBe(`Your redo left 7 cells as they are: they were changed elsewhere after the change was undone: ${five}; and 2 other cells.`)
-		expect(changesNotMadeNotice(true, column(7))).toBe(`Your undo didn't give back what 7 cells held before the change: they were changed elsewhere after the change was made: ${five}; and 2 other cells.`)
-		expect(changesNotMadeNotice(false, column(7))).toBe(`Your redo didn't make its change to 7 cells: they were changed elsewhere after the change was undone: ${five}; and 2 other cells.`)
+		expect(leftAsItIsNotice(false, column(7))).toBe(`Your redo left 7 cells as they are: they were also changed elsewhere: ${five}; and 2 other cells.`)
+		expect(changesNotMadeNotice(true, column(7))).toBe(`Your undo didn't give back what 7 cells held before the change: they were also changed elsewhere: ${five}; and 2 other cells.`)
+		expect(changesNotMadeNotice(false, column(7))).toBe(`Your redo didn't make its change to 7 cells: they were also changed elsewhere: ${five}; and 2 other cells.`)
+	})
+
+	test('the same for an undo or redo not made: five values, each quoted, then a count', () => {
+		/** `count` cells down column A from A4, each holding `value`. */
+		const holding = (value: string, count: number) => Array.from({ length: count }, (_, i) => ({ value, at: `Sheet 1!A${i + 4}` }))
+		const xs = holding('x', 5).map(({ at }) => `x at ${at}`).join('; ')
+		expect(takenAwayNotice(true, holding('x', 100))).toBe(`your undo wasn't made: it would take away 100 values that are in these cells now: ${xs}; and 95 other values.`)
+		expect(takenAwayNotice(false, holding('x', 6))).toBe(`your redo wasn't made: it would take away 6 values that are in these cells now: ${xs}; and 1 other value.`)
+		expect(takenAwayNotice(true, holding('x', 5))).toBe(`your undo wasn't made: it would take away 5 values that are in these cells now: ${xs}.`)
+		// (Not taller than the window: an ordinary notice is 300 pixels wide and can't scroll, `sheet-notice.test.ts`.)
+		expect(takenAwayNotice(true, holding('x', 700)).length).toBeLessThan(400)
 	})
 })
 
 describe("what a command's undo or redo is told of cells it couldn't change as it would (changesNotMadeNotice)", () => {
 	test("the sentences the coordinator approved, word for word, one cell or several", () => {
-		expect(changesNotMadeNotice(true, ["Sheet 1!C2"])).toBe("Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made.")
-		expect(changesNotMadeNotice(true, ["Sheet 1!C2", "Sheet 1!C4"])).toBe("Your undo didn't give back what 2 cells held before the change: they were changed elsewhere after the change was made: Sheet 1!C2; Sheet 1!C4.")
-		expect(changesNotMadeNotice(false, ["Sheet 1!C4"])).toBe("Your redo didn't make its change to Sheet 1!C4: it was changed elsewhere after the change was undone.")
-		expect(changesNotMadeNotice(false, ["Sheet 1!C4", "Sheet 1!C5"])).toBe("Your redo didn't make its change to 2 cells: they were changed elsewhere after the change was undone: Sheet 1!C4; Sheet 1!C5.")
+		expect(changesNotMadeNotice(true, ["Sheet 1!C2"])).toBe("Your undo didn't give back what Sheet 1!C2 held before the change: it was also changed elsewhere.")
+		expect(changesNotMadeNotice(true, ["Sheet 1!C2", "Sheet 1!C4"])).toBe("Your undo didn't give back what 2 cells held before the change: they were also changed elsewhere: Sheet 1!C2; Sheet 1!C4.")
+		expect(changesNotMadeNotice(false, ["Sheet 1!C4"])).toBe("Your redo didn't make its change to Sheet 1!C4: it was also changed elsewhere.")
+		expect(changesNotMadeNotice(false, ["Sheet 1!C4", "Sheet 1!C5"])).toBe("Your redo didn't make its change to 2 cells: they were also changed elsewhere: Sheet 1!C4; Sheet 1!C5.")
 	})
 })

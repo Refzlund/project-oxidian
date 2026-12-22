@@ -239,7 +239,7 @@ describe("cells that arrived from elsewhere are taken through this person's own 
 		receive(basia, arthur.text, typed)
 		console.log('between undo and redo | arthur:', grid(arthur, 2), arthur.notices, '| basia:', grid(basia, 2), basia.notices)
 		const kept = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'theirs' }
-		expect([shown(arthur), arthur.notices]).toEqual([kept, ["your redo wasn't made: it would take away a value put in this cell after the change was undone: theirs at Sheet 1!B2."]])
+		expect([shown(arthur), arthur.notices]).toEqual([kept, ["your redo wasn't made: it would take away a value that is in this cell now: theirs at Sheet 1!B2."]])
 		expect([shown(basia), basia.notices]).toEqual([kept, []])
 	})
 
@@ -301,7 +301,7 @@ describe("a formula that arrived from elsewhere reading a line this person's own
 		const settledV9 = { ...readingNote, D4: 'v9' }
 		// (Told, the rest made: the deletion made her formula there #REF!, and v9 since stands where the undo would give it
 		// back. Coordinator, O-arrived-undo-noop Q3: before it, nothing was said.)
-		expect([shown(arthur), arthur.notices]).toEqual([settledV9, ["Your undo didn't give back what Sheet 1!D4 held before the change: it was changed elsewhere after the change was made."]])
+		expect([shown(arthur), arthur.notices]).toEqual([settledV9, ["Your undo didn't give back what Sheet 1!D4 held before the change: it was also changed elsewhere."]])
 		expect([shown(basia), basia.notices]).toEqual([settledV9, []])
 	})
 
@@ -355,7 +355,7 @@ describe('a structural undo or redo held for the others to agree, made later', (
 		arthur.session.undo()
 		receive(basia, arthur.text, typed)
 		const kept = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'theirs' }
-		expect([shown(arthur), arthur.notices]).toEqual([kept, ["your redo wasn't made: it would take away a value put in this cell after the change was undone: theirs at Sheet 1!B2."]])
+		expect([shown(arthur), arthur.notices]).toEqual([kept, ["your redo wasn't made: it would take away a value that is in this cell now: theirs at Sheet 1!B2."]])
 		expect([shown(basia), basia.notices]).toEqual([kept, []])
 	})
 
@@ -410,7 +410,7 @@ describe('a structural undo or redo held for the others to agree, made later', (
 		receive(basia, arthur.text, retyped)
 		const newer = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'x', C2: 'v9' }
 		// (Told once made, as in the test before: O-arrived-undo-noop Q3.)
-		expect([shown(arthur), arthur.notices]).toEqual([newer, ["Your undo didn't give back what Sheet 1!C2 held before the change: it was changed elsewhere after the change was made."]])
+		expect([shown(arthur), arthur.notices]).toEqual([newer, ["Your undo didn't give back what Sheet 1!C2 held before the change: it was also changed elsewhere."]])
 		expect([shown(basia), basia.notices]).toEqual([newer, []])
 	})
 })
