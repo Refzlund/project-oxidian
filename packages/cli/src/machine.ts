@@ -94,7 +94,7 @@ export class Machine {
 		// The two need each other: the gate reads files from the disk, which asks the gate what to leave alone.
 		this.gate = new Gate({ root: state.folder, read: (path) => this.fs.read(path), fileMax: state.fileMax });
 		const { gate } = this;
-		this.fs = await NodeFs.open(state.folder, { marker: MARKER, known, ignored: gate.ignored, refresh: () => gate.refresh(), learn: (files, folders) => gate.learn(files, folders) });
+		this.fs = await NodeFs.open(state.folder, { marker: MARKER, known, ignored: gate.ignored, refresh: () => gate.refresh(), learn: (files, folders) => gate.learn(files, folders), cannotHold: (path, why) => gate.unholdable.set(path, why) });
 		this.engine = new SyncEngine({
 			fs: this.fs,
 			store: this.store,
@@ -216,8 +216,18 @@ export class Machine {
 
 	// ── The folder ──
 
+	/** The look under way: a second one waits, as an older look compared after a newer one would take new files for deleted. */
+	private looking: Promise<unknown> = Promise.resolve();
+
 	/** Looks at the folder and tells the engine what changed since the last look. Returns how long the look took. */
-	async lookAround(): Promise<number> {
+	lookAround(): Promise<number> {
+		const look = this.looking.then(() => this.lookNow());
+		// RECOVER: its own caller has the error; the next look starts afresh.
+		this.looking = look.catch(() => undefined);
+		return look;
+	}
+
+	private async lookNow(): Promise<number> {
 		const started = performance.now();
 		const now = lookOf(await this.fs.list(), this.fs.folders);
 		const before = this.look;
@@ -366,7 +376,7 @@ export class Machine {
 		};
 	}
 
-	private told({ waiting, refused }: Pick<UnsentReport, 'waiting' | 'refused'>): { waiting: PathWhy[]; refused: PathWhy[] } {
+	private told({ waiting, refused }: Unsent): Unsent {
 		return { waiting, refused: [...refused, ...this.unsendable()].sort((a, b) => a.path.localeCompare(b.path)) };
 	}
 
@@ -404,7 +414,9 @@ export class Machine {
 		} finally {
 			this.gate.hurry = false;
 		}
-		const { waiting, refused } = this.told(report);
+		// Stopped early, it didn't look at everything: what is here and not there is then worked out from the disk.
+		const seen = report.stopped === null ? report : withoutTwice(report, await this.engine.unsent());
+		const { waiting, refused } = this.told(seen);
 		const did = {
 			sent: this.engine.progress.uploaded.files - before,
 			waiting,
@@ -585,6 +597,15 @@ export class Machine {
 		});
 		return null;
 	}
+}
+
+type Unsent = Pick<UnsentReport, 'waiting' | 'refused'>;
+
+/** Two reports in one, each file once: as the first says when both name it. */
+function withoutTwice(first: Unsent, second: Unsent): Unsent {
+	const known = new Set([...first.waiting, ...first.refused].map((f) => f.path));
+	const rest = (files: PathWhy[]) => files.filter((f) => !known.has(f.path));
+	return { waiting: [...first.waiting, ...rest(second.waiting)], refused: [...first.refused, ...rest(second.refused)] };
 }
 
 /** Why a merge didn't merge everything, or null when it did. */

@@ -20,8 +20,9 @@ import { Failure, failureOf } from './failure';
 import { EXIT, type FailureJson } from './index';
 
 const FILE = 'process.json';
-/** Longest line either side takes. */
-const LINE_MAX = 64 * 1024 * 1024;
+/** Longest line taken: an answer (a list of a whole vault), and a call, read before it's known who makes it. */
+const ANSWER_MAX = 256 * 1024 * 1024;
+const CALL_MAX = 1024 * 1024;
 /** How long a caller waits for a sign of life from the process that says it has the folder. */
 const ALIVE_MS = 10_000;
 /** A lock file with nothing in it yet is being written; one still empty after this was left by a killed process. */
@@ -43,7 +44,7 @@ export interface Holder {
 type Handler = (call: string, args: unknown) => Promise<unknown>;
 
 /** Reads one line from a socket. @throws when it closes first, or the line is too long */
-function readLine(socket: Socket): Promise<string> {
+function readLine(socket: Socket, max: number): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const pieces: Buffer[] = [];
 		let size = 0;
@@ -52,7 +53,7 @@ function readLine(socket: Socket): Promise<string> {
 			pieces.push(end < 0 ? piece : piece.subarray(0, end));
 			size += piece.length;
 			if (end >= 0) resolve(Buffer.concat(pieces).toString('utf8'));
-			else if (size > LINE_MAX) reject(new Error('the line is too long'));
+			else if (size > max) reject(new Error('the line is too long'));
 		});
 		socket.on('error', reject);
 		socket.on('close', () => reject(new Error('the connection closed')));
@@ -207,7 +208,7 @@ async function removeDead(at: string, text: string): Promise<void> {
 async function answer(socket: Socket, token: string, calls: { handler: Handler | null }): Promise<void> {
 	socket.setTimeout(ALIVE_MS, () => socket.destroy());
 	try {
-		const asked = JSON.parse(await readLine(socket)) as { token?: unknown; call?: unknown; args?: unknown };
+		const asked = JSON.parse(await readLine(socket, CALL_MAX)) as { token?: unknown; call?: unknown; args?: unknown };
 		if (typeof asked.token !== 'string' || !sameSecret(asked.token, token) || typeof asked.call !== 'string') return void socket.destroy();
 		socket.setTimeout(0);
 		let reply: { ok: true; value: unknown } | FailureJson;
@@ -236,7 +237,7 @@ export async function call<T>(holder: Holder, name: string, args: unknown, ms?: 
 	let late = false;
 	const timer = ms === undefined ? null : setTimeout(() => ((late = true), socket.destroy()), ms);
 	try {
-		const answered = readLine(socket);
+		const answered = readLine(socket, ANSWER_MAX);
 		socket.write(`${JSON.stringify({ token: holder.token, call: name, args })}\n`);
 		const reply = JSON.parse(await answered) as { ok: true; value: T } | FailureJson;
 		if (reply.ok) return reply.value;

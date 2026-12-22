@@ -106,7 +106,9 @@ async function isReady(holder: Holder): Promise<boolean> {
 export async function runBackground(state: State, version: string): Promise<void> {
 	const dir = stateDir(state.id);
 	const log = logTo(dir, state.secret);
-	const lock = await Lock.take(dir, 'background', version);
+	let lock = await Lock.take(dir, 'background', version);
+	// A command at work by itself is soon done; another background process means this one isn't needed.
+	for (const until = Date.now() + READY_MS; !(lock instanceof Lock) && lock.kind === 'command' && Date.now() < until; await pause(200)) lock = await Lock.take(dir, 'background', version);
 	if (!(lock instanceof Lock)) return;
 
 	let stopping!: () => void;

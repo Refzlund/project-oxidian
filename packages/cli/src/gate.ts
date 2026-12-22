@@ -45,7 +45,7 @@ export class Gate {
 	private ignoreText = '';
 	/** Output folders found beside a project's files in the last look at the disk. */
 	private outputs = new Set<string>();
-	/** Vault files this computer can't hold, as they were met, and why. */
+	/** Vault files this computer can't hold, as they were met, and why. Tried again after a restart. */
 	readonly unholdable = new Map<string, string>();
 	/** Each file as last asked about: since when it is as it is, and whether it was let through like that. */
 	private readonly seen = new Map<string, Stat & { since: number; sent: boolean }>();
@@ -100,6 +100,7 @@ export class Gate {
 	ignored = (path: string, folder = false): boolean => {
 		if (ignoredBy(this.rules, path, folder)) return true;
 		if (this.outputs.size) for (let at = path.length; at > 0; at = path.lastIndexOf('/', at - 1)) if (this.outputs.has(path.slice(0, at))) return true;
+		if (this.unholdable.has(path)) return true;
 		const problem = cannotHold(path, this.options.platform);
 		if (problem && !path.startsWith('.')) this.unholdable.set(path, problem);
 		return problem !== null;

@@ -65,6 +65,8 @@ export interface DiskOptions {
 	refresh?: () => Promise<unknown>;
 	/** Told what each such look found, before it's answered: some folders are only then known to be left alone. */
 	learn?: (files: readonly Entry[], folders: Iterable<string>) => void;
+	/** Told of a file that can't be here beside the ones there are (see `spelled`), and why. */
+	cannotHold?: (path: string, why: string) => void;
 	/** A file at this path marks the folder as the one that was joined; without it, the folder counts as gone. */
 	marker?: string;
 	/** Paths the engine knows from an earlier run, for a disk that doesn't tell letter case apart (see `spelled`). */
@@ -414,7 +416,11 @@ export class NodeFs implements VaultFs {
 	private async land(temp: string, { path, over }: Landing): Promise<boolean> {
 		const { at, now } = await this.place(path, 'make');
 		if (now && !now.isFile()) throw new DiskRefusal(path, 'taken', `"${path}" can't be written: a folder with that name is there.`);
-		if (await this.otherCase(at, now)) throw new DiskRefusal(path, 'case', `"${path}" isn't written here: this disk takes it for another file whose name differs only in letter case. Rename one of them.`);
+		if (await this.otherCase(at, now)) {
+			const why = 'It isn\'t written here: this disk takes it for another file whose name differs only in letter case. Rename one of them.';
+			this.options.cannotHold?.(path, why);
+			throw new DiskRefusal(path, 'case', `"${path}": ${why}`);
+		}
 		if (!sameStat(now && statOf(now), over)) return false;
 		if (now) {
 			// A script stays one that can be run.
