@@ -175,6 +175,11 @@ export class NoteHistory {
 	 * @throws history-full for an agent, when only others' texts are left to drop: its change must not be made then
 	 */
 	keep(fileId: string, text: string, by: string | null): number | null {
+		// Whole or not at all: a text left behind by a refused change would say there is a fresh one, and let the next through (`due`).
+		return this.sql.tx(() => this.store(fileId, text, by));
+	}
+
+	private store(fileId: string, text: string, by: string | null): number | null {
 		const latest = this.sql.all<{ n: number }>('SELECT MAX(n) AS n FROM note_versions WHERE file_id = ?', fileId)[0]?.n ?? null;
 		if (latest !== null && this.text(fileId, latest) === text) return null;
 		// Numbers never come back once versions expire: a list left open never restores the wrong text.

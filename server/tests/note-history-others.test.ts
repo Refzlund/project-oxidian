@@ -79,7 +79,7 @@ test('what an agent’s changes keep fills its own share alone, and past it the 
 	write('two', CLAUDE, 'b'.repeat(40));
 	expect(texts('other draft')).toEqual([]);
 	expect(() => history.keep('three', 'c'.repeat(40), CLAUDE)).toThrow(full);
-	expect([texts('one').length, texts('two').length, texts('deleted').length]).toEqual([1, 1, 1]);
+	expect([texts('one').length, texts('two').length, texts('three').length, texts('deleted').length]).toEqual([1, 1, 0, 1]);
 	// All agents together have a share too.
 	write('four', OTHER, 'f'.repeat(60));
 	expect(() => history.keep('five', 'g'.repeat(20), OTHER)).toThrow(full);

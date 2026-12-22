@@ -173,6 +173,237 @@ test('a Private picture stays kept from agents when a file beside it comes or go
 	expect(await sees(agent)).toEqual([...left, 'Site/mine.md', 'Site/three.png'].sort());
 }, 60_000);
 
+test('a new note’s embeds are watched though its name is one another note embeds', async () => {
+	await vaultOf({ 'Site/secret.md': '---\nPrivate: true\n---\n![[secret.png]]\n', 'Site/secret.png': 'secretpixels' });
+	const [, agent] = await claude();
+	const [, other] = await claude(SITE, {}, 'Other');
+	expect(await sees(agent)).toEqual([]);
+	// A file by the name the new note gets, embedded: what the note is made to embed is one of several things to watch.
+	expect(await commitAs(world, agent, { ...(await put('Site/k.md')) }, { op: 'note', path: 'Site/uses.md', update: noteOf('![[k.md]]'), mtime: 1 })).toMatchObject([{ ok: true }, { ok: true }]);
+	expect(await commitAs(world, agent, { op: 'note', path: 'Site/t/k.md', update: noteOf('![[Site/secret.png]]'), mtime: 1 })).toMatchObject([{ ok: true }]);
+	pastHold();
+	for (const d of [agent, other]) expect(await sees(d)).not.toContain('Site/secret.png');
+	expect(core().sharing.newcomerLevels().find(({ row }) => row.path === 'Site/secret.png')!.level).toBe('hidden');
+	expect((await laptop.engine.api.heldFiles()).map((f) => f.path)).toContain('Site/secret.png');
+}, 30_000);
+
+test('a file moved by someone other than its owner stays closed to the agents it was kept from', async () => {
+	await vaultOf({ 'Site/Quiet/a.txt': 'a', 'Site/Quiet/b.txt': 'b', 'Site/Quiet/c.txt': 'c', 'Site/seen.txt': 's', 'Site/Quiet/note.md': 'words\n' });
+	const friend = await basia();
+	pastHold();
+	const [, mover] = await claude();
+	const quiet: AgentFolder[] = [...SITE, { path: 'Site/Quiet', level: 'hidden' }];
+	const [, kept] = await claude(quiet, {}, 'Kept');
+	// One that may see Private notes isn't let into a folder either.
+	const [, trusted] = await claude(quiet, { includePrivate: true }, 'Trusted');
+	const at = (await kept.engine.api.changes(0)).next;
+	const move = async (d: TestDevice, from: string, to: string) => expect(await commitAs(world, d, await renameOp(laptop, from, to))).toMatchObject([{ ok: true }]);
+	await move(mover, 'Site/Quiet/a.txt', 'Site/a.txt');
+	await move(friend, 'Site/Quiet/b.txt', 'Site/b.txt');
+	await move(mover, 'Site/seen.txt', 'Site/seen too.txt');
+	for (const d of [kept, trusted]) expect(await sees(d)).toEqual(['Site/seen too.txt']);
+	expect((await kept.engine.api.changes(at)).entries.map((e) => (e.action === 'hidden' ? e.path : e.file.path))).toEqual(['Site/seen too.txt']);
+	expect(await sees(mover)).toContain('Site/a.txt');
+	const held = async () => (await laptop.engine.api.heldFiles()).filter((f) => f.reason === 'held').map((f) => f.path);
+	expect(await held()).toEqual(['Site/a.txt', 'Site/b.txt']);
+
+	// What the agent made itself was never kept from anyone; its owner's own move opens at once, and sharing one does.
+	await commitAs(world, mover, await put('Site/Quiet/mine.txt'));
+	await move(mover, 'Site/Quiet/mine.txt', 'Site/mine.txt');
+	await move(laptop, 'Site/Quiet/c.txt', 'Site/c.txt');
+	pastHold();
+	expect(await sees(kept)).toEqual(['Site/c.txt', 'Site/mine.txt', 'Site/seen too.txt']);
+	await laptop.engine.api.release((await fileAt(laptop, 'Site/a.txt')).fileId);
+	expect(await sees(kept)).toContain('Site/a.txt');
+	// Put back where it was, there is nothing to share.
+	await move(friend, 'Site/b.txt', 'Site/Quiet/b.txt');
+	expect(await held()).toEqual([]);
+
+	// A lane's copy goes by its original, also where the lane's own folder is one the other can't see.
+	const { laneId, folder } = await mover.calls.openLane({ name: 'try', base: 'Site' });
+	await mover.calls.laneTake(laneId, ['Quiet/note.md']);
+	pastHold();
+	await move(mover, `${folder}/Quiet/note.md`, 'Site/copied.md');
+	pastHold();
+	expect(await sees(kept)).not.toContain('Site/copied.md');
+	expect(await sees(mover)).toContain('Site/copied.md');
+}, 60_000);
+
+test('nobody shuts another person’s agents out by naming folders, and renaming on and on adds no more than one place', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n', 'Site/Secret/plan.md': 'plan\n', 'Site/Work/a.md': 'a\n' });
+	const friend = await basia();
+	pastHold();
+	const [made, agent] = await claude([...SITE, { path: 'Site/Secret', level: 'hidden' }]);
+	const all = ['Site/Work/a.md', 'Site/readme.md'];
+	const hidden = async () => (await calls.list()).find((a) => a.agentId === made.agent.agentId)!.folders.filter((f) => f.level === 'hidden').map((f) => f.path).sort();
+	const say = (from: string, to: string, ...ops: CommitOp[]) => commitAs(world, friend, { op: 'folder', from, to }, ...ops);
+
+	// Into a folder that is there, and from one they have nothing in.
+	await say('Site/Secret', 'Site/Work');
+	const { fileId } = await fileAt(laptop, 'Site/Secret/plan.md');
+	await laptop.engine.api.setPathSetting('file', fileId, 'hidden');
+	await say('Site/Secret', 'Site/Later');
+	expect(await hidden()).toEqual(['Site/Secret']);
+	expect(await sees(agent)).toEqual(all);
+	await laptop.engine.api.release(fileId);
+	await laptop.engine.api.setPathSetting('file', fileId, null);
+	pastHold();
+
+	let at = 'Site/Secret';
+	for (let i = 0; i < 6; i++) {
+		const to = `Site/Moved ${i}`;
+		await say(at, to, await renameOp(laptop, `${at}/plan.md`, `${to}/plan.md`));
+		at = to;
+	}
+	// The place its person gave, the one it is at now, and the one before, which they still had a file in.
+	expect(await hidden()).toEqual(['Site/Moved 4', 'Site/Moved 5', 'Site/Secret']);
+	// What its person makes there next is kept as what was there.
+	laptop.fs.put('Site/Moved 5/next.md', 'next\n');
+	await laptop.engine.syncNow();
+	pastHold();
+	expect(await sees(agent)).toEqual(all);
+}, 60_000);
+
+test('a file moved out of an agent’s sight is closed where it has it open, and a later delete isn’t told', async () => {
+	await vaultOf({ 'Site/plan.md': 'plan\n', 'Diary/a.md': 'a\n' });
+	const [, agent] = await claude();
+	const { fileId } = await fileAt(laptop, 'Site/plan.md');
+	const socket = await socketOf(agent);
+	socket.send({ t: 'open', file: fileId, sv: 'AA==' });
+	await socket.heard('opened');
+	await commitAs(world, laptop, await renameOp(laptop, 'Site/plan.md', 'Diary/plan.md'));
+	expect(await socket.heard('closed')).toMatchObject([{ file: fileId, reason: 'hidden' }]);
+	const { version } = await fileAt(laptop, 'Diary/plan.md');
+	await commitAs(world, laptop, { op: 'delete', fileId, base: version });
+	expect(sentTo(world, agent)).not.toContain('"reason":"deleted"');
+}, 30_000);
+
+test('the server reads no content for an agent before the vault says it may have it', async () => {
+	await vaultOf({ 'Diary/large.txt': 'diarywords' });
+	const [made, agent] = await claude();
+	const { chunks } = await fileAt(laptop, 'Diary/large.txt');
+	const read: string[] = [];
+	const { blobs } = world.server;
+	const get = blobs.get.bind(blobs);
+	blobs.get = (key: string) => (read.push(key), get(key));
+	const guess = async (path: string): Promise<CommitOp> => ({ op: 'put', path, base: null, hash: await contentHash(chunks!), size: 10, mtime: 1, chunks: chunks! });
+	for (const path of ['Site/guess.md', 'Site/guess.base'])
+		expect((await rawAs(world, agent, 'POST', 'commit', { ops: [await guess(path)] })).body).toMatchObject({ results: [{ ok: false, code: 'missing-chunks' }] });
+	await calls.end(made.agent.agentId);
+	expect((await rawAs(world, agent, 'POST', 'commit', { ops: [await guess('Site/guess.md')] })).status).toBe(401);
+	expect(read).toEqual([]);
+	// Someone who may have it is read as before.
+	expect((await rawAs(world, laptop, 'POST', 'commit', { ops: [await guess('Diary/copy.md')] })).body).toMatchObject({ results: [{ ok: true }] });
+	expect(read).toHaveLength(1);
+}, 30_000);
+
+test('a claim and an exact folder hold for both ways an accent is stored', async () => {
+	const [one, two] = ['Site/Caf\u00e9', 'Site/Cafe\u0301'];
+	await vaultOf({ [`${two}/a.txt`]: 'a' });
+	const [, first] = await claude();
+	const [, second] = await claude(SITE, {}, 'Two');
+	const make = async (d: TestDevice, op: CommitOp) => {
+		const [result] = await commitAs(world, d, op);
+		return result.ok ? 'ok' : result.code;
+	};
+	const note = (path: string): CommitOp => ({ op: 'note', path, update: noteOf('n'), mtime: 1 });
+	await first.calls.claim(two);
+	expect(await make(second, note(`${one}/b.md`))).toBe('claimed');
+	await first.calls.releaseClaim(one);
+	expect(await make(second, note(`${one}/b.md`))).toBe('ok');
+
+	await calls.setExact(two, true);
+	expect(await make(laptop, note(`${one}/c.md`))).toBe('bad-request');
+	// Renamed, the old place goes once it holds nothing, whichever way its files spell it.
+	const [a, b] = [await renameOp(laptop, `${two}/a.txt`, 'Site/Raw/a.txt'), await renameOp(laptop, `${one}/b.md`, 'Site/Raw/b.md')];
+	await commitAs(world, laptop, { op: 'folder', from: two, to: 'Site/Raw' }, b);
+	expect((await calls.folders()).exact.sort()).toEqual([two, 'Site/Raw']);
+	await commitAs(world, laptop, a);
+	expect((await calls.folders()).exact).toEqual(['Site/Raw']);
+	await calls.setExact('Site/Raw', false);
+	expect(await make(laptop, note('Site/Raw/c.md'))).toBe('ok');
+}, 30_000);
+
+test('a lane’s changes say nothing of what is at a place its agent may not see', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n', 'Site/Secret/x.md': 'x\n' });
+	await calls.setExact('Site/Secret', true);
+	const [, agent] = await claude([...SITE, { path: 'Site/Secret', level: 'hidden' }]);
+	const { laneId, folder } = await agent.calls.openLane({ name: 'try', base: 'Site' });
+	for (const name of ['Secret', 'Nothing']) await commitAs(world, agent, { op: 'note', path: `${folder}/${name}/new.md`, update: noteOf('new'), mtime: 1 });
+	const { files } = await agent.calls.laneDiff(laneId);
+	const said = (path: string) => (({ path: _path, version: _version, ...rest }) => rest)(files.find((f) => f.path === path)!);
+	expect(said('Secret/new.md')).toEqual(said('Nothing/new.md'));
+	expect((await agent.calls.laneMerge(laneId, {})).refused).toEqual(['Secret/new.md']);
+}, 30_000);
+
+test('an agent can’t erase what others wrote or deleted by filling the history, and its person hears it tried', async () => {
+	await vaultOf({ 'Site/plan.md': 'plan of his\n', 'Site/gone.md': 'gonewords\n', 'Site/other.md': 'other of his\n' });
+	const { history } = core();
+	history.limits.agent = 200;
+	const [made, agent] = await claude();
+	const remove = async (d: TestDevice, path: string) => {
+		const { fileId, version } = await fileAt(laptop, path);
+		return (await commitAs(world, d, { op: 'delete', fileId, base: version }))[0];
+	};
+	expect(await remove(agent, 'Site/gone.md')).toMatchObject({ ok: true });
+	// Its own, made and deleted over and over, take only each other's room.
+	for (let i = 0; i < 6; i++) {
+		await commitAs(world, agent, { op: 'note', path: `Site/fill ${i}.md`, update: noteOf('f'.repeat(90)), mtime: 1 });
+		expect(await remove(agent, `Site/fill ${i}.md`)).toMatchObject({ ok: true });
+	}
+	const deleted = (await laptop.engine.api.deletedFiles()).map((f) => f.path);
+	expect(deleted).toContain('Site/gone.md');
+	expect(deleted.filter((path) => path.startsWith('Site/fill')).length).toBeLessThan(3);
+
+	// With no room but what others' texts take, it changes and deletes nothing of theirs, by any way in.
+	history.limits.agent = 20;
+	expect(await remove(agent, 'Site/plan.md')).toEqual({ ok: false, code: 'history-full' });
+	expect(callAs(agent, 'agentTool', 'write', { path: 'Site/plan.md', text: 'mine now' })).toEqual({ ok: false, code: 'history-full' });
+	expect(callAs(agent, 'agentTool', 'edit', { path: 'Site/other.md', find: 'other', replace: 'mine', all: false })).toEqual({ ok: false, code: 'history-full' });
+	const plan = await fileAt(laptop, 'Site/plan.md');
+	expect((await rawAs(world, agent, 'POST', `notes/${plan.fileId}`, { update: noteOf('typed ') })).body).toEqual({ error: 'history-full' });
+	expect(core().segments.text(plan.fileId)).toBe('plan of his\n');
+	expect((await calls.log(made.agent.agentId)).filter((e) => e.kind === 'limited').map((e) => e.detail)).toEqual(['history']);
+	// People, and what it makes itself, go on.
+	expect(await remove(laptop, 'Site/other.md')).toMatchObject({ ok: true });
+	expect((await laptop.engine.api.deletedFiles()).map((f) => f.path)).toEqual(expect.arrayContaining(['Site/gone.md', 'Site/other.md']));
+	expect(await commitAs(world, agent, { op: 'note', path: 'Site/new.md', update: noteOf('new'), mtime: 1 })).toMatchObject([{ ok: true }]);
+}, 60_000);
+
+test('what agents write is held to half of what a free server may in a day, whatever their requests say', async () => {
+	await vaultOf({ 'Site/readme.md': 'r\n' });
+	const [, first] = await claude();
+	const [, second] = await claude(SITE, {}, 'Two');
+	const { agents } = core().people as unknown as { agents: { calls: Map<string, { rows: number }> } };
+	const rows = () => [...agents.calls.values()].reduce((n, c) => n + c.rows, 0);
+	const make = (d: AgentDevice, from: number, n: number) => callAs(d, 'commit', Array.from({ length: n }, (_, i) => ({ op: 'note', path: `Site/n${from + i}.md`, update: noteOf('text'), mtime: 1 })));
+	const before = rows();
+	expect(make(first, 0, 100).ok).toBe(true);
+	const each = (rows() - before) / 100;
+	expect(each).toBeGreaterThan(5);
+	// Asking for nothing new, and a mark said twice, write nothing.
+	const idle = rows();
+	callAs(second, 'mark', 7);
+	callAs(second, 'mark', 7);
+	callAs(second, 'noteHeads', []);
+	expect(rows()).toBe(idle + 1);
+
+	// The rest of the day's, as they'd have written it; one more request may go over.
+	[...agents.calls.values()][0].rows += LIMITS.agentRowsDay - rows();
+	expect(make(second, 200, 1).ok).toBe(true);
+	for (const d of [first, second]) for (const method of ['commit', 'mark', 'snapshot']) expect(callAs(d, method, method === 'mark' ? 9 : [])).toEqual({ ok: false, code: 'rate-limited' });
+	expect(callAs(laptop, 'commit', [await put('Diary/his.txt')]).ok).toBe(true);
+	// Kept over a sleep, until the next day.
+	core().saveAgentCalls();
+	const woken = new VaultCore(sql(), { conns: () => [], now: core()['now'] });
+	expect(callCore(woken, 'snapshot', [asCaller(first)])).toEqual({ ok: false, code: 'rate-limited' });
+	const midnight = (Math.floor(core()['now']() / DAY) + 1) * DAY;
+	expect((await calls.list()).map((a) => a.limitedUntil)).toEqual([midnight, midnight]);
+	world.server.advance(midnight - core()['now']());
+	expect(callAs(first, 'snapshot').ok).toBe(true);
+	expect(LIMITS.agentRowsDay).toBeLessThanOrEqual(50_000);
+}, 60_000);
+
 test('a note an older server read as Private stays kept when it’s read again, unless its owner wrote it so', async () => {
 	await vaultOf({ 'Site/was.md': 'waswords\n', 'Site/never.md': 'neverwords\n', 'Site/pic.png': 'pic' });
 	const [, agent] = await claude();

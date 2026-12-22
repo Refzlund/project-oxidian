@@ -67,8 +67,8 @@ describe('classifyPath', () => {
 		expect(opensHiddenFolder('MYCONF~1/plugins/x/main.js', '.my config')).toBe(true);
 		expect(opensHiddenFolder('NAME~1/plugins/x/main.js', '.name.d')).toBe(true);
 		expect(opensHiddenFolder('NAME~1.D/plugins/x/main.js', '.name.d')).toBe(true);
-		// One without a dot is opened by its letters alone.
-		expect(opensHiddenFolder('Settings/plugins/x/main.js', 'settings')).toBe(true);
+		// One without a dot of its own has nothing to look for first.
+		expect(opensHiddenFolder('settings /plugins/x/main.js', 'settings')).toBe(true);
 		expect(opensHiddenFolder('CAF\u00c9~1/plugins/x/main.js', '.caf\u00e9')).toBe(true);
 	});
 
