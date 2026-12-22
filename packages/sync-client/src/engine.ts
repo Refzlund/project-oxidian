@@ -2534,11 +2534,9 @@ export class SyncEngine {
 			// → GOTCHA: a closed editor that can't say what was saved from it (a PDF's note): the document is written over the
 			//   file, whatever that holds. Its own older save would read as another program's, and undo what others did since.
 			const unknown = bound && saved?.() === undefined;
-			if (unknown) this.ctx.letGo.delete(fileId);
-			else this.ctx.letGo.set(fileId, () => ({ leaving: true, base: saved?.(), editor }));
+			this.ctx.letGo.set(fileId, () => (unknown ? { leaving: true, docWins: true } : { leaving: true, base: saved?.(), editor }));
 			this.enqueue(async () => {
-				if (unknown) await writeNote(this.ctx, fileId, undefined, { docWins: true, leaving: true });
-				else if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
+				if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});

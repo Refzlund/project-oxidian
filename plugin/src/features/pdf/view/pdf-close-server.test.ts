@@ -102,8 +102,14 @@ for (const [what, change, left] of [
 	['deletes', (marks: Annotation[]) => marks.filter((a) => a.id !== 'hers'), ['first at 100']],
 	['moves', (marks: Annotation[]) => marks.map((a) => (a.id === 'hers' ? { ...a, x: 555 } : a)) as Annotation[], ['first at 100', 'hers at 555']]
 ] as const)
-	for (const refused of [false, true])
-		test(`he ${what} the mark she made${refused ? ', which her disk refuses to write once' : ''}, and she closes the PDF: his change stays, on both`, async () => {
+	for (const [refused, meanwhile] of [
+		[false, 'nothing'],
+		[true, 'nothing'],
+		[false, 'a pass'],
+		[true, 'a pass'],
+		[true, 'opened again']
+	] as const)
+		test(`he ${what} the mark she made${refused ? ', which her disk refuses to write once' : ''}, and she closes the PDF${{ nothing: '', 'a pass': ' as a pass runs', 'opened again': ', and opens it again at once' }[meanwhile]}: his change stays, on both`, async () => {
 			world = new World()
 			const arthur = await world.setup('Arthur', { merges: merges() })
 			await online(arthur)
@@ -125,7 +131,16 @@ for (const [what, change, left] of [
 			// (Her file still has her mark where she made it: that is the case.)
 			expect(marks(basia).includes('hers at 200')).toBe(refused)
 
+			if (meanwhile === 'a pass') void basia.engine.syncNow()
+			// (Sync is busy: what the close queues waits.)
+			let go = () => {}
+			if (meanwhile === 'opened again') (basia.engine as unknown as { enqueue(task: () => Promise<void>): void }).enqueue(() => new Promise((resolve) => (go = resolve)))
 			await hers.close()
+			if (meanwhile === 'opened again') {
+				const again = await open(basia)
+				go()
+				await again.close()
+			}
 			await world.settle()
 			await his.close()
 			await world.settle()
