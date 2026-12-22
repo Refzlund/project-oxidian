@@ -3544,6 +3544,9 @@ export class SyncEngine {
 		// date: acting on them would look like both sides changed and make a conflict copy.
 		const known = this.tree.byFile(file.fileId);
 		if (known && file.version < known.version) return;
+		// A file deleted that this machine has nothing of. One made here since may have its path, and isn't it.
+		// → NOTE: only where deletes are counted. Elsewhere that file is taken away for a moment and fetched again, as ever.
+		if (this.ctx.counted && file.deleted && !known) return;
 		if (file.kind === 'note') return syncNoteRemote(this.ctx, file);
 		const rec = this.tree.byFile(file.fileId);
 		// On mobile data, a new file of the person's own over the limits arrives as a placeholder (the person sees it,

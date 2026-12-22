@@ -147,22 +147,22 @@ test('a note changed in the vault while it was ignored and removed here comes do
 	expect(agent.fs.text('Work/data/a.md')).toBe('two\n');
 });
 
-test('a file changed in the vault and removed here before any scan saw it ignored stays there too', async () => {
-	const laptop = await laptopWith({ 'Work/data/a.txt': 'one', 'Work/keep.md': 'keep\n' });
+test('a note changed in the vault and removed here before any scan saw it ignored stays there too', async () => {
+	const laptop = await laptopWith({ 'Work/data/a.md': 'one\n', 'Work/keep.md': 'keep\n' });
 	let ignoring = false;
 	const agent = await agentOf(laptop, { ignored: (path) => ignoring && path.startsWith('Work/data/') });
 	await until(() => agent.engine.connected);
 	await agent.engine.idle();
 	ignoring = true;
 	// Heard of over the socket, by a read of the log alone.
-	laptop.fs.put('Work/data/a.txt', 'two');
+	laptop.fs.put('Work/data/a.md', 'two\n');
 	await laptop.engine.syncNow();
 	await until(async () => ((await agent.store.get<unknown[]>('ignored-changes')) ?? []).length > 0);
-	agent.fs.files.delete('Work/data/a.txt');
+	agent.fs.files.delete('Work/data/a.md');
 	ignoring = false;
 	expect((await agent.engine.flush()).done).toBe(true);
-	expect(await onServer(laptop)).toEqual(['Work/data/a.txt', 'Work/keep.md']);
-	expect(agent.fs.text('Work/data/a.txt')).toBe('two');
+	expect(await onServer(laptop)).toEqual(['Work/data/a.md', 'Work/keep.md']);
+	expect(agent.fs.text('Work/data/a.md')).toBe('two\n');
 });
 
 test('a note removed here while it was ignored still sends the edit of it that hasn’t gone up', async () => {
@@ -296,8 +296,20 @@ test('files this machine made, sent, and then lost all at once are asked about t
 	const laptop = await laptopWith({ 'Work/keep.md': 'keep\n' });
 	const agent = await agentOf(laptop, {}, { options: { socket: noSocket } });
 	const paths = Array.from({ length: 12 }, (_, i) => `Work/out/${i}.${i % 2 ? 'md' : 'txt'}`);
-	for (const path of paths) agent.fs.put(path, `${path}\n`);
+	// A few deleted in earnest before, and made again: that they were counted once says nothing of the next time.
+	for (const path of paths.slice(0, 4)) agent.fs.put(path, 'before');
 	expect((await agent.engine.flush()).done).toBe(true);
+	for (const path of paths.slice(0, 4)) agent.fs.files.delete(path);
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(await onServer(laptop)).toEqual(['Work/keep.md']);
+
+	// Sent as they're made, with no pass over everything in between.
+	for (const path of paths) {
+		agent.fs.put(path, `${path}\n`);
+		agent.engine.fileChanged(path);
+	}
+	await agent.engine.idle();
+	expect(await onServer(laptop)).toHaveLength(13);
 	// Its own uploads are in the server's log still to be read.
 	for (const path of paths) agent.fs.files.delete(path);
 	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
@@ -439,9 +451,11 @@ test('an edit sent before a restart costs nothing more after it', async () => {
 	await until(() => laptop.engine.connected);
 	laptop.fs.put('a.md', 'a, edited\n');
 	await laptop.engine.syncNow();
-	await laptop.store.set('edited-notes', [[laptop.engine.fileIdOf('a.md')!, 1]]);
+	const id = laptop.engine.fileIdOf('a.md')!;
 	const net = network();
 	await offline(laptop);
+	// Closed before it heard that the server has it.
+	await laptop.store.set('edited-notes', [[id, 1]]);
 	const again = await world.joined('Ada', laptop.info, (laptop.engine as unknown as { ports: Ports }).ports.keys, { fs: laptop.fs, store: laptop.store, fetch: net.fetch });
 	// The pass at the start waits until the welcome has said what the server has.
 	const list = laptop.fs.list.bind(laptop.fs);
