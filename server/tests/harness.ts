@@ -13,6 +13,7 @@ import {
 	type SocketLike
 } from '@oxidian/sync-client';
 import { fromBase64 } from '@oxidian/protocol';
+import type { Platform } from '../src/http/router';
 import { startLocalServer, type LocalServer } from '../src/local/server';
 
 export const SMALL_CHUNKS = { min: 4 * 1024, avg: 16 * 1024, max: 64 * 1024 };
@@ -77,8 +78,9 @@ export class World {
 		/**
 		 * `noteLogMs`: tests log every live edit at once, unless they measure the real gathering (`LIMITS.noteLogMs`).
 		 * `startAt`: where the server's clock starts, for tests whose answers depend on the date.
+		 * `program`: the `oxidian` program it hands out, for a test that downloads it as an agent does.
 		 */
-		serverOptions: { noteLogMs?: number; startAt?: number } = {}
+		serverOptions: { noteLogMs?: number; startAt?: number; program?: Platform['program'] } = {}
 	) {
 		this.server = startLocalServer({ setupKey: 'setup-key', secret: 'test-secret', noteLogMs: 0, ...serverOptions });
 		this.vault = vault;

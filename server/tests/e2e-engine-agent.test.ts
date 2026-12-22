@@ -125,6 +125,36 @@ test('it is asked about content alone: not for a delete, a move, or a file touch
 	expect(await onServer(laptop)).toEqual(['Work/a.txt', 'Work/moved.md']);
 });
 
+test('a move nobody saw, made while it was off or out of reach, is a move: the same file, and not counted as deleted', async () => {
+	const files = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`Work/in/${i}.md`, `note ${i}\n`]));
+	const laptop = await laptopWith({ ...files, 'Work/data.txt': 'data' });
+	let reachable = true;
+	const flaky = ((url: string, init?: RequestInit) => (reachable ? fetch(url, init) : Promise.reject(new TypeError('out of reach')))) as typeof fetch;
+	const agent = await agentOf(laptop, { deleteBrake: BRAKE }, { options: { fetch: flaky } });
+	const ids = async () => Object.fromEntries((await laptop.engine.api.snapshot()).files.map((f) => [f.path, f.fileId]));
+	const before = await ids();
+	const paused = heard(agent, 'paused');
+
+	await offline(agent);
+	for (const path of Object.keys(files)) await agent.fs.rename(path, path.replace('/in/', '/out/'));
+	await online(agent);
+	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
+	const after = await ids();
+	for (const path of Object.keys(files)) expect([path, after[path.replace('/in/', '/out/')], path in after]).toEqual([path, before[path], false]);
+
+	// Told of it by its own vault, but with no way to say so then.
+	reachable = false;
+	await agent.fs.rename('Work/data.txt', 'Work/moved.txt');
+	agent.engine.fileRenamed('Work/data.txt', 'Work/moved.txt');
+	await agent.engine.idle();
+	await agent.engine.syncNow();
+	reachable = true;
+	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
+	expect((await ids())['Work/moved.txt']).toBe(before['Work/data.txt']);
+	expect(paused).toEqual([]);
+	expect((await laptop.engine.api.deletedFiles()).map((f) => f.path)).toEqual([]);
+});
+
 test('a note edited here while told to wait, and elsewhere meanwhile, loses neither side and sends nothing early', async () => {
 	const laptop = await laptopWith({ 'Work/note.md': 'first\n\nmiddle\n\nlast\n' });
 	const g = gate(() => 'wait');

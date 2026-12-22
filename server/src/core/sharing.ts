@@ -342,6 +342,9 @@ export class Sharing {
 		// → GOTCHA: pushing `loosen_at` alone (below) left `created` behind: the next edit found the hold over and
 		//   didn't restart it, and the note went out mid-typing.
 		else if (editor !== null && editor === row.owner) this.typed(row, editor);
+		// What someone else once opened up stays closed on the file itself (kept-closed.ts), whoever's change this is: the
+		// system's own too, as when the wait of an agent's new note that embeds this picture ends (`tick`).
+		const keptClosed = !!this.keptClosed.of(fileId)?.level;
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -379,6 +382,8 @@ export class Sharing {
 				if (prev.pending || prev.held) this.write(fileId, person, prev.level, null, null, 0);
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
+			} else if (keptClosed) {
+				this.write(fileId, person, prev.level, null, null, 1);
 			} else if (editor === row.owner || editor === null) {
 				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
 				// opening up by its owner, 30 quiet seconds.

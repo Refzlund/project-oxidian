@@ -417,7 +417,8 @@ test('what an agent opens up stays closed until its person shares it: to their o
 	expect(invited()).toMatchObject({ ...Object.fromEntries(kept.map((path) => [path, 'hidden'])), 'Site/plan.png': 'hidden', 'Site/open.md': 'edit' });
 	for (const word of ['secretplan', 'quietwords', 'halfwords', 'plan.md', 'in.md']) expect([word, sentTo(world, plain).includes(word)]).toEqual([word, false]);
 
-	// Its person's typing isn't sharing it, and nor is anyone being invited.
+	// Its person's typing isn't sharing it, and nor is anyone being invited. (Typed where the agent moved it to, once that is here.)
+	await laptop.engine.syncNow();
 	laptop.fs.put('Site/in.md', 'quietwords\nand more #tag\n');
 	await laptop.engine.syncNow();
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');

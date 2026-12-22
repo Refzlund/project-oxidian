@@ -15,9 +15,6 @@ import { EXIT } from './index';
 import { Net, proxyHint } from './net';
 import { currentState, inside, joinedFolders, newStateId, saveState, stateOf, stateRoot, type State } from './state';
 
-/** An address of the server's API for a workspace's vault. */
-export const vaultUrlOf = (target: { server: string; vault: string }, rest: string): string => `${target.server}/api/vaults/${target.vault}/${rest}`;
-
 const NEEDS_LINK = 'The link looks like https://<server>/agent/<vault>, with the key after # when it holds one. Copy it whole from what you were given, in single quotes.';
 
 /** A key as someone may hand it over: itself, or the link that holds it. */
