@@ -98,6 +98,43 @@ describe('another program saves the note', () => {
 		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('100 a month'), note('250')]);
 	});
 
+	// The file is the document with one stretch left out then, as an older save of her own would be.
+	describe('and takes out the line she had just typed on: a conflict copy keeps that', () => {
+		const typed = note('100 a month');
+		const without = typed.replace('Rent is 100 a month.\n\n', '');
+		async function typesOn(): Promise<LiveNote> {
+			const live = await opened();
+			live.text.insert(live.text.toString().indexOf('.', 12), ' a month');
+			expect(live.text.toString()).toBe(typed);
+			return live;
+		}
+
+		test("as a view closes that knows its own texts, and this isn't one", async () => {
+			const live = await typesOn();
+			basia.fs.put(NOTE, without);
+			live.close(undefined, () => false);
+			await world.settle();
+			for (const d of [arthur, basia]) expect(texts(d)).toEqual([typed, without]);
+			expect(told(basia)).toHaveLength(1);
+		});
+
+		test('at its second save, as sync is about to write the first together with hers', async () => {
+			const live = await typesOn();
+			const first = note('100', '25');
+			const second = first.replace('Rent is 100.\n\n', '');
+			basia.fs.put(NOTE, first);
+			const replace = basia.fs.replaceText.bind(basia.fs);
+			basia.fs.replaceText = async (path, expected, text) => {
+				if (path === NOTE && expected === first) basia.fs.put(NOTE, second);
+				return replace(path, expected, text);
+			};
+			live.close(loaded);
+			await world.settle();
+			for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('100 a month', '25'), second]);
+			expect(told(basia)).toHaveLength(1);
+		});
+	});
+
 	test('right after its tab closed, and she opens the note again before sync got to it: the save is in what she sees', async () => {
 		const live = await opened();
 		type(live, 'A cat.\n');
