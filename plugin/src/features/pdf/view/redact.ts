@@ -1,12 +1,11 @@
 import { newId } from '@oxidian/drawing/model'
 import { Notice } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import { farthest } from '../core/drawn-past'
-import { shared } from '../core/pieces'
-import type { RedactionAnnotation, UserRect } from '../core/types'
-import { coverRects, type PageText } from '../render/page-text'
-import { placesUnder, rectsToRedact, redactionLook, redactionsFromSelection, redactToolId, type PartArea, type SeenAround } from './area-marks'
-import { addToCompanion, areaTool, pickTool } from './area-tool'
+import { farthest } from '../core/drawn-page'
+import type { RedactionAnnotation } from '../core/types'
+import type { PageText } from '../render/page-text'
+import { placesUnder, rectsToRedact, redactionLook, redactionsFromSelection, redactToolId, seenIn, type PartArea, type SeenAround } from './area-marks'
+import { addToCompanion, areaTool, isClosedFor, pickTool } from './area-tool'
 import { activePdfView, registerPdfViewExtension, type PdfSelectionItem, type PdfViewContext, type PdfViewExtension } from './extensions'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import { withCover, type PdfTextSelection } from './text-selection'
@@ -37,23 +36,22 @@ const redactIcon = 'lucide-square-slash'
 /** *Redact*: marks the dragged rectangle, on each place of the PDF it's over. */
 function redactTool(ctx: PdfViewContext) {
 	return areaTool(ctx, { id: redactToolId, icon: redactIcon, label: redactLabel, cursor: 'crosshair' }, 'redaction', async (area, pdf, id) => {
-		const places = await placesUnder(area, (page, rect) => pdf.layer.isBlank(page, rect))
+		const places = await placesUnder(area, (page, rect) => pdf.layer.ownShown(page, rect))
 		const marked = await Promise.all(places.map((place) => rectsToRedact(place, (part) => seenAround(pdf, part))))
 		if (isClosed(ctx, pdf)) return
 		const look = redactionLook(ctx.plugin.settings.data.pdf)
 		addToCompanion(ctx, (companion) => places.map(({ page }, i): RedactionAnnotation => ({ id: i ? newId() : id, type: 'redaction', page, map: companion.header.pageMap, rects: marked[i].rects, ...look })))
-		for (const page of new Set(places.filter((_, i) => marked[i].unsure).map(({ page }) => page))) {
-			new Notice(`Look at page ${page}, where the part you marked was moved from: it was cut through something drawn there, and some of what you marked may still be seen beside its old place. Mark that too.`, 0)
+		for (const page of new Set(places.map(({ page }) => page))) {
+			const looks = marked.filter((_, i) => places[i].page === page).map(({ look }) => look)
+			const from = `Look at page ${page}, where the part you marked was moved from: `
+			if (looks.includes('not drawn')) new Notice(`${from}it couldn’t be drawn just now, so nobody checked whether some of what you marked is still beside its old place. Mark that too.`, 0)
+			else if (looks.includes('cut')) new Notice(`${from}it was cut through something there, and some of what you marked may still be seen beside its old place. Mark that too.`, 0)
 		}
 	})
 }
 
-/** Whether the PDF something was being marked in was closed meanwhile (another in this pane doesn't get its marks), which is said. */
-function isClosed(ctx: PdfViewContext, pdf: OpenedPdf): boolean {
-	if (ctx.pdf === pdf) return false
-	new Notice('The PDF was closed before the last mark for redaction was made, so that isn’t marked. Open it and mark it again.', 0)
-	return true
-}
+/** Whether the PDF something was being marked in was closed meanwhile, which is said. */
+const isClosed = (ctx: PdfViewContext, pdf: OpenedPdf) => isClosedFor(ctx, pdf, 'The PDF was closed before the last mark for redaction was made, so that isn’t marked. Open it and mark it again.')
 
 /** What's seen of the page a moved part is from, around an area of it (`rectsToRedact`). */
 async function seenAround(pdf: OpenedPdf, { page, rect }: PartArea): Promise<SeenAround> {
@@ -61,12 +59,9 @@ async function seenAround(pdf: OpenedPdf, { page, rect }: PartArea): Promise<See
 	try {
 		const { layer } = pdf
 		// (One after the other: what PDF.js reads of a page for one may be let go again by the next.)
-		const mostlyPicture = await layer.mostlyPicture(page)
-		const pictures = await layer.pictures(page)
+		const shapes = await layer.drawnOn(page)
 		const drawn = await layer.drawnAround(page, rect, farthest + 8)
-		// (Words over a picture may only be what was recognised in it, not quite where its letters are.)
-		const words = !text || text.recognised || mostlyPicture ? [] : text.runs.flatMap(({ start, end }) => coverRects(text, start, end)).filter((box: UserRect) => !pictures.some((picture) => shared(picture, box)))
-		return { text, drawn: drawn && { page: drawn, words } }
+		return drawn ? seenIn(text, drawn, shapes) : { text, drawn: null }
 	} catch (error) {
 		// (Recovered: the person is told to look at the page themselves.)
 		console.error(`[Oxidian] PDFs: page ${page} couldn't be drawn to see what a part moved from it was cut through`, error)

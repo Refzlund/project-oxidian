@@ -20,7 +20,7 @@
 */
 
 import { isPiece } from '@oxidian/drawing/model'
-import { leftOutNote, lookNote } from '../core/left-out'
+import { leftOutNote, lookNote, saysLook } from '../core/left-out'
 import { markedThroughPiece, placedPieces, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/types'
 import { isPdfKind, isShownHighlight } from '../core/types'
@@ -268,8 +268,8 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 		const redacted = await saveRedactedCopy(pdfBytes, {
 			areas: plan.marks,
 			besides: async (stripped) => {
-				const { areas, unsure } = await cutThrough(stripped, placedPieces(companion.annotations), plan.marks, renderPage)
-				plan.notes.push(...unsure.map((page) => lookNote(page, 'a part you moved from it was cut through something drawn (a photo, or lines very close together), so what you marked couldn’t be told from what’s beside it. Up to a line’s height beside the part is removed as well. Check that nothing you marked can still be read there')))
+				const { areas, look } = await cutThrough(stripped, placedPieces(companion.annotations), plan.marks, renderPage)
+				plan.notes.push(...look.map((page) => lookNote(page, 'a part you moved from it was cut through something, so what you marked may go on beside the part’s old place. What seems to belong to it there is removed as well, up to a line’s height. Check that nothing you marked can still be read there, and that nothing else is missing')))
 				return areas
 			},
 			phrases: plan.phrases,
@@ -280,7 +280,8 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 			renderArea
 		})
 		redactionReport = { check: redacted.check, finishProblems: redacted.finishProblems }
-		if (!redacted.bytes) return { notes: [...plan.notes, 'The redacted copy failed its check, so no copy was written'], redactionReport }
+		// (No copy, so no page of it to look at.)
+		if (!redacted.bytes) return { notes: [...plan.notes.filter((note) => !saysLook(note)), 'The redacted copy failed its check, so no copy was written'], redactionReport }
 		base = redacted.bytes
 		basePassword = undefined
 		items = afterRedaction(plan)

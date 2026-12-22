@@ -1,11 +1,12 @@
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { concatTransformationMatrix, degrees, PDFDocument, popGraphicsState, pushGraphicsState, rgb, setTextRenderingMode, StandardFonts, TextRenderingMode, type PDFPage } from '@cantoo/pdf-lib'
 import type { Matrix } from '../core/coords'
+import * as search from '../core/drawn-past'
 import { saysLook } from '../core/left-out'
 import { mappedRect, pieceMatrix, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, UserRect } from '../core/types'
 import { buildCopy, type CopyDeps, type CopyInclude } from './copy'
-import { drawOutlined, scanned } from './drawn-letters-in-tests'
+import { drawOutlined, scanned, speckled } from './drawn-letters-in-tests'
 import { testRenderer } from './pdfjs-in-tests'
 
 /*
@@ -65,16 +66,6 @@ async function pages(kind: Kind | 'text', draw: (line: Draw, page: PDFPage) => P
 	return read.save()
 }
 
-/** Speckles, the same each run: about the middle, up to 10 either way. */
-function randomNoise(seed: number): () => number {
-	let state = seed
-	return () => {
-		state = (state * 48271) % 2147483647
-		const [a, b] = [state / 2147483647, ((state * 7) % 1000) / 1000]
-		return (a + b - 1) * 10
-	}
-}
-
 /** The darkest any pixel's red is in an area: 0 where a letter is, 255 on paper and in the red boxes. */
 async function darkest(bytes: Uint8Array, rect: UserRect, page = 1): Promise<number> {
 	const { data } = await renderer.renderArea(bytes, page, rect)
@@ -90,6 +81,9 @@ async function redacted(bytes: Uint8Array, ...annotations: unknown[]): Promise<{
 	expect(redactionReport?.finishProblems).toEqual([])
 	return { copy: copy!, look: notes.filter(saysLook) }
 }
+
+/** What the copy says when page 1 has to be looked at. */
+const named = [expect.stringContaining('Look at page 1 of the copy')]
 
 const secret = 'Account number 1234-5678-9012'
 /** Where that line is, at (72, 669) in 14 points, and those above and below it. */
@@ -116,7 +110,7 @@ describe.each([...kinds])('letters that are %s', (kind) => {
 		expect(await darkest(bytes, line)).toBeLessThan(60)
 		expect(await darkest(copy, line)).toBeGreaterThan(200)
 		for (const other of [above, below]) expect(await darkest(copy, other)).toBeLessThan(60)
-		expect(look).toEqual([])
+		expect(look).toEqual(named)
 	}, 60_000)
 
 	test.each([90, 270])('on a page turned by %i, its letters lying on their side: nothing is left either', async (turn) => {
@@ -127,7 +121,7 @@ describe.each([...kinds])('letters that are %s', (kind) => {
 		expect(await darkest(bytes, at(line))).toBeLessThan(60)
 		expect(await darkest(copy, at(line))).toBeGreaterThan(200)
 		for (const other of [above, below]) expect(await darkest(copy, at(other))).toBeLessThan(60)
-		expect(look).toEqual([])
+		expect(look).toEqual(named)
 	}, 60_000)
 })
 
@@ -140,11 +134,7 @@ test('a scan as scanners make them, a little askew and its paper speckled: nothi
 		await draw('Account number 1234-5678-9012, paid on time', 72, 669, 12)
 		await draw('The line below this one', 72, 655, 12)
 	})
-	const noise = randomNoise(7)
-	const bytes = await scanned(straight, 1, async (...of) => {
-		const pixels = await renderer.renderPage(...of)
-		return { ...pixels, data: pixels.data.map((value, i) => (i % 4 === 3 ? value : value * 0.92 + noise())) }
-	})
+	const bytes = await scanned(straight, 1, speckled(renderer.renderPage))
 	// Over the figures only, across the middle of them.
 	const part = piece([150, 667, 250, 674], { paper: '#ebebeb' })
 	const { copy, look } = await redacted(bytes, part, over(part))
@@ -153,7 +143,7 @@ test('a scan as scanners make them, a little askew and its paper speckled: nothi
 	expect(await darkest(copy, figures)).toBeGreaterThan(180)
 	expect(await darkest(copy, [170, 686, 230, 692])).toBeLessThan(60)
 	expect(await darkest(copy, [160, 657, 190, 664])).toBeLessThan(60)
-	expect(look).toEqual([])
+	expect(look).toEqual(named)
 }, 60_000)
 
 describe('what isn’t the marked words’', () => {
@@ -189,21 +179,41 @@ describe('what isn’t the marked words’', () => {
 		expect(await darkest(copy, line)).toBeGreaterThan(200)
 		expect(await kept(copy, bytes, [72, 695.5, 200, 704])).toBeGreaterThan(0.8)
 		expect(await kept(copy, bytes, [72, 644, 200, 652.5])).toBeGreaterThan(0.8)
-		expect(look).toEqual([])
+		// (That it isn't the marked words' is a guess.)
+		expect(look).toEqual(named)
 	}, 60_000)
 
-	test.each(['a picture', 'shapes'] as const)('letters that are %s, in a table: its lines and shaded rows stay, those crossing the part too', async (kind) => {
+	test.each([10, 12, 14])('a scan in %i points, the part’s edge right on the line above, its tails in the part: nearly all of that line stays, and the page is named', async (size) => {
+		const bytes = await pages('a picture', async (draw) => {
+			await draw('The invoice was paid in full on the first of July', 72, 700, size)
+			await draw('Account number 1234-5678-9012, paid on time', 72, 700 - size * 1.2, size)
+		})
+		const part = piece([70, 700 - size * 1.5, 420, 700])
+		const { copy, look } = await redacted(bytes, part, over(part))
+		expect(await darkest(copy, [72, 700 - size * 1.45, 400, 699.5])).toBeGreaterThan(200)
+		expect(await kept(copy, bytes, [72, 700.5, 400, 700 + size])).toBeGreaterThan(0.8)
+		expect(look).toEqual(named)
+	}, 60_000)
+
+	test.each([
+		['a picture', 'shaded', named],
+		['a picture', 'plain', []],
+		['shapes', 'shaded', []]
+	] as const)('letters that are %s, in a table with %s rows: its lines and rows stay, those crossing the part too', async (kind, rows, looks) => {
 		const bytes = await pages(kind, async (draw, page) => {
-			page.drawRectangle({ x: 60, y: 684, width: 300, height: 24, color: rgb(0.8, 0.85, 0.95) })
-			page.drawRectangle({ x: 60, y: 636, width: 300, height: 24, color: rgb(0.1, 0.2, 0.5) })
+			if (rows === 'shaded') {
+				page.drawRectangle({ x: 60, y: 684, width: 300, height: 24, color: rgb(0.8, 0.85, 0.95) })
+				page.drawRectangle({ x: 60, y: 636, width: 300, height: 24, color: rgb(0.1, 0.2, 0.5) })
+			}
 			for (const x of [60, 200, 360]) page.drawLine({ start: { x, y: 560 }, end: { x, y: 760 }, thickness: 0.8 })
 			for (const y of [636, 660, 684, 708]) page.drawLine({ start: { x: 60, y }, end: { x: 360, y }, thickness: 0.8 })
 			await threeLines(draw)
 		})
-		// Cut just past the lines above and below its row, into the shaded ones.
+		// Cut just past the lines above and below its row, into the shaded ones. (In a picture, a strip of one of those
+		// crossing the part's side could be a letter's stroke.)
 		const part = piece([62, 658, 358, 686])
 		const { copy, look } = await redacted(bytes, part, over(part))
-		expect(look).toEqual([])
+		expect(look).toEqual([...looks])
 		for (const other of [above, below]) expect(await kept(copy, bytes, other)).toBeGreaterThan(0.8)
 	}, 60_000)
 
@@ -221,7 +231,21 @@ describe('what isn’t the marked words’', () => {
 		const green = async (file: Uint8Array) => (await renderer.renderArea(file, 1, [91, 643.5, 121, 646.5])).data.filter((value, i) => i % 4 === 1 && value > 150).length
 		expect(await green(bytes)).toBeGreaterThan(20)
 		expect(await green(copy)).toBe(0)
+		expect(look).toEqual(named)
+	}, 60_000)
+
+	test('letters that are text, cut nowhere, in a table: nothing but the part is removed, and nobody has to look', async () => {
+		const bytes = await pages('text', async (draw, page) => {
+			page.drawRectangle({ x: 60, y: 684, width: 300, height: 24, color: rgb(0.8, 0.85, 0.95) })
+			for (const x of [60, 200, 360]) page.drawLine({ start: { x, y: 560 }, end: { x, y: 760 }, thickness: 0.8 })
+			for (const y of [636, 660, 684, 708]) page.drawLine({ start: { x: 60, y }, end: { x: 360, y }, thickness: 0.8 })
+			await threeLines(draw)
+		})
+		const part = piece([62, 658, 358, 686])
+		const { copy, look } = await redacted(bytes, part, over(part))
 		expect(look).toEqual([])
+		expect(await darkest(copy, line)).toBeGreaterThan(200)
+		for (const other of [above, below]) expect(await kept(copy, bytes, other)).toBeGreaterThan(0.8)
 	}, 60_000)
 
 	test('letters that are text, set too tightly for a gap between their lines: only the cut ones go', async () => {
@@ -232,24 +256,97 @@ describe('what isn’t the marked words’', () => {
 		})
 		const part = piece([70, 667.5, 300, 676])
 		const { copy, look } = await redacted(bytes, part, over(part))
-		expect(look).toEqual([])
+		expect(look).toEqual(named)
 		// (The type of the cut line reaches up to 683, over the feet of the line above.)
 		expect(await kept(copy, bytes, [72, 684, 300, 692])).toBeGreaterThan(0.8)
 		expect(await kept(copy, bytes, [72, 656, 300, 665])).toBeGreaterThan(0.8)
 	}, 60_000)
 })
 
+describe('what’s drawn over text', () => {
+	/** A form's line: typed underscores or dots, and figures over them in 18 points, as shapes or as a picture of them. */
+	const form = (typed: string, figures: 'shapes' | 'a picture') =>
+		pages('text', async (draw, page) => {
+			await draw(`Account no.: ${typed}`, 72, 672, 12)
+			await draw('Signed in Aarhus', 72, 640, 12)
+			if (figures === 'shapes') return drawOutlined(page, '1234 5678 9012', { x: 150, y: 673, size: 18 })
+			const inks = await PDFDocument.create()
+			await drawOutlined(inks.addPage([140, 20]), '1234 5678 9012', { x: 1, y: 3, size: 18 })
+			const picture = await scanned(await inks.save(), 1, renderer.renderPage)
+			const [drawn] = await page.doc.embedPdf(picture)
+			page.drawPage(drawn, { x: 149, y: 670 })
+		})
+	const underscores = '_'.repeat(24)
+	const dots = '.'.repeat(48)
+
+	test.each([
+		['underscores', underscores, 'shapes', 9],
+		['underscores', underscores, 'a picture', 9],
+		['dots', dots, 'shapes', 7],
+		['dots', dots, 'a picture', 7]
+	] as const)('figures over typed %s (%#): what a part was cut through of them goes', async (_, typed, figures, up) => {
+		const bytes = await form(typed, figures)
+		// Cut through the figures, above the middle of what's typed: that isn't the part's.
+		const part = piece([140, 669 + up, 330, 690])
+		const { copy, look } = await redacted(bytes, part, over(part))
+		const figure: UserRect = [150, 673.5, 280, 688]
+		expect(await darkest(bytes, figure)).toBeLessThan(60)
+		expect(await darkest(copy, figure)).toBeGreaterThan(200)
+		expect(await darkest(copy, [72, 672, 130, 681])).toBeLessThan(60)
+		expect(await darkest(copy, [72, 640, 160, 649])).toBeLessThan(60)
+		expect(look).toEqual(named)
+	}, 60_000)
+
+	test('a signature running up through the line above: as much of it goes as of a photo, and the copy has to be looked at', async () => {
+		const bytes = await pages('text', async (draw, page) => {
+			await draw('The line above this one, signed by the client herself', 72, 693, 12)
+			page.node.addContentStream(page.doc.context.register(page.doc.context.flateStream('1.2 w 150 662 m 155 700 165 735 170 730 c 176 724 160 690 168 676 c 175 664 185 720 196 712 c 205 705 190 670 214 668 c S')))
+		})
+		const part = piece([140, 655, 300, 685])
+		const { copy, look } = await redacted(bytes, part, over(part))
+		expect(look).toEqual(named)
+		// (Its strokes stand between 150 and 200 there; the words beside it stay.)
+		expect(await darkest(bytes, [150, 686, 200, 691])).toBeLessThan(120)
+		expect(await darkest(copy, [150, 684, 200, 708])).toBeGreaterThan(200)
+		expect(await darkest(copy, [72, 690, 136, 702])).toBeLessThan(60)
+		expect(await darkest(copy, [260, 690, 340, 702])).toBeLessThan(60)
+	}, 60_000)
+})
+
 describe('what can’t be told is said', () => {
+	test.each([...kinds, 'text'] as const)('letters that are %s: however wrong the search is about where they end, the page is named', async (kind) => {
+		const bytes = await pages(kind, threeLines)
+		const part = piece([70, 666, 300, 675.5])
+		// (It finds nothing at all: a page nobody thought of.)
+		const nothing = spyOn(search, 'drawnPast').mockImplementation((_pixels, _words, _parts, marks) => ({ past: marks.map(() => []), unsure: false }))
+		try {
+			const { copy, look } = await redacted(bytes, part, over(part))
+			expect(nothing).toHaveBeenCalledTimes(1)
+			if (kind !== 'text') expect(await darkest(copy, line)).toBeLessThan(60)
+			expect(look).toEqual(named)
+		} finally {
+			nothing.mockRestore()
+		}
+	}, 60_000)
+
 	test('a part cut from a photo: a line’s height beside it goes, no more, and the copy has to be looked at', async () => {
 		const bytes = await pages('a picture', (_, page) => {
 			for (let i = 0; i < 2400; i++) page.drawRectangle({ x: 60 + (i % 60) * 5, y: 500 + Math.floor(i / 60) * 5, width: 5, height: 5, color: rgb(((i * 37) % 97) / 97, ((i * 61) % 89) / 89, ((i * 17) % 83) / 83) })
 		})
 		const part = piece([100, 580, 300, 620])
 		const { copy, look } = await redacted(bytes, part, over(part))
-		expect(look).toEqual([expect.stringContaining('Look at page 1 of the copy')])
+		expect(look).toEqual(named)
 		const red = async (rect: UserRect) => (await renderer.renderArea(copy, 1, rect)).data.every((value, i) => value === (i % 4 === 0 || i % 4 === 3 ? 255 : 0))
 		expect(await red([77, 557, 323, 643])).toBe(true)
 		expect(await red([60, 646, 360, 660])).toBe(false)
 		expect(await darkest(copy, [60, 646, 360, 660])).toBeLessThan(60)
+	}, 60_000)
+
+	test('without a copy, as its check failed, there’s no page of it to look at', async () => {
+		const bytes = await pages('a picture', threeLines)
+		const part = piece([70, 666, 300, 675.5])
+		const { bytes: copy, notes } = await buildCopy(bytes, companion(part, over(part)), { include, mode: 'editable', outside: 'grow', covers: 'paint' }, { ...deps, engine: async (stripped) => stripped })
+		expect(copy).toBeUndefined()
+		expect(notes).toEqual([expect.stringContaining('no copy was written')])
 	}, 60_000)
 })

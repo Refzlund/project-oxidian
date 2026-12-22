@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { elementToCanvas, elementToUser, applyMatrix, displayMatrix } from './coords'
-import { blanksIn, coversOriginal, gapsIn, isWhite, liesOn, mappedRect, pieceMatrix, placedPieces, redactedInSource, sameSource, seeThrough, shared, sourceOf, takenFrom, throughPiece, type PieceAnnotation } from './pieces'
+import { blanksIn, coversOriginal, gapsIn, isWhite, liesOn, mappedRect, outside, pieceMatrix, placedPieces, redactedInSource, sameSource, seeThrough, shared, sourceOf, takenFrom, throughPiece, type PieceAnnotation } from './pieces'
 import type { Annotation, UserRect } from './types'
 
 /** A piece of a page's part, moved straight down by 100 points unless told otherwise. */
@@ -149,4 +149,17 @@ test('pieces that lost a page are not placed', () => {
 
 test('the box around a turned rectangle', () => {
 	expect(close(mappedRect(pieceMatrix(piece('a', [0, 0, 100, 20], { x: 0, y: 0, angle: 90 })), [0, 0, 100, 20]))).toEqual([40, -40, 60, 60])
+})
+
+test('what of an area is outside others: all of it but them, in rectangles that aren’t over each other', () => {
+	const area: UserRect = [0, 0, 100, 50]
+	expect(outside(area, [])).toEqual([area])
+	expect(outside(area, [[-10, -10, 200, 60]])).toEqual([])
+	expect(outside(area, [[100, 0, 200, 50]])).toEqual([area])
+	// Across its middle, and in it.
+	expect(outside(area, [[-10, 20, 110, 30]])).toEqual([[0, 30, 100, 50], [0, 0, 100, 20]])
+	const around = outside(area, [[40, 20, 60, 30], [50, 25, 80, 45]])
+	const size = (rects: readonly UserRect[]) => rects.reduce((sum, [l, b, r, t]) => sum + (r - l) * (t - b), 0)
+	expect(size(around)).toBe(5000 - 200 - 600 + 50)
+	expect(around.some((a, i) => around.some((b, j) => i !== j && shared(a, b)))).toBe(false)
 })

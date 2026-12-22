@@ -1,20 +1,23 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, spyOn, test } from 'bun:test'
 import { degrees, PDFDocument, PDFName, PDFNumber, setTextRenderingMode, StandardFonts, TextRenderingMode } from '@cantoo/pdf-lib'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { displayMatrix, displaySize, rectToDisplay } from '../core/coords'
-import { lookDpi } from '../core/drawn-past'
+import { lookDpi } from '../core/drawn-page'
+import * as search from '../core/drawn-past'
+import type { Shapes } from '../core/drawn-shapes'
 import { saysLook } from '../core/left-out'
 import { mappedRect, pieceMatrix, takenFrom, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, PageGeometry, RedactionAnnotation, UserRect } from '../core/types'
 import { pageEdges } from '../render/glyph-edges'
-import { nothingShown } from '../render/nothing-shown'
+import { drawnOnPage } from '../render/drawn-on-page'
+import { ownShown } from '../render/own-shown'
 import { pageText, placeRuns, selectionOf, type PageEdges, type PageText } from '../render/page-text'
 import type { PdfPage, TextContent } from '../render/pdfjs-types'
 import { ShownText } from '../render/piece-text'
-import { areaOnPage, areaOnParts, placesUnder, rectsToRedact, redactionsFromSelection } from '../view/area-marks'
+import { areaOnPage, areaOnParts, placesUnder, rectsToRedact, redactionsFromSelection, seenIn } from '../view/area-marks'
 import { selectionPart } from '../view/text-selection'
 import { buildCopy, type CopyDeps } from './copy'
-import { drawOutlined, scanned } from './drawn-letters-in-tests'
+import { drawOutlined, scanned, speckled } from './drawn-letters-in-tests'
 import { allShownText, allStrings } from './file-contents-in-tests'
 import { pageText as textOf, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
 
@@ -23,11 +26,14 @@ import { pageText as textOf, readWithPdfjs, testRenderer } from './pdfjs-in-test
 	happened to the part since: many random cases, each through the view's own way of marking (the words selected where
 	they show, or an area dragged over them) and the whole redacted copy.
 
-	What varies: what the letters are in the file (text, shapes, a picture, a picture with its text recognised); the
-	page's turn, box and `/UserUnit`; how the part cuts through the letters; its size, turn and place, over the page's
+	What varies: what the letters are in the file (text, shapes, a picture, a picture with its text recognised, shapes over
+	typed underscores or dots, text with a signature across it); the page's turn, box and `/UserUnit`; how the part cuts through the letters; its size, turn and place, over the page's
 	edge too, or in the gap another part left; whether it's then moved on, copied or deleted; whether its original shows;
 	how it's saved. The word is redacted in red and printed in black: any dark pixel left where it was is a piece of a
 	letter. And what wasn't marked stays: the words of that other part.
+
+	Where any ink of the word was beside what's marked, the copy also names the page to look at: so too in cases in which the
+	search for it is made to find nothing, and pieces of letters are left.
 */
 
 const renderer = testRenderer()
@@ -56,8 +62,9 @@ const size = 12
 const reach = { below: 0.25 * size, above: 0.95 * size }
 
 /** What a page's letters are in the file. */
-const kinds = ['text', 'shapes', 'a picture', 'a picture with its text recognised'] as const
+const kinds = ['text', 'shapes', 'a picture', 'a picture with its text recognised', 'shapes over typed underscores', 'shapes over typed dots', 'text with a signature across it'] as const
 type Kind = (typeof kinds)[number]
+const isText = (kind: Kind) => kind.startsWith('text')
 
 /** Two pages, the secret in the middle of a line of the first; and where it's printed. */
 async function pages(random: Random, kind: Kind) {
@@ -69,7 +76,11 @@ async function pages(random: Random, kind: Kind) {
 	const unit = random.one(1, 1, 2)
 	const line = bottom + Math.round(random.between(300, 700))
 	let place: UserRect = [0, 0, 0, 0]
-	const words: [string, number][] = [['The line above this one', line + 30], [`Account ${secret} of the client`, line], ['The line below this one', line - 30]]
+	// (What's typed where the word is written over it: as wide as it.)
+	const typed = kind.endsWith('underscores') ? '_' : kind.endsWith('dots') ? '.' : ''
+	const secretWidth = font.widthOfTextAtSize(secret, size)
+	const own = typed ? typed.repeat(Math.ceil(secretWidth / font.widthOfTextAtSize(typed, size))) : `${secret} of the client`
+	const words: [string, number][] = [['The line above this one', line + 30], [`Account ${own}`, line], ['The line below this one', line - 30]]
 	for (const number of [1, 2]) {
 		const page = doc.addPage([612, 792])
 		page.setMediaBox(left, bottom, 612, 792)
@@ -84,7 +95,11 @@ async function pages(random: Random, kind: Kind) {
 				else draw(text, y)
 			}
 			const start = left + 72 + font.widthOfTextAtSize('Account ', size)
-			place = [start, line - reach.below, start + font.widthOfTextAtSize(secret, size), line + reach.above]
+			place = [start, line - reach.below, start + secretWidth, line + reach.above]
+			if (typed) await drawOutlined(page, secret, { x: start, y: line, size })
+			// (From under the word up through the line above it, in one stroke.)
+			const across = [0.3, 0.7, 0.4, 0.6].map((share) => start + secretWidth * share)
+			if (kind === 'text with a signature across it') page.node.addContentStream(doc.context.register(doc.context.flateStream(`1 w ${across[0]} ${line - 12} m ${across[1]} ${line + 10} ${across[2]} ${line + 25} ${across[3]} ${line + 44} c S`)))
 		}
 	}
 	let bytes: Uint8Array = await doc.save()
@@ -116,6 +131,11 @@ async function shownText(bytes: Uint8Array) {
 			const made = await shown.of(number)
 			return placeRuns(pageText(made?.content ?? texts[number - 1]), made?.edges ?? edges[number - 1])
 		},
+		/** What a page draws besides its text, as the view reads it. */
+		async shapesOn(number: number): Promise<Shapes> {
+			const { fnArray, argsArray } = await (await page(number)).getOperatorList()
+			return drawnOnPage(fnArray, argsArray, pdfjs.OPS as unknown as Record<string, number>, (await page(number)).view as UserRect)
+		},
 		close: () => file.destroy()
 	}
 }
@@ -133,19 +153,16 @@ function markWords(text: PageText, page: number, secret: string): RedactionAnnot
 	return redactionsFromSelection({ text: secret, parts: [part] }, 0, newId, { color: stamped.color })
 }
 
-/** Whether nothing of a page's own shows in an area of it, as the view has it (`PageLayer.isBlank`). */
-async function isBlank(bytes: Uint8Array, page: number, area: UserRect, parts: readonly PieceAnnotation[]): Promise<boolean> {
+/** What of an area of a page shows something of the page's own, as the view has it (`PageLayer.ownShown`). */
+async function shownIn(bytes: Uint8Array, page: number, area: UserRect, parts: readonly PieceAnnotation[]): Promise<UserRect[]> {
 	const file = await readWithPdfjs(bytes)
 	const content = (await (await file.getPage(page)).getTextContent()) as unknown as TextContent
 	await file.destroy()
-	const { width, height, data, box } = await renderer.renderPage(bytes, page, 144)
-	const scale = width / (box[2] - box[0])
-	const at = ([l, b, r, t]: UserRect) => ({ x: (l - box[0]) * scale, y: (box[3] - t) * scale, w: (r - l) * scale, h: (t - b) * scale })
-	return nothingShown(content, area, takenFrom(parts, page), { image: { width, height, data: Uint8ClampedArray.from(data) }, inner: at(area), place: at })
+	return ownShown(content, area, takenFrom(parts, page), await renderer.renderPage(bytes, page, lookDpi))
 }
 
 /** Marks the secret by dragging *Redact* over it, on the part it's on, as the pages lie in the view. */
-async function markArea(bytes: Uint8Array, part: PieceAnnotation, others: PieceAnnotation[], place: UserRect, geometry: PageGeometry, own: PageText | null): Promise<RedactionAnnotation[]> {
+async function markArea(bytes: Uint8Array, part: PieceAnnotation, others: PieceAnnotation[], place: UserRect, geometry: PageGeometry, own: PageText, shapes: Shapes): Promise<RedactionAnnotation[]> {
 	const matrix = displayMatrix(geometry)
 	const { w, h } = displaySize(geometry)
 	const slots = [0, h + 200].map((y) => ({ page: { x: 0, y, w, h }, extent: { x: 0, y, w, h } }))
@@ -153,16 +170,27 @@ async function markArea(bytes: Uint8Array, part: PieceAnnotation, others: PieceA
 	const slot = slots[part.page - 1].page
 	const [from, to] = [{ x: slot.x + shown.x - 1, y: slot.y + shown.y - 1 }, { x: slot.x + shown.x + shown.w + 1, y: slot.y + shown.y + shown.h + 1 }]
 	const matrices = [matrix, matrix]
-	const places = await placesUnder({ page: areaOnPage(from, to, slots, matrices), parts: areaOnParts(from, to, slots, matrices, [part]) }, (page, rect) => isBlank(bytes, page, rect, [...others, part]))
+	const places = await placesUnder({ page: areaOnPage(from, to, slots, matrices), parts: areaOnParts(from, to, slots, matrices, [part]) }, (page, rect) => shownIn(bytes, page, rect, [...others, part]))
 	const page = await renderer.renderPage(bytes, 1, lookDpi)
 	return Promise.all(
 		places.map(async (each) => {
-			// (Its text says nothing certain here: what's drawn past the part is looked at on its own.)
-			const { rects, unsure } = await rectsToRedact(each, async () => ({ text: own, drawn: { page, words: [] } }))
-			expect(unsure).toBe(false)
+			const { rects, look } = await rectsToRedact(each, async () => seenIn(own, page, shapes))
+			// (Told when they mark it, too, that some of it is beside the part.)
+			if ('piece' in each && (await inkBeside(bytes, place, [each.rect]))) expect(look).toBe('cut')
 			return { id: newId(), type: 'redaction' as const, page: each.page, rects, ...stamped }
 		})
 	)
+}
+
+/** Whether a place on page 1 has ink that isn't under a mark. */
+async function inkBeside(bytes: Uint8Array, place: UserRect, marks: readonly UserRect[]): Promise<boolean> {
+	const { data, width, height } = await renderer.renderArea(bytes, 1, place)
+	const [across, up] = [width / (place[2] - place[0]), height / (place[3] - place[1])]
+	return Array.from({ length: width * height }, (_, i) => i).some((i) => {
+		const [x, y] = [place[0] + ((i % width) + 0.5) / across, place[3] - (Math.floor(i / width) + 0.5) / up]
+		// (Most of a point from a mark: what's nearer, it takes, or nobody can read.)
+		return data[i * 4] < 100 && !marks.some(([l, b, r, t]) => x > l - 0.9 && x < r + 0.9 && y > b - 0.9 && y < t + 0.9)
+	})
 }
 
 /** The darkest any pixel's red is in an area of a page: 0 where a letter is left, 255 on paper and in the red boxes. */
@@ -178,13 +206,16 @@ const after = ['nothing', 'moved on', 'copied', 'deleted'] as const
 // (A mark of the page's own, which the part was put under: moved on, the part is under it no more.)
 const cases = ways.flatMap((how) => after.filter((then) => how !== 'a mark the part was put under' || then === 'nothing' || then === 'copied').map((then) => ({ how, then })))
 /** Whether letters of a kind can be marked in a way: words are selected only where there are any. */
-const canBe = (kind: Kind, how: (typeof ways)[number]) => kind === 'text' || kind === 'a picture with its text recognised' || !how.startsWith('words')
+const canBe = (kind: Kind, how: (typeof ways)[number]) => isText(kind) || kind === 'a picture with its text recognised' || !how.startsWith('words')
 
 // Each way of marking with each thing done after, for text twice: with the letters' tops cut off, and cut anyhow.
 const all = [...cases.map((each) => ({ ...each, kind: 'text' as Kind, tops: true })), ...kinds.flatMap((kind) => cases.filter(({ how }) => canBe(kind, how)).map((each) => ({ ...each, kind, tops: false })))]
-for (const [index, { how, then, kind, tops }] of all.entries()) {
+// And with the search for what's beside a part finding nothing, what isn't text: twice each.
+const blind = kinds.filter((kind) => kind !== 'text').flatMap((kind) => ways.filter((how) => !how.startsWith('words')).flatMap((how) => [true, false].map((tops) => ({ how, then: 'nothing' as const, kind, tops, blind: true }))))
+for (const [index, { how, then, kind, tops, blind: isBlind }] of [...all.map((each) => ({ ...each, blind: false })), ...blind].entries()) {
 	const seed = index + 1
-	test(`#${seed}: letters that are ${kind}, marked by ${how}, the part then: ${then}`, async () => {
+	test(`#${seed}: letters that are ${kind}, marked by ${how}, the part then: ${then}${isBlind ? '; the search finds nothing' : ''}`, async () => {
+		using _ = isBlind ? spyOn(search, 'drawnPast').mockImplementation((_pixels, _words, _parts, marks) => ({ past: marks.map(() => []), unsure: false })) : undefined
 		const random = randomFrom(seed)
 		const { bytes, secret, geometry, line, place } = await pages(random, kind)
 		// Any letter whose middle is in it is the part's; it may cut off the rest of it, above or below.
@@ -200,13 +231,14 @@ for (const [index, { how, then, kind, tops }] of all.entries()) {
 
 		// Another part took the line above, in one piece, to the other page; this one may lie in the gap.
 		const other = { id: 'p0', type: 'piece', map: 0, page: 2, x: geometry.cropBox[0] + 60, y: geometry.cropBox[1] + 20, w: 300, h: 26, from: { page: 1, map: 0, rect: [geometry.cropBox[0] + 60, line + 20, geometry.cropBox[0] + 360, line + 46] }, paper: '#ffffff' } as PieceAnnotation
-		const inGap = how === 'an area on the part' && random.one(true, false)
+		// (Not where a signature goes on into that part: its gap is cut through something.)
+		const inGap = how === 'an area on the part' && random.one(true, false) && kind !== 'text with a signature across it'
 		if (inGap) Object.assign(part, { page: 1, x: from[0], y: line + 26 - (line - from[1]), w: from[2] - from[0], h: from[3] - from[1], angle: 0 })
 
 		const text = await shownText(bytes)
 		const markBy: Record<typeof how, () => Promise<RedactionAnnotation[]>> = {
 			'words selected on the part': async () => markWords(await text.of(part.page, part), part.page, secret),
-			'an area on the part': async () => markArea(bytes, part, [other], place, geometry, await text.of(1, null)),
+			'an area on the part': async () => markArea(bytes, part, [other], place, geometry, await text.of(1, null), await text.shapesOn(1)),
 			'words before they were moved': async () => markWords(await text.of(1, null), 1, secret),
 			'a mark the part was put under': async () => [{ id: newId(), type: 'redaction', page: part.page, rects: [mappedRect(pieceMatrix(part), place)], text: secret, ...stamped }]
 		}
@@ -221,7 +253,14 @@ for (const [index, { how, then, kind, tops }] of all.entries()) {
 		const { bytes: copy, redactionReport, notes } = await buildCopy(bytes, companion, { include, mode: random.one('editable', 'flatten'), outside: random.one('grow', 'leave'), covers: 'paint' }, deps)
 		expect(redactionReport?.check.passed).toBe(true)
 		expect(redactionReport?.finishProblems).toEqual([])
-		expect(notes.filter(saysLook)).toEqual([])
+
+		// What of the word was beside the part is said, wherever it went; nothing is, when all of it was in the part.
+		const isNamed = notes.some(saysLook)
+		const onPage = marks.flatMap(({ page, rects }) => (page === 1 && how !== 'a mark the part was put under' ? rects : rects.map(() => from)))
+		if (await inkBeside(bytes, place, onPage)) expect(isNamed).toBe(true)
+		const isWhole = from[0] < place[0] - 5 && from[1] < place[1] - 0.5 && from[2] > place[2] + 5 && from[3] > place[3] + 0.5
+		if (isWhole && kind !== 'text with a signature across it') expect(isNamed).toBe(false)
+		if (isBlind) return
 
 		// In no stream or string of the file, nor in what a reader finds on its pages.
 		const said = [await allShownText(copy!), await allStrings(copy!), await textOf(copy!, 1), await textOf(copy!, 2)].join('\n').replace(/\s/g, '')
@@ -239,3 +278,50 @@ for (const [index, { how, then, kind, tops }] of all.entries()) {
 		if (inGap && include.pieces) expect(await darkest(copy!, 2, [other.x, other.y, other.x + 150, other.y + 26])).toBeLessThan(60)
 	}, 60_000)
 }
+
+/*
+	A line moved into the gap another left, and *Redact* dragged over it: only it's marked, on paper as a scanner sees it
+	too, where no two pixels are the same; and what that other part was cut through is still the page's own.
+*/
+test.each([
+	['a little past the gap', { past: 1, cut: 0 }],
+	['over the line below as well', { past: 22, cut: 0 }],
+	['past the gap, whose line was cut through', { past: 1, cut: 6 }]
+])('on a speckled scan, a line moved into the gap of another, marked %s: nothing that’s marked is left', async (_, { past, cut }) => {
+	const doc = await PDFDocument.create({ updateMetadata: false })
+	const font = await doc.embedFont(StandardFonts.Helvetica)
+	const [page] = [doc.addPage([612, 792]), doc.addPage([612, 792])]
+	for (const [text, y] of [['First line, by nobody', 700], ['Line below it', 676], ['Secret 1234 5678', 500]] as const) page.drawText(text, { x: 72, y, size: 14, font })
+	const bytes = await scanned(await doc.save(), 1, speckled(renderer.renderPage))
+	const moved = (id: string, rect: UserRect, to: Partial<PieceAnnotation>) => ({ id, type: 'piece', map: 0, from: { page: 1, map: 0, rect }, paper: '#ebebeb', w: rect[2] - rect[0], h: rect[3] - rect[1], ...to }) as PieceAnnotation
+	// (Cut through, the gap ends above the feet of its line's letters.)
+	const first = moved('p0', [70, 694 + cut, 320, 714], { page: 2, x: 70, y: 300 })
+	const secret = moved('p1', [70, 494, 320, 514], { page: 1, x: 70, y: 694 })
+
+	const geometry: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
+	const text = await shownText(bytes)
+	const matrix = displayMatrix(geometry)
+	const slots = [0, 992].map((y) => ({ page: { x: 0, y, w: 612, h: 792 }, extent: { x: 0, y, w: 612, h: 792 } }))
+	const [from, to] = [{ x: 71, y: 792 - 713 }, { x: 260, y: 792 - 694 + past }]
+	const places = await placesUnder({ page: areaOnPage(from, to, slots, [matrix, matrix]), parts: areaOnParts(from, to, slots, [matrix, matrix], [first, secret]) }, (number, rect) => shownIn(bytes, number, rect, [first, secret]))
+	const drawn = await renderer.renderPage(bytes, 1, lookDpi)
+	const [own, shapes] = [await text.of(1, null), await text.shapesOn(1)]
+	await text.close()
+	const marks = await Promise.all(places.map(async (each) => ({ id: newId(), type: 'redaction', page: each.page, rects: (await rectsToRedact(each, async () => seenIn(own, drawn, shapes))).rects, ...stamped })))
+
+	const include = { highlights: false, ink: false, shapes: false, text: false, comments: false, bookmarks: false, snippets: false, fields: false, covers: false, pieces: true, redactions: true }
+	const companion: Companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [first, secret, ...marks] as unknown as Annotation[], unplaced: [], broken: [] }
+	const { bytes: copy } = await buildCopy(bytes, companion, { include, mode: 'editable', outside: 'leave', covers: 'paint' }, deps)
+	// The secret, where it was and where it is now.
+	expect(await darkest(bytes, 1, [72, 495, 190, 513])).toBeLessThan(60)
+	expect(await darkest(copy!, 1, [72, 495, 190, 513])).toBeGreaterThan(180)
+	expect(await darkest(copy!, 1, [72, 695, 259, 713])).toBeGreaterThan(180)
+	// The line of the gap: where it was moved to it's nobody's to redact, unless some of it is still on the page.
+	const left = await darkest(copy!, 2, [72, 306, 200, 319])
+	if (cut) expect(left).toBeGreaterThan(180)
+	else expect(left).toBeLessThan(60)
+	// The one below: only when it was dragged over.
+	const below = await darkest(copy!, 1, [72, 676, 150, 686])
+	if (past > 20) expect(below).toBeGreaterThan(180)
+	else expect(below).toBeLessThan(60)
+}, 60_000)

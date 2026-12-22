@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { drawnWith, type Ink } from './drawn-page-in-tests'
-import { drawnPast, farthest, type CutFrom } from './drawn-past'
+import { farthest } from './drawn-page'
+import { drawnPast, type CutFrom } from './drawn-past'
 import type { UserRect } from './types'
 
 /*
@@ -69,9 +70,41 @@ test('lines scanned askew: the gap above the letters is found where it is, thoug
 
 test('one blank row is a gap in a badly printed letter; two are where it ends', () => {
 	const row = 72 / 200
-	const broken = (rows: number) => [...word.map(([l, b, r]): UserRect => [l, b, r, 106]), ...word.map(([l, , r, t]): UserRect => [l, 106 + rows * row, r, t])]
-	expect(reach(look(broken(1)))).toBeGreaterThanOrEqual(109)
+	const broken = (rows: number) => [...word.map(([l, b, r]): UserRect => [l, b, r, 106]), ...word.map(([l, , r]): UserRect => [l, 106 + rows * row, r, 112])]
+	expect(reach(look(broken(1)))).toBeGreaterThanOrEqual(112)
 	expect(reach(look(broken(2)))).toBeLessThan(107.5)
+})
+
+test('the dots over the letters go with them, over those that end in the part too; the line above them stays', () => {
+	// (Two i's: the first ends at 104, in the part. Their dots are 1.5 points over them.)
+	const letters: UserRect[] = [[50, 95, 52, 104], [50, 105.5, 52, 107], ...word.slice(4), [90, 110.5, 92, 112]]
+	const lineAbove: UserRect = [40, 114, 120, 123]
+	const found = look([...letters, lineAbove])
+	for (const at of [[51, 106.5], [91, 111.5]] as const) expect([at, covers(found, at)]).toEqual([at, true])
+	expect(reach(found)).toBeLessThan(114)
+	// Where nothing was cut there's nothing to take: a comma of the line above, say.
+	expect(look([...word.map(([l, , r]): UserRect => [l, 95, r, 104]), [60, 106, 62, 108]]).past.flat()).toEqual([])
+})
+
+test('how much of a letter is in the part counts from the part’s edge, where the mark stops short of it', () => {
+	// (Small print, 6 points high: the part has 4.5 of them, the mark 2.)
+	const small = word.map(([l, , r]): UserRect => [l, 100.5, r, 106.5])
+	expect(reach(look(small, { marks: [[48, 95, 104, 102.5]] }))).toBeGreaterThanOrEqual(106.5)
+})
+
+test('stretches set aside as another line’s aren’t taken back through letters beside them that were', () => {
+	// The tails of the line above are in the part: some of 2 points, one of 4; its letters touch from one stretch to the next.
+	const own = word.map(([l, , r]): UserRect => [l, 90, r, 99])
+	const body: UserRect = [48, 105, 104, 114]
+	const found = look([...own, body, [50, 103, 52, 105], [66, 103, 68, 105], [94, 101, 96, 105]])
+	expect(covers(found, [95, 112])).toBe(true)
+	expect(covers(found, [51, 112])).toBe(false)
+	expect(covers(found, [67, 112])).toBe(false)
+})
+
+test('a mark more beside the part than in it is one on the page: it ends where it was meant to', () => {
+	const beside = look(word, { parts: [from([40, 80, 120, 84])], marks: [[48, 82, 104, 104]] })
+	expect(beside).toEqual({ past: [[]], unsure: false })
 })
 
 describe('bands of colour', () => {
@@ -86,7 +119,9 @@ describe('bands of colour', () => {
 		const letters = [60, 100, 140, 180, 220].map((x): UserRect => [x, 100, x + 20, 109])
 		const lines = [90, 120].map((y): UserRect => [20, y - 0.4, 300, y + 0.4])
 		const table: Ink[] = [{ rect: [20, 120, 300, 144], colour: '#ccd9f2' }, { rect: [20, 66, 300, 90], colour: '#1f4e9c' }, ...lines, ...letters]
-		for (const cell of [[90, 88, 170, 122], [15, 88, 170, 122], [15, 88, 310, 122]] as UserRect[]) expect([cell, look(table, { parts: [from(cell)], marks: [cell] })]).toEqual([cell, { past: [[]], unsure: false }])
+		// (Also right inside the table's own sides.)
+		table.push([20, 60, 20.8, 150], [299.2, 60, 300, 150])
+		for (const cell of [[90, 88, 170, 122], [15, 88, 170, 122], [15, 88, 310, 122], [23, 88, 297, 122]] as UserRect[]) expect([cell, look(table, { parts: [from(cell)], marks: [cell] })]).toEqual([cell, { past: [[]], unsure: false }])
 	})
 
 	test('letters in it that the part was cut through are, few as they may be', () => {

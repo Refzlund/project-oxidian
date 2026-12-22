@@ -1,4 +1,4 @@
-import { lookDpi, type DrawnPage } from './drawn-past'
+import { lookDpi, type DrawnPage } from './drawn-page'
 import { parseHex } from './paper'
 import type { UserRect } from './types'
 

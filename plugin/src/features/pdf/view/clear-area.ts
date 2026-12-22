@@ -1,7 +1,7 @@
 import type { CoverAnnotation } from '../core/types'
 import { newId } from '@oxidian/drawing/model'
 import { clearAreaToolId, coverAt, movePartToolId, placesUnder, redactToolId } from './area-marks'
-import { addToCompanion, areaTool } from './area-tool'
+import { addToCompanion, areaTool, isClosedFor } from './area-tool'
 import type { PdfViewContext, PdfViewExtension } from './extensions'
 import { selectsText } from './host-tools'
 
@@ -27,7 +27,7 @@ export const holdsToReveal = (tool: string) => ['select', 'hand', clearAreaToolI
 /** *Clear area*: covers the dragged rectangle in the paper's colour, on each place of the PDF it's over. */
 function clearAreaTool(ctx: PdfViewContext) {
 	return areaTool(ctx, { id: clearAreaToolId, icon: 'lucide-square-dashed', label: 'Clear area', cursor: 'crosshair' }, 'cover', async (area, pdf, id) => {
-		const places = await placesUnder(area, (page, rect) => pdf.layer.isBlank(page, rect))
+		const places = await placesUnder(area, (page, rect) => pdf.layer.ownShown(page, rect))
 		const papers = await Promise.all(
 			places.map(({ page, rect }) =>
 				pdf.layer.paperAround(page, rect).catch((error: unknown) => {
@@ -37,7 +37,7 @@ function clearAreaTool(ctx: PdfViewContext) {
 				})
 			)
 		)
-		if (ctx.pdf !== pdf) return
+		if (isClosedFor(ctx, pdf, 'The PDF was closed before the last area was cleared, so that isn’t cleared. Open it and clear it again.')) return
 		addToCompanion(ctx, (companion) => places.map(({ page, rect }, i): CoverAnnotation => ({ id: i ? newId() : id, type: 'cover', page, map: companion.header.pageMap, rect, paper: papers[i] })))
 	})
 }

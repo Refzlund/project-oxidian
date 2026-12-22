@@ -41,6 +41,25 @@ export function shared(a: UserRect, b: UserRect): UserRect | null {
 	return rect[2] > rect[0] && rect[3] > rect[1] ? rect : null
 }
 
+/** What of a rectangle is outside others: as few rectangles as cutting them off one by one leaves, whole rows first. */
+export function outside(rect: UserRect, others: readonly UserRect[]): UserRect[] {
+	return others.reduce<UserRect[]>(
+		(left, other) =>
+			left.flatMap((each): UserRect[] => {
+				const cut = shared(each, other)
+				if (!cut) return [each]
+				const around: UserRect[] = [
+					[each[0], cut[3], each[2], each[3]],
+					[each[0], each[1], each[2], cut[1]],
+					[each[0], cut[1], cut[0], cut[3]],
+					[cut[2], cut[1], each[2], cut[3]]
+				]
+				return around.filter(([l, b, r, t]) => r > l && t > b)
+			}),
+		[rect]
+	)
+}
+
 /** The box around a rectangle taken through a matrix. */
 export function mappedRect(matrix: Matrix, [left, bottom, right, top]: UserRect): UserRect {
 	const corners = [

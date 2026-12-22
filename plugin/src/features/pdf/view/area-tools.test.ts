@@ -5,8 +5,8 @@ import type { HostTool } from '../../drawings/session.svelte'
 import { emptyCompanion } from '../core/companion'
 import { displayMatrix } from '../core/coords'
 import { drawnWith } from '../core/drawn-page-in-tests'
-import { farthest } from '../core/drawn-past'
-import { blanksIn, markedThroughPiece, pieceMatrix, placedPieces, redactedInSource, type PieceAnnotation } from '../core/pieces'
+import { farthest } from '../core/drawn-page'
+import { blanksIn, markedThroughPiece, outside, pieceMatrix, placedPieces, redactedInSource, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, CoverAnnotation, PageGeometry, RedactionAnnotation, UserRect } from '../core/types'
 import { clearAreaExtension } from './clear-area'
 import type { PdfViewContext } from './extensions'
@@ -40,7 +40,7 @@ const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 
  * A view of one letter page at the world's origin, its companion note at `pageMap` 2, the editor at 100%, and
  * the settings' look for new redaction marks (black, unlabelled unless given).
  */
-function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: string; redactColour?: string; redactLabel?: string; pieces?: PieceAnnotation[]; blank?: boolean; own?: TextItem[]; ink?: UserRect[] } = {}) {
+function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: string; redactColour?: string; redactLabel?: string; pieces?: PieceAnnotation[]; gaps?: UserRect[]; own?: TextItem[]; ink?: UserRect[] } = {}) {
 	let companion: Companion = { ...emptyCompanion(), header: { ...emptyCompanion().header, pageMap: 2 }, annotations: [...(options.pieces ?? [])] }
 	const sampled: { page: number; rect: UserRect }[] = []
 	const revealed: (string | null)[] = []
@@ -53,9 +53,9 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 			get pieces() {
 				return placedPieces(companion.annotations)
 			},
-			isBlank: async () => options.blank ?? true,
-			mostlyPicture: async () => false,
-			pictures: async () => [],
+			// (Blank paper all over, unless it's said where parts moved from it left the only blank places.)
+			ownShown: async (_page: number, rect: UserRect) => (options.gaps ? outside(rect, options.gaps) : []),
+			drawnOn: async () => ({ letters: options.ink ?? [], plain: [] }),
 			drawnAround: async (_page: number, [l, b, r, t]: UserRect, more: number) => drawnWith([l - more, b - more, r + more, t + more], options.ink ?? []),
 			paperAround: async (page: number, rect: UserRect) => {
 				sampled.push({ page, rect })
@@ -230,12 +230,12 @@ describe('over a part of a page moved elsewhere', () => {
 	})
 
 	test('something of the page’s own under it, or beside it in the area, is marked on the page too, in one step', async () => {
-		const printed = viewWith({ pieces: [part()], blank: false })
+		const printed = viewWith({ pieces: [part()], gaps: [] })
 		expect(marks(await over(printed, redact(printed), [120, 305, 200, 325])).map(({ rects }) => rects[0])).toEqual([
 			[120, 305, 200, 325],
 			[120, 695, 200, 715]
 		])
-		const wide = viewWith({ pieces: [part()], blank: false })
+		const wide = viewWith({ pieces: [part()], gaps: [] })
 		const made = marks(await over(wide, redact(wide), [280, 305, 340, 325]))
 		expect(made.map(({ rects }) => rects[0])).toEqual([
 			[280, 305, 340, 325],
@@ -247,6 +247,19 @@ describe('over a part of a page moved elsewhere', () => {
 		// (Reaching out over empty paper, there's nothing to mark there.)
 		const past = viewWith({ pieces: [part()] })
 		expect(marks(await over(past, redact(past), [280, 305, 340, 325])).map(({ rects }) => rects[0])).toEqual([[280, 695, 300, 715]])
+	})
+
+	test('in the gap another part left, and past it: marked and cleared on the page is only what’s outside the gap', async () => {
+		const gap: UserRect = [90, 303, 310, 328]
+		for (const [extension, type] of [[redactExtension, 'redaction'], [clearAreaExtension, 'cover']] as const) {
+			const view = viewWith({ pieces: [part()], gaps: [gap] })
+			const made = (await over(view, extension.hostTools!(view.ctx)[0], [120, 300, 200, 326])).filter((a) => a.type === type) as (CoverAnnotation | RedactionAnnotation)[]
+			expect(made.map((each) => (each.type === 'cover' ? each.rect : each.rects[0]))).toEqual([
+				[120, 300, 200, 303],
+				[120, 690, 200, 716]
+			])
+			expect(new Set(made.map(({ id }) => id)).size).toBe(2)
+		}
 	})
 
 	test('one reaching past its page’s edge: what’s over the edge is marked too, also by a drag beginning beside the page', async () => {
@@ -261,7 +274,7 @@ describe('over a part of a page moved elsewhere', () => {
 
 	test('a page whose drawing can’t be read counts as having something under it', async () => {
 		const view = viewWith({ pieces: [part()] })
-		view.ctx.pdf!.layer.isBlank = async () => {
+		view.ctx.pdf!.layer.ownShown = async () => {
 			throw new Error('The page can’t be drawn')
 		}
 		const errors = spyOn(console, 'error').mockImplementation(() => {})
@@ -279,6 +292,8 @@ describe('over a part of a page moved elsewhere', () => {
 			[146, 695, 180, 720],
 			[148, 709.5, 172, 722]
 		])
+		// (Nothing is drawn in this test: what goes on past the part is empty paper, as the feet of these letters are.)
+		expect(notices).toEqual([])
 		// Words whole in the part add nothing.
 		const whole = viewWith({ pieces: [part()], own: [{ ...line, transform: [10, 0, 0, 10, 100, 700] }] })
 		expect(marks(await over(whole, redact(whole), [146, 305, 180, 325]))[0].rects).toHaveLength(1)
@@ -293,10 +308,21 @@ describe('over a part of a page moved elsewhere', () => {
 		const [left, bottom, right, top] = mark.rects[1]
 		expect([left <= 150, bottom <= 720, right >= 171, top >= 724, top < 727]).toEqual([true, true, true, true, true])
 		expect(mark.rects).toHaveLength(2)
-		expect(notices).toEqual([])
+		expect(notices).toEqual([expect.stringContaining('Look at page 1')])
 		// Whole in the part, they add nothing.
 		const whole = viewWith({ pieces: [part()], ink: strokes.map(([l, b, r]): UserRect => [l, b, r, 712]) })
 		expect(marks(await over(whole, redact(whole), [146, 305, 180, 330]))[0].rects).toHaveLength(1)
+		expect(notices).toHaveLength(1)
+	})
+
+	test('figures drawn over typed underscores that the part was cut through are marked too, though the PDF has a text there', async () => {
+		const typed: TextItem = { str: '____________', dir: 'ltr', transform: [10, 0, 0, 10, 100, 712], width: 72, height: 10, fontName: 'f', hasEOL: false }
+		// (The figures reach from 712 up to 726, all within the type's height; the part ends at 720.)
+		const figures = [150, 158, 166].map((x): UserRect => [x, 712, x + 2, 721.5])
+		const view = viewWith({ pieces: [part()], own: [typed], ink: figures })
+		const [mark] = marks(await over(view, redact(view), [146, 305, 180, 330]))
+		expect(mark.rects.slice(1).some(([left, bottom, right, top]) => left <= 150 && bottom <= 720 && right >= 168 && top >= 721.5)).toBe(true)
+		expect(notices).toEqual([expect.stringContaining('cut through')])
 	})
 
 	test('something that goes on far past the part, or a page that can’t be drawn: only the area is marked, and the page to look at is named', async () => {
@@ -319,6 +345,9 @@ describe('over a part of a page moved elsewhere', () => {
 		expect(errors).toHaveBeenCalledTimes(1)
 		errors.mockRestore()
 		expect(notices).toHaveLength(2)
+		expect(notices[1]).toContain('Look at page 1')
+		expect(notices[1]).toContain('couldn’t be drawn')
+		expect(notices[1]).not.toContain('cut through something')
 	})
 
 	test('the PDF closed while its page is still read: the mark can’t be made any more, which is said', async () => {
@@ -330,6 +359,14 @@ describe('over a part of a page moved elsewhere', () => {
 		expect(view.companion().annotations.filter((a) => a.type === 'redaction')).toEqual([])
 		expect(notices).toEqual([expect.stringContaining('mark it again')])
 		;(view.ctx as { pdf: unknown }).pdf = pdf
+	})
+
+	test('closed while an area is being cleared, that’s said as well', async () => {
+		const view = viewWith({ pieces: [part()] })
+		drag(clearAreaExtension.hostTools!(view.ctx)[0], [120, 792 - 325], [200, 792 - 305])
+		;(view.ctx as { pdf: unknown }).pdf = null
+		await settle()
+		expect(notices).toEqual([expect.stringContaining('clear it again')])
 	})
 
 	test('cleared on it, the page it’s from is cleared, in the paper there', async () => {

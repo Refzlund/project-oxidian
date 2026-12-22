@@ -87,6 +87,17 @@ export function areaTool(ctx: PdfViewContext, look: AreaToolLook, kind: 'cover' 
 }
 
 /**
+ * Whether the PDF something was being made in was closed meanwhile (another one in this view doesn't get it), which is
+ * said until it's clicked away: whoever dragged over something takes it to be done.
+ * @param lost - what to say
+ */
+export function isClosedFor(view: { readonly pdf: OpenedPdf | null }, pdf: OpenedPdf, lost: string): boolean {
+	if (view.pdf === pdf) return false
+	new Notice(lost, 0)
+	return true
+}
+
+/**
  * Adds annotations to the companion note of the PDF the view shows, as one step of the editor's undo
  * (`mark-history.ts`); says so when it can't take them (it waits for its PDF).
  * @param view - the view: its open PDF now, and its editor, whose undo history takes the step

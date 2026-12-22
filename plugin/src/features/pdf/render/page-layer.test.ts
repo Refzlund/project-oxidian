@@ -469,13 +469,14 @@ test('a page is drawn around an area as a redacted copy has it: unturned, up to 
 	}
 })
 
-test('a place on a page is blank when no words are there, seen or not, and one colour is drawn there', async () => {
+test('a place on a page shows nothing of its own when no words are there, seen or not, and one colour is drawn there', async () => {
 	const { doc } = await import('../../../testing/obsidian-dom')
 	const proto = Object.getPrototypeOf(doc.createElement('canvas')) as HTMLCanvasElement
 	const ownContext = proto.getContext
-	/** What the page draws: a pixel somewhere in the area, or nothing. */
+	/** What the page draws, as far as 24 points around the area: a spot at 10 points into it from its left and top, or nothing. */
 	let inked = false
-	proto.getContext = (() => ({ getImageData: (_x: number, _y: number, width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255).fill(inked ? 200 : 255, (30 * width + 30) * 4, (30 * width + 31) * 4) }) })) as never
+	const spot = Math.round((34 * 200) / 72)
+	proto.getContext = (() => ({ getImageData: (_x: number, _y: number, width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255).fill(inked ? 200 : 255, (spot * width + spot) * 4, (spot * width + spot + 1) * 4) }) })) as never
 	const page = {
 		rotate: 0,
 		view: [0, 0, 612, 792],
@@ -491,21 +492,25 @@ test('a place on a page is blank when no words are there, seen or not, and one c
 	try {
 		layer.mount(host)
 		layer.setLayout([{ x: 0, y: 0, w: 612, h: 792 }], [0], [letter])
-		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(true)
-		expect(await layer.isBlank(1, [110, 695, 200, 715])).toBe(false)
+		expect(await layer.ownShown(1, [100, 400, 200, 440])).toEqual([])
+		expect(await layer.ownShown(1, [110, 695, 200, 715])).toEqual([[110, 695, 200, 715]])
 		inked = true
-		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(false)
-		// Moved elsewhere, they're there no more: the words, and what's drawn (at 14 points from the area's corner).
+		expect(await layer.ownShown(1, [100, 400, 200, 440])).toEqual([[100, 400, 200, 440]])
+		// Moved elsewhere, they're there no more: the words, and what's drawn.
 		const moved = (rect: UserRect) => ({ id: 'p1', type: 'piece', page: 1, map: 0, x: 300, y: 50, w: rect[2] - rect[0], h: rect[3] - rect[1], from: { page: 1, map: 0, rect }, paper: '#ffffff' }) as PieceAnnotation
 		layer.setPieces([moved([90, 390, 210, 450])], [])
-		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(true)
-		layer.setPieces([moved([90, 390, 112, 450])], [])
-		expect(await layer.isBlank(1, [100, 400, 200, 440])).toBe(false)
+		expect(await layer.ownShown(1, [100, 400, 200, 440])).toEqual([])
+		// (Something shows beside the gap: that side of it is the page's.)
+		layer.setPieces([moved([90, 390, 106, 450])], [])
+		expect(await layer.ownShown(1, [100, 400, 200, 440])).toEqual([[106, 400, 200, 440]])
 		inked = false
 		layer.setPieces([moved([90, 690, 210, 720])], [])
-		expect(await layer.isBlank(1, [110, 695, 200, 715])).toBe(true)
+		expect(await layer.ownShown(1, [110, 695, 200, 715])).toEqual([])
 		layer.setPieces([{ ...moved([90, 690, 210, 720]), original: true }], [])
-		expect(await layer.isBlank(1, [110, 695, 200, 715])).toBe(false)
+		expect(await layer.ownShown(1, [110, 695, 200, 715])).toEqual([[110, 695, 200, 715]])
+		// (Cut through a word whose middle is outside the gap, all of it is still the page's.)
+		layer.setPieces([moved([90, 690, 101.5, 720])], [])
+		expect(await layer.ownShown(1, [95, 695, 200, 715])).toEqual([[95, 695, 200, 715]])
 	} finally {
 		layer.unmount()
 		proto.getContext = ownContext

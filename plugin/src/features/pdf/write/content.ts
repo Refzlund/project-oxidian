@@ -17,6 +17,7 @@
 */
 
 import { PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, StandardFontEmbedder, StandardFonts, type PDFDocument, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
+import type { Outline } from '../core/drawn-shapes'
 import type { UserPoint, UserRect } from '../core/types'
 import { decodeStream, latin1 } from './streams'
 
@@ -663,6 +664,9 @@ export type ContentEvent =
 			rectangle?: UserRect
 			/** Filled with a pattern, which can draw anything (text, pictures) inside the path. */
 			pattern: boolean
+			/** Its outlines by themselves, and how thick the line around them is, in user space (0 without one). */
+			outlines: Outline[]
+			line: number
 	  }
 	| { kind: 'shading'; box: UserRect | null }
 	| {
@@ -813,6 +817,8 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 	/** What was shown since the line began took a guessed width, so where the text is now is a guess too. */
 	let guessed = false
 	let path: UserPoint[] = []
+	/** The path's outlines, each with its points. */
+	let outlines: Outline[] = []
 	let pathShapes = 0
 	let onlyRectangle: UserRect | undefined
 	let pendingClip = false
@@ -878,6 +884,17 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		guessed = false
 	}
 
+	/** Adds points to the path being made: to its last outline, or as one that begins with them. */
+	const addToPath = (points: UserPoint[], begins: boolean, curved = false) => {
+		path.push(...points)
+		const outline = outlines.at(-1)
+		if (begins || !outline) outlines.push({ points, curved })
+		else {
+			outline.points.push(...points)
+			outline.curved ||= curved
+		}
+	}
+
 	const endPath = (fill: boolean, stroke: boolean, end: number) => {
 		if (path.length && (fill || stroke)) {
 			let box = boxOf(path)
@@ -887,7 +904,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				box = [box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow]
 			}
 			const rectangle = fill && !stroke && pathShapes === 1 && onlyRectangle ? onlyRectangle : undefined
-			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern })
+			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern, outlines, line: stroke ? Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) : 0 })
 			if (!pendingClip && pathStart >= 0) hooks.painted?.({ start: pathStart, end, box })
 		}
 		if (pendingClip && path.length) {
@@ -896,6 +913,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		}
 		pendingClip = false
 		path = []
+		outlines = []
 		pathShapes = 0
 		onlyRectangle = undefined
 		current = undefined
@@ -1087,7 +1105,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				break
 			case 'm':
 				current = point(num(a), num(b))
-				path.push(current)
+				addToPath([current], true)
 				pathShapes++
 				onlyRectangle = undefined
 				break
@@ -1095,12 +1113,12 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			case 'c':
 			case 'v':
 			case 'y':
-				for (let i = 0; i + 1 < operands.length; i += 2) path.push(point(num(operands[i]), num(operands[i + 1])))
-				if (op === 'v' && current) path.push(current)
+				for (let i = 0; i + 1 < operands.length; i += 2) addToPath([point(num(operands[i]), num(operands[i + 1]))], false, op !== 'l')
+				if (op === 'v' && current) addToPath([current], false)
 				break
 			case 're': {
-				const corners = [point(num(a), num(b)), point(num(a) + num(c), num(b)), point(num(a), num(b) + num(d)), point(num(a) + num(c), num(b) + num(d))]
-				path.push(...corners)
+				const corners = [point(num(a), num(b)), point(num(a) + num(c), num(b)), point(num(a) + num(c), num(b) + num(d)), point(num(a), num(b) + num(d))]
+				addToPath(corners, true)
 				pathShapes++
 				const straight = Math.abs(gs.ctm[1]) < 1e-9 && Math.abs(gs.ctm[2]) < 1e-9
 				onlyRectangle = straight && pathShapes === 1 ? boxOf(corners) : undefined

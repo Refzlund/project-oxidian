@@ -1,10 +1,13 @@
 import { rectToUser, type DisplayBox, type DisplayPoint, type Matrix } from '../core/coords'
 import type { PageSlot } from '../core/layout'
 import type { PdfSettings } from '../../../settings/settings'
-import { drawnPast, type DrawnPage } from '../core/drawn-past'
+import { hasToBeSeen } from '../core/cut-edges'
+import type { DrawnPage } from '../core/drawn-page'
+import { drawnPast } from '../core/drawn-past'
+import { certain, touches, type Shapes } from '../core/drawn-shapes'
 import { holds, mappedRect, pieceAt, pieceMatrix, placedPieces, placeShown, shared, throughPiece, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, CoverAnnotation, RedactionAnnotation, UserPoint, UserRect } from '../core/types'
-import type { PageText } from '../render/page-text'
+import { coverRects, type PageText } from '../render/page-text'
 import { lettersWhole } from '../render/piece-text'
 import { redactionsFromMatches } from '../write/redaction-marks'
 import { lineQuads, type PdfTextSelection } from './text-selection'
@@ -96,35 +99,50 @@ export interface DraggedArea {
 }
 
 /**
- * The places of the PDF an area is over: of each moved part under it, and its own page's, unless that shows nothing of
- * its own there. (Marked there too, the mark would stay on the blank paper once the part is moved on; and where another
- * part left a gap, that part's words would be marked as well.)
- * @param isBlank - whether nothing of a page's own shows in an area of it (`PageLayer.isBlank`)
+ * The places of the PDF an area is over: of each moved part under it, and of its own page what shows something of its own.
+ * (Marked there too, the mark would stay on the blank paper once the part is moved on; and where another part left a gap,
+ * that part's words would be marked as well.)
+ * @param ownShown - what of an area of a page shows something of the page's own (`PageLayer.ownShown`)
  */
-export async function placesUnder({ page, parts }: DraggedArea, isBlank: (page: number, rect: UserRect) => Promise<boolean>): Promise<(PageArea | PartArea)[]> {
+export async function placesUnder({ page, parts }: DraggedArea, ownShown: (page: number, rect: UserRect) => Promise<UserRect[]>): Promise<(PageArea | PartArea)[]> {
 	if (!page) return parts
 	if (!parts.length) return [page]
-	const blank = await isBlank(page.page, page.rect).catch((error: unknown) => {
+	const own = await ownShown(page.page, page.rect).catch((error: unknown) => {
 		// (Recovered: the page is taken to have something there, so nothing under the part is missed.)
 		console.error(`[Oxidian] PDFs: whether page ${page.page} is blank under a moved part couldn't be read; the area is made on it too`, error)
-		return false
+		return [page.rect]
 	})
-	return blank ? parts : [page, ...parts]
+	return [...own.map((rect) => ({ page: page.page, rect: rect.map(hundredth) as UserRect })), ...parts]
 }
 
 /** What's seen of a page around an area of it. */
 export interface SeenAround {
 	/** The page's own text, its characters placed; null when it can't be read. */
 	text: PageText | null
-	/** The page as drawn there, and where its words certainly are what's drawn; null when it can't be drawn. */
-	drawn: { page: DrawnPage; words: UserRect[] } | null
+	/**
+	 * The page as drawn there, where the letters of its text are, and what it draws besides (user space,
+	 * `render/drawn-on-page.ts`); null when it can't be drawn.
+	 */
+	drawn: { page: DrawnPage; text: UserRect[]; shapes: Shapes } | null
+}
+
+/**
+ * What's seen of a page drawn around an area.
+ * @param text - the page's own text; without it, any letter may be a drawn one
+ * @param shapes - what it draws besides its text
+ */
+export function seenIn(text: PageText | null, page: DrawnPage, shapes: Shapes): SeenAround {
+	if (!text) return { text, drawn: { page, text: [], shapes: { letters: [page.box], plain: [] } } }
+	// (Words recognised in a picture aren't quite where its letters are.)
+	const runs = text.recognised ? [] : text.runs.filter(({ start, end }) => coverRects(text, start, end).some((box) => touches(page.box, box)))
+	return { text, drawn: { page, text: runs.flatMap(({ start, end }) => Array.from({ length: end - start }, (_, i) => coverRects(text, start + i, start + i + 1)).flat()), shapes } }
 }
 
 /** What a dragged area marks for redaction on one place. */
 export interface ToRedact {
 	rects: UserRect[]
-	/** Whether what the part was cut through goes on so far beside it that nobody can tell what of it is marked. */
-	unsure: boolean
+	/** Why a person has to look at the page the part is from: it was cut through something, or couldn't be drawn. Null when they don't. */
+	look: 'cut' | 'not drawn' | null
 }
 
 /**
@@ -134,14 +152,20 @@ export interface ToRedact {
  * @param around - what's seen of the page a part is from
  */
 export async function rectsToRedact(place: PageArea | PartArea, around: (place: PartArea) => Promise<SeenAround>): Promise<ToRedact> {
-	if (!('piece' in place)) return { rects: [place.rect], unsure: false }
+	if (!('piece' in place)) return { rects: [place.rect], look: null }
 	const { text, drawn } = await around(place)
 	const round = (rect: UserRect) => rect.map(hundredth) as UserRect
-	const cut = text ? lettersWhole(text, place.rect).filter((letters) => !holds(place.piece.from.rect, letters)) : []
+	const { rect: part } = place.piece.from
+	const cut = text ? lettersWhole(text, place.rect).filter((letters) => !holds(part, letters)) : []
 	const rects = [place.rect, ...lineQuads(cut).map(round)]
-	if (!drawn) return { rects, unsure: true }
-	const { past, unsure } = drawnPast(drawn.page, drawn.words, [place.piece], rects)
-	return { rects: unsure ? rects : [...rects, ...past.flat().map(round)], unsure }
+	if (!drawn) return { rects, look: 'not drawn' }
+	const words = certain(drawn.text, (letter) => letter, drawn.shapes.letters)
+	const { past, unsure } = drawnPast(drawn.page, words, [place.piece], rects)
+	const added = [...rects.slice(1), ...past.flat().map(round)]
+	const onPage = { known: [...words, ...drawn.shapes.plain], drawn: drawn.shapes.letters }
+	const look = hasToBeSeen(drawn.page, onPage, [part], [place.rect], added) ? 'cut' : null
+	// (What goes on too far to tell is left for them to mark: a copy takes a line's height of it.)
+	return { rects: unsure ? rects : [place.rect, ...added], look }
 }
 
 /** A cleared area or a redaction mark: what the area tools make, and what a click on one selects. */

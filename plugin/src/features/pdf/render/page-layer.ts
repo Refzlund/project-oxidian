@@ -5,17 +5,19 @@ import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import type { PaperArea } from '../../drawings/paper-split'
 import { displayMatrix, multiplyMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
-import { lookDpi, type DrawnPage } from '../core/drawn-past'
+import { farthest, lookDpi, type DrawnPage } from '../core/drawn-page'
+import type { Shapes } from '../core/drawn-shapes'
 import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion, type PixelBox } from '../core/paper'
 import { mappedRect, pieceMatrix, placedPieces, placeShown, redactedInSource, takenFrom, type PieceAnnotation, type PieceSource } from '../core/pieces'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
 import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks, type HighlightMark } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import { charsEdges, pageEdges, runBox, withoutChars } from './glyph-edges'
-import { nothingShown, type AreaDrawn } from './nothing-shown'
 import type { PageEdges } from './page-text'
 import type { RecognisedText } from '../ocr/text-content'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
+import { drawnOnPage } from './drawn-on-page'
+import { ownShown } from './own-shown'
 import { coveredShare, pictureRects, sizeOf } from './pictures'
 import { canvasBox, placeExactly } from './exact-box'
 import { pointViewport } from './point-viewport'
@@ -322,19 +324,19 @@ export class PageLayer implements DrawingBackground {
 	}
 
 	/**
-	 * Whether nothing of a page's own shows in a rectangle on it, given the parts moved from it (`nothing-shown.ts`).
-	 * False when it can't be drawn now.
+	 * What of a rectangle on a page shows something of the page's own, given the parts moved from it (`own-shown.ts`).
+	 * All of it when it can't be drawn now.
 	 * @throws what PDF.js throws reading the page
 	 */
-	async isBlank(page: number, rect: UserRect): Promise<boolean> {
+	async ownShown(page: number, rect: UserRect): Promise<UserRect[]> {
 		const taken = takenFrom(this.#pieces, page)
 		const content = await this.textContent(page)
-		const drawn = await this.#sample(page, rect)
-		return !!drawn && nothingShown(content, rect, taken, drawn)
+		const drawn = await this.drawnAround(page, rect, farthest)
+		return drawn ? ownShown(content, rect, taken, drawn) : [rect]
 	}
 
-	/** A page's own content in a rectangle on it and a ring around that. */
-	async #sample(page: number, rect: UserRect): Promise<AreaDrawn | null> {
+	/** A page's own content in a rectangle on it and a ring around that, as pixels, and where in them the rectangle is. */
+	async #sample(page: number, rect: UserRect): Promise<{ image: ImageData; inner: PixelBox } | null> {
 		const matrix = this.matrixOf(page)
 		const slot = this.#slots[page - 1]
 		const doc = this.#root?.ownerDocument
@@ -344,11 +346,7 @@ export class PageLayer implements DrawingBackground {
 
 		const pdfPage = await this.#page(page - 1)
 		const viewport = pointViewport(pdfPage, { scale: sampleScale, rotation: this.#rotationOf(pdfPage, page - 1) })
-		const place = (each: UserRect): PixelBox => {
-			const { x, y, w, h } = rectToDisplay(matrix, each)
-			return { x: x * sampleScale - area.region.x, y: y * sampleScale - area.region.y, w: w * sampleScale, h: h * sampleScale }
-		}
-		return { image: await drawAfresh(pdfPage, viewport, area.region, doc), inner: area.inner, place }
+		return { image: await drawAfresh(pdfPage, viewport, area.region, doc), inner: area.inner }
 	}
 
 	/**
@@ -638,6 +636,16 @@ export class PageLayer implements DrawingBackground {
 	async pictures(page: number): Promise<UserRect[]> {
 		const pdfPage = await this.#page(page - 1)
 		return (await this.#factsOf(page - 1, pdfPage)).pictures
+	}
+
+	/**
+	 * Where a page draws something besides its text (user space, `drawn-on-page.ts`).
+	 * @throws what PDF.js throws reading the page
+	 */
+	async drawnOn(page: number): Promise<Shapes> {
+		const pdfPage = await this.#page(page - 1)
+		const { fnArray, argsArray } = await pdfPage.getOperatorList()
+		return drawnOnPage(fnArray, argsArray, this.lib.OPS, pdfPage.view as UserRect)
 	}
 
 	/**

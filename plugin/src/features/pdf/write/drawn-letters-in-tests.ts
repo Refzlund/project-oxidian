@@ -50,6 +50,20 @@ export async function drawOutlined(page: PDFPage, text: string, at: { x: number;
 	page.node.addContentStream(context.register(context.flateStream(outlined(await outlineFont(), text, at.x, at.y, at.size))))
 }
 
+/** Draws pages as `renderPage` does, on paper as a scanner sees it: a little grey, and speckled, the same each run. */
+export function speckled(renderPage: RenderPage, seed = 7): RenderPage {
+	let state = seed
+	const noise = () => {
+		state = (state * 48271) % 2147483647
+		const [a, b] = [state / 2147483647, ((state * 7) % 1000) / 1000]
+		return (a + b - 1) * 10
+	}
+	return async (...of) => {
+		const pixels = await renderPage(...of)
+		return { ...pixels, data: pixels.data.map((value, i) => (i % 4 === 3 ? value : value * 0.92 + noise())) }
+	}
+}
+
 /** The PDF with page `number` a picture of itself, as a scanner makes one. */
 export async function scanned(bytes: Uint8Array, number: number, renderPage: RenderPage, dpi = 200): Promise<Uint8Array> {
 	const beside: [number, number, number, number] = [-9000, -9000, -8999, -8999]

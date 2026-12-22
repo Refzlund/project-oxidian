@@ -15,7 +15,7 @@ import type { UserRect } from '../core/types'
 */
 
 /** A 2D affine transformation, as PDF writes them: a, b, c, d, e, f. */
-type Matrix = [number, number, number, number, number, number]
+export type Matrix = [number, number, number, number, number, number]
 
 const identity: Matrix = [1, 0, 0, 1, 0, 0]
 
@@ -31,24 +31,27 @@ function unitBox(m: Matrix): UserRect {
 	return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
 }
 
-const asMatrix = (value: unknown): Matrix | null =>
-	Array.isArray(value) && value.length >= 6 && value.slice(0, 6).every((n) => typeof n === 'number' && Number.isFinite(n)) ? (value.slice(0, 6) as Matrix) : null
+/** A matrix as PDF.js hands it over: numbers in an array, or (a form's) a typed one. */
+function asMatrix(value: unknown): Matrix | null {
+	const numbers = Array.isArray(value) || ArrayBuffer.isView(value) ? Array.from(value as ArrayLike<unknown>).slice(0, 6) : []
+	return numbers.length === 6 && numbers.every((n) => typeof n === 'number' && Number.isFinite(n)) ? (numbers as Matrix) : null
+}
 
 /** The operator numbers this reads (`pdfjsLib.OPS`). */
 export type Ops = Record<string, number>
 
 /**
- * The boxes (user space) of every picture a page paints, in drawing order.
+ * Goes through a page's drawing operations, keeping track of the transformation each is under.
  * @param ops - `pdfjsLib.OPS`, so the numbers come from the running PDF.js.
- * @param masks - image masks too: a black and white scan can be one, over the whole page
+ * @param visit - told each operation, with its arguments and the transformation to user space it's drawn under
  */
-export function pictureRects(fnArray: readonly number[], argsArray: readonly unknown[], ops: Ops, masks = false): UserRect[] {
-	const rects: UserRect[] = []
+export function walkOperations(fnArray: readonly number[], argsArray: readonly unknown[], ops: Ops, visit: (fn: number, args: unknown[], ctm: Matrix) => void): void {
 	const stack: Matrix[] = []
 	let ctm = identity
 	for (let i = 0; i < fnArray.length; i++) {
 		const fn = fnArray[i]
 		const args = (argsArray[i] ?? []) as unknown[]
+		visit(fn, args, ctm)
 		if (fn === ops.save) stack.push(ctm)
 		else if (fn === ops.restore) ctm = stack.pop() ?? ctm
 		else if (fn === ops.transform) ctm = multiply(asMatrix(args) ?? identity, ctm)
@@ -57,7 +60,17 @@ export function pictureRects(fnArray: readonly number[], argsArray: readonly unk
 			stack.push(ctm)
 			ctm = multiply(asMatrix(args[0]) ?? identity, ctm)
 		} else if (fn === ops.paintFormXObjectEnd) ctm = stack.pop() ?? ctm
-		else if (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject || (masks && fn === ops.paintImageMaskXObject)) rects.push(unitBox(ctm))
+	}
+}
+
+/**
+ * The boxes (user space) of every picture a page paints, in drawing order.
+ * @param masks - image masks too: a black and white scan can be one, over the whole page
+ */
+export function pictureRects(fnArray: readonly number[], argsArray: readonly unknown[], ops: Ops, masks = false): UserRect[] {
+	const rects: UserRect[] = []
+	walkOperations(fnArray, argsArray, ops, (fn, args, ctm) => {
+		if (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject || (masks && fn === ops.paintImageMaskXObject)) rects.push(unitBox(ctm))
 		else if (fn === ops.paintImageXObjectRepeat) {
 			// One image at several places: [id, scaleX, scaleY, positions (x, y pairs)].
 			const [, scaleX, scaleY, positions] = args as [unknown, number, number, ArrayLike<number>]
@@ -70,7 +83,7 @@ export function pictureRects(fnArray: readonly number[], argsArray: readonly unk
 				if (m) rects.push(unitBox(multiply(m, ctm)))
 			}
 		}
-	}
+	})
 	return rects
 }
 

@@ -8,12 +8,16 @@
 
 	→ KEY: letters the page has as text are known: each marked one that the part cut is taken whole (`lettersCutOff`).
 	→ KEY: letters may also be pictures or drawn shapes, which only looking at the page finds (`core/drawn-past.ts`), on
-	  every page whether it has text or not. Its text is left out of that, except over a picture: there it may only stand
-	  for letters in the picture, and not quite where they are.
+	  every page whether it has text or not. Its text is left out of that, except where something is drawn at it: there it
+	  may only stand for letters in a picture, or be what they were written over.
+	→ KEY: that's a guess, so whether a person has to look at the page is found on its own (`core/cut-edges.ts`).
 */
 
 import { PDFDocument, type PDFPage } from '@cantoo/pdf-lib'
-import { drawnPast, lookDpi, type CutFrom } from '../core/drawn-past'
+import { hasToBeSeen } from '../core/cut-edges'
+import { farthest, lookDpi } from '../core/drawn-page'
+import { drawnPast, type CutFrom } from '../core/drawn-past'
+import { addPath, certain, grown, touches, type Shapes } from '../core/drawn-shapes'
 import { holds } from '../core/pieces'
 import type { PageNumber, UserRect } from '../core/types'
 import { walkPage } from './content'
@@ -21,10 +25,10 @@ import type { RedactionArea } from './redact'
 import { markRects } from './redaction-marks'
 import type { RenderPage } from './render'
 
-/** What the marks take besides, and the pages where that couldn't be told (see the file's notes). */
+/** What the marks take besides, and the pages a person has to look at (see the file's notes). */
 export interface CutThrough {
 	areas: RedactionArea[]
-	unsure: PageNumber[]
+	look: PageNumber[]
 }
 
 /**
@@ -35,7 +39,7 @@ export interface CutThrough {
  */
 export async function cutThrough(bytes: Uint8Array, parts: readonly CutFrom[], marks: readonly RedactionArea[], renderPage: RenderPage): Promise<CutThrough> {
 	const numbers = [...new Set(marks.map((mark) => mark.page))].filter((page) => parts.some(({ from }) => from.page === page))
-	const found: CutThrough = { areas: [], unsure: [] }
+	const found: CutThrough = { areas: [], look: [] }
 	if (!numbers.length) return found
 
 	const pages = (await PDFDocument.load(bytes, { updateMetadata: false })).getPages()
@@ -44,20 +48,25 @@ export async function cutThrough(bytes: Uint8Array, parts: readonly CutFrom[], m
 		if (!page) continue
 		const sources = parts.filter(({ from }) => from.page === number)
 		const marked = marks.filter((mark) => mark.page === number)
-		const letters = lettersOn(page)
-		const areas = lettersCutOff(letters.all, sources, marked)
-		const all = [...marked, ...areas]
-		const { past, unsure } = drawnPast(
-			await renderPage(bytes, number, lookDpi),
-			letters.sure.map(({ type }) => type),
-			sources,
-			all.map(({ rect }) => rect)
+		const { letters, sure, shapes } = seenOn(
+			page,
+			marked.map(({ rect }) => grown(rect, farthest * 2))
 		)
-		found.areas.push(...areas, ...all.flatMap(({ page, color }, i) => past[i].map((rect) => ({ page, rect, color }))))
-		if (unsure) found.unsure.push(number)
+		const cut = lettersCutOff(letters, sources, marked)
+		const all = [...marked, ...cut]
+		const pixels = await renderPage(bytes, number, lookDpi)
+		const words = sure.map(({ type }) => type)
+		const { past } = drawnPast(pixels, words, sources, rectsOf(all))
+		const besides = [...cut, ...all.flatMap(({ page, color }, i) => past[i].map((rect) => ({ page, rect, color })))]
+		found.areas.push(...besides)
+		const cuts = sources.map(({ from }) => from.rect)
+		const onPage = { known: [...words, ...shapes.plain], drawn: shapes.letters }
+		if (hasToBeSeen(pixels, onPage, cuts, rectsOf(marked), rectsOf(besides))) found.look.push(number)
 	}
 	return found
 }
+
+const rectsOf = (areas: readonly RedactionArea[]): UserRect[] => areas.map(({ rect }) => rect)
 
 /*
 	──────────────────────────────
@@ -72,25 +81,42 @@ interface Letter {
 	type: UserRect
 }
 
+/** What's on a page. */
+interface SeenOn {
+	/** The letters it has as text. */
+	letters: Letter[]
+	/** Those near somewhere whose text certainly is what's seen at their place. */
+	sure: Letter[]
+	/** What else it draws near there. */
+	shapes: Shapes
+}
+
 /**
- * The letters a page has as text: all of them, and those whose text is certainly what's seen at their place. (Text over
- * or under a picture may be what was recognised in it; text in a font that can't be measured may be anywhere.)
+ * Reads what's on a page. (Text at a picture or a drawn shape may be what was recognised in it, or what it was written
+ * over; text in a font that can't be measured may be anywhere.)
+ * @param near - the areas that matter
  */
-function lettersOn(page: PDFPage): { all: Letter[]; sure: Letter[] } {
-	const all: Letter[] = []
+function seenOn(page: PDFPage, near: readonly UserRect[]): SeenOn {
+	const letters: Letter[] = []
 	const seen: Letter[] = []
-	const pictures: UserRect[] = []
+	const all: Shapes = { letters: [], plain: [] }
+	const { x, y, width, height } = page.getMediaBox()
+	const whole: UserRect = [x, y, x + width, y + height]
+	const isNear = (box: UserRect) => near.some((area) => touches(area, box))
 	let guessed = false
 	walkPage(page, (event) => {
 		if (event.kind === 'problem') guessed = true
-		else if (event.kind === 'image') pictures.push(event.box)
+		else if (event.kind === 'image') all.letters.push(event.box)
+		else if (event.kind === 'shading') all.letters.push(event.box ?? whole)
+		else if (event.kind === 'path') addPath(all, event.outlines, event)
 		if (event.kind !== 'glyph' || event.blank) return
 		const [left, bottom, right, top] = event.box
 		const letter = { x: (left + right) / 2, y: (bottom + top) / 2, type: event.type }
-		all.push(letter)
-		if (!event.invisible) seen.push(letter)
+		letters.push(letter)
+		if (!event.invisible && isNear(event.type)) seen.push(letter)
 	})
-	return { all, sure: guessed ? [] : seen.filter(({ x, y }) => !pictures.some((box) => isIn(box, x, y))) }
+	const shapes: Shapes = { letters: guessed ? [whole] : all.letters.filter(isNear), plain: all.plain.filter(isNear) }
+	return { letters, sure: certain(seen, ({ type }) => type, shapes.letters), shapes }
 }
 
 /** Whether a point is in a rectangle. */
