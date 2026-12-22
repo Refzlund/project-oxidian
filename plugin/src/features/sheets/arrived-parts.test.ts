@@ -328,13 +328,25 @@ describe('an undo or redo that leaves a cell as it is, because it changed elsewh
 	})
 
 	test('several cells: each named, in one notice', () => {
-		const pair = new Pair(twoValues)
+		// (A third cell of the row nobody changes: every cell of it changed at once holds his undo back instead, below.)
+		const pair = new Pair(sheet([['tag'], ['', 'old', 'old2', 'kept']]))
 		pair.arthurDoes(typeBoth)
 		pair.basiaDoes((s) => typeIn('C2', 'hers2')(typeIn('B2', 'hers')(s)))
 		pair.undo()
 		expect(inputAt(pair.arthur, 'B2')).toBe('hers')
 		expect(inputAt(pair.arthur, 'C2')).toBe('hers2')
 		expect(pair.arthur.notices).toEqual(['Your undo left 2 cells as they are: they were changed elsewhere after the change was made: Sheet 1!B2; Sheet 1!C2.'])
+		expect(pair.basia.text).toBe(pair.arthur.text)
+	})
+
+	test('every cell of the row at once: it may have moved, so his undo is not made, told', () => {
+		const pair = new Pair(twoValues)
+		pair.arthurDoes(typeBoth)
+		pair.basiaDoes((s) => typeIn('C2', 'hers2')(typeIn('B2', 'hers')(s)))
+		expect(pair.arthur.notices).toEqual([])
+		pair.undo()
+		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'C2')]).toEqual(['hers', 'hers2'])
+		expect(pair.arthur.notices).toEqual(["your undo wasn't made: every cell of a row of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong rows."])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
@@ -12,6 +12,7 @@ import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import type { Spreadsheet } from './model'
 import type { Selection } from './selection'
+import type { Arrival, SheetSession } from './session.svelte'
 import { appendLines, readLines } from '@oxidian/comments/section'
 import type { CommentLine } from '@oxidian/comments/lines'
 import { withThreadOn } from './comment-cells'
@@ -145,9 +146,12 @@ class SessionStandIn {
 		}
 		return new Workbook(this.spreadsheet)
 	}
-	load(spreadsheet: Spreadsheet, _fresh: boolean) {
+	load(spreadsheet: Spreadsheet, _fresh: boolean, arrival?: Arrival) {
 		this.spreadsheet = spreadsheet
+		this.arrivals.push(arrival)
 	}
+	/** What came with each spreadsheet loaded, in order (`SheetSession.load`). */
+	arrivals: (Arrival | undefined)[] = []
 	/** A change made in the grid. */
 	type(cell: string, text: string) {
 		this.spreadsheet = setInput(this.spreadsheet, 's1', parseCell(cell)!, text)
@@ -266,6 +270,8 @@ class NoticeStandIn {
 		this.containerEl.appendChild(this.messageEl)
 		noticesShown.push(this)
 	}
+	/** Taken off the screen: one refreshed takes its place (`NoticeOptions.refreshed`). */
+	hide() {}
 }
 /** Every notice shown, in the order of `noticesBy`. */
 const noticesShown: NoticeStandIn[] = []
@@ -305,7 +311,14 @@ mock.module('obsidian', () => ({
 	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
 }))
 mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
-mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
+/** What a view opened next makes its session with: the stand-in, but where a test needs a real undo history (`realSessions`). */
+let sessionClass: new (host: never, onChange: never) => object = SessionStandIn
+mock.module('./session.svelte', () => ({
+	SheetSession: function (host: never, onChange: never) {
+		return new sessionClass(host, onChange)
+	},
+	registerShortcuts: () => {}
+}))
 /** This device's formula bar choice (`formula-bar.svelte.ts`, whose rune can't run here): shown until switched. */
 const deviceBar = {
 	shown: true,
@@ -5025,6 +5038,189 @@ describe('two people in one spreadsheet, live', () => {
 				expect(told).toEqual([])
 			})
 		}
+	})
+
+	/*
+		The same views over the product's own sessions (`SheetSession`, compiled for bun), so an undo is a real one: what a
+		change of rows or columns by one person does to the other's undo (`undo-past-moves.ts`), from the change to the notice.
+	*/
+	describe("another person's change of rows or columns, and this one's undo", () => {
+		let compiled: Awaited<ReturnType<typeof compileRunes>>
+		let RealSession: typeof SheetSession
+		beforeAll(async () => {
+			compiled = await compileRunes(import.meta.dir, ['session', 'markdown-cells'])
+			RealSession = (await compiled.load<{ SheetSession: typeof SheetSession }>('session')).SheetSession
+		})
+		afterAll(() => compiled.remove())
+
+		/** Runs `open`, the views it opens having real sessions. */
+		async function realSessions<T>(open: () => Promise<T>): Promise<T> {
+			sessionClass = RealSession as never
+			try {
+				return await open()
+			} finally {
+				sessionClass = SessionStandIn
+			}
+		}
+		/** A person's real session. */
+		const real = (side: { session: SessionStandIn }) => side.session as unknown as SheetSession
+		/** What each cell of a person's sheet holds. */
+		const grid = (side: { session: SessionStandIn }) => cells(side)
+		/** What `act` had someone told, whoever it was. */
+		async function toldBy(act: () => unknown) {
+			const from = notices.length
+			await act()
+			return notices.slice(from)
+		}
+
+		const inserted = "Oxidian: your undo wasn't made: rows were inserted elsewhere since that change, so its values could end up in the wrong rows."
+		const inAnother = "Oxidian: your undo wasn't made: what one row of this spreadsheet held is in another row after a change made elsewhere, so its values could end up in the wrong rows."
+
+		/** Sorts the six names Z to A, their values with them. */
+		const sortNames = async () => {
+			const { sortRange } = await import('./sort')
+			return (s: Spreadsheet) => sortRange(s, 's1', parseRange('A1:B6')!, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? '')
+		}
+		/** Inserts a row above row `row`. */
+		const insertAbove = async (row: number) => {
+			const { insertLines } = await import('./structure')
+			return (s: Spreadsheet) => insertLines(s, 's1', 'row', row - 1, 1)
+		}
+		/** Types `text` in `cell`. */
+		const typed = (cell: string, text: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(cell)!, text)
+
+		/** Two people live, each step of either reaching the other before the next. */
+		async function livePair(clients: [number, number] = [10, 5], present = false) {
+			const both = await realSessions(() => steppedPair(records(true), clients, present))
+			const does = async (who: 'a' | 'b', act: (session: SheetSession) => unknown) => {
+				act(real(both[who]))
+				await settle()
+				await drain(both)
+			}
+			return { both, does }
+		}
+
+		/** Two devices of one note nobody has open live: what each saves reaches the other as the file's text. */
+		async function restPair() {
+			const text = records(true)
+			const [a, b] = await realSessions(async () => [await openView({ Budget: text }, 'Budget'), await openView({ Budget: text }, 'Budget')])
+			const does = async (who: 'a' | 'b', act: (session: SheetSession) => unknown) => {
+				const [by, to] = who === 'a' ? [a, b] : [b, a]
+				act(real(by))
+				await by.view.save()
+				await Bun.sleep(5)
+				if (by.vault.disk('Budget') !== to.vault.disk('Budget')) to.vault.outside('Budget', by.vault.disk('Budget'))
+				await Bun.sleep(20)
+			}
+			return { both: { a, b }, does }
+		}
+
+		for (const [how, open, sentence] of [
+			['live', livePair, inserted],
+			['at rest', restPair, inAnother]
+		] as const) {
+			test(`${how}: he sorts, she inserts a row above: his undo writes nothing over anyone's rows, and he is told why`, async () => {
+				const { both, does } = await open()
+				const [sort, insert] = [await sortNames(), await insertAbove(1)]
+				await does('a', (session) => session.apply(sort))
+				expect(grid(both.a).A1).toBe('name6')
+				expect(await toldBy(() => does('b', (session) => session.apply(insert)))).toEqual([])
+				const after = grid(both.a)
+				expect([after.A1, after.A2, after.B2]).toEqual([undefined, 'name6', 'v6'])
+				expect(await toldBy(() => does('a', (session) => session.undo()))).toEqual([sentence])
+				for (const side of [both.a, both.b]) expect(grid(side)).toEqual(after)
+			})
+
+			test(`${how}: he types, she inserts a row above: his undo does nothing, and he is told why`, async () => {
+				const { both, does } = await open()
+				const insert = await insertAbove(1)
+				await does('a', (session) => session.apply(typed('D3', 'mine')))
+				expect(await toldBy(() => does('b', (session) => session.apply(insert)))).toEqual([])
+				expect(await toldBy(() => does('a', (session) => session.undo()))).toEqual([sentence])
+				for (const side of [both.a, both.b]) expect(grid(side).D4).toBe('mine')
+			})
+
+			test(`${how}: guard: she inserts a row below everything, and types there: his undo still takes back his typing`, async () => {
+				const { both, does } = await open()
+				const insert = await insertAbove(8)
+				const told = await toldBy(async () => {
+					await does('a', (session) => session.apply(typed('B3', 'mine')))
+					await does('b', (session) => session.apply(insert))
+					await does('b', (session) => session.apply(typed('A8', 'name8')))
+					await does('a', (session) => session.undo())
+				})
+				expect(told).toEqual([])
+				for (const side of [both.a, both.b]) expect([grid(side).B3, grid(side).A8]).toEqual(['v3', 'name8'])
+			})
+		}
+
+		test("live: an empty row inserted elsewhere above what only his redo holds changes no text, and his redo is still not made, told", async () => {
+			const { both, does } = await livePair()
+			const insert = await insertAbove(8)
+			await does('a', (session) => session.apply(typed('B9', 'mine')))
+			await does('a', (session) => session.undo())
+			const text = both.a.ytext.toString()
+			expect(await toldBy(() => does('b', (session) => session.apply(insert)))).toEqual([])
+			expect(both.a.ytext.toString()).toBe(text)
+			expect(await toldBy(() => does('a', (session) => session.redo()))).toEqual([inserted.replace('undo', 'redo')])
+			expect(grid(both.a).B9).toBeUndefined()
+		})
+
+		test('an undo waiting for the others to agree, their insertion going first: told it was not made; asked for again, told why it is not', async () => {
+			// (Basia's client id is the lower: of two asked for at once, hers is made first.)
+			const { both, does } = await livePair([7, 2], true)
+			const [sort, insert] = [await sortNames(), await insertAbove(1)]
+			await does('a', (session) => session.apply(sort))
+			const told = await toldBy(async () => {
+				real(both.a).undo()
+				real(both.b).apply(insert)
+				await settle()
+				await drain(both)
+			})
+			expect(told).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
+			expect(await toldBy(() => does('a', (session) => session.undo()))).toEqual([inserted])
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) expect([grid(side).A1, grid(side).A2, side.view.liveAgreeing]).toEqual([undefined, 'name6', false])
+		})
+
+		test("his own values taking the place of others' lines for their cells, read back, hold back no undo: they came from him", async () => {
+			// He inserts a row and types two cells of it; she, without it, types the same two addresses: his text has two lines
+			// for each, hers read first. His next change of rows moves both, and his take their place (`writtenLive`).
+			const { both } = await livePair([10, 5])
+			const [insert, top] = [await insertAbove(3), await insertAbove(1)]
+			real(both.a).apply(insert)
+			real(both.a).apply((s) => typed('B3', 'a2')(typed('A3', 'a1')(s)))
+			real(both.b).apply((s) => typed('B3', 'b2')(typed('A3', 'b1')(s)))
+			await settle()
+			both.deliver('b', true)
+			await settle()
+			expect([grid(both.a).A3, grid(both.a).B3]).toEqual(['b1', 'b2'])
+			const told = await toldBy(async () => {
+				real(both.a).apply(top)
+				await settle()
+			})
+			expect([grid(both.a).A4, grid(both.a).B4]).toEqual(['a1', 'a2'])
+			expect(told).toEqual([])
+			expect(await toldBy(async () => (real(both.a).undo(), await settle()))).toEqual([])
+			expect(grid(both.a).A3).toBe('a1')
+		})
+	})
+
+	test("the changes of rows and columns that came with a text are handed to the session with it, and only those; none at rest", async () => {
+		const { insertLines } = await import('./structure')
+		const both = await steppedPair(records(true), [10, 5])
+		both.b.session.type('B5', 'typed')
+		await settle()
+		await drain(both)
+		both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+		await settle()
+		await drain(both)
+		expect(both.a.session.arrivals.map((arrival) => arrival?.ops?.map(({ kind, sheet }) => `${kind} ${sheet}`))).toEqual([undefined, [], ['lines s1']])
+
+		const { session, vault } = await openView({ Budget: records() }, 'Budget')
+		vault.outside('Budget', records(true))
+		await Bun.sleep(20)
+		expect(session.arrivals.map((arrival) => arrival?.ops ?? 'none')).toEqual(['none', []])
 	})
 })
 

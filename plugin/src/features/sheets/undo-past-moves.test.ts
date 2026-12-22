@@ -1,0 +1,1230 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
+import { columnName, parseCell, parseRange } from './address'
+import { arrivedCells, cellKey, contentOf } from './arrived-cells'
+import { clearRanges, mergeCells, setFramePart, setFrozen, setHidden, setInput, setSizes, setStyle, updateSheet } from './edit'
+import { spreadsheetWith } from './engine/workbook-fixture'
+import { dataRegion } from './filter'
+import { parseSheet, serializeSheet } from './format'
+import { mergeSheets } from './merge'
+import type { CellValue, Spreadsheet } from './model'
+import { moveCells } from './move'
+import { replayOp } from './op-replay'
+import { removeDuplicateRows } from './remove-duplicates'
+import type { SheetSession as Session } from './session.svelte'
+import { lineOpBetween, type LineOp } from './sheet-ops'
+import { sortRange } from './sort'
+import { deleteLines, insertLines, moveLines } from './structure'
+import { addSheet, deleteSheet, moveSheet, renameSheetTo, setSheetColor } from './tabs'
+import { beyondCellsNotice, carriedThrough, changedBeyondCells, changedSettings, judgeArrival, movedPast, movedPastNotice, reachOf, type JudgedMove } from './undo-past-moves'
+
+/*
+	What another device's changes of rows and columns do to this one's undo (`undo-past-moves.ts`), and what the person is
+	told: each judgement alone, then two people with real sessions (`SheetSession`, compiled for bun), a change reaching
+	the other live, with its rows and columns named, or at rest, as text alone. The view's part, that it hands the named
+	changes over, is in `view.test.ts`.
+*/
+
+/** The sentences, as approved: why, then what could go wrong. */
+const refused = (step: 'undo' | 'redo', why: string, lines: 'rows' | 'columns') => `your ${step} wasn't made: ${why}, so its values could end up in the wrong ${lines}.`
+const named = (did: string, lines: 'rows' | 'columns' = 'rows') => `${lines} were ${did} elsewhere since that change`
+const inAnother = (line: 'row' | 'column') => `what one ${line} of this spreadsheet held is in another ${line} after a change made elsewhere`
+const partInAnother = 'what one row of this spreadsheet held in some of its columns is in another row after a change made elsewhere'
+const doubted = (line: 'row' | 'column') => `every cell of a ${line} of this spreadsheet was changed elsewhere at once`
+const formulaRefused = (step: 'undo' | 'redo', why: string, lines: 'rows' | 'columns') => `your ${step} wasn't made: ${why}, so a formula it brings back could read the wrong ${lines}.`
+const ended = (where: string) => `your earlier changes can't be undone any more: this spreadsheet was changed elsewhere ${where}.`
+const beyondRefused = "your undo wasn't made: this spreadsheet was changed elsewhere in more than its cells since, and undoing it would take that back too."
+
+/** A change of a spreadsheet, as a command makes it. */
+type Change = (spreadsheet: Spreadsheet) => Spreadsheet
+
+/** Types `input` in `cell` of Sheet 1. */
+const typeIn =
+	(cell: string, input: string): Change =>
+	(s) =>
+		setInput(s, 's1', parseCell(cell)!, input)
+/** Several changes as one. */
+const all =
+	(...changes: Change[]): Change =>
+	(s) =>
+		changes.reduce((sheet, change) => change(sheet), s)
+const insertRow =
+	(row: number): Change =>
+	(s) =>
+		insertLines(s, 's1', 'row', row - 1, 1)
+const deleteRow =
+	(row: number): Change =>
+	(s) =>
+		deleteLines(s, 's1', 'row', row - 1, 1)
+/** What a cell of Sheet 1 holds, as a sort or Remove duplicates reads it. */
+const inputOf = (s: Spreadsheet, cell: string) => s.cells.find((c) => c.sheet === 's1' && c.cell === cell)?.input ?? ''
+const valueAt = (s: Spreadsheet) => (row: number, col: number) => inputOf(s, `${'ABCDEFGH'[col]}${row + 1}`)
+/** Sorts `range` by column B, A to Z. */
+const sortBy =
+	(range: string): Change =>
+	(s) =>
+		sortRange(s, 's1', parseRange(range)!, [{ col: 1, descending: false }], false, valueAt(s))
+/** Removes the rows of `range` that say again what a row above them says in column B. */
+const removeDuplicatesIn =
+	(range: string): Change =>
+	(s) =>
+		removeDuplicateRows(s, 's1', parseRange(range)!, { header: false, columns: [1] }, valueAt(s)).spreadsheet
+/** Cuts `range` and pastes it at `to`. */
+const cut =
+	(range: string, to: string): Change =>
+	(s) =>
+		moveCells(s, 's1', parseRange(range)!, 's1', parseCell(to)!)
+
+/** Four records under a header: a name, a value to sort by, and a note. */
+const records = { A1: 'name', B1: 'qty', C1: 'note', A2: 'a', B2: '4', C2: 'na', A3: 'b', B3: '3', C3: 'nb', A4: 'c', B4: '2', C4: 'nc', A5: 'd', B5: '1', C5: 'nd' }
+
+describe('whether a step can be gone to past the changes of rows and columns another device named', () => {
+	const shown = spreadsheetWith(records)
+	const frame = {}
+	/** What keeps typing in B3 of `step` from being undone, `changes` made elsewhere since, one after another. */
+	const keeps = (step: Spreadsheet, ...changes: Change[]) => {
+		const other = typeIn('B3', 'mine')(step)
+		let now = other
+		const moves = changes.map((change, at) => {
+			const next = change(now)
+			const op = lineOpBetween(now, next)!
+			now = next
+			return { at, sheet: op.sheet, by: new Map([[frame, op]]) }
+		})
+		return movedPast(reachOf(step, other, {}), moves, frame)
+	}
+
+	test('one that moves or deletes a line the sheet has anything on does: an insertion, a deletion, a move, a sort, Remove duplicates, columns', () => {
+		const doubled = typeIn('B4', '4')(shown)
+		const changes: [Spreadsheet, Change, string, 'rows' | 'columns'][] = [
+			[shown, insertRow(3), 'inserted', 'rows'],
+			[shown, insertRow(5), 'inserted', 'rows'],
+			[shown, deleteRow(5), 'deleted', 'rows'],
+			[shown, (s) => moveLines(s, 's1', 'row', 1, 1, 3), 'moved', 'rows'],
+			[shown, sortBy('A2:C5'), 'reordered', 'rows'],
+			[doubled, removeDuplicatesIn('A2:C5'), 'removed', 'rows'],
+			[shown, (s) => insertLines(s, 's1', 'col', 1, 1), 'inserted', 'columns'],
+			[shown, (s) => deleteLines(s, 's1', 'col', 2, 1), 'deleted', 'columns'],
+			[shown, (s) => moveLines(s, 's1', 'col', 0, 1, 1), 'moved', 'columns']
+		]
+		for (const [step, change, did, lines] of changes) expect(movedPastNotice(true, keeps(step, change)!)).toBe(refused('undo', named(did, lines), lines))
+	})
+
+	test('a cell only styled counts: the step has its style where it was', () => {
+		expect(keeps(setStyle(shown, 's1', [parseRange('D8')!], { fill: 'red' }), insertRow(7))).not.toBeNull()
+	})
+
+	test('one below everything keeps nothing, nor one to the right of everything', () => {
+		expect(keeps(shown, insertRow(6))).toBeNull()
+		expect(keeps(shown, (s) => deleteLines(s, 's1', 'row', 5, 3))).toBeNull()
+		expect(keeps(shown, (s) => insertLines(s, 's1', 'col', 3, 1))).toBeNull()
+	})
+
+	test('a range the sheet reads, with ends: a row inside it or at its last row counts, one just past it does not', () => {
+		const summed = typeIn('D1', '=SUM(B1:B20)')(shown)
+		for (const [row, counts] of [[10, true], [20, true], [21, false]] as const) {
+			expect(keeps(summed, insertRow(row)) !== null).toBe(counts)
+			// (Which is where the insertion rewrites it.)
+			expect(inputOf(insertRow(row)(summed), 'D1') !== '=SUM(B1:B20)').toBe(counts)
+		}
+	})
+
+	test('whole columns count for columns, never for rows, and whole rows the other way about', () => {
+		const column = typeIn('A1', '=SUM(F:F)')(spreadsheetWith({}))
+		expect(keeps(column, insertRow(4))).toBeNull()
+		expect(keeps(column, (s) => insertLines(s, 's1', 'col', 3, 1))).not.toBeNull()
+		const row = typeIn('A1', '=SUM(9:9)')(spreadsheetWith({}))
+		expect(keeps(row, (s) => insertLines(s, 's1', 'col', 3, 1))).toBeNull()
+		expect(keeps(row, insertRow(5))).not.toBeNull()
+		// (`F6:F` is written with a row, though it runs to the last: rows moved above it rewrite it.)
+		const open = typeIn('A1', '=SUM(F6:F)')(spreadsheetWith({}))
+		expect(keeps(open, insertRow(5))).not.toBeNull()
+		expect(keeps(open, insertRow(8))).toBeNull()
+	})
+
+	test('changes taken back exactly keep nothing: a row in and out, a move and its undo, a sort and its undo', () => {
+		expect(keeps(shown, insertRow(3), deleteRow(3))).toBeNull()
+		expect(keeps(shown, (s) => moveLines(s, 's1', 'row', 1, 2, 3), (s) => moveLines(s, 's1', 'row', 3, 2, 1))).toBeNull()
+		const sorted = (order: number[]): Change => (s) => replayOp(s, { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order })
+		expect(keeps(shown, sorted([3, 1, 4, 2]), sorted([2, 4, 1, 3]))).toBeNull()
+		expect(keeps(shown, sorted([3, 1, 4, 2]), sorted([2, 4, 3, 1]))).not.toBeNull()
+	})
+
+	test('changes taken back but for something keep it: two rows left swapped, a row out and another in, a sort of other columns', () => {
+		const down = (s: Spreadsheet) => moveLines(s, 's1', 'row', 1, 1, 3)
+		expect(keeps(shown, down, (s) => moveLines(s, 's1', 'row', 3, 1, 2))).toMatchObject({ by: { kind: 'move' } })
+		expect(keeps(shown, deleteRow(3), insertRow(3))).toMatchObject({ by: { kind: 'lines', count: -1 } })
+		expect(keeps(shown, insertRow(3), deleteRow(4))).toMatchObject({ by: { kind: 'lines', count: 1 } })
+		const swap = (cols: [number, number]): Change => (s) => replayOp(s, { kind: 'rows', sheet: 's1', first: 1, cols, order: [2, 1] })
+		expect(keeps(shown, swap([0, 1]), swap([2, 2]))).not.toBeNull()
+		// (Every cell of A:B back in its row, and C's left swapped by the whole rows' move.)
+		expect(keeps(shown, swap([0, 1]), (s) => moveLines(s, 's1', 'row', 1, 1, 2))).not.toBeNull()
+	})
+
+	test('one on a tab the step neither writes on nor reads keeps nothing; one on a tab a formula it brings back reads does', () => {
+		const two = spreadsheetWith({ ...records, 'Data!A1': '5', 'Data!A2': '6' }, ['Data'])
+		const above: Change = (s) => insertLines(s, 's2', 'row', 0, 1)
+		expect(keeps(two, above)).toBeNull()
+		const read = keeps(typeIn('B3', '=Data!A2')(two), above)!
+		expect(movedPastNotice(true, read)).toBe(formulaRefused('undo', named('inserted'), 'rows'))
+		expect(keeps(typeIn('B3', '=SUM(Data!A:A)')(two), above)).toBeNull()
+		// (One it leaves as it is, or takes away, is not brought back.)
+		expect(keeps(typeIn('D3', '=Data!A2')(two), above)).toBeNull()
+	})
+
+	test('whatever it allows leaves every cell of the step as it is, and its place: chance changes, one and two at a time', () => {
+		let seed = 7
+		const random = (max: number) => (seed = (seed * 48271) % 2147483647) % max
+		const formulas = all(typeIn('D2', '=SUM(B2:B7)'), typeIn('D3', '=SUM(B:B)'), typeIn('D4', '=B9+$A$2'))(shown)
+		let allowed = 0
+		for (let i = 0; i < 4000; i++) {
+			const change = (): Change => {
+				const axis = random(2) ? 'row' : 'col'
+				const [at, count, to] = [random(11), 1 + random(2), random(11)]
+				const kind = random(4)
+				if (kind === 0) return (s) => insertLines(s, 's1', axis, at, count)
+				if (kind === 1) return (s) => deleteLines(s, 's1', axis, at, count)
+				if (kind === 2) return (s) => moveLines(s, 's1', axis, at, count, to === at ? at + 1 : to)
+				const first = random(8)
+				return (s) => replayOp(s, { kind: 'rows', sheet: 's1', first, cols: [0, random(5)], order: random(2) ? [first + 1, first] : [first, -1] })
+			}
+			const changes = random(2) ? [change()] : [change(), change()]
+			if (keeps(formulas, ...changes)) continue
+			allowed++
+			const after = all(...changes)(formulas)
+			for (const cell of formulas.cells) expect(contentOf(after.cells.find((one) => cellKey(one) === cellKey(cell)))).toBe(contentOf(cell))
+		}
+		expect(allowed).toBeGreaterThan(300)
+	})
+})
+
+test('a change made elsewhere reads the same once this device undoes its own lines only where it lies wholly after them', () => {
+	const own: LineOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 3, count: -2 }
+	const at = (row: number): LineOp => ({ kind: 'lines', sheet: 's1', axis: 'row', at: row, count: 1 })
+	expect(carriedThrough(at(9), own)).toEqual(at(7))
+	expect(carriedThrough(at(4), own)).toBeNull()
+	expect(carriedThrough(at(1), own)).toBeNull()
+	expect(carriedThrough({ ...at(4), sheet: 's2' }, own)).toEqual({ ...at(4), sheet: 's2' })
+	expect(carriedThrough({ kind: 'move', sheet: 's1', axis: 'row', at: 9, count: 1, to: 6 }, own)).toEqual({ kind: 'move', sheet: 's1', axis: 'row', at: 7, count: 1, to: 4 })
+	expect(carriedThrough({ kind: 'rows', sheet: 's1', first: 7, cols: [0, 1], order: [8, -1] }, own)).toEqual({ kind: 'rows', sheet: 's1', first: 5, cols: [0, 1], order: [6, -1] })
+})
+
+describe('a change nobody named, judged by what the lines hold', () => {
+	/** How the change from `before` to `after` reads. */
+	const judged = (before: Spreadsheet, change: Change) => {
+		const after = change(before)
+		return judgeArrival(before, after, arrivedCells(before, after)!).get('s1') ?? null
+	}
+	const shown = spreadsheetWith(records)
+
+	test("a line's content found in another line looks moved: an insertion, a deletion, a move, a sort, Remove duplicates, a column", () => {
+		const doubled = typeIn('B3', '4')(shown)
+		const changes: [Spreadsheet, Change, 'row' | 'col'][] = [
+			[shown, insertRow(3), 'row'],
+			[shown, deleteRow(3), 'row'],
+			[shown, (s) => moveLines(s, 's1', 'row', 1, 1, 3), 'row'],
+			[shown, sortBy('A2:C5'), 'row'],
+			[doubled, removeDuplicatesIn('A2:C5'), 'row'],
+			[shown, (s) => insertLines(s, 's1', 'col', 1, 1), 'col']
+		]
+		for (const [before, change, axis] of changes) expect(judged(before, change)).toEqual({ kind: 'whole', axis })
+	})
+
+	test('a row moved with an edit of one of its cells still leaves the others found', () => {
+		expect(judged(shown, all(insertRow(3), typeIn('C4', 'hers')))).toEqual({ kind: 'whole', axis: 'row' })
+	})
+
+	test('a formula moved with its line is the same formula: compared as it reads its neighbours', () => {
+		const formulas = spreadsheetWith({ A2: '2', B2: '=A2*10', A3: '3', B3: '=A3*7' })
+		const after = insertRow(2)(formulas)
+		expect(inputOf(after, 'B3')).toBe('=A3*10')
+		expect(judged(formulas, insertRow(2))).toEqual({ kind: 'whole', axis: 'row' })
+		// (The row's formulas alone: nothing typed as a value says it moved.)
+		const alone = spreadsheetWith({ B2: '=A2*10', C2: '=B2+1', B3: '=A3*7', C3: '=B3+2' })
+		expect(judged(alone, insertRow(2))).toEqual({ kind: 'whole', axis: 'row' })
+	})
+
+	test('a line whose every cell changed, some still filled, is in doubt: a row, a column', () => {
+		expect(judged(shown, all(typeIn('A3', 'x'), typeIn('B3', '9'), typeIn('C3', 'y')))).toEqual({ kind: 'doubt', axis: 'row' })
+		const column = all(...[1, 2, 3, 4, 5].map((row) => typeIn(`C${row}`, `new${row}`)))
+		expect(judged(shown, column)).toEqual({ kind: 'doubt', axis: 'col' })
+	})
+
+	test('cells typed over, cleared, or pasted beside others are cells', () => {
+		const changes = [typeIn('B3', '9'), all(typeIn('A3', 'x'), typeIn('B3', '9')), all(typeIn('A5', ''), typeIn('B5', ''), typeIn('C5', '')), all(typeIn('B3', '4'), typeIn('C3', 'na'))]
+		for (const change of changes) expect(judged(shown, change)).toBeNull()
+	})
+
+	test('a cell only made bold elsewhere holds what it held', () => {
+		const bold = all(typeIn('A3', '**b**'), typeIn('B3', '**3**'), typeIn('C3', '**nb**'))
+		expect(judged(shown, bold)).toBeNull()
+	})
+
+	test('part of a record cut and pasted is cells; the whole record looks moved', () => {
+		expect(judged(shown, cut('B3:C3', 'E8'))).toBeNull()
+		expect(judged(shown, cut('A3:C3', 'A8'))).toEqual({ kind: 'whole', axis: 'row' })
+	})
+
+	test('a cut put back beside what stayed on its line is cells', () => {
+		const taken = cut('B3', 'E8')(shown)
+		expect(judged(taken, cut('E8', 'B3'))).toBeNull()
+	})
+})
+
+describe('which part besides cells changed, and what it does to the history', () => {
+	const shown = parseSheet(
+		[
+			'{"type":"oxidian-sheet","version":1}',
+			'{"sheet":"s1","name":"Sheet 1","order":0}',
+			'{"sheet":"s2","name":"Data","order":1}',
+			'{"sheet":"s1","cell":"A1","input":"1"}',
+			'{"name":"Rate","range":"\'Sheet 1\'!A1"}',
+			'{"chart":"c1","sheet":"s1","anchor":{"cell":"A1","dx":0,"dy":0,"width":300,"height":200},"definition":{"type":"line","data":{"range":"A1"}}}',
+			'{"future":"line"}'
+		].join('\n')
+	)
+	const onSheet = (patch: object): Change => (s) => updateSheet(s, 's1', (sheet) => ({ ...sheet, ...patch }))
+
+	test.each<[string, Change, ReturnType<typeof changedBeyondCells>]>([
+		['a tab renamed', (s) => renameSheetTo(s, 's2', 'Rates'), 'tabs'],
+		['a tab deleted', (s) => deleteSheet(s, 's2'), 'tabs'],
+		['cells merged', (s) => mergeCells(s, 's1', [parseRange('A1:B1')!]), 'tabs'],
+		['a field of a tab this version does not know', onSheet({ theme: 'night' }), 'unread'],
+		['a field of the header this version does not know', (s) => ({ ...s, header: { ...s.header, locale: 'da' } }), 'unread'],
+		['a line this version could not read', (s) => ({ ...s, broken: ['{"future":"line","more":1}'] }), 'unread'],
+		['a named range renamed', (s) => ({ ...s, names: [{ name: 'Fee', range: "'Sheet 1'!A1" }] }), 'other'],
+		['a tab added', (s) => addSheet(s, () => 0.5).spreadsheet, 'settings'],
+		['the tabs reordered', (s) => moveSheet(s, 's2', 0), 'settings'],
+		['a tab recoloured', (s) => setSheetColor(s, 's2', 'red'), 'settings'],
+		['a column resized', (s) => setSizes(s, 's1', 'col', [1], 200), 'settings'],
+		['a row resized', (s) => setSizes(s, 's1', 'row', [1], 60), 'settings'],
+		['a row hidden', (s) => setHidden(s, 's1', 'row', [3], true), 'settings'],
+		['a column hidden', (s) => setHidden(s, 's1', 'col', [3], true), 'settings'],
+		['panes frozen', (s) => setFrozen(s, 's1', { rows: 1, cols: 1 }), 'settings'],
+		['a filter', onSheet({ filter: { range: 'A1:B3', columns: {} } }), 'settings'],
+		['the gridlines hidden', (s) => setFramePart(s, 's1', 'gridlines', false), 'settings'],
+		['the headings hidden', (s) => setFramePart(s, 's1', 'headings', false), 'settings'],
+		['a named range pointed elsewhere', (s) => ({ ...s, names: [{ name: 'Rate', range: "'Sheet 1'!A2" }] }), 'settings'],
+		['a chart', (s) => ({ ...s, charts: s.charts.map((chart) => ({ ...chart, anchor: { ...chart.anchor, dx: 40 } })) }), 'settings'],
+		['a rename and an unknown field', all(onSheet({ theme: 'night' }), (s) => renameSheetTo(s, 's2', 'Rates')), 'tabs'],
+		['a resize and an unknown field', all(onSheet({ theme: 'night' }), (s) => setSizes(s, 's1', 'col', [1], 200)), 'unread'],
+		['a cell alone', typeIn('A1', '2'), null]
+	])('%s', (_label, change, part) => {
+		// (As it arrives: written by the other device, and read here.)
+		expect(changedBeyondCells(changedSettings(shown, parseSheet(serializeSheet(change(shown)))))).toBe(part)
+	})
+})
+
+test('the sentences, word for word', () => {
+	const row = (kind: JudgedMove['kind']) => movedPastNotice(true, { by: { kind, axis: 'row' }, harms: 'values' })
+	expect(row('whole')).toBe("your undo wasn't made: what one row of this spreadsheet held is in another row after a change made elsewhere, so its values could end up in the wrong rows.")
+	expect(row('part')).toBe("your undo wasn't made: what one row of this spreadsheet held in some of its columns is in another row after a change made elsewhere, so its values could end up in the wrong rows.")
+	expect(row('doubt')).toBe("your undo wasn't made: every cell of a row of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong rows.")
+	const column = (kind: JudgedMove['kind']) => movedPastNotice(false, { by: { kind, axis: 'col' }, harms: 'values' })
+	expect(column('whole')).toBe("your redo wasn't made: what one column of this spreadsheet held is in another column after a change made elsewhere, so its values could end up in the wrong columns.")
+	expect(column('part')).toBe("your redo wasn't made: what one column of this spreadsheet held in some of its rows is in another column after a change made elsewhere, so its values could end up in the wrong columns.")
+	expect(column('doubt')).toBe("your redo wasn't made: every cell of a column of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong columns.")
+	const by: LineOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [2, 1] }
+	expect(movedPastNotice(true, { by, harms: 'values' })).toBe("your undo wasn't made: rows were reordered elsewhere since that change, so its values could end up in the wrong rows.")
+	expect(movedPastNotice(true, { by, harms: 'formula' })).toBe("your undo wasn't made: rows were reordered elsewhere since that change, so a formula it brings back could read the wrong rows.")
+	expect(movedPastNotice(true, { by: { kind: 'move', sheet: 's1', axis: 'row', at: 1, count: 1, to: 3 }, harms: 'chart' })).toBe("your undo wasn't made: rows were moved elsewhere since that change, so a chart it brings back could read the wrong rows.")
+	expect(beyondCellsNotice('tabs')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in its tabs' names, its tabs or its merged cells.")
+	expect(beyondCellsNotice('unread')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in a part this version of Oxidian can't read.")
+	expect(beyondCellsNotice('other')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in more than its cells.")
+})
+
+/*
+	──────────────────────────────
+	   Two people, real sessions
+	──────────────────────────────
+*/
+
+let runes: CompiledRunes
+let SheetSession: typeof Session
+
+beforeAll(async () => {
+	runes = await compileRunes(import.meta.dir, ['session', 'markdown-cells'])
+	SheetSession = (await runes.load<{ SheetSession: typeof Session }>('session')).SheetSession
+})
+
+afterAll(() => runes.remove())
+
+/** One person's device: a session on the note, its text as last written or taken in, the notices it showed. */
+interface Device {
+	session: Session
+	text: string
+	notices: string[]
+}
+
+/** Two people with one spreadsheet, each change reaching the other before the next is made. */
+class Pair {
+	arthur: Device
+	basia: Device
+
+	/**
+	 * @param shown - the spreadsheet both start from
+	 * @param live - whether a change of rows or columns arrives named, as bound live, or as text alone
+	 */
+	constructor(
+		shown: Spreadsheet,
+		readonly live: boolean
+	) {
+		const text = serializeSheet(shown)
+		this.arthur = this.#device(text)
+		this.basia = this.#device(text)
+	}
+
+	/** A device that opened the note `text`, its changes written over its own text as a view writes them. */
+	#device(text: string): Device {
+		const notices: string[] = []
+		const host = { openLink() {}, notify: (message: string) => notices.push(message) }
+		const made: Device = { text, notices, session: undefined as unknown as Session }
+		made.session = new SheetSession(host as unknown as ConstructorParameters<typeof Session>[0], (spreadsheet) => {
+			made.text = serializeSheet(spreadsheet)
+		})
+		made.session.load(parseSheet(text), true)
+		return made
+	}
+
+	/** Basia makes `change`, or undoes her last, and Arthur takes it in. */
+	basiaDoes(change: Change | 'undo') {
+		this.#passOn(this.basia, this.arthur, () => (change === 'undo' ? this.basia.session.undo() : this.basia.session.apply(change)))
+	}
+
+	/** Arthur makes `change`, or goes back or on a step, and Basia takes it in. */
+	arthurDoes(step: Change | 'undo' | 'redo') {
+		this.#passOn(this.arthur, this.basia, () => (typeof step === 'string' ? this.arthur.session[step]() : this.arthur.session.apply(step)))
+	}
+
+	/** `from` does `act`; what it made reaches `to` as a view takes it in (`view.ts` `#takeIn`). */
+	#passOn(from: Device, to: Device, act: () => unknown) {
+		const base = from.text
+		const before = from.session.spreadsheet
+		act()
+		const op = lineOpBetween(before, from.session.spreadsheet)
+		if (from.text === base && !op) return
+		const merged = mergeSheets(parseSheet(base), to.session.spreadsheet, parseSheet(from.text)).spreadsheet
+		to.text = serializeSheet(merged)
+		to.session.load(merged, false, { ops: this.live && op ? [op] : [] })
+	}
+}
+
+/** What Arthur's cell holds. */
+const his = (pair: Pair, cell: string, sheet = 's1') => pair.arthur.session.spreadsheet.cells.find((c) => c.sheet === sheet && c.cell === cell)?.input ?? ''
+/** Arthur's `step` changes nothing on either device, and he is told `why`; Basia is told nothing. */
+const isRefused = (pair: Pair, step: 'undo' | 'redo', why: string) => {
+	const was = [pair.arthur.text, pair.basia.text]
+	pair.arthur.notices.length = 0
+	pair.arthurDoes(step)
+	expect(pair.arthur.notices).toEqual([why])
+	expect([pair.arthur.text, pair.basia.text]).toEqual(was)
+	expect(pair.arthur.text).toBe(pair.basia.text)
+	expect(pair.basia.notices).toEqual([])
+}
+/** Arthur's `step` is made, nobody told anything, and both devices agree. */
+const isMade = (pair: Pair, step: 'undo' | 'redo') => {
+	const was = pair.arthur.text
+	pair.arthurDoes(step)
+	expect(pair.arthur.text).not.toBe(was)
+	expect([pair.arthur.notices, pair.basia.notices]).toEqual([[], []])
+	expect(pair.basia.text).toBe(pair.arthur.text)
+}
+
+describe.each([
+	['live, the change of rows named', true],
+	['at rest, as text alone', false]
+])('%s', (_label, live) => {
+	const inserted = live ? named('inserted') : inAnother('row')
+
+	test('a row inserted elsewhere above rows he sorted: nothing is said as it arrives; his undo of the sort is not made, told', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(sortBy('A2:C5'))
+		pair.basiaDoes(insertRow(2))
+		expect(pair.arthur.notices).toEqual([])
+		isRefused(pair, 'undo', refused('undo', inserted, 'rows'))
+	})
+
+	test('a row inserted elsewhere above what he typed: his undo is not made, told, and says so each time it is asked for', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('D3', 'mine'))
+		pair.basiaDoes(insertRow(2))
+		isRefused(pair, 'undo', refused('undo', inserted, 'rows'))
+		isRefused(pair, 'undo', refused('undo', inserted, 'rows'))
+		expect(his(pair, 'D4')).toBe('mine')
+		expect([pair.arthur.session.history.canUndo, pair.arthur.session.history.canRedo]).toEqual([true, false])
+	})
+
+	test('a typed value he had undone: his redo, that would put it on another row, is not made, told', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('D3', 'mine'))
+		pair.arthurDoes('undo')
+		pair.basiaDoes(insertRow(2))
+		isRefused(pair, 'redo', refused('redo', inserted, 'rows'))
+	})
+
+	test('what he does after it can be undone, down to the step that is not; then redone; then he types something new', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('D3', 'before'))
+		pair.basiaDoes(insertRow(2))
+		pair.arthurDoes(typeIn('D4', 'one'))
+		pair.arthurDoes(typeIn('D4', 'two'))
+		isMade(pair, 'undo')
+		isMade(pair, 'undo')
+		expect(his(pair, 'D4')).toBe('before')
+		isRefused(pair, 'undo', refused('undo', inserted, 'rows'))
+		pair.arthur.notices.length = 0
+		isMade(pair, 'redo')
+		isMade(pair, 'redo')
+		expect(his(pair, 'D4')).toBe('two')
+		pair.arthurDoes('undo')
+		pair.arthurDoes(typeIn('D4', 'new'))
+		expect(pair.arthur.session.history.canRedo).toBe(false)
+		isMade(pair, 'undo')
+		expect(his(pair, 'D4')).toBe('one')
+		isMade(pair, 'undo')
+		isRefused(pair, 'undo', refused('undo', inserted, 'rows'))
+	})
+
+	test('two changes of hers, one before and one after a step of his: each step is judged by what came after it alone', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('D3', 'first'))
+		pair.basiaDoes(insertRow(2))
+		pair.arthurDoes(typeIn('D6', 'second'))
+		pair.basiaDoes((s) => insertLines(s, 's1', 'col', 1, 1))
+		isRefused(pair, 'undo', refused('undo', live ? named('inserted', 'columns') : inAnother('column'), 'columns'))
+		pair.arthur.notices.length = 0
+		// (A step made since: undone and redone, it is judged by nothing, and the one behind it by her second change still.)
+		pair.arthurDoes(typeIn('E5', 'third'))
+		isMade(pair, 'undo')
+		isMade(pair, 'redo')
+		isMade(pair, 'undo')
+		isRefused(pair, 'undo', refused('undo', live ? named('inserted', 'columns') : inAnother('column'), 'columns'))
+	})
+
+	test('rows and columns moved: the rows are told, which did move', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('D3', 'mine'))
+		pair.basiaDoes((s) => insertLines(s, 's1', 'col', 0, 1))
+		pair.basiaDoes(deleteRow(2))
+		// (At rest each was judged as it arrived: the first is told.)
+		isRefused(pair, 'undo', live ? refused('undo', named('deleted'), 'rows') : refused('undo', inAnother('column'), 'columns'))
+	})
+
+	test('a row added elsewhere below everything, and filled: his undo is made, each value beside its record', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('C3', 'mine'))
+		pair.basiaDoes(all(insertRow(7), typeIn('A7', 'new')))
+		isMade(pair, 'undo')
+		expect([his(pair, 'C3'), his(pair, 'A7')]).toEqual(['nb', 'new'])
+	})
+
+	test('cells typed elsewhere, or part of a record cut: his undo is made', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('C3', 'mine'))
+		pair.basiaDoes(typeIn('B4', 'hers'))
+		pair.basiaDoes(cut('B5', 'E8'))
+		isMade(pair, 'undo')
+		expect([his(pair, 'C3'), his(pair, 'E8')]).toEqual(['nb', '1'])
+	})
+
+	test('with nothing to undo, nothing is said', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.basiaDoes(insertRow(2))
+		pair.basiaDoes((s) => renameSheetTo(s, 's1', 'Costs'))
+		expect(pair.arthur.notices).toEqual([])
+	})
+
+	test('rows moved on another tab: his undo here is made, and her tab stays as she left it', () => {
+		const pair = new Pair(spreadsheetWith({ ...records, 'Data!A1': 'x', 'Data!A2': 'y' }, ['Data']), live)
+		pair.arthurDoes(typeIn('B3', 'mine'))
+		pair.arthurDoes(insertRow(4))
+		pair.basiaDoes((s) => insertLines(s, 's2', 'row', 0, 1))
+		isMade(pair, 'undo')
+		isMade(pair, 'undo')
+		expect([his(pair, 'B3'), his(pair, 'A4'), his(pair, 'A1', 's2'), his(pair, 'A2', 's2'), his(pair, 'A3', 's2')]).toEqual(['3', 'c', '', 'x', 'y'])
+		isMade(pair, 'redo')
+		isMade(pair, 'redo')
+		expect([his(pair, 'B3'), his(pair, 'A5'), his(pair, 'A2', 's2')]).toEqual(['mine', 'c', 'x'])
+	})
+
+	test('rows moved on another tab that a formula he typed over reads: his undo, that would bring the formula back, is not made, told', () => {
+		const pair = new Pair(spreadsheetWith({ B2: '=Data!A2', 'Data!A1': 'x', 'Data!A2': 'y' }, ['Data']), live)
+		pair.arthurDoes(typeIn('B2', '7'))
+		pair.basiaDoes((s) => insertLines(s, 's2', 'row', 0, 1))
+		isRefused(pair, 'undo', formulaRefused('undo', inserted, 'rows'))
+	})
+
+	test('both, on the tab he typed on and on one his formula reads: the values are told', () => {
+		const pair = new Pair(spreadsheetWith({ ...records, B3: '=Data!A2', 'Data!A1': 'x', 'Data!A2': 'y' }, ['Data']), live)
+		pair.arthurDoes(typeIn('B3', '7'))
+		pair.basiaDoes((s) => insertLines(s, 's2', 'row', 0, 1))
+		pair.basiaDoes(insertRow(2))
+		isRefused(pair, 'undo', refused('undo', inserted, 'rows'))
+	})
+
+	test('a list retyped elsewhere, one entry on another row: his undo is not made, and he is never told a row moved: she typed them', () => {
+		const pair = new Pair(spreadsheetWith({ A1: 'Milk', A2: 'Eggs', A3: 'Tea' }), live)
+		pair.arthurDoes(typeIn('A3', 'Coffee'))
+		pair.basiaDoes(all(typeIn('A1', 'Bread'), typeIn('A2', 'Milk')))
+		isRefused(pair, 'undo', refused('undo', inAnother('row'), 'rows'))
+	})
+
+	test('every cell of a row typed over elsewhere at once: his undo is not made, told it may have moved', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('C3', 'mine'))
+		pair.basiaDoes(all(typeIn('A4', 'x'), typeIn('B4', 'y'), typeIn('C4', 'z')))
+		isRefused(pair, 'undo', refused('undo', doubted('row'), 'rows'))
+	})
+})
+
+/*
+	──────────────────────────────
+	       Proved, or moved back
+	──────────────────────────────
+	Only a change that was named can be shown to have moved nothing, or to be taken back: these are live.
+*/
+
+describe('live, a whole column read by a formula', () => {
+	/** Sheet 1's records, and on Totals only the sum of their column B. */
+	const total = spreadsheetWith({ ...records, 'Totals!A1': "=SUM('Sheet 1'!B:B)" }, ['Totals'])
+	/** What the formula on Totals reads, on Arthur's device. */
+	const summed = (pair: Pair) => pair.arthur.session.workbook.value('s2', 0, 0)
+
+	test.each<[string, Change, number]>([
+		['added at the end', all(insertRow(6), typeIn('A6', 'e'), typeIn('B6', '20')), 30],
+		['inserted in the middle', all(insertRow(3), typeIn('A3', 'e'), typeIn('B3', '20')), 30],
+		['deleted', deleteRow(3), 7]
+	])('a row %s: his undo of typing over the formula is made, its text and its total right', (_what, hers, sum) => {
+		const pair = new Pair(total, true)
+		pair.arthurDoes((s) => setInput(s, 's2', { row: 0, col: 0 }, 'typed over'))
+		pair.basiaDoes(hers)
+		const rows = his(pair, 'A6')
+		isMade(pair, 'undo')
+		expect([his(pair, 'A1', 's2'), summed(pair), his(pair, 'A6')]).toEqual(["=SUM('Sheet 1'!B:B)", sum, rows])
+	})
+
+	test('a column inserted before it: the formula would read another column, and his undo is not made, told', () => {
+		const pair = new Pair(total, true)
+		pair.arthurDoes((s) => setInput(s, 's2', { row: 0, col: 0 }, 'typed over'))
+		pair.basiaDoes((s) => insertLines(s, 's1', 'col', 1, 1))
+		isRefused(pair, 'undo', formulaRefused('undo', named('inserted', 'columns'), 'columns'))
+	})
+
+	test('on the tab he types on: a row added at the end lets his undo be made, one inserted in the middle does not', () => {
+		const table = spreadsheetWith({ ...records, E1: '=SUM(B:B)' })
+		const pair = new Pair(table, true)
+		pair.arthurDoes(typeIn('B3', '5'))
+		pair.basiaDoes(all(insertRow(6), typeIn('A6', 'e'), typeIn('B6', '20')))
+		isMade(pair, 'undo')
+		expect([his(pair, 'B3'), his(pair, 'E1'), pair.arthur.session.workbook.value('s1', 0, 4), his(pair, 'B6')]).toEqual(['3', '=SUM(B:B)', 30, '20'])
+		const middle = new Pair(table, true)
+		middle.arthurDoes(typeIn('B3', '5'))
+		middle.basiaDoes(insertRow(4))
+		isRefused(middle, 'undo', refused('undo', named('inserted'), 'rows'))
+	})
+})
+
+test.each<[string, number, boolean]>([
+	['inside it', 10, false],
+	['at its last row', 20, false],
+	['just past it', 21, true]
+])('live, a formula summing B1:B20 and a row inserted %s', (_where, row, made) => {
+	const pair = new Pair(spreadsheetWith({ ...records, 'Totals!A1': "=SUM('Sheet 1'!B1:B20)" }, ['Totals']), true)
+	pair.arthurDoes((s) => setInput(s, 's2', { row: 0, col: 0 }, 'typed over'))
+	pair.basiaDoes(insertRow(row))
+	if (!made) return isRefused(pair, 'undo', formulaRefused('undo', named('inserted'), 'rows'))
+	isMade(pair, 'undo')
+	expect(pair.arthur.session.workbook.value('s2', 0, 0)).toBe(10)
+})
+
+describe('live, moved back', () => {
+	/** Arthur types beside a record; Basia makes `changes`, one after another. */
+	const after = (...changes: Change[]) => {
+		const pair = new Pair(spreadsheetWith(records), true)
+		pair.arthurDoes(typeIn('D3', 'mine'))
+		for (const change of changes) pair.basiaDoes(change)
+		return pair
+	}
+	const down: Change = (s) => moveLines(s, 's1', 'row', 1, 1, 3)
+
+	test('exactly back: his undo is made again, and nothing else changes', () => {
+		const pair = after(down)
+		isRefused(pair, 'undo', refused('undo', named('moved'), 'rows'))
+		pair.arthur.notices.length = 0
+		pair.basiaDoes((s) => moveLines(s, 's1', 'row', 3, 1, 1))
+		isMade(pair, 'undo')
+		expect(pair.arthur.text).toBe(serializeSheet(spreadsheetWith(records)))
+	})
+
+	test('a sort and her undo of it: made again', () => {
+		const pair = after(sortBy('A2:C5'))
+		pair.basiaDoes('undo')
+		isMade(pair, 'undo')
+		expect(pair.arthur.text).toBe(serializeSheet(spreadsheetWith(records)))
+	})
+
+	test('back but for two rows left swapped, or a row out and a new one in its place: not made, told', () => {
+		isRefused(after(down, (s) => moveLines(s, 's1', 'row', 3, 1, 2)), 'undo', refused('undo', named('moved'), 'rows'))
+		isRefused(after(deleteRow(4), insertRow(4), typeIn('A4', 'new')), 'undo', refused('undo', named('deleted'), 'rows'))
+	})
+
+	test('back around a change of rows of his own: not made, as the two are not known to meet', () => {
+		const pair = after(down)
+		pair.arthurDoes(insertRow(3))
+		pair.basiaDoes((s) => moveLines(s, 's1', 'row', 4, 1, 1))
+		isRefused(pair, 'undo', refused('undo', named('moved'), 'rows'))
+	})
+
+	test('a row she added at the end while a row of his own stood: his older undos are made once that one is', () => {
+		const pair = after()
+		pair.arthurDoes(insertRow(3))
+		pair.basiaDoes(all(insertRow(7), typeIn('A7', 'e')))
+		isMade(pair, 'undo')
+		expect(his(pair, 'A6')).toBe('e')
+		isMade(pair, 'undo')
+		expect(pair.arthur.text).toBe(serializeSheet(typeIn('A6', 'e')(spreadsheetWith(records))))
+		isMade(pair, 'redo')
+		isMade(pair, 'redo')
+		expect([his(pair, 'D4'), his(pair, 'A7')]).toEqual(['mine', 'e'])
+	})
+})
+
+test('live, empty rows inserted elsewhere above what only his redo holds: his redo is not made, told', () => {
+	const pair = new Pair(spreadsheetWith(records), true)
+	pair.arthurDoes(typeIn('B9', 'mine'))
+	pair.arthurDoes('undo')
+	pair.basiaDoes(insertRow(7))
+	isRefused(pair, 'redo', refused('redo', named('inserted'), 'rows'))
+})
+
+test("this device's own write read back holds nothing back, whatever its cells look like", () => {
+	const pair = new Pair(spreadsheetWith(records), true)
+	const { session, notices } = pair.arthur
+	session.apply(typeIn('C3', 'mine'))
+	session.load(all(typeIn('A4', 'x'), typeIn('B4', 'y'), typeIn('C4', 'z'))(session.spreadsheet), false, { own: true })
+	session.undo()
+	expect(notices).toEqual([])
+	expect([inputOf(session.spreadsheet, 'C3'), inputOf(session.spreadsheet, 'A4')]).toEqual(['nb', 'x'])
+})
+
+describe('an undo waiting for the others to agree', () => {
+	/** Arthur inserts a row and asks to undo it, held back; Basia makes `change`; the others agree. */
+	const heldWhile = (change: Change) => {
+		const pair = new Pair(spreadsheetWith(records), true)
+		const { session, notices } = pair.arthur
+		pair.arthurDoes(insertRow(4))
+		const held: (() => boolean)[] = []
+		session.gate = (_before, _next, retry) => (held.push(retry), false)
+		session.undo()
+		expect([held.length, notices]).toEqual([1, []])
+		pair.basiaDoes(change)
+		expect(held[0]()).toBe(false)
+		return notices
+	}
+
+	test('rows moved elsewhere meanwhile: not made, told why, once', () => {
+		expect(heldWhile(insertRow(2))).toEqual([refused('undo', named('inserted'), 'rows')])
+	})
+
+	test('its history ended meanwhile by a change besides cells: told as it ended, and nothing more', () => {
+		expect(heldWhile((s) => renameSheetTo(s, 's1', 'Costs'))).toEqual([ended("in its tabs' names, its tabs or its merged cells")])
+	})
+})
+
+/*
+	──────────────────────────────
+	  A step across lines she moved
+	──────────────────────────────
+	A column he deleted, emptied or filled spans every row, and one she reorders by the columns she sees holds no cell of
+	it. Brought back by his undo, its cells stood beside other records on both devices, unsaid: a 9 a!, b 7 b! came back as
+	d 3 a!, c 5 b! (0.6.0 to 0.8.0; round 3c of the history rebase, `make-column-probe.ts`). Each cell here names its
+	record, so a row of two records shows.
+*/
+
+/** Rows of `pair`'s devices that hold cells of more than one record: `a!` beside `b` (a title names none). */
+const mixed = (pair: Pair) =>
+	[pair.arthur, pair.basia].flatMap(({ session }) => {
+		const rows = new Map<number, Set<string>>()
+		for (const { cell, input } of session.spreadsheet.cells) if (input && /^[a-e]([^a-z]|$)/.test(input)) rows.set(parseCell(cell)!.row, (rows.get(parseCell(cell)!.row) ?? new Set()).add(input[0]))
+		return [...rows.values()].filter((records) => records.size > 1)
+	}).length
+
+describe.each([
+	['live', true],
+	['at rest', false]
+])('a column of notes taken away here, the rest reordered there, %s: the notes are never put beside another record', (_label, live) => {
+	const qty = { a: '9', b: '7', c: '5', d: '3' }
+	/** Four records under titles, their columns in this order. */
+	const table = (columns: readonly ('tag' | 'qty' | 'note')[], twins: boolean) =>
+		spreadsheetWith(
+			Object.fromEntries(
+				columns.flatMap((column, col) => {
+					const cells = Object.entries(qty).map(([tag, value]) => (column === 'tag' ? tag : column === 'note' ? `${tag}!` : twins && tag === 'c' ? '9' : value))
+					return [column, ...cells].map((input, row) => [`${columnName(col)}${row + 1}`, input])
+				})
+			)
+		)
+	const at = (s: Spreadsheet, row: number, col: number) => inputOf(s, `${columnName(col)}${row + 1}`)
+	const away: Record<string, (col: number) => Change> = {
+		'the column deleted': (col) => (s) => deleteLines(s, 's1', 'col', col, 1),
+		'the column emptied': (col) => (s) => clearRanges(s, 's1', [{ start: { row: 1, col }, end: { row: 4, col } }], 'contents'),
+		'the column and its title emptied': (col) => (s) => clearRanges(s, 's1', [{ start: { row: 0, col }, end: { row: 4, col } }], 'contents')
+	}
+	const reordered: Record<string, (range: string, col: number) => Change> = {
+		sorted: (range, col) => (s) => sortRange(s, 's1', parseRange(range)!, [{ col, descending: false }], false, (row, c): CellValue => (at(s, row, c) === '' ? '' : Number(at(s, row, c)))),
+		'their duplicates removed': (range, col) => (s) => removeDuplicateRows(s, 's1', parseRange(range)!, { header: false, columns: [col] }, (row, c) => at(s, row, c)).spreadsheet
+	}
+	const places = [
+		['the last', ['tag', 'qty', 'note']],
+		['the first', ['note', 'tag', 'qty']],
+		['a middle', ['tag', 'note', 'qty']]
+	] as const
+	// (She takes the filled columns by hand, or the table as the app picks it round one of its cells: `dataRegion`.)
+	const cases = places.flatMap(([place, columns]) =>
+		([['the column deleted', false], ['the column emptied', true], ['the column emptied', false], ['the column and its title emptied', false]] as const).flatMap(([what, byHand]) =>
+			(['sorted', 'their duplicates removed'] as const).map((how) => ({ place, columns, what, byHand, how }))
+		)
+	)
+
+	test.each(cases)('$place, $what, rows $how, picked by hand: $byHand', ({ columns, what, byHand, how }) => {
+		const pair = new Pair(table(columns, how !== 'sorted'), live)
+		pair.arthurDoes(away[what](columns.indexOf('note')))
+		const seen = pair.basia.session.spreadsheet
+		// (The premise: no note is left on her sheet before she reorders it.)
+		expect(seen.cells.filter((cell) => /^[a-d]!$/.test(cell.input ?? ''))).toEqual([])
+		const filled = [0, 1, 2].filter((col) => at(seen, 1, col) !== '')
+		const region = dataRegion({ row: 1, col: filled[0] }, (row, col) => at(seen, row, col) === '', { rows: 100, cols: 26 })
+		const [from, to] = byHand ? [filled[0], filled.at(-1)!] : [region.start.col, region.end.col]
+		pair.basiaDoes(reordered[how](`${columnName(from)}2:${columnName(to)}5`, [0, 1, 2].find((col) => at(seen, 0, col) === 'qty')!))
+
+		// (The table she picks round a tag is the tags alone once the note between them and the numbers is gone, title and
+		// all: she parts them from their numbers herself. At rest that reads as tags typed over, so his undo is made: each
+		// note comes back beside the number it stood by.)
+		if (from === to && !live) {
+			isMade(pair, 'undo')
+			const { spreadsheet } = pair.arthur.session
+			for (const row of [1, 2, 3, 4]) expect(at(spreadsheet, row, 1)).toBe(`${'abcd'[row - 1]}!`)
+			return
+		}
+		isRefused(pair, 'undo', live ? refused('undo', named(how === 'sorted' ? 'reordered' : 'removed'), 'rows') : refused('undo', inAnother('row'), 'rows'))
+		if (from !== to) expect(mixed(pair)).toBe(0)
+	})
+})
+
+describe.each([
+	['live', true],
+	['at rest', false]
+])('every kind of step of his, every change of rows of hers, %s: no row holds two records, whatever he undoes and redoes', (_label, live) => {
+	const names = ['a', 'b', 'c', 'd', 'e']
+	const table = spreadsheetWith(Object.fromEntries(names.flatMap((name, row) => [[`A${row + 1}`, `${name}${9 - row}`], [`B${row + 1}`, `${name}+`], [`C${row + 1}`, `${name}!`]])))
+	const sortDown =
+		(range: string, descending = true): Change =>
+		(s) =>
+			sortRange(s, 's1', parseRange(range)!, [{ col: parseRange(range)!.start.col, descending }], false, valueAt(s))
+	const down = (col: string) => all(...names.map((name, row) => typeIn(`${col}${row + 1}`, `${name}*`)))
+	const mine: [string, Change[]][] = [
+		['typing in one cell', [typeIn('C2', 'b?')]],
+		['typing in an empty cell', [typeIn('D2', 'b?')]],
+		['the last column deleted', [(s) => deleteLines(s, 's1', 'col', 2, 1)]],
+		['the first column deleted', [(s) => deleteLines(s, 's1', 'col', 0, 1)]],
+		['the last column emptied', [(s) => clearRanges(s, 's1', [parseRange('C1:C5')!], 'contents')]],
+		['a column inserted at the end and filled', [(s) => insertLines(s, 's1', 'col', 3, 1), down('D')]],
+		['a column inserted first and filled', [(s) => insertLines(s, 's1', 'col', 0, 1), down('A')]],
+		['the last column deleted, and typed again', [(s) => deleteLines(s, 's1', 'col', 2, 1), down('C')]],
+		['the last column emptied, and typed again', [(s) => clearRanges(s, 's1', [parseRange('C1:C5')!], 'contents'), down('C')]],
+		['a row deleted', [(s) => deleteLines(s, 's1', 'row', 2, 1)]],
+		['his own sort', [sortDown('A1:C5')]],
+		['a cell cut to the side', [cut('C2', 'F2')]]
+	]
+	/** Hers, over the columns she sees filled, or fewer. */
+	const across = (s: Spreadsheet) => columnName(Math.max(...s.cells.filter((cell) => cell.input).map((cell) => parseCell(cell.cell)!.col)))
+	const hers: [string, Change][] = [
+		['sorts every column', (s) => sortDown(`A1:${across(s)}5`)(s)],
+		['sorts the first two columns alone', sortDown('A1:B5')],
+		['sorts some of the rows', sortDown('A2:B4')],
+		['removes a duplicate she typed', (s) => removeDuplicateRows(typeInRow(s), 's1', parseRange('A1:B5')!, { header: false, columns: [0] }, valueAt(typeInRow(s))).spreadsheet],
+		['moves a row', (s) => moveLines(s, 's1', 'row', 0, 1, 3)],
+		['inserts a row above', insertRow(2)],
+		['deletes a row', deleteRow(2)]
+	]
+	/** The third row's record typed again as the second's, whole, for Remove duplicates to find. */
+	const typeInRow = (s: Spreadsheet) => all(...['A', 'B', 'C', 'D', 'F'].filter((col) => inputOf(s, `${col}3`)).map((col) => typeIn(`${col}3`, inputOf(s, `${col}2`))))(s)
+
+	test.each(mine.flatMap(([step, his]) => hers.map(([change, hers]) => ({ step, change, his, hers }))))('$step; she $change', ({ his, hers }) => {
+		for (const [undone, steps] of [
+			[0, ['undo', 'undo', 'undo', 'redo', 'redo']],
+			[his.length, ['redo', 'redo', 'undo', 'undo']]
+		] as const) {
+			const pair = new Pair(table, live)
+			for (const change of his) pair.arthurDoes(change)
+			for (let i = 0; i < undone; i++) pair.arthurDoes('undo')
+			expect(mixed(pair)).toBe(0)
+			const before = pair.arthur.text
+			pair.basiaDoes(hers)
+			// (Hers may find his step gone back to in the order she sorts to: then nothing arrived.)
+			const moved = pair.arthur.text !== before
+			// (A sort that leaves a column out parts its rows itself, as she sees: his undos must not part more.)
+			const parted = mixed(pair)
+			const was = pair.arthur.text
+			for (const step of steps) {
+				pair.arthurDoes(step)
+				expect(mixed(pair)).toBeLessThanOrEqual(parted)
+				expect(pair.basia.text).toBe(pair.arthur.text)
+			}
+			// (Nothing changed is nothing unsaid.)
+			if (pair.arthur.text === was && moved) expect(pair.arthur.notices.length).toBeGreaterThan(0)
+		}
+	})
+})
+
+test('at rest, a sort that leaves his new column out and one row where it was: part of a row is in another, told', () => {
+	const pair = new Pair(spreadsheetWith({ A1: 'a5', B1: 'a+', C1: 'a!', A2: 'b1', B2: 'b+', C2: 'b!', A3: 'c3', B3: 'c+', C3: 'c!', A4: 'd4', B4: 'd+', C4: 'd!', A5: 'e2', B5: 'e+', C5: 'e!' }), false)
+	pair.arthurDoes((s) => clearRanges(s, 's1', [parseRange('C1:C5')!], 'contents'))
+	pair.arthurDoes(all(...[1, 2, 3, 4, 5].map((row) => typeIn(`C${row}`, `n${row}`))))
+	pair.basiaDoes((s) => replayOp(s, { kind: 'rows', sheet: 's1', first: 0, cols: [0, 1], order: [4, 3, 2, 1, 0] }))
+	isRefused(pair, 'undo', refused('undo', partInAnother, 'rows'))
+})
+
+describe.each([
+	['live', true],
+	['at rest', false]
+])('a row he deleted, the columns moved elsewhere, %s: his undo is not made, told in columns', (_label, live) => {
+	const table = spreadsheetWith({ A1: 'a1', B1: 'b1', C1: 'c1', A2: 'a2', B2: 'b2', C2: 'c2', A3: 'a3', B3: 'b3', C3: 'c3' })
+	test.each<[string, Change, string]>([
+		['a column moved', (s) => moveLines(s, 's1', 'col', 0, 1, 2), 'moved'],
+		['a column inserted first', (s) => insertLines(s, 's1', 'col', 0, 1), 'inserted'],
+		['the first column deleted', (s) => deleteLines(s, 's1', 'col', 0, 1), 'deleted']
+	])('%s', (_what, hers, did) => {
+		const pair = new Pair(table, live)
+		pair.arthurDoes(deleteRow(2))
+		pair.basiaDoes(hers)
+		isRefused(pair, 'undo', refused('undo', live ? named(did, 'columns') : inAnother('column'), 'columns'))
+	})
+})
+
+/*
+	──────────────────────────────
+	        Beyond cells
+	──────────────────────────────
+*/
+
+describe('a change besides cells made elsewhere', () => {
+	/** Arthur makes `steps`; Basia makes `change`. */
+	const after = (change: Change, ...steps: Change[]) => {
+		const pair = new Pair(spreadsheetWith({ ...records, 'Data!A1': 'x', 'Data!A2': 'y' }, ['Data'], [{ name: 'Rate', range: "'Sheet 1'!B2" }]), true)
+		for (const step of steps) pair.arthurDoes(step)
+		pair.basiaDoes(change)
+		return pair
+	}
+	const wider: Change = (s) => setSizes(s, 's1', 'col', [1], 200)
+	const sizes = (pair: Pair, sheet = 0) => pair.arthur.session.spreadsheet.sheets[sheet]
+
+	test.each<[string, Change, string]>([
+		['a tab renamed', (s) => renameSheetTo(s, 's1', 'Costs'), "in its tabs' names, its tabs or its merged cells"],
+		['a tab deleted', (s) => deleteSheet(s, 's2'), "in its tabs' names, its tabs or its merged cells"],
+		['cells merged', (s) => mergeCells(s, 's1', [parseRange('E1:F1')!]), "in its tabs' names, its tabs or its merged cells"],
+		['a part this version does not know', (s) => updateSheet(s, 's1', (sheet) => ({ ...sheet, theme: 'night' })), "in a part this version of Oxidian can't read"],
+		['a named range renamed', (s) => ({ ...s, names: [{ name: 'Fee', range: "'Sheet 1'!B2" }] }), 'in more than its cells']
+	])('%s: his history ends, told what changed', (_what, change, where) => {
+		const pair = after(change, typeIn('C3', 'mine'))
+		expect(pair.arthur.notices).toEqual([ended(where)])
+		expect(pair.arthur.session.history.canUndo).toBe(false)
+		pair.arthurDoes('undo')
+		expect(his(pair, 'C3')).toBe('mine')
+	})
+
+	test('a column resized, a row hidden, panes frozen, a tab added or moved, a named range pointed elsewhere: his undos and redos are made, and hers stays', () => {
+		const changes: Change[] = [
+			wider,
+			(s) => setHidden(s, 's1', 'row', [1], true),
+			(s) => setFrozen(s, 's1', { rows: 1, cols: 1 }),
+			(s) => addSheet(s, () => 0.5).spreadsheet,
+			(s) => moveSheet(s, 's2', 0),
+			(s) => ({ ...s, names: [{ name: 'Rate', range: "'Sheet 1'!A1" }] })
+		]
+		for (const change of changes) {
+			const steps = [typeIn('C3', 'mine'), sortBy('A2:C5'), insertRow(3), (s: Spreadsheet) => deleteLines(s, 's1', 'row', 4, 1)]
+			const pair = after(change, ...steps)
+			expect(pair.arthur.notices).toEqual([])
+			const top = pair.arthur.text
+			for (const _ of steps) isMade(pair, 'undo')
+			expect(pair.arthur.text).toBe(serializeSheet(change(after((s) => s).arthur.session.spreadsheet)))
+			for (const _ of steps) isMade(pair, 'redo')
+			expect(pair.arthur.text).toBe(top)
+		}
+	})
+
+	test('a column resized elsewhere, one of his own inserted before it: his undo of that takes her width along', () => {
+		const pair = after(wider, (s) => insertLines(s, 's1', 'col', 0, 1))
+		isMade(pair, 'undo')
+		expect(sizes(pair).cols).toEqual({ '0': 200 })
+	})
+
+	test('a column with a width of its own he deleted, another resized elsewhere since: his undo would have to give its width back, so it is not made, told', () => {
+		const pair = new Pair(setSizes(spreadsheetWith(records), 's1', 'col', [2], 90), true)
+		pair.arthurDoes((s) => deleteLines(s, 's1', 'col', 2, 1))
+		pair.basiaDoes(wider)
+		isRefused(pair, 'undo', beyondRefused)
+	})
+
+	test('his own step changed some of it too: not made, told; the steps made since undo', () => {
+		const pair = after(wider, typeIn('C3', 'mine'), (s) => setSizes(s, 's1', 'col', [2], 90))
+		isRefused(pair, 'undo', beyondRefused)
+		expect(sizes(pair).cols).toEqual({ '1': 200, '2': 90 })
+		pair.arthur.notices.length = 0
+		pair.arthurDoes(typeIn('C4', 'later'))
+		isMade(pair, 'undo')
+	})
+
+	test('his own resize, a row inserted elsewhere since: his undo is made, her row stays', () => {
+		const pair = after(insertRow(2), (s) => setSizes(s, 's1', 'col', [2], 90))
+		isMade(pair, 'undo')
+		expect([sizes(pair).cols, his(pair, 'A3')]).toEqual([undefined, 'a'])
+	})
+
+	test('his own row height taken off, a row inserted above elsewhere since: it comes back on the row it was on', () => {
+		const tall = setSizes(spreadsheetWith(records), 's1', 'row', [3], 60)
+		const pair = new Pair(tall, true)
+		pair.arthurDoes((s) => setSizes(s, 's1', 'row', [3], undefined))
+		pair.basiaDoes(insertRow(2))
+		isMade(pair, 'undo')
+		expect(sizes(pair).rows).toEqual({ '4': 60 })
+	})
+
+	const chart = { chart: 'c1', sheet: 's2', anchor: { cell: 'A1', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: "'Sheet 1'!A2:B5" } } } as unknown as Spreadsheet['charts'][number]
+
+	test('a chart or a named range on another tab, reading the rows she moved, that his undo brings back: it reads the same records', () => {
+		const pair = new Pair({ ...spreadsheetWith({ ...records, 'Data!A1': 'x' }, ['Data'], [{ name: 'Rate', range: "'Sheet 1'!B2" }]), charts: [chart] }, true)
+		pair.arthurDoes((s) => ({ ...s, charts: [] }))
+		pair.arthurDoes((s) => ({ ...s, names: [] }))
+		pair.basiaDoes(insertRow(2))
+		isMade(pair, 'undo')
+		isMade(pair, 'undo')
+		const { names, charts } = pair.arthur.session.spreadsheet
+		expect([names[0].range, (charts[0].definition as unknown as { data: { range: string } }).data.range]).toEqual(["'Sheet 1'!B3", "'Sheet 1'!A3:B6"])
+	})
+
+	test('the same at rest, where which rows moved is not known: not made, told', () => {
+		const pair = new Pair({ ...spreadsheetWith({ ...records, 'Data!A1': 'x' }, ['Data']), charts: [chart] }, false)
+		pair.arthurDoes((s) => ({ ...s, charts: [] }))
+		pair.basiaDoes(insertRow(2))
+		isRefused(pair, 'undo', `your undo wasn't made: ${inAnother('row')}, so a chart it brings back could read the wrong rows.`)
+	})
+})
+
+describe.each([
+	['live', true],
+	['at rest, as after a restart', false]
+])('every kind of change besides cells, %s: hers stands through his undo and his redo, on both devices', (_label, live) => {
+	const sheet =
+		(patch: object): Change =>
+		(s) =>
+			updateSheet(s, 's1', (one) => ({ ...one, ...patch }))
+	const chartAt =
+		(dx: number): Change =>
+		(s) => ({ ...s, charts: [{ chart: 'c1', sheet: 's1', anchor: { cell: 'E1', dx, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: 'A1:B2' } } } as unknown as Spreadsheet['charts'][number]] })
+	const nameAt =
+		(range: string): Change =>
+		(s) => ({ ...s, names: [{ name: 'Rate', range }] })
+	const tabOf = (s: Spreadsheet) => s.sheets.find((one) => one.sheet === 's1')!
+	/** Each kind: hers, his own of the same kind, and what shows them. Hers and his differ, and neither is as it was. */
+	const kinds: [string, Change, Change, (s: Spreadsheet) => unknown][] = [
+		['a column resized', (s) => setSizes(s, 's1', 'col', [1], 200), (s) => setSizes(s, 's1', 'col', [1], 90), (s) => tabOf(s).cols],
+		['a row resized', (s) => setSizes(s, 's1', 'row', [1], 60), (s) => setSizes(s, 's1', 'row', [1], 40), (s) => tabOf(s).rows],
+		['a column hidden', (s) => setHidden(s, 's1', 'col', [1], true), (s) => setHidden(s, 's1', 'col', [2], true), (s) => tabOf(s).hiddenCols],
+		['a row hidden', (s) => setHidden(s, 's1', 'row', [1], true), (s) => setHidden(s, 's1', 'row', [2], true), (s) => tabOf(s).hiddenRows],
+		['panes frozen', (s) => setFrozen(s, 's1', { rows: 1, cols: 0 }), (s) => setFrozen(s, 's1', { rows: 2, cols: 1 }), (s) => [tabOf(s).frozenRows, tabOf(s).frozenCols]],
+		['a filter', sheet({ filter: { range: 'A1:C2', columns: { '0': { hidden: ['a'] } } } }), sheet({ filter: { range: 'A1:B2', columns: { '1': { hidden: ['4'] } } } }), (s) => tabOf(s).filter],
+		['the gridlines hidden', (s) => setFramePart(s, 's1', 'gridlines', false), (s) => setFramePart(s, 's1', 'headings', false), (s) => tabOf(s).gridlines],
+		['the headings hidden', (s) => setFramePart(s, 's1', 'headings', false), (s) => setFramePart(s, 's1', 'gridlines', false), (s) => tabOf(s).headings],
+		['a chart added', chartAt(0), chartAt(40), (s) => s.charts],
+		['a tab added', (s) => addSheet(s, () => 0.5).spreadsheet, (s) => addSheet(s, () => 0.25).spreadsheet, (s) => s.sheets.map((one) => one.sheet)],
+		['a tab moved', (s) => moveSheet(s, 's2', 0), (s) => setSheetColor(s, 's2', 'blue'), (s) => [...s.sheets].sort((a, b) => a.order - b.order).map((one) => one.sheet)],
+		['a tab recoloured', (s) => setSheetColor(s, 's1', 'red'), (s) => setSheetColor(s, 's1', 'blue'), (s) => tabOf(s).color],
+		['a named range pointed elsewhere', nameAt("'Sheet 1'!A1"), nameAt("'Sheet 1'!C1"), (s) => s.names]
+	]
+	const start = spreadsheetWith({ ...records, 'Data!A1': 'x' }, ['Data'], [{ name: 'Rate', range: "'Sheet 1'!B1" }])
+	/** What `read` finds on both devices, which must be the same. */
+	const both = (pair: Pair, read: (s: Spreadsheet) => unknown) => {
+		expect(pair.basia.text).toBe(pair.arthur.text)
+		expect(read(pair.basia.session.spreadsheet)).toEqual(read(pair.arthur.session.spreadsheet))
+		return read(pair.arthur.session.spreadsheet)
+	}
+	/** His steps, each of a kind of its own: a value, a sort, a row in and a row out (below what she changes), a cut. */
+	const steps: Change[] = [typeIn('C5', 'mine'), sortBy('A3:C5'), insertRow(4), deleteRow(3), cut('A5', 'A9')]
+
+	test.each(kinds)('%s', (_kind, hers, _same, read) => {
+		const pair = new Pair(start, live)
+		for (const step of steps) pair.arthurDoes(step)
+		const without = read(pair.arthur.session.spreadsheet)
+		pair.basiaDoes(hers)
+		const stands = both(pair, read)
+		expect(stands).not.toEqual(without)
+		const top = pair.arthur.text
+		for (const _ of steps) {
+			isMade(pair, 'undo')
+			expect(both(pair, read)).toEqual(stands)
+		}
+		for (const { sheet, cell, input } of start.cells) expect(his(pair, cell, sheet)).toBe(input!)
+		for (const _ of steps) {
+			isMade(pair, 'redo')
+			expect(both(pair, read)).toEqual(stands)
+		}
+		expect(pair.arthur.text).toBe(top)
+	})
+
+	// (A tab he adds and takes away again ends her history, told: "a tab renamed or deleted", above.)
+	test.each(kinds.filter(([kind]) => kind !== 'a tab added'))('%s, and his own of the same kind: before hers, his undo is not made, told; after hers, it gives hers back', (_kind, hers, same, read) => {
+		const pair = new Pair(start, live)
+		pair.arthurDoes(same)
+		pair.basiaDoes(hers)
+		const stands = both(pair, read)
+		isRefused(pair, 'undo', beyondRefused)
+		expect(both(pair, read)).toEqual(stands)
+
+		const after = new Pair(start, live)
+		after.basiaDoes(hers)
+		const text = after.arthur.text
+		after.arthurDoes(same)
+		isMade(after, 'undo')
+		expect([after.arthur.text, after.basia.text]).toEqual([text, text])
+		isMade(after, 'redo')
+	})
+
+	test('two of hers together, and a third between his undo and his redo: all stand', () => {
+		const pair = new Pair(start, live)
+		for (const step of steps) pair.arthurDoes(step)
+		pair.basiaDoes(kinds[0][1])
+		pair.basiaDoes(kinds[3][1])
+		for (const _ of steps) isMade(pair, 'undo')
+		pair.basiaDoes(kinds[4][1])
+		for (const _ of steps) isMade(pair, 'redo')
+		expect(both(pair, (s) => [tabOf(s).cols, tabOf(s).hiddenRows, tabOf(s).frozenRows])).toEqual([{ '1': 200 }, [1], 1])
+	})
+
+	test('a column he inserted, widened by her: his undo takes the column, her width with it, and no other gets it; his redo brings both back', () => {
+		const pair = new Pair(start, live)
+		pair.arthurDoes((s) => insertLines(s, 's1', 'col', 1, 1))
+		pair.basiaDoes((s) => setSizes(s, 's1', 'col', [1], 200))
+		pair.basiaDoes((s) => setSizes(s, 's1', 'col', [3], 80))
+		isMade(pair, 'undo')
+		expect(both(pair, (s) => [tabOf(s).cols, inputOf(s, 'B1')])).toEqual([{ '2': 80 }, 'qty'])
+		isMade(pair, 'redo')
+		expect(both(pair, (s) => [tabOf(s).cols, inputOf(s, 'C1')])).toEqual([{ '1': 200, '3': 80 }, 'qty'])
+	})
+})
+
+/*
+	──────────────────────────────
+	  A column filled in beside his sort
+	──────────────────────────────
+	His sort moves the cells of its own columns. Notes she types since in the empty column beside them stand beside the
+	records as they are now, so his undo, or his redo, that would reorder those again leaves her notes beside other ones.
+*/
+
+describe.each([
+	['live', true],
+	['at rest', false]
+])('a column filled in elsewhere beside the rows his step reorders, %s', (_label, live) => {
+	const list = spreadsheetWith({ A1: 'name', B1: 'qty', A2: 'a', B2: '9', A3: 'b', B3: '7', A4: 'c', B4: '7', A5: 'd', B5: '3' })
+	const sort = sortBy('A2:B5')
+	const notes = all(typeIn('C2', 'one'), typeIn('C3', 'two'))
+	const filled = (columns: string, step: 'undo' | 'redo' = 'undo', does = 'reorder') => `your ${step} wasn't made: ${columns} filled in since, beside the rows it would ${does}, so those values would end up beside other rows.`
+
+	test('he sorts, she types notes beside: his undo is not made, told, and her notes stay beside the rows she typed them for', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(sort)
+		pair.basiaDoes(notes)
+		isRefused(pair, 'undo', filled('column C on “Sheet 1” was'))
+		expect([his(pair, 'A2'), his(pair, 'C2')]).toEqual(['d', 'one'])
+	})
+
+	test('he undid a sort, she types notes beside, in two columns: his redo is not made, told', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(sort)
+		pair.arthurDoes('undo')
+		pair.basiaDoes(all(notes, typeIn('D5', 'three')))
+		isRefused(pair, 'redo', filled('columns C and D on “Sheet 1” were', 'redo'))
+	})
+
+	test('Remove duplicates, notes typed beside since: his undo, and his redo, are not made, told', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(removeDuplicatesIn('A2:B5'))
+		pair.basiaDoes(typeIn('C4', 'one'))
+		isRefused(pair, 'undo', filled('column C on “Sheet 1” was', 'undo', 'move'))
+		const redone = new Pair(list, live)
+		redone.arthurDoes(removeDuplicatesIn('A2:B5'))
+		redone.arthurDoes('undo')
+		redone.basiaDoes(typeIn('C5', 'one'))
+		isRefused(redone, 'redo', filled('column C on “Sheet 1” was', 'redo', 'move'))
+	})
+
+	test('a title alone in the next column joins the one past it to the table', () => {
+		const pair = new Pair(typeIn('C1', 'done')(list), live)
+		pair.arthurDoes(sort)
+		pair.basiaDoes(typeIn('D2', 'one'))
+		isRefused(pair, 'undo', filled('column D on “Sheet 1” was'))
+	})
+
+	test('a row he moved takes her notes along: his undo is made, each beside its record', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes((s) => moveLines(s, 's1', 'row', 1, 1, 3))
+		pair.basiaDoes(typeIn('C4', 'for a'))
+		isMade(pair, 'undo')
+		expect([his(pair, 'A2'), his(pair, 'C2')]).toEqual(['a', 'for a'])
+	})
+
+	test('her notes cleared again: his undo is made', () => {
+		const pair = new Pair(list, live)
+		pair.arthurDoes(sort)
+		pair.basiaDoes(typeIn('C2', 'one'))
+		pair.basiaDoes(typeIn('C2', ''))
+		isMade(pair, 'undo')
+	})
+
+	test('made, as it leaves nothing beside another record: past an empty column, on a row it leaves where it was, below the rows, and a cell filled before his sort and changed since', () => {
+		for (const [start, cell] of [
+			[list, 'D2'],
+			[list, 'C6'],
+			[list, 'C3'],
+			[typeIn('C3', 'was here')(list), 'C3']
+		] as const) {
+			const pair = new Pair(start, live)
+			pair.arthurDoes(sort)
+			pair.basiaDoes(typeIn(cell, 'hers'))
+			isMade(pair, 'undo')
+			expect(his(pair, cell)).toBe('hers')
+		}
+	})
+})
+
+describe('at rest, merged cells that moved with their rows', () => {
+	const merged = mergeCells(typeIn('A7', 'total')(spreadsheetWith(records)), 's1', [parseRange('A7:C7')!])
+
+	test('a row inserted above them: his history stays, and his undo is not made, told the rows moved', () => {
+		const pair = new Pair(merged, false)
+		pair.arthurDoes(typeIn('C3', 'mine'))
+		pair.basiaDoes(insertRow(2))
+		expect(pair.arthur.notices).toEqual([])
+		isRefused(pair, 'undo', refused('undo', inAnother('row'), 'rows'))
+		pair.arthur.notices.length = 0
+		pair.arthurDoes(typeIn('C4', 'after'))
+		isMade(pair, 'undo')
+		expect(pair.arthur.session.spreadsheet.sheets[0].merges).toEqual(['A8:C8'])
+	})
+
+	test('others merged elsewhere, or these moved with no row of them seen to move: his history ends, told what is known', () => {
+		for (const [hers, told] of [
+			[(s: Spreadsheet) => mergeCells(s, 's1', [parseRange('A9:C9')!]), ended("in its tabs' names, its tabs or its merged cells")],
+			[
+				(s: Spreadsheet) => updateSheet(s, 's1', (sheet) => ({ ...sheet, merges: ['A9:C9'] })),
+				"your earlier changes can't be undone any more: merged cells of this spreadsheet are in another place after a change made elsewhere."
+			]
+		] as const) {
+			const pair = new Pair(merged, false)
+			pair.arthurDoes(typeIn('C3', 'mine'))
+			pair.basiaDoes(hers)
+			expect(pair.arthur.notices).toEqual([told])
+		}
+	})
+})

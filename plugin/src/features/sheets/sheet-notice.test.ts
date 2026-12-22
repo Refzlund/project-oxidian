@@ -208,4 +208,16 @@ describe('a notice with no text to offer', () => {
 		sheetNotice("Oxidian: your undo wasn't made")
 		expect(NoticeStandIn.made.at(-1)!.messageEl.textContent).toBe("Oxidian: your undo wasn't made")
 	})
+
+	test('one refreshed takes the place of the last refreshed one, whatever either says; every other notice stays', () => {
+		const from = NoticeStandIn.made.length
+		const shown = () => NoticeStandIn.made.slice(from).map((notice) => [notice.messageEl.textContent, notice.hidden])
+		sheetNotice('something else')
+		sheetNotice("your undo wasn't made: rows", { refreshed: true })
+		sheetNotice("your undo wasn't made: rows", { refreshed: true })
+		expect(shown()).toEqual([['Oxidian: something else', false], ["Oxidian: your undo wasn't made: rows", true], ["Oxidian: your undo wasn't made: rows", false]])
+		sheetNotice("your redo wasn't made: columns", { refreshed: true })
+		expect(shown().map(([, hidden]) => hidden)).toEqual([false, true, true, false])
+		expect(NoticeStandIn.made.at(-1)!.duration).toBe(4000)
+	})
 })
