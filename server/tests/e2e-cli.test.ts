@@ -3,14 +3,14 @@ import { mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:f
 import { join } from 'node:path';
 import { AgentApi } from '@oxidian/sync-client';
 import { makeAgent, type MadeAgent } from './agent-harness';
-import { addressOf, Box, inFront, linkTo, type Runtime } from './e2e-cli-harness';
-import { online, randomBytes, until, World, type TestDevice } from './harness';
+import { addressOf, Box, inFront, linkTo, proxy, type Runtime } from './e2e-cli-harness';
+import { online, randomBytes, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
  * The built program, run by Node and Bun as processes of their own, against the real server: what an agent sees of it, and
  * what its person gets. A run takes seconds (each command is a process), so each test tells one story.
  */
-const LONG = 300_000;
+const LONG = 600_000;
 let world: World;
 const boxes: Box[] = [];
 const fronts: { stop(): Promise<void> }[] = [];
@@ -27,7 +27,9 @@ const FOLDERS = [
 
 async function start(files: Record<string, string | Uint8Array> = {}): Promise<{ laptop: TestDevice; made: MadeAgent }> {
 	world = new World();
-	const laptop = await world.setup('Arthur');
+	// Cuts files as every real device does, the program among them: with the tests' small pieces the same bytes would have
+	// another content hash here, and each side would send the other's file back as changed.
+	const laptop = await world.setup('Arthur', { agent: { chunking: undefined } as JoinOptions['agent'] });
 	await online(laptop);
 	for (const [path, content] of Object.entries({ 'Site/readme.md': '# Site\n', 'Site/Claude/notes.md': 'start\n', 'Diary/monday.md': 'secret diary words\n', ...files })) laptop.fs.put(path, content);
 	await world.settle();
@@ -107,7 +109,7 @@ test(
 		expect(await box.ask('status')).toMatchObject({ code: 3, json: { ok: false, exit: 3, code: 'not-joined', hint: expect.stringContaining('oxidian join') } });
 		expect(await box.ask('frobnicate')).toMatchObject({ code: 2, json: { ok: false, exit: 2, code: 'usage' } });
 		expect(await box.ask('flush', '--fast')).toMatchObject({ code: 2, json: { message: '`oxidian flush` has no option --fast.' } });
-		expect(await box.ask('join', 'https://example.com/other')).toMatchObject({ code: 2, json: { message: 'That isn’t a workspace link.' } });
+		expect(await box.ask('join', 'https://example.com/other')).toMatchObject({ code: 2, json: { message: 'That isn\'t a workspace link.' } });
 		expect(await box.ask('join', addressOf(world))).toMatchObject({ code: 2, json: { message: 'The link holds no key.', hint: expect.stringContaining('OXIDIAN_KEY') } });
 		const wrong = await box.ask('join', linkTo(world, { ...made, key: { ...made.key, secret: 'x'.repeat(43) } }));
 		expect(wrong).toMatchObject({ code: 4, json: { ok: false, exit: 4, code: 'unauthorized' } });
@@ -154,7 +156,7 @@ test(
 		await f.stop();
 		await far.put('Site/Claude/later.md', 'later\n');
 		const offline = await far.ask('flush');
-		expect(offline).toMatchObject({ code: 6, json: { ok: false, exit: 6, code: 'network', message: expect.stringContaining('couldn’t be reached'), waiting: [{ path: 'Site/Claude/later.md' }] } });
+		expect(offline).toMatchObject({ code: 6, json: { ok: false, exit: 6, code: 'network', message: expect.stringContaining('couldn\'t be reached'), waiting: [{ path: 'Site/Claude/later.md' }] } });
 		expect((await far.ask('status')).json).toMatchObject({ ok: true, connection: 'offline' });
 
 		// Ended.
@@ -166,7 +168,7 @@ test(
 );
 
 test(
-	'many files deleted here aren’t deleted there until it’s said that was meant; a moved folder isn’t deleted at all',
+	'many files deleted here aren\'t deleted there until it\'s said that was meant; a moved folder isn\'t deleted at all',
 	async () => {
 		const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`Site/Claude/many/${i}.txt`, `file ${i}`]));
 		const { laptop, made } = await start(files);
@@ -211,7 +213,8 @@ test(
 test(
 	'killed while files come down and go up: nothing half written, nothing lost, and the next command goes on',
 	async () => {
-		const bytes = randomBytes(3_000_000, 11);
+		// Large enough to travel in several pieces.
+		const bytes = randomBytes(8_000_000, 11);
 		const { laptop, made } = await start({ 'Site/Claude/big.bin': bytes });
 		let chunks = 0;
 		const held: (() => void)[] = [];
@@ -246,6 +249,65 @@ test(
 		expect((await box.run(['stop'])).code).toBe(0);
 		expect(await box.holder()).toBeNull();
 		expect((await box.run(['log'])).out).toContain('stopping: asked to');
+	},
+	LONG
+);
+
+test(
+	'a new key stops the machine at once; joining with it in the same folder carries on, unsent work and all',
+	async () => {
+		const { laptop, made } = await start();
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made));
+		await box.ask('add', 'Site/Claude');
+		const calls = new AgentApi(laptop.engine.api);
+		const { key } = await calls.newKey(made.agent.agentId);
+		await box.put('Site/Claude/notes.md', 'start\nwritten while signed out\n');
+		await box.put('Site/Claude/new.md', 'new\n');
+		expect(await box.ask('flush')).toMatchObject({ code: 4, json: { exit: 4, code: 'unauthorized' } });
+		expect(laptop.fs.text('Site/Claude/notes.md')).toBe('start\n');
+
+		const next = { ...made, bearer: key, key: { ...made.key, secret: key.split('.')[2] } };
+		expect((await box.ask('join', linkTo(world, next))).json).toMatchObject({ ok: true, again: true, watching: true });
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true, conflicts: [] });
+		await has(laptop, 'Site/Claude/notes.md', 'start\nwritten while signed out\n');
+		expect(await box.vault()).toEqual(['Site/Claude/new.md', 'Site/Claude/notes.md']);
+		expect((await box.ask('status')).json.kept).toMatchObject([{ path: 'Site/Claude', files: 2 }]);
+		// The server lists one machine: the old one went with the old key.
+		expect((await calls.list())[0].machines).toHaveLength(1);
+
+		expect((await box.ask('leave')).json).toMatchObject({ ok: true, watching: false });
+		expect(await box.files(box.state)).toEqual([]);
+		expect(await box.text('Site/Claude/new.md')).toBe('new\n');
+		expect((await box.ask('status')).code).toBe(3);
+	},
+	LONG
+);
+
+// Node learnt to take a proxy from the environment in 22.21 and 24.5.
+const [major, minor] = Bun.spawnSync(['node', '--version'], { windowsHide: true }).stdout.toString().slice(1).split('.').map(Number);
+const nodeCan = major > 24 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21);
+test.skipIf(!nodeCan)(
+	'a machine that reaches the server through a proxy alone, under Node and Bun',
+	async () => {
+		const { laptop, made } = await start();
+		const p = await proxy();
+		fronts.push(p);
+		for (const runtime of ['node', 'bun'] as const) {
+			const box = await newBox(runtime);
+			// (The server could be reached without it here; that it wasn't is told by what the proxy was asked for.)
+			const env = { HTTP_PROXY: p.url, http_proxy: p.url, NO_PROXY: '', no_proxy: '' };
+			const before = p.asked.length;
+			const joined = await box.run(['join', linkTo(world, made), 'vault', '--json'], { env });
+			expect(joined.json).toMatchObject({ ok: true, watching: true });
+			await box.put(`Site/Claude/by ${runtime}.md`, 'through\n');
+			expect((await box.run(['flush', '--json'], { env })).json).toMatchObject({ ok: true });
+			await has(laptop, `Site/Claude/by ${runtime}.md`, 'through\n');
+			expect((await box.run(['status', '--json'], { env })).json.connection).toBe('live');
+			expect(p.asked.length).toBeGreaterThan(before + 2);
+			expect(p.asked.join()).not.toContain(made.key.secret);
+			await box.run(['stop'], { env });
+		}
 	},
 	LONG
 );

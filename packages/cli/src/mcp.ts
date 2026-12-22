@@ -59,7 +59,7 @@ export async function serveMcp(target: { server: string; vault: string; key: Wor
 		}
 		if (answer.status === 202) return;
 		const body = fieldsOf(await answer.json().catch(() => null));
-		if (body.jsonrpc !== '2.0') return void problem(typeof body.message === 'string' ? body.message : answer.status === 404 ? 'This server has no tools for agents: it must be updated, or the vault’s name is wrong.' : `The server answered ${answer.status}. Try again in a moment.`);
+		if (body.jsonrpc !== '2.0') return void problem(typeof body.message === 'string' ? body.message : answer.status === 404 ? 'This server has no tools for agents: it must be updated, or the vault\'s name is wrong.' : `The server answered ${answer.status}. Try again in a moment.`);
 		if (message.method === 'initialize') {
 			const agreed = fieldsOf(body.result).protocolVersion;
 			if (typeof agreed === 'string') version = agreed;

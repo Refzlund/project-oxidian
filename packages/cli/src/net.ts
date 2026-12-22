@@ -77,7 +77,7 @@ export function restartWith(args: readonly string[], env: Env): { args: string[]
 
 /** What to say about proxies when the server can't be reached; undefined when there is nothing to say. */
 export const proxyHint = (env: Env = process.env, at = runtime()): string | undefined =>
-	proxyPlan(env, at) === 'unable' ? `This machine is set to use a proxy, which Node ${at.node} can’t: run the program with Node 22.21 or later, 24.5 or later, or with Bun.` : undefined;
+	proxyPlan(env, at) === 'unable' ? `This machine is set to use a proxy, which Node ${at.node} can't: run the program with Node 22.21 or later, 24.5 or later, or with Bun.` : undefined;
 
 /** The reason a connection failed, in the system's words, from under `fetch failed`. */
 export function reasonOf(e: unknown): string | undefined {

@@ -245,8 +245,8 @@ export class Machine {
 	/** What stays here for a reason the disk knows. */
 	private unsendable(): PathWhy[] {
 		return [
-			...this.fs.links.map((path) => ({ path, why: 'It is a link; links aren’t followed. Put the file itself there, or list the link in .oxidianignore.' })),
-			...this.fs.unreadable.map((path) => ({ path, why: 'Its name isn’t valid UTF-8. Rename it.' }))
+			...this.fs.links.map((path) => ({ path, why: 'It is a link; links aren\'t followed. Put the file itself there, or list the link in .oxidianignore.' })),
+			...this.fs.unreadable.map((path) => ({ path, why: 'Its name isn\'t valid UTF-8. Rename it.' }))
 		];
 	}
 
@@ -277,12 +277,12 @@ export class Machine {
 			if (this.engine.pathOfFile(f.fileId)) continue;
 			const left = this.gate.ignored(f.path);
 			if (!left) failed++;
-			missing.push({ path: f.path, why: left ? (this.gate.unholdable.get(f.path) ?? 'This machine leaves it alone: see .oxidianignore, and the folders `oxidian status` lists as left out.') : (problems.get(f.path) ?? 'It didn’t come down yet; it’s tried again on the next pass.') });
+			missing.push({ path: f.path, why: left ? (this.gate.unholdable.get(f.path) ?? 'This machine leaves it alone: see .oxidianignore, and the folders `oxidian status` lists as left out.') : (problems.get(f.path) ?? 'It didn\'t come down yet; it\'s tried again on the next pass.') });
 		}
 		const done = { paths, downloaded: downloaded.sort(), removed: [], left: [], missing };
 		if (!failed) return { ...settled, ...done };
 		if (this.net.down !== null) return { ...partly(this.outOfReach()), ...done };
-		return { ...partly(new Failure(EXIT.failed, 'not-fetched', `${count(failed, 'file')} didn’t come down.`, 'Run the command again; what is here already isn’t fetched twice.')), ...done };
+		return { ...partly(new Failure(EXIT.failed, 'not-fetched', `${count(failed, 'file')} didn't come down.`, 'Run the command again; what is here already isn\'t fetched twice.')), ...done };
 	}
 
 	/** Removes files or folders from this machine alone, and stops keeping them. */
@@ -292,7 +292,7 @@ export class Machine {
 		const kept = new Map<string, string>();
 		for (const path of paths) {
 			const settings = this.engine.deviceModes().filter((s) => s.mode !== 'skip' && within(s.path, path));
-			if (!settings.length && modeFor(path, this.engine.deviceModes()) === 'skip' && !this.engine.onDevice(path).files) throw new Failure(EXIT.failed, 'not-kept', `"${path}" isn’t kept on this machine.`, 'Run `oxidian status` to see what is.');
+			if (!settings.length && modeFor(path, this.engine.deviceModes()) === 'skip' && !this.engine.onDevice(path).files) throw new Failure(EXIT.failed, 'not-kept', `"${path}" isn't kept on this machine.`, 'Run `oxidian status` to see what is.');
 			// Its own settings and those inside it; and when a folder above it is kept, an exception of its own.
 			// (The whole vault has nothing above it to follow: without a setting it would be kept.)
 			const steps: [string, 'skip' | null][] = settings.map((s) => [s.path, s.path === '' ? 'skip' : null]);
@@ -300,13 +300,13 @@ export class Machine {
 			for (const [at, mode] of steps) {
 				const did = await this.engine.setDeviceMode(at, mode);
 				removed.push(...did.removed);
-				for (const k of did.kept) kept.set(k.path, 'Something in it isn’t on the server yet. It goes from here once it is; `oxidian flush` says what is in the way.');
+				for (const k of did.kept) kept.set(k.path, 'Something in it isn\'t on the server yet. It goes from here once it is; `oxidian flush` says what is in the way.');
 			}
 		}
 		// What was never synced stays, and is said, or the caller would take the folder for gone.
 		const { refused } = await this.engine.unsent();
 		const why = new Map([...refused, ...this.unsendable()].map((r) => [r.path, r.why]));
-		for (const e of await this.fs.list()) if (!kept.has(e.path) && paths.some((p) => within(e.path, p))) kept.set(e.path, why.get(e.path) ?? 'It isn’t in the vault.');
+		for (const e of await this.fs.list()) if (!kept.has(e.path) && paths.some((p) => within(e.path, p))) kept.set(e.path, why.get(e.path) ?? 'It isn\'t in the vault.');
 		return { ...settled, paths, downloaded: [], removed: removed.sort(), left: [...kept].map(([path, w]) => ({ path, why: w })), missing: [] };
 	}
 
@@ -441,8 +441,8 @@ export class Machine {
 				);
 			}
 		}
-		if (refused.length) return new Failure(EXIT.notSent, 'not-sent', `${count(refused.length, 'file')} can’t go to the vault as ${refused.length === 1 ? 'it is' : 'they are'}${waiting.length ? `, and ${count(waiting.length, 'more')} not sent yet` : ''}.`, `Do what is said about each. ${again}`);
-		if (waiting.length) return new Failure(EXIT.notSent, 'not-sent', `${count(waiting.length, 'file')} ${waiting.length === 1 ? 'isn’t' : 'aren’t'} on the server yet.`, `Let whatever writes to them finish, or see what is said about each. ${again}`);
+		if (refused.length) return new Failure(EXIT.notSent, 'not-sent', `${count(refused.length, 'file')} can't go to the vault as ${refused.length === 1 ? 'it is' : 'they are'}${waiting.length ? `, and ${count(waiting.length, 'more')} not sent yet` : ''}.`, `Do what is said about each. ${again}`);
+		if (waiting.length) return new Failure(EXIT.notSent, 'not-sent', `${count(waiting.length, 'file')} ${waiting.length === 1 ? 'isn\'t' : 'aren\'t'} on the server yet.`, `Let whatever writes to them finish, or see what is said about each. ${again}`);
 		return done ? null : new Failure(EXIT.notSent, 'not-sent', 'Files changed while they were being sent.', again.replace('Then run', 'Run'));
 	}
 
@@ -522,7 +522,7 @@ export class Machine {
 	/** Everything of a lane that is on this disk must be on the server before the server compares or merges it. */
 	private async laneSent(): Promise<void> {
 		const sent = await this.flush();
-		if (!sent.ok) throw new Failure(sent.exit, sent.code, `The lane’s files must be on the server first. ${sent.message}`, sent.hint);
+		if (!sent.ok) throw new Failure(sent.exit, sent.code, `The lane's files must be on the server first. ${sent.message}`, sent.hint);
 	}
 
 	async lane(args: { do: string; args: string[]; lane?: string; base?: string; folder?: string; keep?: Record<string, 'lane' | 'base'> }): Promise<LaneJson> {
@@ -590,7 +590,7 @@ export class Machine {
 /** Why a merge didn't merge everything, or null when it did. */
 function laneFailure(conflicts: number, refused: number): Failure | null {
 	if (conflicts)
-		return new Failure(EXIT.refused, 'lane-conflicts', `${count(conflicts, 'file')} changed in the same place in the base meanwhile, and stay${conflicts === 1 ? 's' : ''} in the lane.`, 'For each, either put both changes together in the lane’s file and merge it with `--keep <file>=lane`, or give the lane’s up with `--keep <file>=base`.');
+		return new Failure(EXIT.refused, 'lane-conflicts', `${count(conflicts, 'file')} changed in the same place in the base meanwhile, and stay${conflicts === 1 ? 's' : ''} in the lane.`, 'For each, either put both changes together in the lane\'s file and merge it with `--keep <file>=lane`, or give the lane\'s up with `--keep <file>=base`.');
 	if (refused) return new Failure(EXIT.refused, 'forbidden', `This workspace may only read the base, so ${count(refused, 'file')} stay${refused === 1 ? 's' : ''} in the lane.`, 'Tell the person you work for that the lane is ready: they can merge it from Obsidian.');
 	return null;
 }

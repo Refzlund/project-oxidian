@@ -28,7 +28,7 @@ const MANY = Infinity;
 /** Options of every command. */
 export const EVERYWHERE: Record<string, Option> = {
 	json: { about: 'print the answer as JSON, on one line' },
-	folder: { value: 'folder', about: 'the joined folder the command is about, when it isn’t clear from where you are' },
+	folder: { value: 'folder', about: 'the joined folder the command is about, when it isn\'t clear from where you are' },
 	help: { about: 'what the command does' }
 };
 
@@ -38,7 +38,7 @@ export const COMMANDS: Record<string, Command> = {
 		takes: [0, 2],
 		about: 'Joins a workspace with the link its person gave you, and starts syncing in the background. Downloads nothing. The folder is "vault" unless you name one; run it again in the same folder, or on a new machine, to carry on.',
 		options: {
-			stdin: { about: 'read the key (or the whole link) from standard input, when it isn’t in the link or in OXIDIAN_KEY' },
+			stdin: { about: 'read the key (or the whole link) from standard input, when it isn\'t in the link or in OXIDIAN_KEY' },
 			name: { value: 'name', about: 'what to call this machine (its host name otherwise)' },
 			'use-existing': { about: 'join in a folder that has files in it; those then go to the vault' },
 			'no-watch': { about: 'sync only while a command runs, not in the background' },
@@ -49,15 +49,15 @@ export const COMMANDS: Record<string, Command> = {
 		args: '[folder]',
 		takes: [0, 1],
 		about: 'Lists what is in the vault, without downloading it.',
-		options: { deep: { about: 'everything below the folder too' }, properties: { about: 'each note’s properties (frontmatter) too' } }
+		options: { deep: { about: 'everything below the folder too' }, properties: { about: 'each note\'s properties (frontmatter) too' } }
 	},
 	add: { args: '<folder or file>…', takes: [1, MANY], about: 'Downloads folders or files, and keeps them in step from now on. `.` is everything the workspace may see.' },
 	drop: { args: '<folder or file>…', takes: [1, MANY], about: 'Removes them from this machine and stops keeping them. Never deletes anything in the vault.' },
-	status: { args: '', takes: [0, 0], about: 'Says what this machine keeps, what isn’t on the server yet and why, and until when the workspace lasts.' },
+	status: { args: '', takes: [0, 0], about: 'Says what this machine keeps, what isn\'t on the server yet and why, and until when the workspace lasts.' },
 	flush: {
 		args: '',
 		takes: [0, 0],
-		about: 'Sends everything, and succeeds only when all of it is on the server. Run it before you say you’re done.',
+		about: 'Sends everything, and succeeds only when all of it is on the server. Run it before you say you\'re done.',
 		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
 	},
 	claim: { args: '<folder>', takes: [1, 1], about: 'Keeps other agents from changing a folder while you work in it. People always can. It frees itself 5 minutes after this machine stops syncing.' },
@@ -65,15 +65,15 @@ export const COMMANDS: Record<string, Command> = {
 	lane: {
 		args: 'open <name> --base <folder> | list | take|remove [lane] <file>… | diff|merge [lane] [file]… | discard [lane]',
 		takes: [1, MANY],
-		about: 'Proposes changes to a folder in a folder of their own: `open` a lane, `take` the files you will change, change the copies in the lane’s folder, `diff` them with the base, `merge` them into it (or let your person do that), or `discard` them.',
+		about: 'Proposes changes to a folder in a folder of their own: `open` a lane, `take` the files you will change, change the copies in the lane\'s folder, `diff` them with the base, `merge` them into it (or let your person do that), or `discard` them.',
 		options: {
 			base: { value: 'folder', about: 'open: the folder the lane changes' },
-			in: { value: 'folder', about: 'open: where the lane’s files go' },
+			in: { value: 'folder', about: 'open: where the lane\'s files go' },
 			lane: { value: 'name', about: 'which lane, when several are open' },
 			keep: { value: 'file=lane|base', about: 'merge: for a file changed on both sides, whose version stands', many: true }
 		}
 	},
-	watch: { args: '', takes: [0, 0], about: 'Starts syncing in the background, if it isn’t.' },
+	watch: { args: '', takes: [0, 0], about: 'Starts syncing in the background, if it isn\'t.' },
 	stop: { args: '', takes: [0, 0], about: 'Stops syncing in the background. Commands still work.' },
 	leave: { args: '', takes: [0, 0], about: 'Sends everything, then forgets the workspace and its key on this machine. The files stay.', options: { force: { about: 'leave even if not everything could be sent' } } },
 	log: { args: '', takes: [0, 0], about: 'Shows the last lines the background process wrote.', options: { lines: { value: 'n', about: 'how many (40 otherwise)' } } },
@@ -147,7 +147,7 @@ export function numberOf(options: Asked['options'], name: string, min: number, m
  * @throws Failure `usage` for one that leads out of it
  */
 export function vaultPath(typed: string, folder: string, cwd: string): string {
-	const wrong = () => usage(`"${typed}" isn’t a path in the vault.`, 'Name files and folders as `oxidian ls` does, for example Projects/Site.');
+	const wrong = () => usage(`"${typed}" isn't a path in the vault.`, 'Name files and folders as `oxidian ls` does, for example Projects/Site.');
 	const onDisk = resolve(cwd, typed);
 	let path = typed;
 	if (isAbsolute(typed)) {

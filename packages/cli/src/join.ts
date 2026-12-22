@@ -33,10 +33,10 @@ const keyIn = (text: string): WorkspaceKey | null => parseWorkspaceKey(text) ?? 
 export function targetOf(link: string | undefined, typed: string | null, env: Record<string, string | undefined>): WorkspaceTarget & { key: WorkspaceKey } {
 	const elsewhere = typed ?? env[KEY_VARIABLE] ?? '';
 	const target = parseWorkspaceLink(link ?? elsewhere);
-	if (!target) throw usage(link === undefined ? 'Joining needs the workspace’s link.' : 'That isn’t a workspace link.', NEEDS_LINK);
+	if (!target) throw usage(link === undefined ? 'Joining needs the workspace\'s link.' : 'That isn\'t a workspace link.', NEEDS_LINK);
 	const key = target.key ?? keyIn(elsewhere);
 	if (key) return { ...target, key };
-	if (elsewhere) throw usage(typed === null ? `What ${KEY_VARIABLE} holds isn’t a workspace key.` : 'What standard input held isn’t a workspace key.', 'A key starts with oxw1. and is one line without spaces. Ask the person you work for for a new one if part of it is missing.');
+	if (elsewhere) throw usage(typed === null ? `What ${KEY_VARIABLE} holds isn't a workspace key.` : 'What standard input held isn\'t a workspace key.', 'A key starts with oxw1. and is one line without spaces. Ask the person you work for for a new one if part of it is missing.');
 	throw usage('The link holds no key.', `Give the key in the environment variable ${KEY_VARIABLE}, or through standard input with --stdin; never as an argument of its own.`);
 }
 
@@ -52,11 +52,11 @@ async function folderToJoin(asked: string): Promise<string> {
 		folder = await realpath(wanted);
 	} catch (e) {
 		const f = failureOf(e);
-		throw new Failure(f.exit, 'no-folder', `${wanted} can’t be made: ${f.message}`, 'Name another folder: `oxidian join <link> <folder>`.');
+		throw new Failure(f.exit, 'no-folder', `${wanted} can't be made: ${f.message}`, 'Name another folder: `oxidian join <link> <folder>`.');
 	}
 	const root = await realpath(stateRoot()).catch(() => stateRoot());
 	// The state folder holds the key, and would be synced with the rest.
-	if (inside(root, folder) || inside(folder, root) || folder === dirname(folder) || folder === (await realpath(homedir()).catch(() => ''))) throw usage(`${folder} can’t be the synced folder: everything in it would go to the vault.`, 'Name a folder of its own: `oxidian join <link> vault`.');
+	if (inside(root, folder) || inside(folder, root) || folder === dirname(folder) || folder === (await realpath(homedir()).catch(() => ''))) throw usage(`${folder} can't be the synced folder: everything in it would go to the vault.`, 'Name a folder of its own: `oxidian join <link> vault`.');
 	return folder;
 }
 
@@ -138,7 +138,7 @@ function joinFailure(e: unknown, target: WorkspaceTarget, net: Net): Failure {
 		case 'not-found':
 			return new Failure(EXIT.failed, 'no-workspaces', `${target.server} has no vault "${target.vault}" for agents.`, 'Check the link, or ask the person you work for to update their Oxidian server.');
 		case 'unauthorized':
-			return new Failure(EXIT.signedOut, 'unauthorized', 'The server doesn’t take this key: it was replaced, or part of it is missing.', 'Copy the link whole, in single quotes. If it’s right, ask the person you work for for a new key.');
+			return new Failure(EXIT.signedOut, 'unauthorized', 'The server doesn\'t take this key: it was replaced, or part of it is missing.', 'Copy the link whole, in single quotes. If it\'s right, ask the person you work for for a new key.');
 		case 'agent-ended':
 			return new Failure(EXIT.signedOut, 'agent-ended', 'This workspace has ended or run out.', 'Ask the person you work for to extend it, or to make a new one.');
 		default:

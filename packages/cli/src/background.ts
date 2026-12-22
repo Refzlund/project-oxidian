@@ -87,7 +87,7 @@ export async function startBackground(state: State, script: string): Promise<Hol
 		await pause(100);
 	}
 	const last = (await lastLines(dir, 3)).map((l) => l.slice(l.indexOf(' ') + 1));
-	throw new Failure(EXIT.failed, 'no-background', `The background process didn’t start: ${ended ?? 'it took too long'}.${last.length ? ` It last said: ${last.join(' / ')}` : ''}`, 'Every command works without it too: `oxidian flush` sends what changed. `oxidian watch` tries again.');
+	throw new Failure(EXIT.failed, 'no-background', `The background process didn't start: ${ended ?? 'it took too long'}.${last.length ? ` It last said: ${last.join(' / ')}` : ''}`, 'Every command works without it too: `oxidian flush` sends what changed. `oxidian watch` tries again.');
 }
 
 async function isReady(holder: Holder): Promise<boolean> {

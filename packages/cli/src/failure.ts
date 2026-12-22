@@ -32,7 +32,7 @@ export const signedOut = (code: 'unauthorized' | 'agent-ended'): Failure =>
 	new Failure(
 		EXIT.signedOut,
 		code,
-		code === 'agent-ended' ? 'This workspace has ended or run out.' : 'This workspace’s key no longer works: it was replaced, or was never right.',
+		code === 'agent-ended' ? 'This workspace has ended or run out.' : 'This workspace\'s key no longer works: it was replaced, or was never right.',
 		'Your files here are untouched, but nothing more is sent. Ask the person you work for to extend the workspace or give you its new key, then run `oxidian join` with it in the same folder.'
 	);
 
@@ -41,7 +41,7 @@ export const offline = (server: string, why?: string): Failure =>
 	new Failure(
 		EXIT.offline,
 		'network',
-		`The server ${server} couldn’t be reached${why ? ` (${why})` : ''}.`,
+		`The server ${server} couldn't be reached${why ? ` (${why})` : ''}.`,
 		'Check that this machine may connect to that address, then run the command again. Files you changed are kept here and go up once it answers.'
 	);
 
@@ -65,8 +65,8 @@ export function failureOf(e: unknown, server = 'of this workspace', about?: stri
 	if (!(e instanceof SyncError)) {
 		const system = (e as NodeJS.ErrnoException | null)?.code;
 		const message = e instanceof Error ? e.message : String(e);
-		if (system === 'ENOSPC') return new Failure(EXIT.failed, 'disk-full', 'This machine’s disk is full.', 'Free some space, then run the command again.');
-		if (system === 'EACCES' || system === 'EPERM' || system === 'EROFS') return new Failure(EXIT.failed, 'no-permission', `This machine doesn’t allow that: ${message}.`, 'Give this user write access there, or join in another folder.');
+		if (system === 'ENOSPC') return new Failure(EXIT.failed, 'disk-full', 'This machine\'s disk is full.', 'Free some space, then run the command again.');
+		if (system === 'EACCES' || system === 'EPERM' || system === 'EROFS') return new Failure(EXIT.failed, 'no-permission', `This machine doesn't allow that: ${message}.`, 'Give this user write access there, or join in another folder.');
 		return new Failure(EXIT.failed, 'error', message);
 	}
 	const it = about ? `"${about}"` : 'That';
@@ -79,13 +79,13 @@ export function failureOf(e: unknown, server = 'of this workspace', about?: stri
 		case 'revoked':
 			return signedOut('unauthorized');
 		case 'not-found':
-			return new Failure(EXIT.failed, e.code, `${it} isn’t there, or isn’t in this workspace’s folders.`, 'Run `oxidian ls` to see what is, and `oxidian status` for the folders it may use.');
+			return new Failure(EXIT.failed, e.code, `${it} isn't there, or isn't in this workspace's folders.`, 'Run `oxidian ls` to see what is, and `oxidian status` for the folders it may use.');
 		case 'forbidden':
 			return new Failure(EXIT.refused, e.code, `This workspace may not change ${about ? it : 'that'}.`, 'Run `oxidian status` to see the folders it may edit, or ask the person you work for.');
 		case 'claimed':
 			return new Failure(EXIT.refused, e.code, claimedBy(e.detail), 'Work in another folder, or try again later.');
 		case 'delete-brake':
-			return new Failure(EXIT.refused, e.code, 'The server stopped this workspace’s deletes: more than 100 files in an hour.', 'Ask the person you work for to allow more (Settings → Sync → Agents), or wait an hour.');
+			return new Failure(EXIT.refused, e.code, 'The server stopped this workspace\'s deletes: more than 100 files in an hour.', 'Ask the person you work for to allow more (Settings → Sync → Agents), or wait an hour.');
 		case 'conflict':
 		case 'changed':
 			return new Failure(EXIT.refused, e.code, `${it} changed in the vault meanwhile.`, 'Look at it as it is now, then try again.');

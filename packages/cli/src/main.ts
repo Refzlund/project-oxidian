@@ -19,6 +19,9 @@ export const VERSION = typeof OXIDIAN_VERSION === 'string' ? OXIDIAN_VERSION : '
 /** Anything with the shape of a workspace key, which nothing printed ever holds (a mistyped command repeats its arguments). */
 const withoutKeys = (text: string): string => text.replace(/oxw1\.[A-Za-z0-9_.-]+/g, 'oxw1.…');
 
+/** Lines as printed. A file's name may hold a line break or a terminal's own codes, and must not pass for this program's words. */
+const printed = (lines: readonly string[]): string => `${lines.map((l) => l.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '\uFFFD')).join('\n')}\n`;
+
 /** Writes to a stream and waits for it to be taken: a pipe may otherwise lose what was written as the process ends. */
 const write = (stream: NodeJS.WriteStream, text: string) => new Promise<void>((resolve) => stream.write(withoutKeys(text), () => resolve()));
 
@@ -51,13 +54,13 @@ async function main(argv: string[]): Promise<number> {
 		const local = ['help', 'version', 'log', 'stop'].includes(asked.command) || asked.options.help;
 		if (!local && proxyPlan(process.env, runtime()) === 'restart') return await again(argv);
 		const { json, text } = await answerTo(asked);
-		if (text.length) await write(process.stdout, asJson ? `${JSON.stringify(json)}\n` : `${text.join('\n')}\n`);
+		if (text.length) await write(process.stdout, asJson ? `${JSON.stringify(json)}\n` : printed(text));
 		return json.exit ?? EXIT.ok;
 	} catch (e) {
 		const f = e instanceof Failure ? e : failureOf(e);
 		// As text it goes where errors go; as JSON the caller reads one place whatever happened.
 		if (asJson) await write(process.stdout, `${JSON.stringify(f.json)}\n`);
-		else await write(process.stderr, `oxidian: ${failureText(f.json).join('\n')}\n`);
+		else await write(process.stderr, `oxidian: ${printed(failureText(f.json))}`);
 		return f.exit;
 	}
 }
@@ -74,11 +77,17 @@ async function answerTo(asked: Asked): Promise<Answer> {
 	return runCommand(asked, { version: VERSION, script: await realpath(process.argv[1]), cwd: await realpath(process.cwd()) });
 }
 
-// Ended rather than left to end: an engine that just stopped may have a socket closing for some seconds yet.
-main(process.argv.slice(2)).then(
-	(code) => process.exit(code),
-	(e: unknown) => {
-		console.error(e);
-		process.exit(EXIT.failed);
-	}
-);
+/**
+ * Lets the process end with an exit code once its last connections have closed, and ends it itself when they take long.
+ * → GOTCHA: never `process.exit` at once: Node on Windows then sometimes dies while its `fetch` closes a connection
+ *   (0xC0000409, read as exit code 9), after the answer was printed. Seen 2026-12-22 with Node 25.9.
+ */
+function endWith(code: number): void {
+	process.exitCode = code;
+	setTimeout(() => process.exit(code), 3_000).unref();
+}
+
+main(process.argv.slice(2)).then(endWith, (e: unknown) => {
+	console.error(e);
+	endWith(EXIT.failed);
+});

@@ -10,7 +10,7 @@ test('files that hold logins are known by name, in any capitals, and notes about
 	}
 });
 
-test('hidden folders are never an agent’s, at any depth', () => {
+test('hidden folders are never an agent\'s, at any depth', () => {
 	for (const path of ['.obsidian/plugins/x/main.js', '.oxidian/join.json', '.trash/a.md', 'Projects/.git/config', 'a/.hidden']) {
 		expect([path, hiddenFromAgents(path)]).toEqual([path, true]);
 	}
@@ -29,7 +29,7 @@ test('a path an agent may not write says why', () => {
 	}
 });
 
-test('a name Windows can’t hold says why, whatever else is wrong with it', () => {
+test('a name Windows can\'t hold says why, whatever else is wrong with it', () => {
 	// `x:evil.pem` is a login by name too, but on Windows it would be written into another file's hidden stream.
 	expect(nameProblem('x:evil.pem')).toContain('character');
 	expect(nameProblem('con.pem')).toContain('keeps for itself');

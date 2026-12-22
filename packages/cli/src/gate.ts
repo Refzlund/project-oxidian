@@ -181,7 +181,7 @@ export function pathRefusal(path: string): string | null {
 			return `Names that start with a dot never go to the vault. Rename it, keep it outside this folder, or list it in ${IGNORE_FILE}.`;
 		case 'unsafe': {
 			const part = path.split('/').find((p) => nameProblem(p) !== null) ?? path;
-			return `Some of the vault’s computers can’t hold it: "${part}" ${nameProblem(part) ?? 'isn’t a name'}. Rename it.`;
+			return `Some of the vault's computers can't hold it: "${part}" ${nameProblem(part) ?? 'isn\'t a name'}. Rename it.`;
 		}
 	}
 }

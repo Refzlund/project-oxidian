@@ -19,7 +19,7 @@ afterAll(async () => {
 	await bare.stop();
 });
 
-test('the program comes as it was built, and isn’t sent again to who has it', async () => {
+test('the program comes as it was built, and isn\'t sent again to who has it', async () => {
 	const res = await fetch(`${server.url}/agent/oxidian.mjs`);
 	expect(res.status).toBe(200);
 	expect(await res.text()).toBe(CODE);
@@ -36,7 +36,7 @@ test('the program comes as it was built, and isn’t sent again to who has it', 
 	expect((await fetch(`${bare.url}/agent/oxidian.mjs`)).status).toBe(404);
 });
 
-test('the page says how to join, the same for a vault that isn’t there, and repeats nothing else it was sent', async () => {
+test('the page says how to join, the same for a vault that isn\'t there, and repeats nothing else it was sent', async () => {
 	const page = async (path: string, headers: Record<string, string> = {}) => {
 		const res = await fetch(`${server.url}/agent/${path}`, { headers });
 		return { status: res.status, type: res.headers.get('content-type'), text: await res.text() };

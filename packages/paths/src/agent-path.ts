@@ -54,7 +54,7 @@ const encoder = new TextEncoder();
  * @example nameProblem('a:b.md') // 'holds a character Windows can't: <>:"\\|?*'
  */
 export function nameProblem(part: string): string | null {
-	if (FORBIDDEN.test(part)) return 'holds a character Windows can’t use in a name: < > : " \\ | ? * or a control character';
+	if (FORBIDDEN.test(part)) return 'holds a character Windows can\'t use in a name: < > : " \\ | ? * or a control character';
 	if (RESERVED.test(part)) return 'is one Windows keeps for itself (con, prn, aux, nul, com1, lpt1 and the like)';
 	if (/[. ]$/.test(part)) return 'ends in a dot or a space, which Windows drops';
 	if (encoder.encode(part).length > PART_BYTES) return 'is too long (255 bytes at most)';

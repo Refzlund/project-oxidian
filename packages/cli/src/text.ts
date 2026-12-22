@@ -42,7 +42,7 @@ export function joinText(a: JoinJson): string[] {
 		...list('You may use', a.folders.map(folderText)),
 		'',
 		a.again ? 'What this folder keeps is kept in step from here on.' : 'Nothing is downloaded yet. `oxidian ls` lists what is there, `oxidian add <folder>` downloads it and keeps it in step.',
-		a.watching ? 'Changes go up by themselves in the background. Run `oxidian flush` before you say you’re done.' : 'Nothing runs in the background: `oxidian flush` sends what you changed.'
+		a.watching ? 'Changes go up by themselves in the background. Run `oxidian flush` before you say you\'re done.' : 'Nothing runs in the background: `oxidian flush` sends what you changed.'
 	];
 }
 
@@ -70,7 +70,7 @@ export function keepText(a: KeepJson): string[] {
 export function flushText(a: FlushJson): string[] {
 	return [
 		...(a.ok ? [`Everything here is on the server${a.sent ? ` (${count(a.sent, 'file')} sent just now)` : ''}.`] : []),
-		...list('Can’t go to the vault as it is', reasons(a.refused)),
+		...list('Can\'t go to the vault as it is', reasons(a.refused)),
 		...list('Not sent yet', reasons(a.waiting)),
 		...list('Left out, and so only on this machine', reasons(a.leftOut)),
 		...conflictLines(a.conflicts),
@@ -85,7 +85,7 @@ const CONNECTION: Record<StatusJson['connection'], string> = {
 	live: 'connected: changes go both ways at once',
 	polling: 'connected without a live socket: changes made elsewhere arrive within a minute',
 	idle: 'the server answers; nothing runs in the background (`oxidian watch` starts it)',
-	offline: 'the server can’t be reached; changes here wait'
+	offline: 'the server can\'t be reached; changes here wait'
 };
 
 export function statusText(a: StatusJson): string[] {
@@ -99,7 +99,7 @@ export function statusText(a: StatusJson): string[] {
 		...list('Kept here', a.kept.map((k) => `${k.path || 'the whole vault'} (${count(k.files, 'file')}, ${size(k.bytes)})`)),
 		...list('You may use', a.folders.map(folderText)),
 		...list('Not sent yet', reasons(a.waiting)),
-		...list('Can’t go to the vault as it is', reasons(a.refused)),
+		...list('Can\'t go to the vault as it is', reasons(a.refused)),
 		...list('Left out, and so only on this machine', reasons(a.leftOut)),
 		...conflictLines(a.conflicts),
 		...list('Claimed folders', a.claims.map((c) => `${c.folder}: ${c.mine ? 'this machine' : `${c.name} (${c.machine})`}, until ${new Date(c.until).toISOString()}`))

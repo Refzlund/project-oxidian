@@ -84,8 +84,8 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  */
 export function cannotHold(path: string, platform: NodeJS.Platform = process.platform): string | null {
 	const parts = path.split('/');
-	if (platform === 'win32' && parts.some((p) => nameProblem(p) !== null)) return 'Windows can’t hold a file with this name. It stays in the vault; ask for it to be renamed there.';
-	if (parts.some((p) => utf8.encode(p).length > 255)) return 'This computer can’t hold a file name this long. It stays in the vault; ask for it to be renamed there.';
+	if (platform === 'win32' && parts.some((p) => nameProblem(p) !== null)) return 'Windows can\'t hold a file with this name. It stays in the vault; ask for it to be renamed there.';
+	if (parts.some((p) => utf8.encode(p).length > 255)) return 'This computer can\'t hold a file name this long. It stays in the vault; ask for it to be renamed there.';
 	return null;
 }
 
@@ -163,7 +163,7 @@ export class NodeFs implements VaultFs {
 	 */
 	private words(path: string, change: boolean): string[] {
 		const parts = path.split('/');
-		if (parts.some((p) => p === '' || p === '.' || p === '..' || p.includes('\0'))) throw new DiskRefusal(path, 'outside', `"${path}" isn’t a path inside the folder.`);
+		if (parts.some((p) => p === '' || p === '.' || p === '..' || p.includes('\0'))) throw new DiskRefusal(path, 'outside', `"${path}" isn't a path inside the folder.`);
 		// On Windows a `\` or a `:` in a name leads somewhere else altogether, so this holds for reading too.
 		const problem = cannotHold(path, this.platform);
 		if (problem) throw new DiskRefusal(path, 'name', problem);
@@ -231,7 +231,7 @@ export class NodeFs implements VaultFs {
 				s = await lstat(at);
 			}
 			if (s.isSymbolicLink()) throw this.linked(path);
-			if (!s.isDirectory()) throw new DiskRefusal(path, 'taken', `"${path}" can’t be written: "${relative(this.root, at).split(sep).join('/')}" is a file here, not a folder.`);
+			if (!s.isDirectory()) throw new DiskRefusal(path, 'taken', `"${path}" can't be written: "${relative(this.root, at).split(sep).join('/')}" is a file here, not a folder.`);
 		}
 	}
 
@@ -351,7 +351,7 @@ export class NodeFs implements VaultFs {
 		const got = await file.stat();
 		if (got.isFile() && got.ino === now.ino && got.dev === now.dev) return file;
 		await file.close();
-		throw new Error(`"${path}" was replaced while it was read. It’s read again on the next look.`);
+		throw new Error(`"${path}" was replaced while it was read. It's read again on the next look.`);
 	}
 
 	async *read(path: string): AsyncIterable<Uint8Array> {
@@ -413,8 +413,8 @@ export class NodeFs implements VaultFs {
 	/** Puts a written file in place, unless what is there is no longer what it was to replace. Returns whether it did. */
 	private async land(temp: string, { path, over }: Landing): Promise<boolean> {
 		const { at, now } = await this.place(path, 'make');
-		if (now && !now.isFile()) throw new DiskRefusal(path, 'taken', `"${path}" can’t be written: a folder with that name is there.`);
-		if (await this.otherCase(at, now)) throw new DiskRefusal(path, 'case', `"${path}" isn’t written here: this disk takes it for another file whose name differs only in letter case. Rename one of them.`);
+		if (now && !now.isFile()) throw new DiskRefusal(path, 'taken', `"${path}" can't be written: a folder with that name is there.`);
+		if (await this.otherCase(at, now)) throw new DiskRefusal(path, 'case', `"${path}" isn't written here: this disk takes it for another file whose name differs only in letter case. Rename one of them.`);
 		if (!sameStat(now && statOf(now), over)) return false;
 		if (now) {
 			// A script stays one that can be run.
@@ -472,7 +472,7 @@ export class NodeFs implements VaultFs {
 		const respelled = this.caseless && from.toLowerCase() === to.toLowerCase();
 		// A second edit the server wouldn't take, of a file whose first is kept already: both stay.
 		if (target.now && to.startsWith(`${OWN_FOLDER}/unsaved/`)) await this.rename(to, await this.numbered(to));
-		else if (target.now && !respelled) throw new DiskRefusal(to, 'taken', `"${from}" can’t move to "${to}": a file is there already.`);
+		else if (target.now && !respelled) throw new DiskRefusal(to, 'taken', `"${from}" can't move to "${to}": a file is there already.`);
 		await replaceFile(source.at, target.at);
 		this.leave(from, null);
 		this.leave(to, statOf(source.now));

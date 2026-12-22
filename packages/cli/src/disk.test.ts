@@ -59,7 +59,7 @@ describe('paths from an untrusted list of names', () => {
 			expect(await read('ok.md')).toBe('ok.md');
 		});
 
-	test('a hidden path is never written, moved or removed, in any capitals, but the engine’s own folder is', async () => {
+	test('a hidden path is never written, moved or removed, in any capitals, but the engine\'s own folder is', async () => {
 		const fs = await opened();
 		await put('.env', 'KEY');
 		for (const path of ['.obsidian/plugins/x/main.js', '.OXIDIAN/workspace.json', 'a/.git/config', '.env']) {
@@ -121,7 +121,7 @@ describe('links', () => {
 		expect(await readdir(outside)).toEqual(['secret.md']);
 	});
 
-	test('the engine’s own folder as a link stops the start', async () => {
+	test('the engine\'s own folder as a link stops the start', async () => {
 		await linkFolder(outside, '.oxidian');
 		expect(await reason(opened())).toBe('link');
 	});
@@ -186,7 +186,7 @@ describe('writing', () => {
 		expect([await read('a.md'), await read('b/new.md')]).toEqual(['merged', 'made']);
 	});
 
-	test('stat, list and a rename agree on a file’s time, so an unchanged file looks unchanged', async () => {
+	test('stat, list and a rename agree on a file\'s time, so an unchanged file looks unchanged', async () => {
 		const fs = await opened();
 		await fs.write('a/b.bin', pieces('12345'));
 		const made = await fs.stat('a/b.bin');
@@ -221,7 +221,7 @@ describe('writing', () => {
 });
 
 describe('names that differ in letter case', () => {
-	test('on a disk that can’t hold both, the second is refused and the first is untouched', async () => {
+	test('on a disk that can\'t hold both, the second is refused and the first is untouched', async () => {
 		const fs = await opened();
 		await put('Site/Plan.md', 'first');
 		const caseless = await lstat(at('site/plan.md')).then(
@@ -257,7 +257,7 @@ describe('the folder as a whole', () => {
 		expect(await reason(NodeFs.open(join(base, 'never')))).toBe('gone');
 	});
 
-	test('repositories and ignored folders aren’t walked into, and empty folders in them stay', async () => {
+	test('repositories and ignored folders aren\'t walked into, and empty folders in them stay', async () => {
 		await put('code/.git/HEAD');
 		await put('code/a.md');
 		await mkdir(at('code/.git/refs/tags'), { recursive: true });
@@ -277,7 +277,7 @@ describe('the folder as a whole', () => {
 		expect(await readdir(root)).not.toContain('notes');
 	});
 
-	test('a removed file is in the day’s trash, numbered when its name is taken there', async () => {
+	test('a removed file is in the day\'s trash, numbered when its name is taken there', async () => {
 		const fs = await opened();
 		for (const text of ['one', 'two']) {
 			await put('a/b.md', text);

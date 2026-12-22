@@ -111,7 +111,7 @@ export async function saveState(state: State): Promise<void> {
 		await mkdir(dir, { recursive: true, mode: 0o700 });
 		await writeJson(join(dir, STATE), state);
 	} catch (e) {
-		throw new Failure(EXIT.failed, 'no-state', `What this program remembers can’t be saved in ${dir}: ${e instanceof Error ? e.message : String(e)}.`, 'Set XDG_STATE_HOME to a folder this user may write to, outside the synced one, and run the command again.');
+		throw new Failure(EXIT.failed, 'no-state', `What this program remembers can't be saved in ${dir}: ${e instanceof Error ? e.message : String(e)}.`, 'Set XDG_STATE_HOME to a folder this user may write to, outside the synced one, and run the command again.');
 	}
 	const marker: Marker = { id: state.id, state: dir, server: state.server, vault: state.vault, workspace: state.agentId };
 	const at = join(state.folder, ...MARKER.split('/'));
@@ -123,7 +123,8 @@ export async function saveState(state: State): Promise<void> {
 
 /** Forgets a joined folder: the key, the store, and the mark in the folder. The folder's other files stay. */
 export async function removeState(state: State): Promise<void> {
-	await rm(stateDir(state.id), { recursive: true, force: true });
+	// (Windows holds a process's folder until some moments after its end: the background process stood in it.)
+	await rm(stateDir(state.id), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	await rm(join(state.folder, ...MARKER.split('/')), { force: true });
 }
 
@@ -163,7 +164,7 @@ export async function findJoined(asked: string | null, cwd = process.cwd()): Pro
 		const folder = await realpath(resolve(cwd, asked)).catch(() => null);
 		const state = folder && (await stateOf(folder));
 		if (state) return state;
-		throw notJoined(`${resolve(cwd, asked)} isn’t joined to a workspace.`);
+		throw notJoined(`${resolve(cwd, asked)} isn't joined to a workspace.`);
 	}
 	const here = await realpath(cwd);
 	for (let at = here; ; at = dirname(at)) {
@@ -177,7 +178,7 @@ export async function findJoined(asked: string | null, cwd = process.cwd()): Pro
 	const below = present.filter((s) => inside(s.folder, here));
 	const [found, ...more] = below.length ? below : present;
 	if (!found) {
-		if (all.length) throw notJoined(`The joined folder ${all[0].folder} isn’t there any more.`);
+		if (all.length) throw notJoined(`The joined folder ${all[0].folder} isn't there any more.`);
 		throw notJoined('No folder on this machine is joined to a workspace.');
 	}
 	if (more.length) throw usage(`Several folders are joined here: ${[found, ...more].map((s) => s.folder).join(', ')}.`, 'Say which with --folder <folder>, or run the command inside it.');

@@ -107,7 +107,7 @@ async function stopBackground(state: State): Promise<void> {
 	});
 	const until = Date.now() + 60_000;
 	while ((await holderOf(dir))?.token === holder.token) {
-		if (Date.now() > until) throw new Failure(EXIT.failed, 'busy', 'The background process doesn’t stop.', `End process ${holder.pid}, then run the command again.`);
+		if (Date.now() > until) throw new Failure(EXIT.failed, 'busy', 'The background process doesn\'t stop.', `End process ${holder.pid}, then run the command again.`);
 		await pause(50);
 	}
 }
@@ -119,7 +119,7 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 
 	const state = await findJoined(typeof options.folder === 'string' ? options.folder : null, ctx.cwd);
 	const pathOf = (typed: string) => vaultPath(typed, state.folder, ctx.cwd);
-	const folderOf = (typed: string) => pathOf(typed) || fail('The whole vault can’t be used here; name a folder in it.');
+	const folderOf = (typed: string) => pathOf(typed) || fail('The whole vault can\'t be used here; name a folder in it.');
 	const asked = <T>(name: string, about: unknown = null) => ask<T>(state, ctx, name, about);
 
 	switch (command) {

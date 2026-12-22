@@ -243,7 +243,7 @@ export async function call<T>(holder: Holder, name: string, args: unknown, ms?: 
 		throw Failure.from(reply);
 	} catch (e) {
 		if (e instanceof Failure) throw e;
-		if (late) throw new Failure(EXIT.failed, 'busy', 'The background process didn’t answer in time.');
+		if (late) throw new Failure(EXIT.failed, 'busy', 'The background process didn\'t answer in time.');
 		throw new Failure(EXIT.failed, 'gone', 'The background process stopped before it answered.', 'Run the command again; if it stops again, run `oxidian log`.');
 	} finally {
 		if (timer) clearTimeout(timer);

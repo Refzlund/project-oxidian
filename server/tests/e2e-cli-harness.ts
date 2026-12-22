@@ -1,4 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { buildProgram } from '@oxidian/cli/build';
@@ -111,8 +113,10 @@ export class Box {
 	async destroy(): Promise<void> {
 		const holder = await this.holder().catch(() => null);
 		if (holder && alive(holder.pid)) await this.kill();
-		// Windows frees a killed process's files a moment later.
-		await rm(this.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+		// Windows frees a killed process's folders some time later: empty ones may stay, in the system's own temporary folder.
+		await rm(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e: NodeJS.ErrnoException) => {
+			if (process.platform !== 'win32' || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e.code ?? '')) throw e;
+		});
 	}
 }
 
@@ -135,6 +139,43 @@ function parsed(text: string): any {
 /** The link its person would hand over, to this server or to one that stands in front of it. */
 export const linkTo = (world: World, made: MadeAgent, server = world.server.url): string => workspaceLink({ server, vault: world.vault, key: made.key });
 export const addressOf = (world: World, server = world.server.url): string => workspaceAddress(server, world.vault);
+
+/** A proxy, as a machine's `HTTP_PROXY` names one: what it was asked for, by `CONNECT` and with a whole address. */
+export async function proxy(): Promise<{ url: string; asked: string[]; stop(): Promise<void> }> {
+	const asked: string[] = [];
+	const open = new Set<Socket>();
+	const server = createServer(async (request, response) => {
+		asked.push(`${request.method} ${request.url}`);
+		const body: Buffer[] = [];
+		for await (const piece of request) body.push(piece as Buffer);
+		const headers = new Headers(Object.entries(request.headers).filter(([k]) => !/^(host|connection|proxy-|content-length)/.test(k)) as [string, string][]);
+		const res = await fetch(request.url!, { method: request.method, headers, body: body.length ? Buffer.concat(body) : undefined });
+		response.writeHead(res.status, { 'content-type': res.headers.get('content-type') ?? '' }).end(Buffer.from(await res.arrayBuffer()));
+	});
+	server.on('connect', (request, near: Socket) => {
+		asked.push(`CONNECT ${request.url}`);
+		const [host, port] = request.url!.split(':');
+		const far = connect(Number(port), host, () => {
+			near.write('HTTP/1.1 200 Connection established\r\n\r\n');
+			near.pipe(far).pipe(near);
+		});
+		for (const [one, other] of [[near, far], [far, near]]) {
+			open.add(one);
+			one.on('error', () => other.destroy());
+			one.on('close', () => (open.delete(one), other.destroy()));
+		}
+	});
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	return {
+		url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+		asked,
+		async stop() {
+			for (const s of open) s.destroy();
+			server.closeAllConnections();
+			await new Promise((resolve) => server.close(resolve));
+		}
+	};
+}
 
 /** A server that passes everything on to `to`, and may look at, hold or change what passes. Sockets don't get through it. */
 export function inFront(to: string, act: { ask?: (path: string) => Promise<void> | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
