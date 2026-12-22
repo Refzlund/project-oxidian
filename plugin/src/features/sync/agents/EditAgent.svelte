@@ -29,7 +29,7 @@
 	const cancel = () => void (agent ? model.show({ at: 'agent', id: agent.agentId }) : model.back())
 </script>
 
-<SettingItem name={agent ? `Change ${agent.name}` : 'New agent'} heading />
+<h3 class="oxidian-agent-title">{agent ? `Change ${agent.name}` : 'New agent'}</h3>
 <SettingItem name="Name" description={FORM.name}>
 	<input type="color" aria-label="Colour" bind:value={form.color} />
 	<TextInput label="Name" value={form.name} placeholder="Claude" onchange={(v) => (form.name = v)} />
@@ -54,7 +54,7 @@
 				{:else}
 					<span class="oxidian-agent-chevron"></span>
 				{/if}
-				<span class="oxidian-agent-folder-name" aria-label={row.path || row.name}>{row.name}{#if row.missing}<span class="oxidian-agent-missing"> not in the vault yet</span>{/if}</span>
+				<span class="oxidian-agent-folder-name" aria-label={row.path || row.name}>{row.name}{#if row.missing}<span class="oxidian-agent-missing">not in the vault yet</span>{/if}</span>
 				<select class="dropdown" aria-label={`What the agent may do in ${row.path || 'the whole vault'}`} value={row.level} onchange={(e) => form.choose(row.path, e.currentTarget.value as Level)}>
 					{#each LEVELS as choice (choice.level)}
 						<option value={choice.level}>{choice.label}</option>
@@ -102,10 +102,15 @@
 </div>
 
 <style>
+	.oxidian-agent-title {
+		margin: 0 0 var(--size-4-2);
+		overflow-wrap: anywhere;
+	}
 	.oxidian-agent-folders {
 		display: flex;
 		flex-direction: column;
 		gap: var(--size-4-2);
+		padding-bottom: var(--size-4-3);
 	}
 	.oxidian-agent-tree {
 		max-height: min(38vh, 22em);
@@ -155,6 +160,7 @@
 		white-space: nowrap;
 	}
 	.oxidian-agent-missing {
+		margin-inline-start: var(--size-4-2);
 		color: var(--text-faint);
 		font-size: var(--font-ui-smaller);
 		font-weight: var(--font-normal);

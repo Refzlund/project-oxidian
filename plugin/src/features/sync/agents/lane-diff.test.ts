@@ -6,7 +6,7 @@ const shown = (lines: ReturnType<typeof diffLines>) => lines?.map((l) => `${{ sa
 describe('lines', () => {
 	test('a changed line: the old one, then the new one, with two around it and the rest folded', () => {
 		const before = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].join('\n') + '\n'
-		expect(shown(diffLines(before, before.replace('d', 'D')))).toEqual(['…1', ' b', ' c', '-d', '+D', ' e', ' f', '…2'])
+		expect(shown(diffLines(before, before.replace('d', 'D')))).toEqual([' a', ' b', ' c', '-d', '+D', ' e', ' f', '…2'])
 	})
 
 	test('added at the end, removed at the start, and nothing to nothing', () => {

@@ -301,7 +301,7 @@ export class AgentsFeature {
 		const due = this.agents.some((a) => a.working.length) ? LIMITS.agentWorkingMs : LIMITS.claimMs
 		this.timer = window.setTimeout(() => {
 			this.timer = null
-			void this.refreshAgents().then((known) => known && this.refreshFolders())
+			void this.refreshAgents().then((known) => (known ? this.refreshFolders() : undefined))
 		}, due + MARK_SLACK_MS)
 	}
 

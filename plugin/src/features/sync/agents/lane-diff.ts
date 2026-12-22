@@ -67,13 +67,15 @@ function folded(lines: readonly DiffLine[]): DiffLine[] {
 		for (let k = Math.max(0, i - AROUND); k <= Math.min(lines.length - 1, i + AROUND); k++) near[k] = true
 	})
 	const out: DiffLine[] = []
-	let skipped = 0
+	let skipped: DiffLine[] = []
 	const gap = () => {
-		if (skipped) out.push({ kind: 'gap', text: String(skipped) })
-		skipped = 0
+		// One line left out would take as much room as the line itself.
+		if (skipped.length > 1) out.push({ kind: 'gap', text: String(skipped.length) })
+		else out.push(...skipped)
+		skipped = []
 	}
 	lines.forEach((line, i) => {
-		if (!near[i]) return void skipped++
+		if (!near[i]) return void skipped.push(line)
 		gap()
 		out.push(line)
 	})

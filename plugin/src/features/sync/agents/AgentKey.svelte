@@ -18,7 +18,8 @@
 
 {#if model.made}
 	{@const agent = model.made.agent}
-	<SettingItem name={`${agent.name} is ready`} heading description="Give your agent its instruction. It says how to join, which folders it has, and how to keep its work safe." />
+	<h3 class="oxidian-agent-title">{agent.name} is ready</h3>
+	<p>Give your agent its instruction. It says how to join, which folders it has, and how to keep its work safe.</p>
 	{#if !model.safeAddress}
 		<p class="oxidian-agent-warning">{KEY.unsafe}</p>
 	{/if}
@@ -43,6 +44,10 @@
 {/if}
 
 <style>
+	.oxidian-agent-title {
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
 	.oxidian-agent-once {
 		font-weight: var(--font-semibold);
 	}

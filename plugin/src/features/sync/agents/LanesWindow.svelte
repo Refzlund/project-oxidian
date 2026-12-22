@@ -96,6 +96,16 @@
 {/each}
 
 <style>
+	/* As the agents window has it: only one of the two is ever loaded with its styles for sure. */
+	:global(.modal.oxidian-agents-modal) {
+		width: min(760px, 94vw);
+	}
+	.oxidian-lane-file select {
+		max-width: 15em;
+	}
+	.modal-button-container {
+		margin-bottom: var(--size-4-3);
+	}
 	.oxidian-lane-note,
 	.oxidian-lane-state {
 		color: var(--text-muted);

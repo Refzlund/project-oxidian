@@ -185,7 +185,7 @@ export const FORM = {
 	name: 'What you call it. Shown on its cursor, its files and its folders.',
 	folders:
 		'The agent sees nothing else in the vault. A folder has what the folder above it has, unless you choose something else for it.',
-	includePrivate: 'Off, it never sees notes you marked Private, also not in its folders.',
+	includePrivate: 'Off, it never sees notes you marked Private, not even in its folders.',
 	days: "After this it can't get in any more. You can give it more time whenever you want. What it made stays.",
 	newFolder: "Add a folder that isn't in the vault yet. It appears when the agent first writes there."
 } as const
