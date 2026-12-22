@@ -72,15 +72,48 @@ function fakeStore(done: string[]) {
  * @param presences - what each opening of the PDF's presence gives (null: sync doesn't know the PDF yet), in turn
  */
 function rig(...presences: (LivePresence | null)[]) {
+	return rigWith({ running: true }, ...presences)
+}
+
+/** `rig`, with sync's engine there as the PDF is shown (`running`) or not yet. */
+function rigWith({ running }: { running: boolean }, ...presences: (LivePresence | null)[]) {
 	const done: string[] = []
 	const asked = { count: 0 }
-	const plugin = { sync: { engine: { openPresence: async () => presences[Math.min(asked.count++, presences.length - 1)] }, refreshViews: () => done.push('refresh') } }
+	const engine = () => ({ openPresence: async () => presences[Math.min(asked.count++, presences.length - 1)] })
+	const listeners = new Set<() => void>()
+	const sync = {
+		engine: engine() as ReturnType<typeof engine> | null,
+		refreshViews: () => done.push('refresh'),
+		onChange: (fn: () => void) => {
+			listeners.add(fn)
+			return () => listeners.delete(fn)
+		}
+	}
+	const plugin = { sync }
 	const session = { live: null as LiveLink | null }
 	const store = fakeStore(done)
 	const retries: (() => void)[] = []
+	if (!running) sync.engine = null
 	const live = new PdfLive(plugin as never, session as never, (fn) => void retries.push(fn))
 	live.shown({ path: 'Paper.pdf' } as never, { store } as never)
-	return { live, session, done, store, asked, retries }
+	return {
+		live,
+		session,
+		done,
+		store,
+		asked,
+		retries,
+		listeners,
+		/** Sync gets a new engine, or loses the one it has; what it says on every other change too. */
+		sync: {
+			starts: () => void (sync.engine = engine()),
+			stops: () => void (sync.engine = null),
+			says: async () => {
+				for (const fn of [...listeners]) fn()
+				await Bun.sleep(0)
+			}
+		}
+	}
 }
 
 const companionLink = (readOnly: boolean): LiveLink => ({ changed: () => {}, awareness: new Awareness(new Y.Doc()), readOnly })
@@ -177,6 +210,75 @@ describe('the link the editor gets', () => {
 		retries.shift()!()
 		await Bun.sleep(0)
 		expect(asked.count).toBe(1)
+	})
+
+	test('a PDF on screen as Obsidian starts, before sync has an engine: its presence opens once sync starts, and once only', async () => {
+		const room = fakePresence()
+		const { session, asked, sync } = rigWith({ running: false }, room.presence)
+		await sync.says()
+		expect(asked.count).toBe(0)
+		sync.starts()
+		await sync.says()
+		room.answer()
+		expect(session.live!.awareness).toBe(room.presence.awareness)
+		// (Sync says it changed many times a minute.)
+		await sync.says()
+		await sync.says()
+		expect(asked.count).toBe(1)
+	})
+
+	test('sync turned off and on, or signed in again: the old presence closes, the new engine’s opens', async () => {
+		const [before, after] = [fakePresence(), fakePresence()]
+		const { session, asked, sync } = rig(before.presence, after.presence)
+		await Bun.sleep(0)
+		before.answer()
+		sync.stops()
+		await sync.says()
+		expect(before.closed()).toBe(true)
+		expect(session.live).toBe(null)
+		sync.starts()
+		await sync.says()
+		after.answer()
+		expect(session.live!.awareness).toBe(after.presence.awareness)
+		expect(asked.count).toBe(2)
+	})
+
+	test('an engine replaced while its presence was opening: that one is closed as it arrives', async () => {
+		const [before, after] = [fakePresence(), fakePresence()]
+		const { session, sync } = rig(before.presence, after.presence)
+		sync.starts()
+		await sync.says()
+		expect(before.closed()).toBe(true)
+		after.answer()
+		expect(session.live!.awareness).toBe(after.presence.awareness)
+	})
+
+	test('a PDF sync didn’t know through every retry (a long upload) is asked for again as sync changes', async () => {
+		const room = fakePresence()
+		const { session, asked, retries, sync } = rig(...Array.from({ length: 101 }, () => null), room.presence)
+		await Bun.sleep(0)
+		// (While it is retrying, sync's changes start no second round of asking.)
+		await sync.says()
+		expect(retries).toHaveLength(1)
+		while (retries.length) {
+			retries.shift()!()
+			await Bun.sleep(0)
+		}
+		expect(asked.count).toBe(101)
+		await sync.says()
+		room.answer()
+		expect(session.live!.awareness).toBe(room.presence.awareness)
+	})
+
+	test('let go of, the PDF hears sync no more; shown again, it hears it once', async () => {
+		const { live, asked, listeners, sync, store } = rigWith({ running: false }, fakePresence().presence)
+		live.shown({ path: 'Other.pdf' } as never, { store } as never)
+		expect(listeners.size).toBe(1)
+		await live.closed()
+		expect(listeners.size).toBe(0)
+		sync.starts()
+		await sync.says()
+		expect(asked.count).toBe(0)
 	})
 
 	test('without sync there is no presence, and nothing fails', async () => {
