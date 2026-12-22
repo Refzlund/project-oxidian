@@ -105,7 +105,7 @@ After such a merge, the note's text can hold leftover rows that begin with `|` i
 
 ## Two people in one cell, or typing at the same moment
 
-**Your typing ends.** Text you're typing while somebody else moves rows often stays with its record. Where Oxidian can't tell which one that is, the typing ends and a notice quotes it. If somebody deletes the last column while you're typing in it, and it held nothing but its title, your text stays beside its record, in a column without a title.
+**Your typing ends.** Text you're typing while somebody else moves rows often stays with its record. Where Oxidian can't tell which one that is, the typing ends and a notice quotes it. It can still end up in another row or column, or be lost, without a word, if somebody's change and your text cross, such as offline or just after you've opened the spreadsheet. If somebody deletes the last column while you're typing in it, and it held nothing but its title, your text stays beside its record, in a column without a title.
 
 *What to do:* copy the text from the notice and enter it again in the right row.
 
