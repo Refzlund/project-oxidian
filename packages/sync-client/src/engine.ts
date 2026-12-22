@@ -2307,7 +2307,10 @@ export class SyncEngine {
 								// down, not as one deleted here (for everyone): so it's recorded as older than the server's.
 								// (A stand-in's record is marked instead: it has the server's version apart.)
 								if (synced?.placeholder) await this.tree.set({ ...synced, swap: { to: synced.placeholder, text: '' } }, true);
-								else if (synced) await this.tree.set({ ...synced, version: 0 });
+								// → GOTCHA: with a time no file has. A file on its way out while another program has it open is listed as
+								//   it was, and taken for unchanged by its time and size it would be recorded as the newest again: once
+								//   that program lets go it's gone, deleted here (for everyone). Read, it says so.
+								else if (synced) await this.tree.set({ ...synced, version: 0, mtime: -1 });
 								return { path: file, over: now };
 							});
 							path = at ?? file;
