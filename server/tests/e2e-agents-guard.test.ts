@@ -126,7 +126,7 @@ test('past its requests for the hour a workspace is refused, all its machines, a
 
 	const start = core()['now']();
 	let answered = 0;
-	while (callAs(agent, 'noteHeads', []).ok) answered++;
+	while (answered < 2 * LIMITS.agentRequestsHour && callAs(agent, 'noteHeads', []).ok) answered++;
 	// The rest of the hour's requests went into joining, and saying hello.
 	expect(answered).toBeGreaterThan(LIMITS.agentRequestsHour - 60);
 	expect(answered).toBeLessThan(LIMITS.agentRequestsHour);
