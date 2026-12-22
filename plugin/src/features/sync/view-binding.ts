@@ -157,6 +157,7 @@ export class ViewBindings {
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
+		const momentary = host.liveMomentary ? { momentary: (op: unknown) => host.liveMomentary!(op) } : {}
 		const texts = [...this.bound.values()].find((other) => other.awareness === note.awareness)?.texts ?? new Set<number>()
 		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts } as Bound
 		const had = (text: string) => {
@@ -172,7 +173,8 @@ export class ViewBindings {
 			// (The path as it is now: a rename moves it, `fileRenamed`. The one bound with went dead at a rename.)
 			valid: () => host.liveFile() === bound.path,
 			...ops,
-			...held
+			...held,
+			...momentary
 		})
 		bound.live = live
 		this.bound.set(host, bound)

@@ -70,7 +70,7 @@ import { OwnChanges } from './own-changes'
 import { isLostLine, isSheetOp, lineOpBetween, madeBy, type LineOp, type LostLine, type RaceAnswer, type SheetOp } from './sheet-ops'
 import { sameLineOp, transformRuns } from './line-transform'
 import { movedCell, replayOp } from './op-replay'
-import { awayAfter, Barrier, deviceAnswers, holdWait, intentWait, peersOf, sheetLiveField, type BarrierEntry, type Peers, type SheetLiveState } from './barrier'
+import { awayAfter, isBarrierEntry, Barrier, deviceAnswers, holdWait, intentWait, peersOf, sheetLiveField, type BarrierEntry, type Peers, type SheetLiveState } from './barrier'
 import { writeSheetWithValues } from './note-values'
 import { followSheetRename } from './rename-links'
 import { anchorCell } from './sheet-charts'
@@ -865,6 +865,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		// named lost goes with the text that takes it out, never ahead of it: held back while the text is.)
 		const lost: LostLine[] = this.#lost.length && !this.#barrier?.holding ? [{ kind: 'lost', lines: this.#lost.splice(0) }] : []
 		return [...this.#own.take(), ...(this.#barrier?.take() ?? []), ...lost]
+	}
+
+	/** An entry of the agreement (`barrier.ts`) is only for those here now: it takes no change's place (`LiveText`). */
+	liveMomentary(op: unknown): boolean {
+		return isBarrierEntry(op)
 	}
 
 	/** Whether a structural change waits for the others here, or this device holds its sends for one (`barrier.ts`). */
