@@ -125,7 +125,8 @@ describe('open notes', () => {
 		a.text.insert(a.text.length, 'd');
 		laptop.engine.fileChanged('Open.md');
 		await world.settle();
-		a.close();
+		// (As the app's editors do: they always say what was saved last.)
+		a.close(() => 'line one\nabc');
 		await world.settle();
 		expect([...laptop.fs.files.keys()].filter((p) => p.startsWith('Open (conflict'))).toEqual([]);
 		expect(laptop.fs.text('Open.md')).toBe('line one\nabcd');
@@ -170,7 +171,7 @@ describe('open notes: deletes and renames', () => {
 		a.text.insert(a.text.length, 'c');
 		laptop.engine.fileChanged('R2.md');
 		await world.settle();
-		a.close();
+		a.close(() => 'start\na');
 		await world.settle();
 		expect(copies(laptop, 'R2')).toEqual([]);
 		expect(laptop.fs.text('R2.md')).toBe('start\nabc');

@@ -336,8 +336,6 @@ export interface WriteHow {
 	editor?: string;
 	/** From an editor that can't say what was saved from it: whether a text is one it had, so that a file with it is as `editor` says. */
 	own?: (text: string) => boolean;
-	/** From an editor that says neither what was saved from it nor which texts it had (none in the app does). */
-	unsaid?: boolean;
 }
 
 /**
@@ -355,7 +353,7 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
 async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
-	const { docWins = false, leaving = false, base, editor, own, unsaid } = how;
+	const { docWins = false, leaving = false, base, editor, own } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return null;
@@ -394,19 +392,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// Tried again, it merges against what this try took into the document, no longer against `base`.
 	const last = base ?? (await agreed(ctx, fileId)) ?? '';
 	const texts = await ctx.notes.texts(fileId);
-	const now = joinTexts(texts);
-	// Closed by an editor that says nothing of its saves: a clash with a file that has nothing the document lacks is one
-	// with its own older save, and a conflict copy of that would tell of a change nobody made. (Only then, and only at the
-	// first try: whoever says which texts it had has just said that this isn't one, so somebody took that stretch out.)
-	if (unsaid && leavesOutOne(disk, now) && !('text' in ctx.merges.merge(path, last, disk, now))) return { ...how, base: disk, unsaid: false };
-	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, last, disk, now)) ? null : { ...how, base: undefined, unsaid: false };
-}
-
-/** Whether `part` is `whole` with at most one stretch left out, as a save is that was typed on from in one place. */
-function leavesOutOne(part: string, whole: string): boolean {
-	let same = 0;
-	while (same < part.length && part[same] === whole[same]) same++;
-	return part.length <= whole.length && whole.endsWith(part.slice(same));
+	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, last, disk, joinTexts(texts))) ? null : { ...how, base: undefined };
 }
 
 /** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */
