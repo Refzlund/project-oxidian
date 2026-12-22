@@ -86,10 +86,9 @@ export class OutgoingGate {
 			return false;
 		}
 		if (!this.ask) return true;
-		if (sameStat(this.passed.get(path) ?? null, stat)) return true;
 
-		const answer = await this.ask(path, stat);
-		// Written to while it was being judged: what would go isn't what was judged.
+		const answer = sameStat(this.passed.get(path) ?? null, stat) ? 'send' : await this.ask(path, stat);
+		// Written to since it was judged: what the caller read may not be that content.
 		if (answer === 'wait' || !sameStat(await this.fs.stat(path), stat)) {
 			this.wait(path);
 			return false;

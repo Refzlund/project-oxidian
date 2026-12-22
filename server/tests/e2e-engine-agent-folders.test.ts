@@ -96,6 +96,9 @@ test('a device that hasn’t heard a folder is exact learns it from the refusal,
 
 test('nothing in an exact folder is merged: both changed means both are kept, byte for byte', async () => {
 	const [a, b] = await twoDevices();
+	// From before the folder was exact, when a text to merge against was kept.
+	a.fs.put('Logs/before.txt', 'top\n\nmiddle\n\nend\n');
+	await world.settle(2);
 	folders({ exact: ['Logs'] });
 	nudge('folders');
 	await until(() => a.engine.folderState().exact.length > 0 && b.engine.folderState().exact.length > 0);
@@ -103,38 +106,45 @@ test('nothing in an exact folder is merged: both changed means both are kept, by
 	a.fs.put('Logs/s.md', 'top\n\nmiddle\n\nend\n');
 	await world.settle(2);
 	await offline(b);
-	for (const name of ['s.txt', 's.md']) {
+	for (const name of ['s.txt', 's.md', 'before.txt']) {
 		a.fs.put(`Logs/${name}`, 'top by a\n\nmiddle\n\nend\n');
 		b.fs.put(`Logs/${name}`, 'top\n\nmiddle\n\nend by b\n');
 	}
 	await a.engine.syncNow();
 	await online(b);
 	await world.settle(4);
-	const both = ['top\n\nmiddle\n\nend by b\n', 'top\n\nmiddle\n\nend by b\n', 'top by a\n\nmiddle\n\nend\n', 'top by a\n\nmiddle\n\nend\n'];
+	const both = [...Array(3).fill('top\n\nmiddle\n\nend by b\n'), ...Array(3).fill('top by a\n\nmiddle\n\nend\n')];
 	expect(texts(a, 'Logs')).toEqual(both);
 	expect(texts(b, 'Logs')).toEqual(both);
 });
 
 test('a folder that stops being exact merges against what was last agreed, not against a text from before it was exact', async () => {
 	const [a, b] = await twoDevices();
-	a.fs.put('Logs/s.txt', 'one\n\ntwo\n');
+	for (const name of ['1.txt', '2.txt']) a.fs.put(`Logs/${name}`, 'back again\n\none\n\ntwo\n');
 	await world.settle(2);
 	folders({ exact: ['Logs'] });
 	nudge('folders');
 	await until(() => a.engine.folderState().exact.length > 0 && b.engine.folderState().exact.length > 0);
-	a.fs.put('Logs/s.txt', 'one\n\ntwo\n\nthree\n');
+	// Taken out while the folder is exact: against the text from before, putting it back would read as no change at all.
+	for (const name of ['1.txt', '2.txt']) a.fs.put(`Logs/${name}`, 'one\n\ntwo\n');
 	await world.settle(2);
 	folders({ exact: [] });
 	nudge('folders');
 	await until(() => a.engine.folderState().exact.length === 0 && b.engine.folderState().exact.length === 0);
-	await offline(b);
-	b.fs.put('Logs/s.txt', 'one of b\n\ntwo\n\nthree\n');
-	a.fs.put('Logs/s.txt', 'one\n\ntwo of a\n\nthree\n');
-	await a.engine.syncNow();
-	await online(b);
-	await world.settle(4);
-	// Every line someone wrote is still somewhere, on both.
-	for (const d of [a, b]) for (const line of ['one of b', 'two of a', 'three']) expect(texts(d, 'Logs').join('\n')).toContain(line);
+	// On the device that got the exact version, then on the one that sent it.
+	for (const [name, late, first] of [
+		['1.txt', b, a],
+		['2.txt', a, b]
+	] as const) {
+		await offline(late);
+		late.fs.put(`Logs/${name}`, 'one\n\ntwo, changed\n');
+		first.fs.put(`Logs/${name}`, 'back again\n\none\n\ntwo\n');
+		await first.engine.syncNow();
+		await online(late);
+		await world.settle(4);
+		const all = [...a.fs.files.keys()].filter((p) => p.startsWith(`Logs/${name[0]}`)).map((p) => a.fs.text(p)).join('\n');
+		for (const line of ['back again', 'two, changed']) expect([name, all.includes(line)]).toEqual([name, true]);
+	}
 });
 
 test('a whole .md renamed in an exact folder, or with it, stays the same file', async () => {
@@ -223,6 +233,64 @@ test('files in a folder another machine holds wait, told once, and go when it’
 	expect(laptop.fs.text('Work/Log/gone.txt')).toBeUndefined();
 });
 
+test('a note’s edit refused for a claim waits in its document, without asking over and over, and goes later', async () => {
+	world = new World();
+	const laptop = await world.setup('Ada');
+	await online(laptop);
+	laptop.fs.put('Work/Log/a.md', 'one\n\ntwo\n');
+	await world.settle(2);
+	let edits = 0;
+	const counted = ((url: string, init?: RequestInit) => {
+		if (init?.method === 'POST' && /\/notes\/[^/]+$/.test(url)) edits++;
+		return fetch(url, init);
+	}) as typeof fetch;
+	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { fetch: counted });
+	await agent.engine.syncNow();
+	folders({ claims: [claim('Work/Log')] });
+	agent.fs.put('Work/Log/a.md', 'one\n\ntwo of the agent\n');
+	const report = await agent.engine.flush();
+	expect([report.done, report.waiting.map((f) => f.path)]).toEqual([false, ['Work/Log/a.md']]);
+	expect(report.waiting[0].why).toContain('Codex');
+	expect(edits).toBeLessThan(4);
+	laptop.fs.put('Work/Log/a.md', 'one of the person\n\ntwo\n');
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Work/Log/a.md')).toBe('one of the person\n\ntwo\n');
+	folders({});
+	expect((await agent.engine.flush()).done).toBe(true);
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Work/Log/a.md')).toBe('one of the person\n\ntwo of the agent\n');
+	expect(agent.fs.text('Work/Log/a.md')).toBe('one of the person\n\ntwo of the agent\n');
+});
+
+test('deletes the server holds back stop the rest of the pass, and flush says so', async () => {
+	world = new World();
+	const laptop = await world.setup('Ada');
+	await online(laptop);
+	for (let i = 0; i < 6; i++) laptop.fs.put(`Work/${i}.txt`, String(i));
+	laptop.fs.put('Work/n.md', 'n\n');
+	await world.settle(2);
+	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { transfers: 1, agent: { deleteBrake: { share: 1, min: 100 } } });
+	await agent.engine.syncNow();
+	let asked = 0;
+	let held = true;
+	Object.assign(world.server.core(world.vault).folderState, {
+		beforeWrite(_reader: unknown, _device: unknown, _path: string, kind: string) {
+			if (kind !== 'delete' || !held) return;
+			asked++;
+			throw new SyncError('delete-brake');
+		}
+	});
+	for (const path of [...agent.fs.files.keys()].filter((p) => p.startsWith('Work/'))) agent.fs.files.delete(path);
+	agent.fs.put('Work/new.txt', 'new');
+	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(asked).toBe(1);
+	const there = (await laptop.engine.api.snapshot()).files.map((f) => f.path);
+	expect(there).toHaveLength(8);
+	held = false;
+	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
+	expect((await laptop.engine.api.snapshot()).files.map((f) => f.path)).toEqual(['Work/new.txt']);
+});
+
 // ── Without a socket ──
 
 /** Sockets a proxy refuses: each closes at once. */
@@ -280,6 +348,7 @@ test('without a socket it asks now and then, less often while nothing happens, a
 
 	laptop.fs.put('Work/b.md', 'b\n');
 	await laptop.engine.syncNow();
+	world.server.advance(31_000);
 	await until(() => agent.fs.text('Work/b.md') === 'b\n', 5_000);
 	agent.fs.put('Work/c.md', 'c\n');
 	expect((await agent.engine.flush()).done).toBe(true);

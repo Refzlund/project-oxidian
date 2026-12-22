@@ -52,6 +52,17 @@ test('a file written to while it was judged waits: what was judged isn’t what 
 	expect(t.world.waits).toBe(1);
 });
 
+test('a yes given before the file was read is no yes for what was written into it since', async () => {
+	const t = gate(() => 'wait');
+	t.fs.put('a.md', 'a');
+	await t.mayGo('a.md');
+	const judged = (await t.fs.stat('a.md'))!;
+	t.world.answer = () => 'send';
+	expect(await t.gate.stillWaits('a.md', judged)).toBe(false);
+	t.fs.put('a.md', 'a secret since');
+	expect(await t.gate.mayGo('a.md', judged)).toBe(false);
+});
+
 test('a refusal is told once per content, touched or not, and again for another reason or content', async () => {
 	const t = gate(() => ({ refuse: 'no' }));
 	t.fs.put('a.md', 'secret');
