@@ -496,7 +496,7 @@ export class Machine {
 	}
 
 	/** Sends everything, and says for certain whether the server has it. */
-	async flush({ allowDeletes = false, allowMoves = false, allowNew = false, waitMs }: FlushOptions = {}): Promise<FlushJson> {
+	async flush({ allowDeletes = false, allowMoves = false, allowNew = [], waitMs }: FlushOptions = {}): Promise<FlushJson> {
 		const started = performance.now();
 		const before = this.engine.progress.uploaded.files;
 		this.gate.hurry = true;

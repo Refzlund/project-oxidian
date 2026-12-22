@@ -30,6 +30,10 @@ test('what makes no sense is named, and does nothing', () => {
 	expect(wrong(() => readArgs(['sync']))).toContain('no command "sync"');
 	expect(wrong(() => readArgs(['ls', '--depth']))).toContain('no option --depth');
 	expect(wrong(() => readArgs(['flush', '--wait']))).toContain('needs a value: --wait <seconds>');
+	// What it lets go is named, never all there is.
+	expect(wrong(() => readArgs(['flush', '--allow-new']))).toContain('needs a value: --allow-new <file>');
+	expect(wrong(() => readArgs(['flush', '--allow-new', '--json']))).toContain('needs a value: --allow-new <file>');
+	expect(readArgs(['flush', '--allow-new', 'a.md', 'b c.md', '--allow-new=d.md'])).toEqual({ command: 'flush', args: ['b c.md'], options: { 'allow-new': ['a.md', 'd.md'] } });
 	expect(wrong(() => readArgs(['ls', '--deep=yes']))).toContain('takes no value');
 	expect(wrong(() => readArgs(['add']))).toContain('needs <folder or file>');
 	expect(wrong(() => readArgs(['claim', 'a', 'b']))).toContain('it takes 1');

@@ -147,7 +147,11 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 		}
 		case 'flush': {
 			const wait = numberOf(options, 'wait', 0, 86_400);
-			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], allowMoves: !!options['allow-moves'], allowNew: !!options['allow-new'], waitMs: wait === undefined ? undefined : wait * 1000 });
+			const named = (options['allow-new'] as string[] | undefined) ?? [];
+			if (args.length && !named.length) throw usage('`oxidian flush` takes no files: it sends everything.');
+			const allowNew = [...named, ...args].map(pathOf);
+			if (allowNew.includes('')) throw usage('--allow-new names files, one by one.');
+			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], allowMoves: !!options['allow-moves'], allowNew, waitMs: wait === undefined ? undefined : wait * 1000 });
 			return { json, text: flushText(json) };
 		}
 		case 'claim':

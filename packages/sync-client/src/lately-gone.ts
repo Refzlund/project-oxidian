@@ -2,21 +2,28 @@
 	──────────────────────────────
 	     What went missing lately
 	──────────────────────────────
-	`sed -i … a.md && mv a.md b.txt` reaches an agent's machine as a file gone and a new one: another name, size and time. Told as
-	that, the new one would be open to everyone in its folder, whoever the old one was closed to, and its history would start over.
-	This keeps what went missing here for a while, with its text, and says of a new file which of those it may be, or hold a part of.
+	`sed -i … a.md && mv a.md b.md` reaches an agent's machine as a file gone and a new one: another name, size and time. Told as
+	that, its history would start over. And the new one would be open to everyone in its folder, whoever the old one was closed to.
+	This keeps what went missing here for a while, with its text, and says of a new file which of those it is, or may be.
 
-	→ KEY: where their texts say it's the same file, it's a move (`explain`). In any other case that leaves a doubt, a file that can't
-	  be compared included, the new one stays here (`why`) until the doubt is gone or whoever works here says that it's meant
-	  (`FlushOptions.allowNew`). A machine isn't told who may see a file, so any missing one may be closed to someone.
+	→ KEY: where their texts say it's the same file, it's a move (`explain`), whatever the server says.
+	→ KEY: where no file this workspace gets can open to anybody by being taken for a new one (`GonePorts.oneAudience`: the server says
+	  so with every list of files), nothing more is done: a new file goes up at once, whatever it holds. Only what the vault has just
+	  taken from this workspace still counts (`Gone.taken`): its text was given to it a moment ago, and isn't any more.
+	→ KEY: where the server doesn't say that, a new file that may be a missing one, or hold a part of it, stays here (`why`), one that
+	  can't be compared included, until the doubt is gone or whoever works here says by its path that it's meant
+	  (`FlushOptions.allowNew`).
+	→ KEY: a missing file still counts once something is at its path again (`Gone.here`): put back by this program, with others'
+	  changes, or another text in its place. So does one that this program makes a copy of (`copied`).
 	→ KEY: the order doesn't decide: what went missing is remembered after its delete went up and over a restart, and a file made here
 	  shortly before may be the missing one too (`sent`).
 	→ NOTE: an agent's machine only. A copy made while the original is there, and stays, is a new file like any other. So is what was
-	  put into a file that is in the vault already.
+	  put into a file that is in the vault already, and a file moved after the program was killed between writing it and its record.
 */
 import { within } from './device-modes';
-import { holdsPartOf, likeness, Words } from './missed-moves';
-import type { Entry, LocalStore, VaultFs } from './ports';
+import { KnownTexts } from './known-texts';
+import { stillHolds } from './missed-moves';
+import type { Entry, LocalStore, Stat, VaultFs } from './ports';
 import type { TreeRecord, TreeStore } from './tree';
 
 /** How long a file that went missing is remembered, once nothing here stands for it any more. */
@@ -29,37 +36,48 @@ const TEXT_MAX = 512 * 1024;
 const TEXTS_MAX = 4 * 1024 * 1024;
 /** Most missing files whose text is asked of the server at once, where this machine keeps none (an exact folder's). */
 const ASKED_MAX = 50;
-/** Most pairs of words looked at in `REMEMBERED_MS`: past it nothing is compared, and all of it is in doubt. */
-const COMPARED_MAX = 20_000_000;
-/** Whether a file is there is asked at most this often, however many new ones ask. */
+/** Whether the missing files are still missing is looked at this often at most, however many new ones ask. */
 const LOOKED_MS = 1_000;
+/** Of the missing files that a new one is like, so many are kept: one of a folder made from a single template is like all of them. */
+const LIKE_MAX = 50;
 
-/** Store keys: the missing files, and what is known of the new ones. */
-const GONE = 'lately-gone';
-const IN_DOUBT = 'new-in-doubt';
+/** Store keys, each with an id or a path after it: missing files, what stays in doubt of new ones, new ones sent. */
+const GONE = 'lately-gone:';
+const IN_DOUBT = 'new-in-doubt:';
+const MADE = 'new-sent:';
 
 /** Formats that are no text. Of two different ones, neither is the other with an edit. */
 const BYTES = /\.(png|jpe?g|gif|webp|avif|heic|bmp|ico|tiff?|mp[34]|m4[av]|wav|ogg|opus|flac|webm|mov|mkv|avi|woff2?|ttf|otf|pdf|zip|t?gz|7z|rar|tar|docx?|xlsx?|pptx?|od[tsp]|epub|sqlite|wasm)$/i;
 const formatOf = (path: string): string | undefined => BYTES.exec(path)?.[1].toLowerCase().replace('jpeg', 'jpg');
 
-interface Gone {
+/** What was last synced of a file. */
+interface Held {
+	/** Null: no text, or it isn't known. */
+	text: string | null;
+	/** Known to be no text. */
+	bytes: boolean;
+}
+
+interface Gone extends Held {
 	fileId: string;
 	path: string;
 	size: number;
 	hash: string;
-	/** What was last synced of it; null: no text, or not known here. */
-	text: string | null;
-	/** Known to be no text. */
-	bytes: boolean;
 	/** When it was first missed. */
 	at: number;
 	/** When it was last known to be missing with its record still here. */
 	left: number;
+	/** What an earlier version of it held, which was missing here too; null: not known. */
+	was?: string | null;
+	/** Something is at its path all the same: this program put it `back`, or it's an`other` text now. */
+	here?: 'back' | 'other';
+	/** The vault doesn't give it to this workspace any more: it's deleted there, or closed to it. */
+	taken?: true;
 }
 
 /** What a new file may be or hold a part of, by the ids of missing files. */
 export interface Alike {
-	/** The same text with an edit, and how much of it (`likeness`). */
+	/** The same text with an edit, and how much of it (`KnownTexts.like`). */
 	same: ReadonlyMap<string, number>;
 	/** It may hold a part of these. */
 	part: readonly string[];
@@ -72,6 +90,18 @@ const NOTHING: Alike = { same: new Map(), part: [], unknown: [] };
 interface Doubt {
 	now: string[];
 	always: string[];
+	/** This program made it, as a copy of this file, of which two texts clashed. */
+	copyOf?: string;
+}
+
+/** What missing files and new ones have to do with each other (`LatelyGone.explain`). */
+export interface Explained {
+	/** The moves, some to a file that went up already (`LatelyGone.sent`). */
+	pairs: { rec: TreeRecord; to: string }[];
+	/** Of the other new files, the missing ones that each may be or hold a part of, by its text. */
+	doubts: ReadonlyMap<string, readonly string[]>;
+	/** Those of them that went up already. */
+	sentInDoubt: string[];
 }
 
 /** What it needs of the engine. */
@@ -83,115 +113,156 @@ export interface GonePorts {
 	hashOf(path: string): Promise<string>;
 	/** The text the server has of a file; null: none, or it can't be had now. */
 	textOf(fileId: string): Promise<string | null>;
+	/** Whether the server says that no file this workspace gets can open to anybody by being taken for a new one. */
+	oneAudience(): boolean;
 	/** Whether a missing file is still waited for (its copies are held): it isn't forgotten then. */
 	waits(fileId: string): boolean;
 }
 
 export class LatelyGone {
-	private gone = new Map<string, Gone>();
+	private readonly gone = new Map<string, Gone>();
+	/** Their texts, each by its file's id, and what it `was` by that id with a `~`. */
+	private texts = new KnownTexts();
 	/** What new files may be, by path, until they go up. */
-	private doubts = new Map<string, Doubt>();
+	private readonly doubts = new Map<string, Doubt>();
 	/** New files that went up from here lately, by path, and when. */
-	private made = new Map<string, number>();
+	private readonly made = new Map<string, number>();
 	private readonly told = new Set<TreeRecord>();
-	private readonly words = new Map<string, Words>();
-	private readonly looked = new Map<string, { at: number; missing: boolean }>();
+	/** Copies this program made of files here, and what each is a copy of: its record, or a path that has none. */
+	private copies: { of: TreeRecord | string; copy: string }[] = [];
+	/** What is being taken in of that: whoever asks meanwhile waits for it too. */
+	private hearing: Promise<unknown> = Promise.resolve();
+	/** Those that count as missing, as looked at last. */
+	private listed: { at: number; gone: Map<string, Gone> } | null = null;
 	private readonly judged = new Map<string, { size: number; mtime: number; is: Alike }>();
-	private compared = { since: 0, pairs: 0 };
+	private rested = 0;
 
 	constructor(private readonly ports: GonePorts) {}
 
+	/** Reads what is stored. The time the program was off doesn't count, as nothing was looked at. */
 	async load(): Promise<void> {
-		this.gone = new Map(((await this.ports.store.get<Gone[]>(GONE)) ?? []).map((g) => [g.fileId, g]));
-		const known = await this.ports.store.get<{ doubts: [string, Doubt][]; made: [string, number][] }>(IN_DOUBT);
-		this.doubts = new Map(known?.doubts);
-		this.made = new Map(known?.made);
+		const { store } = this.ports;
+		const now = this.ports.now();
+		for (const key of await store.keys(GONE)) this.keep({ ...(await store.get<Gone>(key))!, at: now, left: now });
+		for (const key of await store.keys(IN_DOUBT)) this.doubts.set(key.slice(IN_DOUBT.length), { now: [], ...(await store.get<Omit<Doubt, 'now'>>(key))! });
+		for (const key of await store.keys(MADE)) this.made.set(key.slice(MADE.length), (await store.get<number>(key))!);
 	}
 
-	/** A synced file is told of as gone: a new one told of in the same breath is judged knowing that. */
+	// ── What goes missing ──
+
+	/** A synced file is told of as gone or written to: a new one told of in the same breath is judged knowing that (`heard`). */
 	tell(rec: TreeRecord): void {
-		this.looked.delete(rec.path);
-		if (!this.gone.has(rec.fileId)) this.told.add(rec);
+		this.told.add(rec);
+	}
+
+	/** This program kept a copy of a file beside it, as two texts of it clashed: whoever may not read the one may not read the other. */
+	copied(path: string, copy: string): void {
+		this.copies.push({ of: this.ports.tree.get(path) ?? path, copy });
+	}
+
+	/** Takes in what was told of: before any of it goes up, as what a file held is known until then. */
+	async heard(): Promise<void> {
+		const run = this.hearing.then(() => this.hear());
+		// PROPAGATE: whoever asked is told. The next one starts afresh.
+		this.hearing = run.catch(() => undefined);
+		return run;
+	}
+
+	private async hear(): Promise<void> {
+		for (const { of, copy } of this.copies.splice(0)) {
+			if (typeof of === 'string') {
+				await this.moved(of, copy);
+				continue;
+			}
+			await this.comesBack([of]);
+			await this.doubt(copy, { now: [], always: [of.fileId], copyOf: of.fileId });
+		}
+		if (!this.told.size) return;
+		const recs = new Set([...this.told].map((rec) => this.ports.tree.byFile(rec.fileId) ?? rec));
+		this.told.clear();
+		const gone: TreeRecord[] = [];
+		const other = new Map<TreeRecord, Held>();
+		for (const rec of recs) {
+			const stat = await this.ports.fs.stat(rec.path).catch(() => null);
+			if (!stat) gone.push(rec);
+			// (Only where that may hold something back: it means reading every file that is written to.)
+			else if (!this.ports.oneAudience()) {
+				const held = await this.holdsOther(rec, stat);
+				if (held) other.set(rec, held);
+			}
+		}
+		await this.remember(gone);
+		await this.remember(other.keys(), { here: 'other' }, other);
 	}
 
 	/** Remembers files that are missing here, with their texts, before their records go. */
-	async missing(recs: Iterable<TreeRecord>): Promise<void> {
-		let kept = [...this.gone.values()].reduce((n, g) => n + (g.text?.length ?? 0), 0);
-		let asks = ASKED_MAX;
-		let any = false;
-		for (const { fileId, path, size, hash, kind, placeholder } of recs) {
-			this.looked.set(path, { at: this.ports.now(), missing: true });
-			if (this.gone.has(fileId) || placeholder) continue;
-			let text = (await this.ports.store.get<string>(`${kind === 'note' ? 'text' : 'base'}:${fileId}`)) ?? null;
-			let bytes = text === null && formatOf(path) !== undefined;
-			// (An empty file has nothing to hold back.)
-			if (text === '' || (text === null && size === 0 && kind === 'blob')) continue;
-			if (text === null && !bytes && size <= TEXT_MAX && asks > 0) {
-				asks--;
-				text = await this.ports.textOf(fileId);
-				if (text?.includes('\0')) [text, bytes] = [null, true];
-			}
-			if (text !== null && (text.length > TEXT_MAX || kept + text.length > TEXTS_MAX)) text = null;
-			kept += text?.length ?? 0;
-			this.gone.set(fileId, { fileId, path, size, hash, text, bytes, at: this.ports.now(), left: this.ports.now() });
-			any = true;
-		}
-		if (!any) return;
-		this.judged.clear();
-		await this.saveGone();
+	missing(recs: Iterable<TreeRecord>): Promise<void> {
+		return this.remember(recs);
 	}
 
-	/** What a file may be, or hold a part of, among those missing now. */
-	async alike(file: Entry): Promise<Alike> {
+	/** This program may put these missing files back where they were, or forgets them so that they come down again. */
+	comesBack(recs: Iterable<TreeRecord>): Promise<void> {
+		return this.remember(recs, { here: 'back' });
+	}
+
+	/**
+	 * The vault no longer gives a file to this workspace, whether it's here or missing.
+	 * @param copiesToo - what was copied from it while it was here counts too: it's closed now, rather than deleted
+	 */
+	async taken(rec: TreeRecord, copiesToo: boolean): Promise<void> {
+		const stat = copiesToo ? null : await this.ports.fs.stat(rec.path).catch(() => null);
+		if (!stat || (await this.holdsOther(rec, stat))) await this.remember([rec], { taken: true });
+	}
+
+	// ── What new files are ──
+
+	/**
+	 * @description What a new file may be, or hold a part of, among those missing now.
+	 * @param missing - the ids of files seen to be missing just now
+	 */
+	async alike(file: Entry, missing?: { has(fileId: string): boolean }): Promise<Alike> {
 		const is = await this.judge(file);
 		// (Those it is like are looked for once more: one may have come back within the last moment.)
 		const back = new Set<string>();
 		for (const id of [...is.same.keys(), ...is.part, ...is.unknown]) {
-			const rec = this.ports.tree.byFile(id);
+			const rec = missing?.has(id) || counts(this.gone.get(id)) ? undefined : this.ports.tree.byFile(id);
 			if (rec && (await this.ports.fs.stat(rec.path).catch(() => null))) back.add(id);
 		}
-		const missing = (id: string) => !back.has(id);
-		return back.size ? { same: new Map([...is.same].filter(([id]) => missing(id))), part: is.part.filter(missing), unknown: is.unknown.filter(missing) } : is;
+		if (!back.size) return is;
+		const still = (id: string) => !back.has(id);
+		return { same: new Map([...is.same].filter(([id]) => still(id))), part: is.part.filter(still), unknown: is.unknown.filter(still) };
 	}
 
 	private async judge(file: Entry): Promise<Alike> {
-		if (this.told.size) {
-			const recs = [...this.told];
-			this.told.clear();
-			const gone: TreeRecord[] = [];
-			for (const rec of recs) if (await this.isMissing(rec.path)) gone.push(rec);
-			await this.missing(gone);
-		}
-		const gone = (await this.stillMissing()).filter((g) => g.fileId !== this.ports.tree.get(file.path)?.fileId);
-		if (!gone.length) return NOTHING;
+		await this.heard();
+		const gone = await this.stillMissing();
+		if (!gone.size) return NOTHING;
 		const before = this.judged.get(file.path);
 		if (before?.size === file.size && before.mtime === file.mtime) return before.is;
 
 		const now = await this.read(file);
+		const like = typeof now === 'object' ? this.texts.like(now.text) : new Map<string, number | 'part'>();
+		const own = this.ports.tree.get(file.path)?.fileId;
 		const doubted = this.doubts.get(file.path)?.now ?? [];
-		const same = new Map<string, number>();
+		let hash: Promise<string> | null = null;
+		const same: [string, number][] = [];
 		const part: string[] = [];
 		const unknown: string[] = [];
-		for (const g of gone) {
-			if (g.text !== null && now instanceof Words) {
-				const is = this.mayCompare(g) ? likeness(this.wordsOf(g), now) : 'part';
-				if (typeof is === 'number') same.set(g.fileId, is);
-				else if (is) part.push(g.fileId);
-			} else if (g.size === file.size && now !== 'unread' && (await this.ports.hashOf(file.path)) === g.hash) same.set(g.fileId, 1);
-			else if (!this.toldApart(g, file, now) && (this.ports.now() - g.at < REMEMBERED_MS || this.ports.waits(g.fileId) || doubted.includes(g.fileId))) unknown.push(g.fileId);
+		for (const g of gone.values()) {
+			if (g.fileId === own) continue;
+			if (g.text !== null && typeof now === 'object') {
+				const [is, was] = [like.get(g.fileId), like.get(`${g.fileId}~`)];
+				// More like what it was before others changed it: taken for it now, it would undo their change.
+				if (typeof is === 'number' && !(typeof was === 'number' && was >= is)) same.push([g.fileId, is]);
+				else if (is || was || g.was === null) part.push(g.fileId);
+			} else if (g.size === file.size && now !== 'unread' && (await (hash ??= this.ports.hashOf(file.path))) === g.hash) same.push([g.fileId, 1]);
+			else if (!toldApart(g, file, now) && (this.ports.now() - g.at < REMEMBERED_MS || this.ports.waits(g.fileId) || doubted.includes(g.fileId))) unknown.push(g.fileId);
 		}
-		const is = { same, part, unknown };
+		same.sort(([, a], [, b]) => b - a);
+		const is = { same: new Map(this.first(same, ([id]) => id)), part: this.first(part, (id) => id), unknown: this.first(unknown, (id) => id) };
 		this.judged.set(file.path, { size: file.size, mtime: file.mtime, is });
+		await this.rest();
 		return is;
-	}
-
-	/** Whether what kind of file each is says that a new one isn't the missing one with an edit, though their contents can't be compared. */
-	private toldApart(g: Gone, file: Entry, now: Words | 'bytes' | 'unread'): boolean {
-		if (now === 'unread') return false;
-		if (now !== 'bytes') return g.bytes;
-		if (!g.bytes) return g.text !== null;
-		const [was, is] = [formatOf(g.path), formatOf(file.path)];
-		return was !== undefined && is !== undefined && was !== is;
 	}
 
 	/**
@@ -202,10 +273,8 @@ export class LatelyGone {
 	 * @param movable - whether these two may be one: else it's in doubt
 	 * @param tripped - whether the brake stops the deletes of this many: then only moves that are why there are so many count. Else
 	 *   nothing happens to any of them unasked.
-	 * @returns `pairs`: the moves, some to a file that went up already (`sent`); `doubts`: of the other new files, the missing ones
-	 *   that each may be or hold a part of, by its text
 	 */
-	async explain(gone: readonly TreeRecord[], fresh: readonly Entry[], movable: (rec: TreeRecord, to: string) => boolean, tripped: (gone: readonly TreeRecord[]) => boolean): Promise<{ pairs: { rec: TreeRecord; to: string }[]; doubts: ReadonlyMap<string, readonly string[]> }> {
+	async explain(gone: readonly TreeRecord[], fresh: readonly Entry[], movable: (rec: TreeRecord, to: string) => boolean, tripped: (gone: readonly TreeRecord[]) => boolean): Promise<Explained> {
 		await this.missing(gone);
 		const recs = new Map(gone.map((rec) => [rec.fileId, rec]));
 		const made = [...this.made].flatMap(([path, at]) => {
@@ -215,7 +284,7 @@ export class LatelyGone {
 		const found = new Map<string, readonly string[]>();
 		const alike: { rec: TreeRecord; to: string; share: number }[] = [];
 		for (const file of gone.length ? [...fresh, ...made] : []) {
-			const { same, part } = await this.alike(file);
+			const { same, part } = await this.alike(file, recs);
 			if (same.size || part.length) found.set(file.path, [...same.keys(), ...part]);
 			for (const [fileId, share] of same) {
 				const rec = recs.get(fileId);
@@ -223,54 +292,76 @@ export class LatelyGone {
 			}
 		}
 
-		type Pair = (typeof alike)[number];
-		const best = (of: (pair: Pair) => unknown, pair: Pair) => alike.every((other) => other === pair || of(other) !== of(pair) || other.share < pair.share);
-		let pairs = alike.filter((pair) => best(({ rec }) => rec, pair) && best(({ to }) => to, pair));
+		const [bestOfRec, bestOfPlace] = [best(alike, ({ rec }) => rec), best(alike, ({ to }) => to)];
+		let pairs = alike.filter((pair) => bestOfRec.has(pair) && bestOfPlace.has(pair));
 		// One that also holds a part of another, unless that one is somewhere else now, is in doubt: until none of the rest does.
+		const beside = new Map<string, ReadonlySet<string>>();
+		for (const { rec, to } of pairs) beside.set(to, await this.holdsBeside(rec, to, this.closed(found.get(to)!).filter((id) => id !== rec.fileId)));
 		for (let before = -1; before !== pairs.length; ) {
 			before = pairs.length;
 			const elsewhere = new Set(pairs.map(({ rec }) => rec.fileId));
-			const kept: Pair[] = [];
-			for (const pair of pairs) if (!(await this.holdsMore(pair, found.get(pair.to)!.filter((id) => !elsewhere.has(id))))) kept.push(pair);
-			pairs = kept;
+			pairs = pairs.filter(({ to }) => [...beside.get(to)!].every((id) => elsewhere.has(id)));
 		}
-		if (tripped(gone) && tripped(gone.filter((rec) => !pairs.some((pair) => pair.rec === rec)))) pairs = [];
 		const moved = new Set(pairs.map(({ rec }) => rec.fileId));
+		if (tripped(gone) && tripped(gone.filter((rec) => !moved.has(rec.fileId)))) {
+			pairs = [];
+			moved.clear();
+		}
 
-		const taken = new Set([...pairs.map(({ to }) => to), ...made.map(({ path }) => path)]);
-		const doubts = new Map([...found].filter(([path]) => !taken.has(path)));
+		const paired = new Set(pairs.map(({ to }) => to));
+		const doubts = new Map<string, readonly string[]>();
+		for (const [path, ids] of found) {
+			const closed = paired.has(path) ? [] : this.closed(ids);
+			if (closed.length) doubts.set(path, closed);
+		}
 		// Kept, as those that moved are there again from now on: what this one holds of them was taken before that.
-		for (const [path, ids] of doubts) await this.doubt(path, { now: this.doubts.get(path)?.now ?? [], always: [...new Set([...(this.doubts.get(path)?.always ?? []), ...ids.filter((id) => moved.has(id))])] });
-		return { pairs, doubts };
+		for (const [path, ids] of doubts) {
+			const before = this.doubts.get(path);
+			await this.doubt(path, { ...before, now: before?.now ?? [], always: [...new Set([...(before?.always ?? []), ...ids.filter((id) => moved.has(id))])] });
+		}
+		return { pairs, doubts, sentInDoubt: made.flatMap(({ path }) => (doubts.has(path) ? [path] : [])) };
 	}
 
-	/** Whether a file that is `rec` with an edit holds a part of one of these too that `rec` hadn't already. */
-	private async holdsMore({ rec, to }: { rec: TreeRecord; to: string }, others: readonly string[]): Promise<boolean> {
-		if (!others.length) return false;
-		const [was, now] = [this.gone.get(rec.fileId), await this.read({ path: to, size: rec.size, mtime: 0 })];
-		return others.some((id) => {
-			const other = this.gone.get(id);
-			return !other?.text || !was?.text || !(now instanceof Words) || holdsPartOf(this.wordsOf(other), now, this.wordsOf(was));
-		});
+	/** Of these missing files, those that a file which is `rec` with an edit holds a part of that `rec` hadn't already, or may. */
+	private async holdsBeside(rec: TreeRecord, to: string, others: readonly string[]): Promise<ReadonlySet<string>> {
+		if (!others.length) return new Set();
+		const now = await this.read({ path: to, size: rec.size, mtime: 0 });
+		const was = this.gone.get(rec.fileId)?.text;
+		const like = typeof now === 'object' && was ? this.texts.like(now.text, was) : null;
+		return new Set(others.filter((id) => !like || !this.gone.get(id)?.text || like.has(id) || like.has(`${id}~`)));
 	}
 
 	/**
 	 * @description Why a file that is about to go up as a new one may not yet, and what to do; null: nothing says that it isn't one.
 	 *   Asked again each time, as it's written to, or as what was missing is back.
+	 * → KEY: never that someone is kept from a file: that is for its owner to know.
 	 */
 	async why(file: Entry): Promise<string | null> {
 		const { same, part, unknown } = await this.alike(file);
-		await this.doubt(file.path, { now: [...same.keys(), ...part, ...unknown], always: this.doubts.get(file.path)?.always ?? [] });
+		const before = this.doubts.get(file.path);
+		await this.doubt(file.path, { ...before, now: this.closed([...same.keys(), ...part, ...unknown]), always: this.closed(before?.always ?? []) });
 		const [first, ...more] = this.mayBe(file.path).flatMap((id) => this.gone.get(id) ?? []);
 		if (!first) return null;
-		const which = `"${first.path}"${more.length ? ` (or ${more.length} other${more.length > 1 ? 's' : ''})` : ''}`;
-		if (this.ports.waits(first.fileId)) return `It may be ${which}, which was deleted in the vault or closed to this workspace, or hold a part of it. It's moved to .oxidian/unsaved once that can be done. Every pass tries again.`;
+
+		const at = this.ports.tree.byFile(first.fileId)?.path;
+		const which = `"${at ?? first.path}"${more.length ? ` (or ${more.length} other${more.length > 1 ? 's' : ''})` : ''}`;
+		const asNew = 'run `oxidian flush --allow-new` with its path.';
+		if (this.ports.waits(first.fileId)) return `It may be ${which}, which is no longer there for this workspace, or hold a part of it. It's moved to .oxidian/unsaved once that can be done. Every pass tries again.`;
+		if (before?.copyOf === first.fileId && at !== undefined) return `It's a copy of ${which}, made here as two changes to that file clashed, so it isn't sent as a new file. Put what is missing there into that file, and delete this one. To send it as well, for everyone who can see its folder, ${asNew}`;
+
+		const here = at !== undefined && !!(await this.ports.fs.stat(at).catch(() => null));
 		// (Once its delete went up, or it moved, the missing one can't be put back like that.)
-		const back = this.ports.tree.byFile(first.fileId)?.path === first.path ? ` If it is that file, move it back there, run \`oxidian flush\`, and then move it again without changing it in the same step.` : '';
-		return `It may be ${which}, which went missing here, or hold a part of it, and not everyone who can see this folder may be allowed to read that.${back} If everyone may read it, run \`oxidian flush --allow-new\`.`;
+		const back = here
+			? ' If it is that file, put what it holds into the one that is there, and delete this one.'
+			: at === first.path
+				? ' If it is that file, move it back there, run `oxidian flush`, and then move it again without changing it in the same step.'
+				: '';
+		const compared = same.size || part.length || before?.always.length;
+		const may = compared ? `may be ${which}, which ${here ? 'was' : 'is'} missing here, or hold a part of it` : `can't be compared with ${which}, which ${here ? 'was' : 'is'} missing here, and may be that file`;
+		return `It ${may}, so it isn't sent as a new file.${back} If it is a new one, for everyone who can see its folder, ${asNew}`;
 	}
 
-	/** Whether a new file is held by a doubt: the missing ones it may be. */
+	/** The missing files a new one may be, for which it's held. */
 	mayBe(path: string): string[] {
 		const doubt = this.doubts.get(path);
 		return doubt ? [...new Set([...doubt.now, ...doubt.always])] : [];
@@ -281,102 +372,199 @@ export class LatelyGone {
 		return [...this.doubts.keys()].filter((path) => this.mayBe(path).includes(fileId));
 	}
 
-	/** A new file goes up from here now. (Only the last ones are kept: many at once are no file that was edited and moved.) */
-	async sent(path: string): Promise<void> {
-		this.doubts.delete(path);
-		this.made.delete(path);
-		for (const [other, at] of this.made) if (this.made.size >= MADE_MAX || this.ports.now() - at >= BEFORE_MS) this.made.delete(other);
+	/**
+	 * @description A new file goes up from here now.
+	 * @param meant - whoever works here said that it's a new one: it isn't taken for a missing one later
+	 */
+	async sent(path: string, meant: boolean): Promise<void> {
+		await this.settled(path);
+		// (Only the last ones are kept: many at once are no file that was edited and moved.)
+		for (const [other, at] of this.made)
+			if (other === path || this.made.size >= MADE_MAX || this.ports.now() - at >= BEFORE_MS) {
+				this.made.delete(other);
+				await this.ports.store.delete(MADE + other);
+			}
+		if (meant) return;
 		this.made.set(path, this.ports.now());
-		await this.save();
+		await this.ports.store.set(MADE + path, this.ports.now());
 	}
 
 	/** A file or folder was moved here. */
 	async moved(from: string, to: string): Promise<void> {
-		const inside = [...this.doubts].filter(([path]) => within(path, from));
-		for (const [path, doubt] of inside) {
-			this.doubts.delete(path);
-			this.doubts.set(to + path.slice(from.length), doubt);
+		for (const [path, doubt] of [...this.doubts].filter(([at]) => within(at, from))) {
+			await this.settled(path);
+			await this.doubt(to + path.slice(from.length), doubt);
 		}
-		if (inside.length) await this.save();
 	}
 
 	/** @description A scan has judged every new file: those that are gone again are forgotten, and what they may have been is as if gone just now. */
 	async settle(onDisk: ReadonlySet<string>): Promise<void> {
 		this.judged.clear();
-		const over: string[] = [];
-		for (const path of this.doubts.keys()) {
+		this.listed = null;
+		for (const path of [...this.doubts.keys()]) {
 			// (One that can't be looked at may still be there: its folder is a link for a while, say.)
-			if (!onDisk.has(path) && (await this.ports.fs.stat(path).then(() => true, () => false))) over.push(path);
-		}
-		for (const path of over) {
+			const over = !!this.ports.tree.get(path) || (!onDisk.has(path) && (await this.ports.fs.stat(path).then((stat) => !stat, () => false)));
+			if (!over) continue;
 			for (const id of this.mayBe(path)) if (this.gone.has(id)) this.gone.get(id)!.left = this.ports.now();
-			this.doubts.delete(path);
+			await this.settled(path);
 		}
-		if (over.length) await this.save();
 	}
 
 	// ── Inside ──
 
-	private async doubt(path: string, doubt: Doubt): Promise<void> {
-		if (JSON.stringify(doubt) === JSON.stringify(this.doubts.get(path) ?? { now: [], always: [] })) return;
-		if (doubt.now.length || doubt.always.length) this.doubts.set(path, doubt);
-		else this.doubts.delete(path);
-		await this.save();
+	/** Of these missing files, those that hold a new one back. */
+	private closed(ids: readonly string[]): string[] {
+		return this.ports.oneAudience() ? ids.filter((id) => this.holdsAnyway(id)) : [...ids];
 	}
 
-	private async stillMissing(): Promise<Gone[]> {
-		const now = this.ports.now();
-		const named = new Set([...this.doubts.keys()].flatMap((path) => this.mayBe(path)));
-		const out: Gone[] = [];
-		let dropped = false;
-		for (const g of [...this.gone.values()]) {
-			const rec = this.ports.tree.byFile(g.fileId);
-			const missing = !rec || (await this.isMissing(rec.path));
-			if ((rec && missing) || this.ports.waits(g.fileId)) g.left = now;
-			const news = now - g.left < REMEMBERED_MS;
-			if (missing && (news || named.has(g.fileId))) out.push(g);
-			// Here again (put back, moved, or come down once more), or long gone. Not while a new file waits that may be it.
-			else if (!named.has(g.fileId)) {
-				this.gone.delete(g.fileId);
-				this.words.delete(g.fileId);
-				dropped = true;
+	private holdsAnyway(id: string): boolean {
+		return this.ports.waits(id) || !!this.gone.get(id)?.taken;
+	}
+
+	/** `LIKE_MAX` of these at most, first those that hold a new file back whatever the server says. */
+	private first<T>(all: readonly T[], idOf: (one: T) => string): T[] {
+		if (all.length <= LIKE_MAX) return [...all];
+		const anyway = new Set(all.filter((one) => this.holdsAnyway(idOf(one))));
+		return [...anyway, ...all.filter((one) => !anyway.has(one))].slice(0, LIKE_MAX);
+	}
+
+	/**
+	 * Remembers files as missing here.
+	 * @param how - why they count though they may be there
+	 * @param held - what they held, where that is known already
+	 */
+	private async remember(recs: Iterable<TreeRecord>, how: Pick<Gone, 'here' | 'taken'> = {}, held?: ReadonlyMap<TreeRecord, Held>): Promise<void> {
+		let kept = [...this.gone.values()].reduce((n, g) => n + (g.text?.length ?? 0) + (g.was?.length ?? 0), 0);
+		const asks = { left: ASKED_MAX };
+		const changed: Gone[] = [];
+		let compared = false;
+		for (const rec of recs) {
+			if (rec.placeholder) continue;
+			const { fileId, path, size, hash } = rec;
+			const now = this.ports.now();
+			const known = this.gone.get(fileId);
+			if (known?.hash === hash) {
+				known.left = now;
+				if ((how.here && !known.here) || (how.taken && !known.taken)) changed.push(Object.assign(known, how));
+				continue;
 			}
+			const before = held?.get(rec) ?? (await this.heldBy(rec, asks));
+			let { text } = before;
+			// (An empty file has nothing to hold back. What is put beside it may.)
+			if (text === '' && !how.here) continue;
+			if (text !== null && (text.length > TEXT_MAX || kept + text.length > TEXTS_MAX)) text = null;
+			kept += text?.length ?? 0;
+
+			const g: Gone = { fileId, path, size, hash, text, bytes: before.bytes, at: now, left: now, ...how };
+			if (known?.here) g.here ??= known.here;
+			// Missing before, with another text: a new file may hold that one.
+			const was = !known || known.bytes || known.text === text ? known?.was : known.text === null || known.was === null ? null : `${known.text}\n${known.was ?? ''}`.slice(0, TEXT_MAX);
+			if (was !== undefined) g.was = was;
+			this.keep(g);
+			changed.push(g);
+			compared = true;
+			await this.rest();
 		}
-		if (dropped) {
-			this.judged.clear();
-			await this.saveGone();
+		// (What new files are like doesn't change with why a missing one counts.)
+		if (compared) this.judged.clear();
+		for (const g of changed) this.listed?.gone.set(g.fileId, g);
+		await Promise.all(changed.map((g) => this.ports.store.set(GONE + g.fileId, g)));
+	}
+
+	private keep(g: Gone): void {
+		this.forget(g.fileId);
+		this.gone.set(g.fileId, g);
+		this.compareWith(g);
+	}
+
+	private compareWith(g: Gone): void {
+		if (g.text !== null) this.texts.add(g.fileId, g.text);
+		if (g.was) this.texts.add(`${g.fileId}~`, g.was);
+	}
+
+	private forget(fileId: string): void {
+		this.gone.delete(fileId);
+		this.listed?.gone.delete(fileId);
+		this.texts.drop(fileId);
+		this.texts.drop(`${fileId}~`);
+	}
+
+	/**
+	 * What was last synced of a file.
+	 * @param asks - how many times the server may still be asked for one that this machine keeps nothing of
+	 */
+	private async heldBy({ fileId, path, size, kind }: TreeRecord, asks: { left: number }): Promise<Held> {
+		const text = await this.ports.store.get<string>(`${kind === 'note' ? 'text' : 'base'}:${fileId}`);
+		if (text !== undefined) return { text, bytes: false };
+		if (size === 0 && kind === 'blob') return { text: '', bytes: false };
+		if (formatOf(path) !== undefined) return { text: null, bytes: true };
+		const there = size <= TEXT_MAX && asks.left-- > 0 ? await this.ports.textOf(fileId) : null;
+		return there?.includes('\0') ? { text: null, bytes: true } : { text: there, bytes: false };
+	}
+
+	/** What a synced file held, when less than half of that is in it now: the rest may be in a new file. Null otherwise. */
+	private async holdsOther(rec: TreeRecord, stat: Stat): Promise<Held | null> {
+		if (rec.placeholder || (stat.size === rec.size && stat.mtime === rec.mtime)) return null;
+		const held = await this.heldBy(rec, { left: 1 });
+		if (held.text === null) return held;
+		const now = await this.read({ path: rec.path, ...stat });
+		return typeof now === 'object' && stillHolds(held.text, now.text) ? null : held;
+	}
+
+	/** Takes note of what a new file may be. (What it's judged to be `now` isn't stored: it's judged anew after a restart.) */
+	private async doubt(path: string, doubt: Doubt): Promise<void> {
+		const before = this.doubts.get(path);
+		if (!doubt.now.length && !doubt.always.length) return this.settled(path);
+		this.doubts.set(path, doubt);
+		const { always, copyOf } = doubt;
+		if (always.join() === (before?.always ?? []).join()) return;
+		if (always.length) await this.ports.store.set(IN_DOUBT + path, copyOf ? { always, copyOf } : { always });
+		else await this.ports.store.delete(IN_DOUBT + path);
+	}
+
+	/** Nothing is in doubt of the file at a path any more. */
+	private async settled(path: string): Promise<void> {
+		const before = this.doubts.get(path);
+		this.doubts.delete(path);
+		if (before?.always.length) await this.ports.store.delete(IN_DOUBT + path);
+	}
+
+	/** Those that count as missing, of all remembered. The others are forgotten once nothing here may be one of them. */
+	private async stillMissing(): Promise<ReadonlyMap<string, Gone>> {
+		const now = this.ports.now();
+		if (this.listed && Math.abs(now - this.listed.at) < LOOKED_MS) return this.listed.gone;
+		const named = new Set([...this.doubts.keys()].flatMap((path) => this.mayBe(path)));
+		const gone = new Map<string, Gone>();
+		const over: string[] = [];
+		for (const g of this.gone.values()) {
+			const rec = this.ports.tree.byFile(g.fileId);
+			// (One that can't be looked at counts as missing: that only holds more back.)
+			const missing = !rec || !(await this.ports.fs.stat(rec.path).catch(() => null));
+			// (Given to this workspace again.)
+			if (!missing) delete g.taken;
+			if ((rec && missing) || this.ports.waits(g.fileId)) g.left = now;
+			const news = Math.abs(now - g.left) < REMEMBERED_MS;
+			if ((missing || counts(g)) && (news || named.has(g.fileId))) gone.set(g.fileId, g);
+			// Here again (put back or moved), or long gone. Not while a new file waits that may be it.
+			else if (!named.has(g.fileId)) over.push(g.fileId);
 		}
-		return out;
+		for (const fileId of over) this.forget(fileId);
+		await Promise.all(over.map((fileId) => this.ports.store.delete(GONE + fileId)));
+		if (over.length) this.judged.clear();
+		if (this.texts.dropped > this.gone.size + 100) {
+			this.texts = new KnownTexts();
+			for (const g of this.gone.values()) this.compareWith(g);
+		}
+		this.listed = { at: now, gone };
+		return gone;
 	}
 
-	/** (One that can't be looked at counts as missing: that only holds more back.) */
-	private async isMissing(path: string): Promise<boolean> {
-		const known = this.looked.get(path);
-		if (known && Math.abs(this.ports.now() - known.at) < LOOKED_MS) return known.missing;
-		if (this.looked.size >= 10_000) this.looked.clear();
-		const missing = !(await this.ports.fs.stat(path).catch(() => null));
-		this.looked.set(path, { at: this.ports.now(), missing });
-		return missing;
-	}
-
-	private wordsOf(g: Gone): Words {
-		let words = this.words.get(g.fileId);
-		if (!words) this.words.set(g.fileId, (words = new Words(g.text!)));
-		return words;
-	}
-
-	private mayCompare(g: Gone): boolean {
-		if (this.ports.now() - this.compared.since >= REMEMBERED_MS) this.compared = { since: this.ports.now(), pairs: 0 };
-		this.compared.pairs += this.wordsOf(g).size;
-		return this.compared.pairs <= COMPARED_MAX;
-	}
-
-	/** Its words; `bytes`: no text; `unread`: a text too long to compare, or it can't be read. */
-	private async read(file: Entry): Promise<Words | 'bytes' | 'unread'> {
+	/** A new file's text; `bytes`: it's none; `unread`: too long to compare, or it can't be read. */
+	private async read(file: Entry): Promise<Read> {
 		try {
 			if (file.size <= TEXT_MAX) {
 				const text = await this.ports.fs.readText(file.path);
-				return text.includes('\0') || (formatOf(file.path) && text.includes('\ufffd')) ? 'bytes' : new Words(text);
+				return text.includes('\0') || (formatOf(file.path) && text.includes('\ufffd')) ? 'bytes' : { text };
 			}
 			for await (const piece of this.ports.fs.read(file.path)) return piece.subarray(0, 8_000).includes(0) ? 'bytes' : 'unread';
 			return 'unread';
@@ -386,11 +574,36 @@ export class LatelyGone {
 		}
 	}
 
-	private saveGone(): Promise<void> {
-		return this.ports.store.set(GONE, [...this.gone.values()]);
+	/** Lets the rest of the program have its turn now and then, in long work that waits for nothing itself. */
+	private async rest(): Promise<void> {
+		if (Date.now() - this.rested < 50) return;
+		await new Promise((done) => setTimeout(done));
+		this.rested = Date.now();
 	}
+}
 
-	private save(): Promise<void> {
-		return this.ports.store.set(IN_DOUBT, { doubts: [...this.doubts], made: [...this.made] });
+type Read = { text: string } | 'bytes' | 'unread';
+
+/** Whether a missing file counts though something is at its path. */
+const counts = (g: Gone | undefined): boolean => !!g?.here || !!g?.taken;
+
+/** Whether what kind of file each is says that a new one isn't the missing one with an edit, though their contents can't be compared. */
+function toldApart(g: Gone, file: Entry, now: Read): boolean {
+	// (Of a picture written to where it is, only the same picture elsewhere is taken for what it was.)
+	if (g.here === 'other' && g.bytes) return true;
+	if (now === 'unread') return false;
+	if (now !== 'bytes') return g.bytes;
+	if (!g.bytes) return g.text !== null;
+	const [was, is] = [formatOf(g.path), formatOf(file.path)];
+	return was !== undefined && is !== undefined && was !== is;
+}
+
+/** Of these pairs, those that are better than every other one with the same `of`. */
+function best<T extends { share: number }>(pairs: readonly T[], of: (pair: T) => unknown): ReadonlySet<T> {
+	const top = new Map<unknown, { share: number; pair: T | null }>();
+	for (const pair of pairs) {
+		const share = top.get(of(pair))?.share ?? 0;
+		if (pair.share >= share) top.set(of(pair), { share: pair.share, pair: pair.share === share ? null : pair });
 	}
+	return new Set([...top.values()].flatMap(({ pair }) => pair ?? []));
 }

@@ -56,9 +56,9 @@ export const COMMANDS: Record<string, Command> = {
 	status: { args: '', takes: [0, 0], about: 'Says what this machine keeps, what isn\'t on the server yet and why, and until when the workspace lasts.' },
 	flush: {
 		args: '',
-		takes: [0, 0],
+		takes: [0, MANY],
 		about: 'Sends everything, and succeeds only when all of it is on the server. Run it before you say you\'re done. A new file can be read by everyone who can see its folder, whatever it was copied from.',
-		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, 'allow-moves': { about: 'also move the files of a moved folder that aren\'t on this machine' }, 'allow-new': { about: 'also send new files that may hold the text of one that went missing here' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
+		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, 'allow-moves': { about: 'also move the files of a moved folder that aren\'t on this machine' }, 'allow-new': { value: 'file', many: true, about: 'also send these files as new ones, though they may be one that went missing here or hold a part of it; more of them can follow' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
 	},
 	claim: { args: '<folder>', takes: [1, 1], about: 'Keeps other agents from changing a folder while you work in it. People always can. It frees itself 5 minutes after this machine stops syncing.' },
 	release: { args: '<folder>', takes: [1, 1], about: 'Gives a claimed folder back.' },
@@ -104,9 +104,10 @@ export function readArgs(argv: readonly string[]): Asked {
 		else if (arg.startsWith('--')) {
 			const equals = arg.indexOf('=');
 			const name = arg.slice(2, equals < 0 ? undefined : equals);
-			// Whether the next argument is its value is known once the command is; it can only be the command's own option.
+			// Whether the next argument is its value is known once the command is; it can only be the command's own option. Another
+			// option isn't one: `--allow-new --json` names no file. (`--allow-new=--json` does.)
 			const takes = [...Object.values(COMMANDS).map((c) => c.options?.[name]), EVERYWHERE[name]].some((o) => o?.value);
-			const value = equals >= 0 ? arg.slice(equals + 1) : takes ? rest.shift() : undefined;
+			const value = equals >= 0 ? arg.slice(equals + 1) : takes && !rest[0]?.startsWith('--') ? rest.shift() : undefined;
 			given.push([name, value]);
 		} else args.push(arg);
 	}
