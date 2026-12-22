@@ -1,7 +1,7 @@
 import { agentFolderLevel, agentMayWrite } from '@oxidian/access';
 import { foldPath } from '@oxidian/paths';
 import {
-	LEVEL_ORDER,
+	AGENT_COLORS,
 	LIMITS,
 	randomId,
 	stricter,
@@ -106,9 +106,6 @@ export interface MachineInfo {
 	country?: string;
 }
 
-/** Colours given to workspaces made without one, in turn: apart from each other, and readable on light and dark. */
-const COLORS = ['#e8590c', '#0c8599', '#5f3dc4', '#2b8a3e', '#c2255c', '#1864ab', '#a61e4d', '#846358'] as const;
-
 /** Ended workspaces stay listed, with what they made, this long. */
 const ENDED_KEPT_MS = 30 * 86_400_000;
 /** A machine's `last_seen` is written at most this often. */
@@ -177,7 +174,7 @@ export class Agents {
 		const mine = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents WHERE person_id = ? AND ended IS NULL AND expires > ?', reader.person, now)[0].n;
 		if (mine >= LIMITS.agentsMax) throw new SyncError('conflict');
 		const id = randomId(9);
-		const color = req.color?.toLowerCase() ?? COLORS[this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents')[0].n % COLORS.length];
+		const color = req.color?.toLowerCase() ?? AGENT_COLORS[this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents')[0].n % AGENT_COLORS.length];
 		this.sql.tx(() => {
 			this.sql.run(
 				`INSERT INTO agents (agent_id, person_id, name, color, folders, include_private, secret_hash, key_made, created, expires, seen_at, made_on)
@@ -650,7 +647,7 @@ export class Agents {
 	/** How a workspace is shown to people: the name and colour its person gave it. */
 	shownAs(agentId: string): { name: string; color: string } {
 		const row = this.row(agentId);
-		return { name: row?.name ?? '', color: row?.color ?? COLORS[0] };
+		return { name: row?.name ?? '', color: row?.color ?? AGENT_COLORS[0] };
 	}
 
 	/** A machine's own name, as it said it. */

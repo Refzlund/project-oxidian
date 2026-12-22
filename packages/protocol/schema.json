@@ -839,6 +839,7 @@
 						"exact-folder",
 						"too-many",
 						"delete-brake",
+						"history-full",
 						"rate-limited",
 						"server-error",
 						"network"

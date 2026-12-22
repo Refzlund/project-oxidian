@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { LIMITS } from '@oxidian/protocol';
 import { AgentApi } from '@oxidian/sync-client';
 import { commitAs, fileAt, joinAgent, makeAgent, raw, rawAs, renameOp, sentTo, socketOf } from './agent-harness';
 import { online, until, World, type TestDevice } from './harness';
@@ -223,6 +224,9 @@ test('a note’s text from before the agent could read it stays unread after it 
 	const arthur = { person: laptop.info.personId, admin: true };
 	core.rewriteNote(arthur, talk.fileId, 'said to all\n');
 	core.rewriteNote(arthur, open.fileId, 'said to all\n');
+	// (Its person may still be moving the `Private` line.)
+	await expect(agent.engine.api.file(talk.fileId)).rejects.toMatchObject({ code: 'not-found' });
+	world.server.advance(LIMITS.loosenQuietMs);
 	expect((await agent.engine.api.file(talk.fileId)).path).toBe('Site/talk.md');
 
 	const retired = (d: TestDevice, id: string) => rawAs(world, d, 'GET', `notes/${id}/retired?sv=AA==`).then((r) => r.status);

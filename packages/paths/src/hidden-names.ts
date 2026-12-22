@@ -31,7 +31,8 @@ const GUARDED: readonly string[] = ['.obsidian', '.oxidian'];
  */
 export function opensHiddenFolder(path: string, configDir: string): boolean {
 	// (A settings folder whose name has no dot could be opened by a space at its end alone.)
-	if (configDir.startsWith('.') && !MAY_OPEN.test(path)) return false;
+	const dotless = !!configDir && !configDir.startsWith('.');
+	if (!dotless && !MAY_OPEN.test(path)) return false;
 	const parts = path.split(/[\\/]/).filter((part) => part !== '' && part !== '.');
 	// Between slashes the server takes no `..` at all; after a backslash it's part of a name, until Windows reads it.
 	if (parts.includes('..')) return true;

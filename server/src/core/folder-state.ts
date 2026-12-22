@@ -166,13 +166,15 @@ export class FolderState {
 	claim(p: Principal, folder: string): Claim {
 		const { sql, people } = this.host;
 		const reader = people.authorize(p);
-		if (!reader.agent || !agentMayWrite(folder, reader.agent.folders)) throw new SyncError('forbidden');
+		// One it sees files in has the name a person chose, whatever an agent's own names are held to.
+		const known = seesFilesIn(this.host, reader, folder) ? [folder] : [];
+		if (!reader.agent || !agentMayWrite(folder, reader.agent.folders, known)) throw new SyncError('forbidden');
 		const near = this.claims().filter((c) => overlap(c.path, folder));
 		const other = near.find((c) => c.device_id !== p.device);
 		if (other) {
 			// One below what was asked for may be in a folder the caller doesn't know: it hears of its own folder instead.
-			const known = inFolder(folder, other.path) || knowsFolder(this.host, reader, other.path);
-			throw new SyncError('claimed', undefined, this.view(known ? other : { ...other, path: folder }, p.device));
+			const told = inFolder(folder, other.path) || knowsFolder(this.host, reader, other.path);
+			throw new SyncError('claimed', undefined, this.view(told ? other : { ...other, path: folder }, p.device));
 		}
 
 		const now = this.host.now();

@@ -300,7 +300,7 @@ export class AgentPrivacy {
 	/**
 	 * @description A file is about to be moved: when that isn't its owner's doing, it is held back from every agent it would come
 	 *   into the folders of, as a lane's copy is (`Lanes.guard`), until its owner shares it: they may have meant to keep that
-	 *   agent from it. Moved out of an agent's folders, or by its owner, nothing needs holding from then on.
+	 *   agent from it. Moved out of an agent's folders, by anyone, there is nothing left to hold.
 	 */
 	moved(mover: Reader, row: FileRow, to: string): void {
 		const mine = mover.agent?.agentId;
