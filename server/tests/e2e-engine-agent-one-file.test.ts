@@ -33,9 +33,9 @@ async function agentOf(made: MadeAgent, options: JoinOptions = {}): Promise<Agen
 }
 
 /** The same machine in a new process: what was on its disk and in its store. */
-async function restarted(d: AgentDevice, made: MadeAgent): Promise<AgentDevice> {
+async function restarted(d: AgentDevice, made: MadeAgent, options: JoinOptions = {}): Promise<AgentDevice> {
 	await offline(d);
-	return joinAgent(world, made, ['Work', 'Read'], { fs: d.fs, store: d.store, agent: { deleteBrake: BRAKE, formerDevice: d.info.deviceId } as JoinOptions['agent'] });
+	return joinAgent(world, made, ['Work', 'Read'], { ...options, fs: d.fs, store: d.store, agent: { deleteBrake: BRAKE, formerDevice: d.info.deviceId } as JoinOptions['agent'] });
 }
 
 type Failing = 'read' | 'move' | 'look';
@@ -116,6 +116,7 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 				'Work/b.md': '---\nPrivate: true\n---\nthe zebra list\n',
 				'Work/c.md': '---\nPrivate: true\n---\nthe zebra notes\n',
 				'Work/e.md': '---\nPrivate: true\n---\nthe zebra end\n',
+				'Work/f.txt': 'the f',
 				'Work/keep.md': 'keep\n',
 				'Work/more.md': 'more\n'
 			});
@@ -126,7 +127,7 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 			const text = (name: string) => laptop.fs.text(`Work/${name}.md`)!;
 			const [a, b, c, e] = ['a', 'b', 'c', 'e'].map(text);
 			await offline(agent);
-			// One moved and written to, one of another kind now, one of two, and one copied before it was removed.
+			// One moved and written to, one of another kind now, one of two, and two copied before they were removed.
 			agent.fs.files.delete('Work/a.md');
 			agent.fs.put('Work/New/a.md', `${a}and more\n`);
 			await agent.fs.rename('Work/b.md', 'Work/b.txt');
@@ -135,9 +136,11 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 			agent.fs.put('Work/2/c.md', `${c}and still more\n`);
 			agent.fs.files.delete('Work/e.md');
 			agent.fs.put('Work/end.md', e);
+			agent.fs.files.delete('Work/f.txt');
+			agent.fs.put('Work/f2.txt', 'the f');
 			agent.fs.put('Work/up.md', 'up\n');
-			const copies = ['Work/New/a.md', 'Work/b.txt', 'Work/1/c.md', 'Work/2/c.md', 'Work/end.md'];
-			for (const name of ['a', 'b', 'c', 'e']) laptop.fs.files.delete(`Work/${name}.md`);
+			const copies = ['Work/New/a.md', 'Work/b.txt', 'Work/1/c.md', 'Work/2/c.md', 'Work/end.md', 'Work/f2.txt'];
+			for (const name of ['a.md', 'b.md', 'c.md', 'e.md', 'f.txt']) laptop.fs.files.delete(`Work/${name}`);
 			await laptop.engine.syncNow();
 			laptop.fs.put('Work/down.md', 'down\n');
 			await laptop.engine.syncNow();
@@ -160,7 +163,7 @@ test('a copy of a file deleted elsewhere that can’t be read or moved holds up 
 			for (const path of copies) agent.engine.fileChanged(path);
 			for (let i = 0; i < 2; i++) await agent.engine.flush();
 			expect([label, await agent.engine.flush()]).toEqual([label, DONE]);
-			expect([label, aside(agent)]).toEqual([label, { 'Work/1/c.md': `${c}and more\n`, 'Work/2/c.md': `${c}and still more\n`, 'Work/New/a.md': `${a}and more\n`, 'Work/b.txt': b, 'Work/end.md': e }]);
+			expect([label, aside(agent)]).toEqual([label, { 'Work/1/c.md': `${c}and more\n`, 'Work/2/c.md': `${c}and still more\n`, 'Work/New/a.md': `${a}and more\n`, 'Work/b.txt': b, 'Work/end.md': e, 'Work/f2.txt': 'the f' }]);
 			await world.settle(4);
 			expect([label, await onServer(laptop)]).toEqual([label, ['Work/down.md', 'Work/keep.md', 'Work/more.md', 'Work/up.md']]);
 			expect([label, sentTo(world, basia).includes('zebra')]).toEqual([label, false]);
@@ -250,6 +253,12 @@ test('an edit in a removed copy that can’t be kept aside yet stays where it is
 	const now = await ids(laptop);
 	expect([now['Work/a.md'], now['Work/b.md'], 'Work/up.txt' in now]).toEqual([before['Work/a.md'], before['Work/b.md'], true]);
 	expect(agent.fs.text('Work/b.md')).toBe('the b\n');
+	// It waits for the next pass, and asks for none itself: there would be no end to them.
+	const lists = agent.fs.list.bind(agent.fs);
+	let listed = 0;
+	agent.fs.list = () => (listed++, lists());
+	await Bun.sleep(500);
+	expect(listed).toBeLessThan(3);
 
 	agent.fs.writeText = write;
 	await agent.engine.syncNow();
@@ -292,4 +301,267 @@ test('many files missing here and deleted elsewhere, beside many new ones, are e
 	expect(await agent.engine.flush()).toEqual(DONE);
 	expect(await onServer(laptop)).toHaveLength(many + 1);
 	expect(looks).toBeLessThan(many * 30);
+});
+
+/** A copy of a note that is gone from the vault, which an agent's machine can't keep aside, with what tells who got its text. */
+interface Stuck {
+	laptop: TestDevice;
+	agent: AgentDevice;
+	/** Starts the program again; its requests about that note go through `net` (null: as ever). */
+	restart(net?: (url: string) => Response | null): Promise<AgentDevice>;
+	/** From now on it can be kept aside. */
+	mend(): void;
+	/** Whether someone it was closed to has its text. */
+	leaked(): Promise<boolean>;
+}
+/** Where the copy is at first. */
+const AT = 'Work/In/b.txt';
+
+/** @param closed - Private from the start, and deleted by its owner; else open, and then closed to the workspace */
+async function stuckCopy(closed = true): Promise<Stuck> {
+	const laptop = await laptopWith({ 'Work/b.md': closed ? '---\nPrivate: true\n---\nthe zebra list\n' : 'the zebra list\n', 'Work/keep.md': 'keep\n', 'Work/more.md': 'more\n' });
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'laptop', 'Basia');
+	await online(basia);
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { includePrivate: closed });
+	const first = await agentOf(made);
+	const { 'Work/b.md': fileId } = await ids(laptop);
+	await offline(first);
+	await first.fs.rename('Work/b.md', AT);
+	if (closed) laptop.fs.files.delete('Work/b.md');
+	else laptop.fs.put('Work/b.md', '---\nPrivate: true\n---\nthe zebra list\n');
+	await laptop.engine.syncNow();
+	world.server.advance(31_000);
+	// `.oxidian/unsaved` can't be written, made by root once: whoever works here may still save and move the file.
+	const rename = first.fs.rename.bind(first.fs);
+	first.fs.rename = (from, to) => (to.startsWith('.oxidian/unsaved/') ? Promise.reject(new Error(`EACCES: permission denied, rename '${from}'`)) : rename(from, to));
+	const stuck: Stuck = {
+		laptop,
+		agent: await restarted(first, made),
+		async restart(net) {
+			const through = ((url: string, init?: RequestInit) => (url.includes(fileId) ? Promise.resolve().then(() => net!(url) ?? fetch(url, init)) : fetch(url, init))) as typeof fetch;
+			return (stuck.agent = await restarted(stuck.agent, made, net && { fetch: through }));
+		},
+		mend: () => void (first.fs.rename = rename),
+		async leaked() {
+			world.server.advance(31_000);
+			await world.settle(2);
+			return sentTo(world, basia).includes('zebra');
+		}
+	};
+	expect(await waiting(stuck.agent)).toEqual({ stopped: null, waiting: [AT, 'Work/b.md'] });
+	expect((await stuck.agent.engine.unsent()).deletes).toBe(0);
+	return stuck;
+}
+
+const failing = (answer: () => Response) => (url: string) => (url.includes('/files/') ? answer() : null);
+const refusal = (status: number, error: string) => new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json' } });
+async function saves({ agent }: Stuck, at = AT): Promise<void> {
+	agent.fs.put(at, `${agent.fs.text(at)}one more line\n`);
+	agent.engine.fileChanged(at);
+	await agent.engine.idle();
+}
+async function moves({ agent }: Stuck, from: string, to: string): Promise<void> {
+	await agent.fs.rename(from, to);
+	agent.engine.fileRenamed(from, to);
+	await agent.engine.idle();
+}
+/** What may happen to it before it can be kept aside. Each says where it is then (nothing: where it was). */
+const MEANWHILE: Record<string, (s: Stuck) => Promise<string | void>> = {
+	'saved again': (s) => saves(s),
+	renamed: async (s) => {
+		await moves(s, AT, 'Work/plan.txt');
+		return 'Work/plan.txt';
+	},
+	'saved and renamed at once': async (s) => {
+		s.agent.fs.put(AT, `${s.agent.fs.text(AT)}one more line\n`);
+		s.agent.engine.fileChanged(AT);
+		await moves(s, AT, 'Work/plan.txt');
+		return 'Work/plan.txt';
+	},
+	'its folder renamed': async (s) => {
+		s.agent.fs.put(AT, `${s.agent.fs.text(AT)}one more line\n`);
+		await s.agent.fs.rename(AT, 'Work/Out/b.txt');
+		s.agent.engine.folderRenamed('Work/In', 'Work/Out');
+		s.agent.engine.fileChanged('Work/Out/b.txt');
+		await s.agent.engine.idle();
+		return 'Work/Out/b.txt';
+	},
+	'saved, and renamed while the program is off': async (s) => {
+		await saves(s);
+		await offline(s.agent);
+		await s.agent.fs.rename(AT, 'Work/plan.txt');
+		await s.restart();
+		return 'Work/plan.txt';
+	},
+	'moved with nothing told, and a new file at once': async (s) => {
+		await saves(s);
+		await s.agent.fs.rename(AT, 'Work/plan.txt');
+		s.agent.engine.fileChanged('Work/plan.txt');
+		await s.agent.engine.idle();
+		return 'Work/plan.txt';
+	},
+	'started again, the server busy': async (s) => void (await s.restart(failing(() => refusal(503, 'server-error')))),
+	'started again, one request without an answer': async (s) =>
+		void (await s.restart(
+			failing(() => {
+				throw new TypeError('fetch failed');
+			})
+		)),
+	'started again, and the server has the file no more': async (s) => void (await s.restart(failing(() => refusal(404, 'not-found')))),
+	'another file at the path of the deleted one': async (s) => {
+		s.laptop.fs.put('Work/b.md', 'nothing of the kind\n');
+		await s.laptop.engine.syncNow();
+		await until(() => s.agent.fs.text('Work/b.md') === 'nothing of the kind\n', 10_000);
+	},
+	'a file of the vault at its own path': async (s) => {
+		s.laptop.fs.put(AT, 'theirs');
+		await s.laptop.engine.syncNow();
+		await until(() => s.agent.fs.text(AT) === 'theirs', 10_000);
+		// That one is no copy: what is changed in it goes up at once.
+		await s.agent.engine.idle();
+		s.agent.fs.put(AT, 'theirs, and ours');
+		s.agent.engine.fileChanged(AT);
+		await s.agent.engine.idle();
+		await s.laptop.engine.syncNow();
+		expect(s.laptop.fs.text(AT)).toBe('theirs, and ours');
+		return visible(s.agent).find((path) => path.startsWith('Work/In/b (') && path.endsWith('.txt'))!;
+	},
+	'its folder a link for a while': async (s) => {
+		const { fs } = s.agent;
+		const [stat, list] = [fs.stat.bind(fs), fs.list.bind(fs)];
+		fs.stat = (path) => (path === AT ? Promise.reject(new Error(`"${path}" is behind a link`)) : stat(path));
+		fs.list = async () => (await list()).filter((e) => e.path !== AT);
+		await s.agent.engine.syncNow();
+		Object.assign(fs, { stat, list });
+	}
+};
+for (const [label, meanwhile] of Object.entries(MEANWHILE))
+	test(`a copy of a deleted Private note that can’t be kept aside never goes up: ${label}`, async () => {
+		const stuck = await stuckCopy();
+		const at = (await meanwhile(stuck)) ?? AT;
+		for (let i = 0; i < 2; i++) {
+			const report = await waiting(stuck.agent);
+			expect([await stuck.leaked(), report.stopped]).toEqual([false, null]);
+			expect(report.waiting).toContain(at);
+		}
+		expect(await onServer(stuck.laptop)).not.toContain(at);
+		const text = stuck.agent.fs.text(at)!;
+		expect(text).toContain('zebra');
+
+		// Once it can be kept aside it is, and nothing is held for it any more: not what is made at any of its paths later.
+		stuck.mend();
+		if (label.startsWith('started again')) await stuck.restart();
+		await stuck.agent.engine.flush();
+		expect(await stuck.agent.engine.flush()).toEqual(DONE);
+		expect(Object.values(aside(stuck.agent))).toEqual([text]);
+		const later = [...new Set([AT, at, 'Work/plan.txt'])].filter((path) => stuck.agent.fs.text(path) === undefined);
+		for (const path of later) stuck.agent.fs.put(path, `new at ${path}`);
+		expect(await stuck.agent.engine.flush()).toEqual(DONE);
+		expect(await onServer(stuck.laptop)).toEqual(expect.arrayContaining(later));
+		expect(await stuck.leaked()).toBe(false);
+	}, 60_000);
+
+test('a held copy moved to where nothing syncs is waited for no more', async () => {
+	const { agent, laptop } = await stuckCopy();
+	await agent.fs.rename(AT, '.oxidian/old/b.txt');
+	agent.engine.fileRenamed(AT, '.oxidian/old/b.txt');
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(agent.fs.text('.oxidian/old/b.txt')).toContain('zebra');
+	agent.fs.put(AT, 'a new one');
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(await onServer(laptop)).toEqual([AT, 'Work/keep.md', 'Work/more.md']);
+});
+
+test('nothing is held for a deleted note whose copy is aside, though the note itself can’t be removed yet', async () => {
+	const stuck = await stuckCopy();
+	const { agent, laptop } = stuck;
+	// Copied back by the agent, and then open in another program.
+	agent.fs.put('Work/b.md', agent.fs.text(AT)!);
+	const free = breaks(agent, 'move', (path) => path === 'Work/b.md');
+	stuck.mend();
+	expect((await waiting(agent)).waiting).toEqual(['Work/b.md']);
+	expect(aside(agent)[AT]).toContain('zebra');
+	agent.fs.put(AT, 'a new one');
+	expect((await waiting(agent)).waiting).toEqual(['Work/b.md']);
+	expect(await onServer(laptop)).toEqual([AT, 'Work/keep.md', 'Work/more.md']);
+	free();
+	await agent.engine.flush();
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(await onServer(laptop)).toEqual([AT, 'Work/keep.md', 'Work/more.md']);
+	expect(await stuck.leaked()).toBe(false);
+});
+
+test('nothing is held for a note that is open to the workspace again', async () => {
+	const { agent, laptop } = await stuckCopy(false);
+	laptop.fs.put('Work/b.md', 'the zebra list\n');
+	await laptop.engine.syncNow();
+	// (The server waits a moment before it opens what was closed.)
+	world.server.advance(31_000);
+	await laptop.engine.syncNow();
+	await agent.engine.flush();
+	laptop.fs.put('Work/b.md', 'the zebra list, and more\n');
+	await laptop.engine.syncNow();
+	await agent.engine.flush();
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(await onServer(laptop)).toEqual([AT, 'Work/b.md', 'Work/keep.md', 'Work/more.md']);
+	expect(agent.fs.text('Work/b.md')).toBe('the zebra list, and more\n');
+});
+
+test('files asked for again while their folder is a link are said to wait, and come back once it’s gone: they’re never deleted in the vault', async () => {
+	for (const then of ['the link goes', 'starts again, and the link goes', 'the folder is put back'] as const) {
+		const laptop = await laptopWith({ 'Work/x/n.md': 'the n\n', 'Work/x/o.txt': 'the o', 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n', 'Work/d.md': 'd\n' });
+		const made = await makeAgent(laptop, 'Claude', FOLDERS);
+		let agent = await agentOf(made);
+		const before = await ids(laptop);
+		// `mv Work/x elsewhere && ln -s elsewhere Work/x`: the list leaves a link out, and a look through it is refused.
+		const inside = ['Work/x/n.md', 'Work/x/o.txt'];
+		const mend = breaks(agent, 'look', (path) => inside.includes(path));
+		const list = agent.fs.list.bind(agent.fs);
+		agent.fs.list = async () => (await list()).filter((e) => !inside.includes(e.path));
+		const errors = heard(agent, 'error');
+		const end = agent.engine.wantBack(['Work/x']);
+		expect((await agent.engine.setDeviceMode('Work/x', 'keep')).downloaded).toEqual([]);
+		end();
+		expect(errors.map((e) => e.path)).toEqual(expect.arrayContaining(inside));
+		if (then.startsWith('starts again')) agent = await restarted(agent, made);
+		for (let i = 0; i < 2; i++) expect([then, await waiting(agent)]).toEqual([then, { stopped: null, waiting: inside }]);
+		expect((await agent.engine.unsent()).deletes).toBe(0);
+		expect(await ids(laptop)).toEqual(before);
+
+		if (then !== 'the folder is put back') for (const path of inside) agent.fs.files.delete(path);
+		mend();
+		agent.fs.list = list;
+		await agent.engine.flush();
+		expect([then, await agent.engine.flush()]).toEqual([then, DONE]);
+		expect(await ids(laptop)).toEqual(before);
+		expect(inside.map((path) => agent.fs.text(path))).toEqual(['the n\n', 'the o']);
+		if (then !== 'the folder is put back') await world.stop();
+	}
+}, 60_000);
+
+test('a refused move into a folder that became a link is given up, and taking the link away deletes nothing in the vault', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'the b\n', 'Work/c.md': 'c\n' });
+	const codex = await joinAgent(world, await makeAgent(laptop, 'Codex', FOLDERS), ['Work']);
+	await codex.calls.claim('Work/Held');
+	const agent = await agentOf(await makeAgent(laptop, 'Claude', FOLDERS), { socket: noSocket });
+	const before = await ids(laptop);
+	await agent.fs.rename('Work/b.md', 'Work/Held/b.md');
+	agent.engine.fileRenamed('Work/b.md', 'Work/Held/b.md');
+	expect((await waiting(agent)).waiting).toEqual(['Work/Held/b.md']);
+
+	const inside = (path: string) => path === 'Work/Held/b.md';
+	const mend = breaks(agent, 'look', inside);
+	const list = agent.fs.list.bind(agent.fs);
+	agent.fs.list = async () => (await list()).filter((e) => !inside(e.path));
+	await codex.calls.releaseClaim('Work/Held');
+	await agent.engine.flush();
+	expect(await ids(laptop)).toEqual(before);
+
+	agent.fs.files.delete('Work/Held/b.md');
+	mend();
+	agent.fs.list = list;
+	await agent.engine.flush();
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(await ids(laptop)).toEqual(before);
+	expect(agent.fs.text('Work/b.md')).toBe('the b\n');
 });
