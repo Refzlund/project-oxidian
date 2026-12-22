@@ -455,7 +455,8 @@ export class Sharing {
 		// Its agents it was held from may not see Private files either way: told here, whatever `telling` finds.
 		for (const { person_id } of this.sql.all<{ person_id: string }>('SELECT person_id FROM access WHERE file_id = ? AND held = 1', fileId))
 			if (person_id.startsWith(AGENT_EDITOR)) this.files.rescope(person_id.slice(AGENT_EDITOR.length));
-		this.agentPrivacy.telling([fileId, ...this.agentPrivacy.picturesOf(row, owner)], owner, () => {
+		// As nobody's change: what its owner shares themselves is open at once, where their edit that opens it waits.
+		this.agentPrivacy.telling([fileId, ...this.agentPrivacy.picturesOf(row, owner)], null, () => {
 			this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
 			this.keptClosed.set(fileId, null);
 			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
@@ -557,7 +558,7 @@ export class Sharing {
 			 LEFT JOIN agent_machines m ON m.device_id = f.wait_device
 			 WHERE f.owner = ? AND f.deleted = 0 AND f.scope = 'vault'
 			   AND (f.wait_device IS NOT NULL OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1)
-			     OR EXISTS (SELECT 1 FROM kept_closed k WHERE k.file_id = f.file_id AND (k.says IS NOT NULL OR k.level IS NOT NULL)))
+			     OR EXISTS (SELECT 1 FROM kept_closed k WHERE k.file_id = f.file_id AND ((k.says IS NOT NULL AND k.until IS NULL) OR k.level IS NOT NULL)))
 			 ORDER BY f.path`,
 			owner
 		);

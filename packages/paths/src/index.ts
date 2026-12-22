@@ -2,7 +2,7 @@ import type { Scope } from '@oxidian/protocol';
 import { opensHiddenFolder } from './hidden-names';
 
 export { opensHiddenFolder } from './hidden-names';
-export { agentNameProblem, agentPathProblem, foldPath, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn, type AgentPathProblem } from './agent-path';
+export { agentNameProblem, agentPathProblem, foldPath, foldPathWidely, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn, type AgentPathProblem } from './agent-path';
 export { BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, type IgnoreRule } from './ignore';
 
 export type PathClass =

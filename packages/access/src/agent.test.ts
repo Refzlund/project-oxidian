@@ -49,3 +49,19 @@ test('read is not edit', () => {
 	expect(agentMayWrite('Projects/Site/readme.md', folders)).toBe(false);
 	expect(agentMayWrite('Projects/Site/Agents/Claude/log.md', folders)).toBe(true);
 });
+
+test('a folder kept from an agent is kept under every name some computer opens it by, and a folder given is given by its own alone', () => {
+	const folders = [
+		{ path: 'Site', level: 'edit' },
+		{ path: 'Site/Secret', level: 'hidden' },
+		{ path: 'Site/Rules', level: 'read' },
+		{ path: 'Masse', level: 'edit' }
+	] as const;
+	expect(agentFolderLevel('Site/ſecret/a.md', folders)).toBe('hidden');
+	expect(agentMayWrite('Site/ſecret/a.md', folders)).toBe(false);
+	expect(agentFolderLevel('Site/Ruleſ/a.md', folders)).toBe('read');
+	expect(agentFolderLevel('Site/Secrets/a.md', folders)).toBe('edit');
+	// Two folders of a German's, on most computers.
+	expect(agentFolderLevel('Maße/a.md', folders)).toBe('hidden');
+	expect(agentFolderLevel('masse/a.md', folders)).toBe('edit');
+});

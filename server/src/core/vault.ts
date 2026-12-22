@@ -321,6 +321,7 @@ export class VaultCore {
 			if (reader.agent && kind === 'delete') this.people.agents.mayDelete(reader.agent.agentId, fileId ?? null);
 		};
 		this.files.afterWrite = (reader, row, kind, made, from) => {
+			if (kind === 'delete' && row.kind === 'note') this.keepDeleted(row.file_id, editorOf(reader));
 			if (!reader.agent) return;
 			const action = kind === 'delete' ? 'deleted' : made ? 'new' : kind === 'move' ? 'moved' : 'changed';
 			this.people.agents.changed(reader.agent.agentId, row.file_id, action, row.path, from);
@@ -415,6 +416,7 @@ export class VaultCore {
 			setSegmentsText(texts, old, 'restore');
 			try {
 				this.applyNoteUpdates(reader, fileId, [...updates], null, null);
+				this.history.takenOver(fileId, editorOf(reader));
 			} catch (e) {
 				if (!(e instanceof SyncError && e.code === 'too-large')) throw e;
 				// Too much for one segment (say the note was wiped and the old text is all of it): new segments.
@@ -434,10 +436,22 @@ export class VaultCore {
 			const r = this.segments.rewrite(fileId, text, row.path, !!row.private);
 			this.noteFactsChanged(editorOf(reader), row, r.facts);
 			this.files.log(fileId, 'note', row.path);
+			this.history.takenOver(fileId, editorOf(reader));
 			return r.layout;
 		});
 		this.announceLayout(fileId, layout);
 		this.announceHead();
+	}
+
+	/**
+	 * A note just deleted: its text is kept as a version, so its owner can bring it back. Within the delete, which an agent past
+	 * its share of the history is refused with it (`NoteHistory.keep`).
+	 */
+	private keepDeleted(fileId: string, by: string): void {
+		const text = this.segments.text(fileId);
+		if (text) this.history.keep(fileId, text, by);
+		// Not left in memory: one commit may delete two hundred notes.
+		this.segments.forget(fileId);
 	}
 
 	/** `deleted`: a deleted note too (its kept texts can still be read, to bring it back). */
@@ -684,10 +698,7 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		const change = () => this.sharing.setPathSetting(reader.person, kind, target, level);
 		if (kind === 'file') this.agentPrivacy.telling([target, ...this.agentPrivacy.picturesOf({ file_id: target, owner: reader.person }, reader.person)], reader.person, change);
-		else {
-			change();
-			this.agentPrivacy.tellUnder(reader.person, target);
-		}
+		else this.agentPrivacy.markFolder(reader.person, target, change);
 		this.enforceOpen();
 		this.announceHead();
 	}
@@ -889,12 +900,25 @@ export class VaultCore {
 		if (over && !always) throw new SyncError('rate-limited');
 	}
 
-	/** Counts a call or message of an agent's (`Agents.countCall`): whether it's past its requests. Its person is told once. */
+	/** The agent's call or message being answered, and the rows the vault had written when it began. */
+	private answering: { agentId: string; from: number } | null = null;
+
+	/**
+	 * Counts a call or message of an agent's (`Agents.countCall`): whether it's past its requests or its writes. Its person is
+	 * told once. What it writes from here on is its own, until `agentDone`.
+	 */
 	private countAgent(reader: Reader): boolean {
 		if (!reader.agent) return false;
 		const count = this.people.agents.countCall(reader.agent.agentId);
+		this.answering = { agentId: reader.agent.agentId, from: this.meter.rows };
 		if (count === 'just-over') this.nudge('agents', reader.person);
 		return count !== 'ok';
+	}
+
+	/** A call or message is answered: what it wrote counts towards its workspace's day, when it was an agent's. */
+	agentDone(): void {
+		if (this.answering) this.people.agents.wrote(this.answering.agentId, this.meter.rows - this.answering.from);
+		this.answering = null;
 	}
 
 	/**
@@ -906,9 +930,17 @@ export class VaultCore {
 		if (agentId && times > 0) this.people.agents.refused(agentId, times);
 	}
 
+	/** An agent's change was refused with `history-full`: its person is told, once an hour. */
+	agentHistoryFull(p: Principal): void {
+		const reader = this.readerNow(p);
+		if (reader?.agent && this.people.agents.historyFull(reader.agent.agentId)) this.nudge('agents', reader.person);
+	}
+
 	/** Before sign-in: a machine showing a workspace's key (the Worker hashed its secret). See `Agents.signIn`. */
 	agentSignIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
+		const from = this.meter.rows;
 		const joined = this.people.agents.signIn(agentId, secretHash, info);
+		this.people.agents.wrote(agentId, this.meter.rows - from);
 		// Past the machines a workspace may have, the one unseen longest is out: its socket too.
 		this.dropGoneMachines();
 		return joined;
@@ -1074,10 +1106,10 @@ export class VaultCore {
 		} catch (e) {
 			if (!(e instanceof SyncError && e.code === 'too-large')) throw e;
 			this.folderState.beforeWrite(reader, p.device, getFile(this.sql, fileId)!.path, 'edit');
-			const before = this.segments.text(fileId);
+			// What an ordinary edit does as it's applied (`applyNoteUpdates`): the text before is kept, first, as an agent may be
+			// refused by that, and an agent's change listed.
+			this.history.keep(fileId, this.segments.text(fileId), editorOf(reader));
 			this.rewriteNote(reader, fileId, text);
-			// What an ordinary edit does as it's applied (`applyNoteUpdates`): the text before is kept, and an agent's change listed.
-			this.history.keep(fileId, before, editorOf(reader));
 			this.files.afterWrite(reader, getFile(this.sql, fileId)!, 'edit', false);
 		}
 	}
@@ -1775,13 +1807,6 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		const hold =
 			marker === null && !fromDevice ? null : { device: p.device, mark: marker ?? 0, ahead: marker !== null && marker > this.appliedMark(p.device), markAfter };
-		// A note about to be deleted: its text now, kept as a version so its owner can bring it back.
-		const deleting = new Map<string, string>();
-		for (const op of ops) {
-			if (op.op !== 'delete') continue;
-			const row = getFile(this.sql, op.fileId);
-			if (row?.kind === 'note' && !row.deleted) deleting.set(op.fileId, this.segments.text(op.fileId));
-		}
 		const results = this.files.commit(
 			reader,
 			ops,
@@ -1790,19 +1815,11 @@ export class VaultCore {
 			hold,
 			p.device
 		);
-		for (const [i, r] of results.entries()) {
-			const op = ops[i];
-			if (r.ok && op.op === 'delete') {
-				const text = deleting.get(r.fileId);
-				if (text) this.history.keep(r.fileId, text, editorOf(reader));
-				this.closeEverywhere(r.fileId, 'deleted');
-			}
-		}
-		// A folder's marks moving can hide files from others at once: close their open copies, as a rule change does.
-		if (ops.some((op) => op.op === 'folder')) this.enforceOpen();
+		for (const [i, r] of results.entries()) if (r.ok && ops[i].op === 'delete') this.closeEverywhere(r.fileId, 'deleted');
+		// A file moved out of someone's sight, as a folder's marks moving can, is closed where they have it open, as after a rule
+		// change: left open, its later delete would tell them of it.
+		if (ops.some((op) => op.op === 'folder' || op.op === 'rename')) this.enforceOpen();
 		for (const [i, op] of ops.entries()) if (op.op === 'folder' && results[i].ok) this.folderState.folderMoved(op.from, op.to, reader.person);
-		// The last file may have left a folder that was renamed: agents no longer go by its old place.
-		if (ops.some((op) => op.op !== 'put' && op.op !== 'note')) this.people.agents.settleMoved((folder) => !this.files.holdsFiles(folder));
 		for (const person of this.people.agents.logBrakes()) this.nudge('agents', person);
 		if (results.some((r) => r.ok)) this.announceHead();
 		return results;
@@ -2036,18 +2053,20 @@ export class VaultCore {
 			const file = frame && frame.type !== FRAME.awareness ? fileOfKey(frame.file) : undefined;
 			conn.send(JSON.stringify({ t: 'error', code, ...(file ? { file } : {}) } satisfies ServerMessage));
 			if (reader.agent && file && (code === 'forbidden' || code === 'not-found')) this.agentRefused(conn.principal, 1);
+			if (code === 'history-full') this.agentHistoryFull(conn.principal);
 		}
 		this.tellRescoped();
 		this.deliverSubs();
+		this.agentDone();
 	}
 
-	/** `over`: an agent past its requests, which then may only say hello, that it closed a note, or how far its edits got. */
+	/** `over`: an agent past its requests, which then may only say hello, or that it closed a note. */
 	private control(conn: Conn, reader: Reader, text: string, over: boolean): void {
 		const msg = parse(ClientMessage, safeJson(text));
 		if (!msg) throw new SyncError('bad-request');
 		// Subscriptions are worked out for a person, not within a workspace's folders.
 		if (reader.agent && !AGENT_MESSAGES.has(msg.t)) throw new SyncError('forbidden');
-		if (over && msg.t === 'open') throw new SyncError('rate-limited');
+		if (over && (msg.t === 'open' || msg.t === 'mark')) throw new SyncError('rate-limited');
 		if (msg.t === 'hello') {
 			// The welcome answers the device's hello, so it can't be sent before the device is listening.
 			if (msg.v !== PROTOCOL_VERSION) {
@@ -2232,14 +2251,15 @@ export class VaultCore {
 						const before = keysBefore.map((k) => pre.get(k) ?? this.notes.text(k)).join('');
 						if (before !== '') this.history.keep(fileId, before, editorOf(reader));
 					}
-					this.history.changedBy(fileId, source);
+					this.history.changedBy(fileId, source, editorOf(reader));
 				}
 				// First of all noted as the agent's (`afterWrite` says it again): a frontmatter it is halfway through writing
 				// would otherwise hide its own note from it (`AgentPrivacy`).
 				if (reader.agent) this.people.agents.changed(reader.agent.agentId, fileId, 'changed', row.path);
 				if (facts) this.noteFactsChanged(editorOf(reader), row, facts);
-				// Typed into while new: its first hold starts again (see `Sharing.typed`).
+				// Typed into while new: its first hold starts again (see `Sharing.typed`), and while its agents wait for it.
 				this.sharing.typed(row, reader.person);
+				this.agentPrivacy.edited(fileId);
 				// Near the hard cap, the server splits the segment itself, from its own current text.
 				for (const [key] of changed) {
 					const near = this.segments.splitIfNear(key, row.path, false);
@@ -2254,7 +2274,7 @@ export class VaultCore {
 			});
 		} catch (e) {
 			// The transaction stored none of it; the documents in memory may hold the parts before the refused one.
-			if (parts.length > 1) this.segments.forget(fileId);
+			if (parts.length > 1 || changed.length) this.segments.forget(fileId);
 			throw e;
 		}
 		if (!result) return;

@@ -13,6 +13,11 @@
 
 /** What a Mac's older disk format leaves out of a name as it compares: with one of these in it, a name opens another's file. */
 const LEFT_OUT = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+/**
+ * What a path has that opens a folder whose name starts with a dot: a short name's `~`, a backslash, a stream's `:`, or a part
+ * that starts with a dot. Every path of a vault is asked about, and hardly any has one.
+ */
+const MAY_OPEN = /[~\\:]|(?:^|\/)[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]*\./;
 
 /** The folders at the top of a vault that no other name may open, besides the settings folder this vault uses. */
 const GUARDED: readonly string[] = ['.obsidian', '.oxidian'];
@@ -25,6 +30,8 @@ const GUARDED: readonly string[] = ['.obsidian', '.oxidian'];
  * @example opensHiddenFolder('.obsidian/plugins/x/main.js', '.obsidian') // false
  */
 export function opensHiddenFolder(path: string, configDir: string): boolean {
+	// (A settings folder without a dot could be opened by another letter case alone.)
+	if (configDir.startsWith('.') && !MAY_OPEN.test(path)) return false;
 	const parts = path.split(/[\\/]/).filter((part) => part !== '' && part !== '.');
 	// Between slashes the server takes no `..` at all; after a backslash it's part of a name, until Windows reads it.
 	if (parts.includes('..')) return true;
@@ -43,13 +50,15 @@ const opened = (part: string): string => part.replace(LEFT_OUT, '').split(':', 1
 
 /**
  * Whether Windows could have given `folder` this short name: up to six of its first letters without dots and spaces, `~` and a
- * number, or, when several start alike, its first two letters and four hexadecimal digits before that.
+ * number, or, when several start alike, its first two letters and four hexadecimal digits before that. With an extension only
+ * as the folder's own name has one: `GIT~1.MD` is a file's.
  */
 function isShortNameOf(name: string, folder: string): boolean {
 	const m = /^([^.~]{1,6})~([1-9]\d{0,5})(\.[^.]{0,3})?$/.exec(name.toUpperCase());
 	if (!m) return false;
-	const [, start, number] = m;
+	const [, start, number, extension] = m;
 	const parts = folder.replace(/^\.+/, '').replaceAll(' ', '').split('.');
+	if (extension && !(parts.length > 1 && like(extension.slice(1), parts[parts.length - 1].slice(0, 3).toUpperCase()))) return false;
 	const letters = (parts.length > 1 ? parts.slice(0, -1) : parts).join('').toUpperCase();
 	return like(start, letters.slice(0, 7 - number.length)) || (/^..[0-9A-F]{4}$/.test(start) && like(start.slice(0, 2), letters.slice(0, 2)));
 }

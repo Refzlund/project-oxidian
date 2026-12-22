@@ -1,5 +1,5 @@
 import { agentFolderLevel, agentMayWrite } from '@oxidian/access';
-import { adminOnly, classifyPath, scopeOf, syncs } from '@oxidian/paths';
+import { adminOnly, classifyPath, foldPath, scopeOf, syncs } from '@oxidian/paths';
 import { LIMITS, SyncError, type Claim, type FoldersState, type Principal } from '@oxidian/protocol';
 import type { Reader } from './access';
 import { getFile, pathKey, type FileRow } from './rows';
@@ -24,10 +24,10 @@ import type { VaultHost, WriteKind } from './vault-host';
 /** The few columns of a file that say who sees it and where. */
 export type PlacedFile = Pick<FileRow, 'file_id' | 'path' | 'path_key' | 'scope' | 'owner'>;
 
-/** Whether a path is a folder or anything below it, in any letter case. */
+/** Whether a path is a folder or anything below it, as agents' access compares them (`foldPath`). */
 export function inFolder(path: string, folder: string): boolean {
-	const key = path.toLowerCase();
-	const over = folder.toLowerCase();
+	const key = foldPath(path);
+	const over = foldPath(folder);
 	return key === over || key.startsWith(over + '/');
 }
 
@@ -73,7 +73,7 @@ function foldersOver(path: string): string[] {
 }
 
 /** Whether a path is in an exact folder, for services with no `FolderState` at hand (it asks the database each time). */
-export const inExactFolder = (sql: Sql, path: string): boolean => foldersOver(path.toLowerCase()).some((key) => sql.all('SELECT 1 FROM exact_folders WHERE folder_key = ?', key).length > 0);
+export const inExactFolder = (sql: Sql, path: string): boolean => foldersOver(foldPath(path)).some((key) => sql.all('SELECT 1 FROM exact_folders WHERE folder_key = ?', key).length > 0);
 
 interface ClaimRow {
 	folder_key: string;
@@ -95,7 +95,7 @@ const ASKED_MAX = 1000;
 
 /** The vault's exact folders and claims. */
 export class FolderState {
-	/** Exact folders by lower-case path, read once and dropped when one changes: every new note asks. */
+	/** Exact folders by `foldPath`, read once and dropped when one changes: every new note asks. */
 	private exact: ReadonlyMap<string, string> | null = null;
 	/**
 	 * Exact folders a caller tried to make a note in, spelled as they spelled it: `state` then lists it to them, also when
@@ -134,7 +134,7 @@ export class FolderState {
 		if (reader.agent) throw new SyncError('forbidden');
 		if (!isVaultFolder(path, this.host.configDir)) throw new SyncError('bad-request');
 		const { sql, sharing } = this.host;
-		const key = path.toLowerCase();
+		const key = foldPath(path);
 		const was = sql.all<{ path: string; by_person: string }>('SELECT path, by_person FROM exact_folders WHERE folder_key = ?', key)[0];
 		if (on) {
 			if (!reader.admin && filesIn(sql, path).some((row) => row.owner !== reader.person && sharing.level(reader, row) !== 'hidden')) throw new SyncError('forbidden');
@@ -152,7 +152,7 @@ export class FolderState {
 		this.host.nudge('folders');
 	}
 
-	/** Whether a path is in an exact folder, in any letter case. */
+	/** Whether a path is in an exact folder, however it's spelled (`foldPath`). */
 	isExact(path: string): boolean {
 		return this.exactOver(path) !== null;
 	}
@@ -184,10 +184,10 @@ export class FolderState {
 		}
 		sql.tx(() => {
 			for (const below of near) sql.run('DELETE FROM claims WHERE folder_key = ?', below.folder_key);
-			sql.run('INSERT INTO claims (folder_key, path, agent_id, device_id, since, heard) VALUES (?, ?, ?, ?, ?, ?)', folder.toLowerCase(), folder, reader.agent!.agentId, p.device, now, now);
+			sql.run('INSERT INTO claims (folder_key, path, agent_id, device_id, since, heard) VALUES (?, ?, ?, ?, ?, ?)', foldPath(folder), folder, reader.agent!.agentId, p.device, now, now);
 		});
 		this.host.nudge('folders');
-		return this.view(this.claims().find((c) => c.folder_key === folder.toLowerCase())!, p.device);
+		return this.view(this.claims().find((c) => c.folder_key === foldPath(folder))!, p.device);
 	}
 
 	/**
@@ -196,7 +196,7 @@ export class FolderState {
 	 */
 	release(p: Principal, folder: string): void {
 		const reader = this.host.people.authorize(p);
-		const claim = this.claims().find((c) => c.folder_key === folder.toLowerCase());
+		const claim = this.claims().find((c) => c.folder_key === foldPath(folder));
 		if (!claim) return;
 		if (reader.agent ? claim.device_id !== p.device : claim.person_id !== reader.person && !reader.admin) {
 			if (knowsFolder(this.host, reader, claim.path)) throw new SyncError('forbidden');
@@ -218,7 +218,7 @@ export class FolderState {
 			const over = this.exactOver(path);
 			if (over !== null) {
 				if (this.asked.size >= ASKED_MAX) this.asked.clear();
-				this.asked.set(askedKey(reader, over.toLowerCase()), over);
+				this.asked.set(askedKey(reader, foldPath(over)), over);
 				throw new SyncError('bad-request');
 			}
 		}
@@ -256,7 +256,7 @@ export class FolderState {
 				const target = moved(row.path);
 				if (!isVaultFolder(target, configDir)) continue;
 				this.markExact(target, row.by_person);
-				this.leaving.delete(target.toLowerCase());
+				this.leaving.delete(foldPath(target));
 			}
 			if (person === undefined) return;
 			for (const claim of this.claims()) {
@@ -265,7 +265,7 @@ export class FolderState {
 				if (this.claims().some((c) => c.device_id !== claim.device_id && overlap(c.path, target))) continue;
 				changed = true;
 				sql.run('DELETE FROM claims WHERE folder_key = ?', claim.folder_key);
-				sql.run('INSERT OR REPLACE INTO claims (folder_key, path, agent_id, device_id, since, heard) VALUES (?, ?, ?, ?, ?, ?)', target.toLowerCase(), target, claim.agent_id, claim.device_id, claim.since, claim.heard);
+				sql.run('INSERT OR REPLACE INTO claims (folder_key, path, agent_id, device_id, since, heard) VALUES (?, ?, ?, ?, ?, ?)', foldPath(target), target, claim.agent_id, claim.device_id, claim.since, claim.heard);
 			}
 			for (const column of ['base', 'folder'] as const) {
 				for (const lane of sql.all<{ lane_id: string; path: string }>(`SELECT lane_id, ${column} AS path FROM lanes WHERE person_id = ? AND state = 'open'`, person)) {
@@ -294,18 +294,20 @@ export class FolderState {
 	private exactOver(path: string): string | null {
 		this.exact ??= new Map(this.host.sql.all<{ folder_key: string; path: string }>('SELECT folder_key, path FROM exact_folders').map((r) => [r.folder_key, r.path]));
 		if (!this.exact.size) return null;
-		return foldersOver(path).find((folder) => this.exact!.has(folder.toLowerCase())) ?? null;
+		return foldersOver(path).find((folder) => this.exact!.has(foldPath(folder))) ?? null;
 	}
 
 	/** Already so: whose it is to turn off stays as it was. */
 	private markExact(path: string, person: string): void {
-		this.host.sql.run('INSERT INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, ?) ON CONFLICT (folder_key) DO UPDATE SET path = excluded.path', path.toLowerCase(), path, person, this.host.now());
+		this.host.sql.run('INSERT INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, ?) ON CONFLICT (folder_key) DO UPDATE SET path = excluded.path', foldPath(path), path, person, this.host.now());
 	}
 
 	/** Drops the old places of renamed exact folders that hold nothing any more. */
 	private dropLeft(): void {
 		for (const key of this.leaving) {
-			if (filesIn(this.host.sql, key, 1).length) continue;
+			// By its path as it is spelled: files are listed by that, not by how folders are compared.
+			const path = this.host.sql.all<{ path: string }>('SELECT path FROM exact_folders WHERE folder_key = ?', key)[0]?.path;
+			if (path !== undefined && filesIn(this.host.sql, path, 1).length) continue;
 			this.leaving.delete(key);
 			this.host.sql.run('DELETE FROM exact_folders WHERE folder_key = ?', key);
 			this.exact = null;

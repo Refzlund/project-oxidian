@@ -172,11 +172,11 @@ export const AGENT_METHODS: ReadonlySet<string> = new Set<RpcMethod>([
 	'laneDiscard'
 ]);
 /**
- * What an agent past its requests for the hour (`LIMITS.agentRequestsHour`) may still call: what it is told to do then
- * (its workspace), saying how far its edits got, giving a folder back, leaving, and a ticket, whose socket tells it when
- * something changes without a request each time.
+ * What an agent past its requests or writes (`LIMITS.agentRequestsHour`) may still call: what it is told to do then (its
+ * workspace), giving a folder back, leaving, and a ticket, whose socket tells it when something changes without a request
+ * each time. Nothing that writes each time it is called: `mark` isn't here, and its next one says as much.
  */
-const PAST_LIMIT: ReadonlySet<string> = new Set<RpcMethod>(['agentSelf', 'mark', 'releaseClaim', 'device', 'unpair']);
+const PAST_LIMIT: ReadonlySet<string> = new Set<RpcMethod>(['agentSelf', 'releaseClaim', 'device', 'unpair']);
 /** An agent's calls that write: one refused is counted in its workspace's log (`Agents.refused`). */
 const AGENT_WRITES: ReadonlySet<string> = new Set<RpcMethod>(['noteUpdate', 'proposeLayout', 'claimFolder', 'laneOpen', 'laneTake', 'laneMerge', 'laneDiscard']);
 const WRITING_TOOLS: ReadonlySet<unknown> = new Set<AgentTool>(['write', 'edit', 'move', 'delete']);
@@ -188,6 +188,12 @@ function refusedWrites(method: string, args: unknown[], reply: RpcReply): number
 	if (method === 'commit') return reply.ok ? (reply.value as CommitResult[]).filter((r) => !r.ok && outOfBounds(r.code)).length : 0;
 	const writes = AGENT_WRITES.has(method) || (method === 'agentTool' && WRITING_TOOLS.has(args[1]));
 	return writes && !reply.ok && outOfBounds(reply.code) ? 1 : 0;
+}
+
+/** Whether an agent's change was refused because no more of what it replaces can be kept (note-history.ts). */
+function historyFull(method: string, reply: RpcReply): boolean {
+	if (!reply.ok) return reply.code === 'history-full';
+	return method === 'commit' && (reply.value as CommitResult[]).some((r) => !r.ok && r.code === 'history-full');
 }
 
 /**
@@ -213,6 +219,7 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		const p = args[0] as Principal | undefined;
 		const refused = refusedWrites(method, args, reply);
 		if (refused && core.isAgent(p)) core.agentRefused(p!, refused);
+		if (historyFull(method, reply)) core.agentHistoryFull(p!);
 		return reply;
 	} finally {
 		// What the call changed for agents and for subscriptions goes out now, also when it threw after saving something.
@@ -222,6 +229,8 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		} catch (e) {
 			// REPORT: a bug; the call's own reply stands, and the next request's tick sends what's still waiting.
 			console.error('delivering what a call changed failed', method, e);
+		} finally {
+			core.agentDone();
 		}
 	}
 }

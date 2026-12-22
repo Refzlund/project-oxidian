@@ -1,5 +1,47 @@
 import type { Sql } from './sql';
 
+/** The tables of migration 30. */
+const AGENT_TABLES = `
+	CREATE TABLE IF NOT EXISTS agents (
+		agent_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL, folders TEXT NOT NULL,
+		include_private INTEGER NOT NULL DEFAULT 0, secret_hash TEXT NOT NULL, key_made INTEGER NOT NULL, created INTEGER NOT NULL,
+		expires INTEGER NOT NULL, ended INTEGER, seen_at INTEGER NOT NULL DEFAULT 0, deletes_free_until INTEGER,
+		calls_hour INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, calls_day INTEGER NOT NULL DEFAULT 0,
+		day_calls INTEGER NOT NULL DEFAULT 0, day_rows INTEGER NOT NULL DEFAULT 0, made_on TEXT
+	);
+	CREATE INDEX IF NOT EXISTS agents_person ON agents (person_id);
+	CREATE TABLE IF NOT EXISTS agent_machines (
+		device_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+		build TEXT, country TEXT, applied_mark INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX IF NOT EXISTS agent_machines_agent ON agent_machines (agent_id);
+	CREATE TABLE IF NOT EXISTS agent_files (
+		agent_id TEXT NOT NULL, file_id TEXT NOT NULL, action TEXT NOT NULL, path TEXT NOT NULL, from_path TEXT,
+		first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, made INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (agent_id, file_id)
+	);
+	CREATE INDEX IF NOT EXISTS agent_files_last ON agent_files (agent_id, last_at);
+	CREATE TABLE IF NOT EXISTS agent_log (id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT);
+	CREATE INDEX IF NOT EXISTS agent_log_agent ON agent_log (agent_id, id);
+	CREATE TABLE IF NOT EXISTS agent_chunks (agent_id TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (agent_id, hash));
+	CREATE TABLE IF NOT EXISTS agent_waits (file_id TEXT PRIMARY KEY);
+	CREATE TABLE IF NOT EXISTS private_pictures (file_id TEXT PRIMARY KEY);
+	CREATE TABLE IF NOT EXISTS kept_closed (file_id TEXT PRIMARY KEY, level TEXT, says TEXT, was TEXT, until INTEGER);
+	CREATE TABLE IF NOT EXISTS lifted_marks (owner TEXT NOT NULL, folder_key TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (owner, folder_key));
+	CREATE TABLE IF NOT EXISTS exact_folders (folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, by_person TEXT NOT NULL, at INTEGER NOT NULL);
+	CREATE TABLE IF NOT EXISTS claims (
+		folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, agent_id TEXT NOT NULL, device_id TEXT NOT NULL, since INTEGER NOT NULL, heard INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS lanes (
+		lane_id TEXT PRIMARY KEY, name TEXT NOT NULL, base TEXT NOT NULL, folder TEXT NOT NULL, person_id TEXT NOT NULL, agent_id TEXT,
+		created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', closed INTEGER
+	);
+	CREATE TABLE IF NOT EXISTS lane_files (
+		lane_id TEXT NOT NULL, path_key TEXT NOT NULL, path TEXT NOT NULL, base_file_id TEXT NOT NULL, base_version INTEGER NOT NULL,
+		base_hash TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (lane_id, path_key)
+	);
+	CREATE TABLE IF NOT EXISTS lane_texts (lane_id TEXT NOT NULL, path_key TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (lane_id, path_key, part))
+`;
+
 /**
  * Numbered migrations. Never edit one that has shipped (every published release is someone's database); add the
  * next. A script's statements are split on semicolons, so none may appear inside one (not even in a comment). A
@@ -290,47 +332,21 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	// back to before this refuses their tokens), what each changed (`made`: it made the file) and what is written down about it, the chunks each
 	// uploaded in the last day (what an agent may commit without being able to read it), new files to tell agents of once
 	// their first hold is over, and pictures only Private notes embedded until they let go (agent-privacy.ts), files someone
-	// other than their owner would have opened up (kept-closed.ts), exact folders and claims (folder-state.ts), and lanes with what each file was taken from (lanes.ts). Folder keys are lower case.
-	`
-	CREATE TABLE IF NOT EXISTS agents (
-		agent_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL, folders TEXT NOT NULL,
-		include_private INTEGER NOT NULL DEFAULT 0, secret_hash TEXT NOT NULL, key_made INTEGER NOT NULL, created INTEGER NOT NULL,
-		expires INTEGER NOT NULL, ended INTEGER, seen_at INTEGER NOT NULL DEFAULT 0, deletes_free_until INTEGER,
-		calls_hour INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, calls_day INTEGER NOT NULL DEFAULT 0,
-		day_calls INTEGER NOT NULL DEFAULT 0, made_on TEXT
-	);
-	CREATE INDEX IF NOT EXISTS agents_person ON agents (person_id);
-	CREATE TABLE IF NOT EXISTS agent_machines (
-		device_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, last_seen INTEGER NOT NULL,
-		build TEXT, country TEXT, applied_mark INTEGER NOT NULL DEFAULT 0
-	);
-	CREATE INDEX IF NOT EXISTS agent_machines_agent ON agent_machines (agent_id);
-	CREATE TABLE IF NOT EXISTS agent_files (
-		agent_id TEXT NOT NULL, file_id TEXT NOT NULL, action TEXT NOT NULL, path TEXT NOT NULL, from_path TEXT,
-		first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, made INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (agent_id, file_id)
-	);
-	CREATE INDEX IF NOT EXISTS agent_files_last ON agent_files (agent_id, last_at);
-	CREATE TABLE IF NOT EXISTS agent_log (id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT);
-	CREATE INDEX IF NOT EXISTS agent_log_agent ON agent_log (agent_id, id);
-	CREATE TABLE IF NOT EXISTS agent_chunks (agent_id TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (agent_id, hash));
-	CREATE TABLE IF NOT EXISTS agent_waits (file_id TEXT PRIMARY KEY);
-	CREATE TABLE IF NOT EXISTS private_pictures (file_id TEXT PRIMARY KEY);
-	CREATE TABLE IF NOT EXISTS kept_closed (file_id TEXT PRIMARY KEY, level TEXT, says TEXT, was TEXT);
-	CREATE TABLE IF NOT EXISTS exact_folders (folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, by_person TEXT NOT NULL, at INTEGER NOT NULL);
-	CREATE TABLE IF NOT EXISTS claims (
-		folder_key TEXT PRIMARY KEY, path TEXT NOT NULL, agent_id TEXT NOT NULL, device_id TEXT NOT NULL, since INTEGER NOT NULL, heard INTEGER NOT NULL
-	);
-	CREATE TABLE IF NOT EXISTS lanes (
-		lane_id TEXT PRIMARY KEY, name TEXT NOT NULL, base TEXT NOT NULL, folder TEXT NOT NULL, person_id TEXT NOT NULL, agent_id TEXT,
-		created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', closed INTEGER
-	);
-	CREATE TABLE IF NOT EXISTS lane_files (
-		lane_id TEXT NOT NULL, path_key TEXT NOT NULL, path TEXT NOT NULL, base_file_id TEXT NOT NULL, base_version INTEGER NOT NULL,
-		base_hash TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (lane_id, path_key)
-	);
-	CREATE TABLE IF NOT EXISTS lane_texts (lane_id TEXT NOT NULL, path_key TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (lane_id, path_key, part))
-	`
+	// other than their owner would have opened up, or their owner just did (kept-closed.ts), folders whose Private mark was just
+	// taken off (`lifted_marks`), exact folders and claims (folder-state.ts), and lanes with what each file was taken from (lanes.ts). Folder keys are as `foldPath` spells them.
+	// Of a note's history: who made its last change (`note_sources.by_person`), and whether a version is the own earlier text of the agent
+	// that replaced it (`note_versions.own`), which alone it may push out (note-history.ts).
+	(sql) => {
+		addColumn(sql, 'note_sources', 'by_person', 'TEXT');
+		addColumn(sql, 'note_versions', 'own', 'INTEGER NOT NULL DEFAULT 0');
+		runEach(sql, AGENT_TABLES);
+	}
 ];
+
+/** Runs the statements of a script, parted by `;`. */
+function runEach(sql: Sql, script: string): void {
+	for (const statement of script.split(';').map((s) => s.trim()).filter(Boolean)) sql.run(statement);
+}
 
 function addColumn(sql: Sql, table: string, column: string, type: string): void {
 	const has = sql.all<{ name: string }>(`PRAGMA table_info(${table})`).some((c) => c.name === column);
@@ -345,7 +361,7 @@ export function migrate(sql: Sql): void {
 		if (script === undefined || done.has(n)) return;
 		sql.tx(() => {
 			if (typeof script === 'function') script(sql);
-			else for (const statement of script.split(';').map((s) => s.trim()).filter(Boolean)) sql.run(statement);
+			else runEach(sql, script);
 			sql.run('INSERT INTO _migrations (n) VALUES (?)', n);
 		});
 	});

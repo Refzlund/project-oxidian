@@ -202,7 +202,7 @@ export interface AgentLogEntry {
 	/**
 	 * `made`, `edited` (its name, folders or expiry), `new-key`, `ended`; `joined`: a machine used the key for the first
 	 * time (`detail`: its name, and the country); `refused`: it tried something outside its folders (`detail`: how many
-	 * times, at most one entry an hour); `deletes-held` and `limited`: a brake below stopped it.
+	 * times, at most one entry an hour); `deletes-held` and `limited`: a brake below stopped it (`limited` with the detail `history`: `history-full`).
 	 */
 	kind: 'made' | 'edited' | 'new-key' | 'ended' | 'joined' | 'refused' | 'deletes-held' | 'limited';
 	detail?: string;

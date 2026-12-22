@@ -66,6 +66,9 @@ describe('classifyPath', () => {
 			expect([path, classifyPath(path, { configDir: '.obsidian' })]).toEqual([path, 'skipped']);
 		expect(opensHiddenFolder('MYCONF~1/plugins/x/main.js', '.my config')).toBe(true);
 		expect(opensHiddenFolder('NAME~1/plugins/x/main.js', '.name.d')).toBe(true);
+		expect(opensHiddenFolder('NAME~1.D/plugins/x/main.js', '.name.d')).toBe(true);
+		// One without a dot is opened by its letters alone.
+		expect(opensHiddenFolder('Settings/plugins/x/main.js', 'settings')).toBe(true);
 		expect(opensHiddenFolder('CAF\u00c9~1/plugins/x/main.js', '.caf\u00e9')).toBe(true);
 	});
 
@@ -75,6 +78,9 @@ describe('classifyPath', () => {
 			['Notes/OBSIDI~1.md', 'note'],
 			['OBSIDIAN/plugins/x/main.js', 'text'],
 			['obsidian~1.md', 'note'],
+			['git~1.md', 'note'],
+			['Notes/gi12ab~1.md', 'note'],
+			['OBSIDI~1.txt', 'text'],
 			['OBSERV~1/a.md', 'note'],
 			['OB~1/a.md', 'note'],
 			['a\\b.md', 'note'],

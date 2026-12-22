@@ -327,7 +327,11 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'POST' && rest === 'commit') {
 		const req = await body<CommitRequest>(CommitRequest);
 		for (const op of req.ops) if (op.op === 'put' && (await contentHash(op.chunks)) !== op.hash) return fail('bad-hash');
-		const facts = await Promise.all(req.ops.map((op) => wholeFileFacts(platform, vaultId, op)));
+		// The vault first says which of the chunks to be read the caller lacks, and refuses who may not ask at all: how long
+		// reading takes would tell an agent, or a key that was just ended, that a file it guessed at is stored here.
+		const reads = req.ops.flatMap((op) => (op.op === 'put' && (isBasePath(op.path) || isNotePath(op.path)) ? op.chunks.map((c) => c.hash) : []));
+		const lacks = new Set(reads.length ? ((await call('missing', p, reads)) as string[]) : []);
+		const facts = await Promise.all(req.ops.map((op) => wholeFileFacts(platform, vaultId, op, lacks)));
 		return json({ results: await call('commit', p, req.ops, facts, req.marker ?? null, req.markAfter === true, true) });
 	}
 	if (method === 'GET' && rest === 'changes') {
@@ -567,19 +571,29 @@ async function putChunk(
 }
 
 
+/** Facts of a file some of whose content isn't there to be read. */
+const MISSING = JSON.stringify({ error: 'missing' });
+
+/** Whether the Worker reads a file kept whole as a note. */
+const isNotePath = (path: string): boolean => classifyPath(path, { configDir: '.obsidian' }) === 'note';
+
 /**
  * A note too large for live editing is uploaded as a whole file. The Worker reads its facts from R2 itself, one
  * chunk at a time, so access never depends on what the device claims. Unreadable: private (failing closed).
  * A base (`*.base`) is read too, for subscriptions only (base-facts.ts).
+ * @param lacks - chunks the caller lacks: a file with one of them isn't read, as the vault refuses it (`missing-chunks`)
  */
-async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp): Promise<WorkerFacts | WorkerBaseFacts | null> {
-	if (op.op === 'put' && isBasePath(op.path)) return { base: await storedBaseText(platform, vaultId, op.size, op.chunks) };
-	if (op.op !== 'put' || classifyPath(op.path, { configDir: '.obsidian' }) !== 'note') return null;
+async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp, lacks: ReadonlySet<string>): Promise<WorkerFacts | WorkerBaseFacts | null> {
+	if (op.op !== 'put') return null;
+	const absent = op.chunks.some((c) => lacks.has(c.hash));
+	if (isBasePath(op.path)) return { base: absent ? MISSING : await storedBaseText(platform, vaultId, op.size, op.chunks) };
+	if (!isNotePath(op.path)) return null;
+	if (absent) return { private: true, facts: MISSING };
 	const reader = createFactsReader(op.path);
 	const decoder = new TextDecoder();
 	for (const chunk of op.chunks) {
 		const data = await platform.blobs.get(`${vaultId}/${chunk.hash}`);
-		if (!data) return { private: true, facts: JSON.stringify({ error: 'missing' }) };
+		if (!data) return { private: true, facts: MISSING };
 		if (data instanceof Uint8Array) reader.push(decoder.decode(data, { stream: true }));
 		else for await (const piece of data as unknown as AsyncIterable<Uint8Array>) reader.push(decoder.decode(piece, { stream: true }));
 	}
@@ -595,7 +609,7 @@ async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp)
 async function storedBaseText(platform: Platform, vaultId: string, size: number, chunks: { hash: string; size: number }[]): Promise<string> {
 	if (size > BASE_READ_MAX) return TOO_LARGE;
 	const bytes = await readChunks(platform, vaultId, chunks);
-	if (!bytes) return JSON.stringify({ error: 'missing' });
+	if (!bytes) return MISSING;
 	return baseFactsText(new TextDecoder().decode(bytes));
 }
 

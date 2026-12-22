@@ -135,14 +135,16 @@ test('past its requests for the hour a workspace is refused, all its machines, a
 	expect((await rawAs(world, agent, 'GET', 'snapshot')).status).toBe(429);
 	expect(callAs(other, 'snapshot').ok).toBe(true);
 	expect(callAs(laptop, 'snapshot').ok).toBe(true);
-	// It can still find out why, say how far its edits got, give a folder back, and get a socket.
+	// It can still find out why, give a folder back, and get a socket. Not say how far its edits got: that writes each time.
 	expect((await rawAs(world, agent, 'GET', 'agents/me')).body.name).toBe('Claude');
-	expect(callAs(agent, 'mark', 1).ok).toBe(true);
+	expect(callAs(agent, 'mark', 1)).toEqual({ ok: false, code: 'rate-limited' });
 	expect(callAs(agent, 'releaseClaim', 'Site')).not.toMatchObject({ code: 'rate-limited' });
 	expect((await rawAs(world, agent, 'POST', 'ticket')).status).toBe(200);
 	// Over a socket the same.
 	socket.send({ t: 'open', file: fileId, sv: 'AA==' });
 	expect(await socket.heard('error')).toMatchObject([{ code: 'rate-limited' }]);
+	socket.send({ t: 'mark', n: 1 });
+	expect(await socket.heard('error', 2)).toMatchObject([{ code: 'rate-limited' }, { code: 'rate-limited' }]);
 
 	const nextHour = (Math.floor(start / HOUR) + 1) * HOUR;
 	expect((await listed(made)).limitedUntil).toBe(nextHour);
@@ -319,6 +321,10 @@ test('its machines are told when a file of its folders becomes Private or stops 
 	expect(await sees(agent)).toEqual(['Site/Folder/in.md']);
 	expect(await socket.heard('closed')).toMatchObject([{ file: noteId, reason: 'hidden' }]);
 	await write('Site/note.md', 'text ![[seen.png]]\n');
+	// Its person may only be moving that line: it opens once they have left it quiet, as it does for people.
+	const quiet = () => world.server.advance(LIMITS.loosenQuietMs);
+	expect([await told(), await sees(agent)]).toEqual([[false, 0], ['Site/Folder/in.md']]);
+	quiet();
 	expect(await told()).toEqual([true, 1]);
 	expect(await sees(agent)).toEqual(all);
 
@@ -334,6 +340,8 @@ test('its machines are told when a file of its folders becomes Private or stops 
 	expect(await sees(agent)).toEqual(['Site/Folder/in.md']);
 	await socket.heard('closed', 2);
 	await laptop.engine.api.setPathSetting('file', noteId, null);
+	expect([await told(), await sees(agent)]).toEqual([[false, 0], ['Site/Folder/in.md']]);
+	quiet();
 	expect(await told()).toEqual([true, 1]);
 	await laptop.engine.api.setPathSetting('folder', 'Site/Folder', 'hidden');
 	expect(await told()).toEqual([true, 1]);
@@ -343,6 +351,8 @@ test('its machines are told when a file of its folders becomes Private or stops 
 
 	// By the notes that embed a picture: one that isn't Private opens it, and the last of those going hides it.
 	await write('Site/note.md', '![[seen.png]] ![[kept.png]]\n');
+	expect(await told()).toEqual([false, 0]);
+	quiet();
 	expect(await told()).toEqual([true, 1]);
 	expect(await sees(agent)).toEqual(['Site/kept.png', 'Site/note.md', 'Site/seen.png']);
 	const note = await fileAt(laptop, 'Site/note.md');
@@ -440,8 +450,9 @@ test('what an agent opens up stays closed until its person shares it: to their o
 	const quiet = (await fileAt(laptop, 'Site/in.md')).fileId;
 	await laptop.engine.api.setPathSetting('file', quiet, 'hidden');
 	await laptop.engine.api.setPathSetting('file', quiet, null);
-	expect(await sees(plain)).toContain('Site/in.md');
 	expect(await held()).not.toContain('held Site/in.md');
+	world.server.advance(LIMITS.loosenQuietMs);
+	expect(await sees(plain)).toContain('Site/in.md');
 }, 60_000);
 
 test('a frontmatter an agent writes in pieces keeps nothing closed, in an old note or a new one', async () => {
@@ -508,7 +519,7 @@ test('a new file waits out its hold before an agent hears of it, as it does for 
 	expect(await sees(agent)).toContain(`${EDIT}/mine.md`);
 }, 30_000);
 
-test('its folders follow when its person renames one, and what is left behind opens to nobody', async () => {
+test('its folders follow when its person renames one, what was kept from it staying kept at both places, and nothing it had at the old', async () => {
 	await vaultOf({
 		'Site/readme.md': 'r\n',
 		'Site/Secret/plan.md': 'plan\n',
@@ -526,13 +537,18 @@ test('its folders follow when its person renames one, and what is left behind op
 	const plan = await renameOp(laptop, 'Site/Secret/plan.md', 'Site/Open/plan.md');
 	await commitAs(world, laptop, { op: 'folder', from: 'Site/Secret', to: 'Site/Open' }, plan);
 	expect(await sees(agent)).toEqual(before);
-	expect((await listed(made)).folders).toEqual([{ path: 'Site/Open', level: 'hidden' }, ...FOLDERS]);
+	expect((await listed(made)).folders).toEqual([{ path: 'Site/Open', level: 'hidden' }, ...FOLDERS, { path: 'site/secret', level: 'hidden' }]);
 	const page = await agent.engine.api.changes(at);
 	expect([page.rescope, page.entries]).toEqual([true, []]);
-	// Given other folders meanwhile: what's still at the old place wasn't in the list its person changed.
-	await calls.edit(made.agent.agentId, { folders: FOLDERS });
-	expect(await sees(agent)).toEqual(['Site/Agents/Claude/notes.md', 'Site/Open/plan.md', 'Site/readme.md']);
+	// Its last file gone, the old place stays kept: a plugin still set to that name makes the next one there.
 	await commitAs(world, laptop, await renameOp(laptop, 'Site/Secret/late.md', 'Diary/late.md'));
+	await commitAs(world, laptop, { op: 'note', path: 'Site/Secret/new.md', update: 'AAA=', mtime: 1 });
+	pastHold();
+	expect(await sees(agent)).toEqual(before);
+	// Its person sees both, and may take them off.
+	await calls.edit(made.agent.agentId, { folders: FOLDERS });
+	const opened = ['Site/Open/plan.md', 'Site/Secret/new.md'];
+	expect(await sees(agent)).toEqual([before[0], ...opened, before[1]]);
 	expect(sql().all<{ folders: string }>('SELECT folders FROM agents')[0].folders).toBe(JSON.stringify(FOLDERS));
 
 	// The whole project moves: so do both folders, the one it has to itself and its lane, and it goes on working there.
@@ -546,8 +562,11 @@ test('its folders follow when its person renames one, and what is left behind op
 		{ path: 'Work/Web', level: 'read' },
 		{ path: 'Work/Web/Agents/Claude', level: 'edit' }
 	]);
-	// (The file it came to see when it was given other folders stayed behind, and stays seen.)
-	expect(await sees(agent)).toEqual(['Site/Open/plan.md', 'Work/Web/Agents/Claude/notes.md', 'Work/Web/readme.md']);
+	// What stayed behind is the agent's no more, nor what comes there later: nothing its person sees says it still had that place.
+	await commitAs(world, laptop, { op: 'note', path: `${EDIT}/later.md`, update: 'AAA=', mtime: 1 });
+	pastHold();
+	expect(await sees(agent)).toEqual(['Work/Web/Agents/Claude/notes.md', 'Work/Web/readme.md']);
+	expect(await commitAs(world, agent, { op: 'note', path: `${EDIT}/mine.md`, update: 'AAA=', mtime: 1 })).toMatchObject([{ ok: false, code: 'forbidden' }]);
 	expect(await commitAs(world, agent, { op: 'note', path: 'Work/Web/Agents/Claude/b.md', update: 'AAA=', mtime: 1 })).toMatchObject([{ ok: true }]);
 
 	// Another person can't point it elsewhere by saying they renamed a folder.

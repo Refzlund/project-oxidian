@@ -59,15 +59,18 @@ interface AgentRow {
 	calls: number;
 	calls_day: number;
 	day_calls: number;
+	/** Rows the database wrote for it that day (`Agents.wrote`). */
+	day_rows: number;
 	/** The device its person made it on; null from before that was kept. */
 	made_on: string | null;
 }
 
 /**
- * A workspace's folder as its row keeps it. `moving`: where a folder its person renamed used to be, kept with its level
- * until no file is left there (`Agents.moveFolder`), and shown to nobody.
+ * A workspace's folder as its row keeps it. `kept`: not one its person gave it, but a place a folder hidden from it also has
+ * because of a rename (`Agents.moveFolder`), always `hidden`: `mine`, where it was before its person renamed it; `theirs`,
+ * where someone else renamed it to.
  */
-type StoredFolder = AgentFolder & { moving?: true };
+type StoredFolder = AgentFolder & { kept?: 'mine' | 'theirs' };
 
 interface MachineRow {
 	device_id: string;
@@ -85,7 +88,9 @@ interface Calls {
 	n: number;
 	day: number;
 	today: number;
-	/** Of those, the ones its row doesn't say yet. */
+	/** Rows written for them this day. */
+	rows: number;
+	/** Requests and writes its row doesn't say yet. */
 	unsaved: number;
 	/** It was stopped this hour, and that is in its log. */
 	told: boolean;
@@ -134,8 +139,14 @@ const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIn
 /** A folder as folders are compared: no slash at its end, any letter case, accents however they are stored. */
 const folderKey = (path: string): string => foldPath(path.replace(/\/+$/, ''));
 const foldersOf = (row: Pick<AgentRow, 'folders'>): StoredFolder[] => JSON.parse(row.folders) as StoredFolder[];
-/** A workspace's folders as its person gave them, a renamed one's old place left out. */
-const givenFolders = (row: Pick<AgentRow, 'folders'>): AgentFolder[] => foldersOf(row).filter((f) => !f.moving);
+/**
+ * A workspace's folders as its person sees them, and gives them back changed: those they gave it, then the `kept` ones, latest
+ * first, as far as a list they can save still holds them.
+ */
+function shownFolders(row: Pick<AgentRow, 'folders'>): AgentFolder[] {
+	const folders = foldersOf(row);
+	return [...folders.filter((f) => !f.kept), ...folders.filter((f) => f.kept).reverse()].slice(0, LIMITS.agentFoldersMax).map(({ path, level }) => ({ path, level }));
+}
 
 /** Workspaces, their machines, what they changed, and what is written down about them. */
 export class Agents {
@@ -210,7 +221,7 @@ export class Agents {
 	edit(reader: Reader, agentId: string, req: AgentEditRequest): { agent: Agent; rescoped: boolean } {
 		const row = this.own(reader, agentId);
 		if (row.ended !== null) throw new SyncError('agent-ended');
-		const folders = req.folders ? JSON.stringify([...strictestEach(req.folders), ...stillMoving(row, req.folders)]) : row.folders;
+		const folders = req.folders ? JSON.stringify(strictestEach([...req.folders, ...unshown(row, req.folders)])) : row.folders;
 		const include = req.includePrivate === undefined ? row.include_private : req.includePrivate ? 1 : 0;
 		this.sql.tx(() => {
 			this.sql.run(
@@ -234,51 +245,28 @@ export class Agents {
 
 	/**
 	 * @description A person renamed a folder: their workspaces' folders at or below it are at the new place from now on,
-	 *   before any of its files is. The old place keeps its level too, unseen, for as long as a file is left there
-	 *   (`settleMoved`): a rename that's refused, or a batch that never arrives, leaves its file as it was for the agent. A
-	 *   `hidden` folder inside a read one would otherwise open up.
-	 * @param personId - who renamed it. Of another person's workspaces only the `hidden` folders follow, which are then at both
-	 *   places: that opens nothing, where anything else would point an agent at a folder its person never gave it.
+	 *   before any of its files is. A place they may read or change is only the new one: what the rename leaves behind (a file
+	 *   of someone else's, one that was refused) is theirs no more, nor is what anyone puts there later, where nobody would see
+	 *   that they still had it. A `hidden` one is at both for good (`StoredFolder.kept`): that opens nothing, and a plugin set to
+	 *   the old name, or a device that was offline, may make the next secret there.
+	 * @param personId - who renamed it. Of another person's workspaces only the `hidden` folders follow: anything else would
+	 *   point an agent at a folder its person never gave it.
+	 * @param other - for those: whether it is a real rename, so that nobody shuts another person's agents out by naming folders,
+	 *   and whether a person has files in a folder
 	 * @returns the workspaces whose folders changed
 	 */
-	moveFolder(personId: string, from: string, to: string): string[] {
-		const fromKey = folderKey(from);
-		const toPath = to.replace(/\/+$/, '');
-		const depth = fromKey.split('/').length;
-		const within = (f: StoredFolder) => folderKey(f.path) === fromKey || folderKey(f.path).startsWith(fromKey + '/');
+	moveFolder(personId: string, from: string, to: string, other: { moves: () => boolean; holds: (owner: string, folder: string) => boolean }): string[] {
 		const changed: string[] = [];
 		// One that ran out too: given more time, it must not go by the names its folders had.
 		for (const row of this.sql.all<AgentRow>('SELECT * FROM agents WHERE ended IS NULL')) {
-			const theirs = row.person_id === personId;
 			const folders = foldersOf(row);
-			// What is left at an earlier old place may be moved on from there: kept from it as it was, and never opened by that.
-			const moved = folders.filter((f) => within(f) && (f.level === 'hidden' || (theirs && !f.moving)));
-			if (!moved.length) continue;
-			const there = moved.map((f): StoredFolder => ({ path: [toPath, ...f.path.split('/').slice(depth)].join('/'), level: f.level }));
-			let next = [...folders, ...there];
-			if (theirs) {
-				// Only the letter case changed: the same place, spelled anew.
-				const left = folderKey(toPath) === fromKey ? [] : moved.map((f): StoredFolder => ({ ...f, moving: true }));
-				next = [...there, ...folders.filter((f) => !moved.includes(f)), ...left];
-			}
+			const next = row.person_id === personId ? renamedByOwner(folders, from, to) : other.moves() ? renamedByOther(folders, from, to, (folder) => other.holds(row.person_id, folder)) : folders;
 			const text = JSON.stringify(strictestEach(next));
 			if (text === row.folders) continue;
 			this.sql.run('UPDATE agents SET folders = ? WHERE agent_id = ?', text, row.agent_id);
 			changed.push(row.agent_id);
 		}
 		return changed;
-	}
-
-	/**
-	 * Forgets a renamed folder's old place once no file is left there.
-	 * @param empty - whether no live file is in a folder, whoever's it is
-	 */
-	settleMoved(empty: (folder: string) => boolean): void {
-		for (const row of this.sql.all<AgentRow>(`SELECT * FROM agents WHERE ended IS NULL AND folders LIKE '%"moving":true%'`)) {
-			const folders = foldersOf(row);
-			const kept = folders.filter((f) => !f.moving || !empty(f.path));
-			if (kept.length < folders.length) this.sql.run('UPDATE agents SET folders = ? WHERE agent_id = ?', JSON.stringify(kept), row.agent_id);
-		}
 	}
 
 	/** Replaces the key: the old one, and every machine joined with it, stops at once. Its person only. */
@@ -377,19 +365,25 @@ export class Agents {
 		);
 	}
 
-	/** `log`, unless its newest entry of that kind is no older than `since`. Returns whether it wrote one. */
-	private logOnce(agentId: string, kind: AgentLogEntry['kind'], since: number): boolean {
-		if (this.sql.all('SELECT 1 FROM agent_log WHERE agent_id = ? AND kind = ? AND at >= ? LIMIT 1', agentId, kind, since).length) return false;
-		this.log(agentId, kind);
+	/** `log`, unless its newest entry of that kind and detail is no older than `since`. Returns whether it wrote one. */
+	private logOnce(agentId: string, kind: AgentLogEntry['kind'], since: number, detail?: string): boolean {
+		if (this.sql.all('SELECT 1 FROM agent_log WHERE agent_id = ? AND kind = ? AND detail IS ? AND at >= ? LIMIT 1', agentId, kind, detail ?? null, since).length) return false;
+		this.log(agentId, kind, detail);
 		return true;
+	}
+
+	/** Its change was refused as no more of what it replaces can be kept (`history-full`). Written once an hour; returns whether it was. */
+	historyFull(agentId: string): boolean {
+		return this.logOnce(agentId, 'limited', this.now() - HOUR_MS, 'history');
 	}
 
 	// ── Its brakes ──
 
 	/**
 	 * @description Counts one call or message of a workspace, all its machines together, in this clock hour and this day.
-	 * @returns `just-over` for the first past `LIMITS.agentRequestsHour`, or past `agentRequestsDay` with those of every other
-	 *   workspace, which is written in its log, and `over` for those after it in the hour: the caller refuses both
+	 * @returns `just-over` for the first past `LIMITS.agentRequestsHour`, or once all workspaces together are past
+	 *   `agentRequestsDay` or `agentRowsDay`, which is written in its log, and `over` for those after it in the hour: the caller
+	 *   refuses both
 	 */
 	countCall(agentId: string): 'ok' | 'just-over' | 'over' {
 		const calls = this.callsNow(agentId);
@@ -407,12 +401,23 @@ export class Agents {
 		return 'just-over';
 	}
 
+	/**
+	 * Adds what a call or message wrote to its workspace's day. Counted after, as nobody knows it before: the last one may go
+	 * over by what one request can write.
+	 */
+	wrote(agentId: string, rows: number): void {
+		if (rows <= 0) return;
+		const calls = this.callsNow(agentId);
+		calls.rows += rows;
+		calls.unsaved++;
+	}
+
 	/** Every workspace's requests, from the rows when the vault just woke. */
 	private allCalls(): Map<string, Calls> {
 		this.calls ??= new Map(
 			this.sql
 				.all<AgentRow>('SELECT * FROM agents WHERE calls_day >= ?', Math.floor(this.now() / DAY_MS) - 1)
-				.map((r) => [r.agent_id, { hour: r.calls_hour, n: r.calls, day: r.calls_day, today: r.day_calls, unsaved: 0, told: false }])
+				.map((r) => [r.agent_id, { hour: r.calls_hour, n: r.calls, day: r.calls_day, today: r.day_calls, rows: r.day_rows, unsaved: 0, told: false }])
 		);
 		return this.calls;
 	}
@@ -422,14 +427,14 @@ export class Agents {
 		const hour = Math.floor(this.now() / HOUR_MS);
 		const day = Math.floor(this.now() / DAY_MS);
 		let calls = this.allCalls().get(agentId);
-		if (!calls) this.allCalls().set(agentId, (calls = { hour, n: 0, day, today: 0, unsaved: 0, told: false }));
+		if (!calls) this.allCalls().set(agentId, (calls = { hour, n: 0, day, today: 0, rows: 0, unsaved: 0, told: false }));
 		if (calls.hour !== hour) Object.assign(calls, { hour, n: 0, told: false });
-		if (calls.day !== day) Object.assign(calls, { day, today: 0 });
+		if (calls.day !== day) Object.assign(calls, { day, today: 0, rows: 0 });
 		return calls;
 	}
 
 	private saveCallsOf(agentId: string, calls: Calls): void {
-		this.sql.run('UPDATE agents SET calls_hour = ?, calls = ?, calls_day = ?, day_calls = ? WHERE agent_id = ?', calls.hour, calls.n, calls.day, calls.today, agentId);
+		this.sql.run('UPDATE agents SET calls_hour = ?, calls = ?, calls_day = ?, day_calls = ?, day_rows = ? WHERE agent_id = ?', calls.hour, calls.n, calls.day, calls.today, calls.rows, agentId);
 		calls.unsaved = 0;
 	}
 
@@ -443,12 +448,12 @@ export class Agents {
 		for (const [agentId, calls] of this.calls ?? []) if (calls.unsaved > 0) this.saveCallsOf(agentId, calls);
 	}
 
-	/** When a workspace past its requests may go on: the next clock hour, or the next day (UTC) when all together are; null when it may. */
+	/** When a workspace past its requests may go on: the next clock hour, or the next day (UTC) when all together are past theirs, or their writes; null when it may. */
 	private limitedUntil(agentId: string): number | null {
 		const day = Math.floor(this.now() / DAY_MS);
-		let today = 0;
-		for (const calls of this.allCalls().values()) if (calls.day === day) today += calls.today;
-		if (today > LIMITS.agentRequestsDay) return (day + 1) * DAY_MS;
+		const today = [...this.allCalls().values()].filter((calls) => calls.day === day);
+		const sum = (of: 'today' | 'rows') => today.reduce((n, calls) => n + calls[of], 0);
+		if (sum('today') > LIMITS.agentRequestsDay || sum('rows') > LIMITS.agentRowsDay) return (day + 1) * DAY_MS;
 		const { hour, n } = this.callsNow(agentId);
 		return n > LIMITS.agentRequestsHour ? (hour + 1) * HOUR_MS : null;
 	}
@@ -702,6 +707,11 @@ export class Agents {
 		return this.sql.all('SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ?', agentId, fileId).length > 0;
 	}
 
+	/** Whether a workspace made a file itself. */
+	made(agentId: string, fileId: string): boolean {
+		return this.sql.all('SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ? AND made = 1', agentId, fileId).length > 0;
+	}
+
 	// ── Rows ──
 
 	private works(row: AgentRow): boolean {
@@ -735,7 +745,7 @@ export class Agents {
 			name: row.name,
 			color: row.color,
 			personName,
-			folders: givenFolders(row).filter((f) => f.level !== 'hidden'),
+			folders: shownFolders(row).filter((f) => f.level !== 'hidden'),
 			includePrivate: !!row.include_private,
 			expires: row.expires
 		};
@@ -753,7 +763,7 @@ export class Agents {
 			personId: row.person_id,
 			name: row.name,
 			color: row.color,
-			folders: givenFolders(row),
+			folders: shownFolders(row),
 			includePrivate: !!row.include_private,
 			created: row.created,
 			keyMade: row.key_made,
@@ -800,14 +810,44 @@ const readerOf = (row: AgentRow): AgentReader => ({
 	agent: { agentId: row.agent_id, folders: foldersOf(row), includePrivate: !!row.include_private }
 });
 
+/** Of a workspace's folders, those at or below a renamed one, and where they are then. */
+function moving(folders: readonly StoredFolder[], from: string, to: string): { at: StoredFolder[]; there: (f: StoredFolder) => StoredFolder } {
+	const key = folderKey(from);
+	const depth = key.split('/').length;
+	return {
+		at: folders.filter((f) => folderKey(f.path) === key || folderKey(f.path).startsWith(key + '/')),
+		there: (f) => ({ ...f, path: [to.replace(/\/+$/, ''), ...f.path.split('/').slice(depth)].join('/') })
+	};
+}
+
+/** `Agents.moveFolder` by the workspace's own person: each folder is at its new place, and a hidden one at its old one too. */
+function renamedByOwner(folders: readonly StoredFolder[], from: string, to: string): StoredFolder[] {
+	const { at, there } = moving(folders, from, to);
+	// Only the letter case changed: the same place, spelled anew.
+	const left = folderKey(from) === folderKey(to) ? [] : at.filter((f) => f.level === 'hidden');
+	return [...at.map(there), ...folders.filter((f) => !at.includes(f)), ...left.map((f): StoredFolder => ({ ...f, kept: 'mine' }))];
+}
+
 /**
- * The old places of renamed folders to keep when a workspace is given new folders: those that hold their files to less than
- * the new list would. Its person never saw them in the list they changed, so they can't have meant to open them, unless
- * they name one themselves.
+ * `Agents.moveFolder` by someone else: what is hidden is so at the new place too. Of the places such a rename gave before,
+ * those that hold nothing of the workspace's person's any more go, and there are never more of them than a list may have.
  */
-function stillMoving(row: AgentRow, folders: readonly AgentFolder[]): StoredFolder[] {
-	const named = new Set(folders.map((f) => folderKey(f.path)));
-	return foldersOf(row).filter((f) => f.moving && !named.has(folderKey(f.path)) && LEVEL_ORDER[f.level] < LEVEL_ORDER[agentFolderLevel(f.path, folders)]);
+function renamedByOther(folders: readonly StoredFolder[], from: string, to: string, holds: (folder: string) => boolean): StoredFolder[] {
+	const { at, there } = moving(folders, from, to);
+	const hidden = at.filter((f) => f.level === 'hidden');
+	if (!hidden.length) return [...folders];
+	const now = folders.filter((f) => f.kept !== 'theirs' || holds(f.path));
+	const room = Math.max(0, LIMITS.agentFoldersMax - now.filter((f) => f.kept === 'theirs').length);
+	return [...now, ...hidden.slice(0, room).map((f): StoredFolder => ({ ...there(f), kept: 'theirs' }))];
+}
+
+/**
+ * The folders kept hidden from a workspace that its person wasn't shown when they gave it these (`shownFolders`): they can't
+ * have meant to open them, unless they name one themselves.
+ */
+function unshown(row: AgentRow, given: readonly AgentFolder[]): StoredFolder[] {
+	const known = new Set([...shownFolders(row), ...given].map((f) => folderKey(f.path)));
+	return foldersOf(row).filter((f) => f.kept && !known.has(folderKey(f.path)));
 }
 
 /** Folders listed once each: of two for one place (in another letter case, or a folder moved onto another), the stricter level stands. */
@@ -816,8 +856,11 @@ function strictestEach(folders: readonly StoredFolder[]): StoredFolder[] {
 	for (const f of folders) {
 		const had = byKey.get(folderKey(f.path));
 		if (!had) byKey.set(folderKey(f.path), f);
-		// Given and moving at once: it stays given, or it would go with the last file.
-		else byKey.set(folderKey(f.path), { path: had.path, level: stricter(had.level, f.level), ...(had.moving && f.moving ? { moving: true as const } : {}) });
+		else {
+			// Given as well as kept, it is given.
+			const kept = had.kept && f.kept ? { kept: had.kept } : {};
+			byKey.set(folderKey(f.path), { path: had.path, level: stricter(had.level, f.level), ...kept });
+		}
 	}
 	return [...byKey.values()];
 }
