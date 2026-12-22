@@ -97,7 +97,8 @@ test('a file made Private after it was taken is copied again as Private', async 
 test('a copy is kept from another agent that was never given the original', async () => {
 	const laptop = await start();
 	const agent = await claude(laptop);
-	const without = await joinAgent(world, await makeAgent(laptop, 'Without', [{ path: 'Agents', level: 'read' }]));
+	// (One that may see Private files: what was held from it alone is then all there is to tell it of.)
+	const without = await joinAgent(world, await makeAgent(laptop, 'Without', [{ path: 'Agents', level: 'read' }], { includePrivate: true }));
 	const { laneId, folder } = await open(agent);
 	await agent.calls.laneTake(laneId, ['about.md']);
 	await write(agent, { [`${folder}/made.md`]: 'made here\n' });
