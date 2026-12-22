@@ -325,7 +325,7 @@ describe('over a part of a page moved elsewhere', () => {
 		// Whole in the part, they add nothing.
 		const whole = viewWith({ pieces: [part()], ink: strokes.map(([l, b, r]): UserRect => [l, b, r, 712]) })
 		expect(marks(await over(whole, redact(whole), [146, 305, 180, 330]))[0].rects).toHaveLength(1)
-		expect(notices).toHaveLength(1)
+		expect(notices.splice(1)).toEqual([expect.stringContaining('check that none of what you marked can still be read there')])
 	})
 
 	test('figures drawn over typed underscores that the part was cut through are marked too, though the PDF has a text there', async () => {
@@ -347,7 +347,7 @@ describe('over a part of a page moved elsewhere', () => {
 		// (Straight lines right past it are no letters.)
 		const ruled = viewWith({ pieces: [part()], ink: [150, 170].map((x): UserRect => [x, 660, x + 1, 720 + farthest + 20]) })
 		expect(marks(await over(ruled, redact(ruled), [146, 305, 180, 330]))[0].rects).toHaveLength(1)
-		expect(notices).toHaveLength(1)
+		expect(notices.splice(1)).toEqual([expect.stringContaining('check that none of what you marked can still be read there')])
 
 		const broken = viewWith({ pieces: [part()] })
 		broken.ctx.pdf!.layer.drawnAround = async () => {
