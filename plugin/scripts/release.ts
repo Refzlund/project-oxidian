@@ -3,6 +3,8 @@
  *
  *   bun scripts/release.ts          builds, commits "Plugin <version>" on `next`, and makes the GitHub release
  *                                   <version> with main.js, manifest.json and styles.css
+ *   bun scripts/release.ts --hold   the same, but not marked latest, so no device updates to it yet; then, once it has
+ *                                   been tried: gh release edit <version> --repo Refzlund/project-oxidian --latest
  *   bun scripts/release.ts --init   first time only: creates the public repo with an empty first commit, on a single
  *                                   branch `next` (the default branch)
  *
@@ -16,6 +18,7 @@ import { join } from 'node:path';
 import { PLUGIN_REPO } from '../src/features/updates/updater';
 
 const init = process.argv.includes('--init');
+const hold = process.argv.includes('--hold');
 const root = join(import.meta.dir, '..');
 const manifest = await Bun.file(join(root, 'manifest.json')).json();
 const version: string = manifest.version;
@@ -76,8 +79,8 @@ that syncs with Oxidian, admins' devices install the update and sync brings it t
 	} else console.log(`next already holds plugin ${version}'s manifest and versions: nothing to commit.`);
 	// Marked latest outright: devices update from `releases/latest`, and the same repository holds releases that
 	// aren't the plugin's (`ocr-assets-…`, marked not latest), which GitHub's own choice (by date and version) could
-	// otherwise prefer.
-	await $`gh release create ${version} ${join(root, 'dist/main.js')} ${join(root, 'manifest.json')} ${join(root, 'styles.css')} --repo ${PLUGIN_REPO} --target next --latest --title ${`Project Oxidian ${version}`} --notes ${`Project Oxidian ${version}.`}`;
+	// otherwise prefer. Held back, it says so outright for the same reason.
+	await $`gh release create ${version} ${join(root, 'dist/main.js')} ${join(root, 'manifest.json')} ${join(root, 'styles.css')} --repo ${PLUGIN_REPO} --target next ${hold ? '--latest=false' : '--latest'} --title ${`Project Oxidian ${version}`} --notes ${`Project Oxidian ${version}.`}`;
 	console.log(`Released plugin ${version}: https://github.com/${PLUGIN_REPO}/releases/tag/${version}`);
 	console.log((await $`git log --oneline`.cwd(dir).text()).trim());
 } finally {

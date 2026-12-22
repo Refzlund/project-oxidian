@@ -5,6 +5,7 @@ import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.StepUpKey
 import com.uidini.oxidian.companion.mobiledata.MobileData
 import com.uidini.oxidian.companion.mobiledata.NetworkWatch
+import com.uidini.oxidian.companion.vault.guard.OxidianGuard
 import com.uidini.oxidian.companion.vault.install.InstallJobs
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.Notifier
@@ -37,6 +38,7 @@ class CompanionApp : Application() {
         scope.launch(Dispatchers.IO) {
             MobileData.refreshQuietly(this@CompanionApp)
             NetworkWatch.start(this@CompanionApp)
+            OxidianGuard.check(this@CompanionApp)
         }
     }
 

@@ -1,4 +1,4 @@
-import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, sameStat, SyncEngine, type DeviceInfo, type Keys, type LocalStore, type SocketLike, type VaultFs } from '@oxidian/sync-client';
+import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, PART, sameStat, SyncEngine, type DeviceInfo, type Keys, type LocalStore, type SocketLike, type VaultFs } from '@oxidian/sync-client';
 import { offline, online, randomBytes, SMALL_CHUNKS, until, World, type TestDevice } from './harness';
 import { canvas } from './saved-meanwhile';
 
@@ -15,7 +15,7 @@ import { canvas } from './saved-meanwhile';
 */
 
 /** What the plugin names a file still being written, after its own name, until it's in place. */
-export const UNFINISHED = '.oxidian-part';
+export { PART as UNFINISHED };
 
 /** A device's pairing, to start it again. */
 export interface Pairing {
@@ -129,8 +129,8 @@ export const steppedVault: MakeVault = (disk, power) => {
 	};
 	return Object.assign(Object.create(disk) as MemoryFs, {
 		async write(path: string, pieces: AsyncIterable<Uint8Array>, where: () => Promise<{ path: string; over: { size: number; mtime: number } | null } | null> = async () => ({ path, over: await disk.stat(path) })) {
-			await power.step(`write ${path}${UNFINISHED}`);
-			await disk.write(path + UNFINISHED, pieces);
+			await power.step(`write ${path}${PART}`);
+			await disk.write(path + PART, pieces);
 			for (let i = 0; i < 6; i++) {
 				const to = await where();
 				if (!to) break;
@@ -140,10 +140,10 @@ export const steppedVault: MakeVault = (disk, power) => {
 					await disk.remove(to.path, false);
 				}
 				await power.step(`rename ${to.path}`);
-				await disk.rename(path + UNFINISHED, to.path);
+				await disk.rename(path + PART, to.path);
 				return to.path;
 			}
-			await disk.remove(path + UNFINISHED, false);
+			await disk.remove(path + PART, false);
 			return null;
 		},
 		writeText: fill,
@@ -155,9 +155,6 @@ export const steppedVault: MakeVault = (disk, power) => {
 		async rename(from: string, to: string) {
 			await power.step(`move ${from}`);
 			await disk.rename(from, to);
-		},
-		async list() {
-			return (await disk.list()).filter((e) => !e.path.endsWith(UNFINISHED));
 		},
 		async remove(path: string, trash: boolean) {
 			await power.step(`remove ${path}`);
@@ -369,7 +366,7 @@ export function wrongIn({ arthur }: Pick<OnDemand, 'arthur'>, basia: Run, files:
 		if (!same(hers, standIn ? standInFor(path, files) : content)) wrong.push(`${path}, Basia's (${standIn ? 'a stand-in' : 'whole'}): ${shown(hers)}`);
 	}
 	for (const [who, fs] of [['Arthur', arthur.fs], ['Basia', basia.fs]] as const)
-		for (const path of fs.files.keys()) if (!(path in files) && !/^(Notes|\.oxidian)\/|\.oxidian-part$/.test(path)) wrong.push(`${path} too, ${who}'s`);
+		for (const path of fs.files.keys()) if (!(path in files) && !/^(Notes|\.oxidian)\//.test(path)) wrong.push(`${path} too, ${who}'s`);
 	return wrong;
 }
 

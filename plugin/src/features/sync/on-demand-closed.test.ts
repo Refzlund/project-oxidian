@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { OLD } from '@oxidian/sync-client'
 import { closedAtEveryStep, HEAD, LIBRARY, onDemand, type Files, type MakeVault, type OnDemand, type Run } from '../../../../server/tests/closed-midway'
 import { nodeFsOver, steppedApp } from '../../testing/adapter-steps'
 import { ObsidianVaultFs } from './vault-fs'
@@ -11,11 +12,15 @@ import { ObsidianVaultFs } from './vault-fs'
 	Kept in the plugin, as the server never imports it.
 */
 
-/** The plugin's vault over Obsidian's on `desktop` or a phone, its events told to the engine as Obsidian's are. */
+type Platform = 'the desktop' | 'a phone' | 'a phone that moves no file onto another'
+
+/** The plugin's vault over Obsidian's on that platform, its events told to the engine as Obsidian's are. */
 const vaultOn =
-	(desktop: boolean): MakeVault =>
+	(platform: Platform): MakeVault =>
 	(disk, power, engine) => {
-		if (desktop) (globalThis as { window?: unknown }).window = { require: () => nodeFsOver(disk) }
+		const step = (what: string) => power.step(what)
+		const desktop = platform === 'the desktop'
+		if (desktop) (globalThis as { window?: unknown }).window = { require: () => nodeFsOver(disk, step) }
 		const told = (event: string, path: string) =>
 			setTimeout(() => {
 				if (power.cut) return
@@ -23,7 +28,7 @@ const vaultOn =
 				else if (event === 'create') engine().fileCreated(path, disk.files.get(path)?.bytes.length ?? 0)
 				else engine().fileChanged(path)
 			}, 1)
-		return new ObsidianVaultFs(steppedApp(disk, (what) => power.step(what), told), desktop)
+		return new ObsidianVaultFs(steppedApp(disk, step, told, platform === 'a phone that moves no file onto another'), desktop)
 	}
 
 /** The steps that change a file's own place on the disk. */
@@ -54,13 +59,18 @@ beforeAll(async () => {
 }, 60_000)
 afterAll(() => on.world.stop())
 
-for (const [platform, desktop] of [['the desktop', true], ['a phone', false]] as const)
+// How the picture's place on the disk changes as it's freed, and as it's opened.
+for (const [platform, freed, opened] of [
+	['the desktop', ['replace'], ['replace']],
+	['a phone', ['remove', 'rename'], ['remove', 'rename']],
+	// (Nothing is written in place there but a small file, as a stand-in is. The large one's stand-in is moved aside first.)
+	['a phone that moves no file onto another', ['empty'], ['rename']]
+] as [Platform, string[], string[]][])
 	describe(`closed at every step, on ${platform}`, () => {
 		test('of freeing the space of each kind of file: nothing is deleted or emptied for anyone', async () => {
-			const { faults, steps } = await closedAtEveryStep(on, on.whole, (run) => run.engine.evictIdle(0), LIBRARY, vaultOn(desktop))
+			const { faults, steps } = await closedAtEveryStep(on, on.whole, (run) => run.engine.evictIdle(0), LIBRARY, vaultOn(platform))
 			expect(faults).toEqual([])
-			// It was closed with the picture gone, and with the note emptied.
-			expect(onDisk(steps, 'Library/plan.png')).toEqual(['remove', 'rename'])
+			expect(onDisk(steps, 'Library/plan.png')).toEqual(freed)
 			expect(onDisk(steps, 'Library/Dune.md')).toEqual(['empty', 'fill'])
 		}, 120_000)
 
@@ -68,9 +78,10 @@ for (const [platform, desktop] of [['the desktop', true], ['a phone', false]] as
 			const open = async (run: Run) => {
 				for (const path of run.engine.placeholders()) await run.engine.downloadNow(path)
 			}
-			const { faults, steps } = await closedAtEveryStep(on, on.freed, open, LIBRARY, vaultOn(desktop))
+			const { faults, steps } = await closedAtEveryStep(on, on.freed, open, LIBRARY, vaultOn(platform))
 			expect(faults).toEqual([])
-			expect(onDisk(steps, 'Library/plan.png')).toEqual(['remove', 'rename'])
+			expect(onDisk(steps, 'Library/plan.png')).toEqual(opened)
+			expect(steps.some((s) => s.endsWith(OLD))).toBe(platform === 'a phone that moves no file onto another')
 			expect(onDisk(steps, 'Library/Dune.md')).toEqual(['empty', 'fill'])
 		}, 120_000)
 
@@ -82,7 +93,7 @@ for (const [platform, desktop] of [['the desktop', true], ['a phone', false]] as
 			test(`${what}: nothing is lost, and no empty file goes up`, async () => {
 				const on = await since(files, gone)
 				const all = Object.fromEntries(Object.entries({ ...LIBRARY, ...files }).filter(([path]) => !gone.includes(path)))
-				const { faults, steps } = await closedAtEveryStep(on, on.freed, null, all, vaultOn(desktop))
+				const { faults, steps } = await closedAtEveryStep(on, on.freed, null, all, vaultOn(platform))
 				await on.world.stop()
 				expect(faults).toEqual([])
 				expect([...Object.keys(files), ...gone].filter((path) => !onDisk(steps, path).length)).toEqual([])

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import type { LocalStore } from '@oxidian/sync-client';
+import { OLD, type LocalStore } from '@oxidian/sync-client';
 import { closedAt, HEAD, heldOpen, LIBRARY, onDemand, settle, shown, startFrom, stateOf, steppedVault, UNFINISHED, versionsOn, wrongIn, type DeviceState, type MakeVault, type OnDemand, type Run } from './closed-midway';
 import { randomBytes, until } from './harness';
 
@@ -486,6 +486,42 @@ test('Obsidian ended as an old version was restored over a stand-in: the file is
 	await settle(on, basia);
 	expect(his(PIC)).toBe(shown(LIBRARY[PIC]));
 	await end(basia);
+});
+
+describe('Obsidian ended while a file was freed on a disk that moves the old one aside first, which is still beside it', () => {
+	/** Basia's device as that end left it: her picture's place holding `disk`, with its old file beside it, and the new one if `part`. */
+	async function leftAside(disk: string | null, part: boolean, marked: boolean): Promise<DeviceState> {
+		const state = await closedAt(copy(on.whole), on.pairing, (run) => run.engine.evictIdle(0), { what: `remove ${PIC}` });
+		const rec = state.data.get(`tree:${PIC}`) as { swap?: unknown };
+		expect(rec.swap).toBeDefined();
+		if (!marked) {
+			delete rec.swap;
+			state.data.delete('device-freed-checked');
+			const used = state.data.get('device-used') as Record<string, number>;
+			for (const id in used) used[id] -= 10 * DAY;
+		}
+		for (const path of [PIC, PIC + UNFINISHED]) state.files.delete(path);
+		if (part) state.files.set(PIC + UNFINISHED, { bytes: new Uint8Array(0), mtime: Date.now() });
+		state.files.set(PIC + OLD, on.whole.files.get(PIC)!);
+		return closed(state, PIC, disk);
+	}
+
+	for (const [what, disk, part, marked] of [
+		['nothing in its place', null, true, true],
+		['its stand-in in its place', '', false, true],
+		['nothing in its place, freed by an older Oxidian', null, true, false]
+	] as const)
+		test(`${what}: nobody loses it, it is a stand-in or whole here, and nothing is left beside it`, async () => {
+			const before = await versionsOn(on.arthur);
+			const basia = await again(await leftAside(disk, part, marked));
+			// (`wrongIn` names every file beside those there should be.)
+			expect(wrongIn(on, basia)).toEqual([]);
+			expect(await versionsOn(on.arthur)).toBe(before);
+			expect(basia.events).toEqual([]);
+			if (basia.engine.placeholderOf(PIC)) expect(await basia.engine.downloadNow(PIC)).toBe(true);
+			expect(wrongIn(on, basia)).toEqual([]);
+			await end(basia);
+		});
 });
 
 describe('left by an older Oxidian, whose Obsidian ended while it opened a stand-in', () => {

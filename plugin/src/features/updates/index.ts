@@ -1,5 +1,7 @@
-import { apiVersion, Notice, requestUrl } from 'obsidian'
+import { apiVersion, Notice, Platform, requestUrl } from 'obsidian'
 import type OxidianPlugin from '../../main'
+import { reloadOxidian } from '../sync/self-update'
+import { ObsidianVaultFs } from '../sync/vault-fs'
 import { checkDue, checkPlugin, latestServer, type CheckResult, type UpdatePorts } from './updater'
 import { updateServer, WORKFLOW_SOURCE, type ServerUpdateResult } from './server-updater'
 
@@ -37,8 +39,21 @@ export class Updates {
 		await this.check(true)
 	}
 
-	/** `install`: install a newer release when this device may (the button installs even with automatic updates off). */
-	async check(install: boolean): Promise<CheckResult> {
+	/** The check under way, if any. */
+	private checking: Promise<CheckResult> | null = null
+
+	/**
+	 * @description Checks for a newer release of Oxidian. One check at a time: asked again meanwhile, it answers with the
+	 *   one under way. An install waits for its turn behind sync, for minutes on a phone's first sync, and the checks
+	 *   asked for in that time would each install the release again, and reload Oxidian each.
+	 * @param install - install a newer one when this device may (the button does, even with automatic updates off)
+	 */
+	check(install: boolean): Promise<CheckResult> {
+		this.checking ??= this.runCheck(install).finally(() => (this.checking = null))
+		return this.checking
+	}
+
+	private async runCheck(install: boolean): Promise<CheckResult> {
 		const result = await checkPlugin(this.ports(), install)
 		this.plugin.app.saveLocalStorage(LAST_CHECK, String(Date.now()))
 		this.last = result
@@ -121,6 +136,7 @@ export class Updates {
 	private ports(): UpdatePorts {
 		const { app, manifest } = this.plugin
 		const dir = manifest.dir ?? `${app.vault.configDir}/plugins/${manifest.id}`
+		const files = new ObsidianVaultFs(app, Platform.isDesktopApp)
 		return {
 			getJson: async (url) => (await requestUrl({ url, headers: { accept: 'application/vnd.github+json' } })).json,
 			getText: async (url) => (await requestUrl({ url })).text,
@@ -130,19 +146,24 @@ export class Updates {
 			mayInstall: async () => {
 				const sync = this.plugin.sync
 				if (!sync?.device) return { ok: true }
+				// Nobody can be asked who this person is, and sync can't bring the update either.
+				if (sync.startFailed && !sync.engine) return { ok: true }
 				const me = await sync.whoAmI().catch(() => null)
 				if (me?.admin) return { ok: true }
 				if (!me) return { ok: false, reason: 'Waiting to reach your sync server, to know whether this device installs updates.' }
 				return { ok: false, reason: "Your vault's admins update its plugins; the update reaches this device through sync." }
 			},
-			write: (file, text) => app.vault.adapter.write(`${dir}/${file}`, text),
-			reload: () => {
-				const plugins = (app as unknown as { plugins?: { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<boolean> } }).plugins
-				// After this call returns: disabling stops sync (which finishes its work), then the new code starts.
-				window.setTimeout(() => void plugins?.disablePlugin(manifest.id).then(() => plugins.enablePlugin(manifest.id)), 0)
-			}
+			alone: (run) => (this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(run) : run(false)),
+			read: async (file) => ((await app.vault.adapter.exists(`${dir}/${file}`)) ? app.vault.adapter.read(`${dir}/${file}`) : null),
+			write: async (file, text) => void (await files.write(`${dir}/${file}`, inPieces(new TextEncoder().encode(text)))),
+			reload: () => reloadOxidian(this.plugin)
 		}
 	}
+}
+
+/** Bytes a few megabytes at a time: a phone passes each piece to its file system as text. */
+async function* inPieces(bytes: Uint8Array, size = 4 * 1024 * 1024): AsyncGenerator<Uint8Array> {
+	for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size)
 }
 
 export function registerUpdates(plugin: OxidianPlugin): Updates {

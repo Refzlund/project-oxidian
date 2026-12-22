@@ -77,6 +77,8 @@ export interface Status {
 	queued: number
 	/** The phone's own Obsidian vault, set up from a join link (the start screen's Install / Open Obsidian). */
 	vault: VaultSetup
+	/** Oxidian itself in the vault on this phone: what the app has to say about it. Absent from an older app. */
+	oxidian?: OxidianCare
 	/** `play` or `direct`: which build this is (the donate link exists only in `direct`). */
 	flavor: 'play' | 'direct'
 	version: string
@@ -120,6 +122,32 @@ export interface VaultLink {
 	/** The folder's name, and where it is in words (`Documents/Family`). */
 	folder: string
 	location: string
+}
+
+/**
+ * Oxidian in the vault on this phone, looked after by the app (Kotlin vault/guard/OxidianGuard.kt): the app keeps a good
+ * copy and puts Oxidian back when its files go missing or are damaged, as Oxidian then can't do it itself.
+ */
+export interface OxidianCare {
+	/**
+	 * The start screen's card. `repaired`: the app put Oxidian back (Obsidian must be restarted). `missing`: its files are
+	 * gone or damaged and the app doesn't put them back by itself: the person took Oxidian off Obsidian's plugin list, the
+	 * app may not write there, or it couldn't fetch Oxidian. Null for nothing to say.
+	 */
+	card: 'missing' | 'repaired' | null
+	/** The vault folder the card is about, in words (`Documents/Family`). */
+	location: string | null
+	/** Repair asks for the vault's folder first: the app may not write to it yet (a vault from app 0.2). */
+	needsFolder: boolean
+	/** Settings offers "Let the app look after Oxidian": a vault is on this phone, and the app may not write to it. */
+	offer: boolean
+	/**
+	 * The newest release's version when it is too old to put back (Kotlin `FIRST_SAFE_OXIDIAN`): it could lose its own files
+	 * again, so the app waits for a newer one. Null otherwise.
+	 */
+	tooOld: string | null
+	/** The app puts Oxidian back by itself once it can; false when only Repair does. */
+	byItself: boolean
 }
 
 /** One line of the install's checklist: still to do, being done now, or done. */
@@ -640,6 +668,16 @@ export interface NativeMethods {
 	linkVault: { args: Record<string, never>; result: { state: 'linked' | 'cancelled'; vault: VaultSetup } }
 	/** Stops reading note texts from the vault folder (texts come from the server again). */
 	unlinkVault: { args: Record<string, never>; result: Status }
+	/**
+	 * "Repair" on the card about Oxidian: puts its files back (the app's good copy, else the latest release) and switches
+	 * it on in Obsidian's plugin list; opens the folder picker first when `needsFolder`. `fine`: it was whole and on.
+	 * `waiting`: nothing was put back, as the newest release is too old (`OxidianCare.tooOld`).
+	 * `switch-on`: its files are back, but the plugin list can't be read, so the person switches it on in Obsidian.
+	 * Rejects `other-folder` (not the vault's), `offline`, `bad-release`, `vault-write`, `busy`, or as `linkVault`.
+	 */
+	repairOxidian: { args: Record<string, never>; result: { state: 'repaired' | 'fine' | 'switch-on' | 'waiting' | 'cancelled'; status: Status } }
+	/** Closes a card about Oxidian, or the offer in Settings for good. */
+	dismissOxidian: { args: { what: 'missing' | 'repaired' | 'offer' }; result: Status }
 	/**
 	 * One note's text, for a screen showing a note that came without it: from the vault on this phone (or, when that
 	 * lacks it or is behind, the server's, not kept). Without a linked vault only what the phone has; null for none.

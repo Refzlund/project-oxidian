@@ -156,6 +156,12 @@ export interface Ports {
 	exclusions?: string[];
 	/** Files or folders that stay on this device (each device keeps its own; plugin code is never one). */
 	deviceFiles?: string[];
+	/**
+	 * A phone: a change to Oxidian's own code goes to the vault only when Oxidian's updater made it (through
+	 * `SyncEngine.changeOwnCode`). Any other gives way to the vault's version: the phone app puts lost files back from a
+	 * copy that may be older. Default: every change goes (a computer, where the owner's own builds are installed).
+	 */
+	ownCodeByUpdaterOnly?: boolean;
 	/** This device joined an existing vault: on its first complete sync the vault's settings win (see `Ctx.adoptConfig`). */
 	adoptConfig?: boolean;
 	/**

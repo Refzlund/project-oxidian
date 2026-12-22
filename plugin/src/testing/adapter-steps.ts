@@ -7,11 +7,18 @@ type Disk = Pick<MemoryFs, 'files' | 'put'>
 /**
  * @description Obsidian over a disk in memory: the parts of its two file adapters (desktop's and the phone's, 1.15.1)
  *   and of its vault that `ObsidianVaultFs` uses, each change they make to the disk a step of its own. Read in its
- *   `app.js`: text is written in place, which empties the file and then fills it, and a rename refuses a taken path.
+ *   `app.js`: text is written in place, which empties the file and then fills it, and a rename refuses a taken path. The
+ *   phone's file system below it (`fs`) moves a file onto another one, which goes first, inside that one call.
  * @param step - asked before each change; one that never answers is an app that has ended
  * @param told - hears of each change afterwards, as the vault's own events tell it
+ * @param refuses - the phone's file system refuses a taken path too, as an iPhone's may
  */
-export function steppedApp(disk: Disk, step: (what: string) => Promise<void>, told: (event: 'modify' | 'create' | 'delete', path: string) => void = () => {}): App {
+export function steppedApp(
+	disk: Disk,
+	step: (what: string) => Promise<void>,
+	told: (event: 'modify' | 'create' | 'delete', path: string) => void = () => {},
+	refuses = false
+): App {
 	const { files } = disk
 	const read = (path: string) => {
 		const file = files.get(path)
@@ -30,8 +37,41 @@ export function steppedApp(disk: Disk, step: (what: string) => Promise<void>, to
 		}
 		told(there ? 'modify' : 'create', path)
 	}
+	/** Moves a file to a path that is free. */
+	const move = async (from: string, to: string) => {
+		const file = files.get(from)
+		if (!file) throw new Error(`ENOENT: ${from}`)
+		await step(`rename ${from} to ${to}`)
+		files.delete(from)
+		files.set(to, file)
+	}
 	const adapter = {
 		getFullPath: (path: string) => path,
+		queue: <T>(turn: () => Promise<T>) => turn(),
+		async reconcileInternalFile(path: string) {
+			told(files.has(path) ? 'modify' : 'delete', path)
+		},
+		fs: {
+			exists: async (path: string) => files.has(path) || isFolder(path),
+			async stat(path: string) {
+				const { bytes, mtime } = files.get(path)!
+				return { size: bytes.length, mtime }
+			},
+			async rename(from: string, to: string) {
+				if (files.has(to) && refuses) throw new Error('Destination file already exists!')
+				if (files.has(to)) {
+					await step(`remove ${to}`)
+					files.delete(to)
+				}
+				await move(from, to)
+			},
+			async delete(path: string) {
+				await step(`remove ${path}`)
+				files.delete(path)
+			},
+			readBinary: async (path: string) => read(path).buffer,
+			writeBinary: (path: string, data: ArrayBuffer) => fill(path, new Uint8Array(data))
+		},
 		async exists(path: string) {
 			return files.has(path) || isFolder(path)
 		},
@@ -68,11 +108,7 @@ export function steppedApp(disk: Disk, step: (what: string) => Promise<void>, to
 		},
 		async rename(from: string, to: string) {
 			if (files.has(to)) throw new Error('Destination file already exists!')
-			const file = files.get(from)
-			if (!file) throw new Error(`ENOENT: ${from}`)
-			await step(`rename ${from} to ${to}`)
-			files.delete(from)
-			files.set(to, file)
+			await move(from, to)
 			told('create', to)
 		},
 		async remove(path: string) {
@@ -99,10 +135,35 @@ export function steppedApp(disk: Disk, step: (what: string) => Promise<void>, to
 	return { vault } as unknown as App
 }
 
-/** Node's `fs`, as far as the desktop's file reading asks for it, over a disk in memory. For `window.require`. */
-export const nodeFsOver = (disk: Disk) => ({
+/**
+ * @description Node's `fs`, as far as the desktop's reading and replacing of files asks for it, over a disk in memory. For
+ *   `window.require`. Its `rename` replaces a file in one step.
+ * @param step - as for `steppedApp`
+ */
+export const nodeFsOver = ({ files }: Disk, step: (what: string) => Promise<void>) => ({
 	createReadStream: async function* (path: string, { highWaterMark }: { highWaterMark: number }) {
-		const { bytes } = disk.files.get(path)!
+		const { bytes } = files.get(path)!
 		for (let i = 0; i < bytes.length; i += highWaterMark) yield Buffer.from(bytes.subarray(i, i + highWaterMark))
+	},
+	promises: {
+		async access(path: string) {
+			if (!files.has(path)) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })
+		},
+		async stat(path: string) {
+			const file = files.get(path)
+			if (!file) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })
+			return { size: file.bytes.length, mtimeMs: file.mtime }
+		},
+		async rename(from: string, to: string) {
+			const file = files.get(from)
+			if (!file) throw Object.assign(new Error(`ENOENT: ${from}`), { code: 'ENOENT' })
+			await step(`${files.has(to) ? 'replace' : `rename ${from} to`} ${to}`)
+			files.delete(from)
+			files.set(to, file)
+		},
+		async unlink(path: string) {
+			await step(`remove ${path}`)
+			files.delete(path)
+		}
 	}
 })

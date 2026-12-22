@@ -50,6 +50,8 @@ export interface JoinOptions {
 	/** Files it syncs at once, and the chunk bytes they may hold (`Ports.transfers`, `Ports.transferBytes`). */
 	transfers?: number;
 	transferBytes?: number;
+	/** A phone: only its updater's changes to Oxidian's own code go up (`Ports.ownCodeByUpdaterOnly`). */
+	ownCodeByUpdaterOnly?: boolean;
 	/** Its network and mobile-data limits (`Ports.network`, `Ports.mobileData`), for a test of the limits. */
 	network?: Ports['network'];
 	mobileData?: Ports['mobileData'];
@@ -105,6 +107,7 @@ export class World {
 			build: this.build,
 			joinChoices,
 			merges: options.merges,
+			ownCodeByUpdaterOnly: options.ownCodeByUpdaterOnly,
 			network: options.network,
 			mobileData: options.mobileData
 		});
