@@ -527,6 +527,28 @@ describe.each([
 		expect([his(pair, 'C3'), his(pair, 'E8')]).toEqual(['nb', '1'])
 	})
 
+	test('he cuts a value, she adds a row below everything, fills it and types over the pasted value: his undo puts his value back and leaves hers, told; redone, hers stays', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(cut('B3', 'E3'))
+		pair.basiaDoes(insertRow(7))
+		pair.basiaDoes(typeIn('A7', 'new'))
+		pair.basiaDoes(typeIn('E3', 'hers'))
+		pair.arthurDoes('undo')
+		const left = 'Your undo left Sheet 1!E3 as it is: it was changed elsewhere after the change was made.'
+		const stands = () => [his(pair, 'B3'), his(pair, 'E3'), his(pair, 'A7'), his(pair, 'C3')]
+		expect([stands(), pair.arthur.notices]).toEqual([['3', 'hers', 'new', 'nb'], [left]])
+		pair.arthurDoes('redo')
+		expect([stands(), pair.arthur.notices]).toEqual([['', 'hers', 'new', 'nb'], [left]])
+		expect([pair.basia.text, pair.basia.notices]).toEqual([pair.arthur.text, []])
+	})
+
+	test('he cuts a value, she adds a row above it: his undo is not made, told', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(cut('B3', 'E3'))
+		pair.basiaDoes(insertRow(2))
+		isRefused(pair, 'undo', refused('undo', inserted, 'rows'))
+	})
+
 	test('with nothing to undo, nothing is said', () => {
 		const pair = new Pair(spreadsheetWith(records), live)
 		pair.basiaDoes(insertRow(2))
