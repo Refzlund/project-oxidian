@@ -25,9 +25,9 @@ It can also happen with both left open:
 - if somebody else has sorted more than 1,000 rows;
 - if somebody else has changed rows about ten times, sometimes fewer. Inserting twenty rows in one go counts as one.
 
-The same can happen when you've only just opened the spreadsheet or your connection has just come back, if you type within the first few seconds while somebody else is changing rows. That's above all so if you close the spreadsheet again at once; if it's been in use for some time, also when you leave it open.
+The same can happen when one of you has only just opened the spreadsheet or has just been connected again: one of you types within the first few seconds while the other changes rows. That's above all so if whoever typed closes the spreadsheet again at once; if it's been in use for some time, also when it's left open.
 
-*What to do:* after opening a spreadsheet, or once your connection is back, wait a few seconds before you type. After working offline, check that what you typed stands in the right rows. If it doesn't, delete it and type or paste it again.
+*What to do:* after opening a spreadsheet, or once your connection is back, wait a few seconds before you type. When others are working in it, leave it open for a few seconds after you've typed. After working offline, check that what you typed stands in the right rows. If it doesn't, delete it and type or paste it again.
 
 ## Undoing
 
@@ -128,7 +128,7 @@ Here `250` is what you typed, and `Anna` stood in the other cell. The spreadshee
 
 *What to do:* look for a conflict copy beside the note, named like `Budget (conflict Anna 2026-12-22 0839).md`. Your row is in it. Add only that row again, in the opened sheet itself. Don't put the copy in place of the note, because what the other person typed just before is missing from it.
 
-**Only one of two changes is kept.** Two people change the same cell at the same moment. The other person isn't always told, and on any sheet but the first in the spreadsheet, usually nobody is.
+**Only one of two changes is kept.** Two people change the same cell at the same moment. The other person isn't always told, and on any sheet but the first in the spreadsheet, usually nobody is. A colour, a number format, bold or a comment counts as a change too: what you typed can be gone even if the other person only coloured the cell. If you clear or cut a cell just as somebody colours it, its old content can come back.
 
 *What to do:* agree who fills in which cells. Look at the cell again after a moment, and type the value again if it isn't yours.
 
