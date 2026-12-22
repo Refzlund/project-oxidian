@@ -51,6 +51,18 @@ function heard<K extends keyof EngineEvents>(d: TestDevice, event: K): EngineEve
 const filesOn = (d: TestDevice) => Object.fromEntries(Object.entries(snapshot(d.fs)).filter(([path]) => path !== '.oxidian/folder-id'));
 const onServer = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => f.path).sort();
 
+/**
+ * Waits until the server shares a person's new file with the agent. It's kept from others until word of the person's last edits
+ * comes (their device's next mark, sent on its own after the upload) and a moment more: moving the clock once, right after the
+ * upload, may come before that word, and the moment then only begins.
+ */
+async function shared(agent: TestDevice, path: string): Promise<void> {
+	await until(async () => {
+		world.server.advance(LIMITS.newFileHoldMs);
+		return (await onServer(agent)).includes(path);
+	});
+}
+
 // ── Files it leaves alone ──
 
 test('an ignored file is neither sent, fetched nor deleted, and catches up once it isn’t ignored', async () => {
@@ -65,8 +77,7 @@ test('an ignored file is neither sent, fetched nor deleted, and catches up once 
 	laptop.fs.put('Work/dist/theirs.js', 'theirs');
 	laptop.fs.put('Work/dist/old.js', 'two');
 	await laptop.engine.syncNow();
-	// Past the moment a person's new file is kept from others.
-	world.server.advance(31_000);
+	await shared(agent, 'Work/dist/theirs.js');
 	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
 	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
 	expect(Object.keys(filesOn(agent)).sort()).toEqual(['Work/a.md', 'Work/dist/new.js']);
@@ -80,6 +91,53 @@ test('an ignored file is neither sent, fetched nor deleted, and catches up once 
 	expect(agent.fs.text('Work/dist/theirs.js')).toBe('theirs');
 	expect(agent.fs.text('Work/dist/old.js')).toBe('two');
 	expect(await onServer(laptop)).toContain('Work/dist/new.js');
+});
+
+test('a person’s new file the server still keeps back comes by itself once shared, ignored until then or not, here or away', async () => {
+	// Word of the person's last edits, which a new file waits for, is held back until the test lets it go.
+	const held: (() => void)[] = [];
+	const socket = (url: string) => {
+		const ws = new WebSocket(url);
+		const send = ws.send.bind(ws);
+		ws.send = (data) => void (typeof data === 'string' && data.includes('"t":"mark"') ? held.push(() => send(data)) : send(data as string));
+		return ws as unknown as SocketLike;
+	};
+	world = new World();
+	const laptop = await world.setup('Ada', { socket });
+	await online(laptop);
+	await until(() => laptop.engine.connected);
+	laptop.fs.put('Work/a.md', 'a\n');
+	await world.settle(2);
+	let ignoring = true;
+	const agent = await agentOf(laptop, { ignored: (path) => ignoring && path.startsWith('Work/dist'), deleteBrake: BRAKE });
+	await until(() => agent.engine.connected);
+
+	for (const [name, away] of [['one.js', false], ['two.js', true]] as const) {
+		const path = `Work/dist/${name}`;
+		ignoring = true;
+		laptop.fs.put(path, name);
+		await laptop.engine.syncNow();
+		await until(() => held.length > 0);
+		world.server.advance(31_000);
+		// The machine reads past the upload without being told of it: there is nothing to remember.
+		expect((await agent.engine.flush()).done).toBe(true);
+		await offline(agent);
+		ignoring = false;
+		if (!away) {
+			await online(agent);
+			await agent.engine.syncNow();
+			await until(() => agent.engine.connected);
+		}
+		expect(await onServer(laptop)).toContain(path);
+		expect(await onServer(agent)).not.toContain(path);
+		expect(agent.fs.text(path)).toBeUndefined();
+
+		for (const go of held.splice(0)) go();
+		await shared(agent, path);
+		// Nobody asks for a pass: the server's log tells the machine of it now.
+		if (away) await online(agent);
+		await until(() => agent.fs.text(path) === name);
+	}
 });
 
 // ── What may go up ──
@@ -592,7 +650,7 @@ test('keeping nothing of the vault goes with placeholders for a folder, which co
 	laptop.fs.put('Work/later.txt', 'later');
 	laptop.fs.put('Read/later.txt', 'later');
 	await laptop.engine.syncNow();
-	world.server.advance(31_000);
+	for (const path of ['Work/later.txt', 'Read/later.txt']) await shared(agent, path);
 	await agent.engine.syncNow();
 	expect(filesOn(agent)['Work/later.txt']).toBe('');
 	expect(Object.keys(filesOn(agent))).not.toContain('Read/later.txt');

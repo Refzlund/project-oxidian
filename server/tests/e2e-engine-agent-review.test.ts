@@ -55,6 +55,18 @@ function heard<K extends keyof EngineEvents>(d: TestDevice, event: K): EngineEve
 
 const filesOn = (d: TestDevice) => Object.fromEntries(Object.entries(snapshot(d.fs)).filter(([path]) => path !== '.oxidian/folder-id'));
 const onServer = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => f.path).sort();
+
+/**
+ * Waits until the server shares a person's new file with the agent. It's kept from others until word of the person's last edits
+ * comes (their device's next mark, sent on its own after the upload) and a moment more: moving the clock once, right after the
+ * upload, may come before that word, and the moment then only begins.
+ */
+async function shared(agent: TestDevice, path: string): Promise<void> {
+	await until(async () => {
+		world.server.advance(LIMITS.newFileHoldMs);
+		return (await onServer(agent)).includes(path);
+	});
+}
 /** What is kept in \`.oxidian/unsaved/\`, name and text. */
 const unsaved = (d: TestDevice) => Object.fromEntries(Object.entries(filesOn(d)).filter(([path]) => path.startsWith('.oxidian/unsaved/')).map(([path, text]) => [path.slice('.oxidian/unsaved/'.length), text]));
 
@@ -268,7 +280,7 @@ test('a file that stops being ignored while the network is cut still comes once 
 	laptop.fs.put('Work/data/b.txt', 'b');
 	laptop.fs.put('Work/data/c.txt', 'c');
 	await laptop.engine.syncNow();
-	world.server.advance(31_000);
+	for (const path of ['Work/data/b.txt', 'Work/data/c.txt']) await shared(agent, path);
 	await agent.engine.syncNow();
 	expect(Object.keys(filesOn(agent))).toEqual(['Work/a.md']);
 
