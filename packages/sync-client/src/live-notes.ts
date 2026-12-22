@@ -116,6 +116,8 @@ export class NoteDocs {
 	private cancelMark: (() => void) | null = null;
 	/** Each note's count at its last edit here, until the server's count passes it: those are synced again on connect. */
 	private edited = new Map<string, number>();
+	/** Of those, the ones the last session left, each with its count then, until a welcome says what the server has. */
+	private readonly unsure = new Map<string, number>();
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
 	/** Called with the level the server gave this person on a note it opened (every "opened", changed or not). */
@@ -160,7 +162,15 @@ export class NoteDocs {
 	async load(): Promise<void> {
 		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
-		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
+		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) {
+			this.made = Math.max(this.made, n);
+			this.edited.set(id, n);
+			// → KEY: to be sent until the server's count says it has them (`welcomed`). The first pass is often done before the
+			//   socket is up, and with nothing in line it told the server over HTTP that it had every edit: the list was
+			//   emptied, and what was written offline before the restart stayed on this device alone.
+			this.dirty.add(id);
+			this.unsure.set(id, n);
+		}
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -202,9 +212,13 @@ export class NoteDocs {
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
-			if (n <= mark) this.edited.delete(id);
-			else if (!this.live.get(id)) this.dirty.add(id);
+			if (n <= mark) {
+				this.edited.delete(id);
+				// (Written in again since, it may be waiting for that.)
+				if (this.unsure.get(id) === n) this.dirty.delete(id);
+			} else if (!this.live.get(id)) this.dirty.add(id);
 		}
+		this.unsure.clear();
 		this.saveEdited();
 		if (this.dirty.size) this.scheduleFlush();
 		this.scheduleMark();
@@ -266,16 +280,19 @@ export class NoteDocs {
 		const fileId = fileOfKey(key);
 		this.docs.set(key, doc);
 		doc.on('update', (update: Uint8Array, origin: unknown) => {
-			this.save(key, doc);
 			if (origin === REMOTE) {
+				this.save(key, doc);
 				this.onRemoteChange(fileId);
 				return;
 			}
 			this.made++;
 			const made = this.made;
 			this.edited.set(fileId, made);
-			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			// → KEY: listed before the document is kept. Ended in between the other way round, the next start found the edit in
+			//   the document and in the file, and on no list: it was taken for sent.
 			this.saveEdited();
+			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			this.save(key, doc);
 			this.scheduleMark();
 			this.checkLayoutSoon(fileId);
 			const live = this.live.get(fileId);
