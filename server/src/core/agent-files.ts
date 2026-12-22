@@ -19,6 +19,7 @@ import { mayWritePath, type Reader } from './access';
 import { linesFrom, matchingLines, mayBeText, readCursor, replaceIn, textVersion, TEXT_FILE_MAX, writeCursor, type Cursor, type LineMatch } from './agent-text-tools';
 import { withoutOwner } from './files';
 import { inExactFolder } from './folder-state';
+import { compareKeys, keyRanges, type KeyRange } from './key-ranges';
 import { chunksOf, pathKey, type FileRow } from './rows';
 import type { VaultHost } from './vault-host';
 
@@ -71,8 +72,11 @@ export type AgentToolReply<T extends AgentTool = AgentTool> =
 
 /** Rows one step of a listing reads from the database. */
 const ROWS = 250;
-/** Stored chunks one search call may make the Worker read: well under the Workers free plan's 50 requests a call. */
-const SEARCH_CHUNKS = 40;
+/**
+ * Stored chunks one call may make the Worker read: well under the Workers free plan's 50 requests a call. A file of
+ * `TEXT_FILE_MAX` cut as devices cut has about twelve; one with more than this was cut to cost, and isn't read.
+ */
+export const READ_CHUNKS = 40;
 
 const PATH_PROBLEMS: Record<AgentPathProblem, string> = {
 	secret: "Files with a name like that hold logins or private keys, which don't belong in the vault: leave it out.",
@@ -201,7 +205,8 @@ export class AgentFiles {
 			if (row.kind === 'blob' && (!mayBeText(path) || row.size > TEXT_FILE_MAX)) continue;
 			const last = files.at(-1);
 			const stored = row.kind === 'blob' ? this.stored(row, path) : undefined;
-			if (last && (files.length >= LIMITS.agentSearchFiles || chars >= LIMITS.agentSearchChars || found > LIMITS.agentPage || chunks + (stored?.chunks.length ?? 0) > SEARCH_CHUNKS))
+			if (stored && stored.chunks.length > READ_CHUNKS) continue;
+			if (last && (files.length >= LIMITS.agentSearchFiles || chars >= LIMITS.agentSearchChars || found > LIMITS.agentPage || chunks + (stored?.chunks.length ?? 0) > READ_CHUNKS))
 				return { search: files, next: writeCursor({ key: last.key, fileId: last.fileId, line: 0 }) };
 			const at = cursorAt(row);
 			const file: SearchedFile = { path, key: at.key, fileId: at.fileId, after: from?.fileId === row.file_id ? from.line : 0 };
@@ -327,12 +332,20 @@ export class AgentFiles {
 		return null;
 	}
 
-	/** The files a caller may see below a folder ('' for all), in the order of their paths' lower case, after `from`. */
+	/**
+	 * The files a caller may see below a folder ('' for all), in the order of their paths' lower case, after `from`. Reads
+	 * only the parts of the vault the caller was given (`keyRanges`), so an agent's small folder costs what the folder holds.
+	 */
 	private *visible(reader: Reader, folder: string, from: Cursor | null): Generator<Seen> {
-		// Every shared path's key starts with NUL, a personal file's with its person's id (`pathKey`); `0` follows `/`.
-		const start = pathKey(folder === '' ? '' : `${folder}/`, 'vault', '');
-		const end = folder === '' ? '\u0001' : pathKey(`${folder}0`, 'vault', '');
-		let after = from && { key: pathKey(from.key, 'vault', ''), id: from.fileId, again: from.line > 0 };
+		const after = from && { key: pathKey(from.key, 'vault', ''), id: from.fileId, again: from.line > 0 };
+		for (const range of keyRanges(folder, reader.agent?.folders)) {
+			if (after && compareKeys(range.end, after.key) <= 0) continue;
+			yield* this.visibleIn(reader, range, after);
+		}
+	}
+
+	private *visibleIn(reader: Reader, { start, end }: KeyRange, from: { key: string; id: string; again: boolean } | null): Generator<Seen> {
+		let after = from;
 		for (;;) {
 			const rows = this.host.sql.all<Row>(
 				`SELECT ${COLUMNS} FROM files WHERE deleted = 0 AND path_key >= ? AND path_key < ?

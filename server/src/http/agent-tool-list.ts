@@ -87,7 +87,7 @@ export const TOOL_LIST: readonly ToolDescription[] = [
 	tool(
 		'write',
 		'Write a file',
-		'Makes a text file, or replaces the whole text of one. Folders are made as needed. To change part of a file, use `edit`. The text from before stays in the file\'s history. When you change something you read, give its `version` as `expect`, so that nobody\'s newer text is replaced.',
+		'Makes a text file, or replaces the whole text of one. Folders are made as needed. To change part of a file, use `edit`. When someone else changed the file last, their text stays in its history. When you change something you read, give its `version` as `expect`, so that nobody\'s newer text is replaced.',
 		{
 			path: path('The file'),
 			text: { type: 'string', description: `The whole text: Markdown for a note (.md). At most ${LIMITS.agentWriteChars.toLocaleString('en-US')} characters. No passwords, keys or tokens.`, maxLength: LIMITS.agentWriteChars },

@@ -1,13 +1,18 @@
 import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { agentFolderLevel, agentSees } from '@oxidian/access';
 import { contentHash, sha256 } from '@oxidian/content';
 import { AGENT_TOOLS, parse, SyncError, utf8, type AgentTool, type Principal } from '@oxidian/protocol';
 import { countLines, decodeText, linesFrom, matchingLines, readCursor, replaceIn, textVersion, writeCursor } from '../src/core/agent-text-tools';
 import { editText } from '../src/core/agent-files';
+import { compareKeys, keyRanges } from '../src/core/key-ranges';
+import { pathKey } from '../src/core/rows';
 import type { VaultRequest } from '../src/http/agents';
 import { adviceFor, agentToolRoute, runAgentTool, toolArguments, ToolRefusal } from '../src/http/agent-tools';
 import { FROM_THE_VAULT, TOOL_LIST } from '../src/http/agent-tool-list';
 import { forgetCaller, KEY_KEPT_MS, rememberCaller } from '../src/http/key-cache';
-import { answerMessage, isOwnOrigin, toolText } from '../src/http/mcp';
+import { bodyText, MESSAGE_MAX } from '../src/http/body';
+import { answerMessage, isOwnOrigin, mcp, toolText } from '../src/http/mcp';
 
 /** The tools' pure parts and MCP's messages, without a vault; `e2e-agent-tools` and `e2e-mcp` run them against one. */
 
@@ -78,6 +83,59 @@ test('a cursor reads back, and nothing else is one', () => {
 	const cursor = { key: 'site/“a”.md', fileId: 'f1', line: 3 };
 	expect(readCursor(writeCursor(cursor))).toEqual(cursor);
 	for (const bad of ['', 'x', '[]', '["a","b"]', '["a","b","c"]', '{"key":"a"}']) expect(() => readCursor(bad)).toThrow(SyncError);
+});
+
+// ── What a listing reads ──
+
+test('the parts of the vault read for a workspace hold every file it may see, once, in the database’s order', () => {
+	const names = ['a', 'B', 'b.pem', '.x', 'a b', 'a-', 'é', '\uffee', '😀', 'ı', 'a.md'];
+	let seed = 7;
+	const pick = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+	const path = () => Array.from({ length: 1 + pick(3) }, () => names[pick(names.length)]).join('/');
+	const db = new Database(':memory:');
+	db.run('CREATE TABLE files (path_key TEXT, path TEXT)');
+	const paths = [...new Map(Array.from({ length: 700 }, path).map((p) => [p.toLowerCase(), p])).values()];
+	for (const p of paths) db.run('INSERT INTO files VALUES (?, ?)', [pathKey(p, 'vault', ''), p]);
+	const read = ({ start, end }: { start: string; end: string }) => (db.query('SELECT path FROM files WHERE path_key >= ? AND path_key < ? ORDER BY path_key').all(start, end) as { path: string }[]).map((r) => r.path);
+	const everything = read({ start: '\u0000', end: '\u0001' });
+	expect(everything).toHaveLength(paths.length);
+	expect([...paths].sort((a, b) => compareKeys(a.toLowerCase(), b.toLowerCase()))).toEqual(everything);
+
+	let left = 0;
+	for (let round = 0; round < 300; round++) {
+		const folders = Array.from({ length: 1 + pick(6) }, () => ({ path: pick(8) ? path() : '', level: (['hidden', 'read', 'edit'] as const)[pick(3)] }));
+		const folder = pick(3) ? '' : path();
+		const got = keyRanges(folder, folders).flatMap(read);
+		const seen = (p: string) => agentSees(p, folders) !== 'hidden';
+		const mine = everything.filter((p) => seen(p) && (folder === '' || p.toLowerCase().startsWith(`${folder}/`.toLowerCase())));
+		expect([folders, folder, got.filter(seen)]).toEqual([folders, folder, mine]);
+		// Nothing more is read than hidden folders and logins in what it was given.
+		expect(got.filter((p) => agentFolderLevel(p, folders) === 'hidden')).toEqual([]);
+		left += everything.length - got.length;
+	}
+	expect(left).toBeGreaterThan(10_000);
+	expect(keyRanges('', undefined).flatMap(read)).toEqual(everything.filter((p) => !p.startsWith('.')));
+});
+
+test('a call is read no further than the largest one may be, whatever it says of its length', async () => {
+	for (const says of [undefined, '10', '999999999']) {
+		for (const route of [(r: VaultRequest) => agentToolRoute(r, 'write'), mcp]) {
+			let given = 0;
+			const body = new ReadableStream<Uint8Array>({
+				pull(to) {
+					if (++given > 100) return to.close();
+					to.enqueue(new Uint8Array(1024 * 1024).fill(97));
+				}
+			});
+			const request = { method: 'POST', body, headers: new Headers({ authorization: `Bearer ${KEY}`, ...(says ? { 'content-length': says } : {}) }), json: () => new Response(body).json(), arrayBuffer: () => new Response(body).arrayBuffer() };
+			const r = { ...fakeRequest([], []).r, url: new URL('http://x/'), method: 'POST', request, call: async () => ({ person: 'p', device: 'd' }) } as unknown as VaultRequest;
+			const res = await route(r);
+			expect([says, res.status, (await res.json()).error]).toEqual([says, 413, 'too-large']);
+			expect(given).toBeLessThanOrEqual(says === '999999999' ? 1 : MESSAGE_MAX / (1024 * 1024) + 3);
+		}
+	}
+	expect(await bodyText(new Request('http://x/', { method: 'POST', body: 'é€😀' }), 9)).toBe('é€😀');
+	expect(await bodyText(new Request('http://x/', { method: 'POST', body: 'é€😀' }), 8)).toBeNull();
 });
 
 // ── Arguments ──

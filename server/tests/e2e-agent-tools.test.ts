@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { contentHash, sha256 } from '@oxidian/content';
 import { AgentApi } from '@oxidian/sync-client';
 import { LIMITS, type AgentFolder, type AgentTool, type AgentToolAnswers, type AgentToolInput } from '@oxidian/protocol';
 import type { Sql } from '../src/core/sql';
@@ -125,6 +126,72 @@ test('a long list and a long search come in pages that miss nothing and repeat n
 	expect(second.next).toBeUndefined();
 	expect(heard.join('\n')).not.toContain('Secret');
 }, 60_000);
+
+test('listing and searching read only what the workspace was given, not the vault', async () => {
+	await start({ 'Site/z.md': 'needle\n' }, [{ path: 'Site', level: 'read' }, { path: 'Site/Secret', level: 'hidden' }, { path: 'Work', level: 'edit' }]);
+	const paths = Array.from({ length: 900 }, (_, i) => `${i % 3 ? 'Diary' : 'Site/Secret'}/n${i}.md`);
+	for (let i = 0; i < paths.length; i += 200) await laptop.engine.api.commit(paths.slice(i, i + 200).map((path) => ({ op: 'note' as const, path, update: 'AAA=', mtime: 1 })), 0);
+	world.server.advance(31_000);
+	const sql = (world.server.core(world.vault) as unknown as { sql: Sql }).sql;
+	const all = sql.all;
+	let rows = 0;
+	sql.all = ((query: string, ...params: never[]) => {
+		const got = all.call(sql, query, ...params);
+		if (query.includes('path_key >=')) rows += got.length;
+		return got;
+	}) as typeof sql.all;
+	expect((await ok('list', {})).entries).toMatchObject([{ path: 'Site', files: 1 }, { path: 'Work', files: 0 }]);
+	expect((await ok('list', { deep: true })).entries).toHaveLength(2);
+	expect((await ok('list', { folder: 'Site' })).entries).toHaveLength(1);
+	expect((await ok('search', { query: 'needle' })).matches).toHaveLength(1);
+	expect(await refusal('list', { folder: 'Diary' })).toContain('no such folder');
+	expect(rows).toBeLessThan(10);
+});
+
+test('a file cut into so many pieces that reading it would cost is passed over', async () => {
+	await start({ 'Site/a.md': 'needle in a note\n' });
+	const core = world.server.core(world.vault);
+	const p = { vault: world.vault, person: laptop.info.personId, device: laptop.info.deviceId };
+	const piece = new TextEncoder().encode('needle\n');
+	const hash = await sha256(piece);
+	world.server.blobs.set(`${world.vault}/${hash}`, piece);
+	core.chunkPresent(p, hash, piece.length);
+	for (const [path, n] of [['Site/0-costly.txt', 41], ['Site/1-fine.txt', 40]] as const) {
+		const chunks = Array.from({ length: n }, () => ({ hash, size: piece.length }));
+		core.commit(p, [{ op: 'put', path, base: null, hash: await contentHash(chunks), size: n * piece.length, mtime: 1, chunks }]);
+	}
+	world.server.advance(31_000);
+	const found = new Set<string>();
+	let after: string | undefined;
+	do {
+		const page = await ok('search', { query: 'needle', after });
+		page.matches.forEach((m) => found.add(m.path));
+		after = page.next;
+	} while (after !== undefined);
+	expect([...found].sort()).toEqual(['Site/1-fine.txt', 'Site/a.md']);
+	expect(await refusal('read', { path: 'Site/0-costly.txt' })).toContain('too large');
+	expect((await ok('read', { path: 'Site/1-fine.txt' })).lines).toBe(40);
+});
+
+test('what a person typed a moment ago is kept when an agent writes over it, however often', async () => {
+	await start();
+	const path = 'Site/Claude/notes.md';
+	const { fileId } = await ok('read', { path });
+	for (const [i, change] of [['write', { path, text: 'agent 0\n' }], ['write', { path, text: 'agent 1\n' }], ['edit', { path, find: 'by hand 2', replace: 'agent 2' }]].entries()) {
+		laptop.fs.put(path, `by hand ${i}\n`);
+		await laptop.engine.syncNow();
+		await until(async () => (await ok('read', { path })).text === `by hand ${i}\n`);
+		const { version } = await ok(change[0] as 'write', change[1] as never);
+		// The next is typed once the laptop has the agent's text, or the two would merge.
+		await until(async () => (await sha256(new TextEncoder().encode(laptop.fs.text(path)))) === version);
+	}
+	const { versions } = await laptop.engine.api.noteVersions(fileId);
+	const texts = await Promise.all(versions.map(async (v) => (await laptop.engine.api.noteVersion(fileId, v.n)).text));
+	for (const i of [0, 1, 2]) expect(texts).toContain(`by hand ${i}\n`);
+	// Its own writes one after another keep nothing more, so they can't push a person's text out.
+	for (let i = 0; i < 5; i++) await ok('write', { path, text: `again ${i}\n` });
+	expect((await laptop.engine.api.noteVersions(fileId)).versions).toHaveLength(versions.length);
+});
 
 test('read gives any text file, in pages of lines, with the version of its whole text', async () => {
 	await start();
@@ -369,6 +436,8 @@ test('a folder another machine claimed is refused in every tool that writes, say
 	expect((await ok('read', { path: 'Site/Claude/log.txt' })).text).toBe('first\nsecond\n');
 	const plain = await raw(world, `Bearer ${agent.bearer}`, 'POST', 'agent-tools/delete', { path: 'Site/Claude/log.txt' });
 	expect(plain).toMatchObject({ status: 409, body: { error: 'claimed', current: { folder: 'Site/Claude', name: 'Night shift', mine: false } } });
+	// Its machine's name is another agent's own words.
+	expect(plain.body.current).not.toHaveProperty('machine');
 	await holder.calls.releaseClaim('Site/Claude');
 	expect(await ok('write', { path: 'Site/Claude/log.txt', text: 'mine now\n' })).toMatchObject({ made: false });
 });
