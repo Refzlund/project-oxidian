@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { emptyCompanion } from '../core/companion'
@@ -119,6 +119,53 @@ describe('Redact every match says what it can’t have seen', () => {
 		expect(half).toContain('The text on pages 1–2 was recognised from a picture, so words may be misread or missing.')
 		expect(half).toContain('Check those pages yourself.')
 		expect(over([page, read('')]).model.unsure).toBe('Page 2 has no text, so it wasn’t searched: anything you see there isn’t marked. Check that page yourself.')
+	})
+
+	/** The dialog as it opens over `pages`, `jane` searched for, asking `mostlyPicture` of the pages. */
+	async function opened(pages: PageText[], mostlyPicture: SaveContext['mostlyPicture']) {
+		const ctx = { app: {}, pdfFile: {}, store: { companion: emptyCompanion(), readOnly: false, texts: { pages: async () => pages }, change: () => true }, mostlyPicture } as unknown as SaveContext
+		const model = new dialog.RedactDialogModel(ctx, () => {})
+		await model.load()
+		model.search = { query: 'jane', mode: 'words', ignoreCase: true }
+		await Bun.sleep(1)
+		return model
+	}
+
+	test('scans with a little text of their own, such as a page number, are named too, and only they are looked at', async () => {
+		const asked: number[] = []
+		const model = await opened([read('1'), read('2'), page, read(''), read('Jane', true)], async (n) => (asked.push(n), n < 3))
+		expect(asked).toEqual([1, 2, 3])
+		expect(model.unsure).toContain('Pages 1–2 are mostly a picture, so only the text stored with it was searched: words you see in the picture may not be marked.')
+		expect(model.unsure).not.toContain('Not every page')
+		const one = await opened([page, read('2')], async (n) => n === 2)
+		expect(one.unsure).toBe('Page 2 is mostly a picture, so only the text stored with it was searched: words you see in the picture may not be marked. Check that page yourself.')
+		expect((await opened([page], async () => false)).unsure).toBeNull()
+	})
+
+	test('until every page was looked at, or when one couldn’t be, it says so, and looking stops with the dialog', async () => {
+		const unchecked = 'Not every page has been checked for pictures, whose words can’t be searched.'
+		let go = (_: boolean) => {}
+		let asked = 0
+		const model = await opened([page, page, page], () => (asked++, new Promise((resolve) => (go = resolve))))
+		expect(model.unsure).toBe(unchecked)
+		model.dispose()
+		go(false)
+		await Bun.sleep(1)
+		expect(asked).toBe(1)
+
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		const failing = await opened([page, read('2')], async (n) => (n === 1 ? Promise.reject(new Error('Broken page')) : true))
+		expect(failing.unsure).toContain('Page 2 is mostly a picture')
+		expect(failing.unsure).toContain(unchecked)
+		expect(logged).toHaveBeenCalledTimes(1)
+		logged.mockRestore()
+	})
+
+	test('the open PDF’s pages are what is asked', async () => {
+		const { saveContext } = await import('../view/save-wiring')
+		const pdf = { file: {}, store: pane().store, layer: { mostlyPicture: async (n: number) => n === 7 } }
+		const ctx = saveContext({ app: {}, pdf, plugin: { settings: { data: { pdf: {} } } } } as unknown as Parameters<typeof saveContext>[0])!
+		expect([await ctx.mostlyPicture!(7), await ctx.mostlyPicture!(8)]).toEqual([true, false])
 	})
 
 	test('the notice after marking says it too, and stays; without anything to say it is as before', () => {

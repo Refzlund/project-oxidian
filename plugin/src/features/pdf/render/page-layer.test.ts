@@ -127,21 +127,33 @@ test('a part of a page moved to another: its words are there, gone from its cove
 })
 
 /** A layer over one page whose own text is `own`, the words recognised on it given by `recognised` as they stand. */
-function layerOfScan(own: string[]) {
-	const state = { recognised: null as RecognisedText | null, asked: 0, drawings: 0 }
+function layerOfScan(own: string[], OPS = {}) {
+	const state = { recognised: null as RecognisedText | null, asked: 0, drawings: 0, cleaned: 0, share: 1 }
 	const item = (str: string) => ({ str, dir: 'ltr', transform: [10, 0, 0, 10, 0, 0], width: 10, height: 10, fontName: 'f', hasEOL: false })
 	const page = {
 		view: [0, 0, 612, 792],
 		getTextContent: async () => ({ items: own.map(item), styles: {} }),
 		// One picture over the whole page: a scan.
-		getOperatorList: async () => (state.drawings++, { fnArray: [1], argsArray: [[612, 0, 0, 792, 0, 0]] }),
+		getOperatorList: async () => (state.drawings++, { fnArray: [1, 2], argsArray: [[612, 0, 0, 792 * state.share, 0, 0], []] }),
+		cleanup: () => (state.cleaned++, true),
 		commonObjs: { get: () => undefined }
 	}
 	const theme = { dark: false, background: [255, 255, 255] as [number, number, number], text: [0, 0, 0] as [number, number, number] }
-	const layer = new PageLayer({ OPS: {} } as never, { getPage: async () => page } as never, { mode: 'original', theme, keepPictures: false, mobile: false, recognised: async () => (state.asked++, state.recognised) })
+	const layer = new PageLayer({ OPS } as never, { getPage: async () => page } as never, { mode: 'original', theme, keepPictures: false, mobile: false, recognised: async () => (state.asked++, state.recognised) })
 	const words = (str: string): RecognisedText => ({ content: { items: [item(str)], styles: {}, recognised: true }, edges: [[0, 5, 10]] })
 	return { layer, state, words }
 }
+
+test('a page mostly covered by a picture is known as one, whatever text it has, and what was read to tell is let go', async () => {
+	const scan = layerOfScan(['Page 3'], { transform: 1, paintImageXObject: 2 })
+	expect(await scan.layer.mostlyPicture(1)).toBe(true)
+	expect(scan.state.cleaned).toBe(1)
+	// A black and white scan, drawn as a mask; a letter with a picture on its top half.
+	expect(await layerOfScan(['Page 3'], { transform: 1, paintImageMaskXObject: 2 }).layer.mostlyPicture(1)).toBe(true)
+	const letter = layerOfScan(['Dear Jane'], { transform: 1, paintImageXObject: 2 })
+	letter.state.share = 0.5
+	expect(await letter.layer.mostlyPicture(1)).toBe(false)
+})
 
 test('a page without text gives the words recognised on it, once told they came, with where their characters are', async () => {
 	const { layer, state, words } = layerOfScan([])

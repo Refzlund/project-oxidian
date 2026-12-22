@@ -87,6 +87,9 @@ export const forgetDismissed = () => dismissed.clear()
 /** How many pages without text, nearest the one in view, are looked at for writing after a search. */
 const pagesLookedAt = 12
 
+/** Why a PDF whose file has other bytes now than those shown can't be read. */
+const changedSince = 'This PDF changed since it was opened. Open it again first.'
+
 /** How often the engine may fail on a page before it's left out (its text is then said not to have been read). */
 const mostFailures = 2
 
@@ -228,7 +231,7 @@ export class Recognition {
 		let session: OcrSession | null = null
 		try {
 			const key = await pdf.kept()
-			if (!key) throw new Error('This PDF changed since it was opened. Open it again first.')
+			if (!key) throw new Error(changedSince)
 			const stage = (text: string) => {
 				if (!run.over && this.bar?.kind === 'reading') this.bar = { ...this.bar, stage: text }
 			}
@@ -278,7 +281,7 @@ export class Recognition {
 			if (page === null || run.over) return { words, unread }
 			left.delete(page)
 			const own = await pdf.layer.hasOwnText(page)
-			const before = own ? null : await this.kept.read(key, page)
+			const before = own ? null : await this.kept.read(await this.#placed(pdf, key), page)
 			if (own) words++
 			else if (before) words += before.words.length
 			else if ((this.#failures.get(page) ?? 0) >= mostFailures) unread.push(page)
@@ -289,14 +292,27 @@ export class Recognition {
 				const read = picture && (await until(run, this.#recognise(session, picture, page)))
 				if (run.over) return { words, unread }
 				if (picture && read) {
-					await this.kept.keep(key, page, { words: read, picture: { width: picture.width, height: picture.height } })
+					const now = await this.#placed(pdf, key)
+					if (run.over) return { words, unread }
+					await this.kept.keep(now, page, { words: read, picture: { width: picture.width, height: picture.height } })
 					words += read.length
-					if (!marked && !run.over && left.size) await this.#remember(key, true)
+					if (!marked && !run.over && left.size) await this.#remember(now, true)
 					marked = true
 				} else unread.push(page)
 			}
 			if (!run.over && this.bar?.kind === 'reading') this.bar = { ...this.bar, done: pages - left.size }
 		}
+	}
+
+	/**
+	 * The PDF being read, with the name its file has now: renamed since the run started, its text would be kept for a
+	 * file that isn't there, and stay when the PDF is deleted.
+	 * @throws when the file has other bytes than those being read: nothing could show, nor should keep, their text
+	 */
+	async #placed(pdf: RecognisedPdf, key: KeptPdf): Promise<KeptPdf> {
+		const now = await pdf.kept()
+		if (!now) throw new Error(changedSince)
+		return { ...key, place: now.place }
 	}
 
 	/** A picture's words. A failure ends the run, and is counted against its page: *Try again* starts with that one. */

@@ -173,7 +173,8 @@ describe('it goes with its PDF', () => {
 		await kept.keep(pdf('a', { place: at('Scans/A.pdf') }), 1, read('Hello'))
 		await kept.keep(pdf('a', { place: at('Scans/A.pdf'), languages: ['eng'] }), 1, read('Hello'))
 		await kept.keep(pdf('b', { place: at('B.pdf') }), 1, read('Hello'))
-		expect([await kept.holds(at('Scans/A.pdf')), await kept.holds(at('Scans')), await kept.holds(at('Scan'))]).toEqual([true, true, false])
+		await kept.keep(pdf('c', { place: at('C.pdf', 'other'), sessionOnly: true }), 1, read('Hello'))
+		expect(await Promise.all([at('Scans/A.pdf'), at('Scans'), at('Scan'), at(''), at('', 'other')].map((place) => kept.places(place)))).toEqual([[at('Scans/A.pdf')], [at('Scans/A.pdf')], [], [at('Scans/A.pdf'), at('B.pdf')], [at('C.pdf', 'other')]])
 		await kept.left(at('Scans/A.pdf'))
 		expect([...storage.pages.keys()].map((key) => key[0])).toEqual(['b'])
 	})
@@ -188,6 +189,18 @@ describe('it goes with its PDF', () => {
 		expect(storage.pages.size).toBe(1)
 		await kept.left(at('A.pdf', 'other'))
 		expect(storage.pages.size).toBe(0)
+	})
+
+	test('a PDF deleted and put back is linked to its text again when it’s opened, so deleting its twin leaves it', async () => {
+		const { kept, storage } = setup()
+		const [one, twin] = [pdf('a', { place: at('A.pdf') }), pdf('a', { place: at('Twin.pdf') })]
+		await kept.keep(one, 1, read('Hello'))
+		await kept.read(one, 1)
+		await kept.read(twin, 1)
+		await kept.left(at('A.pdf'))
+		await kept.read(one, 1)
+		await kept.left(at('Twin.pdf'))
+		expect(storage.pages.size).toBe(1)
 	})
 
 	test('dropped when the file holds other bytes, not when it was written again as it was', async () => {

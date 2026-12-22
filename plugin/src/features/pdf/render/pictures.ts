@@ -40,8 +40,9 @@ export type Ops = Record<string, number>
 /**
  * The boxes (user space) of every picture a page paints, in drawing order.
  * @param ops - `pdfjsLib.OPS`, so the numbers come from the running PDF.js.
+ * @param masks - image masks too: a black and white scan can be one, over the whole page
  */
-export function pictureRects(fnArray: readonly number[], argsArray: readonly unknown[], ops: Ops): UserRect[] {
+export function pictureRects(fnArray: readonly number[], argsArray: readonly unknown[], ops: Ops, masks = false): UserRect[] {
 	const rects: UserRect[] = []
 	const stack: Matrix[] = []
 	let ctm = identity
@@ -56,7 +57,7 @@ export function pictureRects(fnArray: readonly number[], argsArray: readonly unk
 			stack.push(ctm)
 			ctm = multiply(asMatrix(args[0]) ?? identity, ctm)
 		} else if (fn === ops.paintFormXObjectEnd) ctm = stack.pop() ?? ctm
-		else if (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject) rects.push(unitBox(ctm))
+		else if (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject || (masks && fn === ops.paintImageMaskXObject)) rects.push(unitBox(ctm))
 		else if (fn === ops.paintImageXObjectRepeat) {
 			// One image at several places: [id, scaleX, scaleY, positions (x, y pairs)].
 			const [, scaleX, scaleY, positions] = args as [unknown, number, number, ArrayLike<number>]
@@ -71,6 +72,16 @@ export function pictureRects(fnArray: readonly number[], argsArray: readonly unk
 		}
 	}
 	return rects
+}
+
+/**
+ * How much of a page boxes cover, 0 to 1: their areas on it added up, so a scan saved in strips counts whole.
+ * Boxes over each other count twice, which errs towards "covered".
+ */
+export function coveredShare(boxes: readonly UserRect[], [left, bottom, right, top]: readonly number[]): number {
+	const covered = boxes.reduce((sum, [x0, y0, x1, y1]) => sum + Math.max(0, Math.min(x1, right) - Math.max(x0, left)) * Math.max(0, Math.min(y1, top) - Math.max(y0, bottom)), 0)
+	const area = (right - left) * (top - bottom)
+	return area > 0 ? Math.min(1, covered / area) : 0
 }
 
 /** The size of a box, for the `images` of `core/paper.ts`'s `PageOpsSummary`. */

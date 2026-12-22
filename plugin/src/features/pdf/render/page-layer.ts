@@ -14,7 +14,7 @@ import { charsEdges, pageEdges, runBox, withoutChars } from './glyph-edges'
 import type { PageEdges } from './page-text'
 import type { RecognisedText } from '../ocr/text-content'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
-import { pictureRects, sizeOf } from './pictures'
+import { coveredShare, pictureRects, sizeOf } from './pictures'
 import { canvasBox, placeExactly } from './exact-box'
 import { pointViewport } from './point-viewport'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
@@ -134,6 +134,8 @@ const idle = (view: Window) => new Promise<void>((resolve) => (view.requestIdleC
 interface PageFacts {
 	pictures: UserRect[]
 	scanned: boolean
+	/** How much of it pictures cover, black and white ones among them (`coveredShare`). */
+	covered: number
 }
 
 const svgNs = 'http://www.w3.org/2000/svg'
@@ -596,6 +598,19 @@ export class PageLayer implements DrawingBackground {
 		return (await this.#factsOf(page - 1, pdfPage)).pictures
 	}
 
+	/**
+	 * Whether pictures cover most of a page, whatever text it has besides (a scan with a printed page number): words
+	 * may be in the picture, which no search of the page's text sees.
+	 * @throws what PDF.js throws reading the page
+	 */
+	async mostlyPicture(page: number): Promise<boolean> {
+		const pdfPage = await this.#page(page - 1)
+		const { covered } = await this.#factsOf(page - 1, pdfPage)
+		// (Reading what a page draws decodes its pictures: let go again, as this is asked of every page in turn.)
+		if (!this.#shown.has(page - 1)) pdfPage.cleanup()
+		return covered > 0.5
+	}
+
 	/** Marks find matches on their pages; the current one stands out. */
 	setMarks(marks: PageMark[]): void {
 		this.#marks = marks
@@ -1002,7 +1017,8 @@ export class PageLayer implements DrawingBackground {
 				const [x1, y1, x2, y2] = page.view
 				const pageArea = Math.abs((x2 - x1) * (y2 - y1))
 				const textItems = text.items.filter((item) => typeof (item as { str?: unknown }).str === 'string' && (item as { str: string }).str.trim()).length
-				return { pictures, scanned: isScannedPage({ textItems, images: pictures.map(sizeOf), pageArea }) }
+				const covered = coveredShare(pictureRects(ops.fnArray, ops.argsArray, this.lib.OPS, true), page.view)
+				return { pictures, covered, scanned: isScannedPage({ textItems, images: pictures.map(sizeOf), pageArea }) }
 			})
 			this.#facts.set(index, facts)
 		}
