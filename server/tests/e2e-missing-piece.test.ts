@@ -306,6 +306,29 @@ for (const [how, ms, uploadMs] of [['the answer takes long', 400, 0], ['the devi
 		expect(arthur.events.filter((e) => e.type === 'unsaved' || e.type === 'refused').map((e) => e.type)).toEqual(['unsaved', 'refused']);
 	}, 60_000);
 
+test('pastes too large in two notes at once, on a slow connection, a word typed after each: both are kept whole', async () => {
+	world = new World();
+	const link = new SlowLink();
+	const arthur = await world.setup('Arthur', link.options);
+	await online(arthur);
+	const names = ['n.md', 'm.md'];
+	for (const name of names) arthur.fs.put(name, 'one\n');
+	await world.settle();
+	const notes = await Promise.all(names.map(async (name) => (await arthur.engine.openNote(name))!));
+	await until(() => notes.every((note) => note.answered === true));
+	link.ms = 400;
+	for (const note of notes) applyChange(note.segments(), 4, 4, `PASTE ${'y'.repeat(LIMITS.segmentHardCap)}`, 'editor');
+	await Bun.sleep(20);
+	for (const note of notes) applyChange(note.segments(), 0, 0, 'AFTER IT ', 'editor');
+	await until(() => notes.every((note) => joinTexts(note.segments()) === 'one\n'), 20_000);
+	await Bun.sleep(link.ms * 6);
+	link.ms = 0;
+	await world.settle();
+	const kept = names.map((name) => arthur.fs.text(`.oxidian/unsaved/${name}`)!);
+	expect(kept.map((text) => [text.includes('PASTE'), text.includes('AFTER IT')])).toEqual([[true, true], [true, true]]);
+	expect(arthur.events.filter((e) => e.type === 'refused').length).toBe(2);
+}, 60_000);
+
 test('after a paste that was too large and the note put back, a change without the one before it is asked for again as ever', async () => {
 	const { arthur, id, a, b } = await bothOpen('n.md', 'one\n');
 	applyChange(a.segments(), 4, 4, 'y'.repeat(LIMITS.segmentHardCap), 'editor');

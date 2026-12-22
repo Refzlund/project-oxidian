@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { joinTexts, textOf, Y } from '@oxidian/notes';
-import { fromBase64, toBase64 } from '@oxidian/protocol';
+import { encodeFrame, encodeUpdates, FRAME, fromBase64, toBase64 } from '@oxidian/protocol';
 import { offline, online, until, World, type TestDevice } from './harness';
 
 /**
@@ -11,7 +11,7 @@ import { offline, online, until, World, type TestDevice } from './harness';
 let world: World;
 afterEach(() => world.stop());
 
-const inSegments = Array.from({ length: 9000 }, (_, i) => `${i} one two three four five six seven eight\n`).join('');
+const inSegments = Array.from({ length: 14_000 }, (_, i) => `${i} one two three four five six seven eight\n`).join('');
 
 /** A note of Arthur's that lost words, twice, which Basia may only read. */
 async function start(text: string): Promise<{ arthur: TestDevice; basia: TestDevice; now: string }> {
@@ -36,6 +36,8 @@ for (const [what, text] of [['a note', 'one two three four\n'], ['a note in seve
 	test(`${what} that lost words comes to a reader's device, and stays quiet there, open too`, async () => {
 		const { arthur, basia, now } = await start(text);
 		expect(basia.fs.text('Site/n.md')).toBe(now);
+		const { fileId } = (await basia.engine.api.snapshot()).files.find((f) => f.path === 'Site/n.md')!;
+		expect(core().segments.layout(fileId).keys.length > 1).toBe(text === inSegments);
 		const { conn } = (basia.engine as unknown as { notes: { conn: { send(data: string | Uint8Array): boolean } } }).notes;
 		const send = conn.send.bind(conn);
 		let openings = 0;
@@ -88,4 +90,33 @@ test('what a reader does change is refused: words, a deletion alone, and either 
 	world.devices[0]!.fs.put('Site/n.md', `---\nPrivate: true\n---\n${now}`);
 	await world.settle();
 	await expect(api.noteUpdate(fileId, toBase64(Y.encodeStateAsUpdate(new Y.Doc())))).rejects.toThrow('does not exist');
+});
+
+test('one edit of a reader over two segments, the first part of it known to the server: refused whole, and she is told', async () => {
+	const { basia, now } = await start(inSegments);
+	const { fileId } = (await basia.engine.api.snapshot()).files.find((f) => f.path === 'Site/n.md')!;
+	const open = (await basia.engine.openNote('Site/n.md'))!;
+	await until(() => open.level === 'read');
+	const [known, changed] = core().segments.layout(fileId).keys;
+	const doc = new Y.Doc();
+	Y.applyUpdate(doc, core().notes.state(changed!, Y.encodeStateVector(doc)).update);
+	const had = Y.encodeStateVector(doc);
+	textOf(doc).insert(0, 'mine ');
+	const payload = encodeUpdates([
+		[known!, core().notes.state(known!, new Uint8Array([0])).update],
+		[changed!, Y.encodeStateAsUpdate(doc, had)]
+	]);
+	const { conn } = (basia.engine as unknown as { notes: { conn: { send(data: Uint8Array): boolean } } }).notes;
+	conn.send(encodeFrame({ type: FRAME.updates, file: fileId, payload }));
+	await until(() => told(basia).some((e) => e.type === 'refused'));
+	expect(core().segments.text(fileId)).toBe(now);
+	open.close();
+}, 60_000);
+
+test('a segment the note no longer has is answered as for anybody: the device asks for the new ones', async () => {
+	const { basia } = await start('one two three four\n');
+	const { fileId } = (await basia.engine.api.snapshot()).files.find((f) => f.path === 'Site/n.md')!;
+	const nothing = toBase64(Y.encodeStateAsUpdate(new Y.Doc()));
+	await basia.engine.api.noteUpdate(fileId, nothing);
+	await expect(basia.engine.api.noteUpdate(`${fileId}~99`, nothing)).rejects.toMatchObject({ code: 'old-epoch' });
 });
