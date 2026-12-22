@@ -964,8 +964,8 @@ export class OwnChanges {
 		const inputAt = (at: string | null) => next.cells.find((cell) => cell.sheet === move.sheet && cell.cell === at)?.input
 		if (typed && standsAsCopied(move, inputAt(move.to))) {
 			const formula = move.value!.input!
-			// (Taken through a change a second time, or reading a cell its author deleted: not known to.)
-			const surely = !typing!.strayed && !move.strayed && !redone && !formula.includes('#REF!')
+			// (Taken through a change a second time, reading a cell its author deleted, or cells its text doesn't name: not known to.)
+			const surely = !typing!.strayed && !move.strayed && !redone && !formula.includes('#REF!') && !computedCells.test(formula)
 			return { at: move.to!, typed, meant: surely ? formula : null, settled: false }
 		}
 		const formula = edits.at(-1)?.value?.input
@@ -1224,6 +1224,12 @@ function hasTwin(spreadsheet: Spreadsheet, sheet: string, address: string): bool
 	const own = rows.get(row)?.join('\n')
 	return [...rows].some(([other, cells]) => other !== row && cells.join('\n') === own)
 }
+
+/**
+ * A formula that works out which cells it reads (`=OFFSET(C4,1,0)`), or may by its own row or column
+ * (`=INDEX(C6:C8,ROW())`): following those it names doesn't follow these.
+ */
+const computedCells = /\b(?:OFFSET|INDIRECT)\s*\(|\b(?:ROW|COLUMN)\s*\(\s*\)/i
 
 /** Whether the row of the cell at `address` on `sheet` holds the same in both spreadsheets, cell by cell. */
 function sameRow(before: Spreadsheet, after: Spreadsheet, sheet: string, address: string): boolean {

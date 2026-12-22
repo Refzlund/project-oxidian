@@ -286,6 +286,26 @@ describe('a formula whose edit ended, still where it was: asked to check it ther
 		expect(told(formula, true, { A8: undefined, B8: undefined }, twin)).toEqual([lost(formula)])
 	})
 
+	test("typed over by someone before, and shown so: told it wasn't saved, whatever else stayed the same", () => {
+		const { own, start } = sentEdit(formula, names())
+		const shown = spreadsheetWith({ ...Object.fromEntries(start.cells.map((cell) => [cell.cell, cell.input!])), B5: 'theirs', B6: "Carl's" })
+		own.seen(shown)
+		const move = { sheet: 's1', from: 'B5', line: null, to: 'B6', value: { sheet: 's1', cell: 'B6', input: formula }, expected: null }
+		expect(own.place({ theirs: shown, moves: [move], notices: [], redone: true }, shown).notices.map(({ message, copy }) => [message, copy])).toEqual([lost(formula)])
+	})
+
+	// (Taken on once before through a change done again, it may read other cells already: unchanged isn't settled then.)
+	test('nothing at all changed, though it went through a change done again before: asked to check it', () => {
+		const { own, start } = sentEdit(formula, names())
+		const cells = Object.fromEntries(start.cells.map((cell) => [cell.cell, cell.input!]))
+		const moved = spreadsheetWith({ ...cells, A5: 'name6', A6: 'name5', B6: formula, B7: "Carl's" })
+		const carry = { sheet: 's1', from: 'B5', line: null, to: 'B6', value: { sheet: 's1', cell: 'B6', input: formula }, expected: null }
+		expect(own.place({ theirs: moved, moves: [carry], notices: [], redone: true }, moved).notices).toEqual([])
+		own.seen(moved)
+		const away = { sheet: 's1', from: 'B6', line: null, to: 'B7', value: { sheet: 's1', cell: 'B7', input: formula }, expected: null }
+		expect(own.place({ theirs: moved, moves: [away], notices: [], redone: true }, spreadsheetWith({ ...cells, A5: 'name6', A6: 'name5', B6: formula, B7: "Carl's" })).notices.map((n) => n.message)).toEqual([`Sheet 1!B6 was changed elsewhere at the same moment. Check the formula there; you typed: ${formula}`])
+	})
+
 	test("no change done again: told it wasn't saved", () => {
 		expect(told(formula, false)).toEqual([lost(formula)])
 	})
@@ -380,6 +400,12 @@ describe('a formula standing as copied: the one that reads the cells meant is gi
 			expect(told(row, typed, ops)).toEqual({ stands: [at, stands], told: [youTyped(at, typed)] })
 		})
 	}
+
+	test('cells it works out itself, which following the ones it names does not follow: quoted as typed', () => {
+		for (const typed of ['=OFFSET(C4,1,0)', '=C4*indirect("C2")', '=C4+INDEX(C6:C8,ROW()-1)']) expect(told(2, typed, [turned])!.told).toEqual([youTyped('B4', typed)])
+		// (A row it names is followed like any cell.)
+		expect(told(2, '=C4*ROW(C4)', [turned])!.told).toEqual([shouldBe('B4', '=C2*ROW(C2)')])
+	})
 
 	test('a sort done again, which it may have been through already: quoted as typed', () => {
 		expect(told(2, '=C4*10', [turned], { redo: true })!.told).toEqual([youTyped('B4', '=C4*10')])
