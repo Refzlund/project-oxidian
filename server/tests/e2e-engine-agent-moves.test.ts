@@ -127,14 +127,17 @@ test('a Private note moved into a folder someone works in waits, and nobody it w
 	expect(refused.map((r) => [r.path, r.code])).toEqual([['Work/Held/plan.md', 'claimed']]);
 
 	agent.fs.put('Work/Held/plan.md', 'the zebra plan, longer\n');
-	expect((await agent.engine.flush()).waiting.map((f) => f.path)).toEqual(['Work/Held/plan.md']);
+	agent.fs.put('Work/Quiet/plan.md', 'another zebra plan\n');
+	expect((await agent.engine.flush()).waiting.map((f) => f.path)).toEqual(['Work/Held/plan.md', 'Work/Quiet/plan.md']);
 
-	// The folder is free: it moves by itself, still the same note, and still Private, and what was written in it goes with it.
+	// The folder is free: it moves by itself, still the same note, and still Private. What was written in it
+	// goes with it, and so does the new note at its old path.
 	await until(() => agent.engine.connected && laptop.engine.connected);
 	// (Told at once: the server tells of folders at most so often.)
 	world.server.advance(LIMITS.agentNudgeMs);
 	await codex.calls.releaseClaim('Work/Held');
 	await until(() => laptop.fs.text('Work/Held/plan.md') === 'the zebra plan, longer\n', 10_000);
+	await until(() => laptop.fs.text('Work/Quiet/plan.md') === 'another zebra plan\n', 10_000);
 	expect((await ids(laptop))['Work/Held/plan.md']).toBe(before['Work/Quiet/plan.md']);
 	expect((await agent.engine.flush()).done).toBe(true);
 	await world.settle(3);
