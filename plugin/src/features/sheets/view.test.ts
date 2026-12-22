@@ -5258,6 +5258,22 @@ describe('two people in one spreadsheet, live', () => {
 			for (const side of [a, b]) expect([serializeSheet(real(side).spreadsheet), real(side).workbook.value('s1', 0, 3)]).toEqual([stood, 15])
 		})
 
+		test('he makes a filter while she types a value: nothing besides the cells was changed elsewhere, and his undo of what he did before is made', async () => {
+			const { createFilter } = await import('./filter')
+			const people = await realSessions(() => pair(records(true), 3, {}, [10, 20]))
+			const { a, b } = people
+			real(a).apply(typed('D2', 'his'))
+			await atRest(people)
+			people.offline()
+			real(b).apply(typed('D4', 'hers'))
+			real(a).apply((s) => createFilter(s, 's1', parseRange('A1:B6')!))
+			people.online()
+			await atRest(people)
+			expect(await toldBy(async () => (real(a).undo(), real(a).undo(), await atRest(people)))).toEqual([])
+			for (const side of [a, b]) expect([real(side).spreadsheet.sheets[0].filter, grid(side).D2, grid(side).D4]).toEqual([undefined, undefined, 'hers'])
+			expect(a.ytext.toString()).toBe(b.ytext.toString())
+		})
+
 		test('at the same moment both widen a column: the text has two lines for the tab, nothing unreadable; nobody is told as it arrives, and what each did before is not undone, told; what they do after is', async () => {
 			const { setSizes } = await import('./edit')
 			const people = await realSessions(() => pair(records(true), 3, {}, [10, 20]))

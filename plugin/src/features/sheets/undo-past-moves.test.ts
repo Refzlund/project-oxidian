@@ -1545,6 +1545,20 @@ describe('a change besides cells made elsewhere', () => {
 		expect(pair.arthur.session.spreadsheet.charts[0].anchor.cell).toBe('F2')
 	})
 
+	test('a filter just made, with no choice in it yet, and a value typed elsewhere taken in with it: nothing besides cells was changed elsewhere, and his undo is made', () => {
+		// (Merged with a filter not sent yet, as the view merges: it stays as he made it, no choice in it yet.)
+		const pair = new Pair(spreadsheetWith(records), true)
+		const { session, notices } = pair.arthur
+		const base = parseSheet(pair.arthur.text)
+		session.apply((s) => updateSheet(s, 's1', (one) => ({ ...one, filter: { range: 'A1:C5', columns: {} } })))
+		const merged = mergeSheets(base, session.spreadsheet, typeIn('C3', 'hers')(base)).spreadsheet
+		expect(merged.sheets[0].filter).toEqual({ range: 'A1:C5', columns: {} })
+		session.load(merged, false)
+		session.undo()
+		expect(notices).toEqual([])
+		expect([session.spreadsheet.sheets[0].filter, inputOf(session.spreadsheet, 'C3')]).toEqual([undefined, 'hers'])
+	})
+
 	const chart = { chart: 'c1', sheet: 's2', anchor: { cell: 'A1', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: "'Sheet 1'!A2:B5" } } } as unknown as Spreadsheet['charts'][number]
 
 	test('a chart or a named range on another tab, reading the rows she moved, that his undo would bring back: not made, told', () => {

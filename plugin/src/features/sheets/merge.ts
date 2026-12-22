@@ -96,7 +96,10 @@ function mergeFields(
 			if (merged.length) out[key] = merged
 			continue
 		}
-		const deeper = nested.has(key) && [b, o, t].every((v) => v === undefined || isRecord(v)) && (isRecord(o) || isRecord(t))
+		// (What one side alone added is taken as it is, its empty parts too: merged key by key with nothing, a filter just made
+		// lost its `columns`, empty until a choice is made, as anything else arrived.)
+		const added = b === undefined && (o === undefined || t === undefined)
+		const deeper = !added && nested.has(key) && [b, o, t].every((v) => v === undefined || isRecord(v)) && (isRecord(o) || isRecord(t))
 		if (deeper) {
 			const prefix = `${key}.`
 			const inside = new Set([...nested].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length)))
