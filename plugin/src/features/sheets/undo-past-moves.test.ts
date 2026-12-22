@@ -28,8 +28,8 @@ import { beyondCellsNotice, carriedThrough, changedBeyondCells, changedSettings,
 /** The sentences, as approved: why, then what could go wrong. */
 const refused = (step: 'undo' | 'redo', why: string, lines: 'rows' | 'columns') => `your ${step} wasn't made: ${why}, so its values could end up in the wrong ${lines}.`
 const named = (did: string, lines: 'rows' | 'columns' = 'rows') => `${lines} were ${did} elsewhere since that change`
-const inAnother = (line: 'row' | 'column') => `what one ${line} of this spreadsheet held is in another ${line} after a change made elsewhere`
-const partInAnother = 'what one row of this spreadsheet held in some of its columns is in another row after a change made elsewhere'
+const inAnother = (line: 'row' | 'column') => `what one ${line} of this spreadsheet held was in another ${line} after a change made elsewhere`
+const partInAnother = 'what one row of this spreadsheet held in some of its columns was in another row after a change made elsewhere'
 const doubted = (line: 'row' | 'column') => `every cell of a ${line} of this spreadsheet was changed elsewhere at once`
 const formulaRefused = (step: 'undo' | 'redo', why: string, lines: 'rows' | 'columns') => `your ${step} wasn't made: ${why}, so a formula it brings back could read the wrong ${lines}.`
 const ended = (where: string) => `your earlier changes can't be undone any more: this spreadsheet was changed elsewhere ${where}.`
@@ -317,12 +317,12 @@ describe('which part besides cells changed, and what it does to the history', ()
 
 test('the sentences, word for word', () => {
 	const row = (kind: JudgedMove['kind']) => movedPastNotice(true, { by: { kind, axis: 'row' }, harms: 'values' })
-	expect(row('whole')).toBe("your undo wasn't made: what one row of this spreadsheet held is in another row after a change made elsewhere, so its values could end up in the wrong rows.")
-	expect(row('part')).toBe("your undo wasn't made: what one row of this spreadsheet held in some of its columns is in another row after a change made elsewhere, so its values could end up in the wrong rows.")
+	expect(row('whole')).toBe("your undo wasn't made: what one row of this spreadsheet held was in another row after a change made elsewhere, so its values could end up in the wrong rows.")
+	expect(row('part')).toBe("your undo wasn't made: what one row of this spreadsheet held in some of its columns was in another row after a change made elsewhere, so its values could end up in the wrong rows.")
 	expect(row('doubt')).toBe("your undo wasn't made: every cell of a row of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong rows.")
 	const column = (kind: JudgedMove['kind']) => movedPastNotice(false, { by: { kind, axis: 'col' }, harms: 'values' })
-	expect(column('whole')).toBe("your redo wasn't made: what one column of this spreadsheet held is in another column after a change made elsewhere, so its values could end up in the wrong columns.")
-	expect(column('part')).toBe("your redo wasn't made: what one column of this spreadsheet held in some of its rows is in another column after a change made elsewhere, so its values could end up in the wrong columns.")
+	expect(column('whole')).toBe("your redo wasn't made: what one column of this spreadsheet held was in another column after a change made elsewhere, so its values could end up in the wrong columns.")
+	expect(column('part')).toBe("your redo wasn't made: what one column of this spreadsheet held in some of its rows was in another column after a change made elsewhere, so its values could end up in the wrong columns.")
 	expect(column('doubt')).toBe("your redo wasn't made: every cell of a column of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong columns.")
 	const by: LineOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [2, 1] }
 	expect(movedPastNotice(true, { by, harms: 'values' })).toBe("your undo wasn't made: rows were reordered elsewhere since that change, so its values could end up in the wrong rows.")
@@ -588,6 +588,15 @@ describe.each([
 		const pair = new Pair(spreadsheetWith({ A1: 'Milk', A2: 'Eggs', A3: 'Tea' }), live)
 		pair.arthurDoes(typeIn('A3', 'Coffee'))
 		pair.basiaDoes(all(typeIn('A1', 'Bread'), typeIn('A2', 'Milk')))
+		isRefused(pair, 'undo', refused('undo', inAnother('row'), 'rows'))
+	})
+
+	test('all a row held cut to a free row elsewhere, and that taken back: not made, and told where it was, not where it is', () => {
+		const pair = new Pair(spreadsheetWith(records), live)
+		pair.arthurDoes(typeIn('D3', 'mine'))
+		pair.basiaDoes(cut('A4:C4', 'A8'))
+		pair.basiaDoes('undo')
+		expect([his(pair, 'A4'), his(pair, 'A8')]).toEqual(['c', ''])
 		isRefused(pair, 'undo', refused('undo', inAnother('row'), 'rows'))
 	})
 

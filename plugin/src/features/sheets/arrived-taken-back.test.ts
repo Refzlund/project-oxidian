@@ -166,7 +166,7 @@ const putBack: readonly { name: string; does: (at: string, left: string) => Does
 /** Rows moved elsewhere and moved back: the cell holds the same again, but his undo isn't made (`undo-past-moves.ts`). */
 const rowsMovedAndBack = [applies((s) => moveLines(s, 's1', 'row', 0, 1, 5)), undoes]
 const refused =
-	"your undo wasn't made: what one row of this spreadsheet held is in another row after a change made elsewhere, so its values could end up in the wrong rows."
+	"your undo wasn't made: what one row of this spreadsheet held was in another row after a change made elsewhere, so its values could end up in the wrong rows."
 
 describe.each(arrivals)('a cell changed elsewhere that holds what a command here left there again, arriving %s', (arrives) => {
 	/** Arthur types his formula and runs `command`. */

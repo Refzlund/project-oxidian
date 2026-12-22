@@ -155,8 +155,8 @@ function claimsOf(before: Spreadsheet, after: Spreadsheet, done: Done): string[]
 		const holds = (cells: ReadonlyMap<number, string> | undefined, part: Iterable<[number, string]>) => !!cells && [...part].every(([across, input]) => cells.get(across) === input)
 		const changed = (at: number) => [...was.get(at)!].filter(([across, input]) => now.get(at)?.get(across) !== input)
 		const elsewhere = (at: number, part: [number, string][]) => part.length > 0 && [...now].some(([to, held]) => to !== at && holds(held, part) && !holds(was.get(to), part))
-		if ([...was].some(([at, cells]) => elsewhere(at, [...cells]))) claims.push(`what one ${line} of this spreadsheet held is in another ${line} after a change made elsewhere`)
-		if ([...was.keys()].some((at) => elsewhere(at, changed(at)))) claims.push(`what one ${line} of this spreadsheet held in some of its ${line === 'row' ? 'columns' : 'rows'} is in another ${line} after a change made elsewhere`)
+		if ([...was].some(([at, cells]) => elsewhere(at, [...cells]))) claims.push(`what one ${line} of this spreadsheet held was in another ${line} after a change made elsewhere`)
+		if ([...was.keys()].some((at) => elsewhere(at, changed(at)))) claims.push(`what one ${line} of this spreadsheet held in some of its ${line === 'row' ? 'columns' : 'rows'} was in another ${line} after a change made elsewhere`)
 		if ([...was].some(([at, cells]) => cells.size > 1 && changed(at).length === cells.size)) claims.push(`every cell of a ${line} of this spreadsheet was changed elsewhere at once`)
 	}
 	return claims

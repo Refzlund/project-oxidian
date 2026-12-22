@@ -5204,7 +5204,7 @@ describe('two people in one spreadsheet, live', () => {
 		}
 
 		const inserted = "Oxidian: your undo wasn't made: rows were inserted elsewhere since that change, so its values could end up in the wrong rows."
-		const inAnother = "Oxidian: your undo wasn't made: what one row of this spreadsheet held is in another row after a change made elsewhere, so its values could end up in the wrong rows."
+		const inAnother = "Oxidian: your undo wasn't made: what one row of this spreadsheet held was in another row after a change made elsewhere, so its values could end up in the wrong rows."
 
 		/** Sorts the six names Z to A, their values with them. */
 		const sortNames = async () => {
