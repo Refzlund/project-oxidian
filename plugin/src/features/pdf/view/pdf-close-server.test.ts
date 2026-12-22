@@ -183,6 +183,39 @@ for (const answers of [true, false])
 		for (const device of [arthur, basia]) expect(marks(device)).toEqual(['first at 100', 'hers at 200'])
 	}, 60_000)
 
+// Her file is then many texts behind the document, and still her own.
+test('he deletes the mark she made and goes on for a while, her disk refusing it all, and she closes the PDF: his changes stay, on both', async () => {
+	world = new World()
+	const arthur = await world.setup('Arthur', { merges: merges() })
+	await online(arthur)
+	const basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { merges: merges() })
+	await online(basia)
+	arthur.fs.put(pdfPath, new Uint8Array([37, 80, 68, 70]))
+	arthur.fs.put(notePath, start)
+	await world.settle()
+	const his = await open(arthur)
+	const hers = await open(basia)
+	hers.store.change((c) => ({ ...c, annotations: [...c.annotations, box('hers', 200)] }))
+	await until(() => his.store.companion.annotations.some((a) => a.id === 'hers') && marks(basia).includes('hers at 200'), 10_000)
+	await Bun.sleep(100)
+
+	hers.refuse(1000)
+	const at = () => (hers.store.companion.annotations as { id: string; x: number }[]).map((a) => `${a.id} at ${a.x}`)
+	his.store.change((c) => ({ ...c, annotations: (c.annotations as Annotation[]).filter((a) => a.id !== 'hers') as never }))
+	await until(() => at().join() === 'first at 100', 10_000)
+	for (let x = 101; x <= 125; x++) {
+		his.store.change((c) => ({ ...c, annotations: (c.annotations as Annotation[]).map((a) => ({ ...a, x })) as never }))
+		await until(() => at().join() === `first at ${x}`, 10_000)
+	}
+	// (Her file is where it was before all that.)
+	expect(marks(basia)).toEqual(['first at 100', 'hers at 200'])
+	await hers.close()
+	await world.settle()
+	await his.close()
+	await world.settle()
+	for (const device of [arthur, basia]) expect(marks(device)).toEqual(['first at 125'])
+}, 60_000)
+
 // What another program saves is in the file alone: nothing else has it.
 for (const when of ['just before', 'as sync is busy after', 'just after'] as const)
 	for (const refused of [false, true])

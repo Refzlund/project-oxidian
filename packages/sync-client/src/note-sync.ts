@@ -391,8 +391,19 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	}
 	// Tried again, it merges against what this try took into the document, no longer against `base`.
 	const last = base ?? (await agreed(ctx, fileId)) ?? '';
-	const now = await ctx.notes.texts(fileId);
-	return (await mergeIntoDoc(ctx, path, { ...rec, version }, now, last, disk, joinTexts(now))) ? null : { ...how, base: undefined };
+	const texts = await ctx.notes.texts(fileId);
+	const now = joinTexts(texts);
+	// Closed by an editor nobody asked what was saved from: a clash with a file that has nothing the document lacks is one
+	// with its own older save, and a conflict copy of that would tell of a change nobody made.
+	if (editor !== undefined && base === undefined && leavesOutOne(disk, now) && !('text' in ctx.merges.merge(path, last, disk, now))) return { ...how, base: disk };
+	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, last, disk, now)) ? null : { ...how, base: undefined };
+}
+
+/** Whether `part` is `whole` with at most one stretch left out, as a save is that was typed on from in one place. */
+function leavesOutOne(part: string, whole: string): boolean {
+	let same = 0;
+	while (same < part.length && part[same] === whole[same]) same++;
+	return part.length <= whole.length && whole.endsWith(part.slice(same));
 }
 
 /** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */

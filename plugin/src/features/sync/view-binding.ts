@@ -11,16 +11,32 @@ interface Bound {
 	 * `fileSaved`). Never known of a PDF's note, which its view writes itself.
 	 */
 	saved?: string
-	/** The latest texts the view or the document had, oldest first, while `saved` isn't known: a save of the view's own holds one of them. */
-	texts: string[]
+	/**
+	 * The latest texts the views of the note here and its document had (`printOf` each), oldest first, while `saved` isn't
+	 * known: a save of a view's own holds one of them. Shared by every pane of the note.
+	 */
+	texts: Set<number>
 	/** The note's awareness: shared by every pane of the note on this device. */
 	awareness: LiveLink['awareness']
 	/** Hands the view its link again (what it advertises in the awareness, said again). */
 	relink: () => void
 }
 
-/** How many of a view's latest texts are kept (`Bound.texts`). An older one in its file is taken for another program's. */
-const KEPT_TEXTS = 20
+/** How many of a note's latest texts are known (`Bound.texts`). An older one in its file is taken for another program's. */
+const KEPT_TEXTS = 1000
+
+/** A text's fingerprint: 53 bits (cyrb53). One of a few hundred thousand characters takes about a millisecond. */
+function printOf(text: string): number {
+	let [a, b] = [0xdeadbeef, 0x41c6ce57]
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i)
+		a = Math.imul(a ^ code, 2654435761)
+		b = Math.imul(b ^ code, 1597334677)
+	}
+	a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+	b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+	return 4294967296 * (2097151 & b) + (a >>> 0)
+}
 
 /** What Obsidian last saved from a view, or loaded into it, while it shows the note at `path` (undefined: it can't say). */
 function lastSaved(host: LiveHost, path: string): string | undefined {
@@ -141,9 +157,12 @@ export class ViewBindings {
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
-		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts: [] as string[] } as Bound
+		const texts = [...this.bound.values()].find((other) => other.awareness === note.awareness)?.texts ?? new Set<number>()
+		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts } as Bound
 		const had = (text: string) => {
-			if (bound.saved === undefined && !bound.texts.includes(text)) bound.texts = [...bound.texts, text].slice(-KEPT_TEXTS)
+			if (bound.saved !== undefined) return text
+			texts.add(printOf(text))
+			if (texts.size > KEPT_TEXTS) for (const oldest of texts.values()) if (texts.delete(oldest)) break
 			return text
 		}
 		live = new LiveText(note, {
@@ -200,7 +219,7 @@ export class ViewBindings {
 		try {
 			if (left) {
 				this.leaving.set(host, bound)
-				bound.live.close(() => bound.saved, (text) => bound.texts.includes(text))
+				bound.live.close(() => bound.saved, (text) => bound.texts.has(printOf(text)))
 			} else bound.live.release(base)
 		} finally {
 			host.liveAttach(null)

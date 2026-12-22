@@ -89,6 +89,15 @@ describe('another program saves the note', () => {
 		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('100', '25', 'One.\nTwo.\n')]);
 	});
 
+	test("on the line she typed on, and nobody says what her editor saved: a conflict copy keeps the program's", async () => {
+		const live = await opened();
+		live.text.insert(live.text.toString().indexOf('.', 12), ' a month');
+		basia.fs.put(NOTE, note('250'));
+		live.close();
+		await world.settle();
+		for (const d of [arthur, basia]) expect(texts(d)).toEqual([note('100 a month'), note('250')]);
+	});
+
 	test('right after its tab closed, and she opens the note again before sync got to it: the save is in what she sees', async () => {
 		const live = await opened();
 		type(live, 'A cat.\n');

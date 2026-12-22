@@ -60,7 +60,8 @@ export interface LiveNote {
 	 * `saved`: the text Obsidian last saved from the editor, or loaded into it, asked for as the file is written, since
 	 * Obsidian's last save may land after the close. A save of the editor's own is known by it, and another program's is
 	 * merged against it. Not known (undefined): anything but the text agreed before it opened, and the document's own as it
-	 * closed, is another program's, and merged in as on `release`. Nothing that is in the file alone is ever written over.
+	 * closed, is another program's, and merged in as on `release`, unless it clashes and is the document with one stretch
+	 * left out: that's an older save of the editor's. Nothing that is in the file alone is ever written over.
 	 * `own`: from an editor that can't say what was saved from it, whether a text is one it had. An older save of its own,
 	 * merged in, would undo what others did since.
 	 */
