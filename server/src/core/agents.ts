@@ -661,6 +661,14 @@ export class Agents {
 		this.sql.run('DELETE FROM agent_machines WHERE device_id = ?', deviceId);
 	}
 
+	/**
+	 * Every workspace that isn't ended, each as the reader its machines are, one that ran out too: for keeping something from
+	 * them, which has to hold when its person gives it more time.
+	 */
+	notEnded(): AgentReader[] {
+		return this.sql.all<AgentRow>('SELECT * FROM agents WHERE ended IS NULL').map(readerOf);
+	}
+
 	/** Every workspace that works now, each as the reader its machines are: for telling them that what they may see changed. */
 	working(): AgentReader[] {
 		return this.sql
@@ -847,17 +855,17 @@ function unshown(row: AgentRow, given: readonly AgentFolder[]): StoredFolder[] {
 	return foldersOf(row).filter((f) => f.kept && !known.has(folderKey(f.path)));
 }
 
-/** Folders listed once each: of two for one place (in another letter case, or a folder moved onto another), the stricter level stands. */
+/**
+ * Folders listed once each. Of two for one place (in another letter case, or a folder moved onto another) the stricter level
+ * stands, but one its person gave always stands over one only `kept`: they see the name in the list, and gave it as it is.
+ */
 function strictestEach(folders: readonly StoredFolder[]): StoredFolder[] {
 	const byKey = new Map<string, StoredFolder>();
 	for (const f of folders) {
 		const had = byKey.get(folderKey(f.path));
 		if (!had) byKey.set(folderKey(f.path), f);
-		else {
-			// Given as well as kept, it is given.
-			const kept = had.kept && f.kept ? { kept: had.kept } : {};
-			byKey.set(folderKey(f.path), { path: had.path, level: stricter(had.level, f.level), ...kept });
-		}
+		else if (!had.kept === !f.kept) byKey.set(folderKey(f.path), { ...had, level: stricter(had.level, f.level) });
+		else if (had.kept) byKey.set(folderKey(f.path), f);
 	}
 	return [...byKey.values()];
 }

@@ -387,7 +387,7 @@ export class Lanes {
 			return !!reader && LEVEL_ORDER[a.pending ?? a.level] > LEVEL_ORDER[sharing.level(reader, base)];
 		});
 		// By the folder alone, not `sharing.level`: a file just made is hidden from other agents only for a moment.
-		const agents = people.agents.working().filter(({ agent, ...reader }) => {
+		const agents = people.agents.notEnded().filter(({ agent, ...reader }) => {
 			const who = AGENT_EDITOR + agent.agentId;
 			if (agent.agentId === caller.agent?.agentId || access.some((a) => a.person_id === who && a.held)) return false;
 			if (agentSees(copy.path, agent.folders) === 'hidden' || (!agent.includePrivate && sharing.keptPrivate(copy, agent.agentId))) return false;

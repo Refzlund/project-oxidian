@@ -205,7 +205,7 @@ export const DAY_CHOICES: readonly { days: number; label: string }[] = [
 export const FORM = {
 	name: 'What you call it. Shown on its cursor, its files and its folders.',
 	folders:
-		'The agent sees nothing else in the vault. A folder has what the folder above it has, unless you choose something else for it.',
+		'The agent sees nothing else in the vault. A folder has what the folder above it has, unless you choose something else for it. Rename a folder you keep from it in Obsidian only: renamed in another program, or while Obsidian is closed, it counts as a new folder and has what the folder above it has.',
 	includePrivate: 'Off, it never sees notes you marked Private, not even in its folders.',
 	days: "After this it can't get in any more. You can give it more time whenever you want. What it made stays.",
 	newFolder: "Add a folder that isn't in the vault yet. It appears when the agent first writes there."

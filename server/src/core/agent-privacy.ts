@@ -305,7 +305,7 @@ export class AgentPrivacy {
 	moved(mover: Reader, row: FileRow, to: string): void {
 		const mine = mover.agent?.agentId;
 		const from = editorOf(mover) === row.owner ? null : this.keptAt(mover, row);
-		for (const { agent } of this.agents.working()) {
+		for (const { agent } of this.agents.notEnded()) {
 			const who = AGENT_EDITOR + agent.agentId;
 			if (agentSees(to, agent.folders) === 'hidden') this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', row.file_id, who);
 			else if (from !== null && agent.agentId !== mine && agentSees(from, agent.folders) === 'hidden')
