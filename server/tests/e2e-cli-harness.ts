@@ -1,0 +1,214 @@
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { connect, type AddressInfo, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, sep } from 'node:path';
+import { buildProgram } from '@oxidian/cli/build';
+import { workspaceAddress, workspaceLink } from '@oxidian/protocol';
+import type { MadeAgent } from './agent-harness';
+import type { World } from './harness';
+
+/*
+	The built `oxidian` program, run as an agent runs it: a process of its own, under Node or Bun, in a folder of its own with a
+	state folder of its own. Nothing of it is imported by the tests.
+*/
+
+export type Runtime = 'node' | 'bun';
+
+/** What one run of the program came to. */
+export interface Ran {
+	code: number;
+	out: string;
+	err: string;
+	/** Its answer, when it was run with `--json`. */
+	json: any;
+}
+
+let built: Promise<string> | null = null;
+/** The program's file, built once per test process. */
+const program = (): Promise<string> =>
+	(built ??= (async () => {
+		const at = join(await realpath(await mkdtemp(join(tmpdir(), 'oxidian-built-'))), 'oxidian.mjs');
+		await writeFile(at, (await buildProgram()).code);
+		return at;
+	})());
+
+/** A machine an agent works on: a folder it stands in, and a state folder. */
+export class Box {
+	private constructor(
+		readonly dir: string,
+		readonly runtime: Runtime,
+		private readonly script: string
+	) {}
+
+	/** Under Node, which agents have most often, unless this computer has none. */
+	static async make(runtime: Runtime = Bun.which('node') ? 'node' : 'bun'): Promise<Box> {
+		const dir = await realpath(await mkdtemp(join(tmpdir(), 'oxidian-box-')));
+		await mkdir(join(dir, 'work'));
+		return new Box(dir, runtime, await program());
+	}
+
+	get work(): string {
+		return join(this.dir, 'work');
+	}
+	get state(): string {
+		return join(this.dir, 'state');
+	}
+	/** Where a vault path is on this machine's disk. */
+	at(path: string): string {
+		return join(this.work, 'vault', ...path.split('/'));
+	}
+
+	/** Runs the program and waits for it to end. */
+	async run(args: string[], options: { env?: Record<string, string>; stdin?: string; cwd?: string; exe?: string } = {}): Promise<Ran> {
+		const env: Record<string, string | undefined> = { ...process.env, XDG_STATE_HOME: this.state, HTTP_PROXY: undefined, http_proxy: undefined, HTTPS_PROXY: undefined, https_proxy: undefined, OXIDIAN_KEY: undefined, ...options.env };
+		const child = Bun.spawn([options.exe ?? (this.runtime === 'bun' ? process.execPath : 'node'), this.script, ...args], {
+			cwd: options.cwd ?? this.work,
+			env,
+			stdin: options.stdin === undefined ? 'ignore' : new Blob([options.stdin]),
+			stdout: 'pipe',
+			stderr: 'pipe',
+			windowsHide: true
+		});
+		const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+		return { code, out, err, json: args.includes('--json') ? parsed(out) : null };
+	}
+
+	/** `run` with `--json`, for its answer. */
+	async ask(...args: string[]): Promise<Ran> {
+		return this.run([...args, '--json']);
+	}
+
+	async put(path: string, content: string | Uint8Array): Promise<void> {
+		await mkdir(dirname(this.at(path)), { recursive: true });
+		await writeFile(this.at(path), content);
+	}
+	/** A file's text; undefined when it isn't there. */
+	text(path: string): Promise<string | undefined> {
+		return readFile(this.at(path), 'utf8').catch(() => undefined);
+	}
+	/** Every file under a folder of this machine, by path from it. (Bun's own `recursive` follows links on some systems.) */
+	async files(under: string): Promise<string[]> {
+		const out: string[] = [];
+		const walk = async (dir: string): Promise<void> => {
+			for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+				if (e.isDirectory()) await walk(join(dir, e.name));
+				else if (e.isFile()) out.push(relative(under, join(dir, e.name)).split(sep).join('/'));
+			}
+		};
+		await walk(under);
+		return out.sort();
+	}
+	/** The files of the vault on this machine, less the program's own. */
+	async vault(): Promise<string[]> {
+		return (await this.files(this.at('.'))).filter((p) => !p.startsWith('.oxidian/'));
+	}
+
+	/** The process that has the folder open, as it wrote itself down; null when none has. */
+	async holder(): Promise<{ pid: number; kind: string } | null> {
+		const at = (await this.files(this.state)).find((p) => p.endsWith('/process.json'));
+		return at ? JSON.parse(await readFile(join(this.state, at), 'utf8')) : null;
+	}
+	/** Ends that process as a machine that goes away does. */
+	async kill(): Promise<void> {
+		const holder = await this.holder();
+		if (!holder) throw new Error('nothing runs');
+		process.kill(holder.pid, 'SIGKILL');
+		for (let i = 0; i < 500 && alive(holder.pid); i++) await Bun.sleep(10);
+	}
+
+	/** Ends what still runs, and removes everything. */
+	async destroy(): Promise<void> {
+		const holder = await this.holder().catch(() => null);
+		if (holder && alive(holder.pid)) await this.kill();
+		// Windows frees a killed process's folders some time later: empty ones may stay, in the system's own temporary folder.
+		await rm(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e: NodeJS.ErrnoException) => {
+			if (process.platform !== 'win32' || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e.code ?? '')) throw e;
+		});
+	}
+}
+
+function alive(pid: number): boolean {
+	try {
+		return process.kill(pid, 0);
+	} catch {
+		return false;
+	}
+}
+
+function parsed(text: string): any {
+	try {
+		return JSON.parse(text);
+	} catch {
+		throw new Error(`not JSON: ${text.slice(0, 500)}`);
+	}
+}
+
+/** The link its person would hand over, to this server or to one that stands in front of it. */
+export const linkTo = (world: World, made: MadeAgent, server = world.server.url): string => workspaceLink({ server, vault: world.vault, key: made.key });
+export const addressOf = (world: World, server = world.server.url): string => workspaceAddress(server, world.vault);
+
+/** A proxy, as a machine's `HTTP_PROXY` names one: what it was asked for, by `CONNECT` and with a whole address. */
+export async function proxy(): Promise<{ url: string; asked: string[]; stop(): Promise<void> }> {
+	const asked: string[] = [];
+	const open = new Set<Socket>();
+	const server = createServer(async (request, response) => {
+		asked.push(`${request.method} ${request.url}`);
+		const body: Buffer[] = [];
+		for await (const piece of request) body.push(piece as Buffer);
+		const headers = new Headers(Object.entries(request.headers).filter(([k]) => !/^(host|connection|proxy-|content-length)/.test(k)) as [string, string][]);
+		const res = await fetch(request.url!, { method: request.method, headers, body: body.length ? Buffer.concat(body) : undefined });
+		response.writeHead(res.status, { 'content-type': res.headers.get('content-type') ?? '' }).end(Buffer.from(await res.arrayBuffer()));
+	});
+	server.on('connect', (request, near: Socket) => {
+		asked.push(`CONNECT ${request.url}`);
+		const [host, port] = request.url!.split(':');
+		const far = connect(Number(port), host, () => {
+			near.write('HTTP/1.1 200 Connection established\r\n\r\n');
+			near.pipe(far).pipe(near);
+		});
+		for (const [one, other] of [[near, far], [far, near]]) {
+			open.add(one);
+			one.on('error', () => other.destroy());
+			one.on('close', () => (open.delete(one), other.destroy()));
+		}
+	});
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	return {
+		url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+		asked,
+		async stop() {
+			for (const s of open) s.destroy();
+			server.closeAllConnections();
+			await new Promise((resolve) => server.close(resolve));
+		}
+	};
+}
+
+/** A server that passes everything on to `to`, and may look at, hold or change what passes. Sockets don't get through it. */
+export function inFront(to: string, act: { ask?: (path: string) => Promise<void> | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
+	const paths: string[] = [];
+	const server = Bun.serve({
+		port: 0,
+		hostname: '127.0.0.1',
+		idleTimeout: 0,
+		async fetch(request) {
+			const url = new URL(request.url);
+			const path = url.pathname + url.search;
+			paths.push(path);
+			if (request.headers.get('upgrade')) return new Response('no sockets here', { status: 400 });
+			await act.ask?.(path);
+			const headers = new Headers(request.headers);
+			headers.delete('host');
+			// Asked for as it is, so that it can be read here.
+			headers.set('accept-encoding', 'identity');
+			const res = await fetch(to + path, { method: request.method, headers, body: request.method === 'GET' ? undefined : await request.arrayBuffer() });
+			const type = res.headers.get('content-type') ?? '';
+			const body = act.answer && type.includes('json') ? act.answer(path, await res.text()) : await res.arrayBuffer();
+			const out = new Headers(res.headers);
+			out.delete('content-length');
+			return new Response(body, { status: res.status, headers: out });
+		}
+	});
+	return { url: `http://127.0.0.1:${server.port}`, paths, stop: () => server.stop(true) };
+}

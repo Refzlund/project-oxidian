@@ -1,10 +1,14 @@
 /**
  * Smoke test of a running server (the released bundle under `wrangler dev`, or a deployed Worker):
- * claim it from its setup page, pair a second device, and sync a note and a binary through it.
+ * claim it from its setup page, pair a second device, sync a note and a binary through it, and have the `oxidian`
+ * program it hands out join a workspace under Node.
  *
  *   bun scripts/smoke.ts http://127.0.0.1:8799
  */
-import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, setupVault, SyncEngine, type DeviceInfo, type SocketLike } from '@oxidian/sync-client';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AgentApi, claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, setupVault, SyncEngine, type DeviceInfo, type SocketLike } from '@oxidian/sync-client';
 
 const server = process.argv[2] ?? 'http://127.0.0.1:8799';
 for (let i = 0; ; i++) {
@@ -70,6 +74,29 @@ const again = await fetch(`${server}/api/vaults/other/setup`, {
 	body: JSON.stringify({ claimCode: code, personName: 'X', deviceName: 'Y', publicKey: await k2.publicKey() })
 });
 console.log('second claim refused:', again.status === 403);
+
+// The program for agents, handed out by this very server: downloaded, checked, run, and used to join a workspace.
+const program = await (await fetch(`${server}/agent/oxidian.mjs`)).text();
+const how = await (await fetch(`${server}/agent/smoke`)).text();
+const named = how.includes(new Bun.CryptoHasher('sha256').update(program).digest('hex'));
+console.log('the program is handed out:', program.length, 'characters | the page names its hash:', named);
+const box = await mkdtemp(join(tmpdir(), 'oxidian-smoke-'));
+await Bun.write(join(box, 'oxidian.mjs'), program);
+/** Runs the program with `--json` in its own folder, with a state folder of its own. */
+const run = async (...args: string[]) => {
+	const child = Bun.spawn(['node', 'oxidian.mjs', ...args, '--json'], { cwd: box, env: { ...process.env, XDG_STATE_HOME: join(box, 'state') }, stdout: 'pipe', stderr: 'inherit', windowsHide: true });
+	return JSON.parse(await new Response(child.stdout).text()) as { ok: boolean; downloaded?: string[] };
+};
+const { key } = await new AgentApi(a.engine.api).create({ name: 'Smoke', folders: [{ path: 'Pics', level: 'edit' }] });
+const joined = await run('join', `${server}/agent/smoke#${key}`, 'vault', '--no-watch');
+const added = await run('add', 'Pics');
+await Bun.write(join(box, 'vault', 'Pics', 'from the agent.md'), 'made by a program\n');
+const flushed = await run('flush');
+await a.engine.syncNow();
+const ok3 = named && joined.ok && added.downloaded?.length === 1 && flushed.ok && a.fs.text('Pics/from the agent.md') === 'made by a program\n';
+console.log('an agent joined, fetched a file and sent one:', ok3);
+await rm(box, { recursive: true, force: true });
+
 await a.engine.stop();
 await b.engine.stop();
-if (!ok1 || !ok2) process.exit(1);
+if (!ok1 || !ok2 || !ok3) process.exit(1);

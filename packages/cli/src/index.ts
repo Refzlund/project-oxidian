@@ -35,6 +35,12 @@ export const EXIT = {
 } as const;
 export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 
+/** A file or folder, and a sentence about it. */
+export interface PathWhy {
+	path: string;
+	why: string;
+}
+
 /** What a failed command prints with `--json`, on standard output like every answer; its exit code is `exit`. */
 export interface FailureJson {
 	ok: false;
@@ -45,6 +51,9 @@ export interface FailureJson {
 	message: string;
 	hint?: string;
 }
+
+/** How a command that may do only part of its work ended, beside what it did. */
+export type Outcome = { ok: true; exit: 0 } | FailureJson;
 
 /** `oxidian join` */
 export interface JoinJson {
@@ -58,6 +67,8 @@ export interface JoinJson {
 	expires: string;
 	/** Syncing goes on in the background. */
 	watching: boolean;
+	/** The folder was joined before, and carries on with what it keeps. */
+	again: boolean;
 }
 
 /** `oxidian status` */
@@ -66,16 +77,23 @@ export interface StatusJson {
 	folder: string;
 	workspace: string;
 	server: string;
-	/** `live`: told of changes at once; `polling`: the socket doesn't get through, so it asks now and then. */
-	connection: 'live' | 'polling' | 'offline';
+	/**
+	 * `live`: told of changes at once; `polling`: the socket doesn't get through, so it asks now and then; `idle`: the
+	 * server answers, but nothing syncs between commands (`oxidian watch` starts that).
+	 */
+	connection: 'live' | 'polling' | 'offline' | 'idle';
 	watching: boolean;
 	/** What this machine keeps (`oxidian add`), and what the workspace may do there. */
 	kept: { path: string; files: number; bytes: number }[];
 	folders: AgentFolder[];
 	/** Files not on the server yet, and why. Empty: everything here is. */
-	waiting: { path: string; why: string }[];
+	waiting: PathWhy[];
 	/** Files that are never sent as they are (a login in them, a name the vault can't hold), and why. */
-	refused: { path: string; why: string }[];
+	refused: PathWhy[];
+	/** What this machine leaves alone, neither sent nor fetched: Git repositories, build output, names it can't hold. */
+	leftOut: PathWhy[];
+	/** Files changed on both sides at once, since the last `flush`: the vault's is at `path`, the one from here at `copy`. */
+	conflicts: { path: string; copy: string }[];
 	deletesHeld: number;
 	claims: Claim[];
 	expires: string;
@@ -85,24 +103,26 @@ export interface StatusJson {
 }
 
 /** `oxidian flush`: `ok` is true only when everything here is on the server (exit 0). */
-export interface FlushJson {
-	ok: boolean;
-	exit: ExitCode;
+export type FlushJson = Outcome & {
+	/** Files sent while it ran. */
 	sent: number;
-	waiting: { path: string; why: string }[];
-	refused: { path: string; why: string }[];
+	waiting: PathWhy[];
+	refused: PathWhy[];
+	leftOut: PathWhy[];
+	conflicts: { path: string; copy: string }[];
 	seconds: number;
-}
+};
 
 /** `oxidian add` and `drop`: what came down or went from this machine (never from the vault). */
-export interface KeepJson {
-	ok: true;
-	path: string;
+export type KeepJson = Outcome & {
+	paths: string[];
 	downloaded: string[];
 	removed: string[];
-	/** Left here by `drop`, because something in them isn't on the server yet. */
-	left: { path: string; why: string }[];
-}
+	/** Left here by `drop`, because something in them isn't on the server yet, or never was. */
+	left: PathWhy[];
+	/** `add`: in the vault, but not here, and why. */
+	missing: PathWhy[];
+};
 
 /** `oxidian ls` */
 export interface ListJson {
@@ -111,5 +131,21 @@ export interface ListJson {
 	entries: (AgentListEntry & { here: boolean })[];
 }
 
+/** `oxidian claim` and `release`. `kept`: the background process renews the claim for as long as it runs. */
+export type ClaimJson = { ok: true; claim: Claim; kept: boolean } | { ok: true; released: string };
+
 /** `oxidian lane open`, `list`, `diff`, `take`, `remove`, `merge` and `discard` */
-export type LaneJson = { ok: true; lanes: Lane[] } | ({ ok: true } & LaneDiff) | ({ ok: boolean } & LaneMergeResult);
+export type LaneJson = { ok: true; lanes: Lane[] } | ({ ok: true } & LaneDiff) | (Outcome & LaneMergeResult) | { ok: true; discarded: string };
+
+/** `oxidian watch`, `stop` and `leave` */
+export interface DoneJson {
+	ok: true;
+	folder: string;
+	watching: boolean;
+}
+
+/** `oxidian log`: the background process's own log, newest last. */
+export interface LogJson {
+	ok: true;
+	lines: string[];
+}

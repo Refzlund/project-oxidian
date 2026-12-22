@@ -8,6 +8,16 @@ export interface ConnectionHandlers {
 	state(connected: boolean): void;
 }
 
+/**
+ * When a socket counts as blocked (a proxy that lets HTTP through and nothing else): this many tries in a row whose
+ * ticket came and whose welcome never did, on a connection that never had one. Each try costs the server a ticket, so it
+ * is then tried this seldom.
+ */
+const BLOCKED_TRIES = 5;
+const BLOCKED_RETRY_MS = 60 * 60_000;
+/** A socket that neither opens nor closes (such a proxy holding it) is given up after this long. */
+const WELCOME_MS = 30_000;
+
 /** The device's one WebSocket: a fresh 60-second ticket per connect, pings, and reconnecting with backoff. */
 export class Connection {
 	private socket: SocketLike | null = null;
@@ -16,7 +26,15 @@ export class Connection {
 	private cancelPing: (() => void) | null = null;
 	private cancelRetry: (() => void) | null = null;
 	private cancelPongWait: (() => void) | null = null;
+	private cancelWelcome: (() => void) | null = null;
 	connected = false;
+	/** Tries in a row without a welcome though the ticket came, until the first welcome (then -1: this network carries it). */
+	private unwelcomed = 0;
+
+	/** The socket doesn't get through here (`BLOCKED_TRIES`), so it's tried once an hour. Only with `giveUp`. */
+	get blocked(): boolean {
+		return this.giveUp && this.unwelcomed >= BLOCKED_TRIES;
+	}
 
 	/**
 	 * Whether this connection won't connect again by itself: not started, stopped, or closed by the server for good
@@ -30,7 +48,9 @@ export class Connection {
 		private readonly api: Api,
 		private readonly open: (url: string) => SocketLike,
 		private readonly clock: Clock,
-		private readonly handlers: ConnectionHandlers
+		private readonly handlers: ConnectionHandlers,
+		/** Stop trying a socket that never works, but for once an hour (`blocked`): for a client that polls cheaply without one. */
+		private readonly giveUp = false
 	) {}
 
 	start(): void {
@@ -43,6 +63,7 @@ export class Connection {
 		this.halted = true;
 		this.cancelRetry?.();
 		this.cancelPing?.();
+		this.cancelWelcome?.();
 		this.socket?.close(1000, 'stopped');
 		this.socket = null;
 		this.setConnected(false);
@@ -60,7 +81,8 @@ export class Connection {
 	nudge(fresh = true): void {
 		if (this.halted) return;
 		if (this.connected && this.socket) return this.ping(this.socket);
-		if (this.connecting || this.socket) return;
+		if (this.connecting || this.socket || (!fresh && this.blocked)) return;
+		if (fresh && this.blocked) this.unwelcomed = 0;
 		this.cancelRetry?.();
 		this.cancelRetry = null;
 		if (fresh) this.backoff = 500;
@@ -90,9 +112,23 @@ export class Connection {
 			this.connecting = false;
 		}
 		if (this.halted) return;
-		const ws = this.open(this.api.socketUrl(ticket));
+		if (this.unwelcomed >= 0) this.unwelcomed++;
+		let ws: SocketLike;
+		try {
+			ws = this.open(this.api.socketUrl(ticket));
+		} catch {
+			// RECOVER: no socket to be had here (a runtime without WebSocket): the log is read over HTTP meanwhile.
+			return this.retry();
+		}
 		ws.binaryType = 'arraybuffer';
 		this.socket = ws;
+		if (this.giveUp)
+			this.cancelWelcome = this.clock.after(WELCOME_MS, () => {
+				if (this.socket !== ws || this.connected) return;
+				this.socket = null;
+				ws.close(4000, 'no welcome');
+				this.retry();
+			});
 		ws.onopen = () => {
 			ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION }));
 		};
@@ -112,6 +148,8 @@ export class Connection {
 				}
 				if (msg.t === 'welcome') {
 					this.backoff = 500;
+					this.unwelcomed = -1;
+					this.cancelWelcome?.();
 					this.setConnected(true);
 					this.schedulePing();
 				}
@@ -124,6 +162,7 @@ export class Connection {
 		ws.onclose = (ev) => {
 			if (this.socket !== ws) return;
 			this.socket = null;
+			this.cancelWelcome?.();
 			this.cancelPing?.();
 			this.cancelPongWait?.();
 			this.cancelPongWait = null;
@@ -140,7 +179,7 @@ export class Connection {
 
 	private retry(): void {
 		if (this.halted) return;
-		const wait = this.backoff;
+		const wait = this.blocked ? BLOCKED_RETRY_MS : this.backoff;
 		this.backoff = Math.min(this.backoff * 2, 30_000);
 		this.cancelRetry = this.clock.after(wait, () => void this.connect());
 	}

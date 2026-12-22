@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentPathProblem, hiddenFromAgents, isSecretFile, secretIn } from './agent-path';
+import { agentPathProblem, hiddenFromAgents, isSecretFile, nameProblem, secretIn } from './agent-path';
 
 test('files that hold logins are known by name, in any capitals, and notes about secrets are not', () => {
 	for (const path of ['.env', 'app/.env.local', 'prod.env', 'Keys/ID_RSA', 'a/server.pem', 'vault.kdbx', '.npmrc', 'x/client_secret_1.json', 'secrets.yaml']) {
@@ -10,7 +10,7 @@ test('files that hold logins are known by name, in any capitals, and notes about
 	}
 });
 
-test('hidden folders are never an agent’s, at any depth', () => {
+test('hidden folders are never an agent\'s, at any depth', () => {
 	for (const path of ['.obsidian/plugins/x/main.js', '.oxidian/join.json', '.trash/a.md', 'Projects/.git/config', 'a/.hidden']) {
 		expect([path, hiddenFromAgents(path)]).toEqual([path, true]);
 	}
@@ -27,6 +27,15 @@ test('a path an agent may not write says why', () => {
 	for (const path of ['Notes/console.md', 'Projects/Økonomi/2026 (v2).md', 'a/b.tar.gz', 'com10.md', `${'é'.repeat(126)}.md`]) {
 		expect([path, agentPathProblem(path)]).toEqual([path, null]);
 	}
+});
+
+test('a name Windows can\'t hold says why, whatever else is wrong with it', () => {
+	// `x:evil.pem` is a login by name too, but on Windows it would be written into another file's hidden stream.
+	expect(nameProblem('x:evil.pem')).toContain('character');
+	expect(nameProblem('con.pem')).toContain('keeps for itself');
+	expect(nameProblem('a.')).toContain('dot');
+	expect(nameProblem('é'.repeat(128))).toContain('long');
+	expect(nameProblem('.oxidian')).toBeNull();
 });
 
 test('a text holding a login is refused by its shape, and named without being repeated', () => {

@@ -1,0 +1,130 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Gate, type GateOptions } from './gate';
+
+let root: string;
+let now: number;
+/** What each file holds; and how often each was read. */
+let files: Map<string, Uint8Array[]>;
+let reads: string[];
+beforeEach(async () => {
+	root = await mkdtemp(join(tmpdir(), 'oxidian-gate-'));
+	now = 1_000_000;
+	files = new Map();
+	reads = [];
+});
+afterEach(() => rm(root, { recursive: true, force: true }));
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+const gate = (options: Partial<GateOptions> = {}) =>
+	new Gate({
+		root,
+		read: async function* (path) {
+			reads.push(path);
+			yield* files.get(path) ?? [bytes('text')];
+		},
+		now: () => now,
+		quietMs: 2_000,
+		everyMs: 10_000,
+		platform: 'linux',
+		...options
+	});
+const whyOf = async (g: Gate, path: string, stat = { size: 4, mtime: 0 }) => {
+	const answer = await g.outgoing(path, stat);
+	return typeof answer === 'string' ? answer : answer.refuse;
+};
+
+test('a file waits until nothing has written to it for a while, by its own time or by what was seen', async () => {
+	const g = gate();
+	expect(await g.outgoing('old.md', { size: 4, mtime: now - 5_000 })).toBe('send');
+	expect(await g.outgoing('new.md', { size: 4, mtime: now })).toBe('wait');
+	now += 1_999;
+	expect(await g.outgoing('new.md', { size: 5, mtime: now })).toBe('wait');
+	now += 1_999;
+	expect(await g.outgoing('new.md', { size: 5, mtime: now - 1_999 })).toBe('wait');
+	now += 1;
+	expect(await g.outgoing('new.md', { size: 5, mtime: now - 2_000 })).toBe('send');
+	// Dated in the future: what counts is when it was first seen like that.
+	const future = { size: 4, mtime: now + 1e9 };
+	expect(await g.outgoing('future.md', future)).toBe('wait');
+	now += 2_000;
+	expect(await g.outgoing('future.md', future)).toBe('send');
+});
+
+test('a file that changes all the time goes at most every 10 seconds, unless someone waits for it', async () => {
+	const g = gate();
+	const write = () => ({ size: 4, mtime: now });
+	let at = write();
+	now += 2_000;
+	expect(await g.outgoing('log.txt', at)).toBe('send');
+	// Asked again about the same content: still yes.
+	expect(await g.outgoing('log.txt', at)).toBe('send');
+	at = write();
+	now += 9_999;
+	expect(await g.outgoing('log.txt', at)).toBe('wait');
+	g.hurry = true;
+	expect(await g.outgoing('log.txt', at)).toBe('send');
+	g.hurry = false;
+	at = write();
+	now += 10_000;
+	expect(await g.outgoing('log.txt', at)).toBe('send');
+});
+
+test('logins, hidden files, names a computer can\'t hold and files too large are refused, each with what to do', async () => {
+	const g = gate({ fileMax: 1024 * 1024 });
+	expect(await whyOf(g, 'a/.env')).toContain('Its name says it holds a login');
+	expect(await whyOf(g, 'a/.hidden/b.md')).toContain('start with a dot');
+	expect(await whyOf(g, 'a/b:c.md')).toContain('"b:c.md" holds a character Windows can\'t use');
+	expect(await whyOf(g, 'big.bin', { size: 5 * 1024 * 1024, mtime: 0 })).toBe('It is 5 MB, over the 1 MB this machine sends. Keep it somewhere else, or join again with --max-file <MB>.');
+	// None of it was read to say so.
+	expect(reads).toEqual([]);
+});
+
+test('a login inside a text is found wherever it is, and never repeated; a picture isn\'t looked through', async () => {
+	const token = ['ghp', 'a1'.repeat(18)].join('_');
+	const g = gate();
+	// Cut in two by where a piece ends.
+	files.set('notes.md', [bytes(`${'x'.repeat(100_000)} ${token.slice(0, 9)}`), bytes(`${token.slice(9)} end`)]);
+	const why = await whyOf(g, 'notes.md');
+	expect(why).toContain('It holds a GitHub token');
+	expect(why).not.toContain(token);
+	files.set('picture.png', [new Uint8Array([0x89, 0x50, 0, 1]), bytes(token)]);
+	expect(await whyOf(g, 'picture.png')).toBe('send');
+	// Judged once per content.
+	await whyOf(g, 'notes.md');
+	expect(reads.filter((p) => p === 'notes.md')).toHaveLength(1);
+	files.set('notes.md', [bytes('clean')]);
+	expect(await whyOf(g, 'notes.md', { size: 5, mtime: 1 })).toBe('send');
+});
+
+test('what stays on this machine: built-in, the ignore file, build output beside a project, and names it can\'t hold', async () => {
+	const g = gate({ platform: 'win32' });
+	expect(g.ignored('a/node_modules/x.js')).toBe(true);
+	expect(g.ignored('Site/build/index.html')).toBe(false);
+	// Never a silent matter for a login: it's refused, and said.
+	expect(g.ignored('a/.env')).toBe(false);
+
+	await writeFile(join(root, '.oxidianignore'), 'drafts/\n');
+	expect(await g.refresh()).toBe(true);
+	expect(await g.refresh()).toBe(false);
+	expect(g.ignored('drafts/a.md')).toBe(true);
+
+	g.learn([{ path: 'Site/package.json' }, { path: 'Notes/a.md' }], ['Site/build', 'Notes/build', 'Site/src']);
+	expect([g.ignored('Site/build/index.html'), g.ignored('Site/build', true), g.ignored('Notes/build/a.md'), g.ignored('Site/src/a.js')]).toEqual([true, true, false, false]);
+	// Not walked into the next time, and still known.
+	g.learn([{ path: 'Site/package.json' }], []);
+	expect(g.ignored('Site/build/index.html')).toBe(true);
+	expect(g.ignored('Site/a:b.md')).toBe(true);
+	expect(g.leftOut(['code'])).toEqual([
+		{ path: 'code', why: expect.stringContaining('Git repository') },
+		{ path: 'Site/build', why: expect.stringContaining('`!/Site/build/`') },
+		{ path: 'Site/a:b.md', why: expect.stringContaining('Windows') }
+	]);
+	// The line it advises does what it says.
+	await writeFile(join(root, '.oxidianignore'), '!/Site/build/\n');
+	await g.refresh();
+	g.learn([{ path: 'Site/package.json' }], ['Site/build']);
+	expect(g.ignored('Site/build/index.html')).toBe(false);
+});

@@ -40,7 +40,7 @@ export function batchable(ctx: Ctx, e: Item): boolean {
 	if (ctx.tree.get(e.path) || ctx.adoptConfig || ctx.refused.has(e.path) || ctx.staging?.has(e.path)) return false;
 	if (e.path.startsWith(ctx.configDir + '/')) return false;
 	const cls = classify(ctx, e.path);
-	if (cls === 'note') return e.size <= LIMITS.segmentSplitAt;
+	if (cls === 'note' && !ctx.isExact(e.path)) return e.size <= LIMITS.segmentSplitAt;
 	return syncs(cls) && e.size <= SMALL;
 }
 
@@ -52,7 +52,8 @@ export function batchable(ctx: Ctx, e: Item): boolean {
  * @returns `left`: the files left for the one-by-one path (refused, changed while they went up, or in a batch whose
  *   request failed: that path reports the failure against each file); `limited`: the server's request limit stopped
  *   it, at this file (its batch and every file after it are in `left`, none of them tried one by one). Stopped
- *   (`going`), the files not started are in `left` too.
+ *   (`going`), the files not started are in `left` too. A file that may not go now (`Ctx.leaving`) is in neither: it's
+ *   remembered there, and asking about it again at once would only be told the same.
  */
 export async function uploadNewFiles(ctx: Ctx, files: Item[], pool: KeyedPool, between: Between): Promise<{ left: string[]; limited: { path: string; error: SyncError } | null }> {
 	const left: string[] = [];
@@ -62,7 +63,7 @@ export async function uploadNewFiles(ctx: Ctx, files: Item[], pool: KeyedPool, b
 		const batch: Item[] = [];
 		let text = 0;
 		for (; i < files.length && batch.length < LIMITS.commitBatch; i++) {
-			const isNote = classify(ctx, files[i].path) === 'note';
+			const isNote = live(ctx, files[i].path);
 			if (isNote && batch.length && text + files[i].size > COMMIT_TEXT) break;
 			if (isNote) text += files[i].size;
 			batch.push(files[i]);
@@ -82,6 +83,9 @@ export async function uploadNewFiles(ctx: Ctx, files: Item[], pool: KeyedPool, b
 	}
 	return { left, limited: null };
 }
+
+/** Whether a new file at `path` goes up as a live note (a `.md` in an exact folder is a whole file). */
+const live = (ctx: Ctx, path: string): boolean => classify(ctx, path) === 'note' && !ctx.isExact(path);
 
 /** What the pass sending the files gives `uploadNewFiles`. */
 export interface Between {
@@ -117,13 +121,17 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 			left.push(item.path);
 			continue;
 		}
-		if (classify(ctx, item.path) === 'note') {
+		const note = live(ctx, item.path);
+		if (!note && (await ctx.transfers.waits(item.path, stat.size))) {
+			// Over the mobile-data limits: handed back unread (its one-by-one look waits the same way, unread too).
+			left.push(item.path);
+			continue;
+		}
+		if (!(await ctx.leaving.mayGo(item.path, stat))) continue;
+		if (note) {
 			const made = await newNote(ctx, item.path, await ctx.fs.readText(item.path));
 			if (made && made.read.size === stat.size && made.read.mtime === stat.mtime) notes.push({ item, made });
 			else left.push(item.path);
-		} else if (await ctx.transfers.waits(item.path, stat.size)) {
-			// Over the mobile-data limits: handed back unread (its one-by-one look waits the same way, unread too).
-			left.push(item.path);
 		} else blobs.push({ item: { ...item, ...stat }, hashes: (await ctx.transfers.hashFile(item.path)).chunks.map((c) => c.hash) });
 	}
 
@@ -195,6 +203,7 @@ async function noteDone(ctx: Ctx, path: string, made: NewNote, result: CommitRes
 async function blobDone(ctx: Ctx, path: string, up: Uploaded, mtime: number, result: CommitResult): Promise<boolean> {
 	if (!result.ok) return false;
 	const now = await ctx.fs.stat(path);
+	ctx.leaving.went(path);
 	await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: now && now.mtime === mtime && now.size === up.size ? mtime : -1 });
 	if (now?.mtime !== mtime || now.size !== up.size) ctx.again(path);
 	else await keepBase(ctx, path, result.fileId);

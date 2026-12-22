@@ -2,11 +2,12 @@ import type { MadeEmpty } from './made-empty';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
-import { LIMITS, utf8 } from '@oxidian/protocol';
+import { LIMITS, utf8, type Claim, type CommitResult } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
 import type { NoteDocs } from './live-notes';
 import type { NoteMerges } from './note-merges';
+import type { OutgoingGate } from './outgoing';
 import type { Progress } from './progress';
 import type { Clock, LocalStore, VaultFs } from './ports';
 import type { Transfers } from './transfers';
@@ -30,6 +31,19 @@ export interface Ctx {
 	deviceFiles: string[];
 	/** Git repositories in the vault, from the last scan. */
 	gitRepos: string[];
+	/** Paths this device leaves alone besides (`Ports.ignored`): classified `skipped`. */
+	ignored?: (path: string) => boolean;
+	/** Asked before any content goes up, and keeps what is held here (outgoing.ts). */
+	leaving: OutgoingGate;
+	/**
+	 * Whether a path is in an EXACT folder (`FoldersState.exact`, as last heard): nothing there is merged or edited live,
+	 * and a `.md` made there syncs as a whole file.
+	 */
+	isExact(path: string): boolean;
+	/** Asks the server again which folders are exact. A server without them, or out of reach: as last heard. */
+	learnFolders(): Promise<void>;
+	/** The server refuses this agent's deletes for now (`delete-brake`): no more are sent in this pass. */
+	deletesHeld: boolean;
 	/** Conflict copies made in this pass: past the cap, the pass stops making more. */
 	conflicts: number;
 	/** Conflict copies this device made in the last day, by original path (kept across restarts). */
@@ -69,10 +83,10 @@ export interface Ctx {
 export const CONFIG_BACKUP = '.oxidian/config-backup/';
 
 /** What deciding a path's class needs of the context: the settings folder, exclusions, git repositories, per-device files. */
-export type PathScope = Pick<Ctx, 'configDir' | 'exclusions' | 'gitRepos' | 'deviceFiles'>;
+export type PathScope = Pick<Ctx, 'configDir' | 'exclusions' | 'gitRepos' | 'deviceFiles' | 'ignored'>;
 
 export const classify = (ctx: PathScope, path: string): PathClass =>
-	classifyPath(path, { configDir: ctx.configDir, exclusions: ctx.exclusions, gitRepos: ctx.gitRepos, deviceFiles: ctx.deviceFiles });
+	ctx.ignored?.(path) ? 'skipped' : classifyPath(path, { configDir: ctx.configDir, exclusions: ctx.exclusions, gitRepos: ctx.gitRepos, deviceFiles: ctx.deviceFiles });
 
 /**
  * Whether sync sends `path` to the server at all, by the same rule its passes use: a file in a git repository
@@ -111,28 +125,53 @@ export function conflictCopies(ctx: Ctx): number {
 	return n;
 }
 
-/** A free name for a conflict copy of `path`. Throws `ConflictCapError` past a cap. */
-export async function conflictPath(ctx: Ctx, path: string): Promise<string> {
+/**
+ * Whether `path` may have another conflict copy now, asked before work a refusal would waste (a large download).
+ * Throws `ConflictCapError` past a cap, unless the person allowed one more.
+ */
+export function mayConflict(ctx: Ctx, path: string): void {
 	if (ctx.conflicts >= LIMITS.conflictsPerPass) throw new ConflictCapError('pass', path);
+	const over = overCap(ctx, path);
+	if (over && !ctx.conflictAllowed.has(path)) throw new ConflictCapError(over, path);
+}
+
+/** The cap another conflict copy of `path` would go past, or null. */
+function overCap(ctx: Ctx, path: string): 'file' | 'vault' | null {
 	const now = ctx.clock.now();
 	ctx.conflictLog = ctx.conflictLog.filter((c) => now - c.at < DAY_MS);
-	const over =
-		ctx.conflictLog.filter((c) => c.path === path).length >= LIMITS.conflictsPerFileDay
-			? 'file'
-			: conflictCopies(ctx) >= LIMITS.conflictsInVault
-				? 'vault'
-				: null;
-	if (over) {
-		if (!ctx.conflictAllowed.delete(path)) throw new ConflictCapError(over, path);
-	}
+	if (ctx.conflictLog.filter((c) => c.path === path).length >= LIMITS.conflictsPerFileDay) return 'file';
+	return conflictCopies(ctx) >= LIMITS.conflictsInVault ? 'vault' : null;
+}
+
+/**
+ * A free name for a conflict copy of `path`, counted towards the caps. Throws `ConflictCapError` past one.
+ * @param whose - whose version the copy holds, as its name says: this device's, unless given
+ */
+export async function conflictPath(ctx: Ctx, path: string, whose = ctx.label): Promise<string> {
+	mayConflict(ctx, path);
+	if (overCap(ctx, path)) ctx.conflictAllowed.delete(path);
+	const now = ctx.clock.now();
 	ctx.conflicts++;
 	ctx.conflictLog.push({ path, at: now });
 	await ctx.saveConflictLog();
-	let name = conflictName(path, ctx.label, '', now);
+	let name = conflictName(path, whose, '', now);
 	for (let i = 2; (await ctx.fs.stat(name)) || ctx.tree.get(name); i++) {
-		name = conflictName(path, `${ctx.label} ${i}`, '', now);
+		name = conflictName(path, `${whose} ${i}`, '', now);
 	}
 	return name;
+}
+
+/**
+ * @description Has the file at `path` looked at again after this step, by its content: it changed while the step was at it,
+ *   so nothing was written over it.
+ * → KEY: its record may now be behind the server, and the log is read past that change: it must never pass as synced
+ *   (`unchanged`, `sameAsSynced`), even if this look is lost (the app closed) and the disk is put back to the recorded
+ *   time and bytes (a backup restore). A time no file has makes the next look read it and ask the server.
+ */
+export async function lookAgain(ctx: Ctx, path: string): Promise<void> {
+	const rec = ctx.tree.get(path);
+	if (rec) await ctx.tree.set({ ...rec, mtime: -1 });
+	ctx.again(path);
 }
 
 /** Another free name, for a file whose path someone else's hidden file already holds. */
@@ -144,6 +183,17 @@ export async function freePath(ctx: Ctx, path: string): Promise<string> {
 		const name = `${base} ${i}${ext}`;
 		if (!(await ctx.fs.stat(name)) && !ctx.tree.get(name)) return name;
 	}
+}
+
+/**
+ * @description Reports that the server refused what this device did to `path`. A folder another agent's machine holds
+ *   (`claimed`) isn't a failure: the file waits, and goes once the folder is free.
+ */
+export function reportRefused(ctx: Ctx, path: string, result: Extract<CommitResult, { ok: false }>): void {
+	// → GOTCHA: with `claimed`, what the answer carries is the claim in the way, never a file.
+	if (result.code === 'claimed' && result.current) return ctx.leaving.refusedByClaim(path, result.current as unknown as Claim);
+	if (result.code === 'delete-brake') ctx.deletesHeld = true;
+	ctx.events.emit('refused', { path, code: result.code });
 }
 
 /** Text files keep their last agreed text, so the next clash can be merged line by line. */

@@ -1,9 +1,11 @@
-export { StoreOfAnotherDevice, SyncEngine, type DeviceModeResult, type FlushReport } from './engine';
+export { StoreOfAnotherDevice, SyncEngine, type DeviceModeResult, type FlushOptions, type FlushReport, type UnsentReport } from './engine';
+export type { HeldFileHere, HeldKind } from './outgoing';
 export { AgentApi, joinWorkspace, workspaceSessions, type Machine, type WorkspaceLogin } from './agent-api';
 export { FOLDER_ID_FILE } from './folder-identity';
 export { modeFor, settingFor, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 export { Api, setupVault, claimInvite, type FileVersion, type HeldFile } from './api';
 export { generateKeys, keysFrom, type StoredKeys } from './keys';
+export { LANDING_TRIES, sameStat } from './landing';
 export { MemoryFs, MemoryStore } from './memory';
 export { plan, brakeTripped, type DiskState, type Step } from './planner';
 export { REMOTE, type LiveNote, type LivePresence } from './live-notes';

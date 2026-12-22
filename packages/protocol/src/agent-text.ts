@@ -34,7 +34,13 @@ export function joinCommands(target: Pick<InstructionFor, 'server' | 'vault' | '
 	return [`curl -fsSL ${server}/agent/${PROGRAM_FILE} -o ${PROGRAM_FILE}`, `node ${PROGRAM_FILE} join '${link}' vault`];
 }
 
-const folderLine = (f: AgentFolder): string => `- ${f.path === '' ? 'the whole vault' : `\`${f.path}\``}: ${f.level === 'edit' ? 'read and write' : f.level === 'read' ? 'read only' : 'not available'}`;
+const folderLine = (f: AgentFolder): string => `- ${f.path === '' ? 'the whole vault' : `\`${f.path}\``}: ${f.level === 'edit' ? 'read and write' : 'read only'}`;
+/** Hidden folders are left out: their names are among what the agent may not see. */
+const folderLines = (folders: readonly AgentFolder[]): string =>
+	folders
+		.filter((f) => f.level !== 'hidden')
+		.map(folderLine)
+		.join('\n');
 
 /**
  * @description The whole instruction, as Markdown.
@@ -53,7 +59,7 @@ ${joinCommands(about).join('\n')}
 ${about.key ? 'The link holds the key to this workspace. Don\'t write it into a file in the vault, a commit or a log.' : `The key is in the environment variable \`${KEY_VARIABLE}\`. Don't write it anywhere else.`}
 
 What you may use:
-${about.folders.map(folderLine).join('\n')}
+${folderLines(about.folders)}
 
 Nothing is downloaded until you ask for it:
 - \`${run} ls [folder] --deep\` lists what is there.

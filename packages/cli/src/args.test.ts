@@ -1,0 +1,77 @@
+import { expect, test } from 'bun:test';
+import { join, resolve } from 'node:path';
+import { COMMANDS, numberOf, readArgs, vaultPath } from './args';
+import { Failure } from './failure';
+import { targetOf } from './join';
+import { helpText } from './text';
+
+const wrong = (run: () => unknown): string => {
+	try {
+		run();
+	} catch (e) {
+		if (e instanceof Failure && e.exit === 2) return `${e.message} | ${e.hint ?? ''}`;
+		throw e;
+	}
+	return 'fine';
+};
+
+test('options stand anywhere, with their value after them or after =', () => {
+	expect(readArgs(['ls', '--json', 'Site', '--deep'])).toEqual({ command: 'ls', args: ['Site'], options: { json: true, deep: true } });
+	expect(readArgs(['--folder', 'vault', 'flush', '--wait=5'])).toEqual({ command: 'flush', args: [], options: { folder: 'vault', wait: '5' } });
+	expect(readArgs(['lane', 'merge', 'x', '--keep', 'a.md=lane', '--keep=b.md=base'])).toEqual({ command: 'lane', args: ['merge', 'x'], options: { keep: ['a.md=lane', 'b.md=base'] } });
+	expect(readArgs(['add', '--', '--odd name'])).toEqual({ command: 'add', args: ['--odd name'], options: {} });
+	expect(readArgs([])).toMatchObject({ command: 'help' });
+	expect(readArgs(['--version'])).toMatchObject({ command: 'version' });
+	expect(readArgs(['add', '--help'])).toMatchObject({ command: 'add', options: { help: true } });
+});
+
+test('what makes no sense is named, and does nothing', () => {
+	expect(wrong(() => readArgs(['sync']))).toContain('no command "sync"');
+	expect(wrong(() => readArgs(['ls', '--depth']))).toContain('no option --depth');
+	expect(wrong(() => readArgs(['flush', '--wait']))).toContain('needs a value: --wait <seconds>');
+	expect(wrong(() => readArgs(['ls', '--deep=yes']))).toContain('takes no value');
+	expect(wrong(() => readArgs(['add']))).toContain('needs <folder or file>');
+	expect(wrong(() => readArgs(['claim', 'a', 'b']))).toContain('it takes 1');
+	expect(wrong(() => readArgs(['constructor']))).toContain('no command');
+	expect(wrong(() => numberOf({ wait: 'soon' }, 'wait', 0, 10))).toContain('--wait must be a number from 0 to 10');
+	expect(numberOf({ wait: '0' }, 'wait', 0, 10)).toBe(0);
+	// A link where the command should be: its key isn't said back.
+	expect(wrong(() => readArgs([`https://s/agent/v#oxw1.aB3dE5gH7jK9.${'x'.repeat(43)}`]))).not.toContain('oxw1');
+});
+
+test('a path is the vault\'s own, or one on the disk that leads into the folder', () => {
+	const cwd = resolve('/work');
+	const folder = join(cwd, 'vault');
+	expect(vaultPath('Projects/Site', folder, cwd)).toBe('Projects/Site');
+	expect(vaultPath('vault/Projects/Site/', folder, cwd)).toBe('Projects/Site');
+	expect(vaultPath(join(folder, 'Projects', 'a.md'), folder, cwd)).toBe('Projects/a.md');
+	expect(['.', 'vault', './', folder].map((p) => vaultPath(p, folder, cwd))).toEqual(['', '', '', '']);
+	// Inside the folder a path is the vault's, wherever in it the caller stands.
+	expect(vaultPath('Projects/Site', folder, join(folder, 'Projects'))).toBe('Projects/Site');
+	for (const path of ['../x', 'Projects/../../x', resolve('/elsewhere/x'), 'a//b']) expect([path, wrong(() => vaultPath(path, folder, cwd))]).toEqual([path, expect.stringContaining('isn\'t a path in the vault')]);
+});
+
+test('a link, a key, and where each may come from', () => {
+	const key = { agentId: 'aB3dE5gH7jK9', secret: 'x'.repeat(43) };
+	const text = `oxw1.${key.agentId}.${key.secret}`;
+	const link = 'https://s.example/agent/family';
+	const target = { server: 'https://s.example', vault: 'family', key };
+	expect(targetOf(`${link}#${text}`, null, {})).toEqual(target);
+	expect(targetOf(link, null, { OXIDIAN_KEY: text })).toEqual(target);
+	expect(targetOf(link, `${text}\n`, {})).toEqual(target);
+	expect(targetOf(undefined, null, { OXIDIAN_KEY: `${link}#${text}` })).toEqual(target);
+	expect(wrong(() => targetOf(link, null, {}))).toContain('OXIDIAN_KEY');
+	expect(wrong(() => targetOf('http://s.example/agent/family', null, {}))).toContain('isn\'t a workspace link');
+	const half = wrong(() => targetOf(link, null, { OXIDIAN_KEY: text.slice(0, 40) }));
+	expect(half).toContain('isn\'t a workspace key');
+	expect(half).not.toContain(key.agentId);
+});
+
+test('the help names every command and every option', () => {
+	const all = helpText(null, '1').join('\n');
+	for (const [name, command] of Object.entries(COMMANDS)) {
+		expect(all).toContain(`  ${name} `);
+		const one = helpText(name, '1').join('\n');
+		for (const option of ['json', 'folder', ...Object.keys(command.options ?? {})]) expect([name, one.includes(`--${option}`)]).toEqual([name, true]);
+	}
+});
