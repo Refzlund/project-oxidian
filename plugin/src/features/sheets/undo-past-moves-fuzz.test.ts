@@ -149,7 +149,7 @@ function claimsOf(before: Spreadsheet, after: Spreadsheet, done: Done): string[]
 		const did = op.kind === 'move' ? 'moved' : op.kind === 'lines' ? (op.count > 0 ? 'inserted' : 'deleted') : op.order.includes(-1) ? 'removed' : 'reordered'
 		return `${line}s were ${did} elsewhere since that change`
 	})
-	if (done.beyond) claims.push('this spreadsheet was changed elsewhere in more than its cells since')
+	if (done.beyond || done.ops.length) claims.push('something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns')
 	for (const line of ['row', 'column'] as const) {
 		const [was, now] = [linesOf(inputsOf(before), line), linesOf(inputsOf(after), line)]
 		const holds = (cells: ReadonlyMap<number, string> | undefined, part: Iterable<[number, string]>) => !!cells && [...part].every(([across, input]) => cells.get(across) === input)
@@ -157,7 +157,7 @@ function claimsOf(before: Spreadsheet, after: Spreadsheet, done: Done): string[]
 		const elsewhere = (at: number, part: [number, string][]) => part.length > 0 && [...now].some(([to, held]) => to !== at && holds(held, part) && !holds(was.get(to), part))
 		if ([...was].some(([at, cells]) => elsewhere(at, [...cells]))) claims.push(`what one ${line} of this spreadsheet held was in another ${line} after a change made elsewhere`)
 		if ([...was.keys()].some((at) => elsewhere(at, changed(at)))) claims.push(`what one ${line} of this spreadsheet held in some of its ${line === 'row' ? 'columns' : 'rows'} was in another ${line} after a change made elsewhere`)
-		if ([...was].some(([at, cells]) => cells.size > 1 && changed(at).length === cells.size)) claims.push(`every cell of a ${line} of this spreadsheet was changed elsewhere at once`)
+		if ([...was].some(([at, cells]) => cells.size > 0 && changed(at).length === cells.size)) claims.push(`every cell of a ${line} of this spreadsheet was changed elsewhere`)
 	}
 	return claims
 }
@@ -221,7 +221,7 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 			to.session.load(parseSheet(by.text), false, { ops: live ? done.ops : [] })
 			to.text = serializeSheet(to.session.spreadsheet)
 			const ended = had && !history.canUndo && !history.canRedo
-			const ends = to.notices.slice(told).filter((notice) => notice.startsWith("your earlier changes can't be undone any more:"))
+			const ends = to.notices.slice(told).filter((notice) => /^your (earlier changes can't be undone|undone changes can't be made again) any more:/.test(notice))
 			if (ends.length !== (ended ? 1 : 0)) fault(ended ? 'a history ended unsaid' : 'an end told where nothing ended')
 			// (Merged cells that moved with their rows were not changed besides: at rest that is seen only where a row shows it.)
 			const differs = (from: Spreadsheet) => (['name', 'merges'] as const).some((part) => JSON.stringify(from.sheets[0][part]) !== JSON.stringify(to.session.spreadsheet.sheets[0][part]))
@@ -271,7 +271,7 @@ function run(seed: number, mix: keyof typeof mixes, people: number, live: boolea
 		const refusal = device.notices.slice(told).find((notice) => notice.includes("wasn't made"))
 		if (refusal) {
 			if (device.text !== was) fault(`not made, but changed: ${refusal}`)
-			if (!/could end up in the wrong|could read the wrong|would take that back/.test(refusal)) return null
+			if (!/could end up in the wrong|could read the wrong|would take some of that back/.test(refusal)) return null
 			graded.refusals++
 			if (![...step.since].some((claim) => refusal.includes(claim))) fault(`untrue: ${refusal}`)
 			return null

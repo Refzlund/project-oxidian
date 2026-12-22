@@ -28,7 +28,7 @@
 */
 
 import { columnName, maxCols, maxRows, parseCell, parseRange } from './address'
-import { byKey, canonical, cellKey, changedCells, contentOf, withArrivedCells } from './arrived-cells'
+import { byKey, canonical, cellKey, changedCells, contentOf, typedCells, withArrivedCells } from './arrived-cells'
 import { unwrapEmphasis } from './engine/input'
 import { formulaRanges, formulaShape, relativeFormula, type FormulaRange } from './engine/refs'
 import type { CellData, SheetData, Spreadsheet } from './model'
@@ -69,10 +69,11 @@ export interface MoveElsewhere {
 export interface MovedPast {
 	by: LineOp | JudgedMove
 	/**
-	 * What of the step it leaves out of place: its values; or, where it moved nothing the step writes, only lines on another
-	 * tab, a formula or a chart the step brings back that reads them.
+	 * What of the step it leaves out of place: its values, or its other changes where it changed nothing typed (a size, a
+	 * look, a comment); or, where it moved nothing the step writes, only lines on another tab, a formula or a chart the step
+	 * brings back that reads them.
 	 */
-	harms: 'values' | 'formula' | 'chart'
+	harms: 'values' | 'changes' | 'formula' | 'chart'
 }
 
 /** What going to a step changes, as `movedPast` reads it (`reachOf`). */
@@ -87,6 +88,8 @@ export interface StepReach {
 	tabs: ReadonlySet<string>
 	/** What it changes besides cells (`changedSettings`), but for what its own change of lines moves along. */
 	settings: ReadonlySet<string>
+	/** Whether anything typed is among what it changes: only then can a value end up in a wrong place. */
+	typed: boolean
 	/** The change of lines it makes itself, when it is one. */
 	own?: LineOp
 }
@@ -102,10 +105,11 @@ export interface StepReach {
  * deletion of lines brings back only the cells on the lines it puts in: every other is there, as it reads now.
  * @param step - the spreadsheet the step has
  * @param other - the spreadsheet on the other side of that change, its lines standing as they do now
- * @param change - what else is known of the change: the lines it moves itself, and what it changed besides cells
- *   (`changedSettings`)
+ * @param change - what else is known of the change: the lines it moves itself, what it changed besides cells
+ *   (`changedSettings`), and the cells it touched, as it left them (`Snapshot.touched`): by address they are other cells
+ *   now, where lines moved since
  */
-export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: LineOp; settings?: ReadonlySet<string> }): StepReach {
+export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: LineOp; settings?: ReadonlySet<string>; touched?: ReadonlyMap<string, CellData | null> }): StepReach {
 	const { own } = change
 	const settings = own ? changedSettings(replayOp({ ...other, cells: [] }, own), step) : (change.settings ?? new Set<string>())
 	const changed = changedCells(step, other)
@@ -117,7 +121,8 @@ export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: L
 	const back = step.cells.filter(putIn)
 	const tabs = new Set([...changed.keys()].map(tabOfKey))
 	if (own) tabs.add(own.sheet)
-	return { sheets: other.sheets, held: new Set([...other.cells, ...back]), back, tabs, settings, ...(own && { own }) }
+	const typed = !!own || typedCells(step, change.touched ?? changed).size > 0
+	return { sheets: other.sheets, held: new Set([...other.cells, ...back]), back, tabs, settings, typed, ...(own && { own }) }
 }
 
 /**
@@ -135,6 +140,7 @@ export function reachOf(step: Spreadsheet, other: Spreadsheet, change: { own?: L
 export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], frame: LineFrame): MovedPast | null {
 	const tabs = [...new Set(moves.map((move) => move.sheet))]
 	const { own, settings } = step
+	const written = step.typed ? 'values' : 'changes'
 	// (A change named, as it reads here, where that is known: and, where the step's own change of lines takes back
 	// something placed by lines besides cells, as it reads on the other side of it too.)
 	const known = ({ by }: MoveElsewhere) => {
@@ -157,7 +163,7 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 	}
 	for (const sheet of tabs) {
 		const by = step.tabs.has(sheet) ? moving(sheet, true) : null
-		if (by) return { by, harms: 'values' }
+		if (by) return { by, harms: written }
 	}
 	for (const sheet of tabs) {
 		const by = moving(sheet, false)
@@ -165,7 +171,7 @@ export function movedPast(step: StepReach, moves: readonly MoveElsewhere[], fram
 	}
 	// (Something besides cells that lines place goes through theirs where they are known: `besidesCells`.)
 	const lost = moves.find((move) => !known(move) && placedByLines(settings, move))
-	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : 'values' } : null
+	return lost ? { by: lost.by instanceof Map ? [...lost.by.values()][0] : lost.by, harms: settings.has('charts') ? 'chart' : written } : null
 }
 
 /**
@@ -629,10 +635,10 @@ export function movedPastNotice(back: boolean, { by, harms }: MovedPast): string
 	const told = {
 		whole: `what one ${line} of this spreadsheet held was in another ${line} after a change made elsewhere`,
 		part: `what one ${line} of this spreadsheet held in some of its ${across} was in another ${line} after a change made elsewhere`,
-		doubt: `every cell of a ${line} of this spreadsheet was changed elsewhere at once`
+		doubt: `every cell of a ${line} of this spreadsheet was changed elsewhere`
 	}
 	const what = 'count' in by || 'order' in by ? `${line}s were ${doneTo(by)} elsewhere since that change` : told[by.kind]
-	const so = harms === 'values' ? `its values could end up in the wrong ${line}s` : `a ${harms} it brings back could read the wrong ${line}s`
+	const so = harms === 'values' || harms === 'changes' ? `its ${harms} could end up in the wrong ${line}s` : `a ${harms} it brings back could read the wrong ${line}s`
 	return `your ${back ? 'undo' : 'redo'} wasn't made: ${what}, so ${so}.`
 }
 
@@ -654,19 +660,24 @@ export function filledBesideNotice(back: boolean, cols: readonly number[], tab: 
 /**
  * @description What the person is told where an undo or redo isn't made because its step changed more than cells and so
  * did another device since: the step would write its own over what is there now.
+ * → GOTCHA: rows and columns are named, since nobody need have changed a setting. As a file, a column put in before one
+ *   with a width of its own moves that width to another column, and that is all that shows here.
  * @param back - an undo (else a redo)
  */
 export function beyondCellsRefusedNotice(back: boolean): string {
 	const [step, doing] = back ? ['undo', 'undoing'] : ['redo', 'redoing']
-	return `your ${step} wasn't made: this spreadsheet was changed elsewhere in more than its cells since, and ${doing} it would take that back too.`
+	return `your ${step} wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns, and ${doing} it would take some of that back too.`
 }
 
 /**
  * @description What the person is told as their history ends for a change beyond cells: that it has, and what changed.
+ * → NOTE: `other` is a named range renamed or taken away, never lines changed alone: a range whose lines are deleted keeps
+ *   its name.
  * @param what - which part changed (`changedBeyondCells`)
+ * @param undone - whether everything was undone already, so that only what could be made again is lost
  * @example beyondCellsNotice('other') // → "your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in more than its cells."
  */
-export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>): string {
+export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>, undone = false): string {
 	const changed = 'this spreadsheet was changed elsewhere'
 	const told = {
 		tabs: `${changed} in its tabs' names, its tabs or its merged cells`,
@@ -674,5 +685,5 @@ export function beyondCellsNotice(what: Exclude<BeyondCells, 'settings'>): strin
 		other: `${changed} in more than its cells`,
 		mergesMoved: 'merged cells of this spreadsheet are in another place after a change made elsewhere'
 	}
-	return `your earlier changes can't be undone any more: ${told[what]}.`
+	return `${undone ? "your undone changes can't be made again" : "your earlier changes can't be undone"} any more: ${told[what]}.`
 }

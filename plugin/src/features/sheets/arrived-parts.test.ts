@@ -375,7 +375,7 @@ describe('an undo or redo that leaves a cell as it is, because it changed elsewh
 		expect(pair.arthur.notices).toEqual([])
 		pair.undo()
 		expect([inputAt(pair.arthur, 'B2'), inputAt(pair.arthur, 'C2')]).toEqual(['hers', 'hers2'])
-		expect(pair.arthur.notices).toEqual(["your undo wasn't made: every cell of a row of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong rows."])
+		expect(pair.arthur.notices).toEqual(["your undo wasn't made: every cell of a row of this spreadsheet was changed elsewhere, so its values could end up in the wrong rows."])
 		expect(pair.basia.text).toBe(pair.arthur.text)
 	})
 

@@ -265,6 +265,11 @@ interface Snapshot {
 	frame: LineFrame
 	/** What the change between this step and the next one changed besides cells (`changedSettings`); absent: nothing. */
 	settings?: ReadonlySet<string>
+	/**
+	 * With `settings`: the spreadsheet as that change, or its undo or redo, last left it. Where everything besides cells is
+	 * still so, or is again, nothing made elsewhere since would be taken back with it: a width she changed and put back.
+	 */
+	settingsLeft?: Spreadsheet
 }
 
 /** A press on the page, in the window's coordinates, as a mouse or touch event gives them (`clientX`, `clientY`). */
@@ -802,7 +807,7 @@ export class SheetSession {
 		const changed = arrivedCells({ ...after, cells: named.cells }, after) ?? new Map<string, CellData | null>()
 		const judged = own ? new Map<string, JudgedMove>() : judgeArrival(named, after, changed)
 		const beyond = changedBeyondCells(settings, judged)
-		if (beyond && beyond !== 'settings') return this.#endHistory(beyondCellsNotice(beyond))
+		if (beyond && beyond !== 'settings') return this.#endHistory(beyondCellsNotice(beyond, !this.history.canUndo))
 		if (!changed.size && !settings.size) return
 		this.#arrivals++
 		if (settings.size) this.#settingsAt = this.#arrivals
@@ -895,7 +900,7 @@ export class SheetSession {
 		// (The cells any other change touched: `Snapshot.touched`.)
 		const touched = op ? undefined : changedCells(before, next)
 		const settings = changedSettings(before, next)
-		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut && { arrivedOut }), ...(touched && { touched }), ...(op && { madeTo: next }), ...(settings.size && { settings }) })
+		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut && { arrivedOut }), ...(touched && { touched }), ...(op && { madeTo: next }), ...(settings.size && { settings, settingsLeft: next }) })
 		if (op) this.#frame = {}
 		if (op) this.#arrived = arrivedThrough(this.#arrived, before, op)
 		this.historyVersion++
@@ -990,7 +995,7 @@ export class SheetSession {
 		// (Rows or columns moved elsewhere since, or something besides cells changed: gone to only where it takes nothing of
 		// that back and puts nothing beside another record, else said, and it stays for later: `undo-past-moves.ts`.)
 		const moves = this.#moves.filter(({ at }) => at > stepped.arrivals)
-		const settingsSince = this.#settingsAt > stepped.arrivals
+		const settingsSince = this.#settingsAt > stepped.arrivals && !(stepped.settingsLeft && !changedSettings(stepped.settingsLeft, this.spreadsheet).size)
 		const reach = moves.length || settingsSince ? this.#reachOf(stepped, back, op) : null
 		const past = reach && movedPast(reach, moves, this.#frame)
 		if (past || (settingsSince && reach?.settings.size)) {
@@ -1078,6 +1083,7 @@ export class SheetSession {
 			: from && made
 				? changesNotMade(this.#arrived, this.spreadsheet, op, from, back, target.spreadsheet, stepped.arrivals, made)
 				: []
+		if (stepped.settings) current.settingsLeft = target.spreadsheet
 		if (back && op) current.undoneTo = target.spreadsheet
 		if (!back && op) current.madeTo = target.spreadsheet
 		// (The cells this undo or redo changes itself, as `apply` notes a change's, never those of the step it went to:
@@ -1129,7 +1135,7 @@ export class SheetSession {
 		const { spreadsheet, settings, touched } = stepped
 		const made = back ? stepped.madeTo : stepped.undoneTo
 		const other = op ? (made ?? this.spreadsheet) : withArrivedCells(spreadsheet, touched ?? new Map(), this.spreadsheet)
-		return reachOf(spreadsheet, other, { ...(op && { own: op }), ...(settings && { settings }) })
+		return reachOf(spreadsheet, other, { ...(op && { own: op }), ...(settings && { settings }), ...(touched && { touched }) })
 	}
 
 	/** A step just taken off one stack put back as it was (`#travel`, which didn't go): the other stack's top undone. */

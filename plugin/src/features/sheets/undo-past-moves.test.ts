@@ -16,7 +16,7 @@ import { lineOpBetween, type LineOp } from './sheet-ops'
 import { sortRange } from './sort'
 import { deleteLines, insertLines, moveLines } from './structure'
 import { addSheet, deleteSheet, moveSheet, renameSheetTo, setSheetColor } from './tabs'
-import { beyondCellsNotice, carriedThrough, changedBeyondCells, changedSettings, judgeArrival, movedPast, movedPastNotice, reachOf, type JudgedMove } from './undo-past-moves'
+import { beyondCellsNotice, beyondCellsRefusedNotice, carriedThrough, changedBeyondCells, changedSettings, judgeArrival, movedPast, movedPastNotice, reachOf, type JudgedMove } from './undo-past-moves'
 
 /*
 	What another device's changes of rows and columns do to this one's undo (`undo-past-moves.ts`), and what the person is
@@ -30,10 +30,12 @@ const refused = (step: 'undo' | 'redo', why: string, lines: 'rows' | 'columns') 
 const named = (did: string, lines: 'rows' | 'columns' = 'rows') => `${lines} were ${did} elsewhere since that change`
 const inAnother = (line: 'row' | 'column') => `what one ${line} of this spreadsheet held was in another ${line} after a change made elsewhere`
 const partInAnother = 'what one row of this spreadsheet held in some of its columns was in another row after a change made elsewhere'
-const doubted = (line: 'row' | 'column') => `every cell of a ${line} of this spreadsheet was changed elsewhere at once`
+const doubted = (line: 'row' | 'column') => `every cell of a ${line} of this spreadsheet was changed elsewhere`
+/** The same, where his step changed nothing typed: a size, a look, a comment. */
+const lookRefused = (step: 'undo' | 'redo', why: string, lines: 'rows' | 'columns') => `your ${step} wasn't made: ${why}, so its changes could end up in the wrong ${lines}.`
 const formulaRefused = (step: 'undo' | 'redo', why: string, lines: 'rows' | 'columns') => `your ${step} wasn't made: ${why}, so a formula it brings back could read the wrong ${lines}.`
 const ended = (where: string) => `your earlier changes can't be undone any more: this spreadsheet was changed elsewhere ${where}.`
-const beyondRefused = "your undo wasn't made: this spreadsheet was changed elsewhere in more than its cells since, and undoing it would take that back too."
+const beyondRefused = "your undo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns, and undoing it would take some of that back too."
 
 /** A change of a spreadsheet, as a command makes it. */
 type Change = (spreadsheet: Spreadsheet) => Spreadsheet
@@ -392,18 +394,22 @@ test('the sentences, word for word', () => {
 	const row = (kind: JudgedMove['kind']) => movedPastNotice(true, { by: { kind, axis: 'row' }, harms: 'values' })
 	expect(row('whole')).toBe("your undo wasn't made: what one row of this spreadsheet held was in another row after a change made elsewhere, so its values could end up in the wrong rows.")
 	expect(row('part')).toBe("your undo wasn't made: what one row of this spreadsheet held in some of its columns was in another row after a change made elsewhere, so its values could end up in the wrong rows.")
-	expect(row('doubt')).toBe("your undo wasn't made: every cell of a row of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong rows.")
+	expect(row('doubt')).toBe("your undo wasn't made: every cell of a row of this spreadsheet was changed elsewhere, so its values could end up in the wrong rows.")
 	const column = (kind: JudgedMove['kind']) => movedPastNotice(false, { by: { kind, axis: 'col' }, harms: 'values' })
 	expect(column('whole')).toBe("your redo wasn't made: what one column of this spreadsheet held was in another column after a change made elsewhere, so its values could end up in the wrong columns.")
 	expect(column('part')).toBe("your redo wasn't made: what one column of this spreadsheet held in some of its rows was in another column after a change made elsewhere, so its values could end up in the wrong columns.")
-	expect(column('doubt')).toBe("your redo wasn't made: every cell of a column of this spreadsheet was changed elsewhere at once, so its values could end up in the wrong columns.")
+	expect(column('doubt')).toBe("your redo wasn't made: every cell of a column of this spreadsheet was changed elsewhere, so its values could end up in the wrong columns.")
 	const by: LineOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [2, 1] }
 	expect(movedPastNotice(true, { by, harms: 'values' })).toBe("your undo wasn't made: rows were reordered elsewhere since that change, so its values could end up in the wrong rows.")
+	expect(movedPastNotice(true, { by, harms: 'changes' })).toBe("your undo wasn't made: rows were reordered elsewhere since that change, so its changes could end up in the wrong rows.")
 	expect(movedPastNotice(true, { by, harms: 'formula' })).toBe("your undo wasn't made: rows were reordered elsewhere since that change, so a formula it brings back could read the wrong rows.")
 	expect(movedPastNotice(true, { by: { kind: 'move', sheet: 's1', axis: 'row', at: 1, count: 1, to: 3 }, harms: 'chart' })).toBe("your undo wasn't made: rows were moved elsewhere since that change, so a chart it brings back could read the wrong rows.")
 	expect(beyondCellsNotice('tabs')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in its tabs' names, its tabs or its merged cells.")
 	expect(beyondCellsNotice('unread')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in a part this version of Oxidian can't read.")
 	expect(beyondCellsNotice('other')).toBe("your earlier changes can't be undone any more: this spreadsheet was changed elsewhere in more than its cells.")
+	expect(beyondCellsNotice('other', true)).toBe("your undone changes can't be made again any more: this spreadsheet was changed elsewhere in more than its cells.")
+	expect(beyondCellsRefusedNotice(true)).toBe(beyondRefused)
+	expect(beyondCellsRefusedNotice(false)).toBe("your redo wasn't made: something besides the cells of this spreadsheet was changed elsewhere since, such as its rows or columns, and redoing it would take some of that back too.")
 })
 
 /*
@@ -1144,6 +1150,25 @@ describe('a change besides cells made elsewhere', () => {
 		expect(his(pair, 'C3')).toBe('mine')
 	})
 
+	test('a tab renamed once all of his is undone: told that it cannot be made again, never that it cannot be undone', () => {
+		const pair = new Pair(spreadsheetWith(records), true)
+		pair.arthurDoes(typeIn('C3', 'mine'))
+		pair.arthurDoes('undo')
+		pair.basiaDoes((s) => renameSheetTo(s, 's1', 'Costs'))
+		expect(pair.arthur.notices).toEqual(["your undone changes can't be made again any more: this spreadsheet was changed elsewhere in its tabs' names, its tabs or its merged cells."])
+		expect(pair.arthur.session.history.canRedo).toBe(false)
+	})
+
+	test('a named range whose column is deleted elsewhere keeps its name: his history goes on', () => {
+		for (const live of [true, false]) {
+			const pair = new Pair(spreadsheetWith(records, [], [{ name: 'Rate', range: "'Sheet 1'!E2" }]), live)
+			pair.arthurDoes(typeIn('C3', 'mine'))
+			pair.basiaDoes((s) => deleteLines(s, 's1', 'col', 4, 1))
+			expect(pair.arthur.session.spreadsheet.names.map(({ name }) => name)).toEqual(['Rate'])
+			isMade(pair, 'undo')
+		}
+	})
+
 	test('a column resized, a row hidden, panes frozen, a tab added or moved, a named range pointed elsewhere: his undos and redos are made, and hers stays', () => {
 		const changes: Change[] = [
 			wider,
@@ -1185,6 +1210,48 @@ describe('a change besides cells made elsewhere', () => {
 		pair.arthur.notices.length = 0
 		pair.arthurDoes(typeIn('C4', 'later'))
 		isMade(pair, 'undo')
+	})
+
+	test('his own resize, and hers of another column that she put back: his undo is made, and his redo', () => {
+		for (const live of [true, false]) {
+			const pair = new Pair(spreadsheetWith(records), live)
+			pair.arthurDoes((s) => setSizes(s, 's1', 'col', [2], 90))
+			pair.basiaDoes(wider)
+			isRefused(pair, 'undo', beyondRefused)
+			pair.arthur.notices.length = 0
+			pair.basiaDoes('undo')
+			isMade(pair, 'undo')
+			expect(sizes(pair).cols).toBeUndefined()
+			pair.basiaDoes(wider)
+			isRefused(pair, 'redo', beyondRefused.replace('undo ', 'redo ').replace('undoing', 'redoing'))
+			pair.arthur.notices.length = 0
+			pair.basiaDoes('undo')
+			isMade(pair, 'redo')
+			expect(sizes(pair).cols).toEqual({ '2': 90 })
+		}
+	})
+
+	test('at rest, his colour of a tab, a column put in elsewhere before one with a width: not made, told in words that are true of columns too', () => {
+		const pair = new Pair(setSizes(spreadsheetWith(records), 's1', 'col', [1], 200), false)
+		pair.arthurDoes((s) => setSheetColor(s, 's1', 'red'))
+		pair.basiaDoes((s) => insertLines(s, 's1', 'col', 1, 1))
+		expect(sizes(pair).cols).toEqual({ '2': 200 })
+		isRefused(pair, 'undo', beyondRefused)
+	})
+
+	test('a step that changed only a size, a look or a comment never tells of values', () => {
+		const looks: Change[] = [(s) => setStyle(s, 's1', [parseRange('A3')!], { fill: 'red' }), typeIn('A3', '**b**'), (s) => setSizes(s, 's1', 'row', [2], 60)]
+		for (const look of looks) {
+			const pair = new Pair(spreadsheetWith(records), false)
+			pair.arthurDoes(look)
+			pair.basiaDoes(insertRow(2))
+			isRefused(pair, 'undo', lookRefused('undo', inAnother('row'), 'rows'))
+		}
+		// (By what the step itself changed: at its cell stands another record now, which holds other values.)
+		const named = new Pair(spreadsheetWith(records), true)
+		named.arthurDoes(looks[0])
+		named.basiaDoes(insertRow(2))
+		isRefused(named, 'undo', lookRefused('undo', 'rows were inserted elsewhere since that change', 'rows'))
 	})
 
 	test('his own resize, a row inserted elsewhere since: his undo is made, her row stays', () => {
