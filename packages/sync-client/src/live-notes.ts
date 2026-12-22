@@ -116,8 +116,15 @@ export class NoteDocs {
 	private cancelMark: (() => void) | null = null;
 	/** Each note's count at its last edit here, until the server's count passes it: those are synced again on connect. */
 	private edited = new Map<string, number>();
-	/** Of those, the ones the last session left, until a welcome says what the server has. */
-	private readonly fromBefore = new Set<string>();
+	/** Of those, the ones the last session left, each with its count then, until a welcome says what the server has. */
+	private readonly unsure = new Map<string, number>();
+	/** The highest count this device can have told the server: what it remembered at the start, or sent since. */
+	private told = 0;
+	/**
+	 * The last catch-up left notes unsent (no connection, or the server failed one). They wait for the next edit, pass or
+	 * welcome: tried again at once they'd only fail again, and on a phone that costs battery.
+	 */
+	stalled = false;
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
 	/**
@@ -172,13 +179,15 @@ export class NoteDocs {
 		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
 		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) {
+			this.made = Math.max(this.made, n);
 			this.edited.set(id, n);
-			// → KEY: on an agent's machine, to be sent until the server's count says it has them (`welcomed`). Without a socket no welcome
-			//   comes, and a mark sent past them would tell this device as well as the server that edits which never left are there.
-			if (!this.api.forAgent) continue;
+			// → KEY: to be sent until the server's count says it has them (`welcomed`). The first pass is often done before the
+			//   socket is up, and with nothing in line it told the server over HTTP that it had every edit: the list was
+			//   emptied, and what was written offline before the restart stayed on this device alone.
 			this.dirty.add(id);
-			this.fromBefore.add(id);
+			this.unsure.set(id, n);
 		}
+		this.told = this.made;
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -214,18 +223,27 @@ export class NoteDocs {
 
 	/** The server's count from the welcome: the device's own count is never below it. */
 	welcomed(mark: number): void {
+		// → GOTCHA: the server counted more than this device ever told it, by what it remembers: its own count started over (a
+		//   folder put in its place) or wasn't written down. Its numbers then say nothing about the listed notes.
+		const behind = mark > this.told;
 		this.made = Math.max(this.made, mark);
+		this.told = Math.max(this.told, mark);
 		this.markSent = mark;
 		this.markOnSocket = false;
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
-			if (n <= mark) {
+			if (behind) {
+				if (n <= mark) this.edited.set(id, ++this.made);
+			} else if (n <= mark) {
 				this.edited.delete(id);
-				if (this.fromBefore.has(id)) this.dirty.delete(id);
-			} else if (!this.live.get(id)) this.dirty.add(id);
+				// (Written in again since, it may be waiting for that.)
+				if (this.unsure.get(id) === n) this.dirty.delete(id);
+				continue;
+			}
+			if (!this.live.get(id)) this.dirty.add(id);
 		}
-		this.fromBefore.clear();
+		this.unsure.clear();
 		this.saveEdited();
 		if (this.dirty.size) this.scheduleFlush();
 		this.scheduleMark();
@@ -287,16 +305,19 @@ export class NoteDocs {
 		const fileId = fileOfKey(key);
 		this.docs.set(key, doc);
 		doc.on('update', (update: Uint8Array, origin: unknown) => {
-			this.save(key, doc);
 			if (origin === REMOTE) {
+				this.save(key, doc);
 				this.onRemoteChange(fileId);
 				return;
 			}
 			this.made++;
 			const made = this.made;
 			this.edited.set(fileId, made);
-			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			// → KEY: listed before the document is kept. Ended in between the other way round, the next start found the edit in
+			//   the document and in the file, and on no list: it was taken for sent.
 			this.saveEdited();
+			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			this.save(key, doc);
 			this.scheduleMark();
 			this.checkLayoutSoon(fileId);
 			const live = this.live.get(fileId);
@@ -981,7 +1002,7 @@ export class NoteDocs {
 				continue;
 			}
 			if (this.dirty.has(fileId) || this.outgoing.has(fileId)) {
-				this.scheduleFlush();
+				if (!this.stalled) this.scheduleFlush();
 				continue;
 			}
 			this.leaving.delete(fileId);
@@ -1132,6 +1153,8 @@ export class NoteDocs {
 				return doc;
 			})
 		).catch(() => null);
+		// What was refused is given up here, so the next start has nothing of it to try and to tell of again.
+		if (this.edited.delete(fileId)) this.saveEdited();
 		this.dirty.delete(fileId);
 		this.parked.delete(fileId);
 		this.outgoing.delete(fileId);
@@ -1191,8 +1214,11 @@ export class NoteDocs {
 		if (this.stopped) return;
 		if (this.flushing) return this.flushing;
 		this.flushError = null;
+		this.stalled = false;
 		this.flushing = (async () => {
 			for (const fileId of [...this.dirty]) {
+				// (A welcome meanwhile may have said the server has it.)
+				if (!this.dirty.has(fileId)) continue;
 				try {
 					await this.sync(fileId);
 				} catch (e) {
@@ -1212,6 +1238,13 @@ export class NoteDocs {
 					// (An agent's machine meets the server's request limit as a matter of course, and `flush` says so.)
 					const limited = this.api.forAgent && e instanceof SyncError && e.code === 'rate-limited';
 					if (!limited && !expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
+					this.stalled = true;
+					// Out of reach, or past the server's limits: so are the others. (Or its request alone is cut off, every time:
+					// the others go before it in the next round.)
+					if (e instanceof SyncError && (e.code === 'network' || e.code === 'rate-limited')) {
+						if (this.dirty.delete(fileId)) this.dirty.add(fileId);
+						break;
+					}
 				}
 			}
 		})().finally(() => {
@@ -1262,6 +1295,7 @@ export class NoteDocs {
 			}
 		}
 		if (left.size || !this.edited.size) return { left: [...left], error };
+		this.told = Math.max(this.told, made);
 		try {
 			await this.api.mark(made);
 		} catch (e) {
@@ -1280,14 +1314,6 @@ export class NoteDocs {
 		// Everything sent: say so now rather than after the short delay, so held new files start their wait.
 		this.markWanted = true;
 		this.sendMark();
-	}
-
-	/**
-	 * The last catch-up met the server's request limit, or didn't reach it: trying again at once would only use up more of the
-	 * limit, or fail the same way for every note. The next pass, or the socket once it's back, tries again.
-	 */
-	get cutOff(): boolean {
-		return this.flushError === 'rate-limited' || this.flushError === 'network' || this.flushError === 'server-error';
 	}
 
 	pending(): boolean {
@@ -1368,6 +1394,7 @@ export class NoteDocs {
 			this.markAt = this.clock.now();
 			this.markWanted = false;
 			this.markAgain = false;
+			this.told = Math.max(this.told, n);
 			this.markingHttp = this.api
 				.mark(n)
 				.then(() => {
@@ -1391,6 +1418,7 @@ export class NoteDocs {
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
 			this.markOnSocket = true;
 			this.markSent = this.made;
+			this.told = Math.max(this.told, this.made);
 			this.markAt = this.clock.now();
 			this.markWanted = false;
 			this.markAgain = false;
