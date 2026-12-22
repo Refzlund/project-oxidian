@@ -15,7 +15,7 @@ import {
 	type Level,
 	type Principal
 } from '@oxidian/protocol';
-import { mayWritePath, type Reader } from './access';
+import { editorOf, mayWritePath, type Reader } from './access';
 import { linesFrom, matchingLines, mayBeText, readCursor, replaceIn, textVersion, TEXT_FILE_MAX, writeCursor, type Cursor, type LineMatch } from './agent-text-tools';
 import { withoutOwner } from './files';
 import { inExactFolder } from './folder-state';
@@ -245,7 +245,7 @@ export class AgentFiles {
 		}
 		const before = this.host.segments.text(row.file_id);
 		if (args.expect !== undefined) checkVersion(args.expect, textVersion(before));
-		if (before !== args.text) this.host.setNoteText(p, row.file_id, args.text);
+		if (before !== args.text) this.replaceNote(p, reader, row.file_id, before, args.text);
 		return { done: { path, fileId: row.file_id, version: this.versionOf(row.file_id), made: false } };
 	}
 
@@ -277,8 +277,14 @@ export class AgentFiles {
 		const edited = editText(before, args);
 		if ('refused' in edited) return edited;
 		if (edited.text.length > LIMITS.noteLiveMax) throw new SyncError('too-large');
-		if (edited.text !== before) this.host.setNoteText(p, row.file_id, edited.text);
+		if (edited.text !== before) this.replaceNote(p, reader, row.file_id, before, edited.text);
 		return { done: { path, fileId: row.file_id, version: this.versionOf(row.file_id), replaced: edited.replaced } };
+	}
+
+	/** A live note's new text. What someone else wrote last is kept first, also when it was written a moment ago. */
+	private replaceNote(p: Principal, reader: Reader, fileId: string, before: string, text: string): void {
+		this.host.history.keepOthers(fileId, before, p.device, editorOf(reader));
+		this.host.setNoteText(p, fileId, text);
 	}
 
 	private move(p: Principal, reader: Reader, args: AgentToolArgs<'move'>): AgentToolReply<'move'> {
