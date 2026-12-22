@@ -17,7 +17,8 @@
 import { createReadStream } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { Entry, Stat, VaultFs } from '../../packages/sync-client/src/ports';
+import { LANDING_TRIES, sameStat } from '../../packages/sync-client/src/landing';
+import type { Entry, Landing, Stat, VaultFs } from '../../packages/sync-client/src/ports';
 
 /** The plugin's temp suffix (vault-fs.ts `TEMP_SUFFIX`), which its `list` skips. */
 const TEMP_SUFFIX = '.oxidian-part';
@@ -87,15 +88,26 @@ export class DiskFs implements VaultFs {
 		return readFile(this.at(path), 'utf8');
 	}
 
-	async write(path: string, pieces: AsyncIterable<Uint8Array>): Promise<void> {
-		this.wrote('write', path);
+	async write(path: string, pieces: AsyncIterable<Uint8Array>, where?: () => Promise<Landing | null>): Promise<string | null> {
 		const target = this.at(path);
 		await mkdir(dirname(target), { recursive: true });
 		const parts: Uint8Array[] = [];
 		for await (const piece of pieces) parts.push(piece.slice());
-		await writeFile(target + TEMP_SUFFIX, Buffer.concat(parts));
-		await rm(target, { force: true });
-		await rename(target + TEMP_SUFFIX, target);
+		const temp = target + TEMP_SUFFIX;
+		await writeFile(temp, Buffer.concat(parts));
+		for (let i = 0; i < LANDING_TRIES; i++) {
+			const to = where ? await where() : { path, over: await this.stat(path) };
+			if (!to) {
+				await rm(temp, { force: true });
+				return null;
+			}
+			if (!sameStat(await this.stat(to.path), to.over)) continue;
+			this.wrote('write', to.path);
+			await rm(this.at(to.path), { force: true });
+			await rename(temp, this.at(to.path));
+			return to.path;
+		}
+		throw new Error(`${path} kept changing`);
 	}
 
 	async writeText(path: string, text: string): Promise<void> {
@@ -103,6 +115,13 @@ export class DiskFs implements VaultFs {
 		const target = this.at(path);
 		await mkdir(dirname(target), { recursive: true });
 		await writeFile(target, text, 'utf8');
+	}
+
+	async replaceText(path: string, expected: string | null, text: string): Promise<boolean> {
+		const now = (await this.stat(path)) ? await this.readText(path) : null;
+		if (now !== expected) return false;
+		await this.writeText(path, text);
+		return true;
 	}
 
 	async rename(from: string, to: string): Promise<void> {

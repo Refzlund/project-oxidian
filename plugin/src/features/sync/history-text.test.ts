@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { describeNoteVersion, describeVersion } from './history-text'
+import { describeNoteVersion, describeRestored, describeVersion } from './history-text'
 
 const v = { version: 2, hash: 'h', size: 2048, mtime: 0, created: 1_000_000 - 120_000, replaced: Date.UTC(2026, 11, 1), current: false, chunks: [] }
 
@@ -19,4 +19,9 @@ test('a note version says whose changes came after it, how big it is and until w
 	expect(d.desc).toContain('kept until')
 	expect(describeNoteVersion({ created: now, size: 1, by: null }, names, now, 0).name).toContain('before a restore')
 	expect(describeNoteVersion({ created: now, size: 1, by: 'gone' }, names, now, 0).name).toContain("before someone's changes")
+})
+
+test('a restored version says where it is: in the file, or beside it when that was saved meanwhile', () => {
+	expect(describeRestored('Pics/plan.png', 'Pics/plan.png', 1_000_000 - 120_000, 1_000_000)).toBe('plan.png is back to the version from 2 minutes ago.')
+	expect(describeRestored('Pics/plan.png', 'Pics/plan 2.png', 1_000_000 - 120_000, 1_000_000)).toBe('plan.png changed while the version from 2 minutes ago was on its way, so that version is in Pics/plan 2.png.')
 })

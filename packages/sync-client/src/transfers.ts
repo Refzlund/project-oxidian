@@ -3,7 +3,7 @@ import { LIMITS, SyncError, type ChunkRef, type FileMeta } from '@oxidian/protoc
 import type { Api } from './api';
 import { WaitingForWifi } from './mobile-data';
 import type { Progress } from './progress';
-import type { VaultFs } from './ports';
+import type { Landing, VaultFs } from './ports';
 
 /**
  * What a transfer asks before it starts and tells after (the mobile-data limits: `MobileData`). Notes' live documents
@@ -116,8 +116,11 @@ export class Transfers {
 	 * Downloads a file's chunks, checking each hash, into a temporary file renamed into place. The chunk list must
 	 * add up to the file's recorded size and hash first: a list that doesn't is refused, never written. While it
 	 * runs, `Progress.file` names it with its bytes so far.
+	 * @param where - asked once it has all arrived (`VaultFs.write`): the file at `path` may have been saved meanwhile.
+	 *   Left out only where nothing but sync writes at `path`
+	 * @returns where it went, or null when `where` dropped it
 	 */
-	async download(meta: FileMeta, path: string): Promise<void> {
+	async download(meta: FileMeta, path: string, where?: () => Promise<Landing | null>): Promise<string | null> {
 		await this.gate?.check(path, meta.size);
 		const api = this.api;
 		const progress = this.progress;
@@ -141,8 +144,9 @@ export class Transfers {
 		}
 		if (progress) progress.file = file;
 		try {
-			await this.fs.write(path, pieces());
+			const at = await this.fs.write(path, pieces(), where);
 			this.gate?.passed(path);
+			return at;
 		} finally {
 			if (progress?.file === file) progress.file = null;
 			await this.gate?.spent(got);
