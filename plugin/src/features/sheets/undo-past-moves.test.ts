@@ -693,6 +693,60 @@ describe.each([
 	})
 })
 
+describe.each([
+	['live', true],
+	['at rest', false]
+])('his setting of a tab, a range or a chart, and rows or columns changed elsewhere since, %s: his undo gives what hers alone make, or is not made, told', (_label, live) => {
+	const chart = { chart: 'c1', sheet: 's1', anchor: { cell: 'E2', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'line', data: { range: "'Sheet 1'!A2:B5" } } } as unknown as Spreadsheet['charts'][number]
+	/** Records with a width, a height, a hidden row, two named ranges and a chart from before. */
+	const start = all((s) => setSizes(s, 's1', 'col', [1], 90), (s) => setSizes(s, 's1', 'row', [2], 40), (s) => setHidden(s, 's1', 'row', [4], true))({
+		...spreadsheetWith(records, [], [{ name: 'Area', range: "'Sheet 1'!A1:C3" }, { name: 'Sums', range: "'Sheet 1'!B1:B3" }]),
+		charts: [chart]
+	})
+	const his: [string, Change][] = [
+		["the tab's colour", (s) => setSheetColor(s, 's1', 'red')],
+		["the tab's name", (s) => renameSheetTo(s, 's1', 'Costs')],
+		['a width', (s) => setSizes(s, 's1', 'col', [2], 200)],
+		['a height', (s) => setSizes(s, 's1', 'row', [3], 60)],
+		['a row hidden', (s) => setHidden(s, 's1', 'row', [3], true)],
+		['a named range pointed elsewhere', (s) => ({ ...s, names: s.names.map((name) => (name.name === 'Sums' ? { ...name, range: "'Sheet 1'!C2:C4" } : name)) })],
+		['a chart moved', (s) => ({ ...s, charts: s.charts.map((one) => ({ ...one, anchor: { ...one.anchor, dx: 40 } })) })]
+	]
+	const hers: [string, Change][] = [
+		['a row put in', insertRow(3)],
+		['a row deleted', deleteRow(3)],
+		['a row moved', (s) => moveLines(s, 's1', 'row', 1, 1, 3)],
+		['the rows sorted', sortBy('A2:C5')],
+		['a column put in', (s) => insertLines(s, 's1', 'col', 1, 1)],
+		['a column deleted', (s) => deleteLines(s, 's1', 'col', 1, 1)],
+		['a column moved', (s) => moveLines(s, 's1', 'col', 0, 1, 2)]
+	]
+
+	test.each(his.flatMap(([setting, own]) => hers.flatMap(([change, theirs]) => [false, true].map((back) => ({ setting, change, back, own, theirs })))))('$setting; $change, and taken back: $back', ({ back, own, theirs }) => {
+		const pair = new Pair(start, live)
+		pair.arthurDoes(own)
+		pair.basiaDoes(theirs)
+		if (back) pair.basiaDoes('undo')
+		const stood = [pair.arthur.text, pair.basia.text]
+		pair.arthur.notices.length = 0
+		pair.arthurDoes('undo')
+		const told = [...pair.arthur.notices]
+		expect(pair.basia.text).toBe(pair.arthur.text)
+		if (told.length) {
+			// (As if never pressed: and pressed again, it says the same.)
+			expect(told).toEqual([expect.stringContaining("your undo wasn't made: ")])
+			expect([pair.arthur.text, pair.basia.text]).toEqual(stood)
+			pair.arthurDoes('undo')
+			expect(pair.arthur.notices).toEqual([...told, ...told])
+			return
+		}
+		expect(pair.arthur.text).toBe(serializeSheet(back ? start : theirs(start)))
+		pair.arthurDoes('redo')
+		expect(pair.arthur.notices).toEqual([])
+		expect([pair.arthur.text, pair.basia.text]).toEqual(stood)
+	})
+})
+
 /*
 	──────────────────────────────
 	       Proved, or moved back
@@ -1247,7 +1301,7 @@ describe('a change besides cells made elsewhere', () => {
 		}
 	})
 
-	test.each<[string, Change, (string | null)[]]>([
+	test.each<[string, Change, string[]]>([
 		['a column deleted', (s) => deleteLines(s, 's1', 'col', 1, 1), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
 		['the first row deleted', deleteRow(1), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
 		['the last row of the ranges deleted', deleteRow(3), ["'Sheet 1'!A1:B3", "'Sheet 1'!B1:B3"]],
