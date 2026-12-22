@@ -329,6 +329,9 @@ export function serializeCompanion(companion: Companion, over = ''): string {
  *   that reads the same as the new line, which stays. Left out, the new line would be that one kept, nothing would be
  *   put in, and another device doing the same with another line would leave none.
  * - One new to this note (the companion was split or joined) brings its other versions along.
+ * - What stands after the last annotation stays last: new annotations, and ones brought to the front, go in before it.
+ *   → GOTCHA: Oxidian up to 0.8.0 writes all it doesn't show last. A new annotation put after that was moved by the next
+ *     save of such a device, and so its maker's change to it at that moment was undone.
  */
 function linesOver(companion: Companion, over: string): string[] {
 	const lines = new Map<string, string>()
@@ -346,9 +349,10 @@ function linesOver(companion: Companion, over: string): string[] {
 	const inOrder = longestRising([...lines.keys()].flatMap((id) => places.get(id) ?? []))
 	const changed = new Set(read.flatMap((at) => (at.is === 'annotation' && lineOf(at.value) !== lines.get(at.value.id) ? [at.value.id] : [])))
 	const moved = (id: string) => !inOrder.has(places.get(id)!)
+	const [lastPlace = -1] = inOrder
 
 	// The lines that aren't shown and stay, each after the last one of those before it (-1: before them all): an
-	// annotation brought to the front passes them by, with its own other versions (`along`).
+	// annotation brought to the front passes them by, with its own other versions among them (`along`).
 	const stays = (at: BlockLine): boolean => {
 		if (at.is === 'unread') return unread.has(keptLine(at.line))
 		if (at.is !== 'other version') return false
@@ -361,22 +365,23 @@ function linesOver(companion: Companion, over: string): string[] {
 	read.forEach((at, index) => {
 		if (inOrder.has(index)) last = index
 		if (!stays(at)) return
-		if (at.is === 'other version' && moved(at.value.id)) along.set(at.value.id, [...(along.get(at.value.id) ?? []), keptLine(at.line)])
+		if (at.is === 'other version' && moved(at.value.id) && last !== lastPlace) along.set(at.value.id, [...(along.get(at.value.id) ?? []), keptLine(at.line)])
 		else after.set(last, [...(after.get(last) ?? []), keptLine(at.line)])
 	})
 
-	const written = [...(after.get(-1) ?? [])]
+	const written = lastPlace === -1 ? [] : [...(after.get(-1) ?? [])]
 	for (const [id, line] of lines) {
 		const place = places.get(id)
 		written.push(line)
 		if (place === undefined) written.push(...(otherLines.get(byLine.get(line)!) ?? []).map(keptLine))
-		else written.push(...((inOrder.has(place) ? after.get(place) : along.get(id)) ?? []))
+		else if (place !== lastPlace) written.push(...((inOrder.has(place) ? after.get(place) : along.get(id)) ?? []))
 	}
+	written.push(...(after.get(lastPlace) ?? []))
 	const kept = new Set(written)
 	return [...written, ...[...unread].filter((line) => !kept.has(line))]
 }
 
-/** The most of `numbers` (each once) that rise from first to last, the rest left out. */
+/** The most of `numbers` (each once) that rise from first to last, the rest left out. The highest comes first. */
 function longestRising(numbers: readonly number[]): Set<number> {
 	// By length less one: the lowest number a rising run of that length ends in so far. And what each number followed.
 	const ends: number[] = []

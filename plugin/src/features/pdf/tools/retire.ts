@@ -36,7 +36,7 @@ export function firstCover(maps: readonly PageMap[], pages: number): PageMap {
  * Whether a companion note holds anything the new files' notes won't get: anything outside its
  * properties (only `oxidian-pdf`), its annotations block and its text section; annotations in the block
  * that couldn't be placed or read, or that its remaps can't bring to the current pages (another
- * device's newer numbering, a gap in the remaps); another version of an annotation; or remaps set aside unread.
+ * device's newer numbering, a gap in the remaps); or remaps set aside unread.
  *
  * @param mainHeader - for a part of a note split by pages, the main note's header: its remaps bring the
  *   part's annotations forward
@@ -45,9 +45,19 @@ export function noteKeepsMore(text: string, mainHeader?: CompanionHeader): boole
 	const { companion } = readCompanionNote(text)
 	const header = mainHeader ?? companion.header
 	if (companion.unplaced?.length || companion.broken.length || unreadRemapsKey in companion.header) return true
-	if (companion.annotations.some(hasOtherVersions)) return true
 	if (companion.annotations.some((annotation) => applyRemaps(annotation, header.remaps, header.pageMap).status !== 'placed')) return true
 	return holdsOwnText(text)
+}
+
+/**
+ * The pages (as they are now) of annotations a companion note holds more than one version of, of which the new files'
+ * notes get the one shown.
+ * @param mainHeader - as for `noteKeepsMore`
+ */
+function pagesOfTwoVersions(text: string, mainHeader?: CompanionHeader): PageNumber[] {
+	const { companion } = readCompanionNote(text)
+	const header = mainHeader ?? companion.header
+	return companion.annotations.filter(hasOtherVersions).map((annotation) => applyRemaps(annotation, header.remaps, header.pageMap).annotation.page)
 }
 
 /**
@@ -64,6 +74,11 @@ export function retireBlockers(name: string, map: PageMap, noteText: string | nu
 	const mainHeader = noteText === null ? undefined : readCompanionNote(noteText).companion.header
 	if ((noteText !== null && noteKeepsMore(noteText)) || partTexts.some((text) => noteKeepsMore(text, mainHeader))) {
 		out.push(`${name} can’t go to the trash: its annotations note holds comments, text or annotations the new notes wouldn’t get.`)
+	}
+	const inTwo = [...(noteText === null ? [] : pagesOfTwoVersions(noteText)), ...partTexts.flatMap((text) => pagesOfTwoVersions(text, mainHeader))]
+	const twice = [...new Set(inTwo)].sort((a, b) => a - b)
+	if (twice.length) {
+		out.push(`${name} can’t go to the trash: its annotations note holds two versions of an annotation on ${twice.length === 1 ? 'page' : 'pages'} ${pageListText(twice)}, and the new notes would only get the one shown. Changing that annotation drops the other.`)
 	}
 	return out
 }

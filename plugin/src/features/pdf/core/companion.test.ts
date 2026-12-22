@@ -142,9 +142,10 @@ describe('the block', () => {
 
 		test('all of them stay, and stay where they are, whatever else is drawn, changed or deleted', () => {
 			expect(written((all) => all)).toEqual(note)
-			expect(written((all) => [...all, JSON.parse(line('n', 1))])).toEqual([...note, line('n', 1)])
-			expect(written(moved('c', 9))).toEqual(note.with(7, line('c', 9)))
-			expect(written((all) => all.filter((a) => a.id !== 'c'))).toEqual(note.toSpliced(7, 1))
+			// (What stands after the last annotation stays last: Oxidian up to 0.8.0 writes it there.)
+			expect(written((all) => [...all, JSON.parse(line('n', 1))])).toEqual([header, a1, newer, b1, a2, b2, damaged, c, line('n', 1), newer])
+			expect(written(moved('c', 9))).toEqual([header, a1, newer, b1, a2, b2, damaged, line('c', 9), newer])
+			expect(written((all) => all.filter((a) => a.id !== 'c'))).toEqual([header, a1, newer, b1, a2, b2, damaged, newer])
 		})
 
 		test('an annotation changed or deleted here: every version of it goes, no other line', () => {
@@ -162,7 +163,7 @@ describe('the block', () => {
 
 		test('one brought to the front takes its other version along, and moves no other line', () => {
 			// (Its other version, left where it was, would come before it and be the one shown.)
-			expect(written(([a, b, c]) => [b, c, a])).toEqual([header, newer, b1, b2, damaged, c, newer, a1, a2])
+			expect(written(([a, b, c]) => [b, c, a])).toEqual([header, newer, b1, b2, damaged, c, a1, a2, newer])
 		})
 
 		test('a note an annotation moves to (a split) gets its other versions with it', () => {
@@ -171,6 +172,31 @@ describe('the block', () => {
 			expect(serializeCompanion(part).split('\n').slice(1)).toEqual([b1, b2])
 			// (Gone from the note it left.)
 			expect(written((all) => all.filter((a) => a.id !== 'b'))).not.toContain(b2)
+		})
+
+		test('a note as Oxidian 0.8.0 writes it (what it doesn’t show last) stays one, so such a device has nothing to move', () => {
+			/** The lines as 0.8.0 writes them: the first of each id it can read, then all others. */
+			const as080 = (lines: readonly string[]) => {
+				const seen = new Set<string>()
+				const isShown = lines.map((at) => at.includes('"rectangle"') && !seen.has(JSON.parse(at).id) && !!seen.add(JSON.parse(at).id))
+				return [header, ...lines.filter((_, i) => isShown[i]), ...lines.filter((at, i) => !isShown[i] && at !== header)]
+			}
+			const random = seeded(8)
+			const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)]
+			for (let round = 0; round < 1500; round++) {
+				let lines = as080(Array.from({ length: 8 }, () => pick([line(pick(['a', 'b', 'c', 'd']), Math.floor(random() * 3)), newer])))
+				for (let save = 0; save < 4; save++) {
+					const companion = parseCompanion(lines.join('\n'))
+					const annotations = [...companion.annotations]
+					const [act, at] = [random(), Math.floor(random() * annotations.length)]
+					if (act < 0.4 || !annotations.length) annotations.push(JSON.parse(line(`n${round}-${save}`, 1)))
+					else if (act < 0.6) annotations[at] = { ...annotations[at], x: Math.floor(random() * 3) } as Annotation
+					else if (act < 0.8) annotations.splice(at, 1)
+					else annotations.push(...annotations.splice(at, 1))
+					lines = serializeCompanion({ ...companion, annotations }, lines.join('\n')).split('\n')
+					expect(lines).toEqual(as080(lines))
+				}
+			}
 		})
 
 		test('any edits: a line of an annotation goes only where another of it is put in, or it was deleted', () => {
