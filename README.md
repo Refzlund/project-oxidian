@@ -9,6 +9,3 @@ An Obsidian plugin. This repository holds its releases: each one has `main.js`, 
 
 **Updating:** Oxidian updates itself (Settings → Project Oxidian → Updates; every 6 hours, or "Check now"). In a vault
 that syncs with Oxidian, admins' devices install the update and sync brings it to everyone else.
-
-**Spreadsheets with several people:** what can go wrong when you work in one together, and what to do about it, is in
-[Several people in one spreadsheet](docs/spreadsheets.md).
