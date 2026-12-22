@@ -9,7 +9,7 @@ export interface AgentPorts {
 	server: string
 	vault: string
 	/** The calls to the server. The list itself goes through `list`, so the marks follow it. */
-	api: Pick<AgentApi, 'create' | 'edit' | 'newKey' | 'end' | 'changes' | 'log' | 'seen' | 'allowDeletes' | 'laneDiff' | 'laneTexts' | 'laneMerge' | 'laneDiscard' | 'lanes'>
+	api: Pick<AgentApi, 'create' | 'edit' | 'newKey' | 'end' | 'opened' | 'changes' | 'log' | 'seen' | 'allowDeletes' | 'laneDiff' | 'laneTexts' | 'laneMerge' | 'laneDiscard' | 'lanes'>
 	/** Fetches the agents afresh. @throws not-found from a server without agents */
 	list(): Promise<Agent[]>
 	/** Names of the vault's people, for whose agent another person's is. */

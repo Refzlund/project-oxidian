@@ -10,7 +10,7 @@ import type { FilterAst } from './index';
 	Whether a new file made in a folder would match a rule, for telling whether a file is kept from someone who would see
 	the next one beside it. A new file has no properties, tags or links yet, and nobody knows its name.
 
-	→ KEY: what goes by more than the folder and the content (a name, a type, the folder's name as text) is "can't be told",
+	→ KEY: what goes by more than the folder and the content (a name, a type, a part of the path as text) is "can't be told",
 	  both `yes` and `no`. A caller that must be safe takes only an answer that is one of them.
 */
 
@@ -54,6 +54,8 @@ function ofExpr(e: Expr, place: Place): MaySay {
 	if (e.k === 'bin' && e.op === '||') return any([ofExpr(e.a, place), ofExpr(e.b, place)]);
 	if (e.k === 'method' && e.name === 'inFolder' && e.target.k === 'name' && e.target.path.join() === 'file' && e.args.every((arg) => arg.k === 'lit'))
 		return any(e.args.map((arg) => (arg.k === 'lit' && typeof arg.v === 'string' ? inFolder(arg.v, place) : NO)));
+	const folder = folderAsText(e, place);
+	if (folder) return folder;
 	if (!byContent(e)) return EITHER;
 	try {
 		return truthy(evaluate(e, { path: '', facts: NEW_FILE }, {})) ? YES : NO;
@@ -61,6 +63,28 @@ function ofExpr(e: Expr, place: Place): MaySay {
 		// RECOVER: what can't be worked out can't be told.
 		return EITHER;
 	}
+}
+
+/** What says a folder as text: `file.folder == "Shared"` (or `!=`), and `file.path.startsWith("Shared/")`; null for anything else. */
+function folderAsText(e: Expr, place: Place): MaySay | null {
+	const isField = (x: Expr, field: string) => x.k === 'name' && x.path.length === 2 && x.path[0] === 'file' && x.path[1].toLowerCase() === field;
+	const text = (x: Expr | undefined) => (x?.k === 'lit' && typeof x.v === 'string' ? x.v : null);
+	if (e.k === 'method' && e.name === 'startsWith' && isField(e.target, 'path')) {
+		const path = text(e.args[0]);
+		return path?.endsWith('/') ? inFolder(path, place) : null;
+	}
+	if (e.k !== 'bin' || (e.op !== '==' && e.op !== '!=')) return null;
+	const folder = isField(e.a, 'folder') ? text(e.b) : isField(e.b, 'folder') ? text(e.a) : null;
+	if (folder === null) return null;
+	const is = isFolder(folder, place);
+	return e.op === '==' ? is : not(is);
+}
+
+/** `file.folder == folder`, which unlike the rest goes by letter case: spelled otherwise, a new file there may be of either. */
+function isFolder(folder: string, place: Place): MaySay {
+	const [wanted, at] = [start(folder), start('in' in place ? place.in : place.under)];
+	if ('in' in place) return folder === place.in ? YES : wanted === at ? EITHER : NO;
+	return !wanted.startsWith(at) || place.without.some((out) => wanted.startsWith(start(out))) ? NO : EITHER;
 }
 
 /** Whether an expression looks at nothing but a file's content. */

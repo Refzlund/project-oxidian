@@ -332,12 +332,11 @@ test('files leaving and entering its folders, and its folders changing', async (
 		{ op: 'rename', fileId: readme.fileId, to: 'Diary/readme.md', base: readme.version },
 		{ op: 'rename', fileId: diary.fileId, to: 'Site/monday.md', base: diary.version }
 	]);
-	const { entries } = await agent.engine.api.changes(at);
-	// What left is named by its id alone: an old path is never told (`Files.agentChanges`).
-	expect(entries.map((e) => (e.action === 'hidden' ? [e.action, e.fileId, e.path] : [e.action, e.file.path]))).toEqual([
-		['hidden', readme.fileId, ''],
-		['note', 'Site/monday.md']
-	]);
+	const { entries, rescope } = await agent.engine.api.changes(at);
+	// What left isn't named, by a path or an id: its machines compare (`Files.agentChanges`).
+	expect(rescope).toBe(true);
+	expect(JSON.stringify(entries)).not.toContain(readme.fileId);
+	expect(entries.map((e) => (e.action === 'hidden' ? [e.action] : [e.action, e.file.path]))).toEqual([['note', 'Site/monday.md']]);
 	expect(JSON.stringify(entries)).not.toContain('Diary');
 	await agent.engine.syncNow();
 	expect(Object.keys(filesOn(agent))).toEqual(['Site/Agents/Claude/notes.md', 'Site/logo.png', 'Site/monday.md']);

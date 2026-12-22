@@ -94,6 +94,8 @@ export class AgentApi {
 	end = (agentId: string) => this.api.call<{ ok: true }>(`agents/${id(agentId)}/end`, post());
 	/** What it changed, newest first; `before`: the page before's `next`. */
 	changes = (agentId: string, before?: number) => this.api.call<AgentChanges>(`agents/${id(agentId)}/changes${before === undefined ? '' : `?before=${before}`}`);
+	/** The first page of `changes`, and whether files stay out of its folders (`AgentChanges.leftOut`): for when the person opens it. */
+	opened = (agentId: string) => this.api.call<AgentChanges>(`agents/${id(agentId)}/changes?opened`);
 	log = (agentId: string) => this.api.call<{ entries: AgentLogEntry[] }>(`agents/${id(agentId)}/log`).then((r) => r.entries);
 	/** The person has looked at its changes up to `at`. */
 	seen = (agentId: string, at: number) => this.api.call<{ ok: true }>(`agents/${id(agentId)}/seen`, post({ at }));

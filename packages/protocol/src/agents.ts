@@ -198,8 +198,8 @@ export interface AgentChange {
 /** `GET agents/<id>/changes`: newest first. `next`: ask again with `?before=<next>`. */
 export interface AgentChanges {
 	/**
-	 * On the first page only: a file the person can read stays out of the workspace though it's in its folders, as somebody
-	 * who sees its folder can't see it. (Private ones aren't meant: the person marked those themselves.)
+	 * Only when asked for (`?opened`), as it costs a look at many files: a file the person can read stays out of the workspace though it's in its folders, as somebody
+	 * who would see a new file there can't see it. (Private ones aren't meant: the person marked those themselves.)
 	 */
 	leftOut?: true;
 	/** When the person last looked: changes after it are new to them. */

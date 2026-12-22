@@ -271,6 +271,52 @@ export class AgentPrivacy {
 		this.turned.set(fileId, new Map(this.toTell().map((reader) => [reader.agent.agentId, this.seenBy(reader, row)])));
 	}
 
+	/** Somebody's rules are about to change, and with them what a new file beside any other would get: how each stands is asked now. */
+	turningRules(): void {
+		if (this.agents.closedToo || !this.toTell().length) return;
+		const kept = this.sql.all<{ file_id: string }>("SELECT DISTINCT a.file_id FROM access a JOIN files f ON f.file_id = a.file_id WHERE a.level = 'hidden' AND f.deleted = 0 AND f.scope = 'vault'");
+		for (const { file_id } of kept) this.turning(file_id);
+	}
+
+	/**
+	 * @description A file is being opened to somebody, who waits for it until then (`Sharing.change`): the agents that didn't have it
+	 *   wait as long. Its owner may only be moving the line that keeps it, and what a machine makes of it meanwhile as a new
+	 *   file wouldn't close again with it. One an agent had already stays with it, so a folder's files don't come and go.
+	 */
+	waitAlong(fileId: string, until: number): void {
+		const stood = this.turned.get(fileId);
+		const row = stood && getFile(this.sql, fileId);
+		if (!row) return;
+		for (const { agent } of this.toTell()) {
+			if (stood.get(agent.agentId) === 'seen' || agentSees(row.path, agent.folders) === 'hidden') continue;
+			this.sql.run(
+				`INSERT INTO access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, 'hidden', NULL, ?, 0)
+				 ON CONFLICT (file_id, person_id) DO UPDATE SET loosen_at = excluded.loosen_at WHERE held = 0`,
+				fileId,
+				AGENT_EDITOR + agent.agentId,
+				until
+			);
+		}
+	}
+
+	/** The agents that wait for a file wait until then instead: it was changed again meanwhile. */
+	waitLonger(fileId: string, until: number): void {
+		this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND person_id LIKE ? AND loosen_at IS NOT NULL', until, fileId, AGENT_EDITOR + '%');
+	}
+
+	/** An agent's wait for a file is over (`waitAlong`): told with the rest of the request, if it may see it now. */
+	waited(fileId: string, who: string): void {
+		this.turning(fileId);
+		this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ? AND loosen_at <= ?', fileId, who, this.now());
+	}
+
+	/** Whether somebody waits for a file in this agent's folders: not one the agent made itself, nor a new one in its first hold. */
+	isAwaited({ agentId, folders }: AgentReader['agent']): boolean {
+		return this.sql
+			.all<FileRow>("SELECT f.* FROM access a JOIN files f ON f.file_id = a.file_id WHERE a.loosen_at IS NOT NULL AND a.level = 'hidden' AND f.deleted = 0")
+			.some((row) => agentSees(row.path, folders) !== 'hidden' && !this.sharing.newFileHeld(row) && !this.isOwnWork(row, agentId));
+	}
+
 	/** Someone writes in a file: what an agent made and is kept from somebody is its own work no more (`isOwnWork`). */
 	writing(row: FileRow, editor: string): void {
 		if (!editor.startsWith(AGENT_EDITOR) && this.sql.all('SELECT 1 FROM agent_files WHERE file_id = ? AND made = 1', row.file_id).length && this.sharing.shutOut(row).length) this.turning(row.file_id);
@@ -278,7 +324,8 @@ export class AgentPrivacy {
 
 	/**
 	 * Tells each agent's machines what `turning` was called for: a file they get now by a log entry of its own, and one they
-	 * don't any more by comparing (`Files.rescope`), which names nothing. Returns whether the log has new entries.
+	 * don't any more by comparing (`Files.rescope`), which names nothing. One that came into its folders or left them is told by
+	 * the log itself. Returns whether the log has new entries.
 	 */
 	tellTurned(): boolean {
 		if (!this.turned.size) return false;
@@ -287,7 +334,11 @@ export class AgentPrivacy {
 		let told = false;
 		for (const reader of turned.length ? this.toTell() : []) {
 			const { agentId } = reader.agent;
-			const flipped = turned.filter(({ row, seen }) => seen.has(agentId) && (seen.get(agentId) === 'seen') !== (this.seenBy(reader, row) === 'seen'));
+			if (this.files.compares(agentId)) continue;
+			const flipped = turned.filter(({ row, seen }) => {
+				const both = [seen.get(agentId), this.seenBy(reader, row)];
+				return both.includes('seen') && both.includes('kept');
+			});
 			const gained = flipped.filter(({ seen }) => seen.get(agentId) !== 'seen');
 			if (gained.length < flipped.length || gained.length > TOLD_ONE_BY_ONE) this.files.rescope(agentId);
 			else for (const { row } of gained) this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, editorOf(reader));
