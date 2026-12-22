@@ -18,7 +18,7 @@ const whole = { part: [40, 95, 120, 112] as UserRect, mark: [48, 95, 104, 112] a
 /** Asks it, nothing being known of what's drawn there unless told otherwise. */
 const asks = (ink: readonly Ink[], { part, mark }: typeof cut, { known = [] as UserRect[], drawn = [] as UserRect[], added = [] as UserRect[], speckle = 0 } = {}) => {
 	const pixels = drawnWith(page, ink)
-	if (speckle) for (let i = 0; i < pixels.data.length; i++) if (i % 4 < 3) pixels.data[i] = Math.min(255, Math.max(0, pixels.data[i] - 12 + (((Math.floor(i / 4) * 7919) % 1009) % speckle)))
+	if (speckle) for (let i = 0; i < pixels.data.length; i++) if (i % 4 < 3) pixels.data[i] = pixels.data[i] * 0.9 - speckle / 2 + (((Math.floor(i / 4) * 7919) % 1009) % speckle)
 	return hasToBeSeen(pixels, { known, drawn }, [part], [mark], added)
 }
 
@@ -68,7 +68,7 @@ describe('something crosses the edge a mark ends at', () => {
 		const upright: UserRect = [75, 20, 75.8, 180]
 		expect(asks([upright], cut)).toBe(false)
 		expect(asks([upright, [20, 90, 300, 90.8], [20, 120, 300, 120.8]], cut)).toBe(false)
-		expect(asks([upright], cut, { speckle: 20 })).toBe(false)
+		expect(asks([upright], cut, { speckle: 40 })).toBe(false)
 		expect(asks([[75, 97, 75.8, 113]], cut)).toBe(true)
 		expect(asks([upright, word[3]], cut)).toBe(true)
 		// (Long, but as thick as a heading's strokes.)
@@ -76,8 +76,8 @@ describe('something crosses the edge a mark ends at', () => {
 	})
 
 	test('speckles aren’t anything; letters among them are, faint ones on clean paper too', () => {
-		expect(asks([], cut, { speckle: 20 })).toBe(false)
-		expect(asks(word, cut, { speckle: 20 })).toBe(true)
+		expect(asks([], cut, { speckle: 40 })).toBe(false)
+		expect(asks(word, cut, { speckle: 40 })).toBe(true)
 		expect(asks(word.map((rect) => ({ rect, colour: '#e8e8e8' })), cut)).toBe(true)
 	})
 
