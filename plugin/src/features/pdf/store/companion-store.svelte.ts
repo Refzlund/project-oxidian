@@ -3,7 +3,7 @@ import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
-import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { annotationLine, companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, joinedCopies, keepEditsOverMoves, keepsSplit, layoutInPlace, settleReturnedPart, withWritten, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type JoinedCopy, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
@@ -187,8 +187,12 @@ interface KnownNote {
 	wrote?: Record<string, readonly Annotation[]>
 }
 
-/** Whether two companions write the same block. */
-const same = (a: Companion, b: Companion) => a === b || serializeCompanion(a) === serializeCompanion(b)
+/** Whether two companions write the same block (each annotation written only where it's another object). */
+function same(a: Companion, b: Companion): boolean {
+	const sameLines = (x: readonly Annotation[] = [], y: readonly Annotation[] = []) => x.length === y.length && x.every((annotation, i) => annotation === y[i] || annotationLine(annotation) === annotationLine(y[i]))
+	const besides = (companion: Companion) => serializeCompanion({ ...companion, annotations: [], unplaced: [] })
+	return a === b || (sameLines(a.annotations, b.annotations) && sameLines(a.unplaced, b.unplaced) && besides(a) === besides(b))
+}
 
 export class CompanionStore {
 	/** The companion: header, placed annotations, *Couldn't place*, kept lines. Replaced, never mutated. */
@@ -1008,11 +1012,11 @@ export class CompanionStore {
 	 */
 	#take(key: PartKey, file: TFile, text: string, held?: ReadonlyMap<PartKey, Companion>): void {
 		const before = this.companion.header
-		const theirs = readCompanionNote(text).companion
+		const had = this.#notes.get(key)?.companion ?? emptyCompanion()
+		const theirs = readCompanionNote(text, had).companion
 		const base = this.#base(held)
 		// (The other notes as they are now: a part this device or file sync put here is where a trimmed note's pages went.)
 		const others = new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, note.companion]))
-		const had = this.#notes.get(key)?.companion ?? emptyCompanion()
 		// A join elsewhere moving annotations this device has changed in a part since: those changes stay (and are saved).
 		const moved =
 			key === mainPart

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { merge3 } from '@oxidian/content'
-import { emptyCompanion, readCompanionNote, writeCompanionNote } from './companion'
+import { annotationLine, emptyCompanion, readCompanionNote, writeCompanionNote } from './companion'
 import { makeRemap, recordRemap } from './remap'
 import { companionNoteMerge } from './note-merge'
 import type { Annotation, Companion } from './types'
@@ -33,6 +33,26 @@ const note = (c: Companion, text = around) => writeCompanionNote(text, c, 'Paper
 const ids = (text: string) => readCompanionNote(text).companion.annotations.map((a) => a.id)
 
 const base = note(companion(highlight('h1', 1), highlight('h2', 2)))
+
+describe('other versions of an annotation in a note merged for sync', () => {
+	/** A note with a second line for `h1` after `h2`, as two devices changing it at once leave, or a line pasted by hand. */
+	const other = annotationLine(highlight('h1', 1, 'red'))
+	const withOther = (text: string) => text.replace(/(\{"id":"h2".*)/, `$1\n${other}`)
+
+	test('one in sync’s document stays there as the disk’s own change is merged in, unless that changed the annotation', () => {
+		const doc = withOther(note(companion(highlight('h1', 1), highlight('h2', 2), highlight('h4', 4))))
+		const drawn = companionNoteMerge(base, note(companion(highlight('h1', 1), highlight('h2', 2), highlight('h3', 3))), doc)!
+		expect(ids(drawn).sort()).toEqual(['h1', 'h2', 'h3', 'h4'])
+		expect(drawn).toContain(other)
+		const recoloured = companionNoteMerge(base, note(companion(highlight('h1', 1, 'blue'), highlight('h2', 2))), doc)!
+		expect(readCompanionNote(recoloured).companion.annotations.find((a) => a.id === 'h1')).toMatchObject({ color: 'blue' })
+		expect(recoloured).not.toContain(other)
+	})
+
+	test('one added on the disk is left to the merge line by line, which keeps it', () => {
+		expect(companionNoteMerge(base, withOther(base), note(companion(highlight('h1', 1), highlight('h2', 2), highlight('h4', 4))))).toBe(null)
+	})
+})
 
 describe('a companion note merged for sync', () => {
 	test('an annotation added on each side: both kept, and the text section lists both', () => {

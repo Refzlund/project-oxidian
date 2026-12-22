@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { emptyCompanion, writeCompanionNote } from '../core/companion'
+import { emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
 import { pageListText } from './naming'
 import { firstCover, noteKeepsMore, retireBlockers, uncoveredPages } from './retire'
@@ -66,6 +66,18 @@ describe('may the original go to the trash?', () => {
 		expect(blockers[1]).toContain('comments, text or annotations')
 	})
 
+	test('two versions of an annotation (two devices changed it at once): no, and which page it is on; not once it was changed', () => {
+		const note = plainNote()
+		const twice = note.replace(/(\{"id":"b1".*)/, (line) => `${line}\n${line.replace('"y":100', '"y":300')}`)
+		expect(retireBlockers('Paper.pdf', [1], twice)).toEqual([
+			'Paper.pdf can’t go to the trash: its annotations note holds two versions of an annotation on page 1, and the new notes would only get the one shown. Changing that annotation drops the other.'
+		])
+		expect(retireBlockers('Paper.pdf', [1], note, [twice])).toHaveLength(1)
+		const { companion } = readCompanionNote(twice)
+		const changed = writeCompanionNote(twice, { ...companion, annotations: [{ ...companion.annotations[0], y: 200 } as Annotation] }, 'Paper.pdf')
+		expect(retireBlockers('Paper.pdf', [1], changed)).toEqual([])
+	})
+
 	test('a note in parts: each part is checked, its annotations brought forward by the main note’s remaps', () => {
 		// The main note renumbered pages once (version 1); the part's stroke was made on version 0.
 		const remaps = [{ id: 'r1', from: 0, to: 1, pages: Array.from({ length: 80 }, (_, i) => i + 1), sha256: 'pdf-1' }]
@@ -75,5 +87,9 @@ describe('may the original go to the trash?', () => {
 		expect(retireBlockers('Paper.pdf', [1, 2], main, [part()])).toEqual([])
 		expect(retireBlockers('Paper.pdf', [1, 2], main, [part({ broken: ['not json'] })])).toEqual(['Paper.pdf can’t go to the trash: its annotations note holds comments, text or annotations the new notes wouldn’t get.'])
 		expect(retireBlockers('Paper.pdf', [1, 2], main, [part() + '\nMy notes on chapter 3.\n'])).toHaveLength(1)
+		// Two versions of the stroke, and a page put in at the start since: the page it is on now is named.
+		const later = plainNote((c) => ({ ...c, header: { ...c.header, pageMap: 1, remaps: remaps.map((remap) => ({ ...remap, pages: remap.pages.map((page) => page + 1) })) } }))
+		const twice = part().replace(/(\{"id":"s1".*)/, (line) => `${line}\n${line.replace('"y":1', '"y":5')}`)
+		expect(retireBlockers('Paper.pdf', [1, 2], later, [twice])).toEqual([expect.stringContaining('two versions of an annotation on page 71,')])
 	})
 })

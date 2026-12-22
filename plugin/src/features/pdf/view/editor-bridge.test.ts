@@ -297,3 +297,24 @@ test('a part of a page pasted (or brought back by undo) after the pages were org
 	expect(editor.given).toBe(given + 1)
 	expect(editor.elements.map((el) => el.id)).toEqual(['s', 'kept'])
 })
+
+test('ink brought to the front elsewhere: the editor takes the new order, so its next change doesn’t put the old one back', () => {
+	const editor = fakeEditor()
+	const bridge = bridgeFor(editor)
+	const [s1, s2] = [stroke('s1', 1, 100, 700), stroke('s2', 1, 200, 700)]
+	const opened = openedWith(1, [s1, s2])
+	bridge.layout(opened)
+	opened.store.change((c) => ({ ...c, annotations: [s2, s1] }))
+	bridge.storeChanged(opened)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2', 's1'])
+
+	// Read again from disk (new objects, nothing changed): not given the drawing again.
+	const given = editor.given
+	opened.store.change((c) => ({ ...c, annotations: [{ ...s2 }, { ...s1 }] }))
+	bridge.storeChanged(opened)
+	expect(editor.given).toBe(given)
+
+	editor.elements = [...editor.elements, bridge.created(opened, { id: 'n', type: 'stroke', x: 5, y: 5, w: 1, h: 1, points: [[0, 0, 0.5]] } as DrawingElement)]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['s2', 's1', 'n'])
+})

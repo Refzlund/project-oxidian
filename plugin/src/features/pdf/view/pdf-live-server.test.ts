@@ -162,6 +162,34 @@ describe('a PDF on two devices, through the real server', () => {
 		}, 20_000)
 	}
 
+	test('what one person deletes as the other draws stays deleted, and both keep one order', async () => {
+		// (Whose lines Yjs puts first is chance, kept while the note stays open: opened again for every session.)
+		for (let session = 0; session < 4; session++) {
+			const { a, b } = await both(`deletions ${session}`)
+			const [one, other] = session % 2 ? [b, a] : [a, b]
+			const ids = (side: typeof a) => side.store.companion.annotations.map((x) => x.id)
+			const kept = ['box']
+			for (let round = 0; round < 2; round++) {
+				// Both at once, then one well after, then a deletion at the moment the other draws.
+				one.store.add(box(`one${round}`, 100))
+				one.store.add(box(`one too${round}`, 100))
+				other.store.add(box(`other${round}`, 200))
+				await Bun.sleep(300)
+				other.store.add(box(`later${round}`, 200))
+				await Bun.sleep(300)
+				one.store.add(box(`drawn${round}`, 100))
+				other.store.remove(`other${round}`)
+				await Bun.sleep(400)
+				kept.push(`one${round}`, `one too${round}`, `later${round}`, `drawn${round}`)
+				expect([...ids(a)].sort()).toEqual([...kept].sort())
+				expect(ids(b)).toEqual(ids(a))
+			}
+			await a.close()
+			await b.close()
+			await world.settle()
+		}
+	}, 30_000)
+
 	test('a change arriving through the server while the other device’s save waits on the file is kept on both', async () => {
 		const { a, b } = await both('save race')
 		// B's save of its own change waits on the file (a slow disk, a sync client's lock) while A's change arrives.
