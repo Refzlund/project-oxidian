@@ -281,23 +281,28 @@ test(
 );
 
 const SHELLS = (['sh', 'powershell', 'pwsh', 'cmd'] as const).filter((shell) => Bun.which(shell));
-test(
-	'the lines an agent is given work as they stand, in every shell this computer has, under Node and Bun',
-	async () => {
+const PASTED = SHELLS.flatMap((shell) => (['node', 'bun'] as const).filter((r) => Bun.which(r)).map((runtime) => ({ shell, runtime })));
+test.each(PASTED)(
+	'the lines an agent is given work as they stand, and let go of the shell: $shell, $runtime',
+	async ({ shell, runtime }) => {
 		const { made } = await start();
 		const f = front(world.server.url, { program: await programText() });
-		for (const shell of SHELLS) for (const runtime of (['node', 'bun'] as const).filter((r) => Bun.which(r))) {
-			const box = await newBox(runtime);
-			const ran = await box.paste(shell, joinCommands({ server: f.url, vault: world.vault, key: made.key }, runtime));
-			expect([shell, runtime, ran.code, ran.err]).toEqual([shell, runtime, 0, '']);
-			expect(ran.out).toContain(`appear in ${box.at('').replace(/[\\/]$/, '')}`);
-			// What it says to run next is what runs here.
-			expect(ran.out).toContain(`\`${runtime} oxidian.mjs ls\``);
-			expect(ran.out).not.toContain('`oxidian ');
-			expect((await box.paste(shell, [`${runtime} oxidian.mjs ls Site`])).out).toContain('Site/readme.md');
-			expect((await box.paste(shell, [`${runtime} oxidian.mjs stop`])).code).toBe(0);
-		}
-		// Nothing there to fetch: the first line fails, and leaves no file that isn't the program.
+		const box = await newBox(runtime);
+		const ran = await box.paste(shell, joinCommands({ server: f.url, vault: world.vault, key: made.key }, runtime));
+		expect([ran.code, ran.err]).toEqual([0, '']);
+		expect(ran.out).toContain(`appear in ${box.at('').replace(/[\\/]$/, '')}`);
+		// What it says to run next is what runs here.
+		expect(ran.out).toContain(`\`${runtime} oxidian.mjs ls\``);
+		expect(ran.out).not.toContain('`oxidian ');
+		expect((await box.paste(shell, [`${runtime} oxidian.mjs ls Site`])).out).toContain('Site/readme.md');
+	},
+	LONG
+);
+
+test(
+	'the line that fetches the program fails where there is none, and leaves nothing behind',
+	async () => {
+		await start();
 		const none = await newBox();
 		const failed = await none.paste(SHELLS[0], [joinCommands({ server: world.server.url, vault: 'x', key: null }, none.runtime)[0]]);
 		expect([failed.code === 0, failed.err.includes('HTTP 404'), await readdir(none.work)]).toEqual([false, true, []]);

@@ -129,8 +129,8 @@ export class Box {
 	async running(): Promise<number[]> {
 		const list = process.platform === 'win32' ? ['powershell', '-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'] : ['ps', '-eo', 'pid,args'];
 		const text = await new Response(Bun.spawn(list, { stdout: 'pipe', windowsHide: true }).stdout).text();
-		const built = join(dirname(this.script).split(sep).at(-1)!, 'oxidian.mjs background ');
-		return text.split('\n').filter((line) => line.includes(built)).map((line) => Number.parseInt(line, 10));
+		const built = dirname(this.script).split(sep).at(-1)!;
+		return text.split('\n').filter((line) => line.includes(built) && /oxidian\.mjs"? "?background\b/.test(line)).map((line) => Number.parseInt(line, 10));
 	}
 
 	/** Ends that process as a machine that goes away does. */

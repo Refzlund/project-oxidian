@@ -52,6 +52,8 @@ export class Machine {
 	private readonly net = new Net();
 	private look: Look | null = null;
 	private conflicts: { path: string; copy: string }[] = [];
+	/** The server refused a delete since the last `flush` began: its own limit, which no option here lifts. */
+	private serverBraked = false;
 	/** The answer to the sign-in made while opening, used by the engine's first request. */
 	private session: AgentSession | null = null;
 	/** Told once the server gave this machine another id, or signed it out: the engine must be made anew, or stop. */
@@ -122,7 +124,10 @@ export class Machine {
 		});
 		this.engine.on('unsaved', ({ path, copy }) => this.log(`the server didn't take a change to ${path}; it is kept in ${copy}`));
 		this.engine.on('held-back', ({ path, why }) => this.log(`not sent: ${path}: ${why}`));
-		this.engine.on('refused', ({ path, code }) => this.log(`refused (${code}): ${path}`));
+		this.engine.on('refused', ({ path, code }) => {
+			if (code === 'delete-brake') this.serverBraked = true;
+			this.log(`refused (${code}): ${path}`);
+		});
 		this.engine.on('paused', ({ deletes }) => this.log(`${deletes} files are missing here; not deleted from the vault`));
 		this.engine.on('error', ({ message, path }) => this.log(`${path ? `${path}: ` : ''}${message}`));
 		this.engine.on('signed-out', ({ code }) => this.onSignedOut(code));
@@ -423,6 +428,7 @@ export class Machine {
 		const started = performance.now();
 		const before = this.engine.progress.uploaded.files;
 		this.gate.hurry = true;
+		this.serverBraked = false;
 		let report;
 		try {
 			await this.catchUp();
@@ -442,7 +448,9 @@ export class Machine {
 			seconds: Math.round((performance.now() - started) / 100) / 10
 		};
 		this.conflicts = [];
-		const f = await this.flushFailure(report.stopped, report.done, did);
+		// A pass after the one the server cut short finds the rest missing, and holds it back as if nobody had allowed it.
+		const stopped = report.stopped === 'delete-brake' && this.serverBraked ? 'deletes-refused' : report.stopped;
+		const f = await this.flushFailure(stopped, report.done, did);
 		return f ? { ...partly(f), ...did } : { ...settled, ...did };
 	}
 

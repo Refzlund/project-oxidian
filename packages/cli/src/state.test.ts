@@ -253,22 +253,28 @@ describe('one process at a time', () => {
 	test('it answers who shows its secret, with failures as they were, and hangs up on anyone else', async () => {
 		const lock = await taken('background');
 		expect(await code(call(lock.holder, 'status', null))).toBe('1 starting');
+		const done: string[] = [];
 		lock.serve(async (name, args) => {
+			done.push(name);
 			if (name === 'fail') throw new Failure(7, 'refused-it', 'No.', 'Ask.');
 			return { name, args };
 		});
 		expect(await call<object>(lock.holder, 'echo', { a: [1] })).toEqual({ name: 'echo', args: { a: [1] } });
 		expect(await call(lock.holder, 'fail', null).catch((e: Failure) => e.json)).toEqual({ ok: false, exit: 7, code: 'refused-it', message: 'No.', hint: 'Ask.' });
 		expect(await code(call({ ...lock.holder, token: 'x'.repeat(lock.holder.token.length) }, 'echo', null))).toBe('1 gone');
-		// What a browser would send.
-		const answer = await new Promise<string>((resolve) => {
+		// What a browser would send, and a call from someone who doesn't know the secret: neither answered nor done.
+		const said = async (line: string) => new Promise<string>((resolve) => {
 			const socket = createConnection({ host: '127.0.0.1', port: lock.holder.port });
 			let text = '';
 			socket.on('data', (d) => (text += d.toString()));
 			socket.on('close', () => resolve(text));
-			socket.write('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{"call":"echo"}');
+			socket.write(line);
 		});
-		expect(answer).toBe('');
+		done.length = 0;
+		expect(await said('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{"call":"echo"}')).toBe('');
+		const body = JSON.stringify({ call: 'echo', args: null });
+		for (const proof of ['', 'x'.repeat(44), undefined]) expect(await said(`${JSON.stringify({ nonce: 'n', body, proof })}\n`)).toBe('');
+		expect(done).toEqual([]);
 		await lock.release();
 	});
 });
