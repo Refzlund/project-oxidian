@@ -1,5 +1,11 @@
 # @oxidian/plugin
 
+## 0.9.4
+
+### Patch Changes
+
+- 983513c: On phones, the style buttons (a pen's colour, size and style, in PDFs, drawings and spreadsheets, and the formatting bar in notes) open their sheet once and leave it open. On some phones the sheet opened and closed over and over.
+
 ## 0.9.3
 
 ### Patch Changes
