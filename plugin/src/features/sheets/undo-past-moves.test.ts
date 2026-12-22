@@ -399,6 +399,7 @@ describe('which part besides cells changed, and what it does to the history', ()
 		['such a row, and one it could not read gone', (s) => ({ ...s, broken: ['| 71 | r70 |'] }), 'unread'],
 		['such a row and a resize', all(added('| 71 | r70 |'), (s) => setSizes(s, 's1', 'col', [1], 200)), 'combined'],
 		['such a row and a rename', all(added('| 71 | r70 |'), (s) => renameSheetTo(s, 's2', 'Rates')), 'tabs'],
+		['such a row and a named range renamed', all(added('| 71 | r70 |'), (s) => ({ ...s, names: [{ name: 'Fee', range: "'Sheet 1'!A1" }] })), 'other'],
 		['a second line for a tab', added('{"sheet":"s1","name":"Sheet 1","order":0,"cols":{"1":90}}'), 'settings'],
 		['a second line for a named range', added('{"name":"rate","range":"\'Sheet 1\'!A2"}'), 'settings'],
 		['a second line for a chart, a plot, a PDF part', added('{"chart":"c1","sheet":"s1","anchor":{},"definition":{}}', '{"plot":"p1","on":"s1","anchor":{},"source":"y = x"}', '{"pdfPart":"d1","on":"s1","anchor":{},"link":"[[a.pdf]]"}'), 'settings'],
@@ -1465,6 +1466,7 @@ describe('a change besides cells made elsewhere', () => {
 			['a row frozen', (s) => setFrozen(s, 's1', { rows: 1 }), true, false],
 			['a filter', (s) => updateSheet(s, 's1', (one) => ({ ...one, filter: { range: 'A1:C5', columns: { '0': { hidden: ['a'] } } } })), true, true],
 			['a merge', (s) => mergeCells(s, 's1', [parseRange('E9:F9')!]), true, true],
+			['merged cells with nothing in them cut to another place', (s) => moveCells(s, 's1', parseRange('E8:F8')!, 's1', parseCell('E9')!), true, true],
 			['a named range pointed elsewhere', (s) => ({ ...s, names: [{ name: 'Rate', range: "'Sheet 1'!C2:C3" }] }), true, true],
 			['the colour', (s) => setSheetColor(s, 's1', 'red'), false, false],
 			['the gridlines', (s) => setFramePart(s, 's1', 'gridlines', false), false, false]
@@ -1617,7 +1619,8 @@ describe('a change besides cells made elsewhere', () => {
 			['one added beside another', [chart], [chart, other], byChanges, byChart],
 			['one deleted', [chart, other], [chart], byChart, byChanges],
 			['one moved', [chart, other], [moved, other], byChart, byChart],
-			['one put in another’s place', [chart], [other], byChart, byChart]
+			['one put in another’s place', [chart], [other], byChart, byChart],
+			['two put in its place', [chart], [other, { ...chart, chart: 'c3' }], byChart, byChart]
 		]
 		for (const [what, from, to, undo, redo] of cases) {
 			const start = { ...spreadsheetWith({ ...records, 'Data!A1': 'x' }, ['Data']), charts: from }
@@ -1747,6 +1750,7 @@ describe.each([
 		['a sort', steps[1], 'values'],
 		['duplicates removed', all(removeDuplicatesIn('A2:C5')), 'values'],
 		['a row in', steps[2], 'values'],
+		['an empty row in, below everything', insertRow(12), 'values'],
 		['a row out', steps[3], 'values'],
 		['a row moved', (s) => moveLines(s, 's1', 'row', 1, 1, 3), 'values'],
 		['a column in', (s) => insertLines(s, 's1', 'col', 1, 1), 'values'],
@@ -2054,4 +2058,12 @@ describe('at rest, merged cells that moved with their rows', () => {
 			expect(pair.arthur.notices).toEqual([told])
 		}
 	})
+})
+
+test('live, a row inserted elsewhere above merged cells: nobody changed them, they moved with it, and his history stays; his undo is not made, told of the row', () => {
+	const pair = new Pair(mergeCells(typeIn('A7', 'total')(spreadsheetWith(records)), 's1', [parseRange('A7:C7')!]), true)
+	pair.arthurDoes(typeIn('C3', 'mine'))
+	pair.basiaDoes(insertRow(2))
+	expect([pair.arthur.session.spreadsheet.sheets[0].merges, pair.arthur.notices]).toEqual([['A8:C8'], []])
+	isRefused(pair, 'undo', refused('undo', named('inserted'), 'rows'))
 })
