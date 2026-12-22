@@ -668,6 +668,11 @@ export class Sharing {
 		}));
 	}
 
+	/** What someone invited now would get of one file (`newcomerLevels`). */
+	newcomerLevel(row: FileRow): Level {
+		return this.heldBack(row.file_id) ? 'hidden' : this.newcomerSays(row);
+	}
+
 	/** What someone invited now would get of one file going by what it says itself, whatever is held back of it. */
 	newcomerSays(row: FileRow): Level {
 		return this.levelBy(NEWCOMER, row, null, (note) => (this.heldBack(note.file_id) ? 'hidden' : this.levelBy(NEWCOMER, note, null, () => 'hidden')));

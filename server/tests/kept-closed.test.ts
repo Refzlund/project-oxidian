@@ -42,8 +42,3 @@ test('kept until it is as strict again by itself, whoever changes it', () => {
 	// Its owner in between: what an agent left unreadable may say anything by now.
 	expect(keepClosed(kept(null, null, 'edit'), null, unread)).toBeNull();
 });
-
-test('read again by a newer reader: only what was read as Private stays that', () => {
-	expect(keepClosed(null, secret, open, true)).toEqual(kept('hidden', 'private'));
-	expect(keepClosed(null, unread, open, true)).toBeNull();
-});

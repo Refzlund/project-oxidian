@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as Y from 'yjs';
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
-import { IN_HAND_FIELDS, withoutFields } from '@oxidian/protocol';
+import { IN_HAND_FIELDS, withoutFields, withUser } from '@oxidian/protocol';
 
 /*
 	`withoutFields` (the server's filter on a read-only connection's awareness) against y-protocols' own encoding:
@@ -44,6 +44,15 @@ describe("a read-only connection's awareness, as the server passes it on", () =>
 		const leaving = encodeAwarenessUpdate(a, [a.clientID]);
 		expect(withoutFields(leaving, IN_HAND_FIELDS)).toBe(leaving);
 		a.destroy();
+	});
+
+	test("an agent's says whose it is, whatever name it gave itself or left out", () => {
+		const user = { name: 'Claude', color: '#8b5cf6' };
+		for (const state of [{ user: { name: 'Arthur', color: '#fff', id: 'p' }, cursor: { anchor: 3 } }, { cursor: { anchor: 3 } }]) {
+			const { id, update } = sent(state, 300);
+			expect(received(withUser(update, user)!).get(id)).toEqual({ user, cursor: { anchor: 3 } });
+		}
+		expect(withUser(new Uint8Array([1, 2]), user)).toBeNull();
 	});
 
 	test('names and texts beyond ASCII survive', () => {

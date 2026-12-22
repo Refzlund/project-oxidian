@@ -86,8 +86,32 @@ export class AgentPrivacy {
 
 	// ── Which notes embed a picture ──
 
-	/** Every embed in the vault by the file name it ends in. Memory only, read when first asked for, then kept up (`embedsChanged`). */
+	/** Every embed in the vault by the file name it ends in. Memory only, read when first asked for (`embedded`), then kept up (`embedsChanged`). */
 	private byName: Map<string, Named[]> | null = null;
+
+	private embedded(): Map<string, Named[]> {
+		if (!this.byName) {
+			this.byName = new Map();
+			for (const { note_id, target } of this.sql.all<{ note_id: string; target: string }>('SELECT note_id, target FROM embeds')) addTo(this.byName, note_id, target);
+		}
+		return this.byName;
+	}
+
+	/**
+	 * @description The attachments an embed may mean, or stop meaning, once a file comes to these paths or leaves them, for
+	 *   `telling`: every one with its name. An embed that is some file's whole path means that file and no other, and a bare
+	 *   name surely means a file only while no other has it, so a file made or deleted here can open a Private picture there.
+	 */
+	namedAs(editor: Editor, ...paths: string[]): string[] {
+		// An owner alone may open what is theirs, and there is nobody to tell.
+		const alone = (typeof editor !== 'string' || !editor.startsWith('agent:')) && !this.toTell().length && this.sql.all('SELECT 1 FROM people WHERE removed = 0 LIMIT 2').length < 2;
+		const names = alone ? [] : paths.map((path) => baseName(plain(path))).filter((name) => this.embedded().get(name)?.length);
+		if (!names.length) return [];
+		return this.sql
+			.all<{ file_id: string; path: string }>("SELECT file_id, path FROM files WHERE deleted = 0 AND kind = 'blob' AND scope = 'vault'")
+			.filter((f) => names.includes(baseName(plain(f.path))))
+			.map((f) => f.file_id);
+	}
 
 	/** The embeds may have been put back as they were (a transaction undone): read again when asked for. */
 	forgetEmbeds(): void {
@@ -110,12 +134,8 @@ export class AgentPrivacy {
 	 * another file's whole path.
 	 */
 	private notesNaming(row: FileRow): { note: FileRow; target: string }[] {
-		if (!this.byName) {
-			this.byName = new Map();
-			for (const { note_id, target } of this.sql.all<{ note_id: string; target: string }>('SELECT note_id, target FROM embeds')) addTo(this.byName, note_id, target);
-		}
 		const path = plain(row.path);
-		return (this.byName.get(baseName(path)) ?? []).flatMap(({ noteId, target }) => {
+		return (this.embedded().get(baseName(path)) ?? []).flatMap(({ noteId, target }) => {
 			if (!target.split('/').includes('..') && !endsIn(path, target)) return [];
 			if (target !== path && this.isWholePath(target)) return [];
 			const note = getFile(this.sql, noteId);
@@ -203,7 +223,10 @@ export class AgentPrivacy {
 		const before = agents.map((reader) => rows().map((row) => this.seenBy(reader, row)));
 		const embedded = rows().filter((row): row is FileRow => !!row && !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, ''));
 		const stood = new Map<string, Standing>();
-		for (const row of rows()) if (row && byOthers(row, editor)) stood.set(row.file_id, this.stands(row));
+		for (const row of rows()) {
+			// A note nobody ever read before says nothing of what its person wants: it goes by its first reading.
+			if (row && byOthers(row, editor) && !(editor === REREAD && !row.facts)) stood.set(row.file_id, this.stands(row));
+		}
 		this.watched = true;
 		let result: T;
 		try {
@@ -255,7 +278,7 @@ export class AgentPrivacy {
 		for (const row of [...live.filter((r) => this.isNote(r)), ...live.filter((r) => !this.isNote(r))]) {
 			const had = keptClosed.of(row.file_id);
 			const before = stood.get(row.file_id) ?? null;
-			if (had || before) keptClosed.set(row.file_id, keepClosed(had, before, this.standing(row), editor === REREAD));
+			if (had || before) keptClosed.set(row.file_id, keepClosed(had, before, this.standing(row)));
 		}
 	}
 

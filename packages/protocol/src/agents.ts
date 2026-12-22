@@ -145,8 +145,10 @@ export interface Agent {
 	unseen: number;
 	/** Its deletes are being refused (`LIMITS.agentDeletesHour`) until this moment, or until the person allows them. */
 	deletesHeldUntil: number | null;
-	/** Its requests are being refused (`LIMITS.agentRequestsHour`) until this moment. */
+	/** Its requests are being refused (`LIMITS.agentRequestsHour`, or all agents' `agentRequestsDay`) until this moment. */
 	limitedUntil: number | null;
+	/** The device its person made it on: whoever has that device had the key. Absent from an older server. */
+	madeOn?: DeviceId;
 }
 
 /** What a workspace knows about itself (`GET agents/me`, and with each sign-in). */

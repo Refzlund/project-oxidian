@@ -167,9 +167,11 @@ test('what it asked for this hour isn’t forgotten when the vault sleeps', asyn
 	const woken = () => new VaultCore(sql(), { conns: () => [], now: core()['now'] });
 
 	// Written every hundred, whatever else happens, and the rest once nobody has asked for a moment (do.vault.ts).
+	core().saveAgentCalls();
+	const joined = counted(core());
 	ask(core(), 250);
 	const n = counted(core());
-	expect([n, counted(woken())]).toEqual([250, 200]);
+	expect([n, counted(woken())]).toEqual([joined + 250, joined + 200]);
 	expect(core().agentCallsUnsaved()).toBe(true);
 	core().saveAgentCalls();
 	expect(core().agentCallsUnsaved()).toBe(false);
@@ -211,6 +213,8 @@ test('a request with the key counts once, also one that is answered without the 
 		['agent-tools/read', { path: 'Site/readme.md' }, 200],
 		['agent-tools/read', { where: 'Site/readme.md' }, 400]
 	];
+	// The first shows the key to the vault, which counts signing in as well.
+	expect((await send('mcp', read)).slice(0, 2)).toEqual([200, 2]);
 	for (const [path, body, status] of all) expect([body, ...(await send(path, body)).slice(0, 2)]).toEqual([body, status, 1]);
 
 	// Past its requests none of them is answered; a tool call says why where the agent reads it.

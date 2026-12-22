@@ -296,7 +296,8 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 		agent_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL, folders TEXT NOT NULL,
 		include_private INTEGER NOT NULL DEFAULT 0, secret_hash TEXT NOT NULL, key_made INTEGER NOT NULL, created INTEGER NOT NULL,
 		expires INTEGER NOT NULL, ended INTEGER, seen_at INTEGER NOT NULL DEFAULT 0, deletes_free_until INTEGER,
-		calls_hour INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0
+		calls_hour INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, calls_day INTEGER NOT NULL DEFAULT 0,
+		day_calls INTEGER NOT NULL DEFAULT 0, made_on TEXT
 	);
 	CREATE INDEX IF NOT EXISTS agents_person ON agents (person_id);
 	CREATE TABLE IF NOT EXISTS agent_machines (

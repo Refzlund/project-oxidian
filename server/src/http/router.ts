@@ -56,6 +56,7 @@ import type { RpcMethod, RpcReply } from '../core/rpc';
 import { agentPage, type AgentProgram } from './agent-page';
 import { agentRoutes, openAgentRoutes, type VaultRequest } from './agents';
 import { fail, json } from './answer';
+import { bodyText } from './body';
 import { issueToken, verifyToken } from './tokens';
 import { stepUpPassed, stepUpPublicKey } from './step-up';
 import { bundlePlan, bundleResponse, type BlobBody } from './bundle';
@@ -65,6 +66,14 @@ import { attachment, deviceFamily, joinPage, readyVault } from './join';
 import { OXIDIAN_CODE_FILES } from '../core/vault';
 import { BASE_READ_MAX, baseFactsText, isBasePath, TOO_LARGE } from '../core/base-facts';
 import type { BaseToRead, WorkerBaseFacts, WorkerFacts } from '../core/files';
+
+/** Largest JSON body read before anyone signed in, in bytes: a name, a key or a code. */
+const STRANGER_BODY_MAX = 64 * 1024;
+/**
+ * The same from a signed-in caller: a commit whose new note is as large as they come (`LIMITS.noteLiveMax`), every character
+ * three bytes, as Base64. More than one vault call takes on Cloudflare, so it refuses nothing that works today.
+ */
+const BODY_MAX = 4 * LIMITS.noteLiveMax + 1024 * 1024;
 
 export interface VaultStub {
 	call(method: RpcMethod, args: unknown[]): Promise<RpcReply>;
@@ -165,8 +174,12 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		if (!reply.ok) throw new SyncError(reply.code, undefined, reply.detail);
 		return reply.value;
 	};
+	// Raised once it's known who is calling.
+	let bodyMax = STRANGER_BODY_MAX;
 	const body = async <T>(schema: Parameters<typeof parse>[0]): Promise<T> => {
-		const value = parse(schema, await request.json().catch(() => null));
+		const text = await bodyText(request, bodyMax);
+		if (text === null) throw new SyncError('too-large');
+		const value = parse(schema, jsonOf(text));
 		if (!value) throw new SyncError('bad-request');
 		return value as T;
 	};
@@ -232,6 +245,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	const auth = request.headers.get('authorization') ?? '';
 	const p = auth.startsWith('Bearer ') ? await verifyToken(secret, auth.slice(7), 's', vaultId) : null;
 	if (!p) return fail('unauthorized');
+	bodyMax = BODY_MAX;
 
 	const forAgents = await agentRoutes(agents, p);
 	if (forAgents) return forAgents;
@@ -503,6 +517,35 @@ function chunkBundle(platform: Platform, vaultId: string, hashes: string[], size
 	return bundleResponse((hash) => platform.blobs.body(`${vaultId}/${hash}`), hashes, plan);
 }
 
+/** A request's body, read no further than `max` bytes, whatever it says of its length; null when it's larger. */
+async function bodyBytes(request: Request, max: number): Promise<Uint8Array | null> {
+	if (Number(request.headers.get('content-length') ?? 0) > max) return null;
+	const parts: Uint8Array[] = [];
+	let size = 0;
+	for await (const part of (request.body ?? []) as AsyncIterable<Uint8Array>) {
+		size += part.byteLength;
+		if (size > max) return null;
+		parts.push(part);
+	}
+	const bytes = new Uint8Array(size);
+	let at = 0;
+	for (const part of parts) {
+		bytes.set(part, at);
+		at += part.byteLength;
+	}
+	return bytes;
+}
+
+/** A text as JSON; null when it isn't. */
+function jsonOf(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		// RECOVER: `null` fits no request's shape, so it's answered `bad-request`.
+		return null;
+	}
+}
+
 /** Chunks pass through the Worker, which checks the hash before the vault records the chunk. */
 async function putChunk(
 	request: Request,
@@ -512,10 +555,8 @@ async function putChunk(
 	p: Principal,
 	call: (name: RpcMethod, ...args: unknown[]) => Promise<unknown>
 ): Promise<Response> {
-	const length = Number(request.headers.get('content-length') ?? NaN);
-	if (length > LIMITS.chunkMax) return fail('too-large');
-	const bytes = new Uint8Array(await request.arrayBuffer());
-	if (bytes.length > LIMITS.chunkMax) return fail('too-large');
+	const bytes = await bodyBytes(request, LIMITS.chunkMax);
+	if (!bytes) return fail('too-large');
 	if ((await sha256(bytes)) !== hash) return fail('bad-hash');
 	const missing = (await call('missing', p, [hash])) as string[];
 	if (missing.length) {

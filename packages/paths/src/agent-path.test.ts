@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentPathProblem, hiddenFromAgents, isSecretFile, nameProblem, secretIn } from './agent-path';
+import { agentNameProblem, agentPathProblem, foldPath, hiddenFromAgents, isSecretFile, nameProblem, secretIn } from './agent-path';
 
 test('files that hold logins are known by name, in any capitals, and notes about secrets are not', () => {
 	for (const path of ['.env', 'app/.env.local', 'prod.env', 'Keys/ID_RSA', 'a/server.pem', 'vault.kdbx', '.npmrc', 'x/client_secret_1.json', 'secrets.yaml']) {
@@ -36,6 +36,47 @@ test('a name Windows can\'t hold says why, whatever else is wrong with it', () =
 	expect(nameProblem('a.')).toContain('dot');
 	expect(nameProblem('é'.repeat(128))).toContain('long');
 	expect(nameProblem('.oxidian')).toBeNull();
+});
+
+test('an agent writes no name that is another file\'s on some computer, or that looks like one', () => {
+	const split = 'cafe\u0301';
+	for (const [name, why] of [
+		// Windows' short names: an existing CLIENT-KEYS folder, a PLAN.md whose real name says Private.
+		['CLIENT~1', '~ and a number'],
+		['plan~2.md', '~ and a number'],
+		['GIT~1', '~ and a number'],
+		['a~1', '~ and a number'],
+		[split, 'accent'],
+		['Site\u00a0', 'space'],
+		['Site\u2003plans', 'space'],
+		['Si\u200bte', 'nobody can see'],
+		['Site\ufeff.md', 'nobody can see'],
+		['\u202egnp.exe', 'nobody can see'],
+		['Site\u200d', 'nobody can see'],
+		['a\u200cb', 'nobody can see']
+	]) {
+		expect([name, agentNameProblem(name)]).toEqual([name, expect.stringContaining(why)]);
+		expect([name, agentPathProblem(`Projects/${name}/a.md`)]).toEqual([name, 'unsafe']);
+	}
+	// What people do write: a file kept beside an old one, a family of emoji, Persian, Hindi.
+	for (const name of ['notes~old.md', 'about ~100 things.md', 'longer-name~1.md', '~', 'caf\u00e9.md', '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}.md', '\u0645\u06cc\u200c\u0631\u0648\u0645', '\u0915\u094d\u200d\u0937'])
+		expect([name, agentPathProblem(name)]).toEqual([name, null]);
+	expect(foldPath(`Caf\u00c9/A`)).toBe(foldPath(`CAFE\u0301/a`));
+});
+
+test('names a person chose are taken as they are where the agent goes on working: its folder, a file that is there', () => {
+	// As a Mac names a screenshot, and as its disk stores an accent.
+	const [shot, folder] = ['Shot at 10.15.24\u202fAM.png', 'Work/Cafe\u0301'];
+	expect(agentPathProblem(`${folder}/plan.md`)).toBe('unsafe');
+	expect(agentPathProblem(`${folder}/plan.md`, ['Other', folder])).toBeNull();
+	expect(agentPathProblem(`${folder}/${shot}`, [folder])).toBe('unsafe');
+	expect(agentPathProblem(`${folder}/${shot}`, [folder, `${folder}/${shot}`])).toBeNull();
+	// Only spelled as they are, and only as far as they go.
+	expect(agentPathProblem(`${folder.toUpperCase()}/plan.md`, [folder])).toBe('unsafe');
+	expect(agentPathProblem(`${folder}s/plan.md`, [folder])).toBe('unsafe');
+	// What no computer may hold, or no agent see, stays refused there.
+	for (const [path, why] of [[`${folder}/con.md`, 'unsafe'], [`${folder}/.env`, 'secret'], [`${folder}/.git/config`, 'hidden']]) expect([path, agentPathProblem(path, [folder, path])]).toEqual([path, why as never]);
+	expect(nameProblem('notes~1.md')).toBeNull();
 });
 
 test('a text holding a login is refused by its shape, and named without being repeated', () => {

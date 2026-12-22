@@ -56,13 +56,26 @@ function uint(out: number[], n: number): void {
 	out.push(n);
 }
 
+type State = Record<string, unknown>;
+
 /**
  * @description An awareness update with `fields` taken out of every state in it (ids, clocks and the other fields
  *   kept as they were; a removed client's `null` stays null). The same bytes when no state held any of them.
  * @returns null when `payload` isn't an awareness update (the caller drops it)
  * @example withoutFields(update, IN_HAND_FIELDS) // a reader's update, its place kept, its draft and motion gone
  */
-export function withoutFields(payload: Uint8Array, fields: readonly string[]): Uint8Array | null {
+export const withoutFields = (payload: Uint8Array, fields: readonly string[]): Uint8Array | null =>
+	withStates(payload, (state) => (fields.some((f) => f in state) ? Object.fromEntries(Object.entries(state).filter(([key]) => !fields.includes(key))) : state));
+
+/**
+ * @description An awareness update whose every state says `user` of who sent it: for a sender that must not choose the name
+ *   others see at its cursor.
+ * @returns null when `payload` isn't an awareness update (the caller drops it)
+ */
+export const withUser = (payload: Uint8Array, user: { name: string; color: string }): Uint8Array | null => withStates(payload, (state) => ({ ...state, user }));
+
+/** An update with every state in it changed by `change`, which answers the same object to leave one as it is. */
+function withStates(payload: Uint8Array, change: (state: State) => State): Uint8Array | null {
 	try {
 		const reader = new Reader(payload);
 		const out: number[] = [];
@@ -74,10 +87,12 @@ export function withoutFields(payload: Uint8Array, fields: readonly string[]): U
 			uint(out, reader.uint());
 			let json = reader.text();
 			const state: unknown = JSON.parse(json);
-			if (state && typeof state === 'object' && !Array.isArray(state) && fields.some((f) => f in state)) {
-				const kept = Object.fromEntries(Object.entries(state).filter(([key]) => !fields.includes(key)));
-				json = JSON.stringify(kept);
-				changed = true;
+			if (state && typeof state === 'object' && !Array.isArray(state)) {
+				const next = change(state as State);
+				if (next !== state) {
+					json = JSON.stringify(next);
+					changed = true;
+				}
 			}
 			const bytes = new TextEncoder().encode(json);
 			uint(out, bytes.length);

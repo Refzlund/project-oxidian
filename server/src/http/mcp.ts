@@ -61,21 +61,24 @@ export async function mcp(r: VaultRequest): Promise<Response> {
 	if (r.method !== 'POST') return refuse(405, 'bad-request', 'Send messages with POST.', { allow: 'POST' });
 
 	let caller: Principal | null = null;
-	// A workspace that has ended is told so in a tool's own answer, where the agent reads it.
-	let ended: SyncError | null = null;
+	// That a workspace has ended, or has asked too much, is told in a tool's own answer, where the agent reads it.
+	let stopped: SyncError | null = null;
 	try {
 		caller = await toolCaller(r);
 	} catch (e) {
 		if (!(e instanceof SyncError)) throw e;
-		if (e.code === 'agent-ended') ended = e;
+		if (e.code === 'agent-ended' || e.code === 'rate-limited') stopped = e;
 		else if (e.code !== 'unauthorized') return refuse(statusFor(e.code), e.code, adviceFor(e, 'read'));
 	}
-	if (!caller && !ended) return signIn();
+	if (!caller && !stopped) return signIn();
 
-	// Whether the vault was asked for this message: it then counted it with the workspace's other requests.
+	// Whether this message is counted with the workspace's other requests: the vault does that when it's asked.
 	let counted = false;
 	const run: RunTool = async (tool, input) => {
-		if (ended || !caller) throw ended ?? new SyncError('unauthorized');
+		if (stopped || !caller) {
+			counted = true;
+			throw stopped ?? new SyncError('unauthorized');
+		}
 		const args = toolArguments(tool, input);
 		counted = true;
 		return withAbout(tool, await runAgentTool(r, caller, tool, args));
@@ -84,6 +87,7 @@ export async function mcp(r: VaultRequest): Promise<Response> {
 		const text = await messageText(r.request);
 		const answer = text === null ? null : await answerMessage(text, r.request.headers, run);
 		if (caller && !counted) await countRequest(r, caller).catch(toldByTools);
+		else if (!counted && stopped) toldByTools(stopped);
 		if (!answer) return refuse(413, 'too-large', 'That message is too large.');
 		return noStore(answer.body === null ? new Response(null, { status: answer.status }) : json(answer.body, answer.status));
 	} catch (e) {

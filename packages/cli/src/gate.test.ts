@@ -36,6 +36,17 @@ const whyOf = async (g: Gate, path: string, stat = { size: 4, mtime: 0 }) => {
 	return typeof answer === 'string' ? answer : answer.refuse;
 };
 
+test('a name others would misread is refused by its part, unless it was there already', async () => {
+	const [shot, given] = ['Shot\u202fAM.png', 'Cafe\u0301'];
+	const g = gate({ known: (path) => [given, ...(path === `Site/${shot}` ? [path] : [])] });
+	expect(await whyOf(g, 'Site/CLIENT~1/a.md')).toContain('"CLIENT~1" is written as the short names');
+	expect(await whyOf(g, `Site/a/${shot}`)).toContain(`"${shot}" has a space`);
+	expect(await whyOf(g, `Site/${shot}`)).toBe('send');
+	expect(await whyOf(g, `${given}/new.md`)).toBe('send');
+	expect(await whyOf(g, `${given}/a\u200b.md`)).toContain('nobody can see');
+	expect(await whyOf(gate(), `${given}/new.md`)).toContain('accent');
+});
+
 test('a file waits until nothing has written to it for a while, by its own time or by what was seen', async () => {
 	const g = gate();
 	expect(await g.outgoing('old.md', { size: 4, mtime: now - 5_000 })).toBe('send');

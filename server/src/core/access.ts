@@ -38,9 +38,12 @@ export function levelFor(reader: Reader, file: Pick<FileRow, 'scope' | 'owner' |
 	return level;
 }
 
-/** Whether a reader may create or change a file at this path. An agent: only in a folder of its workspace it may edit. */
-export function mayWritePath(reader: Reader, path: string, configDir: string): boolean {
+/**
+ * Whether a reader may create or change a file at this path. An agent: only in a folder of its workspace it may edit.
+ * @param known - the file or folder that is there already, whose names were no choice of an agent's (`agentPathProblem`)
+ */
+export function mayWritePath(reader: Reader, path: string, configDir: string, known = ''): boolean {
 	const shared = adminOnly(classifyPath(path, { configDir }));
-	if (reader.agent) return !shared && agentMayWrite(path, reader.agent.folders);
+	if (reader.agent) return !shared && agentMayWrite(path, reader.agent.folders, [known]);
 	return reader.admin || !shared;
 }

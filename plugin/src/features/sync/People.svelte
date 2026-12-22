@@ -8,9 +8,11 @@
 	import { Notice } from 'obsidian'
 	import { onMount } from 'svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
+	import { isOldServer } from './agents/wording'
 	import type { SyncController } from './index'
 	import { linkLifetime } from './invite'
 	import JoinLink from './JoinLink.svelte'
+	import { AgentApi } from '@oxidian/sync-client'
 	import type { DeviceRow, LinkRow, PeopleList, PersonRow } from './people-rows'
 	import { describeInvitePreview } from './rules'
 
@@ -73,9 +75,27 @@
 	async function revoke(d: DeviceRow) {
 		if (!confirm(`Shut out "${d.name}"? It stops syncing at once and can't sign in again. Files already on it stay there.`)) return
 		await run(async () => {
-			await sync.engine!.api.revokeDevice(d.deviceId)
+			const { api } = sync.engine!
+			await api.revokeDevice(d.deviceId)
+			await endAgentsOf(d, new AgentApi(api))
 			list = await sync.people()
 		})
+	}
+
+	/** Offers to end the AI agents added on a device that was shut out: whoever has it may have their keys. */
+	async function endAgentsOf(d: DeviceRow, agents: AgentApi) {
+		const all = await agents.list().catch((e: unknown) => {
+			// RECOVER: a server from before agents has none.
+			if (isOldServer(e)) return []
+			throw e
+		})
+		const made = all.filter((a) => a.madeOn === d.deviceId && a.ended === null && a.expires > Date.now())
+		if (!made.length) return
+		const names = made.map((a) => `"${a.name}"`).join(', ')
+		const [who, keys, them] = made.length === 1 ? ['An AI agent was', 'its key, which still works', 'it'] : [`${made.length} AI agents were`, 'their keys, which still work', 'them']
+		if (!confirm(`${who} added on "${d.name}": ${names}. Whoever has that device may have ${keys}.\n\nEnd ${them} too?`)) return
+		for (const a of made) await agents.end(a.agentId)
+		new Notice(`Ended ${names}.`)
 	}
 
 	async function remove(person: PersonRow) {

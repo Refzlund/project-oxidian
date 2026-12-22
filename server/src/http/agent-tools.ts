@@ -61,7 +61,7 @@ const ADVICE: Partial<Record<ErrorCode, string>> = {
 	changed: CHANGED,
 	'too-large': 'That is too large for these tools: split it into smaller files.',
 	'delete-brake': 'You deleted many files in a short time, so deleting is stopped. Tell the person you work for: they can allow more in the settings of Oxidian.',
-	'rate-limited': 'This workspace has made too many requests this hour: wait, then go on with fewer calls.'
+	'rate-limited': 'This workspace has made too many requests: wait for the next hour, then go on with fewer calls. Refused still, all agents of this vault together have made too many today: go on after midnight UTC.'
 };
 const BROKEN = 'The server had a problem. Try again in a minute.';
 
@@ -148,7 +148,7 @@ export const runAgentTool = <T extends AgentTool>(r: VaultRequest, p: Principal,
 /**
  * Counts a request that is answered without asking the vault anything (an MCP message that is no tool call, arguments that
  * don't fit) with the workspace's others: a client in a loop on one of those costs as much as any.
- * @throws rate-limited past the workspace's requests for the hour, in place of the answer; agent-ended, unauthorized
+ * @throws rate-limited past the workspace's requests, in place of the answer; agent-ended, unauthorized
  */
 export const countRequest = (r: VaultRequest, p: Principal): Promise<unknown> => asCaller(r, p, (who) => r.call('agentRequest', who));
 

@@ -170,6 +170,11 @@ export const LIMITS = {
 	 * can't run up its person's bill. Syncing one changed file takes about five, so this is over a thousand writes.
 	 */
 	agentRequestsHour: 6_000,
+	/**
+	 * The same for all agents of a vault together in a day (UTC, as Cloudflare counts): under half of the 100,000 requests its
+	 * free plan gives a server, so an agent in a loop all night never stops people's own devices from syncing.
+	 */
+	agentRequestsDay: 40_000,
 	/** Files one workspace may delete in an hour before its deletes are refused (`delete-brake`) until its person allows them. */
 	agentDeletesHour: 100,
 	/** The program's own brake, stricter than a person's: a pass deleting this many and this share, or more than `max`, stops. */

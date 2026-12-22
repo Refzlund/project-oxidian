@@ -42,15 +42,14 @@ export interface Kept {
  * @param had - what was kept of it
  * @param before - how it stood, what was kept included; null when its owner made the change: they may open it
  * @param now - how it stands by itself
- * @param reread - nobody changed it, a newer reader read it (`REREAD`): a note never read before was no choice of anyone's
  * @returns null when nothing is
  */
-export function keepClosed(had: Kept | null, before: Standing | null, now: Standing, reread = false): Kept | null {
+export function keepClosed(had: Kept | null, before: Standing | null, now: Standing): Kept | null {
 	let level = had?.level ?? null;
 	let says = had?.says ?? null;
 	let was: Level | null = null;
 
-	if (before && !(reread && before.says === 'unread')) {
+	if (before) {
 		if (now.says === 'unread' && before.says === 'open') was = before.level;
 		// From Private to unreadable too: an agent that worked on it before may see one of those.
 		if (before.says === 'private' && now.says !== 'private') says = 'private';
