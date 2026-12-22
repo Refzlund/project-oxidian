@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node
 import { createServer } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, sep } from 'node:path';
-import { buildProgram } from '@oxidian/cli/build';
-import { workspaceAddress, workspaceLink } from '@oxidian/protocol';
+import { delimiter, dirname, join, relative, sep } from 'node:path';
+import { buildProgram, type BuiltProgram } from '@oxidian/cli/build';
+import { PROGRAM_FILE, workspaceAddress, workspaceLink } from '@oxidian/protocol';
 import type { MadeAgent } from './agent-harness';
 import type { World } from './harness';
 
@@ -24,12 +24,16 @@ export interface Ran {
 	json: any;
 }
 
+let code: Promise<BuiltProgram> | null = null;
+/** The program, built once per test process: for a server to hand out (`World`'s `program`). */
+export const builtProgram = (): Promise<BuiltProgram> => (code ??= buildProgram());
+
 let built: Promise<string> | null = null;
-/** The program's file, built once per test process. */
+/** Its file, for the machines that already have it. */
 const program = (): Promise<string> =>
 	(built ??= (async () => {
-		const at = join(await realpath(await mkdtemp(join(tmpdir(), 'oxidian-built-'))), 'oxidian.mjs');
-		await writeFile(at, (await buildProgram()).code);
+		const at = join(await realpath(await mkdtemp(join(tmpdir(), 'oxidian-built-'))), PROGRAM_FILE);
+		await writeFile(at, (await builtProgram()).code);
 		return at;
 	})());
 
@@ -48,6 +52,13 @@ export class Box {
 		return new Box(dir, runtime, await program());
 	}
 
+	/** A machine with nothing on it, not even the program: `shell` runs what fetches it, and the rest runs what came. */
+	static async bare(runtime: Runtime): Promise<Box> {
+		const dir = await realpath(await mkdtemp(join(tmpdir(), 'oxidian-box-')));
+		await mkdir(join(dir, 'work'));
+		return new Box(dir, runtime, join(dir, 'work', PROGRAM_FILE));
+	}
+
 	get work(): string {
 		return join(this.dir, 'work');
 	}
@@ -61,8 +72,19 @@ export class Box {
 
 	/** Runs the program and waits for it to end. */
 	async run(args: string[], options: { env?: Record<string, string>; stdin?: string; cwd?: string; exe?: string } = {}): Promise<Ran> {
+		const ran = await this.spawn([options.exe ?? (this.runtime === 'bun' ? process.execPath : 'node'), this.script, ...args], options);
+		return { ...ran, json: args.includes('--json') ? parsed(ran.out) : null };
+	}
+
+	/** Runs lines of shell as they stand, where an agent would paste them; under Bun with its word in place of `node`. */
+	async shell(lines: string, env: Record<string, string> = {}): Promise<Ran> {
+		const path = [dirname(process.execPath), process.env.PATH].join(delimiter);
+		return this.spawn(['sh', '-ec', this.runtime === 'bun' ? lines.replace(/^node /gm, 'bun ') : lines], { env: { PATH: path, ...env } });
+	}
+
+	private async spawn(command: string[], options: { env?: Record<string, string>; stdin?: string; cwd?: string }): Promise<Ran> {
 		const env: Record<string, string | undefined> = { ...process.env, XDG_STATE_HOME: this.state, HTTP_PROXY: undefined, http_proxy: undefined, HTTPS_PROXY: undefined, https_proxy: undefined, OXIDIAN_KEY: undefined, ...options.env };
-		const child = Bun.spawn([options.exe ?? (this.runtime === 'bun' ? process.execPath : 'node'), this.script, ...args], {
+		const child = Bun.spawn(command, {
 			cwd: options.cwd ?? this.work,
 			env,
 			stdin: options.stdin === undefined ? 'ignore' : new Blob([options.stdin]),
@@ -71,7 +93,7 @@ export class Box {
 			windowsHide: true
 		});
 		const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-		return { code, out, err, json: args.includes('--json') ? parsed(out) : null };
+		return { code, out, err, json: null };
 	}
 
 	/** `run` with `--json`, for its answer. */
@@ -121,10 +143,16 @@ export class Box {
 	async destroy(): Promise<void> {
 		const holder = await this.holder().catch(() => null);
 		if (holder && alive(holder.pid)) await this.kill();
-		// Windows frees a killed process's folders some time later: empty ones may stay, in the system's own temporary folder.
-		await rm(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e: NodeJS.ErrnoException) => {
-			if (process.platform !== 'win32' || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e.code ?? '')) throw e;
-		});
+		// Windows frees a killed process's folders some time later, and stops at the first that is still held.
+		for (let tries = 1; ; tries++) {
+			try {
+				return await rm(this.dir, { recursive: true, force: true });
+			} catch (e) {
+				if (process.platform !== 'win32' || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+				if (tries === 60) return;
+				await Bun.sleep(250);
+			}
+		}
 	}
 }
 

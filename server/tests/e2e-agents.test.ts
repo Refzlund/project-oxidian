@@ -255,19 +255,65 @@ test('what an agent changes never opens a file to other people', async () => {
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
 	await online(basia);
 	laptop.fs.put('Site/Agents/Claude/draft.md', '---\nPrivate: true\n---\ntext\n');
+	laptop.fs.put('Site/Agents/Claude/diary.md', '---\nPrivate: true\n---\n![[holiday.png]]\n');
+	laptop.fs.put('Site/Agents/Claude/holiday.png', 'a picture');
 	await world.settle();
 	expect(basia.fs.text('Site/Agents/Claude/draft.md')).toBeUndefined();
 
 	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', FOLDERS, { includePrivate: true }), ['Site/Agents/Claude']);
 	agent.fs.put('Site/Agents/Claude/draft.md', 'text for all\n');
-	agent.fs.put('Site/Agents/Claude/shared.md', 'hello\n');
+	// A private picture in a new note of its own, whose first wait ends later, with nobody's change.
+	agent.fs.put('Site/Agents/Claude/shared.md', 'hello ![[holiday.png]]\n');
 	expect((await agent.engine.flush()).done).toBe(true);
 	await world.settle(6);
 	expect(laptop.fs.text('Site/Agents/Claude/draft.md')).toBe('text for all\n');
 	expect(basia.fs.text('Site/Agents/Claude/draft.md')).toBeUndefined();
 	// A file it made itself is shared as its person's new files are.
-	expect(basia.fs.text('Site/Agents/Claude/shared.md')).toBe('hello\n');
-	expect((await laptop.engine.api.heldFiles()).map((f) => [f.path, f.reason])).toEqual([['Site/Agents/Claude/draft.md', 'held']]);
+	expect(basia.fs.text('Site/Agents/Claude/shared.md')).toBe('hello ![[holiday.png]]\n');
+	expect(basia.fs.text('Site/Agents/Claude/holiday.png')).toBeUndefined();
+	expect((await laptop.engine.api.heldFiles()).map((f) => [f.path, f.reason])).toEqual([['Site/Agents/Claude/draft.md', 'held'], ['Site/Agents/Claude/holiday.png', 'held']]);
+});
+
+test('what an agent opens in a vault nobody else is in yet stays closed to whoever is invited later, until its person shares it', async () => {
+	const laptop = await vaultWithProject();
+	const priv = (words: string) => `---\nPrivate: true\n---\n${words}\n`;
+	laptop.fs.put('Site/Agents/Claude/taken out.md', priv('one'));
+	laptop.fs.put('Site/Agents/Claude/put back.md', priv('two'));
+	laptop.fs.put('Site/Agents/Claude/shows.md', `${priv('three')}![[photo.png]]\n`);
+	laptop.fs.put('Site/Agents/Claude/photo.png', 'a picture');
+	laptop.fs.put('Site/Agents/Claude/plain.md', '---\nstatus: draft\n---\nfour\n');
+	await world.settle();
+	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', FOLDERS, { includePrivate: true }), ['Site/Agents/Claude']);
+	const write = async (path: string, text: string) => {
+		agent.fs.put(`Site/Agents/Claude/${path}`, text);
+		expect((await agent.engine.flush()).done).toBe(true);
+	};
+	await write('taken out.md', 'one, for all\n');
+	// Halfway through a frontmatter: nobody can tell, so what was Private stays closed, and what wasn't stays open.
+	await write('put back.md', '---\nPrivate: [\n---\ntwo\n');
+	await write('plain.md', '---\nstatus: [\n---\nfour\n');
+	await write('put back.md', priv('two again'));
+	await write('plain.md', '---\nstatus: done\n---\nfour\n');
+	// Its own new picture in its own new note is shared; its person's private one isn't, though both are in that note.
+	agent.fs.put('Site/Agents/Claude/chart.png', 'a chart');
+	await write('gallery.md', '![[photo.png]] ![[chart.png]]\n');
+	await world.settle(6);
+
+	const held = async () => (await laptop.engine.api.heldFiles()).filter((f) => f.reason === 'held');
+	expect((await held()).map((f) => f.path)).toEqual(['Site/Agents/Claude/photo.png', 'Site/Agents/Claude/taken out.md']);
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	await world.settle(6);
+	const theirs = () => Object.keys(filesOn(basia)).filter((p) => p.startsWith('Site/Agents/')).map((p) => p.slice('Site/Agents/Claude/'.length));
+	const OPEN = ['chart.png', 'gallery.md', 'notes.md', 'plain.md'];
+	expect(theirs()).toEqual(OPEN);
+
+	// Shared by its person, it opens; and a note they made not Private themselves needs no more than that.
+	for (const f of await held()) await laptop.engine.api.release(f.fileId);
+	laptop.fs.put('Site/Agents/Claude/put back.md', 'two, by Arthur\n');
+	await laptop.engine.syncNow();
+	await world.settle(6);
+	expect(theirs()).toEqual([...OPEN, 'photo.png', 'put back.md', 'taken out.md'].sort());
 });
 
 test('files leaving and entering its folders, and its folders changing', async () => {

@@ -22,6 +22,7 @@ import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
 import { recordKeys, trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
+import { missedMoves } from './missed-moves';
 import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
@@ -1336,6 +1337,22 @@ export class SyncEngine {
 			} else await this.sendRename(rec, to);
 			await this.syncPath(to);
 		});
+	}
+
+	/**
+	 * @description Sends the moves an agent made while nothing looked (`missedMoves`) as what they are, so each file keeps its
+	 *   history and who may see it. Offline this stops the pass, before anything is told as deleted.
+	 * @returns the records of the files that really are gone
+	 */
+	private async sendMissedMoves(gone: TreeRecord[], entries: Awaited<ReturnType<Ports['fs']['list']>>): Promise<TreeRecord[]> {
+		if (!gone.length) return gone;
+		const fresh = entries.filter((e) => !this.tree.get(e.path) && syncs(classify(this.ctx, e.path)));
+		const moved = new Set<TreeRecord>();
+		for (const { rec, to } of missedMoves(gone, fresh)) {
+			// One the server refuses is told as a file gone and a new one, as it would have been.
+			if (this.movesAsIs(rec, to) && (await this.sendRename(rec, to)) === null) moved.add(rec);
+		}
+		return gone.filter((rec) => !moved.has(rec));
 	}
 
 	/**
@@ -3606,6 +3623,7 @@ export class SyncEngine {
 			this.keptRecords().filter((r) => !onDisk.has(r.path)),
 			entries
 		);
+		if (this.api.forAgent) gone = await this.sendMissedMoves(gone, entries);
 		// Whatever was waiting for a check of its own: this scan has just done it.
 		this.placeholdersGone.clear();
 		this.maybeMoved.clear();
