@@ -1,3 +1,4 @@
+import { joinCommands, KEY_VARIABLE, PROGRAM_FILE } from '@oxidian/protocol';
 import type { Platform } from './router';
 import { fail } from './answer';
 
@@ -11,7 +12,16 @@ export interface AgentProgram {
 /**
  * Where the program is: `node oxidian.mjs` after fetching it. Beside `/agent/<vault>`, whose vault names never hold a dot.
  */
-export const PROGRAM_PATH = '/agent/oxidian.mjs';
+export const PROGRAM_PATH = `/agent/${PROGRAM_FILE}`;
+
+/** A vault's name as the server takes one (`parseWorkspaceLink` says the same). */
+const VAULT = /^\/agent\/([A-Za-z0-9-][A-Za-z0-9_-]{0,63})\/?$/;
+
+/**
+ * Asked for again within five minutes, a copy will do: a new release of the server is a new program, and must reach agents
+ * soon. `nosniff`: a browser shows both as the text they are.
+ */
+const HEADERS = { 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex' };
 
 /**
  * @description What is outside the API for agents, all of it public and the same for everyone: `GET /agent/oxidian.mjs`,
@@ -19,12 +29,51 @@ export const PROGRAM_PATH = '/agent/oxidian.mjs';
  *   that vault exists.
  *   → KEY: the text is read by agents as instructions, so nothing from the request but the server's origin and the vault
  *     name (letters, digits, `-` and `_`) may be written into it.
- *   → TODO(owner, program): the bodies.
  * @returns null when the path isn't under `/agent/`
  */
 export async function agentPage(request: Request, platform: Platform): Promise<Response | null> {
-	const { pathname } = new URL(request.url);
+	const { pathname, origin } = new URL(request.url);
 	if (!pathname.startsWith('/agent/')) return null;
-	void platform;
-	return fail('not-found');
+	const program = (await platform.program?.()) ?? null;
+	if (pathname === PROGRAM_PATH) return program ? handOut(request, program) : fail('not-found');
+	const vault = VAULT.exec(pathname)?.[1];
+	if (!vault) return fail('not-found');
+	return new Response(howToJoin(origin, vault, program), { headers: { ...HEADERS, 'content-type': 'text/plain; charset=utf-8' } });
+}
+
+function handOut(request: Request, { code, hash }: AgentProgram): Response {
+	const etag = `"${hash}"`;
+	const headers = { ...HEADERS, etag, 'content-type': 'text/javascript; charset=utf-8' };
+	// A cache on the way may have weakened the tag (`W/`) by compressing the file; the content is as named all the same.
+	const has = (request.headers.get('if-none-match') ?? '').split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag);
+	return has ? new Response(null, { status: 304, headers }) : new Response(code, { headers });
+}
+
+/** The page at a workspace's address, for an agent that opened its link rather than running the commands it was given. */
+function howToJoin(server: string, vault: string, program: AgentProgram | null): string {
+	const commands = joinCommands({ server, vault, key: null });
+	const run = `node ${PROGRAM_FILE}`;
+	return `This is a workspace for an AI agent in an Oxidian vault: Markdown notes and files, synced with their owner's computer.
+
+To join it you need its key, which starts with "oxw1.". It is part of the link you were given (after the #), or in the
+environment variable ${KEY_VARIABLE}. If you have neither, ask the person who sent you here.
+
+Run these two lines (Node 20 or later, or Bun in place of node). If your link has a # in it, use that whole link in the
+second line, in single quotes:
+
+  ${commands.join('\n  ')}
+
+Then:
+
+  ${run} ls [folder]       lists what is in the vault; nothing is downloaded until you ask
+  ${run} add <folder>      downloads a folder into vault/ and keeps it in step
+  ${run} status            says what is synced and what waits
+  ${run} flush             returns once everything you wrote is on the server; run it before you say you're done
+  ${run} help              says the rest
+
+Can't run programs? The same workspace answers as an MCP server at ${server}/api/vaults/${vault}/mcp
+with the header "authorization: Bearer <key>".
+
+Never write the key into a file in the vault, a commit or a log.
+${program ? `\nSHA-256 of ${PROGRAM_FILE}: ${program.hash}\n` : '\nThis server has no copy of the program: it must be updated first.\n'}`;
 }

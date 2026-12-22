@@ -55,8 +55,6 @@ export class Gate {
 	private readonly read = new Map<string, Stat & { why: string | null }>();
 	/** `flush` is waiting: a file that changes all the time then goes as soon as it's quiet. */
 	hurry = false;
-	/** Told when a file waits, with how long until it's worth asking again. */
-	onWait: (path: string, ms: number) => void = () => {};
 
 	constructor(private readonly options: GateOptions) {}
 
@@ -125,11 +123,8 @@ export class Gate {
 		const max = this.options.fileMax ?? LIMITS.agentFileMax;
 		if (stat.size > max) return { refuse: `It is ${megabytes(stat.size)}, over the ${megabytes(max)} this machine sends. Keep it somewhere else, or join again with --max-file <MB>.` };
 
-		const wait = this.waitFor(path, stat);
-		if (wait > 0) {
-			this.onWait(path, wait);
-			return 'wait';
-		}
+		// The engine asks again by itself, until it goes.
+		if (this.waitFor(path, stat) > 0) return 'wait';
 		const why = await this.content(path, stat);
 		if (why) return { refuse: why };
 		const seen = this.seen.get(path)!;

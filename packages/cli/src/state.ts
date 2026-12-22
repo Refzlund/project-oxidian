@@ -43,6 +43,8 @@ export interface State {
 	self: AgentSelf;
 	/** The largest file sent, in bytes; absent: `LIMITS.agentFileMax`. */
 	fileMax?: number;
+	/** It should sync in the background: a command that finds that process gone starts it again. */
+	watch: boolean;
 }
 
 /** `.oxidian/workspace.json`. */
@@ -96,7 +98,8 @@ async function writeJson(at: string, value: unknown): Promise<void> {
 	await replaceFile(temp, at);
 }
 
-const readState = async (id: string): Promise<State | null> => {
+/** A joined folder's state as it is now; the background process changes it too. */
+export const currentState = async (id: string): Promise<State | null> => {
 	const state = await readJson<State>(join(stateDir(id), STATE));
 	return state?.v === 1 && state.id === id ? state : null;
 };
@@ -127,7 +130,7 @@ export async function removeState(state: State): Promise<void> {
 /** Every folder joined on this machine by this user. */
 export async function joinedFolders(): Promise<State[]> {
 	const ids = await readdir(stateRoot()).catch(() => [] as string[]);
-	const states = await Promise.all(ids.filter((id) => ID.test(id)).map(readState));
+	const states = await Promise.all(ids.filter((id) => ID.test(id)).map(currentState));
 	return states.filter((s) => s !== null);
 }
 
@@ -138,7 +141,7 @@ export async function joinedFolders(): Promise<State[]> {
 export async function stateOf(folder: string): Promise<State | null> {
 	const marker = await readJson<Marker>(join(folder, ...MARKER.split('/')));
 	if (!marker || !ID.test(marker.id)) return null;
-	const state = await readState(marker.id);
+	const state = await currentState(marker.id);
 	if (!state || state.folder === folder) return state;
 	const other = await readJson<Marker>(join(state.folder, ...MARKER.split('/')));
 	if (other?.id === state.id) throw new Failure(EXIT.notJoined, 'copied-folder', `${folder} is a copy of ${state.folder}, which is the joined one.`, `Work in ${state.folder}, or delete ${join(folder, ...MARKER.split('/'))} and run \`oxidian join\` here.`);

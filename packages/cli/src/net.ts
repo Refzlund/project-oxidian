@@ -108,27 +108,11 @@ export class Net {
 		}
 	};
 
-	/** A socket to the server. Without `WebSocket` (Node 20) one that never opens: the engine then asks over HTTP. */
+	/** A socket to the server. @throws without `WebSocket` (Node 20): the engine then asks over HTTP now and then */
 	readonly socket = (url: string): SocketLike => {
-		if (typeof WebSocket === 'undefined') return new NoSocket();
+		if (typeof WebSocket === 'undefined') throw new Error('this runtime has no WebSocket');
 		const proxy = runtime().bun ? proxyFor(url) : null;
 		// Bun's own option; Node takes no second object.
 		return (proxy ? new WebSocket(url, { proxy } as unknown as string[]) : new WebSocket(url)) as unknown as SocketLike;
 	};
-}
-
-/** A socket that closes at once, for a runtime without any. */
-class NoSocket implements SocketLike {
-	binaryType = '';
-	readyState = 3;
-	onopen = null;
-	onmessage = null;
-	onclose: SocketLike['onclose'] = null;
-	onerror = null;
-
-	constructor() {
-		setTimeout(() => this.onclose?.({ code: 1006, reason: 'this runtime has no WebSocket' }), 0);
-	}
-	send(): void {}
-	close(): void {}
 }

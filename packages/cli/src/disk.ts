@@ -61,6 +61,10 @@ export interface DiskEntry extends Entry {
 export interface DiskOptions {
 	/** What stays on this machine (`Ignored`): such folders aren't walked into. */
 	ignored?: (path: string, folder: boolean) => boolean;
+	/** Runs before each look at the whole folder: the ignore file may have changed. */
+	refresh?: () => Promise<unknown>;
+	/** Told what each such look found, before it's answered: some folders are only then known to be left alone. */
+	learn?: (files: readonly Entry[], folders: Iterable<string>) => void;
 	/** A file at this path marks the folder as the one that was joined; without it, the folder counts as gone. */
 	marker?: string;
 	/** Paths the engine knows from an earlier run, for a disk that doesn't tell letter case apart (see `spelled`). */
@@ -101,6 +105,8 @@ export class NodeFs implements VaultFs {
 	 * `site/b.md`: one folder here, and `site/b.md` must be listed under the name it was given, or it would look deleted.
 	 */
 	private readonly spelled = new Map<string, string>();
+	/** How this program left each file it wrote, moved or removed (see `isOwn`). */
+	private readonly left = new Map<string, Stat | null>();
 	/** Temporary files being written now; any other one is left from a process that was killed. */
 	private readonly temps = new Set<string>();
 
@@ -247,6 +253,7 @@ export class NodeFs implements VaultFs {
 		const unreadable: string[] = [];
 		const folders = new Map<string, number>();
 		const ignored = this.options.ignored ?? (() => false);
+		await this.options.refresh?.();
 
 		const walk = async (dir: string): Promise<void> => {
 			const at = dir === '' ? this.root : join(this.root, ...dir.split('/'));
@@ -295,7 +302,18 @@ export class NodeFs implements VaultFs {
 		this.links = links;
 		this.unreadable = unreadable;
 		this.folders = folders;
-		return out;
+		if (!this.options.learn) return out;
+		this.options.learn(out, folders.keys());
+		return out.filter((e) => !ignored(e.path, false));
+	}
+
+	/**
+	 * Whether a file is as this program itself last left it (null: removed, or moved away): what a look at the disk finds
+	 * that way is sync's own doing, not an agent's.
+	 */
+	isOwn(path: string, now: Stat | null): boolean {
+		const left = this.left.get(path);
+		return left !== undefined && sameStat(left, now);
 	}
 
 	/** A listed path as the engine knows it, when only its folders' letter case differs (see `spelled`). */
@@ -307,8 +325,12 @@ export class NodeFs implements VaultFs {
 		return name(known) === name(path) ? known : path;
 	}
 
-	private learn(path: string): void {
-		if (this.caseless && !path.startsWith(`${OWN_FOLDER}/`)) this.spelled.set(path.toLowerCase(), path);
+	/** Remembers how a file was left, and how it's spelled. */
+	private leave(path: string, now: Stat | null): void {
+		if (path.startsWith(`${OWN_FOLDER}/`)) return;
+		this.left.set(path, now);
+		if (this.caseless && now) this.spelled.set(path.toLowerCase(), path);
+		else if (this.caseless && this.spelled.get(path.toLowerCase()) === path) this.spelled.delete(path.toLowerCase());
 	}
 
 	gitRepos(): string[] {
@@ -400,7 +422,7 @@ export class NodeFs implements VaultFs {
 			await replaceFile(temp, at);
 		} else if (!(await placeNew(temp, at))) return false;
 		await syncFolder(join(at, '..'));
-		this.learn(path);
+		this.leave(path, statOf(await lstat(at)));
 		return true;
 	}
 
@@ -452,8 +474,8 @@ export class NodeFs implements VaultFs {
 		if (target.now && to.startsWith(`${OWN_FOLDER}/unsaved/`)) await this.rename(to, await this.numbered(to));
 		else if (target.now && !respelled) throw new DiskRefusal(to, 'taken', `"${from}" can’t move to "${to}": a file is there already.`);
 		await replaceFile(source.at, target.at);
-		this.spelled.delete(from.toLowerCase());
-		this.learn(to);
+		this.leave(from, null);
+		this.leave(to, statOf(source.now));
 	}
 
 	async remove(path: string, trash: boolean): Promise<void> {
@@ -461,7 +483,7 @@ export class NodeFs implements VaultFs {
 		if (!now || (await this.otherCase(at, now))) return;
 		if (trash) await this.toTrash(path);
 		else await unlink(at);
-		this.spelled.delete(path.toLowerCase());
+		this.leave(path, null);
 	}
 
 	/** Moves a file to `.oxidian/trash/<day>/`, under its own path there (numbered when that's taken). */
