@@ -18,8 +18,9 @@ export function strokePath(el: Pick<StrokeElement, 'id' | 'points' | 'size' | 'p
  * width. Corners (a fourth value of 1) are always kept, so the line is still sharp there.
  *
  * @param tolerance - How far the line may move, in drawing units: smaller keeps more detail.
+ * @param widthTolerance - How far a point's width (0–1) may move.
  */
-export function simplify(points: readonly InkPoint[], tolerance = 0.6): InkPoint[] {
+export function simplify(points: readonly InkPoint[], tolerance = 0.6, widthTolerance = 0.15): InkPoint[] {
 	if (points.length < 3) return [...points]
 	const keep = new Uint8Array(points.length)
 	keep[0] = keep[points.length - 1] = 1
@@ -34,10 +35,13 @@ export function simplify(points: readonly InkPoint[], tolerance = 0.6): InkPoint
 		let index = -1
 		for (let i = a + 1; i < b; i++) {
 			const d = distanceToSegment(pt(i), pt(a), pt(b))
-			// A point whose pressure differs a lot is kept, so thickness changes survive.
-			const pressureJump = Math.abs(points[i][2] - (points[a][2] + points[b][2]) / 2) > 0.15 ? tolerance * 2 : 0
-			if (d + pressureJump > worst) {
-				worst = d + pressureJump
+			// A point whose width differs from what the line would have there is kept, so thickness changes survive.
+			const before = Math.hypot(points[i][0] - points[a][0], points[i][1] - points[a][1])
+			const after = Math.hypot(points[b][0] - points[i][0], points[b][1] - points[i][1])
+			const between = points[a][2] + ((points[b][2] - points[a][2]) * before) / (before + after || 1)
+			const widthJump = Math.abs(points[i][2] - between) > widthTolerance ? tolerance * 2 : 0
+			if (d + widthJump > worst) {
+				worst = d + widthJump
 				index = i
 			}
 		}
@@ -49,15 +53,48 @@ export function simplify(points: readonly InkPoint[], tolerance = 0.6): InkPoint
 	return points.filter((_, i) => keep[i])
 }
 
+/**
+ * @description A stroke just drawn with a pen, as it's saved: `strokeFrom`, dropping only points nobody could see
+ *   go (a twentieth of a screen pixel, a few hundredths of the width), so the ink doesn't twitch as the pen lifts.
+ * @param line - the line as it was being shown (`steadyLine`, or an exact shape's points)
+ * @param pixel - the size of one screen pixel in drawing units (1 / zoom) while it was drawn
+ */
+export function strokeDrawn(line: readonly InkPoint[], pixel: number, options: Omit<StrokeLook, 'tolerance' | 'widthTolerance'>): StrokeElement {
+	return strokeFrom(line, { ...options, tolerance: 0.05 * pixel, widthTolerance: 0.04 })
+}
+
+/**
+ * @description A pen's pressure for one more point of a stroke, as a width (0–1). A pen can report none for a moment
+ *   mid-stroke (S Pens do as they lift): it keeps the width it had there, rather than jump to a middling one.
+ * @param pressure - the pen's pressure now (`pressureOf`), null when it reports none
+ * @param before - the width of the stroke's point before, for a stroke that has pressure; null for one without
+ */
+export function widthFrom(pressure: number | null, before: number | null): number {
+	return before === null ? 0.5 : (pressure ?? before)
+}
+
 /** A highlighter stroke's opacity as drawn: see-through, so the page or ink under it shows. */
 export const highlighterOpacity = 0.35
 
+/** What a new stroke is made with: its pen's look, and how far its points may be thinned (`simplify`). */
+export interface StrokeLook {
+	/** The pen's width, in drawing units. */
+	size: number
+	stroke: string
+	/** The device reported real pressure (a pen). */
+	pressure: boolean
+	highlighter?: boolean
+	/** Its id, when it already has one; a new one otherwise. */
+	id?: string
+	widthBy?: WidthSource[]
+	brush?: Brush
+	tolerance?: number
+	widthTolerance?: number
+}
+
 /** A stroke from absolute points drawn on screen. */
-export function strokeFrom(
-	points: readonly InkPoint[],
-	options: { size: number; stroke: string; pressure: boolean; highlighter?: boolean; id?: string; widthBy?: WidthSource[]; brush?: Brush; tolerance?: number }
-): StrokeElement {
-	const simple = simplify(points, options.tolerance)
+export function strokeFrom(points: readonly InkPoint[], options: StrokeLook): StrokeElement {
+	const simple = simplify(points, options.tolerance, options.widthTolerance)
 	const xs = simple.map((p) => p[0])
 	const ys = simple.map((p) => p[1])
 	const x = Math.min(...xs)

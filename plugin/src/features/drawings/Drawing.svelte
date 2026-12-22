@@ -18,7 +18,7 @@
 	import { TableStyleBar } from '../formatting/table-style-bar'
 	import { fadesText, holdsText, textBackground, textColorOf, textCss, textLook, withTextAlpha, withTextColor } from './text-color'
 	import { agreed, agreedLineWidth, agreedTextSize, defaultTextSize, sharedLook } from './selection-look'
-	import { edgesSection, highlighterWidth, lineSizeMenu, penSizeOf, textSizeMenu as textSizesMenu, withPenSize } from './size-menus'
+	import { edgesSection, highlighterWidth, lineSizeMenu, penPixels, penSizeOf, penUnits, textSizeMenu as textSizesMenu, withPenSize } from './size-menus'
 	import { fittedSize, fixedByResize, isAutoSized, OwedSizes, pastedTextSize, withSizing, type FittedSize } from './text-size'
 	import { toggleTask } from './tasks'
 	import { drawIcon } from './icon-picker'
@@ -135,9 +135,9 @@
 		type TextAlign,
 		type VerticalAlign
 	} from './model'
-	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
+	import { eraseFromStroke, PalmRejection, pressureOf, strokeDrawn, strokePath, widthFrom } from './pen'
 	import { pressPan, tapReach } from './finger-pan'
-	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
+	import { type Brush, centerPath, inkPath, inkPoint, type InkPoint, penScale, speedWidths, steadyLine, type WidthSource, widthSourcesOf } from './ink'
 	import { isInkPicture } from './ink-picture'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { CanvasFeature, DrawingSession, HostTool, PinEditing } from './session.svelte'
@@ -212,7 +212,7 @@
 	import { longPressMenu } from '../../shared/long-press'
 	import { iconItem, StyleMenus, swatchItem } from '../../shared/style-menu'
 	import { pickerMenu, section, svgEl, textLines } from '../../shared/visual-picker'
-	import { dashArray, edgeLook, flowCss, flowSpeeds, hasEdges, headParts, headSize, headTypes, strokeStyles } from './line-style'
+	import { dashArray, edgeLook, flowCss, flowSpeeds, hasEdges, headParts, headSize, headTypes, strokeDashes, strokeStyles } from './line-style'
 	import { isRouted, routeKey, routeLine, type RoutedLine } from './routing'
 	import { jumpPaths } from './jumps'
 	import { defaultLabelSize, defaultLabelStyle, estimateLabelSize, labelAtOf, labelMaxWidth, labelPadding, labelRect, nearestAlong, pointAlong } from './line-label'
@@ -531,6 +531,8 @@
 	let liveId = ''
 	/** What the stroke being drawn became when held still (`shape-snap.ts`): the points it's saved with. */
 	let liveShape: InkPoint[] | null = $state.raw(null)
+	/** The size of a screen pixel in drawing units when the stroke being drawn began: a zoom midway doesn't change its pen. */
+	let livePixel = $state(1)
 	/** The shape as it formed, and where the pen was then: dragging on sizes and turns it from there (`adjustShape`). */
 	let heldShape: { shape: SnappedShape; from: Point } | null = null
 	/** Hold to make a shape: the wait, and where on screen the pointer last settled. */
@@ -2019,6 +2021,7 @@
 			case 'highlighter': {
 				const pressure = pressureOf(e)
 				livePressure = pressure !== null
+				livePixel = 1 / camera.zoom
 				liveStroke = [[world.x, world.y, pressure ?? 0.5]]
 				liveTimes = [e.timeStamp]
 				liveId = newId()
@@ -2262,9 +2265,11 @@
 				}
 				const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
 				const fresh = events.length ? events : [e]
+				let width = liveStroke[liveStroke.length - 1]?.[2] ?? 0.5
 				const added = fresh.map((ev) => {
 					const p = toWorld(ev.clientX, ev.clientY)
-					return [p.x, p.y, pressureOf(ev) ?? 0.5] as [number, number, number]
+					width = widthFrom(pressureOf(ev), livePressure ? width : null)
+					return [p.x, p.y, width] as [number, number, number]
 				})
 				liveTimes.push(...fresh.map((ev) => ev.timeStamp))
 				liveStroke = [...liveStroke, ...added]
@@ -2404,7 +2409,7 @@
 				// A dot: two points, so it has an outline.
 				if (liveStroke.length === 1) {
 					const [x, y, p] = liveStroke[0]
-					liveStroke = [liveStroke[0], [x + 0.1, y + 0.1, p]]
+					liveStroke = [liveStroke[0], [x + 0.1 * livePixel, y + 0.1 * livePixel, p]]
 					liveTimes = [liveTimes[0], liveTimes[0]]
 				}
 				const stroke = liveStrokeElement()
@@ -2463,7 +2468,12 @@
 	const shapeWidthBy = (): WidthSource[] => (style.widthBy.includes('varied') ? ['varied'] : [])
 	/** Highlighters stay clean, flat ink. */
 	const liveBrush = (): Brush => (tool === 'highlighter' ? 'clean' : style.brush)
-	const livePenSize = () => (tool === 'highlighter' ? style.penSize * highlighterWidth : style.penSize)
+	/**
+	 * How wide the stroke being drawn is, in drawing units. The pen's size is what it is on SCREEN, at any zoom:
+	 * zoomed in, it writes finer, as a pen held closer to the paper. (In drawing units it grew with the zoom, so
+	 * small writing, which is what one zooms in for, came out as blots.) Once drawn, a stroke scales with the drawing.
+	 */
+	const livePenSize = () => penUnits(tool === 'highlighter' ? style.penSize * highlighterWidth : style.penSize, 1 / livePixel)
 
 	/**
 	 * The stroke being drawn as the element it's saved as (before the host's `drawn` and `created`): what the pen's
@@ -2471,34 +2481,28 @@
 	 */
 	function liveStrokeElement(): StrokeElement {
 		const highlighter = tool === 'highlighter'
-		return strokeFrom(inkedLive(), {
+		return strokeDrawn(inkedLive(), livePixel, {
 			size: livePenSize(),
 			stroke: highlighter ? highlighterInk(style.stroke) : style.stroke,
 			pressure: livePressure,
 			highlighter,
 			id: liveId,
 			widthBy: liveShape ? shapeWidthBy() : style.widthBy,
-			brush: liveBrush(),
-			// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
-			tolerance: 0.05 / camera.zoom
+			brush: liveBrush()
 		})
 	}
 
-	/** The stroke being drawn, as it will be saved: its shape, or its points with widths and corners. */
+	/** The stroke being drawn, as it will be saved: its shape, or its points steadied (`steadyLine`), with widths and corners. */
 	function inkedLive(): InkPoint[] {
 		if (liveShape) return liveShape
 		const byPressure = style.widthBy.includes('pressure') && livePressure
-		const speeds = style.widthBy.includes('speed') ? speedWidths(liveStroke, liveTimes, camera.zoom) : null
-		// Corners as seen on screen: a few pixels either way.
-		const corners = cornersOf(liveStroke, 6 / camera.zoom)
-		const marked = liveStroke.map((p, i) => {
+		const speeds = style.widthBy.includes('speed') ? speedWidths(liveStroke, liveTimes, 1 / livePixel) : null
+		const widened = liveStroke.map((p, i) => {
 			// Pressure and speed together: each scales the other (a speed width of 0.55 is a steady pace).
 			const width = (byPressure ? p[2] : 0.5) * (speeds ? speeds[i] / 0.55 : 1)
-			return inkPoint(p[0], p[1], Math.min(1, Math.max(0.05, width)), corners[i] ? 1 : 0)
+			return [p[0], p[1], Math.min(1, Math.max(0.05, width))]
 		})
-		// Smooth: hand wobble within a couple of screen pixels (more for a thick pen, which hides it) goes.
-		const error = Math.max(2.5 / camera.zoom, livePenSize() * 0.25)
-		return fairLine(marked, error, 6 / camera.zoom)
+		return steadyLine(widened, livePixel)
 	}
 
 	/** The box of the stroke being drawn, in the drawing. */
@@ -3800,6 +3804,7 @@
 				// (A line's colour is the shapes' selected: a text box's `stroke` is its text's, which has a menu of its own.)
 				if (el.type === 'text' && 'stroke' in change) next.stroke = el.stroke
 				if (isStroke(el) && 'strokeWidth' in change) {
+					// (Selected with lines and shapes, in the drawing's units as theirs; strokes alone get a pen size, `setWidth`.)
 					next.size = change.strokeWidth! * 2
 					delete next.strokeWidth
 				}
@@ -5628,7 +5633,7 @@
 
 	/** A stroke's middle line, open (for dashes) and closed (for a fill). */
 	function strokeCentre(el: StrokeElement, original: DrawingElement | undefined): { open: string; closed: string } {
-		if (el.highlighter || (fillCss(el.fill) === 'none' && !dashArray(el.strokeStyle, el.size))) return { open: '', closed: '' }
+		if (el.highlighter || (fillCss(el.fill) === 'none' && !strokeDashes(el.strokeStyle, el.size))) return { open: '', closed: '' }
 		const points = shownStrokePoints(el, original)
 		return { open: centerPath(points, el.size), closed: centerPath(points, el.size, true) }
 	}
@@ -5769,6 +5774,12 @@
 			? inkPath(inkedLive(), { size: livePenSize(), widthBy: liveShape ? shapeWidthBy() : style.widthBy, brush: liveBrush(), seed: liveId, complete: !!liveShape })
 			: ''
 	)
+
+	/** How coarse a pencil's grain is for a pen this wide: `penScale` to the nearest power of two, so few filters are needed. */
+	const grainOf = (size: number) => 2 ** Math.max(-8, Math.round(Math.log2(penScale(size))))
+	const pencilId = (grain: number) => `${uid}-pencil-${String(grain).replace('.', '_')}`
+	/** The grains the drawing's pencil strokes need (others' being drawn, too), and the pen in hand's. */
+	const pencilGrains = $derived([...new Set([...drawn.flatMap((el) => (isStroke(el) && el.brush === 'pencil' ? [grainOf(el.size)] : [])), ...(style.brush === 'pencil' ? [grainOf(livePenSize())] : [])])])
 
 	// Selection outline and handles, in screen units so they stay the same size when zoomed.
 	const selectionBox = $derived.by(() => {
@@ -5999,7 +6010,7 @@
 			return
 		}
 		style.penSize = value
-		if (!penMode) commit(update(elements, selected, (el) => (isStroke(el) ? withPenSize(el, value) : el)))
+		if (!penMode) commit(update(elements, selected, (el) => (isStroke(el) ? withPenSize(el, value, camera.zoom) : el)))
 	}
 
 	/**
@@ -6086,9 +6097,9 @@
 
 	/** The pen (or the selected strokes) as a saved brush would set it up. */
 	function penSetup(): PenSetup {
-		// (As the menu's other parts: the pen while it's the tool, else the first selected stroke.)
+		// (As the menu's other parts: the pen while it's the tool, else the first selected stroke, its size as seen now.)
 		const stroke = tool === 'pen' || !strokesSelected.length ? null : strokesSelected[0]
-		return { brush: brushValue, widthBy: [...widthByValue], size: stroke ? stroke.size : style.penSize, stroke: stroke ? (stroke.stroke ?? 'default') : style.stroke }
+		return { brush: brushValue, widthBy: [...widthByValue], size: stroke ? Math.min(100, penPixels(stroke.size, camera.zoom)) : style.penSize, stroke: stroke ? (stroke.stroke ?? 'default') : style.stroke }
 	}
 
 	/** Whether the pen is set up exactly as the saved brush with this id. */
@@ -6106,7 +6117,7 @@
 		// (Strokes keep their size in `size`, which `setStyle` doesn't take from the pen. Saved without
 		// remembering again: `setStyle` already recorded the state before, so one undo takes back both.)
 		if (strokesSelected.length) {
-			elements = update(elements, selected, (el) => (isStroke(el) ? { ...el, size: brush.size } : el))
+			elements = update(elements, selected, (el) => (isStroke(el) ? { ...el, size: penUnits(brush.size, camera.zoom) } : el))
 			save()
 		}
 	}
@@ -6620,7 +6631,7 @@
 	const sizesPen = $derived(penMode || (strokesSelected.length > 0 && strokesSelected.length === selectedElements.length))
 	/** The width shown; undefined while the things selected have different ones. */
 	const widthValue = $derived(
-		penMode ? style.penSize : sizesPen ? agreed(strokesSelected, penSizeOf) : (ideaLineWidth ?? (selected.size > 1 ? agreedLineWidth(selectedElements) : (current.strokeWidth ?? 2)))
+		penMode ? style.penSize : sizesPen ? agreed(strokesSelected, (el) => penSizeOf(el, camera.zoom)) : (ideaLineWidth ?? (selected.size > 1 ? agreedLineWidth(selectedElements) : (current.strokeWidth ?? 2)))
 	)
 	const showPenStyle = $derived(tool === 'pen' || (!penMode && strokesSelected.length > 0))
 	const widthByValue = $derived<WidthSource[]>(tool === 'pen' || !strokesSelected.length ? style.widthBy : widthSourcesOf(strokesSelected[0]))
@@ -7108,7 +7119,7 @@
 		{:else if isStroke(el)}
 			{@const centre = strokeCentre(el, savedById.get(el.id))}
 			{@const filled = !el.highlighter && fillCss(el.fill) !== 'none'}
-			{@const dashes = el.highlighter ? null : dashArray(el.strokeStyle, el.size)}
+			{@const dashes = el.highlighter ? null : strokeDashes(el.strokeStyle, el.size)}
 			<g transform={transformOf(el)}>
 				{#if filled}
 					<!-- Filled as a shape is: the stroke's middle line, closed. -->
@@ -7125,7 +7136,7 @@
 					fill={highlighter?.fill ?? strokeCss(el.stroke)}
 					fill-opacity={highlighter?.fillOpacity}
 					class={{ 'is-highlighter': el.highlighter }}
-					filter={el.brush === 'pencil' ? `url(#${uid}-pencil)` : undefined}
+					filter={el.brush === 'pencil' ? `url(#${pencilId(grainOf(el.size))})` : undefined}
 					mask={dashes ? `url(#${uid}-dash-${partId(el.id, part)})` : undefined}
 					clip-path={highlighter ? clip : undefined}
 				/>
@@ -7185,16 +7196,18 @@
 	{/each}
 {/snippet}
 
-<!-- Pencil strokes: grain through the ink, and slightly ragged edges. -->
+<!-- Pencil strokes: grain through the ink, and slightly ragged edges. One filter per fineness in use (`grainOf`). -->
 {#snippet pencilFilter()}
 	<defs>
-		<filter id={`${uid}-pencil`} x="-10%" y="-10%" width="120%" height="120%">
-			<feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="grain" />
-			<feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2.4 0 0 0 1.9" result="mask" />
-			<feComposite in="SourceGraphic" in2="mask" operator="in" result="grainy" />
-			<feTurbulence type="fractalNoise" baseFrequency="0.35" numOctaves="1" seed="7" result="edge" />
-			<feDisplacementMap in="grainy" in2="edge" scale="1.2" xChannelSelector="R" yChannelSelector="G" />
-		</filter>
+		{#each pencilGrains as grain (grain)}
+			<filter id={pencilId(grain)} x="-10%" y="-10%" width="120%" height="120%">
+				<feTurbulence type="fractalNoise" baseFrequency={0.9 / grain} numOctaves="2" seed="3" result="grain" />
+				<feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2.4 0 0 0 1.9" result="mask" />
+				<feComposite in="SourceGraphic" in2="mask" operator="in" result="grainy" />
+				<feTurbulence type="fractalNoise" baseFrequency={0.35 / grain} numOctaves="1" seed="7" result="edge" />
+				<feDisplacementMap in="grainy" in2="edge" scale={1.2 * grain} xChannelSelector="R" yChannelSelector="G" />
+			</filter>
+		{/each}
 	</defs>
 {/snippet}
 
@@ -7324,7 +7337,7 @@
 								<path d={part.clip} clip-rule="evenodd" />
 							</clipPath>
 						{/if}
-						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} clip-path={part && !part.whole ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
+						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${pencilId(grainOf(livePenSize()))})` : undefined} clip-path={part && !part.whole ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
 					{/each}
 				{/if}
 			</g>
