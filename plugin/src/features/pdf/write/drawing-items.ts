@@ -16,6 +16,7 @@
 */
 
 import type { BoxElement, DrawingElement, HeadType, PathElement, StrokeElement } from '@oxidian/drawing/model'
+import { leftOutNote } from '../core/left-out'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
 import { parseColor } from '../../../shared/colors'
 import { isArc, sliceOf } from '../../drawings/ellipse-arc'
@@ -304,7 +305,7 @@ async function pictureItem(el: BoxElement & { page: PageNumber }, deps: DrawingI
 	const bytes = el.type === 'image' ? (el.src ? await deps.imageBytes?.(el.src) : undefined) : await deps.picture?.(el)
 	if (!bytes) {
 		const name = el.type === 'image' && el.src ? ` (${el.src.slice(el.src.lastIndexOf('/') + 1)})` : ''
-		notes.push(`${describe(el)}${name} is left out: ${el.type === 'image' ? "its file isn't in the vault, or can't be read" : "the copy can't draw it"}`)
+		notes.push(leftOutNote(`${describe(el)}${name}`, el.type === 'image' ? "its file isn't in the vault, or can't be read" : "the copy can't draw it"))
 		return undefined
 	}
 	if (el.angle) notes.push(`${describe(el)} is written upright`)

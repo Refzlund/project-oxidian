@@ -22,6 +22,8 @@ export interface SignView {
 	 *   up (Escape, another tool)
 	 */
 	pickArea(): Promise<Box | null>
+	/** The page an area is on, in world units, so what's placed stays on it; null beside the pages. */
+	pageOf?(area: Box): Box | null
 	/** Adds elements to the page under them (they become annotations, as if drawn), selected. */
 	place(elements: DrawingElement[]): void
 	/** Waits until the person is done with what was placed (moved or resized it); missing: not waited for. */
@@ -64,7 +66,7 @@ export async function sign(view: SignView, options: SignOptions): Promise<SignRe
 	// (A text signature, `{{author}}` say, is worked out like any text snippet.)
 	// Back to the zoom before, even when placing fails (the error still reaches the caller).
 	try {
-		view.place(signInArea(signature, date, area, { text: resolve, random: options.random }))
+		view.place(signInArea(signature, date, area, { text: resolve, page: view.pageOf?.(area), random: options.random }))
 		await view.done?.()
 	} finally {
 		// (A click zoomed to nothing: going back would undo a zoom of the person's own.)

@@ -160,9 +160,9 @@ describe('signInArea', () => {
 	})
 
 	/** The signature (a picture of one) and the date of what's placed, and the signature's own proportions. */
-	const parts = (area: Box, date = '2026-12-12') => {
+	const parts = (area: Box, date = '2026-12-12', page?: Box) => {
 		const picture = [{ id: 'p', type: 'image', x: 5, y: 7, w: 240, h: 90, src: 'a.png' } as DrawingElement]
-		const placed = signInArea(snippet(picture), date, area)
+		const placed = signInArea(snippet(picture), date, area, { page })
 		const own = boundsOfAll(picture)!
 		return { signed: boundsOfAll(date ? placed.slice(0, -1) : placed)!, date: date ? placed.at(-1)! : null, ratio: own.w / own.h }
 	}
@@ -191,6 +191,47 @@ describe('signInArea', () => {
 		expect(signed.y + signed.h).toBeLessThanOrEqual(360)
 		// (A long one doesn't send it off the page.)
 		expect(parts({ x: 100, y: 0, w, h: 700 }).signed.w).toBeLessThanOrEqual(288)
+	})
+
+	/** How much the signature's width changes, at most, from one point of drift to the next. */
+	const steepest = (areas: Box[]) => {
+		const widths = areas.map((area) => parts(area).signed.w)
+		return Math.max(...widths.slice(1).map((w, i) => Math.max(w / widths[i], widths[i] / w)))
+	}
+	const drifts = (most: number) => Array.from({ length: most + 1 }, (_, n) => n)
+
+	test('a hand that drifts along the line signs at the same size: no jump from a line to a box', () => {
+		// (The review's drag: 200 long, drifting 11 points and then 12.)
+		const wide = parts({ x: 100, y: 500, w: 200, h: 11 }).signed.w
+		for (const h of [12, 16, 24, 30]) expect(parts({ x: 100, y: 500 - h, w: 200, h }).signed.w).toBeCloseTo(wide)
+		for (const w of [100, 200, 400]) expect(steepest(drifts(w).map((h) => ({ x: 100, y: 500, w, h })))).toBeLessThan(1.15)
+	})
+
+	test('nor for one dragged down that drifts sideways', () => {
+		const wide = parts({ x: 100, y: 300, w: 11, h: 100 }).signed.w
+		expect(parts({ x: 100, y: 300, w: 13, h: 100 }).signed.w).toBeGreaterThan(wide * 0.9)
+		for (const h of [60, 100, 200]) expect(steepest(drifts(h).map((w) => ({ x: 100, y: 300, w, h })))).toBeLessThan(1.25)
+	})
+
+	test('it stays on the page: under its top edge, inside its right one', () => {
+		const page: Box = { x: 50, y: 1000, w: 595, h: 842 }
+		const inside = (area: Box, date?: string) => {
+			const { signed, date: dated } = parts(area, date, page)
+			for (const box of [signed, ...(dated ? [dated] : [])]) {
+				expect(box.x).toBeGreaterThanOrEqual(page.x - 1e-6)
+				expect(box.y).toBeGreaterThanOrEqual(page.y - 1e-6)
+				expect(box.x + box.w).toBeLessThanOrEqual(page.x + page.w + 1e-6)
+				expect(box.y + box.h).toBeLessThanOrEqual(page.y + page.h + 1e-6)
+			}
+			return signed
+		}
+		// Along a line 20 points under the top: smaller, and still standing on it.
+		const low = inside({ x: 100, y: 1020, w: 200, h: 0 })
+		expect(low.y + low.h).toBeCloseTo(1020)
+		// Down near the right edge, and a click in the corner.
+		expect(inside({ x: 620, y: 1300, w: 3, h: 60 }).h).toBeGreaterThan(40)
+		inside({ x: 640, y: 1005, w: 0, h: 0 })
+		inside({ x: 640, y: 1840, w: 0, h: 0 }, '')
 	})
 
 	test('a drag too small to be an area is a click there', () => {
