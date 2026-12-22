@@ -8,7 +8,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { parseWorkspaceKey, SyncError, type Agent, type AgentChange, type AgentChanges, type AgentCreateInput, type AgentEditRequest, type Lane, type LaneFile, type LaneMergeRequest } from '@oxidian/protocol'
-import { compileComponent, type CompiledComponent } from '../../../testing/rune-modules'
+import { compileComponent, compileRunes, type CompiledComponent, type CompiledRunes } from '../../../testing/rune-modules'
 import { settle, useTestDom, window } from '../../maths-editor/test-dom'
 import type { Screen } from './model.svelte'
 import type { AgentPorts } from './ports'
@@ -119,13 +119,16 @@ function world() {
 
 let agentsWindow: CompiledComponent<{ ports: AgentPorts; at: Screen; onlanes: () => void }>
 let lanesWindow: CompiledComponent<{ ports: AgentPorts; at?: { base?: string } }>
+let runes: CompiledRunes
 beforeAll(async () => {
 	agentsWindow = await compileComponent(import.meta.dir, 'AgentsWindow')
 	lanesWindow = await compileComponent(import.meta.dir, 'LanesWindow')
+	runes = await compileRunes(import.meta.dir, ['model'])
 }, 60_000)
 afterAll(() => {
 	agentsWindow.remove()
 	lanesWindow.remove()
+	runes.remove()
 })
 
 let w: ReturnType<typeof world>
@@ -221,7 +224,7 @@ describe('the key', () => {
 		expect(w.copied[3]).toBe('https://sync.example.com/api/vaults/family/mcp')
 	})
 
-	test('is shown only when asked for, never said in a notice, and gone once left (mutant: keeping `made` in `show`)', async () => {
+	test('is shown only when asked for, never said in a notice, and gone once left', async () => {
 		await makeOne()
 		expect(target.innerHTML).not.toContain('kkkk')
 		await press('Show the instruction')
@@ -235,6 +238,19 @@ describe('the key', () => {
 		expect(target.innerHTML).not.toContain('kkkk')
 		expect(JSON.stringify([w.notices, w.asked, w.calls])).not.toContain('kkkk')
 		expect(button('Copy instruction')).toBeUndefined()
+	})
+
+	test('is dropped, not just hidden, when its screen is left and when the window closes (mutants: keeping `made` in either)', async () => {
+		const agent = w.add()
+		const { AgentsModel } = await runes.load<typeof import('./model.svelte')>('model')
+		for (const leave of [(m: InstanceType<typeof AgentsModel>) => m.show({ at: 'list' }), (m: InstanceType<typeof AgentsModel>) => m.close()]) {
+			const model = new AgentsModel(w.ports)
+			await model.newKey(agent)
+			expect(model.made?.key).toBe(KEY)
+			await leave(model)
+			expect(model.made).toBeNull()
+			expect(model.instruction(true)).toBe('')
+		}
 	})
 
 	test('a server without https is warned about', async () => {
