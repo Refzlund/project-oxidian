@@ -329,6 +329,8 @@ export interface LaneFile {
 	 * does. Sent back as `LaneMergeRequest.seen`, it keeps a merge to what someone looked at.
 	 */
 	version: string;
+	/** Why nobody can merge it, whatever they choose: a live note made in the lane, for an exact folder (`ERROR_MESSAGES`). */
+	blocked?: 'exact-folder';
 }
 
 export interface LaneDiff {
@@ -338,7 +340,7 @@ export interface LaneDiff {
 
 /** `GET lanes/<id>/file?path=`: a note's three texts, to show a change or resolve a conflict; null where there is none. */
 export interface LaneTexts {
-	/** What the lane was taken from, what the base holds now, and what the lane holds. */
+	/** What the lane was taken from (told only to the lane's maker and its person), what the base holds now, and what the lane holds. */
 	taken: string | null;
 	base: string | null;
 	lane: string | null;
@@ -364,7 +366,10 @@ export interface LaneMergeResult {
 export const LaneOpenRequest = v.object({
 	name: v.pipe(NameSchema, v.regex(/^[^\\/:*?"<>|.][^\\/:*?"<>|]*$/)),
 	base: VaultPathSchema,
-	/** Where its files go; absent: `Lanes/<name>` in the caller's first folder it may edit (a person: in the base). */
+	/**
+	 * Where its files go. Persons only (`bad-request` from an agent, whose answer would tell it what is in the folder);
+	 * absent: `Lanes/<name> <random>` in the base, for an agent in the first folder it may edit. `Lane.folder` says which.
+	 */
 	folder: v.optional(VaultPathSchema)
 });
 const lanePaths = v.pipe(v.array(VaultPathSchema), v.minLength(1), v.maxLength(LIMITS.laneBatch));
@@ -374,13 +379,21 @@ export const LaneTakeRequest = v.object({ paths: lanePaths, remove: v.optional(v
  * `POST lanes/<id>/merge`. No `paths`: everything. `keep`: for conflicts, whose version stands.
  * `seen`: the `version` of each file as it was shown. Only a file named here that is still that version is merged (or, by
  * `keep`, dropped); any other, one that came since included, answers in `changed`. A person must send it, for every file they
- * were shown (`bad-request` without it); only an agent merging its own lane may leave it out: everything as it is now.
+ * were shown (`bad-request` without it), and so must an agent with `keep`; without `keep`, an agent merging its own lane may
+ * leave it out: everything as it is now.
  */
 export const LaneMergeRequest = v.object({
 	paths: v.optional(lanePaths),
 	keep: v.optional(v.record(VaultPathSchema, v.picklist(['lane', 'base']))),
 	seen: v.optional(v.record(VaultPathSchema, v.pipe(v.string(), v.maxLength(64))))
 });
+/**
+ * `POST lanes/<id>/discard`. Deletes the files its agent took or made there; files a person wrote in the folder stay.
+ * `seen`, as in `LaneMergeRequest`, is needed from a person. When a file it would delete isn't as it was shown, nothing is
+ * deleted: refused with `changed`, whose `current` is those files now (`LaneFile[]`).
+ */
+export const LaneDiscardRequest = v.object({ seen: LaneMergeRequest.entries.seen });
+export type LaneDiscardRequest = v.InferOutput<typeof LaneDiscardRequest>;
 export type LaneOpenRequest = v.InferOutput<typeof LaneOpenRequest>;
 export type LaneTakeRequest = v.InferOutput<typeof LaneTakeRequest>;
 export type LaneMergeRequest = v.InferOutput<typeof LaneMergeRequest>;

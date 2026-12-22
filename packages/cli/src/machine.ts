@@ -536,7 +536,7 @@ export class Machine {
 		if (!sent.ok) throw new Failure(sent.exit, sent.code, `The lane's files must be on the server first. ${sent.message}`, sent.hint);
 	}
 
-	async lane(args: { do: string; args: string[]; lane?: string; base?: string; folder?: string; keep?: Record<string, 'lane' | 'base'> }): Promise<LaneJson> {
+	async lane(args: { do: string; args: string[]; lane?: string; base?: string; keep?: Record<string, 'lane' | 'base'> }): Promise<LaneJson> {
 		try {
 			return await this.laneNow(args);
 		} catch (e) {
@@ -544,10 +544,10 @@ export class Machine {
 		}
 	}
 
-	private async laneNow({ do: what, args, lane: named, base, folder, keep }: Parameters<Machine['lane']>[0]): Promise<LaneJson> {
+	private async laneNow({ do: what, args, lane: named, base, keep }: Parameters<Machine['lane']>[0]): Promise<LaneJson> {
 		if (what === 'list') return { ok: true, lanes: await this.openLanes() };
 		if (what === 'open') {
-			const lane = await this.calls.openLane({ name: args[0], base: base!, folder });
+			const lane = await this.calls.openLane({ name: args[0], base: base! });
 			await this.engine.setDeviceMode(lane.folder, 'keep');
 			return { ok: true, lanes: [lane] };
 		}
@@ -570,7 +570,9 @@ export class Machine {
 			case 'merge': {
 				await this.laneSent();
 				const kept = keep && Object.fromEntries(Object.entries(keep).map(([path, whose]) => [this.inBase(lane, path), whose]));
-				const result = await this.calls.laneMerge(lane.laneId, { ...(paths.length ? { paths } : {}), ...(kept ? { keep: kept } : {}) });
+				// Giving up a version needs saying which: what is there now, and nothing that comes while this runs.
+				const seen = kept && Object.fromEntries((await this.calls.laneDiff(lane.laneId)).files.map((f) => [f.path, f.version]));
+				const result = await this.calls.laneMerge(lane.laneId, { ...(paths.length ? { paths } : {}), ...(kept ? { keep: kept, seen } : {}) });
 				await this.engine.syncNow();
 				const f = laneFailure(result.conflicts.length, result.refused.length);
 				return f ? { ...partly(f), ...result } : { ...settled, ...result };

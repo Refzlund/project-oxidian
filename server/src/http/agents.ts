@@ -6,6 +6,7 @@ import {
 	AgentSessionRequest,
 	ClaimFolderRequest,
 	ExactFolderRequest,
+	LaneDiscardRequest,
 	LaneMergeRequest,
 	LaneOpenRequest,
 	LaneTakeRequest,
@@ -172,7 +173,7 @@ export async function agentRoutes(r: VaultRequest, p: Principal): Promise<Respon
 			return json(await call('laneTake', p, id, req.paths, req.remove));
 		}
 		if (post && what === 'merge') return json(await call('laneMerge', p, id, await r.body(LaneMergeRequest)));
-		if (post && what === 'discard') return done(call('laneDiscard', p, id));
+		if (post && what === 'discard') return done(call('laneDiscard', p, id, await r.body(LaneDiscardRequest)));
 		return fail('bad-request');
 	}
 	return null;

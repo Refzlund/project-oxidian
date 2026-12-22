@@ -2,7 +2,7 @@ import { agentSees } from '@oxidian/access';
 import { classifyPath } from '@oxidian/paths';
 import { isPrivate } from '@oxidian/metadata';
 import { LIMITS, stricter } from '@oxidian/protocol';
-import { editorOf } from './access';
+import { AGENT_EDITOR, editorOf } from './access';
 import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
 import { keepClosed, type Standing } from './kept-closed';
@@ -104,7 +104,7 @@ export class AgentPrivacy {
 	 */
 	namedAs(editor: Editor, ...paths: string[]): string[] {
 		// An owner alone may open what is theirs, and there is nobody to tell.
-		const alone = (typeof editor !== 'string' || !editor.startsWith('agent:')) && !this.toTell().length && this.sql.all('SELECT 1 FROM people WHERE removed = 0 LIMIT 2').length < 2;
+		const alone = (typeof editor !== 'string' || !editor.startsWith(AGENT_EDITOR)) && !this.toTell().length && this.sql.all('SELECT 1 FROM people WHERE removed = 0 LIMIT 2').length < 2;
 		const names = alone ? [] : paths.map((path) => baseName(plain(path))).filter((name) => this.embedded().get(name)?.length);
 		if (!names.length) return [];
 		return this.sql

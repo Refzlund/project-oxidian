@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { SyncError, type Agent, type AgentLogEntry, type Claim, type Lane } from '@oxidian/protocol'
+import { ERROR_MESSAGES, SyncError, type Agent, type AgentLogEntry, type Claim, type Lane, type LaneFile } from '@oxidian/protocol'
 import {
 	agentLine,
 	agentState,
@@ -7,11 +7,14 @@ import {
 	claimTitle,
 	countryName,
 	discardConfirm,
+	discardLeft,
 	errorText,
 	exactConfirm,
 	foldersSummary,
 	isOldServer,
+	keepChoices,
 	laneLine,
+	laneStateText,
 	listed,
 	logLine,
 	machineLine,
@@ -117,6 +120,8 @@ describe('refusals', () => {
 	})
 	test('who may do it instead', () => {
 		expect(errorText(new SyncError('forbidden'), 'exact')).toContain('Only an admin')
+		expect(errorText(new SyncError('forbidden'), 'exact-off')).toContain('whoever turned this on')
+		expect(errorText(new SyncError('forbidden'), 'claim')).toContain('or an admin')
 		expect(errorText(new SyncError('conflict'), 'new-agent')).toContain('50 agents')
 		// (An edit's "conflict" isn't about how many there are.)
 		expect(errorText(new SyncError('conflict'), 'agent')).not.toContain('50')
@@ -143,12 +148,22 @@ test('folders: how many notes go on working as before, and who has one', () => {
 	expect(claimTitle({ name: 'Claude' } as Claim)).toBe('Free this folder (Claude has it)')
 })
 
+test("a file nobody can merge: why, and no way to choose the lane's", () => {
+	const file: LaneFile = { path: 'a.md', change: 'new', state: 'conflict', version: 'v' }
+	expect(keepChoices(file, 'Site').map((c) => c.value)).toEqual(['', 'lane', 'base'])
+	expect(keepChoices({ ...file, blocked: 'exact-folder' }, 'Site').map((c) => c.value)).toEqual(['', 'base'])
+	expect(laneStateText({ ...file, blocked: 'exact-folder' }, 'Site')).toBe(ERROR_MESSAGES['exact-folder'])
+})
+
 test('lanes: whose, what a merge did, and what discarding does', () => {
 	const lane = { name: 'redesign', base: 'Site', folder: 'Lab/Lanes/redesign', by: 'Claude', created: NOW - MIN, files: 3 } as Lane
 	expect(laneLine(lane, NOW)).toBe("Claude's changes to Site · 3 files · opened a minute ago")
-	expect(discardConfirm(lane)).toBe('The 3 files in Lab/Lanes/redesign go to Recently deleted for 30 days. Site stays as it is.')
+	expect(discardConfirm(lane)).toBe('What Claude made in Lab/Lanes/redesign goes to Recently deleted for 30 days. Files anyone else put there stay. Site stays as it is.')
 	expect(mergedNotice({ merged: ['a'], conflicts: [], refused: [], changed: [] }, 'Site')).toBe('1 file merged into Site.')
 	expect(mergedNotice({ merged: [], conflicts: [{ path: 'b', change: 'changed', state: 'conflict', version: 'v' }], refused: ['c'], changed: [] }, 'Site')).toBe("Nothing was merged. 1 file changed in both places: choose which to keep. You can't change c in Site.")
+	expect(discardConfirm({ ...lane, files: 0 })).toBe('Site stays as it is.')
+	expect(discardLeft(2)).toBe('Nothing was discarded: 2 files changed while you were looking. Look again, then discard it.')
+	expect(discardLeft(0)).toContain('the lane changed')
 	const changed = [{ path: 'b', change: 'changed' as const, state: 'ready' as const, version: 'v' }]
 	expect(mergedNotice({ merged: ['a'], conflicts: [], refused: [], changed }, 'Site')).toBe('1 file merged into Site. 1 file changed while you were looking, so it was left alone: look again, then merge.')
 })

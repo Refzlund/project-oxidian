@@ -68,6 +68,27 @@ test('a whole .md in an exact folder reaches others byte for byte, and Private s
 	expect(await pathsOn(laptop)).toEqual(['Logs/day.md blob', 'Logs/mine.md blob']);
 });
 
+test('a note someone moves into an exact folder on their device goes there as a whole file, and is nowhere twice', async () => {
+	const laptop = await start();
+	laptop.fs.put('Notes/a.md', 'words of a\n');
+	laptop.fs.put('Notes/b.md', 'words of b\n');
+	await laptop.engine.syncNow();
+	await new AgentApi(laptop.engine.api).setExact('Logs', true);
+	await laptop.engine.syncNow();
+	for (const name of ['a.md', 'b.md']) {
+		laptop.fs.put(`Logs/${name}`, laptop.fs.text(`Notes/${name}`)!);
+		laptop.fs.files.delete(`Notes/${name}`);
+	}
+	// One Obsidian reports, and one found afterwards.
+	laptop.engine.fileRenamed('Notes/a.md', 'Logs/a.md');
+	await laptop.engine.syncNow();
+	await laptop.engine.syncNow();
+	expect(await pathsOn(laptop)).toEqual(['Logs/a.md blob', 'Logs/b.md blob']);
+	expect([...laptop.fs.files.keys()].filter((path) => path.endsWith('.md')).sort()).toEqual(['Logs/a.md', 'Logs/b.md']);
+	expect(laptop.fs.text('Logs/a.md')).toBe('words of a\n');
+	expect((await laptop.engine.api.deletedFiles()).map((f) => f.path).sort()).toEqual(['Notes/a.md', 'Notes/b.md']);
+});
+
 test('who may set it: an admin, or whoever owns every file there; never an agent, never settings', async () => {
 	const laptop = await start();
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
@@ -89,6 +110,32 @@ test('who may set it: an admin, or whoever owns every file there; never an agent
 	expect(await codeOf(agent.calls.setExact('Both', false))).toBe('forbidden');
 	expect(await newNote(agent, 'Both/new.md')).toMatchObject({ ok: false, code: 'bad-request' });
 	expect(await exactFor(agent)).toEqual(['Both']);
+});
+
+test('who may turn it off, and what refusing says of a hidden file', async () => {
+	const laptop = await start();
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	basia.fs.put('Hers/a.md', 'a\n');
+	basia.fs.put('Free/a.md', 'a\n');
+	laptop.fs.put('Hers/his.md', '---\nPrivate: true\n---\n');
+	laptop.fs.put('Diary/his.md', '---\nPrivate: true\n---\n');
+	await world.settle(2);
+	const his = new AgentApi(laptop.engine.api);
+	const hers = new AgentApi(basia.engine.api);
+	// Whether his file is in it or not, she is answered alike.
+	expect([await codeOf(hers.setExact('Hers', true)), await codeOf(hers.setExact('Free', true))]).toEqual(['ok', 'ok']);
+	// One he set, that she doesn't know of: as one that isn't exact, and it stays.
+	await his.setExact('Diary', true);
+	expect([await codeOf(hers.setExact('Diary', false)), await codeOf(hers.setExact('Nothing', false))]).toEqual(['ok', 'ok']);
+	expect(await exactFor(laptop)).toEqual(['Diary', 'Free', 'Hers']);
+
+	// Hers to turn off, or an admin's; one he set isn't, though every file in it is hers, and setting it again doesn't make it so.
+	expect(await codeOf(hers.setExact('Hers', false))).toBe('ok');
+	expect(await codeOf(his.setExact('Free', false))).toBe('ok');
+	await his.setExact('Free', true);
+	expect([await codeOf(hers.setExact('Free', true)), await codeOf(hers.setExact('Free', false))]).toEqual(['ok', 'forbidden']);
+	expect(await exactFor(laptop)).toEqual(['Diary', 'Free']);
 });
 
 test('an exact folder’s name is told only to someone who knows of it', async () => {

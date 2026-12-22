@@ -11,7 +11,7 @@ export interface Reader {
 }
 
 /** How an agent is named as the one who made a change: never equal to a person's id, which holds no `:`. */
-const AGENT_EDITOR = 'agent:';
+export const AGENT_EDITOR = 'agent:';
 
 /**
  * Who to record as having made a change, and who sharing is worked out for: the person, or, for one of their agents,

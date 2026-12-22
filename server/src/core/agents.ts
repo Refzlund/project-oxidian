@@ -1,4 +1,4 @@
-import { agentFolderLevel } from '@oxidian/access';
+import { agentFolderLevel, agentMayWrite } from '@oxidian/access';
 import { foldPath } from '@oxidian/paths';
 import {
 	LEVEL_ORDER,
@@ -222,6 +222,9 @@ export class Agents {
 				req.days === undefined ? row.expires : this.now() + req.days * DAY_MS,
 				agentId
 			);
+			// A claim on a folder it may no longer edit would keep other agents out of it.
+			const claims = this.sql.all<{ folder_key: string }>('SELECT folder_key FROM claims WHERE agent_id = ?', agentId);
+			for (const { folder_key } of claims) if (!agentMayWrite(folder_key, JSON.parse(folders) as StoredFolder[])) this.sql.run('DELETE FROM claims WHERE folder_key = ?', folder_key);
 			this.log(agentId, 'edited');
 		});
 		// Given more time after it ran out: nobody told its machines what left its folders meanwhile.
@@ -307,8 +310,15 @@ export class Agents {
 		this.sql.tx(() => {
 			this.sql.run('UPDATE agents SET ended = ? WHERE agent_id = ?', this.now(), agentId);
 			this.dropMachines(agentId);
+			this.closeLanes(agentId);
 			this.log(agentId, 'ended');
 		});
+	}
+
+	/** Its open lanes are given up (lanes.ts): their files stay, as ordinary ones. */
+	private closeLanes(agentId: string): void {
+		for (const table of ['lane_files', 'lane_texts']) this.sql.run(`DELETE FROM ${table} WHERE lane_id IN (SELECT lane_id FROM lanes WHERE agent_id = ?)`, agentId);
+		this.sql.run("UPDATE lanes SET state = 'discarded', closed = ? WHERE agent_id = ? AND state = 'open'", this.now(), agentId);
 	}
 
 	/** Its machines go, with the claims they held and the uploads they had under way. */

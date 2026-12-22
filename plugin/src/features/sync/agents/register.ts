@@ -316,9 +316,9 @@ export class AgentsFeature {
 
 	private addItems(add: (fn: (item: MenuItem) => void) => void, path: string): void {
 		if (!this.sync.engine || !this.supported || path === '' || path === '/') return
-		const me = this.sync.device?.device.personId
-		const mine = new Set(this.agents.filter((a) => a.personId === me).map((a) => a.agentId))
-		for (const entry of folderItems(path, this.folders, this.lanes, mine))
+		// The server lists a person's own agents, and everyone's to an admin: the very ones whose folders they may free.
+		const freeable = new Set(this.agents.map((a) => a.agentId))
+		for (const entry of folderItems(path, this.folders, this.lanes, freeable))
 			add((item) => {
 				item.setTitle(entry.title).setIcon(entry.icon).setSection('info')
 				if (entry.checked !== undefined) item.setChecked(entry.checked)
@@ -349,7 +349,7 @@ export class AgentsFeature {
 			await this.refreshFolders()
 		} catch (e) {
 			// REPORT: shown to the person; nothing was changed.
-			new Notice(`Agents: ${errorText(e, does.do === 'free' ? 'claim' : 'exact')}`)
+			new Notice(`Agents: ${errorText(e, does.do === 'free' ? 'claim' : does.on ? 'exact' : 'exact-off')}`)
 		}
 	}
 }

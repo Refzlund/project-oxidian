@@ -24,9 +24,9 @@ const overlap = (a: string, b: string) => covers(a, b) || covers(b, a)
 
 /**
  * @description The items for one folder.
- * @param mine - ids of the person's own agents: only their person may free a folder one has taken
+ * @param freeable - ids of the agents whose folders this person may free: their own, and everyone's for an admin
  */
-export function folderItems(path: string, state: FoldersState, lanes: readonly Lane[], mine: ReadonlySet<string>): FolderItem[] {
+export function folderItems(path: string, state: FoldersState, lanes: readonly Lane[], freeable: ReadonlySet<string>): FolderItem[] {
 	const items: FolderItem[] = []
 	const waiting = lanes.filter((l) => l.state === 'open' && l.files > 0 && overlap(path, l.base))
 	if (waiting.length) items.push({ title: `Look at ${count(waiting.length, 'lane')} for this folder…`, icon: 'git-merge', does: { do: 'lanes', laneId: waiting[0].laneId } })
@@ -34,7 +34,7 @@ export function folderItems(path: string, state: FoldersState, lanes: readonly L
 	// Taken above or below it too: two agents can't have folders inside each other.
 	for (const claim of state.claims) {
 		if (!overlap(claim.folder, path)) continue
-		items.push(mine.has(claim.agentId) ? { title: claimTitle(claim), icon: 'unlock', does: { do: 'free', claim } } : { title: claimInfo(claim), icon: 'bot', does: null })
+		items.push(freeable.has(claim.agentId) ? { title: claimTitle(claim), icon: 'unlock', does: { do: 'free', claim } } : { title: claimInfo(claim), icon: 'bot', does: null })
 	}
 
 	const own = state.exact.some((f) => f.toLowerCase() === path.toLowerCase())

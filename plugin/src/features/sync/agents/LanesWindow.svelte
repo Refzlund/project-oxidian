@@ -58,7 +58,7 @@
 						</span>
 						{#if file.state === 'conflict'}
 							<select class="dropdown" aria-label={`Which version of ${file.path} to keep`} value={model.keep.get(file.path) ?? ''} onchange={(e) => model.choose(file.path, e.currentTarget.value)}>
-								{#each keepChoices(lane.base) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
+								{#each keepChoices(file, lane.base) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
 							</select>
 						{/if}
 						<button aria-expanded={!!shown} onclick={() => void model.toggle(file)}>{shown ? 'Hide' : 'Show'}</button>

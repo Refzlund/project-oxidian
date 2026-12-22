@@ -55,6 +55,10 @@ describe("a lane's file", () => {
 		expect(laneParts({ taken: null, base: 'a\n', lane: 'b\n' }, 'Site', true).map((p) => [p.title, shown(p.lines)])).toEqual([["The lane's, compared with what's in Site", ['-a', '+b']]])
 	})
 
+	test("someone the lane isn't for isn't told what it was taken from: the two are compared, and it says so", () => {
+		expect(laneParts({ taken: null, base: 'a\nb\n', lane: 'a\nc\n' }, 'Site', false).map((p) => [p.title, shown(p.lines)])).toEqual([["The lane's, compared with what's in Site", [' a', '-b', '+c']]])
+	})
+
 	test("no texts (a picture): nothing to show; a very long change isn't drawn", () => {
 		expect(laneParts({ taken: null, base: null, lane: null }, 'Site', false)).toEqual([])
 		const long = Array.from({ length: DIFF_LINES_MAX + 1 }, (_, i) => `${i}\n`).join('')

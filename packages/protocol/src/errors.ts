@@ -22,6 +22,10 @@ export const ERROR_MESSAGES = {
 	'agent-ended': 'This workspace has ended. Ask the person it works for to make a new one, or a new key.',
 	/** Another agent's machine holds the folder (`POST claims`); the answer carries that claim as `current`. */
 	claimed: 'Another agent is working in that folder.',
+	/** A note edited live can't become a file of an exact folder (`FoldersState.exact`): moved there, or merged there from a lane. */
+	'exact-folder': "That folder keeps exact files, so a note that is edited live can't be moved there. Write the file in the folder itself instead.",
+	/** `LIMITS.lanesOpenMax`. */
+	'too-many': 'Too many of these are open already. Merge or discard one first.',
 	/** An agent deleted more than `LIMITS.agentDeletesHour`; nothing more is deleted until its person allows it. */
 	'delete-brake': 'Too many files deleted in a short time. The person this workspace works for must allow more.',
 	// Never sent by the server: what the client calls an answer without a code of ours (Cloudflare's own pages).
@@ -60,6 +64,8 @@ export function statusFor(code: ErrorCode): number {
 		case 'plugin-too-old':
 		case 'claimed':
 		case 'delete-brake':
+		case 'exact-folder':
+		case 'too-many':
 			return 409;
 		case 'too-large':
 			return 413;

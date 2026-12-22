@@ -30,6 +30,8 @@ function world() {
 	let changed: (() => void)[] = []
 	const state = {
 		confirm: true,
+		/** What happens while a question is on screen. */
+		asking: () => {},
 		old: false,
 		changes: { seen: 0, changes: [] } as AgentChanges,
 		pages: new Map<number, AgentChanges>(),
@@ -96,7 +98,14 @@ function world() {
 			state.files = state.files.filter((f) => !merged.includes(f.path))
 			return { lane: state.lanes[0], merged, conflicts: [], refused: [], changed }
 		},
-		laneDiscard: async (id: string) => (calls.push(`discard ${id}`), (state.lanes = []), { ok: true as const })
+		laneDiscard: async (id: string, seen: Record<string, string> = {}) => {
+			calls.push(`discard ${id} ${JSON.stringify(seen)}`)
+			// As the server: one file that isn't as it was shown, and nothing is deleted.
+			const changed = state.files.filter((f) => seen[f.path] !== f.version)
+			if (changed.length) throw new SyncError('changed', 409, structuredClone(changed))
+			state.lanes = []
+			return { ok: true as const }
+		}
 	}
 	const ports: AgentPorts = {
 		me: 'me',
@@ -109,7 +118,7 @@ function world() {
 		},
 		people: async () => new Map([['b', 'Basia']]),
 		vaultFolders: () => ['Site', 'Site/Docs', 'Diary'],
-		confirm: async (title, text) => (asked.push(`${title} ${text}`), state.confirm),
+		confirm: async (title, text) => (asked.push(`${title} ${text}`), state.asking(), await settle(20), state.confirm),
 		notice: (text) => void notices.push(text),
 		copy: async (text) => (copied.push(text), true),
 		open: (path) => (calls.push(`open ${path}`), true),
@@ -467,7 +476,42 @@ describe('lanes', () => {
 		expect(w.asked[0]).toContain('Site stays as it is.')
 		w.state.confirm = true
 		await press('Discard')
-		expect(w.calls).toEqual(['discard lane0001'])
+		// Every file shown is named, left out of a merge or not: all of them go.
+		expect(w.calls).toEqual(['discard lane0001 {"new.md":"n1","both.md":"b1","other.md":"o1"}'])
 		expect(text()).toContain('No lanes are waiting.')
+	})
+
+	test('what the agent wrote behind the question is not discarded unseen; it is shown, and asked again (mutant: naming the versions after asking)', async () => {
+		await openLanes()
+		w.state.asking = () => {
+			writes('new.md', 'n2')
+			w.state.files.push({ path: 'late.md', change: 'new', state: 'ready', version: 'l1' })
+			w.tell()
+		}
+		await press('Discard')
+		await settle(40)
+		expect(w.calls[0]).toContain('"new.md":"n1"')
+		expect(w.calls[0]).not.toContain('late.md')
+		expect(w.notices).toEqual(['Nothing was discarded: 2 files changed while you were looking. Look again, then discard it.'])
+		expect(row('new.md').textContent).toContain(SAID)
+		expect(text()).toContain('late.md')
+		w.state.asking = () => {}
+		await press('Discard')
+		await settle(40)
+		expect(w.calls[1]).toContain('"late.md":"l1"')
+		expect(w.asked).toHaveLength(2)
+		expect(text()).toContain('No lanes are waiting.')
+	})
+
+	test("a file nobody can merge: why, and only leaving it or the folder's to choose", async () => {
+		w.state.files[1].blocked = 'exact-folder'
+		await openLanes()
+		expect(row('both.md').textContent).toContain('That folder keeps exact files')
+		const choices = row('both.md').querySelector('select')!
+		expect([...choices.options].map((o) => o.value)).toEqual(['', 'base'])
+		expect(button('Merge 2 files')).toBeDefined()
+		await set('select[aria-label="Which version of both.md to keep"]', 'base', 'change')
+		await press('Merge 3 files')
+		expect(w.state.merged[0].keep).toEqual({ 'both.md': 'base' })
 	})
 })
