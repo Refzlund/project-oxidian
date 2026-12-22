@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentNameProblem, agentPathProblem, foldPath, hiddenFromAgents, isSecretFile, nameProblem, secretIn } from './agent-path';
+import { agentNameProblem, agentPathProblem, foldPath, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn } from './agent-path';
 
 test('files that hold logins are known by name, in any capitals, and notes about secrets are not', () => {
 	for (const path of ['.env', 'app/.env.local', 'prod.env', 'Keys/ID_RSA', 'a/server.pem', 'vault.kdbx', '.npmrc', 'x/client_secret_1.json', 'secrets.yaml']) {
@@ -83,8 +83,14 @@ test('a text holding a login is refused by its shape, and named without being re
 	// Put together here, so no scanner takes this file for a leak.
 	const key = ['oxw1', 'aB3dE5gH7jK9', 'x'.repeat(43)].join('.');
 	expect(secretIn(`connect with ${key}\n`)).toBe('an Oxidian workspace key');
-	expect(secretIn(['-----BEGIN OPENSSH', 'PRIVATE KEY-----'].join(' '))).toBe('a private key');
+	const begin = (kind: string) => `-----BEGIN ${kind}${'PRIVATE KEY'}-----`;
+	const data = 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW';
+	for (const text of [`${begin('OPENSSH ')}\n${data}\n`, `{"key":"${begin('')}\\n${data}\\n"}`, `${begin('RSA ')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123\n\n${data}`]) expect([text, secretIn(text)]).toEqual([text, 'a private key']);
 	expect(secretIn(`token = ${['ghp', 'a1'.repeat(18)].join('_')}`)).toBe('a GitHub token');
 	expect(secretIn(['AKIA', 'ABCDEFGHIJKLMNOP'].join(''))).toBe('an AWS access key');
+	// What guides write: the line without a key, and a key that says it's an example.
+	expect(secretIn(`Paste it, from ${begin('')} to the end.\n${begin('')}\n...\n-----END ${'PRIVATE KEY'}-----\n${data}`)).toBeNull();
+	expect(secretIn(['AKIA', 'IOSFODNN7EXAMPLE'].join(''))).toBeNull();
+	expect(secretsIn([['AKIA', 'IOSFODNN7EXAMPLE'].join(''), ['AKIA', 'ABCDEFGHIJKLMNOP'].join('')].join(' '))).toEqual([{ kind: 'an AWS access key', secret: ['AKIA', 'ABCDEFGHIJKLMNOP'].join('') }]);
 	expect(secretIn('The key oxw1.short.nope, sk-learn, AKIA and npm_install are words.')).toBeNull();
 });

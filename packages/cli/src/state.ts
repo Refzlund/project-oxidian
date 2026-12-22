@@ -10,17 +10,19 @@
 	  folder. A folder that came with a `.oxidian/workspace.json` from somewhere else therefore can't make the program sign
 	  in anywhere.
 */
-import { mkdir, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomId, type AgentSelf } from '@oxidian/protocol';
-import { OWN_FOLDER, replaceFile } from './disk';
+import { OWN_FOLDER, placeNew, replaceFile } from './disk';
 import { Failure, usage } from './failure';
 import { EXIT } from './index';
 
 /** The file in a synced folder that says it's joined, inside the vault's own path rules. */
 export const MARKER = `${OWN_FOLDER}/workspace.json`;
 const STATE = 'state.json';
+/** A half-written `state.json` this old was left by a process that was killed. */
+const LEFTOVER_MS = 60_000;
 
 /** `state.json`. */
 export interface State {
@@ -59,9 +61,13 @@ interface Marker {
 
 type Env = Record<string, string | undefined>;
 
-/** The user's own folder for what programs remember, by each system's custom; `XDG_STATE_HOME` anywhere it's set. */
+/**
+ * The user's own folder for what programs remember, by each system's custom, or `XDG_STATE_HOME`.
+ * → KEY: not that one on Windows: who may read a file there follows from the folder it's in, and only the user's own
+ *   `AppData` is known to be theirs alone. Elsewhere the folder made here is.
+ */
 export function stateRoot(env: Env = process.env, platform: NodeJS.Platform = process.platform, home = homedir()): string {
-	if (env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME)) return join(env.XDG_STATE_HOME, 'oxidian');
+	if (platform !== 'win32' && env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME)) return join(env.XDG_STATE_HOME, 'oxidian');
 	if (platform === 'win32') return join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'oxidian');
 	if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'oxidian');
 	return join(home, '.local', 'state', 'oxidian');
@@ -85,8 +91,8 @@ async function readJson<T>(at: string): Promise<T | null> {
 	}
 }
 
-/** Writes a file whole or not at all, readable by this user only. */
-async function writeJson(at: string, value: unknown): Promise<void> {
+/** Writes a file whole or not at all, readable by this user only. `fresh`: only where none is; false: one is there. */
+async function writeJson(at: string, value: unknown, fresh = false): Promise<boolean> {
 	const temp = `${at}.${randomId(6)}.new`;
 	const file = await open(temp, 'wx', 0o600);
 	try {
@@ -95,7 +101,15 @@ async function writeJson(at: string, value: unknown): Promise<void> {
 	} finally {
 		await file.close();
 	}
-	await replaceFile(temp, at);
+	if (!fresh) {
+		await replaceFile(temp, at);
+		return true;
+	}
+	try {
+		return await placeNew(temp, at);
+	} finally {
+		await rm(temp, { force: true });
+	}
 }
 
 /** A joined folder's state as it is now; the background process changes it too. */
@@ -104,28 +118,65 @@ export const currentState = async (id: string): Promise<State | null> => {
 	return state?.v === 1 && state.id === id ? state : null;
 };
 
-/** Saves a state, and marks its folder with it. */
+/** Saves a state. */
 export async function saveState(state: State): Promise<void> {
 	const dir = stateDir(state.id);
 	try {
 		await mkdir(dir, { recursive: true, mode: 0o700 });
 		await writeJson(join(dir, STATE), state);
 	} catch (e) {
-		throw new Failure(EXIT.failed, 'no-state', `What this program remembers can't be saved in ${dir}: ${e instanceof Error ? e.message : String(e)}.`, 'Set XDG_STATE_HOME to a folder this user may write to, outside the synced one, and run the command again.');
+		throw new Failure(EXIT.failed, 'no-state', `What this program remembers can't be saved in ${dir}: ${e instanceof Error ? e.message : String(e)}.`, `Set ${process.platform === 'win32' ? 'LOCALAPPDATA' : 'XDG_STATE_HOME'} to a folder this user may write to, outside the synced one, and run the command again.`);
 	}
-	const marker: Marker = { id: state.id, state: dir, server: state.server, vault: state.vault, workspace: state.agentId };
+}
+
+/**
+ * @description Whether a folder has an `.oxidian` with something in it.
+ * @throws Failure when that is a link: what is written there would be written elsewhere
+ */
+export async function hasOwnFolder(folder: string): Promise<boolean> {
+	const at = join(folder, OWN_FOLDER);
+	const s = await lstat(at).catch(() => null);
+	if (s?.isSymbolicLink()) throw usage(`${at} is a link, which could lead anywhere.`, 'Remove it, or name another folder.');
+	return !!s && (await readdir(at).catch(() => [])).length > 0;
+}
+
+/**
+ * @description Marks a folder as a state's, in one step: of two processes that join a folder at once, one does.
+ * @returns null once it's marked; or the state of this user's that the folder is marked with already
+ */
+export async function markFolder(state: State): Promise<State | null> {
+	await hasOwnFolder(state.folder);
+	const marker: Marker = { id: state.id, state: stateDir(state.id), server: state.server, vault: state.vault, workspace: state.agentId };
 	const at = join(state.folder, ...MARKER.split('/'));
-	const now = await readJson<Marker>(at);
-	if (now?.id === state.id) return;
 	await mkdir(dirname(at), { recursive: true });
-	await writeJson(at, marker);
+	while (!(await writeJson(at, marker, true))) {
+		const now = await readJson<Marker>(at);
+		if (now?.id === state.id) return null;
+		const other = now && ID.test(now.id) ? await currentState(now.id) : null;
+		if (other?.folder === state.folder) return other;
+		// Of a state that isn't there, or another folder's: it says nothing any more.
+		await unlink(at).catch(() => undefined);
+	}
+	return null;
+}
+
+/** Removes what killed processes left half-written beside a state. */
+export async function clearLeftovers(id: string): Promise<void> {
+	for (const name of await readdir(stateDir(id))) {
+		if (!name.startsWith(`${STATE}.`) || !name.endsWith('.new')) continue;
+		const at = join(stateDir(id), name);
+		// Another command may be writing its own right now.
+		const s = await stat(at).catch(() => null);
+		if (s && Date.now() - s.mtimeMs > LEFTOVER_MS) await rm(at, { force: true });
+	}
 }
 
 /** Forgets a joined folder: the key, the store, and the mark in the folder. The folder's other files stay. */
 export async function removeState(state: State): Promise<void> {
 	// (Windows holds a process's folder until some moments after its end: the background process stood in it.)
 	await rm(stateDir(state.id), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	await rm(join(state.folder, ...MARKER.split('/')), { force: true });
+	const at = join(state.folder, ...MARKER.split('/'));
+	if ((await readJson<Marker>(at))?.id === state.id) await rm(at, { force: true });
 }
 
 /** Every folder joined on this machine by this user. */

@@ -11,20 +11,23 @@
 import { join } from 'node:path';
 import { agentFolderLevel } from '@oxidian/access';
 import { LIMITS, SyncError, type AgentListEntry, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
-import { AgentApi, joinWorkspace, modeFor, settingFor, SyncEngine, within, type DeviceModeSetting, type UnsentReport } from '@oxidian/sync-client';
+import { AgentApi, joinWorkspace, modeFor, settingFor, SyncEngine, within, type DeviceModeSetting, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
 import { DiskRefusal, NodeFs } from './disk';
 import { claimedBy, Failure, failureOf, offline, signedOut } from './failure';
 import { Gate } from './gate';
 import { EXIT, type ClaimJson, type FlushJson, type KeepJson, type LaneJson, type ListJson, type PathWhy, type StatusJson } from './index';
 import { changesBetween, lookOf, type Look } from './looks';
 import { Net, proxyHint } from './net';
-import { MARKER, saveState, stateDir, type State } from './state';
+import { clearLeftovers, MARKER, saveState, stateDir, type State } from './state';
 import { FileStore } from './store';
 
 /** Store key: the folders this machine has claimed, renewed while the background process runs. */
 const CLAIMS = 'cli:claims';
 /** Store key of the engine's own: what this machine keeps. Read here so that `ls` needs no engine at work. */
 const DEVICE_MODES = 'device-modes';
+/** Store keys of the engine's own: a synced file's record, by path; and its text as last synced, by file id (a note's, another's). */
+const RECORD = 'tree:';
+const SYNCED_TEXTS = ['text:', 'base:'];
 /** How long the server gets to say which version it is: a nicety, never worth waiting for. */
 const VERSION_MS = 5_000;
 /** Conflicts remembered for the next `flush` or `status`. */
@@ -49,6 +52,8 @@ export class Machine {
 	private readonly net = new Net();
 	private look: Look | null = null;
 	private conflicts: { path: string; copy: string }[] = [];
+	/** The server refused a delete since the last `flush` began: its own limit, which no option here lifts. */
+	private serverBraked = false;
 	/** The answer to the sign-in made while opening, used by the engine's first request. */
 	private session: AgentSession | null = null;
 	/** Told once the server gave this machine another id, or signed it out: the engine must be made anew, or stop. */
@@ -88,13 +93,22 @@ export class Machine {
 
 	private async make(): Promise<void> {
 		const { state } = this;
+		await clearLeftovers(state.id);
 		this.store = await FileStore.open(join(stateDir(state.id), 'store'));
 		if (this.store.damaged) this.log('what this machine remembered was damaged, and begins anew; run `oxidian add` for what it should keep');
-		const known = (await this.store.keys('tree:')).map((key) => key.slice('tree:'.length));
+		const synced = () => this.store.keysNow(RECORD).map((key) => key.slice(RECORD.length));
 		// The two need each other: the gate reads files from the disk, which asks the gate what to leave alone.
-		this.gate = new Gate({ root: state.folder, read: (path) => this.fs.read(path), fileMax: state.fileMax, known: (path) => [...state.self.folders.map((f) => f.path), ...(this.engine?.fileIdOf(path) ? [path] : [])] });
+		this.gate = new Gate({
+			root: state.folder,
+			read: (path) => this.fs.read(path),
+			synced,
+			lastSynced: (path) => this.lastSynced(path),
+			fileMax: state.fileMax,
+			known: (path) => [...state.self.folders.map((f) => f.path), ...(this.engine?.fileIdOf(path) ? [path] : [])]
+		});
 		const { gate } = this;
-		this.fs = await NodeFs.open(state.folder, { marker: MARKER, known, ignored: gate.ignored, refresh: () => gate.refresh(), learn: (files, folders) => gate.learn(files, folders), cannotHold: (path, why) => gate.unholdable.set(path, why) });
+		gate.learnProjects(synced());
+		this.fs = await NodeFs.open(state.folder, { marker: MARKER, id: state.id, known: synced(), ignored: gate.ignored, refresh: () => gate.refresh(), learn: (files, folders, skipped) => gate.learn(files, folders, skipped), cannotHold: (path, why) => gate.unholdable.set(path, why) });
 		this.engine = new SyncEngine({
 			fs: this.fs,
 			store: this.store,
@@ -117,10 +131,23 @@ export class Machine {
 		});
 		this.engine.on('unsaved', ({ path, copy }) => this.log(`the server didn't take a change to ${path}; it is kept in ${copy}`));
 		this.engine.on('held-back', ({ path, why }) => this.log(`not sent: ${path}: ${why}`));
-		this.engine.on('refused', ({ path, code }) => this.log(`refused (${code}): ${path}`));
+		this.engine.on('refused', ({ path, code }) => {
+			if (code === 'delete-brake') this.serverBraked = true;
+			this.log(`refused (${code}): ${path}`);
+		});
 		this.engine.on('paused', ({ deletes }) => this.log(`${deletes} files are missing here; not deleted from the vault`));
 		this.engine.on('error', ({ message, path }) => this.log(`${path ? `${path}: ` : ''}${message}`));
 		this.engine.on('signed-out', ({ code }) => this.onSignedOut(code));
+	}
+
+	/** The text of a file as last synced; null when the engine doesn't keep it. */
+	private async lastSynced(path: string): Promise<string | null> {
+		const fileId = (await this.store.get<{ fileId: string }>(RECORD + path))?.fileId;
+		for (const key of fileId ? SYNCED_TEXTS : []) {
+			const text = await this.store.get<string>(key + fileId);
+			if (typeof text === 'string') return text;
+		}
+		return null;
 	}
 
 	/** Starts syncing: a pass over everything is queued. */
@@ -277,6 +304,8 @@ export class Machine {
 			const own = agentFolderLevel(path, folders) === 'edit' || folders.some((f) => within(f.path, path));
 			if (!own && !there.some((f) => within(f.path, path))) throw this.failure(new SyncError('not-found'), path);
 		}
+		// Which of it is a project's build output is known before any of it comes down.
+		this.gate.learnProjects(there.map((f) => f.path));
 		const downloaded: string[] = [];
 		for (const path of paths) downloaded.push(...(await this.engine.setDeviceMode(path, 'keep')).downloaded);
 
@@ -287,7 +316,7 @@ export class Machine {
 			if (this.engine.pathOfFile(f.fileId)) continue;
 			const left = this.gate.ignored(f.path);
 			if (!left) failed++;
-			missing.push({ path: f.path, why: left ? (this.gate.unholdable.get(f.path) ?? 'This machine leaves it alone: see .oxidianignore, and the folders `oxidian status` lists as left out.') : (problems.get(f.path) ?? 'It didn\'t come down yet; it\'s tried again on the next pass.') });
+			missing.push({ path: f.path, why: left ? this.gate.whyIgnored(f.path) : (problems.get(f.path) ?? 'It didn\'t come down yet; it\'s tried again on the next pass.') });
 		}
 		const done = { paths, downloaded: downloaded.sort(), removed: [], left: [], missing };
 		if (!failed) return { ...settled, ...done };
@@ -406,6 +435,7 @@ export class Machine {
 		const started = performance.now();
 		const before = this.engine.progress.uploaded.files;
 		this.gate.hurry = true;
+		this.serverBraked = false;
 		let report;
 		try {
 			await this.catchUp();
@@ -425,11 +455,13 @@ export class Machine {
 			seconds: Math.round((performance.now() - started) / 100) / 10
 		};
 		this.conflicts = [];
-		const f = await this.flushFailure(report.stopped, report.done, did);
+		// A pass after the one the server cut short finds the rest missing, and holds it back as if nobody had allowed it.
+		const stopped = report.stopped === 'delete-brake' && this.serverBraked ? 'deletes-refused' : report.stopped;
+		const f = await this.flushFailure(stopped, report.done, did);
 		return f ? { ...partly(f), ...did } : { ...settled, ...did };
 	}
 
-	private async flushFailure(stopped: 'offline' | 'limited' | 'delete-brake' | 'signed-out' | null, done: boolean, { waiting, refused }: { waiting: PathWhy[]; refused: PathWhy[] }): Promise<Failure | null> {
+	private async flushFailure(stopped: FlushReport['stopped'], done: boolean, { waiting, refused }: { waiting: PathWhy[]; refused: PathWhy[] }): Promise<Failure | null> {
 		const again = 'Then run `oxidian flush` again.';
 		switch (stopped) {
 			case 'signed-out':
@@ -442,6 +474,9 @@ export class Machine {
 				return this.outOfReach();
 			case 'limited':
 				return this.failure(new SyncError('rate-limited'));
+			// The server's own limit: what it did take is deleted there, the rest stays.
+			case 'deletes-refused':
+				return this.failure(new SyncError('delete-brake'));
 			case 'delete-brake': {
 				const { deletes } = await this.engine.unsent();
 				return new Failure(

@@ -58,11 +58,40 @@ export function parseIgnore(text: string): IgnoreRule[] {
 	return rules;
 }
 
+/** The names a `[…]` may hold, as `[[:space:]]`; a name that isn't one of these fits no character. */
+const CLASSES: Record<string, RegExp> = {
+	alnum: /[A-Za-z0-9]/,
+	alpha: /[A-Za-z]/,
+	blank: /[ \t]/,
+	// eslint-disable-next-line no-control-regex
+	cntrl: /[\u0000-\u001f\u007f]/,
+	digit: /[0-9]/,
+	graph: /[!-~]/,
+	lower: /[a-z]/,
+	print: /[ -~]/,
+	punct: /[!-/:-@[-`{-~]/,
+	space: /\s/,
+	upper: /[A-Z]/,
+	xdigit: /[A-Fa-f0-9]/
+};
+/** The `[:name:]` that starts at `at` in a `[…]`, or null when none does. */
+const classAt = (pattern: string, at: number): { name: string; end: number } | null => {
+	if (!pattern.startsWith('[:', at)) return null;
+	const end = pattern.indexOf(':]', at + 2);
+	return end < 0 ? null : { name: pattern.slice(at + 2, end), end: end + 2 };
+};
+
 /** Whether one character is in a `[…]` whose inside is `body` (`!` or `^` first: every other character). */
 function inClass(char: string, body: string): boolean {
 	const not = body[0] === '!' || body[0] === '^';
 	let found = false;
 	for (let i = not ? 1 : 0; i < body.length; i++) {
+		const named = classAt(body, i);
+		if (named) {
+			if (Object.hasOwn(CLASSES, named.name) && CLASSES[named.name].test(char)) found = true;
+			i = named.end - 1;
+			continue;
+		}
 		if (body[i] === '\\' && i + 1 < body.length) i++;
 		const low = body[i];
 		if (body[i + 1] === '-' && i + 2 < body.length) {
@@ -81,7 +110,9 @@ function classEnd(pattern: string, at: number): number {
 	// A `]` right at the start is a member, not the end.
 	if (pattern[i] === ']') i++;
 	for (; i < pattern.length; i++) {
-		if (pattern[i] === '\\') i++;
+		const named = classAt(pattern, i);
+		if (named) i = named.end - 1;
+		else if (pattern[i] === '\\') i++;
 		else if (pattern[i] === ']') return i;
 	}
 	return -1;

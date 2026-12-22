@@ -2,8 +2,9 @@ import { expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { COMMANDS, numberOf, readArgs, vaultPath } from './args';
 import { Failure } from './failure';
-import { targetOf } from './join';
-import { helpText } from './text';
+import { mayRepeat } from './commands';
+import { argsOf, targetOf } from './join';
+import { flushText, helpText } from './text';
 
 const wrong = (run: () => unknown): string => {
 	try {
@@ -60,11 +61,29 @@ test('a link, a key, and where each may come from', () => {
 	expect(targetOf(link, null, { OXIDIAN_KEY: text })).toEqual(target);
 	expect(targetOf(link, `${text}\n`, {})).toEqual(target);
 	expect(targetOf(undefined, null, { OXIDIAN_KEY: `${link}#${text}` })).toEqual(target);
+	// As `echo` hands it over in cmd, and in a PowerShell set to UTF-8.
+	for (const typed of [`"${link}#${text}" \r\n`, `\uFEFF${link}#${text}\r\n`]) expect(targetOf(undefined, typed, {})).toEqual(target);
+	expect(targetOf(`'${link}'`, text, {})).toEqual(target);
+	expect(argsOf(['vault'], `"${link}#${text}" \r\n`, {})).toEqual({ folder: 'vault' });
+	expect(argsOf([link], text, {})).toEqual({ link, folder: undefined });
+	expect(argsOf([link, 'vault'], null, { OXIDIAN_KEY: text })).toEqual({ link, folder: 'vault' });
+	expect(argsOf(['vault'], null, {})).toEqual({ link: 'vault', folder: undefined });
 	expect(wrong(() => targetOf(link, null, {}))).toContain('OXIDIAN_KEY');
 	expect(wrong(() => targetOf('http://s.example/agent/family', null, {}))).toContain('isn\'t a workspace link');
 	const half = wrong(() => targetOf(link, null, { OXIDIAN_KEY: text.slice(0, 40) }));
 	expect(half).toContain('isn\'t a workspace key');
 	expect(half).not.toContain(key.agentId);
+});
+
+test('nothing says that everything is on the server while something was left out', () => {
+	const did = { ok: true, exit: 0, sent: 1, waiting: [], refused: [], conflicts: [], seconds: 1 } as const;
+	expect(flushText({ ...did, waiting: [], refused: [], conflicts: [], leftOut: [] })[0]).toBe('Everything here is on the server (1 file sent just now).');
+	expect(flushText({ ...did, waiting: [], refused: [], conflicts: [], leftOut: [{ path: 'code', why: 'A Git repository' }] })[0]).toBe('Everything here is on the server, except what is left out (below) (1 file sent just now).');
+});
+
+test('only what does no more when done twice is asked for again', () => {
+	expect(['flush', 'add', 'claim', 'status'].map((name) => mayRepeat(name, {}))).toEqual([true, true, true, true]);
+	expect(['open', 'take', 'remove', 'merge', 'discard', 'list', 'diff'].map((what) => mayRepeat('lane', { do: what }))).toEqual([false, false, false, false, false, true, true]);
 });
 
 test('the help names every command and every option', () => {

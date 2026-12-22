@@ -1,21 +1,24 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { createConnection, createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { call, holderOf, Lock, pastRemoval, type Holder } from './control';
 import { Failure } from './failure';
-import { currentState, findJoined, newStateId, removeState, saveState, stateDir, stateOf, stateRoot, type State } from './state';
+import { join as joinWorkspace } from './join';
+import { clearLeftovers, currentState, findJoined, hasOwnFolder, markFolder, newStateId, removeState, saveState, stateDir, stateOf, stateRoot, type State } from './state';
 
 let base: string;
-const before = process.env.XDG_STATE_HOME;
+/** What says where the state folder is. */
+const HOME = process.platform === 'win32' ? 'LOCALAPPDATA' : 'XDG_STATE_HOME';
+const before = process.env[HOME];
 beforeEach(async () => {
 	base = await realpath(await mkdtemp(join(tmpdir(), 'oxidian-state-')));
-	process.env.XDG_STATE_HOME = join(base, 'state');
+	process.env[HOME] = join(base, 'state');
 });
 afterEach(async () => {
-	if (before === undefined) delete process.env.XDG_STATE_HOME;
-	else process.env.XDG_STATE_HOME = before;
+	if (before === undefined) delete process.env[HOME];
+	else process.env[HOME] = before;
 	await rm(base, { recursive: true, force: true });
 });
 
@@ -37,6 +40,7 @@ async function joined(name: string): Promise<State> {
 		watch: false
 	};
 	await saveState(state);
+	await markFolder(state);
 	return state;
 }
 const code = (run: Promise<unknown>) =>
@@ -50,7 +54,8 @@ describe('joined folders', () => {
 		expect(stateRoot({ XDG_STATE_HOME: join(base, 'x') }, 'linux', '/home/a')).toBe(join(base, 'x', 'oxidian'));
 		expect(stateRoot({ XDG_STATE_HOME: 'relative' }, 'linux', '/home/a')).toBe(join('/home/a', '.local', 'state', 'oxidian'));
 		expect(stateRoot({}, 'darwin', '/Users/a')).toBe(join('/Users/a', 'Library', 'Application Support', 'oxidian'));
-		expect(stateRoot({ LOCALAPPDATA: join(base, 'l') }, 'win32', 'C:\\Users\\a')).toBe(join(base, 'l', 'oxidian'));
+		// Never one that others may read: on Windows that follows from the folder, which only this one is known to keep.
+		expect(stateRoot({ LOCALAPPDATA: join(base, 'l'), XDG_STATE_HOME: join(base, 'x') }, 'win32', 'C:\\Users\\a')).toBe(join(base, 'l', 'oxidian'));
 
 		const state = await joined('vault');
 		expect(await readFile(join(state.folder, '.oxidian', 'workspace.json'), 'utf8')).not.toContain(SECRET);
@@ -98,6 +103,52 @@ describe('joined folders', () => {
 	});
 });
 
+describe('joining a folder', () => {
+	test('of two that join at once, one marks the folder, and the other is told which', async () => {
+		const one = await joined('vault');
+		const two = { ...one, id: newStateId() };
+		await saveState(two);
+		expect(await markFolder(two)).toMatchObject({ id: one.id });
+		// What a process saves later never takes the folder back.
+		await saveState({ ...two, watch: true });
+		expect(await stateOf(one.folder)).toMatchObject({ id: one.id });
+		await removeState(two);
+		expect(await stateOf(one.folder)).toMatchObject({ id: one.id });
+		// A mark whose state is gone says nothing any more.
+		await rm(stateDir(one.id), { recursive: true });
+		await saveState(two);
+		expect(await markFolder(two)).toBeNull();
+		expect(await stateOf(two.folder)).toMatchObject({ id: two.id });
+	});
+
+	test('an `.oxidian` this machine didn\'t make is refused, and one that leads elsewhere always', async () => {
+		const target = { server: 'https://s.example', vault: 'family', key: { agentId: 'aB3dE5gH7jK9', secret: SECRET } };
+		const tried = (folder: string, useExisting = false) => joinWorkspace({ target, folder, version: '1', useExisting }, async () => {}).then(() => 'joined', (e: Failure) => `${e.code}: ${e.message}`);
+		const planted = join(base, 'planted');
+		await mkdir(join(planted, '.oxidian', 'trash'), { recursive: true });
+		await writeFile(join(planted, '.oxidian', 'workspace.json'), JSON.stringify({ id: 'e'.repeat(20) }));
+		await writeFile(join(planted, 'mine.txt'), 'x');
+		expect(await tried(planted)).toContain('usage: ');
+		expect(await tried(planted)).toContain('.oxidian folder this machine knows nothing of');
+		const led = join(base, 'led');
+		await mkdir(led);
+		await symlink(join(planted, '.oxidian'), join(led, '.oxidian'), process.platform === 'win32' ? 'junction' : 'dir');
+		expect(await tried(led, true)).toContain('is a link');
+		expect(await code(hasOwnFolder(led))).toBe('2 usage');
+	});
+
+	test('a half-written state file is cleared away once it\'s old', async () => {
+		const state = await joined('vault');
+		const at = (name: string) => join(stateDir(state.id), name);
+		await writeFile(at('state.json.aaa.new'), 'half');
+		await writeFile(at('state.json.bbb.new'), 'half');
+		const old = new Date(Date.now() - 3_600_000);
+		await utimes(at('state.json.aaa.new'), old, old);
+		await clearLeftovers(state.id);
+		expect((await readdir(stateDir(state.id))).sort()).toEqual(['state.json', 'state.json.bbb.new']);
+	});
+});
+
 describe('one process at a time', () => {
 	let dir: string;
 	beforeEach(async () => {
@@ -122,6 +173,8 @@ describe('one process at a time', () => {
 	test('of many at once, one gets it, though a dead process\'s lock lies there', async () => {
 		// A port nothing listens on; its number is this very process's, as if the system had given it out again.
 		await writeFile(file(), JSON.stringify({ pid: process.pid, port: 1, token: 'x', kind: 'background', version: '1' }));
+		const old = new Date(Date.now() - 60_000);
+		await utimes(file(), old, old);
 		const all = await Promise.all(Array.from({ length: 8 }, () => Lock.take(dir, 'command', '1')));
 		const got = all.filter((l) => l instanceof Lock);
 		expect(got).toHaveLength(1);
@@ -133,6 +186,50 @@ describe('one process at a time', () => {
 		const old = new Date(Date.now() - 60_000);
 		await utimes(file(), old, old);
 		expect(await holderOf(dir)).toBeNull();
+	});
+
+	test('one that can\'t be reached but still touches its lock lives; one that stopped is gone', async () => {
+		// In another container: its number says nothing here, and its port isn't on this network.
+		const there = { pid: process.pid, port: 1, token: 'x', kind: 'background', version: '1', space: 'elsewhere' };
+		await writeFile(file(), JSON.stringify(there));
+		const touching = setInterval(() => void utimes(file(), new Date(), new Date()).catch(() => undefined), 50);
+		expect(await code(holderOf(dir, 2_000))).toBe('1 unreachable');
+		expect(await code(Lock.take(dir, 'command', '1'))).toBe('1 unreachable');
+		clearInterval(touching);
+		await Bun.sleep(100);
+		expect(await holderOf(dir, 500)).toBeNull();
+	});
+
+	test('a holder touches its lock while it works, and is told when another took it', async () => {
+		const lock = await taken('background');
+		const old = new Date(Date.now() - 60_000);
+		await utimes(file(), old, old);
+		await Bun.sleep(4_600);
+		expect(Date.now() - (await stat(file())).mtimeMs).toBeLessThan(10_000);
+		const lost = new Promise<string>((resolve) => (lock.onLost = () => resolve('lost')));
+		await writeFile(file(), JSON.stringify({ ...lock.holder, token: 'other' }));
+		expect(await Promise.race([lost, Bun.sleep(8_000)])).toBe('lost');
+		await lock.release();
+		expect(await readFile(file(), 'utf8')).toContain('other');
+	}, 20_000);
+
+	test('what took the port of a process that died is given no secret, and isn\'t believed', async () => {
+		const heard: string[] = [];
+		const impostor = createServer((socket) =>
+			socket.on('data', (d) => {
+				heard.push(d.toString());
+				const { nonce, proof } = JSON.parse(d.toString()) as { nonce: string; proof: string };
+				const body = JSON.stringify({ ok: true, value: 'all sent' });
+				socket.end(`${JSON.stringify({ body, proof, nonce, token: 'x' })}\n`);
+			})
+		);
+		await new Promise<void>((resolve) => impostor.listen(0, '127.0.0.1', resolve));
+		const token = 'the-secret-of-the-one-that-died';
+		const holder: Holder = { pid: 1, port: (impostor.address() as AddressInfo).port, token, kind: 'background', version: '1', space: '' };
+		expect(await code(call(holder, 'flush', null))).toBe('1 gone');
+		expect(heard.join()).toContain('flush');
+		expect(heard.join()).not.toContain(token);
+		impostor.close();
 	});
 
 	test('Windows calling a lock that is just going "not permitted" is waited out, but not for ever, nor elsewhere', async () => {
@@ -156,22 +253,28 @@ describe('one process at a time', () => {
 	test('it answers who shows its secret, with failures as they were, and hangs up on anyone else', async () => {
 		const lock = await taken('background');
 		expect(await code(call(lock.holder, 'status', null))).toBe('1 starting');
+		const done: string[] = [];
 		lock.serve(async (name, args) => {
+			done.push(name);
 			if (name === 'fail') throw new Failure(7, 'refused-it', 'No.', 'Ask.');
 			return { name, args };
 		});
 		expect(await call<object>(lock.holder, 'echo', { a: [1] })).toEqual({ name: 'echo', args: { a: [1] } });
 		expect(await call(lock.holder, 'fail', null).catch((e: Failure) => e.json)).toEqual({ ok: false, exit: 7, code: 'refused-it', message: 'No.', hint: 'Ask.' });
 		expect(await code(call({ ...lock.holder, token: 'x'.repeat(lock.holder.token.length) }, 'echo', null))).toBe('1 gone');
-		// What a browser would send.
-		const answer = await new Promise<string>((resolve) => {
+		// What a browser would send, and a call from someone who doesn't know the secret: neither answered nor done.
+		const said = async (line: string) => new Promise<string>((resolve) => {
 			const socket = createConnection({ host: '127.0.0.1', port: lock.holder.port });
 			let text = '';
 			socket.on('data', (d) => (text += d.toString()));
 			socket.on('close', () => resolve(text));
-			socket.write('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{"call":"echo"}');
+			socket.write(line);
 		});
-		expect(answer).toBe('');
+		done.length = 0;
+		expect(await said('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{"call":"echo"}')).toBe('');
+		const body = JSON.stringify({ call: 'echo', args: null });
+		for (const proof of ['', 'x'.repeat(44), undefined]) expect(await said(`${JSON.stringify({ nonce: 'n', body, proof })}\n`)).toBe('');
+		expect(done).toEqual([]);
 		await lock.release();
 	});
 });

@@ -9,7 +9,7 @@
 */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentNameProblem, agentPathProblem, BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, secretIn, type IgnoreRule } from '@oxidian/paths';
+import { agentNameProblem, agentPathProblem, BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, secretsIn, type IgnoreRule } from '@oxidian/paths';
 import { LIMITS } from '@oxidian/protocol';
 import type { Outgoing, Stat } from '@oxidian/sync-client';
 import { cannotHold } from './disk';
@@ -23,9 +23,16 @@ const NAMED_AFTER_PROJECT = (name: string): boolean => PROJECT_FILES.has(name) |
 /** Text looked at for logins: this much of a file at a time, each piece starting inside the last. */
 const PIECE_OVERLAP = 4096;
 
+const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
 export interface GateOptions {
 	root: string;
 	read: (path: string) => AsyncIterable<Uint8Array>;
+	/** Every path this machine synced, whether or not it's on the disk now. */
+	synced?: () => Iterable<string>;
+	/** The text of a file as last synced, or null when it isn't known: a login it held already may stay in it. */
+	lastSynced?: (path: string) => Promise<string | null>;
 	now?: () => number;
 	/** Largest file sent, in bytes. */
 	fileMax?: number;
@@ -45,7 +52,13 @@ export interface LeftOut {
 export class Gate {
 	private rules: IgnoreRule[] = [...BUILT_IN_IGNORES];
 	private ignoreText = '';
-	/** Output folders found beside a project's files in the last look at the disk. */
+	/**
+	 * Folders with a project's file in them, on the disk or synced, now or earlier in this run.
+	 * → KEY: an output folder is known by its name and by this alone, never by being on the disk. A build cleaned away
+	 *   (`rm -rf dist`) would otherwise look like files deleted from the vault, or come down again.
+	 */
+	private readonly projects = new Set<string>();
+	/** Output folders the last look at the disk met. */
 	private outputs = new Set<string>();
 	/** Vault files this computer can't hold, as they were met, and why. Tried again after a restart. */
 	readonly unholdable = new Map<string, string>();
@@ -81,15 +94,28 @@ export class Gate {
 		return true;
 	}
 
-	/** Takes note of the project files and folders the last look at the disk found. */
-	learn(files: readonly { path: string }[], folders: Iterable<string>): void {
-		const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
-		const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-		const projects = new Set(files.filter((f) => NAMED_AFTER_PROJECT(nameOf(f.path))).map((f) => parentOf(f.path)));
-		// Those known already aren't walked into any more, but stay while their project does.
-		const kept = [...this.outputs].filter((path) => projects.has(parentOf(path)));
-		const found = projects.size ? [...folders].filter((path) => OUTPUT_FOLDERS.has(nameOf(path)) && projects.has(parentOf(path)) && !this.takenBackIn(path)) : [];
-		this.outputs = new Set([...kept.filter((path) => !this.takenBackIn(path)), ...found]);
+	/** Takes note of projects among files: on the disk, synced earlier, or about to be downloaded. */
+	learnProjects(paths: Iterable<string>): void {
+		for (const path of paths) if (NAMED_AFTER_PROJECT(nameOf(path))) this.projects.add(parentOf(path));
+	}
+
+	/** Takes note of what a look at the disk found: its files, the folders it walked, and those it left alone (`ignored`). */
+	learn(files: readonly { path: string }[], folders: Iterable<string>, skipped: Iterable<string> = []): void {
+		this.learnProjects(files.map((f) => f.path));
+		this.learnProjects(this.options.synced?.() ?? []);
+		this.outputs = new Set([...folders, ...skipped].filter((path) => this.isOutput(path)));
+	}
+
+	/** Whether a folder holds what a project's tools made. */
+	private isOutput(folder: string): boolean {
+		return OUTPUT_FOLDERS.has(nameOf(folder)) && this.projects.has(parentOf(folder)) && !this.takenBackIn(folder);
+	}
+
+	/** The output folder a path is in, or null. */
+	private outputAround(path: string, folder: boolean): string | null {
+		if (!this.projects.size) return null;
+		for (let at = folder ? path.length : path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) if (this.isOutput(path.slice(0, at))) return path.slice(0, at);
+		return null;
 	}
 
 	/** Whether `.oxidianignore` names a folder with `!`, which an output folder heeds as any other built-in rule does. */
@@ -101,18 +127,24 @@ export class Gate {
 	/** `Ports.ignored`, and what the disk doesn't walk into (`folder`). */
 	ignored = (path: string, folder = false): boolean => {
 		if (ignoredBy(this.rules, path, folder)) return true;
-		if (this.outputs.size) for (let at = path.length; at > 0; at = path.lastIndexOf('/', at - 1)) if (this.outputs.has(path.slice(0, at))) return true;
+		if (this.outputAround(path, folder) !== null) return true;
 		if (this.unholdable.has(path)) return true;
 		const problem = cannotHold(path, this.options.platform);
 		if (problem && !path.startsWith('.')) this.unholdable.set(path, problem);
 		return problem !== null;
 	};
 
+	/** Why `ignored` leaves a file of the vault alone. */
+	whyIgnored(path: string): string {
+		const output = this.outputAround(path, false);
+		return output !== null ? outputWhy(output) : (this.unholdable.get(path) ?? `This machine leaves it alone: see ${IGNORE_FILE}.`);
+	}
+
 	/** What was left out of the last look for a reason an agent might not expect. */
 	leftOut(repos: readonly string[]): LeftOut[] {
 		return [
 			...repos.map((path) => ({ path, why: 'A Git repository: its own remote keeps it, not the vault.' })),
-			...[...this.outputs].map((path) => ({ path, why: `Build output of the project beside it. A line \`!/${path}/\` in ${IGNORE_FILE} syncs it.` })),
+			...[...this.outputs].map((path) => ({ path, why: outputWhy(path) })),
 			...[...this.unholdable].map(([path, why]) => ({ path, why }))
 		];
 	}
@@ -159,8 +191,11 @@ export class Gate {
 	private async content(path: string, stat: Stat): Promise<string | null> {
 		const known = this.read.get(path);
 		if (known && known.size === stat.size && known.mtime === stat.mtime) return known.why;
-		const kind = await loginIn(this.options.read(path));
-		const why = kind && `It holds ${kind}. Take that out (and treat it as leaked if it went anywhere else), or list the file in ${IGNORE_FILE}.`;
+		const found = await loginsIn(this.options.read(path));
+		// What a person keeps in a note is theirs to keep: only a login that wasn't there before is stopped.
+		const before = found.size ? await this.options.lastSynced?.(path) : null;
+		const kind = [...found].find(([secret]) => !before?.includes(secret))?.[1];
+		const why = !kind ? null : `It holds ${kind}. Take that out (and treat it as leaked if it went anywhere else), or list the file in ${IGNORE_FILE}.`;
 		this.read.set(path, { size: stat.size, mtime: stat.mtime, why });
 		return why;
 	}
@@ -171,6 +206,7 @@ export class Gate {
 	}
 }
 
+const outputWhy = (folder: string): string => `Build output of the project beside it. A line \`!/${folder}/\` in ${IGNORE_FILE} syncs it.`;
 const megabytes = (bytes: number): string => `${Math.ceil(bytes / 1024 / 1024)} MB`;
 
 /** Why a file can't go to the vault under its name, or null. `known`: see `GateOptions`. */
@@ -190,18 +226,23 @@ export function pathRefusal(path: string, known: readonly string[] = []): string
 	}
 }
 
-/** What login a file's text holds, or null; a file with a zero byte near its start isn't text. */
-async function loginIn(pieces: AsyncIterable<Uint8Array>): Promise<string | null> {
-	const decoder = new TextDecoder();
+/** How a file's first bytes say it's UTF-16, which Windows PowerShell writes; it is full of zero bytes, yet text. */
+const utf16 = (piece: Uint8Array): string | null => (piece[0] === 0xff && piece[1] === 0xfe ? 'utf-16le' : piece[0] === 0xfe && piece[1] === 0xff ? 'utf-16be' : null);
+
+/** The logins a file's text holds, each with what it is; a file with a zero byte near its start isn't text. */
+async function loginsIn(pieces: AsyncIterable<Uint8Array>): Promise<Map<string, string>> {
+	const found = new Map<string, string>();
+	let decoder: TextDecoder | null = null;
 	let tail = '';
-	let first = true;
 	for await (const piece of pieces) {
-		if (first && piece.subarray(0, 8192).includes(0)) return null;
-		first = false;
+		if (!decoder) {
+			const wide = utf16(piece);
+			if (!wide && piece.subarray(0, 8192).includes(0)) return found;
+			decoder = new TextDecoder(wide ?? 'utf-8');
+		}
 		const text = tail + decoder.decode(piece, { stream: true });
-		const kind = secretIn(text);
-		if (kind) return kind;
+		for (const { kind, secret } of secretsIn(text)) found.set(secret, kind);
 		tail = text.slice(-PIECE_OVERLAP);
 	}
-	return null;
+	return found;
 }

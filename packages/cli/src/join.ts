@@ -13,12 +13,27 @@ import { OWN_FOLDER } from './disk';
 import { Failure, failureOf, offline, usage } from './failure';
 import { EXIT } from './index';
 import { Net, proxyHint } from './net';
-import { currentState, inside, joinedFolders, newStateId, saveState, stateOf, stateRoot, type State } from './state';
+import { currentState, hasOwnFolder, inside, joinedFolders, markFolder, newStateId, removeState, saveState, stateOf, stateRoot, type State } from './state';
 
-const NEEDS_LINK = 'The link looks like https://<server>/agent/<vault>, with the key after # when it holds one. Copy it whole from what you were given, in single quotes.';
+const NEEDS_LINK = 'The link looks like https://<server>/agent/<vault>, with the key after # when it holds one. Copy it whole from what you were given, in double quotes.';
+
+/** What was handed over, without what a shell put around it: `echo "x"` in cmd prints the quotes, and some add a byte order mark. */
+const bare = (text: string): string =>
+	text
+		.replace(/^\uFEFF/, '')
+		.trim()
+		.replace(/^(["'])([^]*)\1$/, '$2')
+		.trim();
 
 /** A key as someone may hand it over: itself, or the link that holds it. */
 const keyIn = (text: string): WorkspaceKey | null => parseWorkspaceKey(text) ?? parseWorkspaceLink(text)?.key ?? null;
+
+/** Which of `join`'s arguments is the link and which the folder: one alone is the folder when the link came another way. */
+export function argsOf(args: readonly string[], typed: string | null, env: Record<string, string | undefined>): { link?: string; folder?: string } {
+	const [first, second] = args;
+	const elsewhere = parseWorkspaceLink(bare(typed ?? env[KEY_VARIABLE] ?? ''));
+	return second === undefined && first !== undefined && elsewhere && !first.includes('://') ? { folder: first } : { link: first, folder: second };
+}
 
 /**
  * @description The workspace a command line and its environment name.
@@ -28,8 +43,8 @@ const keyIn = (text: string): WorkspaceKey | null => parseWorkspaceKey(text) ?? 
  * @throws Failure `usage` saying what is missing. Nothing of what was given is repeated: it may hold the key
  */
 export function targetOf(link: string | undefined, typed: string | null, env: Record<string, string | undefined>): WorkspaceTarget & { key: WorkspaceKey } {
-	const elsewhere = typed ?? env[KEY_VARIABLE] ?? '';
-	const target = parseWorkspaceLink(link ?? elsewhere);
+	const elsewhere = bare(typed ?? env[KEY_VARIABLE] ?? '');
+	const target = parseWorkspaceLink(link === undefined ? elsewhere : bare(link));
 	if (!target) throw usage(link === undefined ? 'Joining needs the workspace\'s link.' : 'That isn\'t a workspace link.', NEEDS_LINK);
 	const key = target.key ?? keyIn(elsewhere);
 	if (key) return { ...target, key };
@@ -85,7 +100,10 @@ export async function join(req: JoinRequest, before: (state: State) => Promise<v
 	const same = known && known.server === target.server && known.vault === target.vault && known.agentId === target.key.agentId;
 	if (known && !same) throw new Failure(EXIT.usage, 'joined-elsewhere', `${folder} is joined to another workspace ("${known.self.name}" on ${known.server}).`, 'Run `oxidian leave` in it first, or name another folder.');
 	for (const s of all) if (s.folder !== folder && (inside(folder, s.folder) || inside(s.folder, folder))) throw usage(`${folder} and the joined folder ${s.folder} are inside one another.`, 'Name a folder of its own.');
-	if (!known && !req.useExisting && (await holdsFiles(folder)) && !(await stands(folder))) throw usage(`${folder} has files in it already, and everything in a joined folder goes to the vault.`, 'Name an empty or new folder, or add --use-existing if they should.');
+	const strange = (await hasOwnFolder(folder)) && !known;
+	if (strange && !req.useExisting)
+		throw usage(`${folder} has an .oxidian folder this machine knows nothing of: it was joined from another machine, or came with files from somewhere else.`, 'Name an empty or new folder. If this one is meant, add --use-existing: everything in it then goes to the vault.');
+	if (!known && !req.useExisting && (await holdsFiles(folder))) throw usage(`${folder} has files in it already, and everything in a joined folder goes to the vault.`, 'Name an empty or new folder, or add --use-existing if they should.');
 
 	const net = new Net();
 	const machine = known?.machine && !req.name ? known.machine : machineName(req.name);
@@ -116,13 +134,12 @@ export async function join(req: JoinRequest, before: (state: State) => Promise<v
 		watch: last?.watch ?? false
 	};
 	await saveState(state);
-	return { state, again: !!known };
-}
-
-/** Whether a folder was joined before, by the mark in it, though what this machine remembered of it is gone. */
-async function stands(folder: string): Promise<boolean> {
-	const marks = await readdir(resolve(folder, OWN_FOLDER)).catch(() => [] as string[]);
-	return marks.includes('workspace.json');
+	const first = await markFolder(state);
+	if (!first) return { state, again: !!known };
+	// Another `join` was first in this folder, a moment ago: this one goes on with what that one made, and forgets its own.
+	await removeState(state);
+	const alike = first.server === state.server && first.vault === state.vault && first.agentId === state.agentId && first.secret === state.secret;
+	return alike ? { state: first, again: true } : join(req, before);
 }
 
 function joinFailure(e: unknown, target: WorkspaceTarget, net: Net): Failure {
@@ -135,7 +152,7 @@ function joinFailure(e: unknown, target: WorkspaceTarget, net: Net): Failure {
 		case 'not-found':
 			return new Failure(EXIT.failed, 'no-workspaces', `${target.server} has no vault "${target.vault}" for agents.`, 'Check the link, or ask the person you work for to update their Oxidian server.');
 		case 'unauthorized':
-			return new Failure(EXIT.signedOut, 'unauthorized', 'The server doesn\'t take this key: it was replaced, or part of it is missing.', 'Copy the link whole, in single quotes. If it\'s right, ask the person you work for for a new key.');
+			return new Failure(EXIT.signedOut, 'unauthorized', 'The server doesn\'t take this key: it was replaced, or part of it is missing.', 'Copy the link whole, in double quotes. If it\'s right, ask the person you work for for a new key.');
 		case 'agent-ended':
 			return new Failure(EXIT.signedOut, 'agent-ended', 'This workspace has ended or run out.', 'Ask the person you work for to extend it, or to make a new one.');
 		default:

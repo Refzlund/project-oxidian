@@ -7,15 +7,17 @@
 */
 import { realpath } from 'node:fs/promises';
 import { text } from 'node:stream/consumers';
-import { joinCommands, LIMITS, workspaceAddress } from '@oxidian/protocol';
+import { fetchCommand, LIMITS, workspaceAddress } from '@oxidian/protocol';
 import { numberOf, vaultPath, type Asked } from './args';
 import { lastLines, startBackground } from './background';
+import { scriptAs } from './called';
 import { call, holderOf, Lock, type Holder } from './control';
 import { Failure, usage } from './failure';
 import { EXIT, type ClaimJson, type DoneJson, type FlushJson, type JoinJson, type KeepJson, type LaneJson, type ListJson, type LogJson, type StatusJson } from './index';
-import { join, targetOf } from './join';
+import { argsOf, join, targetOf } from './join';
 import { Machine } from './machine';
 import { serveMcp } from './mcp';
+import { runtime } from './net';
 import { currentState, findJoined, removeState, saveState, stateDir, type State } from './state';
 import { claimText, doneText, flushText, joinText, keepText, laneText, listText, logText, statusText } from './text';
 
@@ -65,10 +67,12 @@ async function ask<T>(state: State, ctx: Context, name: string, args: unknown): 
 			try {
 				return await call<T>(holder, name, args);
 			} catch (e) {
-				// Started a moment ago by another command; or it ended under this one, and is asked again: nothing asked of it
-				// does more when done twice.
-				const again = e instanceof Failure && (e.code === 'starting' || (e.code === 'gone' && lost++ < 2));
-				if (!again || Date.now() > until) throw e;
+				// Not begun: it was started a moment ago by another command, or is on its way out.
+				const early = e instanceof Failure && ['starting', 'stopping'].includes(e.code);
+				// It ended under this one, which may have been done or not: asked again when doing it twice changes nothing.
+				const ended = e instanceof Failure && e.code === 'gone' && lost++ < 2;
+				if (ended && !mayRepeat(name, args)) throw new Failure(EXIT.failed, 'unknown-outcome', 'The background process stopped before it said whether that was done.', 'Look with `oxidian lane list` and `oxidian lane diff` before you run it again.');
+				if (!(early || ended) || Date.now() > until) throw e;
 				await pause(200);
 				continue;
 			}
@@ -85,6 +89,9 @@ async function ask<T>(state: State, ctx: Context, name: string, args: unknown): 
 		await pause(200);
 	}
 }
+
+/** Whether asking for something twice does no more than once. A lane opened, merged or discarded twice isn't what was meant. */
+export const mayRepeat = (name: string, args: unknown): boolean => name !== 'lane' || ['list', 'diff'].includes((args as { do: string }).do);
 
 /** Does something with nobody else at work in the folder, whose lock the caller holds. */
 async function alone<T>(state: State, ctx: Context, name: string, args: unknown): Promise<T> {
@@ -134,8 +141,7 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 		}
 		case 'status': {
 			const json = await asked<StatusJson>('status');
-			// (The command to run again is only of use with the address, which the answer holds.)
-			return { json, text: json.newer ? [...statusText(json), '', joinCommands({ server: state.server, vault: state.vault, key: null })[0]] : statusText(json) };
+			return { json, text: json.newer ? [...statusText(json), '', fetchCommand(state.server, runtime().bun ? 'bun' : 'node', scriptAs().replaceAll('"', ''))] : statusText(json) };
 		}
 		case 'flush': {
 			const wait = numberOf(options, 'wait', 0, 86_400);
@@ -214,12 +220,13 @@ function laneArgs(args: string[], options: Asked['options'], pathOf: (typed: str
 
 async function joinCommand(args: string[], options: Asked['options'], ctx: Context): Promise<Answer> {
 	const typed = options.stdin ? await text(process.stdin) : null;
-	const target = targetOf(args[0], typed, process.env);
+	const { link, folder } = argsOf(args, typed, process.env);
+	const target = targetOf(link, typed, process.env);
 	const megabytes = numberOf(options, 'max-file', 1, 10_000);
 	const { state, again } = await join(
 		{
 			target,
-			folder: args[1] ?? (typeof options.folder === 'string' ? options.folder : 'vault'),
+			folder: folder ?? (typeof options.folder === 'string' ? options.folder : 'vault'),
 			name: typeof options.name === 'string' ? options.name : undefined,
 			version: ctx.version,
 			fileMax: megabytes === undefined ? undefined : Math.min(megabytes * 1024 * 1024, Number.MAX_SAFE_INTEGER),

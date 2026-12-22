@@ -84,7 +84,7 @@ const box = await mkdtemp(join(tmpdir(), 'oxidian-smoke-'));
 await Bun.write(join(box, 'oxidian.mjs'), program);
 /** Runs the program with `--json` in its own folder, with a state folder of its own. */
 const run = async (...args: string[]) => {
-	const child = Bun.spawn(['node', 'oxidian.mjs', ...args, '--json'], { cwd: box, env: { ...process.env, XDG_STATE_HOME: join(box, 'state') }, stdout: 'pipe', stderr: 'inherit', windowsHide: true });
+	const child = Bun.spawn(['node', 'oxidian.mjs', ...args, '--json'], { cwd: box, env: { ...process.env, XDG_STATE_HOME: join(box, 'state'), LOCALAPPDATA: join(box, 'state') }, stdout: 'pipe', stderr: 'inherit', windowsHide: true });
 	return JSON.parse(await new Response(child.stdout).text()) as { ok: boolean; downloaded?: string[] };
 };
 const { key } = await new AgentApi(a.engine.api).create({ name: 'Smoke', folders: [{ path: 'Pics', level: 'edit' }] });

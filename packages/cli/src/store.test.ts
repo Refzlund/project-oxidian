@@ -102,6 +102,19 @@ test('a log damaged in its middle begins anew, and keeps the damaged one aside',
 	expect(await valueOf('k')).toBe(1);
 });
 
+test('a value\'s file that a power cut lost makes the store begin anew, rather than never open again', async () => {
+	const store = await FileStore.open(dir);
+	await store.set('doc:x', big(1));
+	await store.set('small', 1);
+	await store.close();
+	for (const name of await values()) await rm(join(dir, 'values', name));
+	const again = await FileStore.open(dir);
+	expect([again.damaged, await again.keys(''), await again.get('doc:x')]).toEqual([true, [], undefined]);
+	await again.set('doc:x', big(2));
+	await again.close();
+	expect(await valueOf('doc:x')).toEqual(big(2));
+});
+
 test('the log is written anew once most of it is out of date', async () => {
 	const store = await FileStore.open(dir);
 	await store.set('big', big(1));

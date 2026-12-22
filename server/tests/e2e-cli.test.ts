@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LIMITS } from '@oxidian/protocol';
+import { joinCommands, LIMITS } from '@oxidian/protocol';
 import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
 import { makeAgent, type MadeAgent } from './agent-harness';
-import { addressOf, Box, inFront, linkTo, proxy, type Runtime } from './e2e-cli-harness';
+import { addressOf, Box, inFront, linkTo, programText, proxy, type Runtime } from './e2e-cli-harness';
 import { online, randomBytes, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -107,9 +107,9 @@ test(
 		const box = await newBox();
 
 		// Before joining, and with the wrong words.
-		expect(await box.ask('status')).toMatchObject({ code: 3, json: { ok: false, exit: 3, code: 'not-joined', hint: expect.stringContaining('oxidian join') } });
+		expect(await box.ask('status')).toMatchObject({ code: 3, json: { ok: false, exit: 3, code: 'not-joined', hint: expect.stringContaining(`\`${box.called} join <link> <folder>\``) } });
 		expect(await box.ask('frobnicate')).toMatchObject({ code: 2, json: { ok: false, exit: 2, code: 'usage' } });
-		expect(await box.ask('flush', '--fast')).toMatchObject({ code: 2, json: { message: '`oxidian flush` has no option --fast.' } });
+		expect(await box.ask('flush', '--fast')).toMatchObject({ code: 2, json: { message: `\`${box.called} flush\` has no option --fast.` } });
 		expect(await box.ask('join', 'https://example.com/other')).toMatchObject({ code: 2, json: { message: 'That isn\'t a workspace link.' } });
 		expect(await box.ask('join', addressOf(world))).toMatchObject({ code: 2, json: { message: 'The link holds no key.', hint: expect.stringContaining('OXIDIAN_KEY') } });
 		const wrong = await box.ask('join', linkTo(world, { ...made, key: { ...made.key, secret: 'x'.repeat(43) } }));
@@ -162,7 +162,7 @@ test(
 
 		// Ended.
 		await new AgentApi(laptop.engine.api).end(made.agent.agentId);
-		expect(await box.ask('flush')).toMatchObject({ code: 4, json: { ok: false, exit: 4, code: 'agent-ended', hint: expect.stringContaining('oxidian join') } });
+		expect(await box.ask('flush')).toMatchObject({ code: 4, json: { ok: false, exit: 4, code: 'agent-ended', hint: expect.stringContaining(`\`${box.called} join\``) } });
 		expect(await box.text('Site/Claude/fine.md')).toBe('fine\n');
 	},
 	LONG
@@ -207,6 +207,105 @@ test(
 		expect(dropped.json).toMatchObject({ ok: true, removed: ['Site/Claude/notes.md'], left: [{ path: 'Site/Claude/.env' }] });
 		expect(await idOf('Site/Claude/notes.md')).toBeDefined();
 		expect((await box.ask('drop', 'Nowhere')).json).toMatchObject({ ok: false, exit: 1, code: 'not-kept' });
+	},
+	LONG
+);
+
+test(
+	'files left alone after they were synced are never deleted there: a build cleaned away, and a folder made a repository',
+	async () => {
+		const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`Site/Claude/tool/${i}.txt`, `file ${i}`]));
+		const { laptop, made } = await start({ ...files, 'Site/Claude/app/dist/a.js': 'built', 'Site/Claude/app/src/a.js': 'source' });
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made), 'vault', '--no-watch');
+		// Not a project yet: `dist` is a folder as any other, and comes down.
+		expect((await box.ask('add', 'Site/Claude')).json.downloaded).toContain('Site/Claude/app/dist/a.js');
+		const there = async () => (await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted).map((f) => f.path);
+
+		// It becomes one, and its build is cleaned before any process looked again; and once more after that.
+		await box.put('Site/Claude/app/package.json', '{}');
+		await rm(box.at('Site/Claude/app/dist'), { recursive: true });
+		for (let i = 0; i < 2; i++) {
+			expect((await box.ask('flush')).json).toMatchObject({ ok: true, waiting: [], refused: [] });
+			expect(await there()).toContain('Site/Claude/app/dist/a.js');
+			expect(await box.text('Site/Claude/app/dist/a.js')).toBeUndefined();
+		}
+
+		// Thirty files at once, which the brake would hold as deletes.
+		await mkdir(box.at('Site/Claude/tool/.git'));
+		await writeFile(box.at('Site/Claude/tool/.git/HEAD'), 'ref: refs/heads/main');
+		for (let i = 0; i < 2; i++) expect((await box.ask('flush')).json).toMatchObject({ ok: true, exit: 0, leftOut: [{ path: 'Site/Claude/tool', why: expect.stringContaining('Git repository') }] });
+		expect((await box.run(['flush'])).out).toContain('except what is left out');
+		expect((await box.ask('status')).json.deletesHeld).toBe(0);
+		await rm(box.at('Site/Claude/tool'), { recursive: true });
+		expect((await box.ask('flush')).json.ok).toBe(true);
+		expect((await there()).filter((p) => p.startsWith('Site/Claude/tool/'))).toHaveLength(30);
+	},
+	LONG
+);
+
+test(
+	'the server\'s own limit on deletes is told as what it is',
+	async () => {
+		const files = Object.fromEntries(Array.from({ length: LIMITS.agentDeletesHour + 5 }, (_, i) => [`Site/Claude/many/${i}.txt`, `file ${i}`]));
+		const { laptop, made } = await start(files);
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made), 'vault', '--no-watch');
+		await box.ask('add', 'Site/Claude');
+		await rm(box.at('Site/Claude/many'), { recursive: true });
+		expect(await box.ask('flush')).toMatchObject({ code: 8, json: { code: 'deletes-held' } });
+		const refused = await box.ask('flush', '--allow-deletes');
+		expect(refused).toMatchObject({ code: 7, json: { ok: false, exit: 7, code: 'delete-brake', message: expect.stringContaining('The server stopped'), hint: expect.stringContaining('wait an hour') } });
+		expect(refused.json.hint).not.toContain('--allow-deletes');
+		expect((await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted && f.path.startsWith('Site/Claude/many/')).length).toBeGreaterThan(0);
+	},
+	LONG
+);
+
+test(
+	'two that join one folder at once end as one: the same machine, and one background process',
+	async () => {
+		const { made } = await start();
+		const box = await newBox();
+		const both = await Promise.all([box.ask('join', linkTo(world, made)), box.ask('join', linkTo(world, made))]);
+		for (const one of both) expect(one.json).toMatchObject({ ok: true, watching: true });
+		expect((await box.files(box.state)).filter((p) => p.endsWith('/state.json'))).toHaveLength(1);
+		expect(await box.running()).toHaveLength(1);
+		await box.ask('add', 'Site/Claude');
+		await box.put('Site/Claude/after.md', 'after\n');
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
+		expect((await box.ask('stop')).json.watching).toBe(false);
+		await until(async () => (await box.running()).length === 0, 30_000);
+	},
+	LONG
+);
+
+const SHELLS = (['sh', 'powershell', 'pwsh', 'cmd'] as const).filter((shell) => Bun.which(shell));
+const PASTED = SHELLS.flatMap((shell) => (['node', 'bun'] as const).filter((r) => Bun.which(r)).map((runtime) => ({ shell, runtime })));
+test.each(PASTED)(
+	'the lines an agent is given work as they stand, and let go of the shell: $shell, $runtime',
+	async ({ shell, runtime }) => {
+		const { made } = await start();
+		const f = front(world.server.url, { program: await programText() });
+		const box = await newBox(runtime);
+		const ran = await box.paste(shell, joinCommands({ server: f.url, vault: world.vault, key: made.key }, runtime));
+		expect([ran.code, ran.err]).toEqual([0, '']);
+		expect(ran.out).toContain(`appear in ${box.at('').replace(/[\\/]$/, '')}`);
+		// What it says to run next is what runs here.
+		expect(ran.out).toContain(`\`${runtime} oxidian.mjs ls\``);
+		expect(ran.out).not.toContain('`oxidian ');
+		expect((await box.paste(shell, [`${runtime} oxidian.mjs ls Site`])).out).toContain('Site/readme.md');
+	},
+	LONG
+);
+
+test(
+	'the line that fetches the program fails where there is none, and leaves nothing behind',
+	async () => {
+		await start();
+		const none = await newBox();
+		const failed = await none.paste(SHELLS[0], [joinCommands({ server: world.server.url, vault: 'x', key: null }, none.runtime)[0]]);
+		expect([failed.code === 0, failed.err.includes('HTTP 404'), await readdir(none.work)]).toEqual([false, true, []]);
 	},
 	LONG
 );

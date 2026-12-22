@@ -121,6 +121,18 @@ describe('links', () => {
 		expect(await readdir(outside)).toEqual(['secret.md']);
 	});
 
+	test('emptying the old trash never goes through a link, in it or in place of a day', async () => {
+		await put('.oxidian/trash/2020-01-01/old.md');
+		await mkdir(join(outside, 'deep'));
+		await writeFile(join(outside, 'deep', 'mine.md'), 'mine');
+		await linkFolder(outside, '.oxidian/trash/2020-01-01/link');
+		await linkFolder(outside, '.oxidian/trash/2020-01-02');
+		await opened();
+		expect(await readdir(at('.oxidian/trash'))).toEqual([]);
+		expect((await readdir(outside)).sort()).toEqual(['deep', 'secret.md']);
+		expect(await readFile(join(outside, 'deep', 'mine.md'), 'utf8')).toBe('mine');
+	});
+
 	test('the engine\'s own folder as a link stops the start', async () => {
 		await linkFolder(outside, '.oxidian');
 		expect(await reason(opened())).toBe('link');
@@ -159,10 +171,13 @@ describe('writing', () => {
 
 	test('what a killed process left half-written is cleared away, and never listed', async () => {
 		await put('.AAAAAAAAAAAAAAAA.oxidian-part', 'half');
+		await put('.oxidian/unsaved/x/.BBBBBBBBBBBBBBBB.oxidian-part', 'half');
+		await put('.oxidian/unsaved/x/kept.md');
 		await put('a.md');
 		const fs = await opened();
 		expect((await fs.list()).map((e) => e.path)).toEqual(['a.md']);
 		expect((await readdir(root)).sort()).toEqual(['.oxidian', 'a.md']);
+		expect(await readdir(at('.oxidian/unsaved/x'))).toEqual(['kept.md']);
 	});
 
 	test('a file saved meanwhile is never written over', async () => {
@@ -255,6 +270,22 @@ describe('the folder as a whole', () => {
 		await mkdir(root);
 		expect(await reason(fs.stat('a.md'))).toBe('gone');
 		expect(await reason(NodeFs.open(join(base, 'never')))).toBe('gone');
+	});
+
+	test('a folder that another process joined since, or that came marked from somewhere else, is let go of untouched', async () => {
+		const options = { marker: '.oxidian/workspace.json', id: 'mine' };
+		await put('.oxidian/workspace.json', '{"id":"mine"}');
+		await put('a.md');
+		const fs = await opened(options);
+		expect(await reason(fs.stat('a.md'))).toBe('done');
+		await rm(at('.oxidian/workspace.json'));
+		await put('.oxidian/workspace.json', '{"id":"other"}');
+		for (const run of [() => fs.list(), () => fs.stat('a.md'), () => fs.writeText('a.md', 'x')]) expect(await reason(run())).toBe('gone');
+		await put('.oxidian/trash/2020-01-01/theirs.md');
+		expect(await reason(opened(options))).toBe('gone');
+		await rm(at('.oxidian/workspace.json'));
+		expect(await reason(opened(options))).toBe('gone');
+		expect(await read('.oxidian/trash/2020-01-01/theirs.md')).toBe('.oxidian/trash/2020-01-01/theirs.md');
 	});
 
 	test('repositories and ignored folders aren\'t walked into, and empty folders in them stay', async () => {

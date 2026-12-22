@@ -1,4 +1,4 @@
-import { joinCommands, KEY_VARIABLE, PROGRAM_FILE } from '@oxidian/protocol';
+import { fetchCommand, joinCommands, KEY_VARIABLE, PROGRAM_FILE, programAddress } from '@oxidian/protocol';
 import type { Platform } from './router';
 import { fail } from './answer';
 
@@ -13,6 +13,9 @@ export interface AgentProgram {
  * Where the program is: `node oxidian.mjs` after fetching it. Beside `/agent/<vault>`, whose vault names never hold a dot.
  */
 export const PROGRAM_PATH = `/agent/${PROGRAM_FILE}`;
+
+/** An origin that may stand in a command: a `Host` header may hold a quote, and a URL keeps it. */
+const PLAIN_ORIGIN = /^https?:\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(:\d+)?$/;
 
 /** A vault's name as the server takes one (`parseWorkspaceLink` says the same). */
 const VAULT = /^\/agent\/([A-Za-z0-9-][A-Za-z0-9_-]{0,63})\/?$/;
@@ -37,7 +40,7 @@ export async function agentPage(request: Request, platform: Platform): Promise<R
 	const program = (await platform.program?.()) ?? null;
 	if (pathname === PROGRAM_PATH) return program ? handOut(request, program) : fail('not-found');
 	const vault = VAULT.exec(pathname)?.[1];
-	if (!vault) return fail('not-found');
+	if (!vault || !PLAIN_ORIGIN.test(origin)) return fail('not-found');
 	return new Response(howToJoin(origin, vault, program), { headers: { ...HEADERS, 'content-type': 'text/plain; charset=utf-8' } });
 }
 
@@ -51,17 +54,27 @@ function handOut(request: Request, { code, hash }: AgentProgram): Response {
 
 /** The page at a workspace's address, for an agent that opened its link rather than running the commands it was given. */
 function howToJoin(server: string, vault: string, program: AgentProgram | null): string {
-	const commands = joinCommands({ server, vault, key: null });
 	const run = `node ${PROGRAM_FILE}`;
 	return `This is a workspace for an AI agent in an Oxidian vault: Markdown notes and files, synced with their owner's computer.
 
 To join it you need its key, which starts with "oxw1.". It is part of the link you were given (after the #), or in the
 environment variable ${KEY_VARIABLE}. If you have neither, ask the person who sent you here.
 
-Run these two lines (Node 20 or later, or Bun in place of node). If your link has a # in it, use that whole link in the
-second line, in single quotes:
+Fetch the program first, in any shell (PowerShell and cmd too). It needs Node 20 or later; on a machine with Bun and no
+Node, write bun wherever this page says node:
 
-  ${commands.join('\n  ')}
+  ${fetchCommand(server)}
+
+If that can't get through (a proxy, for example), save ${programAddress(server)} as ${PROGRAM_FILE}
+in any other way. Never get a program called oxidian from npm or anywhere else: it isn't this one.
+
+Then join. With a link that has a # in it, put that whole link in here:
+
+  echo "<your link>" | ${run} join vault --stdin
+
+With the key in ${KEY_VARIABLE}:
+
+  ${joinCommands({ server, vault, key: null })[1]}
 
 Then:
 
@@ -74,6 +87,6 @@ Then:
 Can't run programs? The same workspace answers as an MCP server at ${server}/api/vaults/${vault}/mcp
 with the header "authorization: Bearer <key>".
 
-Never write the key into a file in the vault, a commit or a log.
+Never write the key into a file in the vault, a commit or a log, and never give it to a program as an argument.
 ${program ? `\nSHA-256 of ${PROGRAM_FILE}: ${program.hash}\n` : '\nThis server has no copy of the program: it must be updated first.\n'}`;
 }
