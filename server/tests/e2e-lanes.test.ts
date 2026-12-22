@@ -94,7 +94,8 @@ test('open, take, change, compare, merge: both sides’ lines are kept, and the 
 	expect(await agent.calls.laneTexts(lane.laneId, 'pages/home.md')).toEqual({
 		taken: HOME,
 		base: HOME.replace('One', 'One, by Arthur'),
-		lane: HOME.replace('Five', 'Five, by Claude')
+		lane: HOME.replace('Five', 'Five, by Claude'),
+		version: expect.any(String)
 	});
 
 	const result = await agent.calls.laneMerge(lane.laneId);
@@ -333,8 +334,8 @@ test('a file hidden from the agent is as good as absent, in every answer about a
 	// Made Private since: gone from the lane's answers as a deleted one would be.
 	await write(laptop, { 'Site/about.md': '---\nPrivate: true\n---\nhis words\n', 'Site/pages/old.md': '---\nPrivate: true\n---\nhis words\n' });
 	expect(states(await agent.calls.laneDiff(laneId))).toEqual(['about.md: changed conflict', 'secret.md: new ready']);
-	expect(await agent.calls.laneTexts(laneId, 'about.md')).toEqual({ taken: null, base: null, lane: 'lane\n' });
-	expect(await agent.calls.laneTexts(laneId, 'secret.md')).toEqual({ taken: null, base: null, lane: 'guess\n' });
+	expect(await agent.calls.laneTexts(laneId, 'about.md')).toEqual({ taken: null, base: null, lane: 'lane\n', version: expect.any(String) });
+	expect(await agent.calls.laneTexts(laneId, 'secret.md')).toEqual({ taken: null, base: null, lane: 'guess\n', version: expect.any(String) });
 	const heard = new TextDecoder().decode(Buffer.concat(world.server.sentToDevice(agent.info.deviceId)));
 	expect(heard).not.toContain('his words');
 	// Its person sees the file that's in the way.
@@ -439,6 +440,63 @@ test('a .md kept whole in an exact folder is taken and merged byte for byte, nev
 	await laptop.engine.syncNow();
 	expect(laptop.fs.text('Site/Logs/day.md')).toBe(`${text}\r\nmore`);
 	expect((await laptop.engine.api.snapshot()).files.find((f) => f.path === 'Site/Logs/day.md')!.kind).toBe('blob');
+});
+
+test('a merge is of what was looked at: a file changed since, on either side, stays put', async () => {
+	const laptop = await start();
+	const agent = await claude(laptop, READS);
+	const person = as(laptop);
+	const { laneId } = await agent.calls.openLane({ name: 'redesign', base: 'Site' });
+	await agent.calls.laneTake(laneId, ['pages/home.md', 'about.md', 'data.csv']);
+	await agent.calls.laneTake(laneId, ['pages/old.md'], true);
+	await agent.engine.syncNow();
+	await write(agent, { [`${LANE}/pages/home.md`]: HOME.replace('Five', '5'), [`${LANE}/about.md`]: 'About, more\n', [`${LANE}/data.csv`]: '1\n', [`${LANE}/new.md`]: 'New\n' });
+	const look = async () => Object.fromEntries((await person.laneDiff(laneId)).files.map((f) => [f.path, f.version]));
+	const seen = await look();
+	// Looking twice, or at one file's texts, says the same.
+	expect(await look()).toEqual(seen);
+	expect((await person.laneTexts(laneId, 'about.md')).version).toBe(seen['about.md']);
+	expect(new Set(Object.values(seen)).size).toBe(5);
+
+	// The lane: two files edited and one made; the base: a line of a note that still merges by itself.
+	await write(agent, { [`${LANE}/about.md`]: 'About, unseen\n', [`${LANE}/data.csv`]: 'unseen\n', [`${LANE}/late.md`]: 'unseen\n' });
+	await write(laptop, { 'Site/pages/home.md': HOME.replace('One', '1') });
+	const lane = contents(LANE);
+	const result = await person.laneMerge(laneId, { seen, keep: { 'data.csv': 'base' } });
+	expect(result).toMatchObject({ merged: ['new.md', 'pages/old.md'], conflicts: [], refused: [], lane: { state: 'open' } });
+	expect(result.changed.map((f) => `${f.path}: ${f.change} ${f.state}`)).toEqual(['about.md: changed ready', 'data.csv: changed ready', 'late.md: new ready', 'pages/home.md: changed ready']);
+	const { [`${LANE}/new.md`]: _merged, ...left } = lane;
+	expect(contents(LANE)).toEqual(left);
+	expect(contents('Site')).toMatchObject({ 'Site/about.md': 'About\n', 'Site/pages/home.md': HOME.replace('One', '1'), 'Site/new.md': 'New\n' });
+	expect(Object.keys(contents('Site'))).not.toContain('Site/late.md');
+
+	// Looked at again, by the answer itself: now it merges. A path is found in any letter case.
+	const again = Object.fromEntries(result.changed.map((f) => [f.path.toUpperCase(), f.version]));
+	expect(await person.laneMerge(laneId, { seen: again })).toMatchObject({ merged: ['about.md', 'data.csv', 'late.md', 'pages/home.md'], changed: [], lane: { state: 'merged' } });
+	expect(contents('Site')).toMatchObject({ 'Site/about.md': 'About, unseen\n', 'Site/pages/home.md': '1\nTwo\nThree\nFour\n5\n' });
+});
+
+test('the same two texts, but another outcome, is not what was looked at', async () => {
+	const laptop = await start();
+	const agent = await claude(laptop, READS);
+	const { laneId } = await agent.calls.openLane({ name: 'redesign', base: 'Site' });
+	await agent.calls.laneTake(laneId, ['pages/home.md']);
+	await agent.engine.syncNow();
+	const mine = HOME.replace('Five', '5');
+	await write(agent, { [`${LANE}/pages/home.md`]: mine });
+	await write(laptop, { 'Site/pages/home.md': HOME.replace('One', 'One, his') });
+	const [shown] = (await as(laptop).laneDiff(laneId)).files;
+	expect(shown.state).toBe('ready');
+
+	// Put back, taken again with his line in it, and written as it was: merging would now take his line out.
+	await write(agent, { [`${LANE}/pages/home.md`]: HOME });
+	await agent.calls.laneTake(laneId, ['pages/home.md']);
+	await agent.engine.syncNow();
+	await write(agent, { [`${LANE}/pages/home.md`]: mine });
+	expect((await as(laptop).laneDiff(laneId)).files[0].state).toBe('ready');
+	const result = await as(laptop).laneMerge(laneId, { seen: { 'pages/home.md': shown.version } });
+	expect([result.merged, result.changed.map((f) => f.path)]).toEqual([[], ['pages/home.md']]);
+	expect(contents('Site')['Site/pages/home.md']).toContain('One, his');
 });
 
 test('a claimed base refuses another agent’s merge, and a person’s rename takes the lane along', async () => {

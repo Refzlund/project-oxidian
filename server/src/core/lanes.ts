@@ -22,7 +22,7 @@ import type { Reader } from './access';
 import { firstEditFolder } from './agents';
 import { withoutOwner, type WorkerBaseFacts, type WorkerFacts } from './files';
 import { filesIn, inExactFolder, inFolder, isVaultFolder, knowsFolder, overlap, relativeTo, seesFilesIn, type PlacedFile } from './folder-state';
-import { contentKey, holds, judge, type Content, type Taken, type Verdict } from './lane-merge';
+import { contentKey, holds, judge, versionOf, type Content, type Taken, type Verdict } from './lane-merge';
 import { chunksOf, getFile, pathKey, type FileRow } from './rows';
 import { bytes } from './sql';
 import type { VaultHost } from './vault-host';
@@ -83,6 +83,13 @@ interface Entry {
 interface BaseSide {
 	row: FileRow;
 	is: 'taken' | 'replaced' | 'other';
+}
+
+/** An entry compared with the base: what `LaneFile` says of it, and what merging it would do. */
+interface Compared {
+	base: BaseSide | null;
+	verdict: Verdict;
+	file: LaneFile;
 }
 
 /** The longest note whose text is kept when it's taken, in UTF-16 code units, and the size of one stored part, in bytes. */
@@ -169,13 +176,14 @@ export class Lanes {
 		const lane = this.seen(reader, laneId);
 		const entry = this.entries(reader, lane).find((e) => e.key === path.toLowerCase());
 		if (!entry) throw new SyncError('not-found');
-		const base = this.baseOf(reader, lane, entry);
+		const { base, file } = this.compare(reader, lane, entry);
 		const original = entry.taken ? getFile(this.host.sql, entry.taken.base_file_id) : null;
 		const mayKnow = (!reader.agent && lane.person_id === reader.person) || (!!original && this.host.sharing.level(reader, original) !== 'hidden');
 		return {
 			taken: entry.taken && mayKnow ? this.takenText(lane.lane_id, entry.key) : null,
 			base: base ? this.noteText(base.row.file_id) : null,
-			lane: entry.file ? this.noteText(entry.file.file_id) : null
+			lane: entry.file ? this.noteText(entry.file.file_id) : null,
+			version: file.version
 		};
 	}
 
@@ -202,18 +210,26 @@ export class Lanes {
 	/**
 	 * @description Puts the lane's changes into the base, file by file; what merged leaves the lane. One file's refusal is
 	 *   that file's answer. The lane is merged once this took its last file.
+	 *   With `seen`, a file that isn't as it was shown is left as it is (`changed`).
 	 */
 	merge(p: Principal, laneId: string, req: LaneMergeRequest): LaneMergeResult {
 		const reader = this.host.people.authorize(p);
 		const lane = this.own(reader, laneId);
-		const result: Omit<LaneMergeResult, 'lane'> = { merged: [], conflicts: [], refused: [] };
+		const result: Omit<LaneMergeResult, 'lane'> = { merged: [], conflicts: [], refused: [], changed: [] };
 		if (lane.state !== 'open') return { lane: this.view(reader, lane), ...result };
 
 		const only = req.paths ? new Set(req.paths.map((path) => path.toLowerCase())) : null;
 		const keep = new Map(Object.entries(req.keep ?? {}).map(([path, side]) => [path.toLowerCase(), side]));
+		const seen = req.seen && new Map(Object.entries(req.seen).map(([path, version]) => [path.toLowerCase(), version]));
 		const entries = this.entries(reader, lane).filter((e) => !only || only.has(e.key));
 		for (const entry of entries) {
-			const answer = this.mergeOne(p, reader, lane, entry, keep.get(entry.key));
+			const now = this.compare(reader, lane, entry);
+			// Before anything is done with it, dropping it by `keep` included: nobody has looked at this one.
+			if (seen && seen.get(entry.key) !== now.file.version) {
+				result.changed.push(now.file);
+				continue;
+			}
+			const answer = this.mergeOne(p, reader, lane, entry, now, keep.get(entry.key));
 			if (answer === 'merged') result.merged.push(entry.path);
 			else if (answer === 'refused') result.refused.push(entry.path);
 			else if (answer) result.conflicts.push(answer);
@@ -312,15 +328,14 @@ export class Lanes {
 	// ── Merging ──
 
 	/** Merges one file. Null: there was nothing left to do, and it left the lane. */
-	private mergeOne(p: Principal, reader: Reader, lane: LaneRow, entry: Entry, keep: 'lane' | 'base' | undefined): 'merged' | 'refused' | LaneFile | null {
+	private mergeOne(p: Principal, reader: Reader, lane: LaneRow, entry: Entry, now: Compared, keep: 'lane' | 'base' | undefined): 'merged' | 'refused' | LaneFile | null {
 		if (keep === 'base') return this.leave(p, lane, entry) ? 'merged' : 'refused';
-		const base = this.baseOf(reader, lane, entry);
-		const verdict = this.verdict(lane, entry, base);
+		const { base, verdict } = now;
 		if (verdict.state === 'same') return this.leave(p, lane, entry) ? null : 'refused';
 
 		const chosen = verdict.state === 'conflict' && keep === 'lane';
 		const plan = chosen ? this.laneStands(lane, entry, base) : verdict.state === 'ready' ? verdict : null;
-		const conflict: LaneFile = { path: entry.path, change: this.changeOf(entry, base), state: 'conflict' };
+		const conflict: LaneFile = { ...now.file, state: 'conflict' };
 		if (!plan) return conflict;
 
 		const before = chosen && base?.row.kind === 'note' ? this.host.segments.text(base.row.file_id) : null;
@@ -377,11 +392,7 @@ export class Lanes {
 	// ── A lane against its base ──
 
 	private diffFor(reader: Reader, lane: LaneRow): LaneDiff {
-		const files = this.entries(reader, lane).map((entry): LaneFile => {
-			const base = this.baseOf(reader, lane, entry);
-			return { path: entry.path, change: this.changeOf(entry, base), state: this.verdict(lane, entry, base).state };
-		});
-		return { lane: this.view(reader, lane), files };
+		return { lane: this.view(reader, lane), files: this.entries(reader, lane).map((entry) => this.compare(reader, lane, entry).file) };
 	}
 
 	/**
@@ -421,17 +432,17 @@ export class Lanes {
 		return { row: lives, is: 'taken' };
 	}
 
-	private verdict(lane: LaneRow, entry: Entry, base: BaseSide | null): Verdict {
+	/** One entry compared with the base as it is now, and what merging it would do. */
+	private compare(reader: Reader, lane: LaneRow, entry: Entry): Compared {
+		const base = this.baseOf(reader, lane, entry);
 		const path = base?.row.path ?? `${lane.base}/${entry.path}`;
+		const ours = entry.file && this.content(getFile(this.host.sql, entry.file.file_id)!);
+		const theirs = base && { path, content: this.content(base.row), is: base.is };
 		// A lane inside the base isn't part of the base: nothing is merged into one.
-		if (this.inALane(path)) return { state: 'conflict' };
-		return judge({
-			path,
-			lane: entry.file && this.content(getFile(this.host.sql, entry.file.file_id)!),
-			base: base && { content: this.content(base.row), is: base.is },
-			taken: this.takenOf(lane.lane_id, entry.taken),
-			byLine: !inExactFolder(this.host.sql, path)
-		});
+		const verdict: Verdict = this.inALane(path)
+			? { state: 'conflict' }
+			: judge({ path, lane: ours, base: theirs, taken: this.takenOf(lane.lane_id, entry.taken), byLine: !inExactFolder(this.host.sql, path) });
+		return { base, verdict, file: { path: entry.path, change: this.changeOf(entry, base), state: verdict.state, version: versionOf(ours, theirs, verdict) } };
 	}
 
 	private changeOf(entry: Entry, base: BaseSide | null): LaneFile['change'] {

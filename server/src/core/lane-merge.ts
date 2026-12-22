@@ -66,6 +66,17 @@ export const holds = (c: Content, taken: Taken): boolean => (c.note && taken.tex
 
 const equal = (a: Content, b: Content): boolean => (a.note ? b.note && a.text === b.text : !b.note && a.hash === b.hash);
 
+/**
+ * @description One opaque value for what was compared and what merging it would do (`LaneFile.version`).
+ * → KEY: the outcome is in it, not only the two contents. A file taken again from a changed base, and then edited back to
+ *   what it was, has the same two contents as before, but would now replace the lines it was going to keep.
+ * @param base - its content, and where it is: merging writes there
+ */
+export function versionOf(lane: Content | null, base: { path: string; content: Content } | null, verdict: Verdict): string {
+	const outcome = verdict.state === 'ready' ? [verdict.write, verdict.write === 'text' ? textHash(verdict.text) : ''] : [];
+	return textHash(JSON.stringify([lane && [lane.note, contentKey(lane)], base && [base.path, base.content.note, contentKey(base.content)], verdict.state, ...outcome]));
+}
+
 /** What merging a file would do now. */
 export function judge({ path, lane, base, taken, byLine }: Sides): Verdict {
 	if (!lane) {
