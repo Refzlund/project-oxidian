@@ -86,7 +86,8 @@ test('past the machines a workspace may have the one unseen longest is out, its 
 	await join(0);
 	expect(connected(agent)).toBe(false);
 
-	// The row goes without its socket (whatever forgot to close it): nothing at all is sent to it, not what its person sees.
+	// Whatever forgot to close a socket: once its workspace is over it gets no more of a note it had open, and once nobody
+	// knows its machine nothing at all, rather than what its person sees.
 	const next = await joinAgent(world, made);
 	const other = await socketOf(next);
 	await stop(next);
@@ -95,6 +96,10 @@ test('past the machines a workspace may have the one unseen longest is out, its 
 	const say = (text: string) => rawAs(world, laptop, 'POST', `notes/${fileId}`, { update: noteOf(text) });
 	await say('heardwords ');
 	expect(sentTo(world, next)).toContain('heardwords');
+	sql().run('UPDATE agents SET ended = 1 WHERE agent_id = ?', made.agent.agentId);
+	await say('overwords ');
+	expect(await other.heard('closed')).toMatchObject([{ file: fileId, reason: 'hidden' }]);
+	expect(sentTo(world, next)).not.toContain('overwords');
 	const had = other.got.length;
 	const bytes = sentTo(world, next).length;
 	sql().run('DELETE FROM agent_machines WHERE device_id = ?', next.info.deviceId);
@@ -191,10 +196,11 @@ test('a lane’s copies are as closed to someone invited later as what they were
 	await vaultOf({ 'Site/quiet/rule.md': 'ruledwords\n', 'Site/about.md': 'about\n' });
 	const setRule = (folder: string) => laptop.engine.api.setRules([{ id: 'quiet', filter: `file.inFolder("${folder}")`, who: 'everyone', level: 'hidden' }]);
 	await setRule('Site/quiet');
-	const [, agent] = await claude([...SITE, { path: 'Agents/Claude', level: 'edit' }]);
+	const [, agent] = await claude([{ path: 'Agents/Claude', level: 'edit' }, ...SITE]);
 	const { laneId, folder } = await agent.calls.openLane({ name: 'try', base: 'Site' });
 	await agent.calls.laneTake(laneId, ['quiet/rule.md', 'about.md']);
 	/** What someone invited now would get of the lane. */
+	expect(folder).toBe('Agents/Claude/Lanes/try');
 	const invited = () => Object.fromEntries(core().sharing.newcomerLevels().filter(({ row }) => row.path.startsWith(folder + '/')).map(({ row, level }) => [row.path.slice(folder.length + 1), level]));
 	expect(invited()).toEqual({ 'quiet/rule.md': 'hidden', 'about.md': 'edit' });
 	// Kept from them since it was taken: brought up to date, the copy is too.
@@ -238,6 +244,10 @@ test('a folder kept from an agent stays kept whoever renames it, and nobody else
 	for (const word of ['plan.md', 'x.md']) expect([word, sentTo(world, agent).includes(word)]).toEqual([word, false]);
 	const { entries } = await agent.engine.api.changes(at);
 	expect([...new Set(entries.map((e) => (e.action === 'hidden' ? e.path : e.file.path)))].sort()).toEqual(['', 'Work/readme.md']);
+	// Somewhere it was never given: it doesn't come along.
+	await move(friend, 'Work', 'Elsewhere');
+	expect(await sees(agent)).toEqual([]);
+	expect(stored().filter((f) => f.level !== 'hidden')).toEqual([SITE[0], { path: 'Work', level: 'read' }]);
 }, 60_000);
 
 test('a name that is another folder’s on some computer is refused, a person’s only where it opens a hidden one', async () => {
@@ -338,7 +348,7 @@ test('all agents together may make no more requests in a day than leaves room fo
 	sql().run('UPDATE agents SET calls_hour = 0, calls = 0, calls_day = ?, day_calls = CASE agent_id WHEN ? THEN ? ELSE 0 END', today(), one.agent.agentId, had);
 	const vault = woken();
 	const ask = (v: VaultCore, d: TestDevice) => callCore(v, 'noteHeads', [asCaller(d), []]);
-	for (let i = 0; i < 10; i++) expect(ask(vault, i % 2 ? first : second).ok).toBe(true);
+	for (let i = 0; i < 10; i++) expect(ask(vault, first).ok).toBe(true);
 	for (const d of [second, first]) expect(ask(vault, d)).toEqual({ ok: false, code: 'rate-limited' });
 	expect(ask(vault, laptop).ok).toBe(true);
 
@@ -351,7 +361,7 @@ test('all agents together may make no more requests in a day than leaves room fo
 	world.server.advance(HOUR);
 	expect(ask(again, first)).toEqual({ ok: false, code: 'rate-limited' });
 	world.server.advance((today() + 1) * DAY - core()['now']());
-	expect(ask(again, first).ok).toBe(true);
+	for (const d of [second, first]) expect(ask(again, d).ok).toBe(true);
 	expect(again.agentList(asCaller(laptop)).map((a) => a.limitedUntil)).toEqual([null, null]);
 	// Counted by the hour within it all the same.
 	expect(LIMITS.agentRequestsDay).toBeLessThan(50_000);
