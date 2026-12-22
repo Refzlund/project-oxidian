@@ -8,14 +8,19 @@ interface Bound {
 	live: LiveText
 	/**
 	 * What Obsidian last saved from it, or loaded into it, as it was bound or as of the file's last change (see
-	 * `fileSaved`). A PDF's note, which its view writes itself, is never known.
+	 * `fileSaved`). Never known of a PDF's note, which its view writes itself.
 	 */
 	saved?: string
+	/** The latest texts the view or the document had, oldest first, while `saved` isn't known: a save of the view's own holds one of them. */
+	texts: string[]
 	/** The note's awareness: shared by every pane of the note on this device. */
 	awareness: LiveLink['awareness']
 	/** Hands the view its link again (what it advertises in the awareness, said again). */
 	relink: () => void
 }
+
+/** How many of a view's latest texts are kept (`Bound.texts`). An older one in its file is taken for another program's. */
+const KEPT_TEXTS = 20
 
 /** What Obsidian last saved from a view, or loaded into it, while it shows the note at `path` (undefined: it can't say). */
 function lastSaved(host: LiveHost, path: string): string | undefined {
@@ -29,9 +34,10 @@ function lastSaved(host: LiveHost, path: string): string | undefined {
  * the note open as they happen, and other people's reach them, merged by the view itself.
  *
  * → KEY: letting a note go follows the editor binding's rule. Only a view that LEFT the note (it shows another, or
- *   closed) closes it, which writes the document over the view's own last save (another program's is merged), or over
- *   whatever is there for a view that can't say what it saved. A view still on it releases it, and so does an opening
- *   the view never fed: the file is merged as any save, so a save the view makes is never overwritten by a queued write.
+ *   closed) closes it, which writes the document over the view's own last save (another program's is merged; the save of
+ *   a view that can't say is known by the texts it had, `Bound.texts`). A view still on it releases it, and so does an
+ *   opening the view never fed: the file is merged as any save, so a save the view makes is never overwritten by a queued
+ *   write.
  *   Merged against what Obsidian last saved from the view (`lastSavedData`), so an older save isn't taken for an edit
  *   (undoing a later change, or clashing with an edit taken in since).
  * → KEY: a renamed note keeps its view bound and syncing (`fileRenamed`): it never left the note. The view is told
@@ -135,11 +141,15 @@ export class ViewBindings {
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
-		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()), saved: lastSaved(host, path) } as Bound
+		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts: [] as string[] } as Bound
+		const had = (text: string) => {
+			if (bound.saved === undefined && !bound.texts.includes(text)) bound.texts = [...bound.texts, text].slice(-KEPT_TEXTS)
+			return text
+		}
 		live = new LiveText(note, {
-			text: () => host.liveText(),
-			incoming: (text, arrived) => host.liveIncoming(text, arrived),
-			sent: (text) => host.liveSent(text),
+			text: () => had(host.liveText()),
+			incoming: (text, arrived) => host.liveIncoming(had(text), arrived),
+			sent: (text) => host.liveSent(had(text)),
 			// (The path as it is now: a rename moves it, `fileRenamed`. The one bound with went dead at a rename.)
 			valid: () => host.liveFile() === bound.path,
 			...ops,
@@ -190,7 +200,7 @@ export class ViewBindings {
 		try {
 			if (left) {
 				this.leaving.set(host, bound)
-				bound.live.close(() => bound.saved)
+				bound.live.close(() => bound.saved, (text) => bound.texts.includes(text))
 			} else bound.live.release(base)
 		} finally {
 			host.liveAttach(null)

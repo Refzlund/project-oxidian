@@ -12,7 +12,8 @@ import { fakeVault } from '../testing/fake-vault'
 /*
 	A PDF open on two devices, then closed on hers, through the real store, sync's own `ViewBindings`, the real engine and
 	server. Her store writes the companion note itself, so nothing tells sync what it last saved (`lastSavedData`, which
-	only Obsidian's text views have): the note's document has the last word at the close, as for any view that can't say.
+	only Obsidian's text views have). Sync knows an older save of hers by the texts the view had (`Bound.texts`): the note's
+	document goes over that one, and what another program saved is merged in.
 	Store and sync share one disk per device here.
 */
 
@@ -146,6 +147,53 @@ for (const how of ['she opens the PDF again and makes another mark', 'another pr
 			expect([...device.fs.files.keys()].filter((p) => p.includes('(conflict'))).toEqual([])
 		}
 	}, 60_000)
+
+// What another program saves is in the file alone: nothing else has it.
+for (const when of ['just before', 'as sync is busy after', 'just after'] as const)
+	for (const refused of [false, true])
+		test(`another program adds a mark to the note ${when} she closes the PDF${refused ? ', into her older save, her disk having refused the last' : ''}: it stays, on both`, async () => {
+			world = new World()
+			const arthur = await world.setup('Arthur', { merges: merges() })
+			await online(arthur)
+			const basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { merges: merges() })
+			await online(basia)
+			arthur.fs.put(pdfPath, new Uint8Array([37, 80, 68, 70]))
+			arthur.fs.put(notePath, start)
+			await world.settle()
+			const his = await open(arthur)
+			const hers = await open(basia)
+
+			hers.store.change((c) => ({ ...c, annotations: [...c.annotations, box('hers', 200)] }))
+			await until(() => his.store.companion.annotations.some((a) => a.id === 'hers') && marks(basia).includes('hers at 200'), 10_000)
+			await Bun.sleep(100)
+			if (refused) hers.refuse(1)
+			his.store.change((c) => ({ ...c, annotations: (c.annotations as Annotation[]).filter((a) => a.id !== 'hers') as never }))
+			await until(() => !hers.store.companion.annotations.some((a) => a.id === 'hers'), 10_000)
+			await Bun.sleep(200)
+			expect(marks(basia).includes('hers at 200')).toBe(refused)
+
+			/** Another program, which reads the file, and writes it with one mark more. */
+			const other = () => {
+				const text = basia.fs.text(notePath)!
+				const { companion } = readCompanionNote(text)!
+				basia.fs.put(notePath, writeCompanionNote(text, { ...companion, annotations: [...companion.annotations, box('other', 300)] }, 'Paper.pdf'))
+				basia.engine.fileChanged(notePath)
+			}
+			let go = () => {}
+			if (when === 'just before') other()
+			if (when === 'as sync is busy after') (basia.engine as unknown as { enqueue(task: () => Promise<void>): void }).enqueue(() => new Promise((resolve) => (go = resolve)))
+			await hers.close()
+			if (when !== 'just before') other()
+			go()
+			await world.settle()
+			await his.close()
+			await world.settle()
+			for (const device of [arthur, basia]) {
+				// (The mark he deleted was still in the file the other program wrote again: from there it counts as that program's.)
+				expect(marks(device)).toEqual(['first at 100', ...(refused ? ['hers at 200'] : []), 'other at 300'])
+				expect([...device.fs.files.keys()].filter((p) => p.includes('(conflict'))).toEqual([])
+			}
+		}, 60_000)
 
 /** The marks in a device's note, each with where it is. */
 const marks = (device: TestDevice) =>

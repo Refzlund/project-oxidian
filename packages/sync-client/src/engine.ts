@@ -2565,7 +2565,7 @@ export class SyncEngine {
 		const live = await this.notes.open(fileId);
 		const close = live.close.bind(live);
 		const release = live.release.bind(live);
-		const leave = (bound: boolean, saved?: () => string | undefined) => {
+		const leave = (bound: boolean, saved?: () => string | undefined, own?: (text: string) => boolean) => {
 			const editor = bound && live.ready?.() !== false ? joinTexts(live.segments()) : undefined;
 			(bound ? close : release)();
 			// Two panes on one note: closing one leaves it held by the other.
@@ -2583,17 +2583,14 @@ export class SyncEngine {
 			// was bound (see `LiveNote.close`, `release`). Either way a file missing now was
 			// deleted or moved meanwhile, and isn't written back; nor is it looked at here: its own delete or rename
 			// event does that (a look here would take a rename for a delete, and the rename for a new note).
-			// → GOTCHA: a closed editor that can't say what was saved from it (a PDF's note): the document is written over the
-			//   file, whatever that holds. Its own older save would read as another program's, and undo what others did since.
-			const unknown = bound && saved?.() === undefined;
-			this.ctx.letGo.set(fileId, () => (unknown ? { leaving: true, docWins: true } : { leaving: true, base: saved?.(), editor }));
+			this.ctx.letGo.set(fileId, () => ({ leaving: true, base: saved?.(), editor, own }));
 			this.enqueue(async () => {
 				if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});
 		};
-		live.close = (saved) => leave(true, saved);
+		live.close = (saved, own) => leave(true, saved, own);
 		live.release = (base?: string) => leave(false, () => base);
 		return live;
 	}

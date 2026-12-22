@@ -279,10 +279,7 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 
 /** How `writeNote` treats what the disk holds. */
 export interface WriteHow {
-	/**
-	 * The document is written over the file, whatever it holds: the server refused what this device wrote, or an editor
-	 * closed that can't say what was saved from it.
-	 */
+	/** The document is written over the file, whatever it holds: the server refused what this device wrote. */
 	docWins?: boolean;
 	/** The note was let go (an editor, or a refusal), or has nothing new: a file missing now was deleted or moved meanwhile, and that stands. */
 	leaving?: boolean;
@@ -300,6 +297,8 @@ export interface WriteHow {
 	 *   as taking out again what came into the document since. Against the older `base`, both only ever add.
 	 */
 	editor?: string;
+	/** From an editor that can't say what was saved from it: whether a text is one it had, so that a file with it is as `editor` says. */
+	own?: (text: string) => boolean;
 }
 
 /**
@@ -308,16 +307,7 @@ export interface WriteHow {
  */
 export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
 	if (ctx.held.has(fileId)) return;
-	let letGo = ctx.letGo.get(fileId);
-	if (letGo?.().docWins) {
-		// The document wins over what the file holds now, and over that alone: when this write is refused, the next try may be
-		// minutes later, and what was saved meanwhile (a mark she made, the PDF opened again) is merged as any save.
-		const path = ctx.tree.byFile(fileId)?.path;
-		const held = path && (await ctx.fs.stat(path)) ? await ctx.fs.readText(path) : undefined;
-		if (ctx.held.has(fileId)) return;
-		letGo = () => ({ leaving: true, base: held, editor: held });
-		ctx.letGo.set(fileId, letGo);
-	}
+	const letGo = ctx.letGo.get(fileId);
 	let next: WriteHow | null = { ...letGo?.(), ...how };
 	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);
 	// (Unless it was opened and let go again meanwhile.)
@@ -326,7 +316,7 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
 async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
-	const { docWins = false, leaving = false, base, editor } = how;
+	const { docWins = false, leaving = false, base, editor, own } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return null;
@@ -347,7 +337,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	}
 	// Nothing in the file that the document lacks: it's as last agreed or as the editor saved it, gives way, or (new to
 	// this device) holds a beginning of this text at most, as it does when Obsidian ended while it was first written.
-	if (disk === null || docWins || disk === editor || disk === base || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
+	if (disk === null || docWins || disk === editor || disk === base || own?.(disk) || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
 		if (!(await (rec ? replaceNote(ctx, rec, version, disk, current) : ctx.fs.replaceText(path, disk, current)))) return how;
 		await agree(ctx, path, fileId, version, current);
 		return null;
