@@ -2250,12 +2250,17 @@ export class VaultCore {
 						}
 						return { removed, base };
 					};
-					if (this.history.due(fileId, source, cut)) {
+					const by = editorOf(reader);
+					// What a person wrote since is in no version yet: an agent takes nothing out before it is, however fresh the last one.
+					const theirs = !!reader.agent && !this.history.isAgents(fileId);
+					const keeps = this.history.due(fileId, source, cut) || (theirs && cut().removed > 0);
+					if (keeps) {
 						// The whole note as it was: the changed segments' earlier texts, the rest as they are.
 						const before = keysBefore.map((k) => pre.get(k) ?? this.notes.text(k)).join('');
-						if (before !== '') this.history.keep(fileId, before, editorOf(reader));
+						if (before !== '') this.history.keep(fileId, before, by);
 					}
-					this.history.changedBy(fileId, source, editorOf(reader));
+					if (theirs && !keeps) this.history.addedTo(fileId, source);
+					else this.history.changedBy(fileId, source, by);
 				}
 				// First of all noted as the agent's (`afterWrite` says it again): a frontmatter it is halfway through writing
 				// would otherwise hide its own note from it (`AgentPrivacy`).

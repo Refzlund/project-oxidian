@@ -10,7 +10,7 @@ import {
 } from '@oxidian/protocol';
 import { agentSees } from '@oxidian/access';
 import { classifyPath, scopeOf, syncs } from '@oxidian/paths';
-import { editorOf, mayWritePath, type Reader } from './access';
+import { AGENT_EDITOR, editorOf, mayWritePath, type Reader } from './access';
 import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
 import type { Level } from '@oxidian/protocol';
 import type { AgentScope } from '@oxidian/access';
@@ -130,30 +130,44 @@ export class Files {
 		return { path: row.deleted ? row.path : this.shownPath(reader, row), deleted: !!row.deleted, versions };
 	}
 
-	/** The reader's own deleted files whose content is still kept, most recently deleted first. */
-	deletedFiles(reader: Reader): { fileId: string; path: string; size: number; deleted: number; kind: 'blob' | 'note' }[] {
+	/**
+	 * The reader's own deleted files whose content is still kept, most recently deleted first: `DELETED_MAX` of them, and as many
+	 * again that an agent made and wrote last.
+	 * → KEY: apart, as an agent clears up after itself without limit (its scratch files, a lane's copies): in one list those took
+	 *   the place of what a person deleted, which nothing else reaches.
+	 */
+	deletedFiles(reader: Reader): DeletedFile[] {
+		return [false, true].flatMap((agents) => this.deletedOf(reader, agents)).sort((a, b) => b.deleted - a.deleted);
+	}
+
+	/** @param agents - those an agent made and wrote last, or all the others */
+	private deletedOf(reader: Reader, agents: boolean): DeletedFile[] {
 		// Notes: their newest kept text, which is the text they had when deleted.
 		const notes = this.sql
 			.all<{ file_id: string; path: string; size: number; at: number }>(
 				`SELECT f.file_id, f.path, nv.size, nv.created AS at FROM files f
 				 JOIN note_versions nv ON nv.file_id = f.file_id AND nv.n = (SELECT MAX(n) FROM note_versions WHERE file_id = f.file_id)
 				 WHERE f.owner = ? AND f.deleted = 1 AND f.kind = 'note'
-				 ORDER BY nv.created DESC LIMIT 200`,
-				reader.person
+				   AND (nv.own != 0 AND ${MADE_BY_AGENT}) = ?
+				 ORDER BY nv.created DESC LIMIT ${DELETED_MAX}`,
+				reader.person,
+				agents ? 1 : 0
 			)
 			.map((r) => ({ fileId: r.file_id, path: r.path, size: r.size, deleted: r.at, kind: 'note' as const }));
-		return [...notes, ...this.blobsDeleted(reader)].sort((a, b) => b.deleted - a.deleted).slice(0, 200);
+		return [...notes, ...this.blobsDeleted(reader, agents)].sort((a, b) => b.deleted - a.deleted).slice(0, DELETED_MAX);
 	}
 
-	private blobsDeleted(reader: Reader): { fileId: string; path: string; size: number; deleted: number; kind: 'blob' }[] {
+	private blobsDeleted(reader: Reader, agents: boolean): DeletedFile[] {
 		return this.sql
 			.all<{ file_id: string; path: string; size: number; at: number }>(
 				`SELECT f.file_id, f.path, bv.size, bv.replaced AS at FROM files f
 				 JOIN blob_versions bv ON bv.file_id = f.file_id AND bv.version = COALESCE(f.content_version, f.version)
 				 WHERE f.owner = ? AND f.deleted = 1 AND f.kind = 'blob' AND bv.hash != ''
+				   AND (COALESCE(bv.by_person, '') LIKE '${AGENT_EDITOR}%' AND ${MADE_BY_AGENT}) = ?
 				   AND NOT EXISTS (SELECT 1 FROM files g WHERE g.deleted = 0 AND g.path_key = f.path_key AND g.file_id != f.file_id AND 0)
-				 ORDER BY bv.replaced DESC LIMIT 200`,
-				reader.person
+				 ORDER BY bv.replaced DESC LIMIT ${DELETED_MAX}`,
+				reader.person,
+				agents ? 1 : 0
 			)
 			.map((r) => ({ fileId: r.file_id, path: r.path, size: r.size, deleted: r.at, kind: 'blob' as const }));
 	}
@@ -756,6 +770,20 @@ export class Files {
 		this.afterWrite(reader, getFile(this.sql, row.file_id)!, 'move', false, row.path);
 		return { ok: true, fileId: row.file_id, version: row.version + 1 };
 	}
+}
+
+/** Most files `deletedFiles` lists of a person's, and most of their agents'. */
+const DELETED_MAX = 200;
+/** SQL: whether an agent made a file `f`. */
+const MADE_BY_AGENT = 'f.file_id IN (SELECT file_id FROM agent_files WHERE made = 1)';
+
+/** A deleted file that can still be brought back. */
+export interface DeletedFile {
+	fileId: string;
+	path: string;
+	size: number;
+	deleted: number;
+	kind: 'blob' | 'note';
 }
 
 /** The log action that is no file's: an agent's machines compare what they have with the snapshot (`Files.rescope`). */

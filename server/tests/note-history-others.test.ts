@@ -88,6 +88,33 @@ test('what an agent’s changes keep fills its own share alone, and past it the 
 	expect([texts('deleted').length, texts('six').length, texts('one').length, texts('four').length]).toEqual([0, 1, 1, 1]);
 });
 
+test('what a person clears up after an agent makes room for itself, before anything they wrote goes', () => {
+	const { history, write, texts } = historyOf();
+	write('mine', ARTHUR, 'm'.repeat(300));
+	for (const file of ['a', 'b', 'c', 'd']) {
+		history.changedBy(file, 'machine:live', CLAUDE);
+		write(file, ARTHUR, file.repeat(400));
+	}
+	expect([texts('mine').length, ...['a', 'b', 'c', 'd'].map((file) => texts(file).length)]).toEqual([1, 0, 0, 0, 1]);
+	// Not even the one just cleared up is kept at the cost of theirs.
+	history.changedBy('e', 'machine:live', CLAUDE);
+	write('mine too', ARTHUR, 'm'.repeat(600));
+	write('e', ARTHUR, 'e'.repeat(300));
+	expect([texts('mine').length, texts('mine too').length, texts('d').length, texts('e').length]).toEqual([1, 1, 0, 0]);
+	// Without any of those left, the oldest of their own goes, as ever.
+	write('newer', ARTHUR, 'n'.repeat(300));
+	expect([texts('mine').length, texts('mine too').length, texts('newer').length]).toEqual([0, 1, 1]);
+});
+
+test('at its full share an agent still changes what it wrote itself, without that being kept', () => {
+	const { history, write, texts } = historyOf();
+	write('theirs', CLAUDE, 't'.repeat(90));
+	history.changedBy('own', 'machine:live', CLAUDE);
+	expect(history.keep('own', 'o'.repeat(40), CLAUDE)).toBeNull();
+	expect([texts('own').length, texts('theirs').length]).toEqual([0, 1]);
+	expect(() => history.keep('more of theirs', 'u'.repeat(40), CLAUDE)).toThrow(full);
+});
+
 test('a text counts as an agent’s own only while nobody else wrote after it, also when that was a moment ago', () => {
 	const { history, write, wait, texts } = historyOf();
 	const isKept = (file: string) => {

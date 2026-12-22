@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { contentHash, sha256 } from '@oxidian/content';
 import { AgentApi } from '@oxidian/sync-client';
-import { encodeFrame, FRAME, LIMITS, utf8, type AgentFolder, type CommitOp, type PersonNotice, type Principal } from '@oxidian/protocol';
+import { textOf, Y } from '@oxidian/notes';
+import { encodeFrame, FRAME, fromBase64, LIMITS, toBase64, utf8, type AgentFolder, type CommitOp, type PersonNotice, type Principal } from '@oxidian/protocol';
 import { callCore } from '../src/core/rpc';
 import type { Sql } from '../src/core/sql';
 import { VaultCore } from '../src/core/vault';
@@ -369,6 +370,101 @@ test('an agent can’t erase what others wrote or deleted by filling the history
 	expect((await laptop.engine.api.deletedFiles()).map((f) => f.path)).toEqual(expect.arrayContaining(['Site/gone.md', 'Site/other.md']));
 	expect(await commitAs(world, agent, { op: 'note', path: 'Site/new.md', update: noteOf('new'), mtime: 1 })).toMatchObject([{ ok: true }]);
 }, 60_000);
+
+test('an agent’s own clean-up takes no place in Recently deleted from what a person wrote', async () => {
+	await vaultOf({ 'Diary/gone.md': 'gonewords\n', 'Diary/gone.txt': 'gone too' });
+	const [, agent] = await claude();
+	const remove = async (d: TestDevice, ...files: { fileId: string; version: number }[]) =>
+		expect((await commitAs(world, d, ...files.map((f) => ({ op: 'delete' as const, fileId: f.fileId, base: f.version })))).every((r) => r.ok)).toBe(true);
+	const make = async (n: number, op: (i: number) => CommitOp | Promise<CommitOp>) => {
+		const results = await commitAs(world, agent, ...(await Promise.all(Array.from({ length: n }, (_, i) => op(i)))));
+		return results.map((r) => (r.ok ? { fileId: r.fileId, version: r.version } : expect.unreachable()));
+	};
+	for (const path of ['Diary/gone.md', 'Diary/gone.txt']) await remove(laptop, await fileAt(laptop, path));
+	// Made by the agent, but the words in it when it went were a person's.
+	const [joint] = await make(1, () => ({ op: 'note', path: 'Site/joint.md', update: noteOf('from the agent '), mtime: 1 }));
+	expect((await rawAs(world, laptop, 'POST', `notes/${joint.fileId}`, { update: noteOf('from its person ') })).status).toBe(200);
+	await remove(agent, joint);
+	world.server.advance(60_000);
+	await remove(agent, ...(await make(200, (i) => ({ op: 'note', path: `Site/fill ${i}.md`, update: noteOf('fill'), mtime: 1 }))));
+	await remove(agent, ...(await make(200, (i) => put(`Site/fill ${i}.txt`))));
+
+	const deleted = (await laptop.engine.api.deletedFiles()).map((f) => f.path);
+	expect(deleted).toEqual(expect.arrayContaining(['Diary/gone.md', 'Diary/gone.txt', 'Site/joint.md']));
+	expect(deleted.filter((path) => path.startsWith('Site/fill'))).toHaveLength(200);
+}, 60_000);
+
+test('what a person just wrote is kept before an agent’s program takes any of it out, however fresh the last version is', async () => {
+	await vaultOf({ 'Site/list.md': 'one\ntwo\n' });
+	const [, agent] = await claude();
+	const { fileId } = await fileAt(laptop, 'Site/list.md');
+	/** An edit as a device or the program sends it. */
+	const type = (d: TestDevice, edit: (text: Y.Text) => void) => {
+		const doc = new Y.Doc();
+		const { value } = callAs(d, 'noteState', fileId, toBase64(Y.encodeStateVector(doc))) as { value: { update: string } };
+		Y.applyUpdate(doc, fromBase64(value.update));
+		const before = Y.encodeStateVector(doc);
+		edit(textOf(doc));
+		expect(callAs(d, 'noteUpdate', fileId, toBase64(Y.encodeStateAsUpdate(doc, before)))).toEqual({ ok: true, value: null });
+	};
+	const versions = () => sql().all<{ n: number; own: number }>('SELECT n, own FROM note_versions WHERE file_id = ? ORDER BY n', fileId).map((v) => ({ own: v.own, text: core().history.text(fileId, v.n)! }));
+	const task = (n: number) => `task ${n}: ${'w'.repeat(400)}\n`;
+	const takeOut = (words: string) => type(agent, (text) => text.delete(text.toString().indexOf(words), words.length));
+
+	for (const [n, wait] of [[1, 45_000], [2, 90_000]] as const) {
+		type(laptop, (text) => text.insert(0, task(n)));
+		world.server.advance(wait);
+		takeOut(task(n));
+		expect([n, versions().filter((v) => v.text.includes(task(n))).map((v) => v.own)]).toEqual([n, [0]]);
+	}
+	// A character added first makes none of it the agent's own.
+	type(laptop, (text) => text.insert(0, task(3)));
+	world.server.advance(20_000);
+	const had = versions().length;
+	type(agent, (text) => text.insert(text.length, 'x'));
+	expect(versions()).toHaveLength(had);
+	world.server.advance(20_000);
+	takeOut(task(3));
+	expect(versions().filter((v) => v.text.includes(task(3))).map((v) => v.own)).toEqual([0]);
+	// From there on the text is its own: it takes out more without a version each time.
+	const then = versions().length;
+	takeOut('one');
+	takeOut('two');
+	expect(versions()).toHaveLength(then);
+}, 30_000);
+
+test('a folder given to an agent is its own again under a name one kept from it once had', async () => {
+	await vaultOf({ 'Diary/a.md': 'a\n', 'Blog/post.md': 'post\n' });
+	const [made, agent] = await claude([{ path: 'Diary', level: 'hidden' }, { path: 'Blog', level: 'edit' }]);
+	const rename = async (from: string, to: string, file: string) => expect(await commitAs(world, laptop, { op: 'folder', from, to }, await renameOp(laptop, `${from}/${file}`, `${to}/${file}`))).toMatchObject([{ ok: true }, { ok: true }]);
+	await rename('Diary', 'Old diary', 'a.md');
+	await rename('Blog', 'Diary', 'post.md');
+	expect(await sees(agent)).toEqual(['Diary/post.md']);
+	const { folders } = (await calls.list()).find((a) => a.agentId === made.agent.agentId)!;
+	expect(folders).toEqual([{ path: 'Diary', level: 'edit' }, { path: 'Old diary', level: 'hidden' }]);
+	// The other way round: a name one kept from it had, put onto a given one.
+	await rename('Old diary', 'Older', 'a.md');
+	expect(await commitAs(world, laptop, await put('Old diary/b.txt'))).toMatchObject([{ ok: true }]);
+	await rename('Old diary', 'Diary', 'b.txt');
+	pastHold();
+	expect(await sees(agent)).toEqual(['Diary/b.txt', 'Diary/post.md']);
+}, 30_000);
+
+test('a file moved, or copied into a lane, while a workspace had run out is held from it all the same once it goes on', async () => {
+	await vaultOf({ 'Site/Quiet/a.txt': 'a', 'Site/Quiet/b.md': 'b\n', 'Site/seen.txt': 's' });
+	const [, mover] = await claude(SITE, { days: 30 });
+	const [kept, late] = await claude([...SITE, { path: 'Site/Quiet', level: 'hidden' }], { days: 1 }, 'Kept');
+	world.server.advance(DAY + HOUR);
+	expect(await commitAs(world, mover, await renameOp(laptop, 'Site/Quiet/a.txt', 'Site/a.txt'))).toMatchObject([{ ok: true }]);
+	const { laneId, folder } = await mover.calls.openLane({ name: 'try', base: 'Site' });
+	await mover.calls.laneTake(laneId, ['Quiet/b.md']);
+	expect(await sees(mover)).toContain(`${folder}/Quiet/b.md`);
+	pastHold();
+	await calls.edit(kept.agent.agentId, { days: 7 });
+	late.engine.api.tryKeyAgain();
+	pastHold();
+	expect(await sees(late)).toEqual(['Site/seen.txt']);
+}, 30_000);
 
 test('what agents write is held to half of what a free server may in a day, whatever their requests say', async () => {
 	await vaultOf({ 'Site/readme.md': 'r\n' });

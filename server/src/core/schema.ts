@@ -334,8 +334,8 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	// their first hold is over, and pictures only Private notes embedded until they let go (agent-privacy.ts), files someone
 	// other than their owner would have opened up, or their owner just did (kept-closed.ts), folders whose Private mark was just
 	// taken off (`lifted_marks`), exact folders and claims (folder-state.ts), and lanes with what each file was taken from (lanes.ts). Folder keys are as `foldPath` spells them.
-	// Of a note's history: who made its last change (`note_sources.by_person`), and whether a version is the own earlier text of the agent
-	// that replaced it (`note_versions.own`), which alone it may push out (note-history.ts).
+	// Of a note's history: who made its last change (`note_sources.by_person`), and whose text a version is (`note_versions.own`), as an
+	// agent may only push out its own (`TEXT` in note-history.ts).
 	(sql) => {
 		addColumn(sql, 'note_sources', 'by_person', 'TEXT');
 		addColumn(sql, 'note_versions', 'own', 'INTEGER NOT NULL DEFAULT 0');
