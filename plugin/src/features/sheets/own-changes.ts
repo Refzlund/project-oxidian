@@ -191,6 +191,11 @@ interface OwnMove extends CellMove {
 	 */
 	apart?: true
 	/**
+	 * `value` as the changes would have moved it as copied, its formula not following the cells it reads: how it may stand in its
+	 * cell where the edit ended (`standsAsCopied`). Only read for what its author is told, never written.
+	 */
+	copied?: CellData | null
+	/**
 	 * Where it was typed: a row an arriving change emptied and discarded (`rows`, -1), which held nothing at that
 	 * change's author. It was put in the first empty row below the change's rows instead (`to`), said.
 	 */
@@ -512,7 +517,11 @@ export class OwnChanges {
 		const sheetName = (sheet: string) => next.sheets.find((s) => s.sheet === sheet)?.name ?? sheet
 		// (The moves themselves, in their order: `placeMoves` hands back the very ones it was given.)
 		const lost = new Set<CellMove>(done.lost)
-		notices.push(...endedNotices(moves.filter((one) => lost.has(one))))
+		const standing = (move: OwnMove) => done.spreadsheet.cells.find((cell) => cell.sheet === move.sheet && cell.cell === move.to)
+		// (Its formula still there, as copied, may read another cell: its author is asked to check it.)
+		const toCheck = new Set(moves.filter((move) => lost.has(move) && standsAsCopied(move, standing(move))))
+		for (const move of toCheck) notices.push({ message: checkFormulaNotice(`${sheetName(move.sheet)}!${move.to}`, move.value!.input!), copy: move.value!.input! })
+		notices.push(...endedNotices(moves.filter((one) => lost.has(one) && !toCheck.has(one))))
 		const placed = new Set<CellMove>(done.moved)
 		for (const move of moves) {
 			if (!move.movedOff || !placed.has(move)) continue
@@ -1086,7 +1095,7 @@ function followed(move: OwnMove, op: LineOp, read: Spreadsheet, follows = false,
 	const expected = move.expected ? authorsLine(read, here(move.expected), op, lines) : { cell: null, followed: false }
 	const through = move.value ? throughChange(read, here(move.value), op, follows || expected.followed) : { cell: null, apart: false }
 	const kept = through.apart ? { value: through.cell, apart: true as const } : { value: through.cell }
-	return { ...move, to, ...kept, expected: expected.cell, ...(move.mine ? { mine: move.mine.map(moved) } : {}) }
+	return { ...move, to, ...kept, copied: moved(move.copied ?? move.value), expected: expected.cell, ...(move.mine ? { mine: move.mine.map(moved) } : {}) }
 }
 
 /**
@@ -1107,6 +1116,30 @@ export function throughChange(sheets: Spreadsheet, cell: CellData, op: LineOp, f
 	if (!follows || !moved) return { cell: moved, apart: false }
 	const followed = followedCell(sheets, cell, op)
 	return followed === readsApart ? { cell: { ...moved, input: cell.input }, apart: true } : { cell: followed, apart: false }
+}
+
+/**
+ * @description Whether the formula of an own edit that ended (`placeMoves` → `lost`) stands in its cell all the same, as
+ * the changes moved it as copied: this device's undone change put it back so in a race (`restoredLines`), and, no longer
+ * the text that follows the cells it reads, it was taken for somebody else's.
+ * → KEY: only where following changed the formula. Elsewhere 0.8.0's sentence stands, as it does where the cell holds
+ *   somebody else's text, or nothing (the formula is gone then: `endedNotices`).
+ * @param standing - what its cell is about to show
+ */
+function standsAsCopied(move: OwnMove, standing: CellData | undefined): boolean {
+	const copied = move.copied?.input
+	return !!copied && !!move.value?.input && typedChanged(copied, move.value.input) && !typedChanged(copied, standing?.input)
+}
+
+/**
+ * @description What the person is told of a formula they typed that still stands in its cell, but as a change to the rows
+ * or columns made at the same moment copied it (`standsAsCopied`): it may read another cell than they meant (the
+ * coordinator's wording, 2026-12-22). Never "wasn't saved": it is there. 0.8.0 left it so too, and said nothing.
+ * @param at - the cell, with its tab (`Sheet 1!B4`)
+ * @param formula - the formula that reads the cells meant, quoted without its emphasis's Markdown
+ */
+function checkFormulaNotice(at: string, formula: string): string {
+	return `${at} was changed elsewhere at the same moment. Check the formula there; you typed: ${quoted(formula)}`
 }
 
 /**

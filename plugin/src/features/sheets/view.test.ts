@@ -3203,6 +3203,91 @@ describe('two people in one spreadsheet, live', () => {
 			}
 
 			/*
+				Nobody present: a formula typed while somebody else sorts, found by the comparisons with 0.8.0 (2026-12-22). The
+				formula follows the cells it reads, so its text is no longer the one standing in its cell, and the edit ends.
+				→ KEY: seeds 4 and 89: both changed rows or columns, which race. The typed formula still stands, as the sort copied
+				  it, and reads another cell, as in 0.8.0, which says nothing. Its author is asked to check it, never told that it
+				  wasn't saved.
+				→ GOTCHA: seed 908: no race. The cell is empty after it, so 0.8.0's sentence is the true one, though nobody else
+				  changed the cell. 0.8.0 keeps the formula there, reading another cell, unsaid.
+				→ NOTE: the formula offered is the one that reads the cells meant, not the characters typed.
+			*/
+			describe('nobody present, a formula typed while somebody else sorts: asked to check it where it still stands, told it was not saved where it is gone', () => {
+				/**
+				 * @description The sort Basia makes: rows 2 to 4, by column A, Z to A. Their order turns round, row 3 stays.
+				 * @param s - the spreadsheet sorted
+				 */
+				async function zToA() {
+					const { sortRange } = await import('./sort')
+					const range = { start: { row: 1, col: 0 }, end: { row: 3, col: 3 } }
+					return (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+				}
+
+				/**
+				 * @description Nobody present: Arthur types `formula` in `at` and changes rows or columns (`his`), and at the same
+				 * moment Basia sorts. Then everything is delivered.
+				 * @param winner - whose change wins the race, or null: he changes no rows or columns, so there is none
+				 * @param clients - the two devices' client ids
+				 * @returns the two people, and what each was told, offered to copy
+				 */
+				async function typedWhileSorted(text: string, clients: [number, number], at: string, formula: string, winner: 'arthur' | 'basia' | null, his?: (s: Spreadsheet) => Spreadsheet) {
+					const both = await steppedPair(text, clients)
+					const toldBy = noticesBy.length
+					const sorts = await zToA()
+					both.a.session.type(at, formula)
+					if (his) seeded(winner === 'arthur' ? 0.1 : 0.9, () => both.a.session.apply(his))
+					seeded(winner === 'arthur' ? 0.9 : 0.1, () => both.b.session.apply(sorts))
+					await settle()
+					await drainTold(both)
+					expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+					// (The premise: a race, or none.)
+					const redone = both.a.ytext.doc!.getArray<{ op: LineOp & { redo?: boolean } }>('live-ops').toArray().filter((entry) => entry.op.redo)
+					expect(redone.length).toBe(his ? 1 : 0)
+					return { both, told: await offered(toldBy) }
+				}
+
+				/** Records a, b and c in rows 2 to 4, b's price (D3) empty; column B holds nothing. */
+				const priced = noteText({ A1: 'tag', C1: 'qty', D1: 'price', A2: 'a', C2: '7', A3: 'b', C3: '5', A4: 'c', C4: '2' })
+
+				for (const clients of [[2, 7], [7, 2]] as [number, number][]) {
+					const ids = `clients ${clients.join('/')}`
+
+					test(`seed 4, a row: he types =C4*10 and inserts a row below, her sort winning the race (${ids}): it stands reading a's qty, he is asked to check it, his formula reading c's offered`, async () => {
+						const { insertLines } = await import('./structure')
+						const { both, told } = await typedWhileSorted(priced, clients, 'D3', '=C4*10', 'basia', (s) => insertLines(s, 's1', 'row', 9, 1))
+						for (const side of [both.a, both.b]) expect(cells(side)).toMatchObject({ A2: 'c', C2: '2', D3: '=C4*10' })
+						expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D3 was changed elsewhere at the same moment. Check the formula there; you typed: =C2*10', copy: '=C2*10' }])
+					})
+
+					test(`seed 89, a column: he types =C4*10 and deletes an empty column, her sort winning the race (${ids}): it stands reading a's qty, he is asked to check it, his formula reading c's offered`, async () => {
+						const { deleteLines } = await import('./structure')
+						const { both, told } = await typedWhileSorted(priced, clients, 'D3', '=C4*10', 'basia', (s) => deleteLines(s, 's1', 'col', 1, 1))
+						for (const side of [both.a, both.b]) expect(cells(side)).toMatchObject({ A2: 'c', B2: '2', C3: '=B4*10' })
+						expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!C3 was changed elsewhere at the same moment. Check the formula there; you typed: =B2*10', copy: '=B2*10' }])
+					})
+
+					test(`seed 908: he types =C4*10 over b's price while she sorts, no race (${ids}): it is gone, and he is told his text wasn't saved, in 0.8.0's words`, async () => {
+						const { both, told } = await typedWhileSorted(noteText({ A1: 'tag', C1: 'qty', D1: 'price', A2: 'a', C2: '7', A3: 'b', C3: '5', D3: '50', A4: 'c', C4: '2' }), clients, 'D3', '=C4*10', null)
+						for (const side of [both.a, both.b]) expect(cells(side).D3).toBeUndefined()
+						expect(told).toEqual([{ who: 'a', message: "Oxidian: D3 was changed elsewhere at the same moment, so your text wasn't saved: =C2*10", copy: '=C2*10' }])
+					})
+
+					test(`guard: his change winning the race instead (${ids}): the formula follows c's qty on both devices, nobody told`, async () => {
+						const { insertLines } = await import('./structure')
+						const { both, told } = await typedWhileSorted(priced, clients, 'D3', '=C4*10', 'arthur', (s) => insertLines(s, 's1', 'row', 9, 1))
+						for (const side of [both.a, both.b]) expect(cells(side)).toMatchObject({ A2: 'c', D3: '=C2*10' })
+						expect(told).toEqual([])
+					})
+				}
+
+				test('seed 4, his formula bold: quoted without its Markdown, offered to copy with it', async () => {
+					const { insertLines } = await import('./structure')
+					const { both, told } = await typedWhileSorted(priced, [2, 7], 'D3', '**=C4*10**', 'basia', (s) => insertLines(s, 's1', 'row', 9, 1))
+					for (const side of [both.a, both.b]) expect(cells(side).D3).toBe('**=C4*10**')
+					expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D3 was changed elsewhere at the same moment. Check the formula there; you typed: =C2*10', copy: '**=C2*10**' }])
+				})
+			})
+			/*
 				Nobody present: at the same moment Arthur retypes D1 and inserts a row lower down, and Basia changes D1's look,
 				and inserts a row lower down too or not. Where their changes to the rows race, the loser's edit ends, and its author
 				is told of the text it held, to copy, whether it changed the text or its look (0.8.0's rule).
