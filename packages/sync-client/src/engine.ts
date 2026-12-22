@@ -2196,15 +2196,15 @@ export class SyncEngine {
 					if (!rec && ((await this.ports.fs.stat(path)) || this.tree.get(path))) path = await freePath(this.ctx, path);
 					if (!v.current || !rec) {
 						const old: FileMeta = { fileId, path, kind: 'blob', scope: 'vault', owner: '', version, hash: v.hash, size: v.size, mtime: v.mtime, deleted: false, level: 'edit', chunks: v.chunks };
-						// The file as just synced is in the history too, so it may be replaced. One saved (or made, or being
-						// moved) while the old version comes down isn't: the old one goes beside it.
+						// The file as just synced is in the history too, so it may be replaced. One saved (or made)
+						// while the old version comes down isn't: the old one goes beside it.
 						const before = await this.ports.fs.stat(path);
 						const synced = this.tree.get(path);
 						const file = path;
 						try {
 							const at = await this.ctx.transfers.download(old, file, async () => {
 								const now = await this.ports.fs.stat(file);
-								if ((now && !sameStat(now, before)) || this.ctx.movingFrom(file)) return { path: await freePath(this.ctx, file), over: null };
+								if (now && !sameStat(now, before)) return { path: await freePath(this.ctx, file), over: null };
 								// The file is away for a moment as it's replaced. If the app closes then, it must be read as one to bring
 								// down, not as one deleted here (for everyone): so it's recorded as older than the server's.
 								if (synced) await this.tree.set({ ...synced, version: 0 });

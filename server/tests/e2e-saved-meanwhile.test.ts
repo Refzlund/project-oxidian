@@ -53,6 +53,47 @@ describe('a picture saved here while a new version of it comes down', () => {
 		});
 	}
 
+	test('by copying an older picture of the same size over it, date and all: hers goes up all the same', async () => {
+		await sharing(PIC, FIRST);
+		const older = randomBytes(HIS.length, 13);
+		let saved = false;
+		net.watch(() => {
+			if (!saved) basia.fs.files.set(PIC, { bytes: older, mtime: Date.now() - 3_600_000 });
+			saved = true;
+		});
+		arthur.fs.put(PIC, HIS);
+		// (Only his device looks at its files: hers hears of the change from the server.)
+		await arthur.engine.syncNow();
+		await until(() => holding(arthur, older).length > 0);
+		expect(holding(arthur, older)).toEqual([PIC]);
+	});
+
+	test('twice within what the disk tells apart, at the same size: the second save is found all the same', async () => {
+		await sharing(PIC, FIRST);
+		const stat = basia.fs.stat.bind(basia.fs);
+		// A card whose times are kept to two seconds (FAT).
+		basia.fs.stat = async (path) => {
+			const found = await stat(path);
+			return found && { ...found, mtime: Math.floor(found.mtime / 2000) * 2000 };
+		};
+		await Bun.sleep(2050 - (Date.now() % 2000));
+		const [one, two] = [randomBytes(90_000, 11), randomBytes(90_000, 12)];
+		basia.fs.put(PIC, one);
+		await world.settle(2);
+		expect(bytesAt(arthur, PIC)).toEqual(one);
+		let saved = false;
+		net.watch(() => {
+			if (!saved) basia.fs.put(PIC, two);
+			saved = true;
+		});
+		arthur.fs.put(PIC, HIS);
+		await world.settle();
+		for (const d of [arthur, basia]) {
+			expect(holding(d, two)).toEqual([PIC]);
+			expect(holding(d, HIS)).toEqual(copies(d));
+		}
+	});
+
 	test('again and again, all through it and after: his is kept once, fetched once, and her last save is the file', async () => {
 		await sharing(PIC, FIRST);
 		let n = 0;
@@ -163,7 +204,7 @@ describe('a picture saved here while a new version of it comes down', () => {
 
 	test('past the day’s conflict copies it waits as it is, and is not fetched at every pass', async () => {
 		await sharing(PIC, FIRST);
-		const ctx = (basia.engine as unknown as { ctx: { conflictLog: { path: string; at: number }[] } }).ctx;
+		const ctx = (basia.engine as unknown as { ctx: { conflictLog: { path: string; at: number }[]; conflictAllowed: Set<string> } }).ctx;
 		for (let i = 0; i < LIMITS.conflictsPerFileDay; i++) ctx.conflictLog.push({ path: PIC, at: Date.now() });
 		let saved = false;
 		net.watch(() => {
@@ -181,6 +222,8 @@ describe('a picture saved here while a new version of it comes down', () => {
 		basia.engine.allowConflicts();
 		await world.settle();
 		for (const d of [arthur, basia]) expect([holding(d, HERS).length, holding(d, HIS).length]).toEqual([1, 1]);
+		// Allowed once: the next clash asks again.
+		expect(ctx.conflictAllowed.size).toBe(0);
 	});
 });
 
@@ -367,6 +410,28 @@ test('an old version restored while the file is saved here goes beside it', asyn
 	}
 });
 
+// A guard: true before too.
+test('an old version restored while the file is renamed here: both are there', async () => {
+	await sharing(PIC, FIRST);
+	arthur.fs.put(PIC, HIS);
+	await world.settle();
+	const file = (await arthur.engine.api.snapshot()).files.find((f) => f.path === PIC)!;
+	const old = (await arthur.engine.api.versions(file.fileId)).versions.at(-1)!;
+	const download = arthur.fs.write.bind(arthur.fs);
+	arthur.fs.write = async (path, pieces, ...rest: never[]) => {
+		await arthur.fs.rename(PIC, 'Pics/renamed.png');
+		arthur.engine.fileRenamed(PIC, 'Pics/renamed.png');
+		arthur.fs.write = download;
+		return (download as (...args: unknown[]) => Promise<never>)(path, pieces, ...rest);
+	};
+	const at = await arthur.engine.restoreVersion(file.fileId, old.version);
+	await world.settle();
+	for (const d of [arthur, basia]) {
+		expect(holding(d, HIS)).toEqual(['Pics/renamed.png']);
+		expect(holding(d, FIRST)).toEqual([at]);
+	}
+});
+
 test('three people: what Basia and Carl each saved while his came down survives beside his, on every device', async () => {
 	await sharing(PIC, FIRST);
 	const carlNet = new WatchedNet();
@@ -467,7 +532,8 @@ test('someone who may only read the file and saved it anyway: the shared version
 	await world.settle();
 	expect(saved).toBe(true);
 	expect(bytesAt(arthur, PIC)).toEqual(HIS);
-	expect(bytesAt(basia, PIC)).toEqual(HIS);
+	// And no copy of the shared version as a file of hers.
+	expect(holding(basia, HIS)).toEqual([PIC]);
 	expect(holding(basia, HERS)).toHaveLength(1);
 	expect(told(basia)).toHaveLength(1);
 });
