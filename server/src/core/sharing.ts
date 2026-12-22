@@ -455,7 +455,8 @@ export class Sharing {
 		// Its agents it was held from may not see Private files either way: told here, whatever `telling` finds.
 		for (const { person_id } of this.sql.all<{ person_id: string }>('SELECT person_id FROM access WHERE file_id = ? AND held = 1', fileId))
 			if (person_id.startsWith(AGENT_EDITOR)) this.files.rescope(person_id.slice(AGENT_EDITOR.length));
-		// As nobody's change: what its owner shares themselves is open at once, where their edit that opens it waits.
+		// As nobody's change: what its owner shares themselves is open at once, the pictures in it too, where an edit that opens
+		// them waits.
 		this.agentPrivacy.telling([fileId, ...this.agentPrivacy.picturesOf(row, owner)], null, () => {
 			this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
 			this.keptClosed.set(fileId, null);

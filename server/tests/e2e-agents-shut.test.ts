@@ -192,7 +192,7 @@ test('a file moved by someone other than its owner stays closed to the agents it
 	const friend = await basia();
 	pastHold();
 	const [, mover] = await claude();
-	const quiet: AgentFolder[] = [...SITE, { path: 'Site/Quiet', level: 'hidden' }];
+	const quiet: AgentFolder[] = [...SITE, { path: 'Site/Quiet', level: 'hidden' }, { path: 'Site/Lanes', level: 'hidden' }];
 	const [, kept] = await claude(quiet, {}, 'Kept');
 	// One that may see Private notes isn't let into a folder either.
 	const [, trusted] = await claude(quiet, { includePrivate: true }, 'Trusted');
@@ -219,7 +219,7 @@ test('a file moved by someone other than its owner stays closed to the agents it
 	await move(friend, 'Site/b.txt', 'Site/Quiet/b.txt');
 	expect(await held()).toEqual([]);
 
-	// A lane's copy goes by its original, also where the lane's own folder is one the other can't see.
+	// A lane's copy goes by its original: in a folder the other can't see, nothing was held of it when it was made.
 	const { laneId, folder } = await mover.calls.openLane({ name: 'try', base: 'Site' });
 	await mover.calls.laneTake(laneId, ['Quiet/note.md']);
 	pastHold();
@@ -313,7 +313,7 @@ test('a claim and an exact folder hold for both ways an accent is stored', async
 	expect(await make(second, note(`${one}/b.md`))).toBe('ok');
 
 	await calls.setExact(two, true);
-	expect(await make(laptop, note(`${one}/c.md`))).toBe('bad-request');
+	for (const folder of [one, two]) expect(await make(laptop, note(`${folder}/c.md`))).toBe('bad-request');
 	// Renamed, the old place goes once it holds nothing, whichever way its files spell it.
 	const [a, b] = [await renameOp(laptop, `${two}/a.txt`, 'Site/Raw/a.txt'), await renameOp(laptop, `${one}/b.md`, 'Site/Raw/b.md')];
 	await commitAs(world, laptop, { op: 'folder', from: two, to: 'Site/Raw' }, b);

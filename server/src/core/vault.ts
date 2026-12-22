@@ -2055,9 +2055,13 @@ export class VaultCore {
 			if (reader.agent && file && (code === 'forbidden' || code === 'not-found')) this.agentRefused(conn.principal, 1);
 			if (code === 'history-full') this.agentHistoryFull(conn.principal);
 		}
-		this.tellRescoped();
-		this.deliverSubs();
-		this.agentDone();
+		try {
+			this.tellRescoped();
+			this.deliverSubs();
+		} finally {
+			// Also when that failed: what others write after this isn't the agent's.
+			this.agentDone();
+		}
 	}
 
 	/** `over`: an agent past its requests, which then may only say hello, or that it closed a note. */
