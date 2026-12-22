@@ -1,7 +1,9 @@
 import { checkStructured, merge3 } from '@oxidian/content';
 import { adminOnly, isText } from '@oxidian/paths';
 import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, lookAgain, mayConflict, type Ctx } from './context';
+import { sameStat } from './landing';
+import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
 import { RACY_MS, unchanged, type TreeRecord } from './tree';
 
@@ -46,6 +48,12 @@ export async function sameAsSynced(ctx: Ctx, path: string): Promise<boolean> {
 
 export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null | undefined, depth = 0): Promise<void> {
 	const rec = ctx.tree.get(path);
+	// A file changed here, over the mobile-data limits: it can only go up (or clash) later, so it waits before being
+	// read whole to hash (a large video, at every pass). Nothing is known from the server here (`remote` undefined).
+	if (remote === undefined) {
+		const stat = await ctx.fs.stat(path);
+		if (stat && !(rec && unchanged(rec, stat))) await ctx.transfers.allow(path, stat.size);
+	}
 	const disk = await diskState(ctx, path, rec);
 	const server = remote === undefined ? await remoteOf(ctx, rec) : remote;
 	// Left by servers before 0.1.11, which sent some files without their chunks: an empty file written here,
@@ -100,7 +108,7 @@ async function execute(
 			return;
 		}
 		case 'conflict':
-			return conflict(ctx, path, rec, remote!, depth);
+			return conflict(ctx, path, rec, disk, remote!, depth);
 	}
 }
 
@@ -125,6 +133,8 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	const read = disk?.exists && disk.chunks ? disk : null;
 	if (refused && refused === (read?.hash ?? (await ctx.transfers.hashFile(path)).hash)) return;
 	const known = read?.chunks ? { hashes: new Set(read.chunks), missing: await ctx.transfers.missing(read.chunks) } : undefined;
+	// Read with the upload, not after the commit: a save made here meanwhile isn't what was sent (see `keepBase`).
+	const text = keepsBase(ctx, path, before.size) ? await ctx.fs.readText(path) : null;
 	const up = await ctx.transfers.upload(path, known);
 	const after = await ctx.fs.stat(path);
 	// Changed while uploading: look again rather than commit a half-old state.
@@ -147,7 +157,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		// A new attachment is held from others until this device's next mark, which brings the embed typed with it.
 		if (!rec) ctx.notes.markAfterCommit();
 		await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: after.mtime });
-		await keepBase(ctx, path, result.fileId);
+		if (text !== null) await ctx.store.set(`base:${result.fileId}`, text);
 		ctx.progress.uploaded.files++;
 		return;
 	}
@@ -205,6 +215,12 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 	const ready: { path: string; rec: TreeRecord | undefined; op: CommitOp; mtime: number; hash: string; size: number }[] = [];
 	for (const path of paths) {
 		const rec = ctx.tree.get(path);
+		// Over the mobile-data limits: left for its own look, which waits too, before it's read or the server asked.
+		const stat = await ctx.fs.stat(path);
+		if (stat && (await ctx.transfers.waits(path, stat.size))) {
+			rest.push(path);
+			continue;
+		}
 		const disk = await diskState(ctx, path, rec);
 		const step = plan(rec, disk, await remoteOf(ctx, rec));
 		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path)) {
@@ -244,30 +260,145 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 async function syncBlobAgainst(ctx: Ctx, path: string, current: FileMeta, depth: number): Promise<void> {
 	const disk = await diskState(ctx, path, undefined);
 	if (disk.exists && disk.hash === current.hash) return record(ctx, path, current, disk);
-	await conflict(ctx, path, undefined, current, depth);
+	await conflict(ctx, path, undefined, disk, current, depth);
 }
 
-async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskState): Promise<void> {
+/**
+ * @description Brings the server's version of the file at `path` down over what the plan saw there (`seen`).
+ * → KEY: a download takes as long as the network does, and the file here may be saved, deleted or moved meanwhile. So
+ *   where it goes is decided once it has all arrived (`Arrival`), and a file saved meanwhile stays where it is: what
+ *   came down is kept beside it as a conflict copy, or merged into it when both are text. It's never thrown away to be
+ *   fetched again, or a program that saves all the time would have it fetched for ever.
+ * @param clash - the file here changed too, and can't be merged: it's moved to a conflict copy as this one arrives
+ */
+async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskState, clash = false): Promise<void> {
 	const rec = ctx.tree.get(path);
 	if (rec && rec.fileId !== remote.fileId) await ctx.tree.delete(path);
 	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
 	const now = await ctx.fs.stat(path);
-	if (seen.exists ? !now || now.mtime !== seen.mtime || now.size !== seen.size : !!now) {
-		// The record is now behind the server, and the log is read past this change: it must never pass as synced
-		// (`unchanged`, `sameAsSynced`), even if this look is lost (the app closed) and the disk is put back to the
-		// recorded time and bytes (a backup restore). A time no file has makes the next look read it and ask the server.
-		const stale = ctx.tree.get(path);
-		if (stale) await ctx.tree.set({ ...stale, mtime: -1 });
-		ctx.again(path);
-		return;
-	}
+	// Nor is one fetched for a name it's being moved from: the look after the move brings it where it went.
+	if (!sameStat(now, seen.exists ? seen : null) || (!now && movesAlong(ctx, path))) return lookAgain(ctx, path);
 	if (ctx.staging?.wants(path)) return ctx.staging.stage(path, remote, seen);
-	await ctx.transfers.download(remote, path);
-	ctx.progress.downloaded.files++;
+
+	const arrival = new Arrival(ctx, path, remote, seen, clash);
+	try {
+		const at = await ctx.transfers.download(remote, path, () => arrival.where());
+		if (at) ctx.progress.downloaded.files++;
+		if (at === path) return await arrived(ctx, path, remote);
+		if (at) return await keptBeside(ctx, path, at, remote);
+	} finally {
+		// Told even if the file that replaces it failed to land: the person's own version is there now.
+		if (arrival.moved) keptBoth(ctx, path, arrival.moved);
+	}
+	if (arrival.same) return record(ctx, path, remote, arrival.same);
+	await lookAgain(ctx, path);
+}
+
+/**
+ * @description Whether the file at `path`, gone from there, is brought to its new name by the look after a move that waits.
+ * → KEY: only one this device has a record of. The look goes by the record; a file still new here has none, so one not
+ *   fetched, or dropped once it came, is never asked for again: the log is read past it. (A folder renamed during a
+ *   first sync lost every file still to come into it.) Such a file goes where the server has it.
+ */
+const movesAlong = (ctx: Ctx, path: string): boolean => !!ctx.tree.get(path) && ctx.movingFrom(path);
+
+/** The server's version is in place at `path`. */
+async function arrived(ctx: Ctx, path: string, remote: FileMeta): Promise<void> {
 	const stat = (await ctx.fs.stat(path))!;
 	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: stat.mtime });
 	await keepBase(ctx, path, remote.fileId);
 	ctx.events.emit('remote-file', { path, deleted: false });
+}
+
+/**
+ * The server's version is in the conflict copy `copy`, and the file saved here meanwhile stays at `path`: recorded as an
+ * edit of the server's version (a time no file has: see `lookAgain`), so the next look sends it.
+ */
+async function keptBeside(ctx: Ctx, path: string, copy: string, remote: FileMeta): Promise<void> {
+	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
+	await keepBase(ctx, path, remote.fileId, copy);
+	keptBoth(ctx, path, copy);
+	ctx.again(path);
+}
+
+function keptBoth(ctx: Ctx, path: string, copy: string): void {
+	ctx.events.emit('conflict', { path, copy });
+	ctx.again(copy);
+}
+
+/** Decides where a download goes once it has all arrived, by what the file at its path is by then. */
+class Arrival {
+	/** The conflict copy the file here was moved to, once it was. */
+	moved: string | null = null;
+	/** The file here holds what came down already (another sync tool brought it): nothing to write. */
+	same: DiskState | null = null;
+	private readonly began: number;
+
+	constructor(
+		private readonly ctx: Ctx,
+		private readonly path: string,
+		private readonly remote: FileMeta,
+		private readonly seen: DiskState,
+		/** The file here changed before the download too (see `download`). */
+		private readonly clash: boolean
+	) {
+		this.began = ctx.clock.now();
+	}
+
+	/** Where it goes (`VaultFs.write` asks again when that has changed by then), or null: nowhere. */
+	async where(): Promise<Landing | null> {
+		const { ctx, path, remote } = this;
+		const here = await ctx.fs.stat(path);
+		if (!here) {
+			// Moved in the vault, with the move queued behind this: written here, it would stay beside the moved file,
+			// whose own look brings it down. Deleted: the server's version is the newer, and comes back (see `plan`).
+			return movesAlong(ctx, path) ? null : { path, over: null };
+		}
+		const saved = await this.savedMeanwhile(here);
+		if (this.same) return null;
+		if (!saved && !this.clash) return { path, over: here };
+		// A device taking the vault's settings: its own go to the backup, however late it saved them.
+		if (adopting(ctx, path, ctx.tree.get(path))) {
+			await backUpConfig(ctx, path, true);
+			return { path, over: here };
+		}
+		// Two files made with one name, or one this person may not change: as for any clash, the server's has the path. So
+		// too where the file here was an empty stand-in ("on demand"): what was saved into it isn't an edit of the
+		// server's version, and would take the name from it, for everyone.
+		const rec = ctx.tree.get(path);
+		const theirsStays = !saved || !rec || !!rec.placeholder || remote.level === 'read';
+		if (theirsStays && !this.moved) {
+			const copy = await conflictPath(ctx, path);
+			await ctx.fs.rename(path, copy);
+			this.moved = copy;
+			await ctx.tree.delete(path);
+			return { path, over: null };
+		}
+		if (!this.clash && (await mergeable(ctx, path, remote))) return null;
+		// The server doesn't say who saved what came down, so its copy is named for whose version it clashed with.
+		return { path: await conflictPath(ctx, path, `with ${ctx.label}`), over: null };
+	}
+
+	/**
+	 * Whether the file here holds something else than the plan saw. By its content when its time can't tell: a time
+	 * changed with nothing in it (a backup tool), or two saves within what the disk's times tell apart (`RACY_MS`).
+	 */
+	private async savedMeanwhile(here: Stat): Promise<boolean> {
+		const { seen } = this;
+		const looksSame = seen.exists && sameStat(here, seen);
+		if (looksSame && (!seen.hash || Math.abs(here.mtime - this.began) >= RACY_MS)) return false;
+		const disk = await diskState(this.ctx, this.path, undefined);
+		if (!disk.exists) return true;
+		if (disk.hash === this.remote.hash) this.same = disk;
+		return !seen.exists || disk.hash !== seen.hash;
+	}
+}
+
+/** Whether the file here and the server's can be merged line by line: both text, with the text they last agreed on. */
+async function mergeable(ctx: Ctx, path: string, remote: FileMeta): Promise<boolean> {
+	const rec = ctx.tree.get(path);
+	if (!rec || rec.placeholder || !keepsBase(ctx, path, remote.size)) return false;
+	return (await ctx.store.get<string>(`base:${rec.fileId}`)) !== undefined;
 }
 
 async function record(ctx: Ctx, path: string, remote: FileMeta, disk: DiskState): Promise<void> {
@@ -276,8 +407,11 @@ async function record(ctx: Ctx, path: string, remote: FileMeta, disk: DiskState)
 	await keepBase(ctx, path, remote.fileId);
 }
 
-/** Text: three-way merge against the last agreed text. Otherwise, or on a clash: a conflict copy. */
-async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, remote: FileMeta, depth: number): Promise<void> {
+/** Text: three-way merge against the last agreed text. Otherwise, or on a clash: a conflict copy. `disk`: as planned. */
+async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, disk: DiskState, remote: FileMeta, depth: number): Promise<void> {
+	// Over the mobile-data limits, before any step: refused after the rename, the copy would go unannounced and the
+	// server's file unrecorded here.
+	await ctx.transfers.allow(path, remote.size);
 	if (adopting(ctx, path, rec)) {
 		// Copied, not moved: the file stays in place until the vault's version replaces it (a plugin's code goes
 		// in only with the rest of its files, see `PluginStaging`), so the plugin can always load.
@@ -290,11 +424,13 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, rem
 	if (rec && isText(cls, path) && remote.size <= BASE_TEXT_MAX) {
 		const base = await ctx.store.get<string>(`base:${rec.fileId}`);
 		if (base !== undefined) {
-			const ours = await ctx.fs.readText(path);
+			// → KEY: ours is read last: theirs takes a request, and a save made here during it would be written over.
 			const theirs = await ctx.transfers.text(remote);
-			const merged = merge3(base, ours, theirs);
-			if ('text' in merged && checkStructured(path, merged.text)) {
-				await ctx.fs.writeText(path, merged.text);
+			const ours = (await ctx.fs.stat(path)) ? await ctx.fs.readText(path) : null;
+			const merged = ours === null ? null : merge3(base, ours, theirs);
+			if (merged && 'text' in merged && checkStructured(path, merged.text)) {
+				// Saved again in the moment since it was read: planned again.
+				if (!(await ctx.fs.replaceText(path, ours!, merged.text))) return lookAgain(ctx, path);
 				await ctx.tree.set({ ...rec, version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
 				await ctx.store.set(`base:${rec.fileId}`, theirs);
 				if (merged.text !== theirs) await upload(ctx, path, ctx.tree.get(path), depth);
@@ -303,12 +439,21 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, rem
 			}
 		}
 	}
-	const copy = await conflictPath(ctx, path);
-	await ctx.fs.rename(path, copy);
-	await ctx.tree.delete(path);
-	await download(ctx, path, remote, { exists: false });
-	ctx.events.emit('conflict', { path, copy });
-	ctx.again(copy);
+	if (ctx.staging?.wants(path)) {
+		const copy = await conflictPath(ctx, path);
+		await ctx.fs.rename(path, copy);
+		await ctx.tree.delete(path);
+		await download(ctx, path, remote, { exists: false });
+		keptBoth(ctx, path, copy);
+		return;
+	}
+	// Past a cap, it waits: asked before the download, which would be for nothing at every pass.
+	mayConflict(ctx, path);
+	// Looked at again, not planned again: a merge tried above took a request, and a program that saves all the time
+	// would have it planned again for ever.
+	const now = await ctx.fs.stat(path);
+	const seen: DiskState = !now ? { exists: false } : disk.exists && sameStat(now, disk) ? disk : { exists: true, hash: '', size: now.size, mtime: now.mtime };
+	await download(ctx, path, remote, seen, true);
 }
 
 const adopting = (ctx: Ctx, path: string, rec: TreeRecord | undefined) => ctx.adoptConfig && !rec && ctx.adoptPaths.has(path);
@@ -336,10 +481,20 @@ async function backUpConfig(ctx: Ctx, path: string, copy = false): Promise<void>
 
 /**
  * @description Keeps a text file's synced content as the base the next clash is merged against (`base:<fileId>`),
- *   when it is text and at most `BASE_TEXT_MAX`. Reads the file at `path`, which its record must already describe.
+ *   when it is text and at most `BASE_TEXT_MAX`. Its record must already describe that content.
+ * → KEY: only that content will do. With a save made here since as the base, the next merge would take the save for what
+ *   both had, and the other version, which lacks it, for its removal: gone, with nobody told. The base unknown, the two
+ *   are kept as a clash instead.
+ * @param from - the file that holds it, when that isn't the one at `path` (changed here meanwhile)
  */
-export async function keepBase(ctx: Ctx, path: string, fileId: string): Promise<void> {
+export async function keepBase(ctx: Ctx, path: string, fileId: string, from = path): Promise<void> {
 	const rec = ctx.tree.get(path);
-	if (!rec || !isText(classify(ctx, path), path) || rec.size > BASE_TEXT_MAX) return;
-	await ctx.store.set(`base:${fileId}`, await ctx.fs.readText(path));
+	if (!rec || !keepsBase(ctx, path, rec.size)) return;
+	const text = (await ctx.fs.stat(from)) ? await ctx.fs.readText(from) : null;
+	const synced = text !== null && (from !== path || sameStat(await ctx.fs.stat(path), rec));
+	if (synced) await ctx.store.set(`base:${fileId}`, text);
+	else await ctx.store.delete(`base:${fileId}`);
 }
+
+/** Whether a file is merged line by line, so its synced text is kept: text, and small enough. */
+const keepsBase = (ctx: Ctx, path: string, size: number): boolean => size <= BASE_TEXT_MAX && isText(classify(ctx, path), path);

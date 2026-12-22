@@ -4,6 +4,15 @@ import { join } from 'node:path';
 import {
 	appJoinLink,
 	installerFileName,
+	MOBILE_DATA_DEFAULTS,
+	MOBILE_FILES_STOPS,
+	MOBILE_HOUR_STOPS,
+	MOBILE_SIZE_STOPS,
+	mobileDataText,
+	nearestStop,
+	parseMobileData,
+	parseNetworkFile,
+	stricterLimits,
 	joinFileChoices,
 	joinTarget,
 	joinUrl,
@@ -12,7 +21,10 @@ import {
 	parseJoinUrl,
 	parseSetupPending,
 	parseSetupSeed,
+	seedCodeHash,
 	vaultFolderName,
+	type MobileDataSettings,
+	type NetworkFile,
 	type SetupSeed
 } from './join';
 import { LIMITS } from './limits';
@@ -145,11 +157,15 @@ describe("a join file's choices (the setup program's onboarding)", () => {
 		]);
 		// Not a list at all: no choices, so everything is kept as before.
 		expect(joinFileChoices({ folders: { Archive: 'skip' } })).toEqual({});
-		// At most as many entries as the setup program is ever offered folders; the rest are dropped (kept).
-		const many = Array.from({ length: LIMITS.joinFoldersMax + 1 }, (_, i) => ({ path: `F${i}`, mode: 'skip' }));
+		// At most `joinChoicesMax` entries (per-file choices included); the rest are dropped (kept).
+		expect(LIMITS.joinChoicesMax).toBe(5000);
+		expect(LIMITS.joinChoicesMax).toBeGreaterThan(LIMITS.joinFoldersMax);
+		const many = Array.from({ length: LIMITS.joinChoicesMax + 1 }, (_, i) => ({ path: `F${i}`, mode: 'skip' }));
 		const capped = joinFileChoices({ folders: many }).folders!;
-		expect(capped).toHaveLength(LIMITS.joinFoldersMax);
-		expect(capped.at(-1)).toEqual({ path: `F${LIMITS.joinFoldersMax - 1}`, mode: 'skip' });
+		expect(capped).toHaveLength(LIMITS.joinChoicesMax);
+		expect(capped.at(-1)).toEqual({ path: `F${LIMITS.joinChoicesMax - 1}`, mode: 'skip' });
+		// Exactly at the cap, nothing is dropped.
+		expect(joinFileChoices({ folders: many.slice(0, LIMITS.joinChoicesMax) }).folders).toHaveLength(LIMITS.joinChoicesMax);
 		// Every mode a device knows is accepted, and nothing else.
 		for (const mode of DEVICE_MODES) expect(joinFileChoices({ folders: [{ path: 'A', mode }] }).folders).toEqual([{ path: 'A', mode }]);
 	});
@@ -184,6 +200,40 @@ export const SETUP_SEED_GOLDEN: { text: string; parsed: SetupSeed } = {
 	}
 };
 
+/**
+ * A join code and its `seedCodeHash`: SHA-256 over the code's UTF-8 bytes, in lowercase hex (checked here against
+ * the textbook vector too, so it can't be a value the function made up).
+ * → KEY: the phone app (Kotlin, `app/`) hashes the code in `JOIN_FILE` the same way for its version-2 list; its test
+ *   checks this very pair. Change both together.
+ */
+export const SEED_CODE_HASH_GOLDEN = {
+	code: 'AbCd1234-_efGH',
+	hash: '76a0646fe066eae43ff982230d79b9b6ea6348069ce639572de98a9ca6b553f5'
+};
+
+/** The phone app's list: a version-2 header naming `SEED_CODE_HASH_GOLDEN`'s code, then lines as in version 1. */
+export const SETUP_SEED_V2_GOLDEN: { text: string; parsed: SetupSeed } = {
+	text:
+		`{"v":2,"server":"https://sync.example.com","vault":"family","code":"${SEED_CODE_HASH_GOLDEN.hash}","made":1765584000123}\n` +
+		`{"fileId":"f_note-1","path":"Notes/Ł ü 😀.md","kind":"note","version":3,"hash":"${HASH_A}","size":12,"mtime":1765584000000}\n`,
+	parsed: {
+		header: { v: 2, server: 'https://sync.example.com', vault: 'family', code: SEED_CODE_HASH_GOLDEN.hash, made: 1765584000123 },
+		lines: [{ fileId: 'f_note-1', path: 'Notes/Ł ü 😀.md', kind: 'note', version: 3, hash: HASH_A, size: 12, mtime: 1765584000000 }]
+	}
+};
+
+describe("the join code's hash in a version-2 list", () => {
+	test('is SHA-256 of the UTF-8 code, in lowercase hex: the vector the phone app checks', async () => {
+		expect(await seedCodeHash(SEED_CODE_HASH_GOLDEN.code)).toBe(SEED_CODE_HASH_GOLDEN.hash);
+		expect(await seedCodeHash('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+	});
+
+	test('takes the code exactly as written: no trimming, letter case kept', async () => {
+		expect(await seedCodeHash(` ${SEED_CODE_HASH_GOLDEN.code}`)).not.toBe(SEED_CODE_HASH_GOLDEN.hash);
+		expect(await seedCodeHash(SEED_CODE_HASH_GOLDEN.code.toLowerCase())).not.toBe(SEED_CODE_HASH_GOLDEN.hash);
+	});
+});
+
 describe('the setup program\'s file list', () => {
 	const head = SETUP_SEED_GOLDEN.text.split('\n')[0];
 	const line = (fields: Record<string, unknown>) =>
@@ -211,13 +261,42 @@ describe('the setup program\'s file list', () => {
 		expect(parseSetupSeed(SETUP_SEED_GOLDEN.text.replaceAll('\n', '\r\n\r\n'))).toEqual(SETUP_SEED_GOLDEN.parsed);
 	});
 
-	test('without a version-1 header nothing is read', () => {
+	test('without a version-1 or version-2 header nothing is read', () => {
 		expect(parseSetupSeed('')).toBeNull();
 		expect(parseSetupSeed(line({}))).toBeNull();
-		for (const bad of [{ v: 2 }, { v: '1' }, { server: '' }, { vault: 7 }, { deviceId: null }, { made: -1 }, { made: 1.5 }]) {
+		// A version-1 header with a version-2 number has no code, so it is refused, not read as either.
+		for (const bad of [{ v: 2 }, { v: 3 }, { v: 0 }, { v: '1' }, { server: '' }, { vault: 7 }, { deviceId: null }, { made: -1 }, { made: 1.5 }]) {
 			const header = JSON.stringify({ ...JSON.parse(head), ...bad });
 			expect(parseSetupSeed(`${header}\n${line({})}\n`)).toBeNull();
 		}
+	});
+
+	test("the phone app's version-2 list reads exactly, and its form is JSON.stringify per line too", () => {
+		expect(parseSetupSeed(SETUP_SEED_V2_GOLDEN.text)).toEqual(SETUP_SEED_V2_GOLDEN.parsed);
+		const { header, lines } = SETUP_SEED_V2_GOLDEN.parsed;
+		expect([header, ...lines].map((o) => JSON.stringify(o) + '\n').join('')).toBe(SETUP_SEED_V2_GOLDEN.text);
+		// Its header names the code by `seedCodeHash`, never the device.
+		expect(header).not.toHaveProperty('deviceId');
+	});
+
+	test('a version-2 header without a usable code hash, or with an unknown version, is refused', async () => {
+		const v2 = JSON.parse(SETUP_SEED_V2_GOLDEN.text.split('\n')[0]) as Record<string, unknown>;
+		const refused = [
+			{ code: undefined },
+			{ code: '' },
+			{ code: SEED_CODE_HASH_GOLDEN.code },
+			{ code: SEED_CODE_HASH_GOLDEN.hash.toUpperCase() },
+			{ code: SEED_CODE_HASH_GOLDEN.hash.slice(1) },
+			{ code: `${SEED_CODE_HASH_GOLDEN.hash}0` },
+			{ code: 7 },
+			// A device id is version 1's: it doesn't stand in for the code.
+			{ code: undefined, deviceId: 'dQw4w9WgXcQ_device' },
+			{ v: 3 },
+			{ v: '2' },
+			{ server: '' },
+			{ made: 1.5 }
+		];
+		for (const bad of refused) expect(parseSetupSeed(`${JSON.stringify({ ...v2, ...bad })}\n${line({})}\n`)).toBeNull();
 	});
 
 	test('a line that can\'t be used is skipped, never the whole list', () => {
@@ -251,5 +330,106 @@ describe('the setup program\'s file list', () => {
 		expect(parseSetupPending('{"server":"https://s.example","vault":"family","deviceId":"dQw4w9WgXcQ_device"}')).toEqual({ server: 'https://s.example', vault: 'family', deviceId: 'dQw4w9WgXcQ_device' });
 		expect(parseSetupPending('{"server":"https://s.example","vault":"family","deviceId":7}')).toEqual({ server: 'https://s.example', vault: 'family' });
 		for (const bad of ['', 'null', '{"server":"https://s.example"}', '{"vault":"family"}', '[]']) expect(parseSetupPending(bad)).toBeNull();
+	});
+});
+
+/**
+ * `MOBILE_DATA_FILE` as both writers write it: keys in this order, no spaces, one line ended by `\n`.
+ * → KEY: the phone app (Kotlin, `app/`) writes and reads the same file; its tests check this very text. Change both together.
+ */
+export const MOBILE_DATA_GOLDEN: { text: string; parsed: MobileDataSettings } = {
+	text:
+		'{"v":1,"changedAt":1765584000123,' +
+		'"home":{"maxFileBytes":50000000,"bytesPerHour":"unlimited","waitAboveFiles":"never"},' +
+		'"roaming":{"maxFileBytes":"never","bytesPerHour":100000000,"waitAboveFiles":25}}\n',
+	parsed: {
+		v: 1,
+		changedAt: 1765584000123,
+		home: { maxFileBytes: 50_000_000, bytesPerHour: 'unlimited', waitAboveFiles: 'never' },
+		roaming: { maxFileBytes: 'never', bytesPerHour: 100_000_000, waitAboveFiles: 25 }
+	}
+};
+
+/** `NETWORK_FILE` as the phone app writes it. → KEY: the app's writer checks this very text. */
+export const NETWORK_GOLDEN: { text: string; parsed: NetworkFile } = {
+	text: '{"v":1,"at":1765584000123,"metered":true,"roaming":false}\n',
+	parsed: { v: 1, at: 1765584000123, metered: true, roaming: false }
+};
+
+describe("the phone's mobile-data limits", () => {
+	test('the golden reads exactly, and writing it back gives the same text', () => {
+		expect(parseMobileData(MOBILE_DATA_GOLDEN.text)).toEqual(MOBILE_DATA_GOLDEN.parsed);
+		expect(mobileDataText(MOBILE_DATA_GOLDEN.parsed)).toBe(MOBILE_DATA_GOLDEN.text);
+		expect(mobileDataText(MOBILE_DATA_DEFAULTS)).toBe(
+			'{"v":1,"changedAt":0,"home":{"maxFileBytes":25000000,"bytesPerHour":200000000,"waitAboveFiles":100},"roaming":{"maxFileBytes":"never","bytesPerHour":0,"waitAboveFiles":0}}\n'
+		);
+	});
+
+	test('absent, another version or no changedAt: the defaults, changed at 0', () => {
+		const golden = JSON.parse(MOBILE_DATA_GOLDEN.text);
+		for (const text of [null, '', 'not json', '[]', JSON.stringify({ ...golden, v: 2 }), JSON.stringify({ ...golden, changedAt: undefined }), JSON.stringify({ ...golden, changedAt: -1 })])
+			expect(parseMobileData(text)).toEqual(MOBILE_DATA_DEFAULTS);
+		// A copy, never the shared defaults themselves.
+		expect(parseMobileData(null)).not.toBe(MOBILE_DATA_DEFAULTS);
+	});
+
+	test('a field that cannot be read is that field\'s default, the rest kept', () => {
+		const golden = JSON.parse(MOBILE_DATA_GOLDEN.text);
+		const read = (home: Record<string, unknown>, roaming: unknown = golden.roaming) => parseMobileData(JSON.stringify({ ...golden, home: { ...golden.home, ...home }, roaming }));
+		expect(read({ maxFileBytes: -1 }).home).toEqual({ ...MOBILE_DATA_GOLDEN.parsed.home, maxFileBytes: 25_000_000 });
+		expect(read({ maxFileBytes: 'unlimited' }).home.maxFileBytes).toBe(25_000_000);
+		expect(read({ maxFileBytes: 1.5 }).home.maxFileBytes).toBe(25_000_000);
+		expect(read({ bytesPerHour: 'never' }).home.bytesPerHour).toBe(200_000_000);
+		expect(read({ bytesPerHour: '5' }).home.bytesPerHour).toBe(200_000_000);
+		expect(read({ waitAboveFiles: 'always' }).home.waitAboveFiles).toBe(100);
+		expect(read({ waitAboveFiles: null }).home.waitAboveFiles).toBe(100);
+		// A number on no stop is kept as written.
+		expect(read({ maxFileBytes: 7 }).home.maxFileBytes).toBe(7);
+		// Roaming's own defaults, not home's.
+		expect(read({}, 'nope').roaming).toEqual(MOBILE_DATA_DEFAULTS.roaming);
+		expect(read({}, { bytesPerHour: 3 }).roaming).toEqual({ maxFileBytes: 'never', bytesPerHour: 3, waitAboveFiles: 0 });
+	});
+
+	test('the defaults: modest at home, nothing on mobile data abroad', () => {
+		expect(MOBILE_DATA_DEFAULTS.home).toEqual({ maxFileBytes: 25_000_000, bytesPerHour: 200_000_000, waitAboveFiles: 100 });
+		expect(MOBILE_DATA_DEFAULTS.roaming).toEqual({ maxFileBytes: 'never', bytesPerHour: 0, waitAboveFiles: 0 });
+	});
+
+	test('the stops the settings offer, and the nearest one for a value on none', () => {
+		expect(MOBILE_SIZE_STOPS).toEqual(['never', 1e6, 5e6, 10e6, 25e6, 50e6, 100e6, 250e6, 'always']);
+		expect(MOBILE_HOUR_STOPS).toEqual([0, 50e6, 100e6, 200e6, 500e6, 1e9, 'unlimited']);
+		expect(MOBILE_FILES_STOPS).toEqual([10, 25, 50, 100, 250, 500, 'never']);
+		expect(nearestStop(MOBILE_SIZE_STOPS, 25e6)).toBe(4);
+		expect(nearestStop(MOBILE_SIZE_STOPS, 'always')).toBe(8);
+		expect(nearestStop(MOBILE_SIZE_STOPS, 7e6)).toBe(2);
+		expect(nearestStop(MOBILE_FILES_STOPS, 3000)).toBe(5);
+	});
+
+	test('the stricter of two places, field by field', () => {
+		expect(stricterLimits(MOBILE_DATA_DEFAULTS.home, MOBILE_DATA_DEFAULTS.roaming)).toEqual(MOBILE_DATA_DEFAULTS.roaming);
+		expect(stricterLimits({ maxFileBytes: 'always', bytesPerHour: 'unlimited', waitAboveFiles: 'never' }, { maxFileBytes: 5, bytesPerHour: 9, waitAboveFiles: 2 })).toEqual({
+			maxFileBytes: 5,
+			bytesPerHour: 9,
+			waitAboveFiles: 2
+		});
+		expect(stricterLimits({ maxFileBytes: 0, bytesPerHour: 'unlimited', waitAboveFiles: 10 }, { maxFileBytes: 'never', bytesPerHour: 1, waitAboveFiles: 'never' })).toEqual({
+			maxFileBytes: 'never',
+			bytesPerHour: 1,
+			waitAboveFiles: 10
+		});
+	});
+});
+
+describe("the phone's network, as the app writes it", () => {
+	test('the golden reads exactly', () => {
+		expect(parseNetworkFile(NETWORK_GOLDEN.text)).toEqual(NETWORK_GOLDEN.parsed);
+		expect(JSON.stringify(NETWORK_GOLDEN.parsed) + '\n').toBe(NETWORK_GOLDEN.text);
+	});
+
+	test('a network half known is no network: every field is needed', () => {
+		const golden = JSON.parse(NETWORK_GOLDEN.text);
+		for (const bad of [{ v: 2 }, { at: -1 }, { at: undefined }, { metered: 'yes' }, { roaming: 1 }, { roaming: undefined }])
+			expect(parseNetworkFile(JSON.stringify({ ...golden, ...bad }))).toBeNull();
+		for (const bad of ['', '[]', 'null']) expect(parseNetworkFile(bad)).toBeNull();
 	});
 });

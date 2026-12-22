@@ -833,11 +833,16 @@ pub fn tree_row(scale: f32, width: i32, slot: usize, depth: usize) -> TreeRow {
 }
 
 /**
- * @description A folder's name for its row (made safe as every name from the server is) and its muted facts, with a
- *   word for subfolders the server's list left out (they follow the folder).
+ * @description A row's name (made safe as every name from the server is) and its muted facts: a folder's files and
+ *   size, with a word for subfolders the server's list left out (they follow the folder); a file's size, or
+ *   nothing for a note (the server knows no size for one).
  */
 pub fn tree_row_words(node: &Node) -> (String, String) {
-    let facts = folder_facts(node.files, node.bytes);
+    let facts = match node.file {
+        true if node.bytes == 0 => String::new(),
+        true => crate::ui::size(node.bytes),
+        false => folder_facts(node.files, node.bytes),
+    };
     let facts = if node.more { format!("{facts} \u{b7} more folders inside") } else { facts };
     (crate::join_server::label(&node.name, "?"), facts)
 }
@@ -852,7 +857,7 @@ pub fn tree_rows(tree: &FolderTree) -> usize {
 fn folders(b: &mut Builder, form: &FoldersForm, x: i32, width: i32) {
     let y = b.header("What this device keeps");
     let y = b.text(
-        &format!("Choose what this device keeps of \u{ab}{}\u{bb}. A folder's choice covers its subfolders, unless you choose for them too. You can change it later in Oxidian.", form.vault),
+        &format!("Choose what this device keeps of \u{ab}{}\u{bb}. A folder's choice covers everything in it, unless you choose for a subfolder or file too. You can change it later in Oxidian.", form.vault),
         Font::Body,
         Ink::Text,
         Surface::Window,
@@ -1324,6 +1329,10 @@ mod tests {
         assert_eq!(tree_row_words(tree.node(0)), ("Two lines".to_string(), "12 files, 3.4 MB".to_string()));
         let cut = FolderTree::new(&[crate::join_choices::Folder { path: "Big".into(), files: 1, bytes: 0, more: true }]);
         assert_eq!(tree_row_words(cut.node(0)).1, "1 file \u{b7} more folders inside", "subfolders the list left out are named");
+        let files = [crate::join_choices::VaultFile { path: "Big/a.md".into(), size: 0 }, crate::join_choices::VaultFile { path: "Big/b\u{202E}.png".into(), size: 3_565_158 }];
+        let with_files = FolderTree::with_files(&[crate::join_choices::Folder { path: "Big".into(), files: 2, bytes: 3_565_158, more: false }], &files);
+        assert_eq!(tree_row_words(with_files.node(1)), ("a.md".to_string(), String::new()), "a note: no size to show");
+        assert_eq!(tree_row_words(with_files.node(2)), ("b.png".to_string(), "3.4 MB".to_string()), "a file's own size, its name made safe");
     }
 
     #[test]

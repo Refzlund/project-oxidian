@@ -68,15 +68,16 @@ pub fn get_json<T: DeserializeOwned>(agent: &Agent, url: &str, what: &str) -> Re
 }
 
 /**
- * @description GETs `url` as JSON and returns its status and body (at most 1 MB) whatever the status: for a
- *   server whose refusals say why in their body (`{"error":"…"}`).
+ * @description GETs `url` as JSON and returns its status and body whatever the status: for a server whose
+ *   refusals say why in their body (`{"error":"…"}`).
  * @param what - names the request in an error
+ * @param max_bytes - the longest body read (after any gzip is undone); a longer one is an error
  * @throws when the server can't be reached or its body can't be read
  */
-pub fn get_text(agent: &Agent, url: &str, what: &str) -> Result<(u16, String)> {
+pub fn get_text(agent: &Agent, url: &str, what: &str, max_bytes: u64) -> Result<(u16, String)> {
     let mut response = agent.get(url).header("accept", "application/json").call().context(format!("Couldn't reach {what}. Check the internet connection."))?;
     let status = response.status().as_u16();
-    let body = response.body_mut().with_config().limit(1 << 20).read_to_string().context(format!("Couldn't read {what}'s answer."))?;
+    let body = response.body_mut().with_config().limit(max_bytes).read_to_string().context(format!("Couldn't read {what}'s answer."))?;
     Ok((status, body))
 }
 

@@ -1,5 +1,47 @@
 # @oxidian/server
 
+## 0.3.0
+
+### Minor Changes
+
+- d696201: Setting up a new device downloads a vault faster. Attachments come down up to 32 at a time in one request instead of one request each, and note texts come 500 at a time instead of 100, so a vault with thousands of small files needs far fewer round trips. The Windows setup program can also offer a choice per file, not only per folder: when you join, the server lists the files you're allowed to see (up to 20,000; past that you choose by folder as before).
+
+### Patch Changes
+
+- Updated dependencies [d696201]
+- Updated dependencies [d696201]
+- Updated dependencies [d696201]
+  - @oxidian/protocol@0.1.3
+  - @oxidian/access@0.1.3
+  - @oxidian/content@0.1.3
+  - @oxidian/filters@0.1.3
+  - @oxidian/metadata@0.1.3
+  - @oxidian/notes@0.1.3
+  - @oxidian/paths@0.1.3
+  - @oxidian/calendar@0.1.3
+  - @oxidian/drawing@0.1.3
+
+## 0.2.0
+
+### Minor Changes
+
+- aa55014: Your phone can now set up a vault for you. A paired phone can make join links: a link for one of your own devices, a link for a new person if you're an admin, or a link that pairs another phone. Each link needs your phone's screen lock or fingerprint, which the server checks with a key your phone registers once. Your other devices are told whenever your phone makes a link for a device or a person. With a device link it just made, the phone can download your vault into a folder before Obsidian opens it, seeing only what you can see; the link stays unused until that vault's Obsidian joins with it.
+
+### Patch Changes
+
+- Updated dependencies [aa55014]
+- Updated dependencies [aa55014]
+- Updated dependencies [aa55014]
+  - @oxidian/protocol@0.1.2
+  - @oxidian/access@0.1.2
+  - @oxidian/content@0.1.2
+  - @oxidian/filters@0.1.2
+  - @oxidian/metadata@0.1.2
+  - @oxidian/notes@0.1.2
+  - @oxidian/paths@0.1.2
+  - @oxidian/calendar@0.1.2
+  - @oxidian/drawing@0.1.2
+
 ## 0.1.37
 
 ### Patch Changes

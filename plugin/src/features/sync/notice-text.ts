@@ -1,17 +1,30 @@
 import type { PersonNotice } from '@oxidian/protocol'
 
 /**
- * @description What a person's devices show when another device joined as them: with their recovery link
- *   ('recovery-used'), or with a join link someone else (an admin) made for them ('device-joined'). Both say how
- *   to shut the device out, because either could be someone else.
+ * @description What a person's devices show when something happened that they should know of: another device joined
+ *   as them with their recovery link ('recovery-used'), or with a join link someone else (an admin) made for them
+ *   ('device-joined'); or one of their phones made a join link ('phone-link') or set up link confirmation late
+ *   ('step-up-key'). Each says how to shut the device out,
+ *   because it could be someone else. A kind this release doesn't know (a newer server's) reads neutrally.
  * @param when - how to show the notice's time (the plugin uses the device's locale)
  */
 export function personNoticeText(notice: PersonNotice, when: (at: number) => string = (at) => new Date(at).toLocaleString()): string {
 	const { deviceName, at } = notice
+	// Compared as a plain string: a newer server may send a kind this union doesn't have yet.
+	const kind: string = notice.kind
 	// The server sends `by: ''` when the link's maker no longer exists: read as unknown, like a missing one.
-	if (notice.kind === 'device-joined')
+	if (kind === 'device-joined')
 		return `Sync: a new device, "${deviceName}", joined as you with a link made by ${notice.by || 'an admin'} (${when(at)}). If you didn't expect it, shut it out in Settings → Oxidian → Sync → People.`
-	return `Sync: "${deviceName}" joined as you with your recovery link (${when(at)}). That link no longer works; make a new one in Settings → Oxidian → Sync → Recovery link. If this wasn't you, shut that device out under Settings → Oxidian → Sync → People at once.`
+	if (kind === 'recovery-used')
+		return `Sync: "${deviceName}" joined as you with your recovery link (${when(at)}). That link no longer works; make a new one in Settings → Oxidian → Sync → Recovery link. If this wasn't you, shut that device out under Settings → Oxidian → Sync → People at once.`
+	if (kind === 'phone-link') {
+		const made = notice.link === 'person' ? 'made an invite link for a new person' : notice.link === 'device' ? 'made a join link for setting up another device' : 'made a join link'
+		return `Sync: your phone "${deviceName}" ${made} (${when(at)}). If this wasn't you, unpair that phone in Settings → Oxidian → Sync → People.`
+	}
+	if (kind === 'step-up-key')
+		return `Sync: your phone "${deviceName}" set up link confirmation (${when(at)}). If this wasn't you, unpair that phone in Settings → Oxidian → Sync → People.`
+	// Never another kind's words: the recovery link's, once the fallback here, told people a link was used that wasn't.
+	return `Sync: there is news about your device "${deviceName}" (${when(at)}). See Settings → Oxidian → Sync → People.`
 }
 
 /**

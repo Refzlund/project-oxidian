@@ -27,6 +27,7 @@ import com.uidini.oxidian.companion.core.markerVerdict
 import com.uidini.oxidian.companion.core.pathsWithText
 import com.uidini.oxidian.companion.core.storedText
 import com.uidini.oxidian.companion.core.str
+import com.uidini.oxidian.companion.vault.install.InstallFlow
 import com.uidini.oxidian.companion.work.Background
 import org.json.JSONArray
 import org.json.JSONObject
@@ -131,20 +132,46 @@ object PhoneVault {
     }
 
     /**
-     * @description Keeps the permission to read a picked tree across restarts.
-     * @returns false when Android won't keep it (a picker answer that isn't persistable)
+     * @description Keeps the permission to read a picked tree across restarts, and to write it when the picker granted
+     * that too.
+     * → WHY write: the app keeps two device-local files in the vault's `.oxidian/` folder, `mobile-data.json` (the
+     *   mobile-data limits, which the plugin also edits) and `network.json` (whether the phone is on mobile data or
+     *   roaming, which only the app can tell the plugin). See mobiledata/VaultFiles.kt. Nothing else is written.
+     * → A picker that granted only reading still links: the folder is read as before, and those two files simply
+     *   aren't written there.
+     * @returns false when Android won't keep even the reading (a picker answer that isn't persistable)
      */
-    fun keep(context: Context, tree: Uri): Boolean = try {
-        context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        true
-    } catch (e: SecurityException) {
-        // REPORT: the folder can't be linked; the caller says so (or, after an install, simply doesn't link).
-        Log.e(TAG, "[oxidian-companion] Android wouldn't keep the permission to read the vault folder", e)
-        false
+    fun keep(context: Context, tree: Uri): Boolean {
+        try {
+            context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            return true
+        } catch (e: SecurityException) {
+            // RECOVER: no write grant to keep; reading alone is tried next, and the mobile-data files skip this folder.
+            Log.w(TAG, "[oxidian-companion] Android wouldn't keep the permission to write the vault folder; keeping reading only", e)
+        }
+        return try {
+            context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            true
+        } catch (e: SecurityException) {
+            // REPORT: the folder can't be linked; the caller says so (or, after an install, simply doesn't link).
+            Log.e(TAG, "[oxidian-companion] Android wouldn't keep the permission to read the vault folder", e)
+            false
+        }
     }
 
-    /** @description Gives back the permission to read a tree (unlinked, or replaced by another). */
+    /**
+     * @description Gives back the permission to read a tree (unlinked, or replaced by another), and to write it unless
+     * the install still holds that folder (its writing is the install's, InstallFlow.kt).
+     */
     fun release(context: Context, tree: String) {
+        if (InstallFlow.load().tree != tree) {
+            try {
+                context.contentResolver.releasePersistableUriPermission(Uri.parse(tree), Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (e: SecurityException) {
+                // RECOVER: no write grant was held (a link from before writing was kept, or a read-only picker), which is all this wanted.
+                Log.w(TAG, "[oxidian-companion] there was no permission to write the old vault folder to give back", e)
+            }
+        }
         try {
             context.contentResolver.releasePersistableUriPermission(Uri.parse(tree), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: SecurityException) {

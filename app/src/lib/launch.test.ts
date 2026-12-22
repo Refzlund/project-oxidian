@@ -10,6 +10,7 @@ test('every launch opens its screen, with ids escaped', () => {
 	expect(launchPath({ to: 'pick-note', widgetId: 42 })).toBe('/pick-note?widget=42')
 	expect(launchPath({ to: 'widget-settings', widgetId: 7 })).toBe('/widget-settings?widget=7')
 	expect(launchPath({ to: 'note', fileId: 'groceries' })).toBe('/note?id=groceries')
+	expect(launchPath({ to: 'install' })).toBe('/vault/install')
 	const link = 'oxidian://join?s=https%3A%2F%2Fsync.example.com&v=home&c=AbCd1234efGH&n=Family+%26+friends'
 	const path = launchPath({ to: 'join', link })
 	expect(path.startsWith('/join?link=')).toBe(true)

@@ -3,7 +3,7 @@ import type { UpdateInfo } from '../native/contract'
 import { installErrorText, progressText, sizeText, updateLine } from './updates'
 
 /** An answer from the native updater, changed as a case needs. */
-const info = (change: Partial<UpdateInfo> = {}): UpdateInfo => ({ enabled: true, current: '0.1.0', latest: null, checkedAt: 1, error: null, canInstall: true, ...change })
+const info = (change: Partial<UpdateInfo> = {}): UpdateInfo => ({ enabled: true, source: 'github', current: '0.1.0', latest: null, checkedAt: 1, error: null, canInstall: true, downloading: false, ready: false, ...change })
 
 describe('the Updates section', () => {
 	test('says a newer version is there, and its size', () => {
@@ -38,4 +38,10 @@ describe('the Updates section', () => {
 		expect(installErrorText(new Error('installUpdate: The update is already downloading.'))).toBe('The update is already downloading.')
 		expect(installErrorText(new Error('installUpdate: [offline] - '))).toBe('The update couldn’t be installed.')
 	})
+})
+
+test('Google Play’s answer names no version, and says when its download is ready', () => {
+	expect(updateLine(info({ source: 'play', latest: { version: null, versionCode: 30, notes: '', page: '', size: 0 } }))).toEqual({ text: 'A newer version is available', tone: 'available' })
+	expect(updateLine(info({ source: 'play', ready: true })).text).toBe('The update is downloaded: restart the app to install it')
+	expect(updateLine(info({ source: 'play', error: 'unavailable' })).tone).toBe('warning')
 })

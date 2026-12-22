@@ -2,6 +2,7 @@ import { Notice, Platform, TFile, TFolder, type TAbstractFile } from 'obsidian'
 import {
 	claimInvite,
 	generateKeys,
+	JOINED_CODE_HASH,
 	keysFrom,
 	NoteMerges,
 	setupVault,
@@ -12,7 +13,7 @@ import {
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
-import { joinUrl, LIMITS, olderVersion, SERVER_VERSION, type Device } from '@oxidian/protocol'
+import { joinUrl, LIMITS, olderVersion, SERVER_VERSION, type Device, type MobileDataSettings, type NetworkFile } from '@oxidian/protocol'
 import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
@@ -35,6 +36,7 @@ import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
 import { desktopPorts, removeSetupBackup, type SetupBackupPorts } from './setup-backup'
 import { OnDemand } from './on-demand'
+import { networkNow, readMobileData, readNetworkFile, writeMobileData, type NetworkNow } from './mobile-data'
 
 export type SyncState = EngineEvents['status']['state'] | 'off'
 
@@ -161,8 +163,18 @@ export class SyncController {
 		// (The main window's document: the app is in front when it is.)
 		const doc = window.document
 		plugin.registerDomEvent(doc, 'visibilitychange', () => {
-			if (doc.visibilityState === 'visible') this.engine?.nudge()
+			if (doc.visibilityState !== 'visible') return
+			this.engine?.nudge()
+			// Back in front: the phone may have moved between Wi-Fi and mobile data, or crossed a border, meanwhile.
+			void this.networkMoved()
 		})
+		// Wi-Fi to mobile data and back, as the phone's WebView reports it (Android; iOS has no such report).
+		const connection = cellularReport()
+		if (connection) {
+			const moved = () => void this.networkMoved()
+			connection.addEventListener('change', moved)
+			plugin.register(() => connection.removeEventListener('change', moved))
+		}
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
 		// The sync colour is the person's on the server too (comment authors see it). Sent once the colour picker
@@ -249,6 +261,16 @@ export class SyncController {
 			// Timings of each file operation (vault event, commit sent and answered, push heard, entry applied), for
 			// finding where a slow one waited: in the developer console at its Verbose level.
 			trace: (event, fields) => console.debug(`Oxidian sync: ${event} ${new Date(fields.at).toISOString().slice(11, 23)}`, fields),
+			// Only a phone is ever on mobile data; a computer reads neither file.
+			...(Platform.isMobile
+				? {
+						network: () => this.networkNow(),
+						mobileData: async () => {
+							await this.readNetwork()
+							return readMobileData(app.vault.adapter)
+						}
+					}
+				: {}),
 			...(shared ? { adoptFrom: shared } : {})
 		})
 		this.engine = engine
@@ -452,10 +474,10 @@ export class SyncController {
 					const device = await claimInvite(fetch, inv.server, inv.vault, { code: inv.code, personName: person, deviceName: name }, keysFrom(keys))
 					return { device, keys }
 				},
-				paired: (state) => {
+				paired: (state, joinedCodeHash) => {
 					this.pendingInvite = ''
 					this.pendingNames = {}
-					return this.paired(state)
+					return this.paired(state, joinedCodeHash)
 				}
 			},
 			invite,
@@ -815,10 +837,83 @@ export class SyncController {
 		return Platform.isMacOS ? 'Mac' : 'Computer'
 	}
 
-	private async paired(state: DeviceState): Promise<void> {
+	/**
+	 * Saves a new pairing and starts syncing with it.
+	 * @param joinedCodeHash - `seedCodeHash` of the join code the pairing was just claimed with (none for a vault set
+	 *   up here): kept in the pairing's own new database before the engine's first start, so the engine imports a
+	 *   file list the phone app wrote for that code (sync-client `JOINED_CODE_HASH`). Nothing else of the code is kept.
+	 * @throws what saving the pairing, writing that database or starting throws
+	 */
+	private async paired(state: DeviceState, joinedCodeHash?: string): Promise<void> {
 		this.pairedHere = true
-		saveDevice(this.plugin.app, newPairing(state))
+		const pairing = newPairing(state)
+		saveDevice(this.plugin.app, pairing)
+		// After the pairing is saved: a hash in a database no pairing names would be read by nothing. The database is
+		// new (named by the device the claim just made), so no earlier join's hash can be in it.
+		if (joinedCodeHash) await this.keepJoinedCode(storeOf(pairing), joinedCodeHash)
 		await this.start()
+	}
+
+	/** Writes the join code's hash into the engine's database `name`, closing it again before `start` opens it. */
+	private async keepJoinedCode(name: string, joinedCodeHash: string): Promise<void> {
+		const store = this.databases.open(name)
+		try {
+			await store.set(JOINED_CODE_HASH, joinedCodeHash)
+		} finally {
+			await store.close()
+		}
+	}
+
+	// ── Mobile data (see mobile-data.ts) ──
+
+	/** The phone app's last word on the network (`NETWORK_FILE`), as last read. */
+	private networkFile: NetworkFile | null = null
+
+	/** The network the phone is on now, as the engine is told it. */
+	networkNow(): NetworkNow {
+		return networkNow(cellularReport()?.type === 'cellular', this.networkFile, Date.now())
+	}
+
+	/** Reads the phone app's network file again. Never throws. */
+	private async readNetwork(): Promise<void> {
+		try {
+			this.networkFile = await readNetworkFile(this.plugin.app.vault.adapter)
+		} catch (e) {
+			// REPORT: the last file read stays in force (or none: then abroad is never assumed, as with no app).
+			console.error("Oxidian: couldn't read the phone app's network file", e)
+		}
+	}
+
+	/** The phone's network may have changed: read the app's file again, and let files waiting for Wi-Fi go if they may. */
+	private async networkMoved(): Promise<void> {
+		if (!Platform.isMobile) return
+		await this.readNetwork()
+		this.engine?.networkChanged()
+		this.emit()
+	}
+
+	/**
+	 * The person's mobile-data limits on this device (`MOBILE_DATA_FILE`).
+	 * @throws what reading the file throws
+	 */
+	mobileData(): Promise<MobileDataSettings> {
+		return readMobileData(this.plugin.app.vault.adapter)
+	}
+
+	/**
+	 * Saves the person's new mobile-data limits on this device; files they now let through go.
+	 * @throws what writing the file throws
+	 */
+	async setMobileData(settings: Pick<MobileDataSettings, 'home' | 'roaming'>): Promise<MobileDataSettings> {
+		const written = await writeMobileData(this.plugin.app.vault.adapter, settings, Date.now())
+		this.engine?.networkChanged()
+		this.emit()
+		return written
+	}
+
+	/** The files waiting on mobile data, and why (none on Wi-Fi, once a pass has run). */
+	waitingForWifi(): ReadonlyMap<string, 'size' | 'hour' | 'files'> {
+		return this.engine?.waitingForWifi() ?? new Map()
 	}
 
 	private setState(state: SyncState): void {
@@ -833,6 +928,11 @@ export class SyncController {
 	private emit(): void {
 		for (const fn of this.listeners) fn()
 	}
+}
+
+/** The WebView's report of its network (`navigator.connection`), or null where there is none (iOS, older WebViews). */
+function cellularReport(): { type?: string; addEventListener(type: 'change', fn: () => void): void; removeEventListener(type: 'change', fn: () => void): void } | null {
+	return (navigator as unknown as { connection?: ReturnType<typeof cellularReport> }).connection ?? null
 }
 
 export function registerSync(plugin: OxidianPlugin): SyncController {

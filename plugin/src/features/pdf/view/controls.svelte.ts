@@ -45,8 +45,12 @@ export class PdfControls {
 	pages = $state(0)
 	/** The PDF's own page labels (`own/labels.ts`): the page field shows and takes them; null for none. */
 	labels: readonly string[] | null = $state.raw(null)
-	/** The zoom as people count it: 1 is actual size. */
-	zoom = $state(1)
+	#zoom = $state(1)
+	/** The zoom changed less than `zoomShownFor` ago: a phone, which has no zoom label, shows it meanwhile. */
+	zoomChanging = $state(false)
+	/** How long the zoom is shown after it last changed, in ms. */
+	zoomShownFor = 1200
+	#zoomTimer: ReturnType<typeof setTimeout> | undefined
 	findOpen = $state(false)
 	query = $state('')
 	/** Matches found so far. */
@@ -83,6 +87,23 @@ export class PdfControls {
 	saveError: string | null = $state(null)
 
 	constructor(public actions: PdfControlActions) {}
+
+	/** The zoom as people count it: 1 is actual size. */
+	get zoom(): number {
+		return this.#zoom
+	}
+
+	/**
+	 * Sets the zoom; a different one is `zoomChanging` until `zoomShownFor` passes with no other. (The view sets
+	 * it on every move of the camera, a pan too, which leaves it as it was.)
+	 */
+	set zoom(value: number) {
+		if (value === this.#zoom) return
+		this.#zoom = value
+		this.zoomChanging = true
+		clearTimeout(this.#zoomTimer)
+		this.#zoomTimer = setTimeout(() => (this.zoomChanging = false), this.zoomShownFor)
+	}
 
 	/** Opens find (or focuses its field when open), as Ctrl/Cmd+F does. */
 	openFind(): void {

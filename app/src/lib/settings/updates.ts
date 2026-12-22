@@ -27,7 +27,12 @@ export function sizeText(bytes: number): string {
  */
 export function updateLine(info: UpdateInfo | null): UpdateLine {
 	if (!info) return { text: 'Checking for updates…', tone: 'normal' }
-	if (info.latest) return { text: `Version ${info.latest.version} is available (${sizeText(info.latest.size)})`, tone: 'available' }
+	if (info.ready) return { text: 'The update is downloaded: restart the app to install it', tone: 'available' }
+	if (info.latest) {
+		const size = info.latest.size > 0 ? ` (${sizeText(info.latest.size)})` : ''
+		return { text: info.latest.version ? `Version ${info.latest.version} is available${size}` : `A newer version is available${size}`, tone: 'available' }
+	}
+	if (info.error === 'unavailable') return { text: 'Google Play’s updates can’t be reached on this phone', tone: 'warning' }
 	if (info.error === 'offline') return { text: 'Couldn’t check: the phone is offline, or GitHub can’t be reached', tone: 'warning' }
 	if (info.error === 'bad-release') return { text: 'The latest release on GitHub can’t be installed by the app (it lacks its APK or checksum). Try again later.', tone: 'warning' }
 	if (info.checkedAt === null) return { text: 'Not checked yet', tone: 'normal' }

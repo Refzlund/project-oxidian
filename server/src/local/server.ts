@@ -94,6 +94,10 @@ export function startLocalServer(
 		},
 		async get(key) {
 			return store.get(key) ?? null;
+		},
+		async body(key) {
+			const bytes = store.get(key);
+			return bytes ? { body: bytes, size: bytes.byteLength } : null;
 		}
 	};
 

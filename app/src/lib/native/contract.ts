@@ -122,6 +122,118 @@ export interface VaultLink {
 	location: string
 }
 
+/** One line of the install's checklist: still to do, being done now, or done. */
+export type InstallStep = 'todo' | 'active' | 'done'
+
+/**
+ * "Install your vault" (Kotlin vault/install/InstallState.kt): the app installs the whole vault into a folder the
+ * person picks, before Obsidian first opens it, and the plugin then joins with a one-time code without downloading
+ * anything twice. The code itself never crosses to the webview.
+ */
+export interface InstallState {
+	/**
+	 * `idle`: nothing picked; `confirm`: a folder picked (its size being worked out); `waiting`: started, waiting for the
+	 * network chosen; `running`; `done`; `failed` (`error` says why, and it can be started again).
+	 */
+	phase: 'idle' | 'confirm' | 'waiting' | 'running' | 'done' | 'failed'
+	/** The vault folder's name (the pairing's vault name before a folder is picked). */
+	vaultName: string
+	/** Where the vault folder is, in words (`Documents/Family`); null before a folder is picked. */
+	location: string | null
+	/**
+	 * The picked folder IS the vault (it was empty when picked), named by its own name; false when the vault is a folder
+	 * made inside the picked one, whose name the person may change (`installName`).
+	 */
+	inPlace: boolean
+	/** In place, when the folder's own name may not work on every computer: words for the screen (it is used anyway); null otherwise. */
+	nameWarning: string | null
+	/** Where the vault folder's parent is, in words (`Documents`), for showing the path as its name is typed; null in place or when unknown. */
+	parent: string | null
+	/** The download's size in bytes, once the vault's file list was read; null before (or from an older server). */
+	size: number | null
+	/** The phone's network now costs by the byte (not NET_CAPABILITY_NOT_METERED), or there is none. */
+	metered: boolean
+	/**
+	 * The confirm screen's buttons, the default first: `wifi` (Install, or Install on Wi-Fi), and `mobile` on a metered
+	 * network, first when the download fits the mobile-data limits for where the phone is (`MobileDataSettings`).
+	 */
+	choices: ('wifi' | 'mobile')[]
+	/** The network chosen, once started. */
+	network: 'wifi' | 'mobile' | null
+	/** Obsidian is installed on this phone now. */
+	obsidian: boolean
+	steps: { obsidian: InstallStep; folder: InstallStep; files: InstallStep; link: InstallStep }
+	/** How far the files have got, and the line to show for it ("1,240 of 3,100 files · 180 of 340 MB"); null before. */
+	progress: { filesDone: number; filesTotal: number; bytesDone: number; bytesTotal: number; text: string } | null
+	/** The server can't download for the phone yet: only Oxidian was put in the vault, and it downloads the files itself. */
+	olderServer: boolean
+	/** The vault's Oxidian is older than one that reads the phone's file list: only Oxidian was put in the vault, and it downloads the files itself. */
+	oldPlugin: boolean
+	/**
+	 * Whether the server can make this phone's codes: true it took the phone's step-up key, false it is too old to (then
+	 * only a join link's code can install the vault), null not known yet.
+	 */
+	serverReady: boolean | null
+	/** The phone had no room for the attachments: notes only, Oxidian brings the rest. */
+	notesOnly: boolean
+	/** Files left for Oxidian to bring itself (names this phone can't hold, too large, refused). */
+	leftToPlugin: number
+	/** Why the install stopped, in words for the screen; null unless `failed`. */
+	error: string | null
+	/** The guide to Obsidian's first-run taps was shown; "Open Obsidian" then opens the vault itself. */
+	guideSeen: boolean
+	/** The phone has a screen lock now: making links and installing the vault need one ("Confirm it's you"). */
+	screenLock: boolean
+	/** What this phone keeps ("Choose what to keep"): only settings that differ from what they inherit; empty: everything. */
+	keep: KeepChoice[]
+	/** Days unused before "On demand" files go back to placeholders; null: Oxidian's default. */
+	quietDays: number | null
+	/** A code for the vault is kept (made for "Choose what to keep"): Install needs no second "Confirm it's you". */
+	codeReady: boolean
+	/** "Confirm it's you" passed within the last 5 minutes: Install starts without asking again. */
+	checkFresh: boolean
+}
+
+/** What a device keeps of a part of the vault: on it, a placeholder that downloads when used, or nothing. */
+export type KeepMode = 'keep' | 'demand' | 'skip'
+
+/** One choice of what to keep: a folder or a file, and its mode. */
+export interface KeepChoice {
+	path: string
+	mode: KeepMode
+}
+
+/** One row of "Choose what to keep": a folder or a file of the vault, and what this phone does with it. */
+export interface KeepEntry {
+	path: string
+	name: string
+	folder: boolean
+	/** Files in it (a folder), or 1. */
+	files: number
+	size: number
+	/** Its own choice, or the one it inherits from its nearest folder (`own` false: shown dimmed). */
+	mode: KeepMode
+	own: boolean
+}
+
+/**
+ * How "Confirm it's you" ended: `no-lock` when the phone has no screen lock to check with; `key-lost` when the phone's
+ * step-up key stopped working (the screen lock was removed since), so the app must be paired again.
+ */
+export type IdentityOutcome = 'passed' | 'cancelled' | 'no-lock' | 'key-lost' | 'failed'
+
+/**
+ * A link the phone made (Settings → Vault and sync → Links, Kotlin core/Links.kt): `device` sets up a computer of
+ * yours, `person` invites someone new, `widget` pairs another phone. Each works once.
+ */
+export interface MadeLink {
+	kind: 'device' | 'person' | 'widget'
+	/** The join page (`<server>/join/<vault>/<code>`): what is copied and shared. */
+	url: string
+	/** What the QR code carries: the join page, or for another phone the `oxidian://pair?…` link its Pair screen scans. */
+	qr: string
+}
+
 /** What a join code is for, as the server's join page tells without using it (protocol `JoinInfo`). */
 export interface JoinInfo {
 	/** `person`: someone new joins the vault; `device`: another device of `personName`. */
@@ -329,17 +441,57 @@ export interface Prefs {
 	supporter?: boolean
 	/** Which calendar the phone shows; `auto` until chosen. Change it with `setCalendarView`, which also fetches it. */
 	calendar: CalendarPref
+	/** "Check for update when opening the app" (at most every 20 minutes); on by default. */
+	updateCheck: boolean
+	/** "Ask to update immediately when opening the app" (off: the update waits in the menu); on by default. */
+	updateAsk: boolean
 }
 
-/** What the free APK's updater knows (the Google Play build: `enabled` false, nothing else). */
+/**
+ * One place's mobile-data limits (round-2 contract, section C; Kotlin mobiledata/MobileDataSettings.kt). Bytes are
+ * decimal: 1 MB is 1,000,000.
+ */
+export interface MobileDataLimits {
+	/** The largest attachment that syncs on mobile data: `never` (nothing does), a size, or `always` (any size). */
+	maxFileBytes: number | 'never' | 'always'
+	/** Attachment bytes, up and down together, in a rolling hour. */
+	bytesPerHour: number | 'unlimited'
+	/** More new attachment files than this waiting means waiting for Wi-Fi; `never` never waits. */
+	waitAboveFiles: number | 'never'
+}
+
+/** The vault's `.oxidian/mobile-data.json`, as the app and the plugin both write it; the newer `changedAt` wins. */
+export interface MobileDataSettings {
+	/** When it was last changed, ms since 1970; 0 for the defaults nobody set. */
+	changedAt: number
+	home: MobileDataLimits
+	/** While the phone roams on a foreign network. */
+	roaming: MobileDataLimits
+}
+
+/** Settings → Vault and sync → Mobile data. */
+export interface MobileDataView {
+	settings: MobileDataSettings
+	/** The network now: `wifi` (unmetered), `mobile` (metered, at home), `roaming`, or `offline`. */
+	network: 'wifi' | 'mobile' | 'roaming' | 'offline'
+	/** How many vault folders on this phone the app can write the settings into (0: only the app's own copy). */
+	folders: number
+}
+
+/** What this build's updater knows: the free APK's (GitHub releases) or the Google Play build's (Play's In-App Updates). */
 export interface UpdateInfo {
-	/** This build updates itself (the free APK). */
+	/** This build can update itself here (false: the Play build where Play's updates can't be reached). */
 	enabled: boolean
+	/** Where updates come from. */
+	source: 'github' | 'play'
 	/** This app's version. */
 	current: string
 	/** The newer release on GitHub, or null when this is the latest (or nothing was found yet). */
 	latest: {
-		version: string
+		/** Its version name; null from Google Play, which gives only its code. */
+		version: string | null
+		/** Google Play's version code for it. */
+		versionCode?: number
 		/** What's new, as its release on GitHub describes it (Markdown). */
 		notes: string
 		/** The release's page on GitHub. */
@@ -353,6 +505,10 @@ export interface UpdateInfo {
 	error: string | null
 	/** Android lets this app hand an update to its installer ("Install unknown apps"). */
 	canInstall: boolean
+	/** Google Play is downloading the update in the background. */
+	downloading: boolean
+	/** Google Play has downloaded it: a restart installs it ("Restart to update"). */
+	ready: boolean
 }
 
 /** Every method the Kotlin `CompanionPlugin` implements, with its arguments and result. */
@@ -419,6 +575,59 @@ export interface NativeMethods {
 	installVault: { args: Record<string, never>; result: { state: 'installed' | 'cancelled'; vault: VaultSetup } }
 	/** Opens the installed vault in Obsidian (at its path when known, else Obsidian's start); rejects when Obsidian is missing. */
 	openVault: { args: Record<string, never>; result: null }
+	/** Where "Install your vault" is. */
+	installState: { args: Record<string, never>; result: InstallState }
+	/**
+	 * Asks for the folder to put the vault in (the picker opens on Documents) and names the vault folder in it; the size
+	 * follows as `install` events. Resolves with the state as it was when the picker was closed without a folder.
+	 */
+	installPickFolder: { args: Record<string, never>; result: InstallState }
+	/**
+	 * Starts the install, right after a passed `confirmIdentity` (it rejects `identity` otherwise): waits for Wi-Fi, or
+	 * uses any network with `mobileData`. It runs on while the app is closed, with a progress notification.
+	 */
+	installStart: { args: { mobileData: boolean }; result: InstallState }
+	/** "Cancel install": stops the install's job and goes back to the confirm step, the folder kept (installing again resumes). */
+	installCancel: { args: Record<string, never>; result: InstallState }
+	/**
+	 * Names the vault folder made inside the picked one, before the install starts. Rejects `bad-name` (not a name every
+	 * system takes), `name-taken` (a file, or a folder with something in it), `in-place` (the vault is the picked folder
+	 * and keeps its name) or `busy` (installing: the name is fixed), each with words for the screen.
+	 */
+	installName: { args: { name: string }; result: InstallState }
+	/**
+	 * Opens "Choose what to keep": reads the vault's file list with the install's code. Without a code kept, call it
+	 * right after `confirmIdentity` for `device` (a code is made then, and Install uses it without asking again).
+	 * Rejects `identity`, `older-server` (only Oxidian can ask then), `offline`, `busy`.
+	 */
+	installChoices: { args: Record<string, never>; result: InstallState }
+	/** One level of the vault's tree (`folder`, '' for the top), or the entries whose name holds `query` (`more`: narrow it). */
+	installTree: { args: { folder?: string; query?: string }; result: { entries: KeepEntry[]; more: boolean } }
+	/** What this phone keeps of a folder or file; no `mode`: it follows its folder again. Rejects `too-many`, `busy`. */
+	installKeep: { args: { path: string; mode?: KeepMode }; result: InstallState }
+	/** Days unused before "On demand" files go back to placeholders (0 to 90); no `days`: Oxidian's default. */
+	installQuietDays: { args: { days?: number }; result: InstallState }
+	/** Opens Obsidian on Google Play, and watches for it being installed (the checklist's first line, or a notification). */
+	installGetObsidian: { args: Record<string, never>; result: null }
+	/** Opens Obsidian after the install: the first time Obsidian itself (after the guide), then the vault by its name. */
+	installOpenObsidian: { args: Record<string, never>; result: null }
+	/**
+	 * "Confirm it's you" with the phone's lock (a strong biometric, or the PIN, pattern or password). With `kind`, the check
+	 * also signs an invite of that kind with the phone's step-up key, which the action right after sends to the server.
+	 * Rejects `key-conflict` before asking when the server holds another key for this phone (pair again).
+	 */
+	confirmIdentity: { args: { title?: string; kind?: 'device' | 'person' | 'widget' }; result: { state: IdentityOutcome } }
+	/** Opens Android's screen to set a screen lock; resolves once the person comes back, saying whether there is one now. */
+	openLockSettings: { args: Record<string, never>; result: { locked: boolean } }
+	/**
+	 * Makes a link right after a passed `confirmIdentity` for the same `kind` (it rejects `identity` otherwise). Rejects
+	 * `forbidden` with "Only an admin can invite people." for a `person` link from someone who isn't one.
+	 */
+	makeLink: { args: { kind: MadeLink['kind'] }; result: MadeLink }
+	/** Opens Android's share sheet with a text. */
+	shareText: { args: { text: string; title?: string }; result: null }
+	/** Copies a text to the clipboard, marked sensitive (Android doesn't preview it). */
+	copyText: { args: { text: string }; result: null }
 	/** Opens Obsidian's page on Google Play. */
 	getObsidian: { args: Record<string, never>; result: null }
 	/** Forgets a kept vault code that ran out (hides the notice). */
@@ -465,6 +674,13 @@ export interface NativeMethods {
 	/** This app's widgets on the home screen, so Settings can open each one's settings. */
 	placedWidgets: { args: Record<string, never>; result: { widgets: { widgetId: number; kind: WidgetKind }[] } }
 	getPrefs: { args: Record<string, never>; result: Prefs }
+	/** The mobile-data limits (the newest of the app's copy and the vault folders'), and the network now. */
+	mobileData: { args: Record<string, never>; result: MobileDataView }
+	/**
+	 * Saves the mobile-data limits, both places whole, into the app and every vault folder it can write; an invalid
+	 * field keeps its value.
+	 */
+	setMobileData: { args: { home: MobileDataLimits; roaming: MobileDataLimits }; result: MobileDataView }
 	/** Saves prefs; a `calendar` given here is saved too, but fetched only at the next refresh (use `setCalendarView`). */
 	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
 	/**
@@ -493,9 +709,11 @@ export interface NativeMethods {
 	checkUpdate: { args: { force: boolean }; result: UpdateInfo }
 	/**
 	 * Downloads the newer release, checks it, and opens Android's installer (`installing`); or, when Android
-	 * doesn't allow this app to install yet, opens that setting (`permission`).
+	 * doesn't allow this app to install yet, opens that setting (`permission`). The Google Play build: Play's prompt,
+	 * then a download in the background (`downloading`, or `cancelled`); once `ready`, it installs and restarts the
+	 * app (`restarting`).
 	 */
-	installUpdate: { args: Record<string, never>; result: { state: 'installing' | 'permission' } }
+	installUpdate: { args: Record<string, never>; result: { state: 'installing' | 'permission' | 'downloading' | 'restarting' | 'cancelled' } }
 	/** Where the app was opened from (a widget tap or notification), consumed once. */
 	takeLaunch: { args: Record<string, never>; result: Launch | null }
 }
@@ -509,6 +727,8 @@ export type Launch =
 	| { to: 'pick-note'; widgetId: number }
 	| { to: 'widget-settings'; widgetId: number }
 	| { to: 'note'; fileId: string }
+	/** An install notification ("Obsidian is installed — tap to continue", the end): the install screen. */
+	| { to: 'install' }
 	/** A join link opened the app (the join page's "Open in the app"); `link` is rebuilt from its checked fields. */
 	| { to: 'join'; link: string }
 
@@ -522,4 +742,6 @@ export interface NativeEvents {
 	launch: Launch
 	/** How far the update's download has got, in bytes (`total` 0 when unknown). */
 	updateProgress: { received: number; total: number }
+	/** "Install your vault" changed: a step done, files counted, Obsidian installed, finished or failed. */
+	install: InstallState
 }

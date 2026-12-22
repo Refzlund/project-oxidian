@@ -47,7 +47,7 @@ private val CODE = Regex("^[A-Za-z0-9_-]{8,64}$")
 private const val JS_SPACE = "\t\n\u000B\u000C\r \u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"
 
 /** @description `text.trim()` as JavaScript does it. */
-private fun jsTrim(text: String): String = text.trim { it in JS_SPACE }
+internal fun jsTrim(text: String): String = text.trim { it in JS_SPACE }
 
 /**
  * @description A server address reduced to its origin, as `cleanServer` in join.ts: http or https, no path

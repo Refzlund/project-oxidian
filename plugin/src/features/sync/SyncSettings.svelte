@@ -12,6 +12,7 @@
 	import HeldFiles from './HeldFiles.svelte'
 	import RecentlyDeleted from './RecentlyDeleted.svelte'
 	import PairPhone from './PairPhone.svelte'
+	import MobileDataSettings from './MobileDataSettings.svelte'
 	import People from './People.svelte'
 	import { DEPLOY_URL } from '@oxidian/protocol'
 	import { QUIET_DAY_CHOICES, quietLabel } from './on-demand-words'
@@ -201,6 +202,7 @@
 			</select>
 		</SettingItem>
 	{/if}
+	<MobileDataSettings {sync} />
 	<SettingItem name="Recovery link" description={recoveryText}>
 		{#if recoveryMade}
 			<button class="mod-warning" disabled={busy} onclick={cancelRecovery}>Cancel it</button>

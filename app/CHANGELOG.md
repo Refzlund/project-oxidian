@@ -1,5 +1,51 @@
 # @oxidian/app
 
+## 0.3.1
+
+### Patch Changes
+
+- 82744b3: "What to keep on this phone": an open folder's arrow points down, and a folder with one file says "1 file".
+
+## 0.3.0
+
+### Minor Changes
+
+- d696201: Settings → Vault and sync → Mobile data: how much the vault syncs on mobile data, at home and when travelling abroad (the largest file, a limit per hour, and a file count above which it waits for Wi-Fi), shared with Oxidian's Sync settings in Obsidian. The app tells Oxidian whether the phone is on mobile data or roaming, and "Install your vault" defaults to mobile data when the download fits these limits.
+- d696201: Choose what your phone keeps before it installs your vault. On the install screen, "What to keep on this phone" says "Everything" until you tap it. It then lists your vault's folders and files, with a search box, and you can set each one to "Keep on this device", "On demand" or "Don't keep". A folder's choice applies to everything inside it, unless you choose differently for something inside. Only what you keep is downloaded, and Oxidian follows the same choice when it starts.
+  
+  Installing is also faster. Notes come down in larger batches, several files are written at once, and small attachments arrive many to a request when the server supports it.
+- d696201: The app now looks for an update when you open it, at most every 20 minutes. When there is one, it asks "Update Oxidian from 0.2.2 to 0.3.0", with Install now or Later. Either way, the menu (☰) gets a small dot and a row to update. The free APK downloads the update and opens Android's installer, as before. The Google Play version updates through Google Play: Install now downloads it in the background, and "Restart to update" finishes it. Two new switches in Settings → Updates and about turn off the check, or just the question, when the app opens.
+
+### Patch Changes
+
+- @oxidian/calendar@0.1.3
+  - @oxidian/drawing@0.1.3
+
+## 0.2.2
+
+### Patch Changes
+
+- 64be986: The "Vault not on your phone" card on the calendar now has an X. If you don't want to install your vault on the phone, close it: "Install your vault" then waits in the menu (☰), which shows a small dot until you've opened it once. Once your vault is installed, "Open Obsidian" is in the menu instead of on the calendar.
+
+## 0.2.1
+
+### Patch Changes
+
+- 2ed3682: Installing your vault into an empty folder now uses that folder as the vault, instead of making another folder of the same name inside it. A folder that already has things in it still gets the vault in a folder of its own, and you can now choose that folder's name on the confirm screen.
+
+## 0.2.0
+
+### Minor Changes
+
+- aa55014: Install your vault on your phone from the app. When your vault isn't on the phone yet, the start screen says "Vault not on your phone" with "Install your vault": pick where it goes (Documents is offered first), see how big it is, and tap Install (or "Install on Wi-Fi" or "Use mobile data" when you're on a paid connection). The phone asks you to confirm it's you with its own lock first. The app then puts Oxidian and all your files in the folder, and a checklist ticks off as it goes: getting Obsidian from Google Play, creating the folder, syncing your files, and linking Oxidian to your vault. It carries on while the app is closed, with a notification showing how far it has got, waits for Wi-Fi if you asked it to, and picks up where it stopped, also after the phone restarts. "Cancel install" stops it. When it's done, "Open Obsidian" first shows the few taps Obsidian asks for the first time. With a server that can't do this yet, the app puts in Oxidian only, as before, and Oxidian downloads your files.
+  
+  Links are new too, in Settings → Vault and sync → Links: "Set up a computer" makes a join link for a computer of yours, "Invite someone" makes one for someone new (admins only), and "Pair another phone" shows a QR code to scan in the app on the other phone. Each link is shown as text you can copy or share, and as a QR code, and the phone asks you to confirm it's you before making it. Links and installing need a screen lock on the phone; a phone without one says so once on the start screen. A phone paired before this update sets up its link confirmation by itself, and your other devices running Oxidian 0.6.2 or later are told once when it does.
+
+### Patch Changes
+
+- @oxidian/calendar@0.1.2
+  - @oxidian/drawing@0.1.2
+
 ## 0.1.22
 
 ### Patch Changes

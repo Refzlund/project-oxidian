@@ -1,5 +1,21 @@
 # @oxidian/protocol
 
+## 0.1.3
+
+### Patch Changes
+
+- d696201: Setting up a new device downloads a vault faster. Attachments come down up to 32 at a time in one request instead of one request each, and note texts come 500 at a time instead of 100, so a vault with thousands of small files needs far fewer round trips. The Windows setup program can also offer a choice per file, not only per folder: when you join, the server lists the files you're allowed to see (up to 20,000; past that you choose by folder as before).
+- d696201: A ready vault's join file may carry up to 5,000 choices of what this device keeps (it was 500), so choices for single files, not just folders, are all kept.
+- d696201: Limits for mobile data on your phone, in Oxidian's Sync settings under "Mobile data" (the Oxidian app has the same settings and shares them). For at home and for when travelling abroad, choose the largest file that syncs over mobile data (from Never to Always), the most it may use in an hour, and how many new files at once wait for Wi-Fi, so a pile of new pictures doesn't use up your data. Notes always sync, and a file you open or restore always comes. Files that wait show as "waiting for Wi-Fi" and go by themselves once you're on Wi-Fi again, or once the hour has room. A new file that waits shows as a placeholder you can still open.
+
+## 0.1.2
+
+### Patch Changes
+
+- aa55014: A vault the phone app downloads before Obsidian opens it is taken as already synced when Oxidian joins with that vault's join code: files changed, moved or deleted elsewhere meanwhile are updated, moved or deleted on the phone, rather than copied or uploaded again. To match the list the phone app writes, Oxidian keeps a fingerprint of the join code it joined with (never the code itself).
+- aa55014: Your phone can now set up a vault for you. A paired phone can make join links: a link for one of your own devices, a link for a new person if you're an admin, or a link that pairs another phone. Each link needs your phone's screen lock or fingerprint, which the server checks with a key your phone registers once. Your other devices are told whenever your phone makes a link for a device or a person. With a device link it just made, the phone can download your vault into a folder before Obsidian opens it, seeing only what you can see; the link stays unused until that vault's Obsidian joins with it.
+- aa55014: When one of your phones makes a join link, or sets up link confirmation long after it was paired, your other devices say so, with how to unpair that phone if it wasn't you. A notice Oxidian doesn't know yet (from a newer server) no longer reads as if your recovery link had been used.
+
 ## 0.1.1
 
 ### Patch Changes

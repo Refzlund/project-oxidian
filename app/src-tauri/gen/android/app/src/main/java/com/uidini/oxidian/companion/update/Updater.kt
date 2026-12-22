@@ -109,12 +109,16 @@ object Updater {
         val release = Release.fromJson(state.optJSONObject("release"))?.takeIf { Updates.isNewer(it.version, current) }
         return JSONObject()
             .put("enabled", enabled)
+            .put("source", "github")
             .put("current", current)
             .put("latest", release?.let { JSONObject().put("version", it.version).put("notes", it.notes).put("page", it.page).put("size", it.apkSize) } ?: JSONObject.NULL)
             .put("checkedAt", state.optLong("checkedAt", 0L).takeIf { it > 0 } ?: JSONObject.NULL)
             .put("error", state.optString("error").ifEmpty { null } ?: JSONObject.NULL)
             // Only asked of Android in the free APK: without the permission declared (the Play build) it throws.
             .put("canInstall", enabled && canInstall(context))
+            // Play's background download only (StoreUpdates.kt): the free APK downloads when Install is tapped.
+            .put("downloading", false)
+            .put("ready", false)
     }
 
     /** @description Whether Android lets this app hand an APK to its installer ("Install unknown apps"). */

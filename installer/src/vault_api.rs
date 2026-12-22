@@ -15,6 +15,8 @@
       minutes from its own clock (LIMITS.clockSkewMs). On a 401 setup takes the time from the answer's `Date`
       header and signs once more; the skew it measured is kept for the finish screen (sync needs the clock right).
     → NOTE: `POST notes/texts` is new in server 0.1.33 (design setup-sync.md §10); an older server answers 404.
+    → NOTE: `POST chunks/bundle` (round 2) sends up to 32 chunks in one answer, framed (`read_frames`); an older
+      server answers 404 (no such route) or 400, and the download falls back to one `GET chunks/<hash>` each.
 */
 
 use std::io::{Read, Write};
@@ -42,8 +44,23 @@ pub const CLOCK_SKEW_MAX_MS: i64 = 5 * 60_000;
 /** A clock further off than this is worth telling the person about: near enough the server's limit to fail soon. */
 pub const CLOCK_SKEW_WARN_MS: i64 = 4 * 60_000;
 
-/** Most ids one `notes/texts` request may carry (`LIMITS.noteTextsBatch`; a test reads it). */
-pub const NOTE_IDS_MAX: usize = 100;
+/** Most ids one `notes/texts` request carries (`LIMITS.noteTextsBatch` from round 2 on; a test reads it). */
+pub const NOTE_IDS_MAX: usize = 500;
+
+/**
+ * Most ids a server before round 2 takes in one `notes/texts` request: it refuses a larger batch as a bad
+ * request (400), and setup then asks this many at a time.
+ */
+pub const NOTE_IDS_OLD: usize = 100;
+
+/** Most chunks one `chunks/bundle` request asks for. */
+pub const BUNDLE_HASHES_MAX: usize = 32;
+
+/** Most chunk bytes one `chunks/bundle` answer carries; a chunk past it is answered absent, and asked again. */
+pub const BUNDLE_BYTES_MAX: u64 = 16 << 20;
+
+/** A bundle frame's head: the chunk's hash (32 bytes), present or not (1), its length (8, big-endian). */
+const FRAME_HEAD: usize = 32 + 1 + 8;
 
 /** The largest snapshot answer setup reads (streamed: never held as text). */
 const SNAPSHOT_MAX: u64 = 256 << 20;
@@ -609,7 +626,7 @@ impl VaultApi {
      * @returns how many bytes were written (the caller checks size and hash)
      */
     pub fn chunk(&self, hash: &str, expected: u64, sink: &mut dyn Write) -> Result<u64, ApiError> {
-        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if !is_hash(hash) {
             return Err(ApiError::Malformed("a chunk hash that isn't one"));
         }
         let url = self.url(&format!("chunks/{hash}"));
@@ -632,7 +649,8 @@ impl VaultApi {
 
     /**
      * @description The texts of up to `NOTE_IDS_MAX` notes as UTF-8 bytes (`POST notes/texts`, server 0.1.33+).
-     * @throws 404 from an older server, which has no such route
+     * @throws 404 from an older server, which has no such route; 400 from a server before round 2 for more than
+     *   `NOTE_IDS_OLD` ids
      */
     pub fn note_texts(&self, ids: &[String]) -> Result<NoteTexts, ApiError> {
         assert!(!ids.is_empty() && ids.len() <= NOTE_IDS_MAX, "1 to {NOTE_IDS_MAX} ids a request");
@@ -654,6 +672,140 @@ impl VaultApi {
         }
         Ok(NoteTexts { notes, missing: answer.missing, later: answer.later, large: answer.large })
     }
+
+    /**
+     * @description Up to `BUNDLE_HASHES_MAX` chunks in one answer (`POST chunks/bundle`), each handed to `frames` as
+     *   it streams in (`read_frames`): a chunk the server didn't send (missing, not readable here, or past its
+     *   16 MiB) comes as absent.
+     * @param chunks - the chunks asked for, in order; the answer's frames follow this order
+     * @throws 404 or 400 from a server without the route; `Malformed` for an answer that breaks the framing;
+     *   `Sink` when `frames` refused bytes (the download is stopping)
+     */
+    pub fn chunk_bundle(&self, chunks: &[ChunkRef], frames: &mut dyn Frames) -> Result<(), ApiError> {
+        assert!(!chunks.is_empty() && chunks.len() <= BUNDLE_HASHES_MAX, "1 to {BUNDLE_HASHES_MAX} chunks a request");
+        if !chunks.iter().all(|c| is_hash(&c.hash)) {
+            return Err(ApiError::Malformed("a chunk hash that isn't one"));
+        }
+        let hashes: Vec<&str> = chunks.iter().map(|c| c.hash.as_str()).collect();
+        let body = serde_json::to_vec(&serde_json::json!({ "hashes": hashes })).expect("serializes");
+        let url = self.url("chunks/bundle");
+        let mut response = self.authed(&|bearer| {
+            self.agent
+                .post(&url)
+                .header("x-oxidian-protocol", PROTOCOL_VERSION.to_string())
+                .header("authorization", bearer)
+                .header("content-type", "application/json")
+                .header("accept", "application/octet-stream")
+                .send(&body[..])
+        })?;
+        // The framing caps what is read; this is a second fence for an answer that never ends.
+        let most = BUNDLE_BYTES_MAX + (FRAME_HEAD * BUNDLE_HASHES_MAX) as u64 + 1;
+        let mut reader = response.body_mut().with_config().limit(most).reader();
+        read_frames(&mut reader, chunks, frames)
+    }
+}
+
+/** @description Whether `hash` is a chunk hash: 64 lower-case hex digits (it goes into a URL or a request as it is). */
+fn is_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/*
+    ──────────────────────────────
+           Chunk bundles
+    ──────────────────────────────
+    `POST chunks/bundle` answers `application/octet-stream`: one frame per chunk asked (a repeated hash too), in the
+    order asked,
+    `[32 bytes hash][1 byte: 1 present, 0 absent][8 bytes big-endian length][the chunk's bytes]`. An absent frame
+    has length 0: a chunk the device can't read, a missing one, or one past the answer's 16 MiB (the server stops
+    at the first that doesn't fit, so it and every later one are absent; they are asked again). Each frame is
+    checked against what was asked before a byte of it is passed on.
+*/
+
+/** Where a bundle's frames go, as they stream in. */
+pub trait Frames {
+    /** @description Frame `index` (of the chunks asked) begins; `present` false: the server didn't send it. */
+    fn start(&mut self, index: usize, present: bool);
+    /**
+     * @description Some of frame `index`'s bytes, in order.
+     * @throws to stop reading the answer at once (the download is stopping); `read_frames` then answers `Sink`
+     */
+    fn bytes(&mut self, index: usize, bytes: &[u8]) -> std::io::Result<()>;
+    /** @description Frame `index` is complete: every byte its head announced was passed on. */
+    fn end(&mut self, index: usize);
+}
+
+/**
+ * @description Reads a bundle answer: one frame per chunk in `asked`, in that order, each handed to `frames`.
+ *   Refused as `Malformed` before any of its bytes are passed on: a frame naming another chunk than the one asked
+ *   at its place, a flag other than 0 or 1, an absent frame with a length, a present one whose length isn't its
+ *   chunk's listed size, more chunk bytes than `BUNDLE_BYTES_MAX` in all, or anything after the last frame.
+ * @returns Ok once every frame was read. On an error, frames before it were already passed on whole; the download
+ *   gives them back all the same (presync.rs `give_back`), as the server asks of an answer that broke off.
+ * @throws `Network` when the answer stops early (inside a frame or between two), `Sink` when `frames` refused bytes
+ */
+pub fn read_frames(reader: &mut dyn Read, asked: &[ChunkRef], frames: &mut dyn Frames) -> Result<(), ApiError> {
+    let cut = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => ApiError::Network("the server's answer was cut off".into()),
+        _ => ApiError::Network(e.to_string()),
+    };
+    let mut total = 0u64;
+    let mut buffer = vec![0u8; 64 * 1024];
+    for (index, chunk) in asked.iter().enumerate() {
+        let mut head = [0u8; FRAME_HEAD];
+        reader.read_exact(&mut head).map_err(cut)?;
+        if hex_of(&head[..32]) != chunk.hash {
+            return Err(ApiError::Malformed("a bundle frame for another chunk than the one asked"));
+        }
+        let length = u64::from_be_bytes(head[33..].try_into().expect("8 bytes"));
+        let present = match head[32] {
+            0 if length == 0 => false,
+            1 => true,
+            _ => return Err(ApiError::Malformed("a bundle frame's head isn't one")),
+        };
+        if present && (length != chunk.size || length > CHUNK_MAX) {
+            return Err(ApiError::Malformed("a bundle frame whose length isn't its chunk's"));
+        }
+        total += length;
+        if total > BUNDLE_BYTES_MAX {
+            return Err(ApiError::Malformed("a bundle larger than a server sends"));
+        }
+        frames.start(index, present);
+        let mut left = length;
+        while left > 0 {
+            let room = buffer.len().min(left as usize);
+            let read = reader.read(&mut buffer[..room]).map_err(cut)?;
+            if read == 0 {
+                return Err(ApiError::Network("the server's answer was cut off".into()));
+            }
+            frames.bytes(index, &buffer[..read]).map_err(ApiError::Sink)?;
+            left -= read as u64;
+        }
+        frames.end(index);
+    }
+    let mut probe = [0u8; 1];
+    match reader.read(&mut probe).map_err(cut)? {
+        0 => Ok(()),
+        _ => Err(ApiError::Malformed("more after a bundle's last frame")),
+    }
+}
+
+/** @description Bytes as lower-case hex. */
+fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/**
+ * @description One bundle frame as a server writes it, for tests: `data` None is an absent frame.
+ * @param hash - the chunk's hash as hex (64 digits)
+ */
+#[cfg(test)]
+pub fn frame(hash: &str, data: Option<&[u8]>) -> Vec<u8> {
+    let mut out: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16).expect("hex")).collect();
+    out.push(u8::from(data.is_some()));
+    out.extend_from_slice(&(data.map_or(0, <[u8]>::len) as u64).to_be_bytes());
+    out.extend_from_slice(data.unwrap_or_default());
+    out
 }
 
 impl zeroize::Zeroize for SessionAnswer {
@@ -928,13 +1080,9 @@ mod tests {
         assert_eq!(CHUNK_MAX, 16 * 1024 * 1024);
         assert!(line("clockSkewMs").contains("5 * 60_000"), "{}", line("clockSkewMs"));
         assert_eq!(CLOCK_SKEW_MAX_MS, 5 * 60_000);
-        // → NOTE: `noteTextsBatch` arrives with the server piece (feat/presync-server); until this branch has it, its
-        //   value is checked from the design (100), and the check reads limits.ts once it is there.
-        if limits.contains("noteTextsBatch:") {
-            assert_eq!(line("noteTextsBatch").split(':').nth(1).unwrap().trim().trim_end_matches(','), NOTE_IDS_MAX.to_string());
-        } else {
-            assert_eq!(NOTE_IDS_MAX, 100);
-        }
+        // The protocol's batch is NOTE_IDS_MAX; NOTE_IDS_OLD is only what an older server still takes.
+        let batch = line("noteTextsBatch").split(':').nth(1).unwrap().trim().trim_end_matches(',').to_string();
+        assert_eq!(batch, NOTE_IDS_MAX.to_string(), "noteTextsBatch is {batch}");
         let router = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../server/src/http/router.ts")).unwrap();
         assert!(router.contains("request.headers.get('x-oxidian-protocol')"), "the header's name");
     }
@@ -1182,6 +1330,140 @@ mod tests {
         });
         let api = VaultApi::new(device(&old), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
         assert_eq!(api.note_texts(&["n1".into()]).unwrap_err().status(), Some(404));
+    }
+
+    /** What `read_frames` passed on, as (index, present, bytes, ended). */
+    #[derive(Default)]
+    struct Recorded(Vec<(usize, bool, Vec<u8>, bool)>);
+
+    impl Frames for Recorded {
+        fn start(&mut self, index: usize, present: bool) {
+            self.0.push((index, present, Vec::new(), false));
+        }
+
+        fn bytes(&mut self, index: usize, bytes: &[u8]) -> std::io::Result<()> {
+            let last = self.0.last_mut().unwrap();
+            assert_eq!(last.0, index);
+            last.2.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn end(&mut self, index: usize) {
+            let last = self.0.last_mut().unwrap();
+            assert_eq!(last.0, index);
+            last.3 = true;
+        }
+    }
+
+    /** @description A chunk asked for, by its bytes. */
+    fn asked(data: &[u8]) -> ChunkRef {
+        ChunkRef { hash: crate::presync::sha256_hex(data), size: data.len() as u64 }
+    }
+
+    /** @description `read_frames` over `body` for `chunks`: its result and what it passed on. */
+    fn frames_of(body: &[u8], chunks: &[ChunkRef]) -> (Result<(), ApiError>, Vec<(usize, bool, Vec<u8>, bool)>) {
+        let mut recorded = Recorded::default();
+        let result = read_frames(&mut &body[..], chunks, &mut recorded);
+        (result, recorded.0)
+    }
+
+    #[test]
+    fn bundle_frames_are_read_in_order_and_an_absent_one_says_so() {
+        let (a, b, c) = (asked(b"alpha"), asked(b""), asked(&[7u8; 100_000]));
+        let body = [frame(&a.hash, Some(b"alpha")), frame(&b.hash, None), frame(&c.hash, Some(&[7u8; 100_000]))].concat();
+        let (result, seen) = frames_of(&body, &[a.clone(), b.clone(), c.clone()]);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(seen, [(0, true, b"alpha".to_vec(), true), (1, false, vec![], true), (2, true, vec![7u8; 100_000], true)], "a 100 KB frame arrives whole, in pieces");
+
+        // An empty chunk sent as present: a frame of length 0.
+        let body = frame(&b.hash, Some(b""));
+        assert_eq!(frames_of(&body, std::slice::from_ref(&b)).1, [(0, true, vec![], true)]);
+    }
+
+    #[test]
+    fn a_cut_off_bundle_keeps_the_frames_that_came_whole() {
+        let (a, c) = (asked(b"alpha"), asked(b"gamma!"));
+        let whole = [frame(&a.hash, Some(b"alpha")), frame(&c.hash, Some(b"gamma!"))].concat();
+        // Cut inside the second frame's bytes, inside its head, and exactly between the two.
+        for (cut, second) in [(whole.len() - 2, Some((1, true, b"gamm".to_vec(), false))), (whole.len() - 6 - 20, None), (whole.len() - 6 - FRAME_HEAD, None)] {
+            let (result, seen) = frames_of(&whole[..cut], &[a.clone(), c.clone()]);
+            assert!(matches!(&result, Err(e @ ApiError::Network(_)) if e.is_retryable()), "{cut}: {result:?}");
+            assert_eq!(seen[0], (0, true, b"alpha".to_vec(), true), "{cut}");
+            assert_eq!(seen.get(1).cloned(), second, "{cut}: a frame cut inside never ends");
+        }
+        assert!(matches!(frames_of(&[], std::slice::from_ref(&a)).0, Err(ApiError::Network(_))), "nothing at all");
+    }
+
+    #[test]
+    fn a_bundle_that_breaks_its_framing_is_refused_before_its_bytes_pass() {
+        let (a, c) = (asked(b"alpha"), asked(b"gamma!"));
+        let malformed = |body: &[u8], chunks: &[ChunkRef]| {
+            let (result, seen) = frames_of(body, chunks);
+            (matches!(result, Err(ApiError::Malformed(_))), seen)
+        };
+        // Longer than its chunk: refused before a byte of it is passed on.
+        let (refused, seen) = malformed(&frame(&a.hash, Some(b"alpha+extra")), std::slice::from_ref(&a));
+        assert!(refused && seen.is_empty(), "oversized");
+        let (refused, _) = malformed(&frame(&a.hash, Some(b"alph")), std::slice::from_ref(&a));
+        assert!(refused, "shorter than its chunk");
+        let (refused, seen) = malformed(&[frame(&c.hash, Some(b"gamma!")), frame(&a.hash, Some(b"alpha"))].concat(), &[a.clone(), c.clone()]);
+        assert!(refused && seen.is_empty(), "frames out of the order asked");
+        let mut flagged = frame(&a.hash, Some(b"alpha"));
+        flagged[32] = 2;
+        assert!(malformed(&flagged, std::slice::from_ref(&a)).0, "a flag that is neither");
+        let mut absent_with_bytes = frame(&a.hash, Some(b"alpha"));
+        absent_with_bytes[32] = 0;
+        assert!(malformed(&absent_with_bytes, std::slice::from_ref(&a)).0, "absent, yet with a length");
+        let (refused, seen) = malformed(&[frame(&a.hash, Some(b"alpha")), b"x".to_vec()].concat(), std::slice::from_ref(&a));
+        assert!(refused && seen.len() == 1 && seen[0].3, "something after the last frame (the frame before it stays good)");
+
+        // More than 16 MiB in all: two chunks of 16 MiB each (listed so), the second refused before it starts.
+        // (The bytes needn't hash to it: checking a chunk's hash is the caller's.)
+        let big = ChunkRef { hash: "ab".repeat(32), size: CHUNK_MAX };
+        let head = || {
+            let mut head = frame(&big.hash, None);
+            head[32] = 1;
+            head[33..].copy_from_slice(&CHUNK_MAX.to_be_bytes());
+            head
+        };
+        let mut body = head();
+        body.resize(body.len() + CHUNK_MAX as usize, 0);
+        body.extend(head());
+        let (result, seen) = frames_of(&body, &[big.clone(), big.clone()]);
+        assert!(matches!(result, Err(ApiError::Malformed(_))) && seen.len() == 1, "over the answer's cap: {result:?}");
+    }
+
+    #[test]
+    fn a_bundle_is_asked_with_its_hashes_and_read_as_frames() {
+        let (a, b) = (asked(b"alpha"), asked(b"beta"));
+        let body = [frame(&a.hash, Some(b"alpha")), frame(&b.hash, None)].concat();
+        let server = TestServer::start(move |request| {
+            if request.path.ends_with("/session") {
+                return Reply::json(200, serde_json::json!({ "token": "t", "expires": system_clock_ms() + 600_000 }));
+            }
+            assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", "/api/vaults/family/chunks/bundle"));
+            assert_eq!(request.header("authorization"), Some("Bearer t"));
+            Reply::bytes(200, body.clone())
+        });
+        let api = VaultApi::new(device(&server), DeviceKeys::from_seed(&[7; 32]), "0.2.1".into());
+        let mut recorded = Recorded::default();
+        api.chunk_bundle(&[a.clone(), b.clone()], &mut recorded).unwrap();
+        assert_eq!(recorded.0, [(0, true, b"alpha".to_vec(), true), (1, false, vec![], true)]);
+        let sent = server.requests("/api/vaults/family/chunks/bundle");
+        assert_eq!(sent[0].json(), serde_json::json!({ "hashes": [a.hash, b.hash] }));
+
+        let bad = ChunkRef { hash: "../snapshot".into(), size: 1 };
+        assert!(matches!(api.chunk_bundle(&[bad], &mut Recorded::default()), Err(ApiError::Malformed(_))), "a hash is checked before it is sent");
+
+        // A server without the route: its 404 comes back as it is, for the download to fall back on.
+        let old = TestServer::start(|request| {
+            if request.path.ends_with("/session") {
+                return Reply::json(200, serde_json::json!({ "token": "t", "expires": system_clock_ms() + 600_000 }));
+            }
+            Reply::json(404, serde_json::json!({ "error": "not-found" }))
+        });
+        let api = VaultApi::new(device(&old), DeviceKeys::from_seed(&[7; 32]), "0.2.1".into());
+        assert_eq!(api.chunk_bundle(&[a], &mut Recorded::default()).unwrap_err().status(), Some(404));
     }
 
     #[test]

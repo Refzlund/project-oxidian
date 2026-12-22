@@ -211,7 +211,7 @@ impl Ui for Shell {
     }
 
     fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
-        let tree = FolderTree::new(&questions.folders);
+        let tree = FolderTree::with_files(&questions.folders, &questions.files);
         let more = !tree.is_empty();
         let names = NamesForm { vault: questions.vault.clone(), ask_person: questions.ask_person, person: String::new(), device: questions.device_name.clone(), missing: false, more };
         let Some(Reply { action: Action::Continue | Action::SetUp, screen: Some(Screen::Names(names)), .. }) = self.ask(Screen::Names(names)) else {
@@ -2124,7 +2124,7 @@ mod tests {
         let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), closing: AtomicBool::new(false) };
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: true };
         let folder = |path: &str| Folder { path: path.into(), files: 1, bytes: 0, more: false };
-        let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: ["Archive", "Library", "Notes", "Notes/2024"].map(folder).to_vec() };
+        let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: ["Archive", "Library", "Notes", "Notes/2024"].map(folder).to_vec(), files: vec![] };
 
         let (choice, answers) = std::thread::scope(|scope| {
             let flow = scope.spawn(|| {

@@ -1,6 +1,6 @@
 {
 	"name": "@oxidian/app",
-	"version": "0.1.22",
+	"version": "0.3.1",
 	"private": true,
 	"type": "module",
 	"imports": {
@@ -20,7 +20,8 @@
 		"@oxidian/drawing": "workspace:*",
 		"@tauri-apps/api": "^2.13.0",
 		"@tauri-apps/plugin-barcode-scanner": "^2.5.3",
-		"@tauri-apps/plugin-opener": "^2.7.3"
+		"@tauri-apps/plugin-opener": "^2.7.3",
+		"qrcode-generator": "2.0.4"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-static": "^4.0.1",

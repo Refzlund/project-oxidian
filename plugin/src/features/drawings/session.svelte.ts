@@ -133,6 +133,19 @@ export interface DrawingHost {
 	 * the editor leaves it; false, or without it, the editor pans by the wheel's pixels as always.
 	 */
 	scrollWheel?(e: WheelEvent): boolean
+	/**
+	 * A finger's press with Select pans the view, as a reader's pages scroll under a finger (a PDF's), instead of
+	 * starting a selection box (`finger-pan.ts`): a tap still selects what's under it, or nothing, and follows a
+	 * link in a text; a press on what's selected, its handles, a crop, a task's box or an idea's buttons is the
+	 * editor's as always; the finger left down after a pinch pans on. Absent or false: a drawing's.
+	 */
+	fingerPans?: boolean
+	/**
+	 * A pan was let go (not taken back by the system, a second finger or a long-press menu): the hand tool's, the
+	 * middle button's, or a finger's (`fingerPans`, or once palm rejection has seen a pen). `e` is the release;
+	 * the host may carry the view on from the motion it followed (a fling).
+	 */
+	panReleased?(e: PointerEvent): void
 	/** Tools the host adds to the toolbar (a PDF's text tools, clear area, redact, region, zoom to area). */
 	hostTools?: HostTool[]
 	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */
@@ -583,6 +596,12 @@ export class DrawingSession {
 	activeTool: string = $state('select')
 	/** Set by the editor: selects these elements (ids that aren't elements are left out). */
 	select: ((ids: string[]) => void) | null = null
+	/**
+	 * Set by the editor: drops the press in progress as the system taking the pointer back would (what it began is
+	 * put back, and nothing more comes of it until it's let go): the host took the press over (a long-press on a
+	 * PDF's text selects a word).
+	 */
+	cancelPress: (() => void) | null = null
 	/**
 	 * Set by the editor: moves elements in place of giving it the drawing again, which it would take as a change
 	 * made elsewhere, undo leaving it where it is (a PDF's pages made room for writing beside one, so the elements on the pages that moved move with

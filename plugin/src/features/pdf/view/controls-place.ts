@@ -2,7 +2,8 @@
 	Where the PDF view's page field and zoom go (design → The controls): a column in the editor's top left, under
 	the sidebar toggle and undo/redo, holding the page field (with find, *Back* and *Show originals*), then the
 	zoom, then find's bar and the status lines. Top centre, as drawings have it, they sat over the paper and the
-	page's text showed behind them; a drawing keeps its zoom there, and so does an embed edited in place.
+	page's text showed behind them; a drawing keeps its zoom there, and so does an embed edited in place. On a
+	phone, styles.css takes the column out to the middle of the top row and hides the zoom (pinch zooms there).
 
 	→ GOTCHA: the editor has no slot for a host's controls, so its own zoom group (`.oxidian-drawing-zoom`: zoom
 	  out, the label `PdfZoomLabel.svelte` stands in for, zoom in) is MOVED into the column, found by class. It

@@ -67,7 +67,14 @@ export const RPC_METHODS = [
 	'unpair',
 	'reportReminders',
 	'reminderStatus',
-	'setBaseFacts'
+	'setBaseFacts',
+	'stepUpKey',
+	'setStepUpKey',
+	'presyncSnapshot',
+	'presyncNoteTexts',
+	'presyncCanReadChunk',
+	'bundleChunks',
+	'presyncBundleChunks'
 ] as const;
 
 export type RpcMethod = (typeof RPC_METHODS)[number];
@@ -77,6 +84,8 @@ const OPEN = new Set<string>(['setup', 'claim', 'deviceKey', 'removal', 'peekInv
 // Reading through its subscriptions and find-notes (whatever its person may, as on any device), its own device,
 // widget commands, its push token and its reminder report, and removing itself. No snapshot, log or socket talk:
 // the phone fetches only what its calendar, widgets and chosen notes need.
+// Installing a vault from the phone: join links, each behind the phone's step-up key (phone-links.ts), and the
+// vault's files read with an unused device code of its person's before that vault's Obsidian joins with it.
 const WIDGET = new Set<string>([
 	'subscribe',
 	'subscription',
@@ -86,7 +95,15 @@ const WIDGET = new Set<string>([
 	'findNotes',
 	'device',
 	'unpair',
-	'reportReminders'
+	'reportReminders',
+	'invite',
+	'invitePreview',
+	'stepUpKey',
+	'setStepUpKey',
+	'presyncSnapshot',
+	'presyncNoteTexts',
+	'presyncCanReadChunk',
+	'presyncBundleChunks'
 ]);
 /**
  * The Worker's own upkeep, called with no principal and never on a device's behalf: storing the facts of bases

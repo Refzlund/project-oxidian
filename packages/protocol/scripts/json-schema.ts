@@ -32,7 +32,9 @@ const DEFINITIONS = {
 	ErrorAnswer: protocol.ErrorAnswerSchema,
 	// The setup program's note download before Obsidian opens (server 0.1.33+).
 	NoteTextsRequest: protocol.NoteTextsRequest,
-	NoteTextsAnswer: protocol.NoteTextsAnswerSchema
+	NoteTextsAnswer: protocol.NoteTextsAnswerSchema,
+	// Many chunks in one answer (`POST chunks/bundle`, `presync/<code>/chunks/bundle`); the answer is binary frames.
+	ChunkBundleRequest: protocol.ChunkBundleRequest
 };
 
 /** The whole document, deterministic, so `--check` compares text. */

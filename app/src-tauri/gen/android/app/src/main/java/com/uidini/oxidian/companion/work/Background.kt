@@ -20,6 +20,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.uidini.oxidian.companion.R
 import com.uidini.oxidian.companion.core.Core
+import com.uidini.oxidian.companion.mobiledata.MobileData
 import com.uidini.oxidian.companion.reminders.MIDNIGHT_CODE
 import com.uidini.oxidian.companion.reminders.Notifier
 import java.time.LocalDate
@@ -34,6 +35,10 @@ import java.util.concurrent.TimeUnit
 	  • after a push: fetch at once (expedited, so Doze doesn't hold it);
 	  • at midnight: plan reminders again and redraw the widgets (today moved), no network needed.
 	Each fetch plans reminders, reports them, and redraws the widgets (see `Core.afterChange`).
+
+	→ KEY: these fetches are ALWAYS exempt from the mobile-data limits (mobiledata/), roaming included: they are small
+	  JSON fetches, and the limits are for files. Holding them while roaming (abroad's default is "never") would
+	  silently stop a traveller's calendar and reminders updating.
 */
 object Background {
     private const val PERIODIC = "refresh-periodic"
@@ -98,6 +103,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         Core.init(applicationContext)
         if (Core.pairing() == null) return Result.success()
         Core.refreshNow()
+        MobileData.refreshQuietly(applicationContext)
         return Result.success()
     }
 

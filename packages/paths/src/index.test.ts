@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { MOBILE_DATA_FILE, NETWORK_FILE, PAIRED_FILE } from '@oxidian/protocol';
 import { classifyPath, conflictName, deviceFilesOf, parseConflictName, pluginCodeDir, scopeOf, syncs } from './index';
 
 const ctx = { configDir: '.obsidian', exclusions: ['Private stuff'], gitRepos: ['Code/repo'] };
@@ -33,6 +34,13 @@ describe('classifyPath', () => {
 		['.hidden', 'binary']
 	];
 	for (const [path, cls] of table) test(`${path} → ${cls}`, () => expect(classifyPath(path, ctx)).toBe(cls as never));
+
+	test("this device's own files in `.oxidian/` (its pairing, its mobile-data limits, its network) never sync", () => {
+		for (const path of [PAIRED_FILE, MOBILE_DATA_FILE, NETWORK_FILE]) {
+			expect(classifyPath(path, ctx)).toBe('device-local');
+			expect(syncs(classifyPath(path, ctx))).toBe(false);
+		}
+	});
 
 	test('what syncs', () => {
 		expect(syncs('device-local')).toBe(false);

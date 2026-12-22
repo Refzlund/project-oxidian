@@ -103,7 +103,8 @@ export const LIMITS = {
 	 * note it sends at all, in UTF-8 bytes: a larger one is listed in `large` and left for Oxidian to fetch in
 	 * segments. Together they keep an answer, and the Durable Object building it, far under its 128 MB.
 	 */
-	noteTextsBatch: 100,
+	// → GOTCHA: servers up to 0.2.0 refuse more than 100 ids (`bad-request`): a client sending more must fall back.
+	noteTextsBatch: 500,
 	noteTextsBytes: 4 * 1024 * 1024,
 	noteTextsNoteMax: 2 * 1024 * 1024,
 	/** Memory budget for loaded note segments on the server, in bytes. */
@@ -131,6 +132,27 @@ export const LIMITS = {
 	 *   (those folders are then kept), so a larger offer would quietly lose choices on every copy already out.
 	 */
 	joinFoldersMax: 500,
+	/**
+	 * Most `folders` choices a join file carries (`joinFileChoices` drops the rest: those paths are kept). Larger than
+	 * `joinFoldersMax` because the phone app and the setup program also choose per FILE, not only per folder offered.
+	 * → GOTCHA: a vault's copy of Oxidian from before this number reads only its first `joinFoldersMax` choices. A
+	 *   writer giving more than that must know the vault's copy is new enough, or put the choices that matter first.
+	 */
+	joinChoicesMax: 5000,
+	/**
+	 * Most files `/join/…/folders?files=1` lists (`JoinFilesListing`); past it the answer says `filesTruncated` and
+	 * the setup program offers folders only.
+	 */
+	joinFilesMax: 20_000,
+	/**
+	 * `POST chunks/bundle` (and a phone's `presync/<code>/chunks/bundle`): most hashes one request may name, and most
+	 * chunk bytes one answer carries; a hash past that is answered absent, to be asked for again. Equal to `chunkMax`,
+	 * so the first chunk that may be sent always fits an answer, and asking again always gets somewhere.
+	 * → NOTE: 32 keeps one answer's subrequests (the vault check, one vault call and a read per chunk) well under the
+	 *   Workers free plan's 50.
+	 */
+	chunkBundleMax: 32,
+	chunkBundleBytes: 16 * 1024 * 1024,
 	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */
 	deleteBrakeShare: 0.5,
 	deleteBrakeMin: 20

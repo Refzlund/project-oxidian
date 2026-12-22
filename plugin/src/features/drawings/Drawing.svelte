@@ -131,6 +131,7 @@
 		type VerticalAlign
 	} from './model'
 	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
+	import { pressPan, tapReach } from './finger-pan'
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { CanvasFeature, DrawingSession, HostTool, PinEditing } from './session.svelte'
@@ -1131,6 +1132,7 @@
 		session.relocate = hostRelocate
 		session.insert = hostInsert
 		session.recordStep = hostRecordStep
+		session.cancelPress = cancelGesture
 		return () => {
 			if (session.fitBox === hostFitBox) session.fitBox = null
 			if (session.setCamera === hostSetCamera) session.setCamera = null
@@ -1139,6 +1141,7 @@
 			if (session.relocate === hostRelocate) session.relocate = null
 			if (session.insert === hostInsert) session.insert = null
 			if (session.recordStep === hostRecordStep) session.recordStep = null
+			if (session.cancelPress === cancelGesture) session.cancelPress = null
 		}
 	})
 
@@ -1416,7 +1419,8 @@
 	// ── Pointers ───────────────────────────────────────────────────────────────
 
 	type Gesture =
-		| { kind: 'pan'; start: Point; camera: { x: number; y: number } }
+		/** `tap`: a finger's press that is a tap until it moves (`DrawingHost.fingerPans`), where it was pressed (world). */
+		| { kind: 'pan'; start: Point; camera: { x: number; y: number }; tap?: { at: Point; moved: boolean } }
 		| { kind: 'zoom'; anchor: Point }
 		/** `snaps`: to other shapes and the grid (not ideas their map places); `edit`: an idea, edited if it was just clicked. */
 		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: { at: Point; before: Set<string> } | null }
@@ -1508,6 +1512,29 @@
 		}
 	}
 
+	/**
+	 * Whether a press with Select is on what answers it itself (`finger-pan.ts`): an element selected, the
+	 * selection's handles, an image being cropped, a task's box, an idea's buttons.
+	 */
+	function pressedOnOwn(e: PointerEvent, world: Point): boolean {
+		if (cropping || (e.target as Element).closest?.('[data-handle], input.task-list-item-checkbox, [data-mind-fold], [data-mind-add]')) return true
+		const hit = pickAt(world, 6 / camera.zoom)
+		return !!hit && selected.has(hit.id)
+	}
+
+	/**
+	 * A finger's tap where it would have panned (`DrawingHost.fingerPans`): a link in drawn text is followed, else
+	 * what a click there selects is selected (nothing over nothing).
+	 */
+	function tapped(at: Point, link: PressedLink | null, e: PointerEvent) {
+		if (link && isClickOn(link, e)) {
+			followLink(link, e)
+			return
+		}
+		const hit = pickAt(at, 6 / camera.zoom)
+		selected = hit ? selectionFor(elements, hit) : new Set()
+	}
+
 	/** Whether a press zooms by dragging: Alt and a mouse's middle button, about the press point, as in Uidini. */
 	const zoomsByDrag = (e: PointerEvent) => e.button === 1 && e.altKey && e.pointerType === 'mouse'
 
@@ -1553,8 +1580,14 @@
 			lockZoomCursor()
 			return
 		}
-		if (role === 'pan' || tool === 'hand' || e.button === 1) {
+		const pans = pressPan({ pointerType: e.pointerType, button: e.button, tool, role, hostTool: !!hostTool, fingerPans: !!host.fingerPans, onOwn: () => pressedOnOwn(e, world) })
+		if (pans) {
 			gesture = { kind: 'pan', start: { x: e.clientX, y: e.clientY }, camera: { x: camera.x, y: camera.y } }
+			if (pans === 'tap-or-pan') {
+				gesture.tap = { at: world, moved: false }
+				// (A link in drawn text is followed if the finger lets go there, `onPointerUp`.)
+				pressedLink = linkAt(e.target as Element, e)
+			}
 			return
 		}
 		e.preventDefault()
@@ -1911,6 +1944,14 @@
 				return
 			}
 			case 'pan':
+				// (A finger's press that may still be a tap pans once it's gone past a tap's reach, from there, as a
+				// phone's pages start to scroll.)
+				if (gesture.tap && !gesture.tap.moved) {
+					if (Math.hypot(e.clientX - gesture.start.x, e.clientY - gesture.start.y) < tapReach) return
+					gesture.tap.moved = true
+					gesture.start = { x: e.clientX, y: e.clientY }
+					gesture.camera = { x: camera.x, y: camera.y }
+				}
 				camera = { ...camera, x: gesture.camera.x + e.clientX - gesture.start.x, y: gesture.camera.y + e.clientY - gesture.start.y }
 				return
 			case 'move': {
@@ -2107,7 +2148,11 @@
 		const wasPinch = pinch !== null
 		pointers.delete(e.pointerId)
 		if (pinch) {
-			if (pointers.size < 2) pinch = null
+			if (pointers.size >= 2) return
+			pinch = null
+			// (Where a finger pans, the one left down after a pinch pans on, as a reader's pages do.)
+			const [left] = pointers.values()
+			if (host.fingerPans && left?.type === 'touch') gesture = { kind: 'pan', start: { x: left.x, y: left.y }, camera: { x: camera.x, y: camera.y } }
 			return
 		}
 		const link = pressedLink
@@ -2128,6 +2173,10 @@
 		switch (g.kind) {
 			case 'zoom':
 				releaseZoomCursor()
+				return
+			case 'pan':
+				if (g.tap && !g.tap.moved) tapped(g.tap.at, link, e)
+				else host.panReleased?.(e)
 				return
 			case 'move': {
 				const drop = mindDrop

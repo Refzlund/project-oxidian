@@ -60,6 +60,16 @@ test('the pointer over text, away from shapes, lets presses through to it; elsew
 	el.remove()
 })
 
+test('a control over the text (the selection pop-up) is no text: its presses stay its own', async () => {
+	const { el, move } = setup()
+	const swatch = el.createDiv({ cls: 'oxidian-pdf-popup' }).createDiv()
+	move(110, 87)
+	await Promise.resolve()
+	swatch.dispatchEvent(new view.PointerEvent('pointermove', { bubbles: true, clientX: 110, clientY: 87 }))
+	expect(el.hasClass('is-over-text')).toBe(false)
+	el.remove()
+})
+
 test('a press let through to the text lets go of the shapes selected in the editor', () => {
 	const { el, span, canvas, selected, press } = setup()
 	el.addClass('is-over-text')

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { JOIN_CHOICES_PLUGIN, JOIN_FILE, olderVersion, SETUP_PENDING_FILE, SETUP_SYNC_PLUGIN, SyncError, type JoinInfo } from '@oxidian/protocol'
+import { JOIN_CHOICES_PLUGIN, JOIN_FILE, olderVersion, seedCodeHash, SETUP_PENDING_FILE, SETUP_SYNC_PLUGIN, SyncError, type JoinInfo } from '@oxidian/protocol'
 import manifest from '../../../manifest.json'
 import type { DeviceState } from './device-store'
 import { inviteLink } from './invite'
@@ -408,7 +408,7 @@ describe('joining with an invite keeps the join file\'s choices with the pairing
 	/** A vault holding `joinFile`, and what claiming and pairing did. */
 	function joining(joinFile: string | null) {
 		const files = new Map<string, string>(joinFile === null ? [] : [[JOIN_FILE, joinFile]])
-		const did = { claimed: [] as string[], paired: [] as DeviceState[] }
+		const did = { claimed: [] as string[], paired: [] as DeviceState[], hashes: [] as string[] }
 		const ports = {
 			adapter: { exists: async (p: string) => files.has(p), read: async (p: string) => files.get(p) ?? '' },
 			claim: async (inv: typeof invite, deviceName: string, personName?: string) => {
@@ -417,7 +417,10 @@ describe('joining with an invite keeps the join file\'s choices with the pairing
 				files.delete(JOIN_FILE)
 				return { device, keys: { publicKey: 'k', secretKey: 's' } as never }
 			},
-			paired: async (state: DeviceState) => void did.paired.push(state)
+			paired: async (state: DeviceState, joinedCodeHash: string) => {
+				did.paired.push(state)
+				did.hashes.push(joinedCodeHash)
+			}
 		}
 		return { ports, did }
 	}
@@ -429,6 +432,13 @@ describe('joining with an invite keeps the join file\'s choices with the pairing
 		expect(did.paired).toEqual([
 			{ device, keys: { publicKey: 'k', secretKey: 's' } as never, deviceName: 'BASIA-LAPTOP', joined: true, joinChoices: { folders: [{ path: 'Archive', mode: 'skip' }], quietDays: 3 } }
 		])
+	})
+
+	test("the pairing is kept with the hash of the code it was claimed with (the phone app's file list names it), and the code isn't kept", async () => {
+		const { ports, did } = joining(null)
+		await joinWith(ports, invite, 'Laptop')
+		expect(did.hashes).toEqual([await seedCodeHash(invite.code)])
+		expect(JSON.stringify(did.paired)).not.toContain(invite.code)
 	})
 
 	test('without a join file for this code, the pairing has no choices at all', async () => {

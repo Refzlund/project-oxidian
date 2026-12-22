@@ -1,6 +1,8 @@
 <!--
 	Settings · Vault and sync: the vault this phone is paired with and when it last synced (tap to sync now), the
-	vault on this phone the app reads note texts from (Use the vault on this phone, Stop), and Unpair, which asks first.
+	vault on this phone the app reads note texts from (Use the vault on this phone, Stop), Mobile data (a subpage: how
+	much syncs on mobile data, at home and abroad), Links (a subpage: join links and pairing another phone), and Unpair,
+	which asks first.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
@@ -126,6 +128,14 @@
 			{:else}
 				<SettingRow icon="folder" label={linking ? 'Choosing the folder…' : 'Use the vault on this phone'} detail="Pick the vault’s folder once" onclick={linking ? undefined : () => void useVault()} />
 			{/if}
+		</SettingsGroup>
+
+		<SettingsGroup title="Mobile data">
+			<SettingRow icon="globe" label="Mobile data" detail="How much syncs on mobile data, at home and abroad" onclick={() => void goto('/settings/vault/mobile-data')} />
+		</SettingsGroup>
+
+		<SettingsGroup title="Links">
+			<SettingRow icon="link" label="Links" detail="Set up a computer, invite someone, pair another phone" onclick={() => void goto('/settings/vault/links')} />
 		</SettingsGroup>
 
 		<SettingsGroup>

@@ -31,6 +31,12 @@ interface DeviceRow {
 	last_seen: number | null;
 	build: string | null;
 	kind: string;
+	/** A widget key's folders (JSON list, see `ROLLBACK_FOLDERS`); null for a full device or a key from before them. */
+	folders: string | null;
+	/** The `at` (ms) of the last step-up this phone's invites were accepted with; null before its first. */
+	step_up_at: number | null;
+	/** When the device joined (ms): its claim, or the vault's setup. */
+	created: number;
 }
 
 /** An invite as a claim reads it. */
@@ -49,10 +55,11 @@ interface InviteRow {
 const RECOVERY = 'rh:';
 
 /**
- * `devices.folders` for a new widget key, and `invites.folders` for a widget code. Never read from server 0.1.36,
- * where the key reads whatever its person may; written only so a server rolled back to before then shows the
- * phone the Calendar folder, as it showed a phone that joined with a join link, rather than nothing (a key
- * without folders saw nothing there).
+ * `devices.folders` for a new widget key, and `invites.folders` for a widget code. From server 0.1.36 the key reads
+ * whatever its person may; written so a server rolled back to before then shows the phone the Calendar folder, as
+ * it showed a phone that joined with a join link, rather than nothing (a key without folders saw nothing there).
+ * `devices.folders` is read for one thing only: a phone's own `widget` invite may name only folders within its own
+ * (phone-links.ts `checkPhoneInvite`).
  */
 const ROLLBACK_FOLDERS = JSON.stringify(['Calendar']);
 /** `OpenInvite.id`: the invite's row, prefixed so it can't be mistaken for a code. */
@@ -74,7 +81,30 @@ interface NoticeRow {
 	device_name: string;
 	at: number;
 	by_person: string | null;
+	/** 'phone-link': the kind of link the phone made ('device' or 'person'); null for every other kind. */
+	link: string | null;
 }
+
+/** The columns a `PersonNotice` is read from. */
+const NOTICE_COLUMNS = 'id, kind, device_id, device_name, at, by_person, link';
+
+/**
+ * The first plugin release that shows the phone notices (`PHONE_NOTICES`) as themselves. Plugins up to 0.6.1 show
+ * every kind but 'device-joined' as the person's recovery link having been used, so the server sends these only from
+ * this build on (`showsPhoneNotices`).
+ * → TODO(owner, at the plugin release): this must equal the first plugin release that knows 'phone-link' and
+ *   'step-up-key', and also the app's `MIN_SEED_V2_PLUGIN` (app/src-tauri/gen/android/app/src/main/java/com/uidini/
+ *   oxidian/companion/vault/install/PluginGate.kt), the same release; scripts/plugin-release-pins.test.ts checks the
+ *   two agree. Confirm both when the plugin is released.
+ */
+export const PHONE_LINK_PLUGIN = '0.6.2';
+
+/** The notice kinds about a person's phone, sent only to plugins from `PHONE_LINK_PLUGIN`. */
+const PHONE_NOTICES = ['phone-link', 'step-up-key'] as const;
+const PHONE_NOTICE_KINDS = new Set<string>(PHONE_NOTICES);
+
+/** Whether a notice kind is one of `PHONE_NOTICES`. */
+export const isPhoneNotice = (kind: string): boolean => PHONE_NOTICE_KINDS.has(kind);
 
 /** People, devices and invites. Signatures and tokens are checked in the Worker; this keeps the records. */
 export class People {
@@ -202,6 +232,24 @@ export class People {
 	}
 
 	/**
+	 * @description The person an unused `device` code adds a device to, read without using the code up: for a phone
+	 *   downloading the vault before the vault's Obsidian joins with that code (phone-links.ts `presyncReader`). The
+	 *   checks `claim` makes before it uses such a code, save the person's own: the caller compares the answer with
+	 *   its signed-in person, who can't be removed.
+	 * @param code - the join code, as sent
+	 * @returns the person's id; null for an unknown code, any kind but `device`, or one used, expired or made by
+	 *   someone since removed
+	 */
+	deviceCodePerson(code: string): string | null {
+		const r = this.sql.all<{ person_id: string | null; created_by: string; expires: number; used: number }>(
+			"SELECT person_id, created_by, expires, used FROM invites WHERE code = ? AND kind = 'device'",
+			code
+		)[0];
+		if (!r || r.used || r.expires < this.now() || this.person(r.created_by)?.removed) return null;
+		return r.person_id;
+	}
+
+	/**
 	 * Records that a device signed in, at most once a minute (a write per sign-in would be wasted), and the build it
 	 * reported, when that changed.
 	 * @param build - null when it reported none: a device moved back to a build from before builds were reported
@@ -280,20 +328,58 @@ export class People {
 	/** What this device hasn't seen yet of its person's notices (none about itself), oldest first. */
 	notices(personId: string, deviceId: string): PersonNotice[] {
 		const seen = this.sql.all<{ n: number }>('SELECT notice_seen AS n FROM devices WHERE device_id = ?', deviceId)[0]?.n ?? 0;
+		// Left out in the query, not after it: a device that never shows them must still reach the notices past them.
 		return this.sql
 			.all<NoticeRow>(
-				'SELECT id, kind, device_id, device_name, at, by_person FROM notices WHERE person_id = ? AND id > ? AND device_id != ? ORDER BY id LIMIT 50',
+				`SELECT ${NOTICE_COLUMNS} FROM notices WHERE person_id = ? AND id > ? AND device_id != ?
+				 AND (kind NOT IN (${PHONE_NOTICES.map(() => '?').join(', ')}) OR ? = 1) ORDER BY id LIMIT 50`,
 				personId,
 				seen,
-				deviceId
+				deviceId,
+				...PHONE_NOTICES,
+				this.showsPhoneNotices(deviceId) ? 1 : 0
 			)
 			.map((r) => this.notice(r));
 	}
 
+	/**
+	 * @description Whether a device is sent the phone notices (`PHONE_NOTICES`): only a plugin from
+	 *   `PHONE_LINK_PLUGIN`, by the build it reported at its last sign-in. An older one would show such a notice as its
+	 *   recovery link having been used, and tell the person to shut out their own phone; it gets nothing instead. A
+	 *   device reporting no build, or a development build, counts as older (`buildAtLeast`).
+	 * @param deviceId - the device to tell
+	 */
+	showsPhoneNotices(deviceId: string): boolean {
+		return buildAtLeast(this.device(deviceId)?.build, PHONE_LINK_PLUGIN);
+	}
+
 	private notice(r: NoticeRow): PersonNotice {
-		const n: PersonNotice = { id: r.id, kind: r.kind === 'device-joined' ? 'device-joined' : 'recovery-used', deviceId: r.device_id, deviceName: r.device_name, at: r.at };
+		const kind = r.kind === 'device-joined' || r.kind === 'phone-link' || r.kind === 'step-up-key' ? r.kind : 'recovery-used';
+		const n: PersonNotice = { id: r.id, kind, deviceId: r.device_id, deviceName: r.device_name, at: r.at };
 		if (r.by_person) n.by = this.person(r.by_person)?.name ?? '';
+		if (kind === 'phone-link' && (r.link === 'device' || r.link === 'person')) n.link = r.link;
 		return n;
+	}
+
+	/**
+	 * @description Records something a phone (a widget key) did that its person's other devices are told of
+	 *   (`notices` leaves out the phone itself), so a leaked phone key can't do it unnoticed: it made a join link for
+	 *   a full device or a new person ('phone-link'), or registered its step-up key long after it was paired
+	 *   ('step-up-key'). The caller tells the connected ones (see `lastNotice`).
+	 * @param personId - the phone's person
+	 * @param deviceId - the phone, whose name the notice shows
+	 * @param notice - what it did: a link with the kind of link, or its step-up key
+	 */
+	notePhone(personId: string, deviceId: string, notice: { kind: 'phone-link'; link: 'device' | 'person' } | { kind: 'step-up-key' }): void {
+		this.sql.run(
+			'INSERT INTO notices (person_id, kind, device_id, device_name, at, link) VALUES (?, ?, ?, ?, ?, ?)',
+			personId,
+			notice.kind,
+			deviceId,
+			this.device(deviceId)?.name ?? '',
+			this.now(),
+			notice.kind === 'phone-link' ? notice.link : null
+		);
 	}
 
 	/** This device has shown the notices up to `id`. */
@@ -304,7 +390,7 @@ export class People {
 	/** The newest notice of a person (to tell their connected devices). */
 	lastNotice(personId: string): PersonNotice | null {
 		const r = this.sql.all<NoticeRow>(
-			'SELECT id, kind, device_id, device_name, at, by_person FROM notices WHERE person_id = ? ORDER BY id DESC LIMIT 1',
+			`SELECT ${NOTICE_COLUMNS} FROM notices WHERE person_id = ? ORDER BY id DESC LIMIT 1`,
 			personId
 		)[0];
 		return r ? this.notice(r) : null;
@@ -426,6 +512,37 @@ export class People {
 	 */
 	limited(deviceId: string): boolean {
 		return this.sql.all<{ kind: string }>('SELECT kind FROM devices WHERE device_id = ?', deviceId)[0]?.kind === 'widget';
+	}
+
+	/** A device's registered step-up key (SPKI base64url, see `setStepUpKey`), or null when it has none. */
+	stepUpKey(deviceId: string): string | null {
+		return this.sql.all<{ key: string | null }>('SELECT step_up_key AS key FROM devices WHERE device_id = ?', deviceId)[0]?.key ?? null;
+	}
+
+	/**
+	 * @description Registers a device's step-up key, once: the phone app's hardware-bound key that signs each of its
+	 *   join links (http/step-up.ts). The same key again is answered as done, so a registration whose answer was lost
+	 *   can simply be sent again.
+	 * @param deviceId - the signed-in caller
+	 * @param publicKey - the key as the Worker checked and wrote it (SPKI DER, base64url without padding)
+	 * @returns true when the key was stored now; false for the same key sent again
+	 * @throws SyncError('conflict') when the device has a different key: changing it would need the old key's
+	 *   signature, which isn't built, or pairing the phone again
+	 */
+	setStepUpKey(deviceId: string, publicKey: string): boolean {
+		const had = this.stepUpKey(deviceId);
+		if (had === publicKey) return false;
+		if (had !== null) throw new SyncError('conflict');
+		this.sql.run('UPDATE devices SET step_up_key = ? WHERE device_id = ?', publicKey, deviceId);
+		return true;
+	}
+
+	/**
+	 * Records the `at` of a step-up a phone's invite was just accepted with: the next must be newer
+	 * (phone-links.ts `checkPhoneInvite`). Written in the invite's own transaction, so a refused invite spends none.
+	 */
+	spendStepUp(deviceId: string, at: number): void {
+		this.sql.run('UPDATE devices SET step_up_at = ? WHERE device_id = ?', at, deviceId);
 	}
 
 	device(deviceId: string): DeviceRow | null {

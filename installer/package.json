@@ -1,6 +1,6 @@
 {
 	"name": "@oxidian/installer",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"description": "The Windows setup program (Rust). This file only carries its version for Changesets; Cargo.toml takes it from here (scripts/versions.ts)."
 }

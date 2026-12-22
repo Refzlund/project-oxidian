@@ -19,6 +19,9 @@
     <!-- An expedited fetch after a push runs as a short foreground job on Android below 12. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- "Install your vault" downloads the vault as a user-initiated data transfer job on Android 14+
+         (vault/install/InstallJobs.kt); below that as a foreground WorkManager worker (dataSync, above). -->
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
 
     <!-- "Install the vault on this phone" checks whether Obsidian is installed; Android 11+ hides other apps
          from an app unless it names them here (vault/Obsidian.kt). -->
@@ -119,6 +122,9 @@
 
         <receiver android:name=".work.MidnightReceiver" android:exported="false" />
 
+        <!-- Android wakes the app when a network comes, so the vault's .oxidian/network.json follows it (mobiledata/NetworkWatch.kt). -->
+        <receiver android:name=".mobiledata.NetworkChangeReceiver" android:exported="false" />
+
         <receiver android:name=".work.SystemEventsReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -161,6 +167,12 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <!-- "Install your vault" on Android 14+: the user-initiated data transfer job. -->
+        <service
+            android:name=".vault.install.InstallJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

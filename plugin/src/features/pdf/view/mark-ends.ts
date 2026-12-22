@@ -171,6 +171,20 @@ export function draggedEnd(placed: PlacedText, stretch: Stretch, which: MarkEnd,
 }
 
 /**
+ * @description The characters between two boundaries, in either order, as a selection made by dragging from one to
+ *   the other holds them: whole characters, both ends moved inward past white space, as a dragged end is.
+ * @returns null when no shown character lies between them
+ * @example trimmedStretch(placed, 41, 30) // { start: 30, end: 41 }, or less if it began or ended on a space
+ */
+export function trimmedStretch(placed: PlacedText, from: number, to: number): Stretch | null {
+	let start = charStart(placed, Math.min(from, to))
+	let end = charEnd(placed, Math.max(from, to))
+	while (start < end && !shown(placed, start)) start = Math.max(start + 1, placed.byOffset[start]?.end ?? 0)
+	while (end > start && !shown(placed, end - 1)) end = Math.min(end - 1, placed.byOffset[end - 1]?.at ?? end)
+	return end > start ? { start, end } : null
+}
+
+/**
  * @description Where a dragged end's handle stands: the edge of the stretch's first (or last) drawn character
  *   that faces out of the mark, from the foot of its box (the line's bottom, as it stands) to its head.
  * @returns the edge's foot and head in user space; null when the stretch draws no character

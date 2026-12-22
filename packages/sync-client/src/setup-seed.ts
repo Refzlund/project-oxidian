@@ -9,6 +9,9 @@
 	ones moved, deleted ones deleted. Without the list each would be a stranger at a synced path: a note changed
 	elsewhere became a conflict copy, a deleted file came back as a new upload, a moved one was uploaded twice.
 
+	The phone app's "Install your vault" writes the same list before the plugin has joined, so its header (version 2)
+	names the join code's hash rather than the device; the plugin keeps that hash in the new store (`JOINED_CODE_HASH`).
+
 	→ KEY: only into an EMPTY store (position 0, never imported before) of the very pairing the list names, and
 	  only lines the disk still proves. Anything else is ignored: the replay then does what it does without setup.
 	→ KEY: a file id or a path (in any letter case) named by more than one line is ignored altogether: which line is
@@ -19,7 +22,7 @@
 	→ GOTCHA: a seeded note has a record and its agreed text, but no Yjs state: `NoteDocs.hasState` is false until
 	  its first sync, and every path that would otherwise read it as an empty document checks that first.
 */
-import { parseSetupSeed, SETUP_SEED_FILE, type SetupSeedLine } from '@oxidian/protocol';
+import { parseSetupSeed, SETUP_SEED_FILE, type SetupSeedHeader, type SetupSeedLine } from '@oxidian/protocol';
 import { keepBase } from './blob-sync';
 import { textHash, willSync, type Ctx } from './context';
 import type { DeviceInfo, Stat } from './ports';
@@ -28,10 +31,20 @@ import type { DeviceInfo, Stat } from './ports';
 export const SETUP_SEED_DONE = 'setup-seed-done';
 
 /**
+ * Store key: `seedCodeHash` of the join code this pairing was claimed with, which a version-2 list (the phone app's)
+ * names instead of the device. The plugin writes it into the pairing's new store before the engine's first start;
+ * nothing else about the code is kept.
+ * → GOTCHA: written only after a claim succeeded, into the store of the device that claim made, so a failed join
+ *   leaves none behind. A store without it reads no version-2 list (the files are then treated as without setup).
+ */
+export const JOINED_CODE_HASH = 'joined-code-hash';
+
+/**
  * @description Imports `SETUP_SEED_FILE` into a fresh store as synced records (see the file's banner), then marks
  *   the store and deletes the list. Does nothing, and leaves the file, when the store was imported into before or
  *   the list was made for another pairing (or can't be read). Call it only while the store's log position is 0.
- * @param device - this engine's pairing: the list's header must name the same server, vault and device
+ * @param device - this engine's pairing: the list's header must name the same server and vault, and this device
+ *   (version 1) or the join code this store holds the hash of (version 2, `JOINED_CODE_HASH`)
  * @returns how many files it recorded
  * @throws what reading the list or writing the store throws (the engine's start fails, and tries again next time);
  *   a listed file the disk can't be asked about is reported instead (`error` event) and proves nothing
@@ -40,7 +53,7 @@ export async function importSetupSeed(ctx: Ctx, device: DeviceInfo): Promise<num
 	if (await ctx.store.get<boolean>(SETUP_SEED_DONE)) return 0;
 	if (!(await ctx.fs.stat(SETUP_SEED_FILE))) return 0;
 	const seed = parseSetupSeed(await ctx.fs.readText(SETUP_SEED_FILE));
-	if (!seed || !samePairing(seed.header, device)) return 0;
+	if (!seed || !(await samePairing(ctx, seed.header, device))) return 0;
 
 	const repeated = repeatedIn(seed.lines);
 	let recorded = 0;
@@ -76,10 +89,15 @@ function repeatedIn(lines: readonly SetupSeedLine[]): Set<string> {
 	return repeated;
 }
 
-/** @description Whether the list's header names this pairing (servers compared without a trailing `/`). */
-function samePairing(header: { server: string; vault: string; deviceId: string }, device: DeviceInfo): boolean {
+/**
+ * @description Whether the list's header names this pairing (servers compared without a trailing `/`): its device
+ *   (version 1), or the code this store was joined with (version 2, a store without `JOINED_CODE_HASH` matches none).
+ */
+async function samePairing(ctx: Ctx, header: SetupSeedHeader, device: DeviceInfo): Promise<boolean> {
 	const origin = (s: string) => s.replace(/\/+$/, '');
-	return origin(header.server) === origin(device.server) && header.vault === device.vault && header.deviceId === device.deviceId;
+	if (origin(header.server) !== origin(device.server) || header.vault !== device.vault) return false;
+	if (header.v === 1) return header.deviceId === device.deviceId;
+	return header.code === (await ctx.store.get<string>(JOINED_CODE_HASH));
 }
 
 /**

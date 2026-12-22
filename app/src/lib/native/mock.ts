@@ -18,7 +18,14 @@
 	  vault     the phone's vault is installed (Open Obsidian)
 	  obsidian  Obsidian is installed on the phone
 	  linked    the vault on the phone is linked: events come without their texts, read with `noteText`
+	  metered   the phone's network is metered (Install your vault offers Wi-Fi or mobile data; Mobile data says so)
+	  roaming   the phone roams abroad (Settings → Mobile data says Roaming)
+	  member    this phone's person isn't an admin (Invite someone is refused)
+	  oldserver the server can't make the phone's codes (no "Vault not on your phone" without a join link's code)
+	  nolock    the phone has no screen lock ("Confirm it's you" answers no-lock)
 	  skipped   the server left out a filter of the shown calendar view (its warning line)
+	  dismissed the "Vault not on your phone" card was dismissed: the menu offers the install, with its dot
+	            (`reset` forgets that, and the dot seen, again)
 	A join link to try: `?launch={"to":"join","link":"oxidian://join?s=x&v=y&c=person123&n=Family"}`
 	("person" in the code invites someone new, "expired" in it is refused).
 	`?launch=<json>` hands one Launch to `takeLaunch`.
@@ -45,9 +52,11 @@ import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote,
 import { nowParts } from '../calendar/now'
 import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
 import { isJoinLink } from '../join-link'
-import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultLink, VaultSetup, WidgetKind, WidgetOptions } from './contract'
+import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, InstallState, JoinPreview, Launch, MobileDataView, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultLink, VaultSetup, WidgetKind, WidgetOptions } from './contract'
 import { mockId, seedBases, seedCalendars, seedEvents, seedNotes, seedPeople } from './mock-seed'
 import { DEADLINE_DEFAULTS } from '../settings/widget-options'
+import { MOBILE_DATA_DEFAULTS } from '../settings/mobile-data'
+import { PAIRING_FLAGS } from '../vault/pairing-flags'
 
 const STORE = 'oxidian-companion-mock-v1'
 
@@ -93,7 +102,7 @@ function seed(): MockState {
 		people: seedPeople(nowParts().today),
 		library: seedNotes(),
 		widgetNotes: ['groceries'],
-		prefs: { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1, calendar: 'auto' },
+		prefs: { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1, calendar: 'auto', updateCheck: true, updateAsk: true },
 		permissions: { notifications: true, exactAlarms: true, fullScreen: !switches.has('warnings'), unrestricted: !switches.has('warnings') },
 		updated: Date.now(),
 		vault: seedVault()
@@ -123,6 +132,8 @@ function load(): MockState {
 		state.bases ??= seedBases()
 		state.people ??= seedPeople(nowParts().today)
 		state.prefs.calendar ??= 'auto'
+		state.prefs.updateCheck ??= true
+		state.prefs.updateAsk ??= true
 		return state
 	} catch (error) {
 		// RECOVER: a broken store (an older shape) is replaced by a fresh seed; say why.
@@ -132,6 +143,12 @@ function load(): MockState {
 }
 
 let state = load()
+
+// The start screen's per-pairing flags (pairing-flags.ts): `reset` forgets them; `dismissed` dismisses the install card.
+if (typeof localStorage !== 'undefined') {
+	if (switches.has('reset') || switches.has('dismissed')) for (const key of Object.values(PAIRING_FLAGS)) localStorage.removeItem(key)
+	if (switches.has('dismissed')) localStorage.setItem(PAIRING_FLAGS.installOffer, 'https://oxidian-sync.example.workers.dev|vault-demo')
+}
 
 /**
  * The made-up widgets on the mock's home screen, so each kind's settings can be seen: a list widget, a deadline
@@ -438,6 +455,98 @@ function command(cmd: Command): CommandResult {
 	──────────────────────────────
 */
 
+/*
+	──────────────────────────────
+	     Install your vault
+	──────────────────────────────
+	A pretend install job: the checklist ticks through the folder, the files (counted up) and the link, as Kotlin's
+	job would, with `install` events. `?mock=nolock` stands for a phone without a screen lock.
+*/
+
+/** The install as nothing has started it. */
+function idleInstall(): InstallState {
+	return {
+		phase: 'idle',
+		vaultName: state.vault.pending?.vaultName ?? 'Family',
+		location: null,
+		inPlace: false,
+		parent: null,
+		nameWarning: null,
+		keep: [],
+		quietDays: null,
+		codeReady: false,
+		checkFresh: false,
+		size: null,
+		metered: switches.has('metered'),
+		choices: switches.has('metered') ? ['wifi', 'mobile'] : ['wifi'],
+		network: null,
+		obsidian: state.vault.obsidian,
+		steps: { obsidian: state.vault.obsidian ? 'done' : 'todo', folder: 'todo', files: 'todo', link: 'todo' },
+		progress: null,
+		olderServer: false,
+		oldPlugin: false,
+		serverReady: switches.has('oldserver') ? false : true,
+		notesOnly: false,
+		leftToPlugin: 0,
+		error: null,
+		guideSeen: false,
+		screenLock: !switches.has('nolock')
+	}
+}
+
+let mockInstall: InstallState = idleInstall()
+
+/** The pretend vault's files for "Choose what to keep": path and size. */
+const MOCK_VAULT_FILES: [string, number][] = [
+	['Daily/2026-12-19.md', 1_200],
+	['Daily/2026-12-20.md', 900],
+	['Projects/Oxidian/Plan.md', 8_400],
+	['Projects/Oxidian/Screens/home.png', 420_000],
+	['Archive/2019/Taxes.pdf', 2_300_000],
+	['Archive/2019/Receipts/one.jpg', 1_100_000],
+	['Library/Big book.pdf', 48_000_000],
+	['Inbox.md', 300]
+]
+
+/** Settings → Mobile data's limits, in memory (the defaults until changed). */
+let mockMobileData = structuredClone(MOBILE_DATA_DEFAULTS)
+
+/** @description The Mobile data page's view: the limits, and the network the switches ask for, as if one vault folder were writable. */
+function mobileDataView(): MobileDataView {
+	const network = switches.has('roaming') ? 'roaming' : switches.has('metered') ? 'mobile' : 'wifi'
+	return { settings: structuredClone(mockMobileData), network, folders: 1 }
+}
+/** The pretend job's pending steps, so "Cancel install" can stop it. */
+let mockInstallTimers: ReturnType<typeof setTimeout>[] = []
+
+/** @description Ticks the pretend job through its steps, about four seconds in all. */
+function runMockInstall() {
+	const filesTotal = 3100
+	const bytesTotal = 340_000_000
+	const progress = (part: number) => {
+		const filesDone = Math.round(filesTotal * part)
+		const bytesDone = Math.round(bytesTotal * part)
+		const mb = (n: number) => Math.round(n / 1_000_000).toLocaleString('en-US')
+		return { filesDone, filesTotal, bytesDone, bytesTotal, text: `${filesDone.toLocaleString('en-US')} of ${filesTotal.toLocaleString('en-US')} files · ${mb(bytesDone)} of ${mb(bytesTotal)} MB` }
+	}
+	const step = (at: number, change: () => void) =>
+		mockInstallTimers.push(
+			setTimeout(() => {
+				change()
+				emit('install', mockInstall)
+			}, at)
+		)
+	step(500, () => (mockInstall = { ...mockInstall, steps: { ...mockInstall.steps, folder: 'done', files: 'active' }, progress: progress(0) }))
+	for (let i = 1; i <= 10; i++) step(500 + i * 300, () => (mockInstall = { ...mockInstall, progress: progress(i / 10) }))
+	step(3_600, () => (mockInstall = { ...mockInstall, steps: { ...mockInstall.steps, files: 'done', link: 'active' } }))
+	step(4_000, () => {
+		mockInstall = { ...mockInstall, phase: 'done', steps: { ...mockInstall.steps, link: 'done' } }
+		state.vault = { ...state.vault, pending: null, installed: { folder: mockInstall.vaultName, location: mockInstall.location ?? mockInstall.vaultName, path: `/storage/emulated/0/${mockInstall.location}` } }
+		save()
+		emit('status', status())
+	})
+}
+
 let launch: Launch | null = (() => {
 	const raw = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('launch')
 	if (!raw) return null
@@ -601,15 +710,24 @@ const handlers: Handlers = {
 		window.open(url, '_blank', 'noopener')
 		return null
 	},
+	// `?mock=update`: a newer release; with `play`, as Google Play offers it (a code, no name).
 	checkUpdate: (): UpdateInfo => {
-		const enabled = !switches.has('play')
+		const play = switches.has('play')
+		const newer = switches.has('update')
 		return {
-			enabled,
+			enabled: true,
+			source: play ? 'play' : 'github',
 			current: '0.1.0',
-			latest: enabled && switches.has('update') ? { version: '0.2.0', notes: '- Write on one day\n- The eraser takes only what it touches', page: 'https://github.com/Refzlund/oxidian-companion/releases/tag/v0.2.0', size: 18_400_000 } : null,
-			checkedAt: enabled ? Date.now() : null,
+			latest: !newer
+				? null
+				: play
+					? { version: null, versionCode: 30, notes: '', page: '', size: 18_400_000 }
+					: { version: '0.2.0', notes: '- Write on one day\n- The eraser takes only what it touches', page: 'https://github.com/Refzlund/oxidian-companion/releases/tag/v0.2.0', size: 18_400_000 },
+			checkedAt: Date.now(),
 			error: null,
-			canInstall: true
+			canInstall: true,
+			downloading: false,
+			ready: false
 		}
 	},
 	installUpdate: () => {
@@ -617,6 +735,122 @@ const handlers: Handlers = {
 		const total = 18_400_000
 		for (let i = 1; i <= 10; i++) setTimeout(() => emit('updateProgress', { received: (total * i) / 10, total }), i * 100)
 		return { state: 'installing' }
+	},
+	installState: () => mockInstall,
+	mobileData: () => mobileDataView(),
+	// As the phone does: both places whole, stamped later than before.
+	setMobileData: ({ home, roaming }) => {
+		mockMobileData = { changedAt: Math.max(Date.now(), mockMobileData.changedAt + 1), home: { ...home }, roaming: { ...roaming } }
+		return mobileDataView()
+	},
+	// The browser has no folder picker to stand in for: Documents is "picked", and the size arrives a moment later.
+	installPickFolder: () => {
+		const name = state.vault.pending?.vaultName ?? 'Family'
+		// `?mock=emptyfolder`: an empty folder was picked, which is the vault itself.
+		mockInstall = switches.has('emptyfolder')
+			? { ...idleInstall(), phase: 'confirm', vaultName: 'Vault', location: 'Documents/Vault', inPlace: true, guideSeen: mockInstall.guideSeen }
+			: { ...idleInstall(), phase: 'confirm', vaultName: name, location: `Documents/${name}`, parent: 'Documents', guideSeen: mockInstall.guideSeen }
+		setTimeout(() => {
+			if (mockInstall.phase !== 'confirm') return
+			mockInstall = { ...mockInstall, size: 340_000_000 }
+			emit('install', mockInstall)
+		}, 600)
+		return mockInstall
+	},
+	confirmIdentity: () => ({ state: switches.has('nolock') ? 'no-lock' : 'passed' }),
+	openLockSettings: () => ({ locked: true }),
+	installStart: ({ mobileData }) => {
+		mockInstall = { ...mockInstall, phase: 'running', network: mobileData ? 'mobile' : 'wifi', error: null, steps: { ...mockInstall.steps, folder: 'active' } }
+		runMockInstall()
+		return mockInstall
+	},
+	installName: ({ name }) => {
+		const trimmed = name.trim()
+		if (!trimmed) throw new Error('Type a name for the folder.')
+		if (/[<>:"/\\|?*]/.test(trimmed)) throw new Error('That name can’t be a folder on every phone and computer.')
+		if (trimmed.toLowerCase() === 'notes') throw new Error('“Notes” is already a folder with things in it here. Choose another name.')
+		mockInstall = { ...mockInstall, vaultName: trimmed, location: `${mockInstall.parent ?? 'Documents'}/${trimmed}` }
+		return mockInstall
+	},
+	installChoices: () => {
+		if (switches.has('oldserver')) throw new Error('This server can’t list the vault for the phone yet. Oxidian asks what to keep once Obsidian opens the vault.')
+		mockInstall = { ...mockInstall, codeReady: true, checkFresh: true }
+		return mockInstall
+	},
+	installTree: ({ folder, query }) => {
+		const all = MOCK_VAULT_FILES.map(([path, size]) => ({ path, size }))
+		const keep = mockInstall.keep
+		const own = (path: string) => keep.find((k) => k.path.toLowerCase() === path.toLowerCase())
+		const modeOf = (path: string) => {
+			const found = keep.filter((k) => path.toLowerCase() === k.path.toLowerCase() || path.toLowerCase().startsWith(`${k.path.toLowerCase()}/`)).sort((a, b) => b.path.length - a.path.length)[0]
+			return found?.mode ?? 'keep'
+		}
+		const entry = (path: string, isFolder: boolean) => {
+			const inside = all.filter((f) => (isFolder ? f.path.startsWith(`${path}/`) : f.path === path))
+			return { path, name: path.split('/').at(-1) ?? path, folder: isFolder, files: inside.length, size: inside.reduce((n, f) => n + f.size, 0), mode: own(path)?.mode ?? modeOf(path), own: !!own(path) }
+		}
+		if (query?.trim()) {
+			const needle = query.trim().toLowerCase()
+			const folders = new Set(all.flatMap((f) => f.path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))).filter((p) => p.split('/').at(-1)!.toLowerCase().includes(needle)))
+			const files = all.filter((f) => f.path.split('/').at(-1)!.toLowerCase().includes(needle))
+			return { entries: [...[...folders].map((p) => entry(p, true)), ...files.map((f) => entry(f.path, false))], more: false }
+		}
+		const prefix = folder ? `${folder}/` : ''
+		const here = all.filter((f) => f.path.startsWith(prefix)).map((f) => f.path.slice(prefix.length))
+		const folders = [...new Set(here.filter((p) => p.includes('/')).map((p) => p.split('/')[0]))].sort()
+		const files = here.filter((p) => !p.includes('/')).sort()
+		return { entries: [...folders.map((n) => entry(prefix + n, true)), ...files.map((n) => entry(prefix + n, false))], more: false }
+	},
+	installKeep: ({ path, mode }) => {
+		const others = mockInstall.keep.filter((k) => k.path.toLowerCase() !== path.toLowerCase())
+		const inherited = others.filter((k) => path.toLowerCase().startsWith(`${k.path.toLowerCase()}/`)).sort((a, b) => b.path.length - a.path.length)[0]?.mode ?? 'keep'
+		mockInstall = { ...mockInstall, keep: !mode || mode === inherited ? others : [...others, { path, mode }] }
+		return mockInstall
+	},
+	installQuietDays: ({ days }) => {
+		mockInstall = { ...mockInstall, quietDays: days ?? null }
+		return mockInstall
+	},
+	installCancel: () => {
+		for (const timer of mockInstallTimers) clearTimeout(timer)
+		mockInstallTimers = []
+		if (mockInstall.phase === 'waiting' || mockInstall.phase === 'running') {
+			mockInstall = { ...mockInstall, phase: 'confirm', network: null, progress: null, error: null, steps: { ...mockInstall.steps, folder: 'todo', files: 'todo', link: 'todo' } }
+		}
+		return mockInstall
+	},
+	installGetObsidian: () => {
+		// As if Google Play finished installing it a little later.
+		setTimeout(() => {
+			state.vault.obsidian = true
+			save()
+			mockInstall = { ...mockInstall, obsidian: true, steps: { ...mockInstall.steps, obsidian: 'done' } }
+			emit('install', mockInstall)
+		}, 1500)
+		return null
+	},
+	installOpenObsidian: () => {
+		const first = !mockInstall.guideSeen
+		mockInstall = { ...mockInstall, guideSeen: true }
+		console.info(`[oxidian-companion mock] would open ${first ? 'Obsidian' : `obsidian://open?vault=${encodeURIComponent(mockInstall.vaultName)}`}`)
+		return null
+	},
+	// A pretend code; the join page and the pairing link are built as Kotlin builds them. `?mock=member` refuses a person link.
+	makeLink: ({ kind }) => {
+		if (kind === 'person' && switches.has('member')) throw new Error('Only an admin can invite people.')
+		const code = mockId().replace(/[^A-Za-z0-9_-]/g, '').padEnd(12, 'x').slice(0, 12)
+		const server = 'https://oxidian-sync.example.workers.dev'
+		const url = `${server}/join/vault-demo/${code}`
+		const qr = kind === 'widget' ? `oxidian://pair?${new URLSearchParams({ s: server, v: 'vault-demo', c: code, n: 'Family' })}` : url
+		return { kind, url, qr }
+	},
+	shareText: ({ text }) => {
+		console.info(`[oxidian-companion mock] would share ${text}`)
+		return null
+	},
+	copyText: ({ text }) => {
+		void navigator.clipboard?.writeText(text)
+		return null
 	},
 	takeLaunch: () => {
 		const once = launch

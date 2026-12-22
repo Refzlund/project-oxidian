@@ -19,6 +19,7 @@ import {
 	type InviteKind,
 	type JoinFolders,
 	type JoinNestedFolders,
+	type JoinFilesListing,
 	type JoinInfo,
 	type OpenInvite,
 	type CommitResult,
@@ -53,8 +54,10 @@ import { NoteSegments } from './segments';
 import { FactsReread, type NoteReread } from './facts-reread';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
-import { People, type Joined } from './people';
-import { nestedFolders, topFolders } from './join-folders';
+import { isPhoneNotice, People, type Joined } from './people';
+import { checkPhoneInvite, lateStepUpKey, presyncReader, storedFolders } from './phone-links';
+import { joinFiles, nestedFolders, topFolders } from './join-folders';
+import { readableChunkSizes } from './chunk-bundle';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
 /** How long a `joinFolders` answer is kept for its code and shape (the setup program asks once or twice per install). */
@@ -627,7 +630,11 @@ export class VaultCore {
 	 * @example noteTexts(p, ['a', 'b']) // { notes: [{ fileId: 'a', version: 3, utf8: 'aGk=' }], missing: ['b'], large: [], later: [] }
 	 */
 	noteTexts(p: Principal, fileIds: string[]): NoteTextsAnswer {
-		const reader = this.people.authorize(p);
+		return this.noteTextsFor(this.people.authorize(p), fileIds);
+	}
+
+	/** `noteTexts` for a reader already worked out (the caller's own, or a presync's). */
+	private noteTextsFor(reader: Reader, fileIds: string[]): NoteTextsAnswer {
 		const answer: NoteTextsAnswer = { notes: [], missing: [], large: [], later: [] };
 		const ids = [...new Set(fileIds)];
 		let bytes = 0;
@@ -1104,6 +1111,35 @@ export class VaultCore {
 		return { deviceId: d.device_id, personId: d.person_id, personName, name: d.name, kind, folders: kind === 'widget' ? [] : null };
 	}
 
+	/**
+	 * The caller's registered step-up key, or null: for the Worker, which checks a phone's invite signature against
+	 * it (router.ts), never sent to a device.
+	 */
+	stepUpKey(p: Principal): string | null {
+		this.people.authorize(p);
+		return this.people.stepUpKey(p.device);
+	}
+
+	/**
+	 * @description Registers the caller's step-up key, once (`People.setStepUpKey`). The first key registered is the
+	 *   one every later link is checked against, so one registered well after the device joined (`lateStepUpKey`) is
+	 *   told to the person's other devices, in the same transaction, and at once to those connected.
+	 * @param publicKey - as the Worker checked it: a P-256 SPKI, base64url (http/step-up.ts `stepUpPublicKey`)
+	 * @throws forbidden for a full device, which no invite of its asks a step-up of (and the late notice says
+	 *   "your phone"); conflict when the device already has a different key
+	 */
+	setStepUpKey(p: Principal, publicKey: string): void {
+		const reader = this.people.authorize(p);
+		if (!this.people.limited(p.device)) throw new SyncError('forbidden');
+		const told = this.sql.tx(() => {
+			const stored = this.people.setStepUpKey(p.device, publicKey);
+			if (!stored || !lateStepUpKey(this.people.device(p.device)!.created, this.now())) return false;
+			this.people.notePhone(reader.person, p.device, { kind: 'step-up-key' });
+			return true;
+		});
+		if (told) this.announceNotice(reader.person, p.device);
+	}
+
 	/** The calling device removes itself (the phone app's "Unpair"; a widget key can't use `revokeDevice`). */
 	unpair(p: Principal): void {
 		this.people.revokeDevice(this.people.authorize(p), p.device, p.device);
@@ -1153,12 +1189,49 @@ export class VaultCore {
 	}
 
 	/**
-	 * @description Makes a one-time invite code (`People.invite`).
-	 * @param _folders - ignored: a widget key's folders before server 0.1.36. Its place is kept so a Worker from before
-	 *   then, still answering mid-deploy, lines its arguments up with this one.
+	 * @description Makes a one-time invite code (`People.invite`, whose rules hold for every caller). A phone (a
+	 *   widget key) needs the step-up too, and its `widget` invite may name only folders within its own
+	 *   (phone-links.ts `checkPhoneInvite`); a `device` or `person` link it makes is told to its person's other
+	 *   devices, in the same transaction as the code, and at once to those connected.
+	 * @param folders - a widget key's folders before server 0.1.36, ignored from a full device; checked, never stored,
+	 *   from a phone. Its place is kept so a Worker from before then, still answering mid-deploy, lines its arguments up
+	 *   with this one.
+	 * @param stepUp - the step-up's `at` when the Worker checked its signature against the caller's registered key
+	 *   (router.ts); a phone is refused without it, or with one no newer than its last accepted, which this records
+	 * @throws forbidden, not-found (as `People.invite`); forbidden from a phone without a new step-up or naming a
+	 *   folder outside its own
 	 */
-	invite(p: Principal, kind: InviteKind, admin?: boolean, _folders?: unknown, personId?: string, vaultName?: string): string {
-		return this.people.invite(this.people.authorize(p), kind, admin, personId, vaultName);
+	invite(p: Principal, kind: InviteKind, admin?: boolean, folders?: unknown, personId?: string, vaultName?: string, stepUp?: unknown): string {
+		const reader = this.people.authorize(p);
+		const phone = this.people.limited(p.device);
+		const code = this.sql.tx(() => {
+			if (phone) {
+				const device = this.people.device(p.device)!;
+				this.people.spendStepUp(p.device, checkPhoneInvite(kind, stepUp, device.step_up_at, storedFolders(device.folders), folders));
+			}
+			const made = this.people.invite(reader, kind, admin, personId, vaultName);
+			if (phone && kind !== 'widget') this.people.notePhone(reader.person, p.device, { kind: 'phone-link', link: kind });
+			return made;
+		});
+		if (phone && kind !== 'widget') this.announceNotice(reader.person, p.device);
+		return code;
+	}
+
+	/**
+	 * Sends the person's newest notice to their connected full devices, other than the device it is about (which
+	 * `notices` leaves out too), and a phone notice ('phone-link', 'step-up-key') only to those whose plugin shows it
+	 * (`People.showsPhoneNotices`, as `notices` filters). The rest read it with their next welcome or `GET notices`.
+	 */
+	private announceNotice(personId: string, about: string): void {
+		const notice = this.people.lastNotice(personId);
+		if (!notice) return;
+		const msg = JSON.stringify({ t: 'notice', notice } satisfies ServerMessage);
+		for (const c of this.fullConns()) {
+			const device = c.principal.device;
+			if (c.principal.person !== personId || device === about) continue;
+			if (isPhoneNotice(notice.kind) && !this.people.showsPhoneNotices(device)) continue;
+			c.send(msg);
+		}
 	}
 
 	openInvites(p: Principal): OpenInvite[] {
@@ -1201,9 +1274,11 @@ export class VaultCore {
 	 *   never named, at any depth.
 	 * → NOTE: worked out over the whole vault, so an answer is kept for `JOIN_FOLDERS_MS` per code and shape.
 	 * @param nested - true for every depth; anything else (an older Worker sends nothing) for the top level only
+	 * @param withFiles - true to list the files too (`JoinFilesListing`, join-folders.ts `joinFiles`), from the SAME
+	 *   filtered files the folders are counted from; anything else (an older Worker sends nothing) for folders only
 	 * @throws SyncError('forbidden') for a device code made for someone else
 	 */
-	joinFolders(code: string, nested?: unknown): JoinFolders | JoinNestedFolders | null {
+	joinFolders(code: string, nested?: unknown, withFiles?: unknown): ((JoinFolders | JoinNestedFolders) & JoinFilesListing) | null {
 		const info = this.peekInvite(code);
 		const maker = info ? this.people.inviteMaker(code) : null;
 		const makerReader = maker ? this.people.readerFor(maker) : null;
@@ -1213,7 +1288,8 @@ export class VaultCore {
 		const now = this.now();
 		for (const [key, kept] of this.joinFoldersKept) if (kept.until <= now) this.joinFoldersKept.delete(key);
 		const tree = nested === true;
-		const keptKey = `${tree ? 'tree' : 'top'} ${code}`;
+		const listFiles = withFiles === true;
+		const keptKey = `${tree ? 'tree' : 'top'}${listFiles ? '+files' : ''} ${code}`;
 		const kept = this.joinFoldersKept.get(keptKey);
 		if (kept) return kept.answer;
 
@@ -1227,16 +1303,16 @@ export class VaultCore {
 				: this.sql
 						.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND (scope = 'vault' OR owner = ?)", makerReader.person)
 						.filter((row) => this.sharing.level(makerReader, row) !== 'hidden');
-		const answer = { folders: tree ? nestedFolders(seen) : topFolders(seen) };
+		const answer = { folders: tree ? nestedFolders(seen) : topFolders(seen), ...(listFiles ? joinFiles(seen) : {}) };
 		this.joinFoldersKept.set(keptKey, { answer, until: now + JOIN_FOLDERS_MS });
 		return answer;
 	}
 
 	/**
-	 * `joinFolders` answers by shape and code (`top <code>` / `tree <code>`), each until a moment (ms). Memory only:
-	 * a restarted vault works them out again.
+	 * `joinFolders` answers by shape and code (`top <code>` / `tree <code>`, either with `+files`), each until a
+	 * moment (ms). Memory only: a restarted vault works them out again.
 	 */
-	private readonly joinFoldersKept = new Map<string, { answer: JoinFolders | JoinNestedFolders; until: number }>();
+	private readonly joinFoldersKept = new Map<string, { answer: (JoinFolders | JoinNestedFolders) & JoinFilesListing; until: number }>();
 
 	/** Replaces the caller's recovery link with one whose code hashes to `hash` (the Worker makes the code). */
 	setRecovery(p: Principal, hash: string): { created: number } {
@@ -1374,6 +1450,37 @@ export class VaultCore {
 
 	file(p: Principal, fileId: string): FileMeta {
 		return this.files.file(this.people.authorize(p), fileId);
+	}
+
+	// ── Presync: a phone installing the vault before its Obsidian joins ──
+	// Each takes the join code the phone made for that vault, reads as a full device of the phone's person would
+	// (phone-links.ts `presyncReader`), through the same read paths as the ordinary call, and leaves the code unused.
+
+	/** `snapshot`, for a phone holding an unused device code of its own person's. */
+	presyncSnapshot(p: Principal, code: string): { files: FileMeta[]; head: number } {
+		return this.files.snapshot(presyncReader(this.people, p, code));
+	}
+
+	/** `noteTexts`, for a phone holding an unused device code of its own person's. */
+	presyncNoteTexts(p: Principal, code: string, fileIds: string[]): NoteTextsAnswer {
+		return this.noteTextsFor(presyncReader(this.people, p, code), fileIds);
+	}
+
+	/** `canReadChunk`, for a phone holding an unused device code of its own person's. */
+	presyncCanReadChunk(p: Principal, code: string, hash: string): boolean {
+		return this.files.canReadChunk(presyncReader(this.people, p, code), hash);
+	}
+
+	// ── Chunk bundles: many chunks in one answer (http/bundle.ts) ──
+
+	/** Each asked chunk's size when the caller may read it and the vault holds it, else null (chunk-bundle.ts). */
+	bundleChunks(p: Principal, hashes: string[]): (number | null)[] {
+		return readableChunkSizes(this.files, this.sql, this.people.authorize(p), hashes);
+	}
+
+	/** `bundleChunks`, for a phone holding an unused device code of its own person's (`presyncReader`). */
+	presyncBundleChunks(p: Principal, code: string, hashes: string[]): (number | null)[] {
+		return readableChunkSizes(this.files, this.sql, presyncReader(this.people, p, code), hashes);
 	}
 
 	// ── Notes ───────────────────────────────────────────────────────────

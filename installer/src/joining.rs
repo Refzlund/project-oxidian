@@ -266,10 +266,13 @@ impl Effects for RealEffects<'_> {
         let hooks = self.places.hooks.clone();
         let offset = hooks.clock_offset_ms;
         let api = VaultApi::with_clock(device.clone(), keys, build.to_string(), Box::new(move || system_clock_ms().saturating_add_signed(offset)));
+        let listing = std::time::Instant::now();
         let snapshot = match api.snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => return Fetched::NoList { error, clock_skew_ms: api.clock_skew_ms() },
         };
+        // Counts and times only: the log never holds a token, a code or a file's name.
+        eprintln!("[oxidian-setup] files: signed in and read the list of {} files in {} ms", snapshot.files.len(), listing.elapsed().as_millis());
         let mut tuning = crate::presync::Tuning::default();
         if hooks.quick {
             (tuning.retry_base, tuning.stall) = (std::time::Duration::from_millis(5), std::time::Duration::from_secs(30));

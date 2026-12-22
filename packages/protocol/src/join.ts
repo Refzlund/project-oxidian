@@ -12,6 +12,7 @@
 	  device's POST to `claim` does (so link previews in chat apps can't spend it).
 */
 import * as v from 'valibot';
+import { toHex, utf8 } from './encoding';
 import { LIMITS } from './limits';
 import { NameSchema, VaultPathSchema } from './schemas';
 import { DEVICE_MODES, type DeviceMode } from './types';
@@ -51,8 +52,8 @@ export interface JoinTarget {
  *   lose them), so a folder set `skip` never comes down and a `demand` folder's files arrive as placeholders. Paths are inside the vault, with `/`, any
  *   depth (the setup program offers them: GET `/join/<vault>/<code>/folders`, `JoinFolders`, the top-level ones, or
  *   with `?nested=1`, `JoinNestedFolders`, every depth); a parent's choice is applied before its subfolders', in any
- *   order here. At most `LIMITS.joinFoldersMax` entries, the most either answer lists, so a choice for every folder
- *   offered fits.
+ *   order here. At most `LIMITS.joinChoicesMax` entries: a choice for every folder either answer lists
+ *   (`LIMITS.joinFoldersMax`) fits, and per-file choices (the phone app's, the setup program's) beside them.
  * → KEY: the vault's OWN synced copy of the plugin reads this file (the ready vault ships it), so the choices work
  *   only when that copy is `JOIN_CHOICES_PLUGIN` or newer; an older one ignores them (0.1.0, released before join
  *   files existed, doesn't read the file at all). The server's `/folders` answers `plugin-too-old` then, and the
@@ -85,6 +86,169 @@ export interface PairedFile {
 	vault: string;
 	/** The person this device syncs as. */
 	person: string;
+}
+
+/*
+	──────────────────────────────
+	   Mobile data, per phone
+	──────────────────────────────
+	How much of a vault a phone syncs over mobile data. Two device-local files in each vault folder (`.oxidian/` never
+	syncs): the person's limits, which the plugin and the phone app both write (the newer `changedAt` wins), and the
+	network the phone is on, which only the app writes (the plugin can't tell roaming from home).
+
+	→ KEY: the phone app (Kotlin, `app/`) reads and writes the same files; `MOBILE_DATA_GOLDEN` and `NETWORK_GOLDEN` in
+	  join.test.ts are the vectors both sides check. Change both together.
+	→ KEY: sizes are in bytes, and a "MB" in the settings is 1,000,000 bytes (`MOBILE_MB`), as phones show sizes.
+*/
+
+/**
+ * The person's mobile-data limits for this phone, relative to the vault's folder. UTF-8 JSON, one object:
+ *
+ *   { "v": 1, "changedAt": 1765584000123,
+ *     "home":    { "maxFileBytes": 25000000, "bytesPerHour": 200000000, "waitAboveFiles": 100 },
+ *     "roaming": { "maxFileBytes": "never", "bytesPerHour": 0, "waitAboveFiles": 0 } }
+ *
+ * `home` holds on the person's own network, `roaming` when travelling abroad (`NETWORK_FILE`). On Wi-Fi nothing is
+ * limited. Notes always sync: the limits are for attachments, and for nothing the person asks for themselves (opening
+ * a file not downloaded yet, restoring a version).
+ * → GOTCHA: a field that can't be read falls back to its own default (`MOBILE_DATA_DEFAULTS`), never the whole file.
+ */
+export const MOBILE_DATA_FILE = '.oxidian/mobile-data.json';
+
+/**
+ * Written only by the phone app, when the phone's network changes: `{ "v": 1, "at": <ms>, "metered": bool, "roaming": bool }`.
+ * Absent (no companion app): never roaming. Older than `NETWORK_STALE_MS` while on mobile data: roaming is unknown,
+ * and the stricter of the two limits holds (`stricterLimits`).
+ */
+export const NETWORK_FILE = '.oxidian/network.json';
+
+/** How long `NETWORK_FILE` is believed: past this, whether the phone is abroad is unknown. */
+export const NETWORK_STALE_MS = 6 * 60 * 60 * 1000;
+
+/** A "MB" in the mobile-data settings, in bytes (as phones show sizes, not 1,048,576). */
+export const MOBILE_MB = 1_000_000;
+
+/** The limits for one place (`MOBILE_DATA_FILE`'s `home` or `roaming`). */
+export interface MobileDataLimits {
+	/** Largest attachment that syncs on mobile data, in bytes; `never`: none does; `always`: any size. */
+	maxFileBytes: number | 'never' | 'always';
+	/** Attachment bytes sent and received together on mobile data in any rolling hour; `unlimited`: no cap. */
+	bytesPerHour: number | 'unlimited';
+	/** More new attachments than this waiting to go up: they wait for Wi-Fi; `never`: they never wait for that. */
+	waitAboveFiles: number | 'never';
+}
+
+/** What `MOBILE_DATA_FILE` holds. */
+export interface MobileDataSettings {
+	v: 1;
+	/** When the person last changed them, in ms (0: never changed: the defaults). The newer file wins. */
+	changedAt: number;
+	home: MobileDataLimits;
+	roaming: MobileDataLimits;
+}
+
+/** What `NETWORK_FILE` holds. */
+export interface NetworkFile {
+	v: 1;
+	/** When the app wrote it, in ms. */
+	at: number;
+	/** On a network that costs by use (mobile data, or a metered Wi-Fi). */
+	metered: boolean;
+	/** Abroad: the phone's network is not its home operator's. */
+	roaming: boolean;
+}
+
+/** The limits before the person changes anything: modest at home, nothing over mobile data abroad. */
+export const MOBILE_DATA_DEFAULTS: MobileDataSettings = {
+	v: 1,
+	changedAt: 0,
+	home: { maxFileBytes: 25 * MOBILE_MB, bytesPerHour: 200 * MOBILE_MB, waitAboveFiles: 100 },
+	roaming: { maxFileBytes: 'never', bytesPerHour: 0, waitAboveFiles: 0 }
+};
+
+/**
+ * The stops each setting offers, smallest allowance first (the app offers the same). A value written that is on no
+ * stop (by hand, or a later release) is kept as it is, and shown at the nearest stop (`nearestStop`).
+ */
+export const MOBILE_SIZE_STOPS: readonly MobileDataLimits['maxFileBytes'][] = ['never', ...[1, 5, 10, 25, 50, 100, 250].map((mb) => mb * MOBILE_MB), 'always'];
+export const MOBILE_HOUR_STOPS: readonly MobileDataLimits['bytesPerHour'][] = [...[0, 50, 100, 200, 500, 1000].map((mb) => mb * MOBILE_MB), 'unlimited'];
+export const MOBILE_FILES_STOPS: readonly MobileDataLimits['waitAboveFiles'][] = [10, 25, 50, 100, 250, 500, 'never'];
+
+/**
+ * @description The index of the stop nearest to `value` in `stops` (one of the lists above): the stop itself when it
+ *   is one; otherwise the stop closest in number (a word, `never`/`always`/`unlimited`, is only ever its own stop).
+ */
+export function nearestStop<T extends string | number>(stops: readonly T[], value: T): number {
+	const exact = stops.indexOf(value);
+	if (exact >= 0 || typeof value !== 'number') return Math.max(0, exact);
+	let best = -1;
+	for (const [i, stop] of stops.entries()) {
+		if (typeof stop !== 'number') continue;
+		if (best < 0 || Math.abs(stop - value) < Math.abs((stops[best] as number) - value)) best = i;
+	}
+	return Math.max(0, best);
+}
+
+/** One place's limits, each field checked on its own: one that can't be read is `fallback`'s. */
+function mobileLimits(raw: unknown, fallback: MobileDataLimits): MobileDataLimits {
+	const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const { maxFileBytes, bytesPerHour, waitAboveFiles } = o;
+	return {
+		maxFileBytes: isCount(maxFileBytes) || maxFileBytes === 'never' || maxFileBytes === 'always' ? maxFileBytes : fallback.maxFileBytes,
+		bytesPerHour: isCount(bytesPerHour) || bytesPerHour === 'unlimited' ? bytesPerHour : fallback.bytesPerHour,
+		waitAboveFiles: isCount(waitAboveFiles) || waitAboveFiles === 'never' ? waitAboveFiles : fallback.waitAboveFiles
+	};
+}
+
+/**
+ * @description Reads `MOBILE_DATA_FILE`, field by field: whatever can't be read is its default, so a damaged file
+ *   never stops sync or lifts a limit the person didn't lift. A missing file, one of another version, or one without
+ *   a usable `changedAt` reads as absent: the defaults, changed at 0 (so any file the person wrote wins over it).
+ * @param text - the file's text, or null when there is none
+ * @example parseMobileData(MOBILE_DATA_GOLDEN.text) → MOBILE_DATA_GOLDEN.parsed (join.test.ts)
+ */
+export function parseMobileData(text: string | null): MobileDataSettings {
+	const raw = text === null ? null : jsonObject(text);
+	if (!raw || raw.v !== 1 || !isCount(raw.changedAt)) return structuredClone(MOBILE_DATA_DEFAULTS);
+	return {
+		v: 1,
+		changedAt: raw.changedAt,
+		home: mobileLimits(raw.home, MOBILE_DATA_DEFAULTS.home),
+		roaming: mobileLimits(raw.roaming, MOBILE_DATA_DEFAULTS.roaming)
+	};
+}
+
+/** @description `MOBILE_DATA_FILE`'s text for these settings: one line of JSON, keys in the documented order. */
+export function mobileDataText(settings: MobileDataSettings): string {
+	const limits = (l: MobileDataLimits) => ({ maxFileBytes: l.maxFileBytes, bytesPerHour: l.bytesPerHour, waitAboveFiles: l.waitAboveFiles });
+	return JSON.stringify({ v: 1, changedAt: settings.changedAt, home: limits(settings.home), roaming: limits(settings.roaming) }) + '\n';
+}
+
+/**
+ * @description Reads `NETWORK_FILE`, or null when it can't be read (then it is as if absent: never roaming). Each field
+ *   is needed: a network half known is no network.
+ */
+export function parseNetworkFile(text: string): NetworkFile | null {
+	const raw = jsonObject(text);
+	if (!raw || raw.v !== 1 || !isCount(raw.at) || typeof raw.metered !== 'boolean' || typeof raw.roaming !== 'boolean') return null;
+	return { v: 1, at: raw.at, metered: raw.metered, roaming: raw.roaming };
+}
+
+/**
+ * @description The stricter of two places' limits, field by field (for when the phone may be abroad but can't be
+ *   shown to be): a smaller size, a smaller hourly cap, fewer files before waiting for Wi-Fi.
+ */
+export function stricterLimits(a: MobileDataLimits, b: MobileDataLimits): MobileDataLimits {
+	// Each field as a number where larger allows more: `never` (size) is below 0 bytes, `always`/`unlimited`/`never`
+	// (files) above any number.
+	const size = (x: MobileDataLimits['maxFileBytes']) => (x === 'never' ? -1 : x === 'always' ? Infinity : x);
+	const hour = (x: MobileDataLimits['bytesPerHour']) => (x === 'unlimited' ? Infinity : x);
+	const files = (x: MobileDataLimits['waitAboveFiles']) => (x === 'never' ? Infinity : x);
+	return {
+		maxFileBytes: size(a.maxFileBytes) <= size(b.maxFileBytes) ? a.maxFileBytes : b.maxFileBytes,
+		bytesPerHour: hour(a.bytesPerHour) <= hour(b.bytesPerHour) ? a.bytesPerHour : b.bytesPerHour,
+		waitAboveFiles: files(a.waitAboveFiles) <= files(b.waitAboveFiles) ? a.waitAboveFiles : b.waitAboveFiles
+	};
 }
 
 /** One choice of what a device keeps: a path inside the vault (no leading or trailing `/`) and its mode. */
@@ -153,7 +317,7 @@ export function joinFileChoices(raw: Record<string, unknown>): JoinChoices {
 	if (deviceName) choices.deviceName = deviceName;
 
 	// Past the most the setup program is ever offered, the rest is dropped (those folders are kept).
-	if (Array.isArray(raw.folders)) choices.folders = raw.folders.slice(0, LIMITS.joinFoldersMax).flatMap(folderChoice);
+	if (Array.isArray(raw.folders)) choices.folders = raw.folders.slice(0, LIMITS.joinChoicesMax).flatMap(folderChoice);
 
 	const days = raw.quietDays;
 	if (typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= LIMITS.demandDaysMax) choices.quietDays = days;
@@ -254,10 +418,14 @@ export function vaultFolderName(name: string): string {
 	    The setup program's files
 	──────────────────────────────
 	The Windows setup program can join a vault and download its files before Obsidian first opens. It leaves two
-	device-local files in the vault (`.oxidian/` never syncs) for the plugin's first start.
+	device-local files in the vault (`.oxidian/` never syncs) for the plugin's first start. The phone app's "Install
+	your vault" downloads a vault the same way and leaves the file list too, but joins nothing: the plugin joins by
+	itself later, with the code in the ready vault's `JOIN_FILE`.
 
 	→ KEY: the setup program (Rust, `installer/`) writes both. Its seed writer's golden,
 	  installer/tests/fixtures/setup-seed.jsonl, is parsed by `join.test.ts` here; change both together.
+	→ KEY: the phone app (Kotlin, `app/`) writes the list with a version-2 header. Its code hash must equal
+	  `seedCodeHash`; `SEED_CODE_HASH_GOLDEN` in `join.test.ts` is the vector both sides check.
 */
 
 /**
@@ -270,6 +438,17 @@ export function vaultFolderName(name: string): string {
  *
  * - The first line names the pairing it was made for (`server` the origin, as the pairing stores it). The engine
  *   imports the file only into that device's empty store, then deletes it.
+ * - Version 2 (the phone app's) names the join code instead of the device, since the list is written before the
+ *   plugin claims the code and gets its device id:
+ *
+ *     {"v":2,"server":"https://sync.example.com","vault":"family","code":"<seedCodeHash of the join code>","made":1765584000123}
+ *
+ *   The plugin keeps the same hash of the code it joined with in its new store (`JOINED_CODE_HASH` in sync-client),
+ *   before the engine's first start, and the engine imports the list only when the two are equal. The file lines
+ *   and every other rule are the same as version 1's.
+ *   → GOTCHA: a plugin from before version 2 reads no version-2 list at all, and treats every file the app wrote as
+ *     a stranger at a synced path (see setup-seed.ts in sync-client). Write one only for a vault whose own copy of
+ *     Oxidian reads it.
  * - Each further line is one file setup wrote, appended (and flushed) just before the file was renamed into place:
  *   `version` and `kind` are the snapshot's; for a blob `hash` is the snapshot's content hash and `size` its size;
  *   for a note `hash` is the SHA-256 (lowercase hex) of the bytes written, which is what the plugin's text hash of
@@ -287,16 +466,33 @@ export function vaultFolderName(name: string): string {
  */
 export const SETUP_SEED_FILE = '.oxidian/setup-seed.jsonl';
 
-/** `SETUP_SEED_FILE`'s first line: whose pairing the list was made for. */
-export interface SetupSeedHeader {
-	v: 1;
+/** What every version of `SETUP_SEED_FILE`'s first line holds: the server and vault, and when the list began. */
+interface SetupSeedHeaderBase {
 	/** The server's origin, as the pairing's `device.server` holds it. */
 	server: string;
 	vault: string;
-	deviceId: string;
-	/** When the setup program started the list, in milliseconds. */
+	/** When the list was started, in milliseconds. */
 	made: number;
 }
+
+/** A version-1 header: the Windows setup program's, which claimed the code itself, so it knows the device. */
+export interface SetupSeedHeaderV1 extends SetupSeedHeaderBase {
+	v: 1;
+	deviceId: string;
+}
+
+/**
+ * A version-2 header: the phone app's, which writes the list before the plugin has claimed the code, so it can't
+ * know the device and names the join code instead.
+ */
+export interface SetupSeedHeaderV2 extends SetupSeedHeaderBase {
+	v: 2;
+	/** `seedCodeHash` of the join code in the vault's `JOIN_FILE` (the code itself is a secret until it is used). */
+	code: string;
+}
+
+/** `SETUP_SEED_FILE`'s first line: whose pairing the list was made for (see `SETUP_SEED_FILE`). */
+export type SetupSeedHeader = SetupSeedHeaderV1 | SetupSeedHeaderV2;
 
 /** One file the setup program wrote (see `SETUP_SEED_FILE` for what each field holds). */
 export interface SetupSeedLine {
@@ -307,6 +503,18 @@ export interface SetupSeedLine {
 	hash: string;
 	size: number;
 	mtime: number;
+}
+
+/**
+ * @description The join code as a version-2 `SETUP_SEED_FILE` header names it: SHA-256 over the UTF-8 bytes of the
+ *   code exactly as `JOIN_FILE` holds it (not trimmed, not decoded), in lowercase hex. A hash, so that the list, which
+ *   outlives the join, never holds a usable code.
+ *   → KEY: the phone app computes the same in Kotlin; `SEED_CODE_HASH_GOLDEN` in join.test.ts is the shared vector.
+ * @param code - the join code
+ * @returns 64 lowercase hex digits
+ */
+export async function seedCodeHash(code: string): Promise<string> {
+	return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(code) as Uint8Array<ArrayBuffer>)));
 }
 
 /** `SETUP_SEED_FILE` read: its header and every line that could be read, in order. */
@@ -345,15 +553,26 @@ function seedLine(raw: Record<string, unknown> | null): SetupSeedLine | null {
 }
 
 /**
- * @description Reads `SETUP_SEED_FILE`. Null when its first line isn't a version-1 header (an unknown version is
- *   never guessed at). File lines that can't be read are skipped, the rest kept in order.
+ * @description `SETUP_SEED_FILE`'s header, checked field by field, or null when it isn't a version-1 or version-2
+ *   header (an unknown version is never guessed at).
+ */
+function seedHeader(head: Record<string, unknown> | null): SetupSeedHeader | null {
+	if (!head || !isText(head.server) || !isText(head.vault) || !isCount(head.made)) return null;
+	const { server, vault, made } = head;
+	if (head.v === 1) return isText(head.deviceId) ? { v: 1, server, vault, deviceId: head.deviceId, made } : null;
+	if (head.v === 2) return typeof head.code === 'string' && HEX64.test(head.code) ? { v: 2, server, vault, code: head.code, made } : null;
+	return null;
+}
+
+/**
+ * @description Reads `SETUP_SEED_FILE`. Null when its first line isn't a version-1 or version-2 header (an unknown
+ *   version is never guessed at). File lines that can't be read are skipped, the rest kept in order.
  * @example parseSetupSeed(SETUP_SEED_GOLDEN.text) → SETUP_SEED_GOLDEN.parsed (join.test.ts)
  */
 export function parseSetupSeed(text: string): SetupSeed | null {
 	const rows = text.split('\n').map((l) => l.replace(/\r$/, ''));
-	const head = jsonObject(rows[0] ?? '');
-	if (!head || head.v !== 1 || !isText(head.server) || !isText(head.vault) || !isText(head.deviceId) || !isCount(head.made)) return null;
-	const header: SetupSeedHeader = { v: 1, server: head.server, vault: head.vault, deviceId: head.deviceId, made: head.made };
+	const header = seedHeader(jsonObject(rows[0] ?? ''));
+	if (!header) return null;
 	const lines = rows.slice(1).flatMap((row) => {
 		const line = row.trim() ? seedLine(jsonObject(row)) : null;
 		return line ? [line] : [];

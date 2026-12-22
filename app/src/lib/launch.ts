@@ -30,5 +30,7 @@ export function launchPath(launch: Launch): string {
 			return `/note${q({ id: launch.fileId })}`
 		case 'join':
 			return `/join${q({ link: launch.link })}`
+		case 'install':
+			return '/vault/install'
 	}
 }
