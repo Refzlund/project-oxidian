@@ -16,7 +16,8 @@
 	  (`judgeArrival`). So is every arrival: named changes never prove nothing else moved.
 	→ KEY: past any such change, a step of cells puts back the cells it changed and nothing else (`onlyItsCells`).
 	→ KEY: every sentence is true on the device that shows it. It names what changed elsewhere, never who changed it nor
-	  "at the same moment", which this device can't tell.
+	  "at the same moment", which this device can't tell; and where a row's content was, never where it is: what a change
+	  did elsewhere may have been taken back since.
 	→ GOTCHA: at rest, a change of only empty rows or columns isn't in the note's text at all, so nothing here can see it.
 	→ GOTCHA: the judge can't tell a row that moved from one whose content was typed again on another (Milk and Eggs in a
 	  list retyped as Bread and Milk): it refuses for both, and never says a row moved. It reads a whole record cut and
@@ -588,8 +589,8 @@ function doneTo(op: LineOp): string {
 export function movedPastNotice(back: boolean, { by, harms }: MovedPast): string {
 	const [line, across] = axisOf(by) === 'row' ? ['row', 'columns'] : ['column', 'rows']
 	const told = {
-		whole: `what one ${line} of this spreadsheet held is in another ${line} after a change made elsewhere`,
-		part: `what one ${line} of this spreadsheet held in some of its ${across} is in another ${line} after a change made elsewhere`,
+		whole: `what one ${line} of this spreadsheet held was in another ${line} after a change made elsewhere`,
+		part: `what one ${line} of this spreadsheet held in some of its ${across} was in another ${line} after a change made elsewhere`,
 		doubt: `every cell of a ${line} of this spreadsheet was changed elsewhere at once`
 	}
 	const what = 'count' in by || 'order' in by ? `${line}s were ${doneTo(by)} elsewhere since that change` : told[by.kind]
