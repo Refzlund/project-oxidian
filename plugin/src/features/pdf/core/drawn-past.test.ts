@@ -1,0 +1,110 @@
+import { describe, expect, test } from 'bun:test'
+import { drawnWith, type Ink } from './drawn-page-in-tests'
+import { drawnPast, farthest, type CutFrom } from './drawn-past'
+import type { UserRect } from './types'
+
+/*
+	What of the letters a part was cut through is taken with a mark on it, on drawn pages of rectangles: letters are
+	strokes 2 points wide and 9 tall, from 100 up to 109. (`write/cut-through.test.ts` has real letters, in whole copies.)
+*/
+
+const page: UserRect = [0, 0, 400, 200]
+const from = (rect: UserRect, paper = '#ffffff'): CutFrom => ({ from: { page: 1, map: 0, rect }, paper })
+/** The word: strokes from 50 to 100. */
+const word = Array.from({ length: 11 }, (_, i): UserRect => [50 + i * 5, 100, 52 + i * 5, 109])
+/** A part cut through its middle, and the mark over the word in it. */
+const part: UserRect = [40, 95, 120, 105]
+const mark: UserRect = [48, 95, 104, 105]
+
+/** The marks made besides, and whether anything couldn't be told. */
+const look = (ink: readonly Ink[], { marks = [mark], parts = [from(part)], words = [] as UserRect[], box = page } = {}) => drawnPast(drawnWith(box, ink), words, parts, marks)
+/** How far up what's found reaches; null when nothing is. */
+const reach = (found: ReturnType<typeof look>) => (found.past.flat().length ? Math.max(...found.past.flat().map(([, , , top]) => top)) : null)
+
+test('the rest of the letters, up to where they end, and as wide as the mark', () => {
+	const found = look(word)
+	expect(found.unsure).toBe(false)
+	expect(found.past).toHaveLength(1)
+	const [[left, bottom, right, top]] = found.past[0]
+	expect([Math.abs(left - 48) < 1, bottom < 105, Math.abs(right - 104) < 1]).toEqual([true, true, true])
+	expect([top >= 109, top < 110.5]).toEqual([true, true])
+	// Nothing where they end in the part, nor for a mark beside it.
+	expect(look(word, { parts: [from([40, 95, 120, 112])], marks: [[48, 95, 104, 112]] }).past.flat()).toEqual([])
+	expect(look(word, { marks: [[48, 120, 104, 130]] }).past.flat()).toEqual([])
+})
+
+test('a mark ending a little short of the part’s edge, as a hand’s does, counts as ending at it; one ending well inside doesn’t', () => {
+	expect(reach(look(word, { marks: [[48, 95, 104, 103]] }))).toBeGreaterThanOrEqual(109)
+	expect(reach(look(word, { parts: [from([40, 95, 120, 108])], marks: [[48, 95, 104, 103]] }))).toBeNull()
+})
+
+test('a line through the letters where the part was cut doesn’t end them, however wide it runs', () => {
+	expect(reach(look([...word, [20, 104.6, 300, 105.8]]))).toBeGreaterThanOrEqual(109)
+})
+
+test('one blank row is a gap in a badly printed letter; two are where it ends', () => {
+	const row = 72 / 200
+	const broken = (rows: number) => [...word.map(([l, b, r]): UserRect => [l, b, r, 106]), ...word.map(([l, , r, t]): UserRect => [l, 106 + rows * row, r, t])]
+	expect(reach(look(broken(1)))).toBeGreaterThanOrEqual(109)
+	expect(reach(look(broken(2)))).toBeLessThan(107.5)
+})
+
+describe('bands of colour', () => {
+	const band = (bottom: number, top: number): Ink => ({ rect: [0, bottom, 400, top], colour: '#1f4e9c' })
+
+	test('one that begins past the part’s edge is no letter', () => {
+		expect(look([[60, 97, 62, 101], band(106, 130)])).toEqual({ past: [[]], unsure: false })
+		expect(look([[60, 97, 62, 101], band(104, 130)])).toEqual({ past: [[]], unsure: false })
+	})
+
+	test('letters in it that the part was cut through are, few as they may be', () => {
+		const wide: UserRect = [10, 90, 390, 105]
+		const white: Ink[] = [0, 5, 10].map((x) => ({ rect: [100 + x, 100, 102 + x, 109], colour: '#ffffff' }))
+		const found = look([band(80, 130), ...white], { parts: [from(wide)], marks: [wide] })
+		expect(reach(found)).toBeGreaterThanOrEqual(109)
+		expect(found.unsure).toBe(false)
+	})
+
+	test('a big letter’s bar is none, though a tight mark is hardly wider', () => {
+		// (An E of 24 points: a bar 5 points thick where it was cut, and the rest of it above.)
+		const big: Ink[] = [[50, 80, 54, 104], [50, 80, 66, 85], [50, 90, 64, 94], [50, 99, 66, 104]]
+		const cut: UserRect = [45, 78, 80, 82]
+		expect(reach(look(big, { parts: [from(cut)], marks: [[49.4, 78, 66.6, 82]] }))).toBeGreaterThanOrEqual(104)
+	})
+})
+
+test('where the PDF has words they aren’t looked for: the line above a tightly cut one stays', () => {
+	const line = [...word, [48, 109, 100, 118] as UserRect]
+	expect(reach(look(line))).toBeGreaterThanOrEqual(118)
+	expect(look(line, { words: [[48, 98, 104, 118]] }).past.flat()).toEqual([])
+})
+
+test('a letter cut at the part’s corner goes whole', () => {
+	// (Its right half and its upper half are outside.)
+	const letter: UserRect[] = [[90, 100, 96, 109]]
+	const found = look(letter, { parts: [from([40, 95, 93, 105])], marks: [[80, 95, 93, 105]] })
+	const covered = (x: number, y: number) => found.past.flat().some(([l, b, r, t]) => x > l && x < r && y > b && y < t)
+	for (const [x, y] of [[91, 108], [95, 101], [95, 108]]) expect(covered(x, y)).toBe(true)
+})
+
+describe('something that goes on past a line’s height', () => {
+	// (Checked, 3 points a square: no row or column is blank, or one colour.)
+	const checked = (top: number) => Array.from({ length: 60 * 30 }, (_, i): UserRect => [(i % 60) * 6 + (Math.floor(i / 60) % 2) * 3, 60 + Math.floor(i / 60) * 3, 3 + (i % 60) * 6 + (Math.floor(i / 60) % 2) * 3, 63 + Math.floor(i / 60) * 3]).filter(([, , , t]) => t <= top)
+
+	test('is taken up to there, and said', () => {
+		const found = look(checked(150))
+		expect(found.unsure).toBe(true)
+		expect(reach(found)!).toBeGreaterThanOrEqual(105 + farthest - 1)
+		expect(reach(found)!).toBeLessThan(105 + farthest + 2)
+	})
+
+	test('unless the page ends first: then all of it is taken', () => {
+		const found = look(checked(120), { box: [0, 0, 400, 120], parts: [from([-10, 95, 410, 105])], marks: [[-10, -10, 410, 105]] })
+		expect(found.unsure).toBe(false)
+		expect(reach(found)!).toBeGreaterThanOrEqual(119.5)
+	})
+})
+
+test('copies of a part are cut from one place: what’s beside it is marked once', () => {
+	expect(look(word, { parts: [from(part), from(part)] }).past.flat()).toHaveLength(1)
+})

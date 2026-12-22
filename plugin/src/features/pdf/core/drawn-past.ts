@@ -210,16 +210,15 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 		return y * width + x
 	}
 	const from = drawnApart(strip, at)
-	const colour = (pixel: number) => data.subarray(pixel * 4, pixel * 4 + 3)
-	const differ = (a: Colour, b: Colour) => [0, 1, 2].some((c) => Math.abs(a[c] - b[c]) > from)
 	const paperColour = parseHex(paper)
 
 	/** How much of a row of pixels has one colour that isn't the paper's; 0 when too few of them say anything. */
 	const solidity = (all: number[], says: (pixel: number) => boolean) => {
 		const pixels = all.filter(says)
 		if (pixels.length * 2 < all.length) return 0
-		const usual = middleColour(pixels.map(colour))
-		return differ(usual, paperColour) ? pixels.filter((pixel) => !differ(colour(pixel), usual)).length / pixels.length : 0
+		const usual = channels.map((c) => middle(Uint8Array.from(pixels, (pixel) => data[pixel * 4 + c])))
+		if (channels.every((c) => Math.abs(usual[c] - paperColour[c]) <= from)) return 0
+		return pixels.filter((pixel) => channels.every((c) => Math.abs(data[pixel * 4 + c] - usual[c]) <= from)).length / pixels.length
 	}
 	/** By row, the mark's own first: a line right across, a band of colour (a table's shaded row, say), or neither. */
 	const solidRows = thickness(
@@ -250,7 +249,7 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 		for (let along = first; along <= last; along++) {
 			const pixel = at(row, along)
 			if (isLine[along] || strip.drawn.settled[pixel]) continue
-			for (let c = 0; c < 3; c++) {
+			for (const c of channels) {
 				least[c] = Math.min(least[c], data[pixel * 4 + c])
 				most[c] = Math.max(most[c], data[pixel * 4 + c])
 			}
@@ -281,11 +280,11 @@ function reach(strip: Strip, paper: string, scale: number): { stretches: Stretch
 	return { stretches: found, unsure }
 }
 
-/** A colour's channels, 0–255. */
-type Colour = ArrayLike<number>
+/** Red, green and blue, by their place in a pixel. */
+const channels = [0, 1, 2] as const
 
-/** The middle value of each channel of some colours. */
-const middleColour = (colours: Colour[]): number[] => [0, 1, 2].map((c) => colours.map((each) => each[c]).sort((a, b) => a - b)[colours.length >> 1] ?? 0)
+/** The middle one of some values (which this puts in order). */
+const middle = (values: Uint8Array): number => values.sort()[values.length >> 1] ?? 0
 
 /** Which rows of one colour are a line, and which are a band: more of them together than a line is thick. */
 function thickness(solidity: readonly number[], scale: number): ('line' | 'band' | null)[] {
@@ -302,10 +301,13 @@ function thickness(solidity: readonly number[], scale: number): ('line' | 'band'
 /** How different two pixels of a strip have to be to count as two colours (`drawnFrom`). */
 function drawnApart(strip: Strip, at: (row: number, along: number) => number): number {
 	const { data } = strip.drawn.pixels
-	const steps: number[] = []
-	for (let row = 0; row < strip.rows; row++) for (let along = 1; along < strip.length; along++) steps.push(Math.abs(data[at(row, along) * 4 + 1] - data[at(row, along - 1) * 4 + 1]))
-	steps.sort((a, b) => a - b)
-	return Math.min(drawnFrom.most, Math.max(drawnFrom.least, (steps[steps.length >> 1] ?? 0) * drawnFrom.noise))
+	const wide = Math.max(0, strip.length - 1)
+	// (By the green, which carries most of the light.)
+	const steps = Uint8Array.from({ length: strip.rows * wide }, (_, i) => {
+		const [row, along] = [Math.floor(i / wide), i % wide]
+		return Math.abs(data[at(row, along + 1) * 4 + 1] - data[at(row, along) * 4 + 1])
+	})
+	return Math.min(drawnFrom.most, Math.max(drawnFrom.least, middle(steps) * drawnFrom.noise))
 }
 
 /** The contrast (WCAG) between a colour's channels and a paper's colour. */

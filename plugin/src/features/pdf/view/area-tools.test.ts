@@ -4,7 +4,8 @@ import { History, type HostStep } from '../../drawings/edit'
 import type { HostTool } from '../../drawings/session.svelte'
 import { emptyCompanion } from '../core/companion'
 import { displayMatrix } from '../core/coords'
-import { farthest, lookDpi, type DrawnPage } from '../core/drawn-past'
+import { drawnWith } from '../core/drawn-page-in-tests'
+import { farthest } from '../core/drawn-past'
 import { blanksIn, markedThroughPiece, pieceMatrix, placedPieces, redactedInSource, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, CoverAnnotation, PageGeometry, RedactionAnnotation, UserRect } from '../core/types'
 import { clearAreaExtension } from './clear-area'
@@ -55,7 +56,7 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 			isBlank: async () => options.blank ?? true,
 			mostlyPicture: async () => false,
 			pictures: async () => [],
-			drawnAround: async (_page: number, rect: UserRect, more: number) => drawnAround(rect, more, options.ink ?? []),
+			drawnAround: async (_page: number, [l, b, r, t]: UserRect, more: number) => drawnWith([l - more, b - more, r + more, t + more], options.ink ?? []),
 			paperAround: async (page: number, rect: UserRect) => {
 				sampled.push({ page, rect })
 				return options.paper ?? '#f4ecd8'
@@ -92,21 +93,6 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 		}
 	} as unknown as PdfViewContext
 	return { ctx, session, sampled, revealed, handlers, history, companion: () => companion }
-}
-
-/** The page around an area as drawn: white, with black where there's ink. */
-function drawnAround([l, b, r, t]: UserRect, more: number, ink: UserRect[]): DrawnPage {
-	const scale = lookDpi / 72
-	const box: UserRect = [l - more, b - more, r + more, t + more]
-	const [width, height] = [Math.round((box[2] - box[0]) * scale), Math.round((box[3] - box[1]) * scale)]
-	const data = new Uint8ClampedArray(width * height * 4).fill(255)
-	for (let y = 0; y < height; y++) {
-		for (let x = 0; x < width; x++) {
-			const [px, py] = [box[0] + (x + 0.5) / scale, box[3] - (y + 0.5) / scale]
-			if (ink.some(([left, bottom, right, top]) => px > left && px < right && py > bottom && py < top)) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3)
-		}
-	}
-	return { width, height, data, box }
 }
 
 /** Drags a tool from one world point to another. */
