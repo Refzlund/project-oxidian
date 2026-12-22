@@ -123,6 +123,8 @@ export class NoteDocs {
 	 * the document and isn't tried again until `retryParked`.
 	 */
 	claimed: (fileId: string, detail: unknown) => void = () => {};
+	/** What the last catch-up (`flush`) couldn't send its notes for: the first failure's code. */
+	private flushError: ErrorCode | null = null;
 	/** Notes whose edits wait for a claimed folder to be free (see `claimed`). */
 	private readonly parked = new Set<string>();
 	/** Called with the level the server gave this person on a note it opened (every "opened", changed or not). */
@@ -1170,6 +1172,7 @@ export class NoteDocs {
 	async flush(): Promise<void> {
 		if (this.stopped) return;
 		if (this.flushing) return this.flushing;
+		this.flushError = null;
 		this.flushing = (async () => {
 			for (const fileId of [...this.dirty]) {
 				try {
@@ -1187,6 +1190,7 @@ export class NoteDocs {
 						continue;
 					}
 					// Otherwise it stays dirty and is tried again on the next flush; reported unless that's expected.
+					if (e instanceof SyncError) this.flushError ??= e.code;
 					if (!expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
 				}
 			}
@@ -1225,7 +1229,7 @@ export class NoteDocs {
 		await this.flush();
 		await this.markingHttp;
 		const left = new Set([...this.dirty, ...this.parked]);
-		let error: ErrorCode | undefined;
+		let error: ErrorCode | undefined = this.flushError ?? undefined;
 		for (const fileId of [...this.edited.keys()]) {
 			if (!this.live.get(fileId) || left.has(fileId)) continue;
 			this.sendNow(fileId);
@@ -1256,6 +1260,11 @@ export class NoteDocs {
 		// Everything sent: say so now rather than after the short delay, so held new files start their wait.
 		this.markWanted = true;
 		this.sendMark();
+	}
+
+	/** The last catch-up met the server's request limit: trying again at once would only use up more of it. */
+	get limited(): boolean {
+		return this.flushError === 'rate-limited';
 	}
 
 	pending(): boolean {
@@ -1408,10 +1417,11 @@ export class NoteDocs {
 }
 
 /**
- * Whether a sync failure is one that comes and goes on its own and is tried again anyway: the network down, or the
- * note's layout moving on again while this device took it (`old-epoch`). Those aren't reported.
+ * Whether a sync failure is one that comes and goes on its own and is tried again anyway: the network down, the
+ * server's request limit, or the note's layout moving on again while this device took it (`old-epoch`). Those aren't
+ * reported.
  */
-const expectedSyncError = (error: unknown) => error instanceof SyncError && (error.code === 'network' || error.code === 'old-epoch');
+const expectedSyncError = (error: unknown) => error instanceof SyncError && (error.code === 'network' || error.code === 'rate-limited' || error.code === 'old-epoch');
 
 /** Whether two layouts are the same one: its number and its segments. */
 const sameLayout = (a: Layout, b: Layout) => a.layout === b.layout && a.keys.join() === b.keys.join();

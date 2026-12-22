@@ -241,8 +241,6 @@ export class SyncEngine {
 	private heldTimer: (() => void) | null = null;
 	/** The latest pass over everything: its number, whether it got all the way through, and what stopped it if not. */
 	private lastPass: { n: number; whole: boolean; stopped: 'offline' | 'limited' | null } = { n: 0, whole: true, stopped: null };
-	/** Files the last pass's brake kept from being deleted on the server. */
-	private deletesHeld = 0;
 	/** Waits for deletes to stop coming before a pass counts them (`leftToScan`; null: none came). */
 	private deletesTimer: (() => void) | null = null;
 	/** The last refusal of each path since it was looked at, by its code. */
@@ -591,7 +589,11 @@ export class SyncEngine {
 		if (this.stopPoll || !this.started || this.signedOut) return;
 		this.stopPoll = this.clock().after(this.pollWait, () => {
 			this.stopPoll = null;
-			if (!this.started || this.conn.connected || this.conn.stopped) return;
+			if (!this.started || this.conn.connected) return;
+			if (this.conn.stopped) {
+				if (this.api.forAgent) this.enqueue(() => this.letGo());
+				return;
+			}
 			this.pollWait = Math.min(this.pollWait * 2, this.pollTimes.idle);
 			this.trace('poll', {});
 			this.readLogQuietly('poll');
@@ -620,6 +622,23 @@ export class SyncEngine {
 		if (!this.stopPoll) return;
 		this.stopPoll();
 		this.stopPoll = null;
+		this.schedulePoll();
+	}
+
+	/**
+	 * The server closed an agent's machine's socket for good: its workspace ended or has a new key, or the machine was dropped
+	 * for newer ones. One request asks which, showing the key: refused, the engine is signed out; otherwise it goes on.
+	 */
+	private async letGo(): Promise<void> {
+		if (!this.started || this.signedOut) return;
+		try {
+			await this.api.changes(this.position);
+		} catch (e) {
+			// RECOVER: signed out was told by the refusal itself (`endSession`); out of reach, it's asked again below.
+			if (!transient(e)) throw e;
+		}
+		if (!this.started || this.signedOut) return;
+		this.conn.start();
 		this.schedulePoll();
 	}
 
@@ -884,6 +903,7 @@ export class SyncEngine {
 			}
 			const notes = this.mayGoOn() ? await this.notes.confirm() : null;
 			if (notes?.error) this.stoppedBy(notes.error);
+			await this.idle();
 			return this.flushReport(before);
 		} finally {
 			// This pass alone: one that never got to its deletes (offline) must not leave them allowed for a later one.
@@ -981,6 +1001,8 @@ export class SyncEngine {
 			const older = e instanceof SyncError && (e.code === 'not-found' || e.status === 404);
 			if (!older) {
 				// RECOVER offline and at the server's limits; REPORT anything else.
+				// Without a socket: again in a minute, not in ten.
+				this.foldersAt += 60_000 - FOLDERS_EVERY_MS;
 				if (!transient(e)) this.events.emit('error', { message: `Couldn't ask which folders are kept exact: ${e instanceof Error ? e.message : String(e)}` });
 				return;
 			}
@@ -1021,7 +1043,7 @@ export class SyncEngine {
 			if (this.pulling) await this.pulling;
 			await this.notes.idle();
 			await this.queue;
-			if (!this.queued && !this.burst.size && !this.pulling && !this.notes.pending() && !this.again.size) return;
+			if (!this.queued && !this.burst.size && !this.pulling && (!this.notes.pending() || this.notes.limited) && !this.again.size) return;
 			this.drainAgain();
 		}
 	}

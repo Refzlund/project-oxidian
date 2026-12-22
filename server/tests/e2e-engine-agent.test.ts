@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
-import { AgentApi, MemoryFs, MemoryStore, StoreOfAnotherDevice, type EngineEvents, type Outgoing, type Ports, type Stat } from '@oxidian/sync-client';
+import { AgentApi, MemoryFs, MemoryStore, StoreOfAnotherDevice, type EngineEvents, type Outgoing, type Ports, type SocketLike, type Stat } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, type AgentDevice, type MadeAgent } from './agent-harness';
 import { offline, online, snapshot, until, World, type JoinOptions, type TestDevice } from './harness';
 
@@ -65,6 +65,8 @@ test('an ignored file is neither sent, fetched nor deleted, and catches up once 
 	laptop.fs.put('Work/dist/theirs.js', 'theirs');
 	laptop.fs.put('Work/dist/old.js', 'two');
 	await laptop.engine.syncNow();
+	// Past the moment a person's new file is kept from others.
+	world.server.advance(31_000);
 	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
 	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], deletes: 0 });
 	expect(Object.keys(filesOn(agent)).sort()).toEqual(['Work/a.md', 'Work/dist/new.js']);
@@ -142,6 +144,46 @@ test('a note edited here while told to wait, and elsewhere meanwhile, loses neit
 	const both = 'first of the agent\n\nmiddle\n\nlast of the person\n';
 	expect([agent.fs.text('Work/note.md'), laptop.fs.text('Work/note.md')]).toEqual([both, both]);
 	expect(agent.events.filter((e) => e.type === 'conflict')).toEqual([]);
+});
+
+test('a text file merged with someone’s change while it waits is merged here alone until it may go', async () => {
+	const laptop = await laptopWith({ 'Work/data.txt': 'first\n\nmiddle\n\nlast\n' });
+	const g = gate(() => 'wait');
+	const agent = await agentOf(laptop, { outgoing: g.outgoing });
+	agent.fs.put('Work/data.txt', 'first of the agent\n\nmiddle\n\nlast\n');
+	laptop.fs.put('Work/data.txt', 'first\n\nmiddle\n\nlast of the person\n');
+	await laptop.engine.syncNow();
+	await agent.engine.syncNow();
+	const both = 'first of the agent\n\nmiddle\n\nlast of the person\n';
+	expect(agent.fs.text('Work/data.txt')).toBe(both);
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Work/data.txt')).toBe('first\n\nmiddle\n\nlast of the person\n');
+	g.answer = () => 'send';
+	expect((await agent.engine.flush()).done).toBe(true);
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Work/data.txt')).toBe(both);
+});
+
+test('a property written into a placeholder that must wait goes later, its note’s body there once', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': '---\nstatus: open\n---\nbody\n', 'Work/b.md': '---\nstatus: open\n---\nbody\n' });
+	const g = gate(() => 'wait');
+	const agent = await agentOf(laptop, { outgoing: g.outgoing }, { keep: [] });
+	await until(() => agent.engine.connected);
+	await agent.engine.setDeviceMode('Work', 'demand');
+	for (const path of ['Work/a.md', 'Work/b.md']) agent.fs.put(path, '---\nstatus: done\n---\n');
+	await agent.engine.syncNow();
+	// One left a placeholder, the other asked for meanwhile.
+	expect(agent.fs.text('Work/a.md')).toBe('---\nstatus: done\n---\n');
+	await agent.engine.downloadNow('Work/b.md');
+	await agent.engine.syncNow();
+	await laptop.engine.syncNow();
+	expect([laptop.fs.text('Work/a.md'), laptop.fs.text('Work/b.md')]).toEqual(Array(2).fill('---\nstatus: open\n---\nbody\n'));
+	g.answer = () => 'send';
+	expect((await agent.engine.flush()).done).toBe(true);
+	await laptop.engine.syncNow();
+	const done = '---\nstatus: done\n---\nbody\n';
+	expect([agent.fs.text('Work/a.md'), agent.fs.text('Work/b.md')]).toEqual([done, done]);
+	expect([laptop.fs.text('Work/a.md'), laptop.fs.text('Work/b.md')]).toEqual([done, done]);
 });
 
 test('content that may never go is told once per content, listed by flush, and goes when it changes', async () => {
@@ -235,6 +277,44 @@ test('flush offline, at the server’s limits, and cut short says which, and is 
 	expect((await agent.engine.flush()).done).toBe(false);
 });
 
+test('flush has the server answer for an open note’s edits, whatever became of them on the socket', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n' });
+	let dropping = false;
+	// A socket that swallows the edits it's given, as one that died a moment ago does.
+	const socket = (url: string) => {
+		const ws = new WebSocket(url);
+		const send = ws.send.bind(ws);
+		ws.send = (data) => void (dropping && typeof data !== 'string' ? 0 : send(data as string));
+		return ws as unknown as SocketLike;
+	};
+	const agent = await agentOf(laptop, {}, { options: { socket } });
+	await until(() => agent.engine.connected);
+	const live = (await agent.engine.openNote('Work/a.md'))!;
+	dropping = true;
+	live.text.insert(0, 'typed: ');
+	expect(await agent.engine.flush()).toEqual({ done: true, waiting: [], refused: [], stopped: null });
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Work/a.md')).toBe('typed: a\n');
+	live.close();
+	await agent.engine.idle();
+});
+
+test('a note’s edit the server’s limit stopped is said, and isn’t tried over and over', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n' });
+	let limited = 0;
+	const net = (async (url: string, init?: RequestInit) => {
+		if (init?.method !== 'POST' || !/\/notes\/[^/]+$/.test(url)) return fetch(url, init);
+		limited++;
+		return new Response('{"error":"rate-limited"}', { status: 429, headers: { 'content-type': 'application/json' } });
+	}) as typeof fetch;
+	const agent = await agentOf(laptop, {}, { options: { fetch: net } });
+	agent.fs.put('Work/a.md', 'a, changed\n');
+	const report = await agent.engine.flush();
+	expect([report.done, report.stopped, report.waiting.map((f) => f.path)]).toEqual([false, 'limited', ['Work/a.md']]);
+	expect(limited).toBeLessThan(10);
+	expect(laptop.fs.text('Work/a.md')).toBe('a\n');
+});
+
 test('unsent lists what a pass would send and delete, and asks the server nothing', async () => {
 	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.txt': 'b', 'Work/c.md': 'c\n' });
 	let requests = 0;
@@ -272,6 +352,20 @@ test('deleting a kept folder whole is asked about, and one file of it isn’t', 
 	expect(Object.keys(filesOn(agent))).toEqual([]);
 	expect(await agent.engine.flush({ allowDeletes: true })).toMatchObject({ done: true, stopped: null });
 	expect(await onServer(laptop)).toEqual([]);
+});
+
+test('deletes are allowed for that pass alone, also when it never got to them', async () => {
+	const files = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`Work/${i}.txt`, `${i}`]));
+	const laptop = await laptopWith(files);
+	let down = false;
+	const net = ((url: string, init?: RequestInit) => (down ? Promise.reject(new TypeError('no network')) : fetch(url, init))) as typeof fetch;
+	const agent = await agentOf(laptop, { deleteBrake: BRAKE }, { options: { fetch: net } });
+	for (const path of Object.keys(files)) agent.fs.files.delete(path);
+	down = true;
+	expect(await agent.engine.flush({ allowDeletes: true })).toMatchObject({ done: false, stopped: 'offline' });
+	down = false;
+	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(await onServer(laptop)).toHaveLength(12);
 });
 
 test('files reported deleted one by one are counted together', async () => {
@@ -384,6 +478,18 @@ test('a workspace that ends stops the engine: one event, no more requests, its f
 	expect(await onServer(laptop)).toEqual(['Work/a.md']);
 });
 
+test('a workspace that ends while nothing happens is noticed all the same', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n' });
+	const made = await makeAgent(laptop, 'Claude', WORK);
+	const agent = await agentOf(laptop, { poll: { activeMs: 50, idleMs: 50 } }, { made });
+	const ended = heard(agent, 'signed-out');
+	await until(() => agent.engine.connected);
+	await new AgentApi(laptop.engine.api).newKey(made.agent.agentId);
+	await until(() => ended.length > 0);
+	expect(ended).toEqual([{ code: 'unauthorized' }]);
+	expect(filesOn(agent)).toEqual({ 'Work/a.md': 'a\n' });
+});
+
 test('a machine the server gave a new id carries on in its folder and store; any other device’s store is refused', async () => {
 	const laptop = await laptopWith({ 'Work/note.md': 'one\n\ntwo\n', 'Read/c.md': 'c\n' });
 	const made = await makeAgent(laptop, 'Claude', WORK);
@@ -440,6 +546,7 @@ test('keeping nothing of the vault goes with placeholders for a folder, which co
 	laptop.fs.put('Work/later.txt', 'later');
 	laptop.fs.put('Read/later.txt', 'later');
 	await laptop.engine.syncNow();
+	world.server.advance(31_000);
 	await agent.engine.syncNow();
 	expect(filesOn(agent)['Work/later.txt']).toBe('');
 	expect(Object.keys(filesOn(agent))).not.toContain('Read/later.txt');
