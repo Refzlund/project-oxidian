@@ -144,9 +144,9 @@ Here `250` is what you typed, and `Anna` stood in the other cell. The spreadshee
 
 *What to do:* after changing rows or columns while somebody else is typing, look at the columns where many rows hold the same value or a formula filled down. Type a missing value again, or fill the formula down again. The version history may have it.
 
-**A formula reads another cell than you meant.** You type it while somebody else sorts, uses "Remove duplicates" or undoes either. It can also turn into `#REF!`. The same can happen to a formula you type after they've sorted or used "Remove duplicates", once they undo that: it can then read other rows. Nobody is told.
+**A formula reads another cell than you meant.** You type it while somebody else sorts, uses "Remove duplicates" or undoes either. It can also turn into `#REF!`. That happens, too, when somebody deletes a row your formula reads and undoes that just as you type it. The same can happen to a formula you type after they've sorted or used "Remove duplicates", once they undo that: it can then read other rows. Nobody is told.
 
-*What to do:* after somebody else has sorted or removed duplicates, or undone that, look at the formulas you've typed since, and correct the ones that read other cells.
+*What to do:* after somebody else has sorted, removed duplicates or deleted rows, or undone that, look at the formulas you've typed since, and correct the ones that read other cells.
 
 **A value ends up beside another record when three people act at once,** two of them changing rows or columns while the third types.
 
