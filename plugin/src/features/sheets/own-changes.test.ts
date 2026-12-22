@@ -5,7 +5,7 @@ import { cellLine, serializeSheet, sheetBlock } from './format'
 import type { CellData, Spreadsheet } from './model'
 import { movedCell, replayOp, sheetHash } from './op-replay'
 import { OwnChanges, type Fix } from './own-changes'
-import { isSheetOp, lineOpBetween, type SheetOp } from './sheet-ops'
+import { isSheetOp, lineOpBetween, madeBy, type LineOp, type SheetOp } from './sheet-ops'
 import { deleteLines, insertLines } from './structure'
 
 /*
@@ -266,6 +266,16 @@ describe('a formula whose edit ended, still where it was: asked to check it ther
 		expect(told(formula, true)).toEqual([[`Sheet 1!B5 was changed elsewhere at the same moment. Check the formula there; you typed: ${formula}`, formula]])
 	})
 
+	// (Asked once already, or reading just what it did: seed 31, `view.test.ts`. This is the second, without the race.)
+	test('nothing at all changed: nothing said, of one typed or one only made bold', () => {
+		expect(told(formula, true, {}, { B6: "Carl's" })).toEqual([])
+		expect(told(`**${formula}**`, true, {}, { B5: formula, B6: "Carl's" })).toEqual([])
+	})
+
+	test("one only made bold, another row changed: 0.8.0's sentence, as nothing was typed to quote", () => {
+		expect(told(`**${formula}**`, true, { A1: 'changed' }, { B5: formula, B6: "Carl's" })).toEqual([lost(`**${formula}**`)])
+	})
+
 	test("another record in its row now, whose formula says the same: told it wasn't saved", () => {
 		expect(told(formula, true, { A5: 'name6', A6: 'name5' })).toEqual([lost(formula)])
 	})
@@ -287,6 +297,116 @@ describe('a formula whose edit ended, still where it was: asked to check it ther
 
 	test("ordinary text still where it was: 0.8.0's sentence, as ruled", () => {
 		expect(told('for name5', true)).toEqual([lost('for name5')])
+	})
+})
+
+/*
+	The two sentences that ask a formula's author to check it where it stands as copied (`standsAsCopied`): "it should be"
+	only with a formula known to read just the cells meant, else "you typed", with what was typed, to the letter. What the
+	text holds then is made by hand, as this device's undone change leaves it after a race (`view.test.ts`, seeds 4 and 89).
+*/
+describe('a formula standing as copied: the one that reads the cells meant is given only where that is certain, else what was typed', () => {
+	/** Rows 2 to 4 turned round, columns A to C, as a sort does. */
+	const turned: LineOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [3, 2, 1] }
+	/** Rows 2 and 3 swapped, columns A to C. */
+	const swapped: LineOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [2, 1, 3] }
+	/** Row 3 taken out by Remove duplicates, row 4 moving up. */
+	const deduped: LineOp = { kind: 'rows', sheet: 's1', first: 1, cols: [0, 2], order: [1, -1, 2] }
+	const insertedOnTop: LineOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1 }
+	const row7Deleted: LineOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 6, count: -1 }
+
+	/** `ops` as they arrive from another device, none having seen this device's edits, each winning any race. */
+	const arriving = (ops: readonly LineOp[], redo = false) => ops.map((op, index) => ({ op: { ...op, id: `0${index}`, before: 'any', ...(redo ? { redo: true as const } : {}) }, unseen: 9, gap: false, author: 'basia' }))
+
+	/** Quantities in C1:C8, names in A1:A8. */
+	const quantities = () => spreadsheetWith(Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [[`A${n}`, `n${n}`], [`C${n}`, String(n)]])))
+
+	/**
+	 * What the author of `typed` in B${row} is told.
+	 * @param ops - the changes that arrive at once, the formula then standing as they copied it
+	 * @param first - changes that arrived before those, and were followed
+	 * @param own - this device's own change to the rows, made after typing
+	 * @param redo - whether `ops` were done again by the loser of a race
+	 * @param standing - what its cell holds instead
+	 */
+	function told(row: number, typed: string, ops: readonly LineOp[], { first = [], own, redo = false, standing }: { first?: readonly LineOp[]; own?: (s: Spreadsheet) => Spreadsheet; redo?: boolean; standing?: string } = {}) {
+		const tracker = new OwnChanges()
+		tracker.reset(quantities())
+		let shown = setInput(quantities(), 's1', { row: row - 1, col: 1 }, typed)
+		tracker.changed(shown)
+		if (own) {
+			shown = own(shown)
+			tracker.changed(shown)
+		}
+		let theirs = quantities()
+		for (const [changes, last] of [[first, false], [ops, true]] as const) {
+			if (!changes.length) continue
+			tracker.sent()
+			theirs = changes.reduce((state, op) => replayOp(state, op), theirs)
+			const line = cellLine(shown.cells.find((cell) => cell.sheet === 's1' && cell.cell.startsWith('B'))!)!
+			const fix = tracker.arrived(arriving(changes, last && redo), noteOf(theirs, line))!
+			const { to, copied } = fix.moves[0]
+			const input = standing ?? copied?.input
+			const next = last ? { ...fix.theirs, cells: [...fix.theirs.cells.filter((cell) => cell.cell !== to), { sheet: 's1', cell: to!, input }] } : fix.theirs
+			const placed = tracker.place(last ? { ...fix, theirs: next } : fix, next)
+			shown = placed.spreadsheet
+			tracker.seen(shown)
+			if (last) return { stands: [to, input], told: placed.notices.map(({ message, copy }) => [message, copy]) }
+			// (The premise: followed, and nothing said yet.)
+			expect(placed.notices).toEqual([])
+		}
+	}
+	const check = (at: string) => `Sheet 1!${at} was changed elsewhere at the same moment. Check the formula there`
+	const shouldBe = (at: string, formula: string) => [`${check(at)}: to read the cells you meant, it should be ${formula}`, formula]
+	const youTyped = (at: string, formula: string) => [`${check(at)}; you typed: ${formula}`, formula]
+
+	test('one sort: the formula that reads the cell meant', () => {
+		expect(told(2, '=C4*10', [turned])).toEqual({ stands: ['B4', '=C6*10'], told: [shouldBe('B4', '=C2*10')] })
+	})
+
+	test('a second sort before it is seen: the formula that reads the cell meant after both', () => {
+		expect(told(2, '=C4*10', [turned, swapped])).toEqual({ stands: ['B4', '=C6*10'], told: [shouldBe('B4', '=C3*10')] })
+	})
+
+	const uncertain: [how: string, row: number, typed: string, ops: LineOp[], at: string, stands: string][] = [
+		['a cell it reads gone', 4, '=C3*10', [deduped], 'B3', '=C2*10'],
+		['a range that lost a row, reordered with it', 4, '=SUM(C2:C4)', [deduped], 'B3', '=SUM(C1:C3)'],
+		['a range that lost a row, after a sort beside it', 2, '=SUM(C6:C8)', [turned, row7Deleted], 'B4', '=SUM(C7:C9)'],
+		['a range whose rows the sort scattered', 2, '=SUM(C3:C5)', [turned], 'B4', '=SUM(C5:C7)'],
+		['a row inserted on top after the sort', 2, '=C4*10', [turned, insertedOnTop], 'B5', '=C7*10']
+	]
+	for (const [how, row, typed, ops, at, stands] of uncertain) {
+		test(`${how}: ${typed} quoted as typed`, () => {
+			expect(told(row, typed, ops)).toEqual({ stands: [at, stands], told: [youTyped(at, typed)] })
+		})
+	}
+
+	test('a sort done again, which it may have been through already: quoted as typed', () => {
+		expect(told(2, '=C4*10', [turned], { redo: true })!.told).toEqual([youTyped('B4', '=C4*10')])
+	})
+
+	test('rewritten by a sort before: quoted as typed where the next leaves it uncertain, the one that reads the cell meant where not', () => {
+		expect(told(2, '=C4*10', [swapped, { ...insertedOnTop, count: 2 }], { first: [turned] })!.told).toEqual([youTyped('B6', '=C4*10')])
+		expect(told(2, '=C4*10', [swapped], { first: [turned] })!.told).toEqual([shouldBe('B4', '=C3*10')])
+	})
+
+	test('rewritten by a row inserted before: the next sort alone is not all it went through, so quoted as typed', () => {
+		expect(told(2, '=C4*10', [{ ...turned, first: 2, order: [4, 3, 2] }], { first: [insertedOnTop] })!.told).toEqual([youTyped('B5', '=C4*10')])
+	})
+
+	test('rewritten by their own row on top: quoted as typed, not as rewritten', () => {
+		expect(told(2, '=SUM(C3:C5)', [turned], { own: (s) => insertLines(s, 's1', 'row', 0, 1) })!.told).toEqual([youTyped('B5', '=SUM(C3:C5)')])
+	})
+
+	test('their own sort shifted it before, or their own deletion took a cell it reads: quoted as typed', () => {
+		const lastTwo: LineOp = { kind: 'rows', sheet: 's1', first: 6, cols: [0, 2], order: [7, 6] }
+		expect(told(8, '=C4*10', [swapped], { own: (s) => madeBy(replayOp(s, lastTwo), s, lastTwo) })).toEqual({ stands: ['B7', '=C3*10'], told: [youTyped('B7', '=C4*10')] })
+		expect(told(2, '=C4*10+C8', [turned], { own: (s) => deleteLines(s, 's1', 'row', 7, 1) })).toEqual({ stands: ['B4', '=C6*10+#REF!'], told: [youTyped('B4', '=C4*10+C8')] })
+	})
+
+	// (Only where following changed the formula: otherwise what stands there may be somebody else's, restyled or retyped the same.)
+	test("following left it as copied, and somebody made it bold there: 0.8.0's sentence", () => {
+		expect(told(2, '=$C$8*10', [turned], { standing: '**=$C$8*10**' })!.told).toEqual([["B4 was changed elsewhere at the same moment, so your text wasn't saved: =$C$8*10", '=$C$8*10']])
 	})
 })
 

@@ -2,4 +2,4 @@
 "@oxidian/plugin": patch
 ---
 
-In a spreadsheet two people edit at once, a formula one of them types while the other sorts can still end up reading another cell than they meant; a notice now asks them to check it and offers the right formula to copy, where before nothing was said.
+When two people edit a spreadsheet at once, a formula you type while the other sorts can still end up reading another cell than you meant; a notice now names the cell and, where that is certain, offers the formula that reads the cells you meant, where before nothing was said.

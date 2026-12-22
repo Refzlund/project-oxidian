@@ -3210,7 +3210,9 @@ describe('two people in one spreadsheet, live', () => {
 				  wasn't saved.
 				→ GOTCHA: seed 908: no race. The cell is empty after it, so 0.8.0's sentence is the true one, though nobody else
 				  changed the cell. 0.8.0 keeps the formula there, reading another cell, unsaid.
-				→ NOTE: the formula offered is the one that reads the cells meant, not the characters typed.
+				→ KEY: it is offered the formula that reads the cells meant only where that is certain. Where a cell or row of them
+				  is gone, they were reordered, or lines were added besides, the notice quotes what was typed, to the letter
+				  (`own-changes.test.ts`).
 			*/
 			describe('nobody present, a formula typed while somebody else sorts: asked to check it where it still stands, told it was not saved where it is gone', () => {
 				/**
@@ -3256,14 +3258,14 @@ describe('two people in one spreadsheet, live', () => {
 						const { insertLines } = await import('./structure')
 						const { both, told } = await typedWhileSorted(priced, clients, 'D3', '=C4*10', 'basia', (s) => insertLines(s, 's1', 'row', 9, 1))
 						for (const side of [both.a, both.b]) expect(cells(side)).toMatchObject({ A2: 'c', C2: '2', D3: '=C4*10' })
-						expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D3 was changed elsewhere at the same moment. Check the formula there; you typed: =C2*10', copy: '=C2*10' }])
+						expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D3 was changed elsewhere at the same moment. Check the formula there: to read the cells you meant, it should be =C2*10', copy: '=C2*10' }])
 					})
 
 					test(`seed 89, a column: he types =C4*10 and deletes an empty column, her sort winning the race (${ids}): it stands reading a's qty, he is asked to check it, his formula reading c's offered`, async () => {
 						const { deleteLines } = await import('./structure')
 						const { both, told } = await typedWhileSorted(priced, clients, 'D3', '=C4*10', 'basia', (s) => deleteLines(s, 's1', 'col', 1, 1))
 						for (const side of [both.a, both.b]) expect(cells(side)).toMatchObject({ A2: 'c', B2: '2', C3: '=B4*10' })
-						expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!C3 was changed elsewhere at the same moment. Check the formula there; you typed: =B2*10', copy: '=B2*10' }])
+						expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!C3 was changed elsewhere at the same moment. Check the formula there: to read the cells you meant, it should be =B2*10', copy: '=B2*10' }])
 					})
 
 					test(`seed 908: he types =C4*10 over b's price while she sorts, no race (${ids}): it is gone, and he is told his text wasn't saved, in 0.8.0's words`, async () => {
@@ -3284,7 +3286,15 @@ describe('two people in one spreadsheet, live', () => {
 					const { insertLines } = await import('./structure')
 					const { both, told } = await typedWhileSorted(priced, [2, 7], 'D3', '**=C4*10**', 'basia', (s) => insertLines(s, 's1', 'row', 9, 1))
 					for (const side of [both.a, both.b]) expect(cells(side).D3).toBe('**=C4*10**')
-					expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D3 was changed elsewhere at the same moment. Check the formula there; you typed: =C2*10', copy: '**=C2*10**' }])
+					expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D3 was changed elsewhere at the same moment. Check the formula there: to read the cells you meant, it should be =C2*10', copy: '**=C2*10**' }])
+				})
+
+				test("his own row above it too: the formula offered reads c's qty where both changes leave it", async () => {
+					const { insertLines } = await import('./structure')
+					const filled = noteText({ A1: 'tag', C1: 'qty', D1: 'price', A2: 'a', C2: '7', D2: '70', A3: 'b', C3: '5', D3: '50', A4: 'c', C4: '2', D4: '20' })
+					const { both, told } = await typedWhileSorted(filled, [2, 7], 'D3', '=C4*10', 'basia', (s) => insertLines(s, 's1', 'row', 0, 1))
+					for (const side of [both.a, both.b]) expect(cells(side)).toMatchObject({ A3: 'c', C3: '2', D4: '=C5*10' })
+					expect(told).toEqual([{ who: 'a', message: 'Oxidian: Sheet 1!D4 was changed elsewhere at the same moment. Check the formula there: to read the cells you meant, it should be =C3*10', copy: '=C3*10' }])
 				})
 
 				// (A true loss, a neighbour's formula that says the same coming to stand where his was: he must hear of it.)
@@ -3342,10 +3352,10 @@ describe('two people in one spreadsheet, live', () => {
 						expect(told).toEqual([{ who: 'b', message: "Oxidian: The formula you typed at Sheet 1!C5 (=SUM(B1:B4)) can't be rewritten to keep reading the cells you meant: a change to the rows made at the same moment moved or took away cells it reads. Check it.", copy: undefined }])
 					})
 
-					test(`three people: her =B1*10, reading n1's qty still beside its record in C5, after the sort comes a second time (${ids}): not told it was not saved; the notice names the cell it is in, and quotes it as it is there`, async () => {
+					test(`three people: her =B1*10, reading n1's qty still beside its record in C5, after the sort comes a second time (${ids}): it reads just what she meant, and nothing is said`, async () => {
 						const { group, told } = await sortedTwice(clients, '=B1*10')
 						for (const side of Object.values(group.people)) expect(cells(side).C5).toBe('=B6*10')
-						expect(told).toEqual([{ who: 'b', message: 'Oxidian: Sheet 1!C5 was changed elsewhere at the same moment. Check the formula there; you typed: =B6*10', copy: '=B6*10' }])
+						expect(told).toEqual([])
 					})
 				}
 			})
