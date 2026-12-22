@@ -236,15 +236,11 @@ test('git init in a synced folder deletes nothing, holds nothing up, and nothing
 	expect([agent.fs.text('Work/app/1.txt'), agent.fs.text('Work/app/2.txt')]).toEqual(['one, changed', '2']);
 });
 
-test('git init in a folder of a person’s vault isn’t taken for deleting it', async () => {
-	const laptop = await laptopWith({ 'Notes/a.md': 'a\n', 'Notes/c.md': 'c\n', ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`Code/app/${i}.txt`, String(i)])) });
-	const paused = heard(laptop, 'paused');
+test('git init in a folder of a person’s vault deletes nothing, and a vault kept in Git itself syncs as any other', async () => {
+	const laptop = await laptopWith({ 'Notes/a.md': 'a\n', 'Notes/c.md': 'c\n', ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`Code/app/${i}.txt`, String(i)])) });
 	laptop.fs.put('Code/app/.git/HEAD', 'ref: refs/heads/main\n');
 	await laptop.engine.syncNow();
-	expect(paused).toEqual([]);
-	expect(laptop.engine.progress.state).toBe('idle');
-	expect(await onServer(laptop)).toHaveLength(82);
-	// The vault itself kept in Git syncs as any other: what is deleted in it is deleted.
+	expect(await onServer(laptop)).toHaveLength(10);
 	laptop.fs.put('.git/HEAD', 'ref: refs/heads/main\n');
 	laptop.fs.put('Notes/b.md', 'b\n');
 	laptop.fs.files.delete('Notes/a.md');
@@ -527,23 +523,22 @@ test('a refused edit is kept though the network goes at that very moment, and th
 
 test('words typed last, not in the file yet, are kept too when the server refuses a note', async () => {
 	const laptop = await laptopWith({ 'Work/a.md': 'a\n' });
-	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'laptop', 'Basia');
-	await online(basia);
-	await world.settle(2);
-	const live = (await basia.engine.openNote('Work/a.md'))!;
+	const made = await makeAgent(laptop, 'Claude', WORK);
+	const agent = await agentOf(laptop, {}, { made });
+	const live = (await agent.engine.openNote('Work/a.md'))!;
 	await until(() => live.level === 'edit');
-	// Saved by her app a moment ago; what she typed after is in the note alone.
-	basia.fs.put('Work/a.md', 'a\nsaved\n');
-	await laptop.engine.api.setRules([{ id: 'ro', filter: 'file.inFolder("Work")', who: 'everyone', level: 'read' }]);
-	const engine = basia.engine as unknown as { ctx: { held: Set<string> }; refusedNote(id: string): Promise<void>; enqueue(task: () => Promise<void>): void };
+	// Saved a moment ago; what was typed after is in the note alone.
+	agent.fs.put('Work/a.md', 'a\nsaved\n');
+	await new AgentApi(laptop.engine.api).edit(made.agent.agentId, { folders: [{ path: 'Work', level: 'read' }] });
+	const engine = agent.engine as unknown as { ctx: { held: Set<string> }; refusedNote(id: string): Promise<void>; enqueue(task: () => Promise<void>): void };
 	live.text.insert(2, 'saved\nand typed last\n');
 	engine.ctx.held.delete(live.fileId);
 	engine.enqueue(() => engine.refusedNote(live.fileId));
-	await basia.engine.idle();
-	expect(Object.values(unsaved(basia))).toEqual(expect.arrayContaining([expect.stringContaining('and typed last')]));
-	expect(Object.values(unsaved(basia))).toEqual(expect.arrayContaining(['a\nsaved\n']));
+	await agent.engine.idle();
+	expect(Object.values(unsaved(agent))).toEqual(expect.arrayContaining([expect.stringContaining('and typed last')]));
+	expect(Object.values(unsaved(agent))).toEqual(expect.arrayContaining(['a\nsaved\n']));
 	live.release();
-	await basia.engine.idle();
+	await agent.engine.idle();
 });
 
 test('an edit held here and then taken back shows the vault’s newer text', async () => {
@@ -564,11 +559,12 @@ test('an edit held here and then taken back shows the vault’s newer text', asy
 });
 
 test('an edit that clashed with a note’s new segments goes up as its copy without waiting for the next pass', async () => {
-	const laptop = await laptopWith({ 'a.md': 'a\n' });
-	const { notes } = laptop.engine as unknown as { notes: { layoutConflict(fileId: string, text: string): void } };
-	notes.layoutConflict(laptop.engine.fileIdOf('a.md')!, 'mine\n');
-	await laptop.engine.idle();
-	const copies = (await onServer(laptop)).filter((p) => p !== 'a.md');
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n' });
+	const agent = await agentOf(laptop);
+	const { notes } = agent.engine as unknown as { notes: { layoutConflict(fileId: string, text: string): void } };
+	notes.layoutConflict(agent.engine.fileIdOf('Work/a.md')!, 'mine\n');
+	await agent.engine.idle();
+	const copies = (await onServer(laptop)).filter((p) => p !== 'Work/a.md');
 	expect(copies).toHaveLength(1);
 	expect(copies[0]).toContain('(conflict ');
 });

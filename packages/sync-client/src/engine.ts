@@ -7,7 +7,7 @@ import { AgentApi } from './agent-api';
 import { Api } from './api';
 import { diskState, sameAsSynced, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
-import { classify, ConflictCapError, willSync, conflictPath, freePath, moveToUnsaved, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, CONFIG_BACKUP } from './context';
+import { classify, ConflictCapError, willSync, conflictPath, freePath, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
@@ -25,7 +25,7 @@ import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
 import { recordKeys, trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
-import { missedMoves } from './missed-moves';
+import { missedMoves, nameOf, sameNames } from './missed-moves';
 import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
@@ -306,6 +306,8 @@ export class SyncEngine {
 	private readonly owed: OwedMoves;
 	/** `FlushOptions.allowMoves`, until its pass is over. */
 	private movesAllowed = false;
+	/** Notes the server just refused an edit of, until that's dealt with (`refusedNote`): their document says nothing of it any more. */
+	private readonly refusing = new Set<string>();
 	/** What `wantBack` was asked for, per asking. */
 	private readonly wanted = new Set<string[]>();
 	/** How long until the next read of the log without a socket (see `Ports.poll`). */
@@ -422,7 +424,10 @@ export class SyncEngine {
 			// A file read whole (a phone) holds all of it at once; otherwise one chunk at a time.
 			chunk: ports.fs.readsWhole ? Infinity : (ports.chunking?.max ?? LIMITS.chunkMax)
 		};
-		this.notes.refused = (fileId, code) => this.enqueue(() => this.refusedNote(fileId, code));
+		this.notes.refused = (fileId, code) => {
+			this.refusing.add(fileId);
+			this.enqueue(() => this.refusedNote(fileId, code).finally(() => this.refusing.delete(fileId)));
+		};
 		this.notes.claimed = (fileId, claim) => {
 			const path = this.tree.byFile(fileId)?.path;
 			if (path && claim) this.leaving.refusedByClaim(path, claim as Claim);
@@ -438,7 +443,8 @@ export class SyncEngine {
 					const copy = await conflictPath(this.ctx, rec.path);
 					await this.ports.fs.writeText(copy, text);
 					this.events.emit('conflict', { path: rec.path, copy });
-					this.ctx.again(copy);
+					// (On a person's device the vault tells of the new file.)
+					if (this.api.forAgent) this.ctx.again(copy);
 				} catch (e) {
 					const path = rec?.path ?? `${fileId}.md`;
 					await this.saveUnsaved(path, text, conflictName(path, this.ctx.label, '', this.ctx.clock.now()));
@@ -493,6 +499,7 @@ export class SyncEngine {
 			learnFolders: () => this.readFolders(),
 			deletesHeld: false,
 			counted: ports.deleteBrake || ports.ignored ? new Set() : null,
+			notTaken: (fileId) => this.api.forAgent && (this.notes.notSent(fileId) || this.refusing.has(fileId)),
 			conflicts: 0,
 			conflictLog: [],
 			conflictAllowed: new Set(),
@@ -1060,7 +1067,7 @@ export class SyncEngine {
 			waiting.push({ path: e.path, why: rec ? 'Changed here; not sent yet.' : 'New here; not sent yet.' });
 		}
 		const onDisk = new Set(entries.map((e) => e.path));
-		const deletes = this.keptRecords().filter((r) => !onDisk.has(r.path)).length;
+		const deletes = this.keptRecords().filter((r) => !onDisk.has(r.path) && !this.owed.has(r.fileId)).length;
 		waiting.sort((a, b) => a.path.localeCompare(b.path));
 		return { waiting, refused, moves: this.owed.asked(), deletes };
 	}
@@ -1097,8 +1104,12 @@ export class SyncEngine {
 		return !!this.ports.ignored?.(path) || this.ctx.gitRepos.some((repo) => repo !== '' && within(path, repo));
 	}
 
-	/** The records the disk is compared with: of files neither left alone nor missing since they were (`forgetLeftAlone`). */
+	/**
+	 * The records the disk is compared with: of files neither left alone nor missing since they were (`forgetLeftAlone`). On a
+	 * person's device all of them, as ever.
+	 */
 	private keptRecords(): TreeRecord[] {
+		if (!this.ctx.counted) return this.tree.all();
 		return this.tree.all().filter((r) => !this.leftAlone(r.path) && !this.leftAloneIds.has(r.fileId));
 	}
 
@@ -1237,10 +1248,12 @@ export class SyncEngine {
 	 * On a machine that counts its deletes (`Ctx.counted`), a synced file that's gone isn't deleted by the event that tells of it:
 	 * `rm -rf` tells of its files one by one, and sent one by one the brake would never see how many they are. A pass
 	 * counts them together once no more have come for a moment. So is one this machine left alone: a pass knows it's no delete
-	 * (`forgetLeftAlone`).
+	 * (`forgetLeftAlone`). And so is a new file that may be the missing one, moved and written to (`mayBeMovedHere`).
 	 */
 	private async leftToScan(path: string): Promise<boolean> {
-		if (!this.ctx.counted || !this.tree.get(path) || (await this.ports.fs.stat(path))) return false;
+		if (!this.ctx.counted) return false;
+		const there = !!(await this.ports.fs.stat(path));
+		if (this.tree.get(path) ? there : !there || !(await this.mayBeMovedHere(path))) return false;
 		this.deletesTimer?.();
 		this.deletesTimer = this.clock().after(LIMITS.agentQuietMs, () => {
 			this.deletesTimer = null;
@@ -1444,18 +1457,55 @@ export class SyncEngine {
 	 */
 	private async sendOwed(): Promise<void> {
 		if (this.owed.empty) return;
-		await this.sendFolderMoves();
+		const givenUp = await this.movesGivenUp();
+		await this.sendFolderMoves(givenUp);
 		const going = this.movesOwed();
 		// Gone here, or back where the vault has it: nothing to send.
 		const ids = new Set(going.map(({ move }) => move.fileId));
 		await this.owed.settle(this.owed.all().flatMap((m) => (ids.has(m.fileId) ? [] : [m.fileId])));
-		const ready = going.filter(({ move, rec }) => !this.owed.withFolder(move, rec.path) && !(move.code === 'claimed' && this.claimInTheWay(move, rec)));
+		const ready = going.filter(({ move, rec }) => !givenUp.has(move.fileId) && !this.owed.withFolder(move, rec.path) && !(move.code === 'claimed' && this.claimInTheWay(move, rec)));
 		for (let i = 0; i < ready.length; i += LIMITS.commitBatch) {
 			const batch = ready.slice(i, i + LIMITS.commitBatch);
 			const answers = await this.renamed(batch.map(({ rec }) => ({ op: 'rename' as const, fileId: rec.fileId, to: rec.path, base: rec.placeholder?.version ?? rec.version })));
 			await this.movesAnswered(batch, answers);
 		}
 		for (const path of this.leaving.cleared()) this.ctx.again(path);
+	}
+
+	/**
+	 * The files whose move was refused or held, and whose copy here is gone since. Their move isn't tried again: taken after all, it
+	 * would make the missing copy a delete.
+	 */
+	private async movesGivenUp(): Promise<ReadonlySet<string>> {
+		const gone = new Set<string>();
+		for (const { move, rec } of this.movesOwed()) if ((move.code !== null || this.owed.withFolder(move, rec.path)) && !(await this.ports.fs.stat(rec.path))) gone.add(move.fileId);
+		return gone;
+	}
+
+	/**
+	 * @description Of files missing here, those whose move the vault doesn't have are no delete: the vault has each where it was, and
+	 *   whoever removed the copy here was told so. The move is over, and the file comes down again where the vault has it.
+	 * @returns the others
+	 */
+	private async endMoves(missing: TreeRecord[]): Promise<TreeRecord[]> {
+		const over = missing.filter((rec) => this.owed.has(rec.fileId));
+		if (!over.length) return missing;
+		const ids = new Set(over.map((rec) => rec.fileId));
+		const moves = this.owed.all().filter((move) => ids.has(move.fileId));
+		// → KEY: listed before the records go, as in `takeBack`: killed in between, they're fetched all the same.
+		await this.addListed(TO_FETCH, moves.map((move) => move.from));
+		// A folder none of whose files are here any more is where it was, and what this machine keeps of it too. (Its move is dropped
+		// by `sendFolderMoves`.)
+		const folders = this.owed.heldFolders().filter((folder) => this.movesOwed().every(({ move, rec }) => ids.has(move.fileId) || !within(rec.path, folder.to)));
+		for (const { from, to } of folders) if (!this.modes.some((m) => m.path === from)) await this.modesMoved(to, from);
+		for (const rec of over) {
+			// (An edit that never went was in that copy, and is in the document alone now.)
+			if (rec.kind === 'note' && this.ctx.notTaken(rec.fileId)) await this.saveUnsaved(rec.path, await this.notes.text(rec.fileId));
+			this.leaving.release(rec.path);
+			await this.forget(rec);
+		}
+		await this.owed.settle([...ids]);
+		return missing.filter((rec) => !ids.has(rec.fileId));
 	}
 
 	/** Renames in one request; when one of them is so wrong that the server refuses them all, one at a time. */
@@ -1505,14 +1555,17 @@ export class SyncEngine {
 	/**
 	 * Settles the folders moved here: one with nothing in the vault that isn't on this machine goes as its files do, one by one;
 	 * any other waits, or takes the rest along when that is allowed.
+	 * @param givenUp - `movesGivenUp`: a folder with nothing else in it goes nowhere (`endMoves`)
 	 */
-	private async sendFolderMoves(): Promise<void> {
+	private async sendFolderMoves(givenUp: ReadonlySet<string>): Promise<void> {
 		for (const folder of this.owed.heldFolders()) {
+			const inside = this.movesOwed().filter(({ move, rec }) => within(rec.path, folder.to) && within(move.from, folder.from));
 			// Moved back while nothing looked, file by file.
-			if (!this.movesOwed().some(({ move, rec }) => within(rec.path, folder.to) && within(move.from, folder.from))) {
+			if (!inside.length) {
 				await this.owed.folderGoes(folder);
 				continue;
 			}
+			if (inside.every(({ move }) => givenUp.has(move.fileId))) continue;
 			let others = await this.otherFilesIn(folder.from);
 			if (others.length && this.movesAllowed) {
 				const answers: CommitResult[] = [];
@@ -1624,21 +1677,54 @@ export class SyncEngine {
 	/**
 	 * @description Sends the moves an agent made while nothing looked (`missedMoves`) as what they are, so each file keeps its
 	 *   history and who may see it. Offline this stops the pass, before anything is told as deleted.
+	 * @param writtenTo - those written to since they were moved as well: told by their name alone (`sameNames`)
 	 * @returns the records of the files that really are gone. Not one moved to where it can't stay the same file (a note to
-	 *   `.txt`) while the vault doesn't have it there: it goes at a later pass (`goesAfter`).
+	 *   `.txt`), or that might be one of several, while the vault doesn't have it there: it goes at a later pass (`goesAfter`).
 	 */
-	private async sendMissedMoves(gone: TreeRecord[], entries: Awaited<ReturnType<Ports['fs']['list']>>): Promise<TreeRecord[]> {
+	private async sendMissedMoves(gone: TreeRecord[], entries: Awaited<ReturnType<Ports['fs']['list']>>, writtenTo = false): Promise<TreeRecord[]> {
 		this.goesAfter = [];
-		if (!gone.length) return gone;
 		const fresh = entries.filter((e) => !this.tree.get(e.path) && syncs(classify(this.ctx, e.path)));
 		const pairs = missedMoves(gone, fresh);
+		const paired = new Set<TreeRecord | string>(pairs.flatMap(({ rec, to }) => [rec, to]));
+		if (writtenTo) {
+			const named = sameNames(gone.filter((rec) => !paired.has(rec) && this.mayBeWrittenTo(rec)), fresh.filter((e) => !paired.has(e.path) && !this.newBefore.has(e.path)));
+			pairs.push(...named.pairs);
+			this.goesAfter = named.unsure.flatMap(({ places }) => places);
+			for (const { rec } of [...named.pairs, ...named.unsure]) paired.add(rec);
+		}
 		const moved = pairs.filter(({ rec, to }) => this.movesAsIs(rec, to));
-		this.goesAfter = pairs.flatMap((pair) => (moved.includes(pair) ? [] : [pair.to]));
+		this.goesAfter.push(...pairs.flatMap((pair) => (moved.includes(pair) ? [] : [pair.to])));
+		const waitedFor = new Set(this.goesAfter);
+		if (writtenTo) this.newBefore = new Set(fresh.flatMap((e) => (waitedFor.has(e.path) ? [] : [e.path])));
 		if (moved.length) {
 			await this.moveHere(moved);
 			await this.sendOwed();
 		}
-		return gone.filter((rec) => !pairs.some((pair) => pair.rec === rec));
+		return gone.filter((rec) => !paired.has(rec));
+	}
+
+	/** The new files the last scan met: one still not in the vault, a login refused say, isn't where a file deleted later went. */
+	private newBefore: ReadonlySet<string> = new Set();
+
+	/**
+	 * Whether a missing file may be a new one of the same name, moved and written to. Not when it's known to be missing for another
+	 * reason: its delete was told of already, its move was refused (the copy that was made then is a file of its own), or it's
+	 * asked for again.
+	 */
+	private mayBeWrittenTo(rec: TreeRecord): boolean {
+		const told = this.heldDeletes.has(rec.fileId) || this.ctx.refused.get(rec.path) === REFUSED_DELETE;
+		return !told && !rec.placeholder && !this.owed.has(rec.fileId) && !this.isWanted(rec.path);
+	}
+
+	/** Whether a new file at `path` may be a synced one of the same name that is missing: a scan sees them all, and says. */
+	private async mayBeMovedHere(path: string): Promise<boolean> {
+		if (this.newBefore.has(path) || !syncs(classify(this.ctx, path))) return false;
+		const name = nameOf(path);
+		for (const rec of this.tree.all()) {
+			if (nameOf(rec.path) !== name || !this.mayBeWrittenTo(rec) || this.ctx.movingFrom(rec.path)) continue;
+			if (!(await this.ports.fs.stat(rec.path))) return true;
+		}
+		return false;
 	}
 
 	/** Where files went that couldn't stay the same file there, of the last scan (see `sendMissedMoves`). */
@@ -2232,7 +2318,8 @@ export class SyncEngine {
 		if (back.length) await this.addListed(TAKE_BACK, back.map((r) => r.fileId));
 		const kept = before.some((m) => m.mode === 'skip' && (within(m.path, folder) || within(folder, m.path)));
 		if (kept) await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), folder])]);
-		if (kept || back.length) result.downloaded.push(...(await this.fetchPending()));
+		const listed = !!this.ports.deleteBrake && (await this.toFetch()).length > 0;
+		if (kept || back.length || listed) result.downloaded.push(...(await this.fetchPending()));
 		if (mode === 'keep') for (const asked of this.wanted) if (asked.includes(folder)) asked.splice(asked.indexOf(folder), 1);
 		this.status();
 		return result;
@@ -2324,15 +2411,21 @@ export class SyncEngine {
 		return downloaded;
 	}
 
-	/** The synced files missing from the disk in a folder (or the file itself), that this machine keeps. */
+	/**
+	 * The synced files missing from the disk in a folder (or the file itself), that this machine keeps. One whose move the vault doesn't
+	 * have isn't among them: it's listed to come down where the vault has it (`endMoves`).
+	 */
 	private async missingIn(folder: string): Promise<TreeRecord[]> {
 		if (!this.tree.size) return [];
 		const entries = await this.ports.fs.list();
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));
-		const missing = this.keptRecords().filter((r) => within(r.path, folder) && !onDisk.has(r.path) && !this.ctx.movingFrom(r.path) && modeFor(r.path, this.modes) !== 'skip');
+		// (One whose move the vault doesn't have is asked for by its path there.)
+		const from = new Map(this.owed.all().map((move) => [move.fileId, move.from]));
+		const asked = (r: TreeRecord) => [r.path, from.get(r.fileId) ?? r.path].some((path) => within(path, folder) && modeFor(path, this.modes) !== 'skip');
+		const missing = this.keptRecords().filter((r) => !onDisk.has(r.path) && !this.ctx.movingFrom(r.path) && asked(r));
 		// One moved while nothing looked isn't missing: it's somewhere else.
-		if (this.api.forAgent) await this.sendMissedMoves(missing, entries);
+		if (this.api.forAgent) await this.endMoves(await this.sendMissedMoves(missing, entries));
 		return missing.filter((r) => this.tree.get(r.path)?.fileId === r.fileId);
 	}
 
@@ -2701,7 +2794,7 @@ export class SyncEngine {
 			return false;
 		}
 		// Not to go yet: left as it is, before the note's body is put under what was written.
-		if (!(await this.leaving.mayGo(rec.path, stat, await textHash(await this.ports.fs.readText(rec.path))))) return true;
+		if (this.api.forAgent && !(await this.leaving.mayGo(rec.path, stat, await textHash(await this.ports.fs.readText(rec.path))))) return true;
 		await this.downloadPlaceholder(rec);
 		return true;
 	}
@@ -4084,8 +4177,8 @@ export class SyncEngine {
 	 */
 	private async keepUnsaved(rec: TreeRecord): Promise<void> {
 		const stat = await this.ports.fs.stat(rec.path);
-		// A note's edit already read in is in its record too: only its document knows it never went.
-		const inDocument = rec.kind === 'note' && this.notes.notSent(rec.fileId);
+		// An edit of a note already read in is in its record too.
+		const inDocument = rec.kind === 'note' && this.ctx.notTaken(rec.fileId);
 		if (!stat || (!inDocument && stat.mtime === rec.mtime && stat.size === rec.size)) return;
 		if (rec.kind === 'note') {
 			const text = await this.ports.fs.readText(rec.path);
@@ -4094,7 +4187,7 @@ export class SyncEngine {
 		} else {
 			const { hash } = await this.ctx.transfers.hashFile(rec.path);
 			if (hash === rec.hash) return;
-			this.events.emit('unsaved', { path: rec.path, copy: await moveToUnsaved(this.ctx, rec.path, hash, stat) });
+			await putAside(this.ctx, rec.path, hash, stat);
 		}
 	}
 
@@ -4127,15 +4220,16 @@ export class SyncEngine {
 		try {
 			await this.notes.reset(fileId, (t) => (text = t));
 		} catch (e) {
-			// PROPAGATE, below: the server's copy can't be had (this workspace may not see the note any more, or the network is
-			// gone), and this device's is thrown away all the same. What was refused is kept first.
+			// PROPAGATE, on an agent's machine below: the server's copy can't be had (this workspace may not see the note any more, or
+			// the network is gone), and this device's is thrown away all the same. What was refused is kept first.
+			if (!this.api.forAgent) throw e;
 			failed = e;
 		}
 		const theirs = failed === undefined ? await this.notes.text(fileId).catch(() => null) : null;
 		const disk = stat ? await this.ports.fs.readText(rec.path) : null;
-		// A save not read in yet (held, or made since) isn't in the document, unless an editor owns the file; and words typed last
-		// may be in the document alone. Both are kept, but for what had reached the server anyway.
-		const later = disk !== null && !this.ctx.held.has(fileId) && (await textHash(disk)) !== rec.hash;
+		// On an agent's machine a save not read in yet (held, or made since) isn't in the document, unless an editor owns the file; and
+		// words typed last may be in the document alone. Both are kept, but for what had reached the server anyway.
+		const later = this.api.forAgent && disk !== null && !this.ctx.held.has(fileId) && (await textHash(disk)) !== rec.hash;
 		const mine = new Set([later ? disk : null, text ?? disk]);
 		for (const kept of mine) if (stat && kept !== null && kept !== theirs) await this.saveUnsaved(rec.path, kept);
 		this.events.emit('refused', { path: rec.path, code });
@@ -4205,7 +4299,12 @@ export class SyncEngine {
 			this.keptRecords().filter((r) => !onDisk.has(r.path)),
 			entries
 		);
-		if (this.api.forAgent) gone = await this.sendMissedMoves(gone, entries);
+		if (this.api.forAgent) {
+			const left = await this.sendMissedMoves(gone, entries, true);
+			gone = await this.endMoves(left);
+			// They come down at a pass of their own.
+			if (gone.length < left.length) this.queuePass();
+		}
 		const wanted = gone.filter((r) => this.isWanted(r.path));
 		gone = gone.filter((r) => !wanted.includes(r));
 		// Whatever was waiting for a check of its own: this scan has just done it.
