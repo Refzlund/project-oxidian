@@ -951,8 +951,28 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 	})
 
 	test("the guard: Arthur's own formula, typed after his sort and made bold elsewhere, keeps its input through both undos, the first told", () => {
-		// (The sort's step has no input at E2: the formula is Arthur's own, typed after it, and the step's input (none) would
+		// (A column apart from the table: beside it the sort's undo is not made, below.)
+		// (The sort's step has no input at G2: the formula is Arthur's own, typed after it, and the step's input (none) would
 		// erase it. What it reads after the sort's undo is a known limit, apart from this.)
+		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
+		arthur.session.apply(byQty)
+		arthur.session.apply((s) => setInput(s, 's1', parseCell('G2')!, '=B4*10'))
+		const typed = arthur.text
+		receive(basia, typed, threeRecords)
+		basia.session.apply((s) => setEmphasis(s, 's1', [parseRange('G2')!], 'bold', true))
+		const bold = basia.text
+		receive(arthur, bold, typed)
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, bold)
+		for (const side of [arthur, basia]) {
+			expect(inputAt(side, 'G2')).toMatch(/^\*\*=B\d\*10\*\*$/)
+		}
+		expect(basia.text).toBe(arthur.text)
+		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!G2 as it is: it was changed elsewhere after the change was made.'], []])
+	})
+
+	test("the same formula beside the table: his typing undone leaves it, told, and the sort's undo, that would put it beside another record, isn't made, told", () => {
 		const [arthur, basia] = [device(threeRecords), device(threeRecords)]
 		arthur.session.apply(byQty)
 		arthur.session.apply((s) => setInput(s, 's1', parseCell('E2')!, '=B4*10'))
@@ -965,10 +985,10 @@ describe("a formula a command made #REF!, restyled elsewhere since, through the 
 		arthur.session.undo()
 		receive(basia, arthur.text, bold)
 		for (const side of [arthur, basia]) {
-			expect(inputAt(side, 'E2')).toMatch(/^\*\*=B\d\*10\*\*$/)
+			expect([inputAt(side, 'E2'), inputAt(side, 'A2')]).toEqual(['**=B4*10**', 'c'])
 		}
 		expect(basia.text).toBe(arthur.text)
-		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!E2 as it is: it was changed elsewhere after the change was made.'], []])
+		expect([arthur.notices, basia.notices]).toEqual([['Your undo left Sheet 1!E2 as it is: it was changed elsewhere after the change was made.', "your undo wasn't made: column E on “Sheet 1” was filled in since, beside the rows it would reorder, so those values would end up beside other rows."], []])
 	})
 })
 
