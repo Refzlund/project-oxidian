@@ -242,8 +242,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 	/** Writes the text as it is now (inside `#serial`). */
 	async #write(clear?: boolean) {
 		try {
-			// (Written over, what somebody else saved in the file would be gone: taken in first, or nothing is written.)
-			if (this.#unread && this.file) await this.#fileChanged(this.file)
+			// (Written over, what somebody else saved in the file would be gone: taken in first, or nothing is written. Let go of
+			// with nothing to write, the note is left as the file has it: such a change would only keep her on it.)
+			if (this.#unread && this.file && !(clear && this.#allInFile)) await this.#fileChanged(this.file)
 			this.#writeData()
 		} catch (error) {
 			this.#notSaved.tell('file', true)
@@ -462,6 +463,11 @@ export class DrawingView extends TextFileView implements LiveHost {
 		await (this.#live ? this.#diskChange(file) : this.#outsideChange(file))
 		this.#unread = false
 		this.#notSaved.tell('file', false)
+	}
+
+	/** Whether everything this view has is in the file as it last saved or read it: a save would write nothing. */
+	get #allInFile(): boolean {
+		return !this.#unwritten && this.data === (this as unknown as { lastSavedData?: string }).lastSavedData
 	}
 
 	/** The file holds `text`, which this view has taken in: the next change of it is told from that. */

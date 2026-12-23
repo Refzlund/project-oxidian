@@ -321,6 +321,20 @@ describe('saving while a change arrives from elsewhere', () => {
 		}
 	})
 
+	test('with everything of hers saved, such a change doesn’t keep her on the drawing: she goes to another note, told nothing', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const from = notices.length
+		try {
+			const { vault, view, session, throws, theirs } = await withPinThatThrows()
+			await view.loadFile(vault.file('Other'))
+			expect([view.file?.path, vault.disk('Sketch')]).toEqual(['Other.md', theirs])
+			expect(notices.slice(from)).toEqual([])
+			expect([throws.now, session.drawing.elements]).toEqual([true, []])
+		} finally {
+			said.mockRestore()
+		}
+	})
+
 	test('closed with such a change: told her changes aren’t in the note, and that the text to copy may lack what others changed', async () => {
 		const said = spyOn(console, 'error').mockImplementation(() => {})
 		const from = notices.length

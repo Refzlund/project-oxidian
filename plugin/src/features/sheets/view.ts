@@ -507,9 +507,12 @@ export class SheetView extends TextFileView implements LiveHost {
 		// (Whether the text to write was made: a failure after that is Obsidian's write, which tells it itself.)
 		let made = false
 		let written = ''
+		// (Let go of with nothing to write, the note is left as the file has it: a change there that can't be taken in would
+		// only keep her on it.)
+		const left = !!clear && this.#unread && this.#allInFile
 		try {
 			// (Written over, what somebody else saved in the file would be gone: taken in first, or nothing is written.)
-			if (this.#unread && this.file) await this.#fileChanged(this.file)
+			if (this.#unread && this.file && !left) await this.#fileChanged(this.file)
 			this.#writeData()
 			made = true
 			this.#notSaved.tell('file', false)
@@ -521,7 +524,7 @@ export class SheetView extends TextFileView implements LiveHost {
 			}
 			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 			written = this.data
-			if (this.#live) savedHere(this.#live.awareness, written)
+			if (this.#live && !left) savedHere(this.#live.awareness, written)
 			// Bound live, text written straight into `data` (comments) goes to the live document too.
 			if (this.#live && written !== this.#onDisk) {
 				this.#pending = true
@@ -1328,6 +1331,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		live.changed()
 		reported(notWritten, () => this.#writeData())
 		reported('Spreadsheet: its comments could not be followed.', () => this.#comments?.textChanged())
+	}
+
+	/** Whether everything this view has is in the file as it last saved or read it: a save would write nothing. */
+	get #allInFile(): boolean {
+		return !this.#dirty && this.data === (this as unknown as { lastSavedData?: string }).lastSavedData
 	}
 
 	/** The file holds `text`, which this view has taken in: the next change of it is told from that. */

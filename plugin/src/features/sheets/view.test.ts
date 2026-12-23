@@ -807,6 +807,31 @@ describe('a change from elsewhere that can\'t be taken in', () => {
 		})
 	})
 
+	test('nor does it keep her on the note, with everything of hers saved: she goes to another, or closes it, told nothing', async () => {
+		for (const leave of ['another note', 'closed']) {
+			await withoutConsole(async () => {
+				const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Costs: noteText({ A1: '9' }) }, 'Budget')
+				session.type('A2', 'ours')
+				await view.save()
+				await settle()
+				const { load } = session
+				session.load = (next, fresh) => {
+					if (next.cells.some((cell) => cell.input === 'theirs')) throw new TypeError('put in by a test')
+					load.call(session, next, fresh)
+				}
+				const theirs = vault.disk('Budget').replace('"input":"1"', '"input":"theirs"')
+				vault.outside('Budget', theirs)
+				await settle()
+				const from = noticesBy.length
+				if (leave === 'closed') await view.onClose()
+				else await view.loadFile(vault.file('Costs'))
+				expect(view.file?.path).toBe(leave === 'closed' ? undefined : 'Costs.md')
+				expect(vault.disk('Budget')).toBe(theirs)
+				expect(noticesBy.slice(from)).toEqual([])
+			})
+		}
+	})
+
 	test('once the file is taken in, saves don\'t read it again', async () => {
 		await withoutConsole(async () => {
 			const { vault, view, session, throws } = await opened()
