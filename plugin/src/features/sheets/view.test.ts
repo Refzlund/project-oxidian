@@ -1701,6 +1701,30 @@ describe('two people in one spreadsheet, live', () => {
 			}
 		})
 
+		test('closed while the file can\'t be taken in: told nothing where what she typed has reached him, told where it can\'t', async () => {
+			for (const sent of [true, false]) {
+				await quietly(async () => {
+					const { a, b } = await pair(records())
+					a.session.load = () => {
+						throw new TypeError('put in by a test')
+					}
+					a.vault.outside('Budget', a.vault.disk('Budget').replace('"input":"name2"', '"input":"by hand"'))
+					await settle()
+					if (!sent) {
+						a.throws.add('before a text is taken in')
+						b.session.type('B2', 'his')
+						await reached([a], 'his')
+					}
+					a.session.type('B1', 'hers')
+					if (sent) await reached([b], 'hers')
+					const from = noticesBy.length
+					await expect(a.view.onClose()).rejects.toThrow('put in by a test')
+					expect(noticesBy.slice(from).map(({ message }) => message.includes('aren’t in the note'))).toEqual(sent ? [] : [true])
+					unload(a)
+				})
+			}
+		})
+
 		test('a change of rows that throws once the others agreed: they are let go on, and he is told it wasn\'t made', async () => {
 			const { insertLines } = await import('./structure')
 			const told = notices.length

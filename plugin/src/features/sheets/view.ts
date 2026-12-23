@@ -539,7 +539,8 @@ export class SheetView extends TextFileView implements LiveHost {
 			if (!made) this.#notSaved.tell('file', true)
 			if (clear) {
 				this.#session.noteResumed()
-				if (!made) this.#tellNotSaved(this.#leaving)
+				// (Closed with everything of hers sent: none of it is missing from the note.)
+				if (!made && !(this.#leaving && this.#allSent)) this.#tellNotSaved(this.#leaving)
 			}
 			throw error
 		}
@@ -1331,6 +1332,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		live.changed()
 		reported(notWritten, () => this.#writeData())
 		reported('Spreadsheet: its comments could not be followed.', () => this.#comments?.textChanged())
+	}
+
+	/** Whether everything this view has is in the live note. */
+	get #allSent(): boolean {
+		return !!this.#live && !this.#notSaved.unsent && !this.#dirty && this.data === this.#onDisk
 	}
 
 	/** Whether everything this view has is in the file as it last saved or read it: a save would write nothing. */
