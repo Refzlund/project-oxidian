@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { closedAt, onDemand, settle, shown, startFrom, stateOf, steppedVault, type DeviceState, type OnDemand, type Run } from './closed-midway';
+import { closedAt, momentsOf, onDemand, settle, shown, startFrom, stateOf, steppedVault, type DeviceState, type OnDemand, type Run } from './closed-midway';
 import { until } from './harness';
 import { canvas } from './saved-meanwhile';
 
@@ -92,6 +92,30 @@ describe('Obsidian ends as his move is on her disk, and sync has not written tha
 		for (const { files } of [on.arthur.fs, basia.fs]) expect([...files].filter(([p]) => p.includes('(conflict')).map(([, f]) => shown(f.bytes))).toEqual(['hers']);
 		await end(basia);
 	});
+});
+
+// Nobody deleted it, though it's missing with a document that has no more than its file would: the other side of leaving a deleted
+// note away. (A guard: true before too.)
+describe('a new note of his comes down, and Obsidian ends at any step of that: it is there for both', () => {
+	for (const [what, text] of Object.entries({ 'with words': 'A line.\n', empty: '', 'of properties alone': '---\ntitle: Plan\n---\n' }))
+		test(what, async () => {
+			await writes('New/note.md', text);
+			on.world.server.advance(60_000);
+			await on.arthur.engine.syncNow();
+			const probe = startFrom(on.whole, on.pairing);
+			probe.power.arm(undefined);
+			await probe.ready;
+			await probe.engine.idle();
+			await probe.engine.stop();
+			const moments = momentsOf(probe.power.steps).filter((m) => m && /New\/note\.md|^store (text|doc):/.test(m.what));
+			expect(moments.length).toBeGreaterThan(4);
+			for (const moment of moments) {
+				const basia = await again(await closedAt(on.whole, on.pairing, null, moment));
+				expect({ moment, is: [on.arthur.fs, basia.fs].map((fs) => fs.text('New/note.md')) }).toEqual({ moment, is: [text, text] });
+				await basia.engine.stop();
+			}
+			await on.world.stop();
+		}, 60_000);
 });
 
 describe('he moves a note and writes in it, and she deletes it without having seen that', () => {
