@@ -829,6 +829,8 @@ export class Sharing {
 	/**
 	 * Which of an owner's attachments an embed points at: an exact path, or a bare name when exactly one live file
 	 * in the vault has that name. An ambiguous name points at none, so it can't open up the wrong file.
+	 * → KEY: never a note. What a note embeds is worked out again with it, so one that pointed at itself had the server do that
+	 *   until it gave up: a note that names anything, alone in its vault, was refused at every try.
 	 */
 	private resolve(target: string, owner: string): string[] {
 		// On `path_key` (lower-cased by JavaScript, as `target` is), never `lower(path)`: SQLite folds only ASCII, so
@@ -841,12 +843,12 @@ export class Sharing {
 			'%\u0000' + escaped
 		);
 		if (exact.length || target.includes('/')) return exact.map((r) => r.file_id);
-		const named = this.sql.all<{ file_id: string; owner: string }>(
-			"SELECT file_id, owner FROM files WHERE deleted = 0 AND (path_key LIKE ? ESCAPE '\\' OR path_key LIKE ? ESCAPE '\\')",
+		const named = this.sql.all<{ file_id: string; owner: string; kind: string }>(
+			"SELECT file_id, owner, kind FROM files WHERE deleted = 0 AND (path_key LIKE ? ESCAPE '\\' OR path_key LIKE ? ESCAPE '\\')",
 			'%\u0000' + escaped,
 			'%/' + escaped
 		);
-		return named.length === 1 && named[0].owner === owner ? [named[0].file_id] : [];
+		return named.length === 1 && named[0].owner === owner && named[0].kind !== 'note' ? [named[0].file_id] : [];
 	}
 
 	private row(fileId: string, person: string): AccessRow | null {
