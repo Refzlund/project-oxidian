@@ -425,3 +425,40 @@ test('a person deleting an attachment they may only read is told nothing, as eve
 	expect(refused).toEqual([]);
 	expect(await onServer(laptop)).toHaveLength(3);
 });
+
+// (After a second look, others' change has been written: what is removed then had it.)
+for (const [looks, how, news] of [[1, 'nothing new in it stays removed', false], [2, 'nothing new in it stays removed', false], [0, 'others’ change in it comes back', true], [1, 'others’ change in it comes back', true]] as const)
+	test(`a note that is removed as its turn comes to be written, ${looks ? `just after look ${looks} at it` : 'before any look at it'}, with ${how}`, async () => {
+		const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n', 'Work/d.md': 'd\n' });
+		const agent = await agentOf(laptop, { options: { socket: noSocket } });
+		const { engine, fs } = agent;
+		const id = engine.fileIdOf('Work/a.md')!;
+		if (news) {
+			await laptop.engine.syncNow();
+			laptop.fs.put('Work/a.md', 'a, the person’s\n');
+			await laptop.engine.syncNow();
+		}
+		const inside = engine as unknown as { notes: { sync(id: string): Promise<unknown> }; writeArrived(id: string): Promise<void>; enqueue(task: () => Promise<void>): void };
+		const stat = fs.stat.bind(fs);
+		let left: number = looks;
+		const goes = () => {
+			fs.files.delete('Work/a.md');
+			engine.fileDeleted('Work/a.md');
+		};
+		fs.stat = async (path) => {
+			const seen = await stat(path);
+			if (path === 'Work/a.md' && !--left) goes();
+			return seen;
+		};
+		if (!looks) goes();
+		// (Its turn comes late: what was downloaded before it is written first.)
+		await inside.notes.sync(id);
+		if (!news) inside.enqueue(() => inside.writeArrived(id));
+		await engine.idle();
+		expect(left).toBeLessThanOrEqual(0);
+		// (Gone in the middle of a look, others' change comes back with the next read of the log. Else its own turn writes it, before that.)
+		if (!looks || !news) expect(fs.text('Work/a.md')).toBe(news ? 'a, the person’s\n' : undefined);
+		await engine.flush();
+		expect(fs.text('Work/a.md')).toBe(news ? 'a, the person’s\n' : undefined);
+		expect(await onServer(laptop)).toEqual([...(news ? ['Work/a.md'] : []), 'Work/b.md', 'Work/c.md', 'Work/d.md']);
+	}, 20_000);
