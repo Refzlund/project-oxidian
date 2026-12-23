@@ -169,6 +169,33 @@ test('only what was missing when it was asked for comes back: a file deleted sin
 	expect(agent.fs.text('Work/In/x.txt')).toBe('x');
 });
 
+test('a note deleted here as soon as a person’s new name for it is on this machine stays deleted, for everyone', async () => {
+	const laptop = await laptopWith({ 'Work/Old.md': 'one\n', ...notesIn('Work', 12) });
+	const agent = await agentOf(laptop);
+	const { rename } = agent.fs;
+	let gone = false;
+	agent.fs.rename = async (from, to) => {
+		await rename.call(agent.fs, from, to);
+		if (to !== 'Work/New.md') return;
+		// (Before sync does anything more: an agent's program is told of every change on the disk.)
+		setTimeout(() => {
+			agent.fs.files.delete(to);
+			agent.engine.fileDeleted(to);
+			gone = true;
+		}, 0);
+	};
+	await laptop.fs.rename('Work/Old.md', 'Work/New.md');
+	laptop.engine.fileRenamed('Work/Old.md', 'Work/New.md');
+	await laptop.engine.idle();
+	await until(() => gone);
+	for (let i = 0; i < 3; i++) {
+		await agent.engine.syncNow();
+		await world.settle(2);
+	}
+	for (const d of [laptop, agent]) expect(Object.keys(filesOn(d))).not.toContain('Work/New.md');
+	expect(await onServer(laptop)).toEqual(Object.keys(notesIn('Work', 12)));
+});
+
 test('a note deleted here with an edit that hasn’t gone up comes back with that edit', async () => {
 	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n' });
 	let cut = false;
