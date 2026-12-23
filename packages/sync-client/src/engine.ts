@@ -405,7 +405,7 @@ export class SyncEngine {
 				now: clock.now,
 				hashOf: async (path) => (await this.ctx.transfers.hashFile(path)).hash,
 				textOf: (fileId) => this.textThere(fileId),
-				oneAudience: () => this.api.oneAudience,
+				oneAudience: () => this.api.oneAudience && this.audienceKnown,
 				hears: () => this.conn.connected,
 				waits: (fileId) => this.copiesLeft.has(fileId)
 			});
@@ -583,6 +583,7 @@ export class SyncEngine {
 		if (this.started) return;
 		this.started = true;
 		this.missingKnown = false;
+		this.audienceKnown = false;
 		// A new session: a first sync left unfinished asks for the server's list once more (see `wholeCount`).
 		this.wholeCount = null;
 		this.wholeListAsked = false;
@@ -4064,6 +4065,12 @@ export class SyncEngine {
 		this.ownCodeSettled = true;
 	}
 
+	/**
+	 * Whether the server's `oneAudience` counts: once what the log said with it is done here. Until then a folder that was taken from
+	 * the workspace may still have its files here, and those the word isn't true of.
+	 */
+	private audienceKnown = false;
+
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
 		// This read takes in everything logged so far, whatever asked for it.
@@ -4103,6 +4110,7 @@ export class SyncEngine {
 				await this.rescope(count);
 				await this.ports.store.delete(RESCOPE);
 			}
+			this.audienceKnown = this.api.oneAudience;
 			this.wholeCount = null;
 			// The network is back after reads that failed, and the socket still down: tried now, not at the end of its
 			// backoff. Once per return, and the backoff isn't started over: a socket blocked where HTTP gets through (a

@@ -313,7 +313,7 @@ export class NoteDocs {
 		const fileId = noteOf(key);
 		if (list && key.startsWith(DOC) && this.edited.has(fileId!)) {
 			await this.write(EDITED_NOTES, list.now);
-			if (this.owed.has(EDITED_NOTES) && this.dirty.has(fileId!)) return void this.owed.set(key, { now, told: !!this.owed.get(key)?.told });
+			if (this.owed.has(EDITED_NOTES) && (this.dirty.has(fileId!) || this.parked.has(fileId!))) return void this.owed.set(key, { now, told: !!this.owed.get(key)?.told });
 		}
 		try {
 			const value = now();

@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
-import { LIMITS, type AgentFolder } from '@oxidian/protocol';
+import { LIMITS, SyncError, type AgentFolder } from '@oxidian/protocol';
 import { AgentApi } from '@oxidian/sync-client';
 import { changesBetween, type Look } from '../../packages/cli/src/looks';
 import { joinAgent, makeAgent, sentTo, type AgentDevice } from './agent-harness';
-import { offline, online, World, type JoinOptions, type TestDevice } from './harness';
+import { offline, online, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
  * A new file on an agent's machine that may be a missing one waits there. It goes on waiting whatever its owner does with the original,
@@ -121,6 +121,32 @@ test('a part of a file waits also once the folder of that one was taken from the
 	await at.give(FOLDERS);
 	await at.agent.engine.syncNow();
 	expect(at.agent.fs.text(NOTE)).toBe(LETTER);
+	expect(await waiting(at)).toEqual(['Work/part.md']);
+	expect(await leaked(at)).toBe(false);
+}, 40_000);
+
+test('a part of a file waits also while the workspace’s files can’t be read anew, though its folder was taken from it', async () => {
+	const at = await place();
+	await does(at, (fs) => {
+		fs.put('Work/part.md', `${OWN}${LETTER.split('\n').slice(4).join('\n')}`);
+		fs.files.delete(NOTE);
+	});
+	expect(await waiting(at)).toEqual(['Work/part.md']);
+	const { api } = at.agent.engine;
+	const list = api.snapshot;
+	let failed = 0;
+	api.snapshot = async () => {
+		await list();
+		failed++;
+		throw new SyncError('network');
+	};
+	await at.give(TAKEN);
+	await until(() => failed > 0);
+	expect(api.oneAudience).toBe(true);
+	await does(at, (fs) => fs.put('Work/part.md', `${fs.text('Work/part.md')}One line more.\n`));
+	expect(await paths(at.ada)).not.toContain('Work/part.md');
+	api.snapshot = list;
+	await at.agent.engine.syncNow();
 	expect(await waiting(at)).toEqual(['Work/part.md']);
 	expect(await leaked(at)).toBe(false);
 }, 40_000);

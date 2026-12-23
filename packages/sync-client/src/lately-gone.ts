@@ -535,7 +535,8 @@ export class LatelyGone {
 				const more = (how.here && !known.here) || (how.taken && !known.taken);
 				if (more) Object.assign(known, how);
 				if (more || known.apart !== apart) changed.push(Object.assign(known, { apart }));
-				// (It may have been back when they were last looked at.)
+				// (It may have been back when they were last looked at: new files were judged without it then.)
+				if (this.listed && !this.listed.gone.has(fileId)) compared = true;
 				this.listed?.gone.set(fileId, known);
 				continue;
 			}

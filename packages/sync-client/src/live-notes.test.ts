@@ -342,6 +342,22 @@ describe('a store that refuses a write', () => {
 		expect([await kept(s, 'n1'), (await s.store.get<[string, number][]>(EDITED_NOTES))?.map(([id]) => id)]).toEqual(['hers', ['n1']]);
 	});
 
+	test("the list alone, and the server doesn't take the edit, as another machine holds the folder: the document waits all the same", async () => {
+		const s = overHttp();
+		let full = true;
+		refusing(s, (key) => full && key === EDITED_NOTES);
+		s.api.noteState = () => Promise.reject(new SyncError('claimed'));
+		await edit(s, 'n1', 'hers');
+		await s.notes.flush();
+		expect(s.notes.notSent('n1')).toBe(true);
+		await theirs(s, 'n1', 'his');
+		expect(await kept(s, 'n1')).toBe('');
+		full = false;
+		s.runTimers();
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toContain('hers');
+	});
+
 	test('the list alone, on and on: a document that waited for it goes in as soon as the server has its edits', async () => {
 		const s = overHttp();
 		const { told } = refusing(s, (key) => key === EDITED_NOTES);
