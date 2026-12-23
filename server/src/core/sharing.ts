@@ -7,6 +7,7 @@ import type { AgentPrivacy } from './agent-privacy';
 import type { Files } from './files';
 import { KeptClosed } from './kept-closed';
 import type { People } from './people';
+import { inFolder } from './folder-state';
 import { getFile, handedFrom, pathKey, type FileRow } from './rows';
 import type { Sql } from './sql';
 
@@ -100,8 +101,9 @@ export class Sharing {
 		if (row.scope !== 'vault' || adminOnly(classifyPath(row.path, { configDir: this.configDir }))) return 'hidden';
 		const capped = stricter(level, agentSees(row.path, agent.folders));
 		if (capped === 'hidden') return capped;
-		// Held back from this one agent, as from a person: a lane's copy of a file it wasn't given (lanes.ts `guard`).
-		if (this.sql.all('SELECT 1 FROM access WHERE file_id = ? AND person_id = ? AND held = 1', row.file_id, AGENT_EDITOR + agent.agentId).length) return 'hidden';
+		// Held back from this one agent, as from a person: a lane's copy of a file it wasn't given (lanes.ts `guard`), or what its
+		// owner opened to somebody just now (`AgentPrivacy.waitAlong`).
+		if (this.sql.all('SELECT 1 FROM access WHERE file_id = ? AND person_id = ? AND (held = 1 OR loosen_at IS NOT NULL)', row.file_id, AGENT_EDITOR + agent.agentId).length) return 'hidden';
 		if (agent.includePrivate) return capped;
 		if (!this.people.agents.closedToo && this.agentPrivacy.narrower(row, person, agent.agentId)) return 'hidden';
 		return this.agentPrivacy.kept(row, person, agent.agentId) ? 'hidden' : capped;
@@ -109,7 +111,7 @@ export class Sharing {
 
 	// ── Who else sees a file, and a new one beside it ──
 
-	/** The people a file is kept from, its owner aside: not those it opens to by itself once a wait is over. */
+	/** The people a file is kept from, its owner aside: not those who only wait for it (`pending`), to whom it opens by itself. */
 	shutOut({ file_id, owner }: Pick<FileRow, 'file_id' | 'owner'>): string[] {
 		return this.sql
 			.all<{ person_id: string }>(
@@ -137,21 +139,37 @@ export class Sharing {
 	/**
 	 * Whether nothing an agent gets can open to anybody by being taken for a new file (`AgentAudience.oneAudience`).
 	 * What it gets is as open as its place (`AgentPrivacy.narrower`), so for each other person it is enough that they see all
-	 * of its places, or none that it may write in. Worked out from the rules alone, never by looking through its files.
+	 * of its places, or none that it may write in: worked out from the rules, never by looking through its files. Not while
+	 * somebody waits for one of them: it had that file before its owner opened it up, and they don't see it yet.
 	 */
 	oneAudience({ person, agent }: Reader): boolean {
 		if (!agent || this.people.agents.closedToo) return false;
-		const without = agent.folders.filter((f) => f.level === 'hidden').map((f) => f.path);
-		const places = agent.folders.filter((f) => f.level !== 'hidden');
-		return this.people.others(person).every((other) => {
-			const says = places.map((f) => ({ level: f.level, new: this.newFile(person, other, { under: f.path, without }) }));
+		// (A place inside a folder that is left out is a place all the same: only what is left out below it isn't.)
+		const places = agent.folders
+			.filter((f) => f.level !== 'hidden')
+			.map((f) => ({ level: f.level, under: f.path, without: agent.folders.filter((h) => h.level === 'hidden' && (f.path === '' || inFolder(h.path, f.path))).map((h) => h.path) }));
+		const alike = this.people.others(person).every((other) => {
+			const says = places.map(({ level, ...place }) => ({ level, new: this.newFile(person, other, place) }));
 			return says.every((s) => s.new === 'seen') || says.every((s) => s.level !== 'edit' || s.new === 'kept');
 		});
+		return alike && !this.agentPrivacy.isAwaited(agent);
 	}
 
 	/** What a file says a person may do with it, whatever waits or is held of it. `notes`: what they have of the notes that embed it. */
 	says(person: string, row: FileRow, notes: (note: FileRow) => Level): Level {
 		return this.levelBy(person, row, 'edit', notes);
+	}
+
+	/**
+	 * What somebody gets of an attachment kept from them now, once the notes that embed it are over their waits; hidden when it
+	 * isn't those it waits for. A new note that embeds it is kept from them at first, and the picture with it.
+	 */
+	private afterNotes(person: string, row: FileRow): Level {
+		if (this.isNote(row)) return 'hidden';
+		return this.levelBy(person, row, 'hidden', (note) => {
+			const has = this.row(note.file_id, person);
+			return !has ? 'hidden' : has.level === 'hidden' ? (has.pending ?? 'hidden') : has.level;
+		});
 	}
 
 	/** Whether a file says it's Private, as its person's agents read it (`AgentPrivacy.saysPrivate`). `agentId` '': none of theirs in particular. */
@@ -265,7 +283,8 @@ export class Sharing {
 			}
 			this.settingCache.delete(owner);
 			const rows = kind === 'file' ? [getFile(this.sql, resolved)!] : this.ownFilesIn(owner, resolved);
-			for (const row of rows) this.recompute(row.file_id, owner);
+			// (What a Private mark opens, agents wait for by kept-closed.ts.)
+			this.withoutAgentsWaiting(() => rows.forEach((row) => this.recompute(row.file_id, owner)));
 		});
 	}
 
@@ -398,6 +417,7 @@ export class Sharing {
 		// What someone else once opened up stays closed on the file itself (kept-closed.ts), whoever's change this is: the
 		// system's own too, as when the wait of an agent's new note that embeds this picture ends (`tick`).
 		const keptClosed = !!this.keptClosed.of(fileId)?.level;
+		const byOther = editor !== null && editor !== row.owner;
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -422,8 +442,11 @@ export class Sharing {
 				}
 				continue;
 			}
+			// Waiting for a note that embeds it: said on the row, as for any wait, or it would read as closed to them.
+			const after = target === 'hidden' && (prev.level !== 'hidden' || prev.pending) ? this.afterNotes(person, row) : 'hidden';
+			const awaited = after === 'hidden' ? null : after;
 			if (LEVEL_ORDER[target] < LEVEL_ORDER[prev.level]) {
-				this.change(fileId, person, target, null, null, 0);
+				this.change(fileId, person, target, awaited, null, 0);
 				if (target === 'hidden') {
 					// A file moved out of their sight left the place they knew: where it is now isn't theirs to know.
 					this.files.log(fileId, 'hidden', was ?? row.path, null, person);
@@ -431,8 +454,11 @@ export class Sharing {
 				}
 				tightened.push(person);
 			} else if (target === prev.level) {
-				// Back to what it is: no wait and no hold left.
-				if (prev.pending || prev.held) this.change(fileId, person, prev.level, null, null, 0);
+				// Back to what it is: no wait and no hold left, but for a note's.
+				if ((prev.pending && !awaited) || prev.held) this.change(fileId, person, prev.level, null, null, 0);
+				// Someone else put a picture they are kept from in a new note: open by that once the note is, by nobody's change
+				// then (`tick`). Held now, as putting it in an open one is.
+				else if (byOther && target === 'hidden' && !prev.pending && this.afterNotes(person, row) !== 'hidden') this.change(fileId, person, 'hidden', null, null, 1);
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
 			} else if (keptClosed) {
@@ -502,17 +528,20 @@ export class Sharing {
 	release(fileId: string, owner: string): void {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.owner !== owner) throw new SyncError('forbidden');
-		// Its agents it was held from may not see Private files either way: told here, whatever `telling` finds.
-		for (const { person_id } of this.sql.all<{ person_id: string }>('SELECT person_id FROM access WHERE file_id = ? AND held = 1', fileId))
-			if (person_id.startsWith(AGENT_EDITOR)) this.files.rescope(person_id.slice(AGENT_EDITOR.length));
+		// Its agents it was held from, or that waited for it, may not see Private files either way: told here, whatever `telling` finds.
+		for (const { person_id } of this.sql.all<{ person_id: string }>("SELECT person_id FROM access WHERE file_id = ? AND person_id LIKE ?", fileId, AGENT_EDITOR + '%'))
+			this.files.rescope(person_id.slice(AGENT_EDITOR.length));
 		// As nobody's change: what its owner shares themselves is open at once, the pictures in it too, where an edit that opens
 		// them waits.
-		this.agentPrivacy.telling([fileId, ...this.agentPrivacy.picturesOf(row, owner)], null, () => {
-			this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
-			this.keptClosed.set(fileId, null);
-			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
-			this.recompute(fileId, owner);
-		});
+		this.agentPrivacy.telling([fileId, ...this.agentPrivacy.picturesOf(row, owner)], null, () =>
+			this.withoutAgentsWaiting(() => {
+				this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id LIKE ?', fileId, AGENT_EDITOR + '%');
+				this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
+				this.keptClosed.set(fileId, null);
+				this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
+				this.recompute(fileId, owner);
+			})
+		);
 	}
 
 	/** Opens up what's due. Each is worked out again from the file as it is now. Returns how many opened. */
@@ -521,6 +550,7 @@ export class Sharing {
 		let opened = 0;
 		for (const a of due) {
 			this.sql.tx(() => {
+				if (a.person_id.startsWith(AGENT_EDITOR)) return this.agentPrivacy.waited(a.file_id, a.person_id);
 				const row = getFile(this.sql, a.file_id);
 				if (!row || row.deleted) {
 					this.change(a.file_id, a.person_id, a.level, null, null, 0);
@@ -530,7 +560,8 @@ export class Sharing {
 				// Never looser than the owner's change asked for, whatever others did during the wait.
 				const fresh = this.target(a.person_id, row, a.level);
 				const target = a.pending && LEVEL_ORDER[a.pending] < LEVEL_ORDER[fresh] ? a.pending : fresh;
-				this.change(a.file_id, a.person_id, target, null, null, 0);
+				const after = target === 'hidden' ? this.afterNotes(a.person_id, row) : 'hidden';
+				this.change(a.file_id, a.person_id, target, after === 'hidden' ? null : after, null, 0);
 				if (target === 'hidden' && a.level !== 'hidden') {
 					this.files.log(a.file_id, 'hidden', row.path, null, a.person_id);
 					this.files.touchClashes(a.file_id, [row.path_key], a.person_id);
@@ -793,11 +824,28 @@ export class Sharing {
 		return this.sql.all<AccessRow>('SELECT * FROM access WHERE file_id = ? AND person_id = ?', fileId, person)[0] ?? null;
 	}
 
+	/** Whether agents wait for what is being opened to somebody, as that somebody does (`change`). */
+	private agentsWait = true;
+
+	/** A change that opens files to agents at once, or whose own wait for agents is kept elsewhere. */
+	private withoutAgentsWaiting(change: () => void): void {
+		this.agentsWait = false;
+		try {
+			change();
+		} finally {
+			this.agentsWait = true;
+		}
+	}
+
 	/** `write`, for a file that was there already: agents are told when it's kept from somebody now, or from nobody any more. */
 	private change(fileId: string, person: string, level: Level, pending: Level | null, loosenAt: number | null, held: number): void {
 		const had = this.row(fileId, person);
-		if (!had || isShut(had) !== isShut({ level, pending })) this.agentPrivacy.turning(fileId);
+		const [was, is] = [!had || isShut(had), isShut({ level, pending })];
+		if (was !== is) this.agentPrivacy.turning(fileId);
 		this.write(fileId, person, level, pending, loosenAt, held);
+		if (is || loosenAt === null || !this.agentsWait) return;
+		if (was) this.agentPrivacy.waitAlong(fileId, loosenAt);
+		else this.agentPrivacy.waitLonger(fileId, loosenAt);
 	}
 
 	private write(fileId: string, person: string, level: Level, pending: Level | null, loosenAt: number | null, held: number): void {

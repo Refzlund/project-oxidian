@@ -133,7 +133,7 @@ function overHttp() {
 	};
 	/** The note's whole text on the server, in its layout. */
 	const noteText = (fileId: string) => layoutOf(fileId).keys.map((k) => textOf(serverDoc(k)).toString()).join('');
-	return { notes, store, waits, changed, hold, runTimers, marks, api, relayout, noteText, sent, text: (key: string) => textOf(serverDoc(key)).toString() };
+	return { notes, store, conn, waits, changed, hold, runTimers, marks, api, relayout, noteText, sent, text: (key: string) => textOf(serverDoc(key)).toString() };
 }
 
 describe('edits over HTTP, with no socket', () => {
@@ -315,6 +315,61 @@ describe('a store that refuses a write', () => {
 		await edit(s, 'n3', 'more');
 		expect([await kept(s, 'n1'), await kept(s, 'n3')]).toEqual(['hers', 'more']);
 		expect(told).toEqual([null, 'all in']);
+	});
+
+	test('the list alone, for one write: it goes in before the document, which nothing had to wait for', async () => {
+		const s = overHttp();
+		let left = 1;
+		const { told } = refusing(s, (key) => key === EDITED_NOTES && left-- > 0);
+		await edit(s, 'n1', 'hers');
+		// (No timer has run: whoever ends now has both.)
+		expect([await kept(s, 'n1'), (await s.store.get<[string, number][]>(EDITED_NOTES))?.map(([id]) => id)]).toEqual(['hers', ['n1']]);
+		expect(told).toEqual([null, 'all in']);
+	});
+
+	test("the same on a line that died unnoticed, where what is typed counts as sent", async () => {
+		const s = overHttp();
+		const live = await s.notes.open('n1');
+		const empty = new Y.Doc();
+		s.notes.handle({ t: 'opened', file: 'n1', keys: ['n1'], layout: 0, level: 'edit', update: toBase64(Y.encodeStateAsUpdate(empty)), sv: toBase64(Y.encodeStateVector(empty)) });
+		// (A socket takes what it's given, though nobody is at the other end.)
+		s.conn.send = () => true;
+		await Bun.sleep(1);
+		let left = 1;
+		refusing(s, (key) => key === EDITED_NOTES && left-- > 0);
+		live.text.insert(0, 'hers');
+		await Bun.sleep(1);
+		expect([await kept(s, 'n1'), (await s.store.get<[string, number][]>(EDITED_NOTES))?.map(([id]) => id)]).toEqual(['hers', ['n1']]);
+	});
+
+	test('the list alone, on and on: a document that waited for it goes in as soon as the server has its edits', async () => {
+		const s = overHttp();
+		const { told } = refusing(s, (key) => key === EDITED_NOTES);
+		for (const id of ['n1', 'n2']) await edit(s, id, 'hers');
+		expect([await kept(s, 'n1'), await kept(s, 'n2')]).toEqual(['', '']);
+		// (The line is back.)
+		await s.notes.sync('n1');
+		await Bun.sleep(1);
+		expect([await kept(s, 'n1'), await kept(s, 'n2')]).toEqual(['hers', '']);
+		expect(told).toEqual([null]);
+	});
+
+	test('the list alone, after a restart: the server says it had the edits listed, and the document waits no more', async () => {
+		const s = overHttp();
+		const doc = new Y.Doc();
+		textOf(doc).insert(0, 'hers');
+		await s.store.set('doc:n1', Y.encodeStateAsUpdate(doc));
+		await s.store.set('edit-mark', 3);
+		await s.store.set(EDITED_NOTES, [['n1', 3]]);
+		await s.notes.load();
+		refusing(s, (key) => key === EDITED_NOTES);
+		// (An edit elsewhere has the list written, and refused.)
+		await edit(s, 'n2', 'more');
+		await theirs(s, 'n1', 'his ');
+		expect(await kept(s, 'n1')).toBe('hers');
+		s.notes.welcomed(3);
+		await Bun.sleep(1);
+		expect(await kept(s, 'n1')).toContain('his ');
 	});
 
 	test('the list, and then a document that waited for it: that note is told of then, once', async () => {

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { AgentApi } from '@oxidian/sync-client';
 import { contentHash } from '@oxidian/content';
-import { LIMITS, type AgentFolder, type CommitOp, type RuleInput } from '@oxidian/protocol';
+import { accessFor, agentFolderLevel } from '@oxidian/access';
+import { EMPTY_FACTS, LIMITS, type AgentFolder, type CommitOp, type RuleInput } from '@oxidian/protocol';
 import { callCore } from '../src/core/rpc';
 import type { VaultCore } from '../src/core/vault';
 import type { Sql } from '../src/core/sql';
@@ -78,7 +79,7 @@ test('with a guest who has one folder, an agent works everywhere else as if they
 	await world.settle(3);
 	expect([agent.fs.text('Work/report.md'), laptop.fs.text('Work/report.md'), laptop.fs.text('Work/plan.md')]).toEqual(['report\n', 'report\n', 'plan, done\n']);
 	expect(await sees(guest)).toEqual(['Shared/trip.md']);
-	expect((await new AgentApi(laptop.engine.api).changes(made.agent.agentId)).leftOut).toBeUndefined();
+	expect((await new AgentApi(laptop.engine.api).opened(made.agent.agentId)).leftOut).toBeUndefined();
 
 	// The folder the guest has is one audience by itself, and both together are two; without it, the whole vault is one.
 	const [shared] = await agentIn(EDIT('Shared'), 'Shared');
@@ -127,13 +128,14 @@ test('a file kept from somebody in a folder they see stays out, and nothing tell
 	expect(await word(agent)).toBe(false);
 
 	// Its person hears that something stays out, when it's theirs to know.
-	const { leftOut } = await new AgentApi(laptop.engine.api).changes(made.agent.agentId);
-	expect(leftOut).toBe(true);
+	// (Only when its page is opened: it means a look at every such file, and an open page asks for changes again and again.)
+	const page = new AgentApi(laptop.engine.api);
+	expect([(await page.opened(made.agent.agentId)).leftOut, (await page.changes(made.agent.agentId)).leftOut]).toEqual([true, undefined]);
 	const [, own] = await agentIn(EDIT('Own'), 'Own');
-	expect((await new AgentApi(laptop.engine.api).changes(own.agent.agentId)).leftOut).toBeUndefined();
+	expect((await page.opened(own.agent.agentId)).leftOut).toBeUndefined();
 	const other = new AgentApi(basia.engine.api);
 	const hers = await other.create({ name: 'Hers', folders: EDIT('Site') });
-	expect((await other.changes(hers.agent.agentId)).leftOut).toBeUndefined();
+	expect((await other.opened(hers.agent.agentId)).leftOut).toBeUndefined();
 });
 
 test('a file that becomes Private or kept from somebody leaves the machine, also one that was away meanwhile', async () => {
@@ -195,6 +197,149 @@ test('a file made Private while a machine was away, which moved it meanwhile, do
 	expect(await sees(laptop)).toEqual(['Site/open.md', 'Site/plan.md']);
 });
 
+test('a file its owner opens up comes to an agent when it comes to people, unless the agent had it already', async () => {
+	await write({ 'Site/pay.md': '#hush paywords\n', 'Site/chart.png': 'a chart', 'Site/uses.md': '#hush ![[chart.png]]\n', 'Work/moved.md': 'moved\n', 'Site/open.md': 'open\n' });
+	const basia = await person('Basia');
+	await hide(['file.hasTag("hush")', basia], ['file.inFolder("Work")', basia]);
+	quiet();
+	const [agent] = await agentIn(EDIT('Site'), 'Claude', ['Site']);
+	const [both] = await agentIn(EDIT('Site', 'Work'), 'Both');
+	expect([await sees(agent), await word(agent)]).toEqual([['Site/open.md'], true]);
+	const edit = async (path: string, text: string) => {
+		laptop.fs.put(path, text);
+		await laptop.engine.syncNow();
+	};
+	// Its owner moves the tag: there is a moment without one, and what changes in it starts that moment anew.
+	await edit('Site/pay.md', 'paywords\n');
+	expect([await sees(agent), await word(agent)]).toEqual([['Site/open.md'], false]);
+	world.server.advance(20_000);
+	await edit('Site/pay.md', '#other paywords\n');
+	world.server.advance(20_000);
+	core().tick();
+	await agent.engine.syncNow();
+	expect([await sees(agent), await sees(basia)]).toEqual([['Site/open.md'], ['Site/open.md']]);
+	await edit('Site/pay.md', '#other paywords #hush\n');
+	quiet();
+	core().tick();
+	expect([await sees(agent), await word(agent)]).toEqual([['Site/open.md'], true]);
+	expect(sentTo(world, agent)).not.toContain('paywords');
+
+	// Left open, it comes to both alike, and the picture of a note that opened after that, as hers does.
+	await edit('Site/uses.md', '![[chart.png]]\n');
+	expect(await sees(agent)).toEqual(['Site/open.md']);
+	quiet();
+	core().tick();
+	const USES = ['Site/open.md', 'Site/uses.md'];
+	expect([await sees(agent), await sees(basia)]).toEqual([USES, USES]);
+	quiet();
+	core().tick();
+	const ALL = ['Site/chart.png', ...USES];
+	expect([await sees(agent), await sees(basia)]).toEqual([ALL, ALL]);
+	// What she waits for elsewhere is nothing to this agent.
+	await write({ 'Else/far.md': '#hush\n' });
+	await edit('Else/far.md', 'far\n');
+	expect([await word(agent), await word((await agentIn(EDIT('Else'), 'Else'))[0])]).toEqual([true, false]);
+
+	// Moved to where she sees more: one agent had it, the other waits with her. Shared as it is, nobody's agent waits.
+	expect(await sees(both)).toContain('Work/moved.md');
+	expect(await commitAs(world, laptop, await renameOp(laptop, 'Work/moved.md', 'Site/moved.md'))).toMatchObject([{ ok: true }]);
+	const has = async (d: TestDevice, path = 'Site/moved.md') => (await sees(d)).includes(path);
+	expect([await has(both), await has(agent), await has(basia)]).toEqual([true, false, false]);
+	await laptop.engine.api.release((await fileAt(laptop, 'Site/moved.md')).fileId);
+	expect(await has(agent)).toBe(true);
+	quiet();
+	core().tick();
+	expect([await has(both), await has(agent), await has(basia)]).toEqual([true, true, true]);
+	expect(sql().all("SELECT 1 FROM access WHERE person_id LIKE 'agent:%'")).toEqual([]);
+});
+
+test('a picture stays while a new note that embeds it waits, and an agent’s new version of it goes up', async () => {
+	await write({ 'Site/pic.png': 'a picture', 'Site/open.md': 'open\n' });
+	const basia = await person('Basia');
+	quiet();
+	const [agent] = await agentIn(EDIT('Site'), 'Claude', ['Site']);
+	await agent.engine.syncNow();
+	expect(await sees(agent)).toEqual(['Site/open.md', 'Site/pic.png']);
+
+	agent.fs.put('Site/report.md', '![[pic.png]]\n');
+	agent.fs.put('Site/pic.png', 'a better picture');
+	expect((await agent.engine.flush()).done).toBe(true);
+	// She waits for the note, and so for the picture; the agent has it still.
+	expect(await sees(basia)).toEqual(['Site/open.md']);
+	const HAS = ['Site/open.md', 'Site/pic.png', 'Site/report.md'];
+	expect(await sees(agent)).toEqual(HAS);
+	await agent.engine.syncNow();
+	expect(agent.fs.text('Site/pic.png')).toBe('a better picture');
+	expect([...agent.fs.files.keys()].filter((p) => p.includes('unsaved'))).toEqual([]);
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Site/pic.png')).toBe('a better picture');
+	// So it is when its person puts it in a new note.
+	expect(await commitAs(world, laptop, newNote('Site/new.md', '![[pic.png]]\n'))).toMatchObject([{ ok: true }]);
+	expect(await sees(agent)).toEqual(HAS);
+	for (let i = 0; i < 3; i++) quiet(), core().tick();
+	expect((await sees(basia)).filter((p) => HAS.includes(p))).toEqual(HAS);
+	expect(await sees(agent)).toEqual(['Site/new.md', ...HAS]);
+	// A picture whose own first wait is over before that of the note it was put in.
+	await commitAs(world, laptop, await newFile('Site/early.png'));
+	const [later] = await commitAs(world, laptop, newNote('Site/later.md', '![[early.png]]\n'));
+	world.server.advance(20_000);
+	await rawAs(world, laptop, 'POST', `notes/${(later as { fileId: string }).fileId}`, { update: noteOf('typed ') });
+	world.server.advance(15_000);
+	core().tick();
+	expect((await sees(agent)).filter((p) => /early|later/.test(p))).toEqual(['Site/early.png']);
+	expect((await sees(basia)).filter((p) => /early|later/.test(p))).toEqual([]);
+});
+
+test('a picture somebody is kept from isn’t given to an agent for embedding it in a note of its own', async () => {
+	await write({ 'Site/plan.png': 'plans', 'Site/open.md': 'open\n' });
+	const basia = await person('Basia');
+	await hide(['file.hasTag("hush")', basia]);
+	await write({ 'Site/hushed.md': '#hush ![[plan.png]]\n' });
+	const [agent] = await agentIn(EDIT('Site'));
+	expect([await sees(agent), await sees(basia)]).toEqual([['Site/open.md'], ['Site/open.md']]);
+	expect(await commitAs(world, agent, newNote('Site/report.md', '![[plan.png]]\n'))).toMatchObject([{ ok: true }]);
+	expect(await sees(agent)).toEqual(['Site/open.md', 'Site/report.md']);
+	for (let i = 0; i < 3; i++) quiet(), core().tick();
+	expect([await sees(agent), await sees(basia)]).toEqual([['Site/open.md', 'Site/report.md'], ['Site/open.md', 'Site/report.md']]);
+	expect((await laptop.engine.api.heldFiles()).map((f) => f.path)).toEqual(['Site/plan.png']);
+	await laptop.engine.api.release((await fileAt(laptop, 'Site/plan.png')).fileId);
+	quiet();
+	core().tick();
+	expect(await sees(basia)).toEqual(['Site/open.md', 'Site/plan.png', 'Site/report.md']);
+});
+
+test('the word is said of no mix of folders and rules in which a file could open', () => {
+	const calls = core().sharing;
+	const basia = 'basia-of-no-device';
+	sql().run("INSERT INTO people (person_id, name, admin, created) VALUES (?, 'Basia', 0, 0)", basia);
+	const me = laptop.info.personId;
+	// (The same mixes every time.)
+	let seed = 20261222;
+	const pick = <T>(from: readonly T[]): T => {
+		seed = (seed * 1103515245 + 12345) % 2147483648;
+		return from[Math.floor((seed / 2147483648) * from.length)];
+	};
+	const FOLDERS = ['A', 'A/B', 'A/B/C', 'A/B/C/D', 'A/E', 'F', 'F/B'];
+	const ruleOn = (folder: string) => pick([`file.inFolder("${folder}")`, `!file.inFolder("${folder}")`, `file.folder == "${folder}"`, `!file.path.startsWith("${folder}/")`, `file.inFolder("${folder}") && !file.inFolder("${pick(FOLDERS)}")`]);
+	const said = [0, 0];
+	for (let n = 0; n < 600; n++) {
+		const names = [...new Set([pick(['', ...FOLDERS]), pick(FOLDERS), pick(FOLDERS)])];
+		const folders = names.map((path): AgentFolder => ({ path, level: pick(['edit', 'edit', 'hidden', 'read']) }));
+		const filters = Array.from({ length: pick([1, 2]) }, () => ruleOn(pick(FOLDERS)));
+		calls.setRules(me, filters.map((filter, i) => ({ id: `r${i}`, filter, who: [basia], level: 'hidden' })));
+		// What she would see of a plain file in each folder the agent sees, by the rules themselves.
+		const rules = calls.rules(me);
+		const shows = (folder: string) => accessFor(basia, { path: folder ? `${folder}/x.txt` : 'x.txt', owner: me, scope: 'vault', facts: EMPTY_FACTS }, rules, null) !== 'hidden';
+		const places = ['', ...FOLDERS].map((folder) => ({ level: agentFolderLevel(folder ? `${folder}/x.txt` : 'x.txt', folders), shows: shows(folder) }));
+		const opens = places.some((from) => from.level !== 'hidden' && !from.shows) && places.some((to) => to.level === 'edit' && to.shows);
+		const says = calls.oneAudience({ person: me, admin: false, agent: { agentId: 'none', folders, includePrivate: false } });
+		if (says && opens) throw new Error(JSON.stringify({ folders, filters }));
+		said[says ? 1 : 0]++;
+	}
+	// Both were said often enough to tell.
+	expect(Math.min(...said)).toBeGreaterThan(150);
+});
+
 test('that its person can’t see a file any more is told to an agent without saying which', async () => {
 	await write({ 'Site/his.md': '#his\n', 'Site/open.md': 'open\n' });
 	const [basia, carl] = [await person('Basia'), await person('Carl')];
@@ -207,6 +352,14 @@ test('that its person can’t see a file any more is told to an agent without sa
 	await hide(['file.hasTag("his")', carl, basia]);
 	expect(await sees(basia)).toEqual(['Site/open.md']);
 	expect(await hers.engine.api.changes(at)).toMatchObject({ entries: [], rescope: true });
+	// Nor one that was opened to all and moved away before its machine asked.
+	const { next } = await hers.engine.api.changes(at);
+	await hide(['file.hasTag("none")', carl]);
+	expect(await commitAs(world, laptop, await renameOp(laptop, 'Site/his.md', 'Elsewhere/his.md'))).toMatchObject([{ ok: true }]);
+	quiet();
+	core().tick();
+	expect(await sees(basia)).toContain('Elsewhere/his.md');
+	expect(await hers.engine.api.changes(next)).toMatchObject({ entries: [], rescope: true });
 });
 
 test('who joins, who leaves and whose rules change decide on files nobody touched', async () => {
@@ -230,12 +383,14 @@ test('who joins, who leaves and whose rules change decide on files nobody touche
 	await hide(['file.hasTag("hush")', basia], ['file.inFolder("Work")', basia]);
 	quiet();
 	expect([await told(), await sees(agent), await word(agent)]).toEqual(['compare', ALL, false]);
-	// Opened again: her wait goes on for half a minute, and what is only waiting doesn't come and go.
+	// Opened again: she waits for half a minute, and what the agent had stays with it. Until she has it too, a copy could open it.
+	const [other] = await agentIn(EDIT('Work'), 'Other');
+	expect(await word(other)).toBe(true);
 	await hide(['file.hasTag("hush")', basia]);
-	expect(await sees(agent)).toEqual(ALL.slice(0, 2));
+	expect([await sees(agent), await word(other)]).toEqual([ALL.slice(0, 2), false]);
 	quiet();
 	core().tick();
-	expect(await sees(agent)).toEqual(ALL.slice(0, 2));
+	expect([await sees(agent), await word(other), await word(agent)]).toEqual([ALL.slice(0, 2), true, true]);
 
 	await told();
 	await laptop.engine.api.removePerson(basia.info.personId);
@@ -259,18 +414,20 @@ test('an agent keeps its own unfinished work, and not what its person closed or 
 	expect(await mine()).toEqual(MADE);
 	quiet();
 	core().tick();
+	// (Basia waits for the picture still, which is the agent's own.)
+	expect(await word(agent)).toBe(true);
 	quiet();
 	core().tick();
 	expect(await mine()).toEqual(MADE);
-	expect((await laptop.engine.api.heldFiles()).map((f) => f.path)).toEqual(['Site/broken.md', 'Site/twice.png']);
+	expect((await laptop.engine.api.heldFiles()).map((f) => f.path)).toEqual(['Site/broken.md']);
 	expect(sql().all("SELECT 1 FROM access a JOIN files f ON f.file_id = a.file_id WHERE f.path = 'Site/late.png' AND a.level = 'hidden'")).toHaveLength(1);
 
 	// Its person writes in those that wait to be shared: not its own any more. Shared, they're everybody's.
-	const twice = await fileAt(laptop, 'Site/twice.png');
+	const late = await fileAt(laptop, 'Site/late.png');
 	const [hash, bytes] = [await contentHash([]), { size: 0, mtime: 2, chunks: [] }];
-	expect(await commitAs(world, laptop, { op: 'put', path: twice.path, fileId: twice.fileId, base: twice.version, hash, ...bytes })).toMatchObject([{ ok: true }]);
-	expect(await mine()).not.toContain('Site/twice.png');
-	await laptop.engine.api.release(twice.fileId);
+	expect(await commitAs(world, laptop, { op: 'put', path: late.path, fileId: late.fileId, base: late.version, hash, ...bytes })).toMatchObject([{ ok: true }]);
+	expect(await mine()).not.toContain('Site/late.png');
+	await laptop.engine.api.release(late.fileId);
 	quiet();
 	core().tick();
 	let at = (await agent.engine.api.changes(0)).next;
@@ -280,6 +437,9 @@ test('an agent keeps its own unfinished work, and not what its person closed or 
 	expect(await mine()).not.toContain('Site/broken.md');
 	expect((await agent.engine.api.changes(at)).rescope).toBe(true);
 	await laptop.engine.api.release((await fileAt(laptop, 'Site/broken.md')).fileId);
+	// (The picture in it opens after it.)
+	quiet();
+	core().tick();
 	quiet();
 	core().tick();
 	expect(await mine()).toEqual(MADE);
@@ -310,7 +470,9 @@ test('a file moved by an agent to where more people see stays closed, and leaves
 	core().tick();
 	expect(await sees(guest)).toEqual(['Shared/trip.md']);
 	expect((await laptop.engine.api.heldFiles()).map((f) => f.path)).toEqual(['Shared/plan.md']);
+	// Its person shares it as it is: with the agent at once, and with the guest after their wait.
 	await laptop.engine.api.release((await fileAt(laptop, 'Shared/plan.md')).fileId);
+	expect([await sees(agent), await sees(guest)]).toEqual([['Shared/plan.md', 'Shared/trip.md', 'Work/own.md'], ['Shared/trip.md']]);
 	quiet();
 	core().tick();
 	expect([await sees(agent), await sees(guest)]).toEqual([['Shared/plan.md', 'Shared/trip.md', 'Work/own.md'], ['Shared/plan.md', 'Shared/trip.md']]);
@@ -347,7 +509,8 @@ test('an agent hears of a file once: when people may have it too', async () => {
 
 	await commitAs(world, laptop, newNote('Site/new.md', 'new\n'), await newFile('Site/new.png'));
 	core().tick();
-	expect([await sees(agent), told()]).toEqual([['Site/a.md'], []]);
+	// (That somebody waits for a new file says nothing of what is there already.)
+	expect([await sees(agent), told(), await word(agent)]).toEqual([['Site/a.md'], [], true]);
 	quiet();
 	core().tick();
 	expect([await sees(agent), told().sort()]).toEqual([['Site/a.md', 'Site/new.md', 'Site/new.png'], ['note Site/new.md', 'put Site/new.png']]);
@@ -359,11 +522,16 @@ test('an agent hears of a file once: when people may have it too', async () => {
 	// Its machine hears that there is something, up to the last entry. Many at once are one entry, to compare.
 	const socket = await socketOf(agent);
 	await hers('ours');
+	expect(told().slice(3)).toEqual([]);
+	quiet();
+	core().tick();
 	expect(told().slice(3)).toEqual(['note Site/single.md']);
 	const last = sql().all<{ n: number }>('SELECT MAX(seq) AS n FROM log')[0].n;
 	await until(() => socket.got.some((m) => m.t === 'head' && m.head === last));
 	socket.close();
 	await hers();
+	quiet();
+	core().tick();
 	expect([(await sees(agent)).length, told().slice(4)]).toEqual([30, ['scope ']]);
 });
 
@@ -373,7 +541,7 @@ test('one person’s vault keeps nothing narrower, only what is Private', async 
 	const [agent, made] = await agentIn(EDIT(''));
 	expect((await sees(agent)).filter((p) => p.startsWith('Site/'))).toEqual(['Site/a.md', 'Site/hushed.md']);
 	expect(await word(agent)).toBe(true);
-	expect((await new AgentApi(laptop.engine.api).changes(made.agent.agentId)).leftOut).toBeUndefined();
+	expect((await new AgentApi(laptop.engine.api).opened(made.agent.agentId)).leftOut).toBeUndefined();
 	expect((await laptop.engine.api.snapshot()).oneAudience).toBeUndefined();
 });
 

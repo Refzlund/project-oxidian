@@ -571,7 +571,7 @@ test('a folder kept from an agent stays kept whoever renames it, and nobody else
 	expect(hidden()).toContain('Work/Final');
 	for (const word of ['plan.md', 'x.md']) expect([word, sentTo(world, agent).includes(word)]).toEqual([word, false]);
 	const { entries } = await agent.engine.api.changes(at);
-	expect([...new Set(entries.map((e) => (e.action === 'hidden' ? e.path : e.file.path)))].sort()).toEqual(['', 'Work/readme.md']);
+	expect([...new Set(entries.map((e) => (e.action === 'hidden' ? e.path : e.file.path)))].sort()).toEqual(['Work/readme.md']);
 	// Somewhere it was never given: it doesn't come along.
 	await move(friend, 'Work', 'Elsewhere');
 	expect(await sees(agent)).toEqual([]);

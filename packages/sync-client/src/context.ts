@@ -75,6 +75,8 @@ export interface Ctx {
 	 * retried.
 	 */
 	refused: Map<string, string>;
+	/** Oxidian's own code files that stay as this device has them, by path: what was looked at then (see `keepsOwnBuild`). */
+	keptOwn: Map<string, string>;
 	/** File ids of notes an editor holds (by id, so a rename keeps the hold): the engine never writes them. */
 	held: Set<string>;
 	/**

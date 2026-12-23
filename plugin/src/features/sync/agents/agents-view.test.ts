@@ -41,6 +41,8 @@ function world() {
 		merged: [] as LaneMergeRequest[],
 		/** What the lane's texts say now. */
 		words: 'first words',
+		leftOut: false,
+		timesOpened: 0,
 		created: [] as AgentCreateInput[],
 		edited: [] as AgentEditRequest[]
 	}
@@ -82,6 +84,10 @@ function world() {
 			calls.push(`end ${id}`)
 			agents.find((a) => a.agentId === id)!.ended = NOW
 			return { ok: true as const }
+		},
+		opened: async () => {
+			state.timesOpened++
+			return { ...state.changes, ...(state.leftOut ? { leftOut: true as const } : {}) }
 		},
 		changes: async (_: string, before?: number) => (before === undefined ? state.changes : state.pages.get(before)!),
 		log: async () => [{ at: NOW, kind: 'made' as const }],
@@ -314,12 +320,17 @@ describe('what it made', () => {
 
 	test('files that stay out of its folders are said beside the list, on its page and where they are changed, and only then', async () => {
 		w.add()
-		w.state.changes = { seen: 0, changes: [], leftOut: true }
+		w.state.leftOut = true
 		await openAgents({ at: 'agent', id: 'agent0001' })
 		expect(text()).toContain(LEFT_OUT)
+		// It stays while the page looks again, which doesn't ask for it (mutant: asking each time).
+		w.tell()
+		await settle(20)
+		expect(text()).toContain(LEFT_OUT)
+		expect(w.state.timesOpened).toBe(1)
 		await press('Change it')
 		expect(text()).toContain(LEFT_OUT)
-		w.state.changes = { seen: 0, changes: [] }
+		w.state.leftOut = false
 		await press('Cancel')
 		expect(text()).toContain('Its folders')
 		expect(text()).not.toContain(LEFT_OUT)

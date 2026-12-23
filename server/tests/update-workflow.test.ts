@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bundle } from '../scripts/bundle';
 
+/** For git, bash and Node, which have nothing to wait for but the machine: on a full one they took over a minute. */
+const LIMIT_MS = 180_000;
+
 const GIT_BASH = 'C:/Program Files/Git/bin/bash.exe';
 const bash = process.platform === 'win32' ? ((await Bun.file(GIT_BASH).exists()) ? GIT_BASH : null) : '/bin/bash';
 
@@ -36,7 +39,7 @@ test.skipIf(!bash)("a scheduled run updates unless the server's auto-update is o
 		await s.stop();
 		await rm(dir, { recursive: true, force: true });
 	}
-}, 60_000);
+}, LIMIT_MS);
 
 /**
  * What the "Update Oxidian server" workflow does in a deployed copy, run here with real git and Node: the copy's
@@ -84,7 +87,7 @@ test('updating a deployed copy keeps its names and takes the new server', async 
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
-}, 60_000);
+}, LIMIT_MS);
 
 /** The public release repository carries the workflow for copies to start from; it must not run there. */
 test('the update job is skipped in the public release repository and runs in a copy', async () => {

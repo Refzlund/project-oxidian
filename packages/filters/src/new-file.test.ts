@@ -28,6 +28,19 @@ test('a rule about folders says what a new file in a folder, or anywhere below i
 	];
 	for (const [filter, folder, inside, below] of cases)
 		expect([filter, folder, says(filter, { in: folder }), says(filter, under(folder))]).toEqual([filter, folder, inside, below]);
+	// Said as text, a folder is as well known, but `file.folder` is that folder alone, spelled as it is.
+	const asText: [string, string, string, string][] = [
+		['!file.path.startsWith("Shared/")', 'Work', 'yes', 'yes'],
+		['!file.path.startsWith("Shared/")', '', 'yes', 'either'],
+		['file.folder != "Shared"', 'Work', 'yes', 'yes'],
+		['file.folder != "Shared"', 'Shared/Deep', 'yes', 'yes'],
+		['file.folder != "Shared"', '', 'yes', 'either'],
+		['file.folder == "Shared"', 'Shared', 'yes', 'either'],
+		['file.folder == ""', '', 'yes', 'either']
+	];
+	for (const [filter, folder, inside, below] of asText)
+		expect([filter, folder, says(filter, { in: folder }), says(filter, under(folder))]).toEqual([filter, folder, inside, below]);
+	expect(says('file.folder != "Shared/Mine"', under('', 'Shared'))).toBe('yes');
 	// A folder left out isn't asked about, nor one in it.
 	expect([says('!file.inFolder("Shared/Mine")', under('', 'Shared')), says('!file.inFolder("Shared")', under('', 'Shared/Mine'))]).toEqual(['yes', 'either']);
 });
@@ -43,8 +56,14 @@ test('a new file has no tags or properties, and what goes by its name or type ca
 		['!file.hasProperty("open") && file.inFolder("Work")', 'yes'],
 		['file.name.contains("secret")', 'either'],
 		['file.ext == "pdf"', 'either'],
-		['file.path.startsWith("Work/")', 'either'],
-		['file.folder == "Work"', 'either'],
+		['file.path.startsWith("Work/")', 'yes'],
+		['file.path.startsWith("work/deep/")', 'no'],
+		['file.path.startsWith("Wor")', 'either'],
+		['file.path.endsWith("Work/")', 'either'],
+		['file.folder == "Work"', 'yes'],
+		['"Shared" != file.folder', 'yes'],
+		['file.folder == "work"', 'either'],
+		['file.folder.contains("Work")', 'either'],
 		['file.size > 10', 'either'],
 		['file.inFolder("Work") == true', 'either'],
 		['file.inFolder("Work") || file.name == "a.md"', 'yes'],

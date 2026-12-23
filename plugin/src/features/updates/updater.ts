@@ -1,4 +1,4 @@
-import { olderVersion, SERVER_REPO } from '@oxidian/protocol'
+import { manifestProtocol, olderVersion, SERVER_REPO } from '@oxidian/protocol'
 import { manifestVersion } from '@oxidian/sync-client'
 
 /** Where the plugin's releases are published (main.js, manifest.json and styles.css on each GitHub release). */
@@ -21,8 +21,10 @@ export interface UpdatePorts {
 	id: string
 	version: string
 	appVersion: string
-	/** Whether this device may install: devices that sync shared plugin code only do so as an admin. */
-	mayInstall(): Promise<{ ok: true } | { ok: false; reason: string }>
+	/** Whether this device installs updates by itself: of those that sync, only admins' do, and sync brings it to the others. */
+	installsByItself(): Promise<{ ok: true } | { ok: false; reason: string }>
+	/** The protocol this device's sync server speaks; null when it syncs with none, or can't reach it. */
+	serverProtocol(): Promise<number | null>
 	/**
 	 * Runs `run`, which writes the plugin's own files, while nothing else does: on a device that syncs, sync puts new
 	 * builds in the same folder (see `SyncEngine.changeOwnCode`).
@@ -56,17 +58,37 @@ export async function latestRelease(ports: UpdatePorts): Promise<Release> {
 }
 
 /**
- * Checks for a newer plugin and, when `install` is set and this device may, installs it: every file is downloaded
- * and checked first (the manifest must name this plugin and the release's version, and suit this Obsidian), then put
- * in place (`installFiles`), and the plugin reloads. Nothing is written unless all of it arrived.
+ * @description What to do when the build on the disk, `there`, is as new as the release: nothing when it is the one
+ *   that runs, else Oxidian only has to reload into it (sync, or an update before, put it there).
  */
-export async function checkPlugin(ports: UpdatePorts, install: boolean): Promise<CheckResult> {
+function inPlace(ports: UpdatePorts, there: string, asked: boolean): CheckResult {
+	if (!olderVersion(ports.version, there)) return { kind: 'current', version: ports.version }
+	if (asked) return { kind: 'installed', from: ports.version, to: there }
+	return { kind: 'available', version: there, reason: 'It is on this device already, and starts when Oxidian reloads.' }
+}
+
+/**
+ * Checks for a newer plugin and installs it: every file is downloaded and checked first (the manifest must name this
+ * plugin and the release's version, and suit this Obsidian and the sync server), then put in place (`installFiles`),
+ * and the plugin reloads. Nothing is written unless all of it arrived.
+ * @param asked - the person pressed the button. Anyone may, admin or not: it goes in at once, on this device. By itself
+ *   (false) a device leaves it to the admins' devices, and to a build already on its way from the vault.
+ */
+export async function checkPlugin(ports: UpdatePorts, asked: boolean): Promise<CheckResult> {
 	try {
 		const release = await latestRelease(ports)
-		if (!olderVersion(ports.version, release.version)) return { kind: 'current', version: ports.version }
-		if (!install) return { kind: 'available', version: release.version, reason: 'Automatic updates are off.' }
-		const may = await ports.mayInstall()
-		if (!may.ok) return { kind: 'available', version: release.version, reason: may.reason }
+		// By the files, not the code that runs: they may be newer (not reloaded yet), or their manifest older (cut short).
+		const manifestThere = await ports.read('manifest.json')
+		const here = (manifestThere && manifestVersion(manifestThere)) || ports.version
+		if (!olderVersion(here, release.version)) {
+			const result = inPlace(ports, here, asked)
+			if (result.kind === 'installed') ports.reload()
+			return result
+		}
+		if (!asked) {
+			const may = await ports.installsByItself()
+			if (!may.ok) return { kind: 'available', version: release.version, reason: may.reason }
+		}
 		const files: Record<string, string> = {}
 		for (const name of FILES) {
 			if (!release.assets[name]) {
@@ -81,6 +103,10 @@ export async function checkPlugin(ports: UpdatePorts, install: boolean): Promise
 		if (manifest.minAppVersion && olderVersion(ports.appVersion, manifest.minAppVersion)) {
 			return { kind: 'available', version: release.version, reason: `It needs Obsidian ${manifest.minAppVersion} or newer.` }
 		}
+		const speaks = await ports.serverProtocol()
+		if (speaks !== null && manifestProtocol(files['manifest.json']) !== speaks) {
+			return { kind: 'available', version: release.version, reason: "It can't sync with your server as it is now; update the server first." }
+		}
 		if (!files['main.js'] || files['main.js'].length < 100) throw new Error("The release's main.js is empty.")
 		const result = await ports.alone(async (coming): Promise<CheckResult> => {
 			// Installed over, it would only clash with this one, and win.
@@ -89,7 +115,7 @@ export async function checkPlugin(ports: UpdatePorts, install: boolean): Promise
 			const there = await ports.read('manifest.json')
 			if (there === null && (await ports.read('main.js')) === null) throw new Error('Oxidian was uninstalled before its update could go in.')
 			const version = there === null ? null : manifestVersion(there)
-			if (version && !olderVersion(version, release.version)) return { kind: 'current', version }
+			if (version && !olderVersion(version, release.version)) return inPlace(ports, version, asked)
 			await installFiles(ports, files)
 			return { kind: 'installed', from: ports.version, to: release.version }
 		})

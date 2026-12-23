@@ -73,6 +73,8 @@ export interface AgentAudience {
 	/**
 	 * Nothing the workspace gets can open to anybody by being taken for a new file: each other person either sees every file
 	 * it gets, or would see no new file anywhere it may write. Absent: that isn't so, or can't be told, or an older server.
+	 * → NOTE: "a new file" is one that says nothing of itself. Where a rule keeps all but what has a tag or a property from
+	 *   somebody, a file that gets it opens, and so does a new one that has it.
 	 */
 	oneAudience?: true;
 }

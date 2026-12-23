@@ -395,8 +395,6 @@ export interface WriteHow {
 	editor?: string;
 	/** From an editor that can't say what was saved from it: whether a text is one it had, so that a file with it is as `editor` says. */
 	own?: (text: string) => boolean;
-	/** From an editor that says neither what was saved from it nor which texts it had (none in the app does). */
-	unsaid?: boolean;
 }
 
 /**
@@ -414,15 +412,16 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
 async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
-	const { docWins = false, leaving = false, base, editor, own, unsaid } = how;
+	const { docWins = false, leaving = false, base, editor, own } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return null;
 	const version = file?.version ?? rec?.version ?? 1;
 	const current = joinTexts(await ctx.notes.texts(fileId));
 	const stat = await ctx.fs.stat(path);
-	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back.
-	if (!stat && leaving) return null;
+	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back. With no record it's
+	// no longer that file: someone renamed the note, that wins over the deletion, and it's written where it went.
+	if (!stat && leaving && rec) return null;
 	// Nor one whose file was moved in the vault, with the move queued behind this: written back here, it would stay
 	// next to the moved file. The move's own change, read back from the server's log, writes it where it went.
 	if (!stat && rec && ctx.movingFrom(path)) return null;
@@ -462,19 +461,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// Tried again, it merges against what this try took into the document, no longer against `base`.
 	const last = base ?? (await agreed(ctx, fileId)) ?? '';
 	const texts = await ctx.notes.texts(fileId);
-	const now = joinTexts(texts);
-	// Closed by an editor that says nothing of its saves: a clash with a file that has nothing the document lacks is one
-	// with its own older save, and a conflict copy of that would tell of a change nobody made. (Only then, and only at the
-	// first try: whoever says which texts it had has just said that this isn't one, so somebody took that stretch out.)
-	if (unsaid && leavesOutOne(disk, now) && !('text' in ctx.merges.merge(path, last, disk, now))) return { ...how, base: disk, unsaid: false };
-	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, last, disk, now)) ? null : { ...how, base: undefined, unsaid: false };
-}
-
-/** Whether `part` is `whole` with at most one stretch left out, as a save is that was typed on from in one place. */
-function leavesOutOne(part: string, whole: string): boolean {
-	let same = 0;
-	while (same < part.length && part[same] === whole[same]) same++;
-	return part.length <= whole.length && whole.endsWith(part.slice(same));
+	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, last, disk, joinTexts(texts))) ? null : { ...how, base: undefined };
 }
 
 /**

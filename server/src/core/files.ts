@@ -347,9 +347,8 @@ export class Files {
 				page.rescope = true;
 				continue;
 			}
-			const gone = () => page.entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path: '' });
 			if (r.action === 'hidden') {
-				// Its person lost it. Whether the agent ever had it isn't said here either: it compares.
+				// Its person lost it. Whether the agent ever had it isn't known here, and not said: it compares.
 				if (inFolders(r.path)) page.rescope = true;
 				continue;
 			}
@@ -357,11 +356,8 @@ export class Files {
 			if (!row) continue;
 			const level = this.sharing.level(reader, row);
 			if (level === 'hidden') {
-				// Asked about the file as it was before the move: one it couldn't see there either stays unsaid.
-				if (r.action !== 'rename' || !r.from_path) continue;
-				if (this.sharing.level(reader, { ...row, path: r.from_path }) !== 'hidden') gone();
-				// Moved away and kept from it now by more than its place: whether it had the file nobody knows, so it compares.
-				else if (inFolders(r.from_path) && !inFolders(row.path)) page.rescope = true;
+				// Moved out of its folders: the same.
+				if (r.action === 'rename' && r.from_path && inFolders(r.from_path) && !inFolders(row.path)) page.rescope = true;
 				continue;
 			}
 			const action = r.action === 'delete' ? 'delete' : row.kind === 'note' ? 'note' : 'put';
@@ -379,6 +375,11 @@ export class Files {
 	 */
 	rescope(agentId: string): void {
 		this.rescoped.add(agentId);
+	}
+
+	/** Whether an agent's machines are told to compare once this request is done. */
+	compares(agentId: string): boolean {
+		return this.rescoped.has(agentId);
 	}
 
 	/** Writes the entries `rescope` asked for. Returns whether there were any: the caller then announces the head. */
@@ -763,6 +764,8 @@ export class Files {
 		if (key !== row.path_key) this.taken(reader, key, op.to);
 		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];
 		this.sharing.agentPrivacy.moved(reader, row, op.to);
+		// Asked while it's at its old place: what a new file would get at the new one decides from here on.
+		this.sharing.agentPrivacy.turning(row.file_id);
 		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
 		this.log(row.file_id, 'rename', op.to, row.path);
 		if (key !== row.path_key) {

@@ -143,7 +143,7 @@ export async function agentRoutes(r: VaultRequest, p: Principal): Promise<Respon
 		if (get && what === 'changes') {
 			const before = r.url.searchParams.get('before');
 			if (before !== null && !/^\d{1,16}$/.test(before)) return fail('bad-request');
-			return json(await call('agentChanges', p, id, before === null ? undefined : Number(before)));
+			return json(await call('agentChanges', p, id, before === null ? undefined : Number(before), r.url.searchParams.has('opened')));
 		}
 		return fail('bad-request');
 	}
