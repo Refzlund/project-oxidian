@@ -172,6 +172,18 @@ export class Sharing {
 		});
 	}
 
+	/**
+	 * Whether a picture is kept from somebody by nothing but new notes of this agent's own: then it opens with those, and
+	 * needn't be held when the agent names it. `via`: the note being written, which doesn't count, as it's what names it.
+	 */
+	private waitsForOwn(person: string, row: FileRow, agentId: string | null, via?: string): boolean {
+		return this.embedders(row).every((note) => {
+			const has = this.row(note.file_id, person);
+			if (note.file_id === via) return true;
+			return !!has && (has.level !== 'hidden' || (agentId !== null && !isShut(has) && this.people.agents.made(agentId, note.file_id)));
+		});
+	}
+
 	/** Whether a file says it's Private, as its person's agents read it (`AgentPrivacy.saysPrivate`). `agentId` '': none of theirs in particular. */
 	keptPrivate(row: FileRow, agentId: string): boolean {
 		return this.agentPrivacy.saysPrivate(row, agentId);
@@ -400,9 +412,10 @@ export class Sharing {
 	 * Works out every other person's access to a file after something about it changed. `editor` is who made the
 	 * change (null: the system, such as a hand-over; REREAD: the file read again by a newer reader).
 	 * `created`: a new file, held from others at first. `was`: where it was before the move that asks for this. `making`: the
-	 * editor is making this file right now. Returns the people whose access got stricter.
+	 * editor is making this file right now. `via`: the note whose change asks for this, of a picture. Returns the people whose
+	 * access got stricter.
 	 */
-	recompute(fileId: string, editor: Editor, created = false, was?: string, making = false): string[] {
+	recompute(fileId: string, editor: Editor, created = false, was?: string, making = false, via?: string): string[] {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.scope === 'person') return [];
 		if (created) {
@@ -417,9 +430,13 @@ export class Sharing {
 		// What someone else once opened up stays closed on the file itself (kept-closed.ts), whoever's change this is: the
 		// system's own too, as when the wait of an agent's new note that embeds this picture ends (`tick`).
 		const keptClosed = !!this.keptClosed.of(fileId)?.level;
-		// Not an agent that made the file itself: that was never kept from anyone.
-		const itsMaker = making || (typeof editor === 'string' && editor.startsWith(AGENT_EDITOR) && this.people.agents.made(editor.slice(AGENT_EDITOR.length), fileId));
-		const byOther = editor !== null && editor !== row.owner && !itsMaker;
+		const byOther = editor !== null && editor !== row.owner;
+		const agentId = typeof editor === 'string' && editor.startsWith(AGENT_EDITOR) ? editor.slice(AGENT_EDITOR.length) : null;
+		// What an agent made itself was kept from nobody at first. Its person may have closed it since: see `waitsForOwn`.
+		const itsMaker = making || (agentId !== null && this.people.agents.made(agentId, fileId));
+		// → GOTCHA: `embeddedBy` gives more pictures than a note names, so somebody else's note asks about ones it has nothing to
+		//   do with. Those stay as they are: held, a picture its person is just pasting would never open by itself.
+		const names = via === undefined || !byOther || this.embedders(row).some((note) => note.file_id === via);
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -461,12 +478,13 @@ export class Sharing {
 				if (prev.held) {
 					// Back to what it is: no hold left. While a note's wait is all that closes it, the hold is what will.
 					if (!byNote) this.change(fileId, person, prev.level, null, null, 0);
-				} else if (prev.pending) {
+				} else if (prev.pending && (!awaited || prev.loosen_at !== null)) {
 					// Nor a wait, but for that note's, which goes by the note and not by a time.
-					if (!awaited || prev.loosen_at !== null) this.change(fileId, person, prev.level, awaited, null, 0);
-				} else if (byOther && byNote) {
+					this.change(fileId, person, prev.level, awaited, null, 0);
+				} else if (byOther && byNote && names && !((prev.pending || itsMaker) && this.waitsForOwn(person, row, agentId, via))) {
 					// Someone else put a picture they are kept from in a new note: open by that once the note is, by nobody's change
-					// then (`tick`). Held now, as putting it in an open one is.
+					// then (`tick`). Held now, as putting it in an open one is. So is one that waits for its owner's note, which may
+					// close it still.
 					this.change(fileId, person, 'hidden', null, null, 1);
 				}
 			} else if (prev.held) {
@@ -477,16 +495,16 @@ export class Sharing {
 				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
 				// opening up by its owner, 30 quiet seconds.
 				this.change(fileId, person, prev.level, target, this.now() + (this.newFileHeld(row) ? this.holdOf(row) : LIMITS.loosenQuietMs), 0);
-			} else if (prev.pending && !(byOther && prev.loosen_at === null && !this.waiting(fileId))) {
+			} else if (prev.pending && !(byOther && prev.loosen_at === null && !this.waiting(fileId) && !this.waitsForOwn(person, row, agentId, via))) {
 				// Someone else's change (or a reread) during the owner's wait: the wait stands, and it never ends
 				// looser than the owner's own change asked for (see tick). Not the wait for a note that embeds it (no time, and no
-				// device it waits for): that note may close it still, so what opens it by another is held.
+				// device it waits for), unless that is the agent's own: its owner's may close it still, so what opens it by another is held.
 			} else {
 				// Someone else's change, or a reread: held until the owner shares it as it is now.
 				this.change(fileId, person, prev.level, null, null, 1);
 			}
 		}
-		if (row.kind === 'note') for (const pic of this.embeddedBy(row)) this.recompute(pic, editor);
+		if (row.kind === 'note') for (const pic of this.embeddedBy(row)) this.recompute(pic, editor, false, undefined, false, fileId);
 		return tightened;
 	}
 
@@ -706,7 +724,7 @@ export class Sharing {
 		for (const target of targets) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
 		const after = this.embeddedByIds(noteId);
 		for (const id of after) this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ?', id);
-		for (const id of new Set([...before, ...after])) this.recompute(id, editor);
+		for (const id of new Set([...before, ...after])) this.recompute(id, editor, false, undefined, false, noteId);
 	}
 
 	/** An attachment's level for a person: the loosest of the notes (of its owner) that embed it. */

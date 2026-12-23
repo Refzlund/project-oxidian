@@ -343,6 +343,13 @@ const MEANWHILE: Record<string, (agent: AgentDevice) => Promise<unknown>> = {
 		await commitAs(world, agent, REPORT);
 		edited(agent, 'Site/report.md', '![[plan.png]]', '![[plan.png]] #done');
 	},
+	'and their note gone': async (agent) => {
+		await laptop.engine.syncNow();
+		await laptop.fs.remove('Site/hushed.md', false);
+		await laptop.engine.syncNow();
+		expect(await sees(laptop)).not.toContain('Site/hushed.md');
+		await commitAs(world, agent, REPORT);
+	},
 	'and its person writing in theirs': async (agent) => {
 		await commitAs(world, agent, REPORT);
 		await typed('Site/hushed.md', '#hush ![[plan.png]] #more\n');
@@ -359,7 +366,7 @@ for (const [how, embed] of Object.entries(MEANWHILE))
 		expect(await heldNow()).toEqual(['Site/plan.png']);
 	}, 30_000);
 
-for (const order of ['in one go', 'the note first', 'the picture first', 'in one request'])
+for (const order of ['in one go', 'the note first', 'the picture first', 'in one request', 'the note first, and written on after'])
 	test(`a picture an agent makes for its own new note opens with it, sent ${order}`, async () => {
 		await write({ 'Site/open.md': 'open\n' });
 		const basia = await person('Basia');
@@ -367,11 +374,12 @@ for (const order of ['in one go', 'the note first', 'the picture first', 'in one
 		await agent.engine.syncNow();
 		if (order === 'in one request') await commitAs(world, agent, newNote('Site/report.md', '![[chart.png]]\n'), await newFile('Site/chart.png'));
 		else
-			for (const step of order === 'in one go' ? ['both'] : order === 'the note first' ? ['report.md', 'chart.png'] : ['chart.png', 'report.md']) {
+			for (const step of order === 'in one go' ? ['both'] : order.startsWith('the note first') ? ['report.md', 'chart.png'] : ['chart.png', 'report.md']) {
 				if (step !== 'chart.png') agent.fs.put('Site/report.md', '![[chart.png]]\n');
 				if (step !== 'report.md') agent.fs.put('Site/chart.png', 'a chart');
 				await agent.engine.flush();
 			}
+		if (order.endsWith('written on after')) edited(agent, 'Site/report.md', '![[chart.png]]', '![[chart.png]] #done');
 		waitsOver();
 		expect([await sees(basia), await heldNow()]).toEqual([['Site/chart.png', 'Site/open.md', 'Site/report.md'], []]);
 	}, 30_000);
@@ -452,17 +460,109 @@ test('an agent’s embed in an open note doesn’t open a picture that waits for
 	expect(await heldNow()).toEqual(['Site/early.png', 'Site/pic.png', 'Site/shot.png']);
 }, 30_000);
 
-test('a new picture that waits for its device’s edits opens by itself, though an agent put it in an open note', async () => {
+const ELSEWHERE: Record<string, (agent: AgentDevice) => Promise<unknown>> = {
+	'a new note with a picture of its own': async (agent) => commitAs(world, agent, await newFile('Site/chart.png'), newNote('Site/report.md', '![[chart.png]]\n')),
+	'in an open note with another picture': async (agent) => edited(agent, 'Site/open.md', 'open', 'open #more'),
+	'a new note without one': (agent) => commitAs(world, agent, newNote('Site/report.md', 'words\n'))
+};
+for (const first of ['its note', 'the picture', 'either, as the program sends them'])
+	for (const [what, writes] of Object.entries(ELSEWHERE))
+		test(`a picture its person is just pasting opens by itself, though an agent writes ${what} meanwhile (first: ${first})`, async () => {
+			await write({ 'Site/old.png': 'old' });
+			await write({ 'Site/open.md': 'open ![[old.png]]\n' });
+			const basia = await person('Basia');
+			const [agent] = await agentIn(EDIT('Site'));
+			const paste = async () => {
+				if (first.startsWith('either')) laptop.fs.put('Site/shot.png', 'a screenshot');
+				else await commitAs(world, laptop, await newFile('Site/shot.png'));
+			};
+			await typed('Site/new.md', '');
+			if (first !== 'its note') await paste();
+			await typed('Site/new.md', '![[shot.png]]\n');
+			if (first === 'its note') await paste();
+			await laptop.engine.syncNow();
+			world.server.advance(5_000);
+			await writes(agent);
+			waitsOver();
+			expect([(await sees(basia)).includes('Site/shot.png'), await heldNow()]).toEqual([true, []]);
+		}, 30_000);
+
+test('a picture an agent made stays closed after its person closed it, when the agent puts it in another new note', async () => {
 	await write({ 'Site/open.md': 'open\n' });
 	const basia = await person('Basia');
+	await hide(['file.hasTag("hush")', basia]);
 	const [agent] = await agentIn(EDIT('Site'));
-	const marker = core()['appliedMark'](laptop.info.deviceId) + 100;
-	expect((await rawAs(world, laptop, 'POST', 'commit', { ops: [await newFile('Site/shot.png')], marker, markAfter: true })).body.results).toMatchObject([{ ok: true }]);
-	edited(agent, 'Site/open.md', 'open', 'open ![[shot.png]]');
-	expect(callAs(laptop, 'mark', marker + 1).ok).toBe(true);
+	await commitAs(world, agent, await newFile('Site/chart.png'), newNote('Site/report.md', '![[chart.png]]\n'));
 	waitsOver();
-	expect([await sees(basia), await heldNow()]).toEqual([['Site/open.md', 'Site/shot.png'], []]);
-});
+	expect(await sees(basia)).toEqual(['Site/chart.png', 'Site/open.md', 'Site/report.md']);
+	await laptop.engine.syncNow();
+	await typed('Site/report.md', '#hush ![[chart.png]]\n');
+	expect(await sees(basia)).toEqual(['Site/open.md']);
+	await commitAs(world, agent, newNote('Site/summary.md', '![[chart.png]]\n'));
+	waitsOver();
+	expect([await sees(basia), await heldNow()]).toEqual([['Site/open.md', 'Site/summary.md'], ['Site/chart.png']]);
+}, 30_000);
+
+test('a picture of a note its person is still writing isn’t opened by an agent’s new note that names it', async () => {
+	await write({ 'Site/open.md': 'open\n' });
+	const basia = await person('Basia');
+	await hide(['file.hasTag("hush")', basia]);
+	const [agent] = await agentIn(EDIT('Site'));
+	await typed('Site/new.md', '');
+	await commitAs(world, laptop, await newFile('Site/shot.png'));
+	await typed('Site/new.md', '![[shot.png]]\n');
+	world.server.advance(5_000);
+	await commitAs(world, agent, newNote('Site/report.md', '![[shot.png]]\n'));
+	for (let i = 1; i <= 4; i++) {
+		world.server.advance(10_000);
+		await typed('Site/new.md', `![[shot.png]]\n${'typing on. '.repeat(i)}\n`);
+		core().tick();
+	}
+	await typed('Site/new.md', '![[shot.png]]\ntyping #hush\n');
+	waitsOver();
+	expect([await sees(basia), await heldNow()]).toEqual([['Site/open.md', 'Site/report.md'], ['Site/shot.png']]);
+}, 30_000);
+
+for (const go of ['in one go', 'one after the other', 'and writes on in the new one', 'and in a second new one'])
+	test(`a shared picture an agent puts in a new note and in an open one comes back by itself, ${go}`, async () => {
+		await write({ 'Site/open.md': 'open\n', 'Site/pic.png': 'pic' });
+		const basia = await person('Basia');
+		const [agent] = await agentIn(EDIT('Site'), 'Claude', ['Site']);
+		await agent.engine.syncNow();
+		agent.fs.put('Site/index.md', '![[pic.png]]\n');
+		if (go !== 'in one go') await agent.engine.flush();
+		if (go === 'and in a second new one') agent.fs.put('Site/second.md', '![[pic.png]]\n');
+		else agent.fs.put('Site/open.md', 'open ![[pic.png]]\n');
+		await agent.engine.flush();
+		if (go === 'and writes on in the new one') {
+			agent.fs.put('Site/index.md', '![[pic.png]] #more\n');
+			await agent.engine.flush();
+		}
+		await agent.engine.syncNow();
+		waitsOver();
+		expect([(await sees(basia)).includes('Site/pic.png'), await heldNow()]).toEqual([true, []]);
+	}, 30_000);
+
+for (const [how, writes] of Object.entries({
+	'an agent put it in an open note': async (agent: AgentDevice) => edited(agent, 'Site/open.md', 'open', 'open ![[shot.png]]'),
+	'an agent writes on in the open note its person put it in, besides a new one': async (agent: AgentDevice) => {
+		await typed('Site/new.md', '![[shot.png]]\n');
+		await typed('Site/open.md', 'open ![[shot.png]]\n');
+		edited(agent, 'Site/open.md', 'open', 'open #more');
+	}
+}))
+	test(`a new picture that waits for its device’s edits opens by itself, though ${how}`, async () => {
+		await write({ 'Site/open.md': 'open\n' });
+		const basia = await person('Basia');
+		const [agent] = await agentIn(EDIT('Site'));
+		const marker = core()['appliedMark'](laptop.info.deviceId) + 100;
+		expect((await rawAs(world, laptop, 'POST', 'commit', { ops: [await newFile('Site/shot.png')], marker, markAfter: true })).body.results).toMatchObject([{ ok: true }]);
+		await writes(agent);
+		expect((await laptop.engine.api.heldFiles()).map((f) => f.reason)).toEqual(['waiting']);
+		expect(callAs(laptop, 'mark', marker + 1).ok).toBe(true);
+		waitsOver();
+		expect([(await sees(basia)).includes('Site/shot.png'), await heldNow()]).toEqual([true, []]);
+	});
 
 test('a file moved into an agent’s folders while somebody waits for it comes to the agent when it comes to them', async () => {
 	await write({ 'Else/pay.md': '#hush pay\n', 'Site/back.md': '#hush back\n', 'Site/open.md': 'open\n' });
