@@ -1,5 +1,12 @@
 # @oxidian/sync-client
 
+## 0.2.3
+
+### Patch Changes
+
+- 56fe33c: The `oxidian` program: when many files are missing in a folder it keeps, it deletes none of them in the vault until that's said to be meant. That can be said for single files now: `oxidian flush --allow-delete <file>…` deletes the ones you name and no others, also when one more has gone missing since. `oxidian status` names the files that are missing, where it only gave their number. `--allow-deletes` still deletes all of them.
+- 56fe33c: In a folder that was a Git repository, a new file you make where you had deleted one that isn't shared with you any more syncs like any other. It was set aside in `.oxidian/unsaved` once.
+
 ## 0.2.2
 
 ### Patch Changes

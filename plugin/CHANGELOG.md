@@ -1,5 +1,14 @@
 # @oxidian/plugin
 
+## 0.12.1
+
+### Patch Changes
+
+- 56fe33c: In a folder that was a Git repository, a new file you make where you had deleted one that isn't shared with you any more syncs like any other. It was set aside in `.oxidian/unsaved` once.
+- Updated dependencies [56fe33c]
+- Updated dependencies [56fe33c]
+  - @oxidian/sync-client@0.2.3
+
 ## 0.12.0
 
 ### Minor Changes
