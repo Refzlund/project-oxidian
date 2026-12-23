@@ -87,7 +87,7 @@ function setUp() {
 	let fileMenu: (menu: unknown, file: unknown) => void = () => {}
 	const app = {
 		workspace: { on: (_: string, fn: typeof fileMenu) => (fileMenu = fn), onLayoutReady: () => {} },
-		vault: { getMarkdownFiles: () => ['Site/a.md', 'Site/big.md', 'Diary/b.md'].map((path) => ({ path })) }
+		vault: { getAbstractFileByPath: () => null, getMarkdownFiles: () => ['Site/a.md', 'Site/big.md', 'Diary/b.md'].map((path) => ({ path })) }
 	}
 	const offs: (() => void)[] = []
 	const lanes = new LaneRecord({ loadLocalStorage: () => null, saveLocalStorage: () => {} })
@@ -250,6 +250,51 @@ describe('the record of which folders are lanes', () => {
 		console.warn = warn
 		expect(w.calls).toEqual(['lanes'])
 	})
+
+	test('it is asked again by itself a minute later, once, and until it is answered; not once sync is gone', async () => {
+		await w.connect()
+		w.calls.length = 0
+		const { answers } = w
+		const lanes = answers.lanes
+		answers.lanes = () => {
+			throw new SyncError('network')
+		}
+		const [warn, setTimeoutWas, clearTimeoutWas] = [console.warn, window.setTimeout, window.clearTimeout]
+		const waiting = new Map<number, { run: () => void; ms: number }>()
+		let n = 0
+		console.warn = () => {}
+		window.setTimeout = ((run: () => void, ms: number) => (waiting.set(++n, { run, ms }), n)) as unknown as typeof window.setTimeout
+		window.clearTimeout = ((id: number) => void waiting.delete(id)) as unknown as typeof window.clearTimeout
+		const later = async () => {
+			const [[id, { run, ms }]] = [...waiting]
+			waiting.delete(id)
+			run()
+			await Bun.sleep(5)
+			return ms
+		}
+		try {
+			expect(w.lanes.has(OWN)).toBe(true)
+			await Bun.sleep(5)
+			expect(waiting.size).toBe(1)
+			expect(await later()).toBe(60_000)
+			expect([w.calls, waiting.size]).toEqual([['lanes', 'lanes'], 1])
+			answers.lanes = lanes
+			await later()
+			expect([w.calls, waiting.size, w.lanes.has(OWN)]).toEqual([['lanes', 'lanes', 'lanes'], 0, false])
+
+			answers.lanes = () => {
+				throw new SyncError('network')
+			}
+			expect(w.lanes.has(NEW)).toBe(true)
+			await Bun.sleep(5)
+			expect(waiting.size).toBe(1)
+			w.sync.engine = null
+			w.changed()
+			expect(waiting.size).toBe(0)
+		} finally {
+			;[console.warn, window.setTimeout, window.clearTimeout] = [warn, setTimeoutWas, clearTimeoutWas]
+		}
+	})
 })
 
 describe('its window', () => {
@@ -264,6 +309,13 @@ describe('its window', () => {
 		w.feature.open({ at: 'list' })
 		await Bun.sleep(5)
 		expect(windows).toHaveLength(2)
+	})
+
+	test('a file it can’t open is said to be in a hidden folder, or not on this device', () => {
+		const ports = w.feature.ports()!
+		expect([ports.open('Site/.scratch/a.md'), ports.open('Site/a.md')]).toEqual([false, false])
+		ports.history('Site/.scratch/a.md')
+		expect(notices).toEqual(["Site/.scratch/a.md is in a hidden folder. Obsidian doesn't show those, so it can't be opened here.", "Site/a.md isn't on this device.", expect.stringContaining('hidden folder')])
 	})
 
 	test('without sync it says so, each time it is asked', async () => {

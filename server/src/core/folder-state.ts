@@ -115,7 +115,9 @@ export class FolderState {
 		this.dropLeft();
 		const set = this.host.sql.all<{ folder_key: string; path: string; by_person: string }>('SELECT folder_key, path, by_person FROM exact_folders ORDER BY folder_key');
 		const exact = set.flatMap((row) => {
-			if ((!reader.agent && row.by_person === reader.person) || knowsFolder(this.host, reader, row.path)) return [row.path];
+			// (A hidden one is marked for what an agent of theirs was given, not by its name: while it holds files, they go by those.)
+			const named = !reader.agent && row.by_person === reader.person && (!row.path.includes('/.') || !filesIn(this.host.sql, row.path, 1).length);
+			if (named || knowsFolder(this.host, reader, row.path)) return [row.path];
 			const asked = this.asked.get(askedKey(reader, row.folder_key));
 			return asked === undefined ? [] : [asked];
 		});
@@ -160,22 +162,29 @@ export class FolderState {
 	/**
 	 * @description Makes the hidden folders exact that a person chose for one of their agents to be so (`AgentHidden.hiddenExact`), of
 	 *   those these files are in. Asked before a file is made there, by them or by an agent of theirs, so that the first one is kept
-	 *   exact already, and for every file there is once they choose it. From then on it's an exact folder like any other, until they take it back (`unmarkChosen`).
-	 *   One they may not make exact, as others have files there, stays as it is.
+	 *   exact already, and for every file there is once they choose it. From then on it's an exact folder like any other, for everybody,
+	 *   until they take it back or the access is over (`unmarkChosen`). One they may not make exact (`mayMark`: others have files
+	 *   there, and they are no admin) stays as it is, and so does one of others they don't know of, though their agent's folders cover it.
 	 * @param paths - absent: of every file
 	 */
 	markChosen(personId: string, paths?: readonly string[]): void {
 		if (paths && !paths.some((path) => path.includes('/.'))) return;
 		const { sql, people, configDir } = this.host;
-		const given = people.agents.exactHidden(personId);
+		const given = people.agents.exactHidden().flatMap(({ person, agent }) => (person === personId ? [agent] : []));
 		const person = given.length ? people.readerFor(personId) : null;
 		if (!person) return;
 		const files = paths ?? sql.all<{ path: string }>("SELECT path FROM files WHERE deleted = 0 AND scope = 'vault' AND path LIKE '%/.%'").map((row) => row.path);
 		let marked = false;
+		const unknown = new Set<string>();
 		for (const path of files)
 			for (const agent of given) {
 				const folder = chosenHidden(path, agent.hidden);
-				if (folder === null || agentReaches(folder, agent) === 'hidden' || this.isExact(`${folder}/x`) || !isVaultFolder(folder, configDir) || !this.mayMark(person, folder)) continue;
+				if (folder === null || unknown.has(folder) || agentReaches(folder, agent) === 'hidden' || this.isExact(`${folder}/x`) || !isVaultFolder(folder, configDir) || !this.mayMark(person, folder)) continue;
+				// (Where they make a file themselves, they know the place.)
+				if (!paths && !knowsFolder(this.host, person, folder)) {
+					unknown.add(folder);
+					continue;
+				}
 				this.markExact(folder, personId);
 				this.exact = null;
 				marked = true;
@@ -184,18 +193,38 @@ export class FolderState {
 	}
 
 	/**
-	 * @description Undoes `markChosen` for what a person no longer chose: Obsidian shows no hidden folder, so there is no menu to turn one
-	 *   off in. One that another of their agents was given to be kept exact stays. What is a whole file already goes on being one.
+	 * @description Undoes `markChosen` for what a person no longer chose, or chose for an agent that is over: Obsidian shows no hidden
+	 *   folder, so there is no menu to turn one off in. One that another agent works in and was given to be kept exact stays, anybody's
+	 *   who knows the folder: it's that one's person's from then on, and goes with it. What is a whole file already goes on being one.
 	 * @param was - what the agent had been given until now
 	 */
 	unmarkChosen(personId: string, was: AgentReach): void {
 		const { sql, people } = this.host;
-		const still = people.agents.exactHidden(personId);
-		const gone = sql
-			.all<{ folder_key: string; path: string }>('SELECT folder_key, path FROM exact_folders WHERE by_person = ?', personId)
-			.filter(({ path }) => chosenHidden(path, was.hidden) === path && !still.some(({ hidden }) => chosenHidden(path, hidden) === path));
-		for (const { folder_key } of gone) sql.run('DELETE FROM exact_folders WHERE folder_key = ?', folder_key);
-		if (!gone.length) return;
+		const exact = people.agents.exactHidden();
+		let changed = false;
+		for (const { folder_key, path } of sql.all<{ folder_key: string; path: string }>('SELECT folder_key, path FROM exact_folders WHERE by_person = ?', personId)) {
+			if (chosenHidden(path, was.hidden) !== path) continue;
+			const still = exact.filter(({ agent }) => chosenHidden(path, agent.hidden) === path && agentReaches(path, agent) !== 'hidden');
+			if (still.some(({ person }) => person === personId)) continue;
+			const next = still.find(({ person }) => {
+				const reader = people.readerFor(person);
+				return !!reader && knowsFolder(this.host, reader, path);
+			});
+			if (next) sql.run('UPDATE exact_folders SET by_person = ? WHERE folder_key = ?', next.person, folder_key);
+			else sql.run('DELETE FROM exact_folders WHERE folder_key = ?', folder_key);
+			changed = true;
+		}
+		if (!changed) return;
+		this.exact = null;
+		this.host.nudge('folders');
+	}
+
+	/** A lane is over: the hidden folders in its own one that `markChosen` made exact, and that are left empty, are so no more. */
+	laneClosed(folder: string): void {
+		const { sql } = this.host;
+		const empty = sql.all<{ folder_key: string; path: string }>('SELECT folder_key, path FROM exact_folders').filter(({ path }) => inFolder(path, folder) && path.includes('/.') && !filesIn(sql, path, 1).length);
+		for (const { folder_key } of empty) sql.run('DELETE FROM exact_folders WHERE folder_key = ?', folder_key);
+		if (!empty.length) return;
 		this.exact = null;
 		this.host.nudge('folders');
 	}

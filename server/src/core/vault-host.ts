@@ -38,6 +38,8 @@ export interface VaultHost {
 	copied<T>(make: () => T): T;
 	/** A person, or an agent of theirs, is about to make a file: see `FolderState.markChosen`. */
 	markChosen(personId: string, path: string): void;
+	/** A lane was merged or discarded: see `FolderState.laneClosed`. */
+	laneClosed(folder: string): void;
 	/** Tells every connected device the log moved (after `commit` this is done already). */
 	announceHead(): void;
 	/** Sends `changed` to connected plugins: `agents` to one person's, `folders` to everyone's. Gathered (`LIMITS.agentNudgeMs`). */

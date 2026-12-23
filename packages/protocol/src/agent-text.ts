@@ -114,7 +114,7 @@ Nothing is downloaded until you ask for it:
 - \`${run} ls [folder] --deep\` lists what is there.
 - \`${run} add <folder or file>\` fetches it into \`vault/\` and keeps it in step; \`drop\` stops.
 - Work on the files under \`vault/\` as ordinary files. Changes go up by themselves while it runs.
-- Everything under \`vault/\` goes into my vault. Keep scratch files, tries and your tools' own output outside it.
+- Everything under \`vault/\` goes into my vault. Keep scratch files, tries and your tools' own output outside it${about.hidden?.length ? ', except what a hidden folder above is for' : ''}.
 - Always start the program from beside \`vault/\`, never from inside it: Bun runs what a \`bunfig.toml\` in the folder you stand in says, and files in the vault may be from others.
 - \`${run} status\` says what is synced and what is waiting.
 - \`${run} flush\` returns 0 only when everything is on the server, except what it lists as left out. **Run it before you say you're done**, and whenever your machine may stop. If it fails, it says what is missing: fix that and run it again.

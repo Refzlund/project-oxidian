@@ -84,6 +84,11 @@ async function tick(ms = 1000): Promise<void> {
 	await asks.tick()
 }
 
+/** Waits until something is so, however long the disk takes; the test's own time limit ends it. */
+async function until(is: () => unknown): Promise<void> {
+	while (!(await is())) await Bun.sleep(5)
+}
+
 test('nobody asks: nothing is written, no folder is made, and sync is not asked to look', async () => {
 	for (let i = 0; i < 5; i++) await tick()
 	expect(await fs.readdir(vault)).toEqual([])
@@ -161,13 +166,12 @@ test('an answer that is not the last is renewed, also while a large file is bein
 	let read!: (found: AtServer) => void
 	at = () => new Promise((resolve) => (read = resolve))
 	void tick()
-	await Bun.sleep(50)
+	await until(() => read)
 	await tick(5000)
 	expect((await answer('q1'))!.at).toBeGreaterThanOrEqual(first + 5000)
 	expect((await answer('q1'))!.done).toBe(false)
 	read(synced())
-	await Bun.sleep(50)
-	expect((await answer('q1'))!.done).toBe(true)
+	await until(async () => (await answer('q1'))!.done)
 })
 
 test('sync off, and Obsidian only just starting', async () => {

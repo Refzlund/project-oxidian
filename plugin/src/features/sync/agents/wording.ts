@@ -236,7 +236,9 @@ export const HIDDEN = {
 	/** (What an agent writes there can run on a person's own computer: they have to know before they add one, so it's always shown.) */
 	runs: "Other programs run what is in some hidden folders, such as .claude and .vscode, by themselves. Add those only for chats you'd let run commands on your computer, and on those of people you share the folder with.",
 	hint: "Type a name (.scratch) for every folder of that name, or a place (Projects/Site/.scratch) for only that one. One at the very top of the vault is yours alone and can't be given.",
-	exact: "Every file there stays exactly as it was written. Notes there then can't be edited by two at the same time.",
+	exact: "Every file there stays exactly as it was written, for everyone in the vault. Notes there then can't be edited by two at the same time. Update Oxidian on every device first: on an older one, a new note made there stays on that device, without a message.",
+	/** A file of a hidden folder can't be opened in Obsidian, though it's on this device. */
+	notShown: (path: string) => `${path} is in a hidden folder. Obsidian doesn't show those, so it can't be opened here.`,
 	/** Why the form can't be saved: a name was typed and the button beside it not pressed. */
 	notAdded: 'Add the hidden folder you typed, or clear it.',
 	/** The server took the rest and dropped this. */

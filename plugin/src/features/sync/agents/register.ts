@@ -24,7 +24,7 @@ import { folderItems, type FolderItem } from './folder-menu'
 import { folderMarks, marksCss } from './marks'
 import type { Screen } from './model.svelte'
 import type { AgentPorts } from './ports'
-import { errorText, exactConfirm, exactOffConfirm, freeConfirm, isOldServer } from './wording'
+import { errorText, exactConfirm, exactOffConfirm, freeConfirm, HIDDEN, isOldServer } from './wording'
 
 /** While agents work, lanes are looked at again at most this often (for the folder menu; the window asks by itself). */
 const LANES_EVERY_MS = 5 * 60_000
@@ -50,6 +50,7 @@ export class AgentsFeature {
 	private lanesAsked = false
 	/** When one was last not answered. */
 	private lanesFailedAt = 0
+	private lanesTimer: number | null = null
 	private engine: SyncEngine | null = null
 	private connected = false
 	private offEngine: (() => void)[] = []
@@ -161,7 +162,7 @@ export class AgentsFeature {
 		const file = (path: string): TFile | null => {
 			const found = app.vault.getAbstractFileByPath(path)
 			if (found instanceof TFile) return found
-			new Notice(`${path} isn't on this device.`)
+			new Notice(path.includes('/.') ? HIDDEN.notShown(path) : `${path} isn't on this device.`)
 			return null
 		}
 		return {
@@ -230,6 +231,8 @@ export class AgentsFeature {
 		this.folders = NO_FOLDERS
 		this.lanes = []
 		this.lanesAt = 0
+		if (this.lanesTimer !== null) window.clearTimeout(this.lanesTimer)
+		this.lanesTimer = null
 		this.portsOf = null
 		this.drawMarks()
 	}
@@ -327,6 +330,8 @@ export class AgentsFeature {
 		} catch (e) {
 			this.lanesFailedAt = Date.now()
 			this.failed(e)
+			// Until it's answered such a folder counts as a lane, a person's own too: asked again, as nothing else may.
+			if (record.unknown().length) this.askLanesLater()
 		} finally {
 			this.lanesAsked = false
 		}
@@ -342,6 +347,15 @@ export class AgentsFeature {
 	private askLanes(): void {
 		if (!this.connected || !this.supported || this.lanesAsked || Date.now() - this.lanesFailedAt < LANES_AGAIN_MS) return
 		void this.refreshLanes()
+	}
+
+	private askLanesLater(): void {
+		if (this.lanesTimer !== null) window.clearTimeout(this.lanesTimer)
+		this.lanesTimer = window.setTimeout(() => {
+			this.lanesTimer = null
+			this.lanesFailedAt = 0
+			this.askLanes()
+		}, LANES_AGAIN_MS)
 	}
 
 	/** An unanswered question: who is working where isn't known any more, so no folder says so. */

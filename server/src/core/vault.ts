@@ -75,7 +75,7 @@ import { AgentPrivacy } from './agent-privacy';
 import { FolderState } from './folder-state';
 import { Lanes } from './lanes';
 import type { RequestPrincipal } from './agent-chats';
-import { MESSAGE_SHARE, type MachineInfo } from './agents';
+import { MESSAGE_SHARE, type MachineInfo, type Over } from './agents';
 import type { VaultHost } from './vault-host';
 import { Files } from './files';
 import { NoteHost, type NoteFacts } from './notes';
@@ -321,6 +321,7 @@ export class VaultCore {
 			setNoteText: (p, fileId, text) => this.setNoteText(p, fileId, text),
 			copied: (make) => this.folderState.copied(make),
 			markChosen: (personId, path) => this.folderState.markChosen(personId, [path]),
+			laneClosed: (folder) => this.folderState.laneClosed(folder),
 			announceHead: () => this.announceHead(),
 			nudge: (what, personId) => this.nudge(what, personId)
 		};
@@ -357,7 +358,9 @@ export class VaultCore {
 		}
 		if (this.logDueNotes() > 0) this.announceHead();
 		if (this.agentPrivacy.tick()) this.announceHead();
-		if (this.people.agents.ranOut()) this.dropGoneMachines();
+		const over = this.people.agents.ranOut();
+		this.exactNoMore(over);
+		if (over.length) this.dropGoneMachines();
 		this.tellRescoped();
 		this.sendDueNudges();
 		this.subs.tick();
@@ -1026,9 +1029,15 @@ export class VaultCore {
 	}
 
 	agentEnd(p: Principal, agentId: string): void {
-		const whose = this.people.agents.end(this.people.authorize(p), agentId);
+		const over = this.people.agents.end(this.people.authorize(p), agentId);
+		this.exactNoMore([over]);
 		this.dropGoneMachines();
-		this.nudge('agents', whose);
+		this.nudge('agents', over.personId);
+	}
+
+	/** Agents are over: the hidden folders kept exact for them are so no more, but for what another of their person's keeps so. */
+	private exactNoMore(over: readonly Over[]): void {
+		for (const { personId, exact } of over) if (exact) this.folderState.unmarkChosen(personId, exact);
 	}
 
 	/** Closes the sockets of agents' machines that may see nothing any more: dropped, or of a workspace that is over. */
@@ -1795,7 +1804,7 @@ export class VaultCore {
 	removePerson(p: Principal, personId: string): void {
 		const reader = this.people.authorize(p);
 		this.sql.tx(() => {
-			this.people.remove(reader, personId);
+			this.exactNoMore(this.people.remove(reader, personId));
 			this.subs.dropDevices({ person: personId });
 			const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE owner = ? AND deleted = 0', personId);
 			for (const row of rows) {

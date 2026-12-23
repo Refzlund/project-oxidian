@@ -13,7 +13,7 @@ import {
 	type Principal
 } from '@oxidian/protocol';
 import type { Reader } from './access';
-import { Agents } from './agents';
+import { Agents, type Over } from './agents';
 import type { Sql } from './sql';
 
 interface PersonRow {
@@ -660,16 +660,17 @@ export class People {
 		return { publicKey: d.public_key, at: d.revoked_at, by: by?.name ?? null, byRecovery };
 	}
 
-	/** Marks a person removed and revokes their devices. Their files are handed over by the caller. */
-	remove(reader: Reader, personId: string): void {
+	/** Marks a person removed and revokes their devices. Their files are handed over by the caller. Returns their agents that are over by it. */
+	remove(reader: Reader, personId: string): Over[] {
 		if (!reader.admin) throw new SyncError('forbidden');
 		if (personId === reader.person) throw new SyncError('forbidden');
 		if (!this.person(personId)) throw new SyncError('not-found');
 		this.sql.run('UPDATE people SET removed = 1 WHERE person_id = ?', personId);
 		this.sql.run('UPDATE devices SET revoked = 1 WHERE person_id = ?', personId);
-		this.agents.endOf(personId);
+		const over = this.agents.endOf(personId);
 		// Their unused links go too (a removed admin's links for others would otherwise still add devices).
 		this.sql.run("DELETE FROM invites WHERE created_by = ? AND used = 0 AND kind != 'recovery'", personId);
+		return over;
 	}
 
 	others(personId: string): string[] {

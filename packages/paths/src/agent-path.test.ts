@@ -39,7 +39,7 @@ test('a hidden folder somebody chose is open with all that is in it, and no othe
 test('Obsidian\'s, Git\'s and logins\' own stay shut in a chosen folder too, however they are spelled', () => {
 	// (As if the choice itself had not been checked: a place in one, or its very name.)
 	const chosen = ['.scratch', '.obsidian', '.git', 'Site/.git', 'Site/.git/.scratch', '.ssh'];
-	for (const name of ['.obsidian', '.Obsidian', '.ob\u017fidian', '.oxidian', '.trash', '.git', '.GIT', '.ssh', '.aws', '.gnupg'])
+	for (const name of ['.obsidian', '.Obsidian', '.ob\u017fidian', '.oxidian', '.trash', '.git', '.GIT', '.hg', '.svn', '.jj', '.ssh', '.aws', '.gnupg'])
 		for (const path of [`Site/${name}/x`, `Site/.scratch/${name}/x`, `Site/.scratch/a/${name}`, `Site/${name}/.scratch/x`]) expect([path, hiddenFromAgents(path, chosen), agentPathProblem(path, [], chosen)]).toEqual([path, true, 'hidden']);
 	for (const name of ['.env', '.env.local', '.dev.vars', '.dev.vars.staging', 'id_rsa', 'server.pem', '.npmrc', '.credentials.json', 'auth.json', 'sftp.json', 'deep/credentials', 'gh/hosts.yml']) {
 		const path = `Site/.scratch/${name}`;

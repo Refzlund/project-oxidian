@@ -151,6 +151,13 @@ const folderKey = (path: string): string => foldPath(path.replace(/\/+$/, ''));
 const foldersOf = (row: Pick<AgentRow, 'folders'>): StoredFolder[] => JSON.parse(row.folders) as StoredFolder[];
 const hiddenOf = (row: Pick<AgentRow, 'hidden'>): string[] => (row.hidden === null ? [] : (JSON.parse(row.hidden) as string[]));
 const reachOf = (row: Pick<AgentRow, 'folders' | 'hidden'>): AgentReach => ({ folders: foldersOf(row), hidden: hiddenOf(row) });
+
+/** A workspace that is over: whose it was, and what it had been given when its hidden folders were kept exact (`FolderState.unmarkChosen`). */
+export interface Over {
+	personId: string;
+	exact: AgentReach | null;
+}
+const overOf = (row: AgentRow): Over => ({ personId: row.person_id, exact: row.hidden_exact ? reachOf(row) : null });
 /** Chosen hidden folders as a row keeps them: each once. */
 const storedHidden = (hidden: readonly string[]): string | null => (hidden.length ? JSON.stringify([...new Map(hidden.map((folder) => [foldPath(folder), folder])).values()]) : null);
 /** When a workspace ends that is given these days from now; null: never. */
@@ -251,10 +258,13 @@ export class Agents {
 	edit(reader: Reader, agentId: string, req: AgentEditRequest): { agent: Agent; rescoped: boolean; exact: AgentReach | null } {
 		const row = this.own(reader, agentId);
 		if (row.ended !== null) throw new SyncError('agent-ended');
-		this.mayBe(req);
+		// One chosen before no agent might have it any more comes back with the whole list: it's dropped, rather than the list refused.
+		const had = new Set(hiddenOf(row).map(foldPath));
+		const chosen = req.hidden?.filter((folder) => !had.has(foldPath(folder)) || hiddenChoiceProblem(folder) === null);
+		this.mayBe({ ...req, hidden: chosen });
 		const folders = req.folders ? JSON.stringify(strictestEach([...req.folders, ...unshown(row, req.folders)])) : row.folders;
 		const include = req.includePrivate === undefined ? row.include_private : req.includePrivate ? 1 : 0;
-		const hidden = req.hidden === undefined ? row.hidden : storedHidden(req.hidden);
+		const hidden = chosen === undefined ? row.hidden : storedHidden(chosen);
 		this.sql.tx(() => {
 			this.sql.run(
 				'UPDATE agents SET name = ?, color = ?, folders = ?, include_private = ?, expires = ?, hidden = ?, hidden_exact = ? WHERE agent_id = ?',
@@ -320,17 +330,19 @@ export class Agents {
 		return this.view(this.row(agentId)!);
 	}
 
-	/** Ends a workspace for good: its person, or an admin. Ending it twice is fine. Returns whose it was. */
-	end(reader: Reader, agentId: string): string {
+	/** Ends a workspace for good: its person, or an admin. Ending it twice is fine. */
+	end(reader: Reader, agentId: string): Over {
 		const row = this.row(agentId);
 		if (reader.agent || !row || (row.person_id !== reader.person && !reader.admin)) throw new SyncError('not-found');
 		if (row.ended === null) this.finish(agentId);
-		return row.person_id;
+		return overOf(row);
 	}
 
 	/** Ends every workspace of a person being removed. */
-	endOf(personId: string): void {
-		for (const { agent_id } of this.sql.all<{ agent_id: string }>('SELECT agent_id FROM agents WHERE person_id = ? AND ended IS NULL', personId)) this.finish(agent_id);
+	endOf(personId: string): Over[] {
+		const rows = this.sql.all<AgentRow>('SELECT * FROM agents WHERE person_id = ? AND ended IS NULL', personId);
+		for (const { agent_id } of rows) this.finish(agent_id);
+		return rows.map(overOf);
 	}
 
 	private finish(agentId: string): void {
@@ -477,12 +489,13 @@ export class Agents {
 		return this.sql.all<{ t: number | null }>('SELECT MIN(expires) AS t FROM agents WHERE ended IS NULL AND expires > ? AND expires < ?', this.lookedAt, NO_END)[0]?.t ?? null;
 	}
 
-	/** Whether one ran out since this was last asked: its machines' sockets are then closed. */
-	ranOut(): boolean {
+	/** Those that ran out since this was last asked: their machines' sockets are then closed. */
+	ranOut(): Over[] {
 		const next = this.nextExpiry();
-		if (next === null || next > this.now()) return false;
+		if (next === null || next > this.now()) return [];
+		const since = this.lookedAt;
 		this.lookedAt = this.now();
-		return true;
+		return this.sql.all<AgentRow>('SELECT * FROM agents WHERE ended IS NULL AND expires > ? AND expires <= ?', since, this.lookedAt).map(overOf);
 	}
 
 	// ── What it is refused ──
@@ -745,9 +758,9 @@ export class Agents {
 		if (hidden.some((folder) => hiddenChoiceProblem(folder) !== null)) throw new SyncError('bad-request');
 	}
 
-	/** What a person's workspaces that work now were given, of those whose hidden folders are to be kept exact (`AgentHidden.hiddenExact`). */
-	exactHidden(personId: string): AgentReach[] {
-		return this.sql.all<AgentRow>('SELECT * FROM agents WHERE person_id = ? AND hidden_exact = 1 AND hidden IS NOT NULL', personId).filter((row) => this.works(row)).map(reachOf);
+	/** What everybody's workspaces that work now were given, of those whose hidden folders are to be kept exact (`AgentHidden.hiddenExact`), and whose each is. */
+	exactHidden(): { person: string; agent: AgentReach }[] {
+		return this.sql.all<AgentRow>('SELECT * FROM agents WHERE hidden_exact = 1 AND hidden IS NOT NULL').filter((row) => this.works(row)).map((row) => ({ person: row.person_id, agent: reachOf(row) }));
 	}
 
 	// ── What it changed ──
@@ -820,8 +833,9 @@ export class Agents {
 	}
 
 	/**
-	 * What a machine may know of its own workspace. The folders kept from it aren't in it: their names are among what it
-	 * may not see, and what it asks for there is refused as anything else outside its folders is.
+	 * What a machine may know of its own workspace. The folders kept from it aren't in it, nor a hidden one chosen by a place that it
+	 * doesn't reach (any more: its person moved the folder it's in): their names are among what it may not see, and what it asks
+	 * for there is refused as anything else outside its folders is.
 	 * @param hidden - its program can keep hidden folders; one that can't isn't told of any
 	 */
 	private self(row: AgentRow, hidden: boolean): AgentSelf {
@@ -833,7 +847,7 @@ export class Agents {
 			personName,
 			folders: shownFolders(row).filter((f) => f.level !== 'hidden'),
 			includePrivate: this.seesPrivate(row),
-			...(hidden ? { hidden: hiddenOf(row), hiddenExact: !!row.hidden_exact } : {}),
+			...(hidden ? { hidden: hiddenOf(row).filter((entry) => !entry.includes('/') || agentReaches(entry, reachOf(row)) !== 'hidden'), hiddenExact: !!row.hidden_exact } : {}),
 			expires: row.expires
 		};
 	}

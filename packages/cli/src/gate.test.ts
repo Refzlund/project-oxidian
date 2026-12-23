@@ -115,6 +115,9 @@ test('what is in a hidden folder the workspace was given goes up, but logins, wh
 	hidden = ['Docs/.vscode/.x'];
 	expect([g.ignored('Docs/.vscode', true), g.ignored('Docs/.vscode/.x', true), g.ignored('Docs/.vscode/.x/new.md')]).toEqual([false, false, false]);
 	expect([g.ignored('Docs/.vscode/settings.json'), g.ignored('Docs/.vscode/other', true), g.ignored('Site/.vscode', true)]).toEqual([true, true, true]);
+	// So is one whose person typed it in other letters than the folder has.
+	hidden = ['Docs/.VSCode/.X'];
+	expect([g.ignored('Docs/.vscode', true), g.ignored('Docs/.vscode/.x', true), g.ignored('Docs/.vscode/.x/new.md'), g.ignored('Docs/.vscode/settings.json')]).toEqual([false, false, false, true]);
 	// Taken back: at once.
 	hidden = [];
 	expect(await whyOf(g, 'Site/.scratch/a.md')).toContain('Names that start with a dot never go to the vault.');

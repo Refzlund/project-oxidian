@@ -97,9 +97,12 @@ export const foldPath = (path: string): string => path.normalize('NFC').toLowerC
  */
 export const foldPathWidely = (path: string): string => foldPath(path).toUpperCase();
 
-/** Folders no agent ever sees, chosen or not, at any depth: Obsidian's, Oxidian's and Git's own, and those programs keep logins in. */
+/**
+ * Folders no agent ever sees, chosen or not, at any depth: Obsidian's and Oxidian's own, those of Git and its like, whose settings name
+ * programs to run, and those programs keep logins in.
+ */
 const NEVER: ReadonlySet<string> = new Set(
-	['.obsidian', '.oxidian', '.trash', '.git', '.ssh', '.gnupg', '.aws', '.azure', '.gcloud', '.kube', '.docker', '.terraform.d', '.password-store'].map((name) => foldPathWidely(name))
+	['.obsidian', '.oxidian', '.trash', '.git', '.hg', '.svn', '.jj', '.ssh', '.gnupg', '.aws', '.azure', '.gcloud', '.kube', '.docker', '.terraform.d', '.password-store'].map((name) => foldPathWidely(name))
 );
 const isNever = (part: string): boolean => part.startsWith('.') && NEVER.has(foldPathWidely(part));
 

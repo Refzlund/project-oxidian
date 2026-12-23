@@ -118,14 +118,15 @@ export class Gate {
 
 	/**
 	 * The rules a path is held to: all of them, but in a hidden folder its person gave this workspace, `.vscode` say, for the built-in
-	 * ones that name that very folder. (Those for what lies inside it stay: `node_modules` there is left out as anywhere.)
+	 * ones that name that very folder, in whatever letter case it was given. (Those for what lies inside it stay: `node_modules` there is
+	 * left out as anywhere.)
 	 */
 	private rulesFor(path: string): readonly IgnoreRule[] {
 		const given = chosenHidden(path, this.hidden());
 		if (given === null) return this.rules;
 		let rules = this.inHidden.get(given);
 		if (!rules) {
-			const names = given.split('/').filter((part) => part.startsWith('.'));
+			const names = foldPath(given).split('/').filter((part) => part.startsWith('.'));
 			rules = [...BUILT_IN_IGNORES.filter((rule) => !names.some((name) => ignoredBy([rule], name, true))), ...this.ownRules];
 			this.inHidden.set(given, rules);
 		}

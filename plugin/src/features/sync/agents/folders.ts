@@ -273,7 +273,7 @@ export function typedFolder(text: string, hidden: readonly string[] = []): { pat
 
 const HIDDEN_PROBLEMS: Record<HiddenChoiceProblem, string> = {
 	'not-hidden': 'The name of a hidden folder starts with a dot. Any other folder is in the list above.',
-	never: 'Folders with logins or the settings of Obsidian and Git are never given to an agent.',
+	never: 'Folders with logins, or with the settings of Obsidian or of Git and its like, are never given to an agent.',
 	top: "A hidden folder at the very top of the vault is yours alone and can't be given. Put it in another folder.",
 	unsafe: BAD_NAME
 }

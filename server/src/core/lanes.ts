@@ -781,6 +781,7 @@ export class Lanes {
 		this.host.sql.tx(() => {
 			this.host.sql.run('UPDATE lanes SET state = ?, closed = ? WHERE lane_id = ?', state, this.host.now(), lane.lane_id);
 			this.forgetTaken(lane.lane_id);
+			this.host.laneClosed(lane.folder);
 		});
 		this.host.nudge('agents', lane.person_id);
 	}

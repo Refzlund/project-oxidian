@@ -118,6 +118,8 @@ test('a folder that is read, with its lanes to edit, is one to propose changes t
 
 test('hidden folders it was given are named in the instruction, and it says nothing of hidden ones without', () => {
 	const said = (hidden?: string[]) => agentInstruction({ server: 'https://s.example', vault: 'v', key, name: 'Site', folders: [{ path: 'Site', level: 'edit' }], hidden });
+	expect(said(['.scratch'])).toContain("Keep scratch files, tries and your tools' own output outside it, except what a hidden folder above is for.");
+	for (const none of [said(), said([])]) expect(none).toContain("your tools' own output outside it.");
 	expect(said(['.scratch', 'Site/.tmp'])).toContain('closed to you, except any `.scratch` in these folders, `Site/.tmp`. In one you may do what you may do in the folder it is in');
 	expect(said([])).toBe(said());
 	expect(said()).not.toContain('starts with a dot');

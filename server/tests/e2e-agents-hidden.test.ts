@@ -252,7 +252,145 @@ test('files in a chosen folder are kept exact when its person chose that: an age
 	expect((await kinds(laptop, 'Site'))['.scratch/day.md']).toBe('blob');
 });
 
-test('a folder others have files in is made exact by nobody’s access', async () => {
+test('they are kept exact for as long as the access lasts: ended, or once it ran out, new notes there are live again', async () => {
+	await start();
+	const exact = async () => (await as(laptop).folders()).exact.sort();
+	const given = { hidden: ['.scratch'], hiddenExact: true };
+	const [one, other] = [await makeAgent(laptop, 'One', FOLDERS, given), await makeAgent(laptop, 'Other', [FOLDERS[0]], { ...given, days: 1 })];
+	expect(await exact()).toEqual(['Docs/.scratch', 'Site/.scratch']);
+	await as(laptop).end(one.agent.agentId);
+	expect(await exact()).toEqual(['Site/.scratch']);
+	world.server.advance(2 * 86_400_000);
+	expect(await exact()).toEqual([]);
+	expect(said(await commitAs(world, laptop, newNote('Site/.scratch/live.md')))).toEqual(['ok']);
+	// Given more time, it is as it was.
+	await as(laptop).edit(other.agent.agentId, { days: 30 });
+	expect(await exact()).toEqual(['Site/.scratch']);
+	// One's person is removed.
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	expect(said(await putWhole(basia, 'Hers/.scratch/a.txt', 'a\n'))).toEqual(['ok']);
+	await makeAgent(basia, 'Hers', [{ path: 'Hers', level: 'edit' }], given);
+	world.server.advance(31_000);
+	expect(await exact()).toEqual(['Hers/.scratch', 'Site/.scratch']);
+	await laptop.engine.api.removePerson(basia.info.personId);
+	expect(await exact()).toEqual(['Site/.scratch']);
+});
+
+test('an access makes no folder exact by what somebody else puts there first', async () => {
+	await start();
+	await makeAgent(laptop, 'His', [FOLDERS[0]], { hidden: ['.scratch'], hiddenExact: true });
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	expect(said(await commitAs(world, basia, newNote('Site/hers/.scratch/own.md')))).toEqual(['ok']);
+	world.server.advance(31_000);
+	expect((await as(laptop).folders()).exact).toEqual(['Site/.scratch']);
+});
+
+test('a folder that somebody else’s access keeps exact stays so when the first one is over, and goes with theirs', async () => {
+	await start();
+	const exact = async () => (await as(laptop).folders()).exact.sort();
+	const given = { hidden: ['.scratch'], hiddenExact: true };
+	const his = await makeAgent(laptop, 'His', [FOLDERS[0]], given);
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	await world.settle(2);
+	const hers = await makeAgent(basia, 'Hers', [FOLDERS[0]], given);
+	const elsewhere = await makeAgent(basia, 'Elsewhere', [{ path: 'Home', level: 'edit' }], given);
+	const agent = await join(hers, ['Site']);
+	await as(laptop).end(his.agent.agentId);
+	expect(await exact()).toEqual(['Site/.scratch']);
+	const text = 'as it was written\r\n';
+	agent.fs.put('Site/.scratch/hers.md', text);
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(await kinds(basia, 'Site')).toMatchObject({ '.scratch/hers.md': 'blob' });
+	// (Another one of hers, which doesn't come there, keeps nothing.)
+	await as(basia).end(hers.agent.agentId);
+	expect((await as(basia).list()).find((a) => a.agentId === elsewhere.agent.agentId)?.hiddenExact).toBe(true);
+	expect(await exact()).toEqual([]);
+});
+
+test('a folder of somebody else’s that a person doesn’t know of isn’t made or kept exact by their access, nor told them, though its folders cover it', async () => {
+	await start();
+	await laptop.engine.api.setPathSetting('folder', 'Home', 'hidden');
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	await world.settle(2);
+	const [given, all]: [object, AgentFolder[]] = [{ hidden: ['.scratch'], hiddenExact: true }, [{ path: '', level: 'edit' }]];
+	const told = async (d: TestDevice) => (await as(d).folders()).exact.filter((path) => path.startsWith('Home'));
+	// Hers comes first: his note there is a live one still.
+	const hers = await makeAgent(basia, 'Hers', all, given);
+	expect([await told(laptop), await told(basia)]).toEqual([[], []]);
+	expect(said(await commitAs(world, laptop, newNote('Home/.scratch/live.md')))).toEqual(['ok']);
+	// His makes it exact, and hers doesn't take that over.
+	const his = await makeAgent(laptop, 'His', all, { ...given, includePrivate: true });
+	expect([await told(laptop), await told(basia)]).toEqual([['Home/.scratch'], []]);
+	await as(laptop).end(his.agent.agentId);
+	expect([await told(laptop), await told(basia)]).toEqual([[], []]);
+	expect(said(await commitAs(world, laptop, newNote('Home/.scratch/live again.md')))).toEqual(['ok']);
+	// Nor is one told that stands in her name from before.
+	const { sql } = world.server.core(world.vault) as unknown as { sql: { run(query: string, ...values: (string | number)[]): void } };
+	sql.run('INSERT INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, 1)', 'home/.scratch', 'Home/.scratch', basia.info.personId);
+	expect([await told(laptop), await told(basia)]).toEqual([['Home/.scratch'], []]);
+	await as(basia).end(hers.agent.agentId);
+	expect(await told(laptop)).toEqual([]);
+	const sent = sentTo(world, basia);
+	expect(['readme.md', 'Home/.scratch', 'diary', 'live'].map((word) => sent.includes(word))).toEqual([true, false, false, false]);
+});
+
+test('a folder chosen before no access might have it goes from the list as it is next saved, and stops nothing else', async () => {
+	await start();
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] });
+	const { sql } = world.server.core(world.vault) as unknown as { sql: { run(query: string, ...values: string[]): void } };
+	sql.run('UPDATE agents SET hidden = ? WHERE agent_id = ?', JSON.stringify(['.scratch', '.svn']), made.agent.agentId);
+	const save = async (hidden: string[]) => (await as(laptop).edit(made.agent.agentId, { hidden })).hidden;
+	expect(await save(['.scratch', '.SVN', '.other'])).toEqual(['.scratch', '.other']);
+	// Chosen anew it's refused, as ever.
+	expect(await codeOf(save(['.scratch', '.other', '.svn']))).toBe('bad-request');
+});
+
+test('a lane’s own copies of a chosen folder are kept exact while there are any', async () => {
+	await start();
+	const agent = await join(await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'], hiddenExact: true }));
+	const exact = async () => (await as(laptop).folders()).exact;
+	const inLanes = async () => (await exact()).filter((path) => path.startsWith('Site/Lanes/'));
+	// An empty one elsewhere is no lane's to forget.
+	expect(said(await putWhole(laptop, 'Site/x/.scratch/once.txt', 'once\n'))).toEqual(['ok']);
+	const { fileId, version } = await fileAt(laptop, 'Site/x/.scratch/once.txt');
+	expect(said(await commitAs(world, laptop, { op: 'delete', fileId, base: version }))).toEqual(['ok']);
+	const lanes = [];
+	for (const name of ['gone', 'merged', 'open', 'person']) {
+		const lane = await agent.calls.openLane({ name, base: 'Site' });
+		await agent.calls.laneTake(lane.laneId, ['.scratch/.gitignore']);
+		lanes.push(lane);
+	}
+	const [gone, merged, open, person] = lanes;
+	expect(await inLanes()).toEqual(lanes.map((lane) => `${lane.folder}/.scratch`).sort());
+	await agent.calls.laneDiscard(gone.laneId);
+	await agent.calls.laneMerge(merged.laneId, {});
+	// What a person wrote in a lane's folder stays, and so does what is said of it.
+	expect(said(await putWhole(laptop, `${person.folder}/.scratch/mine.txt`, 'mine\r\n'))).toEqual(['ok']);
+	await agent.calls.laneDiscard(person.laneId);
+	expect(await inLanes()).toEqual([open, person].map((lane) => `${lane.folder}/.scratch`).sort());
+	expect(await exact()).toContain('Site/x/.scratch');
+});
+
+test('a hidden folder chosen by its place is told no more once it is where the access doesn’t come', async () => {
+	await start({ ...FILES, 'Site/a/.x/n.txt': 'n\n' });
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch', 'Site/a/.x'] });
+	const agent = await join(made);
+	expect(agent.session.agent.hidden).toEqual(['.scratch', 'Site/a/.x']);
+	expect(said(await commitAs(world, laptop, { op: 'folder', from: 'Site/a', to: 'Home/a client' }))).toEqual(['ok']);
+	const again = await join(made);
+	expect(again.session.agent.hidden).toEqual(['.scratch']);
+	expect(sentTo(world, again)).not.toContain('a client');
+	// Its person sees where it is, and it is given once the access comes there.
+	expect((await as(laptop).list()).find((a) => a.agentId === made.agent.agentId)?.hidden).toEqual(['.scratch', 'Home/a client/.x']);
+	await as(laptop).edit(made.agent.agentId, { folders: [...FOLDERS, { path: 'Home', level: 'read' }] });
+	expect((await join(made)).session.agent.hidden).toEqual(['.scratch', 'Home/a client/.x']);
+});
+
+test('a folder others have files in is made exact by nobody’s access, but an admin’s', async () => {
 	await start({ 'Site/readme.md': 'r\n' });
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
 	await online(basia);
@@ -262,6 +400,8 @@ test('a folder others have files in is made exact by nobody’s access', async (
 	await makeAgent(basia, 'Hers', FOLDERS, { hidden: ['.scratch'], hiddenExact: true });
 	expect((await as(laptop).folders()).exact).toEqual([]);
 	expect(said(await commitAs(world, basia, newNote('Site/.scratch/hers.md')))).toEqual(['ok']);
+	await makeAgent(laptop, 'His', FOLDERS, { hidden: ['.scratch'], hiddenExact: true });
+	expect((await as(laptop).folders()).exact).toEqual(['Site/.scratch']);
 });
 
 test('a lane may change a chosen folder, and lie in one', async () => {
