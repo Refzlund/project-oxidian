@@ -1230,6 +1230,30 @@ describe('two people in one spreadsheet, live', () => {
 			})
 		})
 
+		test('one change of rows followed but not sent, and two more missed: the value stands once, beside its record', async () => {
+			const { insertLines } = await import('./structure')
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B5', 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await until(() => a.ytext.toString().includes('for name5'))
+				a.throws.add('as its text is read')
+				online()
+				await until(() => cells(a).B6 === 'for name5' && b.ytext.toString().includes('for name5'))
+				a.throws.add('before a text is taken in')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 0, 2))
+				await settle()
+				b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				b.session.type('B4', 'for name1')
+				await reached([a], 'for name1')
+				a.throws.clear()
+				a.live.sync()
+				await bothHave(people, { name1: { B: 'for name1' }, name5: { B: 'for name5' } })
+			})
+		})
+
 		test('an error in the middle of following a change of rows: the text alone is taken in, each value once, and she is asked to look', async () => {
 			const { insertLines } = await import('./structure')
 			const told = notices.length
@@ -1260,6 +1284,40 @@ describe('two people in one spreadsheet, live', () => {
 			})
 			expect(notices.slice(told)).toEqual(['Oxidian: Someone changed the rows of Sheet 1 at the same moment as you: check that its cells are where they should be.'])
 		})
+
+		test('one that can\'t be written nor followed as it gives up waiting: what she typed is still there once his next value comes', async () => {
+			const { insertLines } = await import('./structure')
+			await quietly(async () => {
+				const both = await idsInOrder('first wins', () => steppedPair(records(), [2, 7]))
+				// (Rows below the names change no text, so what she holds reads as her note did before she typed.)
+				await idsInOrder('first wins', async () => {
+					both.a.session.apply((s) => insertLines(s, 's1', 'row', 30, 1))
+					both.b.session.apply((s) => insertLines(s, 's1', 'row', 40, 1))
+				})
+				await settle()
+				both.deliver('b', true)
+				await settle()
+				expect(both.a.view.liveHeld()).toBe(true)
+				const throws = unwritable(both.a.session)
+				both.a.session.type('C1', 'hers')
+				const arrived = spyOn(OwnChanges.prototype, 'arrived').mockImplementation(() => {
+					throw new TypeError('put in by a test')
+				})
+				await Bun.sleep(3200)
+				arrived.mockRestore()
+				expect(cells(both.a).C1).toBe('hers')
+				// (It can be written again just as his next value comes.)
+				throws.now = false
+				both.b.session.type('C2', 'his')
+				await settle()
+				both.deliver('b', true)
+				await settle()
+				expect(cells(both.a)).toMatchObject({ C1: 'hers', C2: 'his' })
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				expect(cells(both.b)).toMatchObject({ C1: 'hers', C2: 'his' })
+			})
+		}, 20_000)
 
 		test('own changes that can\'t be followed are given up at the first error: the next change of rows is followed as ever, and she is asked to look once', async () => {
 			const { insertLines } = await import('./structure')
@@ -1334,14 +1392,17 @@ describe('two people in one spreadsheet, live', () => {
 			expect(notices.slice(told)).toEqual([])
 		})
 
-		test('one that can\'t be written as it gives up waiting for a race\'s answer: what she typed meanwhile is kept, and sent once it can be', async () => {
+		test.each([
+			['among the names', 4, 0],
+			['below them, which changes no text', 30, 40]
+		])('one that can\'t be written as it gives up waiting for a race\'s answer, rows put in %s: what she typed meanwhile is kept, and sent once it can be', async (_, hersAt, hisAt) => {
 			const { insertLines } = await import('./structure')
 			await quietly(async () => {
 				const both = await idsInOrder('first wins', () => steppedPair(records(), [2, 7]))
 				// (Change ids drawn in order: hers is the lower, and wins, so she holds his until his answer.)
 				await idsInOrder('first wins', async () => {
-					both.a.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
-					both.b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+					both.a.session.apply((s) => insertLines(s, 's1', 'row', hersAt, 1))
+					both.b.session.apply((s) => insertLines(s, 's1', 'row', hisAt, 1))
 				})
 				await settle()
 				both.deliver('b', true)
@@ -1469,6 +1530,30 @@ describe('two people in one spreadsheet, live', () => {
 				}
 			})
 			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made. Try again."])
+		})
+
+		test('one that throws only once it is made: he isn\'t told that it wasn\'t, and both have it', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const both = await steppedPair(records(), [10, 5], true)
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				const { apply } = SessionStandIn.prototype
+				both.a.session.apply = (...args) => {
+					apply.apply(both.a.session, args)
+					throw new TypeError('put in by a test')
+				}
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) {
+					expect(cells(side)).toMatchObject({ A2: 'name2', A4: 'name3' })
+					expect(side.view.liveAgreeing).toBe(false)
+				}
+			})
+			expect(notices.slice(told)).toEqual([])
 		})
 	})
 
