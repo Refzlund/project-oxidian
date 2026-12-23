@@ -1,0 +1,167 @@
+# Ask whether files have reached the server
+
+For programmers. A program on the same computer, such as a backup, a build or a script, can ask Oxidian whether files of the vault are on the server, and have it look for new ones at once. Hidden folders that sync are included. Obsidian has to be open with the vault, on a computer: phones don't answer. The server has to be new enough to know the question, too.
+
+You ask with a small file in `.oxidian/sync-status/` in the vault, and the answer comes beside it. Nothing in `.oxidian/` syncs. Oxidian writes nothing there until somebody asks.
+
+## Ask
+
+Ask only if the vault has `.oxidian/paired.json`: it's there while this computer syncs the vault. Only check that it exists.
+
+1. Make the folder `.oxidian/sync-status/` if it isn't there.
+2. Write the question under another name, then rename it to `<name>.ask.json`, so it's never read half written:
+
+```json
+{ "paths": ["Notes/Plan.md", ".scratch/run/out.json"] }
+```
+
+- `<name>` is 1 to 64 letters, digits, `_` or `-`. Take a new one for each question, or you may read the answer to the last one.
+- Paths start at the vault's folder, with `/` between, spelled exactly as on the disk. Name files: a folder only tells you who would see a file in it (below). A question holds up to 1,000 paths and 1 MB.
+- Ask once for many files, not once for each: who asks all the time is answered later and later.
+
+If any of the files isn't on the server yet, Oxidian looks through the whole vault at once and sends what's new, as it does every minute. A file you change after asking needs a new question. So does one that isn't there after 10 minutes, such as a large film: questions are kept no longer.
+
+## The answer
+
+`<name>.answer.json`, replaced in one step whenever something changes:
+
+```json
+{
+	"version": 1,
+	"at": 1766480000000,
+	"done": false,
+	"files": {
+		"Notes/Plan.md": { "state": "synced", "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+		".scratch/run/out.json": { "state": "waiting" }
+	}
+}
+```
+
+- `at` is when it was written, in milliseconds since 1970.
+- `done` says that nothing more will come. Until then the answer is written again at least every 5 seconds or so, with a new `at`.
+- `error: "bad-ask"` stands in place of `files` when the question can't be read or is too large.
+
+| `state` | Meaning |
+| --- | --- |
+| `synced` | The server has exactly the content `hash` names: the SHA-256 of the file's bytes, in lower-case hex. It said so itself, for this question. |
+| `waiting` | Not yet: it still has to be sent, or something newer is still on its way here. |
+| `missing` | There's no such file, here or on the server. A file deleted here is `waiting` until the server knows. |
+| `folder` | That's a folder. Only files are looked at. |
+| `refused` | It won't get there as things are. `reason` says why. |
+| `unknown` | It can't be told. `reason` says why. |
+
+| `reason` of `refused` | Meaning |
+| --- | --- |
+| `too-large` | The server takes nothing this size. |
+| `server-limit` | The server is over its requests for the day. It goes by itself when that starts anew. |
+| `read-only` | The person may only read it. |
+| `not-synced` | It never leaves this device: excluded in the settings, in a Git repository or `node_modules`, or a file each device has its own of. |
+| `kept-off` | There's no file here because this device doesn't keep that folder. The server may have one. |
+| `placeholder` | The file is on demand, and only a stand-in is here. The server has the file. |
+| `not-exact` | A note that isn't plain UTF-8, such as one with a byte order mark. The server has its text, not these bytes. |
+| `conflict-limit` | It keeps clashing, and waits for the person to allow more conflict copies. |
+| `deletes-paused` | It was deleted with many others, and waits for the person to confirm. |
+| `bad-path` | That's no path inside the vault. |
+| `refused` | The server refused it for another reason. |
+
+| `reason` of `unknown` | Meaning |
+| --- | --- |
+| `offline` | The server can't be reached. That goes for files that were sent long ago, too: somebody may have changed them. |
+| `sync-off` | This computer doesn't sync the vault. |
+| `unreadable` | Another program has the file. |
+| `old-server` | The server is older than this question. |
+| `large-note` | A note of more than 2 million characters: the server doesn't compare those. |
+
+There may be more reasons later. Go by the `state` for one you don't know.
+
+**Three things to hold to:**
+
+1. **Compare the hash** with the content you mean. The file may have changed between your writing it and the answer. And each file is as it was when the server was asked about it: once it's `synced`, it isn't looked at again for this question.
+2. **No answer after 10 seconds** means it can't be told: Obsidian is closed, or its Oxidian is older than this. So does an answer that isn't `done` and whose `at` is over 15 seconds old: Obsidian was closed meanwhile.
+3. **Delete your question** when you're finished. Oxidian then removes the answer. Questions older than 10 minutes are removed with their answers.
+
+Spell a path exactly as on the disk, capitals too. Windows and macOS open `plan.md` when the file is `Plan.md`, but the answer stays `waiting`.
+
+If another program copies the vault's folder to other computers, hidden files included, Oxidian on those may answer too.
+
+## Does anybody else see it?
+
+Before a program writes something personal into a folder, it can ask whether other people in the vault would see it. Add `others` to the question:
+
+```json
+{ "paths": ["Journal/", "Work/Report.md"], "others": true }
+```
+
+Each file in the answer then has `others` beside its `state`. It never says who, nor how many. Oxidian looks through the whole vault first, so it takes a moment. Until `done` it's always `"unknown"`.
+
+| `others` | Meaning |
+| --- | --- |
+| `true` | At least one other person sees it, or will by itself in a moment. |
+| `false` | Nobody else does, or will: **the folder is closed**. |
+| `"unknown"` | It isn't sure. Before writing something personal, take it for `true`. |
+
+Ask about a path where nothing is yet, and it's about a new file there. Ask about a folder, with a `/` at its end, and it's about a new file right in it.
+
+`false` is only said when all of this holds:
+
+- The person marked the folder, or one above it, as Private. Or a sharing rule of theirs for everyone keeps all others out of whatever is in there, by the folder alone. A hidden folder at the top of the vault is their own anyway (further down, as in `Work/.scratch/`, it's shared like the rest). That holds for somebody who joins later, too. So with nobody else in the vault, a folder that isn't closed is `"unknown"`.
+- Nothing on this computer waits to be sent, moved or deleted, or for the person to decide something. While they write in a note, that is often not so for a moment: ask again later.
+- The path is spelled exactly as on the disk, with no link on the way there, and accents are joined with their letter, as Obsidian writes them (`normalize('NFC')`).
+- The folder syncs, and is kept on this device.
+
+A file that is private only by its own `Private` property, or a picture only by the notes that show it, is `"unknown"`: the next change may open it. So is everything in Obsidian's settings folder, and what the server is too old for or can't be asked about. If you need a `false`, write into a folder that is closed as a whole.
+
+What it can't know: if somebody made a link elsewhere in the vault that leads into the folder, Obsidian may list the files there, too, and they are shared as that place is. `false` is about the folder as it is now: the person may open it later. Their own agents don't count as somebody else.
+
+## Example
+
+For Bun and Node. It answers with one entry per path. A file that changed since the question is `waiting`.
+
+```js
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+async function sha256(file) {
+	const hash = createHash('sha256')
+	try {
+		for await (const piece of createReadStream(file)) hash.update(piece)
+	} catch {
+		return null
+	}
+	return hash.digest('hex')
+}
+
+export async function has(vault, paths, waitMs = 60_000) {
+	const unknown = (reason) => Object.fromEntries(paths.map((path) => [path, { state: 'unknown', reason }]))
+	try {
+		await access(join(vault, '.oxidian/paired.json'))
+	} catch {
+		return unknown('sync-off')
+	}
+
+	const file = join(vault, '.oxidian/sync-status', randomUUID())
+	await mkdir(join(vault, '.oxidian/sync-status'), { recursive: true })
+	await writeFile(`${file}.tmp`, JSON.stringify({ paths }))
+	await rename(`${file}.tmp`, `${file}.ask.json`)
+
+	try {
+		const asked = Date.now()
+		let answer = null
+		while (Date.now() - asked < waitMs && !answer?.done) {
+			await sleep(500)
+			answer = await readFile(`${file}.answer.json`, 'utf8').then(JSON.parse, () => answer)
+			if (!answer?.done && Date.now() - (answer?.at ?? asked) > (answer ? 15_000 : 10_000)) return unknown('closed')
+		}
+		if (!answer?.files) return unknown(answer?.error ?? 'closed')
+
+		for (const [path, is] of Object.entries(answer.files))
+			if (is.state === 'synced' && is.hash !== (await sha256(join(vault, path)))) answer.files[path] = { state: 'waiting' }
+		return answer.files
+	} finally {
+		await rm(`${file}.ask.json`, { force: true })
+	}
+}
+```

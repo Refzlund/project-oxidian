@@ -71,3 +71,25 @@ test('a new file has no tags or properties, and what goes by its name or type ca
 	];
 	for (const [filter, answer] of cases) expect([filter, says(filter, at)]).toEqual([filter, answer]);
 });
+
+test('of any file in a folder, only what goes by the folder can be told', () => {
+	const cases: [string, string][] = [
+		['file.inFolder("Work")', 'yes'],
+		['!file.inFolder("Shared")', 'yes'],
+		['file.path.startsWith("work/")', 'yes'],
+		['true', 'yes'],
+		['file.inFolder("Work") || file.hasTag("secret")', 'yes'],
+		['file.inFolder("Shared") && file.hasTag("secret")', 'no'],
+		['!file.hasTag("open")', 'either'],
+		['file.inFolder("Work") && !file.hasTag("open")', 'either'],
+		['file.inFolder("Work") && status != "open"', 'either'],
+		['file.ext != "pdf"', 'either'],
+		['!file.inFolder("Work/Out")', 'either']
+	];
+	for (const [filter, told] of cases) {
+		const ast = parseFilter(filter, 'rule');
+		if (!ast.ok) throw new Error(ast.error.error);
+		const { yes, no } = ofNewFiles(ast.value, under('Work'), 'any');
+		expect([filter, yes && no ? 'either' : yes ? 'yes' : 'no']).toEqual([filter, told]);
+	}
+});

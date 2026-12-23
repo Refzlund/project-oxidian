@@ -33,6 +33,8 @@ import {
 	RevokeDeviceRequest,
 	SeenRequest,
 	RulesRequest,
+	FilesAtRequest,
+	OthersSeeRequest,
 	PathSettingRequest,
 	NoteHeadsRequest,
 	NoteTextsRequest,
@@ -346,6 +348,14 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'POST' && rest === 'notes/heads') {
 		const req = await body<{ ids: string[] }>(NoteHeadsRequest);
 		return json({ heads: await call('noteHeads', p, req.ids) });
+	}
+	if (method === 'POST' && rest === 'files/at') {
+		const req = await body<FilesAtRequest>(FilesAtRequest);
+		return json(await call('filesAt', p, req.paths));
+	}
+	if (method === 'POST' && rest === 'files/others') {
+		const req = await body<OthersSeeRequest>(OthersSeeRequest);
+		return json(await call('othersSee', p, req.files, req.folders));
 	}
 	// The setup program's note download before Obsidian opens: whole texts as UTF-8 bytes (0.1.33+).
 	if (method === 'POST' && rest === 'notes/texts') {

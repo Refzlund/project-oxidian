@@ -1,0 +1,485 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { OthersSee } from '@oxidian/protocol'
+import type { AskedPath, AtServer } from '@oxidian/sync-client'
+import { ASK_FOLDER, askDisk, Asks, type Answer, type AskPorts } from './asked'
+
+// (As in controller.test.ts: ./index only after the stub.)
+await import('../../testing/no-sharing-view')
+const { SyncController } = await import('./index')
+
+/*
+	Questions in a real folder, as another program puts them; the engine is a stand-in that says what it's told to
+	(`SyncEngine.atServer` itself is tested in server/tests/e2e-at-server.test.ts).
+*/
+
+let vault: string
+let at: (path: string) => AtServer | Promise<AtServer>
+let looks: number
+/** What a look at everything waits for, when a test holds it. */
+let held: Promise<void>
+let on: boolean
+let starting: boolean
+/** When the test began, by the real time, which is what the files have. */
+let began: number
+/** Moved by hand from there, and by nothing else: a look that takes long puts off the next one (`Asks.tick`), and on a busy computer any may. */
+let later: number
+let asks: Asks
+/** Who sees a path, and what was asked in each go. */
+let others: (asked: AskedPath) => OthersSee | undefined
+let seen: AskedPath[][]
+
+const synced = (hash = 'h'): AtServer => ({ state: 'synced', hash })
+
+beforeEach(async () => {
+	vault = await fs.mkdtemp(join(tmpdir(), 'oxidian-asked-'))
+	at = () => ({ state: 'waiting' })
+	looks = 0
+	held = Promise.resolve()
+	on = true
+	starting = false
+	began = Date.now()
+	later = 0
+	others = () => false
+	seen = []
+	asks = new Asks(ports())
+})
+afterEach(() => fs.rm(vault, { recursive: true, force: true }))
+
+function ports(): AskPorts {
+	const engine = {
+		atServer: async (paths: string[]) => new Map(await Promise.all(paths.map(async (path) => [path, await at(path)] as const))),
+		othersSee: async (asked: AskedPath[]) => {
+			seen.push(asked)
+			return new Map(asked.flatMap((a) => (others(a) === undefined ? [] : [[a.path, others(a)!] as const])))
+		},
+		flush: async () => {
+			looks++
+			await held
+		}
+	}
+	return {
+		disk: askDisk(fs, vault),
+		engine: () => (on ? (engine as unknown as ReturnType<AskPorts['engine']>) : null),
+		starting: () => starting,
+		sha256: () => ({ update() {}, digest: () => '' }),
+		now: () => began + later
+	}
+}
+
+const folder = () => join(vault, ASK_FOLDER)
+/** Puts a question as docs/sync-status.md says. */
+async function ask(id: string, content: unknown): Promise<void> {
+	await fs.mkdir(folder(), { recursive: true })
+	await fs.writeFile(join(folder(), `${id}.tmp`), typeof content === 'string' ? content : JSON.stringify(content))
+	await fs.rename(join(folder(), `${id}.tmp`), join(folder(), `${id}.ask.json`))
+}
+const answer = async (id: string): Promise<Answer | null> => fs.readFile(join(folder(), `${id}.answer.json`), 'utf8').then(JSON.parse, () => null)
+/** The timer's next turn, `ms` on. */
+async function tick(ms = 1000): Promise<void> {
+	later += ms
+	await asks.tick()
+}
+
+test('nobody asks: nothing is written, no folder is made, and sync is not asked to look', async () => {
+	for (let i = 0; i < 5; i++) await tick()
+	expect(await fs.readdir(vault)).toEqual([])
+	expect(looks).toBe(0)
+})
+
+test('what is synced already is answered at once, for good, and without a look', async () => {
+	at = () => synced('abc')
+	await ask('q1', { paths: ['Plan.md', '.scratch/a.json'] })
+	await tick()
+	const said = (await answer('q1'))!
+	expect(said).toEqual({ version: 1, at: said.at, done: true, files: { 'Plan.md': synced('abc'), '.scratch/a.json': synced('abc') } })
+	expect(Math.abs(said.at - began - later)).toBeLessThan(2000)
+	await tick(60_000)
+	expect((await answer('q1'))!.at).toBe(said.at)
+	expect(looks).toBe(0)
+})
+
+test('a question has everything looked at, once, and no refusal from before that look counts', async () => {
+	let done!: () => void
+	held = new Promise((resolve) => (done = resolve))
+	at = () => ({ state: 'refused', reason: 'too-large' })
+	await ask('q1', { paths: ['film.mp4'] })
+	for (let i = 0; i < 4; i++) await tick()
+	expect(looks).toBe(1)
+	expect((await answer('q1'))!).toMatchObject({ done: false, files: { 'film.mp4': { state: 'waiting' } } })
+	done()
+	await held
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'film.mp4': { state: 'refused', reason: 'too-large' } } })
+	await tick(5000)
+	expect(looks).toBe(1)
+})
+
+test('a question that comes during a look gets one of its own', async () => {
+	let done!: () => void
+	held = new Promise((resolve) => (done = resolve))
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	expect(looks).toBe(1)
+	await ask('q2', { paths: ['b.md'] })
+	await tick()
+	at = () => ({ state: 'missing' })
+	done()
+	await held
+	await tick()
+	expect((await answer('q1'))!.done).toBe(true)
+	expect((await answer('q2'))!.done).toBe(false)
+	await tick(3000)
+	await tick()
+	expect(looks).toBe(2)
+	expect((await answer('q2'))!.done).toBe(true)
+})
+
+test('whoever asks all the time waits longer and longer, for looks and for the server', async () => {
+	let requests = 0
+	at = () => (requests++, { state: 'waiting' })
+	for (let i = 0; i < 600; i++) {
+		await ask(`q${i}`, { paths: ['a.md'] })
+		if (i) await fs.rm(join(folder(), `q${i - 1}.ask.json`))
+		// (The file's own time is the real one: the clock may not run away from it.)
+		const now = new Date(began + later + 1000)
+		await fs.utimes(join(folder(), `q${i}.ask.json`), now, now)
+		await tick()
+	}
+	expect(looks).toBeLessThan(30)
+	expect(requests).toBeLessThan(110)
+	expect(requests).toBeGreaterThan(20)
+})
+
+test('an answer that is not the last is renewed, also while a large file is being read', async () => {
+	await ask('q1', { paths: ['film.mp4'] })
+	await tick()
+	const first = (await answer('q1'))!.at
+	let read!: (found: AtServer) => void
+	at = () => new Promise((resolve) => (read = resolve))
+	void tick()
+	await Bun.sleep(50)
+	await tick(5000)
+	expect((await answer('q1'))!.at).toBeGreaterThanOrEqual(first + 5000)
+	expect((await answer('q1'))!.done).toBe(false)
+	read(synced())
+	await Bun.sleep(50)
+	expect((await answer('q1'))!.done).toBe(true)
+})
+
+test('sync off, and Obsidian only just starting', async () => {
+	on = false
+	starting = true
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: false, files: { 'a.md': { state: 'waiting' } } })
+	starting = false
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { state: 'unknown', reason: 'sync-off' } } })
+})
+
+test('offline is not the last word', async () => {
+	at = () => ({ state: 'unknown', reason: 'offline' })
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: false, files: { 'a.md': { state: 'unknown', reason: 'offline' } } })
+	at = () => synced()
+	await tick()
+	expect((await answer('q1'))!.done).toBe(true)
+})
+
+test('a path that leads out of the vault, or is no path, is never looked at', async () => {
+	const read: string[] = []
+	at = (path) => (read.push(path), synced())
+	const bad = ['x'.repeat(1025), '../secret', '/etc/passwd', 'C:/Windows/win.ini', 'C:x', 'a\\b', 'a//b', './a', 'a/../../b', '', 'a/\0']
+	await ask('q1', { paths: [...bad, 'a.md'] })
+	await tick()
+	expect(read).toEqual(['a.md'])
+	for (const path of bad) expect((await answer('q1'))!.files![path]).toEqual({ state: 'refused', reason: 'bad-path' })
+})
+
+test('a question that cannot be read: half written it waits a moment, then it is told so', async () => {
+	await ask('half', '{"paths":["a.')
+	await ask('odd', { paths: 'a.md' })
+	await ask('many', { paths: Array.from({ length: 1001 }, (_, i) => `${i}.md`) })
+	await tick(0)
+	expect(await answer('half')).toBeNull()
+	await tick(4000)
+	for (const id of ['half', 'odd', 'many']) {
+		const said = (await answer(id))!
+		expect(said).toEqual({ version: 1, at: said.at, done: true, error: 'bad-ask' })
+	}
+})
+
+test('the answer goes with the question; one left behind goes after ten minutes; other files stay', async () => {
+	at = () => synced()
+	await ask('q1', { paths: ['a.md'] })
+	await ask('q2', { paths: ['a.md'] })
+	await fs.writeFile(join(folder(), 'left.answer.json'), '{}')
+	await fs.writeFile(join(folder(), 'mine.txt'), 'x')
+	await tick()
+	await fs.rm(join(folder(), 'q1.ask.json'))
+	await tick()
+	expect((await fs.readdir(folder())).sort()).toEqual(['mine.txt', 'q2.answer.json', 'q2.ask.json'])
+	await tick(11 * 60_000)
+	expect(await fs.readdir(folder())).toEqual(['mine.txt'])
+})
+
+test('the example in docs/sync-status.md gets its answer', async () => {
+	const page = await Bun.file(join(import.meta.dir, '../../../../docs/sync-status.md')).text()
+	const code = /```js\r?\n([\s\S]*?)```/.exec(page)![1]
+	const program = join(vault, 'has.mjs')
+	await fs.writeFile(program, code)
+	await fs.mkdir(join(vault, '.oxidian'))
+	await fs.writeFile(join(vault, '.oxidian/paired.json'), '{}')
+	await fs.writeFile(join(vault, 'a.md'), 'text')
+	at = () => synced(createHash('sha256').update('text').digest('hex'))
+	const turn = setInterval(() => void asks.tick(), 50)
+	try {
+		const { has } = (await import(program)) as { has(vault: string, paths: string[]): Promise<Record<string, { state: string }>> }
+		expect((await has(vault, ['a.md']))['a.md'].state).toBe('synced')
+		// Written into between the question and the answer: not what was meant.
+		at = () => synced('another')
+		expect((await has(vault, ['a.md']))['a.md'].state).toBe('waiting')
+	} finally {
+		clearInterval(turn)
+	}
+})
+
+test('in Obsidian on a computer: asked in the vault that is open, while sync is off', async () => {
+	const stand = globalThis as { window?: unknown }
+	const [had, before] = ['window' in stand, stand.window]
+	const turns: (() => void)[] = []
+	stand.window = { require: (name: string) => import.meta.require(name), setInterval: (fn: () => void) => turns.push(fn) }
+	try {
+		const element = { addClass() {}, setAttribute() {}, toggle() {}, empty() {}, setText() {}, createSpan: () => element }
+		const app = { loadLocalStorage: () => null, workspace: {}, vault: { adapter: { getBasePath: () => vault } } }
+		const sync = new SyncController({ app, registerInterval() {}, addStatusBarItem: () => element } as never)
+		const answerer = sync as unknown as { answerOtherPrograms(): void }
+		answerer.answerOtherPrograms()
+		await ask('q1', { paths: ['a.md'] })
+		turns[0]()
+		for (let i = 0; i < 100 && !(await answer('q1')); i++) await Bun.sleep(20)
+		expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { state: 'unknown', reason: 'sync-off' } } })
+
+		// No Electron, or no folder on a disk: nobody can ask, and Oxidian starts all the same.
+		stand.window = {}
+		answerer.answerOtherPrograms()
+		expect(turns).toHaveLength(1)
+	} finally {
+		if (had) stand.window = before
+		else delete stand.window
+	}
+})
+
+test('one bad entry in the folder stops nobody else: a folder, a question that is locked', async () => {
+	at = () => synced()
+	const error = console.error
+	const errors: unknown[] = []
+	console.error = (...said: unknown[]) => void errors.push(said)
+	try {
+		await fs.mkdir(join(folder(), 'a.ask.json'), { recursive: true })
+		await fs.mkdir(join(folder(), 'b.answer.json'))
+		const real = ports()
+		asks = new Asks({ ...real, disk: { ...real.disk, read: (path) => (path.includes('locked') ? Promise.reject(new Error('EBUSY')) : real.disk.read(path)) } })
+		await ask('locked', { paths: ['x.md'] })
+		await ask('q1', { paths: ['x.md'] })
+		for (let i = 0; i < 5; i++) await tick()
+	} finally {
+		console.error = error
+	}
+	expect((await answer('q1'))!.done).toBe(true)
+	expect(errors.length).toBeLessThanOrEqual(10)
+	await tick(11 * 60_000)
+	expect(await answer('q1')).toBeNull()
+})
+
+test('a second question under the same name is another question', async () => {
+	at = () => synced('first')
+	await ask('q', { paths: ['x.md'] })
+	await tick()
+	expect((await answer('q'))!.done).toBe(true)
+	at = (path) => (path === 'y.md' ? synced('second') : synced('first'))
+	await ask('q', { paths: ['y.md'] })
+	await tick()
+	await tick()
+	expect((await answer('q'))!).toMatchObject({ done: true, files: { 'y.md': synced('second') } })
+	expect((await answer('q'))!.files).not.toHaveProperty('x.md')
+})
+
+test('answered questions that nobody took away block no others', async () => {
+	at = () => synced()
+	for (let i = 0; i < 25; i++) await ask(`q${i}`, { paths: ['x.md'] })
+	for (let i = 0; i < 40; i++) await tick(2000)
+	await ask('new', { paths: ['x.md'] })
+	for (let i = 0; i < 12; i++) await tick()
+	expect((await answer('new'))!.done).toBe(true)
+})
+
+test('nothing is written through a link, and a folder that is one is left alone', async () => {
+	at = () => synced()
+	const outside = await fs.mkdtemp(join(tmpdir(), 'oxidian-outside-'))
+	try {
+		await fs.writeFile(join(outside, 'precious.txt'), 'precious')
+		await fs.mkdir(folder(), { recursive: true })
+		// A link to a file needs a right on Windows that not everybody has; one to a folder doesn't.
+		const linked = await fs.symlink(join(outside, 'precious.txt'), join(folder(), 'q1.answer.json.part')).then(
+			() => true,
+			() => false
+		)
+		if (process.platform !== 'win32') expect(linked).toBe(true)
+		await ask('q1', { paths: ['x.md'] })
+		await tick()
+		await tick()
+		expect((await answer('q1'))!.done).toBe(true)
+		expect(await fs.readFile(join(outside, 'precious.txt'), 'utf8')).toBe('precious')
+
+		await fs.rm(folder(), { recursive: true })
+		await fs.writeFile(join(outside, 'q2.ask.json'), '{"paths":["x.md"]}')
+		await fs.writeFile(join(outside, 'left.answer.json'), 'precious')
+		await fs.symlink(outside, folder(), 'junction')
+		await tick(5000)
+		await tick()
+		expect((await fs.readdir(outside)).sort()).toEqual(['left.answer.json', 'precious.txt', 'q2.ask.json'])
+	} finally {
+		await fs.rm(outside, { recursive: true, force: true })
+	}
+})
+
+test('a question that is too large is never read', async () => {
+	await ask('big', `{"paths":["a.md"],"more":"${'x'.repeat(1024 * 1024)}"}`)
+	await tick()
+	expect((await answer('big'))!.error).toBe('bad-ask')
+})
+
+test('a reader never finds half an answer', async () => {
+	const real = ports()
+	const written: string[] = []
+	asks = new Asks({ ...real, disk: { ...real.disk, write: (path, text) => (written.push(path), real.disk.write(path, text)) } })
+	at = () => synced()
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	expect(new Set(written)).toEqual(new Set([`${ASK_FOLDER}/q1.answer.json.part`]))
+	expect((await fs.readdir(folder())).sort()).toEqual(['q1.answer.json', 'q1.ask.json'])
+})
+
+test('whether others see it: only when asked, once all paths have settled, and in one go', async () => {
+	at = (path) => (path === 'there.md' ? synced() : { state: 'waiting' })
+	await fs.mkdir(join(vault, 'Work'))
+	await ask('plain', { paths: ['there.md'] })
+	await tick()
+	expect((await answer('plain'))!.files).toEqual({ 'there.md': synced() })
+	expect(seen).toEqual([])
+
+	others = ({ path }) => (path === 'Work' ? true : path === 'there.md' ? false : undefined)
+	await ask('q1', { paths: ['there.md', 'Work', 'New/', 'gone.md', 'film.mp4', '../x'], others: true })
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({
+		done: false,
+		files: { 'there.md': { state: 'synced', others: 'unknown' }, Work: { state: 'folder', others: 'unknown' } }
+	})
+	expect(seen).toEqual([])
+	at = (path) => (path === 'gone.md' ? { state: 'missing' } : { state: 'refused', reason: 'too-large' })
+	await tick()
+	await tick()
+	expect(looks).toBe(1)
+	expect((await answer('q1'))!).toMatchObject({
+		done: true,
+		files: {
+			'there.md': { state: 'synced', hash: 'h', others: false },
+			Work: { state: 'folder', others: true },
+			'New/': { state: 'missing', others: 'unknown' },
+			'gone.md': { state: 'missing', others: 'unknown' },
+			'film.mp4': { state: 'refused', reason: 'too-large', others: 'unknown' },
+			'../x': { state: 'refused', reason: 'bad-path', others: 'unknown' }
+		}
+	})
+	expect(seen).toEqual([
+		[
+			{ path: 'there.md', folder: false },
+			{ path: 'Work', folder: true },
+			{ path: 'New/', folder: true },
+			{ path: 'gone.md', folder: false },
+			{ path: 'film.mp4', folder: false }
+		]
+	])
+})
+
+test('through a link nobody can say who sees it', async () => {
+	await fs.mkdir(join(vault, 'Work/Deep'), { recursive: true })
+	await fs.mkdir(join(vault, 'Journal'))
+	await fs.symlink(join(vault, 'Work'), join(vault, 'Journal/pub'), 'junction')
+	await fs.writeFile(join(vault, 'Work/a.md'), 'x')
+	// One to a file that isn't there needs a right on Windows that not everybody has.
+	const nowhere = await fs.symlink('../Work/x.md', join(vault, 'Journal/x.md')).then(
+		() => true,
+		() => false
+	)
+	if (process.platform !== 'win32') expect(nowhere).toBe(true)
+	at = (path) => (path.endsWith('a.md') ? synced() : { state: 'missing' })
+	await ask('q1', {
+		paths: ['Journal/', 'Journal/new/deep.md', 'Journal/pub/', 'Journal/pub/a.md', 'Journal/pub/Deep/', 'Journal/pub/New/b.md', 'Journal/x.md', 'Work/a.md'],
+		others: true
+	})
+	await tick()
+	await tick()
+	const files = (await answer('q1'))!.files!
+	expect(Object.fromEntries(Object.entries(files).map(([path, is]) => [path, is.others]))).toEqual({
+		'Journal/': false,
+		'Journal/new/deep.md': false,
+		'Journal/pub/': 'unknown',
+		'Journal/pub/a.md': 'unknown',
+		'Journal/pub/Deep/': 'unknown',
+		'Journal/pub/New/b.md': 'unknown',
+		'Journal/x.md': nowhere ? 'unknown' : false,
+		'Work/a.md': false
+	})
+})
+
+test('a name spelled otherwise than on the disk, or than Obsidian spells it: unknown who sees it', async () => {
+	const apart = 'Ha\u030andbog'
+	await fs.mkdir(join(vault, apart))
+	await fs.mkdir(join(vault, 'Journal'))
+	const sameCase = await fs.stat(join(vault, 'JOURNAL')).then(
+		() => true,
+		() => false
+	)
+	at = () => ({ state: 'missing' })
+	await ask('q1', { paths: [`${apart}/`, `${apart}/new.md`, 'Journal/', 'JOURNAL/', 'JOURNAL/new.md'], others: true })
+	for (let i = 0; i < 3; i++) await tick()
+	expect(Object.values((await answer('q1'))!.files!).map((is) => is.others)).toEqual(['unknown', 'unknown', false, ...(sameCase ? ['unknown', 'unknown'] : [false, false])] as OthersSee[])
+})
+
+test('a name that Windows changes is not itself there', async () => {
+	const disk = askDisk(fs, vault)
+	const other = process.platform !== 'win32'
+	for (const path of ['Shared.', 'Shared /x.md', 'Shared./x.md', 'x.md:more']) expect([path, await disk.isItself(path)]).toEqual([path, other])
+	for (const path of ['Shared', '.scratch/x.md', 'a.b/c d.md']) expect([path, await disk.isItself(path)]).toEqual([path, true])
+})
+
+test('who sees a folder is said right after a look at everything, and never after an old one', async () => {
+	await fs.mkdir(join(vault, 'Work'))
+	let look!: () => void
+	held = new Promise((resolve) => (look = resolve))
+	await ask('q1', { paths: ['Work/'], others: true })
+	for (let i = 0; i < 3; i++) await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: false, files: { 'Work/': { state: 'folder', others: 'unknown' } } })
+	expect([looks, seen.length]).toEqual([1, 0])
+	look()
+	await Bun.sleep(1)
+	// The next turn comes late: the look is an old one by then.
+	held = Promise.resolve()
+	await tick(60_000)
+	expect([looks, seen.length]).toEqual([2, 0])
+	await Bun.sleep(1)
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'Work/': { state: 'folder', others: false } } })
+
+	on = false
+	await ask('q2', { paths: ['Work/'], others: true })
+	await tick()
+	expect((await answer('q2'))!).toMatchObject({ done: true, files: { 'Work/': { state: 'unknown', reason: 'sync-off', others: 'unknown' } } })
+})

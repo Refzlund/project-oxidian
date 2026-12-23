@@ -587,6 +587,15 @@ export class Files {
 		return withOwner(row.path, `${name} ${row.file_id.slice(0, 6)}`);
 	}
 
+	/** The live file the reader sees at exactly `path` (its own spelling, its owner's name added after a clash), or null. */
+	seenAt(reader: Reader, path: string): FileRow | null {
+		const scope = scopeOf(classifyPath(path, { configDir: this.configDir }));
+		for (const key of this.clashKeys(path, scope, reader.person))
+			for (const row of this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', key))
+				if (this.sharing.level(reader, row) !== 'hidden' && this.shownPath(reader, row) === path) return row;
+		return null;
+	}
+
 	/** The path keys whose files' shown paths can depend on a file at `path`: its own, and the one its name may copy. */
 	private clashKeys(path: string, scope: FileRow['scope'], owner: string): string[] {
 		const plain = withoutOwner(path);

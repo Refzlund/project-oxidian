@@ -38,25 +38,26 @@ const not = (say: MaySay): MaySay => ({ yes: say.no, no: say.yes });
 
 /**
  * @description What a rule's filter may say of new files at a place.
+ * @param content - what is in them: nothing yet, or anything, so that only what goes by the folder can be told
  * @example ofNewFiles(ast of '!file.inFolder("Shared")', { in: 'Work' }) // { yes: true, no: false }
  */
-export function ofNewFiles(ast: FilterAst, place: Place): MaySay {
-	const each = (items: FilterAst[]) => items.map((item) => ofNewFiles(item, place));
+export function ofNewFiles(ast: FilterAst, place: Place, content: 'none' | 'any' = 'none'): MaySay {
+	const each = (items: FilterAst[]) => items.map((item) => ofNewFiles(item, place, content));
 	if ('and' in ast) return all(each(ast.and));
 	if ('or' in ast) return any(each(ast.or));
 	if ('not' in ast) return not(any(each(ast.not)));
-	return 'expr' in ast ? ofExpr(ast.expr, place) : EITHER;
+	return 'expr' in ast ? ofExpr(ast.expr, place, content) : EITHER;
 }
 
-function ofExpr(e: Expr, place: Place): MaySay {
-	if (e.k === 'not') return not(ofExpr(e.e, place));
-	if (e.k === 'bin' && e.op === '&&') return all([ofExpr(e.a, place), ofExpr(e.b, place)]);
-	if (e.k === 'bin' && e.op === '||') return any([ofExpr(e.a, place), ofExpr(e.b, place)]);
+function ofExpr(e: Expr, place: Place, content: 'none' | 'any'): MaySay {
+	if (e.k === 'not') return not(ofExpr(e.e, place, content));
+	if (e.k === 'bin' && e.op === '&&') return all([ofExpr(e.a, place, content), ofExpr(e.b, place, content)]);
+	if (e.k === 'bin' && e.op === '||') return any([ofExpr(e.a, place, content), ofExpr(e.b, place, content)]);
 	if (e.k === 'method' && e.name === 'inFolder' && e.target.k === 'name' && e.target.path.join() === 'file' && e.args.every((arg) => arg.k === 'lit'))
 		return any(e.args.map((arg) => (arg.k === 'lit' && typeof arg.v === 'string' ? inFolder(arg.v, place) : NO)));
 	const folder = folderAsText(e, place);
 	if (folder) return folder;
-	if (!byContent(e)) return EITHER;
+	if (content === 'any' ? e.k !== 'lit' : !byContent(e)) return EITHER;
 	try {
 		return truthy(evaluate(e, { path: '', facts: NEW_FILE }, {})) ? YES : NO;
 	} catch {

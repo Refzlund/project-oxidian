@@ -12,9 +12,11 @@ import {
 	type Device,
 	type FileBuilds,
 	type FileMeta,
+	type FilesAtAnswer,
 	type InviteKind,
 	type LogEntry,
 	type OpenInvite,
+	type OthersSeeAnswer,
 	type NoteHead,
 	type NoteTextsAnswer,
 	type PathSetting,
@@ -321,6 +323,12 @@ export class Api {
 	/** Brings the note back to that text on every device; the text it had is kept as a version first. */
 	restoreNote = (fileId: string, n: number) =>
 		this.authed<{ kept: number | null }>(`notes/${fileId}/versions/${n}/restore`, { method: 'POST', body: '{}' });
+
+	/** What the server has at some paths now, by hash (at most `LIMITS.filesAtBatch`). `not-found` from a server that can't say. */
+	filesAt = (paths: string[]) => this.authed<FilesAtAnswer>('files/at', { method: 'POST', body: JSON.stringify({ paths }) });
+
+	/** Whether anybody else sees files, or would see new ones there or right in folders (at most `LIMITS.filesAtBatch` of each). */
+	othersSee = (files: string[], folders: string[]) => this.authed<OthersSeeAnswer>('files/others', { method: 'POST', body: JSON.stringify({ files, folders }) });
 
 	/** A file's kept versions, newest first, each with its chunks (the owner's files only). */
 	versions = (fileId: string) => this.authed<{ path: string; deleted: boolean; versions: FileVersion[] }>(`files/${fileId}/versions`);

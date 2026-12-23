@@ -1,4 +1,4 @@
-import { Notice, Platform, TFile, TFolder, type TAbstractFile } from 'obsidian'
+import { Notice, Platform, TFile, TFolder, type FileSystemAdapter, type TAbstractFile } from 'obsidian'
 import {
 	claimInvite,
 	generateKeys,
@@ -20,6 +20,7 @@ import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { ViewBindings } from './view-binding'
+import { askDisk, Asks } from './asked'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
@@ -186,6 +187,7 @@ export class SyncController {
 			connection.addEventListener('change', moved)
 			plugin.register(() => connection.removeEventListener('change', moved))
 		}
+		if (Platform.isDesktopApp) this.answerOtherPrograms()
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
 		// The sync colour is the person's on the server too (comment authors see it). Sent once the colour picker
@@ -237,6 +239,26 @@ export class SyncController {
 				// REPORT: a tidy-up only; the copy stays for the next start, or setup's 30-day removal.
 				.catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
 		})
+	}
+
+	/** Programs on this computer may ask whether files have reached the server (asked.ts). Only where Oxidian runs on a computer. */
+	private answerOtherPrograms(): void {
+		const { plugin } = this
+		const base = (plugin.app.vault.adapter as Partial<FileSystemAdapter>).getBasePath?.()
+		const node = (window as unknown as { require?<T>(name: string): T }).require
+		if (base === undefined || typeof node !== 'function') return
+		const { createHash } = node<typeof import('node:crypto')>('crypto')
+		const asks = new Asks({
+			disk: askDisk(node<typeof import('node:fs')>('fs').promises, base),
+			engine: () => this.engine,
+			starting: () => !!this.device && !this.startFailed,
+			sha256: () => {
+				const hash = createHash('sha256')
+				return { update: (bytes) => hash.update(bytes), digest: () => hash.digest('hex') }
+			},
+			now: () => Date.now()
+		})
+		plugin.registerInterval(window.setInterval(() => void asks.tick(), 1000))
 	}
 
 	/** Shows a synced file's earlier versions: a note's texts, or another file's versions. */

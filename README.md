@@ -12,3 +12,6 @@ that syncs with Oxidian, admins' devices install the update and sync brings it t
 
 **Spreadsheets with several people:** what can go wrong when you work in one together, and what to do about it, is in
 [Several people in one spreadsheet](docs/spreadsheets.md).
+
+**For programmers:** a program on your computer can ask whether files have reached your server:
+[Ask whether files have reached the server](docs/sync-status.md).

@@ -206,6 +206,17 @@ export const NoteHeadsRequest = v.object({ ids: v.pipe(v.array(id), v.minLength(
 export const NoteTextsRequest = v.object({ ids: v.pipe(v.array(id), v.minLength(1), v.maxLength(LIMITS.noteTextsBatch)) });
 export type NoteTextsRequest = v.InferOutput<typeof NoteTextsRequest>;
 
+/** What the server has at some paths, by hash (`FilesAtAnswer`). */
+export const FilesAtRequest = v.object({ paths: v.pipe(v.array(path), v.minLength(1), v.maxLength(LIMITS.filesAtBatch)) });
+export type FilesAtRequest = v.InferOutput<typeof FilesAtRequest>;
+
+/** Whether anybody else sees the files at some paths, or would see new ones there (`OthersSeeAnswer`). `folders`: new ones right in them. */
+export const OthersSeeRequest = v.object({
+	files: v.pipe(v.array(path), v.maxLength(LIMITS.filesAtBatch)),
+	folders: v.pipe(v.array(path), v.maxLength(LIMITS.filesAtBatch))
+});
+export type OthersSeeRequest = v.InferOutput<typeof OthersSeeRequest>;
+
 export const PathSettingRequest = v.object({
 	kind: v.picklist(['file', 'folder']),
 	target: v.union([id, path]),

@@ -25,10 +25,12 @@ import {
 	type OpenInvite,
 	type CommitResult,
 	type FileMeta,
+	type FilesAtAnswer,
 	type FindNotesAnswer,
 	type Level,
 	type NoteHead,
 	type NoteTextsAnswer,
+	type OthersSeeAnswer,
 	type PathSetting,
 	type SharingAccess,
 	type SharingEntry,
@@ -58,6 +60,7 @@ import {
 	type LaneTexts
 } from '@oxidian/protocol';
 import { Subscriptions, type SubscriptionAnswer } from './subscriptions';
+import { textHash } from './text-hash';
 import { addTask, noteText, toggleTask, widgetInkPath, widgetNotePath } from './widgets';
 import { editProperties } from './frontmatter-edit';
 import { aliasesOf, linkedLocation, linkTarget, locationIn, locationNames, locationText, propIn, type LocationNote } from './locations';
@@ -95,6 +98,7 @@ const UTF8 = new TextEncoder();
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
 export { OXIDIAN_PLUGIN_ID };
 export const OXIDIAN_CODE_FILES = ['main.js', 'manifest.json', 'styles.css'];
+import { othersSee } from './others-see';
 import { REREAD, Sharing, type Editor } from './sharing';
 import type { Rule } from '@oxidian/access';
 import { embedsOf, type BaseToRead, type LogPage, type WorkerBaseFacts, type WorkerFacts } from './files';
@@ -239,7 +243,7 @@ export class VaultCore {
 	private readonly agentFiles: AgentFiles;
 	/** Stored notes' facts read again once after the reader changed (facts-reread.ts). */
 	private readonly factsReread: FactsReread;
-	private readonly configDir: string;
+	readonly configDir: string;
 	private readonly now: () => number;
 
 	readonly meter: Meter;
@@ -729,6 +733,40 @@ export class VaultCore {
 			if (seen) heads.push({ fileId, version: seen.row.version, head: frontmatterBlock(this.segments.text(fileId)) });
 		}
 		return heads;
+	}
+
+	/**
+	 * What is at some paths now, by hash, for a device that must know rather than believe it (the plugin's asked.ts). A note's is
+	 * worked out from its text as every edit left it, also one that isn't in the log yet.
+	 */
+	filesAt(p: Principal, paths: string[]): FilesAtAnswer {
+		const reader = this.people.authorize(p);
+		const answer: FilesAtAnswer = { files: {}, none: [], later: [] };
+		const asked = [...new Set(paths)];
+		let read = 0;
+		for (const [i, path] of asked.entries()) {
+			if (read >= LIMITS.noteTextsBytes) {
+				answer.later = asked.slice(i);
+				break;
+			}
+			const row = this.files.seenAt(reader, path);
+			if (!row) answer.none.push(path);
+			else if (row.kind !== 'note') answer.files[path] = { kind: row.kind, hash: row.hash };
+			else {
+				const text = this.segments.textUpTo(row.file_id, LIMITS.noteTextsNoteMax);
+				read += text?.length ?? LIMITS.noteTextsNoteMax;
+				answer.files[path] = { kind: 'note', hash: text === null ? null : textHash(text) };
+			}
+		}
+		return answer;
+	}
+
+	/**
+	 * Whether anybody else sees the files at some paths, or would see new ones there: for a program that is about to write
+	 * something personal. `folders`: of a new file right in each.
+	 */
+	othersSee(p: Principal, files: string[], folders: string[]): OthersSeeAnswer {
+		return othersSee(this, this.people.authorize(p), files, folders);
 	}
 
 	/**

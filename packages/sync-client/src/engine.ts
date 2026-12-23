@@ -1,9 +1,10 @@
-import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type CommitResult, type Claim, type ErrorCode, type FileMeta, type FoldersState, type Level, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
+import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type CommitResult, type Claim, type ErrorCode, type FileMeta, type FoldersState, type Level, type LogEntry, type OthersSee, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { mendWrites, PART } from './cut-short';
 import { clearOwnCopies, isOwnCode, ownCodeDir, OwnUpdates, runsOxidian } from './plugin-code';
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, isText, pluginCodeDir, syncs } from '@oxidian/paths';
 import { AgentApi } from './agent-api';
+import { atServer, type AtServer, type ByteHash } from './at-server';
 import { Api } from './api';
 import { diskState, sameAsSynced, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
@@ -11,6 +12,7 @@ import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, free
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
+import { othersSee, type AskedPath } from './others-see';
 import { lastRead, moveAside, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { sameStat } from './landing';
@@ -1195,6 +1197,51 @@ export class SyncEngine {
 	/** What is held on this device and why (`HeldKind`): waiting for quiet, refused, or in a folder someone else holds. */
 	heldHere(): HeldFileHere[] {
 		return this.leaving.list();
+	}
+
+	/**
+	 * @description Whether the server has exactly what the files at `paths` hold, by its own word for this question (at-server.ts), or
+	 *   why not as far as the looks so far know: `flush` has them looked at and sent.
+	 * @param sha256 - what to take a file's SHA-256 with; made anew for each
+	 */
+	async atServer(paths: readonly string[], sha256: () => ByteHash): Promise<Map<string, AtServer>> {
+		if (!(await this.loaded())) return new Map(paths.map((path) => [path, { state: 'unknown', reason: 'sync-off' }]));
+		const forbidden = new Set(this.leaving.list().flatMap((f) => (f.kind === 'forbidden' ? [f.path] : [])));
+		return atServer(this.ctx, this.api, paths, sha256, (path) => {
+			const { stopped, whole } = this.lastPass;
+			const offline = stopped === 'offline' || (!this.conn.connected && !whole);
+			return {
+				stopped: this.signedOut || this.conn.stopped ? 'off' : stopped === 'limited' ? 'limited' : offline ? 'offline' : null,
+				keptOff: this.deviceModeOf(path) === 'skip',
+				deletesPaused: this.progressOf.paused,
+				readOnly: this.mayOnlyRead(path) || this.ctx.keptOwn.has(path) || forbidden.has(path),
+				conflictLimit: !!this.progressOf.conflictCap?.paths.includes(path),
+				failed: this.progressOf.failed.get(path)
+			};
+		});
+	}
+
+	/**
+	 * @description Whether anybody else in the vault sees what is at some paths, or a new file there, by the server's word now
+	 *   (others-see.ts): never who, nor how many. What isn't sure is `unknown` or missing.
+	 * → KEY: "nobody" only while nothing at all of this device waits: a mark moves along with a folder that was moved here, and the
+	 *   server doesn't know yet. What was moved outside Obsidian is found by a whole look, so call `flush` first.
+	 */
+	async othersSee(asked: readonly AskedPath[]): Promise<Map<string, OthersSee>> {
+		if (!(await this.loaded())) return new Map();
+		const before = await this.nothingWaits();
+		const seen = await othersSee(this.api, asked, (path) => willSync(this.ctx, path) && this.deviceModeOf(path) !== 'skip');
+		if (!before || !(await this.nothingWaits())) for (const [path, others] of seen) if (!others) seen.set(path, 'unknown');
+		return seen;
+	}
+
+	/** Whether the last look at everything was a whole one, and nothing waits since: to be sent, moved or deleted, or for the person. */
+	private async nothingWaits(): Promise<boolean> {
+		const { whole, stopped } = this.lastPass;
+		if (!whole || stopped !== null || this.signedOut || this.busy()) return false;
+		if (this.progressOf.paused || this.ctx.deletesHeld || this.progressOf.conflictCap || this.notSent().waiting.length) return false;
+		if (!this.owed.empty || this.movesTo.size) return false;
+		return !(await this.folderMoves()).length && !(await this.placeholderMoves()).length;
 	}
 
 	/**

@@ -170,6 +170,28 @@ export interface NoteHead {
 	head: string;
 }
 
+/** `POST files/at`: what the server has at some paths at this moment, as the caller sees them. */
+export interface FilesAtAnswer {
+	/**
+	 * By path as it was asked, spelled in the same letter case. `hash`: a note's is the SHA-256 of its text as UTF-8, null when the
+	 * text is over `LIMITS.noteTextsNoteMax`; any other file's is its content hash (over its chunks' hashes).
+	 */
+	files: Record<string, { kind: FileKind; hash: string | null }>;
+	/** Paths where the caller sees no file. */
+	none: string[];
+	/** Paths not looked at, as the notes read came to `LIMITS.noteTextsBytes`: to be asked for again. */
+	later: string[];
+}
+
+/** Whether anybody but the person who asks sees a file: never who, nor how many. */
+export type OthersSee = boolean | 'unknown';
+
+/** `POST files/others`, by path as asked. */
+export interface OthersSeeAnswer {
+	files: Record<string, OthersSee>;
+	folders: Record<string, OthersSee>;
+}
+
 export type CommitResult =
 	| { ok: true; fileId: FileId; version: number }
 	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta };

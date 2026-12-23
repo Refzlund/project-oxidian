@@ -37,6 +37,8 @@ export const RPC_METHODS = [
 	'changes',
 	'snapshot',
 	'file',
+	'filesAt',
+	'othersSee',
 	'noteState',
 	'noteUpdate',
 	'noteLayout',

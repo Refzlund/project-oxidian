@@ -1,0 +1,437 @@
+/*
+	──────────────────────────────
+	   Other programs ask: is it on the server?
+	──────────────────────────────
+	Another program on this computer puts a question in `.oxidian/sync-status/` of the vault, and this answers it there.
+	The exact shape, for whoever writes such a program, is docs/sync-status.md: change both together.
+
+	→ KEY: files, not a local port. Any web page could call a port, which then needs a key, and a file to find both.
+	→ KEY: an answer says only what the asker could find out from the disk, but for whether the server has it: never a word
+	  of the engine's own messages (they can name the server or a person), only the reasons in `WhyNot` and `WhyUnknown`.
+	  Asked for it, also whether anybody else in the vault sees a file: never who, nor how many.
+	→ KEY: who may write in the vault may not write everywhere (an agent that is held to one folder), and an answer has some of
+	  the asker's own words in it. So no link is followed in here: not the folder's, nor one that lies where an answer goes.
+	→ KEY: nothing is written, and no folder made, until somebody asks. Until then this lists one folder that isn't there,
+	  once a second.
+	→ `.oxidian/` never syncs, so questions and answers stay on this computer.
+	→ NOTE: looked at by a timer, not by watching the folder: a watch needs the folder to be there, and misses changes on
+	  some network drives. Obsidian's timers keep going when it's minimised (it says so to Chromium).
+*/
+
+import type { OthersSee } from '@oxidian/protocol'
+import type { AskedPath, AtServer, ByteHash, SyncEngine } from '@oxidian/sync-client'
+
+/** Where questions and answers lie, in the vault. */
+export const ASK_FOLDER = '.oxidian/sync-status'
+
+const ASK = /^([A-Za-z0-9_-]{1,64})\.ask\.json$/
+const ANSWER = /^([A-Za-z0-9_-]{1,64})\.answer\.json(\.part)?$/
+/** The most one question may be: paths, bytes; and how many are worked on at a time (more wait their turn). */
+const MAX_PATHS = 1000
+const MAX_BYTES = 1024 * 1024
+const MAX_ASKS = 20
+/** The longest path the server takes. */
+const MAX_PATH = 1024
+/** A question older than this is taken away, with its answer: whoever asked has gone. */
+const FORGOTTEN_MS = 10 * 60_000
+/** An answer that isn't the last is written again this often, so its time says that Obsidian is still there. */
+const RENEW_MS = 4_000
+/** A question that can't be read may still be being written. */
+const HALF_WRITTEN_MS = 3_000
+/** What isn't there yet is asked about again after a second, then two, and so on up to this. */
+const AGAIN_AT_MOST_MS = 15_000
+/** Who else sees a file is told only this soon after sync looked at everything: a folder may be moved outside Obsidian at any time. */
+const LOOK_HOLDS_MS = 20_000
+
+/** What an answer file holds. */
+export interface Answer {
+	version: 1
+	/** When this was so, in ms. */
+	at: number
+	/** Nothing more comes: this is the last answer to the question. */
+	done: boolean
+	/** Each path as it was asked. */
+	files?: Record<string, FileAnswer & { others?: OthersSee }>
+	/** The question can't be read, or asks for too much. */
+	error?: 'bad-ask'
+}
+
+/** `folder`: only files are looked at. `bad-path`: no path inside the vault. */
+export type FileAnswer = AtServer | { state: 'folder' } | { state: 'refused'; reason: 'bad-path' }
+
+/** The disk, by paths in the vault. Node's own functions, as Obsidian's adapter can't replace a file in one step. */
+export interface AskDisk {
+	/** The names in a folder; none when it isn't there, or when it or a folder above it in the vault is a link. */
+	list(folder: string): Promise<string[]>
+	/** Of a plain file: null when there is none, or something else (a folder, a link, a pipe). `id`: another when it was made anew. */
+	stat(path: string): Promise<{ size: number; mtime: number; id: string } | null>
+	/** Whether there is a folder at a path of the vault (a link to one counts, as it does for Obsidian). */
+	isFolder(path: string): Promise<boolean>
+	/** Whether a path of the vault is the place it names, spelled as on the disk and as Obsidian has it: no link on the way, no other name. */
+	isItself(path: string): Promise<boolean>
+	read(path: string): Promise<string>
+	/** Writes a file anew, never through a link. */
+	write(path: string, text: string): Promise<void>
+	/** Over whatever is at `to`, in one step. */
+	rename(from: string, to: string): Promise<void>
+	/** Nothing happens when it isn't there. */
+	remove(path: string): Promise<void>
+}
+
+/** What answering needs. */
+export interface AskPorts {
+	disk: AskDisk
+	/** The engine, or null while there is none. */
+	engine(): Pick<SyncEngine, 'atServer' | 'othersSee' | 'flush'> | null
+	/** There is none yet, but there will be: Obsidian is only just starting. */
+	starting(): boolean
+	sha256(): ByteHash
+	now(): number
+}
+
+/** A question being answered. */
+interface Asked {
+	/** Which file it was read from: a new one of the same name is another question. */
+	from: string
+	paths: string[]
+	/** What is known of its paths so far. */
+	files: Map<string, FileAnswer>
+	/** Whether anybody else sees them, once all have settled; null: not asked. */
+	others: Map<string, OthersSee> | null
+	/** Sync has looked at everything since it was put: until then nothing found in a file's way counts, as it may be old. */
+	looked: boolean
+	lookedAt: number
+	/** How often the server was asked for it since, and no sooner than when it's asked again. */
+	tries: number
+	next: number
+	/** What its answer says, and nothing more will come. */
+	says: Pick<Answer, 'files' | 'error'>
+	last: boolean
+	/** What was written last, as text without its time, and when. */
+	written: string
+	writtenAt: number
+}
+
+/**
+ * Keeps something that costs the server from being done all the time because a program asks all the time: the more often it
+ * was done in the last ten minutes, the longer the next one waits.
+ */
+class Pace {
+	private times: number[] = []
+
+	/**
+	 * @param each - how much longer the next one waits for each of them
+	 * @param free - so many come at once
+	 */
+	constructor(
+		private readonly each: number,
+		private readonly free: number
+	) {}
+
+	mayGo(now: number): boolean {
+		this.times = this.times.filter((at) => now - at < 10 * 60_000)
+		return this.times.length < this.free || now - this.times[this.times.length - 1] >= this.each * (this.times.length - this.free + 1)
+	}
+
+	went(now: number): void {
+		this.times.push(now)
+	}
+}
+
+/** Answers other programs' questions, one look at the folder after the other. */
+export class Asks {
+	private readonly asked = new Map<string, Asked>()
+	private running = false
+	/** Sync is looking at everything for a question. */
+	private looking = false
+	/** Whole looks: a program that puts one question after the other gets some 110 an hour... */
+	private readonly looks = new Pace(2_000, 2)
+	/** ...and requests to the server: some 400 an hour. */
+	private readonly requests = new Pace(250, 20)
+	/** No sooner than this (a large file that is read again and again gets time in between). */
+	private notBefore = 0
+	/** Answers are written one after the other: never an older one over a newer. */
+	private writes: Promise<void> = Promise.resolve()
+	/** What failed last, so it's told once and not every second. */
+	private told = ''
+
+	constructor(private readonly ports: AskPorts) {}
+
+	/** Looks for questions, and answers what can be answered. Never throws. While the last look is still at it, it only keeps answers fresh. */
+	async tick(): Promise<void> {
+		for (const [id, asked] of this.asked) void this.write(id, asked)
+		if (this.running || this.ports.now() < this.notBefore) return this.writes
+		this.running = true
+		const began = this.ports.now()
+		try {
+			await this.round()
+		} catch (e) {
+			this.failed('looking for questions', e)
+		} finally {
+			this.running = false
+			const now = this.ports.now()
+			this.notBefore = now + 5 * (now - began)
+		}
+	}
+
+	private async round(): Promise<void> {
+		const { disk } = this.ports
+		const names = await disk.list(ASK_FOLDER)
+		if (!names.length && !this.asked.size) return
+		const there = new Set(names.flatMap((name) => ASK.exec(name)?.[1] ?? []))
+
+		// Whoever asked is done with it (or it was left from before): the answer goes too.
+		for (const id of this.asked.keys()) if (!there.has(id)) this.asked.delete(id)
+		for (const name of names) {
+			const id = ANSWER.exec(name)?.[1]
+			if (id && !there.has(id)) await this.alone(name, () => disk.remove(`${ASK_FOLDER}/${name}`))
+		}
+
+		for (const id of there) await this.alone(id, () => this.take(id))
+		for (const [id, asked] of this.asked) await this.alone(id, () => this.answer(id, asked))
+		this.lookNow()
+	}
+
+	/** Does one step for one question: what fails in it is told, and stops none of the others. */
+	private async alone(what: string, step: () => Promise<void>): Promise<void> {
+		try {
+			await step()
+		} catch (e) {
+			this.failed(what, e)
+		}
+	}
+
+	/** REPORT, once until something else fails: whoever asked gets no answer, or an old one, and takes that for "can't be told". */
+	private failed(what: string, e: unknown): void {
+		const told = `${what}: ${e instanceof Error ? e.message : String(e)}`
+		if (told === this.told) return
+		this.told = told
+		console.error(`Oxidian: couldn't answer a program that asked what is synced (${what})`, e)
+	}
+
+	/** Takes in a question that is new, and takes away one that is too old. */
+	private async take(id: string): Promise<void> {
+		const { disk, now } = this.ports
+		const file = `${ASK_FOLDER}/${id}.ask.json`
+		const stat = await disk.stat(file)
+		if (!stat) return void this.asked.delete(id)
+		// (Either way: a clock that was set back would keep one for good.)
+		const age = Math.abs(now() - stat.mtime)
+		if (age > FORGOTTEN_MS) {
+			this.asked.delete(id)
+			await disk.remove(file)
+			await disk.remove(`${ASK_FOLDER}/${id}.answer.json`)
+			return
+		}
+		const from = `${stat.id} ${stat.mtime} ${stat.size}`
+		if (this.asked.get(id)?.from === from) return
+		// Another question under the same name: the answer to the last one is none to this.
+		if (this.asked.delete(id)) await disk.remove(`${ASK_FOLDER}/${id}.answer.json`)
+		if ([...this.asked.values()].filter((asked) => !asked.last).length >= MAX_ASKS) return
+
+		const small = stat.size <= MAX_BYTES
+		const ask = small ? askIn(await disk.read(file)) : null
+		if (!ask && small && age < HALF_WRITTEN_MS) return
+		const paths = ask?.paths ?? []
+		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'waiting' }]))
+		const others = ask?.others ? new Map<string, OthersSee>() : null
+		const says: Asked['says'] = ask ? { files: shown(files, others) } : { error: 'bad-ask' }
+		this.asked.set(id, { from, paths, files, others, looked: false, lookedAt: 0, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
+	}
+
+	/**
+	 * Has sync look at everything now, hidden folders too, when a question waits for that: the same whole pass as every
+	 * minute's, so nothing goes that wouldn't have gone then.
+	 */
+	private lookNow(): void {
+		const { engine, now } = this.ports
+		const sync = engine()
+		if (!sync || this.looking || !this.looks.mayGo(now())) return
+		const waiting = [...this.asked.values()].filter((asked) => !asked.last && !asked.looked && asked.tries)
+		if (!waiting.length) return
+
+		this.looking = true
+		this.looks.went(now())
+		sync
+			.flush({ waitMs: 0 })
+			.then(() => {
+				for (const asked of waiting) Object.assign(asked, { looked: true, lookedAt: now(), tries: 0, next: 0 })
+			})
+			// They keep waiting, and the next look tries again.
+			.catch((e: unknown) => this.failed('having sync look', e))
+			.finally(() => (this.looking = false))
+	}
+
+	private async answer(id: string, asked: Asked): Promise<void> {
+		const { now } = this.ports
+		if (!asked.last && now() >= asked.next && this.requests.mayGo(now())) {
+			const { looked } = asked
+			const open = asked.paths.filter((path) => !isLast(asked.files.get(path)!))
+			for (const [path, found] of await this.find(open, looked)) asked.files.set(path, found)
+			const settled = [...asked.files.values()].every(isLast)
+			// (Another look, for who else sees them: with sync off there is none to wait for.)
+			const old = asked.others !== null && this.ports.engine() !== null && (!looked || now() - asked.lookedAt > LOOK_HOLDS_MS)
+			if (settled && old) asked.looked = false
+			const last = settled && !old
+			if (last && asked.others) await this.see(asked.files, asked.others)
+			asked.says = { files: shown(asked.files, asked.others) }
+			asked.last = last
+			// (Looked meanwhile: asked about at once.)
+			if (asked.looked === looked || old) asked.next = now() + Math.min(1000 * 2 ** asked.tries++, AGAIN_AT_MOST_MS)
+		}
+		await this.write(id, asked)
+	}
+
+	/** What the answers for some paths are now. */
+	private async find(paths: string[], looked: boolean): Promise<Map<string, FileAnswer>> {
+		const { disk, engine, now, sha256, starting } = this.ports
+		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'refused', reason: 'bad-path' }]))
+		const inside = paths.filter((path) => isInside(path.replace(/\/$/, '')))
+		const sync = engine()
+		if (!sync) {
+			for (const path of inside) files.set(path, starting() ? { state: 'waiting' } : { state: 'unknown', reason: 'sync-off' })
+			return files
+		}
+		const names: string[] = []
+		for (const path of inside) {
+			const isFolder = await disk.isFolder(path.replace(/\/$/, ''))
+			// (Said to be a folder, and none is there: no file is looked for.)
+			if (isFolder || path.endsWith('/')) files.set(path, { state: isFolder ? 'folder' : 'missing' })
+			else names.push(path)
+		}
+		if (!names.length) return files
+		this.requests.went(now())
+		for (const [path, found] of await sync.atServer(names, sha256)) files.set(path, looked || SURE_AT_ONCE.has(found.state) ? found : { state: 'waiting' })
+		return files
+	}
+
+	/** Finds whether anybody else sees what is at each path, or a new file there. What stays out of `others` can't be told. */
+	private async see(files: ReadonlyMap<string, FileAnswer>, others: Map<string, OthersSee>): Promise<void> {
+		const { disk, engine, now } = this.ports
+		const asked: AskedPath[] = []
+		for (const [path, found] of files) {
+			if (found.state === 'refused' && found.reason === 'bad-path') continue
+			// (Through a link it lies somewhere else in the vault too, or outside it, where others may see it.)
+			if (await disk.isItself(path.replace(/\/$/, ''))) asked.push({ path, folder: found.state === 'folder' || path.endsWith('/') })
+		}
+		if (!asked.length) return
+		this.requests.went(now())
+		for (const [path, seen] of (await engine()?.othersSee(asked)) ?? []) others.set(path, seen)
+	}
+
+	/** Writes what a question's answer says by now, unless the one there says the same and is recent enough, or was the last. */
+	private write(id: string, asked: Asked): Promise<void> {
+		return (this.writes = this.writes.then(async () => {
+			const { disk, now } = this.ports
+			const { says, last } = asked
+			const text = JSON.stringify([last, says])
+			if (this.asked.get(id) !== asked || (text === asked.written && (last || now() - asked.writtenAt < RENEW_MS))) return
+			const at = now()
+			const file = `${ASK_FOLDER}/${id}.answer.json`
+			try {
+				// (Taken back meanwhile: nobody would take the answer away until the next question.)
+				if (!(await disk.stat(`${ASK_FOLDER}/${id}.ask.json`))) return
+				await disk.write(`${file}.part`, JSON.stringify({ version: 1, at, done: last, ...says } satisfies Answer) + '\n')
+				await disk.rename(`${file}.part`, file)
+			} catch (e) {
+				// Written again at the next look. Windows refuses for as long as somebody reads the old one.
+				this.failed(`writing ${id}`, e)
+				return
+			}
+			Object.assign(asked, { written: text, writtenAt: at })
+		}))
+	}
+}
+
+/** What holds without a look at everything: the server's own word, and that it can't be told. */
+const SURE_AT_ONCE: ReadonlySet<AtServer['state']> = new Set<AtServer['state']>(['synced', 'unknown'])
+
+/** Whether nothing will change an answer by itself. */
+function isLast(answer: FileAnswer): boolean {
+	return (
+		answer.state !== 'waiting' &&
+		(answer.state !== 'unknown' || answer.reason === 'sync-off' || answer.reason === 'old-server' || answer.reason === 'large-note')
+	)
+}
+
+/** An answer's files: with who else sees them only when that was asked, and `unknown` until it's settled. */
+function shown(files: ReadonlyMap<string, FileAnswer>, others: ReadonlyMap<string, OthersSee> | null): NonNullable<Answer['files']> {
+	return Object.fromEntries([...files].map(([path, found]) => [path, others ? { ...found, others: others.get(path) ?? ('unknown' as const) } : found]))
+}
+
+/** What a question asks for, each path once; null when it isn't one, or asks for too many. */
+function askIn(text: string): { paths: string[]; others: boolean } | null {
+	let ask: unknown
+	try {
+		ask = JSON.parse(text.replace(/^\uFEFF/, ''))
+	} catch {
+		// RECOVER: said to whoever asked, as `bad-ask`.
+		return null
+	}
+	const { paths, others } = (ask ?? {}) as { paths?: unknown; others?: unknown }
+	if (!Array.isArray(paths) || paths.length > MAX_PATHS || !paths.every((p) => typeof p === 'string')) return null
+	return { paths: [...new Set(paths as string[])], others: others === true }
+}
+
+/** Whether a path is one inside the vault, written as Obsidian writes them. */
+function isInside(path: string): boolean {
+	return path.length <= MAX_PATH && !/[\\\0]|^[A-Za-z]:/.test(path) && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+}
+
+/** The computer's disk below the vault's folder `base`, by Node. */
+export function askDisk(node: typeof import('node:fs').promises, base: string): AskDisk {
+	const full = (path: string) => `${base}/${path}`
+	const unlessGone =
+		<T>(none: T) =>
+		(e: NodeJS.ErrnoException): T => {
+			if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return none
+			throw e
+		}
+	const remove = (path: string) => node.unlink(full(path)).catch(unlessGone(undefined))
+	const slashed = (path: string) => path.replace(/\\/g, '/').replace(/\/$/, '')
+	return {
+		list: async (folder) => {
+			const parts = folder.split('/')
+			for (let i = 1; i <= parts.length; i++) {
+				const at = await node.lstat(full(parts.slice(0, i).join('/'))).catch(unlessGone(null))
+				if (!at?.isDirectory()) return []
+			}
+			return node.readdir(full(folder)).catch(unlessGone<string[]>([]))
+		},
+		stat: async (path) => {
+			const at = await node.lstat(full(path)).catch(unlessGone(null))
+			return at?.isFile() ? { size: at.size, mtime: at.mtimeMs, id: String(at.ino) } : null
+		},
+		isFolder: (path) =>
+			node.stat(full(path)).then(
+				(at) => at.isDirectory(),
+				() => false
+			),
+		isItself: async (path) => {
+			try {
+				// Obsidian joins a letter and its accent, and so sync has no file by the other spelling.
+				if (path !== path.normalize('NFC')) return false
+				// Windows drops a dot or a space at a name's end, for most programs, and what follows a colon is no name of a file.
+				if (process.platform === 'win32' && /:|[. ](\/|$)/.test(path)) return false
+				const vault = slashed(await node.realpath(base))
+				// What isn't there yet is where its nearest folder is.
+				for (let at = path; at; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) {
+					// (`lstat`: a link that leads nowhere yet is there all the same, and what is written to it lands where it leads.)
+					if (await node.lstat(full(at)).catch(unlessGone(null))) return slashed(await node.realpath(full(at))) === `${vault}/${at}`
+				}
+				return true
+			} catch {
+				// RECOVER: what can't be looked up isn't sure.
+				return false
+			}
+		},
+		read: (path) => node.readFile(full(path), 'utf8'),
+		write: async (path, text) => {
+			await remove(path)
+			// `wx`: refused when something is there again, a link too.
+			await node.writeFile(full(path), text, { flag: 'wx' })
+		},
+		rename: (from, to) => node.rename(full(from), full(to)),
+		remove
+	}
+}

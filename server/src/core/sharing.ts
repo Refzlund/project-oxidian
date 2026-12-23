@@ -164,6 +164,16 @@ export class Sharing {
 	}
 
 	/**
+	 * Whether a rule of `owner` keeps everyone, also who joins later, from every file of theirs in a folder or below it, whatever it's
+	 * called or says of itself: a rule for all that is there, not one that asks for a tag or a name.
+	 */
+	keepsAll(owner: string, folder: string): boolean {
+		return this.rules(owner).some(
+			(rule) => !rule.from && rule.level === 'hidden' && rule.who === 'everyone' && !ofNewFiles(rule.ast, { under: folder, without: [] }, 'any').no
+		);
+	}
+
+	/**
 	 * Whether nothing an agent gets can open to anybody by being taken for a new file (`AgentAudience.oneAudience`).
 	 * What it gets is as open as its place (`AgentPrivacy.narrower`), so for each other person it is enough that they see all
 	 * of its places, or none that it may write in: worked out from the rules, never by looking through its files. Not while

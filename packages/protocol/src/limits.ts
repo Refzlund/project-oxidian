@@ -107,6 +107,8 @@ export const LIMITS = {
 	noteTextsBatch: 500,
 	noteTextsBytes: 4 * 1024 * 1024,
 	noteTextsNoteMax: 2 * 1024 * 1024,
+	/** Most paths one `POST files/at` may name. The notes it hashes are held to `noteTextsBytes` and `noteTextsNoteMax`. */
+	filesAtBatch: 1000,
 	/** Memory budget for loaded note segments on the server, in bytes. */
 	noteMemoryBudget: 32 * 1024 * 1024,
 	/** Updates stored for a note before it's compacted into one. */
