@@ -1747,6 +1747,29 @@ describe('two people in one spreadsheet, live', () => {
 		})
 	})
 
+	// Mutant killed: `#diskChange` giving the view the merged text before the sheet has it (the file then counts as taken in).
+	test('bound live, an edit another program made in the file that can\'t be taken in at first, nothing typed here: it shows once it is tried again, and what is typed then goes beside it', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const people = await pair(records())
+			const { a, b } = people
+			const { load } = a.session
+			a.session.load = () => {
+				throw new TypeError('put in by a test')
+			}
+			a.vault.outside('Budget', a.vault.disk('Budget').replace('"cell":"A2","input":"name2"', '"cell":"A2","input":"by hand"'))
+			await settle()
+			a.session.load = load
+			await a.view.save()
+			expect(cells(a)).toMatchObject({ A2: 'by hand' })
+			a.session.type('B1', 'hers')
+			await atRest(people)
+			for (const side of [a, b]) expect(cells(side)).toMatchObject({ A2: 'by hand', B1: 'hers' })
+		} finally {
+			said.mockRestore()
+		}
+	})
+
 	test('bound live, an edit another program made in the file that can\'t be taken in isn\'t written over by a save: it is taken in later, and sent', async () => {
 		const said = spyOn(console, 'error').mockImplementation(() => {})
 		try {
