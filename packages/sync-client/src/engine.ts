@@ -1749,7 +1749,9 @@ export class SyncEngine {
 			// the new file carries it rather than the placeholder.
 			if (rec?.placeholder && !sameKind) await this.bringDownInPlace(rec, to);
 			if (!rec || !sameKind) {
-				await this.syncPath(from);
+				// On an agent's machine it's known as gone before the new one is asked about, and a pass counts its delete, as for one deleted.
+				this.tellGone(from);
+				if (!(await this.leftToScan(from))) await this.syncPath(from);
 				await this.syncPath(to);
 				return;
 			}
@@ -4660,6 +4662,8 @@ export class SyncEngine {
 				this.events.emit('remote-file', { path: rec.path, deleted: true });
 				this.events.emit('remote-file', { path: file.path, deleted: false });
 			} else {
+				// (Missing here, it comes down again at its new path: what waits as it may be this one still does.)
+				if (this.gone && (await this.isGone(rec.path))) await this.gone.comesBack([rec]);
 				await this.tree.delete(rec.path);
 				this.ctx.again(rec.path);
 			}
@@ -4829,7 +4833,8 @@ export class SyncEngine {
 			await this.gone!.heard();
 			const left = await this.sendMissedMoves(gone, entries, true);
 			await this.gone!.settle(onDisk);
-			gone = await this.endMoves(left);
+			// Not one that a change from elsewhere still has to be written for (`retryFailedRemote`): that puts it back. Moved, it was found above.
+			gone = (await this.endMoves(left)).filter((r) => !this.retryRemote.has(r.fileId));
 			// They come down at a pass of their own. (One that couldn't be settled waits for the next one that comes.)
 			if (left.some((r) => !this.tree.byFile(r.fileId))) this.queuePass();
 		}

@@ -39,8 +39,12 @@ const TEXT_MAX = 512 * 1024;
 const TEXTS_MAX = 4 * 1024 * 1024;
 /** Most missing files whose text is asked of the server at once, where this machine keeps none (an exact folder's). */
 const ASKED_MAX = 50;
-/** Whether the missing files are still missing is looked at this often at most, however many new ones ask. */
+/**
+ * Whether the missing files are still missing is looked at this often at most, however many new ones ask. After a look that takes
+ * long, as with thousands of them, not again for this many times as long.
+ */
 const LOOKED_MS = 1_000;
+const LOOKED_TIMES = 20;
 /** Of the missing files that a new one is like, so many are kept: one of a folder made from a single template is like all of them. */
 const LIKE_MAX = 50;
 
@@ -82,6 +86,8 @@ interface Gone extends Held {
 	here?: 'back' | 'other';
 	/** The vault doesn't give it to this workspace any more: it's deleted there, or closed to it. */
 	taken?: true;
+	/** The server didn't say `oneAudience` when it was last remembered: somebody may be kept from it, whatever is said once it's gone. */
+	apart?: boolean;
 }
 
 /** What a new file may be or hold a part of, by the ids of missing files. */
@@ -142,7 +148,7 @@ export class LatelyGone {
 	/** What is being taken in of that: whoever asks meanwhile waits for it too. */
 	private hearing: Promise<unknown> = Promise.resolve();
 	/** Those that count as missing, as looked at last. */
-	private listed: { at: number; gone: Map<string, Gone> } | null = null;
+	private listed: { at: number; good: number; gone: Map<string, Gone> } | null = null;
 	private readonly judged = new Map<string, { size: number; mtime: number; is: Alike }>();
 	private rested = 0;
 
@@ -473,13 +479,22 @@ export class LatelyGone {
 
 	/** Of these missing files, those that hold a new one back. */
 	private closed(ids: readonly string[]): string[] {
-		return this.ports.oneAudience() ? ids.filter((id) => this.gone.get(id)?.taken) : [...ids];
+		return this.ports.oneAudience() ? ids.filter((id) => this.holdsAnyway(id)) : [...ids];
+	}
+
+	/**
+	 * Whether a missing file holds a new one back also when the server says `oneAudience`. That is said of what the workspace gets
+	 * now, so not of one that the vault took from it, nor of one that had lost its record here before it was said.
+	 */
+	private holdsAnyway(id: string): boolean {
+		const g = this.gone.get(id);
+		return !!g?.taken || (!!g?.apart && !this.ports.tree.byFile(id));
 	}
 
 	/** `LIKE_MAX` of these at most, first those that hold a new file back whatever the server says. */
 	private first<T>(all: readonly T[], idOf: (one: T) => string): T[] {
 		if (all.length <= LIKE_MAX) return [...all];
-		const anyway = new Set(all.filter((one) => this.gone.get(idOf(one))?.taken));
+		const anyway = new Set(all.filter((one) => this.holdsAnyway(idOf(one))));
 		return [...anyway, ...all.filter((one) => !anyway.has(one))].slice(0, LIKE_MAX);
 	}
 
@@ -489,6 +504,7 @@ export class LatelyGone {
 	 * @param held - what they held, where that is known already
 	 */
 	private async remember(recs: Iterable<TreeRecord>, how: Pick<Gone, 'here' | 'taken' | 'next'> = {}, held?: ReadonlyMap<TreeRecord, Held>): Promise<void> {
+		const apart = !this.ports.oneAudience();
 		let kept = [...this.gone.values()].reduce((n, g) => n + (g.text?.length ?? 0) + (g.was?.length ?? 0) + (g.next?.length ?? 0), 0);
 		const asks = { left: ASKED_MAX };
 		const changed: Gone[] = [];
@@ -500,7 +516,11 @@ export class LatelyGone {
 			const known = this.gone.get(fileId);
 			if (known?.hash === hash && how.next === undefined) {
 				known.left = now;
-				if ((how.here && !known.here) || (how.taken && !known.taken)) changed.push(Object.assign(known, how));
+				const more = (how.here && !known.here) || (how.taken && !known.taken);
+				if (more) Object.assign(known, how);
+				if (more || known.apart !== apart) changed.push(Object.assign(known, { apart }));
+				// (It may have been back when they were last looked at.)
+				this.listed?.gone.set(fileId, known);
 				continue;
 			}
 			const before = held?.get(rec) ?? (await this.heldBy(rec, asks));
@@ -510,7 +530,7 @@ export class LatelyGone {
 			if (text !== null && (text.length > TEXT_MAX || kept + text.length > TEXTS_MAX)) text = null;
 			kept += text?.length ?? 0;
 
-			const g: Gone = { fileId, path, size, hash, text, bytes: before.bytes, at: now, left: now, ...how };
+			const g: Gone = { fileId, path, size, hash, text, bytes: before.bytes, at: now, left: now, apart, ...how };
 			// Missing before, with another text: a new file may hold that one.
 			const was = !known || known.bytes || known.text === text ? known?.was : known.text === null || known.was === null ? null : `${known.text}\n${known.was ?? ''}`.slice(0, TEXT_MAX);
 			if (was !== undefined) g.was = was;
@@ -586,7 +606,7 @@ export class LatelyGone {
 	/** Those that count as missing, of all remembered. The others are forgotten once nothing here may be one of them. */
 	private async stillMissing(): Promise<ReadonlyMap<string, Gone>> {
 		const now = this.ports.now();
-		if (this.listed && Math.abs(now - this.listed.at) < LOOKED_MS) return this.listed.gone;
+		if (this.listed && Math.abs(now - this.listed.at) < this.listed.good) return this.listed.gone;
 		const named = new Set([...this.doubts.keys()].flatMap((path) => this.mayBe(path)));
 		const gone = new Map<string, Gone>();
 		const over: string[] = [];
@@ -594,8 +614,11 @@ export class LatelyGone {
 			const rec = this.ports.tree.byFile(g.fileId);
 			// (One that can't be looked at counts as missing: that only holds more back.)
 			const missing = !rec || !(await this.ports.fs.stat(rec.path).catch(() => null));
-			// (Given to this workspace again.)
-			if (!missing) delete g.taken;
+			// (Given to this workspace again. What waits as it may be this one still does.)
+			if (!missing && g.taken) {
+				delete g.taken;
+				g.here ??= 'back';
+			}
 			if ((rec && missing) || this.ports.waits(g.fileId)) g.left = now;
 			const news = Math.abs(now - g.left) < REMEMBERED_MS;
 			if ((missing || counts(g)) && (news || named.has(g.fileId))) gone.set(g.fileId, g);
@@ -609,7 +632,9 @@ export class LatelyGone {
 			this.texts = new KnownTexts();
 			for (const g of this.gone.values()) this.compareWith(g);
 		}
-		this.listed = { at: now, gone };
+		// (With thousands missing a look takes longer than that itself, and each new file would start another.)
+		const at = this.ports.now();
+		this.listed = { at, good: Math.max(LOOKED_MS, LOOKED_TIMES * (at - now)), gone };
 		return gone;
 	}
 
