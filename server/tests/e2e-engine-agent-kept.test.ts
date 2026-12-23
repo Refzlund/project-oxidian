@@ -186,10 +186,59 @@ test('a note deleted here with an edit that hasn’t gone up comes back with tha
 	end();
 	expect(agent.fs.text('Work/a.md')).toBe('a, and more\n');
 	cut = false;
-	expect((await agent.engine.flush()).done).toBe(true);
+	for (let i = 0; i < 2; i++) expect((await agent.engine.flush()).done).toBe(true);
+	await laptop.engine.syncNow();
+	expect([await onServer(laptop), laptop.fs.text('Work/a.md')]).toEqual([['Work/a.md', 'Work/b.md'], 'a, and more\n']);
+});
+
+/** Whether the server was told that a note has no more edits here: until then one that was sent counts as not sent (`LiveNotes.unsent`). */
+const counted = (agent: AgentDevice, fileId: string) => !(agent.engine as unknown as { notes: { unsent(fileId: string): boolean } }).notes.unsent(fileId);
+
+test('so does one whose edit is at the server, but isn’t counted there yet, and flush deletes nothing', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n' });
+	const agent = await agentOf(laptop);
+	await until(() => agent.engine.connected);
+	const fileId = agent.engine.fileIdOf('Work/a.md')!;
+	agent.fs.put('Work/a.md', 'a, and more\n');
+	agent.engine.fileChanged('Work/a.md');
+	await until(async () => (await laptop.engine.syncNow(), laptop.fs.text('Work/a.md') === 'a, and more\n'));
+	expect(counted(agent, fileId)).toBe(false);
+	agent.fs.files.delete('Work/a.md');
+	const end = agent.engine.wantBack(['Work/a.md']);
+	expect((await agent.engine.setDeviceMode('Work/a.md', 'keep')).downloaded).toEqual(['Work/a.md']);
+	end();
+	expect(agent.fs.text('Work/a.md')).toBe('a, and more\n');
+	for (let i = 0; i < 2; i++) expect((await agent.engine.flush()).done).toBe(true);
+	await laptop.engine.syncNow();
+	expect([await onServer(laptop), laptop.fs.text('Work/a.md'), laptop.engine.fileIdOf('Work/a.md')]).toEqual([['Work/a.md', 'Work/b.md'], 'a, and more\n', fileId]);
+}, 30_000);
+
+test('one that isn’t written, though nothing failed, isn’t said to be back, and is no delete', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n' });
+	let cut = false;
+	const net = (async (url: string, init?: RequestInit) => {
+		if (cut && init?.method === 'POST' && /\/notes\//.test(url)) throw new TypeError('no network');
+		return fetch(url, init);
+	}) as typeof fetch;
+	const agent = await agentOf(laptop, { options: { fetch: net, socket: noSocket } });
+	cut = true;
+	agent.fs.put('Work/a.md', 'a, and more\n');
+	await agent.engine.syncNow();
+	agent.fs.files.delete('Work/a.md');
+	const { replaceText } = agent.fs;
+	agent.fs.replaceText = async (path, was, text) => path !== 'Work/a.md' && replaceText.call(agent.fs, path, was, text);
+	const end = agent.engine.wantBack(['Work/a.md']);
+	expect((await agent.engine.setDeviceMode('Work/a.md', 'keep')).downloaded).toEqual([]);
+	end();
+	cut = false;
+	await agent.engine.flush();
+	expect(await onServer(laptop)).toEqual(['Work/a.md', 'Work/b.md']);
+	agent.fs.replaceText = replaceText;
+	for (let i = 0; i < 2; i++) await agent.engine.flush();
+	expect(agent.fs.text('Work/a.md')).toBe('a, and more\n');
 	await laptop.engine.syncNow();
 	expect(laptop.fs.text('Work/a.md')).toBe('a, and more\n');
-});
+}, 30_000);
 
 test('a read-only file deleted here is had again by asking for it, and flush is content', async () => {
 	const laptop = await laptopWith({ 'Read/a.txt': 'a', 'Read/b.md': 'b\n', 'Read/c.md': 'c\n' });

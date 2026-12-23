@@ -395,6 +395,8 @@ export interface WriteHow {
 	docWins?: boolean;
 	/** The note was let go (an editor, or a refusal), or has nothing new: a file missing now was deleted or moved meanwhile, and that stands. */
 	leaving?: boolean;
+	/** Asked for again after its file went: the file is put back, whatever the document holds. */
+	wanted?: boolean;
 	/**
 	 * The text the file's changes are merged against, instead of the last agreed text: an editor bound to the note
 	 * let it go, and this is what Obsidian last saved from it (the agreed text is from before it opened, since a
@@ -428,7 +430,7 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
 async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
-	const { docWins = false, leaving = false, base, editor, own } = how;
+	const { docWins = false, leaving = false, wanted = false, base, editor, own } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return null;
@@ -442,7 +444,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// → KEY: a note that arrives is written as it's applied, and once more for the change that brought its text, which waits its
 	//   turn: behind all else that came with it, minutes in a large vault. Deleted in between, it came back, the look for the
 	//   deletion found a file, and the note stayed on every device, with nobody told.
-	if (!stat && rec && (await textHash(current)) === rec.hash) return null;
+	if (!stat && rec && !wanted && (await textHash(current)) === rec.hash) return null;
 	// Nor one whose file was moved in the vault, with the move queued behind this: written back here, it would stay
 	// next to the moved file. The move's own change, read back from the server's log, writes it where it went.
 	if (!stat && rec && ctx.movingFrom(path)) return null;

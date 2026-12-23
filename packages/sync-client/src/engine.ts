@@ -2793,8 +2793,10 @@ export class SyncEngine {
 					await this.forget(rec);
 					continue;
 				}
-				await writeNote(this.ctx, rec.fileId);
-				back.push(rec.path);
+				await writeNote(this.ctx, rec.fileId, undefined, { wanted: true });
+				// (Only what is there is back. Anything else would be told as a delete by the next scan.)
+				if (await this.ports.fs.stat(rec.path)) back.push(rec.path);
+				else this.takingBack.add(rec.fileId);
 			} catch (e) {
 				// REPORT: it stays asked for, so its absence isn't a delete, now or once its place can be looked at (behind a link, and the
 				// link is taken away). The next pass tries again.
