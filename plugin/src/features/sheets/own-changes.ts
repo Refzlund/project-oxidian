@@ -433,10 +433,12 @@ export class OwnChanges {
 			// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
 			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
 			if (!tail) continue
-			// (By the name it had here: it is gone from what is shown next.)
-			const tab = hasSheet(next, move.sheet) ? undefined : this.#known?.sheets.find(({ sheet }) => sheet === move.sheet)?.name
+			// (By the name it had here: it is gone from what is shown next. Seen gone before this, by whoever's hand: no news.)
+			const gone = !hasSheet(next, move.sheet)
+			const tab = this.#known?.sheets.find(({ sheet }) => sheet === move.sheet)?.name
+			if (gone && tab === undefined) continue
 			let message: string
-			if (tab !== undefined) message = `The tab “${tab}” was deleted elsewhere, so ${typed ? `your text in it wasn't saved: ${typed}` : tail}`
+			if (gone) message = `The tab “${tab}” was deleted elsewhere, so ${typed ? `your text in it wasn't saved: ${typed}` : tail}`
 			else if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
 			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
 			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`

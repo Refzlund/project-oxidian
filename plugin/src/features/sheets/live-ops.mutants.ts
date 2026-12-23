@@ -283,7 +283,7 @@ const mutants: Mutant[] = [
 	{ name: "view: a change made where it was asked, not through others' that landed", file: view, find: 'const again = through?.[0].length === 1 ? through[0][0] : null', replace: 'const again = waiting.op', test: 'view' },
 	{ name: "view: a change others' moved made as asked", file: view, find: 'const asAsked = !waiting.landed.length || (!!again && sameLineOp(again, waiting.op))', replace: 'const asAsked = true', test: 'view' },
 	{ name: "view: an undo made again through others' changes", file: view, find: '!waiting.travel && !!again', replace: '!!again', test: 'view' },
-	{ name: 'view: a change not made, unsaid', file: view, find: `${T2}if (!made && !(waiting.travel && asAsked)) new Notice('Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn\\'t made. Try again.')\n`, replace: '', test: 'view' },
+	{ name: 'view: a change not made, unsaid', file: view, find: ` else if (!made && !(waiting.travel && asAsked)) new Notice('Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn\\'t made. Try again.')\n`, replace: '\n', test: 'view' },
 	{ name: 'view: queued lost lines not moved through changes that arrive', file: view, find: `${T2}this.#lostThrough(arrived, text)\n`, replace: '', test: 'view' },
 	{ name: 'view: lost lines not moved through own changes since the last write', file: view, find: `${T3}this.#lostThroughOps(ops, spreadsheet)\n`, replace: '', test: 'view' },
 	{ name: 'OwnChanges: own typed text not followed through arriving changes', file: own, find: `${T3}this.#typedThrough(op, read)\n`, replace: '', test: 'view' },

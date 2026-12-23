@@ -2468,7 +2468,7 @@ describe('two people in one spreadsheet, live', () => {
 			return { both, id }
 		}
 
-		test('the others answered, and it is gone: her change isn’t made, said, and both go on alike', async () => {
+		test.each([false, true])('the others answered, and it is gone: her change isn’t made, said (but where she deleted it herself), and both go on alike (hers: %p)', async (hers) => {
 			const { insertLines } = await import('./structure')
 			const { deleteSheet } = await import('./tabs')
 			const { both, id } = await withSecondTab(true)
@@ -2476,10 +2476,10 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.apply((s) => insertLines(s, id, 'row', 0, 1))
 			await settle()
 			expect(both.b.view.liveAgreeing).toBe(true)
-			both.a.session.apply((s) => deleteSheet(s, id))
+			both[hers ? 'b' : 'a'].session.apply((s) => deleteSheet(s, id))
 			await settle()
 			await drain(both)
-			expect(notices.slice(told)).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
+			expect(notices.slice(told)).toEqual(hers ? [] : ["Oxidian: The tab “Sheet 2” was deleted elsewhere, so your change of its rows or columns wasn't made."])
 			// (What comes in after it is still taken in, on both sides.)
 			both.a.session.type('B2', 'after')
 			both.b.session.type('B3', 'hers')
@@ -2489,6 +2489,50 @@ describe('two people in one spreadsheet, live', () => {
 			for (const side of [both.a, both.b]) {
 				expect(side.session.spreadsheet.sheets).toHaveLength(1)
 				expect([cells(side).B2, cells(side).B3, side.view.liveAgreeing]).toEqual(['after', 'hers', false])
+			}
+		})
+
+		/** Basia typed five values on "Two", Arthur, away since before that, put a row into the first tab, and so did she once the tab was gone. */
+		test.each([
+			['Carl deleted it', 3],
+			['she deleted it herself', 2]
+		])('seen gone before a race on the first tab is settled (%s): nobody is told that its cells were changed', async (_case, count) => {
+			const { insertLines } = await import('./structure')
+			const { deleteSheet } = await import('./tabs')
+			const start = spreadsheetWith(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`A${n}`, `name${n}`])))
+			// (So many cells that deleting it isn't kept as an edit of each: `maxChanged`.)
+			const text = `---\noxidian-sheet: true\n---\n${sheetBlock({ ...start, sheets: [...start.sheets, { sheet: 's2', name: 'Two', order: 1 }], cells: [...start.cells, ...Array.from({ length: 210 }, (_, i) => ({ sheet: 's2', cell: `A${i + 1}`, input: `line${i + 1}` }))] })}\n`
+			for (const order of orders) {
+				const told = notices.length
+				await idsInOrder(order, async () => {
+					const group = await steppedGroup(text, [10, 5, 20].slice(0, count), false)
+					const { a, b, c } = group.people
+					for (let row = 0; row < 5; row++) {
+						b.session.apply((s) => setInput(s, 's2', { row, col: 3 }, `typed${row}`))
+						await settle()
+					}
+					// All but what is Arthur's goes on its way.
+					const withoutHim = async () => {
+						for (let round = 0; round < 10; round++) {
+							for (const hop of group.hops().filter(({ label }) => !label.endsWith('a') && !label.startsWith('a'))) {
+								hop.run(true)
+								await settle()
+							}
+						}
+					}
+					await withoutHim()
+					;(c ?? b).session.apply((s) => deleteSheet(s, 's2'))
+					await settle()
+					await withoutHim()
+					expect(b.session.spreadsheet.sheets).toHaveLength(1)
+					a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+					await settle()
+					b.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
+					await settle()
+					await drainGroup(group)
+					for (const side of [b, c ?? b]) expect([side.ytext.toString(), side.session.spreadsheet.sheets.length]).toEqual([a.ytext.toString(), 1])
+				})
+				expect(notices.slice(told)).toEqual([])
 			}
 		})
 
