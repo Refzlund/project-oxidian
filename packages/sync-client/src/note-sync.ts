@@ -97,7 +97,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		// → KEY: on an agent's machine a record with a time no file has says the document may be ahead (`keepHeld`, `agree`): with
 		//   the edit that was in the way taken back, the file is only as last agreed on, not as the note is now.
 		if (!ctx.api.forAgent || rec.mtime !== -1 || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
-		if ((await ctx.notes.hasState(rec.fileId)) || (await fetched(ctx, rec.fileId))) await writeNote(ctx, rec.fileId);
+		if ((await ctx.notes.hasState(rec.fileId)) || (await fetched(ctx, rec.fileId))) await writeNews(ctx, rec.fileId);
 		return;
 	}
 	// An edit put into the document goes up by itself: held, it stays on the disk alone.
@@ -408,6 +408,17 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);
 	// (Unless it was opened and let go again meanwhile.)
 	if (ctx.letGo.get(fileId) === letGo) ctx.letGo.delete(fileId);
+}
+
+/**
+ * Writes what others changed in a note to its file. Where a scan judges deletes (`Ctx.counted`), one that has nothing in it that the
+ * file didn't isn't put back, whenever the file goes: before this, or between two looks at it. Else a removal right after a
+ * download would undo itself.
+ */
+export async function writeNews(ctx: Ctx, fileId: string): Promise<void> {
+	const rec = ctx.tree.byFile(fileId);
+	const nothingNew = !!rec && !!ctx.counted && (await textHash(await ctx.notes.text(fileId))) === rec.hash;
+	await writeNote(ctx, fileId, undefined, nothingNew ? { leaving: true } : {});
 }
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */

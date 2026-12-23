@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test';
-import { ofNewFiles, parseFilter, type Place } from './index';
+import { ofAnyFiles, ofNewFiles, parseFilter, type Place } from './index';
 
 /** 'yes', 'no', or 'either' when it can't be told. */
-function says(filter: unknown, place: Place): string {
+function says(filter: unknown, place: Place, of = ofNewFiles): string {
 	const ast = parseFilter(filter, 'rule');
 	if (!ast.ok) throw new Error(ast.error.error);
-	const { yes, no } = ofNewFiles(ast.value, place);
+	const { yes, no } = of(ast.value, place);
 	return yes && no ? 'either' : yes ? 'yes' : 'no';
 }
 const under = (folder: string, ...without: string[]): Place => ({ under: folder, without });
@@ -70,4 +70,16 @@ test('a new file has no tags or properties, and what goes by its name or type ca
 		['file.inFolder("Other") && file.name == "a.md"', 'no']
 	];
 	for (const [filter, answer] of cases) expect([filter, says(filter, at)]).toEqual([filter, answer]);
+});
+
+test('of files that are there already, what goes by their content can’t be told, and what goes by their folder can', () => {
+	const cases: [string, string][] = [
+		['file.hasTag("secret")', 'either'],
+		['!file.hasTag("shared")', 'either'],
+		['file.inFolder("Work")', 'yes'],
+		['file.inFolder("Other") && file.hasTag("secret")', 'no'],
+		['file.inFolder("Work") || file.hasTag("secret")', 'yes'],
+		['file.folder == "Other"', 'no']
+	];
+	for (const [filter, answer] of cases) expect([filter, says(filter, { in: 'Work' }, ofAnyFiles)]).toEqual([filter, answer]);
 });

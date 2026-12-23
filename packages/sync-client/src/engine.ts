@@ -11,7 +11,7 @@ import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, free
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
-import { lastRead, moveAside, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
+import { lastRead, moveAside, readSaved, syncNoteLocal, syncNoteRemote, writeNews, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { sameStat } from './landing';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
@@ -2827,8 +2827,7 @@ export class SyncEngine {
 
 	/**
 	 * Writes a note whose document changed from elsewhere to its file, which may be a while later: other work comes first. Not a
-	 * placeholder's: only its download writes it. Nor, where a scan judges deletes (`Ctx.counted`), one deleted here meanwhile with
-	 * nothing in it that its file didn't have: put back, an agent's `rm` right after a download would undo itself.
+	 * placeholder's: only its download writes it.
 	 */
 	private async writeArrived(fileId: string): Promise<void> {
 		const rec = this.tree.byFile(fileId);
@@ -2836,8 +2835,7 @@ export class SyncEngine {
 		// What such a file lacks would read as taken out by her, and go for everyone. Once it's settled, the change is written as the
 		// server's log names it (`apply` turned it down meanwhile, to be tried again).
 		if (rec && this.unsettled(rec)) return;
-		if (rec && this.ctx.counted && (await this.isGone(rec.path)) && (await textHash(await this.notes.text(fileId))) === rec.hash) return;
-		await writeNote(this.ctx, fileId);
+		await writeNews(this.ctx, fileId);
 	}
 
 	/** Forgets a synced file here, without a word to anyone: the vault keeps it. */

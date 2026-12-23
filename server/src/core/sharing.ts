@@ -1,6 +1,6 @@
 import { accessFor, agentSees, attachmentAccess, compileRule, loosens, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
 import { adminOnly, classifyPath } from '@oxidian/paths';
-import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
+import { matchesOrError, ofAnyFiles, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
 import { AGENT_EDITOR, levelFor, type Reader } from './access';
 import type { AgentPrivacy } from './agent-privacy';
@@ -141,6 +141,8 @@ export class Sharing {
 	 * What it gets is as open as its place (`AgentPrivacy.narrower`), so for each other person it is enough that they see all
 	 * of its places, or none that it may write in: worked out from the rules, never by looking through its files. Not while
 	 * somebody waits for one of them: it had that file before its owner opened it up, and they don't see it yet.
+	 * → KEY: alone in a vault, whoever is invited later counts. Nobody is there to be kept from what a rule hides from everyone,
+	 *   by a tag say, so an agent gets it (`narrower`): taken for a new file, it would open to them.
 	 */
 	oneAudience({ person, agent }: Reader): boolean {
 		if (!agent || this.people.agents.closedToo) return false;
@@ -148,11 +150,19 @@ export class Sharing {
 		const places = agent.folders
 			.filter((f) => f.level !== 'hidden')
 			.map((f) => ({ level: f.level, under: f.path, without: agent.folders.filter((h) => h.level === 'hidden' && (f.path === '' || inFolder(h.path, f.path))).map((h) => h.path) }));
-		const alike = this.people.others(person).every((other) => {
+		if (this.agentPrivacy.isAwaited(agent)) return false;
+		const others = this.people.others(person);
+		if (!others.length) {
+			const hides = this.rules(person).filter((rule) => !rule.from && rule.level === 'hidden' && rule.who === 'everyone');
+			return (
+				places.every(({ level: _, ...place }) => hides.every((rule) => !ofAnyFiles(rule.ast, place).yes)) ||
+				places.every(({ level, ...place }) => level !== 'edit' || hides.some((rule) => !ofNewFiles(rule.ast, place).no))
+			);
+		}
+		return others.every((other) => {
 			const says = places.map(({ level, ...place }) => ({ level, new: this.newFile(person, other, place) }));
 			return says.every((s) => s.new === 'seen') || says.every((s) => s.level !== 'edit' || s.new === 'kept');
 		});
-		return alike && !this.agentPrivacy.isAwaited(agent);
 	}
 
 	/** What a file says a person may do with it, whatever waits or is held of it. `notes`: what they have of the notes that embed it. */

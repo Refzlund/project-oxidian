@@ -376,3 +376,36 @@ test('a person deleting an attachment they may only read is told nothing, as eve
 	expect(refused).toEqual([]);
 	expect(await onServer(laptop)).toHaveLength(3);
 });
+
+// (After a second look, others' change has been written: what is removed then had it.)
+for (const [looks, how, news] of [[1, 'nothing new in it stays removed', false], [2, 'nothing new in it stays removed', false], [1, 'others’ change in it comes back', true]] as const)
+	test(`a note that is removed as its turn comes to be written, just after look ${looks} at it, with ${how}`, async () => {
+		const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n', 'Work/d.md': 'd\n' });
+		const agent = await agentOf(laptop, { options: { socket: noSocket } });
+		const { engine, fs } = agent;
+		const id = engine.fileIdOf('Work/a.md')!;
+		if (news) {
+			await laptop.engine.syncNow();
+			laptop.fs.put('Work/a.md', 'a, the person’s\n');
+			await laptop.engine.syncNow();
+		}
+		const inside = engine as unknown as { notes: { sync(id: string): Promise<unknown> }; writeArrived(id: string): Promise<void>; enqueue(task: () => Promise<void>): void };
+		const stat = fs.stat.bind(fs);
+		let left = looks;
+		fs.stat = async (path) => {
+			const seen = await stat(path);
+			if (path === 'Work/a.md' && !--left) {
+				fs.files.delete(path);
+				engine.fileDeleted(path);
+			}
+			return seen;
+		};
+		// (Its turn comes late: what was downloaded before it is written first.)
+		await inside.notes.sync(id);
+		if (!news) inside.enqueue(() => inside.writeArrived(id));
+		await engine.idle();
+		expect(left).toBeLessThanOrEqual(0);
+		await engine.flush();
+		expect(fs.text('Work/a.md')).toBe(news ? 'a, the person’s\n' : undefined);
+		expect(await onServer(laptop)).toEqual([...(news ? ['Work/a.md'] : []), 'Work/b.md', 'Work/c.md', 'Work/d.md']);
+	}, 20_000);
