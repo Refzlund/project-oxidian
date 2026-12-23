@@ -1,5 +1,11 @@
 # @oxidian/server
 
+## 0.8.4
+
+### Patch Changes
+
+- 07352d9: Some hidden folders were kept exactly as written though nobody who works in them had chosen that. New notes there can be edited together again.
+
 ## 0.8.3
 
 ### Patch Changes
