@@ -421,7 +421,12 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 
 	const arrival = new Arrival(ctx, path, remote, seen, clash);
 	try {
-		const at = await ctx.transfers.download(remote, path, () => arrival.where());
+		const at = await ctx.transfers.download(remote, path, async () => {
+			const to = await arrival.where();
+			const { fileId, version, hash, size } = remote;
+			if (ctx.gone && to?.path === path) await ctx.gone.comes({ path, fileId, kind: 'blob', version, hash, size });
+			return to;
+		});
 		if (at) ctx.progress.downloaded.files++;
 		if (at === path) {
 			if (arrival.gaveWay) tellReplaced(ctx, path, arrival.gaveWay);
@@ -454,6 +459,10 @@ const movesAlong = (ctx: Ctx, path: string): boolean => !!ctx.tree.get(path) && 
 async function arrived(ctx: Ctx, path: string, remote: FileMeta): Promise<void> {
 	const stat = (await ctx.fs.stat(path))!;
 	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: stat.mtime });
+	if (ctx.gone) {
+		await ctx.gone.came(path);
+		await ctx.gone.others(path);
+	}
 	await keepBase(ctx, path, remote.fileId);
 	ctx.events.emit('remote-file', { path, deleted: false });
 }
@@ -636,6 +645,7 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 			if (merged && 'text' in merged && checkStructured(path, merged.text)) {
 				// Saved again in the moment since it was read: planned again.
 				if (!(await ctx.fs.replaceText(path, ours!, merged.text))) return lookAgain(ctx, path);
+				await ctx.gone?.others(path);
 				await ctx.tree.set({ ...rec, version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
 				await ctx.store.set(`base:${rec.fileId}`, theirs);
 				if (merged.text !== theirs) await upload(ctx, path, ctx.tree.get(path), depth);

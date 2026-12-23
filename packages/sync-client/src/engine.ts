@@ -11,7 +11,7 @@ import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, free
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
-import { lastRead, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
+import { lastRead, moveAside, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { sameStat } from './landing';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
@@ -290,6 +290,8 @@ export class SyncEngine {
 	}
 	/** The last scan looked at every path (it wasn't stopped, braked or cut short by the request limit). */
 	private scanFinished = false;
+	/** On an agent's machine: whether a scan since the start has looked for what went missing while the program was off. */
+	private missingKnown = false;
 	private readonly progressOf = new Progress();
 	/** What may go up now, and what is held here and why (outgoing.ts). */
 	private readonly leaving: OutgoingGate;
@@ -305,6 +307,8 @@ export class SyncEngine {
 	private readonly refusals = new Map<string, string>();
 	/** Changes the server never took, moved to `.oxidian/unsaved/` since the last `flush` told of them: path → copy. */
 	private readonly movedAside = new Map<string, string>();
+	/** Files that are here again though they were deleted here (`Ctx.cameBack`), since the last `flush` told of them: id → where they were. */
+	private readonly cameBack = new Map<string, string>();
 	/** This agent's machine can't sign in any more (`signed-out`): nothing is tried until the next `start`. */
 	private signedOut: 'unauthorized' | 'agent-ended' | null = null;
 	/** The vault's exact folders and claims, as last heard. */
@@ -403,7 +407,8 @@ export class SyncEngine {
 				now: clock.now,
 				hashOf: async (path) => (await this.ctx.transfers.hashFile(path)).hash,
 				textOf: (fileId) => this.textThere(fileId),
-				oneAudience: () => this.api.oneAudience,
+				oneAudience: () => this.api.oneAudience && this.audienceKnown,
+				hears: () => this.conn.connected,
 				waits: (fileId) => this.copiesLeft.has(fileId)
 			});
 			this.leaving.last = (path, stat) => this.mayComeNew(path, stat);
@@ -566,7 +571,10 @@ export class SyncEngine {
 			merges: ports.merges ?? new NoteMerges(),
 			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),
-			movingFrom: (path) => amongMoves(this.movesFrom, path)
+			movingFrom: (path) => amongMoves(this.movesFrom, path),
+			cameBack: (rec) => {
+				if (this.api.forAgent && !this.isWanted(rec)) this.cameBack.set(rec.fileId, rec.path);
+			}
 		};
 		this.ctx.staging = new PluginStaging(this.ctx);
 		this.ctx.ownUpdates = new OwnUpdates(this.ctx, ports.ownCodeByUpdaterOnly ?? false);
@@ -579,6 +587,8 @@ export class SyncEngine {
 	async start(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
+		this.missingKnown = false;
+		this.audienceKnown = false;
 		// A new session: a first sync left unfinished asks for the server's list once more (see `wholeCount`).
 		this.wholeCount = null;
 		this.wholeListAsked = false;
@@ -1075,6 +1085,14 @@ export class SyncEngine {
 		const moves = this.owed.asked();
 		for (const [path, copy] of this.movedAside) refused.push({ path, why: `The server didn't take this change. Your version is kept in ${copy}.` });
 		this.movedAside.clear();
+		for (const [fileId, was] of this.cameBack) {
+			const path = this.tree.byFile(fileId)?.path;
+			// (Not here yet: it's said once it is.)
+			if (path === undefined) continue;
+			this.cameBack.delete(fileId);
+			const [how, where] = path === was ? ['moved, or given to somebody else,', 'once more'] : [`renamed to "${path}"`, 'there'];
+			refused.push({ path: was, why: `It was ${how} in the vault before it was deleted here, so it's here again. If you still mean to delete it, delete it ${where}.` });
+		}
 		return {
 			done: stopped === null && !waiting.length && !refused.length && !moves.length && !this.busy(),
 			waiting,
@@ -1799,7 +1817,12 @@ export class SyncEngine {
 	/** Takes a new file out of the vault again that went up from here just before the one it is went missing: that one goes there instead. */
 	private async takeBackNew(path: string): Promise<boolean> {
 		const rec = this.tree.get(path)!;
-		if (rec.kind === 'note' && this.notes.unsent(rec.fileId)) return false;
+		if (rec.kind === 'note') {
+			if (this.notes.unsent(rec.fileId)) return false;
+			// Not one that others wrote in since. (A note's version says nothing of that.)
+			await this.notes.sync(rec.fileId);
+			if ((await textHash(await this.notes.text(rec.fileId))) !== rec.hash) return false;
+		}
 		const [answer] = await this.renamed([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
 		if (answer.ok) await this.forget(rec);
 		return answer.ok;
@@ -1811,6 +1834,7 @@ export class SyncEngine {
 	 */
 	private async mayComeNew(path: string, stat: Stat): Promise<string | null> {
 		if (this.tree.get(path)) return null;
+		if (!this.missingKnown) return 'It may be a file that was moved while `oxidian` wasn’t running. It goes up once all files here have been looked at.';
 		const why = await this.gone!.why({ path, ...stat });
 		if (why && (!this.newAllowed.has(path) || this.gone!.mayBe(path).some((fileId) => this.copiesLeft.has(fileId)))) return why;
 		await this.gone!.sent(path, !!why);
@@ -2822,8 +2846,7 @@ export class SyncEngine {
 
 	/**
 	 * Writes a note whose document changed from elsewhere to its file, which may be a while later: other work comes first. Not a
-	 * placeholder's: only its download writes it. Nor, where a scan judges deletes (`Ctx.counted`), one deleted here meanwhile with
-	 * nothing in it that its file didn't have: put back, an agent's `rm` right after a download would undo itself.
+	 * placeholder's: only its download writes it.
 	 */
 	private async writeArrived(fileId: string): Promise<void> {
 		const rec = this.tree.byFile(fileId);
@@ -2831,8 +2854,7 @@ export class SyncEngine {
 		// What such a file lacks would read as taken out by her, and go for everyone. Once it's settled, the change is written as the
 		// server's log names it (`apply` turned it down meanwhile, to be tried again).
 		if (rec && this.unsettled(rec)) return;
-		if (rec && this.ctx.counted && (await this.isGone(rec.path)) && (await textHash(await this.notes.text(fileId))) === rec.hash) return;
-		// Missing: she may have deleted it meanwhile, behind other work.
+		// (One missing here, with nothing in it that its file didn't have, isn't put back: `writeOnce` sees to that.)
 		await writeNote(this.ctx, fileId);
 	}
 
@@ -4063,6 +4085,12 @@ export class SyncEngine {
 		this.ownCodeSettled = true;
 	}
 
+	/**
+	 * Whether the server's `oneAudience` counts: once what the log said with it is done here. Until then a folder that was taken from
+	 * the workspace may still have its files here, and those the word isn't true of.
+	 */
+	private audienceKnown = false;
+
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
 		// This read takes in everything logged so far, whatever asked for it.
@@ -4102,6 +4130,7 @@ export class SyncEngine {
 				await this.rescope(count);
 				await this.ports.store.delete(RESCOPE);
 			}
+			this.audienceKnown = this.api.oneAudience;
 			this.wholeCount = null;
 			// The network is back after reads that failed, and the socket still down: tried now, not at the end of its
 			// backoff. Once per return, and the backoff isn't started over: a socket blocked where HTTP gets through (a
@@ -4667,7 +4696,8 @@ export class SyncEngine {
 		//   before the deletion was heard of, and sent as a new file. Taken away for the old one, to come down again, it was
 		//   gone for good when the disk refused that once: tried again later, nothing brought it back.
 		if (!known && file.deleted) return;
-		if (file.kind === 'note') return syncNoteRemote(this.ctx, file);
+		if (known && file.deleted) await this.keepWanted(known);
+		if (file.kind === 'note') return syncNoteRemote(this.ctx, file, here || this.owed.has(file.fileId));
 		const rec = this.tree.byFile(file.fileId);
 		// On mobile data, a new file of the person's own over the limits arrives as a placeholder (the person sees it,
 		// and may open it), which downloads whole once it may (`TO_DOWNLOAD`, each pass). Any other waits in
@@ -4686,6 +4716,9 @@ export class SyncEngine {
 			const caseOnly = rec.path.toLowerCase() === file.path.toLowerCase();
 			// What Oxidian runs from stays where it is, whatever another device moved: the file comes down at its new path
 			// as well, and this one is this device's own again.
+			// On an agent's machine a file goes along as a note does, and what has its new path makes way: left where it was, it would
+			// be sent as a new file there, where its owner took it away from.
+			if (this.api.forAgent && !caseOnly && (await this.ports.fs.stat(rec.path))) await moveAside(this.ctx, file.path);
 			if (runsOxidian(this.ctx, rec.path) && !caseOnly) await this.tree.delete(rec.path);
 			else if ((caseOnly || !(await this.ports.fs.stat(file.path))) && (await this.ports.fs.stat(rec.path))) {
 				await this.ports.fs.rename(rec.path, file.path);
@@ -4696,7 +4729,10 @@ export class SyncEngine {
 				this.events.emit('remote-file', { path: file.path, deleted: false });
 			} else {
 				// (Missing here, it comes down again at its new path: what waits as it may be this one still does.)
-				if (this.gone && (await this.isGone(rec.path))) await this.gone.comesBack([rec]);
+				if (this.gone && (await this.isGone(rec.path))) {
+					this.ctx.cameBack(rec);
+					await this.gone.comesBack([rec]);
+				}
 				await this.tree.delete(rec.path);
 				this.ctx.again(rec.path);
 			}
@@ -4711,6 +4747,7 @@ export class SyncEngine {
 		// What Oxidian runs from stays, whatever became of it on the server: without it this device never syncs again.
 		if (!rec || runsOxidian(this.ctx, rec.path)) return;
 		if (this.gone) await this.gone.taken(rec, true);
+		await this.keepWanted(rec);
 		await this.keepUnsaved(rec);
 		await this.ports.fs.remove(rec.path, false);
 		await this.tree.delete(rec.path);
@@ -4740,6 +4777,15 @@ export class SyncEngine {
 			if (hash === rec.hash) return;
 			await putAside(this.ctx, rec.path, hash, stat);
 		}
+	}
+
+	/**
+	 * A note that was asked for again (`takeBack`) and isn't on the disk yet goes from the vault, or from what this workspace may see.
+	 * An edit of it that the server never took is in its document alone, and would go with that.
+	 */
+	private async keepWanted(rec: TreeRecord): Promise<void> {
+		if (rec.kind !== 'note' || !this.isWanted(rec) || !this.ctx.notTaken(rec.fileId) || !(await this.isGone(rec.path))) return;
+		await this.saveUnsaved(rec.path, await this.notes.text(rec.fileId));
 	}
 
 	/**
@@ -4782,7 +4828,8 @@ export class SyncEngine {
 		// words typed last may be in the document alone. Both are kept, but for what had reached the server anyway.
 		const later = this.api.forAgent && disk !== null && !this.ctx.held.has(fileId) && (await textHash(disk)) !== rec.hash;
 		const mine = new Set([later ? disk : null, text ?? disk]);
-		for (const kept of mine) if (stat && kept !== null && kept !== theirs) await this.saveUnsaved(rec.path, kept);
+		// (Of one that is missing, only what was asked for again: deleted here, it went with what was in it.)
+		for (const kept of mine) if ((stat || this.isWanted(rec)) && kept !== null && kept !== theirs) await this.saveUnsaved(rec.path, kept);
 		this.events.emit('refused', { path: rec.path, code });
 		if (failed !== undefined) {
 			// The file still has the refused text: a time no file has makes the next look put the server's there.
@@ -4866,6 +4913,7 @@ export class SyncEngine {
 			await this.gone!.heard();
 			const left = await this.sendMissedMoves(gone, entries, true);
 			await this.gone!.settle(onDisk);
+			this.missingKnown = true;
 			// Not one that a change from elsewhere still has to be written for (`retryFailedRemote`): that puts it back. Moved, it was found above.
 			gone = (await this.endMoves(left)).filter((r) => !this.retryRemote.has(r.fileId));
 			// They come down at a pass of their own. (One that couldn't be settled waits for the next one that comes.)

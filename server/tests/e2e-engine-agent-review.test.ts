@@ -351,10 +351,12 @@ test('a file or note removed here is deleted though its own upload is still in t
 	laptop.engine.fileRenamed('Work/d.md', 'Work/e.md');
 	await laptop.engine.syncNow();
 	for (const path of ['Work/a.md', 'Work/b.txt', 'Work/d.md']) agent.fs.files.delete(path);
+	expect((await agent.engine.flush()).refused.map((f) => f.path)).toEqual(['Work/d.md']);
 	expect((await agent.engine.flush()).done).toBe(true);
 	expect([agent.fs.text('Work/a.md'), agent.fs.text('Work/b.txt')]).toEqual(['a, the person’s\n', 'b, the person’s']);
-	// Only moved there: what was deleted here is deleted.
-	expect(await onServer(laptop)).toEqual(['Work/a.md', 'Work/b.txt']);
+	// Deleted where it no longer was: it's back under its new name.
+	expect(agent.fs.text('Work/e.md')).toBe('d\n');
+	expect(await onServer(laptop)).toEqual(['Work/a.md', 'Work/b.txt', 'Work/e.md']);
 });
 
 // ── Deletes the server refuses ──
