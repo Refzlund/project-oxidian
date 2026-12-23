@@ -431,7 +431,7 @@ export class GridView {
 
 	/** Whether nothing shows in a cell (and no merge covers it): overflowing text may run over it. */
 	#isEmpty(row: number, col: number): boolean {
-		return this.session.value(row, col) === null && !this.layout.mergeAt.has(`${row},${col}`)
+		return !this.layout.mergeAt.has(`${row},${col}`) && oneCell('a cell beside one drawn', () => this.session.value(row, col) === null, () => false)
 	}
 
 	/** The nearest filled cell left of the view in a row, when its text runs into view. */

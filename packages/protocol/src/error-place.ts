@@ -4,6 +4,9 @@
  */
 export function kindAndPlace(error: unknown): string {
 	if (!(error instanceof Error)) return 'Not an error that was thrown.';
-	const frames = (error.stack ?? '').split('\n').filter((line) => /^\s*at /.test(line));
-	return [error.name, ...frames.slice(0, 6)].join('\n');
+	// (The stack begins with the message, which may have lines of its own that read as places: "at Anna's".)
+	const { name, message, stack = '' } = error;
+	const said = stack.indexOf(message);
+	const frames = said < 0 ? [] : stack.slice(said + message.length).split('\n').filter((line) => /^\s*at /.test(line));
+	return [name, ...frames.slice(0, 6)].join('\n');
 }

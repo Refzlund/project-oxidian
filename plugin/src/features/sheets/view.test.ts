@@ -4887,6 +4887,32 @@ describe('two people in one spreadsheet, live', () => {
 		/** Types `text` in `cell`. */
 		const typed = (cell: string, text: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(cell)!, text)
 
+		test('a formula that can\'t be calculated stops neither person, and the note opens as ever', async () => {
+			// (What the console is told of it isn't asked here: `one-cell.test.ts`.)
+			const said = console.error
+			console.error = () => {}
+			try {
+				const deep = `=${'('.repeat(50_000)}A1${')'.repeat(50_000)}`
+				const people = await realSessions(() => pair(records(), 3, {}, [10, 20]))
+				const { a, b } = people
+				real(a).apply(typed('B1', deep))
+				await atRest(people)
+				real(b).apply(typed('B2', 'his'))
+				await atRest(people)
+				real(a).apply(typed('B3', 'hers'))
+				await atRest(people)
+				expect(a.ytext.toString()).toBe(b.ytext.toString())
+				const all = { name1: { B: deep }, name2: { B: 'his' }, name3: { B: 'hers' }, name4: {}, name5: {}, name6: {} }
+				for (const side of [a, b]) expect(byRecord(side)).toEqual(all)
+				await a.view.save()
+				expect(a.vault.disk('Budget')).toContain('| 1 | name1 | #ERROR! |')
+				const again = await realSessions(() => openView({ Budget: a.vault.disk('Budget') }, 'Budget'))
+				expect(byRecord(again as never)).toEqual(all)
+			} finally {
+				console.error = said
+			}
+		})
+
 		/** Two people live, each step of either reaching the other before the next. */
 		async function livePair(clients: [number, number] = [10, 5], present = false) {
 			const both = await realSessions(() => steppedPair(records(true), clients, present))
