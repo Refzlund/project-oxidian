@@ -1,5 +1,4 @@
 ---
-"@oxidian/sync-client": patch
 "@oxidian/plugin": patch
 ---
 
