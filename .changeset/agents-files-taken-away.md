@@ -5,4 +5,4 @@
 "@oxidian/filters": patch
 ---
 
-AI agents: a file that its owner deletes, moves or makes Private stays that way, also when an agent's program is stopped at a bad moment, starts without reaching the server, or has another file with the new name. What somebody else writes in an agent's new file stays in the vault, and so does a picture that the agent changed and moved until the new one may go up. What an agent removes right after it was downloaded stays removed. And in a vault with one person, what a rule hides from everyone stays closed for whoever is invited later, also when an agent makes another kind of file of it.
+AI agents: steadier where their work and people's meet. What you delete, move or close stays that way on an agent's computer too, also after its program was interrupted or offline. What you write in a file an agent has just made is kept, and what an agent removes stays removed. A new file that its program can't tell from one that went missing waits, and the agent is told so.

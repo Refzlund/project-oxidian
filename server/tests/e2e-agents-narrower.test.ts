@@ -327,6 +327,8 @@ const waitsOver = () => {
 		core().tick();
 	}
 };
+/** A program says over its socket that it has sent everything, and nothing waits for that word: until it's there, a new picture's own wait hasn't begun. */
+const allSent = () => until(async () => !(await laptop.engine.api.heldFiles()).some((f) => f.reason === 'waiting'));
 const heldNow = async () => (await laptop.engine.api.heldFiles()).filter((f) => f.reason === 'held').map((f) => f.path);
 const edited = (agent: AgentDevice, path: string, find: string, replace: string) => expect(callAs(agent, 'agentTool', 'edit', { path, find, replace, all: false })).toMatchObject({ ok: true, value: { done: { replaced: 1 } } });
 /** Its person writes a file, and their laptop sends it. */
@@ -380,6 +382,7 @@ for (const order of ['in one go', 'the note first', 'the picture first', 'in one
 				await agent.engine.flush();
 			}
 		if (order.endsWith('written on after')) edited(agent, 'Site/report.md', '![[chart.png]]', '![[chart.png]] #done');
+		await allSent();
 		waitsOver();
 		expect([await sees(basia), await heldNow()]).toEqual([['Site/chart.png', 'Site/open.md', 'Site/report.md'], []]);
 	}, 30_000);
@@ -483,6 +486,7 @@ for (const first of ['its note', 'the picture', 'either, as the program sends th
 			await laptop.engine.syncNow();
 			world.server.advance(5_000);
 			await writes(agent);
+			await allSent();
 			waitsOver();
 			expect([(await sees(basia)).includes('Site/shot.png'), await heldNow()]).toEqual([true, []]);
 		}, 30_000);
