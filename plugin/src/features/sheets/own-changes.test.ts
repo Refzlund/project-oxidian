@@ -218,7 +218,7 @@ describe('two structural changes to one sheet at the same moment', () => {
 			const fix = own.arrived([arrival(theirs({}, start))], mergedNote(start, left ? typed : inserted, without))!
 			const placed = own.place(fix, fix.theirs)
 			expect(serializeSheet(placed.spreadsheet).split('\n').sort()).toEqual(serializeSheet(without).split('\n').sort())
-			expect(placed.notices).toEqual([{ message: "The row or column of B5 was deleted elsewhere at the same moment, so your text wasn't saved: on the tab", copy: 'on the tab' }])
+			expect(placed.notices).toEqual([{ message: "The tab “Two” was deleted elsewhere, so your text in it wasn't saved: on the tab", copy: 'on the tab' }])
 			expect(own.take()).toMatchObject([{ kind: 'answer', to: '0' }])
 		})
 
@@ -274,7 +274,7 @@ describe('two structural changes to one sheet at the same moment', () => {
 			const placed = own.place(fix, fix.theirs)
 			// (A cell on no tab isn't in the block, and stops the workbook.)
 			expect(placed.spreadsheet.cells.filter((cell) => cell.sheet === 's2')).toEqual([])
-			expect(placed.notices).toEqual([{ message: "The row or column of F1 was deleted elsewhere at the same moment, so your text wasn't saved: ='Sheet 1'!A6", copy: "='Sheet 1'!A6" }])
+			expect(placed.notices).toEqual([{ message: "The tab “Two” was deleted elsewhere, so your text in it wasn't saved: ='Sheet 1'!A6", copy: "='Sheet 1'!A6" }])
 		})
 
 		test('a race answered: an edit of hers on it isn’t written again, and is told', () => {
@@ -287,7 +287,7 @@ describe('two structural changes to one sheet at the same moment', () => {
 			const fix = own.arrived([{ op: { kind: 'answer', id: 'x', to: 'w' }, unseen: 1, gap: false, author: 'arthur' }], noteOf(deleteSheet(start, 's2')))!
 			const placed = own.place(fix, fix.theirs)
 			expect(serializeSheet(placed.spreadsheet)).toBe(serializeSheet(deleteSheet(start, 's2')))
-			expect(placed.notices).toEqual([{ message: "The row or column of D1 was deleted elsewhere at the same moment, so your text wasn't saved: on the tab", copy: 'on the tab' }])
+			expect(placed.notices).toEqual([{ message: "The tab “Two” was deleted elsewhere, so your text in it wasn't saved: on the tab", copy: 'on the tab' }])
 		})
 	})
 
