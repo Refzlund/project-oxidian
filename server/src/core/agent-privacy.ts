@@ -5,7 +5,6 @@ import { LIMITS, type Level } from '@oxidian/protocol';
 import { AGENT_EDITOR, editorOf, type Reader } from './access';
 import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
-import { inFolder, relativeTo } from './folder-state';
 import { keepClosed, UNTIL_READ, type Change, type Standing } from './kept-closed';
 import type { NoteHistory } from './note-history';
 import { getFile, pathKey, type FileRow } from './rows';
@@ -89,11 +88,11 @@ export class AgentPrivacy {
 		if (!agent || this.agents.closedToo) return false;
 		return this.sql
 			.all<FileRow>("SELECT * FROM files f WHERE deleted = 0 AND scope = 'vault' AND EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.level = 'hidden')")
-			.some((row) => agentSees(row.path, agent.folders) !== 'hidden' && this.narrower(row, person, agentId) && !this.kept(row, person, agentId) && this.sharing.level({ person, admin }, row) !== 'hidden');
+			.some((row) => this.sharing.lanes.sees(row.path, agent) !== 'hidden' && this.narrower(row, person, agentId) && !this.kept(row, person, agentId) && this.sharing.level({ person, admin }, row) !== 'hidden');
 	}
 
 	/** Whether an agent made a file and was the last to write in it. */
-	private isOwnWork(row: FileRow, agentId: string): boolean {
+	isOwnWork(row: FileRow, agentId: string): boolean {
 		if (!this.agents.made(agentId, row.file_id)) return false;
 		const by = AGENT_EDITOR + agentId;
 		if (row.kind === 'note') return this.history.isOwn(row.file_id, by);
@@ -136,11 +135,13 @@ export class AgentPrivacy {
 	}
 
 	/**
-	 * Whether a Private mark covers a file, or did until a moment ago (`KeptClosed.lift`). Only a mark that hides: one that
-	 * shares it says nothing of the sort.
+	 * Whether a Private mark covers a file, or did until a moment ago (`KeptClosed.lift`): where it is, or where it stands for in
+	 * a lane's base. Only a mark that hides: one that shares it says nothing of the sort.
 	 */
 	private marked(row: FileRow): boolean {
-		return this.sharing.settingsCovering(row).some((mark) => mark.level === 'hidden') || this.sharing.keptClosed.inLifted(row.owner, row.path);
+		return [row.path, ...this.sharing.lanes.places(row.path)].some(
+			(path) => this.sharing.settingsCovering({ ...row, path }).some((mark) => mark.level === 'hidden') || this.sharing.keptClosed.inLifted(row.owner, path)
+		);
 	}
 
 	private isNote(row: FileRow): boolean {
@@ -295,7 +296,7 @@ export class AgentPrivacy {
 		const row = stood && getFile(this.sql, fileId);
 		if (!row) return;
 		for (const { agent } of this.toTell()) {
-			if (stood.get(agent.agentId) === 'seen' || agentSees(row.path, agent.folders) === 'hidden') continue;
+			if (stood.get(agent.agentId) === 'seen' || this.sharing.lanes.sees(row.path, agent) === 'hidden') continue;
 			this.sql.run(
 				`INSERT INTO access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, 'hidden', NULL, ?, 0)
 				 ON CONFLICT (file_id, person_id) DO UPDATE SET loosen_at = excluded.loosen_at WHERE held = 0`,
@@ -318,15 +319,16 @@ export class AgentPrivacy {
 	}
 
 	/** Whether somebody waits for a file in this agent's folders: not one the agent made itself, nor a new one in its first hold. */
-	isAwaited({ agentId, folders }: AgentReader['agent']): boolean {
+	isAwaited(agent: AgentReader['agent']): boolean {
 		return this.sql
 			.all<FileRow>("SELECT f.* FROM access a JOIN files f ON f.file_id = a.file_id WHERE a.loosen_at IS NOT NULL AND a.level = 'hidden' AND f.deleted = 0")
-			.some((row) => agentSees(row.path, folders) !== 'hidden' && !this.sharing.newFileHeld(row) && !this.isOwnWork(row, agentId));
+			.some((row) => this.sharing.lanes.sees(row.path, agent) !== 'hidden' && !this.sharing.newFileHeld(row) && !this.isOwnWork(row, agent.agentId));
 	}
 
-	/** Someone writes in a file: what an agent made and is kept from somebody is its own work no more (`isOwnWork`). */
+	/** Someone writes in a file: what an agent made and is kept from somebody, or lies in a lane, is its own work no more (`isOwnWork`). */
 	writing(row: FileRow, editor: string): void {
-		if (!editor.startsWith(AGENT_EDITOR) && this.sql.all('SELECT 1 FROM agent_files WHERE file_id = ? AND made = 1', row.file_id).length && this.sharing.shutOut(row).length) this.turning(row.file_id);
+		if (editor.startsWith(AGENT_EDITOR) || !this.sql.all('SELECT 1 FROM agent_files WHERE file_id = ? AND made = 1', row.file_id).length) return;
+		if (this.sharing.shutOut(row).length || this.sharing.lanes.places(row.path).length) this.turning(row.file_id);
 	}
 
 	/**
@@ -451,31 +453,36 @@ export class AgentPrivacy {
 	/**
 	 * @description A file is about to be moved: when that isn't its owner's doing, it is held back from every agent it would come
 	 *   into the folders of, as a lane's copy is (`Lanes.guard`), until its owner shares it: they may have meant to keep that
-	 *   agent from it. Moved out of an agent's folders, by anyone, there is nothing left to hold.
+	 *   agent from it. Moved out of an agent's folders, by anyone, there is nothing left to hold. A lane's copy that its owner
+	 *   takes out of the lane is a file of its own from then on. (Not one that is in another folder of lanes: a lane's folder
+	 *   renamed outside Obsidian comes here file by file.)
 	 */
 	moved(mover: Reader, row: FileRow, to: string): void {
 		const mine = mover.agent?.agentId;
-		const from = editorOf(mover) === row.owner ? null : this.keptAt(mover, row);
+		const { lanes } = this.sharing;
+		const byOwner = editorOf(mover) === row.owner;
+		if (byOwner && !/(^|\/)lanes\//i.test(to) && !lanes.places(to).length) lanes.letGo(row.file_id);
+		const from = byOwner ? [] : this.keptAt(mover, row);
 		for (const { agent } of this.agents.notEnded()) {
 			const who = AGENT_EDITOR + agent.agentId;
-			if (agentSees(to, agent.folders) === 'hidden') this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', row.file_id, who);
-			else if (from !== null && agent.agentId !== mine && agentSees(from, agent.folders) === 'hidden')
+			if (lanes.sees(to, agent) === 'hidden') this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', row.file_id, who);
+			else if (agent.agentId !== mine && from.some((path) => lanes.sees(path, agent) === 'hidden'))
 				this.sql.run("INSERT OR REPLACE INTO access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, 'hidden', NULL, NULL, 1)", row.file_id, who);
 		}
 	}
 
 	/**
-	 * The place a file is judged by when someone moves it (`moved`): where it is, or for a lane's copy, its original. Null for one
-	 * the moving agent made itself, which was never kept from anyone.
+	 * The places a file is judged by when someone moves it (`moved`): where it is; in a lane, where it stands for and, for a
+	 * copy, where its original is, rather than the lane's own folder, which may be its agent's alone. One the moving agent made
+	 * outside a lane was never kept from anyone.
 	 */
-	private keptAt(mover: Reader, row: FileRow): string | null {
-		for (const lane of this.sql.all<{ lane_id: string; folder: string }>("SELECT lane_id, folder FROM lanes WHERE state = 'open'")) {
-			if (!inFolder(row.path, lane.folder)) continue;
-			const key = relativeTo(row.path, lane.folder).toLowerCase();
-			const original = this.sql.all<{ path: string }>('SELECT f.path FROM lane_files t JOIN files f ON f.file_id = t.base_file_id WHERE t.lane_id = ? AND t.path_key = ?', lane.lane_id, key)[0];
-			if (original) return original.path;
-		}
-		return mover.agent && this.agents.made(mover.agent.agentId, row.file_id) ? null : row.path;
+	private keptAt(mover: Reader, row: FileRow): string[] {
+		const { lanes } = this.sharing;
+		const copy = lanes.copyOf(row.file_id);
+		const original = copy?.base_file_id ? getFile(this.sql, copy.base_file_id) : null;
+		const places = lanes.places(row.path);
+		if (original) return [original.path, ...places];
+		return mover.agent && this.agents.made(mover.agent.agentId, row.file_id) ? places : [row.path];
 	}
 
 	/** An edit to a file, whoever's, that may have changed nothing `telling` looks at: its owner's own wait starts again. */
@@ -508,7 +515,9 @@ export class AgentPrivacy {
 		const rows = this.sharing.ownFilesIn(owner, folder.replace(/\/+$/, ''));
 		const pictures = this.picturesFor(owner, rows.flatMap((row) => (this.isNote(row) ? this.embedsIn(row.file_id) : [])));
 		const paths = [...rows.map((row) => row.path), ...pictures.map((id) => getFile(this.sql, id)?.path ?? '')];
-		for (const { agent } of agents) if (paths.some((path) => agentSees(path, agent.folders) !== 'hidden')) this.files.rescope(agent.agentId);
+		// A lane's files that stand for a place there go by the mark too.
+		const inLanes = this.sharing.lanes.mayStandFor(folder);
+		for (const { agent } of agents) if (inLanes || paths.some((path) => this.sharing.lanes.sees(path, agent) !== 'hidden')) this.files.rescope(agent.agentId);
 	}
 
 	// ── New files, once their hold is over ──

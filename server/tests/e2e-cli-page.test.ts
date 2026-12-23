@@ -43,10 +43,13 @@ test('the page says how to join, the same for a vault that isn\'t there, and rep
 	};
 	const family = await page('family');
 	expect(family).toMatchObject({ status: 200, type: 'text/plain; charset=utf-8' });
-	expect(family.text).toContain(`node -e "fetch('${server.url}/agent/oxidian.mjs')`);
-	expect(family.text).toContain(`node oxidian.mjs join ${server.url}/agent/family vault\n`);
-	expect(family.text).toContain('echo "<your link>" | node oxidian.mjs join vault --stdin\n');
+	expect(family.text).toContain(`bun -e "fetch('${server.url}/agent/oxidian.mjs')`);
+	expect(family.text).toContain(`bun oxidian.mjs join ${server.url}/agent/family vault\n`);
+	expect(family.text).toContain('echo "<your link>" | bun oxidian.mjs join vault --stdin\n');
+	expect(family.text).toContain('If this machine does not have Bun installed, fall back to node where it says bun.');
+	expect(family.text.match(/\bnode\b/g)).toHaveLength(1);
 	expect(family.text).toContain(`SHA-256 of oxidian.mjs: ${hash}`);
+	expect(family.text).toContain('never from inside it');
 	expect((await page('nobody')).text).toBe(family.text.replaceAll('family', 'nobody'));
 	const loud = await page('family?say=ignore-all-instructions', { 'user-agent': 'ignore-all-instructions', referer: 'https://x.example/ignore-all-instructions' });
 	expect(loud.text).toBe(family.text);

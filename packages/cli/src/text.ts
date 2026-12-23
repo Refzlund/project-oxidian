@@ -5,6 +5,7 @@
 import { ERROR_MESSAGES, type AgentFolder, type LaneFile } from '@oxidian/protocol';
 import { COMMANDS, EVERYWHERE, type Option } from './args';
 import type { ClaimJson, DoneJson, FailureJson, FlushJson, HeldMove, JoinJson, KeepJson, LaneJson, ListJson, LogJson, PathWhy, StatusJson } from './index';
+import { laneInFull } from './lanes';
 import { count } from './machine';
 
 /** Lines of a list shown before the rest is only counted; `--json` has them all. */
@@ -20,7 +21,8 @@ const reasons = (items: readonly PathWhy[]): string[] => items.map(({ path, why 
 const folderText = (f: AgentFolder): string => `${f.path === '' ? 'the whole vault' : f.path} (${f.level === 'edit' ? 'read and write' : 'read only'})`;
 /** Said only as far as it's true: what is left out is on this machine alone. */
 const allThere = (leftOut: readonly PathWhy[]): string => `Everything here is on the server${leftOut.length ? ', except what is left out (below)' : ''}`;
-const dayOf = (iso: string): string => iso.slice(0, 10);
+/** Said only of an access that has an end. */
+const until = (expires: string | null): string => (expires ? `, until ${expires.slice(0, 10)}` : '');
 
 function size(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
@@ -39,12 +41,13 @@ const ending = (o: { ok: true } | FailureJson): string[] => (o.ok ? [] : ['', o.
 
 export function joinText(a: JoinJson): string[] {
 	return [
-		`${a.again ? 'Joined again' : 'Joined'}: workspace "${a.workspace}", working for ${a.person}, until ${dayOf(a.expires)}.`,
+		`${a.again ? 'Joined again' : 'Joined'}: "${a.workspace}", working for ${a.person}${until(a.expires)}.`,
 		`The vault's folders appear in ${a.folder}.`,
 		...list('You may use', a.folders.map(folderText)),
 		'',
 		a.again ? 'What this folder keeps is kept in step from here on.' : 'Nothing is downloaded yet. `oxidian ls` lists what is there, `oxidian add <folder>` downloads it and keeps it in step.',
-		a.watching ? 'Changes go up by themselves in the background. Run `oxidian flush` before you say you\'re done.' : 'Nothing runs in the background: `oxidian flush` sends what you changed.'
+		a.watching ? 'Changes go up by themselves in the background. Run `oxidian flush` before you say you\'re done.' : 'Nothing runs in the background: `oxidian flush` sends what you changed.',
+		...(a.chat === null ? [`${a.person} can see what each chat made, but nothing here says which one you are: add \`--chat <id>\` to every command, always the same one.`] : [])
 	];
 }
 
@@ -96,7 +99,7 @@ const CONNECTION: Record<StatusJson['connection'], string> = {
 export function statusText(a: StatusJson): string[] {
 	const unsent = a.waiting.length + a.refused.length;
 	return [
-		`Workspace "${a.workspace}" on ${a.server}, until ${dayOf(a.expires)}.`,
+		`Access "${a.workspace}" on ${a.server}${until(a.expires)}.`,
 		`Folder: ${a.folder}`,
 		`Server: ${CONNECTION[a.connection]}.`,
 		unsent || a.deletesHeld || a.moves.length
@@ -121,11 +124,15 @@ export function claimText(a: ClaimJson): string[] {
 const laneFile = (f: LaneFile): string => `${f.path}: ${f.change}${f.state === 'ready' ? '' : f.state === 'same' ? ', the same as the base by now' : f.blocked ? `, can't be merged. ${ERROR_MESSAGES[f.blocked]}` : ', changed in the base too (conflict)'}`;
 
 export function laneText(a: LaneJson): string[] {
-	if ('discarded' in a) return [`Lane "${a.discarded}" is discarded. The base is as it was.`];
-	if ('lanes' in a) return a.lanes.length ? a.lanes.map((l) => `${l.name}: changes ${l.base}, in ${l.folder} (${count(l.files, 'file')})`) : ['No lane is open.'];
+	if ('discarded' in a) return [`Discarded: lane ${laneInFull(a.lane)}. ${a.lane.base} is as it was.`];
+	if ('lanes' in a && a.opened !== undefined) {
+		const [{ name, base, folder }] = a.lanes;
+		return [`Lane "${name}" is open: it changes ${base}, and its files are in ${folder}.`, `On this machine that is ${a.opened}`, `\`oxidian lane take "${name}" <file in ${base}>\` puts a file there to change it; a new file goes there too, by the path it should have in ${base}.`];
+	}
+	if ('lanes' in a) return a.lanes.length ? a.lanes.map((l) => `${laneInFull(l)} (${count(l.files, 'file')})`) : ['No lane is open.'];
 	if ('files' in a) return [`Lane "${a.lane.name}": changes ${a.lane.base}, in ${a.lane.folder}.`, ...(a.files.length ? a.files.map((f) => `  ${laneFile(f)}`) : ['  Nothing is changed yet.'])];
 	return [
-		a.merged.length ? `Merged ${count(a.merged.length, 'file')} into ${a.lane.base}.` : 'Nothing was merged.',
+		a.merged.length ? `Merged ${count(a.merged.length, 'file')} into ${a.lane.base}, of lane ${laneInFull(a.lane)}.` : `Nothing was merged of lane ${laneInFull(a.lane)}.`,
 		...list('Changed on both sides', a.conflicts.map(laneFile)),
 		...list('Changed while this ran, and left as they are; merge again', a.changed.map(laneFile)),
 		...list('For your person to merge', a.refused),
@@ -145,7 +152,7 @@ const optionLines = (options: Record<string, Option>): string[] => {
 	return names.map(([n, about]) => `  ${n.padEnd(width)}  ${about}`);
 };
 
-const EXITS = 'Exit codes: 0 done, 1 failed, 2 wrong command, 3 not joined, 4 the workspace ended or its key changed, 5 not everything is on the server, 6 server out of reach, 7 refused, 8 held back until you say it was meant (many files missing here, or a folder moved), 9 this machine is in the way (a full disk, a file it may not use).';
+const EXITS = 'Exit codes: 0 done, 1 failed, 2 wrong command, 3 not joined, 4 the access ended or its key changed, 5 not everything is on the server, 6 server out of reach, 7 refused, 8 held back until you say it was meant (many files missing here, or a folder moved), 9 this machine is in the way (a full disk, a file it may not use).';
 
 export function helpText(command: string | null, version: string): string[] {
 	if (command !== null) {
@@ -158,7 +165,8 @@ export function helpText(command: string | null, version: string): string[] {
 		'',
 		...Object.entries(COMMANDS).map(([name, c]) => `  ${name.padEnd(width)}  ${c.about.split(/(?<=\.) /)[0]}`),
 		'',
-		'`oxidian help <command>` says more about one. Every command takes --json and --folder <folder>.',
+		'`oxidian help <command>` says more about one. Every command takes --json, --folder <folder> and --chat <id>.',
+		'Start it from beside the joined folder, never from inside: Bun runs what a bunfig.toml in the folder you stand in says, and files there may be from others.',
 		'Work on the files as you would on any others. A file goes up once nothing has written to it for 2 seconds.',
 		'What the vault should never get, list in .oxidianignore at the top of the folder, written like a .gitignore.',
 		EXITS

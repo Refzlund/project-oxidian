@@ -732,6 +732,29 @@ test('a file moved on while the log is being read is found again', async () => {
 	expect(Object.keys(await ids(laptop))).toEqual(['Work/keep.md']);
 });
 
+test('one that moves on while it is looked for is looked for again, the first file of the log too', async () => {
+	const laptop = await laptopWith({ 'Work/a.md': 'the a\n', 'Work/b.md': 'the text of b\n', 'Work/keep.md': 'keep\n' });
+	const made = await makeAgent(laptop, 'Claude', FOLDERS);
+	const first = await agentOf(laptop, { made });
+	await offline(first);
+	for (const name of ['a', 'b']) await first.fs.rename(`Work/${name}.md`, `Work/New/${name}.md`);
+	// In this order in the log, each time.
+	for (const name of ['b', 'a']) {
+		laptop.fs.files.delete(`Work/${name}.md`);
+		await laptop.engine.syncNow();
+	}
+	const list = first.fs.list.bind(first.fs);
+	first.fs.list = async () => {
+		const entries = await list();
+		if (entries.some((e) => e.path === 'Work/New/b.md')) await first.fs.rename('Work/New/b.md', 'Work/Newer/b.md');
+		return entries;
+	};
+	const agent = await restarted(first, made);
+	expect(await agent.engine.flush()).toEqual(DONE);
+	expect(visible(agent)).toEqual(['Work/keep.md']);
+	expect(Object.keys(await ids(laptop))).toEqual(['Work/keep.md']);
+});
+
 test('what may be a copy of a file deleted elsewhere, but isn’t surely it, is kept aside as well: another kind, one of two, or one of very many', async () => {
 	const laptop = await laptopWith({
 		'Work/a.md': 'the text of a\n',

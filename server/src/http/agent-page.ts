@@ -1,4 +1,4 @@
-import { fetchCommand, joinCommands, KEY_VARIABLE, PROGRAM_FILE, programAddress } from '@oxidian/protocol';
+import { fetchCommand, joinCommands, KEY_VARIABLE, NO_BUN, PROGRAM_FILE, programAddress } from '@oxidian/protocol';
 import type { Platform } from './router';
 import { fail } from './answer';
 
@@ -54,14 +54,14 @@ function handOut(request: Request, { code, hash }: AgentProgram): Response {
 
 /** The page at a workspace's address, for an agent that opened its link rather than running the commands it was given. */
 function howToJoin(server: string, vault: string, program: AgentProgram | null): string {
-	const run = `node ${PROGRAM_FILE}`;
-	return `This is a workspace for an AI agent in an Oxidian vault: Markdown notes and files, synced with their owner's computer.
+	const run = `bun ${PROGRAM_FILE}`;
+	return `This is where AI agents get into an Oxidian vault: Markdown notes and files, synced with their owner's computer.
 
-To join it you need its key, which starts with "oxw1.". It is part of the link you were given (after the #), or in the
+To join it you need a key, which starts with "oxw1.". It is part of the link you were given (after the #), or in the
 environment variable ${KEY_VARIABLE}. If you have neither, ask the person who sent you here.
 
-Fetch the program first, in any shell (PowerShell and cmd too). It needs Node 20 or later; on a machine with Bun and no
-Node, write bun wherever this page says node:
+Fetch the program first, in any shell (PowerShell and cmd too). ${NO_BUN.replaceAll('`', '')}
+(Node 20 or later.)
 
   ${fetchCommand(server)}
 
@@ -84,7 +84,11 @@ Then:
   ${run} flush             returns once everything you wrote is on the server; run it before you say you're done
   ${run} help              says the rest
 
-Can't run programs? The same workspace answers as an MCP server at ${server}/api/vaults/${vault}/mcp
+Everything under vault/ goes into the vault: keep scratch files and your tools' own output outside it.
+Always start the program from beside vault/, never from inside it: Bun runs what a bunfig.toml in the folder you stand in
+says, and files in the vault may be from others.
+
+Can't run programs? The same key opens the vault as an MCP server at ${server}/api/vaults/${vault}/mcp
 with the header "authorization: Bearer <key>".
 
 Never write the key into a file in the vault, a commit or a log, and never give it to a program as an argument.

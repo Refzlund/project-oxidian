@@ -21,7 +21,7 @@ export interface PathContext {
 	configDir: string;
 	/** The user's own exclusions: a path equal to one, or inside one, is skipped. */
 	exclusions?: readonly string[];
-	/** Folders known to hold a `.git` folder; the caller looks this up so this module stays pure. */
+	/** Folders known to hold a `.git` (a folder, or a worktree's or submodule's file); the caller looks this up so this module stays pure. */
 	gitRepos?: readonly string[];
 	/** Files (or folders) that stay on each device: `deviceFilesOf` gives the built-in ones plus the person's own. */
 	deviceFiles?: readonly string[];

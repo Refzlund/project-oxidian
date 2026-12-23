@@ -10,8 +10,8 @@ import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, rawAs, renameOp, s
 import { online, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
- * What holds an agent back besides its folders, against the real router and vault: content it can't name by its hash, its two
- * brakes, what is written down about it, and its machines being told when a file becomes Private or a folder is renamed.
+ * What holds an agent back besides its folders, against the real router and vault: content it can't name by its hash, the brake
+ * on its deletes, what is written down about it, and its machines being told when a file becomes Private or a folder is renamed.
  */
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -51,7 +51,7 @@ async function vaultOf(files: Record<string, string | Uint8Array>): Promise<void
 const core = (): VaultCore => world.server.core(world.vault);
 const sql = (): Sql => (core() as unknown as { sql: Sql }).sql;
 const asCaller = (d: TestDevice): Principal => ({ vault: world.vault, person: d.info.personId, device: d.info.deviceId });
-/** One vault call as the Worker makes it, without a request around it: for the brakes, which take thousands. */
+/** One vault call as the Worker makes it, without a request around it: for what takes thousands. */
 const callAs = (d: TestDevice, method: string, ...args: unknown[]) => callCore(core(), method, [asCaller(d), ...args]);
 const kinds = async (made: MadeAgent) => (await calls.log(made.agent.agentId)).map((e) => e.kind);
 const listed = async (made: MadeAgent) => (await calls.list()).find((a) => a.agentId === made.agent.agentId)!;
@@ -116,116 +116,65 @@ test('content is only usable by its hash when the agent can read it or brought i
 	expect(await missing(agent, hash)).toEqual([]);
 }, 30_000);
 
-test('past its requests for the hour a workspace is refused, all its machines, and goes on in the next', async () => {
+test('what a workspace asks for is counted for the day, on all its machines, and nothing is refused by it', async () => {
 	await vaultOf({ 'Site/readme.md': 'r\n' });
 	const [made, agent] = await claude();
 	const second = await joinAgent(world, made);
-	const other = await joinAgent(world, await makeAgent(laptop, 'Other', FOLDERS));
 	const socket = await socketOf(agent);
 	const { fileId } = await fileAt(laptop, 'Site/readme.md');
+	const today = async () => (await listed(made)).requestsToday!;
 
-	const start = core()['now']();
-	let answered = 0;
-	while (answered < 2 * LIMITS.agentRequestsHour && callAs(agent, 'noteHeads', []).ok) answered++;
-	// The rest of the hour's requests went into joining, and saying hello.
-	expect(answered).toBeGreaterThan(LIMITS.agentRequestsHour - 60);
-	expect(answered).toBeLessThan(LIMITS.agentRequestsHour);
-
-	for (const d of [agent, second]) expect(callAs(d, 'snapshot')).toEqual({ ok: false, code: 'rate-limited' });
-	expect((await rawAs(world, agent, 'GET', 'snapshot')).status).toBe(429);
-	expect(callAs(other, 'snapshot').ok).toBe(true);
-	expect(callAs(laptop, 'snapshot').ok).toBe(true);
-	// It can still find out why, give a folder back, and get a socket. Not say how far its edits got: that writes each time.
-	expect((await rawAs(world, agent, 'GET', 'agents/me')).body.name).toBe('Claude');
-	expect(callAs(agent, 'mark', 1)).toEqual({ ok: false, code: 'rate-limited' });
-	expect(callAs(agent, 'releaseClaim', 'Site')).not.toMatchObject({ code: 'rate-limited' });
-	expect((await rawAs(world, agent, 'POST', 'ticket')).status).toBe(200);
-	// Over a socket the same.
-	socket.send({ t: 'open', file: fileId, sv: 'AA==' });
-	expect(await socket.heard('error')).toMatchObject([{ code: 'rate-limited' }]);
-	socket.send({ t: 'mark', n: 1 });
-	expect(await socket.heard('error', 2)).toMatchObject([{ code: 'rate-limited' }, { code: 'rate-limited' }]);
-
-	const nextHour = (Math.floor(start / HOUR) + 1) * HOUR;
-	expect((await listed(made)).limitedUntil).toBe(nextHour);
-	expect((await kinds(made)).filter((k) => k === 'limited')).toHaveLength(1);
-	world.server.advance(HOUR);
+	const before = await today();
+	expect(before).toBeGreaterThan(0);
+	for (let i = 0; i < 15_000; i++) for (const d of [agent, second]) if (!callAs(d, 'noteHeads', []).ok) throw new Error(`refused after ${i}`);
+	expect(await today()).toBeGreaterThanOrEqual(before + 30_000);
 	expect(callAs(agent, 'snapshot').ok).toBe(true);
-	expect((await listed(made)).limitedUntil).toBe(null);
-	// A message counts as a call does.
-	const before = (core().people.agents as unknown as { calls: Map<string, { n: number }> }).calls.get(made.agent.agentId)!.n;
-	socket.send({ t: 'open', file: fileId, sv: 'AA==' });
-	await socket.heard('opened');
-	expect((core().people.agents as unknown as { calls: Map<string, { n: number }> }).calls.get(made.agent.agentId)!.n).toBe(before + 1);
+	expect((await kinds(made)).filter((k) => k !== 'joined')).toEqual(['made']);
+
+	// Twenty messages over a socket cost what one request does.
+	const had = core().people.agents as unknown as { callsNow(id: string): { today: number } };
+	const then = had.callsNow(made.agent.agentId).today;
+	for (let i = 0; i < 20; i++) socket.send({ t: 'open', file: fileId, sv: 'AA==' });
+	await socket.heard('opened', 20);
+	expect(had.callsNow(made.agent.agentId).today - then).toBeCloseTo(1, 5);
+
+	// The next day (UTC) begins at nothing.
+	world.server.advance((Math.floor(core()['now']() / DAY) + 1) * DAY - core()['now']());
+	expect(await today()).toBeLessThan(100);
 }, 60_000);
 
-test('what it asked for this hour isn’t forgotten when the vault sleeps', async () => {
+test('what it asked for today isn’t forgotten when the vault sleeps', async () => {
 	const [made, agent] = await claude();
-	const ask = (vault: VaultCore, times: number) => {
-		for (let i = 0; i < times; i++) callCore(vault, 'noteHeads', [asCaller(agent), []]);
-	};
-	const counted = (vault: VaultCore) => (vault.people.agents as unknown as { callsNow(id: string): { n: number } }).callsNow(made.agent.agentId).n;
+	const counted = (vault: VaultCore) => vault.agentList(asCaller(laptop)).find((a) => a.agentId === made.agent.agentId)!.requestsToday!;
 	/** The vault as it starts again from its database, with nothing it had in memory. */
 	const woken = () => new VaultCore(sql(), { conns: () => [], now: core()['now'] });
 
 	// Written every hundred, whatever else happens, and the rest once nobody has asked for a moment (do.vault.ts).
 	core().saveAgentCalls();
 	const joined = counted(core());
-	ask(core(), 250);
-	const n = counted(core());
-	expect([n, counted(woken())]).toEqual([joined + 250, joined + 200]);
+	for (let i = 0; i < 250; i++) callAs(agent, 'noteHeads', []);
+	expect([counted(core()), counted(woken())]).toEqual([joined + 250, joined + 200]);
 	expect(core().agentCallsUnsaved()).toBe(true);
 	core().saveAgentCalls();
 	expect(core().agentCallsUnsaved()).toBe(false);
-	const next = woken();
-	expect(counted(next)).toBe(n);
-
-	// It goes on from there, and one that was stopped still is after another sleep.
-	let answered = 0;
-	while (answered < 2 * LIMITS.agentRequestsHour && callCore(next, 'noteHeads', [asCaller(agent), []]).ok) answered++;
-	expect(answered).toBe(LIMITS.agentRequestsHour - n);
-	const again = woken();
-	expect(again.agentList(asCaller(laptop))[0].limitedUntil).toBe((Math.floor(core()['now']() / HOUR) + 1) * HOUR);
-	expect(callCore(again, 'snapshot', [asCaller(agent)])).toEqual({ ok: false, code: 'rate-limited' });
-	expect((await kinds(made)).filter((k) => k === 'limited')).toHaveLength(1);
-	world.server.advance(HOUR);
-	expect(callCore(woken(), 'snapshot', [asCaller(agent)]).ok).toBe(true);
+	expect(counted(woken())).toBe(joined + 250);
+	world.server.advance(DAY);
+	expect(counted(woken())).toBe(0);
 }, 60_000);
 
-test('a request with the key counts once, also one that is answered without the vault', async () => {
+test('a tool call with the key is one request, by either way in; only the first shows the vault the key', async () => {
 	await vaultOf({ 'Site/readme.md': 'r\n' });
 	const { agent, key } = await makeAgent(laptop, 'Claude', FOLDERS);
-	const calls = () => (core().people.agents as unknown as { callsNow(id: string): { n: number } }).callsNow(agent.agentId);
+	const today = async () => (await calls.list()).find((a) => a.agentId === agent.agentId)!.requestsToday!;
 	const send = async (path: string, body: unknown) => {
-		const before = calls().n;
-		const { status, body: answer } = await raw(world, `Bearer oxw1.${agent.agentId}.${key.secret}`, 'POST', path, body);
-		return [status, calls().n - before, answer] as const;
+		const before = await today();
+		const { status } = await raw(world, `Bearer oxw1.${agent.agentId}.${key.secret}`, 'POST', path, body);
+		return [status, (await today()) - before];
 	};
-	const rpc = (method: string, params: object = {}) => ({ jsonrpc: '2.0', id: 1, method, params });
-	const read = rpc('tools/call', { name: 'read', arguments: { path: 'Site/readme.md' } });
-	const wrong = rpc('tools/call', { name: 'read', arguments: { where: 'Site/readme.md' } });
-	const all: [string, unknown, number][] = [
-		['mcp', rpc('initialize', { protocolVersion: '2025-11-25' }), 200],
-		['mcp', { jsonrpc: '2.0', method: 'notifications/initialized' }, 202],
-		['mcp', rpc('tools/list'), 200],
-		['mcp', rpc('no/such'), 200],
-		['mcp', [], 400],
-		['mcp', read, 200],
-		['mcp', wrong, 200],
-		['agent-tools/read', { path: 'Site/readme.md' }, 200],
-		['agent-tools/read', { where: 'Site/readme.md' }, 400]
-	];
-	// The first shows the key to the vault, which counts signing in as well.
-	expect((await send('mcp', read)).slice(0, 2)).toEqual([200, 2]);
-	for (const [path, body, status] of all) expect([body, ...(await send(path, body)).slice(0, 2)]).toEqual([body, status, 1]);
-
-	// Past its requests none of them is answered; a tool call says why where the agent reads it.
-	calls().n = LIMITS.agentRequestsHour;
-	for (const [path, body] of all) {
-		const [status, , answer] = await send(path, body);
-		if (body === read) expect(answer.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('too many requests') }] });
-		else expect([body, status, answer?.error]).toEqual([body, 429, 'rate-limited']);
-	}
+	const read = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { path: 'Site/readme.md' } } };
+	expect(await send('mcp', read)).toEqual([200, 2]);
+	expect(await send('mcp', read)).toEqual([200, 1]);
+	expect(await send('agent-tools/read', { path: 'Site/readme.md' })).toEqual([200, 1]);
 }, 30_000);
 
 test('its deletes stop after a hundred in an hour, until its person allows more', async () => {

@@ -84,9 +84,9 @@ test('a link, a key, and where each may come from', () => {
 	expect(argsOf([link, 'vault'], null, { OXIDIAN_KEY: text })).toEqual({ link, folder: 'vault' });
 	expect(argsOf(['vault'], null, {})).toEqual({ link: 'vault', folder: undefined });
 	expect(wrong(() => targetOf(link, null, {}))).toContain('OXIDIAN_KEY');
-	expect(wrong(() => targetOf('http://s.example/agent/family', null, {}))).toContain('isn\'t a workspace link');
+	expect(wrong(() => targetOf('http://s.example/agent/family', null, {}))).toContain('isn\'t a link to a vault');
 	const half = wrong(() => targetOf(link, null, { OXIDIAN_KEY: text.slice(0, 40) }));
-	expect(half).toContain('isn\'t a workspace key');
+	expect(half).toContain('isn\'t a key to a vault');
 	expect(half).not.toContain(key.agentId);
 });
 

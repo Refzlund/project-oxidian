@@ -258,12 +258,3 @@ test('started again without a socket, a device asks once about each note the ser
 	await again.engine.syncNow();
 	expect(notes()).toHaveLength(2);
 });
-
-test('a folder that becomes a Git repository counts as gone for the brake, which asks, and nothing of it is deleted', async () => {
-	const laptop = await laptopWith({ 'a.md': 'a\n', ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`Code/${i}.txt`, String(i)])) });
-	const paused = heard(laptop, 'paused');
-	laptop.fs.put('Code/.git/HEAD', 'ref: refs/heads/main\n');
-	await laptop.engine.syncNow();
-	expect(paused).toEqual([{ reason: 'delete-brake', deletes: 40 }]);
-	expect(await onServer(laptop)).toHaveLength(41);
-});

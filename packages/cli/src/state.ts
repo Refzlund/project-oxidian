@@ -14,6 +14,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, unlink } fro
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomId, type AgentSelf } from '@oxidian/protocol';
+import { pastRemoval } from './control';
 import { OWN_FOLDER, placeNew, replaceFile } from './disk';
 import { Failure, usage } from './failure';
 import { EXIT } from './index';
@@ -23,6 +24,8 @@ export const MARKER = `${OWN_FOLDER}/workspace.json`;
 const STATE = 'state.json';
 /** A half-written `state.json` this old was left by a process that was killed. */
 const LEFTOVER_MS = 60_000;
+/** How long the folder of a process that has just ended may be held. */
+const REMOVED_MS = 20_000;
 
 /** `state.json`. */
 export interface State {
@@ -92,7 +95,7 @@ async function readJson<T>(at: string): Promise<T | null> {
 }
 
 /** Writes a file whole or not at all, readable by this user only. `fresh`: only where none is; false: one is there. */
-async function writeJson(at: string, value: unknown, fresh = false): Promise<boolean> {
+export async function writeJson(at: string, value: unknown, fresh = false): Promise<boolean> {
 	const temp = `${at}.${randomId(6)}.new`;
 	const file = await open(temp, 'wx', 0o600);
 	try {
@@ -173,8 +176,10 @@ export async function clearLeftovers(id: string): Promise<void> {
 
 /** Forgets a joined folder: the key, the store, and the mark in the folder. The folder's other files stay. */
 export async function removeState(state: State): Promise<void> {
-	// (Windows holds a process's folder until some moments after its end: the background process stood in it.)
-	await rm(stateDir(state.id), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+	// Windows holds a process's folder until some moments after its end: the background process stood in it.
+	// → GOTCHA: not `rm`'s own `maxRetries`: Bun takes no notice of it (1.5.0, tried 2026-12-23), and gives up at once. This can be
+	//   that option again when the test of it passes so under Bun, and every Bun that agents have does it.
+	await pastRemoval(() => rm(stateDir(state.id), { recursive: true, force: true }), REMOVED_MS);
 	const at = join(state.folder, ...MARKER.split('/'));
 	if ((await readJson<Marker>(at))?.id === state.id) await rm(at, { force: true });
 }
@@ -217,7 +222,7 @@ export async function findJoined(asked: string | null, cwd = process.cwd(), gone
 		const folder = await realpath(resolve(cwd, asked)).catch(() => null);
 		const state = folder ? await stateOf(folder) : gone && (await joinedFolders()).find((s) => s.folder === resolve(cwd, asked));
 		if (state) return state;
-		throw notJoined(`${resolve(cwd, asked)} isn't joined to a workspace.`);
+		throw notJoined(`${resolve(cwd, asked)} isn't joined to a vault.`);
 	}
 	const here = await realpath(cwd);
 	for (let at = here; ; at = dirname(at)) {
@@ -234,9 +239,9 @@ export async function findJoined(asked: string | null, cwd = process.cwd(), gone
 		if (gone && all.length === 1) return all[0];
 		if (gone && all.length) throw usage(`Several folders were joined here, and none is there any more: ${all.map((s) => s.folder).join(', ')}.`, 'Say which with --folder <folder>.');
 		if (all.length) throw notJoined(`The joined folder ${all[0].folder} isn't there any more.`);
-		throw notJoined('No folder on this machine is joined to a workspace.');
+		throw notJoined('No folder on this machine is joined to a vault.');
 	}
-	if (more.length) throw usage(`Several folders are joined here: ${[found, ...more].map((s) => s.folder).join(', ')}.`, 'Say which with --folder <folder>, or run the command inside it.');
+	if (more.length) throw usage(`Several folders are joined here: ${[found, ...more].map((s) => s.folder).join(', ')}.`, 'Say which with --folder <folder>.');
 	return found;
 }
 

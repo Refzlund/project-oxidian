@@ -5,7 +5,8 @@
 	Rings the calendar's reminders while Obsidian runs, worked out on this device
 	from its own notes with the engine's `planReminders` (the server never sends one).
 
-	  which events  → notes with `Start` inside the Calendars note's Calendar Folders
+	  which events  → notes with `Start` inside the Calendars note's Calendar Folders, but for
+	                  copies in an AI access's lanes, which stand for others
 	                  (Ink notes never remind: the engine skips them), read with the
 	                  vault's property lists; and the entries calendar views' reminder
 	                  rules give reminders to (views/rule-reminders.ts), with those
@@ -30,7 +31,7 @@
 import { getLanguage, TFile, type App, type TAbstractFile } from 'obsidian'
 import { fromInstant, planReminders, propertyNames, readEventIn, type CalEvent, type PropertyNames } from '@oxidian/calendar'
 import type OxidianPlugin from '../../../main'
-import { inFolders } from '../editor/calendars-note'
+import { reminds } from '../editor/calendars-note'
 import { uses12Hour } from '../editor/clock'
 import { deviceZone } from '../editor/calendar-host'
 import type { CalendarSettingsSource } from '../editor/settings-source'
@@ -223,7 +224,7 @@ export class Reminders {
 		const names = this.#names()
 		this.#events.clear()
 		for (const file of this.#app.vault.getMarkdownFiles()) {
-			if (!inFolders(file.path, folders)) continue
+			if (!reminds(file.path, folders)) continue
 			const event = this.#read(file, names)
 			if (event) this.#events.set(file.path, event)
 		}
@@ -246,7 +247,7 @@ export class Reminders {
 	/** One note changed (an edit here, or one arriving through sync). */
 	#update(file: TAbstractFile) {
 		if (!(file instanceof TFile) || file.extension !== 'md') return
-		const event = inFolders(file.path, this.settings.get().folders) ? this.#read(file, this.#names()) : null
+		const event = reminds(file.path, this.settings.get().folders) ? this.#read(file, this.#names()) : null
 		if (event) {
 			this.#events.set(file.path, event)
 			if (this.#scanned) this.#silencePast(event)

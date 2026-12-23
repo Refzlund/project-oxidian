@@ -43,6 +43,7 @@ describe('paths from an untrusted list of names', () => {
 			await put('ok.md');
 			const tries = [
 				() => fs.stat(path),
+				() => fs.isRepo(path),
 				() => fs.readText(path),
 				() => fs.read(path)[Symbol.asyncIterator]().next(),
 				() => fs.write(path, pieces('x')),
@@ -286,6 +287,28 @@ describe('the folder as a whole', () => {
 		await rm(at('.oxidian/workspace.json'));
 		expect(await reason(opened(options))).toBe('gone');
 		expect(await read('.oxidian/trash/2020-01-01/theirs.md')).toBe('.oxidian/trash/2020-01-01/theirs.md');
+	});
+
+	test('a worktree and a submodule, whose .git is a file, are repositories too, from the moment it is there until it goes', async () => {
+		await put('trees/fix/a.md');
+		await put('lib/part/b.md');
+		await put('notes/a.md');
+		const fs = await opened();
+		const listed = async () => (await fs.list()).map((e) => e.path).sort();
+		expect(await listed()).toEqual(['lib/part/b.md', 'notes/a.md', 'trees/fix/a.md']);
+		expect(await fs.isRepo('trees/fix')).toBe(false);
+		await put('trees/fix/.git', 'gitdir: C:/Work/app/.git/worktrees/fix');
+		await put('lib/part/.git', 'gitdir: ../../.git/modules/part');
+		for (const folder of ['trees/fix', 'lib/part']) expect(await fs.isRepo(folder)).toBe(true);
+		for (const folder of ['trees', 'notes', 'gone', 'notes/a.md']) expect(await fs.isRepo(folder)).toBe(false);
+		// A folder of the vault that this machine doesn't keep, with a name its disk has no place for.
+		expect(await fs.isRepo('x'.repeat(300))).toBe(false);
+		expect(await (await opened({ platform: 'win32' })).isRepo('What: now')).toBe(false);
+		expect(await listed()).toEqual(['notes/a.md']);
+		expect([...fs.gitRepos()].sort()).toEqual(['lib/part', 'trees/fix']);
+		await rm(at('trees/fix/.git'));
+		expect(await fs.isRepo('trees/fix')).toBe(false);
+		expect(await listed()).toEqual(['notes/a.md', 'trees/fix/a.md']);
 	});
 
 	test('repositories and ignored folders aren\'t walked into, and empty folders in them stay', async () => {

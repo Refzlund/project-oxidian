@@ -1,19 +1,25 @@
 /*
 	──────────────────────────────
-	  Choosing an agent's folders
+	  Choosing an access's folders
 	──────────────────────────────
-	The folder list in the agent form: which folders there are, what the agent may do in each, and what a choice
-	changes. Pure, so every rule is tested without the form.
+	The folder list in the form: which folders there are, what chats may do in each, and what a choice changes. Pure, so
+	every rule is tested without the form.
 
 	→ KEY: what a folder's row says is worked out by `agentFolderLevel`, the same function the server decides with, so
 	  the form can't promise something else than the server does.
-	→ A choice that changes nothing (the same as what the folder has from above) isn't kept, so the list the agent gets
-	  is as short as it can be.
+	→ KEY: "Propose changes" is the plugin's word for two rights the server has always had: a folder read, and its `Lanes`
+	  folder edited (`lanesFolder`). What is kept and sent are those two; the word is read back from them each time, so an
+	  entry made by hand or by an older plugin shows it too, and one that is only half of it shows what it is.
+	→ A choice that changes nothing (the same as what the folder has from above) isn't kept, so the list sent is as short as
+	  it can be.
 */
 
 import { agentFolderLevel } from '@oxidian/access'
 import { agentPathProblem, hiddenFromAgents } from '@oxidian/paths'
-import { LIMITS, type AgentFolder, type Level } from '@oxidian/protocol'
+import { LIMITS, lanesFolder, type AgentFolder, type Level } from '@oxidian/protocol'
+
+/** What a person chooses for a folder. `propose`: chats read it and work in lanes, which the person merges. */
+export type FolderChoice = Level | 'propose'
 
 /** One row of the folder list. */
 export interface FolderRow {
@@ -24,11 +30,16 @@ export interface FolderRow {
 	depth: number
 	/** Has folders below it. */
 	parent: boolean
-	/** What the agent may do here, as things are chosen now. */
-	level: Level
+	/** What chats may do here, as things are chosen now. */
+	choice: FolderChoice
 	/** The folder this comes from: itself when chosen here, null when nothing covers it. */
 	from: string | null
-	/** Chosen for the agent, but not in the vault now (renamed, deleted, or made when the agent first writes there). */
+	/**
+	 * The folder above proposes changes, which covers this one: a lane there changes files here too. "Read only" would change
+	 * nothing, so it can't be chosen.
+	 */
+	proposedAbove: boolean
+	/** Chosen, but not in the vault now (renamed, deleted, or made when a chat first writes there). */
 	missing: boolean
 }
 
@@ -51,9 +62,47 @@ function coveredBy(path: string, chosen: readonly AgentFolder[]): AgentFolder | 
 	return null
 }
 
+// ── "Propose changes", read from the rights it stands for ──
+
+/** Whether chats read this very folder and may edit its `Lanes` folder. */
+const proposes = (path: string, chosen: readonly AgentFolder[]) =>
+	chosen.some((f) => f.level === 'edit' && same(f.path, lanesFolder(path))) && agentFolderLevel(path, chosen) === 'read'
+
+/** The folder whose lanes this chosen one holds, as the second half of its "Propose changes", or null. */
+function baseOf(f: AgentFolder, chosen: readonly AgentFolder[]): string | null {
+	const base = parentOf(f.path)
+	return base !== null && f.level === 'edit' && same(f.path, lanesFolder(base)) && proposes(base, chosen) ? base : null
+}
+
+/** The nearest folder whose "Propose changes" covers a path, everything between the two being read; or null. */
+function proposedBy(path: string, chosen: readonly AgentFolder[]): string | null {
+	for (const at of [...above(path), path].reverse()) {
+		if (agentFolderLevel(at, chosen) !== 'read') return null
+		if (proposes(at, chosen)) return at
+	}
+	return null
+}
+
+/** What chats may do in a folder, in the form's words. */
+export function choiceAt(path: string, chosen: readonly AgentFolder[]): FolderChoice {
+	return proposedBy(path, chosen) === null ? agentFolderLevel(path, chosen) : 'propose'
+}
+
+/** What is chosen, one entry a folder: the two rights of "Propose changes" as that one choice. */
+export function chosenFolders(chosen: readonly AgentFolder[]): { path: string; choice: FolderChoice }[] {
+	const out = new Map<string, { path: string; choice: FolderChoice }>()
+	for (const f of chosen) {
+		const base = baseOf(f, chosen)
+		if (base !== null) out.set(base.toLowerCase(), { path: base, choice: 'propose' })
+		else if (!out.has(f.path.toLowerCase())) out.set(f.path.toLowerCase(), { path: f.path, choice: f.level })
+	}
+	return [...out.values()]
+}
+
 /**
  * @description The folders of the list, sorted as a tree: the vault's own, those already chosen that aren't there, and
- *   every folder above each. Folders no agent ever sees (`.obsidian`, `.trash`) are left out.
+ *   every folder above each. Folders no agent ever sees (`.obsidian`, `.trash`) are left out, and so is a `Lanes` folder
+ *   that is only there as part of its folder's "Propose changes" until the first lane makes it.
  */
 export function allFolders(inVault: readonly string[], chosen: readonly AgentFolder[]): string[] {
 	const byKey = new Map<string, string>([['', '']])
@@ -61,7 +110,7 @@ export function allFolders(inVault: readonly string[], chosen: readonly AgentFol
 		for (const at of [...above(path), path]) if (!byKey.has(at.toLowerCase())) byKey.set(at.toLowerCase(), at)
 	}
 	for (const path of inVault) if (path && path !== '/' && !hiddenFromAgents(path)) add(path)
-	for (const f of chosen) add(f.path)
+	for (const f of chosen) add(baseOf(f, chosen) ?? f.path)
 	// (Compared part by part: as whole paths, "Site plan" would sort between "Site" and "Site/Docs".)
 	const parts = [...byKey.values()].map((path) => ({ path, parts: path === '' ? [] : path.split('/') }))
 	return parts.sort((a, b) => compareParts(a.parts, b.parts)).map((p) => p.path)
@@ -99,8 +148,9 @@ export function folderRows(folders: readonly string[], inVault: readonly string[
 			name: nameOf(path),
 			depth: path === '' ? 0 : path.split('/').length,
 			parent: path !== '' && parents.has(path),
-			level: agentFolderLevel(path, chosen),
-			from: coveredBy(path, chosen)?.path ?? null,
+			choice: choiceAt(path, chosen),
+			from: proposedBy(path, chosen) ?? coveredBy(path, chosen)?.path ?? null,
+			proposedAbove: path !== '' && proposedBy(parentOf(path)!, chosen) !== null,
 			missing: path !== '' && !here.has(path.toLowerCase())
 		}))
 }
@@ -111,7 +161,7 @@ export type TreeMove = { go: string } | { toggle: string } | { choose: string } 
 /**
  * @description What a key does on a row, as in every tree: up and down through the rows, Home and End to the first and
  *   last, right opens a folder and then goes into it, left closes it and then goes to the folder above. Enter and Space go
- *   to what the agent may do there.
+ *   to what is chosen there.
  * @param rows - the rows on screen, in order
  * @param open - whether a folder is open
  * @param fixed - everything is shown whatever is open (a search), so there is nothing to open or close
@@ -149,12 +199,18 @@ export function treeKey(key: string, rows: readonly FolderRow[], at: string, ope
 const nameOf = (path: string) => (path === '' ? 'The whole vault' : path.slice(path.lastIndexOf('/') + 1))
 
 /**
- * @description Chooses what the agent may do in a folder and everything below it. Choices below it stay (they are
- *   nearer), unless they now say the same as what they'd have anyway.
+ * @description Chooses what chats may do in a folder and everything below it. Choices below it stay (they are nearer),
+ *   unless they now say the same as what they'd have anyway; the `Lanes` folder of "Propose changes" goes with that choice.
  * @returns the new choices, sorted by path
  */
-export function chooseLevel(chosen: readonly AgentFolder[], path: string, level: Level): AgentFolder[] {
-	return tidy([...chosen.filter((f) => !same(f.path, path)), { path, level }])
+export function choose(chosen: readonly AgentFolder[], path: string, choice: FolderChoice): AgentFolder[] {
+	const lanes = lanesFolder(path)
+	const pair = choice === 'propose' || proposes(path, chosen)
+	const rest = chosen.filter((f) => !same(f.path, path) && !(pair && same(f.path, lanes)))
+	if (choice !== 'propose') return tidy([...rest, { path, level: choice }])
+	// The folder above proposes already: nothing of its own is needed, and its lanes go where that folder's do.
+	if (choiceAt(path, tidy(rest)) === 'propose') return tidy(rest)
+	return tidy([...rest, { path, level: 'read' }, { path: lanes, level: 'edit' }])
 }
 
 /** Leaves out every choice that changes nothing, from the top down. */
@@ -166,10 +222,18 @@ export function tidy(chosen: readonly AgentFolder[]): AgentFolder[] {
 	return out.sort((a, b) => compareParts(a.path.split('/'), b.path.split('/')))
 }
 
-/** Why the choices can't be saved as they are, in a sentence, or null. */
+/** The longest path the server takes (`VaultPathSchema`); a folder's `Lanes` counts with it. */
+const PATH_MAX = 1024
+
+/**
+ * @description Why the choices can't be saved as they are, in a sentence, or null.
+ * → KEY: everything the server would refuse as `bad-request` is said here first. That answer is then only ever an older
+ *   server's, to an access without an end (`refusesNoEnd`).
+ */
 export function foldersProblem(chosen: readonly AgentFolder[]): string | null {
-	if (!chosen.some((f) => f.level !== 'hidden')) return 'Choose at least one folder the agent may read or edit.'
+	if (!chosen.some((f) => f.level !== 'hidden')) return 'Choose at least one folder that may be read or edited.'
 	if (chosen.length > LIMITS.agentFoldersMax) return `That's more than ${LIMITS.agentFoldersMax} folders. Choose the folder above some of them instead.`
+	if (chosen.some((f) => f.path.length > PATH_MAX)) return 'The path of one of these folders is too long. Choose a folder above it instead.'
 	return null
 }
 
@@ -187,7 +251,7 @@ export function typedFolder(text: string): { path: string } | { problem: string 
 		.join('/')
 	if (!path) return { problem: 'Type the name of a folder.' }
 	const problem = agentPathProblem(path)
-	if (problem === 'hidden') return { problem: 'Agents never see folders whose name starts with a dot.' }
+	if (problem === 'hidden') return { problem: 'A folder whose name starts with a dot is never given to an agent.' }
 	if (problem) return { problem: "Some computers can't hold a folder with that name. Pick another." }
 	return { path }
 }

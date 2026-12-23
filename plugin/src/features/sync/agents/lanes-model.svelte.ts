@@ -17,7 +17,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { LIMITS, SyncError, type Lane, type LaneFile, type LaneMergeResult } from '@oxidian/protocol'
 import { laneParts, type DiffPart } from './lane-diff'
 import type { AgentPorts } from './ports'
-import { discardConfirm, discardLeft, errorText, isOldServer, mergedNotice, UPDATE_SERVER } from './wording'
+import { cut, discardConfirm, discardLeft, errorText, isOldServer, mergedNotice, UPDATE_SERVER } from './wording'
 
 export type LanePorts = Pick<AgentPorts, 'api' | 'confirm' | 'notice' | 'open' | 'now' | 'onChanged'>
 
@@ -216,11 +216,11 @@ export class LanesModel {
 		if (!lane) return
 		// Taken before asking: news may arrive behind the question, and nobody has looked at that.
 		const seen = Object.fromEntries(this.files.map((f) => [f.path, this.onScreen(f)]))
-		if (!(await this.ports.confirm(`Discard ${lane.name}?`, discardConfirm(lane), 'Discard'))) return
+		if (!(await this.ports.confirm(`Discard ${cut(lane.name)}?`, discardConfirm(lane), 'Discard'))) return
 		await this.run(async () => {
 			try {
 				await this.ports.api.laneDiscard(lane.laneId, seen)
-				this.ports.notice(`${lane.name} is discarded.`)
+				this.ports.notice(`${cut(lane.name)} is discarded.`)
 			} catch (e) {
 				if (!(e instanceof SyncError && e.code === 'changed')) throw e
 				// RECOVER: nothing was deleted; what changed is shown again, and Discard asks again.

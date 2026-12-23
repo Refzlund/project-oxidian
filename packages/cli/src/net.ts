@@ -108,11 +108,20 @@ export class Net {
 		}
 	};
 
+	/** The socket made last. */
+	private live: WebSocket | null = null;
+
+	/** Closes the live socket. The engine makes another by itself, for which it must be signed in. */
+	hangUp(): void {
+		this.live?.close();
+	}
+
 	/** A socket to the server. @throws without `WebSocket` (Node 20): the engine then asks over HTTP now and then */
 	readonly socket = (url: string): SocketLike => {
 		if (typeof WebSocket === 'undefined') throw new Error('this runtime has no WebSocket');
 		const proxy = runtime().bun ? proxyFor(url) : null;
 		// Bun's own option; Node takes no second object.
-		return (proxy ? new WebSocket(url, { proxy } as unknown as string[]) : new WebSocket(url)) as unknown as SocketLike;
+		this.live = proxy ? new WebSocket(url, { proxy } as unknown as string[]) : new WebSocket(url);
+		return this.live as unknown as SocketLike;
 	};
 }

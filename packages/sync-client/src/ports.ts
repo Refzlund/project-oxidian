@@ -28,8 +28,10 @@ export interface Landing {
 export interface VaultFs {
 	/** Every file in the vault, hidden folders included, but nothing inside a git repository or node_modules. */
 	list(): Promise<Entry[]>;
-	/** Folders holding a `.git` folder, found by the last `list`: never synced. */
+	/** Folders holding a `.git`, found by the last `list`: never synced. A folder, or in a worktree or a submodule a file. */
 	gitRepos(): string[];
+	/** Whether a folder holds a `.git` now, without a `list`: see `inRepo`. @throws when the disk won't say */
+	isRepo(folder: string): Promise<boolean>;
 	stat(path: string): Promise<Stat | null>;
 	/** The file in pieces, so large files are never held whole. */
 	read(path: string): AsyncIterable<Uint8Array>;

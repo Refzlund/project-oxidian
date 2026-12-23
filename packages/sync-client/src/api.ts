@@ -173,6 +173,18 @@ export class Api {
 		return this.signing;
 	}
 
+	/**
+	 * @description An agent's machine only: signs in once more, though its session is still good, as what it says of itself there
+	 *   changed (`AgentSessionRequest.chats`). When that fails the old session isn't used again: whatever is asked next signs in.
+	 */
+	async signInAnew(): Promise<void> {
+		if (!('signIn' in this.keys)) return;
+		// One under way may have said what was so before.
+		await this.signing?.catch(() => {});
+		this.token = null;
+		await this.signIn(this.keys);
+	}
+
 	private async session(): Promise<string> {
 		if (this.token && this.token.expires - 30_000 > this.now()) return this.token.value;
 		if ('signIn' in this.keys) return this.signIn(this.keys);

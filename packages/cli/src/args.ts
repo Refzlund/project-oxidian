@@ -29,6 +29,8 @@ const MANY = Infinity;
 export const EVERYWHERE: Record<string, Option> = {
 	json: { about: 'print the answer as JSON, on one line' },
 	folder: { value: 'folder', about: 'the joined folder the command is about, when it isn\'t clear from where you are' },
+	chat: { value: 'id', about: 'which chat you are, so that your person can see what each made; needed only where your own program doesn\'t say (Claude Code, Codex, Copilot CLI and OpenCode do). Give the same with every command' },
+	'chat-name': { value: 'name', about: 'what your person calls this chat, or what it is about; once is enough' },
 	help: { about: 'what the command does' }
 };
 
@@ -36,7 +38,7 @@ export const COMMANDS: Record<string, Command> = {
 	join: {
 		args: '[link] [folder]',
 		takes: [0, 2],
-		about: 'Joins a workspace with the link its person gave you, best handed over with --stdin (\`echo "<link>" | …\`): everyone on a machine can read a program\'s arguments. Starts syncing in the background. Downloads nothing. The folder is "vault" unless you name one; run it again in the same folder, or on a new machine, to carry on.',
+		about: 'Joins with the link you were given, best handed over with --stdin (\`echo "<link>" | …\`): everyone on a machine can read a program\'s arguments. Starts syncing in the background. Downloads nothing. The folder is "vault" unless you name one; run it again in the same folder, or on a new machine, to carry on.',
 		options: {
 			stdin: { about: 'read the link, or its key alone, from standard input' },
 			name: { value: 'name', about: 'what to call this machine (its host name otherwise)' },
@@ -51,9 +53,9 @@ export const COMMANDS: Record<string, Command> = {
 		about: 'Lists what is in the vault, without downloading it.',
 		options: { deep: { about: 'everything below the folder too' }, properties: { about: 'each note\'s properties (frontmatter) too' } }
 	},
-	add: { args: '<folder or file>…', takes: [1, MANY], about: 'Downloads folders or files, and keeps them in step from now on. `.` is everything the workspace may see.' },
+	add: { args: '<folder or file>…', takes: [1, MANY], about: 'Downloads folders or files, and keeps them in step from now on. `.` is everything you may see.' },
 	drop: { args: '<folder or file>…', takes: [1, MANY], about: 'Removes them from this machine and stops keeping them. Never deletes anything in the vault.' },
-	status: { args: '', takes: [0, 0], about: 'Says what this machine keeps, what isn\'t on the server yet and why, and until when the workspace lasts.' },
+	status: { args: '', takes: [0, 0], about: 'Says what this machine keeps, what isn\'t on the server yet and why, and which folders you may use.' },
 	flush: {
 		args: '',
 		takes: [0, MANY],
@@ -68,15 +70,16 @@ export const COMMANDS: Record<string, Command> = {
 		about: 'Proposes changes to a folder in a folder of their own: `open` a lane, `take` the files you will change, change the copies in the lane\'s folder, `diff` them with the base, `merge` them into it (or let your person do that), or `discard` them.',
 		options: {
 			base: { value: 'folder', about: 'open: the folder the lane changes' },
-			lane: { value: 'name', about: 'which lane, when several are open' },
+			'go-on': { about: 'go on in a lane though another chat opened it: `open` by its name, everything else by its id' },
+			lane: { value: 'name or id', about: 'which lane: the name of one of yours, or the id of any (`list` shows them)' },
 			keep: { value: 'file=lane|base', about: 'merge: for a file changed on both sides, whose version stands', many: true }
 		}
 	},
 	watch: { args: '', takes: [0, 0], about: 'Starts syncing in the background, if it isn\'t.' },
 	stop: { args: '', takes: [0, 0], about: 'Stops syncing in the background. Commands still work.' },
-	leave: { args: '', takes: [0, 0], about: 'Sends everything, then forgets the workspace and its key on this machine. The files stay.', options: { force: { about: 'leave even if not everything could be sent' } } },
+	leave: { args: '', takes: [0, 0], about: 'Sends everything, then forgets the vault and its key on this machine. The files stay.', options: { force: { about: 'leave even if not everything could be sent' } } },
 	log: { args: '', takes: [0, 0], about: 'Shows the last lines the background process wrote.', options: { lines: { value: 'n', about: 'how many (40 otherwise)' } } },
-	mcp: { args: '[link]', takes: [0, 1], about: 'Serves the workspace as MCP tools over standard input and output, for an agent that starts its tools as programs.' },
+	mcp: { args: '[link]', takes: [0, 1], about: 'Serves the vault as MCP tools over standard input and output, for an agent that starts its tools as programs.' },
 	help: { args: '[command]', takes: [0, 1], about: 'Shows this, or more about one command.' }
 };
 

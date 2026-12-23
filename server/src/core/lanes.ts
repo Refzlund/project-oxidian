@@ -2,6 +2,7 @@ import { agentFolderLevel, agentMayWrite, agentSees } from '@oxidian/access';
 import { foldPath } from '@oxidian/paths';
 import { layoutText, textOf, Y } from '@oxidian/notes';
 import {
+	lanesFolder,
 	LEVEL_ORDER,
 	LIMITS,
 	randomId,
@@ -44,7 +45,8 @@ import type { VaultHost } from './vault-host';
 	  no outside call in between.
 	→ KEY: a copy is never more open than what it was copied from (`guard`): the lane's folder can have looser sharing than
 	  the base, and an agent taking a file must not be what shows it to someone: a person, another agent, or someone invited
-	  later.
+	  later. An access goes by more than that, whenever it looks: by the place in the base each file stands for, one made in
+	  the lane too (lane-places.ts).
 	→ A lane is changed only by its maker (the workspace, or the person) and by the person that workspace works for.
 */
 
@@ -58,6 +60,8 @@ interface LaneRow {
 	created: number;
 	state: Lane['state'];
 	closed: number | null;
+	/** The ids of the chats it was opened from (JSON); null for a person's, and from before that was kept. */
+	chats: string | null;
 }
 
 /** What one file of a lane was taken from. Paths are relative to the base, and so to the lane's folder. */
@@ -107,6 +111,9 @@ const PATH_MAX = 1024;
 /** Refusals that say the caller may not change the file, or not now; anything else is something in the way. */
 const REFUSED: ReadonlySet<ErrorCode> = new Set<ErrorCode>(['forbidden', 'claimed', 'delete-brake', 'history-full', 'not-found']);
 
+/** `lanesFolder`, or the folder itself when it is one: an agent may have been given another base's lanes alone to edit. */
+const lanesIn = (folder: string): string => (/(^|\/)lanes$/i.test(folder) ? folder : lanesFolder(folder));
+
 /** Lanes over the vault's folders. */
 export class Lanes {
 	constructor(private readonly host: VaultHost) {}
@@ -121,23 +128,20 @@ export class Lanes {
 	}
 
 	/**
-	 * @description Opens a lane, or answers the caller's own open one with that name on that base. One of theirs that was
-	 *   merged is opened again in the same folder, where files that came late may be.
-	 * @throws not-found when the caller sees nothing of the base; forbidden when it may not make files in the lane's folder;
-	 *   too-many past `LIMITS.lanesOpenMax`; bad-request when either folder is in the way of a lane (one holds the other, the
-	 *   folder has files the caller sees, or it overlaps another lane's), and for any folder an agent names
+	 * @description Opens a lane, or answers the caller's own open one with that name on that base (`Lane.already`). One of
+	 *   theirs that was merged is opened again in the same folder, where files that came late may be.
+	 * @throws not-found when the caller sees nothing of the base; forbidden when it may not make files where the lane would
+	 *   be; too-many past `LIMITS.lanesOpenMax`; bad-request for a base in another open lane
 	 */
 	open(p: Principal, req: LaneOpenRequest): Lane {
 		const { sql } = this.host;
 		const reader = this.host.people.authorize(p);
 		const agentId = reader.agent?.agentId ?? null;
-		// Whether a folder is free would tell it of files hidden from it there.
-		if (reader.agent && req.folder !== undefined) throw new SyncError('bad-request');
 		const all = sql
 			.all<LaneRow>('SELECT * FROM lanes WHERE person_id = ? AND agent_id IS ? ORDER BY created DESC, rowid DESC', reader.person, agentId);
 		const mine = all.filter((lane) => lane.name.toLowerCase() === req.name.toLowerCase() && foldPath(lane.base) === foldPath(req.base));
 		const open = mine.find((lane) => lane.state === 'open');
-		if (open && this.visible(reader, open)) return this.view(reader, open);
+		if (open && this.visible(reader, open)) return { ...this.view(reader, open), already: true };
 
 		if (!isVaultFolder(req.base, this.host.configDir) || !seesFilesIn(this.host, reader, req.base)) throw new SyncError('not-found');
 		if (all.filter((lane) => lane.state === 'open').length >= LIMITS.lanesOpenMax) throw new SyncError('too-many');
@@ -152,17 +156,21 @@ export class Lanes {
 			this.forgetOld();
 			this.forgetTaken(laneId);
 			sql.run(
-				"INSERT OR REPLACE INTO lanes (lane_id, name, base, folder, person_id, agent_id, created, state, closed) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL)",
+				"INSERT OR REPLACE INTO lanes (lane_id, name, base, folder, person_id, agent_id, created, state, closed, chats) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?)",
 				laneId,
 				req.name,
 				req.base,
 				folder,
 				reader.person,
 				agentId,
-				now
+				now,
+				reader.agent?.chats ? JSON.stringify(reader.agent.chats) : null
 			);
+			this.host.sharing.lanes.changed();
 		});
 		this.host.nudge('agents', reader.person);
+		// A machine that knows of a claim over it hears that the claim doesn't hold in it (`Claim.lanes`).
+		if (sql.all('SELECT 1 FROM claims LIMIT 1').length) this.host.nudge('folders');
 		return this.view(reader, this.row(laneId)!);
 	}
 
@@ -244,7 +252,8 @@ export class Lanes {
 			else if (answer) result.conflicts.push(answer);
 		}
 
-		if (entries.length && !this.entries(reader, lane).length) this.close(lane, 'merged');
+		// (Asked as its person too: an access narrowed since doesn't see all that is left of its own lane.)
+		if (entries.length && !this.entries(reader, lane).length && !this.leftFor(lane).length) this.close(lane, 'merged');
 		return { lane: this.view(reader, this.row(laneId)!), ...result };
 	}
 
@@ -269,7 +278,16 @@ export class Lanes {
 		const files = going.flatMap((e) => (e.file ? [getFile(this.host.sql, e.file.file_id)!] : []));
 		const results = files.length ? this.host.commit(p, files.map((row) => ({ op: 'delete' as const, fileId: row.file_id, base: row.version }))) : [];
 		for (const r of results) if (!r.ok) throw new SyncError(r.code, undefined, r.current);
+		for (const e of going) if (!e.file) this.forgetTaken(laneId, e.key);
+		// Work of the lane that an access narrowed since doesn't see is there still: it stays open for its person to look at.
+		if (reader.agent && this.leftFor(lane).some((e) => !e.file || this.isLaneWork(lane, e, e.file, true))) return;
 		this.close(lane, 'discarded');
+	}
+
+	/** What a lane holds as its person sees it. */
+	private leftFor(lane: LaneRow): Entry[] {
+		const person = this.host.people.readerFor(lane.person_id);
+		return person ? this.entries(person, lane) : [];
 	}
 
 	/**
@@ -320,6 +338,8 @@ export class Lanes {
 	 */
 	private refresh(p: Principal, reader: Reader, base: FileRow, content: Content, copy: FileRow): boolean {
 		if (base.kind !== copy.kind || this.lacksMark(reader, base, copy) || this.openedTo(reader, base, copy).length || this.openedToComing(base, copy)) return false;
+		// Before its text is there: another file may have come to the place, and be kept from whoever has the copy open.
+		this.host.sharing.lanes.copied(copy.file_id, { base_file_id: base.file_id, by_agent: reader.agent?.agentId ?? null });
 		if (content.note) this.host.setNoteText(p, copy.file_id, content.text);
 		else if (copy.hash !== base.hash) this.put(p, base, { path: copy.path, fileId: copy.file_id, base: copy.version });
 		return true;
@@ -328,8 +348,15 @@ export class Lanes {
 	/** Makes the lane's copy of a base file: a live note of a live note, and a whole file by its chunks. */
 	private copy(p: Principal, reader: Reader, base: FileRow, content: Content, path: string): void {
 		if (path.length > PATH_MAX) throw new SyncError('bad-request');
-		const fileId = content.note ? this.must(this.host.commit(p, [newNote(path, content.text, this.host.now())])[0]) : this.put(p, base, { path, base: null });
-		this.guard(reader, base, fileId);
+		const copyId = content.note ? this.copyNote(p, base, content.text, path) : this.put(p, base, { path, base: null });
+		this.host.sharing.lanes.copied(copyId, { base_file_id: base.file_id, by_agent: reader.agent?.agentId ?? null });
+		this.guard(reader, base, copyId);
+	}
+
+	/** @returns the new note's id. A live note that stands in an exact folder may be copied to a lane in that folder too */
+	private copyNote(p: Principal, base: FileRow, text: string, path: string): string {
+		const make = () => this.must(this.host.commit(p, [newNote(path, text, this.host.now())])[0]);
+		return inExactFolder(this.host.sql, base.path) ? this.host.copied(make) : make();
 	}
 
 	/**
@@ -491,7 +518,8 @@ export class Lanes {
 		for (const taken of sql.all<TakenRow>('SELECT path_key, path, base_file_id, base_version, base_hash, removed FROM lane_files WHERE lane_id = ?', lane.lane_id)) {
 			const entry = entries.get(taken.path_key);
 			if (entry) entry.taken = taken;
-			else if (taken.removed) {
+			// (An access may not see the place any more, and the file that was there somewhere else.)
+			else if (taken.removed && !(reader.agent && sharing.lanes.sees(`${lane.folder}/${taken.path}`, reader.agent) === 'hidden')) {
 				const removes: Entry = { path: taken.path, key: taken.path_key, file: null, taken };
 				if (this.baseOf(reader, lane, removes)) entries.set(taken.path_key, removes);
 			}
@@ -629,30 +657,27 @@ export class Lanes {
 	}
 
 	/**
-	 * Where a new lane's files go: the folder a person asked for, or `Lanes/<name> <random>` in the base, for an agent in the
-	 * first folder it may edit. Never a folder that holds files: they'd be the lane's changes. The random part, always there,
-	 * keeps the name from saying whether the plain one was taken, by files the caller may not see.
+	 * Where a new lane's files go: `Lanes/<name> <random>` in the base, so that the lanes of every chat lie together beside what
+	 * they change. An agent that may not write there (it reads the base, and its `Lanes` wasn't given to it) gets it in the
+	 * first folder it may edit. Never a folder that holds files: they'd be the lane's changes. Nor one the caller names: what
+	 * was in it would stand for something in the base from then on. The random part, always there, keeps the name from saying
+	 * whether the plain one was taken, by files the caller may not see.
 	 * @param before - the folder this lane had when it was merged: it may hold files that came late
 	 */
 	private folderFor(reader: Reader, req: LaneOpenRequest, others: LaneRow[], before: string | null): string {
 		const free = (folder: string) =>
 			!inFolder(req.base, folder) &&
 			!others.some((lane) => overlap(folder, lane.folder) || inFolder(lane.base, folder)) &&
-			((before !== null && foldPath(folder) === foldPath(before)) || !(req.folder === undefined ? filesIn(this.host.sql, folder, 1).length : seesFilesIn(this.host, reader, folder)));
+			((before !== null && foldPath(folder) === foldPath(before)) || !filesIn(this.host.sql, folder, 1).length);
 		const mayWrite = (folder: string) =>
 			`${folder}/note.md`.length <= PATH_MAX && (reader.agent ? agentMayWrite(`${folder}/note.md`, reader.agent.folders) : isVaultFolder(folder, this.host.configDir));
 
-		if (req.folder !== undefined) {
-			if (!mayWrite(req.folder)) throw new SyncError('forbidden');
-			if (!free(req.folder)) throw new SyncError('bad-request');
-			return req.folder;
-		}
 		if (before !== null && mayWrite(before) && free(before)) return before;
-		const root = reader.agent ? firstEditFolder(reader.agent.folders) : req.base;
-		if (root === null) throw new SyncError('forbidden');
+		const own = reader.agent ? firstEditFolder(reader.agent.folders) : null;
+		const root = [req.base, ...(own === null ? [] : [own])].map(lanesIn).find((lanes) => mayWrite(`${lanes}/${req.name} xxxx`));
+		if (root === undefined) throw new SyncError('forbidden');
 		for (let n = 1; n <= FOLDER_TRIES; n++) {
-			const folder = `${root ? `${root}/` : ''}Lanes/${req.name} ${randomId(3)}`;
-			if (!mayWrite(folder)) throw new SyncError('forbidden');
+			const folder = `${root}/${req.name} ${randomId(3)}`;
 			if (free(folder)) return folder;
 		}
 		throw new SyncError('bad-request');
@@ -695,7 +720,9 @@ export class Lanes {
 
 	/** Drops closed lanes no longer listed. */
 	private forgetOld(): void {
-		this.host.sql.run("DELETE FROM lanes WHERE state != 'open' AND closed <= ?", this.host.now() - CLOSED_KEPT_MS);
+		const before = this.host.now() - CLOSED_KEPT_MS;
+		this.host.sharing.lanes.keep(before);
+		this.host.sql.run("DELETE FROM lanes WHERE state != 'open' AND closed <= ?", before);
 	}
 
 	/** `files` counts every file it holds or removes, one taken and not changed yet included: telling reads every text. */
@@ -712,6 +739,7 @@ export class Lanes {
 			personId: lane.person_id,
 			agentId: lane.agent_id,
 			by: name ?? '',
+			...(lane.agent_id && lane.chats && this.isOwn(reader, lane) ? { chats: this.host.people.agents.chatLabels(lane.agent_id, JSON.parse(lane.chats) as string[]) } : {}),
 			created: lane.created,
 			state: lane.state,
 			files: this.entries(reader, lane).length

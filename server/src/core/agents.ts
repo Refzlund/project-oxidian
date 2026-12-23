@@ -4,22 +4,27 @@ import {
 	AGENT_COLORS,
 	AGENTS_MAY_GET_CLOSED,
 	LIMITS,
+	NO_END,
 	randomId,
 	stricter,
 	SyncError,
 	type Agent,
 	type AgentChange,
+	type AgentChangeBy,
 	type AgentChanges,
+	type AgentChatLabel,
+	type AgentChatSaid,
 	type AgentCreateRequest,
 	type AgentEditRequest,
 	type AgentFolder,
 	type AgentLogEntry,
 	type AgentMachine,
 	type AgentSelf,
-	type AgentWork,
-	type Principal
+	type AgentUse,
+	type AgentWork
 } from '@oxidian/protocol';
 import type { Reader } from './access';
+import { AgentChats, chatList, putDown, type RequestPrincipal } from './agent-chats';
 import type { Sql } from './sql';
 
 /*
@@ -49,19 +54,16 @@ interface AgentRow {
 	secret_hash: string;
 	key_made: number;
 	created: number;
+	/** `NO_END` for one without an end. */
 	expires: number;
 	ended: number | null;
 	/** When its person last looked at its changes. */
 	seen_at: number;
 	/** Its deletes aren't counted by the brake until then (its person allowed them), or null. */
 	deletes_free_until: number | null;
-	/** The clock hour its requests were last counted in and how many were by then, and the same for the day (`Agents.countCall`). */
-	calls_hour: number;
-	calls: number;
+	/** The day (UTC) its requests were last counted in, and how many were by then (`Agents.countCall`). */
 	calls_day: number;
 	day_calls: number;
-	/** Rows the database wrote for it that day (`Agents.wrote`). */
-	day_rows: number;
 	/** The device its person made it on; null from before that was kept. */
 	made_on: string | null;
 }
@@ -81,20 +83,16 @@ interface MachineRow {
 	last_seen: number;
 	build: string | null;
 	country: string | null;
+	/** The chats at work in its folder, as it said when it last signed in (JSON, a `chatList`); null when it never said. */
+	chats: string | null;
 }
 
-/** Requests of a workspace: in this clock hour, and in this day. */
+/** Requests of a workspace in one day. */
 interface Calls {
-	hour: number;
-	n: number;
 	day: number;
 	today: number;
-	/** Rows written for them this day. */
-	rows: number;
-	/** Requests and writes its row doesn't say yet. */
+	/** Of those, what its row doesn't say yet. */
 	unsaved: number;
-	/** It was stopped this hour, and that is in its log. */
-	told: boolean;
 }
 
 /** What a machine says about itself when it signs in; `country` is what the platform saw. */
@@ -105,6 +103,9 @@ export interface MachineInfo {
 	name: string;
 	build?: string;
 	country?: string;
+	/** The chats at work in its folder, and whether someone is who gave no id (`AgentSessionRequest`). Not for `tools`: each request says. */
+	chats?: readonly AgentChatSaid[];
+	unnamed?: boolean;
 }
 
 /** Ended workspaces stay listed, with what they made, this long. */
@@ -118,12 +119,16 @@ const SEEN_WRITE_MS = 60_000;
 const LOG_MAX = 200;
 const JOINED_MAX = 50;
 const DAY_MS = 86_400_000;
-/** What both hourly brakes count over. */
+/** What the brake on deletes counts over. */
 const HOUR_MS = 3_600_000;
 /** SQL: whether the file of an `agent_files` row `f` is in the folder of a lane its workspace opened (lanes.ts). */
 const IN_ITS_LANE = "EXISTS (SELECT 1 FROM lanes l WHERE l.agent_id = f.agent_id AND lower(substr(f.path, 1, length(l.folder) + 1)) = lower(l.folder || '/'))";
+/** SQL: whether a chat is among those that changed the file of an `agent_files` row. */
+const BY_CHAT = "EXISTS (SELECT 1 FROM json_each(by_chats) b, json_each(b.value, '$.chats') c WHERE c.value = ?)";
 /** Requests of a workspace that are counted in memory before they are written. */
 const CALLS_SAVED_EVERY = 100;
+/** What a message over a socket counts for: Cloudflare bills twenty as one request. */
+export const MESSAGE_SHARE = 1 / 20;
 /**
  * The rest are written this long after its last one (do.vault.ts): the vault may be put to sleep from ten seconds after it,
  * which forgets what is only in memory.
@@ -137,6 +142,10 @@ const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIn
 /** A folder as folders are compared: no slash at its end, any letter case, accents however they are stored. */
 const folderKey = (path: string): string => foldPath(path.replace(/\/+$/, ''));
 const foldersOf = (row: Pick<AgentRow, 'folders'>): StoredFolder[] => JSON.parse(row.folders) as StoredFolder[];
+/** When a workspace ends that is given these days from now; null: never. */
+const endOf = (days: number | null, now: number): number => (days === null ? NO_END : now + days * DAY_MS);
+/** The chats what a machine writes is put down to: as it said, or the machine itself (`AgentChat.kind` `unnamed`). */
+const chatsAt = (machine: Pick<MachineRow, 'device_id' | 'chats'>): string[] => (machine.chats === null ? [machine.device_id] : (JSON.parse(machine.chats) as string[]));
 /**
  * A workspace's folders as its person sees them, and gives them back changed: those they gave it, then the `kept` ones, latest
  * first, as far as a list they can save still holds them.
@@ -148,7 +157,9 @@ function shownFolders(row: Pick<AgentRow, 'folders'>): AgentFolder[] {
 
 /** Workspaces, their machines, what they changed, and what is written down about them. */
 export class Agents {
-	/** Calls and messages of each workspace, read from the rows once (`callsNow`). */
+	/** The chats that use each. */
+	private readonly chats: AgentChats;
+	/** Requests of each workspace, read from the rows once (`callsNow`). */
 	private calls: Map<string, Calls> | null = null;
 	/** What each workspace was refused and isn't in its log yet, and when that was last written. */
 	private readonly refusals = new Map<string, { n: number; written: number }>();
@@ -160,7 +171,9 @@ export class Agents {
 	constructor(
 		private readonly sql: Sql,
 		private readonly now: () => number
-	) {}
+	) {
+		this.chats = new AgentChats(sql, now);
+	}
 
 	// ── For the person ──
 
@@ -169,14 +182,12 @@ export class Agents {
 	 *   never more than the caller may (`Sharing.level`).
 	 * @param secretHash - SHA-256 of the key's secret, as the Worker made it
 	 * @param device - the caller's, which is shown the key
-	 * @throws forbidden for an agent (the RPC list refuses it first); conflict past `LIMITS.agentsMax`; no-private
+	 * @throws forbidden for an agent (the RPC list refuses it first); no-private
 	 */
 	create(reader: Reader, req: AgentCreateRequest, secretHash: string, device: string): Agent {
 		if (reader.agent) throw new SyncError('forbidden');
 		this.mayBe(req);
 		const now = this.now();
-		const mine = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents WHERE person_id = ? AND ended IS NULL AND expires > ?', reader.person, now)[0].n;
-		if (mine >= LIMITS.agentsMax) throw new SyncError('conflict');
 		const id = randomId(9);
 		const color = req.color?.toLowerCase() ?? AGENT_COLORS[this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents')[0].n % AGENT_COLORS.length];
 		this.sql.tx(() => {
@@ -192,7 +203,7 @@ export class Agents {
 				secretHash,
 				now,
 				now,
-				now + req.days * DAY_MS,
+				endOf(req.days, now),
 				now,
 				device
 			);
@@ -203,7 +214,8 @@ export class Agents {
 
 	/**
 	 * The caller's workspaces, newest first, ended ones for 30 days. An admin also gets other people's, to end one if they
-	 * must, but not the folders it was given or what it changed: those can name things the admin may not see.
+	 * must, but not the folders it was given, what it changed, or which chats use it and how much: those can name things the
+	 * admin may not see.
 	 */
 	list(reader: Reader): Agent[] {
 		const since = this.now() - ENDED_KEPT_MS;
@@ -211,7 +223,9 @@ export class Agents {
 			.all<AgentRow>('SELECT * FROM agents WHERE (person_id = ? OR ? = 1) AND COALESCE(ended, expires) > ? ORDER BY created DESC', reader.person, reader.admin ? 1 : 0, since)
 			.map((row) => {
 				const agent = this.view(row);
-				return row.person_id === reader.person ? agent : { ...agent, folders: [], working: [], unseen: 0 };
+				if (row.person_id === reader.person) return agent;
+				const { requestsToday: _, ...rest } = agent;
+				return { ...rest, folders: [], working: [], unseen: 0, machines: agent.machines.map(({ chats: _, ...machine }) => machine) };
 			});
 	}
 
@@ -233,7 +247,7 @@ export class Agents {
 				req.color?.toLowerCase() ?? row.color,
 				folders,
 				include,
-				req.days === undefined ? row.expires : this.now() + req.days * DAY_MS,
+				req.days === undefined ? row.expires : endOf(req.days, this.now()),
 				agentId
 			);
 			// A claim on a folder it may no longer edit would keep other agents out of it.
@@ -322,20 +336,31 @@ export class Agents {
 	/**
 	 * What a workspace changed, newest first, `LIMITS.agentPage` at a time and the rest of its last moment: files changed
 	 * together have one time, and the next page starts before it. Its person only.
+	 * @param chat - only what this chat changed or may have; '': only what nobody can say the chat of
 	 */
-	changes(reader: Reader, agentId: string, before = Number.MAX_SAFE_INTEGER): AgentChanges {
+	changes(reader: Reader, agentId: string, before = Number.MAX_SAFE_INTEGER, chat?: string): AgentChanges {
 		const row = this.own(reader, agentId);
-		type ChangeRow = { file_id: string; action: AgentChange['action']; path: string; from_path: string | null; first_at: number; last_at: number };
-		const rows = this.sql.all<ChangeRow>('SELECT * FROM agent_files WHERE agent_id = ? AND last_at < ? ORDER BY last_at DESC LIMIT ?', agentId, before, LIMITS.agentPage);
+		type ChangeRow = { file_id: string; action: AgentChange['action']; path: string; from_path: string | null; first_at: number; last_at: number; by_chats: string | null };
+		const wanted = chat === undefined ? '1' : chat === '' ? 'by_chats IS NULL' : BY_CHAT;
+		const from = `SELECT * FROM agent_files WHERE ${wanted} AND agent_id = ?`;
+		const params = chat ? [chat, agentId] : [agentId];
+		const rows = this.sql.all<ChangeRow>(`${from} AND last_at < ? ORDER BY last_at DESC LIMIT ?`, ...params, before, LIMITS.agentPage);
 		const more = rows.length === LIMITS.agentPage;
 		const last = rows[rows.length - 1]?.last_at;
-		const whole = more ? [...rows.filter((r) => r.last_at > last), ...this.sql.all<ChangeRow>('SELECT * FROM agent_files WHERE agent_id = ? AND last_at = ?', agentId, last)] : rows;
+		const whole = more ? [...rows.filter((r) => r.last_at > last), ...this.sql.all<ChangeRow>(`${from} AND last_at = ?`, ...params, last)] : rows;
 		const changes = whole.map((r) => {
 			const change: AgentChange = { fileId: r.file_id, path: r.path, action: r.action, first: r.first_at, last: r.last_at };
 			if (r.from_path !== null) change.from = r.from_path;
+			if (r.by_chats !== null) change.by = JSON.parse(r.by_chats) as AgentChangeBy[];
 			return change;
 		});
 		return { seen: row.seen_at, changes, ...(more ? { next: last } : {}) };
+	}
+
+	/** The chats and the machines that use a workspace. Its person only. */
+	use(reader: Reader, agentId: string): AgentUse {
+		const row = this.own(reader, agentId);
+		return { chats: this.chats.list(agentId, row.seen_at), machines: this.machinesOf(agentId, LIMITS.agentPage), unknown: this.chats.unknown(agentId) };
 	}
 
 	/** Its person has looked at its changes up to `at`. */
@@ -380,64 +405,33 @@ export class Agents {
 		return this.logOnce(agentId, 'limited', this.now() - HOUR_MS, 'history');
 	}
 
-	// ── Its brakes ──
+	// ── How much it asks ──
 
 	/**
-	 * @description Counts one call or message of a workspace, all its machines together, in this clock hour and this day.
-	 * @returns `just-over` for the first past `LIMITS.agentRequestsHour`, or once all workspaces together are past
-	 *   `agentRequestsDay` or `agentRowsDay`, which is written in its log, and `over` for those after it in the hour: the caller
-	 *   refuses both
+	 * Counts a call or message of a workspace, all its machines together, in this day (UTC, as Cloudflare counts): for its
+	 * person, who sees by it that an agent in a loop uses up what their server may do. Nothing is refused by it.
+	 * @param share - of a request: a call is one, a message `MESSAGE_SHARE`
 	 */
-	countCall(agentId: string): 'ok' | 'just-over' | 'over' {
+	countCall(agentId: string, share = 1): void {
 		const calls = this.callsNow(agentId);
-		if (this.limitedUntil(agentId) === null) {
-			calls.n++;
-			calls.today++;
-			calls.unsaved++;
-			if (calls.unsaved >= CALLS_SAVED_EVERY) this.saveCallsOf(agentId, calls);
-			if (this.limitedUntil(agentId) === null) return 'ok';
-		}
-		if (calls.told) return 'over';
-		calls.told = true;
-		this.saveCallsOf(agentId, calls);
-		this.logOnce(agentId, 'limited', calls.hour * HOUR_MS);
-		return 'just-over';
+		calls.today += share;
+		calls.unsaved += share;
+		if (calls.unsaved >= CALLS_SAVED_EVERY) this.saveCallsOf(agentId, calls);
 	}
 
-	/**
-	 * Adds what a call or message wrote to its workspace's day. Counted after, as nobody knows it before: the last one may go
-	 * over by what one request can write.
-	 */
-	wrote(agentId: string, rows: number): void {
-		if (rows <= 0) return;
-		const calls = this.callsNow(agentId);
-		calls.rows += rows;
-		calls.unsaved++;
-	}
-
-	/** Every workspace's requests, from the rows when the vault just woke. */
-	private allCalls(): Map<string, Calls> {
-		this.calls ??= new Map(
-			this.sql
-				.all<AgentRow>('SELECT * FROM agents WHERE calls_day >= ?', Math.floor(this.now() / DAY_MS) - 1)
-				.map((r) => [r.agent_id, { hour: r.calls_hour, n: r.calls, day: r.calls_day, today: r.day_calls, rows: r.day_rows, unsaved: 0, told: false }])
-		);
-		return this.calls;
-	}
-
-	/** A workspace's requests, begun again when the hour or the day did. */
+	/** A workspace's requests, from its row when the vault just woke, begun again when the day did. */
 	private callsNow(agentId: string): Calls {
-		const hour = Math.floor(this.now() / HOUR_MS);
 		const day = Math.floor(this.now() / DAY_MS);
-		let calls = this.allCalls().get(agentId);
-		if (!calls) this.allCalls().set(agentId, (calls = { hour, n: 0, day, today: 0, rows: 0, unsaved: 0, told: false }));
-		if (calls.hour !== hour) Object.assign(calls, { hour, n: 0, told: false });
-		if (calls.day !== day) Object.assign(calls, { day, today: 0, rows: 0 });
+		this.calls ??= new Map(
+			this.sql.all<AgentRow>('SELECT * FROM agents WHERE calls_day = ?', day).map((r) => [r.agent_id, { day, today: r.day_calls, unsaved: 0 }])
+		);
+		let calls = this.calls.get(agentId);
+		if (calls?.day !== day) this.calls.set(agentId, (calls = { day, today: 0, unsaved: 0 }));
 		return calls;
 	}
 
 	private saveCallsOf(agentId: string, calls: Calls): void {
-		this.sql.run('UPDATE agents SET calls_hour = ?, calls = ?, calls_day = ?, day_calls = ?, day_rows = ? WHERE agent_id = ?', calls.hour, calls.n, calls.day, calls.today, calls.rows, agentId);
+		this.sql.run('UPDATE agents SET calls_day = ?, day_calls = ? WHERE agent_id = ?', calls.day, calls.today, agentId);
 		calls.unsaved = 0;
 	}
 
@@ -451,24 +445,14 @@ export class Agents {
 		for (const [agentId, calls] of this.calls ?? []) if (calls.unsaved > 0) this.saveCallsOf(agentId, calls);
 	}
 
-	/** When a workspace past its requests may go on: the next clock hour, or the next day (UTC) when all together are past theirs, or their writes; null when it may. */
-	private limitedUntil(agentId: string): number | null {
-		const day = Math.floor(this.now() / DAY_MS);
-		const today = [...this.allCalls().values()].filter((calls) => calls.day === day);
-		const sum = (of: 'today' | 'rows') => today.reduce((n, calls) => n + calls[of], 0);
-		if (sum('today') > LIMITS.agentRequestsDay || sum('rows') > LIMITS.agentRowsDay) return (day + 1) * DAY_MS;
-		const { hour, n } = this.callsNow(agentId);
-		return n > LIMITS.agentRequestsHour ? (hour + 1) * HOUR_MS : null;
-	}
-
 	// ── Running out ──
 
 	/** Up to when workspaces that ran out have been seen to (`ranOut`). */
 	private lookedAt = 0;
 
-	/** When the next workspace runs out by itself; null when none will. */
+	/** When the next workspace runs out by itself; null when none will: `NO_END` is nothing to set an alarm for. */
 	nextExpiry(): number | null {
-		return this.sql.all<{ t: number | null }>('SELECT MIN(expires) AS t FROM agents WHERE ended IS NULL AND expires > ?', this.lookedAt)[0]?.t ?? null;
+		return this.sql.all<{ t: number | null }>('SELECT MIN(expires) AS t FROM agents WHERE ended IS NULL AND expires > ? AND expires < ?', this.lookedAt, NO_END)[0]?.t ?? null;
 	}
 
 	/** Whether one ran out since this was last asked: its machines' sockets are then closed. */
@@ -478,6 +462,8 @@ export class Agents {
 		this.lookedAt = this.now();
 		return true;
 	}
+
+	// ── What it is refused ──
 
 	/**
 	 * Notes that a workspace was refused something outside what it may do. Its log gets one entry an hour, saying how
@@ -559,70 +545,98 @@ export class Agents {
 		return this.sql.all('SELECT 1 FROM agent_chunks WHERE agent_id = ? AND hash = ?', agentId, hash).length > 0;
 	}
 
-	/** The daily clean-up: uploads a day old, in a file by now or never to be. */
-	forgetUploads(): void {
-		this.sql.run('DELETE FROM agent_chunks WHERE at < ?', this.now() - DAY_MS);
+	/**
+	 * The daily clean-up: uploads a day old, in a file by now or never to be, and machines and chats not heard of for
+	 * `LIMITS.agentForgetMs`. Any number may join, and most never come back.
+	 * → A machine that does come back joins anew with its key, under a new id, and its program takes over what it had not sent
+	 *   yet (`Ports.formerDevice`). Not under its old id: for the ten minutes a token lasts, "New key" would then let one of a
+	 *   machine it had shut out in again.
+	 */
+	forgetOld(): void {
+		const now = this.now();
+		this.sql.run('DELETE FROM agent_chunks WHERE at < ?', now - DAY_MS);
+		this.sql.run('DELETE FROM claims WHERE device_id IN (SELECT device_id FROM agent_machines WHERE last_seen < ?)', now - LIMITS.agentForgetMs);
+		this.sql.run('DELETE FROM agent_machines WHERE last_seen < ?', now - LIMITS.agentForgetMs);
+		this.chats.forget(now - LIMITS.agentForgetMs);
 	}
 
 	// ── For its machines ──
 
 	/**
 	 * @description A machine showing the workspace's key: one that joined before (`info.machine`) carries on as itself; any
-	 *   other joins as a new one, which is written in the log. Past `LIMITS.agentMachinesMax` the one unseen longest goes.
+	 *   other joins as a new one, which is written in the log. Any number may.
 	 * @param secretHash - SHA-256 of the secret it sent. Compared by the database: how long that takes tells nothing about
 	 *   the secret, since whoever is guessing can't choose the hash of what they send.
-	 * @throws unauthorized for an unknown workspace or a wrong key (one answer for both); agent-ended, and rate-limited past its
-	 *   requests (a sign-in is one), only with the right key
+	 * @throws unauthorized for an unknown workspace or a wrong key (one answer for both); agent-ended, only with the right key
 	 */
 	signIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
 		const row = this.sql.all<AgentRow>('SELECT * FROM agents WHERE agent_id = ? AND secret_hash = ?', agentId, secretHash)[0];
 		if (!row) throw new SyncError('unauthorized');
 		if (!this.works(row)) throw new SyncError('agent-ended');
-		if (this.countCall(agentId) !== 'ok') throw new SyncError('rate-limited');
+		this.countCall(agentId);
 		// Named after the key too: whoever remembers this machine for an old key (http/key-cache.ts) never gets the new one's.
 		const id = info.tools ? `tools-${agentId}-${secretHash.slice(0, 12)}` : info.machine;
 		const known = id ? this.machine(id) : null;
-		const device = known?.agent_id === agentId ? this.again(known, info) : this.join(agentId, info, info.tools ? id! : randomId(9));
+		const machine = known?.agent_id === agentId ? known : null;
+		const device = machine?.device_id ?? (info.tools ? id! : randomId(9));
+		const chats = info.tools ? null : this.chatsSaid(agentId, device, info);
+		if (machine) this.again(machine, info, chats);
+		else this.join(agentId, info, device, chats);
 		return { person: row.person_id, device, agent: this.self(row) };
 	}
 
-	private again(machine: MachineRow, info: MachineInfo): string {
-		const now = this.now();
-		if (now - machine.last_seen >= SEEN_WRITE_MS || (info.build ?? null) !== machine.build || info.name !== machine.name)
-			this.sql.run(
-				'UPDATE agent_machines SET last_seen = ?, name = ?, build = ?, country = ? WHERE device_id = ?',
-				now,
-				info.name,
-				info.build ?? null,
-				info.country ?? null,
-				machine.device_id
-			);
-		return machine.device_id;
+	/**
+	 * Writes down the chats a machine says are at work in its folder.
+	 * @returns what its row keeps: their ids, with the machine's own when someone there gave none, or nobody did
+	 */
+	private chatsSaid(agentId: string, device: string, info: MachineInfo): string {
+		const chats = (info.chats ?? []).map((chat) => ({ ...chat, kind: 'chat' as const }));
+		const all = chats.length && !info.unnamed ? chats : [...chats, { id: device, kind: 'unnamed' as const }];
+		this.chats.heard({ agent_id: agentId, device_id: device, name: info.name }, all);
+		return JSON.stringify(chatList(all.map((chat) => chat.id)));
 	}
 
-	private join(agentId: string, info: MachineInfo, id: string): string {
+	private again(machine: MachineRow, info: MachineInfo, chats: string | null): void {
+		const now = this.now();
+		if (now - machine.last_seen < SEEN_WRITE_MS && (info.build ?? null) === machine.build && info.name === machine.name && chats === machine.chats) return;
+		this.sql.run(
+			'UPDATE agent_machines SET last_seen = ?, name = ?, build = ?, country = ?, chats = ? WHERE device_id = ?',
+			now,
+			info.name,
+			info.build ?? null,
+			info.country ?? null,
+			chats,
+			machine.device_id
+		);
+	}
+
+	private join(agentId: string, info: MachineInfo, id: string, chats: string | null): void {
 		const now = this.now();
 		this.sql.tx(() => {
 			this.sql.run(
-				'INSERT INTO agent_machines (device_id, agent_id, name, created, last_seen, build, country) VALUES (?, ?, ?, ?, ?, ?, ?)',
+				'INSERT INTO agent_machines (device_id, agent_id, name, created, last_seen, build, country, chats) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
 				id,
 				agentId,
 				info.name,
 				now,
 				now,
 				info.build ?? null,
-				info.country ?? null
+				info.country ?? null,
+				chats
 			);
-			this.sql.run(
-				'DELETE FROM agent_machines WHERE agent_id = ? AND device_id NOT IN (SELECT device_id FROM agent_machines WHERE agent_id = ? ORDER BY last_seen DESC, rowid DESC LIMIT ?)',
-				agentId,
-				agentId,
-				LIMITS.agentMachinesMax
-			);
-			this.sql.run('DELETE FROM claims WHERE agent_id = ? AND device_id NOT IN (SELECT device_id FROM agent_machines WHERE agent_id = ?)', agentId, agentId);
 			this.log(agentId, 'joined', info.country ? `${info.name} (${info.country})` : info.name);
 		});
-		return id;
+	}
+
+	/**
+	 * Notes the chat a request is from, where nobody did when its machine signed in: the one it names, or its machine as
+	 * nobody's in particular.
+	 */
+	heardFrom(principal: RequestPrincipal): void {
+		const machine = this.machine(principal.device);
+		if (!machine) return;
+		if (principal.chat) this.chats.heard(machine, [principal.chat]);
+		else if (machine.chats === null) this.chats.heard(machine, [{ id: machine.device_id, kind: 'unnamed' }]);
 	}
 
 	/** Whether a signed-in caller is an agent's machine. Says nothing about whether it may still do anything. */
@@ -636,11 +650,13 @@ export class Agents {
 	 *   then, and signing in again says which).
 	 * @throws agent-ended once it ran out or its person was removed
 	 */
-	reader(principal: Principal): Reader | null {
-		const row = this.sql.all<AgentRow>('SELECT a.* FROM agent_machines m JOIN agents a ON a.agent_id = m.agent_id WHERE m.device_id = ?', principal.device)[0];
+	reader(principal: RequestPrincipal): Reader | null {
+		const machine = this.machine(principal.device);
+		const row = machine && this.row(machine.agent_id);
 		if (!row || row.person_id !== principal.person) return null;
 		if (!this.works(row)) throw new SyncError('agent-ended');
-		return this.readerOf(row);
+		const { agent, ...reader } = this.readerOf(row);
+		return { ...reader, agent: { ...agent, chats: principal.chat ? [principal.chat.id] : chatsAt(machine) } };
 	}
 
 	/** What a machine is told about its workspace. */
@@ -654,6 +670,11 @@ export class Agents {
 	shownAs(agentId: string): { name: string; color: string } {
 		const row = this.row(agentId);
 		return { name: row?.name ?? '', color: row?.color ?? AGENT_COLORS[0] };
+	}
+
+	/** Chats of a workspace, for showing whose something is. */
+	chatLabels(agentId: string, ids: readonly string[]): AgentChatLabel[] {
+		return this.chats.labels(agentId, ids);
 	}
 
 	/** A machine's own name, as it said it. */
@@ -703,16 +724,21 @@ export class Agents {
 	 * @description Notes that a workspace changed a file, for its person's list of what it produced and for `touched`. A
 	 *   file it made stays `new` however often it's changed after; the time is written at most every
 	 *   `LIMITS.agentChangeEveryMs`, so an agent typing in one note costs a row every half minute.
+	 * @param agent - the workspace, and the chats the change is from (`AgentChangeBy.chats`)
 	 * @param from - 'moved': the path it was at
 	 */
-	changed(agentId: string, fileId: string, action: AgentChange['action'], path: string, from: string | null = null): void {
+	changed({ agentId, chats = [] }: NonNullable<Reader['agent']>, fileId: string, action: AgentChange['action'], path: string, from: string | null = null): void {
 		const now = this.now();
-		const had = this.sql.all<{ action: AgentChange['action']; path: string; last_at: number }>('SELECT action, path, last_at FROM agent_files WHERE agent_id = ? AND file_id = ?', agentId, fileId)[0];
+		type Had = { action: AgentChange['action']; path: string; by_chats: string | null };
+		const had = this.sql.all<Had>('SELECT action, path, by_chats FROM agent_files WHERE agent_id = ? AND file_id = ?', agentId, fileId)[0];
 		const next = had?.action === 'new' && action !== 'deleted' ? 'new' : action;
-		if (had && had.action === next && had.path === path && now - had.last_at < LIMITS.agentChangeEveryMs) return;
+		const byThen = JSON.parse(had?.by_chats ?? '[]') as AgentChangeBy[];
+		const by = putDown(byThen, chats, action, now);
+		if (had && had.action === next && had.path === path && !by) return;
 		this.sql.run(
-			`INSERT INTO agent_files (agent_id, file_id, action, path, from_path, first_at, last_at, made) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (agent_id, file_id) DO UPDATE SET action = excluded.action, path = excluded.path, from_path = excluded.from_path, last_at = excluded.last_at`,
+			`INSERT INTO agent_files (agent_id, file_id, action, path, from_path, first_at, last_at, made, by_chats) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (agent_id, file_id) DO UPDATE SET action = excluded.action, path = excluded.path, from_path = excluded.from_path, last_at = excluded.last_at,
+			 by_chats = excluded.by_chats`,
 			agentId,
 			fileId,
 			next,
@@ -720,7 +746,8 @@ export class Agents {
 			next === 'moved' ? from : null,
 			now,
 			now,
-			next === 'new' ? 1 : 0
+			next === 'new' ? 1 : 0,
+			JSON.stringify(by ?? byThen)
 		);
 	}
 
@@ -777,13 +804,18 @@ export class Agents {
 		};
 	}
 
-	private view(row: AgentRow): Agent {
-		const machines = this.sql.all<MachineRow>('SELECT * FROM agent_machines WHERE agent_id = ? ORDER BY last_seen DESC', row.agent_id).map((m) => {
+	/** The machines that joined a workspace, the latest there first. */
+	private machinesOf(agentId: string, most: number): AgentMachine[] {
+		return this.sql.all<MachineRow>('SELECT * FROM agent_machines WHERE agent_id = ? ORDER BY last_seen DESC, rowid DESC LIMIT ?', agentId, most).map((m) => {
 			const machine: AgentMachine = { deviceId: m.device_id, name: m.name, created: m.created, lastSeen: m.last_seen };
 			if (m.build) machine.build = m.build;
 			if (m.country) machine.country = m.country;
+			if (m.chats !== null) machine.chats = chatsAt(m);
 			return machine;
 		});
+	}
+
+	private view(row: AgentRow): Agent {
 		return {
 			agentId: row.agent_id,
 			personId: row.person_id,
@@ -795,11 +827,11 @@ export class Agents {
 			keyMade: row.key_made,
 			expires: row.expires,
 			ended: row.ended,
-			machines,
+			machines: this.machinesOf(row.agent_id, LIMITS.agentMachinesListed),
 			working: this.workingIn(row.agent_id),
 			unseen: this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agent_files WHERE agent_id = ? AND last_at > ?', row.agent_id, row.seen_at)[0].n,
 			deletesHeldUntil: this.works(row) ? this.deletesHeldUntil(row) : null,
-			limitedUntil: this.works(row) ? this.limitedUntil(row.agent_id) : null,
+			requestsToday: Math.ceil(this.callsNow(row.agent_id).today),
 			...(row.made_on ? { madeOn: row.made_on } : {})
 		};
 	}

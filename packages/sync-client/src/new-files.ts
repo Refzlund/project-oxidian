@@ -2,6 +2,7 @@ import { syncs } from '@oxidian/paths';
 import { LIMITS, SyncError, type CommitOp, type CommitResult } from '@oxidian/protocol';
 import { keepBase } from './blob-sync';
 import { classify, type Ctx } from './context';
+import { inRepo } from './git-repos';
 import { newNote, noteCreated, type NewNote } from './note-sync';
 import type { KeyedPool } from './pool';
 import type { Uploaded } from './transfers';
@@ -110,9 +111,11 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 	const left: string[] = [];
 	const notes: { item: Item; made: NewNote }[] = [];
 	const blobs: { item: Item; hashes: string[] }[] = [];
+	const plain = new Set<string>();
 	for (const item of batch) {
-		// Recorded meanwhile (a read of the log between batches brought a file there): the one-by-one path decides.
-		if (ctx.tree.get(item.path)) {
+		// Recorded meanwhile (a read of the log between batches brought a file there), or in what turns out to be a Git
+		// repository: the one-by-one path decides.
+		if (ctx.tree.get(item.path) || (await inRepo(ctx, item.path, plain))) {
 			left.push(item.path);
 			continue;
 		}

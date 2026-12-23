@@ -6,6 +6,10 @@
 	streamable HTTP) and as plain requests (`POST agent-tools/<tool>` with the arguments as JSON). Both take the workspace
 	key as `authorization: Bearer oxw1.…` (or a session token), and both answer with the types below.
 
+	→ Which chat a request is from (`AgentChatSaid`, a label and never a right) is said by the request itself, as all of them
+	  share one machine: in the header `CHAT_HEADER`, for a client that can send one; otherwise, over the MCP versions that open
+	  with `initialize`, by the session id the server gives out there (`mcp-<random>`, with what the client calls itself), which
+	  the client sends back each time. Since 2026-07-28 MCP has no sessions: without the header only the program's name is known.
 	→ KEY: every tool goes through the same access check as syncing (`Sharing.level` with the workspace's folders): a path
 	  the workspace may not see is `not-found`, never `forbidden`, so nothing tells it the file is there.
 	→ NOTE: only text. A picture or a PDF is listed but not read here; the program syncs those.
@@ -18,6 +22,9 @@ import type { FileId, Level } from './types';
 const folder = v.optional(v.union([v.literal(''), VaultPathSchema]), '');
 const cursor = v.optional(v.pipe(v.string(), v.maxLength(4096)));
 const text = v.pipe(v.string(), v.maxLength(LIMITS.agentWriteChars));
+
+/** The header a client names its chat in, over MCP and with plain requests: the chat's own id, as `chatId` keeps it. */
+export const CHAT_HEADER = 'oxidian-chat';
 
 /** Each tool's arguments, by name. */
 export const AGENT_TOOLS = {

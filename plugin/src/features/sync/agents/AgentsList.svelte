@@ -1,42 +1,48 @@
 <!--
-	The person's agents, one row each, with what each is doing and how much it made since they last looked. In settings
-	and as the agents window's first screen. An admin also sees other people's agents, with End alone.
+	The person's AI accesses, one row each, with what each reaches, what it's doing and how much was made since they last
+	looked. In settings and as the AI access window's first screen. An admin also sees other people's, with End alone.
 -->
 <script lang="ts">
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import type { AgentsModel, Screen } from './model.svelte'
 	import { safeColor } from './marks'
-	import { agentLine, count, LANES_HELP, othersLine } from './wording'
+	import { ABOUT, agentLine, count, cut, GIVE, LANES_HELP, othersLine, reachLine } from './wording'
 
 	interface Props {
 		model: AgentsModel
-		/** Opens an agent, or the form for a new one. */
+		/** Opens an access, the form for a new one, or makes one to the whole vault. */
 		onopen: (screen: Screen) => void
 		/** Opens the lanes waiting. */
 		onlanes: () => void
 	}
 	let { model, onopen, onlanes }: Props = $props()
-
-	const text = "An AI agent, such as Claude, can work in this vault from its own computer. It sees only the folders you give it, and you can stop it at any time."
 </script>
 
-<SettingItem name="Agents" heading description={text}>
+<SettingItem name="AI access" heading description={ABOUT}>
 	{#if model.supported}
 		<button disabled={model.busy} onclick={() => void model.refresh()}>Refresh</button>
-		<button class="mod-cta" disabled={model.busy} onclick={() => onopen({ at: 'form', id: null })}>New agent</button>
 	{/if}
 </SettingItem>
+{#if model.supported}
+	<SettingItem name="Give access" description={GIVE}>
+		<div class="oxidian-agents-give">
+			<button class="mod-cta" disabled={model.busy} onclick={() => onopen({ at: 'whole' })}>Whole vault</button>
+			<button disabled={model.busy} onclick={() => onopen({ at: 'form', id: null })}>Choose folders…</button>
+		</div>
+	</SettingItem>
+{/if}
 {#if model.error}
-	<SettingItem name={model.supported === false ? 'Your server is too old' : "Couldn't get your agents"} description={model.error} />
+	<SettingItem name={model.supported === false ? 'Your server is too old' : "Couldn't get them"} description={model.error} />
 {:else if model.supported && !model.working.length}
-	<SettingItem name="" description="You have no agents yet." />
+	<SettingItem name="" description="You haven't given any access yet." />
 {/if}
 {#each model.working as agent (agent.agentId)}
 	<div class="setting-item oxidian-agent-row">
 		<div class="setting-item-info">
 			<div class="setting-item-name">
-				<span class="oxidian-agent-dot" style:background={safeColor(agent.color)}></span>{agent.name}
+				<span class="oxidian-agent-dot" style:background={safeColor(agent.color)}></span>{cut(agent.name)}
 			</div>
+			<div class="setting-item-description">{reachLine(agent.folders)}</div>
 			<div class="setting-item-description">{agentLine(agent, model.now)}</div>
 		</div>
 		<div class="setting-item-control">
@@ -52,16 +58,16 @@
 	</SettingItem>
 {/if}
 {#each model.others as agent (agent.agentId)}
-	<SettingItem name={agent.name} description={othersLine(agent, model.ownerOf(agent), model.now)}>
+	<SettingItem name={cut(agent.name)} description={othersLine(agent, model.ownerOf(agent), model.now)}>
 		<button class="mod-warning" disabled={model.busy} onclick={() => void model.end(agent)}>End</button>
 	</SettingItem>
 {/each}
 {#if model.over.length}
 	<details class="oxidian-agents-over">
-		<summary>Ended agents ({model.over.length})</summary>
+		<summary>Ended ({model.over.length})</summary>
 		{#each model.over as agent (agent.agentId)}
-			<SettingItem name={agent.name} description={agentLine(agent, model.now)}>
-				<button onclick={() => onopen({ at: 'agent', id: agent.agentId })}>What it made</button>
+			<SettingItem name={cut(agent.name)} description={agentLine(agent, model.now)}>
+				<button onclick={() => onopen({ at: 'agent', id: agent.agentId })}>What was made</button>
 			</SettingItem>
 		{/each}
 	</details>
@@ -74,6 +80,20 @@
 		height: 10px;
 		margin-inline-end: var(--size-4-2);
 		border-radius: 50%;
+	}
+	/* Below each other where a narrow phone has no room for both. */
+	.oxidian-agents-give {
+		display: flex;
+		flex: 1;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: var(--size-4-2);
+	}
+	:global(body.is-mobile) .oxidian-agents-give button {
+		flex: 1 1 auto;
+	}
+	.setting-item-name {
+		overflow-wrap: anywhere;
 	}
 	.oxidian-agents-over summary {
 		padding: var(--size-4-2) 0;

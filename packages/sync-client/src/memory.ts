@@ -49,6 +49,10 @@ export class MemoryFs implements VaultFs {
 		}
 		return [...repos];
 	}
+	async isRepo(folder: string): Promise<boolean> {
+		const git = `${folder}/.git`;
+		return [...this.files.keys()].some((path) => path === git || path.startsWith(git + '/'));
+	}
 	async stat(path: string): Promise<Stat | null> {
 		const f = this.get(path);
 		return f ? { size: f.bytes.length, mtime: f.mtime } : null;

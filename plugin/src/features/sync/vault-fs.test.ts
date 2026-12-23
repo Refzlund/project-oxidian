@@ -164,11 +164,19 @@ describe('ObsidianVaultFs', () => {
 			'.obsidian/app.json': '{}',
 			'Code/repo/.git/HEAD': 'x',
 			'Code/repo/src/x.ts': 'x',
+			// A worktree and a submodule have a file there.
+			'Trees/fix/.git': 'gitdir: C:/Work/app/.git/worktrees/fix',
+			'Trees/fix/src/y.ts': 'y',
+			'Lib/part/.git': 'gitdir: ../../.git/modules/part',
+			'Lib/part/z.ts': 'z',
 			'web/node_modules/y/i.js': 'y'
 		})
 		const fs = new ObsidianVaultFs(app, false)
 		expect((await fs.list()).map((e) => e.path).sort()).toEqual(['.obsidian/app.json', 'a.md'])
-		expect(fs.gitRepos()).toEqual(['Code/repo'])
+		const repos = ['Code/repo', 'Lib/part', 'Trees/fix']
+		expect(fs.gitRepos().sort()).toEqual(repos)
+		for (const folder of repos) expect(await fs.isRepo(folder)).toBe(true)
+		for (const folder of ['Code', 'Trees', 'Trees/fix/src', 'gone']) expect(await fs.isRepo(folder)).toBe(false)
 	})
 
 	test('what a write that was cut short left is listed: the engine puts it back or clears it, and never syncs it', async () => {

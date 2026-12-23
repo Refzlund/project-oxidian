@@ -1,6 +1,6 @@
 /*
 	──────────────────────────────
-	  Agents in a folder's menu
+	  AI access in a folder's menu
 	──────────────────────────────
 	Which items a folder's menu gets, from what the server last said: its lanes, who has taken it, and exact files. Pure;
 	`register.ts` adds them in Obsidian's menu and Notebook Navigator's, and does what they say.
@@ -24,7 +24,7 @@ const overlap = (a: string, b: string) => covers(a, b) || covers(b, a)
 
 /**
  * @description The items for one folder.
- * @param freeable - ids of the agents whose folders this person may free: their own, and everyone's for an admin
+ * @param freeable - ids of the accesses whose folders this person may free: their own, and everyone's for an admin
  */
 export function folderItems(path: string, state: FoldersState, lanes: readonly Lane[], freeable: ReadonlySet<string>): FolderItem[] {
 	const items: FolderItem[] = []

@@ -6,11 +6,11 @@ import { headersFor, serveMcp } from './mcp';
 const target = { server: 'https://s.example', vault: 'family', key: { agentId: 'aB3dE5gH7jK9', secret: 'x'.repeat(43) } };
 
 /** Sends lines, and returns what was answered and what the server was asked. */
-async function talk(lines: string[], answer: (body: any) => Response | Promise<Response>) {
+async function talk(lines: string[], answer: (body: any) => Response | Promise<Response>, chat?: string) {
 	const asked: { url: string; headers: Record<string, string>; body: string }[] = [];
 	const [input, output] = [new PassThrough(), new PassThrough()];
 	input.end(lines.join('\n'));
-	await serveMcp(target, input, output, async (url, init) => {
+	await serveMcp({ ...target, chat }, input, output, async (url, init) => {
 		asked.push({ url, headers: init.headers as Record<string, string>, body: String(init.body) });
 		return answer(JSON.parse(String(init.body)));
 	});
@@ -42,6 +42,14 @@ test('a server out of reach, or without tools, is an answer too; a notification 
 	expect(older.said[0].error.message).toContain('must be updated');
 	const refused = await talk([line], () => Response.json({ error: 'unauthorized', message: 'Ask for a new key.' }, { status: 401 }));
 	expect(refused.said[0].error.message).toBe('Ask for a new key.');
+});
+
+test('the server is told which chat this is, or can tell by the session it gave', async () => {
+	const lines = ['{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}', '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'];
+	const answer = (m: any) => Response.json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-11-25' } }, m.id === 1 ? { headers: { 'mcp-session-id': 'mcp-abc' } } : {});
+	const said = ({ asked }: Awaited<ReturnType<typeof talk>>) => asked.map((a) => [a.headers['oxidian-chat'], a.headers['mcp-session-id']]);
+	expect(said(await talk(lines, answer, 'chat-1'))).toEqual([['chat-1', undefined], ['chat-1', 'mcp-abc']] as string[][]);
+	expect(said(await talk(lines, answer))).toEqual([[undefined, undefined], [undefined, 'mcp-abc']] as unknown as string[][]);
 });
 
 test('headers repeat what the message says, in a form headers can hold', () => {

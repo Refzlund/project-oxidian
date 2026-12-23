@@ -28,12 +28,17 @@ export class Failure extends Error {
 
 export const usage = (message: string, hint = 'Run `oxidian help` to see the commands.'): Failure => new Failure(EXIT.usage, 'usage', message, hint);
 
+/** An access that was ended, or had an end that has come: the server doesn't say which. */
+export const ENDED = 'This access to the vault has ended.';
+
 export const signedOut = (code: 'unauthorized' | 'agent-ended'): Failure =>
 	new Failure(
 		EXIT.signedOut,
 		code,
-		code === 'agent-ended' ? 'This workspace has ended or run out.' : 'This workspace\'s key no longer works: it was replaced, or was never right.',
-		'Your files here are untouched, but nothing more is sent. Ask the person you work for to extend the workspace or give you its new key, then run `oxidian join` with it in the same folder.'
+		code === 'agent-ended' ? ENDED : 'The key this folder was joined with no longer works: it was replaced, or was never right.',
+		code === 'agent-ended'
+			? 'Your files here are untouched, but nothing more is sent. Ask the person who gave it to let it go on, then run the command again; or for a new link, and run `oxidian join` with it in another folder.'
+			: 'Your files here are untouched, but nothing more is sent. Ask the person you work for for the new link, then run `oxidian join` with it in the same folder.'
 	);
 
 /** `why` (a system's own words for a failed connection) goes in the message, for whoever has to open the network. */
@@ -65,7 +70,7 @@ export function localFailure(e: unknown): Failure {
  * @param server - named when it couldn't be reached
  * @param about - the path or thing asked for, for the server's "not found" and "not allowed"
  */
-export function failureOf(e: unknown, server = 'of this workspace', about?: string): Failure {
+export function failureOf(e: unknown, server = 'of this folder', about?: string): Failure {
 	if (e instanceof Failure) return e;
 	if (e instanceof FolderGone) return new Failure(EXIT.failed, 'folder-gone', e.message, 'Run `oxidian join` again to make it anew; everything that was sent is still in the vault.');
 	if (e instanceof DiskRefusal) return new Failure(EXIT.failed, `path-${e.reason}`, e.message);
@@ -86,18 +91,18 @@ export function failureOf(e: unknown, server = 'of this workspace', about?: stri
 		case 'revoked':
 			return signedOut('unauthorized');
 		case 'not-found':
-			return new Failure(EXIT.failed, e.code, `${it} isn't there, or isn't in this workspace's folders.`, 'Run `oxidian ls` to see what is, and `oxidian status` for the folders it may use.');
+			return new Failure(EXIT.failed, e.code, `${it} isn't there, or isn't in the folders you may use.`, 'Run `oxidian ls` to see what is, and `oxidian status` for the folders you may use.');
 		case 'forbidden':
-			return new Failure(EXIT.refused, e.code, `This workspace may not change ${about ? it : 'that'}.`, 'Run `oxidian status` to see the folders it may edit, or ask the person you work for.');
+			return new Failure(EXIT.refused, e.code, `You may not change ${about ? it : 'that'}.`, 'Run `oxidian status` to see the folders you may edit, or ask the person you work for.');
 		case 'claimed':
 			return new Failure(EXIT.refused, e.code, claimedBy(e.detail), 'Work in another folder, or try again later.');
 		case 'delete-brake':
-			return new Failure(EXIT.refused, e.code, 'The server stopped this workspace\'s deletes: more than 100 files in an hour. What wasn\'t deleted by then is still in the vault.', 'Ask the person you work for to allow more (Settings → Sync → Agents), or wait an hour.');
+			return new Failure(EXIT.refused, e.code, 'The server stopped the deletes made through this access: more than 100 files in an hour. What wasn\'t deleted by then is still in the vault.', 'Ask the person you work for to allow more (Settings → Sync → AI access), or wait an hour.');
 		case 'history-full':
 			return new Failure(
 				EXIT.refused,
 				e.code,
-				'This workspace replaced or deleted so much of what others wrote (256 MB in 30 days) that no more of it can be kept for them, so the server refuses it.',
+				'So much of what others wrote was replaced or deleted through this access (256 MB in 30 days) that no more of it can be kept for them, so the server refuses it.',
 				'Tell the person you work for. New files, and the files you made yourself, can still be changed.'
 			);
 		case 'conflict':
@@ -109,8 +114,8 @@ export function failureOf(e: unknown, server = 'of this workspace', about?: stri
 			return new Failure(
 				EXIT.failed,
 				e.code,
-				'The server is over its request limit, or this workspace made more than 6,000 requests this hour, or all agents of the vault together did too much today (40,000 requests, or about 2,900 notes added or changed).',
-				'Wait until the next hour, then run the command again. Refused still, wait until after midnight UTC. If you run it in a loop, run it less often.'
+				'The server answers nobody for now: its host stopped it, as it had more requests than the host lets it have.',
+				'Run the command again in an hour, and refused still, after midnight UTC. What you changed is kept here. If you run it in a loop, run it less often.'
 			);
 		case 'outdated-client':
 			return new Failure(EXIT.failed, e.code, 'This program is too old for the server.', 'Fetch the program from the server again (the first line you were given), then run the command again.');

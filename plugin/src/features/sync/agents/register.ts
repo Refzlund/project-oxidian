@@ -1,9 +1,9 @@
 /*
 	──────────────────────────────
-	   Agents in Obsidian
+	   AI access in Obsidian
 	──────────────────────────────
-	Holds what the server last said about agents, exact folders, claims and lanes; draws the marks on folders; adds the
-	folder menu's items; and opens the agents and lanes windows, whose dealings with Obsidian and the server are `ports()`.
+	Holds what the server last said about accesses (`Agent`), exact folders, claims and lanes; draws the marks on folders; adds the
+	folder menu's items; and opens the AI access and lanes windows, whose dealings with Obsidian and the server are `ports()`.
 
 	→ KEY: nothing is asked by a timer while nothing works. It asks when sync connects, when the server says something
 	  changed (at most every 10 seconds, `LIMITS.agentNudgeMs`), when a window opens, and, only while a mark is showing, once
@@ -63,7 +63,7 @@ export class AgentsFeature {
 		const { app } = plugin
 		plugin.addCommand({
 			id: 'open-agents',
-			name: 'AI agents: what they made, and their folders…',
+			name: 'AI access: its folders, and what was made with it…',
 			checkCallback: (checking) => {
 				if (!this.sync.engine) return false
 				if (!checking) this.open({ at: 'list' })
@@ -72,7 +72,7 @@ export class AgentsFeature {
 		})
 		plugin.addCommand({
 			id: 'open-agent-lanes',
-			name: 'AI agents: look at their lanes…',
+			name: 'AI access: look at the lanes…',
 			checkCallback: (checking) => {
 				if (!this.sync.engine) return false
 				if (!checking) this.openLanes()
@@ -99,9 +99,30 @@ export class AgentsFeature {
 		this.follow()
 	}
 
-	/** Opens the agents window at a screen. */
+	/** The AI access window is open, or on its way. */
+	private windowOpen = false
+
+	/**
+	 * Opens the AI access window at a screen; nothing while there is one.
+	 * → KEY: opened at `whole` it makes an access to the whole vault. Two presses in a row must not make two: the second would
+	 *   lie around with a key nobody has seen.
+	 */
 	open(at: Screen): void {
-		void this.openWindow((windows, ports) => new windows.AgentsModal(this.plugin.app, ports, at, () => this.openLanes(), () => this.tell()))
+		if (this.windowOpen) return
+		this.windowOpen = true
+		const closed = () => {
+			this.windowOpen = false
+			this.tell()
+		}
+		this.openWindow((windows, ports) => new windows.AgentsModal(this.plugin.app, ports, at, () => this.openLanes(), closed)).then(
+			(opened) => {
+				if (!opened) this.windowOpen = false
+			},
+			(e: unknown) => {
+				this.windowOpen = false
+				throw e
+			}
+		)
 	}
 
 	/** Opens the lanes window, at a lane if one is named. */
@@ -109,10 +130,15 @@ export class AgentsFeature {
 		void this.openWindow((windows, ports) => new windows.LanesModal(this.plugin.app, ports, laneId, () => void this.refreshLanes()))
 	}
 
-	private async openWindow(make: (windows: typeof import('./modal'), ports: AgentPorts) => { open(): void }): Promise<void> {
+	/** @returns false (having said so) when there is nothing to open it on */
+	private async openWindow(make: (windows: typeof import('./modal'), ports: AgentPorts) => { open(): void }): Promise<boolean> {
 		const ports = this.ports()
-		if (!ports) return void new Notice("Sync isn't set up on this device. Set it up in Settings → Oxidian → Sync.")
+		if (!ports) {
+			new Notice("Sync isn't set up on this device. Set it up in Settings → Oxidian → Sync.")
+			return false
+		}
 		make(await import('./modal'), ports).open()
+		return true
 	}
 
 	/** What the windows and the settings list work through; null without sync. The same one for as long as sync runs. */
@@ -290,7 +316,7 @@ export class AgentsFeature {
 	private failed(e: unknown): void {
 		if (isOldServer(e)) this.supported = false
 		// REPORT: in the console only: nobody asked for this, and the next event or connection asks again.
-		else console.warn('[Oxidian] Agents: could not ask the server', e)
+		else console.warn('[Oxidian] AI access: could not ask the server', e)
 		this.agents = this.agents.map((a) => ({ ...a, working: [] }))
 		this.folders = { ...this.folders, claims: [] }
 		this.drawMarks()
@@ -349,12 +375,12 @@ export class AgentsFeature {
 			await this.refreshFolders()
 		} catch (e) {
 			// REPORT: shown to the person; nothing was changed.
-			new Notice(`Agents: ${errorText(e, does.do === 'free' ? 'claim' : does.on ? 'exact' : 'exact-off')}`)
+			new Notice(`AI access: ${errorText(e, does.do === 'free' ? 'claim' : does.on ? 'exact' : 'exact-off')}`)
 		}
 	}
 }
 
-/** Registers the agents' marks, menus, commands and windows. */
+/** Registers AI access: its marks, menus, commands and windows. */
 export function registerAgents(plugin: OxidianPlugin, sync: SyncController): AgentsFeature {
 	const feature = new AgentsFeature(plugin, sync)
 	feature.register()

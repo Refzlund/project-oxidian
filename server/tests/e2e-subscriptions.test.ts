@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { ServerMessage, SubscriptionItem } from '@oxidian/protocol';
+import { AgentApi } from '@oxidian/sync-client';
+import { commitAs, renameOp } from './agent-harness';
 import { online, sentText, until, World, type TestDevice } from './harness';
 
 /**
@@ -185,4 +187,34 @@ test('small notes can come with their text; bad filters are refused with the rea
 	expect(bad.code).toBe('bad-request');
 	await widget.engine.api.unsubscribe('shop');
 	expect((await widget.engine.api.subscription('shop').catch((e) => e)).code).toBe('not-found');
+});
+
+test('an event in a lane isn’t there beside the one it stands for, and a proposed one is there once it’s merged', async () => {
+	const api = new AgentApi(laptop.engine.api);
+	const lane = await api.openLane({ name: 'plan the week', base: 'Calendar' });
+	laptop.fs.put('Calendar/swim.md', note('2026-12-20', 'Swim'));
+	await world.settle(1);
+	await api.laneTake(lane.laneId, ['swim.md']);
+	laptop.fs.put(`${lane.folder}/run.md`, note('2026-12-21', 'Run'));
+	await world.settle(1);
+	const swimAndRun = async () => paths((await widget.engine.api.subscription('week')).items).filter((p) => /swim|run/.test(p));
+	await widget.engine.api.subscribe({ ...CALENDAR, id: 'week' });
+	expect(await swimAndRun()).toEqual(['Calendar/swim.md']);
+	const seen = Object.fromEntries((await api.laneDiff(lane.laneId)).files.map((f) => [f.path, f.version]));
+	await api.laneMerge(lane.laneId, { seen });
+	await world.settle(1);
+	expect(await swimAndRun()).toEqual(['Calendar/swim.md', 'Calendar/run.md']);
+});
+
+test('an event in a folder that is only named as a lane, or that was one and has a name of its person’s own, is there', async () => {
+	const lane = await new AgentApi(laptop.engine.api).openLane({ name: 'trips', base: 'Calendar' });
+	laptop.fs.put(`${lane.folder}/hike.md`, note('2026-12-22', 'Hike'));
+	laptop.fs.put('Calendar/Lanes/Bowling club/bowl.md', note('2026-12-23', 'Bowl'));
+	await world.settle(1);
+	const hikeAndBowl = async () => paths((await widget.engine.api.subscription('own')).items).filter((p) => /hike|bowl/.test(p));
+	await widget.engine.api.subscribe({ ...CALENDAR, id: 'own' });
+	expect(await hikeAndBowl()).toEqual(['Calendar/Lanes/Bowling club/bowl.md']);
+	const to = 'Calendar/Trips';
+	expect((await commitAs(world, laptop, { op: 'folder', from: lane.folder, to }, await renameOp(laptop, `${lane.folder}/hike.md`, `${to}/hike.md`))).map((r) => r.ok)).toEqual([true, true]);
+	expect(await hikeAndBowl()).toEqual([`${to}/hike.md`, 'Calendar/Lanes/Bowling club/bowl.md']);
 });

@@ -69,14 +69,18 @@ export class ObsidianVaultFs implements VaultFs {
 		return this.repos
 	}
 
+	isRepo(folder: string): Promise<boolean> {
+		return this.adapter.exists(`${folder}/.git`)
+	}
+
 	/** → NOTE: files of a write that was cut short are listed too: the engine puts back or clears each (`mendWrites`). */
 	async list(): Promise<Entry[]> {
 		const out: Entry[] = []
 		const repos: string[] = []
 		const walk = async (dir: string) => {
 			const listed = await this.adapter.list(dir)
-			// A git repository inside the vault (a code project) never syncs; git syncs it.
-			if (dir && listed.folders.some((f) => f.slice(f.lastIndexOf('/') + 1) === '.git')) {
+			// A git repository inside the vault (a code project) never syncs; git syncs it. A worktree's `.git`, and a submodule's, is a file.
+			if (dir && [...listed.folders, ...listed.files].some((path) => path.slice(path.lastIndexOf('/') + 1) === '.git')) {
 				repos.push(dir)
 				return
 			}

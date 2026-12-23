@@ -7,7 +7,7 @@ import { AgentApi } from './agent-api';
 import { Api } from './api';
 import { diskState, sameAsSynced, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
-import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, freePath, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, CONFIG_BACKUP } from './context';
+import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, freePath, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
@@ -20,6 +20,7 @@ import { OwedMoves, whyNotMoved, type HeldFolderMove, type OwedMove } from './ow
 import { brakeTripped } from './planner';
 import { realClock, type DeleteBrake, type Entry, type LocalStore, type Ports, type Stat, type TraceEvent } from './ports';
 import { KeyedPool } from './pool';
+import { inRepo } from './git-repos';
 import { batchable, uploadNewFiles } from './new-files';
 import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
@@ -94,6 +95,8 @@ const PERSON_COLOR_SERVER = '0.1.32';
 const DEMAND_DAYS = 'device-demand-days';
 /** Store key prefix: one key per file this person may only read, by id (see `SyncEngine.mayOnlyRead`). */
 const READ_ONLY = 'ro:';
+/** Store key prefix, with a path after it: a file in a Git repository here that the vault has no more there, or not for this person (`LeftWithGit`). */
+const LEFT_WITH_GIT = 'left-with-git:';
 /** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
 const JOIN_CHOICES_FOR = 'join-choices-applied';
 /** Store key: the device this store is (a store is one device's; see `StoreOfAnotherDevice`). */
@@ -144,6 +147,15 @@ const LET_GO_FORGOTTEN_MS = 2 * LET_GO_MAX_MS;
 /** How long `flush` waits for files something still writes to, unless told; and how often it looks at them meanwhile. */
 const FLUSH_WAIT_MS = 30_000;
 const FLUSH_LOOK_MS = 500;
+/** A file left with Git (`LEFT_WITH_GIT`): what was last synced of it, and why it has no record. */
+interface LeftWithGit {
+	fileId: string;
+	kind: TreeRecord['kind'];
+	hash: string;
+	/** `closed`: this person may not see it any more, and had changed it here. `moved`: others moved it out of the folder. */
+	why: 'closed' | 'moved';
+}
+
 /** What a store keeps when it starts over for another folder: this device's own choices, and whose it is. */
 const KEPT_FOR_ANOTHER_FOLDER = [DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE];
 /** What a device takes from a store it shared with another device (`Ports.adoptFrom`): its own choices only. */
@@ -159,6 +171,10 @@ export class StoreOfAnotherDevice extends Error {
 	}
 }
 const DAY_MS = 86_400_000;
+/** How long a folder seen to be in no Git repository isn't asked about again, for new files that come down into it. */
+const PLAIN_FOLDERS_MS = 1_000;
+/** How often the disk is looked at for where a missing file is now, when it has moved on each time before that is used. */
+const MOVED_ON_LOOKS = 3;
 
 /**
  * @description Which of `parts` (folders or files, as `within` takes them) a path is in, by its own path and each
@@ -603,6 +619,8 @@ export class SyncEngine {
 			await this.checkFolder();
 			await this.tree.load();
 			await this.ctx.madeEmpty.load();
+			this.leftWithGit.clear();
+			for (const key of await this.ports.store.keys(LEFT_WITH_GIT)) this.leftWithGit.set(key.slice(LEFT_WITH_GIT.length), (await this.ports.store.get<LeftWithGit>(key))!);
 			this.readOnly = new Set((await this.ports.store.keys(READ_ONLY)).map((key) => key.slice(READ_ONLY.length)));
 			this.levelChecked = new Set();
 			await this.notes.load();
@@ -1184,12 +1202,78 @@ export class SyncEngine {
 	}
 
 	/**
-	 * The records the disk is compared with: of files neither left alone nor missing since they were (`forgetLeftAlone`), nor gone
-	 * from the vault with a copy still to be kept aside (`copiesLeft`). On a person's device all of them, as ever.
+	 * @description Whether a path is in a Git repository on this device, by the disk as it is now (`inRepo`).
+	 * @param fresh - false: a folder asked about within the last second isn't asked about again. For a file this device doesn't
+	 *   have, of which a page of the log can bring very many; never for one that may be deleted, moved or written over
+	 * @throws when the disk won't say: whatever was to be done waits, as for any file that fails
+	 */
+	private inRepository(path: string, fresh = true): Promise<boolean> {
+		const now = this.clock().now();
+		if (Math.abs(now - this.plainFolders.at) >= PLAIN_FOLDERS_MS) this.plainFolders = { at: now, seen: new Set() };
+		return inRepo(this.ctx, path, fresh ? undefined : this.plainFolders.seen);
+	}
+
+	/** Folders just seen to be in no repository, and since when. */
+	private plainFolders = { at: 0, seen: new Set<string>() };
+
+	/**
+	 * Whether a file of this person's is Git's to keep here (`inRepository`): what became of it in the vault takes nothing out of the
+	 * repository's folder, and changes nothing in it.
+	 * → NOTE: not on an agent's machine. What its workspace may not see any more goes from there, wherever it lies.
+	 */
+	private async staysWithGit(path: string): Promise<boolean> {
+		return !this.api.forAgent && (await this.inRepository(path));
+	}
+
+	/** By path: the files Git keeps here that this device has no record of any more (`LEFT_WITH_GIT`). */
+	private readonly leftWithGit = new Map<string, LeftWithGit>();
+
+	/**
+	 * Forgets a synced file that stays in a repository's folder though the vault has it there no more, or not for this person.
+	 * → KEY: written down, so that it never goes up as a new file, which others who lost it would then get again: not while Git has the
+	 *   folder, and not once it doesn't (`settleLeftWithGit`).
+	 */
+	private async leaveWithGit({ path, fileId, kind, hash }: TreeRecord, why: LeftWithGit['why']): Promise<void> {
+		const left: LeftWithGit = { fileId, kind, hash, why };
+		this.leftWithGit.set(path, left);
+		await this.ports.store.set(LEFT_WITH_GIT + path, left);
+		const rec = this.tree.byFile(fileId);
+		if (rec) await this.forget(rec);
+	}
+
+	private async notLeftWithGit(path: string): Promise<void> {
+		if (this.leftWithGit.delete(path)) await this.ports.store.delete(LEFT_WITH_GIT + path);
+	}
+
+	/**
+	 * Files that stayed with Git, in folders that are no repository any more: what would have been done to them then is done now. One
+	 * still as it was last synced goes, to the trash; one changed since is kept aside when it was closed to this person, as when access
+	 * to a file is lost elsewhere, and is a new file otherwise. After a look at the disk, before anything it found goes up.
+	 */
+	private async settleLeftWithGit(): Promise<void> {
+		for (const [path, { kind, hash, why }] of [...this.leftWithGit]) {
+			if (this.leftAlone(path)) continue;
+			try {
+				const stat = this.tree.get(path) ? null : await this.ports.fs.stat(path);
+				const now = stat && (await this.ctx.transfers.hashFile(path)).hash;
+				if (stat && (kind === 'note' ? await textHash(await this.ports.fs.readText(path)) : now) === hash) await this.ports.fs.remove(path, true);
+				else if (stat && why === 'closed') await putAside(this.ctx, path, now!, stat);
+				await this.notLeftWithGit(path);
+			} catch (e) {
+				// REPORT: it stays listed, so it isn't sent. The next pass tries again.
+				this.fileFailed(path, e);
+			}
+		}
+	}
+
+	/**
+	 * The records the disk is compared with. Not of files left alone: a folder that becomes a Git repository deletes none of them. On an
+	 * agent's machine nor of files missing since they were left alone (`forgetLeftAlone`), or gone from the vault with a copy still to be
+	 * kept aside (`copiesLeft`).
 	 */
 	private keptRecords(): TreeRecord[] {
-		if (!this.ctx.counted) return this.tree.all();
-		return this.tree.all().filter((r) => !this.leftAlone(r.path) && !this.leftAloneIds.has(r.fileId) && !this.copiesLeft.has(r.fileId));
+		const kept = this.tree.all().filter((r) => !this.leftAlone(r.path));
+		return this.ctx.counted ? kept.filter((r) => !this.leftAloneIds.has(r.fileId) && !this.copiesLeft.has(r.fileId)) : kept;
 	}
 
 	/** The vault's exact folders and the claims on its folders, as last heard (`folders-changed` when they change). */
@@ -1701,13 +1785,22 @@ export class SyncEngine {
 		return files.filter((f) => !f.deleted && f.path.startsWith(`${folder}/`) && !this.tree.byFile(f.fileId));
 	}
 
+	/**
+	 * Whether a file went where it is now with the whole repository it is in, whose folder was renamed: then it moves in the vault too,
+	 * as with any folder. (Told of file by file, the first one that is asked about makes its new folder known as a repository.)
+	 */
+	private async movedWithRepo(rec: TreeRecord, to: string): Promise<boolean> {
+		const repo = this.ctx.gitRepos.find((folder) => folder !== '' && within(rec.path, folder));
+		return repo !== undefined && !(await this.ports.fs.isRepo(repo)) && (await this.inRepository(to)) && this.movesAsIs(rec, to, { ...this.ctx, gitRepos: [] });
+	}
+
 	/** Whether a file moved to `to` can keep its id there: a place that syncs, and as the same kind of file. */
-	private movesAsIs(rec: TreeRecord, to: string): boolean {
-		const target = classify(this.ctx, to);
+	private movesAsIs(rec: TreeRecord, to: string, by: PathScope = this.ctx): boolean {
+		const target = classify(by, to);
 		if (!syncs(target)) return false;
 		if ((target === 'note') === (rec.kind === 'note')) return true;
 		// A `.md` an exact folder keeps whole stays the file it is, with its history, within it and out of it.
-		return target === 'note' && classify(this.ctx, rec.path) === 'note' && (this.ctx.isExact(rec.path) || this.ctx.isExact(to));
+		return target === 'note' && classify(by, rec.path) === 'note' && (this.ctx.isExact(rec.path) || this.ctx.isExact(to));
 	}
 
 	private async exactFolderMoved(from: string, to: string): Promise<void> {
@@ -1755,10 +1848,16 @@ export class SyncEngine {
 		if (this.started) this.ctx.madeEmpty.moved(from, to);
 		this.enqueueMove(from, to, async () => {
 			await this.gone?.moved(from, to);
+			const left = this.leftWithGit.get(from);
+			if (left) {
+				await this.notLeftWithGit(from);
+				this.leftWithGit.set(to, left);
+				await this.ports.store.set(LEFT_WITH_GIT + to, left);
+			}
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
-			const sameKind = !!rec && this.movesAsIs(rec, to);
+			const sameKind = !!rec && (this.movesAsIs(rec, to) || (await this.movedWithRepo(rec, to)));
 			// Before that one's record has left, this file's text would be sent as an edit of it.
 			if (this.api.forAgent && first && this.tree.get(to) && this.ctx.movingFrom(to)) return this.renamedInTurn(from, to, false);
 			// (Moved over another synced file, it's that file's new content, and this one is gone.)
@@ -2003,7 +2102,7 @@ export class SyncEngine {
 
 		const seenAt = this.missingNow?.movedTo.get(fileId);
 		const seen = this.missingNow?.gone.has(fileId) && (seenAt === undefined || (!this.tree.get(seenAt) && !(await this.isGone(seenAt))));
-		if (!seen) this.missingNow = await this.lookForMissing();
+		if (!seen) await this.lookUntilStill(fileId);
 		const { movedTo, fresh } = this.missingNow!;
 		const to = movedTo.get(fileId);
 		const at = fresh.find((e) => e.path === to);
@@ -2017,6 +2116,21 @@ export class SyncEngine {
 		await this.moveHere([{ rec, to }]);
 		// The next one sends the move. (This one may be past that.)
 		this.queuePass();
+	}
+
+	/**
+	 * Looks for what is missing here until where this file is now still holds once the look is over: it may be moved on meanwhile.
+	 * → KEY: its record would go to a place with nothing at it otherwise, and the file itself be a new one, that may be one somebody
+	 *   deleted: held back for good.
+	 * @throws when it never stands still: the log's entry waits for the next pass (`retryRemote`)
+	 */
+	private async lookUntilStill(fileId: string): Promise<void> {
+		for (let looks = 0; looks < MOVED_ON_LOOKS; looks++) {
+			this.missingNow = await this.lookForMissing();
+			const at = this.missingNow.movedTo.get(fileId);
+			if (at === undefined || !(await this.isGone(at))) return;
+		}
+		throw new Error("It's being moved each time it's looked for. Tried again at each pass.");
 	}
 
 	private async lookForMissing(): Promise<NonNullable<SyncEngine['missingNow']>> {
@@ -2615,12 +2729,13 @@ export class SyncEngine {
 	 * sent, stays for now and goes on a later pass, once it can. Choosing `keep` again downloads what's there from
 	 * the server's list of files; if that fails (offline), every pass tries again until it's done.
 	 * Runs in the engine's queue, so it never races a sync pass.
+	 * @param without - folders inside it that are to be off this device (`skip`), chosen in the same step: nothing of them comes down
 	 */
-	setDeviceMode(path: string, mode: DeviceMode | null): Promise<DeviceModeResult> {
+	setDeviceMode(path: string, mode: DeviceMode | null, without: readonly string[] = []): Promise<DeviceModeResult> {
 		return new Promise((resolve, reject) => {
 			this.enqueue(async () => {
 				try {
-					resolve(await this.applyDeviceMode(path, mode));
+					resolve(await this.applyDeviceMode(path, mode, without));
 				} catch (e) {
 					reject(e);
 				}
@@ -2628,10 +2743,10 @@ export class SyncEngine {
 		});
 	}
 
-	private async applyDeviceMode(path: string, mode: DeviceMode | null): Promise<DeviceModeResult> {
+	private async applyDeviceMode(path: string, mode: DeviceMode | null, without: readonly string[]): Promise<DeviceModeResult> {
 		// A choice made while the engine is still loading would overwrite the stored settings with an empty list.
 		await this.ready;
-		return this.applyDeviceModeNow(path, mode);
+		return this.applyDeviceModeNow(path, mode, without);
 	}
 
 	/**
@@ -2639,13 +2754,13 @@ export class SyncEngine {
 	 * → GOTCHA: loading calls this, so nothing it reaches may wait for loading (`this.ready`, `loaded()`) or for the
 	 *   queue: it would wait for itself, and `start` would never finish.
 	 */
-	private async applyDeviceModeNow(path: string, mode: DeviceMode | null): Promise<DeviceModeResult> {
+	private async applyDeviceModeNow(path: string, mode: DeviceMode | null, without: readonly string[] = []): Promise<DeviceModeResult> {
 		// '' is the whole vault (see `DeviceModeSetting`). Only an agent's machine chooses for it: Obsidian's root folder is `/`, and a
 		// person choosing "Not on this device" there would empty their vault.
 		const folder = path.replace(/\/+$/, '');
 		if (!folder && !this.api.forAgent) throw new Error('Choose a file or folder, not the whole vault.');
 		const before = this.modes;
-		this.modes = withMode(this.modes, folder, mode);
+		this.modes = without.reduce((modes, inside) => withMode(modes, inside, 'skip'), withMode(this.modes, folder, mode));
 		await this.ports.store.set(DEVICE_MODES, this.modes);
 		const result: DeviceModeResult = { removed: [], kept: [], downloaded: [] };
 
@@ -2730,11 +2845,14 @@ export class SyncEngine {
 	/**
 	 * Downloads what this device keeps again in the parts waiting for it, from the server's list of files (the log
 	 * has moved past them). A part stays waiting until every file in it came down; returns the paths downloaded.
+	 * → KEY: a file in a Git repository here never comes down, however often the list is asked for, which is the heaviest request
+	 *   there is. Once only such files are missing, it isn't asked for again until the parts or the repositories are others.
 	 */
 	private async fetchPending(): Promise<string[]> {
 		const downloaded = this.ports.deleteBrake ? await this.takeBack() : [];
 		const parts = await this.toFetch();
-		if (!parts.length) return downloaded;
+		const state = (waiting: Iterable<string>) => JSON.stringify([[...waiting].sort(), [...this.ctx.gitRepos].sort()]);
+		if (!parts.length || this.onlyGits === state(parts)) return downloaded;
 		let files: FileMeta[];
 		try {
 			files = (await this.api.snapshot()).files;
@@ -2742,6 +2860,7 @@ export class SyncEngine {
 			return downloaded;
 		}
 		const left = new Set<string>();
+		let onlyGits = true;
 		const partOf = partFinder(parts);
 		this.headsAhead.clear();
 		await this.fetchHeadsAhead(files.filter((f) => partOf(f.path) !== undefined));
@@ -2763,6 +2882,7 @@ export class SyncEngine {
 					await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
 				} catch {
 					left.add(part);
+					onlyGits = false;
 					continue;
 				} finally {
 					count.applied(file.fileId);
@@ -2770,12 +2890,19 @@ export class SyncEngine {
 				const rec = this.tree.byFile(file.fileId);
 				if (rec && !rec.placeholder) downloaded.push(rec.path);
 				// (One this device ignores never comes: it's remembered, see `leaveIgnored`.)
-				else if (!rec && !(this.ports.ignored && this.leftAlone(file.path))) left.add(part);
+				else if (!rec && !(this.ports.ignored && this.leftAlone(file.path))) {
+					left.add(part);
+					onlyGits &&= this.leftAlone(file.path);
+				}
 			}
 		});
 		await this.ports.store.set(TO_FETCH, [...left]);
+		this.onlyGits = onlyGits ? state(left) : null;
 		return downloaded;
 	}
+
+	/** The parts still waiting and the repositories here, when only files in those were missing from them (`fetchPending`). */
+	private onlyGits: string | null = null;
 
 	/**
 	 * The synced files missing from the disk in a folder (or the file itself), that this machine keeps. One whose move the vault doesn't
@@ -2854,6 +2981,7 @@ export class SyncEngine {
 		// What such a file lacks would read as taken out by her, and go for everyone. Once it's settled, the change is written as the
 		// server's log names it (`apply` turned it down meanwhile, to be tried again).
 		if (rec && this.unsettled(rec)) return;
+		if (rec && (await this.staysWithGit(rec.path))) return;
 		// (One missing here, with nothing in it that its file didn't have, isn't put back: `writeOnce` sees to that.)
 		await writeNote(this.ctx, fileId);
 	}
@@ -2876,6 +3004,10 @@ export class SyncEngine {
 	private async removeByChoice(path: string): Promise<'open' | 'unsent' | null> {
 		let rec = this.tree.get(path);
 		if (!rec) return null;
+		if (await this.staysWithGit(path)) {
+			await this.forget(rec);
+			return null;
+		}
 		const before = await this.ports.fs.stat(path);
 		// Only a file that may have changed is looked at (one request per file otherwise, thousands for photos).
 		// → KEY: a file that's gone from an agent's folder is only forgotten here: `rm -rf` and then "not on this machine"
@@ -2915,7 +3047,7 @@ export class SyncEngine {
 	/** Finishes removals a kill interrupted: their records are gone, so the files left are this device's to drop. */
 	private async finishRemoving(): Promise<void> {
 		const paths = (await this.ports.store.get<string[]>(REMOVING)) ?? [];
-		for (const path of paths) if (!this.tree.get(path) && (await this.ports.fs.stat(path))) await this.ports.fs.remove(path, false);
+		for (const path of paths) if (!this.tree.get(path) && (await this.ports.fs.stat(path)) && !(await this.staysWithGit(path))) await this.ports.fs.remove(path, false);
 		if (paths.length) await this.ports.store.delete(REMOVING);
 	}
 
@@ -3185,7 +3317,8 @@ export class SyncEngine {
 	private async settleSwaps(): Promise<void> {
 		if (this.unlooked.size) await this.markFreed();
 		for (const rec of this.tree.all())
-			if (rec.swap) {
+			// (RECOVER: where the disk won't say, it's left as it is too. The mark stays, and the next pass asks again.)
+			if (rec.swap && !(await this.staysWithGit(rec.path).catch(() => true))) {
 				if (this.gone) await this.gone.cutShort(rec);
 				await this.settled(rec);
 			}
@@ -3328,6 +3461,8 @@ export class SyncEngine {
 		if (await this.moveWaiting(given.fileId)) await this.resendPlaceholderMoves();
 		const rec = this.tree.byFile(given.fileId);
 		if (!rec?.placeholder) return;
+		// Git put something else in the stand-in's place.
+		if ((await this.staysWithGit(rec.path)) && !(await this.placeholderIntact(rec))) return;
 		// Named while it comes down (`current`, `file`), so a view waiting for it can tell its download from other work.
 		// A file's chunks replace `file` with their own count (`Transfers.download`); a note counts no bytes.
 		const named = this.progressOf.current;
@@ -3454,7 +3589,7 @@ export class SyncEngine {
 			for (const h of heads) {
 				const rec = this.tree.byFile(h.fileId);
 				left.delete(h.fileId);
-				if (!rec?.placeholder || !(await this.placeholderIntact(rec))) continue;
+				if (!rec?.placeholder || (await this.staysWithGit(rec.path)) || !(await this.placeholderIntact(rec))) continue;
 				if (rec.hash === (await textHash(h.head))) continue;
 				const over = await this.ports.fs.readText(rec.path);
 				// Written into in this moment: its own look brings the note down.
@@ -3533,7 +3668,7 @@ export class SyncEngine {
 		if (this.unsettled(rec) || this.ctx.held.has(rec.fileId) || this.ctx.letGo.has(rec.fileId) || this.progressOf.failed.has(rec.path)) return false;
 		if (rec.kind === 'note' && this.notes.unsent(rec.fileId)) return false;
 		const stat = await this.ports.fs.stat(rec.path);
-		if (!stat) return false;
+		if (!stat || (await this.staysWithGit(rec.path))) return false;
 		let text = '';
 		if (rec.kind === 'note') {
 			text = await this.ports.fs.readText(rec.path);
@@ -3775,6 +3910,8 @@ export class SyncEngine {
 		const rec = this.tree.get(path);
 		// (Being written, or freed, in this moment: the binding tries again.)
 		if (!rec || rec.kind !== 'note' || rec.placeholder || this.unsettled(rec)) return null;
+		// Git's, or the disk won't say: an editor of its own, as for any file that doesn't sync.
+		if (await this.staysWithGit(path).catch(() => true)) return null;
 		const fileId = rec.fileId;
 		// → KEY: a note an editor already holds is never read in from the disk again: the document is ahead of the
 		//   file (typing reaches the file only through the editor's saves), so the disk can only be older. A second
@@ -3809,7 +3946,10 @@ export class SyncEngine {
 			// event does that (a look here would take a rename for a delete, and the rename for a new note).
 			this.ctx.letGo.set(fileId, () => ({ leaving: true, base: saved?.(), editor, own }));
 			this.enqueue(async () => {
-				if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
+				const at = this.tree.byFile(fileId)?.path;
+				// (Its folder became a repository while it was open: the file is as the editor left it.)
+				if (at !== undefined && (await this.staysWithGit(at))) this.ctx.letGo.delete(fileId);
+				else if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});
@@ -4284,7 +4424,7 @@ export class SyncEngine {
 			const rec = this.tree.byFile(fileId);
 			if (!rec || to === null || rec.path === to || rec.path.toLowerCase() === to.toLowerCase()) continue;
 			// Never moved: see `apply`.
-			if (runsOxidian(this.ctx, rec.path)) continue;
+			if (runsOxidian(this.ctx, rec.path) || (await this.staysWithGit(rec.path))) continue;
 			if (this.owed.has(fileId) || (await this.moveWaiting(fileId))) continue;
 			movers.set(fileId, rec);
 		}
@@ -4669,7 +4809,20 @@ export class SyncEngine {
 		}
 		const file = entry.file;
 		await this.ctx.staging!.follow(file.fileId, file.deleted ? null : file);
+		// → KEY: before anything of it is looked at or written here. A repository met by this is one `classify` knows.
+		const had = this.tree.byFile(file.fileId);
+		// (Not of one that is neither here nor comes: its place may have a name this disk can't hold.)
+		const comes = !file.deleted && modeFor(file.path, this.modes) !== 'skip';
+		const withGit = (had || comes) && (await this.inRepository(had?.path ?? file.path, !!had));
+		if (had && had.path !== file.path) await this.inRepository(file.path);
+		// Given back, or moved back: it's the vault's file again that is there.
+		if (!file.deleted && this.leftWithGit.get(file.path)?.fileId === file.fileId) await this.notLeftWithGit(file.path);
 		if (!syncs(classify(this.ctx, file.path))) return this.leaveIgnored(file);
+		if (had && withGit && !this.api.forAgent) {
+			if (file.deleted) return;
+			// Moved out of the repository's folder elsewhere: Git's copy stays, and the vault's comes down where it is now.
+			await this.leaveWithGit(had, 'moved');
+		}
 		if (!file.deleted) await this.learnLevel(file.fileId, file.level);
 		// "Not on this device": a file this device doesn't have isn't fetched there. One it has stays synced,
 		// wherever it moves (see device-modes.ts).
@@ -4746,6 +4899,12 @@ export class SyncEngine {
 		const rec = this.tree.byFile(fileId);
 		// What Oxidian runs from stays, whatever became of it on the server: without it this device never syncs again.
 		if (!rec || runsOxidian(this.ctx, rec.path)) return;
+		// What this person changed in a repository of theirs stays there. The rest goes from it, as from any folder.
+		if ((await this.staysWithGit(rec.path)) && !(await this.stillAsSynced(rec))) {
+			await this.leaveWithGit(rec, 'closed');
+			if (this.readOnly.delete(fileId)) await this.ports.store.delete(READ_ONLY + fileId);
+			return;
+		}
 		if (this.gone) await this.gone.taken(rec, true);
 		await this.keepWanted(rec);
 		await this.keepUnsaved(rec);
@@ -4836,6 +4995,7 @@ export class SyncEngine {
 			await this.tree.set({ ...rec, mtime: -1 });
 			throw failed;
 		}
+		if (await this.staysWithGit(rec.path)) return;
 		// A file missing now was deleted meanwhile: that goes through its own look.
 		await writeNote(this.ctx, fileId, undefined, { docWins: true, leaving: true });
 	}
@@ -4853,6 +5013,9 @@ export class SyncEngine {
 		const cls = classify(this.ctx, path);
 		if (!syncs(cls)) return;
 		let stand = this.tree.get(path);
+		if (await this.inRepository(path)) return;
+		// (No repository any more: the next look settles it.)
+		if (!stand && this.leftWithGit.has(path)) return;
 		if (stand?.swap) stand = await this.settled(stand);
 		if (stand && this.unsettled(stand)) return;
 		if (stand?.placeholder && !this.fetching.has(stand.fileId)) {
@@ -4896,6 +5059,7 @@ export class SyncEngine {
 		await clearOwnCopies(this.ctx, entries);
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));
+		await this.settleLeftWithGit();
 		this.leaving.begin(onDisk);
 		this.ctx.deletesHeld = false;
 		this.deletesTimer?.();

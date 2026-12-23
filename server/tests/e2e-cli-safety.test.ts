@@ -333,3 +333,22 @@ test.skipIf(process.platform === 'win32')(
 	},
 	LONG
 );
+
+test.skipIf(process.platform === 'win32')(
+	'told to end by the system, the background process ends in order, and what was just written goes with the next command',
+	async () => {
+		const { laptop, made } = await start();
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made));
+		await box.ask('add', 'Site/Claude');
+		await box.put('Site/Claude/notes.md', 'start\nwritten as it ended\n');
+		process.kill((await box.holder())!.pid, 'SIGTERM');
+		await until(async () => !(await box.running()).length, 60_000);
+		// It gave its lock back itself: nobody has to find out that it's gone.
+		expect(await box.holder()).toBeNull();
+		expect((await box.run(['log'])).out).toContain('stopping: SIGTERM');
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
+		await has(laptop, 'Site/Claude/notes.md', 'start\nwritten as it ended\n');
+	},
+	LONG
+);

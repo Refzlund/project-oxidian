@@ -1,5 +1,6 @@
 import {
 	LIMITS,
+	inLane,
 	SERVER_VERSION,
 	decodeFrame,
 	decodeUpdates,
@@ -44,6 +45,7 @@ import {
 	type AgentLogEntry,
 	type AgentSelf,
 	type AgentTool,
+	type AgentUse,
 	type AgentToolArgs,
 	type Claim,
 	type FoldersState,
@@ -69,7 +71,8 @@ import { AgentFiles, type AgentToolReply } from './agent-files';
 import { AgentPrivacy } from './agent-privacy';
 import { FolderState } from './folder-state';
 import { Lanes } from './lanes';
-import type { MachineInfo } from './agents';
+import type { RequestPrincipal } from './agent-chats';
+import { MESSAGE_SHARE, type MachineInfo } from './agents';
 import type { VaultHost } from './vault-host';
 import { Files } from './files';
 import { NoteHost, type NoteFacts } from './notes';
@@ -258,8 +261,9 @@ export class VaultCore {
 				try {
 					return counted.tx(fn);
 				} catch (e) {
-					// What was read inside it may never have been: the two things kept in memory of what it writes.
+					// What was read inside it may never have been: the things kept in memory of what it writes.
 					this.agentPrivacy.forgetEmbeds();
+					this.sharing.lanes.changed();
 					this.sharing.keptClosed.forget();
 					throw e;
 				}
@@ -285,6 +289,9 @@ export class VaultCore {
 			},
 			text: (fileId) => this.segments.text(fileId),
 			now,
+			// By its name too, as the plugin tells one: a lane's folder that its person gave another name is a folder of theirs, though
+			// what is kept from accesses there stays so.
+			inLane: (row) => inLane(row.path) && this.sharing.lanes.places(row.path).length > 0,
 			path: (person, row) => {
 				const reader = this.people.readerFor(person);
 				return reader ? this.files.shownPath(reader, row) : row.path;
@@ -310,6 +317,7 @@ export class VaultCore {
 			now,
 			commit: (p, ops, facts) => this.commit(p, ops, facts),
 			setNoteText: (p, fileId, text) => this.setNoteText(p, fileId, text),
+			copied: (make) => this.folderState.copied(make),
 			announceHead: () => this.announceHead(),
 			nudge: (what, personId) => this.nudge(what, personId)
 		};
@@ -324,7 +332,7 @@ export class VaultCore {
 			if (kind === 'delete' && row.kind === 'note') this.keepDeleted(row.file_id, editorOf(reader));
 			if (!reader.agent) return;
 			const action = kind === 'delete' ? 'deleted' : made ? 'new' : kind === 'move' ? 'moved' : 'changed';
-			this.people.agents.changed(reader.agent.agentId, row.file_id, action, row.path, from);
+			this.people.agents.changed(reader.agent, row.file_id, action, row.path, from);
 			this.nudge('agents', reader.person);
 		};
 		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId));
@@ -503,7 +511,8 @@ export class VaultCore {
 		// A replaced segment's copy is kept as long as a replaced version: a device offline for longer keeps its
 		// unsent edits to it as a conflict copy instead of merged.
 		this.segments.collectRetired(this.now() - VERSION_KEEP_MS);
-		this.people.agents.forgetUploads();
+		this.people.agents.forgetOld();
+		this.dropGoneMachines();
 		return this.files.collect(VERSION_KEEP_MS, CHUNK_GRACE_MS);
 	}
 
@@ -892,38 +901,17 @@ export class VaultCore {
 	/**
 	 * Every call an agent's machine makes over HTTP, before it runs: counted, with those of its workspace's other machines.
 	 * @param allowed - the method is one of `AGENT_METHODS`
-	 * @param always - it is answered past the workspace's requests too (rpc.ts `PAST_LIMIT`)
-	 * @throws agent-ended; forbidden for a method that isn't its to call; rate-limited past `LIMITS.agentRequestsHour`
+	 * @throws agent-ended; forbidden for a method that isn't its to call
 	 */
-	agentCalls(p: Principal, allowed: boolean, always: boolean): void {
-		const over = this.countAgent(this.people.authorize(p));
+	agentCalls(p: RequestPrincipal, allowed: boolean): void {
+		const { agent } = this.people.authorize(p);
+		if (agent) this.people.agents.countCall(agent.agentId);
 		if (!allowed) {
 			this.agentRefused(p, 1);
 			throw new SyncError('forbidden');
 		}
+		this.people.agents.heardFrom(p);
 		this.folderState.heard(p.device);
-		if (over && !always) throw new SyncError('rate-limited');
-	}
-
-	/** The agent's call or message being answered, and the rows the vault had written when it began. */
-	private answering: { agentId: string; from: number } | null = null;
-
-	/**
-	 * Counts a call or message of an agent's (`Agents.countCall`): whether it's past its requests or its writes. Its person is
-	 * told once. What it writes from here on is its own, until `agentDone`.
-	 */
-	private countAgent(reader: Reader): boolean {
-		if (!reader.agent) return false;
-		const count = this.people.agents.countCall(reader.agent.agentId);
-		this.answering = { agentId: reader.agent.agentId, from: this.meter.rows };
-		if (count === 'just-over') this.nudge('agents', reader.person);
-		return count !== 'ok';
-	}
-
-	/** A call or message is answered: what it wrote counts towards its workspace's day, when it was an agent's. */
-	agentDone(): void {
-		if (this.answering) this.people.agents.wrote(this.answering.agentId, this.meter.rows - this.answering.from);
-		this.answering = null;
 	}
 
 	/**
@@ -943,12 +931,7 @@ export class VaultCore {
 
 	/** Before sign-in: a machine showing a workspace's key (the Worker hashed its secret). See `Agents.signIn`. */
 	agentSignIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
-		const from = this.meter.rows;
-		const joined = this.people.agents.signIn(agentId, secretHash, info);
-		this.people.agents.wrote(agentId, this.meter.rows - from);
-		// Past the machines a workspace may have, the one unseen longest is out: its socket too.
-		this.dropGoneMachines();
-		return joined;
+		return this.people.agents.signIn(agentId, secretHash, info);
 	}
 
 	agentCreate(p: Principal, req: AgentCreateRequest, secretHash: string): Agent {
@@ -1010,16 +993,22 @@ export class VaultCore {
 	/**
 	 * What a workspace changed (`Agents.changes`), each file at the place its person sees it at now, when they still do.
 	 * @param opened - its person just opened its page: whether files stay out is worked out too, which looks at many of them
+	 * @param chat - only what this chat changed or may have; '' for what nobody can say the chat of
 	 */
-	agentChanges(p: Principal, agentId: string, before?: number, opened = false): AgentChanges {
+	agentChanges(p: Principal, agentId: string, before?: number, opened = false, chat?: string): AgentChanges {
 		const reader = this.people.authorize(p);
-		const page = this.people.agents.changes(reader, agentId, before);
+		const page = this.people.agents.changes(reader, agentId, before, chat);
 		for (const change of page.changes) {
 			const now = this.visibleFile(reader, change.fileId);
 			if (now) change.path = this.files.shownPath(reader, now.row);
 		}
 		if (opened && this.agentPrivacy.leavesOut(reader, agentId)) page.leftOut = true;
 		return page;
+	}
+
+	/** The chats and machines that use a workspace. */
+	agentUse(p: Principal, agentId: string): AgentUse {
+		return this.people.agents.use(this.people.authorize(p), agentId);
 	}
 
 	agentLog(p: Principal, agentId: string): AgentLogEntry[] {
@@ -1036,10 +1025,7 @@ export class VaultCore {
 		this.nudge('agents', p.person);
 	}
 
-	/**
-	 * Nothing but one request, for the Worker to say of one it answers by itself (`countRequest` in http/agent-tools.ts): what
-	 * counts it, and refuses it past the workspace's requests, is what every call goes through (`agentCalls`).
-	 */
+	/** Nothing but one request, for the Worker to say of one it answers by itself (`countRequest`): `agentCalls` counts it. */
 	agentRequest(p: Principal): void {
 		this.people.authorize(p);
 	}
@@ -2052,30 +2038,24 @@ export class VaultCore {
 			conn.close(4003, 'revoked');
 			return;
 		}
-		// An agent past its requests: refused as over HTTP, its edits kept by it and sent again later.
-		const over = this.countAgent(reader);
+		if (reader.agent) this.people.agents.countCall(reader.agent.agentId, MESSAGE_SHARE);
 		try {
-			if (typeof data === 'string') this.control(conn, reader, data, over);
-			else this.frame(conn, reader, data, over);
+			if (typeof data === 'string') this.control(conn, reader, data);
+			else this.frame(conn, reader, data);
 		} catch (e) {
 			const code = e instanceof SyncError ? e.code : 'bad-request';
 			// A refused edit names its note, so the device can deal with it rather than lose it.
 			const frame = typeof data === 'string' ? null : decodeFrame(data);
 			const file = frame && frame.type !== FRAME.awareness ? fileOfKey(frame.file) : undefined;
 			if (file && code === 'too-large') this.tooLarge.set(conn, new Set(this.tooLarge.get(conn)).add(file));
-			// (Nothing is said then, but what follows is done all the same: `agentDone` too.)
+			// (Nothing is said then, but what follows is done all the same.)
 			const unsaid = !!file && code === 'conflict' && !!this.tooLarge.get(conn)?.has(file);
 			if (!unsaid) conn.send(JSON.stringify({ t: 'error', code, ...(file ? { file } : {}) } satisfies ServerMessage));
 			if (reader.agent && file && (code === 'forbidden' || code === 'not-found')) this.agentRefused(conn.principal, 1);
 			if (code === 'history-full') this.agentHistoryFull(conn.principal);
 		}
-		try {
-			this.tellRescoped();
-			this.deliverSubs();
-		} finally {
-			// Also when that failed: what others write after this isn't the agent's.
-			this.agentDone();
-		}
+		this.tellRescoped();
+		this.deliverSubs();
 	}
 
 	/**
@@ -2087,13 +2067,11 @@ export class VaultCore {
 	 */
 	private readonly tooLarge = new WeakMap<Conn, Set<string>>();
 
-	/** `over`: an agent past its requests, which then may only say hello, or that it closed a note. */
-	private control(conn: Conn, reader: Reader, text: string, over: boolean): void {
+	private control(conn: Conn, reader: Reader, text: string): void {
 		const msg = parse(ClientMessage, safeJson(text));
 		if (!msg) throw new SyncError('bad-request');
 		// Subscriptions are worked out for a person, not within a workspace's folders.
 		if (reader.agent && !AGENT_MESSAGES.has(msg.t)) throw new SyncError('forbidden');
-		if (over && (msg.t === 'open' || msg.t === 'mark')) throw new SyncError('rate-limited');
 		if (msg.t === 'hello') {
 			// The welcome answers the device's hello, so it can't be sent before the device is listening.
 			if (msg.v !== PROTOCOL_VERSION) {
@@ -2176,14 +2154,11 @@ export class VaultCore {
 		for (const [key, update] of missing) if (update.length > 2) conn.send(encodeFrame({ type: FRAME.update, file: key, payload: update }));
 	}
 
-	/** `over`: an agent past its requests (`control`): its edits are refused, its cursor goes nowhere. */
-	private frame(conn: Conn, reader: Reader, data: ArrayBuffer | Uint8Array, over: boolean): void {
+	private frame(conn: Conn, reader: Reader, data: ArrayBuffer | Uint8Array): void {
 		const frame = decodeFrame(data);
 		// `file` is a segment's key; the note is open by its file id.
 		const fileId = frame ? fileOfKey(frame.file) : '';
 		if (!frame || !conn.open.has(fileId)) throw new SyncError('bad-request');
-		if (over && frame.type === FRAME.awareness) return;
-		if (over) throw new SyncError('rate-limited');
 		if (frame.type === FRAME.update || frame.type === FRAME.updates) {
 			let parts: [string, Uint8Array][] | null = [[frame.file, frame.payload]];
 			if (frame.type === FRAME.updates) {
@@ -2298,7 +2273,7 @@ export class VaultCore {
 				}
 				// First of all noted as the agent's (`afterWrite` says it again): a frontmatter it is halfway through writing
 				// would otherwise hide its own note from it (`AgentPrivacy`).
-				if (reader.agent) this.people.agents.changed(reader.agent.agentId, fileId, 'changed', row.path);
+				if (reader.agent) this.people.agents.changed(reader.agent, fileId, 'changed', row.path);
 				if (facts) this.noteFactsChanged(editorOf(reader), row, facts);
 				// Typed into while new: its first hold starts again (see `Sharing.typed`), and while its agents wait for it.
 				this.sharing.typed(row, reader.person);

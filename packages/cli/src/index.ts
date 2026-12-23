@@ -20,9 +20,9 @@ export const EXIT = {
 	failed: 1,
 	/** The command or its arguments were wrong; nothing was done. */
 	usage: 2,
-	/** This folder isn't joined to a workspace. */
+	/** This folder isn't joined to a vault. */
 	notJoined: 3,
-	/** The workspace ended, or its key was replaced: joining needs a new key from its person. */
+	/** The access ended, or its key was replaced: only its person can change that. */
 	signedOut: 4,
 	/** `flush`: something isn't on the server yet; it printed what and why. */
 	notSent: 5,
@@ -72,15 +72,19 @@ export interface JoinJson {
 	ok: true;
 	/** The folder on this machine that the vault's folders appear in, absolute. */
 	folder: string;
+	/** What its person calls this access. */
 	workspace: string;
 	person: string;
 	/** What it may read and edit there. Nothing is downloaded yet: `oxidian add` asks for it. */
 	folders: AgentFolder[];
-	expires: string;
+	/** When the access ends by itself (ISO 8601); null: it doesn't. */
+	expires: string | null;
 	/** Syncing goes on in the background. */
 	watching: boolean;
 	/** The folder was joined before, and carries on with what it keeps. */
 	again: boolean;
+	/** The chat the server was told this is (`--chat`, or what the agent's own program says); null: nothing says which. */
+	chat: string | null;
 }
 
 /** `oxidian status` */
@@ -110,7 +114,8 @@ export interface StatusJson {
 	/** Folders moved here and not in the vault, until `flush --allow-moves`. */
 	moves: HeldMove[];
 	claims: Claim[];
-	expires: string;
+	/** As in `JoinJson`. */
+	expires: string | null;
 	/** This program's version, and the one the server hands out when it's another: fetch it again then (`joinCommands`). */
 	version: string;
 	newer?: string;
@@ -135,7 +140,7 @@ export type KeepJson = Outcome & {
 	removed: string[];
 	/** Left here by `drop`, because something in them isn't on the server yet, or never was. */
 	left: PathWhy[];
-	/** `add`: in the vault, but not here, and why. */
+	/** `add`: in the vault, but not here, and why: files, and folders of lanes, which come only when they're asked for. */
 	missing: PathWhy[];
 };
 
@@ -150,7 +155,7 @@ export interface ListJson {
 export type ClaimJson = { ok: true; claim: Claim; kept: boolean } | { ok: true; released: string };
 
 /** `oxidian lane open`, `list`, `diff`, `take`, `remove`, `merge` and `discard` */
-export type LaneJson = { ok: true; lanes: Lane[] } | ({ ok: true } & LaneDiff) | (Outcome & LaneMergeResult) | { ok: true; discarded: string };
+export type LaneJson = { ok: true; lanes: Lane[]; /** `open`: where on this machine the lane's files go. */ opened?: string } | ({ ok: true } & LaneDiff) | (Outcome & LaneMergeResult) | { ok: true; discarded: string; lane: Lane };
 
 /** `oxidian watch`, `stop` and `leave` */
 export interface DoneJson {

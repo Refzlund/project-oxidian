@@ -15,6 +15,15 @@ import type { World } from './harness';
 
 export type Runtime = 'node' | 'bun';
 
+/**
+ * What runs the program where a test doesn't say: Bun, as the instruction names it. With `OXIDIAN_PROGRAM_RUNTIME=node` every
+ * test of the program runs it under Node instead.
+ */
+export const USUAL: Runtime = process.env.OXIDIAN_PROGRAM_RUNTIME === 'node' ? 'node' : 'bun';
+
+/** What agents' programs tell the commands they run of their chat: whoever runs the tests may be in one. */
+const NO_CHAT = Object.fromEntries(['CLAUDE_CODE_REMOTE_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'COPILOT_AGENT_SESSION_ID', 'OPENCODE_SESSION_ID'].map((name) => [name, undefined]));
+
 /** Whether the program can hold a live socket there: Node has them from 22 on. Without, it asks over HTTP now and then. */
 export const hasSockets = (runtime: Runtime): boolean => runtime === 'bun' || Number(new TextDecoder().decode(Bun.spawnSync(['node', '-p', 'process.versions.node.split(".")[0]']).stdout)) >= 22;
 
@@ -48,8 +57,7 @@ export class Box {
 		private readonly script: string
 	) {}
 
-	/** Under Node, which agents have most often, unless this computer has none. */
-	static async make(runtime: Runtime = Bun.which('node') ? 'node' : 'bun'): Promise<Box> {
+	static async make(runtime: Runtime = USUAL): Promise<Box> {
 		const dir = await realpath(await mkdtemp(join(tmpdir(), 'oxidian-box-')));
 		await mkdir(join(dir, 'work'));
 		return new Box(dir, runtime, await program());
@@ -92,14 +100,14 @@ export class Box {
 		return { ...ran, json: args.includes('--json') ? parsed(ran.out) : null };
 	}
 
-	/** Runs lines of shell as they stand, where an agent would paste them; under Bun with its word in place of `node`. */
+	/** Runs lines of shell as they stand, where an agent would paste them; under Node with its word in place of `bun`. */
 	async shell(lines: string, env: Record<string, string> = {}): Promise<Ran> {
 		const path = [dirname(process.execPath), process.env.PATH].join(delimiter);
-		return this.spawn(['sh', '-ec', this.runtime === 'bun' ? lines.replace(/\bnode (?=-e |oxidian\.mjs )/g, 'bun ') : lines], { env: { PATH: path, ...env } });
+		return this.spawn(['sh', '-ec', this.runtime === 'node' ? lines.replace(/\bbun (?=-e |oxidian\.mjs )/g, 'node ') : lines], { env: { PATH: path, ...env } });
 	}
 
 	private async spawn(command: string[], options: { env?: Record<string, string>; stdin?: string; cwd?: string } = {}): Promise<Ran> {
-		const env: Record<string, string | undefined> = { ...process.env, XDG_STATE_HOME: this.state, LOCALAPPDATA: this.state, HTTP_PROXY: undefined, http_proxy: undefined, HTTPS_PROXY: undefined, https_proxy: undefined, OXIDIAN_KEY: undefined, ...options.env };
+		const env: Record<string, string | undefined> = { ...process.env, XDG_STATE_HOME: this.state, LOCALAPPDATA: this.state, HTTP_PROXY: undefined, http_proxy: undefined, HTTPS_PROXY: undefined, https_proxy: undefined, OXIDIAN_KEY: undefined, ...NO_CHAT, ...options.env };
 		const child = Bun.spawn(command, {
 			cwd: options.cwd ?? this.work,
 			env,
@@ -243,7 +251,7 @@ export async function proxy(): Promise<{ url: string; asked: string[]; stop(): P
 export const programText = async (): Promise<string> => readFile(await program(), 'utf8');
 
 /** A server that passes everything on to `to`, and may look at, hold, answer itself (`ask`) or change what passes. Sockets don't get through it. */
-export function inFront(to: string, act: { program?: string; ask?: (path: string) => Promise<Response | void> | Response | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
+export function inFront(to: string, act: { program?: string; ask?: (path: string, body: string) => Promise<Response | void> | Response | void; answer?: (path: string, text: string) => string } = {}): { url: string; paths: string[]; stop(): Promise<void> } {
 	const paths: string[] = [];
 	const server = Bun.serve({
 		port: 0,
@@ -255,13 +263,14 @@ export function inFront(to: string, act: { program?: string; ask?: (path: string
 			paths.push(path);
 			if (request.headers.get('upgrade')) return new Response('no sockets here', { status: 400 });
 			if (act.program !== undefined && path === '/agent/oxidian.mjs') return new Response(act.program);
-			const own = await act.ask?.(path);
+			const sent = request.method === 'GET' ? undefined : await request.arrayBuffer();
+			const own = await act.ask?.(path, new TextDecoder().decode(sent));
 			if (own) return own;
 			const headers = new Headers(request.headers);
 			headers.delete('host');
 			// Asked for as it is, so that it can be read here.
 			headers.set('accept-encoding', 'identity');
-			const res = await fetch(to + path, { method: request.method, headers, body: request.method === 'GET' ? undefined : await request.arrayBuffer() });
+			const res = await fetch(to + path, { method: request.method, headers, body: sent });
 			const type = res.headers.get('content-type') ?? '';
 			const body = act.answer && type.includes('json') ? act.answer(path, await res.text()) : await res.arrayBuffer();
 			const out = new Headers(res.headers);

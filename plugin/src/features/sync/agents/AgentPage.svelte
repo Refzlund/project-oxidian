@@ -1,13 +1,14 @@
 <!--
-	One agent: what it made since the person last looked, its folders and computers, what is written down about it, and
-	what can be done with it.
+	One access: the chats that use it, what was made with it since the person last looked, its folders and computers, what is
+	written down about it, and what can be done with it.
 -->
 <script lang="ts">
-	import { setIcon } from 'obsidian'
 	import SettingItem from '../../../ui/SettingItem.svelte'
-	import type { AgentChange } from '@oxidian/protocol'
+	import type { AgentChange, AgentMachine } from '@oxidian/protocol'
+	import AgentChats from './AgentChats.svelte'
+	import MadeFiles from './MadeFiles.svelte'
 	import type { AgentsModel } from './model.svelte'
-	import { actionWord, agentLine, agentState, changeLine, DELETES_HELD, folderLines, LEFT_OUT, limitedText, logLine, machineLine, splitChanges } from './wording'
+	import { agentLine, agentState, CHATS, cut, DELETES_HELD, folderLines, LEFT_OUT, logLine, machineLine, NEW_KEY, noComputers, requestsLine, splitChanges, splitQuiet, waitsUntil, waitText, whoText } from './wording'
 	import { safeColor } from './marks'
 	import { formatAgo } from '../status-text'
 
@@ -18,52 +19,43 @@
 
 	const agent = $derived(model.agent)
 	const work = $derived(model.work)
+	const use = $derived(model.use)
 	const split = $derived(splitChanges(work.changes, work.seen))
-
-	function icon(el: HTMLElement, name: string) {
-		setIcon(el, name)
-		return {}
-	}
-	const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+	/** Every computer, where the server lists them; else the latest, which come with the access itself. */
+	const machines = $derived(splitQuiet(use.machines.length ? use.machines : (agent?.machines ?? []), (m) => m.lastSeen, model.now))
+	/** Chats are on the page once the server knows them, and while one that will is asked: it's the kind that counts requests. */
+	const chats = $derived(use.known ?? agent?.requestsToday !== undefined)
+	const who = (change: AgentChange) => ({ who: whoText(change.by, use.ref) })
 </script>
 
 {#snippet files(changes: AgentChange[])}
-	<ul class="oxidian-agent-files">
-		{#each changes as change (change.fileId)}
-			<li>
-				<span class={['oxidian-agent-action', `is-${change.action}`]}>{actionWord(change)}</span>
-				<span class="oxidian-agent-file">
-					{#if change.action === 'deleted'}
-						<span class="oxidian-agent-gone">{nameOf(change.path)}</span>
-					{:else}
-						<button class="oxidian-agent-open" onclick={() => model.ports.open(change.path)}>{nameOf(change.path)}</button>
-					{/if}
-					<span class="oxidian-agent-where">{changeLine(change, model.now)}</span>
-				</span>
-				{#if change.action !== 'deleted'}
-					<button class="clickable-icon" aria-label="Its earlier versions" onclick={() => model.ports.history(change.path)} use:icon={'history'}></button>
-				{/if}
-			</li>
-		{/each}
-	</ul>
+	<MadeFiles files={changes} part={who} ports={model.ports} now={model.now} />
 {/snippet}
 
-<button class="oxidian-agent-back" onclick={() => void model.back()}>All agents</button>
+{#snippet computer(machine: AgentMachine)}
+	{@const line = machineLine(machine, model.now)}
+	<SettingItem name={line.name} description={line.desc} />
+{/snippet}
+
+<button class="oxidian-agent-back" onclick={() => void model.back()}>Back to the list</button>
 {#if !agent}
-	<p class="oxidian-agent-note">{model.error ?? "That agent isn't there any more."}</p>
+	<p class="oxidian-agent-note">{model.error ?? "That access isn't there any more."}</p>
 {:else}
 	{@const state = agentState(agent, model.now)}
-	<h3 class="oxidian-agent-title"><span class="oxidian-agent-dot" style:background={safeColor(agent.color)}></span>{agent.name}</h3>
+	<h3 class="oxidian-agent-title" tabindex="-1"><span class="oxidian-agent-dot" style:background={safeColor(agent.color)}></span>{cut(agent.name)}</h3>
 	<p class="oxidian-agent-note">{agentLine(agent, model.now)}</p>
+	{#if requestsLine(agent)}<p class="oxidian-agent-note">{requestsLine(agent)}</p>{/if}
 	{#if state === 'deletes-held'}
 		<SettingItem name="Its deletes are stopped" description={DELETES_HELD}>
 			<button disabled={model.busy} onclick={() => void model.allowDeletes(agent)}>Allow deletes</button>
 		</SettingItem>
-	{:else if state === 'limited'}
-		<SettingItem name="It has to wait" description={limitedText(agent.limitedUntil!)} />
+	{:else if state === 'waiting'}
+		<SettingItem name="It has to wait" description={waitText(waitsUntil(agent, model.now)!)} />
 	{/if}
 
-	<h4>What it made since you last looked</h4>
+	{#if chats}<AgentChats {model} {agent} />{/if}
+
+	<h4>{chats ? 'All together, since you last looked' : 'What was made since you last looked'}</h4>
 	{#if work.error}
 		<p class="oxidian-agent-error">{work.error}</p>
 	{:else if !work.loaded}
@@ -91,17 +83,17 @@
 		{#each folderLines(agent.folders) as line (line.path)}<li>{line.text}</li>{/each}
 	</ul>
 	{#if work.leftOutOf === agent.agentId}<p class="oxidian-agent-note">{LEFT_OUT}</p>{/if}
-	<p class="oxidian-agent-note">{agent.includePrivate ? 'It also sees your notes marked Private there.' : 'It never sees your notes marked Private.'}</p>
+	<p class="oxidian-agent-note">{agent.includePrivate ? 'Your notes marked Private there are given too.' : 'Your notes marked Private are never given.'}</p>
 
 	<h4>Its computers</h4>
-	{#each agent.machines as machine (machine.deviceId)}
-		{@const line = machineLine(machine, model.now)}
-		<SettingItem name={line.name} description={line.desc} />
-	{:else}
-		<p class="oxidian-agent-note">None has joined with its key yet.</p>
-	{/each}
-	{#if agent.machines.length && agent.ended === null}
-		<p class="oxidian-agent-note">One you don't know? Give it a new key: every computer is signed out, and only the new key works.</p>
+	{#each machines.recent as machine (machine.deviceId)}{@render computer(machine)}{/each}
+	{#if machines.quiet.length}
+		<details>
+			<summary>{CHATS.quiet(machines.quiet.length)}</summary>
+			{#each machines.quiet as machine (machine.deviceId)}{@render computer(machine)}{/each}
+		</details>
+	{:else if !machines.recent.length}
+		<p class="oxidian-agent-note">{noComputers(agent, model.now)}</p>
 	{/if}
 
 	{#if work.log.length}
@@ -114,6 +106,7 @@
 	{/if}
 
 	{#if agent.ended === null}
+		<p class="oxidian-agent-note">{NEW_KEY}</p>
 		<div class="modal-button-container">
 			<button class="mod-warning" disabled={model.busy} onclick={() => void model.end(agent)}>End it</button>
 			<button disabled={model.busy} onclick={() => void model.newKey(agent)}>New key</button>
@@ -152,63 +145,10 @@
 		margin: 0;
 		overflow-wrap: anywhere;
 	}
-	.oxidian-agent-files {
-		margin: 0;
-		padding: 0;
-		list-style: none;
-	}
-	.oxidian-agent-files li {
-		display: flex;
-		align-items: center;
-		gap: var(--size-4-2);
-		padding: var(--size-4-1) 0;
-	}
-	.oxidian-agent-file {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		align-items: flex-start;
-		min-width: 0;
-	}
-	.oxidian-agent-open {
-		height: auto;
-		padding: 0;
-		color: var(--link-color);
-		text-align: start;
-		white-space: normal;
-		overflow-wrap: anywhere;
-		background: none;
-		box-shadow: none;
-		cursor: pointer;
-	}
-	.oxidian-agent-open:hover {
-		text-decoration: underline;
-	}
-	.oxidian-agent-gone {
-		text-decoration: line-through;
-	}
 	.oxidian-agent-where {
 		color: var(--text-muted);
 		font-size: var(--font-ui-smaller);
 		overflow-wrap: anywhere;
-	}
-	.oxidian-agent-action {
-		flex: none;
-		width: 5.5em;
-		padding: 0 var(--size-4-2);
-		color: var(--text-muted);
-		font-size: var(--font-ui-smaller);
-		text-align: center;
-		background: var(--background-modifier-hover);
-		border-radius: var(--radius-l);
-	}
-	.oxidian-agent-action.is-new {
-		color: var(--color-green);
-		background: rgba(var(--color-green-rgb), 0.15);
-	}
-	.oxidian-agent-action.is-deleted {
-		color: var(--color-red);
-		background: rgba(var(--color-red-rgb), 0.15);
 	}
 	summary {
 		padding: var(--size-4-2) 0;

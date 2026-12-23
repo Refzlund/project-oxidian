@@ -1,11 +1,11 @@
 <!--
-	The key, once: what to give the agent, with the key in it or without. Nothing here is kept: the model drops the key as
+	The key, once: what to give the chats that should use it, with the key in it or without. Nothing here is kept: the model drops the key as
 	this screen is left.
 -->
 <script lang="ts">
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import type { AgentsModel } from './model.svelte'
-	import { KEY } from './wording'
+	import { cut, KEY, NEVER_INCLUDED } from './wording'
 
 	interface Props {
 		model: AgentsModel
@@ -18,8 +18,11 @@
 
 {#if model.made}
 	{@const agent = model.made.agent}
-	<h3 class="oxidian-agent-title">{agent.name} is ready</h3>
-	<p>Give your agent its instruction. It says how to join, which folders it has, and how to keep its work safe.</p>
+	<h3 class="oxidian-agent-title" tabindex="-1">{cut(agent.name)} is ready</h3>
+	<p>{KEY.about}</p>
+	{#if agent.folders.some((f) => f.path === '' && f.level !== 'hidden')}
+		<p>{NEVER_INCLUDED}</p>
+	{/if}
 	{#if !model.safeAddress}
 		<p class="oxidian-agent-warning">{KEY.unsafe}</p>
 	{/if}

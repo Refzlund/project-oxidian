@@ -35,11 +35,11 @@ test('a phone that set up link confirmation late is named, with how to unpair it
 	)
 })
 
-test('an agent added on another device: its name, the device, and where to end it and shut the device out', () => {
+test('AI access given on another device: its name, the device, and where to end it and shut the device out', () => {
 		expect(personNoticeText({ id: 11, kind: 'agent-made', deviceId: 'd', deviceName: 'Laptop', at: 0, agent: 'Claude' }, when)).toBe(
-			`Sync: an AI agent, "Claude", was added on "Laptop" (yesterday). If this wasn't you, end it in Settings → Oxidian → Sync → Agents, and shut that device out under People there.`
+			`Sync: AI access, "Claude", was given on "Laptop" (yesterday). If this wasn't you, end it in Settings → Oxidian → Sync → AI access, and shut that device out under People there.`
 		)
-		expect(personNoticeText({ id: 12, kind: 'agent-made', deviceId: 'd', deviceName: 'Laptop', at: 0 }, when)).toContain('an AI agent was added on')
+		expect(personNoticeText({ id: 12, kind: 'agent-made', deviceId: 'd', deviceName: 'Laptop', at: 0 }, when)).toContain('AI access was given on')
 })
 
 test("a kind this release doesn't know reads neutrally, never as another kind's (a recovery link's, say)", () => {

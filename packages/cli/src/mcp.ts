@@ -6,11 +6,13 @@
 */
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import { utf8, toBase64, workspaceKey, type WorkspaceKey } from '@oxidian/protocol';
+import { CHAT_HEADER, utf8, toBase64, workspaceKey, type WorkspaceKey } from '@oxidian/protocol';
 import { vaultUrl } from '@oxidian/sync-client';
 
 /** JSON-RPC's code for what went wrong on the way rather than in the message. */
 const INTERNAL = -32603;
+/** The header a server names a session in, and its client from then on (MCP up to 2025-11-25). */
+const SESSION = 'mcp-session-id';
 
 type Fields = Record<string, unknown>;
 const fieldsOf = (value: unknown): Fields => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Fields) : {});
@@ -34,13 +36,15 @@ export function headersFor(message: Fields, version: string | null): Record<stri
 
 /**
  * @description Answers MCP messages until standard input ends.
- * @param target - the workspace: its server, vault and key
+ * @param target - the server, the vault and the key; and the chat this was started for, when that is known (`chatId`)
  */
-export async function serveMcp(target: { server: string; vault: string; key: WorkspaceKey }, input: Readable, output: Writable, fetcher: (url: string, init: RequestInit) => Promise<Response>): Promise<void> {
+export async function serveMcp(target: { server: string; vault: string; key: WorkspaceKey; chat?: string }, input: Readable, output: Writable, fetcher: (url: string, init: RequestInit) => Promise<Response>): Promise<void> {
 	const url = vaultUrl(target.server, target.vault, 'mcp');
 	const authorization = `Bearer ${workspaceKey(target.key)}`;
 	/** The version agreed at `initialize`, which every later message names. */
 	let version: string | null = null;
+	/** The session the server gave out at `initialize`: by it, it tells the requests of one chat that gave no id. */
+	let session: string | null = null;
 	// Whoever started this went away while an answer was on its way to them: standard input ends too then, and so does this.
 	output.on('error', (e: NodeJS.ErrnoException) => {
 		if (e.code !== 'EPIPE') throw e;
@@ -57,7 +61,7 @@ export async function serveMcp(target: { server: string; vault: string; key: Wor
 		const problem = (text: string) => ('id' in message ? say({ jsonrpc: '2.0', id: message.id, error: { code: INTERNAL, message: text } }) : undefined);
 		let answer: Response;
 		try {
-			answer = await fetcher(url, { method: 'POST', headers: { ...headersFor(message, version), authorization }, body: line });
+			answer = await fetcher(url, { method: 'POST', headers: { ...headersFor(message, version), ...(target.chat ? { [CHAT_HEADER]: target.chat } : {}), ...(session ? { [SESSION]: session } : {}), authorization }, body: line });
 		} catch {
 			return void problem(`The server ${target.server} couldn't be reached. Try again in a moment.`);
 		}
@@ -67,6 +71,7 @@ export async function serveMcp(target: { server: string; vault: string; key: Wor
 		if (message.method === 'initialize') {
 			const agreed = fieldsOf(body.result).protocolVersion;
 			if (typeof agreed === 'string') version = agreed;
+			session = answer.headers.get(SESSION);
 		}
 		say(body);
 	};

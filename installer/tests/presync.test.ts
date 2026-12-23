@@ -302,13 +302,15 @@ const direct = (code: string): Target => ({ server: world.server.url, vault: wor
 const viaStandIn = (code: string): Target => ({ server: standIn.url, vault: world.vault, code });
 
 /**
- * @description An intercept for the stand-in that holds each chunk's answer `ms` before passing it (setup's progress
+ * @description An intercept for the stand-in that holds each answer with chunks `ms` before passing it (setup's progress
  *   is reported at most every 200 ms, so a test hook can land mid-download).
+ * → GOTCHA: both ways setup asks for chunks: many in one `POST chunks/bundle`, or a GET each (an older server's way). Holding
+ *   only the GETs held nothing once setup asked for bundles, and everything was here before a hook could land.
  */
 const slowChunks =
 	(ms: number) =>
 	async (request: Request, url: URL, forward: () => Promise<Response>): Promise<Response> => {
-		if (request.method === 'GET' && url.pathname.includes('/chunks/')) await Bun.sleep(ms);
+		if (url.pathname.includes('/chunks/')) await Bun.sleep(ms);
 		return forward();
 	};
 

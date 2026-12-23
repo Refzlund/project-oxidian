@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LIMITS } from '@oxidian/protocol';
-import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
+import { AgentApi } from '@oxidian/sync-client';
 import { addressOf, hasSockets, linkTo, proxy } from './e2e-cli-harness';
 import { clearStage, FOLDERS, front, has, LONG, newBox, start, toStop, world } from './e2e-cli-stage';
 import { randomBytes, until } from './harness';
@@ -76,7 +76,7 @@ test(
 		expect(await box.ask('status')).toMatchObject({ code: 3, json: { ok: false, exit: 3, code: 'not-joined', hint: expect.stringContaining(`\`${box.called} join <link> <folder>\``) } });
 		expect(await box.ask('frobnicate')).toMatchObject({ code: 2, json: { ok: false, exit: 2, code: 'usage' } });
 		expect(await box.ask('flush', '--fast')).toMatchObject({ code: 2, json: { message: `\`${box.called} flush\` has no option --fast.` } });
-		expect(await box.ask('join', 'https://example.com/other')).toMatchObject({ code: 2, json: { message: 'That isn\'t a workspace link.' } });
+		expect(await box.ask('join', 'https://example.com/other')).toMatchObject({ code: 2, json: { message: 'That isn\'t a link to a vault for agents.' } });
 		expect(await box.ask('join', addressOf(world))).toMatchObject({ code: 2, json: { message: 'The link holds no key.', hint: expect.stringContaining('OXIDIAN_KEY') } });
 		const wrong = await box.ask('join', linkTo(world, { ...made, key: { ...made.key, secret: 'x'.repeat(43) } }));
 		expect(wrong).toMatchObject({ code: 4, json: { ok: false, exit: 4, code: 'unauthorized' } });
@@ -255,24 +255,39 @@ test(
 );
 
 test(
-	'a machine the server dropped for newer ones goes on under a new id, over the same files',
+	'a machine the server forgot after ninety days goes on under a new id, over the same files, with what it had not sent',
 	async () => {
 		const { laptop, made } = await start();
 		const box = await newBox();
 		await box.ask('join', linkTo(world, made));
 		await box.ask('add', 'Site/Claude');
-		world.server.advance(60_000);
-		const login = { server: world.server.url, vault: world.vault, key: made.key };
-		for (let i = 0; i < LIMITS.agentMachinesMax; i++) await joinWorkspace(fetch, login, { name: `newer ${i}` });
+		// Changed while nothing of it runs, and still not sent when the server forgets it.
+		await box.run(['stop']);
 		await box.put('Site/Claude/notes.md', 'start\nafter\n');
+		await box.put('Site/Claude/made meanwhile.txt', 'here');
+		const calls = new AgentApi(laptop.engine.api);
+		const [before] = (await calls.list())[0].machines;
+		world.server.advance(LIMITS.agentForgetMs + 25 * 3_600_000);
+		expect((await calls.list())[0].machines).toEqual([]);
 		await until(async () => (await box.ask('flush')).code === 0, 120_000);
 		await has(laptop, 'Site/Claude/notes.md', 'start\nafter\n');
-		expect((await box.ask('status')).json).toMatchObject({ watching: true, waiting: [], conflicts: [], kept: [{ path: 'Site/Claude', files: 1 }] });
+		await has(laptop, 'Site/Claude/made meanwhile.txt', 'here');
+		expect((await calls.list())[0].machines.map((m) => [m.name, m.deviceId === before.deviceId])).toEqual([[before.name, false]]);
+		// And once more while the program runs in the background.
+		await box.ask('watch');
+		world.server.advance(LIMITS.agentForgetMs + 25 * 3_600_000);
+		expect((await calls.list())[0].machines).toEqual([]);
+		await box.put('Site/Claude/notes.md', 'start\nafter\nand after\n');
+		await until(async () => (await box.ask('flush')).code === 0, 120_000);
+		await has(laptop, 'Site/Claude/notes.md', 'start\nafter\nand after\n');
+		expect((await box.ask('status')).json).toMatchObject({ watching: true, waiting: [], conflicts: [], kept: [{ path: 'Site/Claude', files: 2 }] });
 		// Still told of what others write.
-		laptop.fs.put('Site/Claude/notes.md', 'start\nafter\nArthur\n');
+		laptop.fs.put('Site/Claude/notes.md', 'start\nafter\nand after\nArthur\n');
 		await laptop.engine.syncNow();
-		await until(async () => (await box.text('Site/Claude/notes.md')) === 'start\nafter\nArthur\n', 120_000);
-		expect((await box.run(['log'])).out).toContain('by a new id');
+		await until(async () => (await box.text('Site/Claude/notes.md')) === 'start\nafter\nand after\nArthur\n', 120_000);
+		// It begins anew as that one with its next look at the folder, once no command is at work.
+		await until(async () => (await box.run(['log'])).out.includes('by a new id'), 60_000);
+		expect((await box.ask('status')).json).toMatchObject({ watching: true, waiting: [], conflicts: [] });
 	},
 	LONG
 );

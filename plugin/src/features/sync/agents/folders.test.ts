@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { agentFolderLevel } from '@oxidian/access'
-import { LIMITS, type AgentFolder } from '@oxidian/protocol'
-import { allFolders, chooseLevel, folderRows, foldersProblem, tidy, treeKey, typedFolder } from './folders'
+import { LIMITS, VaultPathSchema, type AgentFolder } from '@oxidian/protocol'
+import { allFolders, choose, choiceAt, chosenFolders, folderRows, foldersProblem, tidy, treeKey, typedFolder, type FolderChoice } from './folders'
 
 const VAULT = ['Site plan', 'Site', 'Site/Docs', 'Site/Agents', 'Diary', '.trash', '/']
 const rows = (chosen: AgentFolder[], open: string[] = [], query = '') =>
-	folderRows(allFolders(VAULT, chosen), VAULT, chosen, new Set(open), query).map((r) => `${'  '.repeat(r.depth)}${r.name}: ${r.level}${r.from === null ? '' : r.from === r.path ? ' (chosen)' : ` (from ${r.from || 'the vault'})`}${r.missing ? ' (missing)' : ''}`)
+	folderRows(allFolders(VAULT, chosen), VAULT, chosen, new Set(open), query).map((r) => `${'  '.repeat(r.depth)}${r.name}: ${r.choice}${r.from === null ? '' : r.from === r.path ? ' (chosen)' : ` (from ${r.from || 'the vault'})`}${r.missing ? ' (missing)' : ''}`)
 
 describe('the folder list', () => {
 	test('as a tree, closed at first, without folders no agent sees', () => {
@@ -76,27 +76,27 @@ describe('keys in the list', () => {
 
 describe('choosing', () => {
 	test('a choice below stays when the folder above changes, and goes once it says the same', () => {
-		let chosen = chooseLevel([], 'Site', 'read')
-		chosen = chooseLevel(chosen, 'Site/Agents', 'edit')
+		let chosen = choose([], 'Site', 'read')
+		chosen = choose(chosen, 'Site/Agents', 'edit')
 		expect(chosen).toEqual([
 			{ path: 'Site', level: 'read' },
 			{ path: 'Site/Agents', level: 'edit' }
 		])
-		expect(chooseLevel(chosen, 'Site', 'edit')).toEqual([{ path: 'Site', level: 'edit' }])
+		expect(choose(chosen, 'Site', 'edit')).toEqual([{ path: 'Site', level: 'edit' }])
 		// (mutant: dropping every choice below) Hidden above keeps the edit below it.
-		expect(chooseLevel(chosen, 'Site', 'hidden')).toEqual([{ path: 'Site/Agents', level: 'edit' }])
+		expect(choose(chosen, 'Site', 'hidden')).toEqual([{ path: 'Site/Agents', level: 'edit' }])
 	})
 
 	test('"Not visible" is kept only where something above would show it', () => {
-		expect(chooseLevel([], 'Diary', 'hidden')).toEqual([])
-		expect(chooseLevel([{ path: '', level: 'read' }], 'Diary', 'hidden')).toEqual([
+		expect(choose([], 'Diary', 'hidden')).toEqual([])
+		expect(choose([{ path: '', level: 'read' }], 'Diary', 'hidden')).toEqual([
 			{ path: '', level: 'read' },
 			{ path: 'Diary', level: 'hidden' }
 		])
 	})
 
 	test('letter case makes no second folder', () => {
-		expect(chooseLevel([{ path: 'Site', level: 'read' }], 'site', 'edit')).toEqual([{ path: 'site', level: 'edit' }])
+		expect(choose([{ path: 'Site', level: 'read' }], 'site', 'edit')).toEqual([{ path: 'site', level: 'edit' }])
 	})
 
 	test('tidying never changes what the agent may do anywhere', () => {
@@ -115,16 +115,107 @@ describe('choosing', () => {
 	})
 })
 
+describe('"Propose changes": a folder read, and its Lanes folder edited', () => {
+	const PAIR: AgentFolder[] = [
+		{ path: 'Site', level: 'read' },
+		{ path: 'Site/Lanes', level: 'edit' }
+	]
+
+	test('is sent as those two, and read back from them as the one choice, in any letter case, without a row for a Lanes folder that is not there', () => {
+		expect(choose([], 'Site', 'propose')).toEqual(PAIR)
+		expect(rows(PAIR, ['Site'])).toEqual(['The whole vault: hidden', '  Diary: hidden', '  Site: propose (chosen)', '    Agents: propose (from Site)', '    Docs: propose (from Site)', '  Site plan: hidden'])
+		expect(chosenFolders(PAIR)).toEqual([{ path: 'Site', choice: 'propose' }])
+		// Made by hand before there was a word for it, the other way round and in other letters.
+		expect(chosenFolders([{ path: 'site/lanes', level: 'edit' }, { path: 'Site', level: 'read' }])).toEqual([{ path: 'site', choice: 'propose' }])
+		expect(choose([], '', 'propose')).toEqual([
+			{ path: '', level: 'read' },
+			{ path: 'Lanes', level: 'edit' }
+		])
+	})
+
+	test('a Lanes folder that is in the vault has its row, and says what it is', () => {
+		const vault = [...VAULT, 'Site/Lanes']
+		const lanes = folderRows(allFolders(vault, PAIR), vault, PAIR, new Set(['Site'])).find((r) => r.path === 'Site/Lanes')!
+		expect(lanes).toMatchObject({ choice: 'edit', missing: false })
+		// Taking the edit away there leaves a folder that is only read, and it says so.
+		expect(chosenFolders(choose(PAIR, 'Site/Lanes', 'read'))).toEqual([{ path: 'Site', choice: 'read' }])
+	})
+
+	test('another choice takes both parts away (mutant: leaving the Lanes folder to be edited)', () => {
+		for (const choice of ['hidden', 'read', 'edit'] as const) {
+			const after = choose(PAIR, 'Site', choice)
+			expect(choiceAt('Site', after)).toBe(choice)
+			expect(choiceAt('Site/Lanes', after)).toBe(choice)
+		}
+	})
+
+	test('only half of it is shown as what it is', () => {
+		// Lanes that may be written beside a folder nobody may read; and a folder edited but for its lanes.
+		expect(chosenFolders([{ path: 'Site/Lanes', level: 'edit' }])).toEqual([{ path: 'Site/Lanes', choice: 'edit' }])
+		expect(rows([{ path: 'Site/Lanes', level: 'edit' }], ['Site'])).toContain('    Lanes: edit (chosen) (missing)')
+		const odd: AgentFolder[] = [{ path: 'Site', level: 'edit' }, { path: 'Site/Lanes', level: 'read' }]
+		expect(chosenFolders(odd)).toEqual(odd.map((f) => ({ path: f.path, choice: f.level })))
+		expect(choiceAt('Site', odd)).toBe('edit')
+	})
+
+	test('something else chosen inside its lanes stays, and stays on screen', () => {
+		const chosen = choose(PAIR, 'Site/Lanes/old', 'hidden')
+		expect(rows(chosen, ['Site', 'Site/Lanes'])).toContain('      old: hidden (chosen) (missing)')
+		expect(choiceAt('Site', chosen)).toBe('propose')
+	})
+
+	test('the folder below can be edited, kept out, or go back to what is above; "Read only" would change nothing there, and says so', () => {
+		const row = (chosen: AgentFolder[], path: string) => folderRows(allFolders(VAULT, chosen), VAULT, chosen, new Set(['Site'])).find((r) => r.path === path)!
+		expect(row(PAIR, 'Site/Docs').proposedAbove).toBe(true)
+		expect(row(PAIR, 'Site').proposedAbove).toBe(false)
+		expect(choose(PAIR, 'Site/Docs', 'read')).toEqual(PAIR)
+		const edited = choose(PAIR, 'Site/Docs', 'edit')
+		expect(choiceAt('Site/Docs', edited)).toBe('edit')
+		// (mutant: a second pair, whose lanes would lie apart from the others)
+		expect(choose(edited, 'Site/Docs', 'propose')).toEqual(PAIR)
+	})
+
+	test('inside a folder that may be edited, it takes the editing away but for the lanes', () => {
+		const chosen = choose([{ path: '', level: 'edit' }], 'Site', 'propose')
+		expect(chosen).toEqual([{ path: '', level: 'edit' }, ...PAIR])
+		expect(agentFolderLevel('Site/a.md', chosen)).toBe('read')
+		expect(choiceAt('Diary', chosen)).toBe('edit')
+	})
+
+	test('whatever was chosen before, a choice is what its folder then says, and other folders beside it keep theirs', () => {
+		const choices: FolderChoice[] = ['hidden', 'read', 'propose', 'edit']
+		const paths = ['', 'A', 'A/b']
+		for (let n = 0; n < choices.length ** paths.length; n++) {
+			const before = paths.reduce<AgentFolder[]>((chosen, path, i) => choose(chosen, path, choices[Math.floor(n / choices.length ** i) % choices.length]), [])
+			for (const path of ['A', 'A/b', 'C'])
+				for (const choice of choices) {
+					const above = choiceAt(path.includes('/') ? 'A' : '', before)
+					const after = choose(before, path, choice)
+					expect(choiceAt(path, after)).toBe(choice === 'read' && above === 'propose' ? 'propose' : choice)
+					expect(choiceAt('B', after)).toBe(choiceAt('B', before))
+				}
+		}
+	})
+})
+
 test('what is chosen must let it see something, and fit the server', () => {
 	expect(foldersProblem([])).toContain('at least one folder')
 	expect(foldersProblem([{ path: 'A', level: 'hidden' }])).toContain('at least one folder')
 	expect(foldersProblem([{ path: 'A', level: 'read' }])).toBeNull()
 	expect(foldersProblem(Array.from({ length: LIMITS.agentFoldersMax + 1 }, (_, i) => ({ path: `F${i}`, level: 'read' as const })))).toContain('50 folders')
+	// As the server counts, the Lanes folder with it: its refusal would read as that of a server too old.
+	const refused = (path: string) => !!(VaultPathSchema['~standard'].validate(path) as { issues?: unknown }).issues
+	const longest = `${'a/'.repeat(511)}ab`
+	expect(longest).toHaveLength(1024)
+	expect(foldersProblem(choose([], longest, 'edit'))).toBeNull()
+	expect(foldersProblem(choose([], longest, 'propose'))).toContain('too long')
+	expect(refused(longest)).toBe(false)
+	expect(refused(`${longest}c`)).toBe(true)
 })
 
 test('a folder typed by hand: tidied, or refused with the reason', () => {
 	expect(typedFolder(' /Projects\\Site/ Agents / ')).toEqual({ path: 'Projects/Site/Agents' })
 	expect(typedFolder(' / ')).toEqual({ problem: 'Type the name of a folder.' })
-	expect(typedFolder('Site/.obsidian')).toEqual({ problem: 'Agents never see folders whose name starts with a dot.' })
+	expect(typedFolder('Site/.obsidian')).toEqual({ problem: 'A folder whose name starts with a dot is never given to an agent.' })
 	for (const bad of ['a:b', 'con', 'Site/..']) expect('problem' in typedFolder(bad)).toBe(true)
 })

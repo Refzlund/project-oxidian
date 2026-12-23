@@ -1,5 +1,5 @@
 <!--
-	Settings → Sync → Agents: the list, each thing opening in the agents window. Fetched when the page opens and when the
+	Settings → Sync → AI access: the list, each thing opening in the AI access window. Fetched when the page opens and when the
 	server says something changed.
 -->
 <script lang="ts">
@@ -10,7 +10,7 @@
 
 	interface Props {
 		ports: AgentPorts
-		/** Opens the agents window at a screen. */
+		/** Opens the AI access window at a screen. */
 		onopen: (screen: Screen) => void
 		onlanes: () => void
 	}

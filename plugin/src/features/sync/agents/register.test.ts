@@ -32,6 +32,16 @@ mock.module('obsidian', () => ({
 const asked: string[] = []
 let yes = true
 mock.module('../../../shared/confirm-choice', () => ({ confirmChoice: async (_: unknown, choice: { message: string }) => (asked.push(choice.message), yes) }))
+/** The AI access windows that were opened: at which screen, and how each is closed. */
+const windows: { at: unknown; close: () => void }[] = []
+mock.module('./modal', () => ({
+	AgentsModal: class {
+		constructor(_app: unknown, _ports: unknown, private at: unknown, _lanes: unknown, private closed: () => void) {}
+		open() {
+			windows.push({ at: this.at, close: this.closed })
+		}
+	}
+}))
 const { AgentsFeature } = await import('./register')
 
 const agent = { agentId: 'agent0001', personId: 'me', name: 'Claude', color: '#e8590c', ended: null, working: [{ folder: 'Site', at: 1 }] } as unknown as Agent
@@ -111,7 +121,7 @@ function setUp() {
 const css = () => window.document.getElementById('oxidian-agent-marks')?.textContent ?? ''
 let w: ReturnType<typeof setUp>
 beforeEach(() => {
-	notices.length = asked.length = 0
+	notices.length = asked.length = windows.length = 0
 	yes = true
 	w = setUp()
 })
@@ -173,6 +183,31 @@ describe('what it asks, and when', () => {
 	})
 })
 
+describe('its window', () => {
+	test('two presses in a row open one, which makes one access; closed, it opens again (mutant: a window for each press)', async () => {
+		w.feature.open({ at: 'whole' })
+		w.feature.open({ at: 'whole' })
+		await Bun.sleep(5)
+		w.feature.open({ at: 'whole' })
+		await Bun.sleep(5)
+		expect(windows.map((win) => win.at)).toEqual([{ at: 'whole' }])
+		windows[0].close()
+		w.feature.open({ at: 'list' })
+		await Bun.sleep(5)
+		expect(windows).toHaveLength(2)
+	})
+
+	test('without sync it says so, each time it is asked', async () => {
+		w.sync.engine = null
+		for (const _ of [1, 2]) {
+			w.feature.open({ at: 'list' })
+			await Bun.sleep(5)
+		}
+		expect(notices).toHaveLength(2)
+		expect(windows).toEqual([])
+	})
+})
+
 describe('the marks', () => {
 	test('on the folder worked in and the one taken, gone once the server says so', async () => {
 		await w.connect()
@@ -212,14 +247,14 @@ describe('the folder menu', () => {
 
 	test('lanes for it, and freeing one an agent has taken, also from inside it', () => {
 		expect(titles('Site/Docs')[0]).toBe('Look at 1 lane for this folder…')
-		expect(titles('Logs/2026')[0]).toBe('Free this folder (Claude has it)')
+		expect(titles('Logs/2026')[0]).toBe('Free this folder (an agent with “Claude” has it)')
 	})
 
 	test("someone else's agent has it: said, not offered", async () => {
 		w.answers.folders = () => ({ exact: [], claims: [{ ...claim, agentId: 'other001' }] })
 		w.say('folders-changed')
 		await Bun.sleep(5)
-		expect(titles('Logs')[0]).toBe('Claude is working in this folder (off)')
+		expect(titles('Logs')[0]).toBe('An agent with “Claude” is working in this folder (off)')
 	})
 
 	test("an admin, who is shown everyone's agents, may free anyone's folder", async () => {
@@ -228,7 +263,7 @@ describe('the folder menu', () => {
 		w.say('agents-changed')
 		w.say('folders-changed')
 		await Bun.sleep(5)
-		expect(titles('Logs')[0]).toBe('Free this folder (Claude has it)')
+		expect(titles('Logs')[0]).toBe('Free this folder (an agent with “Claude” has it)')
 	})
 
 	test('a file has none of it, nor the whole vault', () => {
@@ -265,6 +300,6 @@ describe('the folder menu', () => {
 		await Bun.sleep(5)
 		w.menu('Exact').at(-1)!.click!()
 		await Bun.sleep(5)
-		expect(notices).toEqual(['Agents: Only an admin, or whoever owns every file in the folder, can change that.', 'Agents: Only an admin, or whoever turned this on, can turn it off.'])
+		expect(notices).toEqual(['AI access: Only an admin, or whoever owns every file in the folder, can change that.', 'AI access: Only an admin, or whoever turned this on, can turn it off.'])
 	})
 })

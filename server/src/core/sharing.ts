@@ -6,6 +6,7 @@ import { AGENT_EDITOR, levelFor, type Reader } from './access';
 import type { AgentPrivacy } from './agent-privacy';
 import type { Files } from './files';
 import { KeptClosed } from './kept-closed';
+import { LanePlaces } from './lane-places';
 import type { People } from './people';
 import { inFolder } from './folder-state';
 import { getFile, handedFrom, pathKey, type FileRow } from './rows';
@@ -68,6 +69,8 @@ export class Sharing {
 	agentPrivacy!: AgentPrivacy;
 	/** What someone other than a file's owner would have opened up, for those without a row in `access`. */
 	readonly keptClosed: KeptClosed;
+	/** What the files in lanes stand for in their bases, which an access goes by too. */
+	readonly lanes: LanePlaces;
 
 	constructor(
 		private readonly sql: Sql,
@@ -77,17 +80,41 @@ export class Sharing {
 		private readonly now: () => number
 	) {
 		this.keptClosed = new KeptClosed(sql);
+		this.lanes = new LanePlaces(sql);
 	}
 
-	/** What `reader` may do with a file: personal and own files directly, everyone else's from `access`. */
-	level(reader: Reader, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>): Level {
+	/**
+	 * What `reader` may do with a file: personal and own files directly, everyone else's from `access`.
+	 * @param copies - asked of the file a lane's copy was taken from (`keptInLane`): the ids of that copy, and of its own copies
+	 */
+	level(reader: Reader, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, copies: readonly string[] = []): Level {
 		const stored =
 			row.scope === 'person' || row.owner === reader.person
 				? null
 				: (this.sql.all<{ level: Level }>('SELECT level FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person)[0]
 						?.level ?? 'hidden');
 		const level = levelFor(reader, row, this.configDir, stored);
-		return reader.agent ? this.agentLevel(reader.agent, reader.person, row, level) : level;
+		if (!reader.agent) return level;
+		const own = this.agentLevel(reader.agent, reader.person, row, level);
+		return own !== 'hidden' && this.keptInLane(reader, reader.agent, row, copies) ? 'hidden' : own;
+	}
+
+	/**
+	 * Whether a file in a lane, or a copy that came from one, is kept from an agent for what it stands for (lane-places.ts): the
+	 * place in the base, or the file it was taken from. What it made there itself stays with it, wherever that would go in the
+	 * base; and what it took, when the original goes elsewhere, as when that is deleted: it's at work on both.
+	 * @param copies - see `level`. What a closed lane left can be taken again, so one copy may lead to the next
+	 */
+	private keptInLane(reader: Reader, agent: AgentScope, row: Pick<FileRow, 'file_id' | 'path'>, copies: readonly string[]): boolean {
+		const copy = this.lanes.copyOf(row.file_id);
+		if (copy && copy.base_file_id === null) return false;
+		if (this.lanes.sees(row.path, agent) === 'hidden') {
+			const made = copy ? null : getFile(this.sql, row.file_id);
+			return !made || !this.agentPrivacy.isOwnWork(made, agent.agentId);
+		}
+		if (!copy?.base_file_id || copies.includes(copy.base_file_id) || copy.by_agent === agent.agentId) return false;
+		const original = getFile(this.sql, copy.base_file_id);
+		return !!original && this.level(reader, original, [...copies, row.file_id]) === 'hidden';
 	}
 
 	/**
@@ -566,6 +593,7 @@ export class Sharing {
 			this.withoutAgentsWaiting(() => {
 				this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id LIKE ?', fileId, AGENT_EDITOR + '%');
 				this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
+				this.lanes.shared(row);
 				this.keptClosed.set(fileId, null);
 				this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
 				this.recompute(fileId, owner);

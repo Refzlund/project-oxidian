@@ -1,18 +1,18 @@
 import type { AgentApi } from '@oxidian/sync-client'
 import type { Agent, PersonId } from '@oxidian/protocol'
 
-/** What the agent screens need from Obsidian, the server and the rest of the feature, so they run in tests without any. */
+/** What the AI access screens need from Obsidian, the server and the rest of the feature, so they run in tests without any. */
 export interface AgentPorts {
-	/** The reader's person id: other people's agents (an admin sees them) offer only End. */
+	/** The reader's person id: other people's accesses (an admin sees them) offer only End. */
 	me: PersonId
 	/** This vault's server and name, for the instruction. */
 	server: string
 	vault: string
 	/** The calls to the server. The list itself goes through `list`, so the marks follow it. */
-	api: Pick<AgentApi, 'create' | 'edit' | 'newKey' | 'end' | 'opened' | 'changes' | 'log' | 'seen' | 'allowDeletes' | 'laneDiff' | 'laneTexts' | 'laneMerge' | 'laneDiscard' | 'lanes'>
-	/** Fetches the agents afresh. @throws not-found from a server without agents */
+	api: Pick<AgentApi, 'create' | 'edit' | 'newKey' | 'end' | 'opened' | 'changes' | 'use' | 'log' | 'seen' | 'allowDeletes' | 'laneDiff' | 'laneTexts' | 'laneMerge' | 'laneDiscard' | 'lanes'>
+	/** Fetches the accesses afresh. @throws not-found from a server without agents */
 	list(): Promise<Agent[]>
-	/** Names of the vault's people, for whose agent another person's is. */
+	/** Names of the vault's people, for whose access another person's is. */
 	people(): Promise<ReadonlyMap<PersonId, string>>
 	/** Every folder in the vault, by path. */
 	vaultFolders(): string[]

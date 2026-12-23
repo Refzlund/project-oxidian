@@ -8,9 +8,14 @@ const claim = (folder: string, name: string) => ({ folder, name, color: '#445566
 describe('which folders are marked', () => {
 	test('each folder once, with everyone in it; the top of the vault has no row to mark', () => {
 		expect(folderMarks([agent('Claude', ['Site', '']), agent('Codex', ['site'], { color: '#aabbcc' })], [claim('Log', 'Claude')])).toEqual([
-			{ folder: 'Log', text: 'Claude', color: '#445566' },
-			{ folder: 'Site', text: 'Claude, Codex', color: '#112233' }
+			{ folder: 'Log', text: 'AI: Claude', color: '#445566' },
+			{ folder: 'Site', text: 'AI: Claude, Codex', color: '#112233' }
 		])
+	})
+
+	test('a name that says AI already is not said twice; one that only starts with those letters is', () => {
+		const text = (name: string) => folderMarks([agent(name, ['Site'])], [])[0].text
+		expect(['AI', 'AI 2', 'AIsha'].map(text)).toEqual(['AI', 'AI 2', 'AI: AIsha'])
 	})
 
 	test('an ended agent works nowhere', () => {

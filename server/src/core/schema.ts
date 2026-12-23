@@ -1,3 +1,4 @@
+import { pathKey } from './rows';
 import type { Sql } from './sql';
 
 /** The tables of migration 30. */
@@ -340,6 +341,36 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 		addColumn(sql, 'note_sources', 'by_person', 'TEXT');
 		addColumn(sql, 'note_versions', 'own', 'INTEGER NOT NULL DEFAULT 0');
 		runEach(sql, AGENT_TABLES);
+	},
+	// 31 to 33 are held for other branches, as 27 and 28 are.
+	undefined,
+	undefined,
+	undefined,
+	// 34 (AI access): the chats that use a workspace (agent-chats.ts). `agent_machines.chats`: the ones at work in a machine's
+	// folder as it last said, their ids as a JSON list; null for one that never said, as from before this. `agent_files.by_chats`:
+	// which chats changed the file (JSON, `AgentChangeBy[]`); null from before this. `lanes.chats`: the ids of those it was opened
+	// from (JSON). Workspaces have no quotas any more: `calls_hour`, `calls` and `day_rows` of `agents` are no longer written, and
+	// the last is put back to nothing, as a server rolled back to before this would count it towards the day it finds in
+	// `calls_day`. `lane_places`: folders whose files stand for those of a base, beside what `lanes` says, and `lane_copies`: what
+	// each copy in a lane was taken from, by whom (lane-places.ts).
+	(sql) => {
+		addColumn(sql, 'agent_machines', 'chats', 'TEXT');
+		addColumn(sql, 'agent_files', 'by_chats', 'TEXT');
+		addColumn(sql, 'lanes', 'chats', 'TEXT');
+		runEach(
+			sql,
+			`CREATE TABLE IF NOT EXISTS agent_chats (
+				agent_id TEXT NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT, device_id TEXT NOT NULL, machine TEXT NOT NULL,
+				first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (agent_id, chat_id)
+			);
+			CREATE TABLE IF NOT EXISTS lane_places (folder TEXT NOT NULL, base TEXT NOT NULL, PRIMARY KEY (folder, base));
+			CREATE TABLE IF NOT EXISTS lane_copies (file_id TEXT PRIMARY KEY, base_file_id TEXT, by_agent TEXT);
+			UPDATE agents SET day_rows = 0`
+		);
+		for (const { path, of, by } of sql.all<{ path: string; of: string; by: string | null }>(
+			"SELECT l.folder || '/' || t.path AS path, t.base_file_id AS of, l.agent_id AS by FROM lane_files t JOIN lanes l ON l.lane_id = t.lane_id WHERE t.removed = 0"
+		))
+			sql.run('INSERT OR IGNORE INTO lane_copies (file_id, base_file_id, by_agent) SELECT file_id, ?, ? FROM files WHERE path_key = ? AND deleted = 0', of, by, pathKey(path, 'vault', ''));
 	}
 ];
 

@@ -48,12 +48,16 @@ export class DiskFs implements VaultFs {
 		return this.repos;
 	}
 
+	async isRepo(folder: string): Promise<boolean> {
+		return (await readdir(this.at(folder)).catch(() => [])).includes('.git');
+	}
+
 	async list(): Promise<Entry[]> {
 		const out: Entry[] = [];
 		const repos: string[] = [];
 		const walk = async (dir: string): Promise<void> => {
 			const entries = await readdir(dir ? this.at(dir) : this.root, { withFileTypes: true });
-			if (dir && entries.some((e) => e.isDirectory() && e.name === '.git')) {
+			if (dir && entries.some((e) => e.name === '.git')) {
 				repos.push(dir);
 				return;
 			}

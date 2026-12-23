@@ -6,8 +6,11 @@ import type { FileRow } from './rows';
 export interface Reader {
 	person: string;
 	admin: boolean;
-	/** One of the person's agents, limited to its workspace (agents.ts). `admin` is then always false. */
-	agent?: AgentScope;
+	/**
+	 * One of the person's agents, limited to its workspace (agents.ts). `admin` is then always false. `chats`: which of the
+	 * chats that use the workspace this is (`AgentChangeBy.chats`), for writing down what it changes; nothing else goes by it.
+	 */
+	agent?: AgentScope & { chats?: readonly string[] };
 }
 
 /** How an agent is named as the one who made a change: never equal to a person's id, which holds no `:`. */

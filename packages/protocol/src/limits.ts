@@ -158,27 +158,27 @@ export const LIMITS = {
 	deleteBrakeMin: 20,
 
 	// ── Agents (agents.ts) ──
-	/** How long a new workspace lasts unless chosen otherwise, and the longest it may, in days. */
-	agentDaysDefault: 30,
+	/** The latest end a workspace may be given, in days from now. Unless one is chosen it has none (`NO_END`). */
 	agentDaysMax: 365,
-	/** Working workspaces one person may have, machines joined to one (past it the one unseen longest goes), and folders. */
-	agentsMax: 50,
-	agentMachinesMax: 20,
+	/** Folders one workspace may name. */
 	agentFoldersMax: 50,
 	/**
-	 * Calls one workspace may make in an hour, all its machines together, before it's answered `rate-limited`: a loop
-	 * can't run up its person's bill. Syncing one changed file takes about five, so this is over a thousand writes.
+	 * How many of a workspace's machines `GET agents` lists, the latest first: it's asked for every few seconds while an agent
+	 * works, and any number may have joined. `GET agents/<id>/use` has them all.
 	 */
-	agentRequestsHour: 6_000,
+	agentMachinesListed: 20,
 	/**
-	 * The same for all agents of a vault together in a day (UTC, as Cloudflare counts), and the most rows the database may
-	 * write for them: each at most half of the 100,000 its free plan gives a server, so agents in a loop all night leave
-	 * people's own devices the other half. A note added writes about 17 rows, and one changed after a while as many, so the
-	 * rows are some 2,900 notes a day. The last request before the limit may go over it by what one can write.
+	 * A machine or a chat not heard of for this long is forgotten. A machine that comes back joins with the key as a new one,
+	 * and sends what it still had; what a chat changed stays listed, under its id.
 	 */
-	agentRequestsDay: 40_000,
-	agentRowsDay: 50_000,
-	/** Files one workspace may delete in an hour before its deletes are refused (`delete-brake`) until its person allows them. */
+	agentForgetMs: 90 * 86_400_000,
+	/** Chats one machine may name as at work in its folder, and the longest id of one. */
+	agentChatsAtOnce: 20,
+	agentChatIdMax: 100,
+	/**
+	 * Files one workspace may delete in an hour before its deletes are refused (`delete-brake`) until its person allows them.
+	 * A safeguard rather than a quota: nothing else about how much a workspace does is limited.
+	 */
 	agentDeletesHour: 100,
 	/** The program's own brake, stricter than a person's: a pass deleting this many and this share, or more than `max`, stops. */
 	agentDeleteBrakeShare: 0.2,
@@ -199,8 +199,8 @@ export const LIMITS = {
 	/** A claim frees itself this long after its machine was last heard from; the program renews it well before. */
 	claimMs: 5 * 60_000,
 	claimRenewMs: 2 * 60_000,
-	/** Lanes one workspace, or one person themselves, may have open at a time. */
-	lanesOpenMax: 20,
+	/** Lanes one workspace, all its chats together, or one person themselves, may have open at a time. */
+	lanesOpenMax: 100,
 	/** Paths one lane call may name. */
 	laneBatch: 200,
 	/** The largest text a tool writes, most characters one read answers, and most entries one list or search page holds. */

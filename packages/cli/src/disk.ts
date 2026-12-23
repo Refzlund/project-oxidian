@@ -357,6 +357,20 @@ export class NodeFs implements VaultFs {
 		return this.repos;
 	}
 
+	async isRepo(folder: string): Promise<boolean> {
+		// (Asked of the vault's folders as well, which this disk may have no name for: nothing is there then.)
+		if (cannotHold(folder, this.platform)) return false;
+		const parts = this.words(folder, false);
+		await this.here();
+		try {
+			await lstat(join(this.root, ...parts, '.git'));
+			return true;
+		} catch (e) {
+			if (isMissing(e)) return false;
+			throw e;
+		}
+	}
+
 	async stat(path: string): Promise<Stat | null> {
 		const { at, now } = await this.place(path, 'read');
 		return !now?.isFile() || (await this.otherCase(at, now)) ? null : statOf(now);

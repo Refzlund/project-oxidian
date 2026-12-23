@@ -112,7 +112,11 @@ test('a claimed folder holds its files, told once each, until it’s given back 
 	expect(t.gate.unclaimed()).toEqual(['Log/a.txt', 'Log/b.txt']);
 	expect(await t.mayGo('Log/a.txt')).toBe(true);
 
-	t.gate.setClaims([claim('Log')]);
+	// Its own lane in there is no part of what is claimed.
+	t.fs.put('Log/Lanes/mine x7Qa/b.txt', 'b');
+	t.fs.put('Log/Lanes/other/b.txt', 'b');
+	t.gate.setClaims([claim('Log', { lanes: ['Log/Lanes/mine x7Qa'] })]);
+	expect([await t.mayGo('Log/Lanes/mine x7Qa/b.txt'), await t.mayGo('Log/Lanes/other/b.txt')]).toEqual([true, false]);
 	expect(await t.mayGo('Log/b.txt')).toBe(false);
 	t.world.now = 3 * 60_000;
 	expect(await t.mayGo('Log/b.txt')).toBe(true);

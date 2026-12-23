@@ -67,7 +67,7 @@ export function isVaultFolder(folder: string, configDir: string): boolean {
 }
 
 /** Every folder a path is in, the top one first: `A/B/c.md` → `A`, `A/B`. */
-function foldersOver(path: string): string[] {
+export function foldersOver(path: string): string[] {
 	const parts = path.split('/');
 	return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join('/'));
 }
@@ -120,7 +120,7 @@ export class FolderState {
 			return asked === undefined ? [] : [asked];
 		});
 		const claims = this.claims().filter((c) => c.device_id === p.device || (!reader.agent && c.person_id === reader.person) || knowsFolder(this.host, reader, c.path));
-		return { exact, claims: claims.map((c) => this.view(c, p.device)) };
+		return { exact, claims: claims.map((c) => this.view(c, p.device, reader)) };
 	}
 
 	/**
@@ -174,7 +174,7 @@ export class FolderState {
 		if (other) {
 			// One below what was asked for may be in a folder the caller doesn't know: it hears of its own folder instead.
 			const told = inFolder(folder, other.path) || knowsFolder(this.host, reader, other.path);
-			throw new SyncError('claimed', undefined, this.view(told ? other : { ...other, path: folder }, p.device));
+			throw new SyncError('claimed', undefined, this.view(told ? other : { ...other, path: folder }, p.device, reader));
 		}
 
 		const now = this.host.now();
@@ -182,14 +182,14 @@ export class FolderState {
 		if (held) {
 			const heard = now - held.heard >= HEARD_WRITE_MS ? now : held.heard;
 			if (heard !== held.heard) sql.run('UPDATE claims SET heard = ? WHERE folder_key = ?', now, held.folder_key);
-			return this.view({ ...held, heard }, p.device);
+			return this.view({ ...held, heard }, p.device, reader);
 		}
 		sql.tx(() => {
 			for (const below of near) sql.run('DELETE FROM claims WHERE folder_key = ?', below.folder_key);
 			sql.run('INSERT INTO claims (folder_key, path, agent_id, device_id, since, heard) VALUES (?, ?, ?, ?, ?, ?)', foldPath(folder), folder, reader.agent!.agentId, p.device, now, now);
 		});
 		this.host.nudge('folders');
-		return this.view(this.claims().find((c) => c.folder_key === foldPath(folder))!, p.device);
+		return this.view(this.claims().find((c) => c.folder_key === foldPath(folder))!, p.device, reader);
 	}
 
 	/**
@@ -216,7 +216,7 @@ export class FolderState {
 	 *   exact-folder for one moved into such a folder from outside it (`move`, with its `fileId`)
 	 */
 	beforeWrite(reader: Reader, device: string | null, path: string, kind: WriteKind, fileId?: string): void {
-		if (kind === 'note') {
+		if (kind === 'note' && !this.copying) {
 			const over = this.exactOver(path);
 			if (over !== null) {
 				if (this.asked.size >= ASKED_MAX) this.asked.clear();
@@ -231,7 +231,31 @@ export class FolderState {
 		if (!reader.agent) return;
 		// Its folder is above the path the caller named, so its name tells them nothing.
 		const claim = this.claims().find((c) => inFolder(path, c.path));
-		if (claim && claim.device_id !== device) throw new SyncError('claimed', undefined, this.view(claim, device));
+		if (claim && claim.device_id !== device && !this.inLaneBelow(path, claim.path)) throw new SyncError('claimed', undefined, this.view(claim, device, reader));
+	}
+
+	/**
+	 * Whether a path is in an open lane somewhere below a folder. A lane lies in its base without being part of it, so a claim
+	 * on the base keeps nobody from working in their lane: merging it there is what the claim holds off.
+	 */
+	private inLaneBelow(path: string, folder: string): boolean {
+		return this.host.sql.all<{ folder: string }>("SELECT folder FROM lanes WHERE state = 'open'").some((lane) => inFolder(path, lane.folder) && holdsLane(folder, lane.folder));
+	}
+
+	/** Whether `copied` is at work. */
+	private copying = false;
+
+	/**
+	 * Lets a live note be made in an exact folder: for a lane inside it that takes one of the live notes which were there before
+	 * the folder was made exact. As a whole file, the copy couldn't be merged back into the note.
+	 */
+	copied<T>(make: () => T): T {
+		this.copying = true;
+		try {
+			return make();
+		} finally {
+			this.copying = false;
+		}
 	}
 
 	/**
@@ -276,6 +300,7 @@ export class FolderState {
 					// Every rename refused: the files, and so the lane, are still at the old place.
 					if (filesIn(sql, lane.path, 1).length && !filesIn(sql, target, 1).length) continue;
 					sql.run(`UPDATE lanes SET ${column} = ? WHERE lane_id = ?`, target, lane.lane_id);
+					this.host.sharing.lanes.changed();
 				}
 			}
 		});
@@ -327,7 +352,8 @@ export class FolderState {
 		return rows.filter((c) => c.heard > cutoff);
 	}
 
-	private view(c: ClaimRow, device: string | null): Claim {
+	private view(c: ClaimRow, device: string | null, { agent }: Reader): Claim {
+		const lanes = agent ? this.host.sql.all<{ folder: string }>("SELECT folder FROM lanes WHERE state = 'open' AND agent_id = ?", agent.agentId).map((lane) => lane.folder).filter((folder) => holdsLane(c.path, folder)) : [];
 		return {
 			folder: c.path,
 			agentId: c.agent_id,
@@ -336,9 +362,13 @@ export class FolderState {
 			machine: this.host.people.agents.machineName(c.device_id),
 			mine: c.device_id === device,
 			since: c.since,
-			until: c.heard + LIMITS.claimMs
+			until: c.heard + LIMITS.claimMs,
+			...(lanes.length ? { lanes } : {})
 		};
 	}
 }
+
+/** Whether a lane lies somewhere below a folder, rather than being it or holding it. */
+const holdsLane = (folder: string, lane: string): boolean => inFolder(lane, folder) && !inFolder(folder, lane);
 
 const askedKey = (reader: Reader, folderKey: string): string => `${reader.agent ? `agent:${reader.agent.agentId}` : reader.person}\u0000${folderKey}`;

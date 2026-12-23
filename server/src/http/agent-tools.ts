@@ -19,9 +19,10 @@ import {
 } from '@oxidian/protocol';
 import { CHANGED, editText, NOT_TEXT, READ_CHUNKS, readAnswer, type AgentToolReply, type SearchedFile, type StoredFile } from '../core/agent-files';
 import { decodeText, matchingLines, TEXT_FILE_MAX, textVersion, writeCursor, type Cursor } from '../core/agent-text-tools';
+import type { RequestPrincipal } from '../core/agent-chats';
 import { baseFactsText, BASE_READ_MAX, isBasePath, TOO_LARGE } from '../core/base-facts';
 import type { WorkerBaseFacts, WorkerFacts } from '../core/files';
-import { toolCaller, type VaultRequest } from './agents';
+import { toolCaller, withChat, type VaultRequest } from './agents';
 import { FROM_THE_VAULT, TOOL_LIST } from './agent-tool-list';
 import { json, NO_STORE } from './answer';
 import { bodyText } from './body';
@@ -52,9 +53,9 @@ const TRIES = 3;
 
 /** What to do about each refusal, where the tool's own answer says nothing better. */
 const ADVICE: Partial<Record<ErrorCode, string>> = {
-	unauthorized: "The workspace's key isn't right any more. Ask the person you work for for a new one.",
-	revoked: "The workspace's key isn't right any more. Ask the person you work for for a new one.",
-	'agent-ended': 'This workspace has ended, so nothing can be read or written. Ask the person you work for to extend it or make a new one.',
+	unauthorized: "Your key isn't right any more. Ask the person you work for for a new one.",
+	revoked: "Your key isn't right any more. Ask the person you work for for a new one.",
+	'agent-ended': 'Your access to this vault has ended, so nothing can be read or written. Ask the person you work for to extend it or give you a new one.',
 	'bad-request': "The arguments don't fit this tool. If you gave `after`, give the `next` of the answer before exactly, or leave it out.",
 	forbidden: 'You may not change files there. Write in a folder that `list` shows with the level "edit".',
 	conflict: 'Someone changed the file at the same moment: read it again and try once more.',
@@ -62,8 +63,7 @@ const ADVICE: Partial<Record<ErrorCode, string>> = {
 	changed: CHANGED,
 	'too-large': 'That is too large for these tools: split it into smaller files.',
 	'delete-brake': 'You deleted many files in a short time, so deleting is stopped. Tell the person you work for: they can allow more in the settings of Oxidian.',
-	'history-full': 'You replaced or deleted so much of what others wrote that no more of it can be kept for them, so this was refused. Tell the person you work for; the files you made yourself you can still change.',
-	'rate-limited': 'This workspace has made too many requests: wait for the next hour, then go on with fewer calls. Refused still, all agents of this vault together have asked for or changed too much today: go on after midnight UTC.'
+	'history-full': 'You replaced or deleted so much of what others wrote that no more of it can be kept for them, so this was refused. Tell the person you work for; the files you made yourself you can still change.'
 };
 const BROKEN = 'The server had a problem. Try again in a minute.';
 
@@ -77,7 +77,7 @@ export function adviceFor(e: SyncError, tool: AgentTool): string {
 
 /** Who has the folder, by the name its person gave the workspace; not by its machine's, which another agent chose. */
 const claimedBy = (claim: Partial<Claim> | undefined): string =>
-	`Another machine${claim?.name ? ` of the workspace ${JSON.stringify(claim.name)}` : ''} has that folder to itself for now: write somewhere else, or try again later. It is free 5 minutes after that machine stops.`;
+	`Another machine${claim?.name ? ` that uses ${JSON.stringify(claim.name)}` : ''} has that folder to itself for now: write somewhere else, or try again later. It is free 5 minutes after that machine stops.`;
 
 /**
  * @description A tool's arguments, checked against `AGENT_TOOLS`. Stricter than the schema alone: an argument it doesn't know
@@ -114,15 +114,16 @@ export async function agentToolRoute(r: VaultRequest, tool: AgentTool): Promise<
 	try {
 		const p = await toolCaller(r);
 		if (!p) throw new SyncError('unauthorized');
+		const who = withChat(p, r.request);
 		let args: AgentToolArgs<AgentTool>;
 		try {
 			args = toolArguments(tool, await jsonBody(r.request));
 		} catch (e) {
 			// Refused here, without the vault, which is what counts requests.
-			await countRequest(r, p);
+			await countRequest(r, who);
 			throw e;
 		}
-		answer = json(withAbout(tool, await runAgentTool(r, p, tool, args)));
+		answer = json(withAbout(tool, await runAgentTool(r, who, tool, args)));
 	} catch (e) {
 		if (!(e instanceof SyncError)) throw e;
 		answer = json({ error: e.code, message: adviceFor(e, tool), ...inTheWay(e) }, statusFor(e.code));
@@ -162,18 +163,19 @@ export const withAbout = <T extends AgentTool>(tool: T, answer: AgentToolAnswers
  * @param args - checked against `AGENT_TOOLS[tool]`
  * @throws SyncError with the vault's refusal (`adviceFor` words it); too-large for a file past `TEXT_FILE_MAX`
  */
-export const runAgentTool = <T extends AgentTool>(r: VaultRequest, p: Principal, tool: T, args: AgentToolArgs<T>): Promise<AgentToolAnswers[T]> =>
+export const runAgentTool = <T extends AgentTool>(r: VaultRequest, p: RequestPrincipal, tool: T, args: AgentToolArgs<T>): Promise<AgentToolAnswers[T]> =>
 	asCaller(r, p, (who) => run(r, who, tool, args));
 
 /**
- * Counts a request that is answered without asking the vault anything (an MCP message that is no tool call, arguments that
- * don't fit) with the workspace's others: a client in a loop on one of those costs as much as any.
- * @throws rate-limited past the workspace's requests, in place of the answer; agent-ended, unauthorized
+ * Counts a request that is answered without asking the vault anything (an MCP message that is no tool call, arguments that don't
+ * fit) with the access's others: a client in a loop on one of those uses up what the server may answer in a day as any does,
+ * and that number is all its person sees of it.
+ * @throws agent-ended, unauthorized
  */
-export const countRequest = (r: VaultRequest, p: Principal): Promise<unknown> => asCaller(r, p, (who) => r.call('agentRequest', who));
+export const countRequest = (r: VaultRequest, p: RequestPrincipal): Promise<unknown> => asCaller(r, p, (who) => r.call('agentRequest', who));
 
 /** Asks the vault something as a caller, once more when the machine a remembered key signed in as is gone. */
-async function asCaller<T>(r: VaultRequest, p: Principal, ask: (p: Principal) => Promise<T>): Promise<T> {
+async function asCaller<T>(r: VaultRequest, p: RequestPrincipal, ask: (p: RequestPrincipal) => Promise<T>): Promise<T> {
 	try {
 		return await ask(p);
 	} catch (e) {
@@ -182,7 +184,7 @@ async function asCaller<T>(r: VaultRequest, p: Principal, ask: (p: Principal) =>
 		if (!(e instanceof SyncError) || e.code !== 'unauthorized' || !forgetCaller(p)) throw e;
 		const again = await toolCaller(r);
 		if (!again) throw e;
-		return ask(again);
+		return ask({ ...p, ...again });
 	}
 }
 

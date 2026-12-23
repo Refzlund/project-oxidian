@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile, rename } from 'node:fs/promises';
 import { AgentApi } from '@oxidian/sync-client';
 import type { AgentFolder } from '@oxidian/protocol';
 import { makeAgent, sentTo, type MadeAgent } from './agent-harness';
-import { Box, linkTo, type Runtime } from './e2e-cli-harness';
+import { Box, linkTo, USUAL, type Runtime } from './e2e-cli-harness';
 import { online, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -210,7 +210,7 @@ test(
 		expect([...basia.fs.files.keys()].filter((p) => p.endsWith('.md') || p.endsWith('.png'))).toEqual(['Shared/public.md']);
 
 		const made = await makeAgent(laptop, 'Claude', [{ path: '', level: 'edit' }], { includePrivate: true });
-		const box = await joined(RUNTIMES[0], made, 'box');
+		const box = await joined(USUAL, made, 'box');
 		expect((await box.ask('add', '.')).json.downloaded).toHaveLength(11);
 		await Bun.sleep(3_000);
 

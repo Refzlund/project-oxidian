@@ -34,7 +34,7 @@ export interface Ctx {
 	exclusions: string[];
 	/** The person's own per-device files (see `PathContext.deviceFiles`). */
 	deviceFiles: string[];
-	/** Git repositories in the vault, from the last scan. */
+	/** Git repositories in the vault, from the last scan, and those met since (`inRepo`). */
 	gitRepos: string[];
 	/** Paths this device leaves alone besides (`Ports.ignored`): classified `skipped`. */
 	ignored?: (path: string) => boolean;

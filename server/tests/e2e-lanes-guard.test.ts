@@ -49,7 +49,12 @@ async function write(d: TestDevice, files: Record<string, string>): Promise<void
 }
 
 const claude = async (laptop: TestDevice, folders = READS, more: { includePrivate?: boolean } = {}): Promise<AgentDevice> => joinAgent(world, await makeAgent(laptop, 'Claude', folders, more), ['Agents/Claude']);
-const open = (agent: AgentDevice, name = 'redesign') => agent.calls.openLane({ name, base: 'Site' });
+/** Opens a lane, and keeps it on that machine as the program does. */
+const open = async (agent: AgentDevice, name = 'redesign') => {
+	const lane = await agent.calls.openLane({ name, base: 'Site' });
+	await agent.engine.setDeviceMode(lane.folder, 'keep');
+	return lane;
+};
 
 test('a copy of a file kept from everyone by a rule is kept from someone invited later, and not from its agent', async () => {
 	const laptop = await start();
@@ -94,7 +99,7 @@ test('a file made Private after it was taken is copied again as Private', async 
 	expect(await pathsUnder(other, folder)).toEqual(['other.md']);
 });
 
-test('a copy is kept from another agent that was never given the original', async () => {
+test('a lane’s files are kept from another agent that was never given their base, until their person shares one', async () => {
 	const laptop = await start();
 	const agent = await claude(laptop);
 	// (One that may see Private files: what was held from it alone is then all there is to tell it of.)
@@ -102,12 +107,12 @@ test('a copy is kept from another agent that was never given the original', asyn
 	const { laneId, folder } = await open(agent);
 	await agent.calls.laneTake(laneId, ['about.md']);
 	await write(agent, { [`${folder}/made.md`]: 'made here\n' });
-	expect(await pathsUnder(without, folder)).toEqual(['made.md']);
+	expect(await pathsUnder(without, folder)).toEqual([]);
 	expect(await pathsUnder(agent, folder)).toEqual(['about.md', 'made.md']);
 
 	const at = (await without.engine.api.changes(0)).next;
 	await laptop.engine.api.release((await fileAt(laptop, `${folder}/about.md`))!.fileId);
-	expect(await pathsUnder(without, folder)).toEqual(['about.md', 'made.md']);
+	expect(await pathsUnder(without, folder)).toEqual(['about.md']);
 	expect((await without.engine.api.changes(at)).rescope).toBe(true);
 });
 
@@ -132,12 +137,20 @@ test('the text a note had when it was taken is told to the lane’s person and a
 test('opening a lane says nothing of files hidden from the agent', async () => {
 	const laptop = await start();
 	const agent = await claude(laptop);
-	const asked = () => Promise.all(['Agents/Claude/x', 'Agents/Claude/y', 'Diary/z'].map((folder) => codeOf(agent.calls.openLane({ name: 'named', base: 'Site', folder }))));
-	expect(await asked()).toEqual(['bad-request', 'bad-request', 'bad-request']);
-	await write(laptop, { 'Agents/Claude/x/secret.md': '---\nPrivate: true\n---\n', 'Agents/Claude/Lanes/hidden/secret.md': '---\nPrivate: true\n---\n' });
-	expect(await asked()).toEqual(['bad-request', 'bad-request', 'bad-request']);
+	await write(laptop, { 'Agents/Claude/Lanes/hidden/secret.md': '---\nPrivate: true\n---\n' });
 	const folders = [(await open(agent, 'hidden')).folder, (await open(agent, 'free')).folder];
 	expect(folders.map((f) => f.replace(/ [\w-]{4}$/, ' ????'))).toEqual(['Agents/Claude/Lanes/hidden ????', 'Agents/Claude/Lanes/free ????']);
+});
+
+test('nobody chooses a lane’s folder: one that is named is passed over, whatever is in it', async () => {
+	const laptop = await start();
+	const agent = await claude(laptop);
+	for (const folder of ['Diary', 'Site/pages', 'Nothing here']) {
+		for (const [d, lanes] of [[laptop, 'Site/Lanes'], [agent, 'Agents/Claude/Lanes']] as const) {
+			const { status, body } = await rawAs(world, d, 'POST', 'lanes', { name: `in ${folder.replace('/', ' ')}`, base: 'Site', folder });
+			expect([status, body.lane.folder.replace(/ [\w-]{4}$/, '')]).toEqual([200, `${lanes}/in ${folder.replace('/', ' ')}`]);
+		}
+	}
 });
 
 test('an agent gives up neither version unseen, and what someone else wrote last is kept in the history', async () => {

@@ -7,10 +7,11 @@
 import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import { KEY_VARIABLE, LIMITS, parseWorkspaceKey, parseWorkspaceLink, SyncError, type WorkspaceKey, type WorkspaceTarget } from '@oxidian/protocol';
+import { KEY_VARIABLE, LIMITS, parseWorkspaceKey, parseWorkspaceLink, SyncError, type AgentChatSaid, type WorkspaceKey, type WorkspaceTarget } from '@oxidian/protocol';
 import { joinWorkspace } from '@oxidian/sync-client';
+import { atWork, cameBy } from './chats';
 import { OWN_FOLDER } from './disk';
-import { Failure, failureOf, offline, usage } from './failure';
+import { ENDED, Failure, failureOf, offline, usage } from './failure';
 import { EXIT } from './index';
 import { Net, proxyHint } from './net';
 import { currentState, hasOwnFolder, inside, joinedFolders, markFolder, newStateId, removeState, saveState, stateOf, stateRoot, type State } from './state';
@@ -45,10 +46,10 @@ export function argsOf(args: readonly string[], typed: string | null, env: Recor
 export function targetOf(link: string | undefined, typed: string | null, env: Record<string, string | undefined>): WorkspaceTarget & { key: WorkspaceKey } {
 	const elsewhere = bare(typed ?? env[KEY_VARIABLE] ?? '');
 	const target = parseWorkspaceLink(link === undefined ? elsewhere : bare(link));
-	if (!target) throw usage(link === undefined ? 'Joining needs the workspace\'s link.' : 'That isn\'t a workspace link.', NEEDS_LINK);
+	if (!target) throw usage(link === undefined ? 'Joining needs the link you were given.' : 'That isn\'t a link to a vault for agents.', NEEDS_LINK);
 	const key = target.key ?? keyIn(elsewhere);
 	if (key) return { ...target, key };
-	if (elsewhere) throw usage(typed === null ? `What ${KEY_VARIABLE} holds isn't a workspace key.` : 'What standard input held isn\'t a workspace key.', 'A key starts with oxw1. and is one line without spaces. Ask the person you work for for a new one if part of it is missing.');
+	if (elsewhere) throw usage(typed === null ? `What ${KEY_VARIABLE} holds isn't a key to a vault.` : 'What standard input held isn\'t a key to a vault.', 'A key starts with oxw1. and is one line without spaces. Ask the person you work for for a new one if part of it is missing.');
 	throw usage('The link holds no key.', `Give the key in the environment variable ${KEY_VARIABLE}, or through standard input with --stdin; never as an argument of its own.`);
 }
 
@@ -83,6 +84,8 @@ export interface JoinRequest {
 	fileMax?: number;
 	/** Files are in it already, and may go to the vault. */
 	useExisting?: boolean;
+	/** Which chat joins, when that is known. */
+	chat: AgentChatSaid | null;
 }
 
 /**
@@ -98,7 +101,7 @@ export async function join(req: JoinRequest, before: (state: State) => Promise<v
 	// The mark in the folder may be gone while the state is not (the folder was deleted and made again).
 	const known = (await stateOf(folder)) ?? all.find((s) => s.folder === folder) ?? null;
 	const same = known && known.server === target.server && known.vault === target.vault && known.agentId === target.key.agentId;
-	if (known && !same) throw new Failure(EXIT.usage, 'joined-elsewhere', `${folder} is joined to another workspace ("${known.self.name}" on ${known.server}).`, 'Run `oxidian leave` in it first, or name another folder.');
+	if (known && !same) throw new Failure(EXIT.usage, 'joined-elsewhere', `${folder} is joined through another access ("${known.self.name}" on ${known.server}).`, `Run \`oxidian leave --folder "${folder}"\` first, or name another folder.`);
 	for (const s of all) if (s.folder !== folder && (inside(folder, s.folder) || inside(s.folder, folder))) throw usage(`${folder} and the joined folder ${s.folder} are inside one another.`, 'Name a folder of its own.');
 	const strange = (await hasOwnFolder(folder)) && !known;
 	if (strange && !req.useExisting)
@@ -107,9 +110,12 @@ export async function join(req: JoinRequest, before: (state: State) => Promise<v
 
 	const net = new Net();
 	const machine = known?.machine && !req.name ? known.machine : machineName(req.name);
+	// In a folder others work in too, all of them are named, as at every other sign-in there.
+	if (known) await cameBy(known.id, req.chat);
+	const chats = known ? await atWork(known.id) : { chats: req.chat ? [req.chat] : [], unnamed: !req.chat };
 	let joined;
 	try {
-		joined = await joinWorkspace(net.fetch, target, { name: machine, build: version, machine: known?.device.deviceId });
+		joined = await joinWorkspace(net.fetch, target, { name: machine, build: version, machine: known?.device.deviceId, ...chats });
 	} catch (e) {
 		throw joinFailure(e, target, net);
 	}
@@ -154,7 +160,7 @@ function joinFailure(e: unknown, target: WorkspaceTarget, net: Net): Failure {
 		case 'unauthorized':
 			return new Failure(EXIT.signedOut, 'unauthorized', 'The server doesn\'t take this key: it was replaced, or part of it is missing.', 'Copy the link whole, in double quotes. If it\'s right, ask the person you work for for a new key.');
 		case 'agent-ended':
-			return new Failure(EXIT.signedOut, 'agent-ended', 'This workspace has ended or run out.', 'Ask the person you work for to extend it, or to make a new one.');
+			return new Failure(EXIT.signedOut, 'agent-ended', ENDED, 'Ask the person who gave it for a new one.');
 		default:
 			return failureOf(e, target.server);
 	}

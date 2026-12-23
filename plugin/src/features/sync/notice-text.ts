@@ -4,7 +4,7 @@ import type { PersonNotice } from '@oxidian/protocol'
  * @description What a person's devices show when something happened that they should know of: another device joined
  *   as them with their recovery link ('recovery-used'), or with a join link someone else (an admin) made for them
  *   ('device-joined'); or one of their phones made a join link ('phone-link') or set up link confirmation late
- *   ('step-up-key'), or a device of theirs added an AI agent ('agent-made'). Each says how to shut the device out,
+ *   ('step-up-key'), or a device of theirs gave AI access ('agent-made'). Each says how to shut the device out,
  *   because it could be someone else. A kind this release doesn't know (a newer server's) reads neutrally.
  * @param when - how to show the notice's time (the plugin uses the device's locale)
  */
@@ -24,7 +24,7 @@ export function personNoticeText(notice: PersonNotice, when: (at: number) => str
 	if (kind === 'step-up-key')
 		return `Sync: your phone "${deviceName}" set up link confirmation (${when(at)}). If this wasn't you, unpair that phone in Settings → Oxidian → Sync → People.`
 	if (kind === 'agent-made')
-		return `Sync: an AI agent${notice.agent ? `, "${notice.agent}",` : ''} was added on "${deviceName}" (${when(at)}). If this wasn't you, end it in Settings → Oxidian → Sync → Agents, and shut that device out under People there.`
+		return `Sync: AI access${notice.agent ? `, "${notice.agent}",` : ''} was given on "${deviceName}" (${when(at)}). If this wasn't you, end it in Settings → Oxidian → Sync → AI access, and shut that device out under People there.`
 	// Never another kind's words: the recovery link's, once the fallback here, told people a link was used that wasn't.
 	return `Sync: there is news about your device "${deviceName}" (${when(at)}). See Settings → Oxidian → Sync → People.`
 }

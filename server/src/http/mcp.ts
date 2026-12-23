@@ -1,6 +1,6 @@
 import { AGENT_TOOLS, randomId, statusFor, SyncError, type AgentTool, type AgentToolAnswers, type Principal } from '@oxidian/protocol';
 import { SERVER_VERSION } from '../version';
-import { toolCaller, type VaultRequest } from './agents';
+import { mcpSession, toolCaller, withChat, type McpClient, type VaultRequest } from './agents';
 import { adviceFor, countRequest, runAgentTool, toolArguments, withAbout } from './agent-tools';
 import { FROM_THE_VAULT, TOOL_LIST, TOOLS_ABOUT } from './agent-tool-list';
 import { json, NO_STORE } from './answer';
@@ -12,12 +12,14 @@ import { bodyText } from './body';
 	──────────────────────────────
 	Model Context Protocol over streamable HTTP (modelcontextprotocol.io/specification), written out here rather than taken
 	from its SDK, which would be most of the Worker. One JSON-RPC message per `POST mcp`, one JSON answer; the server never
-	speaks first, so there are no streams and no sessions.
+	speaks first, so there are no streams, and it keeps nothing between messages.
 
 	Two shapes of the protocol are in use, and a request says which it is by what it carries:
 	- since 2026-07-28 every request stands alone: its `_meta` names the version and the client's abilities, and the headers
 	  `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` repeat what the body says;
-	- before it, a client opens with `initialize`, and may leave the version header out.
+	- before it, a client opens with `initialize`, and may leave the version header out. The answer gives it an `Mcp-Session-Id`,
+	  which it sends back each time, only to tell its chat from others (`mcpSession`): none is checked, and a request without one
+	  is as good. In the newer shape there are none, and the header is ignored.
 
 	→ KEY: the key is in the `authorization` header alone, checked before the message is read. Nothing the client sent is
 	  repeated in an error (a key put in the wrong place would come back, and be logged), but for the JSON-RPC id, which has
@@ -44,14 +46,19 @@ const INVALID_PARAMS = -32602;
 const HEADER_MISMATCH = -32020;
 const UNSUPPORTED_VERSION = -32022;
 
+/** Runs one tool for one message, whose client is known (`RunTool`). */
+type CallTool = (tool: AgentTool, input: unknown) => Promise<object>;
+
 /** What to send back: `body` null for a notification taken. */
 export interface McpAnswer {
 	status: number;
 	body: object | null;
+	/** The session id a client that opened with `initialize` is given. */
+	session?: string;
 }
 
-/** Runs one tool for the caller; throws its refusal. */
-type RunTool = (tool: AgentTool, input: unknown) => Promise<object>;
+/** Runs one tool for the caller; throws its refusal. `client`: what the message says of the chat it's from. */
+type RunTool = (tool: AgentTool, input: unknown, client: McpClient) => Promise<object>;
 
 /** `POST mcp`, and why every other method and origin is refused. See the banner. */
 export async function mcp(r: VaultRequest): Promise<Response> {
@@ -60,45 +67,42 @@ export async function mcp(r: VaultRequest): Promise<Response> {
 	if (r.method !== 'POST') return refuse(405, 'bad-request', 'Send messages with POST.', { allow: 'POST' });
 
 	let caller: Principal | null = null;
-	// That a workspace has ended, or has asked too much, is told in a tool's own answer, where the agent reads it.
+	// That a workspace has ended is told in a tool's own answer, where the agent reads it.
 	let stopped: SyncError | null = null;
 	try {
 		caller = await toolCaller(r);
 	} catch (e) {
 		if (!(e instanceof SyncError)) throw e;
-		if (e.code === 'agent-ended' || e.code === 'rate-limited') stopped = e;
+		if (e.code === 'agent-ended') stopped = e;
 		else if (e.code !== 'unauthorized') return refuse(statusFor(e.code), e.code, adviceFor(e, 'read'));
 	}
 	if (!caller && !stopped) return signIn();
 
-	// Whether this message is counted with the workspace's other requests: the vault does that when it's asked.
+	/** RECOVER: that the access has ended meanwhile is told in a tool's own answer, where the agent reads it. */
+	const toldByTools = (e: unknown): void => {
+		if (!(e instanceof SyncError) || e.code !== 'agent-ended') throw e;
+	};
+	// A tool that ran was counted by the vault. Anything else is counted here, but for the calls of one whose access has ended.
 	let counted = false;
-	const run: RunTool = async (tool, input) => {
-		if (stopped || !caller) {
-			counted = true;
-			throw stopped ?? new SyncError('unauthorized');
-		}
+	const run: RunTool = async (tool, input, client) => {
+		if (stopped || !caller) throw stopped ?? new SyncError('unauthorized');
 		const args = toolArguments(tool, input);
 		counted = true;
-		return withAbout(tool, await runAgentTool(r, caller, tool, args));
+		return withAbout(tool, await runAgentTool(r, withChat(caller, r.request, client), tool, args));
 	};
 	try {
 		const text = await bodyText(r.request);
 		const answer = text === null ? null : await answerMessage(text, r.request.headers, run);
-		if (caller && !counted) await countRequest(r, caller).catch(toldByTools);
-		else if (!counted && stopped) toldByTools(stopped);
+		if (caller && !counted) await countRequest(r, withChat(caller, r.request, { session: r.request.headers.get('mcp-session-id') })).catch(toldByTools);
 		if (!answer) return refuse(413, 'too-large', 'That message is too large.');
-		return noStore(answer.body === null ? new Response(null, { status: answer.status }) : json(answer.body, answer.status));
+		const response = noStore(answer.body === null ? new Response(null, { status: answer.status }) : json(answer.body, answer.status));
+		if (answer.session) response.headers.set('mcp-session-id', answer.session);
+		return response;
 	} catch (e) {
 		if (!(e instanceof SyncError)) throw e;
 		// The key stopped being right while the message was read; anything else is why the request may not be made at all.
 		return e.code === 'unauthorized' ? signIn() : refuse(statusFor(e.code), e.code, adviceFor(e, 'read'));
 	}
-}
-
-/** Passes over a workspace having ended since its key was remembered: a tool's own answer says that (`mcp`). */
-function toldByTools(e: unknown): void {
-	if (!(e instanceof SyncError) || e.code !== 'agent-ended') throw e;
 }
 
 /**
@@ -114,7 +118,7 @@ export function isOwnOrigin(origin: string, own: URL): boolean {
 	}
 }
 
-const signIn = (): Response => refuse(401, 'unauthorized', "Send the workspace's key in the header `authorization: Bearer <key>`. If you did, it isn't right any more: ask for a new one.", { 'www-authenticate': 'Bearer' });
+const signIn = (): Response => refuse(401, 'unauthorized', "Send the key you were given in the header `authorization: Bearer <key>`. If you did, it isn't right any more: ask for a new one.", { 'www-authenticate': 'Bearer' });
 
 function refuse(status: number, error: string, message: string, headers: Record<string, string> = {}): Response {
 	const response = noStore(json({ error, message }, status));
@@ -162,7 +166,9 @@ export async function answerMessage(text: string, headers: Headers, run: RunTool
 
 	const era = eraOf(id, method, params, headers);
 	if (typeof era !== 'string') return era;
-	return era === 'modern' ? answerModern(id, method, params, run) : answerHandshake(id, method, params, run);
+	if (era === 'handshake') return answerHandshake(id, method, params, (tool, input) => run(tool, input, { session: headers.get('mcp-session-id') }));
+	const meta = params._meta as Fields;
+	return answerModern(id, method, params, (tool, input) => run(tool, input, { name: calledItself(meta[`${META}clientInfo`]) }));
 }
 
 /** Which shape of the protocol a request has, or its refusal when its version, `_meta` and headers don't agree. */
@@ -188,6 +194,9 @@ function eraOf(id: unknown, method: string, params: Fields, headers: Headers): '
 	return 'modern';
 }
 
+/** What a client calls itself, for people if it can (`title`): said by it, and never checked. */
+const calledItself = (info: unknown): unknown => (isObject(info) ? (info.title ?? info.name) : undefined);
+
 /** A header's value, taken out of the Base64 form the specification has for what a header can't hold; null when it's absent or broken. */
 function headerText(value: string | null): string | null {
 	const encoded = value === null ? null : /^=\?base64\?(.*)\?=$/.exec(value);
@@ -202,7 +211,7 @@ function headerText(value: string | null): string | null {
 
 // ── Since 2026-07-28 ──
 
-async function answerModern(id: unknown, method: string, params: Fields, run: RunTool): Promise<McpAnswer> {
+async function answerModern(id: unknown, method: string, params: Fields, run: CallTool): Promise<McpAnswer> {
 	const result = (value: object): McpAnswer => ({
 		status: 200,
 		body: { jsonrpc: '2.0', id, result: { resultType: 'complete', ...value, _meta: { [`${META}serverInfo`]: SERVER_INFO } } }
@@ -225,14 +234,14 @@ async function answerModern(id: unknown, method: string, params: Fields, run: Ru
 
 // ── Before it ──
 
-async function answerHandshake(id: unknown, method: string, params: Fields, run: RunTool): Promise<McpAnswer> {
+async function answerHandshake(id: unknown, method: string, params: Fields, run: CallTool): Promise<McpAnswer> {
 	const result = (value: object): McpAnswer => ({ status: 200, body: { jsonrpc: '2.0', id, result: value } });
 	switch (method) {
 		case 'initialize': {
 			// The version asked for when it's one of these, or the newest that opens this way: the client then decides.
 			const asked = params.protocolVersion;
 			const protocolVersion = typeof asked === 'string' && HANDSHAKE.includes(asked) ? asked : HANDSHAKE[0];
-			return result({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: TOOLS_ABOUT });
+			return { ...result({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: TOOLS_ABOUT }), session: mcpSession(calledItself(params.clientInfo)) };
 		}
 		case 'ping':
 			return result({});
@@ -258,7 +267,7 @@ type ToolResult = { content: { type: 'text'; text: string }[]; structuredContent
 const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
 
 /** One tool call: its answer, its refusal as an answer the agent can act on, or JSON-RPC's own for no such tool. */
-async function callTool(id: unknown, params: Fields, run: RunTool): Promise<ToolResult | McpAnswer> {
+async function callTool(id: unknown, params: Fields, run: CallTool): Promise<ToolResult | McpAnswer> {
 	const { name, arguments: input = {} } = params;
 	if (typeof name !== 'string' || !Object.hasOwn(AGENT_TOOLS, name)) return failure(200, id, INVALID_PARAMS, `Unknown tool. There are: ${TOOL_LIST.map((t) => t.name).join(', ')}.`);
 	const tool = name as AgentTool;

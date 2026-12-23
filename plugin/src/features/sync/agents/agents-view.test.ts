@@ -1,18 +1,18 @@
 /*
 	──────────────────────────────
-	  The agent windows, rendered
+	  The AI access windows, rendered
 	──────────────────────────────
-	Mounts the real components on happy-dom over a stand-in server, and does what a person does: makes an agent, takes its
-	key, looks at what it made, chooses in a lane and merges.
+	Mounts the real components on happy-dom over a stand-in server, and does what a person does: gives access, takes its
+	key, looks at which chat made what, chooses in a lane and merges. The server can be told to be one from before 0.5.
 */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
-import { parseWorkspaceKey, SyncError, type Agent, type AgentChange, type AgentChanges, type AgentCreateInput, type AgentEditRequest, type Lane, type LaneFile, type LaneMergeRequest } from '@oxidian/protocol'
+import { NO_END, parseWorkspaceKey, SyncError, type Agent, type AgentChange, type AgentChanges, type AgentChat, type AgentCreateInput, type AgentEditRequest, type AgentMachine, type Lane, type LaneFile, type LaneMergeRequest } from '@oxidian/protocol'
 import { compileComponent, compileRunes, type CompiledComponent, type CompiledRunes } from '../../../testing/rune-modules'
 import { settle, useTestDom, window } from '../../maths-editor/test-dom'
 import type { Screen } from './model.svelte'
 import type { AgentPorts } from './ports'
-import { LEFT_OUT } from './wording'
+import { LEFT_OUT, NO_END_UPDATE } from './wording'
 
 useTestDom()
 Object.assign(globalThis, { Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement })
@@ -34,6 +34,11 @@ function world() {
 		/** What happens while a question is on screen. */
 		asking: () => {},
 		old: false,
+		/** A server from before 0.5: it knows no access without an end, no chats and no count of requests. */
+		before05: false,
+		chats: [] as AgentChat[],
+		machines: [] as AgentMachine[],
+		timesUsed: 0,
 		changes: { seen: 0, changes: [] } as AgentChanges,
 		pages: new Map<number, AgentChanges>(),
 		lanes: [] as Lane[],
@@ -62,21 +67,28 @@ function world() {
 			working: [],
 			unseen: 0,
 			deletesHeldUntil: null,
-			limitedUntil: null,
+			requestsToday: 0,
 			...more
 		}
+		if (state.before05) delete agent.requestsToday
 		agents.push(agent)
 		return agent
+	}
+	/** As a server from before 0.5: no end is no answer it knows. */
+	const checkEnd = (days: number | null | undefined) => {
+		if (state.before05 && days === null) throw new SyncError('bad-request', 400)
 	}
 	const api = {
 		create: async (req: AgentCreateInput) => {
 			calls.push('create')
 			state.created.push(req)
-			return { agent: add({ name: req.name, folders: req.folders }), key: KEY }
+			checkEnd(req.days)
+			return { agent: add({ name: req.name, folders: req.folders, expires: req.days ? NOW + req.days * DAY : NO_END }), key: KEY }
 		},
 		edit: async (id: string, req: AgentEditRequest) => {
 			calls.push(`edit ${id}`)
 			state.edited.push(req)
+			checkEnd(req.days)
 			return agents[0]
 		},
 		newKey: async (id: string) => (calls.push(`key ${id}`), { agent: agents[0], key: KEY }),
@@ -89,7 +101,17 @@ function world() {
 			state.timesOpened++
 			return { ...state.changes, ...(state.leftOut ? { leftOut: true as const } : {}) }
 		},
-		changes: async (_: string, before?: number) => (before === undefined ? state.changes : state.pages.get(before)!),
+		changes: async (_: string, before?: number, chat?: string) => {
+			if (chat !== undefined) calls.push(`changes of "${chat}"`)
+			const page = before === undefined ? state.changes : state.pages.get(before)!
+			// As the server: only that chat's, or only those nobody can say it of; one from before 0.5 doesn't look at it.
+			return chat === undefined || state.before05 ? page : { ...page, changes: page.changes.filter((c) => (chat ? c.by?.some((b) => b.chats.includes(chat)) : !c.by)) }
+		},
+		use: async () => {
+			state.timesUsed++
+			if (state.before05) throw new SyncError('not-found')
+			return structuredClone({ chats: state.chats, machines: state.machines, unknown: state.changes.changes.filter((c) => !c.by).length })
+		},
 		log: async () => [{ at: NOW, kind: 'made' as const }],
 		seen: async (id: string, at: number) => (calls.push(`seen ${id} ${at}`), { ok: true as const }),
 		allowDeletes: async (id: string) => (calls.push(`allow ${id}`), { ok: true as const }),
@@ -145,7 +167,7 @@ let runes: CompiledRunes
 beforeAll(async () => {
 	agentsWindow = await compileComponent(import.meta.dir, 'AgentsWindow')
 	lanesWindow = await compileComponent(import.meta.dir, 'LanesWindow')
-	runes = await compileRunes(import.meta.dir, ['model'])
+	runes = await compileRunes(import.meta.dir, ['use', 'model'])
 }, 60_000)
 afterAll(() => {
 	agentsWindow.remove()
@@ -191,16 +213,175 @@ const set = async (selector: string, value: string, event = 'input') => {
 }
 
 describe('making one', () => {
-	test('a name, a folder to read and one of its own to edit; the server gets just that', async () => {
+	test('the whole vault by one press: read and edit, without an end, and its instruction is there to copy, with what it never includes', async () => {
+		w.add({ name: 'AI' })
+		await openAgents()
+		await press('Whole vault')
+		expect(w.state.created).toEqual([{ name: 'AI 2', color: expect.any(String) as unknown as string, folders: [{ path: '', level: 'edit' }], includePrivate: false, days: null }])
+		expect(text()).toContain('AI 2 is ready')
+		expect(text()).toContain('A password in any other note or file is included.')
+		expect(text()).toContain('can be copied only now')
+		await press('Copy instruction')
+		expect(w.copied[0]).toContain(KEY)
+		// Pressed once, made once, also when the window is told of it (mutant: making it with each load).
+		w.tell()
+		await settle(20)
+		expect(w.state.created).toHaveLength(1)
+	})
+
+	test('a double click makes one, and stays at making it until its key is there', async () => {
+		await openAgents()
+		const whole = button('Whole vault')!
+		whole.click()
+		whole.click()
+		await settle(30)
+		expect(w.state.created).toHaveLength(1)
+		expect(text()).toContain('AI is ready')
+	})
+
+	/** A window closed while its access is being made. */
+	const closedMeanwhile = async () => {
+		const create = w.ports.api.create
+		let answer = () => {}
+		w.ports.api.create = async (req) => {
+			await new Promise<void>((done) => (answer = done))
+			return create(req)
+		}
+		await openAgents({ at: 'whole' })
+		expect(text()).toContain('Making it…')
+		unmount()
+		unmount = () => {}
+		answer()
+		await settle(30)
+	}
+
+	test('closed before its key was shown, it is ended: nobody has that key (mutant: leaving it)', async () => {
+		await closedMeanwhile()
+		expect(w.calls).toEqual(['create', 'end agent0001'])
+		expect(w.notices).toEqual([])
+	})
+
+	test('and where that fails, the person is told it is there', async () => {
+		w.ports.api.end = async () => {
+			throw new SyncError('network')
+		}
+		await closedMeanwhile()
+		expect(w.notices).toEqual([expect.stringContaining('“AI” was made, but its key was never shown') as unknown as string])
+		expect(w.notices[0]).not.toContain('kkkk')
+	})
+
+	test('the keyboard goes along to each new screen, and stays where it is when there is news', async () => {
+		w.add()
+		await openAgents()
+		const at = () => document.activeElement!.textContent!.trim()
+		await press('Open')
+		expect(at()).toBe('Claude')
+		await press('Change it')
+		expect(at()).toBe('Change Claude')
+		target.querySelector<HTMLInputElement>('input[aria-label="Name"]')!.focus()
+		w.tell()
+		await settle(20)
+		expect(document.activeElement!.getAttribute('aria-label')).toBe('Name')
+		await press('Cancel')
+		await press('Back to the list')
+		expect(document.activeElement!.getAttribute('aria-label')).toBe('AI access')
+		await press('Whole vault')
+		expect(at()).toBe('AI is ready')
+	})
+
+	test('the same from the settings, whose press opens the window', async () => {
+		await openAgents({ at: 'whole' })
+		expect(w.state.created).toHaveLength(1)
+		expect(text()).toContain('AI is ready')
+	})
+
+	test('a server too old for no end says so, makes nothing, and leaves the form to choose one (mutant: 30 days without a word)', async () => {
+		w.state.before05 = true
+		await openAgents()
+		await press('Whole vault')
+		expect(w.notices).toEqual([`AI access: ${NO_END_UPDATE}`])
+		expect(w.state.created).toHaveLength(1)
+		expect(button('Copy instruction')).toBeUndefined()
+		expect(target.querySelector<HTMLInputElement>('input[aria-label="Name"]')!.value).toBe('AI')
+		// Why stays beside the choice, a second press too, for as long as it's "Never" (mutant: only the notice, which goes by itself).
+		expect(text()).toContain(NO_END_UPDATE)
+		await press('Give access')
+		expect(text()).toContain(NO_END_UPDATE)
+		await set('select[aria-label="When it ends"]', '30', 'change')
+		expect(text()).not.toContain(NO_END_UPDATE)
+		await press('Give access')
+		expect(w.state.created[2]).toMatchObject({ folders: [{ path: '', level: 'edit' }], days: 30 })
+		expect(text()).toContain('AI is ready')
+	})
+
+	test('another refusal goes back to the list, and leaves nothing half made', async () => {
+		w.ports.api.create = async () => {
+			throw new SyncError('network')
+		}
+		await openAgents()
+		await press('Whole vault')
+		expect(w.notices).toHaveLength(1)
+		expect(w.notices[0]).not.toContain('needs an update')
+		expect(button('Whole vault')).toBeDefined()
+	})
+
+	test('proposing changes to a folder: one choice, sent as the two rights it is', async () => {
 		await openAgents({ at: 'form', id: null })
-		expect(button('Make the agent')!.disabled).toBe(true)
+		await set('input[aria-label="Name"]', 'Claude')
+		await set('select[aria-label="What chats may do in Site"]', 'propose', 'change')
+		expect(text()).toContain('Chats can read Site and propose changes')
+		// Inside it, "Read only" would change nothing.
+		await press('Open folder')
+		const docs = target.querySelector<HTMLSelectElement>('select[aria-label="What chats may do in Site/Docs"]')!
+		expect(docs.value).toBe('propose')
+		expect([...docs.options].filter((o) => o.disabled).map((o) => o.value)).toEqual(['read'])
+		expect(text()).toContain("you can't choose “Read only”")
+		await press('Give access')
+		expect(w.state.created[0].folders).toEqual([
+			{ path: 'Site', level: 'read' },
+			{ path: 'Site/Lanes', level: 'edit' }
+		])
+	})
+
+	test('one made before with those two rights opens with that choice, and saving it as it was sends nothing', async () => {
+		w.add({ folders: [{ path: 'Site', level: 'read' }, { path: 'Site/Lanes', level: 'edit' }] })
+		await openAgents({ at: 'form', id: 'agent0001' })
+		expect(target.querySelector<HTMLSelectElement>('select[aria-label="What chats may do in Site"]')!.value).toBe('propose')
+		await press('Save')
+		expect(w.state.edited).toEqual([])
+	})
+
+	test('a new folder starts where the person is, and the keyboard goes to its row', async () => {
+		await openAgents({ at: 'form', id: null })
+		;[...target.querySelectorAll<HTMLElement>('[role="treeitem"]')][2].focus()
+		await settle(10)
+		await press('New folder…')
+		const input = target.querySelector<HTMLInputElement>('input[aria-label="New folder"]')!
+		expect(input.value).toBe('Site/')
+		expect(document.activeElement).toBe(input as unknown as Element)
+		await set('input[aria-label="New folder"]', 'Site/.git')
+		await press('Add')
+		expect(w.notices[0]).toContain('starts with a dot')
+		await set('input[aria-label="New folder"]', 'Site/Drafts')
+		await press('Add')
+		expect(document.activeElement!.textContent).toContain('Drafts')
+		expect(document.activeElement!.textContent).toContain('not in the vault yet')
+		expect(target.querySelector('input[aria-label="New folder"]')).toBeNull()
+	})
+
+	test('a name, a folder to read and a new one to edit; the server gets just that, and no end', async () => {
+		await openAgents({ at: 'form', id: null })
+		expect(button('Give access')!.disabled).toBe(true)
 		await set('input[aria-label="Name"]', 'Claude')
 		expect(text()).toContain('Choose at least one folder')
-		await set('select[aria-label="What the agent may do in Site"]', 'read', 'change')
+		await set('select[aria-label="What chats may do in Site"]', 'read', 'change')
+		await press('New folder…')
 		await set('input[aria-label="New folder"]', 'Site/Agents/Claude')
 		await press('Add')
-		expect(text()).toContain('It can read and edit Site/Agents/Claude. It can only read the rest of Site.')
-		await press('Make the agent')
+		expect(text()).toContain('Chats can read and edit Site/Agents/Claude. They can only read the rest of Site.')
+		const end = target.querySelector<HTMLSelectElement>('select[aria-label="When it ends"]')!
+		expect([end.value, end.options[0].textContent]).toEqual(['never', 'Never'])
+		await press('Give access')
 		expect(w.state.created).toHaveLength(1)
 		expect(w.state.created[0]).toMatchObject({
 			name: 'Claude',
@@ -209,7 +390,7 @@ describe('making one', () => {
 				{ path: 'Site/Agents/Claude', level: 'edit' }
 			],
 			includePrivate: false,
-			days: 30
+			days: null
 		})
 	})
 
@@ -240,10 +421,10 @@ describe('making one', () => {
 
 	test('the whole vault says what that means, and what is kept out of it', async () => {
 		await openAgents({ at: 'form', id: null })
-		await set('select[aria-label="What the agent may do in the whole vault"]', 'edit', 'change')
-		await set('select[aria-label="What the agent may do in Diary"]', 'hidden', 'change')
-		expect(text()).toContain("It can read and edit the whole vault. Except Diary, which it can't see.")
-		expect(text()).toContain('give it only the folders it needs')
+		await set('select[aria-label="What chats may do in the whole vault"]', 'edit', 'change')
+		await set('select[aria-label="What chats may do in Diary"]', 'hidden', 'change')
+		expect(text()).toContain("Chats can read and edit the whole vault. They can't see Diary.")
+		expect(text()).toContain("leave out what it doesn't need")
 	})
 
 	test('changing one sends only what changed; saving it as it was sends nothing', async () => {
@@ -252,9 +433,36 @@ describe('making one', () => {
 		await press('Save')
 		expect(w.calls.filter((c) => c.startsWith('edit'))).toEqual([])
 		await press('Change it')
-		await set('select[aria-label="How long it lasts"]', '90', 'change')
+		await set('select[aria-label="When it ends"]', '90', 'change')
 		await press('Save')
-		expect(w.state.edited).toEqual([{ days: 90 }])
+		await press('Change it')
+		await set('select[aria-label="When it ends"]', 'never', 'change')
+		await press('Save')
+		expect(w.state.edited).toEqual([{ days: 90 }, { days: null }])
+	})
+
+	test('one made before keeps the end it has, unless another is chosen; one without an end says "Never"', async () => {
+		w.add()
+		w.add({ agentId: 'agent0002', expires: NO_END })
+		const choices = () => [...target.querySelectorAll<HTMLOptionElement>('select[aria-label="When it ends"] option')].map((o) => o.textContent)
+		await openAgents({ at: 'form', id: 'agent0001' })
+		expect(choices().slice(0, 2)).toEqual(['As it is (in 30 days)', 'Never'])
+		expect(target.querySelector<HTMLSelectElement>('select[aria-label="When it ends"]')!.value).toBe('as-it-was')
+		unmount()
+		await openAgents({ at: 'form', id: 'agent0002' })
+		expect(choices()[0]).toBe('Never')
+		await press('Save')
+		expect(w.state.edited).toEqual([])
+	})
+
+	test('no end for one made before, on a server too old for it: said, and it stays as it was', async () => {
+		w.state.before05 = true
+		w.add()
+		await openAgents({ at: 'form', id: 'agent0001' })
+		await set('select[aria-label="When it ends"]', 'never', 'change')
+		await press('Save')
+		expect(w.notices).toEqual([`AI access: ${NO_END_UPDATE}`])
+		expect(button('Save')).toBeDefined()
 	})
 })
 
@@ -262,12 +470,14 @@ describe('the key', () => {
 	const makeOne = async () => {
 		w.add()
 		await openAgents({ at: 'agent', id: 'agent0001' })
+		// What the press costs is said beside it.
+		expect(text()).toContain('signs out every chat and computer')
 		await press('New key')
 	}
 
 	test('is asked about first, then copied in the instruction, or left out of it', async () => {
 		await makeOne()
-		expect(w.asked[0]).toContain('old key stops working at once')
+		expect(w.asked[0]).toContain('The old key of Claude stops working at once')
 		await press('Copy instruction')
 		await press('Copy without the key')
 		await press('Copy the key')
@@ -315,7 +525,7 @@ describe('the key', () => {
 	})
 })
 
-describe('what it made', () => {
+describe('what was made', () => {
 	const change = (n: number, more: Partial<AgentChange> = {}): AgentChange => ({ fileId: `f${n}`, path: `Site/n${n}.md`, action: 'changed', first: NOW - n * 1000, last: NOW - n * 1000, ...more })
 
 	test('files that stay out of its folders are said beside the list, on its page and where they are changed, and only then', async () => {
@@ -364,6 +574,135 @@ describe('what it made', () => {
 		expect(w.calls).toEqual([`seen agent0001 ${NOW - 1000}`])
 	})
 
+	const chat = (id: string, more: Partial<AgentChat> = {}): AgentChat => ({ id, kind: 'chat', deviceId: 'm1', machine: 'cloud-1', first: NOW - DAY, last: NOW - 60_000, files: 1, unseen: 0, ...more })
+	const by = (...chats: string[]) => ({ chats, action: 'changed' as const, last: NOW - 1000 })
+	/** The rows under one chat, once it's opened. */
+	const listOf = (title: string) => [...target.querySelectorAll(`[aria-label="Changed by ${title}"] li`)].map((li) => li.textContent!.replace(/\s+/g, ' ').trim())
+
+	test('per chat and all together: a file two chats changed is under both, and one of two is said to be that', async () => {
+		w.add()
+		w.state.chats = [chat('aaaaaaaa-1', { name: 'Header', files: 2 }), chat('bbbbbbbb-2', { files: 3 })]
+		w.state.changes = { seen: 0, changes: [change(1, { by: [by('aaaaaaaa-1'), by('bbbbbbbb-2')] }), change(2, { by: [by('aaaaaaaa-1', 'bbbbbbbb-2')] }), change(3, { by: [by('bbbbbbbb-2')] }), change(4)] }
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		await press('Show what Header changed')
+		await press('Show what A chat without a name changed')
+		expect(w.calls.filter((c) => c.startsWith('changes of'))).toEqual(['changes of "aaaaaaaa-1"', 'changes of "bbbbbbbb-2"'])
+		expect(listOf('Header')).toHaveLength(2)
+		expect(listOf('Header')[0]).toContain('also changed by chat bbbbbbbb')
+		expect(listOf('Header')[1]).toContain("this chat or chat bbbbbbbb: it isn't known which")
+		expect(listOf('A chat without a name')).toHaveLength(3)
+		const together = [...target.querySelectorAll('.oxidian-agent-files')].at(-1)!
+		expect(together.querySelectorAll('li')).toHaveLength(4)
+		expect(together.textContent).toContain('by Header (aaaaaaaa) and chat bbbbbbbb')
+		expect(together.textContent).toContain('by one of these chats: Header (aaaaaaaa) or chat bbbbbbbb')
+		// What nobody can say is a row of its own.
+		expect(text()).toContain('Not known which chat')
+		await press('Show the files nobody can say the chat of')
+		expect(w.calls.at(-1)).toBe('changes of ""')
+		expect([...target.querySelectorAll('[aria-label="Files nobody can say the chat of"] li')]).toHaveLength(1)
+		await press('Hide what Header changed')
+		expect(listOf('Header')).toEqual([])
+	})
+
+	test('who uses it is asked as its page opens and on Refresh, never on news (mutant: with each change)', async () => {
+		w.add()
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		for (let i = 0; i < 3; i++) {
+			w.tell()
+			await settle(10)
+		}
+		expect(w.state.timesUsed).toBe(1)
+		expect(text()).toContain('No chat has used it yet.')
+		w.state.chats = [chat('aaaaaaaa-1', { name: 'Header' })]
+		w.state.changes = { seen: 0, changes: [change(1, { by: [by('aaaaaaaa-1')] })] }
+		await press('Refresh')
+		expect(w.state.timesUsed).toBe(2)
+		await press('Show what Header changed')
+		w.state.changes.changes.push(change(2, { by: [by('aaaaaaaa-1')] }))
+		// What was opened is looked at again with it.
+		await press('Refresh')
+		expect(listOf('Header')).toHaveLength(2)
+	})
+
+	test('chats and computers not there for a week are folded, and many chats are a few rows first', async () => {
+		const machine = (n: number, lastSeen: number): AgentMachine => ({ deviceId: `m${n}`, name: `cloud-${n}`, created: NOW - 20 * DAY, lastSeen })
+		w.state.machines = [machine(1, NOW), machine(2, NOW - 8 * DAY), machine(3, NOW - 9 * DAY)]
+		// The list itself has only the latest few.
+		w.add({ machines: [w.state.machines[0]], requestsToday: 1204 })
+		w.state.chats = [...Array.from({ length: 9 }, (_, i) => chat(`chat${i}`)), chat('old', { name: 'Old one', last: NOW - 8 * DAY })]
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(text()).toContain('Requests today: 1,204')
+		const folds = [...target.querySelectorAll('details')].filter((d) => d.textContent!.includes('Not there for a week'))
+		expect(folds.map((d) => d.querySelector('summary')!.textContent)).toEqual(['Not there for a week (1)', 'Not there for a week (2)'])
+		expect(folds.every((d) => !d.open)).toBe(true)
+		expect(folds[0].textContent).toContain('Old one')
+		expect(folds[1].textContent).toContain('cloud-3')
+		expect(folds[1].textContent).not.toContain('cloud-1')
+		const rows = () => target.querySelectorAll('.oxidian-agent-id').length
+		expect(rows()).toBe(7)
+		await press('Show all 9')
+		expect(rows()).toBe(10)
+	})
+
+	test('a server from before 0.5: what was made, its computers and lanes as ever, and not a word of what it does not know', async () => {
+		w.state.before05 = true
+		w.add({ machines: [{ deviceId: 'm1', name: 'cloud-1', created: NOW, lastSeen: NOW }], unseen: 1 })
+		w.state.changes = { seen: 0, changes: [change(1)] }
+		await openAgents()
+		await press('See 1 file')
+		expect(text()).toContain('What was made since you last looked')
+		expect(text()).toContain('n1.md')
+		expect(text()).toContain('cloud-1')
+		for (const word of ['Chats that use it', 'Requests today', 'Not known', 'All together', 'undefined', 'NaN']) expect(text()).not.toContain(word)
+		expect(target.querySelector('.oxidian-agent-error')).toBeNull()
+		expect(w.notices).toEqual([])
+	})
+
+	test('used by a computer that named no chat: not "no chat has used it" (mutant: going by the chats alone)', async () => {
+		w.add()
+		w.state.machines = [{ deviceId: 'm1', name: 'cloud-1', created: NOW, lastSeen: NOW }]
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(text()).toContain('It was used, but no chat has said which one it is.')
+		expect(text()).not.toContain('No chat has used it yet')
+	})
+
+	test('ended, its computers are forgotten: not said to be unused', async () => {
+		w.add({ ended: NOW - DAY })
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(text()).toContain('Signed out when it ended.')
+		for (const unused of ['No chat has used it yet', 'None has joined']) expect(text()).not.toContain(unused)
+	})
+
+	test('a server from before 0.5 that makes it wait: until when, on its page', async () => {
+		w.state.before05 = true
+		w.add({ limitedUntil: NOW + 60_000 } as Partial<Agent>)
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(text()).toContain('It has to wait')
+		expect(text()).toContain('It goes on by itself at')
+	})
+
+	test('chats that cannot be fetched say so, and the rest of the page stays', async () => {
+		w.add()
+		w.state.changes = { seen: 0, changes: [change(1)] }
+		w.ports.api.use = async () => {
+			throw new SyncError('network')
+		}
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(target.querySelector('.oxidian-agent-error')).not.toBeNull()
+		expect(text()).not.toContain('No chat has used it yet')
+		expect(text()).toContain('n1.md')
+	})
+
+	test("a chat's name, its id and its computer are text, on one line and cut", async () => {
+		w.add()
+		w.state.chats = [chat('aaaaaaaa-1', { name: `<img src=x onerror=alert(1)>\n${'y'.repeat(300)}`, machine: '<b>pc</b>\u202e' })]
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(target.querySelector('img, b')).toBeNull()
+		const name = [...target.querySelectorAll('.setting-item-name')].map((n) => n.textContent!.trim()).find((n) => n.startsWith('<img'))!
+		expect(name.length).toBeLessThan(80)
+		expect(target.textContent).toContain('on <b>pc</b> ·')
+	})
+
 	test('a change arriving while the list is open joins it, and what was new stays new', async () => {
 		w.add()
 		w.state.changes = { seen: NOW - 9000, changes: [change(2)] }
@@ -380,16 +719,17 @@ describe('the list', () => {
 	test('an old server: what to do about it, and nothing to press that would fail', async () => {
 		w.state.old = true
 		await openAgents()
-		expect(text()).toContain('Update your server to work with agents')
-		expect(button('New agent')).toBeUndefined()
+		expect(text()).toContain('Your server needs an update for this')
+		expect(button('Whole vault')).toBeUndefined()
+		expect(button('Choose folders…')).toBeUndefined()
 		expect(button('Look at lanes')).toBeUndefined()
 	})
 
-	test("another person's agent offers End alone, and ending asks first", async () => {
+	test("another person's access offers End alone, and ending asks first", async () => {
 		w.add()
 		w.add({ agentId: 'agent0002', personId: 'b', name: 'Codex', folders: [] })
 		await openAgents()
-		expect(text()).toContain("Basia's agent")
+		expect(text()).toContain('Given by Basia')
 		const row = [...target.querySelectorAll('.setting-item')].find((r) => r.textContent!.includes('Codex'))!
 		expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['End'])
 		w.state.confirm = false
@@ -413,6 +753,8 @@ describe('the list', () => {
 		w.add({ deletesHeldUntil: NOW + 1000 })
 		await openAgents({ at: 'agent', id: 'agent0001' })
 		await press('Allow deletes')
+		// What a yes means is in the question.
+		expect(w.asked[0]).toContain('for an hour nothing stops them')
 		expect(w.calls).toContain('allow agent0001')
 	})
 
@@ -528,6 +870,15 @@ describe('lanes', () => {
 		expect(text()).toContain('What changed in Site meanwhile')
 		expect(text()).toContain('<img src=x onerror=alert(1)>')
 		expect(target.querySelector('img')).toBeNull()
+	})
+
+	test('a lane says which chat opened it, once the server keeps that', async () => {
+		await openLanes()
+		expect(text()).toContain('by an agent with “Claude”')
+		unmount()
+		w.state.lanes = [{ ...lane, chats: [{ id: '4f3c2a1b-1', name: 'Header' }] }]
+		await openLanes()
+		expect(text()).toContain('by Header (4f3c2a1b), with “Claude”')
 	})
 
 	test('discarding asks first, and says what stays', async () => {

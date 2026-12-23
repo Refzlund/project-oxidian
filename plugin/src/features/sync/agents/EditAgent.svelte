@@ -1,5 +1,5 @@
 <!--
-	Makes an agent, or changes one: its name and colour, what it may do in which folders, and how long it lasts. What each
+	Makes an access, or changes one: its name and colour, what chats may do in which folders, and when it ends. What each
 	row of the folder list says and what a choice changes is worked out in `folders.ts`.
 -->
 <script lang="ts">
@@ -7,11 +7,11 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import TextInput from '../../../ui/TextInput.svelte'
 	import Toggle from '../../../ui/Toggle.svelte'
-	import { AGENTS_MAY_GET_CLOSED, type Level } from '@oxidian/protocol'
+	import { AGENTS_MAY_GET_CLOSED, hasEnd } from '@oxidian/protocol'
 	import { tick } from 'svelte'
-	import { treeKey, type FolderRow } from './folders'
-	import type { AgentsModel } from './model.svelte'
-	import { DAY_CHOICES, foldersSummary, FORM, LEFT_OUT, LEVELS, runsOut, wholeVaultWarning } from './wording'
+	import { treeKey, type FolderChoice, type FolderRow } from './folders'
+	import type { AgentsModel, FormEnd } from './model.svelte'
+	import { CHOICES, cut, DAY_CHOICES, foldersSummary, FORM, LEFT_OUT, NEVER_INCLUDED, NO_END_UPDATE, runsOut, wholeVaultWarning } from './wording'
 
 	interface Props {
 		model: AgentsModel
@@ -19,7 +19,7 @@
 	let { model }: Props = $props()
 
 	const form = $derived(model.form)
-	/** The agent being changed; null for a new one. */
+	/** The access being changed; null for a new one. */
 	const agent = $derived(model.agent)
 
 	function icon(el: HTMLElement, name: string) {
@@ -34,6 +34,10 @@
 	let last = $state('')
 	const active = $derived(form.rows.some((r) => r.path === last) ? last : (form.rows[0]?.path ?? ''))
 	const warning = $derived(wholeVaultWarning(form.chosen))
+	const keptOut = $derived(form.chosen.some((f) => f.level === 'hidden'))
+
+	/** A folder's row on screen. */
+	const rowOf = (path: string) => treeEl?.querySelectorAll<HTMLElement>('[role="treeitem"]')[form.rows.findIndex((r) => r.path === path)]
 
 	/** The arrow keys and the rest, on a row itself: in its menu they are the menu's. */
 	async function onKey(event: KeyboardEvent) {
@@ -44,14 +48,37 @@
 		if ('toggle' in move) form.toggle(move.toggle)
 		if ('go' in move) last = move.go
 		await tick()
-		const row = treeEl?.querySelectorAll<HTMLElement>('[role="treeitem"]')[form.rows.findIndex((r) => r.path === active)]
+		const row = rowOf(active)
 		if ('choose' in move) row?.querySelector('select')?.focus()
 		else row?.focus()
 	}
+
+	let newButton = $state<HTMLButtonElement | null>(null)
+	/** The path a new folder starts with is where the person is: the caret goes behind it. */
+	function typing(el: HTMLInputElement) {
+		el.focus()
+		el.setSelectionRange(el.value.length, el.value.length)
+	}
+	/** Adds the folder and goes to its row, where what chats may do in it can be changed. */
+	async function addFolder() {
+		const path = form.addTyped()
+		if (path === null) return
+		last = path
+		await tick()
+		rowOf(path)?.focus()
+	}
+	async function noFolder() {
+		form.typed = null
+		await tick()
+		newButton?.focus()
+	}
+
+	/** The menu's value for when it ends, both ways. */
+	const readEnd = (value: string): FormEnd => (value === 'never' || value === 'as-it-was' ? value : Number(value))
 	const cancel = () => void (agent ? model.show({ at: 'agent', id: agent.agentId }) : model.back())
 </script>
 
-<h3 class="oxidian-agent-title">{agent ? `Change ${agent.name}` : 'New agent'}</h3>
+<h3 class="oxidian-agent-title" tabindex="-1">{agent ? `Change ${cut(agent.name)}` : 'New access'}</h3>
 <SettingItem name="Name" description={FORM.name}>
 	<input type="color" aria-label="Colour" bind:value={form.color} />
 	<TextInput label="Name" value={form.name} placeholder="Claude" onchange={(v) => (form.name = v)} />
@@ -63,11 +90,11 @@
 	<div class="oxidian-agent-tree" role="tree" tabindex="-1" aria-label="Folders" bind:this={treeEl} onkeydown={(e) => void onKey(e)}>
 		{#each form.rows as row (row.path)}
 			<div
-				class={['oxidian-agent-folder', `is-${row.level}`, { 'is-chosen': row.from === row.path }]}
+				class={['oxidian-agent-folder', `is-${row.choice}`, { 'is-chosen': row.from === row.path }]}
 				role="treeitem"
 				tabindex={row.path === active ? 0 : -1}
 				onfocusin={() => (last = row.path)}
-				aria-selected={row.level !== 'hidden'}
+				aria-selected={row.choice !== 'hidden'}
 				aria-level={row.depth + 1}
 				aria-expanded={row.parent ? isOpen(row) : undefined}
 				style:--depth={row.depth}
@@ -79,9 +106,9 @@
 					<span class="oxidian-agent-chevron"></span>
 				{/if}
 				<span class="oxidian-agent-folder-name" aria-label={row.path || row.name}>{row.name}{#if row.missing}<span class="oxidian-agent-missing">not in the vault yet</span>{/if}</span>
-				<select class="dropdown" tabindex={row.path === active ? 0 : -1} aria-label={`What the agent may do in ${row.path || 'the whole vault'}`} value={row.level} onchange={(e) => form.choose(row.path, e.currentTarget.value as Level)}>
-					{#each LEVELS as choice (choice.level)}
-						<option value={choice.level}>{choice.label}</option>
+				<select class="dropdown" tabindex={row.path === active ? 0 : -1} aria-label={`What chats may do in ${row.path || 'the whole vault'}`} value={row.choice} onchange={(e) => form.choose(row.path, e.currentTarget.value as FolderChoice)}>
+					{#each CHOICES as { choice, label } (choice)}
+						<option value={choice} disabled={choice === 'read' && row.proposedAbove}>{label}</option>
 					{/each}
 				</select>
 			</div>
@@ -89,44 +116,59 @@
 			<p class="oxidian-agent-hint">No folder matches.</p>
 		{/each}
 	</div>
-	<p class="oxidian-agent-hint">{foldersSummary(form.chosen)}</p>
+	<div class="oxidian-agent-new">
+		{#if form.typed === null}
+			<button bind:this={newButton} onclick={() => form.newFolder(active)}>New folder…</button>
+		{:else}
+			<input
+				type="text"
+				spellcheck="false"
+				aria-label="New folder"
+				aria-describedby="oxidian-agent-new-hint"
+				placeholder="Projects/Site"
+				bind:value={form.typed}
+				use:typing
+				onkeydown={(e) => {
+					if (e.key === 'Enter') void addFolder()
+				}}
+			/>
+			<button disabled={!form.typed.trim()} onclick={() => void addFolder()}>Add</button>
+			<button onclick={() => void noFolder()}>Cancel</button>
+			<span class="oxidian-agent-hint" id="oxidian-agent-new-hint">{FORM.newFolder}</span>
+		{/if}
+	</div>
+	<p class="oxidian-agent-hint" aria-live="polite">{foldersSummary(form.chosen)}</p>
 	{#if warning}<p class="oxidian-agent-hint is-warning">{warning}</p>{/if}
+	<p class="oxidian-agent-hint">{NEVER_INCLUDED}</p>
+	{#if form.rows.some((r) => r.proposedAbove)}<p class="oxidian-agent-hint">{FORM.proposedAbove}</p>{/if}
+	{#if keptOut}<p class="oxidian-agent-hint">{FORM.rename}</p>{/if}
 	{#if agent && model.work.leftOutOf === agent.agentId}<p class="oxidian-agent-hint">{LEFT_OUT}</p>{/if}
 </div>
-<SettingItem name="A folder of its own" description={FORM.newFolder}>
-	<input
-		type="text"
-		spellcheck="false"
-		aria-label="New folder"
-		placeholder="Agents/Claude"
-		bind:value={form.typed}
-		onkeydown={(e) => {
-			if (e.key === 'Enter') form.addTyped()
-		}}
-	/>
-	<button disabled={!form.typed.trim()} onclick={() => form.addTyped()}>Add</button>
-</SettingItem>
 {#if AGENTS_MAY_GET_CLOSED}
 	<SettingItem name="Also my Private notes" description={FORM.includePrivate}>
 		<Toggle label="Also my Private notes" checked={form.includePrivate} onchange={(v) => (form.includePrivate = v)} />
 	</SettingItem>
 {/if}
-<SettingItem name="How long it lasts" description={FORM.days}>
-	<select class="dropdown" aria-label="How long it lasts" value={form.days === null ? '' : String(form.days)} onchange={(e) => (form.days = e.currentTarget.value === '' ? null : Number(e.currentTarget.value))}>
-		{#if agent}
-			<option value="">{agent.expires > model.now ? `As it is (runs out ${runsOut(agent.expires, model.now)})` : 'As it is (ran out)'}</option>
+<SettingItem name="Ends" description={FORM.end}>
+	<select class="dropdown" aria-label="When it ends" value={String(form.end)} onchange={(e) => (form.end = readEnd(e.currentTarget.value))}>
+		{#if agent && hasEnd(agent.expires)}
+			<option value="as-it-was">{agent.expires > model.now ? `As it is (${runsOut(agent.expires, model.now)})` : 'As it is (ended)'}</option>
 		{/if}
+		<option value="never">Never</option>
 		{#each DAY_CHOICES as choice (choice.days)}
-			<option value={String(choice.days)}>{agent ? `${choice.label} from now` : choice.label}</option>
+			<option value={String(choice.days)}>{agent ? `${choice.label} from now` : `After ${choice.label.toLowerCase()}`}</option>
 		{/each}
 	</select>
 </SettingItem>
+{#if model.noEndRefused && form.end === 'never'}
+	<p class="oxidian-agent-hint is-warning" role="status">{NO_END_UPDATE}</p>
+{/if}
 <div class="modal-button-container">
 	{#if form.problem}
 		<span class="oxidian-agent-hint">{form.problem}</span>
 	{/if}
 	<button onclick={cancel}>Cancel</button>
-	<button class="mod-cta" disabled={model.busy || !!form.problem} onclick={() => void model.save()}>{agent ? 'Save' : 'Make the agent'}</button>
+	<button class="mod-cta" disabled={model.busy || !!form.problem} onclick={() => void model.save()}>{agent ? 'Save' : 'Give access'}</button>
 </div>
 
 <style>
@@ -139,6 +181,16 @@
 		flex-direction: column;
 		gap: var(--size-4-2);
 		padding-bottom: var(--size-4-3);
+	}
+	.oxidian-agent-new {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--size-4-2);
+	}
+	.oxidian-agent-new input {
+		flex: 1 1 12em;
+		min-width: 0;
 	}
 	.oxidian-agent-tree {
 		max-height: min(38vh, 22em);

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { AgentApi } from '@oxidian/sync-client';
 import { sha256 } from '@oxidian/content';
-import { utf8 } from '@oxidian/protocol';
+import { CHAT_HEADER, LIMITS, utf8 } from '@oxidian/protocol';
 import type { Sql } from '../src/core/sql';
 import { makeAgent, type MadeAgent } from './agent-harness';
 import { online, until, World, type TestDevice } from './harness';
@@ -35,26 +35,32 @@ const META = 'io.modelcontextprotocol/';
 class McpClient {
 	private id = 0;
 	private version: string | null = null;
+	/** What the server gave it as it opened, sent back with every message as the specification asks. */
+	session: string | null = null;
 	constructor(
 		private readonly key: string,
-		readonly modern: boolean
+		readonly modern: boolean,
+		readonly name = 'by-hand'
 	) {}
 
 	async post(message: object, more: Record<string, string> = {}): Promise<Response> {
 		return fetch(address(), {
 			method: 'POST',
-			headers: { authorization: `Bearer ${this.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(this.version ? { 'mcp-protocol-version': this.version } : {}), ...more },
+			headers: { authorization: `Bearer ${this.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(this.version ? { 'mcp-protocol-version': this.version } : {}), ...(this.session ? { 'mcp-session-id': this.session } : {}), ...more },
 			body: JSON.stringify(message)
 		});
 	}
 
 	async request(method: string, params: Record<string, unknown> = {}): Promise<any> {
 		const id = ++this.id;
-		const own = this.modern ? { _meta: { [`${META}protocolVersion`]: NEW, [`${META}clientInfo`]: { name: 'by-hand', version: '1' }, [`${META}clientCapabilities`]: {} } } : {};
+		const own = this.modern ? { _meta: { [`${META}protocolVersion`]: NEW, [`${META}clientInfo`]: { name: this.name, version: '1' }, [`${META}clientCapabilities`]: {} } } : {};
 		const headers: Record<string, string> = this.modern ? { 'mcp-protocol-version': NEW, 'mcp-method': method, ...(typeof params.name === 'string' ? { 'mcp-name': params.name } : {}) } : {};
 		const res = await this.post({ jsonrpc: '2.0', id, method, params: { ...params, ...own } }, headers);
 		expect([method, res.status, res.headers.get('content-type')]).toEqual([method, 200, 'application/json']);
-		expect(res.headers.get('mcp-session-id')).toBeNull();
+		const session = res.headers.get('mcp-session-id');
+		// Only the shape that opens a session is given one, once, of characters a header may hold.
+		expect([method, /^[\x21-\x7e]+$/.test(session ?? '')]).toEqual([method, method === 'initialize']);
+		this.session ??= session;
 		const body = (await res.json()) as { jsonrpc: string; id: number; result?: unknown; error?: unknown };
 		expect(body).toMatchObject({ jsonrpc: '2.0', id });
 		expect(body.error).toBeUndefined();
@@ -63,7 +69,7 @@ class McpClient {
 
 	async open(): Promise<any> {
 		if (this.modern) return this.request('server/discover');
-		const result = await this.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'by-hand', version: '1' } });
+		const result = await this.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: this.name, version: '1' } });
 		this.version = result.protocolVersion;
 		const ready = await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' });
 		expect([ready.status, await ready.text()]).toEqual([202, '']);
@@ -132,13 +138,14 @@ test('a new key, the end and the expiry hold from the next request on', async ()
 	// Also once the new key has made the tools' machine again.
 	expect(await status(agent.bearer)).toBe(401);
 
+	await person.edit(agent.agent.agentId, { days: 30 });
 	world.server.advance(31 * 86_400_000);
 	const late = await new McpClient(next.key, true).call('list', {});
-	expect(late).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('This workspace has ended') }] });
+	expect(late).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('access to this vault has ended') }] });
 	await person.edit(agent.agent.agentId, { days: 5 });
 	expect((await new McpClient(next.key, true).call('list', {})).isError).toBe(false);
 	await person.end(agent.agent.agentId);
-	expect((await new McpClient(next.key, true).call('list', {})).content[0].text).toContain('This workspace has ended');
+	expect((await new McpClient(next.key, true).call('list', {})).content[0].text).toContain('access to this vault has ended');
 	expect(await status(agent.bearer)).toBe(401);
 });
 
@@ -148,6 +155,85 @@ test('a hundred calls make one machine, and what is sent to it holds nothing hid
 	const [listed] = await new AgentApi(laptop.engine.api).list();
 	expect(listed.machines.map((m) => m.name)).toEqual(['Agent tools']);
 	expect((await new AgentApi(laptop.engine.api).log(agent.agent.agentId)).map((e) => e.kind)).toEqual(['joined', 'made']);
+});
+
+test('every message counts as one request, whether it asks the vault something or not', async () => {
+	const client = new McpClient(agent.bearer, false);
+	await client.open();
+	const today = async () => (await new AgentApi(laptop.engine.api).list())[0].requestsToday!;
+	/** What `ask` adds to the day. */
+	const costs = async (ask: () => Promise<unknown>) => {
+		const before = await today();
+		await ask();
+		return (await today()) - before;
+	};
+	const badly = { method: 'POST', headers: { authorization: `Bearer ${agent.bearer}` }, body: '{' };
+	const asked: [string, () => Promise<unknown>][] = [
+		['tools/list', () => client.request('tools/list')],
+		['ping', () => client.request('ping')],
+		['initialize', () => client.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'again', version: '1' } })],
+		['a notification', () => client.post({ jsonrpc: '2.0', method: 'notifications/initialized' })],
+		['a method there isn’t', () => client.post({ jsonrpc: '2.0', id: 'x', method: 'resources/list' })],
+		['no JSON', () => fetch(address(), badly)],
+		['a tool', () => client.request('tools/call', { name: 'list', arguments: {} })],
+		['a tool asked wrongly', () => client.request('tools/call', { name: 'read', arguments: { nothing: 1 } })],
+		['a tool asked wrongly over HTTP', () => fetch(address().replace(/mcp$/, 'agent-tools/read'), badly)]
+	];
+	for (const [what, ask] of asked) expect([what, await costs(ask)]).toEqual([what, 1]);
+	expect(await costs(async () => {
+		for (let i = 0; i < 50; i++) await client.request('tools/list');
+	})).toBe(50);
+	// With its access ended a client still hears so in a tool's answer, not by a list that fails.
+	await new AgentApi(laptop.engine.api).end(agent.agent.agentId);
+	expect((await client.request('tools/list')).tools.length).toBeGreaterThan(0);
+});
+
+test('two clients are two chats, told apart by what each was given; what says nothing is told by its program', async () => {
+	const person = new AgentApi(laptop.engine.api);
+	const id = agent.agent.agentId;
+	const write = (client: McpClient, name: string, text = name) => client.call('write', { path: `Site/Claude/${name}.md`, text: `${text}\n` });
+	const [one, two] = [new McpClient(agent.bearer, false, 'Tëst Client\u0007'), new McpClient(agent.bearer, false, 'other-client')];
+	for (const client of [one, two]) await client.open();
+	expect(one.session).not.toBe(two.session);
+	await write(one, 'one');
+	await write(two, 'two');
+	await write(two, 'one', 'two in one');
+	// The newer shape has no sessions, and one sent all the same means nothing.
+	const modern = new McpClient(agent.bearer, true, 'modern-client');
+	modern.session = one.session;
+	await write(modern, 'three');
+	// A client that can send a header says it itself, whatever else it was given.
+	const res = await one.post({ jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'write', arguments: { path: 'Site/Claude/four.md', text: '4' } } }, { [CHAT_HEADER]: 'my chat/7' });
+	expect(res.status).toBe(200);
+
+	const { chats, machines, unknown } = await person.use(id);
+	const short = (kind: string) => chats.filter((c) => c.kind === kind).map((c) => [c.name, c.files]).sort();
+	expect(short('connection')).toEqual([['Tëst Client', 1], ['other-client', 2]]);
+	expect(chats.filter((c) => c.kind === 'connection').every((c) => /^mcp-[\w-]{12}$/.test(c.id) && c.machine === 'Agent tools')).toBe(true);
+	expect(short('unnamed')).toEqual([['modern-client', 1]]);
+	expect(chats.filter((c) => c.kind === 'chat').map((c) => [c.id, c.files])).toEqual([['my-chat-7', 1]]);
+	expect([machines.length, unknown]).toEqual([1, 0]);
+	const second = chats.find((c) => c.name === 'other-client')!;
+	const { changes } = await person.changes(id, undefined, second.id);
+	expect(changes.map((c) => c.path).sort()).toEqual(['Site/Claude/one.md', 'Site/Claude/two.md']);
+	// The first made it, the second changed it after: each as it did.
+	const shared = changes.find((c) => c.path.endsWith('one.md'))!;
+	expect([shared.action, shared.by!.map((b) => [b.chats.length, b.chats[0] === second.id, b.action])]).toEqual(['new', [[1, true, 'changed'], [1, false, 'new']]]);
+});
+
+test('what a client says of its chat is a label: a broken one breaks nothing, and a key is never kept as one', async () => {
+	const person = new AgentApi(laptop.engine.api);
+	const listing = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list' } };
+	const client = new McpClient(agent.bearer, false);
+	const odd: Record<string, string>[] = [{ 'mcp-session-id': 'nonsense' }, { 'mcp-session-id': 'mcp-aaaaaaaaaaaa.%%%' }, { 'mcp-session-id': 'mcp-aaaaaaaaaaaa._w' }, { [CHAT_HEADER]: agent.bearer }, { [CHAT_HEADER]: '///' }, { [CHAT_HEADER]: 'x'.repeat(4000) }];
+	for (const more of odd) {
+		const res = await client.post(listing, more);
+		expect([more, res.status, ((await res.json()) as any).result.isError]).toEqual([more, 200, false]);
+	}
+	const { chats } = await person.use(agent.agent.agentId);
+	expect(chats.map((c) => c.id.replace(/x+/, 'x')).sort()).toEqual(['mcp-aaaaaaaaaaaa', 'x']);
+	expect(JSON.stringify(chats)).not.toContain('oxw1');
+	expect(Math.max(...chats.map((c) => c.id.length))).toBe(LIMITS.agentChatIdMax);
 });
 
 test('the key is in no answer, no log line and no table', async () => {
@@ -166,7 +252,7 @@ test('the key is in no answer, no log line and no table', async () => {
 			)
 		];
 		for (const body of bodies) {
-			const res = await fetch(address(), { method: 'POST', headers: { authorization: `Bearer ${bearer}` }, body });
+			const res = await fetch(address(), { method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'mcp-session-id': bearer, [CHAT_HEADER]: bearer }, body });
 			said.push(await res.text(), JSON.stringify([...res.headers]));
 		}
 		for (const tool of ['read', 'write', bearer]) {

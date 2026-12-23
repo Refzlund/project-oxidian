@@ -44,7 +44,7 @@ abstract class ComponentModal extends Modal {
 	}
 }
 
-/** The agents window, opened at a screen (`Screen`). The key it may show goes with it as it closes. */
+/** The AI access window, opened at a screen (`Screen`). The key it may show goes with it as it closes. */
 export class AgentsModal extends ComponentModal {
 	/** @param closed - the lists elsewhere are fetched again: what was looked at is no longer new */
 	constructor(
@@ -58,7 +58,7 @@ export class AgentsModal extends ComponentModal {
 	}
 
 	protected content(target: HTMLElement) {
-		this.setTitle('Agents')
+		this.setTitle('AI access')
 		return mount(AgentsWindow, { target, props: { ports: this.closing(this.ports), at: this.at, onlanes: this.lanes } })
 	}
 }

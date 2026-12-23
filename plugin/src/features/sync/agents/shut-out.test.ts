@@ -37,7 +37,7 @@ describe('shutting a device out', () => {
 	test("only the agents added on it that still work are offered, and ended once the person says so", async () => {
 		const agents = [agent('a'), agent('b', { madeOn: 'd2' }), agent('c', { ended: 1 }), agent('d', { expires: 50 }), agent('e', { madeOn: undefined })]
 		const yes = await run({ agents })
-		expect(yes.asked[0]).toContain('An AI agent was added on "Old phone": "Agent a".')
+		expect(yes.asked[0]).toContain('AI access was given on "Old phone": "Agent a".')
 		expect(yes.did).toEqual(['revoke d1', 'end a'])
 		expect(yes.said).toEqual(['"Old phone" is shut out.', 'Ended "Agent a".'])
 		expect((await run({ agents, yes: false })).did).toEqual(['revoke d1'])
@@ -53,8 +53,8 @@ describe('shutting a device out', () => {
 		const r = await run({ list: fails('network') })
 		expect(r.error).toBeNull()
 		expect(r.said[0]).toBe('"Old phone" is shut out.')
-		expect(r.said[1]).toStartWith('! Couldn\'t check whether AI agents were added on "Old phone".')
-		expect(r.said[1]).toContain('their keys still work')
+		expect(r.said[1]).toStartWith('! Couldn\'t check whether AI access was given on "Old phone".')
+		expect(r.said[1]).toContain('its key still works')
 	})
 
 	test('a server from before agents: nothing to say about them', async () => {
@@ -65,6 +65,6 @@ describe('shutting a device out', () => {
 		const r = await run({ agents: [agent('a'), agent('b'), agent('c')], cantEnd: 'a' })
 		expect(r.error).toBeNull()
 		expect(r.did).toEqual(['revoke d1', 'end b', 'end c'])
-		expect(r.said.slice(1)).toEqual(['Ended "Agent b" and "Agent c".', '! Couldn\'t end "Agent a": its key still works. Try again under Settings → Oxidian → Sync → Agents.'])
+		expect(r.said.slice(1)).toEqual(['Ended "Agent b" and "Agent c".', '! Couldn\'t end "Agent a": its key still works. Try again under Settings → Oxidian → Sync → AI access.'])
 	})
 })

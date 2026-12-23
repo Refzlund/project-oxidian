@@ -2,17 +2,17 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { contentHash, sha256 } from '@oxidian/content';
 import { AgentApi } from '@oxidian/sync-client';
 import { textOf, Y } from '@oxidian/notes';
-import { encodeFrame, FRAME, fromBase64, LIMITS, toBase64, utf8, type AgentFolder, type CommitOp, type PersonNotice, type Principal } from '@oxidian/protocol';
+import { encodeFrame, FRAME, fromBase64, hasEnd, LIMITS, NO_END, toBase64, utf8, type AgentFolder, type CommitOp, type PersonNotice, type Principal } from '@oxidian/protocol';
 import { callCore } from '../src/core/rpc';
 import type { Sql } from '../src/core/sql';
-import { VaultCore } from '../src/core/vault';
+import type { VaultCore } from '../src/core/vault';
 import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, rawAs, renameOp, sentTo, socketOf, type AgentDevice, type MadeAgent } from './agent-harness';
 import { online, until, World, type TestDevice } from './harness';
 
 /**
  * What stays shut to an agent when something around it changes: its machine is dropped or its time is up, a file beside a
  * Private one comes or goes, someone else edits or renames, or a name is written so that it reads as another. And what one
- * with a key can't do to people: use up their server, hide what it did from its log, or go by a person's name.
+ * with a key can't do to people: hide what it did from its log, or go by a person's name.
  */
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -71,7 +71,7 @@ async function basia(): Promise<TestDevice> {
 	return device;
 }
 
-test('past the machines a workspace may have the one unseen longest is out, its socket too, and a socket nobody has sees nothing', async () => {
+test('a machine nobody heard of for ninety days is forgotten, its socket too, and a socket nobody has sees nothing', async () => {
 	await vaultOf({ 'Site/readme.md': 'r\n', 'Diary/a.md': 'a\n' });
 	const [made, agent] = await claude();
 	const { fileId } = await fileAt(laptop, 'Site/readme.md');
@@ -80,12 +80,17 @@ test('past the machines a workspace may have the one unseen longest is out, its 
 	socket.send({ t: 'open', file: fileId, sv: 'AA==' });
 	await socket.heard('opened');
 
-	const join = async (i: number) => core().agentSignIn(made.agent.agentId, await secretOf(made), { name: `m${i}` });
-	world.server.advance(60_000);
-	for (let i = 1; i < LIMITS.agentMachinesMax; i++) await join(i);
+	const secret = await secretOf(made);
+	world.server.advance(DAY);
+	const later = core().agentSignIn(made.agent.agentId, secret, { name: 'later' });
+	world.server.advance(LIMITS.agentForgetMs - DAY - HOUR);
 	expect(connected(agent)).toBe(true);
-	await join(0);
+	world.server.advance(DAY);
 	expect(connected(agent)).toBe(false);
+	expect((await calls.list())[0].machines.map((m) => m.deviceId)).toEqual([later.device]);
+	// It may come back, with the key and under a new id: an old one, said by whoever knows it, isn't given out again.
+	const back = core().agentSignIn(made.agent.agentId, secret, { name: 'back', machine: agent.info.deviceId });
+	expect(back.device).not.toBe(agent.info.deviceId);
 
 	// Whatever forgot to close a socket: once its workspace is over it gets no more of a note it had open, and once nobody
 	// knows its machine nothing at all, rather than what its person sees.
@@ -128,6 +133,36 @@ test('a machine is cut off the moment its workspace runs out', async () => {
 	expect(connected(longer)).toBe(false);
 	// Nothing left to wake up for.
 	expect((core().people.agents as unknown as { nextExpiry(): number | null }).nextExpiry()).toBeNull();
+}, 30_000);
+
+test('a workspace has no end unless one is given, and none wakes the vault; one can be given and taken away', async () => {
+	const [made, agent] = await claude();
+	const { agents } = core().people;
+	const id = made.agent.agentId;
+	const now = async () => (await calls.list()).find((a) => a.agentId === id)!.expires;
+	expect([made.agent.expires, agent.session.agent.expires, await now()]).toEqual([NO_END, NO_END, NO_END]);
+	expect(agents.nextExpiry()).toBeNull();
+	expect(core().nextDue()).toBeLessThan(core()['now']() + 2 * DAY);
+	await stop(agent);
+	await socketOf(agent);
+	world.server.advance(400 * DAY);
+	expect(connected(agent)).toBe(false);
+	const secret = await secretOf(made);
+	const again = core().agentSignIn(id, secret, { name: 'again' });
+	expect(callCore(core(), 'agentSelf', [{ vault: world.vault, person: again.person, device: again.device }])).toMatchObject({ ok: true, value: { expires: NO_END } });
+
+	await calls.edit(id, { days: 1 });
+	expect(Math.abs((await now()) - core()['now']() - DAY)).toBeLessThan(10_000);
+	expect(agents.nextExpiry()).toBe(await now());
+	await calls.edit(id, { name: 'Renamed' });
+	expect(hasEnd(await now())).toBe(true);
+	world.server.advance(DAY + HOUR);
+	expect(() => core().agentSignIn(id, secret, { name: 'late' })).toThrow(expect.objectContaining({ code: 'agent-ended' }));
+	await calls.edit(id, { days: null });
+	expect([await now(), agents.nextExpiry()]).toEqual([NO_END, null]);
+	expect(core().agentSignIn(id, secret, { name: 'late' }).agent.expires).toBe(NO_END);
+	await calls.end(id);
+	expect(() => core().agentSignIn(id, secret, { name: 'ended' })).toThrow(expect.objectContaining({ code: 'agent-ended' }));
 }, 30_000);
 
 test('a Private picture stays kept from agents when a file beside it comes or goes, or someone else embeds it', async () => {
@@ -468,40 +503,6 @@ test('a file moved, or copied into a lane, while a workspace had run out is held
 	expect(await sees(late)).toEqual(['Site/seen.txt']);
 }, 30_000);
 
-test('what agents write is held to half of what a free server may in a day, whatever their requests say', async () => {
-	await vaultOf({ 'Site/readme.md': 'r\n' });
-	const [, first] = await claude();
-	const [, second] = await claude(SITE, {}, 'Two');
-	const { agents } = core().people as unknown as { agents: { calls: Map<string, { rows: number }> } };
-	const rows = () => [...agents.calls.values()].reduce((n, c) => n + c.rows, 0);
-	const make = (d: AgentDevice, from: number, n: number) => callAs(d, 'commit', Array.from({ length: n }, (_, i) => ({ op: 'note', path: `Site/n${from + i}.md`, update: noteOf('text'), mtime: 1 })));
-	const before = rows();
-	expect(make(first, 0, 100).ok).toBe(true);
-	const each = (rows() - before) / 100;
-	expect(each).toBeGreaterThan(5);
-	// Asking for nothing new, and a mark said twice, write nothing.
-	const idle = rows();
-	callAs(second, 'mark', 7);
-	callAs(second, 'mark', 7);
-	callAs(second, 'noteHeads', []);
-	expect(rows()).toBe(idle + 1);
-
-	// The rest of the day's, as they'd have written it; one more request may go over.
-	[...agents.calls.values()][0].rows += LIMITS.agentRowsDay - rows();
-	expect(make(second, 200, 1).ok).toBe(true);
-	for (const d of [first, second]) for (const method of ['commit', 'mark', 'snapshot']) expect(callAs(d, method, method === 'mark' ? 9 : [])).toEqual({ ok: false, code: 'rate-limited' });
-	expect(callAs(laptop, 'commit', [await put('Diary/his.txt')]).ok).toBe(true);
-	// Kept over a sleep, until the next day.
-	core().saveAgentCalls();
-	const woken = new VaultCore(sql(), { conns: () => [], now: core()['now'] });
-	expect(callCore(woken, 'snapshot', [asCaller(first)])).toEqual({ ok: false, code: 'rate-limited' });
-	const midnight = (Math.floor(core()['now']() / DAY) + 1) * DAY;
-	expect((await calls.list()).map((a) => a.limitedUntil)).toEqual([midnight, midnight]);
-	world.server.advance(midnight - core()['now']());
-	expect(callAs(first, 'snapshot').ok).toBe(true);
-	expect(LIMITS.agentRowsDay).toBeLessThanOrEqual(50_000);
-}, 60_000);
-
 test('a note an older server read as Private stays kept when it’s read again, unless its owner wrote it so', async () => {
 	await vaultOf({ 'Site/was.md': 'waswords\n', 'Site/never.md': 'neverwords\n', 'Site/pic.png': 'pic' });
 	const [, agent] = await claude();
@@ -627,7 +628,7 @@ test('an agent goes on working in a folder and a file whose odd names a person c
 	for (const path of [secret, 'Site/Caf\u00e9\u00a0/y.png']) expect(await code({ ...(await put(path)), fileId: hidden.fileId, base: hidden.version } as CommitOp)).toBe('forbidden');
 }, 30_000);
 
-test('signing in is counted with its other requests, and joining over and over erases nothing from its log', async () => {
+test('any number of machines join, and joining over and over erases nothing from the log', async () => {
 	const { agent, key } = await makeAgent(laptop, 'Claude', SITE);
 	const made = { agent, key, bearer: '' };
 	const secret = await secretOf(made);
@@ -638,61 +639,10 @@ test('signing in is counted with its other requests, and joining over and over e
 	const after = await kinds(made);
 	expect(after.filter((k) => k !== 'joined')).toEqual(before);
 	expect(after.filter((k) => k === 'joined')).toHaveLength(50);
-
-	let answered = 260;
-	const signIn = () => {
-		try {
-			return !!core().agentSignIn(agent.agentId, secret, { tools: true, name: 'Agent tools' });
-		} catch (e) {
-			expect((e as { code: string }).code).toBe('rate-limited');
-			return false;
-		}
-	};
-	while (answered < 2 * LIMITS.agentRequestsHour && signIn()) answered++;
-	expect(answered).toBe(LIMITS.agentRequestsHour);
-	// With another key it's told nothing of that.
+	// The list that is asked for all the time stays short; its page has them all.
+	expect((await calls.list()).find((a) => a.agentId === agent.agentId)!.machines.map((m) => m.name)).toEqual(Array.from({ length: LIMITS.agentMachinesListed }, (_, i) => `m${259 - i}`));
+	expect((await calls.use(agent.agentId)).machines).toHaveLength(260);
 	expect(() => core().agentSignIn(agent.agentId, 'f'.repeat(64), { name: 'x' })).toThrow(expect.objectContaining({ code: 'unauthorized' }));
-
-	// Over HTTP: a tool call says why where the agent reads it, everything else is refused.
-	const send = (path: string, body: unknown) => raw(world, `Bearer oxw1.${agent.agentId}.${key.secret}`, 'POST', path, body);
-	const rpc = (method: string, params: object) => ({ jsonrpc: '2.0', id: 1, method, params });
-	const read = await send('mcp', rpc('tools/call', { name: 'read', arguments: { path: 'Site/readme.md' } }));
-	expect(read.body.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('too many requests') }] });
-	expect(await send('mcp', rpc('tools/list', {}))).toMatchObject({ status: 429, body: { error: 'rate-limited' } });
-	expect(await send('agent-tools/read', { path: 'Site/readme.md' })).toMatchObject({ status: 429, body: { error: 'rate-limited' } });
-	world.server.advance(HOUR);
-	expect(signIn()).toBe(true);
-}, 60_000);
-
-test('all agents together may make no more requests in a day than leaves room for people, and a sleep forgets none', async () => {
-	await vaultOf({ 'Site/readme.md': 'r\n' });
-	const [one, first] = await claude();
-	const [two, second] = await claude(SITE, {}, 'Two');
-	const today = () => Math.floor(core()['now']() / DAY);
-	const woken = () => new VaultCore(sql(), { conns: () => [], now: core()['now'] });
-	core().saveAgentCalls();
-	// What they did since this morning, as their rows say it: under the hour's limit now, ten left of the day's.
-	const had = LIMITS.agentRequestsDay - 10;
-	sql().run('UPDATE agents SET calls_hour = 0, calls = 0, calls_day = ?, day_calls = CASE agent_id WHEN ? THEN ? ELSE 0 END', today(), one.agent.agentId, had);
-	const vault = woken();
-	const ask = (v: VaultCore, d: TestDevice) => callCore(v, 'noteHeads', [asCaller(d), []]);
-	for (let i = 0; i < 10; i++) expect(ask(vault, first).ok).toBe(true);
-	for (const d of [second, first]) expect(ask(vault, d)).toEqual({ ok: false, code: 'rate-limited' });
-	expect(ask(vault, laptop).ok).toBe(true);
-
-	// Still so after a sleep, and said to its person, once each.
-	const again = woken();
-	for (const d of [second, first]) expect(ask(again, d)).toEqual({ ok: false, code: 'rate-limited' });
-	expect(again.agentList(asCaller(laptop)).map((a) => a.limitedUntil)).toEqual([(today() + 1) * DAY, (today() + 1) * DAY]);
-	for (const made of [one, two]) expect((await kinds(made)).filter((k) => k === 'limited')).toHaveLength(1);
-	// The next hour doesn't end it; the next day does.
-	world.server.advance(HOUR);
-	expect(ask(again, first)).toEqual({ ok: false, code: 'rate-limited' });
-	world.server.advance((today() + 1) * DAY - core()['now']());
-	for (const d of [second, first]) expect(ask(again, d).ok).toBe(true);
-	expect(again.agentList(asCaller(laptop)).map((a) => a.limitedUntil)).toEqual([null, null]);
-	// Counted by the hour within it all the same.
-	expect(LIMITS.agentRequestsDay).toBeLessThan(50_000);
 }, 60_000);
 
 test('its person hears on their other devices that a workspace was made, and which device made it', async () => {

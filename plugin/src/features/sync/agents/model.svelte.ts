@@ -1,26 +1,28 @@
 /*
 	──────────────────────────────
-	   The agent screens' state
+	   The AI access screens' state
 	──────────────────────────────
-	The list of agents, one agent and what it made, the form that makes or changes one, and the key once it's made.
-	Obsidian and the server stay behind `AgentPorts`, so this runs in tests without either.
+	The list of accesses (`Agent` in code), one of them with what was made with it, the form that makes or changes one, and
+	the key once it's made. Who uses one is in `use.svelte.ts`. Obsidian and the server stay behind `AgentPorts`, so this
+	runs in tests without either.
 
 	→ KEY: the workspace key is in `made` and nowhere else: not in a setting, a notice, an error or the console. Leaving the
 	  key's screen or closing the window drops it, and nothing can show it again.
-	→ What an agent made counts as looked at once its list has been shown, up to the newest change shown, never "now": a
+	→ What was made counts as looked at once its list has been shown, up to the newest change shown, never "now": a
 	  change that arrives while the person reads stays new.
 */
 
 import { SvelteSet } from 'svelte/reactivity'
-import { AGENT_COLORS, agentInstruction, LIMITS, parseWorkspaceKey, parseWorkspaceLink, workspaceLink, type Agent, type AgentChange, type AgentFolder, type AgentLogEntry, type AgentEditRequest, type Level, type PersonId } from '@oxidian/protocol'
-import { above, allFolders, chooseLevel, folderRows, foldersProblem, typedFolder, type FolderRow } from './folders'
+import { AGENT_COLORS, agentInstruction, hasEnd, parseWorkspaceKey, parseWorkspaceLink, workspaceLink, type Agent, type AgentChange, type AgentCreateInput, type AgentEditRequest, type AgentFolder, type AgentLogEntry, type PersonId } from '@oxidian/protocol'
+import { above, allFolders, choose, folderRows, foldersProblem, typedFolder, type FolderChoice, type FolderRow } from './folders'
 import type { AgentPorts } from './ports'
-import { DELETES_HELD, endConfirm, errorText, isOldServer, nameProblem, newKeyConfirm, UPDATE_SERVER } from './wording'
+import { AgentUseList } from './use.svelte'
+import { cut, DELETES_HELD, endConfirm, errorText, isOldServer, nameProblem, newKeyConfirm, NO_END_UPDATE, refusesNoEnd, UNSEEN_LEFT, UPDATE_SERVER, wholeName } from './wording'
 
-/** Which screen is shown. */
-export type Screen = { at: 'list' } | { at: 'agent'; id: string } | { at: 'form'; id: string | null } | { at: 'key' }
+/** Which screen is shown. `whole`: an access to the whole vault is being made, and its key's screen follows. */
+export type Screen = { at: 'list' } | { at: 'agent'; id: string } | { at: 'form'; id: string | null } | { at: 'key' } | { at: 'whole' }
 
-/** The agents window, and the list in settings. */
+/** The AI access window, and the list in settings. */
 export class AgentsModel {
 	agents = $state<Agent[]>([])
 	/** False: the server is from before agents. Null: not known yet. */
@@ -34,12 +36,15 @@ export class AgentsModel {
 	/** The key just made, and whose it is: the only place it's held. */
 	made = $state.raw<{ agent: Agent; key: string } | null>(null)
 
+	/** What was last saved was refused, as the server is too old for no end: said beside the choice until it's saved again. */
+	noEndRefused = $state(false)
+
 	readonly mine: Agent[] = $derived(this.agents.filter((a) => a.personId === this.ports.me))
 	readonly working: Agent[] = $derived(this.mine.filter((a) => a.ended === null))
 	readonly over: Agent[] = $derived(this.mine.filter((a) => a.ended !== null))
 	/** Other people's, for an admin, less the ended ones: there is nothing to do about those. */
 	readonly others: Agent[] = $derived(this.agents.filter((a) => a.personId !== this.ports.me && a.ended === null && a.expires > this.now))
-	/** The agent the screen is about. */
+	/** The access the screen is about. */
 	readonly agent: Agent | null = $derived.by(() => {
 		const { screen } = this
 		return screen.at === 'agent' || (screen.at === 'form' && screen.id) ? (this.mine.find((a) => a.agentId === screen.id) ?? null) : null
@@ -47,6 +52,7 @@ export class AgentsModel {
 
 	readonly form: AgentForm
 	readonly work: AgentWorkList
+	readonly use: AgentUseList
 
 	constructor(
 		readonly ports: AgentPorts,
@@ -55,6 +61,7 @@ export class AgentsModel {
 		this.now = ports.now()
 		this.form = new AgentForm(ports)
 		this.work = new AgentWorkList(ports)
+		this.use = new AgentUseList(ports)
 		this.screen = at
 	}
 
@@ -74,12 +81,28 @@ export class AgentsModel {
 		if (this.agents.some((a) => a.personId !== this.ports.me) && !this.people.size) this.people = await this.ports.people()
 	}
 
-	/** Opens a screen; leaving the key's drops the key. */
+	/** Opens a screen; leaving the key's drops the key. An access that is just being made isn't made twice. */
 	async show(screen: Screen): Promise<void> {
+		if (screen.at === 'whole' && this.busy) return
 		if (screen.at !== 'key') this.made = null
 		this.screen = screen
+		this.noEndRefused = false
 		if (screen.at === 'form') this.form.fill(this.agent, this.agents.length)
-		if (screen.at === 'agent') await this.work.open(screen.id)
+		if (screen.at === 'agent') await Promise.all([this.work.open(screen.id), this.use.open(screen.id)])
+		if (screen.at === 'whole') await this.giveWhole()
+	}
+
+	/**
+	 * Makes an access to the whole vault, to read and edit, without an end: one press, and its key is on the screen. A server
+	 * that can't leave out the end leaves the person at the form, filled in the same, to choose one.
+	 */
+	private async giveWhole(): Promise<void> {
+		const { form } = this
+		form.fill(null, this.agents.length)
+		form.name = wholeName(this.working.map((a) => a.name))
+		form.choose('', 'edit')
+		await this.create()
+		if (this.screen.at === 'whole') this.screen = this.noEndRefused ? { at: 'form', id: null } : { at: 'list' }
 	}
 
 	/** Back to the list, fetched again: what was looked at is no longer new. */
@@ -92,44 +115,76 @@ export class AgentsModel {
 	async start(): Promise<void> {
 		await this.load()
 		if (this.supported) await this.show(this.screen)
+		// Nothing was made without a server's answer, and nothing is later, when nobody is waiting for it.
+		else if (this.screen.at === 'whole') this.screen = { at: 'list' }
 	}
 
 	/** Drops everything held (the window closes). */
 	close(): void {
 		this.made = null
+		this.closed = true
 	}
+	private closed = false
 
-	/** Looks again after the server said something changed: the list, and the open agent's files. Never touches a form. */
+	/**
+	 * Looks again after the server said something changed: the list, and the files of the access that's open. Never touches a
+	 * form, nor who uses it (`use`), which costs the server a look at every file.
+	 */
 	async refresh(): Promise<void> {
 		await this.load()
 		if (this.screen.at === 'agent') await this.work.reload()
 	}
 
-	/** Makes or changes an agent as the form says; a new one's key is then on the screen. */
+	/** Makes or changes an access as the form says; a new one's key is then on the screen. */
 	async save(): Promise<void> {
 		const { form } = this
 		const problem = form.problem
 		if (problem) return this.ports.notice(problem)
 		const id = this.screen.at === 'form' ? this.screen.id : null
-		await this.run(id ? 'agent' : 'new-agent', async () => {
-			if (id) {
-				const changes = form.changes()
+		if (!id) return this.create()
+		const changes = form.changes()
+		await this.run(
+			'agent',
+			async () => {
 				if (Object.keys(changes).length) {
 					await this.ports.api.edit(id, changes)
 					await this.load()
 				}
 				await this.show({ at: 'agent', id })
-			} else {
-				this.made = await this.ports.api.create({ name: form.name.trim(), color: form.color, folders: form.folders(), includePrivate: form.includePrivate, days: form.days ?? LIMITS.agentDaysDefault })
-				this.screen = { at: 'key' }
-				await this.load()
-			}
-		})
+			},
+			changes.days
+		)
 	}
 
-	/** Replaces an agent's key, after asking. */
+	/** Makes a new access as the form has it. */
+	private async create(): Promise<void> {
+		const wanted = this.form.wanted()
+		await this.run(
+			'new-agent',
+			async () => {
+				const made = await this.ports.api.create(wanted)
+				if (this.closed) return this.endUnseen(made.agent)
+				this.made = made
+				this.screen = { at: 'key' }
+				await this.load()
+			},
+			wanted.days
+		)
+	}
+
+	/** Ends an access made for a window that was closed meanwhile: nobody has seen its key, and nobody can again. */
+	private async endUnseen({ agentId, name }: Agent): Promise<void> {
+		try {
+			await this.ports.api.end(agentId)
+		} catch {
+			// REPORT: with what to do about it. Why it failed changes nothing about that.
+			this.ports.notice(`AI access: ${UNSEEN_LEFT(cut(name))}`)
+		}
+	}
+
+	/** Replaces an access's key, after asking. */
 	async newKey(agent: Agent): Promise<void> {
-		if (!(await this.ports.confirm('New key?', newKeyConfirm(agent.name), 'New key'))) return
+		if (!(await this.ports.confirm('New key?', newKeyConfirm(cut(agent.name)), 'New key'))) return
 		await this.run('agent', async () => {
 			this.made = await this.ports.api.newKey(agent.agentId)
 			this.screen = { at: 'key' }
@@ -137,9 +192,10 @@ export class AgentsModel {
 		})
 	}
 
-	/** Ends an agent for good, after asking. */
+	/** Ends an access for good, after asking. */
 	async end(agent: Agent): Promise<void> {
-		if (!(await this.ports.confirm(`End ${agent.name}?`, endConfirm(agent.name), 'End'))) return
+		const name = cut(agent.name)
+		if (!(await this.ports.confirm(`End ${name}?`, endConfirm(name), 'End'))) return
 		await this.run('agent', async () => {
 			await this.ports.api.end(agent.agentId)
 			await this.load()
@@ -147,7 +203,7 @@ export class AgentsModel {
 		})
 	}
 
-	/** Lets it delete again for an hour, after the server stopped it. */
+	/** Lets files be deleted with it again for an hour, after the server stopped that. */
 	async allowDeletes(agent: Agent): Promise<void> {
 		if (!(await this.ports.confirm('Allow its deletes?', DELETES_HELD, 'Allow for an hour'))) return
 		await this.run('agent', async () => {
@@ -162,7 +218,7 @@ export class AgentsModel {
 
 	// ── The key's screen ──
 
-	/** What to paste for the agent, with the key in it or without. Empty once the key is gone. */
+	/** What to paste for a chat, with the key in it or without. Empty once the key is gone. */
 	instruction(withKey: boolean): string {
 		if (!this.made) return ''
 		const { agent, key } = this.made
@@ -188,36 +244,43 @@ export class AgentsModel {
 		this.ports.notice((await this.ports.copy(text)) ? said : "Couldn't copy it. Select the text and copy it instead.")
 	}
 
-	/** Runs an action, its error shown as a notice rather than lost. */
-	private async run(what: Parameters<typeof errorText>[1], action: () => Promise<void>): Promise<void> {
+	/**
+	 * Runs an action, its error shown as a notice rather than lost.
+	 * @param days - the end that was asked for, when one was: a server may be too old for none
+	 */
+	private async run(what: Parameters<typeof errorText>[1], action: () => Promise<void>, days?: number | null): Promise<void> {
 		if (this.busy) return
 		this.busy = true
+		this.noEndRefused = false
 		try {
 			await action()
 		} catch (e) {
 			// REPORT: shown to the person. A refusal never carries the key (`request` throws only the server's code).
-			this.ports.notice(`Agents: ${errorText(e, what)}`)
+			this.noEndRefused = refusesNoEnd(e, days)
+			this.ports.notice(`AI access: ${this.noEndRefused ? NO_END_UPDATE : errorText(e, what)}`)
 		} finally {
 			this.busy = false
 		}
 	}
 }
 
-/** The form that makes an agent, or changes one. */
+/** When an access ends, as the form has it: by itself never, after some days from now, or as it was when it's changed. */
+export type FormEnd = 'as-it-was' | 'never' | number
+
+/** The form that makes an access, or changes one. */
 export class AgentForm {
 	name = $state('')
 	color = $state<string>(AGENT_COLORS[0])
-	/** Kept short by `chooseLevel`. */
+	/** Kept short by `choose`. */
 	chosen = $state<AgentFolder[]>([])
 	includePrivate = $state(false)
-	/** Days from now; null: an existing agent's end date stays. */
-	days = $state<number | null>(LIMITS.agentDaysDefault)
+	end = $state<FormEnd>('never')
 	query = $state('')
-	/** A folder typed by hand. */
-	typed = $state('')
+	/** The path of a new folder; null while none is being typed. */
+	typed = $state<string | null>(null)
 	readonly open = new SvelteSet<string>()
 	private inVault = $state.raw<string[]>([])
-	/** The agent as it was, when changing one. */
+	/** The access as it was, when changing one. */
 	private was: Agent | null = null
 
 	readonly rows: FolderRow[] = $derived(folderRows(allFolders(this.inVault, this.chosen), this.inVault, this.chosen, this.open, this.query))
@@ -226,36 +289,52 @@ export class AgentForm {
 
 	constructor(private readonly ports: Pick<AgentPorts, 'vaultFolders' | 'notice'>) {}
 
-	/** @param had - how many agents there are, for a colour not used yet */
+	/** @param had - how many there are, for a colour not used yet */
 	fill(agent: Agent | null, had: number): void {
 		this.was = agent
 		this.name = agent?.name ?? ''
 		this.color = agent?.color ?? AGENT_COLORS[had % AGENT_COLORS.length]
 		this.chosen = agent ? agent.folders.map((f) => ({ ...f })) : []
 		this.includePrivate = agent?.includePrivate ?? false
-		this.days = agent ? null : LIMITS.agentDaysDefault
-		this.query = this.typed = ''
+		this.end = agent && hasEnd(agent.expires) ? 'as-it-was' : 'never'
+		this.query = ''
+		this.typed = null
 		this.inVault = this.ports.vaultFolders()
 		this.open.clear()
 		// What was chosen is on screen, however deep.
 		for (const f of this.chosen) for (const up of above(f.path)) this.open.add(up)
 	}
 
-	choose(path: string, level: Level): void {
-		this.chosen = chooseLevel(this.chosen, path, level)
+	choose(path: string, choice: FolderChoice): void {
+		this.chosen = choose(this.chosen, path, choice)
 	}
 
 	toggle(path: string): void {
 		if (!this.open.delete(path)) this.open.add(path)
 	}
 
-	/** Adds the folder typed by hand, to edit: that is what one that isn't there yet is for. */
-	addTyped(): void {
-		const folder = typedFolder(this.typed)
-		if ('problem' in folder) return this.ports.notice(folder.problem)
+	/** Starts a new folder, inside the one the person is at. */
+	newFolder(inside: string): void {
+		this.typed = inside && `${inside}/`
+	}
+
+	/**
+	 * Adds the folder typed by hand, to edit: that is what one that isn't there yet is for.
+	 * @returns its path, or null (having said why) when it can't be one
+	 */
+	addTyped(): string | null {
+		const folder = typedFolder(this.typed ?? '')
+		if ('problem' in folder) return this.ports.notice(folder.problem), null
 		this.choose(folder.path, 'edit')
 		for (const up of above(folder.path)) this.open.add(up)
-		this.typed = this.query = ''
+		this.query = ''
+		this.typed = null
+		return folder.path
+	}
+
+	/** A new access as the server takes it. No end is said (null), never left out: an older server would give it one. */
+	wanted(): AgentCreateInput {
+		return { name: this.name.trim(), color: this.color, folders: this.folders(), includePrivate: this.includePrivate, days: typeof this.end === 'number' ? this.end : null }
 	}
 
 	/** The chosen folders as the server takes them. */
@@ -263,7 +342,7 @@ export class AgentForm {
 		return this.chosen.map((f) => ({ path: f.path, level: f.level }))
 	}
 
-	/** Only what is different from the agent as it was: anything named is written in its log and told to its computers. */
+	/** Only what is different from how it was: anything named is written in its log and told to its computers. */
 	changes(): AgentEditRequest {
 		const { was } = this
 		const out: AgentEditRequest = {}
@@ -271,18 +350,19 @@ export class AgentForm {
 		if (this.color.toLowerCase() !== was?.color.toLowerCase()) out.color = this.color
 		if (JSON.stringify(this.folders()) !== JSON.stringify(was?.folders)) out.folders = this.folders()
 		if (this.includePrivate !== was?.includePrivate) out.includePrivate = this.includePrivate
-		if (this.days !== null) out.days = this.days
+		if (typeof this.end === 'number') out.days = this.end
+		else if (this.end === 'never' && was && hasEnd(was.expires)) out.days = null
 		return out
 	}
 }
 
-/** What one agent made, and what is written down about it. */
+/** What was made with one access, by all its chats together, and what is written down about it. */
 export class AgentWorkList {
 	changes = $state.raw<AgentChange[]>([])
 	/** When the person had last looked as this list was opened: it stays, so what is new stays marked while they read. */
 	seen = $state(0)
 	next = $state<number | undefined>(undefined)
-	/** The agent whose folders hold files that stay out of it (`AgentChanges.leftOut`): the one last looked at, or none. */
+	/** The access whose folders hold files that stay out of it (`AgentChanges.leftOut`): the one last looked at, or none. */
 	leftOutOf = $state<string | null>(null)
 	log = $state.raw<AgentLogEntry[]>([])
 	loaded = $state(false)
@@ -295,7 +375,7 @@ export class AgentWorkList {
 
 	constructor(private readonly ports: Pick<AgentPorts, 'api'>) {}
 
-	/** Fetches an agent's newest files and its log, then marks what is shown as looked at. */
+	/** Fetches an access's newest files and its log, then marks what is shown as looked at. */
 	async open(id: string): Promise<void> {
 		this.id = id
 		this.changes = []
@@ -314,7 +394,7 @@ export class AgentWorkList {
 		try {
 			// Whether files stay out of its folders is asked as its page opens, not each time it looks again: it costs the server a lot.
 			const [page, log] = await Promise.all([first ? this.ports.api.opened(id) : this.ports.api.changes(id), this.ports.api.log(id)])
-			// Another agent was opened meanwhile.
+			// Another access was opened meanwhile.
 			if (id !== this.id) return
 			if (first) {
 				this.seen = this.marked = page.seen
@@ -360,6 +440,6 @@ export class AgentWorkList {
 		if (this.next !== undefined && this.next > this.seen) return
 		this.marked = newest
 		// RECOVER: unmarked, these files are simply still new the next time; the list itself is right.
-		await this.ports.api.seen(this.id, newest).catch((e: unknown) => console.warn('[Oxidian] Agents: could not mark an agent’s files as seen', e))
+		await this.ports.api.seen(this.id, newest).catch((e: unknown) => console.warn('[Oxidian] AI access: could not mark the files as seen', e))
 	}
 }

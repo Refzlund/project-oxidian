@@ -120,6 +120,8 @@ export interface SubscriptionPorts {
 	/** A note's current text. */
 	text(fileId: string): string;
 	now(): number;
+	/** Whether a file is in a lane (lane-places.ts): it stands for one in the base, and isn't answered beside that. */
+	inLane?(row: FileRow): boolean;
 	/** Where the person sees the file (its owner's name added after a name clash); its stored path if not given. */
 	path?(person: string, row: FileRow): string;
 	/**
@@ -512,7 +514,7 @@ export class Subscriptions {
 	 * it doesn't match or the subscriber can't read it.
 	 */
 	private evaluate(sub: Compiled, row: FileRow): { item: SubscriptionItem; via: string[] } | null {
-		if (row.deleted) return null;
+		if (row.deleted || this.ports.inLane?.(row)) return null;
 		if (this.ports.level(sub.row.person_id, row, sub.row.device_id) === 'hidden') return null;
 		// Lenient: a note whose facts can't be trusted is still matched, by its path (filter-vault.ts, lenientFactsOf).
 		const lenient = sub.lenient ? lenientFactsOf(row) : null;

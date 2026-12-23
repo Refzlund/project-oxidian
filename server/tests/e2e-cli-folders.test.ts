@@ -101,7 +101,7 @@ test(
 		await box.put(`${folder}/readme.md`, '---\nstatus: draft\n---\n# Site\n\none\ntwo\nthree, better\n');
 		expect((await box.ask('lane', 'diff', 'redesign')).json).toMatchObject({ ok: true, files: [{ path: 'readme.md', change: 'changed', state: 'ready' }] });
 		expect(await box.ask('lane', 'merge')).toMatchObject({ code: 7, json: { ok: false, exit: 7, merged: [], refused: ['readme.md'], hint: expect.stringContaining('from Obsidian') } });
-		expect(await box.ask('lane', 'diff', '--lane', 'other')).toMatchObject({ code: 1, json: { code: 'no-lane', hint: 'Open lanes: "redesign".' } });
+		expect(await box.ask('lane', 'diff', '--lane', 'other')).toMatchObject({ code: 1, json: { code: 'no-lane', hint: expect.stringMatching(/^Open are: "redesign" \(id /) } });
 
 		const calls = new AgentApi(laptop.engine.api);
 		const [lane] = await calls.lanes();

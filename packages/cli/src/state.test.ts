@@ -135,9 +135,18 @@ describe('joining a folder', () => {
 		expect(await stateOf(two.folder)).toMatchObject({ id: two.id });
 	});
 
+	test.skipIf(process.platform !== 'win32')('forgetting a folder waits for a process that ended a moment ago to let go of it', async () => {
+		const state = await joined('left');
+		const child = Bun.spawn([process.execPath, '-e', 'console.log("here"); setTimeout(() => {}, 700)'], { cwd: stateDir(state.id), stdout: 'pipe', windowsHide: true });
+		await child.stdout.getReader().read();
+		await removeState(state);
+		expect(await readdir(stateRoot())).toEqual([]);
+		expect(await child.exited).toBe(0);
+	}, 30_000);
+
 	test('an `.oxidian` this machine didn\'t make is refused, and one that leads elsewhere always', async () => {
 		const target = { server: 'https://s.example', vault: 'family', key: { agentId: 'aB3dE5gH7jK9', secret: SECRET } };
-		const tried = (folder: string, useExisting = false) => joinWorkspace({ target, folder, version: '1', useExisting }, async () => {}).then(() => 'joined', (e: Failure) => `${e.code}: ${e.message}`);
+		const tried = (folder: string, useExisting = false) => joinWorkspace({ target, folder, version: '1', useExisting, chat: null }, async () => {}).then(() => 'joined', (e: Failure) => `${e.code}: ${e.message}`);
 		const planted = join(base, 'planted');
 		await mkdir(join(planted, '.oxidian', 'trash'), { recursive: true });
 		await writeFile(join(planted, '.oxidian', 'workspace.json'), JSON.stringify({ id: 'e'.repeat(20) }));

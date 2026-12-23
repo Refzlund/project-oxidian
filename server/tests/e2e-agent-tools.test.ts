@@ -429,7 +429,7 @@ test('a folder another machine claimed is refused in every tool that writes, say
 		['move', { from: 'Site/Claude/notes.md', to: 'Results/2026/notes.md' }],
 		['delete', { path: 'Site/Claude/log.txt' }]
 	];
-	for (const [tool, args] of tries) expect([tool, args, await refusal(tool, args as never)]).toEqual([tool, args, expect.stringContaining('of the workspace "Night shift" has that folder to itself')]);
+	for (const [tool, args] of tries) expect([tool, args, await refusal(tool, args as never)]).toEqual([tool, args, expect.stringContaining('Another machine that uses "Night shift" has that folder to itself')]);
 	await ok('write', { path: 'Results/2026/a.txt', text: 'x' });
 	expect(await refusal('move', { from: 'Results/2026/a.txt', to: 'Site/Claude/a.txt' })).toContain('"Night shift"');
 	expect((await ok('read', { path: 'Site/Claude/notes.md' })).text).toBe('start\nmiddle\nend\n');

@@ -131,12 +131,13 @@ export async function runBackground(state: State, version: string): Promise<void
 	try {
 		log(`started, version ${version}, on ${runtime().bun ? 'Bun' : `Node ${runtime().node}`}`);
 		const machine = await Machine.open(state, { version, log }, true);
-		machine.onSignedOut = (code) => end(code === 'agent-ended' ? 'the workspace ended' : 'its key no longer works');
+		machine.onSignedOut = (code) => end(code === 'agent-ended' ? 'the access ended' : 'its key no longer works');
 		// The next command starts another, which opens what is on the disk.
 		machine.onBroken = () => end('what it remembers can\'t be written');
 		const at = new Work(machine, log, end);
 		await machine.lookAround();
 		await machine.begin();
+		await machine.leaveOutChats();
 		lock.serve(async (name, args) => {
 			if (name === 'ready') return null;
 			if (name === 'stop') return at.close(() => end('asked to'));
@@ -176,6 +177,8 @@ class Work {
 		await this.anew;
 		this.busy++;
 		try {
+			// Whoever asks this has said who they are by now (`cameBy`).
+			await this.machine.nameChats();
 			return await this.machine.run(name, args);
 		} finally {
 			this.busy--;
@@ -203,10 +206,13 @@ class Work {
 	start(): void {
 		this.every(1_000, 'looking at the folder', async () => {
 			await this.startAnew();
+			// (Those whose command ended before it asked for anything.)
+			await this.machine.nameChats();
 			return nextLookIn(await this.machine.lookAround());
 		});
 		this.every(PASS_MS, 'a pass', async () => {
 			await this.machine.engine.syncNow();
+			await this.machine.leaveOutChats();
 			return PASS_MS;
 		});
 		this.every(LIMITS.claimRenewMs, 'renewing claims', async () => {

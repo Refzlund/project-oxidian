@@ -9,6 +9,7 @@
 import type {
 	Agent,
 	AgentChanges,
+	AgentChatSaid,
 	AgentCreateInput,
 	AgentEditRequest,
 	AgentLogEntry,
@@ -17,6 +18,7 @@ import type {
 	AgentTool,
 	AgentToolAnswers,
 	AgentToolInput,
+	AgentUse,
 	Claim,
 	FoldersState,
 	Lane,
@@ -44,6 +46,9 @@ export interface Machine {
 	build?: string;
 	/** The id an earlier join gave it (`DeviceInfo.deviceId`); absent on a new machine. */
 	machine?: string;
+	/** The chats at work in its folder now, and whether someone else is who gave no id (`AgentSessionRequest.chats`). */
+	chats?: AgentChatSaid[];
+	unnamed?: boolean;
 }
 
 /**
@@ -92,10 +97,19 @@ export class AgentApi {
 	/** A new key; the old one and every machine joined with it stop at once. */
 	newKey = (agentId: string) => this.api.call<{ agent: Agent; key: string }>(`agents/${id(agentId)}/key`, post());
 	end = (agentId: string) => this.api.call<{ ok: true }>(`agents/${id(agentId)}/end`, post());
-	/** What it changed, newest first; `before`: the page before's `next`. */
-	changes = (agentId: string, before?: number) => this.api.call<AgentChanges>(`agents/${id(agentId)}/changes${before === undefined ? '' : `?before=${before}`}`);
+	/**
+	 * What it changed, newest first.
+	 * @param before - the page before's `next`
+	 * @param chat - only what this chat changed or may have (`AgentChat.id`); '' for what nobody can say the chat of
+	 */
+	changes = (agentId: string, before?: number, chat?: string) => {
+		const query = [...(before === undefined ? [] : [`before=${before}`]), ...(chat === undefined ? [] : [`chat=${id(chat)}`])].join('&');
+		return this.api.call<AgentChanges>(`agents/${id(agentId)}/changes${query && `?${query}`}`);
+	};
 	/** The first page of `changes`, and whether files stay out of its folders (`AgentChanges.leftOut`): for when the person opens it. */
 	opened = (agentId: string) => this.api.call<AgentChanges>(`agents/${id(agentId)}/changes?opened`);
+	/** The chats and machines that use it, for when the person opens its page. A server before 0.5: `not-found`. */
+	use = (agentId: string) => this.api.call<AgentUse>(`agents/${id(agentId)}/use`);
 	log = (agentId: string) => this.api.call<{ entries: AgentLogEntry[] }>(`agents/${id(agentId)}/log`).then((r) => r.entries);
 	/** The person has looked at its changes up to `at`. */
 	seen = (agentId: string, at: number) => this.api.call<{ ok: true }>(`agents/${id(agentId)}/seen`, post({ at }));
@@ -118,7 +132,7 @@ export class AgentApi {
 	// ── Lanes ──
 
 	lanes = () => this.api.call<{ lanes: Lane[] }>('lanes').then((r) => r.lanes);
-	openLane = (req: { name: string; base: string; folder?: string }) => this.api.call<{ lane: Lane }>('lanes', post(req)).then((r) => r.lane);
+	openLane = (req: { name: string; base: string }) => this.api.call<{ lane: Lane }>('lanes', post(req)).then((r) => r.lane);
 	laneDiff = (laneId: string) => this.api.call<LaneDiff>(`lanes/${id(laneId)}/diff`);
 	laneTexts = (laneId: string, path: string) => this.api.call<LaneTexts>(`lanes/${id(laneId)}/file?path=${id(path)}`);
 	/** Copies base files into the lane to change them; `remove`: the lane deletes them instead. */

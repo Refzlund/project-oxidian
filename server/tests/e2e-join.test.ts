@@ -290,13 +290,14 @@ describe('the companion app joining with a join link', () => {
 	});
 
 	test("a phone vault from someone else's link tells the person when the vault joins too", async () => {
-		const notices = () => basia.events.filter((e) => e.type === 'notice').map((e) => e.value as { deviceName: string; by?: string });
-		const before = notices().length;
+		// By name, never by how many there are: the notice of the test before may only come now.
+		const told = (deviceName: string) => basia.events.filter((e) => e.type === 'notice').map((e) => e.value as { deviceName: string; by?: string }).filter((n) => n.deviceName === deviceName);
 		const app = await claim(await arthur.engine.api.invite('device', false, undefined, { personId: basia.info.personId }), 'Phone app', { phone: true });
-		await until(() => notices().length === before + 1);
+		await until(() => told('Phone app').length > 0);
+		expect(told('Phone vault')).toEqual([]);
 		await claim(app.vaultCode!, 'Phone vault');
-		await until(() => notices().length === before + 2);
-		expect(notices().slice(-2)).toMatchObject([{ deviceName: 'Phone app', by: 'Arthur' }, { deviceName: 'Phone vault', by: 'Arthur' }]);
+		await until(() => told('Phone vault').length > 0);
+		for (const name of ['Phone app', 'Phone vault']) expect(told(name)).toMatchObject([{ by: 'Arthur' }]);
 	});
 });
 

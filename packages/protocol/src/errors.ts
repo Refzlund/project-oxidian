@@ -19,17 +19,17 @@ export const ERROR_MESSAGES = {
 	/** A widget's set-properties found a property it sets changed since the device saw it; the answer carries `current`. */
 	changed: 'That changed on another device since you last saw it.',
 	/** Its key is right, but the workspace was ended or ran out (agents.ts). Only the holder of the key is told so. */
-	'agent-ended': 'This workspace has ended. Ask the person it works for to make a new one, or a new key.',
+	'agent-ended': 'This access to the vault has ended. Ask the person who gave it for a new one.',
 	/** Another agent's machine holds the folder (`POST claims`); the answer carries that claim as `current`. */
 	claimed: 'Another agent is working in that folder.',
 	/** A note edited live can't become a file of an exact folder (`FoldersState.exact`): moved there, or merged there from a lane. */
 	'exact-folder': "That folder keeps exact files, so a note that is edited live can't be moved there. Write the file in the folder itself instead.",
 	/** `LIMITS.lanesOpenMax`. */
-	'too-many': 'Too many of these are open already. Merge or discard one first.',
+	'too-many': 'Too many lanes are open already. Merge one first, or discard one nobody needs any more.',
 	/** An agent deleted more than `LIMITS.agentDeletesHour`; nothing more is deleted until its person allows it. */
-	'delete-brake': 'Too many files deleted in a short time. The person this workspace works for must allow more.',
+	'delete-brake': 'Too many files deleted in a short time. The person who gave this access must allow more.',
 	/** An agent replaced or deleted as much of what others wrote as its changes may have kept (server `AGENT_HISTORY_BYTES_MAX`). */
-	'history-full': 'This workspace replaced or deleted as much of what others wrote as can be kept for them. It may again as those texts pass 30 days.',
+	'history-full': 'As much of what others wrote was replaced or deleted through this access as can be kept for them. More is possible as those texts pass 30 days.',
 	/** `includePrivate` while `AGENTS_MAY_GET_CLOSED` is off. */
 	'no-private': "Agents can't be given Private notes in this version of Oxidian.",
 	// Never sent by the server: what the client calls an answer without a code of ours (Cloudflare's own pages).

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { agentInstruction, parseWorkspaceLink, type AgentFolder } from '@oxidian/protocol';
 import { AgentApi } from '@oxidian/sync-client';
 import { makeAgent, type MadeAgent } from './agent-harness';
-import { Box, builtProgram, hasSockets, inFront, linkTo, type Runtime } from './e2e-cli-harness';
+import { Box, builtProgram, hasSockets, inFront, linkTo, USUAL, type Runtime } from './e2e-cli-harness';
 import { online, randomBytes, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -123,12 +123,12 @@ for (const runtime of RUNTIMES)
 			LONG
 		);
 
-test.skipIf(!RUNTIMES.includes('node'))(
+test(
 	'where no socket gets through, an hour in which nothing happens costs under a hundred requests',
 	async () => {
 		const { laptop, made } = await start();
 		const f = front();
-		const b = await box('node');
+		const b = await box(USUAL);
 		// The built program as it is, its background process on a clock and timers that run this many times as fast.
 		const TIMES = 30;
 		const shim = join(b.dir, 'fast.mjs');
@@ -145,8 +145,8 @@ globalThis.setInterval = (f, ms = 0, ...a) => every(f, ms / ${TIMES}, ...a);
 		);
 		await b.shell(pasted(made, f.url).replace(' join ', ' join --no-watch '));
 		await b.ask('add', 'Site/Claude');
-		const NODE_OPTIONS = `--import=${pathToFileURL(shim).href}`;
-		expect((await b.run(['watch'], { env: { NODE_OPTIONS } })).code).toBe(0);
+		const first: Record<string, string> = USUAL === 'bun' ? { BUN_OPTIONS: `--preload=${shim.replaceAll('\\', '/')}` } : { NODE_OPTIONS: `--import=${pathToFileURL(shim).href}` };
+		expect((await b.run(['watch'], { env: first })).code).toBe(0);
 		expect((await b.holder())?.kind).toBe('background');
 		// Until it has slowed down.
 		await Bun.sleep((5 * 60_000) / TIMES);
@@ -273,7 +273,7 @@ describe.each(RUNTIMES)('under %s', (runtime) => {
 			await live.put('Site/Claude/after.md', 'after the end\n');
 			for (const b of [live, polling]) {
 				await until(async () => (await b.holder()) === null, SOON);
-				expect((await b.run(['log'])).out).toContain('the workspace ended');
+				expect((await b.run(['log'])).out).toContain('the access ended');
 				expect((await b.vault()).slice(-1)).toEqual(['Site/Claude/notes.md']);
 				await b.put('Site/Claude/after.md', 'after the end\n');
 				expect((await b.ask('flush')).code).toBe(4);

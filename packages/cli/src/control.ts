@@ -165,8 +165,8 @@ export class Lock {
 }
 
 /**
- * @description Opens the lock file, past the moment in which Windows is removing the last one: until every process has let
- * go of it, opening that name says "not permitted" rather than "not there".
+ * @description Does something with a file or folder, past the moment in which Windows is removing it or its process ends: until
+ * every process has let go of it, that name says "not permitted" or "busy".
  * @param ms - how long that may last; a folder this user may really not use has to be told
  */
 export async function pastRemoval<T>(work: () => Promise<T>, ms = EMPTY_MS, windows = process.platform === 'win32'): Promise<T> {
@@ -174,7 +174,7 @@ export async function pastRemoval<T>(work: () => Promise<T>, ms = EMPTY_MS, wind
 		try {
 			return await work();
 		} catch (e) {
-			if (!windows || Date.now() >= until || !['EPERM', 'EBUSY'].includes(codeOf(e))) throw e;
+			if (!windows || Date.now() >= until || !['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(codeOf(e))) throw e;
 		}
 	}
 }

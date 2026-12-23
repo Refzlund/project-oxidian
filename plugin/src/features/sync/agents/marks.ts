@@ -1,9 +1,9 @@
 /*
 	──────────────────────────────
-	  Agents in the file explorer
+	  AI access in the file explorer
 	──────────────────────────────
-	A folder an agent changed something in during the last two minutes, or has taken for itself, carries its name and
-	colour in Obsidian's file explorer and in Notebook Navigator: one generated stylesheet keyed on the rows' `data-path`,
+	A folder an agent changed something in during the last two minutes, or has taken for itself, says "AI" with the name and
+	colour of the access it came in through, in Obsidian's file explorer and in Notebook Navigator: one generated stylesheet keyed on the rows' `data-path`,
 	as the Sharing marks are (`sharing/guards.ts`), so re-rendered rows keep it and nobody's DOM is touched.
 
 	→ KEY: names, colours and paths come from others. Names and paths go through `cssString`; a colour is used only when it
@@ -24,7 +24,7 @@ export interface FolderMark {
 }
 
 /**
- * @description One mark per folder: who has it, and who is working in it. Two agents in one folder share a mark, in the
+ * @description One mark per folder: with which access it's taken or worked in. Two in one folder share a mark, in the
  *   first one's colour.
  * @param agents - as the server listed them: what's in `working` is what it says is being worked in now
  */
@@ -39,8 +39,11 @@ export function folderMarks(agents: readonly Pick<Agent, 'name' | 'color' | 'wor
 	}
 	for (const claim of claims) add(claim.folder, claim.name, claim.color)
 	for (const agent of agents) if (agent.ended === null) for (const work of agent.working) add(work.folder, agent.name, agent.color)
-	return [...byFolder.values()].map((m) => ({ folder: m.folder, text: m.names.join(', '), color: m.color }))
+	return [...byFolder.values()].map((m) => ({ folder: m.folder, text: marked(m.names.join(', ')), color: m.color }))
 }
+
+/** The names on a mark, which says it's an AI unless the name does already ("AI 2"). */
+const marked = (names: string) => (/^AI\b/.test(names) ? names : `AI: ${names}`)
 
 /** A colour as the stylesheet takes it: the theme's own when it isn't `#rrggbb`. */
 export const safeColor = (color: string) => (/^#[0-9a-f]{6}$/i.test(color) ? color : 'var(--text-accent)')

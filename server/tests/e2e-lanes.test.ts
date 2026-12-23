@@ -43,6 +43,8 @@ async function start(): Promise<TestDevice> {
 async function open(agent: AgentDevice): Promise<Lane> {
 	const lane = await agent.calls.openLane({ name: 'redesign', base: 'Site' });
 	LANE = lane.folder;
+	// As the program does: it lies beside the site when the agent may write there.
+	await agent.engine.setDeviceMode(lane.folder, 'keep');
 	return lane;
 }
 
@@ -72,10 +74,10 @@ async function accept(d: TestDevice, laneId: string, more: Pick<LaneMergeRequest
 	return as(d).laneMerge(laneId, { ...more, seen: await seenBy(as(d), laneId) });
 }
 
-/** Everything the vault holds under a folder, as it's stored: id, version, and a note's text or a file's hash. */
+/** Everything the vault holds under a folder, less the lane in it: as it's stored, id, version, and a note's text or a file's hash. */
 function stored(folder: string): Record<string, string> {
 	const core = world.server.core(world.vault);
-	const rows = (core as unknown as { sql: Sql }).sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0 ORDER BY path').filter((f) => f.path.startsWith(`${folder}/`));
+	const rows = (core as unknown as { sql: Sql }).sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0 ORDER BY path').filter((f) => f.path.startsWith(`${folder}/`) && (folder === LANE || !f.path.startsWith(`${LANE}/`)));
 	return Object.fromEntries(rows.map((f) => [f.path, `${f.file_id} v${f.version} ${f.kind === 'note' ? core.segments.text(f.file_id) : f.hash}`]));
 }
 /** The text or hash alone. */
@@ -89,7 +91,7 @@ test('open, take, change, compare, merge: both sides’ lines are kept, and the 
 	const laptop = await start();
 	const agent = await claude(laptop, EDITS);
 	const lane = await open(agent);
-	expect(lane).toMatchObject({ name: 'redesign', base: 'Site', folder: expect.stringMatching(/^Agents\/Claude\/Lanes\/redesign [\w-]{4}$/), by: 'Claude', state: 'open', files: 0 });
+	expect(lane).toMatchObject({ name: 'redesign', base: 'Site', folder: expect.stringMatching(/^Site\/Lanes\/redesign [\w-]{4}$/), by: 'Claude', state: 'open', files: 0 });
 
 	const took = await agent.calls.laneTake(lane.laneId, ['pages/home.md', 'data.csv', 'About.md']);
 	expect(states(took)).toEqual(['about.md: changed same', 'data.csv: changed same', 'pages/home.md: changed same']);
@@ -151,9 +153,7 @@ test('an agent that may only read the base changes nothing in it, whatever it as
 	expect(tried).toMatchObject({ merged: [], refused: all.filter((p) => p !== 'about.md'), conflicts: [{ path: 'about.md', state: 'conflict' }], lane: { state: 'open' } });
 	const forced = await agent.calls.laneMerge(laneId, { paths: all, keep: Object.fromEntries(all.map((p) => [p, 'lane' as const])), seen: await seenBy(agent.calls, laneId) });
 	expect(forced).toMatchObject({ merged: [], refused: all, conflicts: [] });
-	// Neither by a lane whose folder is in the base, nor by moving its files there itself.
-	expect(await codeOf(agent.calls.openLane({ name: 'b', base: 'Agents/Claude', folder: 'Site/x' }))).toBe('bad-request');
-	expect(await codeOf(agent.calls.openLane({ name: 'b', base: 'Site', folder: 'Site/Lanes/x' }))).toBe('bad-request');
+	// Nor by moving its files there itself.
 	const moved = (await agent.engine.api.snapshot()).files.find((f) => f.path === `${LANE}/pages/new.md`)!;
 	expect((await rawAs(world, agent, 'POST', 'commit', { ops: [{ op: 'rename', fileId: moved.fileId, to: 'Site/pages/new.md', base: moved.version }] })).body.results[0]).toMatchObject({ code: 'forbidden' });
 	expect(stored('Site')).toEqual(base);
@@ -386,7 +386,7 @@ test('who may see a lane, and who may change it', async () => {
 	expect((await agent.calls.openLane({ name: 'REDESIGN', base: 'site' })).laneId).toBe(lane.laneId);
 	expect((await peer.calls.openLane({ name: 'redesign', base: 'Site' })).folder).toMatch(/^Site\/Lanes\/redesign /);
 	// Its person's own lane isn't an agent's to change.
-	const his = await as(laptop).openLane({ name: 'mine', base: 'Site', folder: 'Agents/Shared lane' });
+	const his = await as(laptop).openLane({ name: 'mine', base: 'Site' });
 	await as(laptop).laneTake(his.laneId, ['about.md']);
 	// Known to an agent once his copy's first hold is over.
 	expect(await codeOf(peer.calls.laneMerge(his.laneId))).toBe('not-found');
@@ -397,13 +397,9 @@ test('who may see a lane, and who may change it', async () => {
 test('where a lane may not be', async () => {
 	const laptop = await start();
 	const calls = as(laptop);
-	const tried = (base: string, folder?: string, name = 'a') => codeOf(calls.openLane({ name, base, ...(folder ? { folder } : {}) }));
-	expect(await tried('Site', 'Site')).toBe('bad-request');
-	expect(await tried('Site/pages', 'Site')).toBe('bad-request');
-	expect(await tried('Site', 'Diary')).toBe('bad-request');
+	const tried = (base: string) => codeOf(calls.openLane({ name: 'a', base }));
 	expect(await tried('Nothing here')).toBe('not-found');
 	expect(await tried('.obsidian')).toBe('not-found');
-	expect(await tried('Site', '.obsidian/x')).toBe('forbidden');
 	// In the base, and then no part of it.
 	const lane = await calls.openLane({ name: 'a', base: 'Site' });
 	const inside = lane.folder.replace('Site/', '');
@@ -411,8 +407,6 @@ test('where a lane may not be', async () => {
 	await calls.laneTake(lane.laneId, ['about.md']);
 	expect(await codeOf(calls.laneTake(lane.laneId, [`${inside}/about.md`]))).toBe('not-found');
 	expect(await tried(lane.folder)).toBe('bad-request');
-	expect(await tried('Site', `${lane.folder}/b`, 'b')).toBe('bad-request');
-	expect(await tried('Diary', 'Site/Lanes', 'b')).toBe('bad-request');
 	await write(laptop, { [`${lane.folder}/${inside}/x.md`]: 'x\n' });
 	expect(states(await calls.laneDiff(lane.laneId))).toContain(`${inside}/x.md: new conflict`);
 	expect((await accept(laptop, lane.laneId, { keep: { [`${inside}/x.md`]: 'lane' } })).conflicts).toHaveLength(1);

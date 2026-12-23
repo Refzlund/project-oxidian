@@ -214,11 +214,11 @@ export class OutgoingGate {
 		this.events.emit('refused', { path, code: 'claimed', claim });
 	}
 
-	/** The claim another machine is believed to have on a path, or null. */
+	/** The claim another machine is believed to have on a path, or null. A lane of ours inside the claimed folder isn't held by it. */
 	claimOn(path: string): Claim | null {
 		const now = this.clock.now();
 		this.claims = this.claims.filter((c) => now - c.learned < CLAIM_BELIEVED_MS);
-		return this.claims.find((c) => within(path, c.claim.folder))?.claim ?? null;
+		return this.claims.find(({ claim }) => within(path, claim.folder) && !claim.lanes?.some((lane) => within(path, lane)))?.claim ?? null;
 	}
 
 	private wait(path: string): void {

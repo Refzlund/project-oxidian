@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { DEFAULT_SETTINGS, readCalendarSettings, SETTINGS_PROP } from '@oxidian/calendar'
-import { cleanFolder, cloneSettings, inFolders, namesText, OPTIONAL_SETTINGS, reminderEntries, remindersFromEntries, setDefaultReminders, setNames, SETTINGS_FIELDS, settingsProperties } from './calendars-note'
+import { cleanFolder, cloneSettings, inFolders, namesText, OPTIONAL_SETTINGS, reminderEntries, remindersFromEntries, reminds, setDefaultReminders, setNames, SETTINGS_FIELDS, settingsProperties } from './calendars-note'
 
 describe('the Calendars note', () => {
 	test('writes the defaults (colour without "#") and reads back the same settings', () => {
@@ -110,5 +110,9 @@ describe('the Calendars note', () => {
 		expect(inFolders('Calendars.md', ['Calendar'])).toBe(false)
 		expect(inFolders('Other/Gym.md', ['Calendar', 'Other/'])).toBe(true)
 		expect(inFolders('Anything.md', [''])).toBe(true)
+		// A copy in a lane stands for an event that rings by itself, or for one that is only proposed.
+		expect(reminds('Calendar/Entries/Gym.md', ['Calendar'])).toBe(true)
+		expect(reminds('Calendar/Lanes/plan the week x7Qa/Entries/Gym.md', ['Calendar'])).toBe(false)
+		expect(reminds('Calendar/Lanes/Gym.md', ['Calendar'])).toBe(true)
 	})
 })

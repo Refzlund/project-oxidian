@@ -83,6 +83,7 @@ export const RPC_METHODS = [
 	'agentRotate',
 	'agentEnd',
 	'agentChanges',
+	'agentUse',
 	'agentLog',
 	'agentSeen',
 	'agentAllowDeletes',
@@ -171,12 +172,6 @@ export const AGENT_METHODS: ReadonlySet<string> = new Set<RpcMethod>([
 	'laneMerge',
 	'laneDiscard'
 ]);
-/**
- * What an agent past its requests or writes (`LIMITS.agentRequestsHour`) may still call: what it is told to do then (its
- * workspace), giving a folder back, leaving, and a ticket, whose socket tells it when something changes without a request
- * each time. Nothing that writes each time it is called: `mark` isn't here, and its next one says as much.
- */
-const PAST_LIMIT: ReadonlySet<string> = new Set<RpcMethod>(['agentSelf', 'releaseClaim', 'device', 'unpair']);
 /** An agent's calls that write: one refused is counted in its workspace's log (`Agents.refused`). */
 const AGENT_WRITES: ReadonlySet<string> = new Set<RpcMethod>(['noteUpdate', 'proposeLayout', 'claimFolder', 'laneOpen', 'laneTake', 'laneMerge', 'laneDiscard']);
 const WRITING_TOOLS: ReadonlySet<unknown> = new Set<AgentTool>(['write', 'edit', 'move', 'delete']);
@@ -229,8 +224,6 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		} catch (e) {
 			// REPORT: a bug; the call's own reply stands, and the next request's tick sends what's still waiting.
 			console.error('delivering what a call changed failed', method, e);
-		} finally {
-			core.agentDone();
 		}
 	}
 }
@@ -242,7 +235,7 @@ function callMethod(core: VaultCore, method: string, args: unknown[]): RpcReply 
 		core.tick();
 		if (!OPEN.has(method) && !INTERNAL.has(method)) {
 			const p = args[0] as Principal;
-			if (core.isAgent(p)) core.agentCalls(p, AGENT_METHODS.has(method), PAST_LIMIT.has(method));
+			if (core.isAgent(p)) core.agentCalls(p, AGENT_METHODS.has(method));
 			else if (!WIDGET.has(method)) core.requireFull(p);
 		}
 		const vault = (args[0] as Partial<Principal> | undefined)?.vault;

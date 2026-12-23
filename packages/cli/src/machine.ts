@@ -10,12 +10,14 @@
 */
 import { join } from 'node:path';
 import { agentFolderLevel } from '@oxidian/access';
-import { LIMITS, SyncError, type AgentListEntry, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
-import { AgentApi, joinWorkspace, modeFor, settingFor, SyncEngine, within, type DeviceModeSetting, type FlushOptions, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
+import { hasEnd, LIMITS, SyncError, type AgentListEntry, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
+import { AgentApi, joinWorkspace, modeFor, SyncEngine, within, type DeviceModeSetting, type FlushOptions, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
+import { allSent, atWork, someQuiet, type AtWork } from './chats';
 import { DiskRefusal, NodeFs } from './disk';
 import { claimedBy, Failure, failureOf, localFailure, offline, signedOut } from './failure';
 import { Gate } from './gate';
 import { EXIT, type ClaimJson, type FlushJson, type HeldMove, type KeepJson, type LaneJson, type ListJson, type PathWhy, type StatusJson } from './index';
+import { besideOthers, isTheirs, laneInFull, lanesCalled, lanesInside, openedBy, type Asker, type AtWorkIn } from './lanes';
 import { changesBetween, lookOf, type Look } from './looks';
 import { Net, proxyHint } from './net';
 import { clearLeftovers, MARKER, saveState, stateDir, type State } from './state';
@@ -23,6 +25,10 @@ import { FileStore } from './store';
 
 /** Store key: the folders this machine has claimed, renewed while the background process runs. */
 const CLAIMS = 'cli:claims';
+/** Store key: which chat works in which lane here (`AtWorkIn`). */
+const LANES = 'cli:lanes';
+/** Lanes named in one message. */
+const LANES_SHOWN = 10;
 /** Store key of the engine's own: what this machine keeps. Read here so that `ls` needs no engine at work. */
 const DEVICE_MODES = 'device-modes';
 /** Store keys of the engine's own: a synced file's record, by path; and its text as last synced, by file id (a note's, another's). */
@@ -56,6 +62,8 @@ export class Machine {
 	private serverBraked = false;
 	/** The answer to the sign-in made while opening, used by the engine's first request. */
 	private session: AgentSession | null = null;
+	/** The chats at work here as the last sign-in named them, or tried to. */
+	private named = '';
 	/** Told once the server gave this machine another id, or signed it out: the engine must be made anew, or stop. */
 	onMoved: () => void = () => {};
 	onSignedOut: (code: 'unauthorized' | 'agent-ended') => void = () => {};
@@ -201,7 +209,9 @@ export class Machine {
 	private async signIn(): Promise<AgentSession> {
 		const { state } = this;
 		const login = { server: state.server, vault: state.vault, key: { agentId: state.agentId, secret: state.secret } };
-		const { session } = await joinWorkspace(this.net.fetch, login, { name: state.machine, build: this.options.version, machine: state.device.deviceId });
+		const chats = await atWork(state.id);
+		this.named = whoOf(chats);
+		const { session } = await joinWorkspace(this.net.fetch, login, { name: state.machine, build: this.options.version, machine: state.device.deviceId, ...chats });
 		const moved = session.device !== state.device.deviceId;
 		// Its memory is still the old id's, unless that was never taken over either.
 		if (moved) await this.save({ device: { personId: session.person, deviceId: session.device }, adopt: state.adopt ?? state.device.deviceId, self: session.agent });
@@ -219,6 +229,45 @@ export class Machine {
 		const session = await this.signIn();
 		if (session.device !== before) this.onMoved();
 		return session;
+	}
+
+	/** The naming under way: whoever asks for the next waits for it, and so knows that it's done. */
+	private naming: Promise<unknown> = Promise.resolve();
+
+	/**
+	 * @description Tells the server who is at work here now, when that isn't what it was told last: before anything they changed
+	 *   is sent.
+	 */
+	nameChats(): Promise<void> {
+		const next = this.naming.then(() => this.nameNow());
+		// RECOVER: its own caller has the error; the next one looks for itself.
+		this.naming = next.catch(() => undefined);
+		return next;
+	}
+
+	private async nameNow(): Promise<void> {
+		if (whoOf(await atWork(this.state.id)) === this.named) return;
+		// Of a sign-in that named fewer.
+		this.session = null;
+		try {
+			await this.engine.api.signInAnew();
+		} catch (e) {
+			if (!(e instanceof SyncError)) throw e;
+			this.log(`signing in: ${e.message}`);
+			// Every request signs in first from now on; what goes over a socket wouldn't.
+			this.net.hangUp();
+		}
+	}
+
+	/** Leaves out the chats that ran no command for long, once everything changed while they were here is on the server. */
+	async leaveOutChats(): Promise<void> {
+		const now = Date.now();
+		if (!(await someQuiet(this.state.id, now))) return;
+		await this.catchUp();
+		const { waiting, deletes, moves } = await this.engine.unsent();
+		if (waiting.length || deletes || moves.length) return;
+		await allSent(this.state.id, now);
+		await this.nameChats();
 	}
 
 	private get calls(): AgentApi {
@@ -348,13 +397,21 @@ export class Machine {
 		}
 		// Which of it is a project's build output is known before any of it comes down.
 		this.gate.learnProjects(there.map((f) => f.path));
+		const lanes = await this.calls.lanes();
 		const downloaded: string[] = [];
-		for (const path of paths) downloaded.push(...(await this.engine.setDeviceMode(path, 'keep')).downloaded);
-
 		const missing: PathWhy[] = [];
+		for (const path of paths) {
+			// What was kept already stays.
+			const apart = lanesInside(path, there, lanes, folders).filter((folder) => modeFor(folder, this.engine.deviceModes()) === 'skip');
+			downloaded.push(...(await this.engine.setDeviceMode(path, 'keep', apart)).downloaded);
+			for (const folder of apart) if (there.some((f) => within(f.path, folder))) missing.push({ path: folder, why: `The lanes there aren't fetched with what they change: \`oxidian lane list\` says which there are, and \`oxidian add "${folder}"\` gets them all.` });
+		}
+		const modes = this.engine.deviceModes();
+
 		let failed = 0;
 		const problems = new Map(this.engine.progress.incomplete.sample.map((p) => [p.path, p.message]));
 		for (const f of there) {
+			if (modeFor(f.path, modes) === 'skip') continue;
 			const at = this.engine.pathOfFile(f.fileId);
 			// (Known here, and not on the disk: behind a link, say, where it can't be fetched to.)
 			if (at === f.path && (await this.fs.stat(at).catch(() => null))) continue;
@@ -450,7 +507,7 @@ export class Machine {
 			deletesHeld: unsent.deletes,
 			moves: unsent.moves,
 			claims,
-			expires: new Date(self.expires).toISOString(),
+			expires: endOf(self.expires),
 			version: this.options.version,
 			...(version !== null && version !== this.options.version ? { newer: version } : {})
 		};
@@ -616,27 +673,43 @@ export class Machine {
 	}
 
 	/**
-	 * The lane a command names, or the only open one, and the rest of its arguments. `named`: `--lane`; otherwise the first
-	 * argument is a lane when there is one of that name.
+	 * @description The lane a command is about, and the rest of its arguments: the one it names, or the asker's only open one.
+	 *   `named`: `--lane`; otherwise the first argument is a lane when there is one of that name or id.
+	 * → KEY: several chats have lanes, of the same name too. A name only ever means one of the asker's own, and another chat's is
+	 *   taken only by its id and with `goOn`: else one chat discards what another made.
+	 * @throws Failure when it isn't clear which, with those there are; nothing was done then
 	 */
-	private async laneOf(named: string | undefined, args: string[]): Promise<{ lane: Lane; rest: string[] }> {
+	private async laneOf(what: string, named: string | undefined, args: string[], asker: Asker, goOn: boolean): Promise<{ lane: Lane; rest: string[] }> {
 		const lanes = await this.openLanes();
-		const find = (name: string | undefined) => (name === undefined ? undefined : lanes.find((l) => l.laneId === name || l.name.toLowerCase() === name.toLowerCase()));
-		const list = lanes.length ? `Open lanes: ${lanes.map((l) => `"${l.name}"`).join(', ')}.` : 'No lane is open: `oxidian lane open <name> --base <folder>` makes one.';
-		if (named !== undefined) {
-			const lane = find(named);
-			if (lane) return { lane, rest: args };
-			throw new Failure(EXIT.failed, 'no-lane', `There is no open lane "${named}".`, list);
+		const here = await this.atWorkIn();
+		const listed = (some: readonly Lane[]) => `${some.slice(0, LANES_SHOWN).map(laneInFull).join('; ')}${some.length > LANES_SHOWN ? `; and ${some.length - LANES_SHOWN} more (\`oxidian lane list\`)` : ''}.`;
+		const none = 'No lane is open: `oxidian lane open <name> --base <folder>` makes one.';
+
+		const word = named ?? args[0];
+		const { byId, all, theirs } = word === undefined ? { byId: false, all: [], theirs: [] } : lanesCalled(word, lanes, asker, here);
+		if (all.length) {
+			const rest = named === undefined ? args.slice(1) : args;
+			if (theirs.length === 1) return { lane: theirs[0], rest };
+			if (byId && goOn) return { lane: all[0], rest };
+			if (theirs.length) throw new Failure(EXIT.usage, 'which-lane', `You have ${theirs.length} open lanes "${word}", so nothing was done.`, `Name it by its id, with --lane=<id>. ${listed(theirs)}`);
+			throw new Failure(
+				EXIT.refused,
+				'lane-taken',
+				`No open lane "${word}" is known to be yours, so nothing was done.`,
+				`${listed(all)} If you mean to go on in another chat's lane, say so and by its id: \`oxidian lane ${what} --lane=${all.length === 1 ? all[0].laneId : '<id>'} --go-on\`.`
+			);
 		}
-		const first = find(args[0]);
-		if (first) return { lane: first, rest: args.slice(1) };
-		if (lanes.length === 1) return { lane: lanes[0], rest: args };
-		throw new Failure(EXIT.usage, 'usage', lanes.length ? 'Say which lane, as the first argument or with --lane.' : 'There is no open lane.', list);
+		if (named !== undefined) throw new Failure(EXIT.failed, 'no-lane', `There is no open lane "${named}".`, lanes.length ? `Open are: ${listed(lanes)}` : none);
+
+		const own = lanes.filter((lane) => isTheirs(lane, asker, here));
+		if (own.length === 1) return { lane: own[0], rest: args };
+		throw new Failure(EXIT.usage, 'usage', lanes.length ? 'Say which lane, as the first argument or with --lane.' : 'There is no open lane.', lanes.length ? `Open are: ${listed(own.length ? own : lanes)}` : none);
 	}
 
 	/** A file of a lane's base as the server names it: relative to the base, however the caller wrote it. */
 	private inBase(lane: Lane, path: string): string {
-		for (const top of [lane.base, lane.folder]) if (path !== top && within(path, top)) return path.slice(top.length + 1);
+		// (The lane's folder first: it's inside the base, mostly.)
+		for (const top of [lane.folder, lane.base]) if (path !== top && within(path, top)) return path.slice(top.length + 1);
 		return path;
 	}
 
@@ -646,7 +719,28 @@ export class Machine {
 		if (!sent.ok) throw new Failure(sent.exit, sent.code, `The lane's files must be on the server first. ${sent.message}`, sent.hint);
 	}
 
-	async lane(args: { do: string; args: string[]; lane?: string; base?: string; keep?: Record<string, 'lane' | 'base'> }): Promise<LaneJson> {
+	private async atWorkIn(): Promise<AtWorkIn> {
+		return (await this.store.get<AtWorkIn>(LANES)) ?? {};
+	}
+
+	/** Remembers that a chat works in a lane here. */
+	private async worksIn({ laneId }: Lane, { chat = '' }: Asker): Promise<void> {
+		const all = await this.atWorkIn();
+		await this.store.set(LANES, { ...all, [laneId]: [...new Set([...(all[laneId] ?? []), chat])] });
+	}
+
+	/** Keeps a lane here, and not the others beside it. */
+	private async keepLane(lane: Lane): Promise<void> {
+		const all = besideOthers(lane);
+		// Its base may have been kept before there was a lane in it.
+		if (all !== lane.folder && modeFor(all, this.engine.deviceModes()) !== 'skip' && !this.engine.onDevice(all).files) await this.engine.setDeviceMode(all, 'skip');
+		if (modeFor(lane.folder, this.engine.deviceModes()) === 'skip') await this.engine.setDeviceMode(lane.folder, 'keep');
+	}
+
+	/**
+	 * @param args - `chat`: which one asks, when that is known; `goOn`: it means to go on in a lane though another chat opened it
+	 */
+	async lane(args: { do: string; args: string[]; lane?: string; base?: string; keep?: Record<string, 'lane' | 'base'>; chat?: string; goOn?: boolean }): Promise<LaneJson> {
 		try {
 			return await this.laneNow(args);
 		} catch (e) {
@@ -654,14 +748,28 @@ export class Machine {
 		}
 	}
 
-	private async laneNow({ do: what, args, lane: named, base, keep }: Parameters<Machine['lane']>[0]): Promise<LaneJson> {
+	private async laneNow({ do: what, args, lane: named, base, keep, chat, goOn }: Parameters<Machine['lane']>[0]): Promise<LaneJson> {
+		const asker: Asker = { chat, machine: this.state.device.deviceId };
 		if (what === 'list') return { ok: true, lanes: await this.openLanes() };
 		if (what === 'open') {
 			const lane = await this.calls.openLane({ name: args[0], base: base! });
-			await this.engine.setDeviceMode(lane.folder, 'keep');
-			return { ok: true, lanes: [lane] };
+			// Nothing was done yet when it was open already.
+			const theirs = !!chat && isTheirs(lane, asker, await this.atWorkIn());
+			if (lane.already && !goOn && !theirs)
+				throw new Failure(
+					EXIT.refused,
+					'lane-taken',
+					`Lane "${lane.name}" on ${lane.base} is open already${lane.chats?.length ? `, opened by ${openedBy(lane)}` : '; nobody knows by which chat'}.`,
+					`Open one of your own under another name. If you mean to go on in this one, say so: \`oxidian lane open "${lane.name}" --base "${lane.base}" --go-on\`.`
+				);
+			await this.worksIn(lane, asker);
+			await this.keepLane(lane);
+			return { ok: true, lanes: [lane], opened: join(this.state.folder, ...lane.folder.split('/')) };
 		}
-		const { lane, rest } = await this.laneOf(named, args);
+		// Its one word is a lane, whether there is such a one or not: taken for a file, it would leave the chat's only other lane.
+		const discards = what === 'discard' && named === undefined ? args[0] : undefined;
+		if (what === 'discard' && args.length > (discards === undefined ? 0 : 1)) throw new Failure(EXIT.usage, 'usage', 'A lane is discarded whole: name one lane and no files. Nothing was done.', '`oxidian lane list` shows which there are.');
+		const { lane, rest } = await this.laneOf(what, named ?? discards, args, asker, !!goOn);
 		const paths = rest.map((p) => this.inBase(lane, p));
 		switch (what) {
 			case 'diff':
@@ -673,7 +781,8 @@ export class Machine {
 				let diff;
 				for (let i = 0; i < paths.length; i += LIMITS.laneBatch) diff = await this.calls.laneTake(lane.laneId, paths.slice(i, i + LIMITS.laneBatch), what === 'remove');
 				// The copies come down now: the caller is about to change them.
-				if (!settingFor(lane.folder, this.engine.deviceModes())?.path) await this.engine.setDeviceMode(lane.folder, 'keep');
+				await this.worksIn(lane, asker);
+				await this.keepLane(lane);
 				await this.engine.syncNow();
 				return { ok: true, ...diff! };
 			}
@@ -690,7 +799,7 @@ export class Machine {
 			case 'discard':
 				await this.calls.laneDiscard(lane.laneId);
 				await this.engine.syncNow();
-				return { ok: true, discarded: lane.name };
+				return { ok: true, discarded: lane.name, lane };
 			default:
 				throw new Failure(EXIT.usage, 'usage', `There is no \`oxidian lane ${what}\`.`, 'There are open, list, take, remove, diff, merge and discard.');
 		}
@@ -710,6 +819,9 @@ export class Machine {
 	}
 }
 
+/** Who is at work, for telling whether that changed: not by who was there last. */
+const whoOf = ({ chats, unnamed }: AtWork): string => JSON.stringify([unnamed, ...chats.map(({ id, name }) => [id, name]).sort(([a], [b]) => (a! < b! ? -1 : 1))]);
+
 type Unsent = Pick<UnsentReport, 'waiting' | 'refused'>;
 
 /** Two reports in one, each file once: as the first says when both name it. */
@@ -723,9 +835,12 @@ function withoutTwice(first: Unsent, second: Unsent): Unsent {
 function laneFailure(conflicts: number, refused: number): Failure | null {
 	if (conflicts)
 		return new Failure(EXIT.refused, 'lane-conflicts', `${count(conflicts, 'file')} changed in the same place in the base meanwhile, and stay${conflicts === 1 ? 's' : ''} in the lane.`, 'For each, either put both changes together in the lane\'s file and merge it with `--keep <file>=lane`, or give the lane\'s up with `--keep <file>=base`.');
-	if (refused) return new Failure(EXIT.refused, 'forbidden', `This workspace may only read the base, so ${count(refused, 'file')} stay${refused === 1 ? 's' : ''} in the lane.`, 'Tell the person you work for that the lane is ready: they can merge it from Obsidian.');
+	if (refused) return new Failure(EXIT.refused, 'forbidden', `This access may only read the base, so ${count(refused, 'file')} stay${refused === 1 ? 's' : ''} in the lane.`, 'Tell the person you work for that the lane is ready: they can merge it from Obsidian.');
 	return null;
 }
+
+/** When an access ends by itself, as the answers say it; null: it doesn't. */
+export const endOf = (expires: number): string | null => (hasEnd(expires) ? new Date(expires).toISOString() : null);
 
 /** `1 file`, `3 files`; `more` stays as it is. */
 export const count = (n: number, what: string): string => `${n} ${what}${n === 1 || what === 'more' ? '' : 's'}`;

@@ -9,7 +9,6 @@ import {
 	type FileMeta,
 	type LogEntry
 } from '@oxidian/protocol';
-import { agentSees } from '@oxidian/access';
 import { classifyPath, scopeOf, syncs } from '@oxidian/paths';
 import { AGENT_EDITOR, editorOf, mayWritePath, type Reader } from './access';
 import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
@@ -341,7 +340,7 @@ export class Files {
 		);
 		const page: LogPage = { entries: [], next: 0, more: rows.length === LIMITS.changesPage };
 		if (this.sharing.oneAudience(reader)) page.oneAudience = true;
-		const inFolders = (path: string) => agentSees(path, agent.folders) !== 'hidden';
+		const inFolders = (path: string) => this.sharing.lanes.sees(path, agent) !== 'hidden';
 		for (const r of rows) {
 			if (r.action === RESCOPE) {
 				page.rescope = true;
@@ -504,7 +503,10 @@ export class Files {
 				// Not a file: moves the caller's folder marks (see Sharing.moveFolder). No file id or version to report.
 				this.sharing.moveFolder(reader.person, op.from, op.to);
 				// Their agents' folders go along, before the files do; what was at the new place already is the agents' now, or Private.
-				for (const agentId of this.agents.moveFolder(reader.person, op.from, op.to, this.renameOf(reader, op.from, op.to))) this.rescope(agentId);
+				const real = this.renameOf(reader, op.from, op.to);
+				for (const agentId of this.agents.moveFolder(reader.person, op.from, op.to, real)) this.rescope(agentId);
+				// So does what lanes' files stand for, in everyone's lanes.
+				if (this.sharing.lanes.moved(reader.person, op.from, op.to, real.moves)) for (const { agent } of this.agents.notEnded()) this.rescope(agent.agentId);
 				this.sharing.agentPrivacy.tellUnder(reader.person, op.to);
 				return { ok: true, fileId: '', version: 0 };
 		}

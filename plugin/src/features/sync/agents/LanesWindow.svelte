@@ -7,7 +7,7 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import type { DiffLine } from './lane-diff'
 	import { LanesModel, type LanePorts } from './lanes-model.svelte'
-	import { count, keepChoices, laneChangeWord, laneLine, LANES_HELP, laneStateText, mergeButton, MOVED_ON } from './wording'
+	import { count, cut, keepChoices, laneChangeWord, laneLine, LANES_HELP, laneStateText, mergeButton, MOVED_ON } from './wording'
 
 	interface Props {
 		ports: LanePorts
@@ -38,7 +38,7 @@
 	<p class="oxidian-lane-note">No lanes are waiting.</p>
 {/if}
 {#each model.lanes as lane (lane.laneId)}
-	<SettingItem name={lane.name} description={laneLine(lane, model.now)}>
+	<SettingItem name={cut(lane.name)} description={laneLine(lane, model.now)}>
 		{#if lane.laneId !== model.selected}
 			<button disabled={model.busy} onclick={() => void model.open(lane.laneId)}>Look</button>
 		{/if}
@@ -97,7 +97,7 @@
 {/each}
 
 <style>
-	/* As the agents window has it: only one of the two is ever loaded with its styles for sure. */
+	/* As the AI access window has it: only one of the two is ever loaded with its styles for sure. */
 	:global(.modal.oxidian-agents-modal) {
 		width: min(760px, 94vw);
 	}

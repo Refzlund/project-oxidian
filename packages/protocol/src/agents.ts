@@ -2,11 +2,14 @@
 	──────────────────────────────
 	   Agents and workspaces
 	──────────────────────────────
-	An AI agent works in a vault through a WORKSPACE: a name, a colour, the folders it may read or edit, an expiry and
-	one secret key. It belongs to the person who made it, never sees or does more than they may, and any machine that
-	holds the key joins it again without anyone's help (an agent's cloud machine is thrown away often). See
-	Docs/Agents (design).md.
+	AI agents work in a vault through a WORKSPACE: a name, a colour, the folders it may read or edit, perhaps an end, and
+	one secret key. It belongs to the person who made it and never sees or does more than they may. It isn't one agent but
+	a way in: any number of chats, on any number of machines, use it at once, and any machine that holds the key joins again
+	without anyone's help (an agent's cloud machine is thrown away often). See Docs/Agents (design).md.
 
+	→ NOTE: people read "AI access", and call one of these "an access". Here, on the wire, in the database and in commands it
+	  keeps the names it began with (`agents`, `agentId`, workspace), so that plugins, programs and keys already out go on
+	  working.
 	→ KEY: the workspace key is a long-lived bearer secret. The server keeps only its SHA-256, shows it once, and takes
 	  it in a request's body or `authorization` header alone: never in a URL's path or query, which servers and proxies
 	  log. A workspace link carries it after `#`, which no HTTP client sends.
@@ -28,6 +31,8 @@ export interface WorkspaceKey {
 	secret: string;
 }
 
+/** What every key starts with: a text that has it may hold one. */
+const KEY_START = 'oxw1.';
 const KEY = /^oxw1\.([A-Za-z0-9_-]{8,32})\.([A-Za-z0-9_-]{43})$/;
 
 /**
@@ -108,6 +113,84 @@ export interface AgentFolder {
  */
 export const AGENTS_MAY_GET_CLOSED: boolean = false;
 
+// ── The chats that use it ──
+
+/**
+ * A chat as its program names it. A LABEL AND NEVER A RIGHT: whoever holds the key can say any name, so nothing is allowed,
+ * refused or hidden by it. It says which chat to ask about a file.
+ */
+export interface AgentChatSaid {
+	/** The chat's own id, as its program shows it elsewhere (Claude Code's session id), as `chatId` makes it. */
+	id: string;
+	/** What it's called, when the program or the agent gave it a name (`chatName`). */
+	name?: string;
+}
+
+/**
+ * @description A chat's id as it's kept and compared. A stranger's text: anything but letters, digits and `. _ : -` becomes
+ *   `-`, and it's cut at `LIMITS.agentChatIdMax`, so it can stand in an address, a log line or a file name as it is.
+ * @returns null when nothing is left to go by, and for a text with a workspace key in it, given here by mistake: labels are
+ *   kept and shown
+ * @example chatId('01J8-ZK/Δ2') // '01J8-ZK--2'
+ */
+export function chatId(text: string): string | null {
+	if (text.includes(KEY_START)) return null;
+	const id = text.trim().replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, LIMITS.agentChatIdMax);
+	return /[A-Za-z0-9]/.test(id) ? id : null;
+}
+
+/**
+ * @description A chat's name on one line, at most `LIMITS.nameMax` long, without the characters nobody sees: control
+ *   characters, and those that turn the direction of the text around them, which can make a line read as another.
+ * @returns null when nothing is left, and for a text with a workspace key in it
+ */
+export function chatName(text: string): string | null {
+	if (text.includes(KEY_START)) return null;
+	const line = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
+	return [...line].slice(0, LIMITS.nameMax).join('').trim() || null;
+}
+
+/** What a program said of its chats, as far as it can be used: a label that doesn't fit must never keep a machine out. */
+function chatsSaid(value: unknown): AgentChatSaid[] {
+	const chats = new Map<string, AgentChatSaid>();
+	for (const said of Array.isArray(value) ? value.slice(-LIMITS.agentChatsAtOnce) : []) {
+		const { id: rawId, name: rawName } = (said ?? {}) as Record<string, unknown>;
+		const id = typeof rawId === 'string' ? chatId(rawId) : null;
+		const name = typeof rawName === 'string' ? chatName(rawName) : null;
+		if (id) chats.set(id, name ? { id, name } : { id });
+	}
+	return [...chats.values()];
+}
+
+/** A chat that used a workspace in the last `LIMITS.agentForgetMs`, for its person (`GET agents/<id>/use`). */
+export interface AgentChat {
+	/** As in `AgentChange.by` and `AgentMachine.chats`, and what `?chat=` takes. */
+	id: string;
+	/**
+	 * What the id stands for:
+	 * - `chat`: one chat, by the id its own program gives it, which its person can find there;
+	 * - `connection`: one connection of a program over MCP, usually one chat. The id was made here and is nowhere else, so
+	 *   show the name (what the program calls itself) and when it was;
+	 * - `unnamed`: nobody said which chat. It stands for everything that came so from one machine (the id is that machine's
+	 *   `deviceId`; listed once it changed something), or, for requests with the key alone, from one program (its name) or from
+	 *   any. It may be several chats.
+	 */
+	kind: 'chat' | 'connection' | 'unnamed';
+	name?: string;
+	/** The machine it last worked on. Its name is kept here, as the machine may be forgotten sooner than the chat. */
+	deviceId: DeviceId;
+	machine: string;
+	/** When it was first and last heard of (ms); the last is up to ten minutes old. */
+	first: number;
+	last: number;
+	/** Files it changed, or may have (`AgentChangeBy.chats`), and how many of them its person hasn't looked at yet. */
+	files: number;
+	unseen: number;
+}
+
+/** A chat beside something it did, for showing who that was: of one not heard of for `LIMITS.agentForgetMs` only its id is left. */
+export type AgentChatLabel = Pick<AgentChat, 'id'> & Partial<Pick<AgentChat, 'kind' | 'name' | 'machine'>>;
+
 /** A machine that joined a workspace with its key. */
 export interface AgentMachine {
 	/** Its id in session tokens and on the socket (a `Principal.device`), as a device's. */
@@ -120,6 +203,11 @@ export interface AgentMachine {
 	build?: string;
 	/** The two-letter country the server saw it connect from, when the platform says. */
 	country?: string;
+	/**
+	 * The chats at work in its folder, as it said when it last signed in (`AgentChat.id`); several share the one folder. Absent
+	 * for requests with the key alone, which say it each time, from a server before 0.5, and to anyone but its person.
+	 */
+	chats?: string[];
 }
 
 /** A folder a workspace changed something in just now (`LIMITS.agentWorkingMs`), for the mark in the file list. */
@@ -143,17 +231,23 @@ export interface Agent {
 	created: number;
 	/** When its key was made (the last "New key"). */
 	keyMade: number;
+	/** When it ends by itself (ms), or `NO_END`: ask `hasEnd` before showing or counting down to it. */
 	expires: number;
 	/** When it was ended (by hand, or with its person); null while it works. Ended ones are listed for 30 days. */
 	ended: number | null;
+	/** The latest `LIMITS.agentMachinesListed` that were there. All of them: `GET agents/<id>/use`. */
 	machines: AgentMachine[];
 	working: AgentWork[];
 	/** Files it changed since the person last looked (`POST agents/<id>/seen`). */
 	unseen: number;
 	/** Its deletes are being refused (`LIMITS.agentDeletesHour`) until this moment, or until the person allows them. */
 	deletesHeldUntil: number | null;
-	/** Its requests are being refused (`LIMITS.agentRequestsHour`, or all agents' `agentRequestsDay`) until this moment. */
-	limitedUntil: number | null;
+	/**
+	 * Requests made with it today, on all its machines (the day is UTC's, as Cloudflare's: a free server has 100,000 a day for
+	 * everyone). Counted as Cloudflare bills them: messages over a live connection count as one for every 20. Nothing is
+	 * refused by it. Absent from a server before 0.5, and to anyone but its person.
+	 */
+	requestsToday?: number;
 	/** The device its person made it on: whoever has that device had the key. Absent from an older server. */
 	madeOn?: DeviceId;
 }
@@ -167,8 +261,20 @@ export interface AgentSelf {
 	personName: string;
 	folders: AgentFolder[];
 	includePrivate: boolean;
+	/** When it ends by itself (ms), or `NO_END` (`hasEnd`). */
 	expires: number;
 }
+
+/**
+ * `expires` of a workspace without an end: a moment nobody waits for, rather than null.
+ * → KEY: plugins up to 0.10 and programs up to 0.4 read `expires` as a number, count down to it and turn it into a date: to
+ *   them it's a workspace that works until 2200. No later date will do: a server rolled back to 0.4 sets an alarm at the
+ *   next `expires`, and Cloudflare counts those in nanoseconds, which end in 2262.
+ */
+export const NO_END = Date.UTC(2200, 0, 1);
+
+/** Whether a workspace ends by itself at some moment. */
+export const hasEnd = (expires: number): boolean => expires < NO_END;
 
 /** The answer to `POST agents/session`: an ordinary session, for a machine of the workspace. */
 export interface AgentSession {
@@ -190,12 +296,47 @@ export interface AgentChange {
 	action: 'new' | 'changed' | 'moved' | 'deleted';
 	/** 'moved': where it was before. */
 	from?: string;
-	/** Its first and its last change to the file (ms); the last is up to `LIMITS.agentChangeEveryMs` old. */
+	/** The workspace's first and last change to the file (ms); the last is up to `LIMITS.agentChangeEveryMs` old. */
 	first: number;
+	last: number;
+	/**
+	 * Who did it, as far as that is known, the latest first: one entry for each chat (or few chats, `AgentChangeBy.chats`)
+	 * that changed the file, the last twenty. Absent: nobody can say, as it was changed before the server kept this (0.5).
+	 */
+	by?: AgentChangeBy[];
+}
+
+/** One chat's part in a file (`AgentChange.by`), or that of a few chats that can't be told apart. */
+export interface AgentChangeBy {
+	/**
+	 * `AgentChat.id`s. One: that chat. Several: they worked in the same folder on the same machine, where a change on disk
+	 * says nothing of who made it; it was one of them, and it isn't known which. Never empty. An id that `GET agents/<id>/use`
+	 * doesn't list is of a chat not heard of for `LIMITS.agentForgetMs`.
+	 */
+	chats: string[];
+	/** The latest thing they did to it: `new` for who made it, whatever they changed after. */
+	action: AgentChange['action'];
+	/** Their last change to it (ms). */
 	last: number;
 }
 
-/** `GET agents/<id>/changes`: newest first. `next`: ask again with `?before=<next>`. */
+/**
+ * `GET agents/<id>/use`: who uses a workspace, for its page: every chat and every machine that was there in the last
+ * `LIMITS.agentForgetMs`, the latest first, 500 of each at most. Its person only. A server before 0.5: `not-found`.
+ * Costs a look at every file the workspace changed: ask when the page is opened, not with each `changed`.
+ */
+export interface AgentUse {
+	chats: AgentChat[];
+	machines: AgentMachine[];
+	/** Files of which nobody can say who changed them (`AgentChange.by` absent): what `?chat=` without an id lists. */
+	unknown: number;
+}
+
+/**
+ * `GET agents/<id>/changes`: newest first. `next`: ask again with `?before=<next>`.
+ * `?chat=<id>`: only files that chat changed or may have, by when the file was last changed; `?chat=`: only those nobody can
+ * say it of. A server before 0.5 ignores it and answers with all of them: a page without any `by` says so.
+ */
 export interface AgentChanges {
 	/**
 	 * Only when asked for (`?opened`), as it costs a look at many files: a file the person can read stays out of the workspace though it's in its folders, as somebody
@@ -214,7 +355,9 @@ export interface AgentLogEntry {
 	/**
 	 * `made`, `edited` (its name, folders or expiry), `new-key`, `ended`; `joined`: a machine used the key for the first
 	 * time (`detail`: its name, and the country); `refused`: it tried something outside its folders (`detail`: how many
-	 * times, at most one entry an hour); `deletes-held` and `limited`: a brake below stopped it (`limited` with the detail `history`: `history-full`).
+	 * times, at most one entry an hour); `deletes-held`: the brake on deletes stopped it; `limited` with the detail `history`: no
+	 * more of what it replaces can be kept (`history-full`). `limited` without a detail is from a server before 0.5, which
+	 * counted requests and made it wait.
 	 */
 	kind: 'made' | 'edited' | 'new-key' | 'ended' | 'joined' | 'refused' | 'deletes-held' | 'limited';
 	detail?: string;
@@ -228,8 +371,11 @@ const agentFolders = v.pipe(v.array(agentFolder), v.minLength(1), v.maxLength(LI
  */
 export const AGENT_COLORS = ['#e8590c', '#0c8599', '#5f3dc4', '#2b8a3e', '#c2255c', '#1864ab', '#a61e4d', '#846358'] as const;
 const agentColor = v.pipe(v.string(), v.regex(/^#[0-9a-fA-F]{6}$/));
-/** Days from now until it expires. There is no "never": a key nobody thinks of any more must stop by itself. */
-const agentDays = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(LIMITS.agentDaysMax));
+/**
+ * Days from now until it ends by itself, or null: never. A server before 0.5 refuses null (`bad-request`) and takes an absent
+ * one for 30 days: a client that means "no end" sends null, so that nobody gets an end they weren't told of.
+ */
+const agentDays = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(LIMITS.agentDaysMax)));
 
 /** `POST agents` → `{ agent, key }`: the only answer (with `agents/<id>/key`) that ever holds the key. */
 export const AgentCreateRequest = v.object({
@@ -238,7 +384,7 @@ export const AgentCreateRequest = v.object({
 	folders: agentFolders,
 	/** `true` is refused (`no-private`) while `AGENTS_MAY_GET_CLOSED` is off. */
 	includePrivate: v.optional(v.boolean(), false),
-	days: v.optional(agentDays, LIMITS.agentDaysDefault)
+	days: v.optional(agentDays, null)
 });
 export type AgentCreateRequest = v.InferOutput<typeof AgentCreateRequest>;
 /** As a client writes it: what has a default may be left out. */
@@ -258,10 +404,26 @@ export type AgentEditRequest = v.InferOutput<typeof AgentEditRequest>;
 export const AgentSessionRequest = v.object({
 	agentId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{8,32}$/)),
 	secret: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{43}$/)),
-	/** The machine's own id from an earlier answer; absent, or one the server dropped: it joins as a new machine. */
+	/**
+	 * The machine's own id from an earlier answer. Absent, or one the server dropped (a new key; unseen for
+	 * `LIMITS.agentForgetMs`): it joins as a new machine, and carries on with what it had not sent yet under its new id.
+	 */
 	machine: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,64}$/))),
 	name: NameSchema,
-	build: v.optional(v.pipe(v.string(), v.maxLength(40)))
+	build: v.optional(v.pipe(v.string(), v.maxLength(40))),
+	/**
+	 * The chats at work in this machine's folder (`AgentChatSaid`), `LIMITS.agentChatsAtOnce` at most, the latest last. What the
+	 * latest sign-in says holds for everything the machine writes from then on, over HTTP and over its socket, until the next
+	 * one: a write needs nothing with it. Absent or empty: nobody said, and what it writes counts as the machine's own
+	 * (`AgentChat.kind` `unnamed`).
+	 * → KEY: when the list changes, sign in again at once (a token from before goes on working), and every sign-in says it anew.
+	 *   Name a chat before what it changed is sent, and leave one out only once everything changed while it was there is sent:
+	 *   otherwise a file is put down to a chat that never touched it.
+	 * → What doesn't fit is cleaned or left out, never refused: a label mustn't keep a machine from joining.
+	 */
+	chats: v.optional(v.pipe(v.unknown(), v.transform(chatsSaid)), []),
+	/** Someone works in the folder who gave no chat id (another program, a person's own shell): it may have been them too. */
+	unnamed: v.optional(v.boolean(), false)
 });
 export type AgentSessionRequest = v.InferOutput<typeof AgentSessionRequest>;
 
@@ -284,6 +446,11 @@ export interface Claim {
 	since: number;
 	/** When it frees itself unless its machine is heard from (`LIMITS.claimMs` after it last was). */
 	until: number;
+	/**
+	 * Open lanes of the caller's own workspace inside the folder: no part of it, so the claim doesn't keep the caller from
+	 * writing there. Absent when there are none.
+	 */
+	lanes?: string[];
 }
 
 /** `GET folders`: the vault's folder settings and claims, as far as the caller may see those folders. */
@@ -325,11 +492,38 @@ export interface Lane {
 	personId: PersonId;
 	agentId: string | null;
 	by: string;
+	/**
+	 * The chat of that agent it was opened from (several: one of them, as in `AgentChangeBy.chats`). A label: any chat of the
+	 * workspace may go on with it. Told to its person and to the workspace itself; absent for a person's own lane, and for one
+	 * opened before 0.5.
+	 */
+	chats?: AgentChatLabel[];
+	/**
+	 * Only in the answer to `POST lanes`: nothing was opened, this lane was open already under that name on that base. Another
+	 * chat may be at work in it, one that gave no id too (`chats` says which, as far as it's known): whoever asked goes on in it
+	 * on purpose, or opens one of their own under another name.
+	 */
+	already?: true;
 	created: number;
 	state: 'open' | 'merged' | 'discarded';
 	/** Files it changes now. */
 	files: number;
 }
+
+/**
+ * The folder a base's lanes go to. A workspace that reads the base and may edit this one proposes changes: its chats work in
+ * lanes there, and its person merges them. (An empty base is the whole vault.)
+ * @example lanesFolder('Projects/Site') // 'Projects/Site/Lanes'
+ */
+export const lanesFolder = (base: string): string => (base === '' ? 'Lanes' : `${base}/Lanes`);
+
+/**
+ * Whether a path is in a lane, by the name the server gives its folder: `Lanes/<name> <4 random characters>`. For what counts the
+ * notes of a folder by what is in them, as events and their reminders: a note in a lane stands for one in the base, which is
+ * counted there. (A folder of a person's own that is named just so is taken for one.)
+ * @example inLane('Calendar/Lanes/plan the week x7Qa/Gym.md') // true
+ */
+export const inLane = (path: string): boolean => /(?:^|\/)Lanes\/[^/]+ [\w-]{4}\//i.test(path);
 
 /** One file of a lane compared with the base as it is now. */
 export interface LaneFile {
@@ -380,15 +574,14 @@ export interface LaneMergeResult {
 	changed: LaneFile[];
 }
 
-/** `POST lanes`: opens a lane, or answers the open one of that name on that base (so a new machine carries on). */
+/**
+ * `POST lanes`: opens a lane, or answers the open one of that name on that base (so a new machine carries on; `Lane.already`).
+ * Its files go to `Lanes/<name> <random>` in the base; for an agent that may not write there, in the first folder it may edit.
+ * `Lane.folder` says which. A lane inside its base is no part of it: it's never compared, merged or claimed with it.
+ */
 export const LaneOpenRequest = v.object({
 	name: v.pipe(NameSchema, v.regex(/^[^\\/:*?"<>|.][^\\/:*?"<>|]*$/)),
-	base: VaultPathSchema,
-	/**
-	 * Where its files go. Persons only (`bad-request` from an agent, whose answer would tell it what is in the folder);
-	 * absent: `Lanes/<name> <random>` in the base, for an agent in the first folder it may edit. `Lane.folder` says which.
-	 */
-	folder: v.optional(VaultPathSchema)
+	base: VaultPathSchema
 });
 const lanePaths = v.pipe(v.array(VaultPathSchema), v.minLength(1), v.maxLength(LIMITS.laneBatch));
 /** `POST lanes/<id>/take`: copies base files into the lane to change them. `remove`: marks them deleted by the lane. */

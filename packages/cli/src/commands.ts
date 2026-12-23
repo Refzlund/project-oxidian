@@ -11,11 +11,12 @@ import { fetchCommand, LIMITS, workspaceAddress } from '@oxidian/protocol';
 import { numberOf, vaultPath, type Asked } from './args';
 import { lastLines, startBackground } from './background';
 import { scriptAs } from './called';
+import { cameBy, chatOf } from './chats';
 import { call, holderOf, Lock, type Holder } from './control';
 import { Failure, failureOf, usage } from './failure';
 import { EXIT, type ClaimJson, type DoneJson, type FlushJson, type JoinJson, type KeepJson, type LaneJson, type ListJson, type LogJson, type StatusJson } from './index';
 import { argsOf, join, targetOf } from './join';
-import { Machine } from './machine';
+import { endOf, Machine } from './machine';
 import { serveMcp } from './mcp';
 import { runtime } from './net';
 import { currentState, findJoined, removeState, saveState, stateDir, type State } from './state';
@@ -98,8 +99,12 @@ async function alone<T>(state: State, ctx: Context, name: string, args: unknown)
 	const machine = await Machine.open(state, { version: ctx.version });
 	const done = machine.prepare(name, args);
 	try {
-		if (!Machine.SERVER_ALONE.has(name)) await machine.begin();
-		return (await machine.run(name, args)) as T;
+		const syncs = !Machine.SERVER_ALONE.has(name);
+		if (syncs) await machine.begin();
+		const answer = (await machine.run(name, args)) as T;
+		// Now rather than first: this may be what sent the last of theirs.
+		if (syncs) await machine.leaveOutChats();
+		return answer;
 	} finally {
 		done();
 		await machine.end();
@@ -127,6 +132,9 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 	if (command === 'mcp') return mcpCommand(args[0], options);
 
 	const state = await findJoined(typeof options.folder === 'string' ? options.folder : null, ctx.cwd, command === 'leave');
+	const chat = chatOf(options);
+	// These two ask nothing of the vault, and change nothing in it.
+	if (command !== 'log' && command !== 'stop') await cameBy(state.id, chat);
 	const pathOf = (typed: string) => vaultPath(typed, state.folder, ctx.cwd);
 	const folderOf = (typed: string) => pathOf(typed) || fail('The whole vault can\'t be used here; name a folder in it.');
 	const asked = <T>(name: string, about: unknown = null) => ask<T>(state, ctx, name, about);
@@ -160,7 +168,7 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 			return { json, text: claimText(json) };
 		}
 		case 'lane': {
-			const json = await asked<LaneJson>('lane', laneArgs(args, options, pathOf, folderOf));
+			const json = await asked<LaneJson>('lane', { ...laneArgs(args, options, pathOf, folderOf), chat: chat?.id });
 			return { json, text: laneText(json) };
 		}
 		case 'watch': {
@@ -212,10 +220,11 @@ function laneArgs(args: string[], options: Asked['options'], pathOf: (typed: str
 	const [what, ...rest] = args;
 	const text = (name: string) => (typeof options[name] === 'string' ? options[name] : undefined);
 	const lane = text('lane');
+	const goOn = !!options['go-on'];
 	if (what === 'open') {
 		const base = text('base');
 		if (rest.length !== 1 || !base) throw usage('`oxidian lane open` needs a name and the folder it changes.', 'Usage: oxidian lane open <name> --base <folder>');
-		return { do: what, args: rest, base: folderOf(base) };
+		return { do: what, args: rest, base: folderOf(base), goOn };
 	}
 	const keep: Record<string, 'lane' | 'base'> = {};
 	for (const choice of (options.keep as string[] | undefined) ?? []) {
@@ -223,11 +232,12 @@ function laneArgs(args: string[], options: Asked['options'], pathOf: (typed: str
 		keep[pathOf(path)] = whose as 'lane' | 'base';
 	}
 	// A lane's name isn't a path: only the machine can tell the two apart, by the lanes there are.
-	return { do: what, args: rest.map((a, i) => (i === 0 && !lane && !/[\\/]/.test(a) ? a : pathOf(a))), lane, keep: options.keep ? keep : undefined };
+	return { do: what, args: rest.map((a, i) => (i === 0 && !lane && !/[\\/]/.test(a) ? a : pathOf(a))), lane, keep: options.keep ? keep : undefined, goOn };
 }
 
 async function joinCommand(args: string[], options: Asked['options'], ctx: Context): Promise<Answer> {
 	const typed = options.stdin ? await text(process.stdin) : null;
+	const chat = chatOf(options);
 	const { link, folder } = argsOf(args, typed, process.env);
 	const target = targetOf(link, typed, process.env);
 	const megabytes = numberOf(options, 'max-file', 1, 10_000);
@@ -238,10 +248,12 @@ async function joinCommand(args: string[], options: Asked['options'], ctx: Conte
 			name: typeof options.name === 'string' ? options.name : undefined,
 			version: ctx.version,
 			fileMax: megabytes === undefined ? undefined : Math.min(megabytes * 1024 * 1024, Number.MAX_SAFE_INTEGER),
-			useExisting: !!options['use-existing']
+			useExisting: !!options['use-existing'],
+			chat
 		},
 		stopBackground
 	);
+	await cameBy(state.id, chat);
 	let watching = !options['no-watch'];
 	await wantBackground(state, watching);
 	if (watching)
@@ -254,14 +266,15 @@ async function joinCommand(args: string[], options: Asked['options'], ctx: Conte
 			await wantBackground(state, false);
 		}
 	const { self } = state;
-	// The folders again from the sign-in just made; `hidden` ones aren't the workspace's to know of.
-	const json: JoinJson = { ok: true, folder: state.folder, workspace: self.name, person: self.personName, folders: self.folders, expires: new Date(self.expires).toISOString(), watching, again };
+	// The folders again from the sign-in just made; `hidden` ones aren't an agent's to know of.
+	const json: JoinJson = { ok: true, folder: state.folder, workspace: self.name, person: self.personName, folders: self.folders, expires: endOf(self.expires), watching, again, chat: chat?.id ?? null };
 	return { json, text: joinText(json) };
 }
 
 /** Serves MCP until its input ends; it answers nothing itself. */
 async function mcpCommand(link: string | undefined, options: Asked['options']): Promise<Answer> {
 	const env = process.env;
+	const chat = chatOf(options);
 	let target;
 	if (link !== undefined || env.OXIDIAN_KEY?.includes('/agent/')) target = targetOf(link, null, env);
 	else {
@@ -269,6 +282,6 @@ async function mcpCommand(link: string | undefined, options: Asked['options']): 
 		target = { server: state.server, vault: state.vault, key: { agentId: state.agentId, secret: state.secret } };
 	}
 	process.stderr.write(`oxidian: serving ${workspaceAddress(target.server, target.vault)} over standard input and output.\n`);
-	await serveMcp(target, process.stdin, process.stdout, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(LIMITS.offlinePollMs * 12) }));
+	await serveMcp({ ...target, chat: chat?.id }, process.stdin, process.stdout, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(LIMITS.offlinePollMs * 12) }));
 	return { json: { ok: true }, text: [] };
 }

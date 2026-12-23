@@ -44,6 +44,7 @@ import {
 	type ReminderRule,
 	type StyleRule
 } from '@oxidian/calendar'
+import { inLane } from '@oxidian/protocol'
 import { BasesView, moment, parseYaml, type BasesPropertyId, type Plugin, type QueryController, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { uses12Hour } from '../editor/clock'
@@ -210,13 +211,15 @@ export class CalendarBasesView extends BasesView {
 	/**
 	 * Copies the base's results into events, read with the view's property lists (the engine's
 	 * `viewEntries`, which the companion app runs on the same notes). Notes without a readable start
-	 * aren't events and are skipped. The view's Sort and chosen Properties come with them; its Limit
-	 * doesn't, as Bases has applied it already.
+	 * aren't events and are skipped, and so are those in a lane: each stands for one that is there already, or
+	 * is only proposed. The view's Sort and chosen Properties come with them; its Limit doesn't, as Bases has
+	 * applied it already.
 	 */
 	#readEntries(): void {
 		const options = this.#model.options
 		const config = this.config
-		const notes = (this.data?.data ?? []).map((result) => ({
+		const results = (this.data?.data ?? []).filter((result) => !inLane(result.file.path))
+		const notes = results.map((result) => ({
 			file: result.file,
 			path: result.file.path,
 			title: result.file.basename,
