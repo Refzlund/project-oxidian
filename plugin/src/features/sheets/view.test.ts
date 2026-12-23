@@ -1608,6 +1608,35 @@ describe('two people in one spreadsheet, live', () => {
 			expect(noticesShown.slice(from)).toHaveLength(0)
 		})
 
+		// Mutant killed: the second merged against the text the first left, which this view never took in.
+		test.each(['before the second', 'only after it'])('a program edits the file twice, the first can\'t be taken in, and the error is gone %s: both have both edits, and hers', async (gone) => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				a.session.type('B1', 'hers')
+				await atRest(people)
+				await a.view.save()
+				await settle()
+				const { load } = a.session
+				a.session.load = () => {
+					throw new TypeError('put in by a test')
+				}
+				const first = a.vault.disk('Budget').replace('"cell":"A2","input":"name2"', '"cell":"A2","input":"by hand"')
+				a.vault.outside('Budget', first)
+				await settle()
+				if (gone === 'before the second') a.session.load = load
+				const second = first.replace('"cell":"A5","input":"name5"', '"cell":"A5","input":"by hand too"')
+				a.vault.outside('Budget', second)
+				await settle()
+				a.session.load = load
+				await a.view.save()
+				await atRest(people)
+				for (const side of [a, b]) expect(cells(side)).toMatchObject({ A2: 'by hand', A5: 'by hand too', B1: 'hers' })
+				expect(a.vault.disk('Budget')).toContain('"by hand"')
+				expect(a.vault.disk('Budget')).toContain('"by hand too"')
+			})
+		})
+
 		test('someone who may only read is told nothing: there is nothing of theirs to save', async () => {
 			const timers = heldTimers(toldAfter)
 			const from = noticesShown.length
