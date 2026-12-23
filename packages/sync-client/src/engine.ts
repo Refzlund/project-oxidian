@@ -1230,7 +1230,7 @@ export class SyncEngine {
 
 	private async lookAtHeld(): Promise<void> {
 		if (!(await this.loaded()) || this.signedOut) return;
-		await this.lookBurst(this.leaving.waiting());
+		await this.lookBurst(this.leaving.waiting(), true);
 	}
 
 	/** Waits until nothing is queued, pulled or waiting to be sent. */
@@ -1319,8 +1319,10 @@ export class SyncEngine {
 	 * `rm -rf` tells of its files one by one, and sent one by one the brake would never see how many they are. A pass
 	 * counts them together once no more have come for a moment. So is one this machine left alone: a pass knows it's no delete
 	 * (`forgetLeftAlone`). And so is a new file that may be the missing one, moved and written to (`mayBeMovedHere`).
+	 * @param again - nothing happened to it: a file told to wait is only looked at once more. That never puts off a pass that is
+	 *   coming: `flush` looks more often than the pass waits, and it would never come.
 	 */
-	private async leftToScan(path: string): Promise<boolean> {
+	private async leftToScan(path: string, again = false): Promise<boolean> {
 		if (!this.ctx.counted) return false;
 		let stat: Stat | null;
 		try {
@@ -1330,6 +1332,7 @@ export class SyncEngine {
 			return false;
 		}
 		if (this.tree.get(path) ? stat : !stat || !(await this.mayBeMovedHere({ path, ...stat }))) return false;
+		if (again && this.deletesTimer) return true;
 		this.deletesTimer?.();
 		this.deletesTimer = this.clock().after(LIMITS.agentQuietMs, () => {
 			this.deletesTimer = null;
@@ -1349,11 +1352,12 @@ export class SyncEngine {
 	/**
 	 * The files of a burst: new ones go up in batches (`sendNewFiles`), the rest are looked at several at once
 	 * (`lookAll`). Stopped by the server's request limit, the rest wait for the next pass, which finds them.
+	 * `again`: see `leftToScan`.
 	 */
-	private async lookBurst(paths: string[]): Promise<void> {
+	private async lookBurst(paths: string[], again = false): Promise<void> {
 		const files: { path: string; size: number; mtime: number }[] = [];
 		for (const path of paths) {
-			if (await this.leftToScan(path)) continue;
+			if (await this.leftToScan(path, again)) continue;
 			// On an agent's machine one that can't be looked at doesn't hold up the others: its own look, below, says why.
 			const stat = await this.ports.fs.stat(path).catch((e: unknown) => {
 				if (!this.api.forAgent) throw e;
