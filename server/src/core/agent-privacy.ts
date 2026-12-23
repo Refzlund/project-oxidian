@@ -597,7 +597,8 @@ export class AgentPrivacy {
 	/** When the next hold or wait ends; one waiting for its device's edits ends when they arrive, not at a time. */
 	nextDue(): number | null {
 		const ends = 'f.created + COALESCE(f.hold_ms, ?)';
-		const waiting = "FROM agent_waits w JOIN files f ON f.file_id = w.file_id WHERE f.wait_device IS NULL AND f.deleted = 0";
+		// (`CROSS`: from the few that wait to their files. SQLite would go through every file otherwise, and this is asked after each request.)
+		const waiting = "FROM agent_waits w CROSS JOIN files f ON f.file_id = w.file_id WHERE f.wait_device IS NULL AND f.deleted = 0";
 		const next = this.sql.all<{ t: number | null }>(`SELECT MIN(${ends}) AS t ${waiting} AND ${ends} > ?`, LIMITS.holdMs, LIMITS.holdMs, this.now())[0]?.t ?? null;
 		// A picture past its own hold that waits for its note isn't due: the note is. Said to be, the alarm would never rest.
 		const over = this.sql.all<FileRow>(`SELECT f.* ${waiting} AND ${ends} <= ?`, LIMITS.holdMs, this.now()).some((row) => !this.isNew(row));

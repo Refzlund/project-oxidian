@@ -379,7 +379,16 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 		addColumn(sql, 'agents', 'hidden', 'TEXT');
 		addColumn(sql, 'agents', 'hidden_exact', 'INTEGER NOT NULL DEFAULT 0');
 		addColumn(sql, 'agent_machines', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
-	}
+	},
+	// 36 is held for another branch, as 27 and 28 are: its step goes in this one's place, not after it.
+	undefined,
+	// 37: which notes' log entries are due is asked before every request, and for the next alarm (`VaultCore.logDueNotes`, `nextDue`),
+	// and which files wait for a device's edits at each mark it sends, as somebody types (`Sharing.marked`). Without these that's every
+	// file's row each time. They hold those few that are.
+	`
+	CREATE INDEX IF NOT EXISTS files_log_due ON files (log_due) WHERE log_due IS NOT NULL;
+	CREATE INDEX IF NOT EXISTS files_wait_device ON files (wait_device) WHERE wait_device IS NOT NULL;
+	`
 ];
 
 /** Runs the statements of a script, parted by `;`. */
