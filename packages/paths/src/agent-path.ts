@@ -2,9 +2,10 @@
 	──────────────────────────────
 	   Paths and texts an agent may handle
 	──────────────────────────────
-	An agent's workspace never reaches some of the vault whatever folders it was given: hidden folders (`.obsidian`, whose
-	plugin code runs on people's computers, `.oxidian`, `.trash`), and files that hold logins. The server asks here on every
-	read and write; the program asks too, to say why before anything is sent.
+	An agent's workspace never reaches some of the vault whatever folders it was given: `.obsidian`, whose plugin code runs on
+	people's computers, `.oxidian`, `.trash`, `.git`, and files that hold logins. Nor any other hidden folder, unless its person
+	chose that one (`Agent.hidden`). The server asks here on every read and write; the program asks too, to say why before
+	anything is sent.
 
 	→ KEY: decided on the NAME for both ends, so the server can hold to it. What a file SAYS (`secretIn`) is checked where
 	  its text is at hand: the program before it uploads, the server when a tool writes. It catches accidents, not someone
@@ -13,26 +14,26 @@
 
 /** File names that hold logins or private keys, in lower case. Notes (`.md`) are never matched: "Secrets.md" is a note. */
 const SECRET_NAMES: readonly RegExp[] = [
-	/^\.env(\..+)?$/,
+	/^\.(env|dev\.vars)(\..+)?$/,
 	/\.env$/,
-	/^\.(npmrc|netrc|pypirc|git-credentials|htpasswd|pgpass|dockercfg)$/,
+	/^\.(envrc|npmrc|yarnrc\.yml|netrc|pypirc|git-credentials|htpasswd|pgpass|my\.cnf|mylogin\.cnf|dockercfg|terraformrc|vault-token|s3cfg|boto|credentials(\.json)?)$/,
+	/^\..+_history$/,
 	/^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/,
 	/\.(pem|p12|pfx|jks|keystore|kdbx|ppk)$/,
 	/^(credentials|secrets?|service-account|client_secret[^/]*)\.(json|ya?ml|toml|ini)$/
 ];
-
-/** Whether a file's name says it holds a login or a private key (its last part alone decides). */
-export function isSecretFile(path: string): boolean {
-	const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
-	return SECRET_NAMES.some((pattern) => pattern.test(name));
-}
-
 /**
- * Whether no agent ever sees a path, whatever its workspace's folders say: in or under a hidden folder, a hidden file,
- * or one that holds logins. The server answers as if it didn't exist.
+ * Where programs keep a login under a name that says little: their own hidden folders (`.codex/auth.json`, `.vscode/sftp.json`, `.config/gh/hosts.yml`).
+ * Anywhere else such a file is a project's own. (`path` from the first hidden part on, in lower case.)
  */
-export function hiddenFromAgents(path: string): boolean {
-	return path.split('/').some((part) => part.startsWith('.')) || isSecretFile(path);
+const SECRET_IN_HIDDEN = /\/(credentials|(auth|oauth_creds|application_default_credentials|sftp)\.json|gh\/hosts\.ya?ml|github-copilot\/(hosts|apps)\.json)$/;
+
+/** Whether a file's name says it holds a login or a private key (its last part decides; in a hidden folder, some more names do). */
+export function isSecretFile(path: string): boolean {
+	const lower = path.toLowerCase();
+	const name = lower.slice(lower.lastIndexOf('/') + 1);
+	const hidden = `/${lower}`.indexOf('/.');
+	return SECRET_NAMES.some((pattern) => pattern.test(name)) || (hidden >= 0 && SECRET_IN_HIDDEN.test(lower.slice(hidden)));
 }
 
 /** Why an agent may not make a file at a path (`agentPathProblem`). */
@@ -96,6 +97,68 @@ export const foldPath = (path: string): string => path.normalize('NFC').toLowerC
  */
 export const foldPathWidely = (path: string): string => foldPath(path).toUpperCase();
 
+/** Folders no agent ever sees, chosen or not, at any depth: Obsidian's, Oxidian's and Git's own, and those programs keep logins in. */
+const NEVER: ReadonlySet<string> = new Set(
+	['.obsidian', '.oxidian', '.trash', '.git', '.ssh', '.gnupg', '.aws', '.azure', '.gcloud', '.kube', '.docker', '.terraform.d', '.password-store'].map((name) => foldPathWidely(name))
+);
+const isNever = (part: string): boolean => part.startsWith('.') && NEVER.has(foldPathWidely(part));
+
+/**
+ * @description Whether no agent sees a path, whatever its workspace's folders say: it holds logins, or it is hidden (a file or a
+ *   folder in it starts with a dot) and its person didn't choose that. The server answers as if it didn't exist.
+ *   → KEY: everything in a chosen folder belongs to it, its own dotfiles included, but for what no agent ever sees (`NEVER`,
+ *   `isSecretFile`). A folder in one that wasn't chosen stays shut, also when its name was.
+ * @param chosen - the hidden folders its person chose (`Agent.hidden`): by name, or by place (with a `/`). Compared in any letter
+ *   case and however accents are stored, and no wider: `.ſcratch` is another folder than `.scratch`
+ * @example hiddenFromAgents('Site/.scratch/.gitignore', ['.scratch']) // false
+ * @example hiddenFromAgents('.scratch/a.md', ['.scratch']) // true: at the top of the vault it's one person's own
+ */
+export function hiddenFromAgents(path: string, chosen: readonly string[] = []): boolean {
+	return isSecretFile(path) || inHidden(path, chosen);
+}
+
+/** `hiddenFromAgents` by the hidden folders alone. */
+const inHidden = (path: string, chosen: readonly string[]): boolean => path.split('/').some((part) => part.startsWith('.')) && chosenHidden(path, chosen) === null;
+
+/**
+ * The hidden folder somebody chose that a path is in (or that it is), as the path spells it. Null for a path in none, and for one no
+ * agent ever sees.
+ */
+export function chosenHidden(path: string, chosen: readonly string[]): string | null {
+	const parts = path.split('/');
+	const first = parts.findIndex((part) => part.startsWith('.'));
+	// (At the very top it's one person's own.)
+	if (first < 1 || !chosen.length || parts.some(isNever)) return null;
+	const at = foldPath(path);
+	const name = foldPath(parts[first]);
+	const depths = chosen.map(foldPath).flatMap((folder) => {
+		if (!folder.includes('/')) return folder === name ? [first + 1] : [];
+		return at === folder || at.startsWith(folder + '/') ? [folder.split('/').length] : [];
+	});
+	return depths.length ? parts.slice(0, Math.min(...depths)).join('/') : null;
+}
+
+/**
+ * Why a folder can't be chosen for an agent (`hiddenChoiceProblem`): it isn't hidden (its name has no dot at the start); it's one no
+ * agent ever sees; it's at the top of the vault, where a hidden folder is each person's own and never shared; it isn't a name
+ * every computer can hold.
+ */
+export type HiddenChoiceProblem = 'not-hidden' | 'never' | 'top' | 'unsafe';
+
+/**
+ * @description What is wrong with a hidden folder somebody wants to give an agent, or null.
+ * @param entry - a name (`.scratch`, wherever a folder has it), or a place in the vault (`Site/.scratch`)
+ * @example hiddenChoiceProblem('.Obsidian') // 'never'
+ */
+export function hiddenChoiceProblem(entry: string): HiddenChoiceProblem | null {
+	const parts = entry.split('/');
+	const name = parts[parts.length - 1];
+	if (parts.some((part) => part === '' || part === '.' || part === '..' || nameProblem(part) !== null) || agentNameProblem(name.normalize('NFC')) !== null) return 'unsafe';
+	if (parts.some((part) => isNever(part)) || isSecretFile(name)) return 'never';
+	if (!name.startsWith('.')) return 'not-hidden';
+	return parts.length > 1 && parts[0].startsWith('.') ? 'top' : null;
+}
+
 /**
  * @description Why an agent may not make a file at `path`, or null when it may (its folders still decide). Stricter than
  *   for a person's device: a name that one of the vault's computers can't hold is refused at once, where an agent can
@@ -104,17 +167,18 @@ export const foldPathWidely = (path: string): string => foldPath(path).toUpperCa
  * @param known - folders and files that are there already, spelled as they are. Below one, or at it, its own names aren't
  *   held to `agentNameProblem`: a person chose them (a Mac names its screenshots with a no-break space), and an agent goes on
  *   working there.
- * @returns `secret`: its name says it holds a login; `hidden`: a part starts with a dot; `unsafe`: an empty, `.` or `..`
- *   part, or one with an `agentNameProblem` (in `known`, a `nameProblem`)
+ * @param chosen - the hidden folders its person chose (`hiddenFromAgents`)
+ * @returns `secret`: its name says it holds a login; `hidden`: it's in a hidden folder that wasn't chosen, or is a hidden file outside
+ *   those; `unsafe`: an empty, `.` or `..` part, or one with an `agentNameProblem` (in `known`, a `nameProblem`)
  * @example agentPathProblem('Projects/Site/.env') // 'secret'
  * @example agentPathProblem('.obsidian/plugins/x/main.js') // 'hidden'
  * @example agentPathProblem('Notes/con.md') // 'unsafe'
  */
-export function agentPathProblem(path: string, known: readonly string[] = []): AgentPathProblem | null {
+export function agentPathProblem(path: string, known: readonly string[] = [], chosen: readonly string[] = []): AgentPathProblem | null {
 	const parts = path.split('/');
 	if (parts.some((part) => part === '' || part === '.' || part === '..')) return 'unsafe';
 	if (isSecretFile(path)) return 'secret';
-	if (parts.some((part) => part.startsWith('.'))) return 'hidden';
+	if (inHidden(path, chosen)) return 'hidden';
 	const there = Math.max(0, ...known.filter((at) => at !== '' && (path === at || path.startsWith(at + '/'))).map((at) => at.split('/').length));
 	return parts.some((part, i) => (i < there ? nameProblem(part) : agentNameProblem(part)) !== null) ? 'unsafe' : null;
 }

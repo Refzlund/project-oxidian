@@ -37,6 +37,8 @@ export interface InstructionFor {
 	/** The workspace's name and folders, for telling the agent what it has. */
 	name: string;
 	folders: readonly AgentFolder[];
+	/** The hidden folders it was given (`Agent.hidden`); none when absent. */
+	hidden?: readonly string[];
 }
 
 const withoutSlash = (server: string): string => server.replace(/\/+$/, '');
@@ -63,7 +65,7 @@ export function joinCommands(target: Pick<InstructionFor, 'server' | 'vault' | '
 const lanesOf = (base: AgentFolder, folders: readonly AgentFolder[]): AgentFolder | undefined =>
 	base.level === 'read' ? folders.find((f) => f.level === 'edit' && f.path.toLowerCase() === lanesFolder(base.path).toLowerCase()) : undefined;
 
-/** What an agent may use, a line each. Hidden folders are left out: their names are among what it may not see. */
+/** What an agent may use, a line each. Folders kept from it are left out: their names are among what it may not see. */
 function folderLines(folders: readonly AgentFolder[]): string {
 	const lanes = folders.map((f) => lanesOf(f, folders));
 	return folders
@@ -71,6 +73,12 @@ function folderLines(folders: readonly AgentFolder[]): string {
 		.map((f) => `- ${f.path === '' ? 'the whole vault' : `\`${f.path}\``}: ${f.level === 'edit' ? 'read and write' : lanesOf(f, folders) ? 'read, and propose changes in lanes' : 'read only'}`)
 		.join('\n');
 }
+
+/** The hidden folders an agent was given; nothing when there are none. */
+const hiddenLine = (hidden: readonly string[]): string =>
+	hidden.length === 0
+		? ''
+		: `\n\nFolders whose name starts with a dot are closed to you, except ${hidden.map((entry) => (entry.includes('/') ? `\`${entry}\`` : `any \`${entry}\` in these folders`)).join(', ')}. In one you may do what you may do in the folder it is in, unless it has a line of its own above.`;
 
 /** How to propose changes, for an agent that has a folder where it may. */
 const aboutLanes = (run: string): string => `
@@ -100,7 +108,7 @@ If the first line can't get through (a proxy, for example), save ${programAddres
 ${about.key ? 'The link holds the key to my vault. Give it to the program only as above, never as an argument, and don\'t write it into a file in the vault, a commit or a log.' : `The key is in the environment variable \`${KEY_VARIABLE}\`. Don't write it anywhere else.`}
 
 What you may use:
-${folderLines(about.folders)}${lanes}
+${folderLines(about.folders)}${hiddenLine(about.hidden ?? [])}${lanes}
 
 Nothing is downloaded until you ask for it:
 - \`${run} ls [folder] --deep\` lists what is there.

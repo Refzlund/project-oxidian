@@ -385,7 +385,7 @@ export class Files {
 	writeRescopes(): boolean {
 		if (!this.rescoped.size) return false;
 		for (const agentId of this.rescoped) {
-			const person = editorOf({ person: '', admin: false, agent: { agentId, folders: [], includePrivate: false } });
+			const person = editorOf({ person: '', admin: false, agent: { agentId, folders: [], hidden: [], includePrivate: false } });
 			this.sql.run('INSERT INTO log (file_id, action, path, person, at) VALUES (?, ?, ?, ?, ?)', '', RESCOPE, '', person, this.now());
 		}
 		this.rescoped.clear();

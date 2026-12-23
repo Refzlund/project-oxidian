@@ -34,7 +34,7 @@ export interface AgentDevice extends TestDevice {
  * Makes a workspace as `owner`'s plugin would. `includePrivate`: this server then goes on as if `AGENTS_MAY_GET_CLOSED` were on,
  * for what stands behind it: an agent with Private and narrower files, and an engine that must keep those closed.
  */
-export async function makeAgent(owner: TestDevice, name: string, folders: AgentFolder[], more: { includePrivate?: boolean; days?: number } = {}): Promise<MadeAgent> {
+export async function makeAgent(owner: TestDevice, name: string, folders: AgentFolder[], more: { includePrivate?: boolean; days?: number; hidden?: string[]; hiddenExact?: boolean } = {}): Promise<MadeAgent> {
 	if (more.includePrivate) {
 		const world = World.of(owner);
 		world.server.core(world.vault).people.agents.closedToo = true;
@@ -46,10 +46,11 @@ export async function makeAgent(owner: TestDevice, name: string, folders: AgentF
 /**
  * @description A machine joins a workspace with its key, keeping nothing until it asks (`keep`: what it asks for at once),
  *   and starts syncing.
+ * @param options - `hidden`: its program can keep the hidden folders the workspace was given, as today's says
  */
-export async function joinAgent(world: World, made: MadeAgent, keep: string[] = [], options: JoinOptions = {}): Promise<AgentDevice> {
+export async function joinAgent(world: World, made: MadeAgent, keep: string[] = [], { hidden, ...options }: JoinOptions & { hidden?: boolean } = {}): Promise<AgentDevice> {
 	const login = { server: world.server.url, vault: world.vault, key: made.key };
-	const machine = { name: `cloud-${world.devices.length}` };
+	const machine = { name: `cloud-${world.devices.length}`, hidden };
 	const { device, session } = await joinWorkspace(options.fetch ?? fetch, login, machine);
 	const sessions = workspaceSessions(options.fetch ?? fetch, login, { ...machine, machine: device.deviceId });
 	const folders = [{ path: '', mode: 'skip' as const }, ...keep.map((path) => ({ path, mode: 'keep' as const }))];

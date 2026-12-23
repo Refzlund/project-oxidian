@@ -1,5 +1,5 @@
-import { agentFolderLevel, agentMayWrite } from '@oxidian/access';
-import { foldPath } from '@oxidian/paths';
+import { agentMayWrite, agentReaches, type AgentReach } from '@oxidian/access';
+import { foldPath, hiddenChoiceProblem } from '@oxidian/paths';
 import {
 	AGENT_COLORS,
 	AGENTS_MAY_GET_CLOSED,
@@ -66,6 +66,9 @@ interface AgentRow {
 	day_calls: number;
 	/** The device its person made it on; null from before that was kept. */
 	made_on: string | null;
+	/** The hidden folders its person chose (JSON, `AgentHidden.hidden`); null: none. */
+	hidden: string | null;
+	hidden_exact: number;
 }
 
 /**
@@ -85,6 +88,8 @@ interface MachineRow {
 	country: string | null;
 	/** The chats at work in its folder, as it said when it last signed in (JSON, a `chatList`); null when it never said. */
 	chats: string | null;
+	/** Its program can keep hidden folders (`AgentSessionRequest.hidden`). */
+	hidden: number;
 }
 
 /** Requests of a workspace in one day. */
@@ -106,6 +111,8 @@ export interface MachineInfo {
 	/** The chats at work in its folder, and whether someone is who gave no id (`AgentSessionRequest`). Not for `tools`: each request says. */
 	chats?: readonly AgentChatSaid[];
 	unnamed?: boolean;
+	/** Its program can keep the hidden folders the workspace was given. `tools` always can: they put nothing on a disk. */
+	hidden?: boolean;
 }
 
 /** Ended workspaces stay listed, with what they made, this long. */
@@ -142,6 +149,10 @@ const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIn
 /** A folder as folders are compared: no slash at its end, any letter case, accents however they are stored. */
 const folderKey = (path: string): string => foldPath(path.replace(/\/+$/, ''));
 const foldersOf = (row: Pick<AgentRow, 'folders'>): StoredFolder[] => JSON.parse(row.folders) as StoredFolder[];
+const hiddenOf = (row: Pick<AgentRow, 'hidden'>): string[] => (row.hidden === null ? [] : (JSON.parse(row.hidden) as string[]));
+const reachOf = (row: Pick<AgentRow, 'folders' | 'hidden'>): AgentReach => ({ folders: foldersOf(row), hidden: hiddenOf(row) });
+/** Chosen hidden folders as a row keeps them: each once. */
+const storedHidden = (hidden: readonly string[]): string | null => (hidden.length ? JSON.stringify([...new Map(hidden.map((folder) => [foldPath(folder), folder])).values()]) : null);
 /** When a workspace ends that is given these days from now; null: never. */
 const endOf = (days: number | null, now: number): number => (days === null ? NO_END : now + days * DAY_MS);
 /** The chats what a machine writes is put down to: as it said, or the machine itself (`AgentChat.kind` `unnamed`). */
@@ -182,7 +193,7 @@ export class Agents {
 	 *   never more than the caller may (`Sharing.level`).
 	 * @param secretHash - SHA-256 of the key's secret, as the Worker made it
 	 * @param device - the caller's, which is shown the key
-	 * @throws forbidden for an agent (the RPC list refuses it first); no-private
+	 * @throws forbidden for an agent (the RPC list refuses it first); no-private; bad-request for a hidden folder no agent may have
 	 */
 	create(reader: Reader, req: AgentCreateRequest, secretHash: string, device: string): Agent {
 		if (reader.agent) throw new SyncError('forbidden');
@@ -192,8 +203,8 @@ export class Agents {
 		const color = req.color?.toLowerCase() ?? AGENT_COLORS[this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents')[0].n % AGENT_COLORS.length];
 		this.sql.tx(() => {
 			this.sql.run(
-				`INSERT INTO agents (agent_id, person_id, name, color, folders, include_private, secret_hash, key_made, created, expires, seen_at, made_on)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO agents (agent_id, person_id, name, color, folders, include_private, secret_hash, key_made, created, expires, seen_at, made_on, hidden, hidden_exact)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				id,
 				reader.person,
 				req.name,
@@ -205,7 +216,9 @@ export class Agents {
 				now,
 				endOf(req.days, now),
 				now,
-				device
+				device,
+				storedHidden(req.hidden),
+				req.hiddenExact ? 1 : 0
 			);
 			this.log(id, 'made');
 		});
@@ -224,40 +237,48 @@ export class Agents {
 			.map((row) => {
 				const agent = this.view(row);
 				if (row.person_id === reader.person) return agent;
-				const { requestsToday: _, ...rest } = agent;
+				const { requestsToday: _requests, hidden: _hidden, hiddenExact: _exact, ...rest } = agent;
 				return { ...rest, folders: [], working: [], unseen: 0, machines: agent.machines.map(({ chats: _, ...machine }) => machine) };
 			});
 	}
 
 	/**
 	 * Changes a workspace; what isn't named stays. Its person only.
-	 * @returns the workspace, and whether what it may see changed (its machines are then told: `Files.rescope`)
-	 * @throws no-private, agent-ended
+	 * @returns the workspace; `rescoped`: what it may see changed (its machines are then told: `Files.rescope`); `exact`: what it was given
+	 *   until now, when its hidden folders were kept exact (`FolderState.unmarkChosen`)
+	 * @throws no-private, agent-ended; bad-request for a hidden folder no agent may have
 	 */
-	edit(reader: Reader, agentId: string, req: AgentEditRequest): { agent: Agent; rescoped: boolean } {
+	edit(reader: Reader, agentId: string, req: AgentEditRequest): { agent: Agent; rescoped: boolean; exact: AgentReach | null } {
 		const row = this.own(reader, agentId);
 		if (row.ended !== null) throw new SyncError('agent-ended');
 		this.mayBe(req);
 		const folders = req.folders ? JSON.stringify(strictestEach([...req.folders, ...unshown(row, req.folders)])) : row.folders;
 		const include = req.includePrivate === undefined ? row.include_private : req.includePrivate ? 1 : 0;
+		const hidden = req.hidden === undefined ? row.hidden : storedHidden(req.hidden);
 		this.sql.tx(() => {
 			this.sql.run(
-				'UPDATE agents SET name = ?, color = ?, folders = ?, include_private = ?, expires = ? WHERE agent_id = ?',
+				'UPDATE agents SET name = ?, color = ?, folders = ?, include_private = ?, expires = ?, hidden = ?, hidden_exact = ? WHERE agent_id = ?',
 				req.name ?? row.name,
 				req.color?.toLowerCase() ?? row.color,
 				folders,
 				include,
 				req.days === undefined ? row.expires : endOf(req.days, this.now()),
+				hidden,
+				req.hiddenExact === undefined ? row.hidden_exact : req.hiddenExact ? 1 : 0,
 				agentId
 			);
 			// A claim on a folder it may no longer edit would keep other agents out of it.
 			const claims = this.sql.all<{ folder_key: string }>('SELECT folder_key FROM claims WHERE agent_id = ?', agentId);
-			for (const { folder_key } of claims) if (!agentMayWrite(folder_key, JSON.parse(folders) as StoredFolder[])) this.sql.run('DELETE FROM claims WHERE folder_key = ?', folder_key);
+			for (const { folder_key } of claims) if (!agentMayWrite(folder_key, reachOf({ folders, hidden }))) this.sql.run('DELETE FROM claims WHERE folder_key = ?', folder_key);
 			this.log(agentId, 'edited');
 		});
 		// Given more time after it ran out: nobody told its machines what left its folders meanwhile.
 		const back = row.expires <= this.now();
-		return { agent: this.view(this.row(agentId)!), rescoped: back || folders !== row.folders || include !== row.include_private };
+		return {
+			agent: this.view(this.row(agentId)!),
+			rescoped: back || folders !== row.folders || include !== row.include_private || hidden !== row.hidden,
+			exact: row.hidden_exact ? reachOf(row) : null
+		};
 	}
 
 	/**
@@ -265,7 +286,7 @@ export class Agents {
 	 *   before any of its files is. A place they may read or change is only the new one: what the rename leaves behind (a file
 	 *   of someone else's, one that was refused) is theirs no more, nor is what anyone puts there later, where nobody would see
 	 *   that they still had it. A `hidden` one is at both for good (`StoredFolder.kept`): that opens nothing, and a plugin set to
-	 *   the old name, or a device that was offline, may make the next secret there.
+	 *   the old name, or a device that was offline, may make the next secret there. A hidden folder chosen by its place follows them too.
 	 * @param personId - who renamed it. Of another person's workspaces only the `hidden` folders follow: anything else would
 	 *   point an agent at a folder its person never gave it.
 	 * @param other - for those: whether it is a real rename, so that nobody shuts another person's agents out by naming folders,
@@ -279,8 +300,9 @@ export class Agents {
 			const folders = foldersOf(row);
 			const next = row.person_id === personId ? renamedByOwner(folders, from, to) : other.moves() ? renamedByOther(folders, from, to, (folder) => other.holds(row.person_id, folder)) : folders;
 			const text = JSON.stringify(strictestEach(next));
-			if (text === row.folders) continue;
-			this.sql.run('UPDATE agents SET folders = ? WHERE agent_id = ?', text, row.agent_id);
+			const hidden = row.person_id === personId ? storedHidden(renamedPlaces(hiddenOf(row), from, to)) : row.hidden;
+			if (text === row.folders && hidden === row.hidden) continue;
+			this.sql.run('UPDATE agents SET folders = ?, hidden = ? WHERE agent_id = ?', text, hidden, row.agent_id);
 			changed.push(row.agent_id);
 		}
 		return changed;
@@ -567,9 +589,10 @@ export class Agents {
 	 *   other joins as a new one, which is written in the log. Any number may.
 	 * @param secretHash - SHA-256 of the secret it sent. Compared by the database: how long that takes tells nothing about
 	 *   the secret, since whoever is guessing can't choose the hash of what they send.
+	 * @returns `rescoped`: what it may see changed, as its program was changed for one that can keep hidden folders
 	 * @throws unauthorized for an unknown workspace or a wrong key (one answer for both); agent-ended, only with the right key
 	 */
-	signIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
+	signIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf; rescoped: boolean } {
 		const row = this.sql.all<AgentRow>('SELECT * FROM agents WHERE agent_id = ? AND secret_hash = ?', agentId, secretHash)[0];
 		if (!row) throw new SyncError('unauthorized');
 		if (!this.works(row)) throw new SyncError('agent-ended');
@@ -582,7 +605,8 @@ export class Agents {
 		const chats = info.tools ? null : this.chatsSaid(agentId, device, info);
 		if (machine) this.again(machine, info, chats);
 		else this.join(agentId, info, device, chats);
-		return { person: row.person_id, device, agent: this.self(row) };
+		const hidden = keepsHidden(info);
+		return { person: row.person_id, device, agent: this.self(row, hidden), rescoped: !!machine && row.hidden !== null && !!machine.hidden !== hidden };
 	}
 
 	/**
@@ -598,14 +622,15 @@ export class Agents {
 
 	private again(machine: MachineRow, info: MachineInfo, chats: string | null): void {
 		const now = this.now();
-		if (now - machine.last_seen < SEEN_WRITE_MS && (info.build ?? null) === machine.build && info.name === machine.name && chats === machine.chats) return;
+		if (now - machine.last_seen < SEEN_WRITE_MS && (info.build ?? null) === machine.build && info.name === machine.name && chats === machine.chats && keepsHidden(info) === !!machine.hidden) return;
 		this.sql.run(
-			'UPDATE agent_machines SET last_seen = ?, name = ?, build = ?, country = ?, chats = ? WHERE device_id = ?',
+			'UPDATE agent_machines SET last_seen = ?, name = ?, build = ?, country = ?, chats = ?, hidden = ? WHERE device_id = ?',
 			now,
 			info.name,
 			info.build ?? null,
 			info.country ?? null,
 			chats,
+			keepsHidden(info) ? 1 : 0,
 			machine.device_id
 		);
 	}
@@ -614,7 +639,7 @@ export class Agents {
 		const now = this.now();
 		this.sql.tx(() => {
 			this.sql.run(
-				'INSERT INTO agent_machines (device_id, agent_id, name, created, last_seen, build, country, chats) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+				'INSERT INTO agent_machines (device_id, agent_id, name, created, last_seen, build, country, chats, hidden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
 				id,
 				agentId,
 				info.name,
@@ -622,7 +647,8 @@ export class Agents {
 				now,
 				info.build ?? null,
 				info.country ?? null,
-				chats
+				chats,
+				keepsHidden(info) ? 1 : 0
 			);
 			this.log(agentId, 'joined', info.country ? `${info.name} (${info.country})` : info.name);
 		});
@@ -656,14 +682,14 @@ export class Agents {
 		if (!row || row.person_id !== principal.person) return null;
 		if (!this.works(row)) throw new SyncError('agent-ended');
 		const { agent, ...reader } = this.readerOf(row);
-		return { ...reader, agent: { ...agent, chats: principal.chat ? [principal.chat.id] : chatsAt(machine) } };
+		return { ...reader, agent: { ...agent, ...(machine.hidden ? {} : { hidden: [] }), chats: principal.chat ? [principal.chat.id] : chatsAt(machine) } };
 	}
 
 	/** What a machine is told about its workspace. */
 	selfOf(deviceId: string): AgentSelf {
 		const machine = this.machine(deviceId);
 		if (!machine) throw new SyncError('unauthorized');
-		return this.self(this.row(machine.agent_id)!);
+		return this.self(this.row(machine.agent_id)!, !!machine.hidden);
 	}
 
 	/** How a workspace is shown to people: the name and colour its person gave it. */
@@ -705,7 +731,7 @@ export class Agents {
 
 	/** An agent of a workspace, as a reader. */
 	private readerOf(row: AgentRow): AgentReader {
-		return { person: row.person_id, admin: false, agent: { agentId: row.agent_id, folders: foldersOf(row), includePrivate: this.seesPrivate(row) } };
+		return { person: row.person_id, admin: false, agent: { agentId: row.agent_id, ...reachOf(row), includePrivate: this.seesPrivate(row) } };
 	}
 
 	/** Whether a workspace sees its person's Private notes: chosen for it, and allowed at all. */
@@ -713,9 +739,15 @@ export class Agents {
 		return this.closedToo && !!row.include_private;
 	}
 
-	/** @throws no-private when it asks for what no workspace may have */
-	private mayBe({ includePrivate }: Pick<AgentEditRequest, 'includePrivate'>): void {
+	/** @throws no-private or bad-request when it asks for what no workspace may have */
+	private mayBe({ includePrivate, hidden = [] }: Pick<AgentEditRequest, 'includePrivate' | 'hidden'>): void {
 		if (includePrivate && !this.closedToo) throw new SyncError('no-private');
+		if (hidden.some((folder) => hiddenChoiceProblem(folder) !== null)) throw new SyncError('bad-request');
+	}
+
+	/** What a person's workspaces that work now were given, of those whose hidden folders are to be kept exact (`AgentHidden.hiddenExact`). */
+	exactHidden(personId: string): AgentReach[] {
+		return this.sql.all<AgentRow>('SELECT * FROM agents WHERE person_id = ? AND hidden_exact = 1 AND hidden IS NOT NULL', personId).filter((row) => this.works(row)).map(reachOf);
 	}
 
 	// ── What it changed ──
@@ -790,8 +822,9 @@ export class Agents {
 	/**
 	 * What a machine may know of its own workspace. The folders kept from it aren't in it: their names are among what it
 	 * may not see, and what it asks for there is refused as anything else outside its folders is.
+	 * @param hidden - its program can keep hidden folders; one that can't isn't told of any
 	 */
-	private self(row: AgentRow): AgentSelf {
+	private self(row: AgentRow, hidden: boolean): AgentSelf {
 		const personName = this.sql.all<{ name: string }>('SELECT name FROM people WHERE person_id = ?', row.person_id)[0]?.name ?? '';
 		return {
 			agentId: row.agent_id,
@@ -800,6 +833,7 @@ export class Agents {
 			personName,
 			folders: shownFolders(row).filter((f) => f.level !== 'hidden'),
 			includePrivate: this.seesPrivate(row),
+			...(hidden ? { hidden: hiddenOf(row), hiddenExact: !!row.hidden_exact } : {}),
 			expires: row.expires
 		};
 	}
@@ -823,6 +857,8 @@ export class Agents {
 			color: row.color,
 			folders: shownFolders(row),
 			includePrivate: this.seesPrivate(row),
+			hidden: hiddenOf(row),
+			hiddenExact: !!row.hidden_exact,
 			created: row.created,
 			keyMade: row.key_made,
 			expires: row.expires,
@@ -872,6 +908,23 @@ function moving(folders: readonly StoredFolder[], from: string, to: string): { a
 	};
 }
 
+/** Whether what signs in can keep hidden folders. */
+const keepsHidden = (info: MachineInfo): boolean => !!info.tools || !!info.hidden;
+
+/**
+ * Hidden folders chosen by their place, once their person renamed a folder at or above them. One whose new name isn't hidden, or is
+ * one no agent may have, is chosen no more, and so is one at the top of the vault: by its name alone it would be every folder of
+ * that name. Those chosen by name are where a folder has that name.
+ */
+function renamedPlaces(hidden: readonly string[], from: string, to: string): string[] {
+	const { at, there } = moving(hidden.filter((path) => path.includes('/')).map((path) => ({ path, level: 'read' })), from, to);
+	const moved = new Map(at.map((f) => [f.path, there(f).path]));
+	return hidden.flatMap((path) => {
+		const place = moved.get(path) ?? path;
+		return place.includes('/') === path.includes('/') && hiddenChoiceProblem(place) === null ? [place] : [];
+	});
+}
+
 /** `Agents.moveFolder` by the workspace's own person: each folder is at its new place, and a hidden one at its old one too. */
 function renamedByOwner(folders: readonly StoredFolder[], from: string, to: string): StoredFolder[] {
 	const { at, there } = moving(folders, from, to);
@@ -918,6 +971,6 @@ function strictestEach(folders: readonly StoredFolder[]): StoredFolder[] {
 }
 
 /** The first of a workspace's folders it may edit, for where a lane's files go when it names none; null when it has none. */
-export function firstEditFolder(folders: readonly AgentFolder[]): string | null {
-	return folders.find((f) => f.level === 'edit' && agentFolderLevel(f.path, folders) === 'edit')?.path ?? null;
+export function firstEditFolder(reach: AgentReach): string | null {
+	return reach.folders.find((f) => f.level === 'edit' && agentReaches(f.path, reach) === 'edit')?.path ?? null;
 }

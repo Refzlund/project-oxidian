@@ -88,7 +88,7 @@ test('a cursor reads back, and nothing else is one', () => {
 // ── What a listing reads ──
 
 test('the parts of the vault read for a workspace hold every file it may see, once, in the database’s order', () => {
-	const names = ['a', 'B', 'b.pem', '.x', 'a b', 'a-', 'é', '\uffee', '😀', 'ı', 'a.md'];
+	const names = ['a', 'B', 'b.pem', '.x', '.y', 'a b', 'a-', 'é', '\uffee', '😀', 'ı', 'a.md'];
 	let seed = 7;
 	const pick = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
 	const path = () => Array.from({ length: 1 + pick(3) }, () => names[pick(names.length)]).join('/');
@@ -105,10 +105,11 @@ test('the parts of the vault read for a workspace hold every file it may see, on
 	for (let round = 0; round < 300; round++) {
 		const folders = Array.from({ length: 1 + pick(6) }, () => ({ path: pick(8) ? path() : '', level: (['hidden', 'read', 'edit'] as const)[pick(3)] }));
 		const folder = pick(3) ? '' : path();
-		const got = keyRanges(folder, folders).flatMap(read);
-		const seen = (p: string) => agentSees(p, folders) !== 'hidden';
+		const reach = { folders, hidden: [[], ['.x'], ['a/.y', '.X']][pick(3)] };
+		const got = keyRanges(folder, reach).flatMap(read);
+		const seen = (p: string) => agentSees(p, reach) !== 'hidden';
 		const mine = everything.filter((p) => seen(p) && (folder === '' || p.toLowerCase().startsWith(`${folder}/`.toLowerCase())));
-		expect([folders, folder, got.filter(seen)]).toEqual([folders, folder, mine]);
+		expect([reach, folder, got.filter(seen)]).toEqual([reach, folder, mine]);
 		// Nothing more is read than hidden folders and logins in what it was given.
 		expect(got.filter((p) => agentFolderLevel(p, folders) === 'hidden')).toEqual([]);
 		left += everything.length - got.length;

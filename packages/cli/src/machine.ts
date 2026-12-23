@@ -9,8 +9,9 @@
 	→ KEY: whoever makes one holds the folder's `Lock`.
 */
 import { join } from 'node:path';
-import { agentFolderLevel } from '@oxidian/access';
-import { hasEnd, LIMITS, SyncError, type AgentListEntry, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
+import { agentReaches } from '@oxidian/access';
+import { chosenHidden } from '@oxidian/paths';
+import { hasEnd, LIMITS, SyncError, type AgentHidden, type AgentListEntry, type AgentSelf, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
 import { AgentApi, joinWorkspace, modeFor, SyncEngine, within, type DeviceModeSetting, type FlushOptions, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
 import { allSent, atWork, someQuiet, type AtWork } from './chats';
 import { DiskRefusal, NodeFs } from './disk';
@@ -25,6 +26,8 @@ import { FileStore } from './store';
 
 /** Store key: the folders this machine has claimed, renewed while the background process runs. */
 const CLAIMS = 'cli:claims';
+/** No hidden folders: what a server that doesn't know them gives. */
+const NONE: readonly string[] = [];
 /** Store key: which chat works in which lane here (`AtWorkIn`). */
 const LANES = 'cli:lanes';
 /** Lanes named in one message. */
@@ -120,11 +123,12 @@ export class Machine {
 			synced,
 			lastSynced: (path) => this.lastSynced(path),
 			fileMax: state.fileMax,
-			known: (path) => [...this.state.self.folders.map((f) => f.path), ...(this.engine?.fileIdOf(path) ? [path] : [])]
+			known: (path) => [...this.state.self.folders.map((f) => f.path), ...(this.engine?.fileIdOf(path) ? [path] : [])],
+			hidden: () => this.state.self.hidden ?? NONE
 		});
 		const { gate } = this;
 		gate.learnProjects(synced());
-		this.fs = await NodeFs.open(state.folder, { marker: MARKER, id: state.id, known: synced(), ignored: gate.ignored, refresh: () => gate.refresh(), learn: (files, folders, skipped) => gate.learn(files, folders, skipped), cannotHold: (path, why) => gate.unholdable.set(path, why) });
+		this.fs = await NodeFs.open(state.folder, { marker: MARKER, id: state.id, known: synced(), ignored: gate.ignored, refresh: () => gate.refresh(), learn: (files, folders, skipped) => gate.learn(files, folders, skipped), hidden: (path) => this.mayKeepHidden(path), cannotHold: (path, why) => gate.unholdable.set(path, why) });
 		this.engine = new SyncEngine({
 			fs: this.fs,
 			store: this.store,
@@ -137,6 +141,8 @@ export class Machine {
 			presence: { name: state.self.name, color: state.self.color },
 			build: this.options.version,
 			ignored: (path) => gate.ignored(path),
+			rescoped: () => this.learnSelf(),
+			hidden: () => this.state.self.hidden ?? NONE,
 			outgoing: gate.outgoing,
 			deleteBrake: { share: LIMITS.agentDeleteBrakeShare, min: LIMITS.agentDeleteBrakeMin, max: LIMITS.agentDeleteBrakeMax },
 			poll: { activeMs: LIMITS.offlinePollMs, idleMs: LIMITS.agentPollIdleMs }
@@ -155,6 +161,17 @@ export class Machine {
 		this.engine.on('paused', ({ deletes }) => this.log(`${deletes} files are missing here; not deleted from the vault`));
 		this.engine.on('error', ({ message, path }) => this.log(`${path ? `${path}: ` : ''}${message}`));
 		this.engine.on('signed-out', ({ code }) => this.onSignedOut(code));
+	}
+
+	/** Whether a hidden path is in a hidden folder this workspace was given, or a file synced while it was: that still has to go. */
+	private mayKeepHidden(path: string): boolean {
+		return chosenHidden(path, this.state.self.hidden ?? NONE) !== null || !!this.engine?.fileIdOf(path);
+	}
+
+	/** What its person changed about the workspace, asked for now: a sign-in says it too, but the next may be minutes away. */
+	private async learnSelf(): Promise<void> {
+		const self = await this.calls.me();
+		if (JSON.stringify(self) !== JSON.stringify(this.state.self)) await this.save({ self });
 	}
 
 	/** The text of a file as last synced; null when the engine doesn't keep it. */
@@ -211,7 +228,7 @@ export class Machine {
 		const login = { server: state.server, vault: state.vault, key: { agentId: state.agentId, secret: state.secret } };
 		const chats = await atWork(state.id);
 		this.named = whoOf(chats);
-		const { session } = await joinWorkspace(this.net.fetch, login, { name: state.machine, build: this.options.version, machine: state.device.deviceId, ...chats });
+		const { session } = await joinWorkspace(this.net.fetch, login, { name: state.machine, build: this.options.version, machine: state.device.deviceId, hidden: true, ...chats });
 		const moved = session.device !== state.device.deviceId;
 		// Its memory is still the old id's, unless that was never taken over either.
 		if (moved) await this.save({ device: { personId: session.person, deviceId: session.device }, adopt: state.adopt ?? state.device.deviceId, self: session.agent });
@@ -389,10 +406,10 @@ export class Machine {
 			for (const path of paths) if (this.engine.onDevice(path).files) await this.engine.setDeviceMode(path, 'keep');
 			throw e;
 		});
-		const { folders } = this.state.self;
+		const { folders, hidden = NONE } = this.state.self;
 		for (const path of paths) {
 			// An empty folder it may write in is worth keeping: what other machines put there comes here.
-			const own = agentFolderLevel(path, folders) === 'edit' || folders.some((f) => within(f.path, path));
+			const own = agentReaches(path, { folders, hidden }) === 'edit' || folders.some((f) => within(f.path, path));
 			if (!own && !there.some((f) => within(f.path, path))) throw this.failure(new SyncError('not-found'), path);
 		}
 		// Which of it is a project's build output is known before any of it comes down.
@@ -501,6 +518,7 @@ export class Machine {
 			watching: this.watching,
 			kept,
 			folders: self.folders,
+			...givenHidden(self),
 			...(await this.told(unsent)),
 			leftOut: this.leftOut(),
 			conflicts: this.conflicts,
@@ -556,14 +574,14 @@ export class Machine {
 	async flush({ allowDeletes = false, allowMoves = false, allowNew = [], waitMs }: FlushOptions = {}): Promise<FlushJson> {
 		const started = performance.now();
 		const before = this.engine.progress.uploaded.files;
-		this.gate.hurry = true;
+		const waited = this.gate.hurry();
 		this.serverBraked = false;
 		let report;
 		try {
 			await this.catchUp();
 			report = await this.engine.flush({ allowDeletes, allowMoves, allowNew, waitMs });
 		} finally {
-			this.gate.hurry = false;
+			waited();
 		}
 		// Stopped early, it didn't look at everything: what is here and not there is then worked out from the disk.
 		const seen = report.stopped === null ? report : withoutTwice(report, await this.engine.unsent());
@@ -740,7 +758,7 @@ export class Machine {
 	/**
 	 * @param args - `chat`: which one asks, when that is known; `goOn`: it means to go on in a lane though another chat opened it
 	 */
-	async lane(args: { do: string; args: string[]; lane?: string; base?: string; keep?: Record<string, 'lane' | 'base'>; chat?: string; goOn?: boolean }): Promise<LaneJson> {
+	async lane(args: { do: string; args: string[]; lane?: string; base?: string; keep?: Record<string, 'lane' | 'base'>; chat?: string; goOn?: boolean; in?: string }): Promise<LaneJson> {
 		try {
 			return await this.laneNow(args);
 		} catch (e) {
@@ -748,11 +766,11 @@ export class Machine {
 		}
 	}
 
-	private async laneNow({ do: what, args, lane: named, base, keep, chat, goOn }: Parameters<Machine['lane']>[0]): Promise<LaneJson> {
+	private async laneNow({ do: what, args, lane: named, base, keep, chat, goOn, in: into }: Parameters<Machine['lane']>[0]): Promise<LaneJson> {
 		const asker: Asker = { chat, machine: this.state.device.deviceId };
 		if (what === 'list') return { ok: true, lanes: await this.openLanes() };
 		if (what === 'open') {
-			const lane = await this.calls.openLane({ name: args[0], base: base! });
+			const lane = await this.calls.openLane({ name: args[0], base: base!, ...(into === undefined ? {} : { in: into }) });
 			// Nothing was done yet when it was open already.
 			const theirs = !!chat && isTheirs(lane, asker, await this.atWorkIn());
 			if (lane.already && !goOn && !theirs)
@@ -838,6 +856,9 @@ function laneFailure(conflicts: number, refused: number): Failure | null {
 	if (refused) return new Failure(EXIT.refused, 'forbidden', `This access may only read the base, so ${count(refused, 'file')} stay${refused === 1 ? 's' : ''} in the lane.`, 'Tell the person you work for that the lane is ready: they can merge it from Obsidian.');
 	return null;
 }
+
+/** The hidden folders of a workspace, as the answers say them. Nothing, when the server doesn't know such: none can be given there. */
+export const givenHidden = ({ hidden, hiddenExact }: AgentSelf): Partial<AgentHidden> => (hidden ? { hidden, hiddenExact: !!hiddenExact } : {});
 
 /** When an access ends by itself, as the answers say it; null: it doesn't. */
 export const endOf = (expires: number): string | null => (hasEnd(expires) ? new Date(expires).toISOString() : null);

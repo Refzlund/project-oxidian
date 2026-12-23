@@ -71,6 +71,8 @@ export interface DiskOptions {
 	marker?: string;
 	/** The `id` that file must hold: another one says that another process joined the folder since, and has it now. */
 	id?: string;
+	/** Whether a hidden path (a name in it starts with a dot) is one this machine may change. Without it, none is. */
+	hidden?: (path: string) => boolean;
 	/** Paths the engine knows from an earlier run, for a disk that doesn't tell letter case apart (see `spelled`). */
 	known?: Iterable<string>;
 	platform?: NodeJS.Platform;
@@ -178,7 +180,7 @@ export class NodeFs implements VaultFs {
 
 	/**
 	 * What a path's words alone rule out. `change`: the file would be made, moved or removed, which nothing in a hidden
-	 * folder but the engine's own ever is.
+	 * folder ever is but in the engine's own, and in those the workspace was given (`DiskOptions.hidden`).
 	 */
 	private words(path: string, change: boolean): string[] {
 		const parts = path.split('/');
@@ -186,7 +188,7 @@ export class NodeFs implements VaultFs {
 		// On Windows a `\` or a `:` in a name leads somewhere else altogether, so this holds for reading too.
 		const problem = cannotHold(path, this.platform);
 		if (problem) throw new DiskRefusal(path, 'name', problem);
-		if (change && parts[0] !== OWN_FOLDER && parts.some((p) => p.startsWith('.'))) throw new DiskRefusal(path, 'hidden', `"${path}" is hidden (a name starting with a dot); sync never writes there.`);
+		if (change && parts[0] !== OWN_FOLDER && parts.some((p) => p.startsWith('.')) && !this.options.hidden?.(path)) throw new DiskRefusal(path, 'hidden', `"${path}" is hidden (a name starting with a dot); sync never writes there.`);
 		return parts;
 	}
 
@@ -568,7 +570,8 @@ export class NodeFs implements VaultFs {
 			if (dir !== this.root && found.some((e) => e.name === '.git')) return false;
 			let left = 0;
 			for (const e of found) {
-				const skip = !e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules';
+				const hidden = e.name.startsWith('.') && !this.options.hidden?.(relative(this.root, join(dir, e.name)).split(sep).join('/'));
+				const skip = !e.isDirectory() || hidden || e.name === 'node_modules';
 				if (skip || !(await empty(join(dir, e.name), false))) left++;
 			}
 			if (left || (top && path === '')) return false;

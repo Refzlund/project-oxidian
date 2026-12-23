@@ -10,12 +10,15 @@
 	→ KEY: "Propose changes" is the plugin's word for two rights the server has always had: a folder read, and its `Lanes`
 	  folder edited (`lanesFolder`). What is kept and sent are those two; the word is read back from them each time, so an
 	  entry made by hand or by an older plugin shows it too, and one that is only half of it shows what it is.
+	→ A hidden folder (its name starts with a dot) is closed until it's named by itself, by its name or its place
+	  (`Agent.hidden`). That gives no level: it has what the folder it's in has. One named by its place has a row in the list,
+	  where it can be given another.
 	→ A choice that changes nothing (the same as what the folder has from above) isn't kept, so the list sent is as short as
 	  it can be.
 */
 
 import { agentFolderLevel } from '@oxidian/access'
-import { agentPathProblem, hiddenFromAgents } from '@oxidian/paths'
+import { agentPathProblem, foldPath, hiddenChoiceProblem, hiddenFromAgents, type HiddenChoiceProblem } from '@oxidian/paths'
 import { LIMITS, lanesFolder, type AgentFolder, type Level } from '@oxidian/protocol'
 
 /** What a person chooses for a folder. `propose`: chats read it and work in lanes, which the person merges. */
@@ -101,15 +104,17 @@ export function chosenFolders(chosen: readonly AgentFolder[]): { path: string; c
 
 /**
  * @description The folders of the list, sorted as a tree: the vault's own, those already chosen that aren't there, and
- *   every folder above each. Folders no agent ever sees (`.obsidian`, `.trash`) are left out, and so is a `Lanes` folder
- *   that is only there as part of its folder's "Propose changes" until the first lane makes it.
+ *   every folder above each, and the hidden folders named by their place. Every other hidden folder is left out, and so is a
+ *   `Lanes` folder that is only there as part of its folder's "Propose changes" until the first lane makes it.
+ * @param hidden - the hidden folders chosen
  */
-export function allFolders(inVault: readonly string[], chosen: readonly AgentFolder[]): string[] {
+export function allFolders(inVault: readonly string[], chosen: readonly AgentFolder[], hidden: readonly string[] = []): string[] {
 	const byKey = new Map<string, string>([['', '']])
 	const add = (path: string) => {
 		for (const at of [...above(path), path]) if (!byKey.has(at.toLowerCase())) byKey.set(at.toLowerCase(), at)
 	}
-	for (const path of inVault) if (path && path !== '/' && !hiddenFromAgents(path)) add(path)
+	for (const path of inVault) if (path && path !== '/' && !hiddenFromAgents(path, hidden)) add(path)
+	for (const entry of hidden) if (entry.includes('/')) add(entry)
 	for (const f of chosen) add(baseOf(f, chosen) ?? f.path)
 	// (Compared part by part: as whole paths, "Site plan" would sort between "Site" and "Site/Docs".)
 	const parts = [...byKey.values()].map((path) => ({ path, parts: path === '' ? [] : path.split('/') }))
@@ -151,7 +156,8 @@ export function folderRows(folders: readonly string[], inVault: readonly string[
 			choice: choiceAt(path, chosen),
 			from: proposedBy(path, chosen) ?? coveredBy(path, chosen)?.path ?? null,
 			proposedAbove: path !== '' && proposedBy(parentOf(path)!, chosen) !== null,
-			missing: path !== '' && !here.has(path.toLowerCase())
+			// (Obsidian lists no hidden folder: whether one is there isn't known.)
+			missing: path !== '' && !here.has(path.toLowerCase()) && !path.includes('/.')
 		}))
 }
 
@@ -237,21 +243,65 @@ export function foldersProblem(chosen: readonly AgentFolder[]): string | null {
 	return null
 }
 
-/**
- * @description A folder typed by hand, for one that isn't in the vault yet.
- * @returns its path as the vault writes it, or why it can't be one
- */
-export function typedFolder(text: string): { path: string } | { problem: string } {
-	const path = text
+/** A path as somebody typed it, as the vault writes it. */
+const typedPath = (text: string): string =>
+	text
 		.trim()
 		.replace(/\\/g, '/')
 		.split('/')
 		.map((part) => part.trim())
 		.filter(Boolean)
 		.join('/')
+
+const BAD_NAME = "Some computers can't hold a folder with that name. Pick another."
+
+/**
+ * @description A folder typed by hand, for one that isn't in the vault yet.
+ * @param hidden - the hidden folders chosen: one of those, and what is in it, can be typed too
+ * @returns its path as the vault writes it, or why it can't be one
+ */
+export function typedFolder(text: string, hidden: readonly string[] = []): { path: string } | { problem: string } {
+	const path = typedPath(text)
 	if (!path) return { problem: 'Type the name of a folder.' }
-	const problem = agentPathProblem(path)
-	if (problem === 'hidden') return { problem: 'A folder whose name starts with a dot is never given to an agent.' }
-	if (problem) return { problem: "Some computers can't hold a folder with that name. Pick another." }
+	const problem = agentPathProblem(path, [], hidden)
+	if (problem === 'hidden') return { problem: whyClosed(path) }
+	if (problem) return { problem: BAD_NAME }
 	return { path }
 }
+
+// ── Hidden folders ──
+
+const HIDDEN_PROBLEMS: Record<HiddenChoiceProblem, string> = {
+	'not-hidden': 'The name of a hidden folder starts with a dot. Any other folder is in the list above.',
+	never: 'Folders with logins or the settings of Obsidian and Git are never given to an agent.',
+	top: "A hidden folder at the very top of the vault is yours alone and can't be given. Put it in another folder.",
+	unsafe: BAD_NAME
+}
+
+/** Why a folder in a hidden one that wasn't chosen can't be in the list, and what to do. */
+function whyClosed(path: string): string {
+	const parts = path.split('/')
+	const never = parts.some((part, i) => part.startsWith('.') && hiddenChoiceProblem(parts.slice(0, i + 1).join('/')) === 'never')
+	if (never || parts[0].startsWith('.')) return HIDDEN_PROBLEMS[never ? 'never' : 'top']
+	return 'A folder whose name starts with a dot is closed. Add it under “Hidden folders” first.'
+}
+
+/**
+ * @description A hidden folder typed by hand: its name (`.scratch`), or its place in the vault (`Site/.scratch`).
+ * @param chosen - those chosen already
+ * @returns it as `Agent.hidden` holds it, or why it can't be given
+ */
+export function typedHidden(text: string, chosen: readonly string[]): { entry: string } | { problem: string } {
+	const entry = typedPath(text)
+	if (!entry) return { problem: 'Type the name of a hidden folder, such as .scratch.' }
+	const problem = hiddenChoiceProblem(entry)
+	if (problem) return { problem: HIDDEN_PROBLEMS[problem] }
+	if (entry.length > PATH_MAX) return { problem: BAD_NAME }
+	if (chosen.some((other) => foldPath(other) === foldPath(entry))) return { problem: `${entry} is there already.` }
+	if (chosen.length >= LIMITS.agentHiddenMax) return { problem: `That's more than ${LIMITS.agentHiddenMax} hidden folders. Name the folder around some of them instead.` }
+	return { entry }
+}
+
+/** The choices less those in a hidden folder that isn't chosen any more: they'd say something about a folder that is closed. */
+export const withoutClosed = (chosen: readonly AgentFolder[], before: readonly string[], after: readonly string[]): AgentFolder[] =>
+	chosen.filter((f) => hiddenFromAgents(`${f.path}/x`, before) || !hiddenFromAgents(`${f.path}/x`, after))

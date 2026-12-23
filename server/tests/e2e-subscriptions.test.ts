@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { ServerMessage, SubscriptionItem } from '@oxidian/protocol';
 import { AgentApi } from '@oxidian/sync-client';
-import { commitAs, renameOp } from './agent-harness';
+import { commitAs, fileAt, joinAgent, makeAgent, renameOp } from './agent-harness';
 import { online, sentText, until, World, type TestDevice } from './harness';
 
 /**
@@ -214,7 +214,22 @@ test('an event in a folder that is only named as a lane, or that was one and has
 	const hikeAndBowl = async () => paths((await widget.engine.api.subscription('own')).items).filter((p) => /hike|bowl/.test(p));
 	await widget.engine.api.subscribe({ ...CALENDAR, id: 'own' });
 	expect(await hikeAndBowl()).toEqual(['Calendar/Lanes/Bowling club/bowl.md']);
+	// What the plugin goes by says the same.
+	const folders = async () => (await new AgentApi(laptop.engine.api).lanesAnswer()).folders;
+	expect(await folders()).toEqual([lane.folder]);
 	const to = 'Calendar/Trips';
 	expect((await commitAs(world, laptop, { op: 'folder', from: lane.folder, to }, await renameOp(laptop, `${lane.folder}/hike.md`, `${to}/hike.md`))).map((r) => r.ok)).toEqual([true, true]);
 	expect(await hikeAndBowl()).toEqual([`${to}/hike.md`, 'Calendar/Lanes/Bowling club/bowl.md']);
+	expect(await folders()).toEqual([]);
+});
+
+test('an event in a lane that lies in a hidden folder isn’t there either', async () => {
+	laptop.fs.put('Calendar/ski.md', note('2026-12-24', 'Ski'));
+	await world.settle(1);
+	const agent = await joinAgent(world, await makeAgent(laptop, 'Claude', [{ path: 'Calendar', level: 'edit' }], { hidden: ['.scratch'] }), [], { hidden: true });
+	const lane = await agent.calls.openLane({ name: 'plan', base: 'Calendar', in: '.scratch' });
+	await agent.calls.laneTake(lane.laneId, ['ski.md']);
+	expect((await fileAt(agent, `${lane.folder}/ski.md`)).kind).toBe('note');
+	await widget.engine.api.subscribe({ ...CALENDAR, id: 'snow' });
+	expect(paths((await widget.engine.api.subscription('snow')).items).filter((p) => p.includes('ski'))).toEqual(['Calendar/ski.md']);
 });

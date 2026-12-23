@@ -12,7 +12,7 @@ import { compileComponent, compileRunes, type CompiledComponent, type CompiledRu
 import { settle, useTestDom, window } from '../../maths-editor/test-dom'
 import type { Screen } from './model.svelte'
 import type { AgentPorts } from './ports'
-import { LEFT_OUT, NO_END_UPDATE } from './wording'
+import { HIDDEN, LEFT_OUT, NO_END_UPDATE, UPDATE_SERVER } from './wording'
 
 useTestDom()
 Object.assign(globalThis, { Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement })
@@ -36,6 +36,8 @@ function world() {
 		old: false,
 		/** A server from before 0.5: it knows no access without an end, no chats and no count of requests. */
 		before05: false,
+		/** A server that doesn't know hidden folders can be given: it drops them. */
+		beforeHidden: false,
 		chats: [] as AgentChat[],
 		machines: [] as AgentMachine[],
 		timesUsed: 0,
@@ -68,9 +70,12 @@ function world() {
 			unseen: 0,
 			deletesHeldUntil: null,
 			requestsToday: 0,
+			hidden: [],
+			hiddenExact: false,
 			...more
 		}
 		if (state.before05) delete agent.requestsToday
+		if (state.before05 || state.beforeHidden) delete agent.hidden, delete agent.hiddenExact
 		agents.push(agent)
 		return agent
 	}
@@ -83,7 +88,7 @@ function world() {
 			calls.push('create')
 			state.created.push(req)
 			checkEnd(req.days)
-			return { agent: add({ name: req.name, folders: req.folders, expires: req.days ? NOW + req.days * DAY : NO_END }), key: KEY }
+			return { agent: add({ name: req.name, folders: req.folders, expires: req.days ? NOW + req.days * DAY : NO_END, hidden: req.hidden ?? [], hiddenExact: req.hiddenExact ?? false }), key: KEY }
 		},
 		edit: async (id: string, req: AgentEditRequest) => {
 			calls.push(`edit ${id}`)
@@ -361,7 +366,7 @@ describe('making one', () => {
 		expect(document.activeElement).toBe(input as unknown as Element)
 		await set('input[aria-label="New folder"]', 'Site/.git')
 		await press('Add')
-		expect(w.notices[0]).toContain('starts with a dot')
+		expect(w.notices[0]).toContain('never given to an agent')
 		await set('input[aria-label="New folder"]', 'Site/Drafts')
 		await press('Add')
 		expect(document.activeElement!.textContent).toContain('Drafts')
@@ -392,6 +397,69 @@ describe('making one', () => {
 			includePrivate: false,
 			days: null
 		})
+	})
+
+	test('a hidden folder by its name: off until it is added, said in one sentence, and in the instruction', async () => {
+		await openAgents({ at: 'form', id: null })
+		await set('input[aria-label="Name"]', 'Claude')
+		await set('select[aria-label="What chats may do in Site"]', 'edit', 'change')
+		expect(text()).not.toContain(HIDDEN.inside)
+		// To be read before one is added.
+		expect(text()).toContain("such as .claude and .vscode, by themselves. Add those only for chats you'd let run commands on your computer, and on those of people you share the folder with.")
+		await set('input[aria-label="Hidden folder"]', '.git')
+		await press('Add hidden folder')
+		expect(w.notices[0]).toContain('never given')
+		// Typed and not added, it isn't left out without a word.
+		await set('input[aria-label="Hidden folder"]', '.scratch')
+		expect(button('Give access')!.disabled).toBe(true)
+		expect(text()).toContain(HIDDEN.notAdded)
+		await press('Add hidden folder')
+		expect(text()).toContain('Every .scratch in its folders')
+		expect(text()).toContain('Chats get everything in them, except login files known by their name (.env, *.pem…) and the settings of Obsidian and Git.')
+		target.querySelector<HTMLInputElement>('[aria-label="Keep files in hidden folders exactly as written"]')!.click()
+		await settle(10)
+		await press('Give access')
+		expect(w.state.created[0]).toMatchObject({ folders: [{ path: 'Site', level: 'edit' }], hidden: ['.scratch'], hiddenExact: true })
+		await press('Copy instruction')
+		expect(w.copied[0]).toContain('except any `.scratch` in these folders')
+		expect(w.notices).toHaveLength(2)
+	})
+
+	test('one by its place gets a level in the list, and taking it back takes that along', async () => {
+		w.add({ folders: [{ path: 'Site', level: 'read' }], hidden: ['.x'] })
+		await openAgents({ at: 'form', id: 'agent0001' })
+		await set('input[aria-label="Hidden folder"]', 'Site/.scratch')
+		await press('Add hidden folder')
+		await set('select[aria-label="What chats may do in Site/.scratch"]', 'edit', 'change')
+		await press('Save')
+		expect(w.state.edited).toEqual([{ folders: [{ path: 'Site', level: 'read' }, { path: 'Site/.scratch', level: 'edit' }], hidden: ['.x', 'Site/.scratch'] }])
+
+		unmount()
+		w = world()
+		w.add({ folders: [{ path: 'Site', level: 'read' }, { path: 'Site/.scratch', level: 'edit' }], hidden: ['Site/.scratch'], hiddenExact: true })
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(text()).toContain('Site/.scratch: a hidden folder, files kept exactly')
+		await press('Change it')
+		await press('Remove Site/.scratch')
+		await press('Save')
+		expect(w.state.edited).toEqual([{ folders: [{ path: 'Site', level: 'read' }], hidden: [], hiddenExact: false }])
+	})
+
+	test('a server from before hidden folders: said in the form, or once it dropped one', async () => {
+		w.state.beforeHidden = true
+		await openAgents({ at: 'form', id: null })
+		await set('input[aria-label="Name"]', 'Claude')
+		await set('select[aria-label="What chats may do in Site"]', 'edit', 'change')
+		await set('input[aria-label="Hidden folder"]', '.scratch')
+		await press('Add hidden folder')
+		await press('Give access')
+		expect(w.notices).toEqual([`AI access: ${HIDDEN.dropped}`])
+		expect(text()).toContain('Claude is ready')
+
+		unmount()
+		await openAgents({ at: 'form', id: 'agent0001' })
+		expect(target.querySelector('input[aria-label="Hidden folder"]')).toBeNull()
+		expect(text()).toContain(UPDATE_SERVER)
 	})
 
 	test('the folder list by keyboard: one stop for Tab, arrows through it, Enter to the choice, whose own arrows stay its own', async () => {

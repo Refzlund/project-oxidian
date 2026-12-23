@@ -436,7 +436,7 @@ export class AgentPrivacy {
 
 	/** How a file stands to an agent: not in its folders, kept from it there, or there for it to see. */
 	private seenBy(reader: AgentReader, row: FileRow | null): 'outside' | 'kept' | 'seen' {
-		if (!row || agentSees(row.path, reader.agent.folders) === 'hidden') return 'outside';
+		if (!row || agentSees(row.path, reader.agent) === 'hidden') return 'outside';
 		return this.sharing.level(reader, row) === 'hidden' ? 'kept' : 'seen';
 	}
 
@@ -454,14 +454,14 @@ export class AgentPrivacy {
 	 * @description A file is about to be moved: when that isn't its owner's doing, it is held back from every agent it would come
 	 *   into the folders of, as a lane's copy is (`Lanes.guard`), until its owner shares it: they may have meant to keep that
 	 *   agent from it. Moved out of an agent's folders, by anyone, there is nothing left to hold. A lane's copy that its owner
-	 *   takes out of the lane is a file of its own from then on. (Not one that is in another folder of lanes: a lane's folder
-	 *   renamed outside Obsidian comes here file by file.)
+	 *   takes out of the lane is a file of its own from then on. (Not one that is in another folder of lanes, or in a hidden one,
+	 *   where lanes lie too: a lane's folder renamed outside Obsidian comes here file by file.)
 	 */
 	moved(mover: Reader, row: FileRow, to: string): void {
 		const mine = mover.agent?.agentId;
 		const { lanes } = this.sharing;
 		const byOwner = editorOf(mover) === row.owner;
-		if (byOwner && !/(^|\/)lanes\//i.test(to) && !lanes.places(to).length) lanes.letGo(row.file_id);
+		if (byOwner && !/((^|\/)lanes\/|\/\.)/i.test(to) && !lanes.places(to).length) lanes.letGo(row.file_id);
 		const from = byOwner ? [] : this.keptAt(mover, row);
 		for (const { agent } of this.agents.notEnded()) {
 			const who = AGENT_EDITOR + agent.agentId;

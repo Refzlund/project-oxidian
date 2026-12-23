@@ -1,5 +1,5 @@
+import type { AgentReach } from '@oxidian/access';
 import { hiddenFromAgents } from '@oxidian/paths';
-import type { AgentFolder } from '@oxidian/protocol';
 import { pathKey } from './rows';
 
 /** Part of the files table in `path_key` order: `start` and what follows, up to but without `end`. */
@@ -35,17 +35,17 @@ const HIDDEN_TOP: KeyRange = { start: '\u0000.', end: '\u0000/' };
  * @description The parts of the files table that can hold a file below `folder` which a workspace's folders let it see, in
  *   order and apart from each other: the nearest folder decides, as in `agentFolderLevel`.
  *   → KEY: only for reading less. What is in a range is still asked about file by file; what is left out must be hidden.
- * @param folders - the workspace's; undefined: a person, whom folders don't limit
+ * @param reach - what the workspace was given; undefined: a person, whom folders don't limit
  */
-export function keyRanges(folder: string, folders: readonly AgentFolder[] | undefined): KeyRange[] {
+export function keyRanges(folder: string, reach: AgentReach | undefined): KeyRange[] {
 	const whole = below(folder);
 	const given: (KeyRange & { depth: number; seen: boolean })[] = [{ ...HIDDEN_TOP, depth: Infinity, seen: false }];
-	for (const f of folders ?? [{ path: '', level: 'read' as const }]) {
+	for (const f of reach?.folders ?? [{ path: '', level: 'read' as const }]) {
 		const depth = f.path.length;
 		const seen = f.level !== 'hidden';
 		// Below a folder only its hidden parts count: one named `old.pem` is a folder like any other.
-		given.push({ ...below(f.path), depth, seen: seen && !f.path.split('/').some((part) => part.startsWith('.')) });
-		if (f.path !== '') given.push({ ...exactly(f.path), depth, seen: seen && !hiddenFromAgents(f.path) });
+		given.push({ ...below(f.path), depth, seen: seen && !hiddenFromAgents(`${f.path}/x`, reach?.hidden) });
+		if (f.path !== '') given.push({ ...exactly(f.path), depth, seen: seen && !hiddenFromAgents(f.path, reach?.hidden) });
 	}
 
 	const inside = (key: string) => compareKeys(key, whole.start) > 0 && compareKeys(key, whole.end) < 0;

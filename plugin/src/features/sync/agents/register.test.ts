@@ -43,10 +43,11 @@ mock.module('./modal', () => ({
 	}
 }))
 const { AgentsFeature } = await import('./register')
+const { LaneRecord } = await import('./lane-record')
 
 const agent = { agentId: 'agent0001', personId: 'me', name: 'Claude', color: '#e8590c', ended: null, working: [{ folder: 'Site', at: 1 }] } as unknown as Agent
 const claim = { folder: 'Logs', agentId: 'agent0001', name: 'Claude', color: '#e8590c', machine: 'cloud-1' } as Claim
-const lane = { laneId: 'lane0001', base: 'Site', state: 'open', files: 2 } as Lane
+const lane = { laneId: 'lane0001', base: 'Site', folder: 'Site/Lanes/redesign x7Qa', state: 'open', files: 2 } as Lane
 
 interface MenuItem {
 	title: string
@@ -61,7 +62,7 @@ function setUp() {
 	const answers: Record<string, () => unknown> = {
 		agents: () => ({ agents: [agent] }),
 		folders: () => ({ exact: ['Exact'], claims: [claim] }),
-		lanes: () => ({ lanes: [lane] })
+		lanes: () => ({ lanes: [lane], folders: [lane.folder, 'Calendar/Lanes/old y8Rb'] })
 	}
 	const handlers = new Map<string, (value: unknown) => void>()
 	const engine = {
@@ -80,7 +81,7 @@ function setUp() {
 	let onChange = () => {}
 	const sync = {
 		engine: engine as typeof engine | null,
-		device: { device: { personId: 'me', server: 'https://s', vault: 'v' } },
+		device: { device: { personId: 'me', server: 'https://s', vault: 'v' } } as object | null,
 		onChange: (fn: () => void) => ((onChange = fn), () => {})
 	}
 	let fileMenu: (menu: unknown, file: unknown) => void = () => {}
@@ -89,7 +90,8 @@ function setUp() {
 		vault: { getMarkdownFiles: () => ['Site/a.md', 'Site/big.md', 'Diary/b.md'].map((path) => ({ path })) }
 	}
 	const offs: (() => void)[] = []
-	const plugin = { app, addCommand() {}, registerEvent() {}, register: (fn: () => void) => void offs.push(fn) }
+	const lanes = new LaneRecord({ loadLocalStorage: () => null, saveLocalStorage: () => {} })
+	const plugin = { app, lanes, addCommand() {}, registerEvent() {}, register: (fn: () => void) => void offs.push(fn) }
 	const feature = new AgentsFeature(plugin as never, sync as never)
 	feature.register()
 	const menu = (path: string, kind: typeof Folder | typeof File = Folder): MenuItem[] => {
@@ -115,7 +117,7 @@ function setUp() {
 		onChange()
 		await Bun.sleep(5)
 	}
-	return { calls, answers, engine, sync, feature, menu, connect, changed: () => onChange(), say: (event: 'agents-changed' | 'folders-changed') => handlers.get(event)?.(event === 'folders-changed' ? answers.folders() : {}), handlers, unload: () => offs.forEach((fn) => fn()) }
+	return { calls, answers, engine, sync, lanes, feature, menu, connect, changed: () => onChange(), say: (event: 'agents-changed' | 'folders-changed') => handlers.get(event)?.(event === 'folders-changed' ? answers.folders() : {}), handlers, unload: () => offs.forEach((fn) => fn()) }
 }
 
 const css = () => window.document.getElementById('oxidian-agent-marks')?.textContent ?? ''
@@ -180,6 +182,73 @@ describe('what it asks, and when', () => {
 		expect(css()).toBe('')
 		expect(w.menu('Site')).toEqual([])
 		expect(w.feature.ports()).toBeNull()
+	})
+})
+
+describe('the record of which folders are lanes', () => {
+	const NEW = 'Calendar/Lanes/trips z9Sc/a.md'
+	const OWN = 'Calendar/Lanes/Bowling club/a.md'
+
+	test('the server is asked once for a folder that came up, and at once for one that came up while it was asked', async () => {
+		await w.connect()
+		expect(w.lanes.has('Calendar/Lanes/old y8Rb/a.md')).toBe(true)
+		w.calls.length = 0
+		for (const _ of [1, 2, 3]) expect(w.lanes.has(OWN)).toBe(true)
+		w.answers.lanes = () => ({ lanes: [lane], folders: [lane.folder, 'Calendar/Lanes/trips z9Sc'] })
+		expect(w.lanes.has(NEW)).toBe(true)
+		await Bun.sleep(5)
+		expect(w.calls).toEqual(['lanes', 'lanes'])
+		expect([OWN, NEW, 'Calendar/Lanes/old y8Rb/a.md'].map((path) => w.lanes.has(path))).toEqual([false, true, true])
+		await Bun.sleep(5)
+		expect(w.calls).toEqual(['lanes', 'lanes', 'lanes'])
+		expect(w.lanes.has('Calendar/Lanes/old y8Rb/a.md')).toBe(false)
+	})
+
+	test('one that came up before sync connected is answered as it does', async () => {
+		expect(w.lanes.has(OWN)).toBe(true)
+		expect(w.calls).toEqual([])
+		await w.connect()
+		expect(w.calls).toEqual(['agents', 'lanes'])
+		expect(w.lanes.has(OWN)).toBe(false)
+	})
+
+	test('an older server lists its lanes and no more: those known before stay', async () => {
+		w.lanes.answered(['Calendar/Lanes/old y8Rb'], [], [])
+		w.answers.lanes = () => ({ lanes: [lane] })
+		expect(w.lanes.has(OWN)).toBe(true)
+		await w.connect()
+		expect([OWN, `${lane.folder}/a.md`, 'Calendar/Lanes/old y8Rb/a.md'].map((path) => w.lanes.has(path))).toEqual([false, true, true])
+	})
+
+	test('a server from before lanes, or no sync here: no folder is one', async () => {
+		expect(w.lanes.has(OWN)).toBe(true)
+		w.sync.device = null
+		w.changed()
+		expect(w.lanes.has(OWN)).toBe(false)
+		w.sync.device = {}
+		w.changed()
+		expect(w.lanes.has(OWN)).toBe(true)
+		w.answers.agents = () => {
+			throw new SyncError('not-found')
+		}
+		await w.connect()
+		expect(w.lanes.has(OWN)).toBe(false)
+	})
+
+	test('a question that isn’t answered is not asked again for every note', async () => {
+		await w.connect()
+		w.calls.length = 0
+		w.answers.lanes = () => {
+			throw new SyncError('network')
+		}
+		const warn = console.warn
+		console.warn = () => {}
+		for (const _ of [1, 2, 3]) {
+			expect(w.lanes.has(OWN)).toBe(true)
+			await Bun.sleep(5)
+		}
+		console.warn = warn
+		expect(w.calls).toEqual(['lanes'])
 	})
 })
 

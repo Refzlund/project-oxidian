@@ -34,7 +34,7 @@ import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } fr
 import { frontmatterBlock } from '@oxidian/metadata';
 import { joinTexts } from '@oxidian/notes';
 
-/** Store key: folder renames whose `folder` op the server hasn't had yet (see `SyncEngine.folderRenamed`). */
+/** Store key: folders and files renamed here that the server hasn't been told of yet, in order (`OwedRename`; see `SyncEngine.folderRenamed`). */
 const FOLDER_MOVES = 'folder-moves';
 /** Store key: what this device keeps of the vault (see `device-modes.ts`). Never sent anywhere. */
 const DEVICE_MODES = 'device-modes';
@@ -217,6 +217,21 @@ function amongMoves(moves: ReadonlyMap<string, number>, path: string): boolean {
 function movedRecord(rec: TreeRecord, path: string, version: number): TreeRecord {
 	return rec.placeholder ? { ...rec, path, placeholder: { ...rec.placeholder, version } } : { ...rec, path, version };
 }
+
+/** A folder renamed here, or one file on its own (`file`), that the server hasn't been told of. */
+interface OwedRename {
+	from: string;
+	to: string;
+	file?: true;
+	/** How often the server failed over it (see `MOVE_TRIES`). */
+	tries?: number;
+}
+
+/** How often a server that fails over a move (5xx) holds back the rest of sync. After that sync goes on without it, and it's tried at each read. */
+const MOVE_TRIES = 3;
+
+/** Whether a move put something at `path`: the file itself, or a folder it's in. */
+const putAt = (move: OwedRename, path: string): boolean => (move.file ? move.to === path : path.startsWith(`${move.to}/`));
 
 /** What choosing what this device keeps did. */
 export interface DeviceModeResult {
@@ -1691,7 +1706,13 @@ export class SyncEngine {
 		if (this.started) this.ctx.madeEmpty.moved(`${from}/`, `${to}/`);
 		if (this.api.forAgent) return this.enqueueMove(`${from}/`, `${to}/`, () => this.moveFolderHere(from, to));
 		this.enqueueMove(`${from}/`, `${to}/`, async () => {
-			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
+			// Earlier ones first, now that there may be a connection: what they moved is still known by its old name.
+			await this.resendFolderMoves().catch((e: unknown) => {
+				// RECOVER: still none. This one is written down after them, and they all go at the next pass.
+				if (!transient(e)) throw e;
+			});
+			const earlier = await this.folderMoves();
+			await this.ports.store.set(FOLDER_MOVES, [...earlier, { from, to }]);
 			const prefix = from + '/';
 			for (const [path, { repo }] of [...this.leftWithGit]) {
 				if (path.startsWith(prefix)) await this.leftMoved(path, to + path.slice(from.length), within(repo, from) ? to + repo.slice(from.length) : undefined);
@@ -1712,8 +1733,11 @@ export class SyncEngine {
 			await this.exactFolderMoved(from, to);
 			const skipsHere = this.modes.some((m) => m.mode === 'skip' && (within(m.path, from) || within(from, m.path)));
 			await this.modesMoved(from, to);
+			/** The files not kept here couldn't be listed: the move stays written down, and the next pass moves them. */
+			let unkeptLeft = false;
 			if (skipsHere) {
 				const listed = await this.api.snapshot().catch(() => null);
+				unkeptLeft = !listed;
 				for (const file of listed?.files ?? []) {
 					if (file.deleted || !file.path.startsWith(prefix) || this.tree.byFile(file.fileId)) continue;
 					const dest = to + file.path.slice(from.length);
@@ -1732,7 +1756,8 @@ export class SyncEngine {
 				const ops: CommitOp[] = [...lead, ...batch.map((m) => ({ op: 'rename' as const, fileId: m.fileId, to: m.to, base: m.version }))];
 				if (!ops.length) break;
 				const results = await this.api.commit(ops);
-				if (lead.length) await this.forgetFolderMove(from, to);
+				// Only once all of it went: cut off in between, the next pass sends the rest (`resendFolderMoves`).
+				if (i >= moves.length && !unkeptLeft && !earlier.length) await this.forgetFolderMove(from, to);
 				const renamed = results.slice(lead.length);
 				const sent = new Set<string>();
 				for (const [j, result] of renamed.entries()) {
@@ -1898,7 +1923,7 @@ export class SyncEngine {
 			}
 			// → GOTCHA: with `claimed`, what the answer carries is the claim in the way, never a file.
 			const claim = answer.code === 'claimed' ? (answer.current as unknown as Claim | undefined) : undefined;
-			refused.push({ fileId: move.fileId, code, ...whyNotMoved(code, { from: move.from, to: rec.path, readOnly: this.readOnly.has(move.fileId) }, claim) });
+			refused.push({ fileId: move.fileId, code, ...whyNotMoved(code, { from: move.from, to: rec.path, readOnly: this.readOnly.has(move.fileId) }, claim, this.ports.hidden?.()) });
 			if (claim) told.push(() => this.leaving.refusedByClaim(rec.path, claim));
 			else if (code !== move.code && code !== 'claimed') told.push(() => this.events.emit('refused', { path: rec.path, code }));
 		}
@@ -1971,8 +1996,8 @@ export class SyncEngine {
 		await this.ports.store.set(EXACT_FOLDERS, exact);
 	}
 
-	private async folderMoves(): Promise<{ from: string; to: string }[]> {
-		return (await this.ports.store.get<{ from: string; to: string }[]>(FOLDER_MOVES)) ?? [];
+	private async folderMoves(): Promise<OwedRename[]> {
+		return (await this.ports.store.get<OwedRename[]>(FOLDER_MOVES)) ?? [];
 	}
 
 	private async forgetFolderMove(from: string, to: string): Promise<void> {
@@ -1983,18 +2008,81 @@ export class SyncEngine {
 	/**
 	 * Folder moves the server hasn't had yet (made offline, or their commit failed), in order. Stops at the first
 	 * that can't be sent (still offline): the scan can't upload anything then either.
+	 * → KEY: with the files in it, as renames, and before the log is read. Left to the scan, a moved file is a new one and a deleted
+	 *   one, and everybody had it twice whenever that delete didn't go: refused, as the file was edited elsewhere meanwhile; held by
+	 *   the brake, for a large folder; or undone, where the folder was all that this device keeps (`emptied` in `scan`).
+	 * @throws a transient failure: nothing is read, or looked at, until they are sent. (A server that fails over a move, and does
+	 *   the rest, is waited for `MOVE_TRIES` times: then the files go as the scan finds them.)
 	 */
 	private async resendFolderMoves(): Promise<void> {
 		if (this.serverVersion && olderVersion(this.serverVersion, '0.1.23')) return;
-		for (const m of await this.folderMoves()) {
+		const owed = await this.folderMoves();
+		for (const [i, m] of owed.entries()) {
 			try {
-				await this.api.commit([{ op: 'folder', from: m.from, to: m.to }]);
-			} catch {
+				if (!m.file) await this.api.commit([{ op: 'folder', from: m.from, to: m.to }]);
+				await this.moveKept(m, owed.slice(i + 1));
+				if (!m.file) await this.moveUnkept(m, owed.slice(i + 1));
+			} catch (e) {
+				if (!transient(e)) return;
+				if (!(e instanceof SyncError) || e.code !== 'server-error') throw e;
+				const tries = (m.tries ?? 0) + 1;
+				if (tries <= MOVE_TRIES) await this.ports.store.set(FOLDER_MOVES, (await this.folderMoves()).map((x) => (x.from === m.from && x.to === m.to ? { ...x, tries } : x)));
+				if (tries < MOVE_TRIES) throw e;
+				// REPORT: once, as sync goes on without it.
+				if (tries === MOVE_TRIES) this.events.emit('error', { message: `The server couldn't take that ${m.from} was moved to ${m.to}: ${e.message}`, path: m.to });
 				return;
 			}
 			// Sent, refused or not: a refused one (a path the server won't mark) would be refused again.
 			await this.forgetFolderMove(m.from, m.to);
 		}
+	}
+
+	/** A file's own move that the server couldn't be told of: it goes with the folders', in their order. (One in a folder that is listed goes with that.) */
+	private async oweRename(from: string, to: string): Promise<void> {
+		const owed = await this.folderMoves();
+		const withFolder = owed.some((m) => !m.file && from.startsWith(`${m.from}/`) && to === m.to + from.slice(m.from.length));
+		if (!withFolder) await this.ports.store.set(FOLDER_MOVES, [...owed, { from, to, file: true }]);
+	}
+
+	/** Moves the files this device keeps of what was moved here, on the server and in the records (see `resendFolderMoves`). */
+	private async moveKept({ from, to, file }: OwedRename, later: readonly OwedRename[]): Promise<void> {
+		const moves: { rec: TreeRecord; to: string }[] = [];
+		for (const rec of this.tree.all()) {
+			if (rec.placeholder || !(file ? rec.path === from : rec.path.startsWith(`${from}/`))) continue;
+			const dest = to + rec.path.slice(from.length);
+			if (!this.movesAsIs(rec, dest) || this.tree.get(dest)) continue;
+			// (Put back since: it never left.)
+			const last = later.reduce((path, m) => (m.file ? (path === m.from ? m.to : path) : path.startsWith(`${m.from}/`) ? m.to + path.slice(m.from.length) : path), dest);
+			if ((await this.ports.fs.stat(rec.path)) && !(await this.ports.fs.stat(last))) continue;
+			moves.push({ rec, to: dest });
+		}
+		for (let i = 0; i < moves.length; i += LIMITS.commitBatch) {
+			const batch = moves.slice(i, i + LIMITS.commitBatch);
+			const results = await this.api.commit(batch.map((m) => ({ op: 'rename' as const, fileId: m.rec.fileId, to: m.to, base: m.rec.version })));
+			for (const [j, result] of results.entries()) {
+				const { rec, to: dest } = batch[j];
+				if (result.ok) await this.tree.set(movedRecord(rec, dest, result.version));
+				// Edited elsewhere meanwhile. (Refused otherwise, it stays as it was, for the scan.)
+				else if (result.code === 'conflict') await this.sendRename(rec, dest);
+			}
+		}
+	}
+
+	/**
+	 * Moves the files of a folder moved here that this device doesn't keep, on the server: left at the old place, the folder would be
+	 * split for everyone else.
+	 * @param later - the moves after this one: this device's choices are already where those put them
+	 */
+	private async moveUnkept({ from, to }: OwedRename, later: readonly OwedRename[]): Promise<void> {
+		if (!this.modes.some((m) => m.mode === 'skip')) return;
+		const ops: CommitOp[] = [];
+		for (const file of (await this.api.snapshot()).files) {
+			if (file.deleted || !file.path.startsWith(`${from}/`) || this.tree.byFile(file.fileId)) continue;
+			const dest = to + file.path.slice(from.length);
+			const last = later.reduce((path, m) => (!m.file && path.startsWith(`${m.from}/`) ? m.to + path.slice(m.from.length) : path), dest);
+			if (modeFor(last, this.modes) === 'skip') ops.push({ op: 'rename', fileId: file.fileId, to: dest, base: file.version });
+		}
+		for (let i = 0; i < ops.length; i += LIMITS.commitBatch) await this.api.commit(ops.slice(i, i + LIMITS.commitBatch));
 	}
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
@@ -2013,6 +2101,13 @@ export class SyncEngine {
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
+			// Moved to `from` before, and the server not told of that yet: it's still known by the name before that one.
+			if (!rec && !this.api.forAgent && (await this.folderMoves()).some((m) => putAt(m, from))) {
+				await this.oweRename(from, to);
+				await this.resendFolderMoves();
+				await this.syncPath(to);
+				return;
+			}
 			const sameKind = !!rec && (this.movesAsIs(rec, to) || (await this.movedWithRepo(rec, to)));
 			// Before that one's record has left, this file's text would be sent as an edit of it.
 			if (this.api.forAgent && first && this.tree.get(to) && this.ctx.movingFrom(to)) return this.renamedInTurn(from, to, false);
@@ -2038,7 +2133,15 @@ export class SyncEngine {
 				// an edit of this placeholder, never a new file next to a deleted one.
 				await this.movePlaceholderHere(rec, to);
 				await this.resendPlaceholderMoves();
-			} else await this.sendRename(rec, to);
+			} else {
+				try {
+					await this.sendRename(rec, to);
+				} catch (e) {
+					// PROPAGATE: written down, it's sent as a rename once there is a connection (see `resendFolderMoves`).
+					if (transient(e)) await this.oweRename(from, to);
+					throw e;
+				}
+			}
 			await this.syncPath(to);
 		});
 	}
@@ -2354,9 +2457,16 @@ export class SyncEngine {
 		const newer = !result.ok && result.code === 'conflict' && rec.kind === 'blob' && !rec.placeholder ? result.current : undefined;
 		const behind = newer && !newer.deleted && newer.path === rec.path;
 		if (behind) result = await send(newer.version);
-		if (!result.ok) return result.code;
 		// The record as it is now (downloaded or re-recorded meanwhile, perhaps), moved.
 		const now = this.tree.byFile(rec.fileId) ?? rec;
+		// It's there already: the server took the move before, and its answer was lost with the connection.
+		const there = !result.ok && result.code === 'conflict' ? result.current : undefined;
+		if (there && !there.deleted && there.fileId === rec.fileId && there.path === to) {
+			const edited = rec.kind === 'blob' && !rec.placeholder && there.hash !== rec.hash;
+			await this.tree.set(edited ? { ...now, path: to, version: rec.version, mtime: -1 } : movedRecord({ ...now, path: rec.path }, to, there.version));
+			return null;
+		}
+		if (!result.ok) return result.code;
 		const moved = behind ? { ...now, path: to, version: rec.version, mtime: -1 } : movedRecord({ ...now, path: rec.path }, to, result.version);
 		await this.tree.set(moved);
 		await this.wantWholeIfKept(moved);
@@ -4256,7 +4366,6 @@ export class SyncEngine {
 		await this.resumeWaiting();
 		await this.fetchLeftStaged();
 		await this.placeStagedPlugins();
-		await this.resendFolderMoves();
 		await this.resendPlaceholderMoves();
 		await this.sendOwed();
 		await this.scan();
@@ -4394,6 +4503,7 @@ export class SyncEngine {
 		this.codeOpen = false;
 		try {
 			await this.settleOwnCode();
+			await this.resendFolderMoves();
 			for (let first = true; ; first = false) {
 				if (!this.started) return;
 				const from = this.position;
@@ -4455,6 +4565,7 @@ export class SyncEngine {
 	 * @throws a transient failure: it's owed still (`RESCOPE`), and the next read of the log does it
 	 */
 	private async rescope(count: PullCount): Promise<void> {
+		await this.ports.rescoped?.();
 		const { files } = await this.api.snapshot();
 		// What was refused may be allowed now, in the pass this is part of or in one of its own.
 		if ((this.ctx.refused.size || !this.owed.empty) && !this.passing) this.queuePass();

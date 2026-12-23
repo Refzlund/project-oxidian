@@ -20,6 +20,7 @@ import { apiVersion, Notice, Plugin, requireApiVersion } from 'obsidian'
 import type { CommentsUI } from './features/comments'
 import type { MathHost } from './features/math/engines/host'
 import type { SyncController } from './features/sync'
+import type { LaneRecord } from './features/sync/agents/lane-record'
 import type { Updates } from './features/updates'
 import type { SettingsStore } from './settings/settings-store.svelte'
 
@@ -28,6 +29,8 @@ export default class OxidianPlugin extends Plugin {
 	// `declare`: Obsidian's own `Plugin.settings` (1.13+) is the property; `start.ts` sets it.
 	declare settings: SettingsStore
 	sync!: SyncController
+	/** Which folders are lanes of AI accesses, by the server's record: the calendar asks. */
+	lanes!: LaneRecord
 	updates!: Updates
 	/** What comment hosts (notes, drawings, sheets, PDFs) call: `features/comments`. */
 	comments!: CommentsUI

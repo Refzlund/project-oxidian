@@ -1,5 +1,5 @@
-import { agentFolderLevel, agentMayWrite, agentSees } from '@oxidian/access';
-import { foldPath } from '@oxidian/paths';
+import { agentMayWrite, agentReaches, agentSees } from '@oxidian/access';
+import { foldPath, hiddenChoiceProblem } from '@oxidian/paths';
 import { layoutText, textOf, Y } from '@oxidian/notes';
 import {
 	lanesFolder,
@@ -127,16 +127,24 @@ export class Lanes {
 			.map((lane) => this.view(reader, lane));
 	}
 
+	/** Every lane's folder that a person sees a file in, long closed ones too (`LanesAnswer.folders`); an agent has no use for them. */
+	folders(p: Principal): string[] {
+		const reader = this.host.people.authorize(p);
+		return reader.agent ? [] : this.host.sharing.lanes.folders().filter((folder) => seesFilesIn(this.host, reader, folder));
+	}
+
 	/**
 	 * @description Opens a lane, or answers the caller's own open one with that name on that base (`Lane.already`). One of
 	 *   theirs that was merged is opened again in the same folder, where files that came late may be.
 	 * @throws not-found when the caller sees nothing of the base; forbidden when it may not make files where the lane would
-	 *   be; too-many past `LIMITS.lanesOpenMax`; bad-request for a base in another open lane
+	 *   be; too-many past `LIMITS.lanesOpenMax`; bad-request for a base in another open lane, and for a hidden folder (`in`) no
+	 *   agent may have
 	 */
 	open(p: Principal, req: LaneOpenRequest): Lane {
 		const { sql } = this.host;
 		const reader = this.host.people.authorize(p);
 		const agentId = reader.agent?.agentId ?? null;
+		if (req.in !== undefined && hiddenChoiceProblem(req.in) !== null) throw new SyncError('bad-request');
 		const all = sql
 			.all<LaneRow>('SELECT * FROM lanes WHERE person_id = ? AND agent_id IS ? ORDER BY created DESC, rowid DESC', reader.person, agentId);
 		const mine = all.filter((lane) => lane.name.toLowerCase() === req.name.toLowerCase() && foldPath(lane.base) === foldPath(req.base));
@@ -348,15 +356,14 @@ export class Lanes {
 	/** Makes the lane's copy of a base file: a live note of a live note, and a whole file by its chunks. */
 	private copy(p: Principal, reader: Reader, base: FileRow, content: Content, path: string): void {
 		if (path.length > PATH_MAX) throw new SyncError('bad-request');
-		const copyId = content.note ? this.copyNote(p, base, content.text, path) : this.put(p, base, { path, base: null });
+		const copyId = content.note ? this.copyNote(p, content.text, path) : this.put(p, base, { path, base: null });
 		this.host.sharing.lanes.copied(copyId, { base_file_id: base.file_id, by_agent: reader.agent?.agentId ?? null });
 		this.guard(reader, base, copyId);
 	}
 
-	/** @returns the new note's id. A live note that stands in an exact folder may be copied to a lane in that folder too */
-	private copyNote(p: Principal, base: FileRow, text: string, path: string): string {
-		const make = () => this.must(this.host.commit(p, [newNote(path, text, this.host.now())])[0]);
-		return inExactFolder(this.host.sql, base.path) ? this.host.copied(make) : make();
+	/** @returns the new note's id. It stays a live note in a lane that lies in an exact folder too */
+	private copyNote(p: Principal, text: string, path: string): string {
+		return this.host.copied(() => this.must(this.host.commit(p, [newNote(path, text, this.host.now())])[0]));
 	}
 
 	/**
@@ -417,7 +424,7 @@ export class Lanes {
 		const agents = people.agents.notEnded().filter(({ agent, ...reader }) => {
 			const who = AGENT_EDITOR + agent.agentId;
 			if (agent.agentId === caller.agent?.agentId || access.some((a) => a.person_id === who && a.held)) return false;
-			if (agentSees(copy.path, agent.folders) === 'hidden' || (!agent.includePrivate && sharing.keptPrivate(copy, agent.agentId))) return false;
+			if (agentSees(copy.path, agent) === 'hidden' || (!agent.includePrivate && sharing.keptPrivate(copy, agent.agentId))) return false;
 			return sharing.level({ ...reader, agent }, base) === 'hidden';
 		});
 		return [...persons.map((a) => a.person_id), ...agents.map(({ agent }) => AGENT_EDITOR + agent.agentId)];
@@ -545,7 +552,7 @@ export class Lanes {
 		const base = this.baseOf(reader, lane, entry);
 		const path = base?.row.path ?? `${lane.base}/${entry.path}`;
 		// What is at a place an agent may not see isn't said: merging into it is refused, as it would be with nothing there.
-		const mayKnow = !reader.agent || agentSees(path, reader.agent.folders) !== 'hidden';
+		const mayKnow = !reader.agent || agentSees(path, reader.agent) !== 'hidden';
 		const ours = entry.file && this.content(getFile(this.host.sql, entry.file.file_id)!);
 		const theirs = base && { path, content: this.content(base.row), is: base.is };
 		// A lane inside the base isn't part of the base: nothing is merged into one.
@@ -659,9 +666,10 @@ export class Lanes {
 	/**
 	 * Where a new lane's files go: `Lanes/<name> <random>` in the base, so that the lanes of every chat lie together beside what
 	 * they change. An agent that may not write there (it reads the base, and its `Lanes` wasn't given to it) gets it in the
-	 * first folder it may edit. Never a folder that holds files: they'd be the lane's changes. Nor one the caller names: what
-	 * was in it would stand for something in the base from then on. The random part, always there, keeps the name from saying
-	 * whether the plain one was taken, by files the caller may not see.
+	 * first folder it may edit. With `in`, right in that hidden folder of the base, and nowhere else. Never a folder that holds
+	 * files: they'd be the lane's changes. Nor one the caller names: what was in it would stand for something in the base from
+	 * then on. The random part, always there, keeps the name from saying whether the plain one was taken, by files the caller
+	 * may not see.
 	 * @param before - the folder this lane had when it was merged: it may hold files that came late
 	 */
 	private folderFor(reader: Reader, req: LaneOpenRequest, others: LaneRow[], before: string | null): string {
@@ -670,14 +678,15 @@ export class Lanes {
 			!others.some((lane) => overlap(folder, lane.folder) || inFolder(lane.base, folder)) &&
 			((before !== null && foldPath(folder) === foldPath(before)) || !filesIn(this.host.sql, folder, 1).length);
 		const mayWrite = (folder: string) =>
-			`${folder}/note.md`.length <= PATH_MAX && (reader.agent ? agentMayWrite(`${folder}/note.md`, reader.agent.folders) : isVaultFolder(folder, this.host.configDir));
+			`${folder}/note.md`.length <= PATH_MAX && (reader.agent ? agentMayWrite(`${folder}/note.md`, reader.agent) : isVaultFolder(folder, this.host.configDir));
 
-		if (before !== null && mayWrite(before) && free(before)) return before;
-		const own = reader.agent ? firstEditFolder(reader.agent.folders) : null;
-		const root = [req.base, ...(own === null ? [] : [own])].map(lanesIn).find((lanes) => mayWrite(`${lanes}/${req.name} xxxx`));
-		if (root === undefined) throw new SyncError('forbidden');
+		const root = req.in === undefined ? null : `${req.base}/${req.in}`;
+		if (before !== null && (root === null || inFolder(before, root)) && mayWrite(before) && free(before)) return before;
+		const own = reader.agent ? firstEditFolder(reader.agent) : null;
+		const place = (root === null ? [req.base, ...(own === null ? [] : [own])].map(lanesIn) : [root]).find((lanes) => mayWrite(`${lanes}/${req.name} xxxx`));
+		if (place === undefined) throw new SyncError('forbidden');
 		for (let n = 1; n <= FOLDER_TRIES; n++) {
-			const folder = `${root}/${req.name} ${randomId(3)}`;
+			const folder = `${place}/${req.name} ${randomId(3)}`;
 			if (free(folder)) return folder;
 		}
 		throw new SyncError('bad-request');
@@ -694,7 +703,7 @@ export class Lanes {
 	private visible(reader: Reader, lane: LaneRow): boolean {
 		const own = this.isOwn(reader, lane);
 		if (own && !reader.agent) return true;
-		return [lane.base, lane.folder].every((folder) => (own && agentFolderLevel(folder, reader.agent!.folders) !== 'hidden') || knowsFolder(this.host, reader, folder));
+		return [lane.base, lane.folder].every((folder) => (own && agentReaches(folder, reader.agent!) !== 'hidden') || knowsFolder(this.host, reader, folder));
 	}
 
 	private seen(reader: Reader, laneId: string): LaneRow {

@@ -33,8 +33,9 @@ import type { VaultHost } from './vault-host';
 
 	→ KEY: every file here comes from `visible` or `find`, which ask `Sharing.level` with the caller's own reader. A file
 	  hidden from the caller is never named, counted or refused differently from one that isn't there.
-	→ KEY: hidden folders and files holding logins are out for everyone here, a person's own device included
-	  (`hiddenFromAgents`, `agentPathProblem`): the tools are for programs, and nobody needs those through them.
+	→ KEY: files holding logins and hidden folders are out for everyone here, a person's own device included
+	  (`hiddenFromAgents`, `agentPathProblem`), but for the hidden folders a workspace was given (`AgentScope.hidden`): the tools are
+	  for programs, and nobody needs those through them.
 */
 
 /** A file kept whole, for the Worker to read: its content's chunks, and the commit version that content is of. */
@@ -256,6 +257,7 @@ export class AgentFiles {
 		if (!syncs(classifyPath(args.path, { configDir: this.host.configDir }))) throw new Refused('bad-request', "Files in node_modules and .git don't sync: pick another folder.");
 		checkText(args.path);
 		const whole: AgentToolReply<'write'> = { store: { path: args.path, base: null } };
+		this.host.markChosen(reader.person, args.path);
 		// A note in a folder of exact files is kept byte for byte, not as a live document.
 		if (extensionOf(args.path) !== 'md' || inExactFolder(this.host.sql, args.path)) return whole;
 		const pieces = layoutText(args.text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap });
@@ -315,8 +317,9 @@ export class AgentFiles {
 	 * @throws forbidden, saying why, for a name no file may be given (`agentPathProblem`) or that holds a login itself
 	 */
 	private checkPath(reader: Reader, path: string, known = ''): void {
-		const problem = agentPathProblem(path, [known, ...(reader.agent?.folders ?? []).map((f) => f.path)]);
-		if (problem) throw new Refused('forbidden', PATH_PROBLEMS[problem]);
+		const problem = agentPathProblem(path, [known, ...(reader.agent?.folders ?? []).map((f) => f.path)], reader.agent?.hidden);
+		const given = problem === 'hidden' ? (reader.agent?.hidden ?? []) : [];
+		if (problem) throw new Refused('forbidden', `${PATH_PROBLEMS[problem]}${given.length ? ` Hidden folders you may use, inside the folders you were given: ${given.join(', ')}.` : ''}`);
 		const secret = secretProblem(path);
 		if (secret) throw new Refused('forbidden', secret);
 	}
@@ -347,7 +350,7 @@ export class AgentFiles {
 	 */
 	private *visible(reader: Reader, folder: string, from: Cursor | null): Generator<Seen> {
 		const after = from && { key: pathKey(from.key, 'vault', ''), id: from.fileId, again: from.line > 0 };
-		for (const range of keyRanges(folder, reader.agent?.folders)) {
+		for (const range of keyRanges(folder, reader.agent)) {
 			if (after && compareKeys(range.end, after.key) <= 0) continue;
 			yield* this.visibleIn(reader, range, after);
 		}
@@ -375,7 +378,7 @@ export class AgentFiles {
 	}
 
 	private see(reader: Reader, row: Row): Seen | null {
-		if (row.scope !== 'vault' || hiddenFromAgents(row.path)) return null;
+		if (row.scope !== 'vault' || hiddenFromAgents(row.path, reader.agent?.hidden)) return null;
 		const level = this.host.sharing.level(reader, row);
 		if (level === 'hidden') return null;
 		return { row, level, path: row.clashes < 2 ? row.path : this.host.files.shownPath(reader, row) };
@@ -386,7 +389,7 @@ export class AgentFiles {
 		const out = new Map<string, string>();
 		for (const given of reader.agent?.folders ?? []) {
 			const inside = folder === '' ? given.path !== '' : given.path.toLowerCase().startsWith(`${folder.toLowerCase()}/`);
-			if (!inside || given.level === 'hidden' || hiddenFromAgents(given.path)) continue;
+			if (!inside || given.level === 'hidden' || hiddenFromAgents(given.path, reader.agent?.hidden)) continue;
 			const at = given.path.split('/').slice(0, depth).join('/');
 			if (!out.has(at.toLowerCase()) && this.visible(reader, at, null).next().done) out.set(at.toLowerCase(), at);
 		}
@@ -395,7 +398,7 @@ export class AgentFiles {
 
 	/** @throws not-found for a folder that holds nothing the caller may see, unless their workspace was given it or one in it */
 	private checkFolder(reader: Reader, folder: string): void {
-		const given = reader.agent?.folders.some((f) => f.level !== 'hidden' && !hiddenFromAgents(f.path) && `${f.path}/`.toLowerCase().startsWith(`${folder}/`.toLowerCase()));
+		const given = reader.agent?.folders.some((f) => f.level !== 'hidden' && !hiddenFromAgents(f.path, reader.agent?.hidden) && `${f.path}/`.toLowerCase().startsWith(`${folder}/`.toLowerCase()));
 		if (folder !== '' && !given) throw new SyncError('not-found');
 	}
 

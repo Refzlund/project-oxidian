@@ -1,6 +1,6 @@
-import { agentSees, type AgentScope } from '@oxidian/access';
+import { agentSees, type AgentReach } from '@oxidian/access';
 import { foldPath } from '@oxidian/paths';
-import type { Level } from '@oxidian/protocol';
+import { laneFolders, type Level } from '@oxidian/protocol';
 import { foldersOver, inFolder, relativeTo } from './folder-state';
 import type { Sql } from './sql';
 
@@ -93,12 +93,28 @@ export class LanePlaces {
 		return [...found];
 	}
 
-	/** What an access's folders let it see at a path (`agentSees`): in a lane, nothing whose place in the base it may not see. */
-	sees(path: string, { folders }: Pick<AgentScope, 'folders'>): Level {
-		const level = agentSees(path, folders);
+	/**
+	 * Whether a path counts as in a lane where a note there would be taken for one beside the note it stands for. Its folder is
+	 * named as a lane's and was one: a folder of a person's own that has just such a name isn't, nor is a lane's that they gave
+	 * another name to keep what is in it (though it stands for the same places still). In a hidden folder, where the lane an access
+	 * asked for there has no such name (`LaneOpenRequest.in`), all that stands for something else counts: Obsidian shows none of it.
+	 */
+	isIn(path: string): boolean {
+		if (path.startsWith('.') || path.includes('/.')) return this.places(path).length > 0;
+		return laneFolders(path).some((folder) => this.pairs().has(foldPath(folder)));
+	}
+
+	/** Every folder that `isIn` goes by. */
+	folders(): string[] {
+		return [...this.pairs().values()].map(([{ folder }]) => folder).filter((folder) => laneFolders(`${folder}/`).at(-1) === folder);
+	}
+
+	/** What an access's folders, hidden ones too, let it see at a path (`agentSees`): in a lane, nothing whose place in the base it may not see. */
+	sees(path: string, agent: AgentReach): Level {
+		const level = agentSees(path, agent);
 		if (level === 'hidden') return level;
 		const places = this.places(path);
-		return places.length > PLACES_MAX || places.some((place) => agentSees(place, folders) === 'hidden') ? 'hidden' : level;
+		return places.length > PLACES_MAX || places.some((place) => agentSees(place, agent) === 'hidden') ? 'hidden' : level;
 	}
 
 	/** Notes that a file is a lane's copy of another. */

@@ -70,6 +70,7 @@ export const COMMANDS: Record<string, Command> = {
 		about: 'Proposes changes to a folder in a folder of their own: `open` a lane, `take` the files you will change, change the copies in the lane\'s folder, `diff` them with the base, `merge` them into it (or let your person do that), or `discard` them.',
 		options: {
 			base: { value: 'folder', about: 'open: the folder the lane changes' },
+			in: { value: 'name', about: 'open: the hidden folder in the base to put it in (.scratch), when you were given that' },
 			'go-on': { about: 'go on in a lane though another chat opened it: `open` by its name, everything else by its id' },
 			lane: { value: 'name or id', about: 'which lane: the name of one of yours, or the id of any (`list` shows them)' },
 			keep: { value: 'file=lane|base', about: 'merge: for a file changed on both sides, whose version stands', many: true }

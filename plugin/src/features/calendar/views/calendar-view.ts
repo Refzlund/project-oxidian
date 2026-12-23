@@ -44,7 +44,6 @@ import {
 	type ReminderRule,
 	type StyleRule
 } from '@oxidian/calendar'
-import { inLane } from '@oxidian/protocol'
 import { BasesView, moment, parseYaml, type BasesPropertyId, type Plugin, type QueryController, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { uses12Hour } from '../editor/clock'
@@ -150,6 +149,9 @@ export class CalendarBasesView extends BasesView {
 					if (!this.#feed) void this.#readWarning()
 				})
 			)
+			// Which folders are lanes is asked of the server as notes in one come up.
+			const lanes = (this.#plugin as Partial<OxidianPlugin>).lanes
+			if (lanes) this.register(lanes.onChange(() => this.#readEntries()))
 		} catch (error) {
 			// REPORT at the view's boundary: without the calendar feature the view can only say so.
 			console.error('Oxidian calendar: the calendar views need the calendar feature, which has not loaded', error)
@@ -218,7 +220,8 @@ export class CalendarBasesView extends BasesView {
 	#readEntries(): void {
 		const options = this.#model.options
 		const config = this.config
-		const results = (this.data?.data ?? []).filter((result) => !inLane(result.file.path))
+		const lanes = (this.#plugin as Partial<OxidianPlugin>).lanes
+		const results = (this.data?.data ?? []).filter((result) => !lanes?.has(result.file.path))
 		const notes = results.map((result) => ({
 			file: result.file,
 			path: result.file.path,

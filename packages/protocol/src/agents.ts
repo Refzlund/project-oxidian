@@ -107,6 +107,26 @@ export interface AgentFolder {
 }
 
 /**
+ * The hidden folders (their name starts with a dot) a workspace's person chose for it; by default there are none, and it sees
+ * nothing hidden. Beside `folders`, which goes on saying what it may do there: a hidden folder in a folder it may only read is
+ * read only, unless it is itself one of `folders` with another level, and one in no folder of its stays shut.
+ * Everything in a chosen folder belongs to it, `.gitignore` and `.github` included. Never, at any depth: Obsidian's and Oxidian's
+ * own folders, `.trash`, `.git`, those programs keep logins in, and files that hold logins (`hiddenFromAgents` in `@oxidian/paths`).
+ */
+export interface AgentHidden {
+	/**
+	 * Names (`.scratch`: every folder of that name) and places (`Site/.scratch`: that one). Matched in any letter case. None at the
+	 * top of the vault: a hidden folder there is each person's own, and never shared.
+	 */
+	hidden: string[];
+	/**
+	 * Files in them are kept exactly as they were written, and never merged (`FoldersState.exact`): each such folder is made exact
+	 * as the first file is made in it, or when this is turned on, where its person may do that.
+	 */
+	hiddenExact: boolean;
+}
+
+/**
  * Whether a workspace may be given its person's Private notes (`includePrivate`), and files somebody who sees their folder
  * can't see. Off in this release: a machine that has such a file can send its text back as a new one, which opens it.
  * → KEY: the one switch. The server goes by it (`Agents.closedToo`), and the plugin shows the choice by it.
@@ -217,8 +237,8 @@ export interface AgentWork {
 	at: number;
 }
 
-/** A workspace as its person's plugin lists it (`GET agents`). */
-export interface Agent {
+/** A workspace as its person's plugin lists it (`GET agents`). `AgentHidden` is absent from a server that doesn't know it: nothing hidden can be chosen there. */
+export interface Agent extends Partial<AgentHidden> {
 	agentId: string;
 	/** Whose it is: everything it does is done within what this person may, and its files are theirs. */
 	personId: PersonId;
@@ -252,8 +272,11 @@ export interface Agent {
 	madeOn?: DeviceId;
 }
 
-/** What a workspace knows about itself (`GET agents/me`, and with each sign-in). */
-export interface AgentSelf {
+/**
+ * What a workspace knows about itself (`GET agents/me`, and with each sign-in). `AgentHidden` is absent from a server that doesn't
+ * know it, and for a program that didn't say it does (`AgentSessionRequest.hidden`).
+ */
+export interface AgentSelf extends Partial<AgentHidden> {
 	agentId: string;
 	name: string;
 	color: string;
@@ -365,6 +388,8 @@ export interface AgentLogEntry {
 
 const agentFolder = v.object({ path: v.union([v.literal(''), VaultPathSchema]), level: v.picklist(['hidden', 'read', 'edit']) });
 const agentFolders = v.pipe(v.array(agentFolder), v.minLength(1), v.maxLength(LIMITS.agentFoldersMax));
+/** `AgentHidden.hidden`. What can't be chosen (`hiddenChoiceProblem` in `@oxidian/paths`) is refused by the vault: `bad-request`. */
+const agentHidden = v.pipe(v.array(VaultPathSchema), v.maxLength(LIMITS.agentHiddenMax));
 /**
  * Colours for a workspace nobody chose one for, in turn: apart from each other, and readable on light and dark. The plugin
  * offers them; the server gives them to one made without a colour.
@@ -384,6 +409,9 @@ export const AgentCreateRequest = v.object({
 	folders: agentFolders,
 	/** `true` is refused (`no-private`) while `AGENTS_MAY_GET_CLOSED` is off. */
 	includePrivate: v.optional(v.boolean(), false),
+	/** `AgentHidden`. A server that doesn't know it drops both: its answer has neither, and nothing hidden is given. */
+	hidden: v.optional(agentHidden, []),
+	hiddenExact: v.optional(v.boolean(), false),
 	days: v.optional(agentDays, null)
 });
 export type AgentCreateRequest = v.InferOutput<typeof AgentCreateRequest>;
@@ -396,6 +424,8 @@ export const AgentEditRequest = v.object({
 	color: v.optional(agentColor),
 	folders: v.optional(agentFolders),
 	includePrivate: v.optional(v.boolean()),
+	hidden: v.optional(agentHidden),
+	hiddenExact: v.optional(v.boolean()),
 	days: v.optional(agentDays)
 });
 export type AgentEditRequest = v.InferOutput<typeof AgentEditRequest>;
@@ -423,7 +453,12 @@ export const AgentSessionRequest = v.object({
 	 */
 	chats: v.optional(v.pipe(v.unknown(), v.transform(chatsSaid)), []),
 	/** Someone works in the folder who gave no chat id (another program, a person's own shell): it may have been them too. */
-	unnamed: v.optional(v.boolean(), false)
+	unnamed: v.optional(v.boolean(), false),
+	/**
+	 * This program can keep the hidden folders the workspace was given (`AgentHidden`). One that doesn't say so sees nothing of them
+	 * and may write nothing there, as before they could be chosen: it would fetch files it refuses to put on its disk.
+	 */
+	hidden: v.optional(v.boolean(), false)
 });
 export type AgentSessionRequest = v.InferOutput<typeof AgentSessionRequest>;
 
@@ -510,6 +545,16 @@ export interface Lane {
 	files: number;
 }
 
+/** `GET lanes`: those whose base and folder the caller may see, the newest first; merged and discarded ones for 30 days. */
+export interface LanesAnswer {
+	lanes: Lane[];
+	/**
+	 * To a person: every folder that is a lane's or was one, as long as it's named so and they see a file in it, however long ago
+	 * the lane was closed. What is there stands for something in the lane's base still. Absent from an older server.
+	 */
+	folders?: string[];
+}
+
 /**
  * The folder a base's lanes go to. A workspace that reads the base and may edit this one proposes changes: its chats work in
  * lanes there, and its person merges them. (An empty base is the whole vault.)
@@ -518,12 +563,16 @@ export interface Lane {
 export const lanesFolder = (base: string): string => (base === '' ? 'Lanes' : `${base}/Lanes`);
 
 /**
- * Whether a path is in a lane, by the name the server gives its folder: `Lanes/<name> <4 random characters>`. For what counts the
- * notes of a folder by what is in them, as events and their reminders: a note in a lane stands for one in the base, which is
- * counted there. (A folder of a person's own that is named just so is taken for one.)
- * @example inLane('Calendar/Lanes/plan the week x7Qa/Gym.md') // true
+ * The folders a path is in that are named as the server names a lane's: `Lanes/<name> <4 random characters>`. Which of them are
+ * lanes only the server's record says (`LanesAnswer.folders`): a person can have a folder with just such a name. For what counts
+ * the notes of a folder by what is in them, as events and their reminders: a note in a lane stands for one in the base, which is
+ * counted there.
+ * @example laneFolders('Calendar/Lanes/plan the week x7Qa/Gym.md') // ['Calendar/Lanes/plan the week x7Qa']
  */
-export const inLane = (path: string): boolean => /(?:^|\/)Lanes\/[^/]+ [\w-]{4}\//i.test(path);
+export function laneFolders(path: string): string[] {
+	const parts = path.split('/');
+	return parts.slice(1, -1).flatMap((name, i) => (/^lanes$/i.test(parts[i]) && /. [\w-]{4}$/.test(name) ? [parts.slice(0, i + 2).join('/')] : []));
+}
 
 /** One file of a lane compared with the base as it is now. */
 export interface LaneFile {
@@ -581,7 +630,12 @@ export interface LaneMergeResult {
  */
 export const LaneOpenRequest = v.object({
 	name: v.pipe(NameSchema, v.regex(/^[^\\/:*?"<>|.][^\\/:*?"<>|]*$/)),
-	base: VaultPathSchema
+	base: VaultPathSchema,
+	/**
+	 * A hidden folder in the base to put it in, by its name: `<base>/.scratch/<name> <random>`. For an agent, one it was given and may
+	 * edit (`forbidden` otherwise). An older server ignores it: `Lane.folder` says where the lane is.
+	 */
+	in: v.optional(v.pipe(NameSchema, v.regex(/^\.[^\\/]+$/)))
 });
 const lanePaths = v.pipe(v.array(VaultPathSchema), v.minLength(1), v.maxLength(LIMITS.laneBatch));
 /** `POST lanes/<id>/take`: copies base files into the lane to change them. `remove`: marks them deleted by the lane. */

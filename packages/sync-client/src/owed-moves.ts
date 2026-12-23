@@ -163,8 +163,9 @@ export class OwedMoves {
  * @description What the server's refusal of a move means, for whoever moved the file.
  * @param at - the file's path in the vault (`from`) and here (`to`), and whether it may only be read (`readOnly`)
  * @param claim - for `claimed`: who holds the folder
+ * @param hidden - the hidden folders this machine was given
  */
-export function whyNotMoved(code: ErrorCode, { from, to, readOnly }: { from: string; to: string; readOnly: boolean }, claim?: Claim): Pick<OwedMove, 'why' | 'waits'> {
+export function whyNotMoved(code: ErrorCode, { from, to, readOnly }: { from: string; to: string; readOnly: boolean }, claim?: Claim, hidden: readonly string[] = []): Pick<OwedMove, 'why' | 'waits'> {
 	const still = `In the vault it is still "${from}".`;
 	const refused = (why: string) => ({ why: `${why} ${still}`, waits: false });
 	switch (code) {
@@ -179,7 +180,7 @@ export function whyNotMoved(code: ErrorCode, { from, to, readOnly }: { from: str
 			if (readOnly) return refused('You may only read this file, so it can’t be moved. Put it back, and copy it if you want it here too.');
 			const problem = newParts(from, to).flatMap((part) => agentNameProblem(part) ?? [])[0];
 			if (problem) return refused(`Its new name ${problem}. Give it another one.`);
-			if (hiddenFromAgents(to)) return refused('Names that start with a dot or that logins go by never go to the vault. Give it another one.');
+			if (hiddenFromAgents(to, hidden)) return refused(`Names that start with a dot${hidden.length ? ` (but in ${hidden.join(', ')})` : ''} or that logins go by never go to the vault. Give it another one.`);
 			return refused('You may not write here, so it wasn’t moved. Move it back, or to a folder you may write in.');
 		}
 		default:

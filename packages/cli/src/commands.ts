@@ -16,7 +16,7 @@ import { call, holderOf, Lock, type Holder } from './control';
 import { Failure, failureOf, usage } from './failure';
 import { EXIT, type ClaimJson, type DoneJson, type FlushJson, type JoinJson, type KeepJson, type LaneJson, type ListJson, type LogJson, type StatusJson } from './index';
 import { argsOf, join, targetOf } from './join';
-import { endOf, Machine } from './machine';
+import { endOf, givenHidden, Machine } from './machine';
 import { serveMcp } from './mcp';
 import { runtime } from './net';
 import { currentState, findJoined, removeState, saveState, stateDir, type State } from './state';
@@ -224,7 +224,9 @@ function laneArgs(args: string[], options: Asked['options'], pathOf: (typed: str
 	if (what === 'open') {
 		const base = text('base');
 		if (rest.length !== 1 || !base) throw usage('`oxidian lane open` needs a name and the folder it changes.', 'Usage: oxidian lane open <name> --base <folder>');
-		return { do: what, args: rest, base: folderOf(base), goOn };
+		const into = text('in');
+		if (into !== undefined && !/^\.[^\\/]+$/.test(into)) throw usage(`--in takes the name of a hidden folder in the base, such as .scratch.`);
+		return { do: what, args: rest, base: folderOf(base), goOn, in: into };
 	}
 	const keep: Record<string, 'lane' | 'base'> = {};
 	for (const choice of (options.keep as string[] | undefined) ?? []) {
@@ -267,7 +269,7 @@ async function joinCommand(args: string[], options: Asked['options'], ctx: Conte
 		}
 	const { self } = state;
 	// The folders again from the sign-in just made; `hidden` ones aren't an agent's to know of.
-	const json: JoinJson = { ok: true, folder: state.folder, workspace: self.name, person: self.personName, folders: self.folders, expires: endOf(self.expires), watching, again, chat: chat?.id ?? null };
+	const json: JoinJson = { ok: true, folder: state.folder, workspace: self.name, person: self.personName, folders: self.folders, ...givenHidden(self), expires: endOf(self.expires), watching, again, chat: chat?.id ?? null };
 	return { json, text: joinText(json) };
 }
 

@@ -88,12 +88,14 @@ export function errorText(e: unknown, what: 'agent' | 'exact' | 'exact-off' | 'c
 export const ABOUT =
 	'An access lets AI agents, such as Claude, work in this vault from their own computers. Any number of chats can use the same one. Each sees only the folders you gave it, and you can end it at any time.'
 /**
- * What no access ever gets, whatever its folders are.
+ * What no access gives.
+ * @param hidden - the hidden folders this one gives
  * → GOTCHA: files with logins are known by their NAME alone (`isSecretFile`), and a note never is one: `Passwords.md` is given.
  *   Never say here that logins are left out without saying that.
  */
-export const NEVER_INCLUDED = 'Never included: hidden folders such as .obsidian, notes you marked Private, and login files known by their name (.env, *.pem…). A password in any other note or file is included.'
-export const GIVE = `Whole vault: chats can read and edit what you can, also what others share with you and what you add later, until you end it. ${NEVER_INCLUDED}`
+export const neverIncluded = (hidden: readonly string[] = []): string =>
+	`Never included: ${hidden.length ? 'other hidden folders' : 'hidden folders'} such as .obsidian, notes you marked Private, and login files known by their name (.env, *.pem…). A password in any other note or file is included.`
+export const GIVE = `Whole vault: chats can read and edit what you can, also what others share with you and what you add later, until you end it. ${neverIncluded()}`
 
 /**
  * The name an access to the whole vault gets by itself: the first not taken by one that still works. It's what its cursor
@@ -225,6 +227,24 @@ export function foldersSummary(folders: readonly AgentFolder[]): string {
 	if (!edit.length && !propose.length) parts.push("They can't write anywhere, so nothing they make is kept. Choose “Propose changes” or “Read and edit” for a folder.")
 	return parts.join(' ').replace(/^They/, 'Chats')
 }
+
+/** What the form says about hidden folders (`AgentHidden`). */
+export const HIDDEN = {
+	about: "Folders whose name starts with a dot are closed, unless you add them here. What chats may do in one is what they may do in the folder it's in.",
+	/** What those in the list give. */
+	inside: 'Chats get everything in them, except login files known by their name (.env, *.pem…) and the settings of Obsidian and Git.',
+	/** (What an agent writes there can run on a person's own computer: they have to know before they add one, so it's always shown.) */
+	runs: "Other programs run what is in some hidden folders, such as .claude and .vscode, by themselves. Add those only for chats you'd let run commands on your computer, and on those of people you share the folder with.",
+	hint: "Type a name (.scratch) for every folder of that name, or a place (Projects/Site/.scratch) for only that one. One at the very top of the vault is yours alone and can't be given.",
+	exact: "Every file there stays exactly as it was written. Notes there then can't be edited by two at the same time.",
+	/** Why the form can't be saved: a name was typed and the button beside it not pressed. */
+	notAdded: 'Add the hidden folder you typed, or clear it.',
+	/** The server took the rest and dropped this. */
+	dropped: 'Your server needs an update before hidden folders can be given, so they stay closed. Settings → Oxidian → Updates says how.'
+} as const
+
+/** A hidden folder an access gives, in words: one chosen by name is any folder of that name. */
+export const hiddenLine = (entry: string): string => (entry.includes('/') ? cut(entry, 120) : `Every ${cut(entry, 120)} in its folders`)
 
 /** A warning when the whole vault is chosen, or null. */
 export const wholeVaultWarning = (folders: readonly AgentFolder[]): string | null =>

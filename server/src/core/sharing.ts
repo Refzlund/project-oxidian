@@ -126,7 +126,7 @@ export class Sharing {
 	 */
 	private agentLevel(agent: AgentScope, person: string, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, level: Level): Level {
 		if (row.scope !== 'vault' || adminOnly(classifyPath(row.path, { configDir: this.configDir }))) return 'hidden';
-		const capped = stricter(level, agentSees(row.path, agent.folders));
+		const capped = stricter(level, agentSees(row.path, agent));
 		if (capped === 'hidden') return capped;
 		// Held back from this one agent, as from a person: a lane's copy of a file it wasn't given (lanes.ts `guard`), or what its
 		// owner opened to somebody just now (`AgentPrivacy.waitAlong`).

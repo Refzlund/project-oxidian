@@ -1,5 +1,5 @@
-import { agentFolderLevel, agentMayWrite } from '@oxidian/access';
-import { adminOnly, classifyPath, foldPath, scopeOf, syncs } from '@oxidian/paths';
+import { agentMayWrite, agentReaches, type AgentReach } from '@oxidian/access';
+import { adminOnly, chosenHidden, classifyPath, foldPath, scopeOf, syncs } from '@oxidian/paths';
 import { LIMITS, SyncError, type Claim, type FoldersState, type Principal } from '@oxidian/protocol';
 import type { Reader } from './access';
 import { getFile, pathKey, type FileRow } from './rows';
@@ -55,8 +55,8 @@ export const seesFilesIn = (host: VaultHost, reader: Reader, folder: string): bo
 
 /** Whether a folder's name is no news to a reader: they see a file in it, or it holds a folder their workspace names. */
 export function knowsFolder(host: VaultHost, reader: Reader, folder: string): boolean {
-	const own = reader.agent?.folders ?? [];
-	if (own.some((f) => f.path !== '' && inFolder(f.path, folder) && agentFolderLevel(f.path, own) !== 'hidden')) return true;
+	const { agent } = reader;
+	if (agent?.folders.some((f) => f.path !== '' && inFolder(f.path, folder) && agentReaches(f.path, agent) !== 'hidden')) return true;
 	return seesFilesIn(host, reader, folder);
 }
 
@@ -133,11 +133,11 @@ export class FolderState {
 		const reader = this.host.people.authorize(p);
 		if (reader.agent) throw new SyncError('forbidden');
 		if (!isVaultFolder(path, this.host.configDir)) throw new SyncError('bad-request');
-		const { sql, sharing } = this.host;
+		const { sql } = this.host;
 		const key = foldPath(path);
 		const was = sql.all<{ path: string; by_person: string }>('SELECT path, by_person FROM exact_folders WHERE folder_key = ?', key)[0];
 		if (on) {
-			if (!reader.admin && filesIn(sql, path).some((row) => row.owner !== reader.person && sharing.level(reader, row) !== 'hidden')) throw new SyncError('forbidden');
+			if (!this.mayMark(reader, path)) throw new SyncError('forbidden');
 			this.markExact(path, reader.person);
 		} else {
 			if (!was) return;
@@ -148,6 +148,54 @@ export class FolderState {
 			sql.run('DELETE FROM exact_folders WHERE folder_key = ?', key);
 		}
 		this.leaving.delete(key);
+		this.exact = null;
+		this.host.nudge('folders');
+	}
+
+	/** Whether a person may make a folder exact: an admin, or whoever owns every shared file they see in it. */
+	private mayMark(reader: Reader, folder: string): boolean {
+		return reader.admin || !filesIn(this.host.sql, folder).some((row) => row.owner !== reader.person && this.host.sharing.level(reader, row) !== 'hidden');
+	}
+
+	/**
+	 * @description Makes the hidden folders exact that a person chose for one of their agents to be so (`AgentHidden.hiddenExact`), of
+	 *   those these files are in. Asked before a file is made there, by them or by an agent of theirs, so that the first one is kept
+	 *   exact already, and for every file there is once they choose it. From then on it's an exact folder like any other, until they take it back (`unmarkChosen`).
+	 *   One they may not make exact, as others have files there, stays as it is.
+	 * @param paths - absent: of every file
+	 */
+	markChosen(personId: string, paths?: readonly string[]): void {
+		if (paths && !paths.some((path) => path.includes('/.'))) return;
+		const { sql, people, configDir } = this.host;
+		const given = people.agents.exactHidden(personId);
+		const person = given.length ? people.readerFor(personId) : null;
+		if (!person) return;
+		const files = paths ?? sql.all<{ path: string }>("SELECT path FROM files WHERE deleted = 0 AND scope = 'vault' AND path LIKE '%/.%'").map((row) => row.path);
+		let marked = false;
+		for (const path of files)
+			for (const agent of given) {
+				const folder = chosenHidden(path, agent.hidden);
+				if (folder === null || agentReaches(folder, agent) === 'hidden' || this.isExact(`${folder}/x`) || !isVaultFolder(folder, configDir) || !this.mayMark(person, folder)) continue;
+				this.markExact(folder, personId);
+				this.exact = null;
+				marked = true;
+			}
+		if (marked) this.host.nudge('folders');
+	}
+
+	/**
+	 * @description Undoes `markChosen` for what a person no longer chose: Obsidian shows no hidden folder, so there is no menu to turn one
+	 *   off in. One that another of their agents was given to be kept exact stays. What is a whole file already goes on being one.
+	 * @param was - what the agent had been given until now
+	 */
+	unmarkChosen(personId: string, was: AgentReach): void {
+		const { sql, people } = this.host;
+		const still = people.agents.exactHidden(personId);
+		const gone = sql
+			.all<{ folder_key: string; path: string }>('SELECT folder_key, path FROM exact_folders WHERE by_person = ?', personId)
+			.filter(({ path }) => chosenHidden(path, was.hidden) === path && !still.some(({ hidden }) => chosenHidden(path, hidden) === path));
+		for (const { folder_key } of gone) sql.run('DELETE FROM exact_folders WHERE folder_key = ?', folder_key);
+		if (!gone.length) return;
 		this.exact = null;
 		this.host.nudge('folders');
 	}
@@ -168,7 +216,7 @@ export class FolderState {
 		const reader = people.authorize(p);
 		// One it sees files in has the name a person chose, whatever an agent's own names are held to.
 		const known = seesFilesIn(this.host, reader, folder) ? [folder] : [];
-		if (!reader.agent || !agentMayWrite(folder, reader.agent.folders, known)) throw new SyncError('forbidden');
+		if (!reader.agent || !agentMayWrite(folder, reader.agent, known)) throw new SyncError('forbidden');
 		const near = this.claims().filter((c) => overlap(c.path, folder));
 		const other = near.find((c) => c.device_id !== p.device);
 		if (other) {
@@ -246,8 +294,8 @@ export class FolderState {
 	private copying = false;
 
 	/**
-	 * Lets a live note be made in an exact folder: for a lane inside it that takes one of the live notes which were there before
-	 * the folder was made exact. As a whole file, the copy couldn't be merged back into the note.
+	 * Lets a live note be made in an exact folder: for a lane inside it that takes a live note, one that was there before the folder
+	 * was made exact, or one of a base outside it. As a whole file, the copy couldn't be merged back into the note.
 	 */
 	copied<T>(make: () => T): T {
 		this.copying = true;

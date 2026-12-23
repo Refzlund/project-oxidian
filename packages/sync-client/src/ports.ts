@@ -221,6 +221,14 @@ export interface Ports {
 	 */
 	adoptFrom?: LocalStore;
 	/**
+	 * An agent's machine: what it may see changed other than by a file moving, and what it has is about to be compared with the
+	 * vault. Resolves once it knows its folders anew: it would otherwise refuse to put files where it was just given them.
+	 * @throws a transient failure: the comparing is then tried again
+	 */
+	rescoped?: () => Promise<void>;
+	/** The hidden folders an agent's machine was given (`AgentHidden.hidden`), for saying why a move was refused. */
+	hidden?: () => readonly string[];
+	/**
 	 * Display name and colour for cursors. The colour is also the person's on the server (servers 0.1.32+), sent on
 	 * each connect and by `SyncEngine.setColor`.
 	 */

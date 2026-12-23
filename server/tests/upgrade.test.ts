@@ -97,7 +97,7 @@ test('a vault from server 0.3.0 (before agents) works after updating, and its pe
 	const core = new VaultCore(sql, options);
 	expect(columns(sql)).toEqual(columns(fresh()));
 	expect(core.snapshot(p).files.map((f) => f.path)).toEqual(['Site/a.md']);
-	const agent = core.agentCreate(p, { name: 'Claude', folders: [{ path: 'Site', level: 'read' }], includePrivate: false, days: 1 }, 'hash');
+	const agent = core.agentCreate(p, { name: 'Claude', folders: [{ path: 'Site', level: 'read' }], includePrivate: false, hidden: [], hiddenExact: false, days: 1 }, 'hash');
 	const machine = core.agentSignIn(agent.agentId, 'hash', { name: 'cloud' });
 	expect(core.snapshot({ vault: 'v', person: machine.person, device: machine.device }).files.map((f) => [f.path, f.level])).toEqual([['Site/a.md', 'read']]);
 	// Running the migrations again changes nothing.
@@ -116,9 +116,10 @@ test('a vault from server 0.4 keeps its accesses and their ends after updating, 
 	// As 0.4 left it: its last migration was 30.
 	const back = () => {
 		for (const table of ['agent_chats', 'lane_places', 'lane_copies']) sql.db.run(`DROP TABLE ${table}`);
-		for (const [table, column] of [['agent_machines', 'chats'], ['agent_files', 'by_chats'], ['lanes', 'chats']]) sql.db.run(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+		for (const [table, column] of [['agent_machines', 'chats'], ['agent_machines', 'hidden'], ['agents', 'hidden'], ['agents', 'hidden_exact'], ['agent_files', 'by_chats'], ['lanes', 'chats']]) sql.db.run(`ALTER TABLE ${table} DROP COLUMN ${column}`);
 		sql.run('DELETE FROM _migrations WHERE n >= 34');
 	};
+	const [copy] = earlier.commit(p, [{ op: 'note', path: 'Site/Lanes/try x1y2/Été/Plan.md', update: 'AAA=', mtime: 1 }]);
 	back();
 	/** The statements 0.4 writes with, word for word: they name their columns, so what is added beside them must need no value. */
 	const as04 = {
@@ -139,7 +140,6 @@ test('a vault from server 0.4 keeps its accesses and their ends after updating, 
 	as04.change('f1');
 	as04.calls(123);
 	// With a lane at work, whose copy is found by its path.
-	const [copy] = earlier.commit(p, [{ op: 'note', path: 'Site/Lanes/try x1y2/Été/Plan.md', update: 'AAA=', mtime: 1 }]);
 	sql.run("INSERT INTO lanes (lane_id, name, base, folder, person_id, agent_id, created) VALUES ('lane1', 'try', 'Site', 'Site/Lanes/try x1y2', ?, 'agent0000001', ?)", admin.personId, now);
 	for (const [path, removed] of [['Été/Plan.md', 0], ['gone.md', 1]] as const)
 		sql.run("INSERT INTO lane_files (lane_id, path_key, path, base_file_id, base_version, base_hash, removed) VALUES ('lane1', ?, ?, ?, 1, 'x', ?)", path.toLowerCase(), path, `of ${path}`, removed);
@@ -148,7 +148,7 @@ test('a vault from server 0.4 keeps its accesses and their ends after updating, 
 	expect(columns(sql)).toEqual(columns(fresh()));
 	const [agent] = core.agentList(p);
 	expect(sql.all('SELECT * FROM lane_copies')).toEqual([{ file_id: (copy as { fileId: string }).fileId, base_file_id: 'of Été/Plan.md', by_agent: 'agent0000001' }]);
-	expect(agent).toMatchObject({ expires: now + 9 * DAY, requestsToday: 123, machines: [{ deviceId: 'm1' }] });
+	expect(agent).toMatchObject({ expires: now + 9 * DAY, requestsToday: 123, machines: [{ deviceId: 'm1' }], hidden: [], hiddenExact: false });
 	expect(core.agentUse(p, agent.agentId)).toMatchObject({ chats: [], unknown: 1 });
 	// What the quotas went by is nothing again: a server rolled back would hold it against the day.
 	expect(sql.all('SELECT day_rows FROM agents')).toEqual([{ day_rows: 0 }]);

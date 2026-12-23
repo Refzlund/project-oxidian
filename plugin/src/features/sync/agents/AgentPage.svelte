@@ -8,7 +8,7 @@
 	import AgentChats from './AgentChats.svelte'
 	import MadeFiles from './MadeFiles.svelte'
 	import type { AgentsModel } from './model.svelte'
-	import { agentLine, agentState, CHATS, cut, DELETES_HELD, folderLines, LEFT_OUT, logLine, machineLine, NEW_KEY, noComputers, requestsLine, splitChanges, splitQuiet, waitsUntil, waitText, whoText } from './wording'
+	import { agentLine, agentState, CHATS, cut, DELETES_HELD, folderLines, hiddenLine, LEFT_OUT, logLine, machineLine, NEW_KEY, noComputers, requestsLine, splitChanges, splitQuiet, waitsUntil, waitText, whoText } from './wording'
 	import { safeColor } from './marks'
 	import { formatAgo } from '../status-text'
 
@@ -81,6 +81,7 @@
 	<h4>Its folders</h4>
 	<ul class="oxidian-agent-lines">
 		{#each folderLines(agent.folders) as line (line.path)}<li>{line.text}</li>{/each}
+		{#each agent.hidden ?? [] as entry (entry)}<li>{hiddenLine(entry)}: a hidden folder{agent.hiddenExact ? ', files kept exactly' : ''}</li>{/each}
 	</ul>
 	{#if work.leftOutOf === agent.agentId}<p class="oxidian-agent-note">{LEFT_OUT}</p>{/if}
 	<p class="oxidian-agent-note">{agent.includePrivate ? 'Your notes marked Private there are given too.' : 'Your notes marked Private are never given.'}</p>

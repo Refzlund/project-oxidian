@@ -371,6 +371,14 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 			"SELECT l.folder || '/' || t.path AS path, t.base_file_id AS of, l.agent_id AS by FROM lane_files t JOIN lanes l ON l.lane_id = t.lane_id WHERE t.removed = 0"
 		))
 			sql.run('INSERT OR IGNORE INTO lane_copies (file_id, base_file_id, by_agent) SELECT file_id, ?, ? FROM files WHERE path_key = ? AND deleted = 0', of, by, pathKey(path, 'vault', ''));
+	},
+	// 35 (chosen hidden folders): `agents.hidden`: the hidden folders its person chose for a workspace (JSON, `AgentHidden.hidden`), null
+	// for none, as from before this, and `hidden_exact` whether files there are kept exact. `agent_machines.hidden`: whether the
+	// program there can keep them (`AgentSessionRequest.hidden`). A server rolled back to before this gives nothing hidden.
+	(sql) => {
+		addColumn(sql, 'agents', 'hidden', 'TEXT');
+		addColumn(sql, 'agents', 'hidden_exact', 'INTEGER NOT NULL DEFAULT 0');
+		addColumn(sql, 'agent_machines', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
 	}
 ];
 

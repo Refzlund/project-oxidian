@@ -77,6 +77,13 @@ export interface JoinJson {
 	person: string;
 	/** What it may read and edit there. Nothing is downloaded yet: `oxidian add` asks for it. */
 	folders: AgentFolder[];
+	/**
+	 * Hidden folders its person gave it, by name (`.scratch`) or place (`Site/.scratch`), in the folders above and as far as those go.
+	 * Absent: the server is too old for it, and it has none.
+	 */
+	hidden?: string[];
+	/** Files in those are kept exactly as they are written, never merged. */
+	hiddenExact?: boolean;
 	/** When the access ends by itself (ISO 8601); null: it doesn't. */
 	expires: string | null;
 	/** Syncing goes on in the background. */
@@ -102,6 +109,9 @@ export interface StatusJson {
 	/** What this machine keeps (`oxidian add`), and what the workspace may do there. */
 	kept: { path: string; files: number; bytes: number }[];
 	folders: AgentFolder[];
+	/** As in `JoinJson`. */
+	hidden?: string[];
+	hiddenExact?: boolean;
 	/** Files not on the server yet, and why. Empty: everything here is. */
 	waiting: PathWhy[];
 	/** Files that are never sent as they are (a login in them, a name the vault can't hold), and why. */

@@ -9,7 +9,7 @@
 */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentNameProblem, agentPathProblem, BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, secretsIn, type IgnoreRule } from '@oxidian/paths';
+import { agentNameProblem, agentPathProblem, BUILT_IN_IGNORES, chosenHidden, foldPath, IGNORE_FILE, ignoredBy, parseIgnore, secretsIn, type IgnoreRule } from '@oxidian/paths';
 import { LIMITS } from '@oxidian/protocol';
 import type { Outgoing, Stat } from '@oxidian/sync-client';
 import { cannotHold } from './disk';
@@ -23,6 +23,7 @@ const NAMED_AFTER_PROJECT = (name: string): boolean => PROJECT_FILES.has(name) |
 /** Text looked at for logins: this much of a file at a time, each piece starting inside the last. */
 const PIECE_OVERLAP = 4096;
 
+const NONE: readonly string[] = [];
 const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
@@ -39,6 +40,8 @@ export interface GateOptions {
 	platform?: NodeJS.Platform;
 	/** What of a path is there already, whose names weren't chosen here: the workspace's folders, and the file itself (`agentPathProblem`). */
 	known?: (path: string) => readonly string[];
+	/** The hidden folders the workspace was given now (`AgentHidden.hidden`). */
+	hidden?: () => readonly string[];
 	quietMs?: number;
 	everyMs?: number;
 }
@@ -54,6 +57,8 @@ export class Gate {
 	private ownRules: IgnoreRule[] = [];
 	private rules: IgnoreRule[] = [...BUILT_IN_IGNORES];
 	private ignoreText = '';
+	/** The rules inside each hidden folder this workspace was given (`rulesFor`). */
+	private readonly inHidden = new Map<string, readonly IgnoreRule[]>();
 	/**
 	 * Folders with a project's file in them, on the disk or synced, now or earlier in this run.
 	 * → KEY: an output folder is known by its name and by this alone, never by being on the disk. A build cleaned away
@@ -70,10 +75,19 @@ export class Gate {
 	private readonly sentAt = new Map<string, number>();
 	/** What is wrong with a file's content, by the file as it was read (null: nothing). */
 	private readonly read = new Map<string, Stat & { why: string | null }>();
-	/** `flush` is waiting: a file that changes all the time then goes as soon as it's quiet. */
-	hurry = false;
+	/** How many are waiting for files to go (`hurry`). */
+	private hurried = 0;
 
 	constructor(private readonly options: GateOptions) {}
+
+	/**
+	 * Somebody waits for what is here to go, as `flush` does: a file that changes all the time then goes as soon as it's quiet.
+	 * @returns to be called once they don't wait any more. Others may still
+	 */
+	hurry(): () => void {
+		this.hurried++;
+		return () => void this.hurried--;
+	}
 
 	private now(): number {
 		return (this.options.now ?? Date.now)();
@@ -94,7 +108,38 @@ export class Gate {
 		this.ignoreText = text;
 		this.ownRules = parseIgnore(text);
 		this.rules = [...BUILT_IN_IGNORES, ...this.ownRules];
+		this.inHidden.clear();
 		return true;
+	}
+
+	private hidden(): readonly string[] {
+		return this.options.hidden?.() ?? NONE;
+	}
+
+	/**
+	 * The rules a path is held to: all of them, but in a hidden folder its person gave this workspace, `.vscode` say, for the built-in
+	 * ones that name that very folder. (Those for what lies inside it stay: `node_modules` there is left out as anywhere.)
+	 */
+	private rulesFor(path: string): readonly IgnoreRule[] {
+		const given = chosenHidden(path, this.hidden());
+		if (given === null) return this.rules;
+		let rules = this.inHidden.get(given);
+		if (!rules) {
+			const names = given.split('/').filter((part) => part.startsWith('.'));
+			rules = [...BUILT_IN_IGNORES.filter((rule) => !names.some((name) => ignoredBy([rule], name, true))), ...this.ownRules];
+			this.inHidden.set(given, rules);
+		}
+		return rules;
+	}
+
+	/**
+	 * For a folder above a hidden one that was given by its place (`Site/.vscode` for `Site/.vscode/.x`), the rules of that one, or it
+	 * would never be come to, and a new file in it never sent. What else is in there stays left out, each by its own path.
+	 */
+	private rulesAbove(folder: string): readonly IgnoreRule[] | null {
+		const inside = foldPath(folder) + '/';
+		const given = this.hidden().find((place) => foldPath(place).startsWith(inside));
+		return given === undefined ? null : this.rulesFor(given);
 	}
 
 	/** Takes note of projects among files: on the disk, synced earlier, or about to be downloaded. */
@@ -129,7 +174,7 @@ export class Gate {
 
 	/** `Ports.ignored`, and what the disk doesn't walk into (`folder`). */
 	ignored = (path: string, folder = false): boolean => {
-		if (ignoredBy(this.rules, path, folder)) return true;
+		if (ignoredBy((folder && this.rulesAbove(path)) || this.rulesFor(path), path, folder)) return true;
 		if (this.outputAround(path, folder) !== null) return true;
 		if (this.unholdable.has(path)) return true;
 		const problem = cannotHold(path, this.options.platform);
@@ -168,7 +213,7 @@ export class Gate {
 
 	/** `Ports.outgoing`. */
 	outgoing = async (path: string, stat: Stat): Promise<Outgoing> => {
-		const name = pathRefusal(path, this.options.known?.(path));
+		const name = pathRefusal(path, this.options.known?.(path), this.hidden());
 		if (name) return { refuse: name };
 		const max = this.options.fileMax ?? LIMITS.agentFileMax;
 		if (stat.size > max) return { refuse: `It is ${megabytes(stat.size)}, over the ${megabytes(max)} this machine sends. Keep it somewhere else, or join again with --max-file <MB>.` };
@@ -198,7 +243,7 @@ export class Gate {
 		if (seen.sent) return 0;
 		const quiet = seen.since + (this.options.quietMs ?? LIMITS.agentQuietMs) - now;
 		const last = this.sentAt.get(path);
-		const often = this.hurry || last === undefined ? 0 : last + (this.options.everyMs ?? LIMITS.agentFileEveryMs) - now;
+		const often = this.hurried > 0 || last === undefined ? 0 : last + (this.options.everyMs ?? LIMITS.agentFileEveryMs) - now;
 		return Math.max(0, quiet, often);
 	}
 
@@ -224,18 +269,18 @@ export class Gate {
 const outputWhy = (folder: string): string => `Build output of the project beside it. A line \`!/${folder}/\` in ${IGNORE_FILE} syncs it.`;
 const megabytes = (bytes: number): string => `${Math.ceil(bytes / 1024 / 1024)} MB`;
 
-/** Why a file can't go to the vault under its name, or null. `known`: see `GateOptions`. */
-export function pathRefusal(path: string, known: readonly string[] = []): string | null {
-	switch (agentPathProblem(path, known)) {
+/** Why a file can't go to the vault under its name, or null. `known` and `hidden`: see `GateOptions`. */
+export function pathRefusal(path: string, known: readonly string[] = [], hidden: readonly string[] = []): string | null {
+	switch (agentPathProblem(path, known, hidden)) {
 		case null:
 			return null;
 		case 'secret':
 			return `Its name says it holds a login, and those never go to the vault. Keep it outside this folder, or list it in ${IGNORE_FILE}.`;
 		case 'hidden':
-			return `Names that start with a dot never go to the vault. Rename it, keep it outside this folder, or list it in ${IGNORE_FILE}.`;
+			return `Names that start with a dot never go to the vault${hidden.length ? `, only what is in a hidden folder you were given (${hidden.join(', ')})` : ''}. Rename it, keep it outside this folder, or list it in ${IGNORE_FILE}.`;
 		case 'unsafe': {
 			const parts = path.split('/');
-			const part = parts.find((_, i) => agentPathProblem(parts.slice(0, i + 1).join('/'), known) === 'unsafe') ?? path;
+			const part = parts.find((_, i) => agentPathProblem(parts.slice(0, i + 1).join('/'), known, hidden) === 'unsafe') ?? path;
 			return `Not every computer of the vault can hold it: "${part}" ${agentNameProblem(part) ?? 'isn\'t a name'}. Rename it.`;
 		}
 	}

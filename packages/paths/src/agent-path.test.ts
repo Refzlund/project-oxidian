@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentNameProblem, agentPathProblem, foldPath, foldPathWidely, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn } from './agent-path';
+import { agentNameProblem, agentPathProblem, chosenHidden, foldPath, foldPathWidely, hiddenChoiceProblem, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn } from './agent-path';
 
 test('files that hold logins are known by name, in any capitals, and notes about secrets are not', () => {
 	for (const path of ['.env', 'app/.env.local', 'prod.env', 'Keys/ID_RSA', 'a/server.pem', 'vault.kdbx', '.npmrc', 'x/client_secret_1.json', 'secrets.yaml']) {
@@ -15,6 +15,56 @@ test('hidden folders are never an agent\'s, at any depth', () => {
 		expect([path, hiddenFromAgents(path)]).toEqual([path, true]);
 	}
 	expect(hiddenFromAgents('Projects/v1.0/notes.md')).toBe(false);
+});
+
+test('a hidden folder somebody chose is open with all that is in it, and no other hidden folder is', () => {
+	const open = (path: string, chosen = ['.scratch', 'Work/.tmp']) => !hiddenFromAgents(path, chosen);
+	// By its name wherever a folder has it, in any capitals and with an accent stored either way; its own dotfiles too.
+	for (const path of ['Site/.scratch', 'Site/.scratch/a.md', 'a/b/.scratch/c/d.png', 'Site/.SCRATCH/a.md', 'Site/.scratch/.gitignore', 'Site/.scratch/.github/w.yml', 'Work/.tmp/a.md', 'work/.Tmp/.x/a.md']) expect([path, open(path)]).toEqual([path, true]);
+	expect(open('Site/.cafe\u0301/a.md', ['.caf\u00e9'])).toBe(true);
+	for (const path of [
+		// Beside it, around it, and one that only begins as it does.
+		'Site/.other/a.md', 'Site/.env.d/a.md', 'Site/.other/.scratch/a.md', 'Site/.scratches/a.md', 'Site/.scratc/a.md', 'Site/.hidden',
+		// By place: only there.
+		'Site/.tmp/a.md', 'Work/x/.tmp/a.md', 'Workshop/.tmp/a.md', 'Work/.tmpfiles/a.md',
+		// The top of the vault is one person's own.
+		'.scratch', '.scratch/a.md', '.scratch/x/.scratch/a.md',
+		// Names that look like it, or that some computer takes for it.
+		'Site/.\u017fcratch/a.md', 'Site/.scr\u0430tch/a.md', 'Site/.scratch\u200b/a.md', 'Site/.scratch /a.md'
+	]) expect([path, open(path)]).toEqual([path, false]);
+	expect(open('Site/.scratch/a.md', [])).toBe(false);
+	expect(open('Site/a.md', [])).toBe(true);
+});
+
+test('Obsidian\'s, Git\'s and logins\' own stay shut in a chosen folder too, however they are spelled', () => {
+	// (As if the choice itself had not been checked: a place in one, or its very name.)
+	const chosen = ['.scratch', '.obsidian', '.git', 'Site/.git', 'Site/.git/.scratch', '.ssh'];
+	for (const name of ['.obsidian', '.Obsidian', '.ob\u017fidian', '.oxidian', '.trash', '.git', '.GIT', '.ssh', '.aws', '.gnupg'])
+		for (const path of [`Site/${name}/x`, `Site/.scratch/${name}/x`, `Site/.scratch/a/${name}`, `Site/${name}/.scratch/x`]) expect([path, hiddenFromAgents(path, chosen), agentPathProblem(path, [], chosen)]).toEqual([path, true, 'hidden']);
+	for (const name of ['.env', '.env.local', '.dev.vars', '.dev.vars.staging', 'id_rsa', 'server.pem', '.npmrc', '.credentials.json', 'auth.json', 'sftp.json', 'deep/credentials', 'gh/hosts.yml']) {
+		const path = `Site/.scratch/${name}`;
+		expect([path, hiddenFromAgents(path, chosen), agentPathProblem(path, [], chosen)]).toEqual([path, true, 'secret']);
+	}
+	// Outside a hidden folder those last three are a project's own.
+	for (const path of ['Site/auth.json', 'Site/sftp.json', 'Site/credentials', 'Site/gh/hosts.yml']) expect([path, isSecretFile(path)]).toEqual([path, false]);
+	expect(agentPathProblem('Site/.scratch/.gitignore', [], chosen)).toBeNull();
+	expect(agentPathProblem('Site/.scratch/con.md', [], chosen)).toBe('unsafe');
+});
+
+test('which chosen folder a path is in, as the path spells it, the highest when there are two', () => {
+	expect(chosenHidden('site/.Scratch/a/.scratch/b.md', ['.scratch'])).toBe('site/.Scratch');
+	expect(chosenHidden('Site/.a/.b/c.md', ['Site/.a/.b', '.a'])).toBe('Site/.a');
+	expect(chosenHidden('Site/.a/.b/c.md', ['Site/.a/.b'])).toBe('Site/.a/.b');
+	expect(chosenHidden('Site/.a/c.md', ['Site/.a/.b'])).toBeNull();
+	expect(chosenHidden('Site/a.md', ['.a'])).toBeNull();
+});
+
+test('a folder that can\'t be chosen says why', () => {
+	for (const entry of ['.scratch', 'Site/.scratch', 'Site/.a/b/.c', '.caf\u00e9']) expect([entry, hiddenChoiceProblem(entry)]).toEqual([entry, null]);
+	for (const entry of ['.obsidian', '.OBSIDIAN', '.ob\u017fidian', 'Site/.git', 'Site/.git/.x', '.trash', '.oxidian', '.ssh', '.env', 'Site/.npmrc']) expect([entry, hiddenChoiceProblem(entry)]).toEqual([entry, 'never']);
+	for (const entry of ['scratch', 'Site/scratch', 'Site/.a/b']) expect([entry, hiddenChoiceProblem(entry)]).toEqual([entry, 'not-hidden']);
+	for (const entry of ['.scratch/x/.y', '.scratch/.y']) expect([entry, hiddenChoiceProblem(entry)]).toEqual([entry, 'top']);
+	for (const entry of ['.', '..', 'Site/../.x', 'Site//.x', '/.x', '.x/', '.a:b', '.x\u200b', '.x.', '.x ']) expect([entry, hiddenChoiceProblem(entry)]).toEqual([entry, 'unsafe']);
 });
 
 test('a path an agent may not write says why', () => {

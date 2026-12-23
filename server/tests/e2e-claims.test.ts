@@ -227,7 +227,7 @@ test('an agent’s write whose machine isn’t known counts as another’s', asy
 	const holder = await machine(await makeAgent(laptop, 'Claude', EDIT));
 	await holder.calls.claim('Work/Log');
 	const { folderState } = world.server.core(world.vault);
-	const reader: Reader = { person: laptop.info.personId, admin: false, agent: { agentId: holder.session.agent.agentId, folders: EDIT, includePrivate: false } };
+	const reader: Reader = { person: laptop.info.personId, admin: false, agent: { agentId: holder.session.agent.agentId, folders: EDIT, hidden: [], includePrivate: false } };
 	expect(() => folderState.beforeWrite(reader, null, 'Work/Log/a.md', 'edit')).toThrow('Another agent');
 	expect(() => folderState.beforeWrite(reader, holder.info.deviceId, 'Work/Log/a.md', 'edit')).not.toThrow();
 	expect(() => folderState.beforeWrite({ person: laptop.info.personId, admin: false }, null, 'Work/Log/a.md', 'edit')).not.toThrow();

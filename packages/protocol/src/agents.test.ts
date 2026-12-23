@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { agentInstruction, fetchCommand, joinCommands, NO_BUN } from './agent-text';
-import { AgentCreateRequest, AgentEditRequest, AgentSessionRequest, chatId, chatName, hasEnd, inLane, lanesFolder, NO_END, parseWorkspaceKey, parseWorkspaceLink, workspaceKey, workspaceLink, type AgentFolder } from './agents';
+import { AgentCreateRequest, AgentEditRequest, AgentSessionRequest, chatId, chatName, hasEnd, laneFolders, lanesFolder, NO_END, parseWorkspaceKey, parseWorkspaceLink, workspaceKey, workspaceLink, type AgentFolder } from './agents';
 import { AGENT_TOOLS } from './agent-tools';
 import { randomId } from './encoding';
 import { LIMITS } from './limits';
@@ -34,7 +34,7 @@ test('a key is taken only where nothing on the way logs it', () => {
 
 test('a workspace always has a folder, and an end only when one was chosen', () => {
 	const folders = [{ path: 'Site', level: 'read' }];
-	expect(parse(AgentCreateRequest, { name: ' Claude ', folders })).toEqual({ name: 'Claude', folders: [{ path: 'Site', level: 'read' }], includePrivate: false, days: null });
+	expect(parse(AgentCreateRequest, { name: ' Claude ', folders })).toEqual({ name: 'Claude', folders: [{ path: 'Site', level: 'read' }], includePrivate: false, hidden: [], hiddenExact: false, days: null });
 	expect(parse(AgentCreateRequest, { name: 'a', folders, days: 30 })?.days).toBe(30);
 	expect(parse(AgentCreateRequest, { name: 'a', folders: [{ path: '', level: 'read' }] })).not.toBeNull();
 	for (const bad of [{ folders: [] }, { folders, days: 0 }, { folders, days: 366 }, { folders: [{ path: '../x', level: 'read' }] }, { folders: [{ path: 'Site/', level: 'read' }] }, { folders, color: 'red' }])
@@ -116,6 +116,21 @@ test('a folder that is read, with its lanes to edit, is one to propose changes t
 	expect(said([{ path: 'Site', level: 'edit' }, { path: 'Site/Lanes', level: 'edit' }])).toContain('- `Site`: read and write\n- `Site/Lanes`: read and write');
 });
 
+test('hidden folders it was given are named in the instruction, and it says nothing of hidden ones without', () => {
+	const said = (hidden?: string[]) => agentInstruction({ server: 'https://s.example', vault: 'v', key, name: 'Site', folders: [{ path: 'Site', level: 'edit' }], hidden });
+	expect(said(['.scratch', 'Site/.tmp'])).toContain('closed to you, except any `.scratch` in these folders, `Site/.tmp`. In one you may do what you may do in the folder it is in');
+	expect(said([])).toBe(said());
+	expect(said()).not.toContain('starts with a dot');
+});
+
+test('hidden folders are off for whoever says nothing of them, and an unnamed change leaves them', () => {
+	const made = { name: 'Claude', folders: [{ path: 'Site', level: 'edit' }] };
+	expect(parse(AgentCreateRequest, made)).toMatchObject({ hidden: [], hiddenExact: false });
+	expect(parse(AgentEditRequest, { name: 'x' })).toEqual({ name: 'x' });
+	expect(parse(AgentSessionRequest, { ...key, name: 'cloud' })?.hidden).toBe(false);
+	expect(parse(AgentCreateRequest, { ...made, hidden: Array.from({ length: LIMITS.agentHiddenMax + 1 }, (_, i) => `.x${i}`) })).toBeNull();
+});
+
 test('the commands mean the same in a Unix shell, PowerShell and cmd, under Node and Bun', () => {
 	const target = { server: 'https://s.example', vault: 'v', key };
 	for (const command of [...joinCommands(target), ...joinCommands({ ...target, key: null }), ...joinCommands(target, 'node')]) {
@@ -132,7 +147,10 @@ test('the commands mean the same in a Unix shell, PowerShell and cmd, under Node
 	expect(fetchCommand('https://s.example/', 'bun', 'tools/oxidian.mjs')).toContain("fetch('https://s.example/agent/oxidian.mjs')");
 });
 
-test('a path in a lane is told by the name of its folder', () => {
-	for (const path of [`${lanesFolder('Calendar')}/plan the week x7Qa/Gym.md`, `${lanesFolder('')}/a -_9Z/deep/b.md`]) expect([path, inLane(path)]).toEqual([path, true]);
-	for (const path of ['Calendar/Lanes/Gym.md', 'Calendar/Lanes/notes/Gym.md', 'Calendar/plan the week x7Qa/Gym.md', 'Calendar/Lanes/plan the week x7Qa']) expect([path, inLane(path)]).toEqual([path, false]);
+test('the folders over a path that are named as a lane’s', () => {
+	const over = (path: string, ...folders: string[]) => expect([path, ...laneFolders(path)]).toEqual([path, ...folders]);
+	over(`${lanesFolder('Calendar')}/plan the week x7Qa/Gym.md`, 'Calendar/Lanes/plan the week x7Qa');
+	over(`${lanesFolder('')}/a -_9Z/deep/b.md`, 'Lanes/a -_9Z');
+	over('lanes/Bowling club/Lanes/trips x7Qa/b.md', 'lanes/Bowling club', 'lanes/Bowling club/Lanes/trips x7Qa');
+	for (const path of ['Calendar/Lanes/Gym.md', 'Calendar/Lanes/notes/Gym.md', 'Calendar/Lanes/ x7Qa/Gym.md', 'Calendar/plan the week x7Qa/Gym.md', 'Calendar/Lanes/plan the week x7Qa', 'a.md']) over(path);
 });

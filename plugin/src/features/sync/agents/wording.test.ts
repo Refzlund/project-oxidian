@@ -28,7 +28,7 @@ import {
 	machineLine,
 	mergedNotice,
 	nameProblem,
-	NEVER_INCLUDED,
+	neverIncluded,
 	noChats,
 	othersLine,
 	reachLine,
@@ -153,7 +153,7 @@ test('an access to the whole vault gets the first name still free', () => {
 test('what comes along is said wherever the whole vault is given: a password in a note is no login file', () => {
 	// (By name only, and never a note: what the sentence says is what the server does.)
 	expect(['.env', 'key.pem', 'Passwords.md', 'logins.txt', 'Accounts.xlsx'].map((name) => isSecretFile(name))).toEqual([true, true, false, false, false])
-	for (const text of [GIVE, NEVER_INCLUDED]) expect(text).toContain('A password in any other note or file is included.')
+	for (const text of [GIVE, neverIncluded(), neverIncluded(['.scratch'])]) expect(text).toContain('A password in any other note or file is included.')
 	expect(GIVE).toContain('what others share with you')
 })
 

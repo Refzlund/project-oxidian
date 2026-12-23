@@ -610,7 +610,7 @@ test('the word is said of no mix of folders and rules in which a file could open
 		const shows = (folder: string) => accessFor(basia, { path: folder ? `${folder}/x.txt` : 'x.txt', owner: me, scope: 'vault', facts: EMPTY_FACTS }, rules, null) !== 'hidden';
 		const places = ['', ...FOLDERS].map((folder) => ({ level: agentFolderLevel(folder ? `${folder}/x.txt` : 'x.txt', folders), shows: shows(folder) }));
 		const opens = places.some((from) => from.level !== 'hidden' && !from.shows) && places.some((to) => to.level === 'edit' && to.shows);
-		const says = calls.oneAudience({ person: me, admin: false, agent: { agentId: 'none', folders, includePrivate: false } });
+		const says = calls.oneAudience({ person: me, admin: false, agent: { agentId: 'none', folders, hidden: [], includePrivate: false } });
 		if (says && opens) throw new Error(JSON.stringify({ folders, filters }));
 		said[says ? 1 : 0]++;
 	}

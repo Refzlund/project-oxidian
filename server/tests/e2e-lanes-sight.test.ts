@@ -163,6 +163,9 @@ describe('whatever becomes of the lane', () => {
 		expect(sql().all('SELECT 1 FROM lanes WHERE lane_id = ?', lane.laneId)).toEqual([]);
 		const [later] = await claude(LESS, 'Later');
 		for (const d of [other, later]) expect(await paths(d)).toEqual(openFiles(lane));
+		// Its person's calendar still takes it for a lane; an access isn't told of folders.
+		expect((await as(laptop).lanesAnswer()).folders).toEqual([lane.folder]);
+		expect((await other.calls.lanesAnswer()).folders).toEqual([]);
 		// A copy still goes by its original, though nothing else is left of the lane.
 		expect(await commit(laptop, await renameOp(laptop, 'Site/about.md', 'Site/pay/about.md'))).toEqual(['ok']);
 		for (const d of [other, later]) expect(await paths(d)).toEqual([`${lane.folder}/new.md`]);
@@ -302,7 +305,7 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 		db.run('CREATE TABLE lane_places (folder TEXT, base TEXT, PRIMARY KEY (folder, base))');
 		const add = (folder: string, base: string) => db.run("INSERT INTO lanes VALUES (?, ?, 'a')", folder, base);
 		const lanes = new LanePlaces(db);
-		const hides = (path: string, folder: string) => lanes.sees(path, { folders: [{ path: '', level: 'edit' }, { path: folder, level: 'hidden' }] }) === 'hidden';
+		const hides = (path: string, folder: string) => lanes.sees(path, { folders: [{ path: '', level: 'edit' }, { path: folder, level: 'hidden' }], hidden: [] }) === 'hidden';
 		add('Site/Lanes/old', 'Site');
 		add('Work/Lanes/new', 'Site/Lanes/old/draft');
 		lanes.moved('a', 'Site/Lanes/old/draft', 'Site/Lanes/old/pay', () => true);

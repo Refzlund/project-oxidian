@@ -75,9 +75,18 @@ test('a file that changes all the time goes at most every 10 seconds, unless som
 	at = write();
 	now += 9_999;
 	expect(await g.outgoing('log.txt', at)).toBe('wait');
-	g.hurry = true;
+	const waited = g.hurry();
 	expect(await g.outgoing('log.txt', at)).toBe('send');
-	g.hurry = false;
+	// Two wait, and one of them no more: the other still does.
+	const another = g.hurry();
+	another();
+	at = write();
+	now += 2_000;
+	expect(await g.outgoing('log.txt', at)).toBe('send');
+	waited();
+	at = write();
+	now += 9_999;
+	expect(await g.outgoing('log.txt', at)).toBe('wait');
 	at = write();
 	now += 10_000;
 	expect(await g.outgoing('log.txt', at)).toBe('send');
@@ -91,6 +100,25 @@ test('logins, hidden files, names a computer can\'t hold and files too large are
 	expect(await whyOf(g, 'big.bin', { size: 5 * 1024 * 1024, mtime: 0 })).toBe('It is 5 MB, over the 1 MB this machine sends. Keep it somewhere else, or join again with --max-file <MB>.');
 	// None of it was read to say so.
 	expect(reads).toEqual([]);
+});
+
+test('what is in a hidden folder the workspace was given goes up, but logins, what lies beside it, and what is left out inside', async () => {
+	let hidden = ['.scratch', 'Site/.vscode'];
+	const g = gate({ hidden: () => hidden });
+	for (const path of ['Site/.scratch/a.md', 'Site/.scratch/.gitignore', 'Site/.vscode/tasks.json']) expect([path, await whyOf(g, path), g.ignored(path)]).toEqual([path, 'send', false]);
+	expect(await whyOf(g, 'Site/.scratch/.env')).toContain('login');
+	expect(await whyOf(g, 'Site/.scratch/.codex/auth.json')).toContain('login');
+	for (const path of ['Site/.other/a.md', '.scratch/a.md', 'Site/.scratch/.ssh/config', 'Site/.env.d/a.md']) expect([path, await whyOf(g, path)]).toEqual([path, expect.stringContaining('only what is in a hidden folder you were given (.scratch, Site/.vscode)')]);
+	// One of that name that wasn't given is left alone as ever, and so is what tools make inside a given one.
+	for (const path of ['Docs/.vscode/tasks.json', 'Site/.scratch/node_modules/x.js', 'Site/.scratch/.venv/x.py', 'node_modules/a/.scratch/x.md']) expect([path, g.ignored(path)]).toEqual([path, true]);
+	// One given by its place in a folder that is left out: that folder is walked for it, and nothing beside it goes.
+	hidden = ['Docs/.vscode/.x'];
+	expect([g.ignored('Docs/.vscode', true), g.ignored('Docs/.vscode/.x', true), g.ignored('Docs/.vscode/.x/new.md')]).toEqual([false, false, false]);
+	expect([g.ignored('Docs/.vscode/settings.json'), g.ignored('Docs/.vscode/other', true), g.ignored('Site/.vscode', true)]).toEqual([true, true, true]);
+	// Taken back: at once.
+	hidden = [];
+	expect(await whyOf(g, 'Site/.scratch/a.md')).toContain('Names that start with a dot never go to the vault.');
+	expect(g.ignored('Site/.vscode/tasks.json')).toBe(true);
 });
 
 test('a login inside a text is found wherever it is, and never repeated; a picture isn\'t looked through', async () => {
@@ -114,7 +142,7 @@ test('a login a person kept in a note already doesn\'t stop an edit to it; anoth
 	const token = (c: string) => ['ghp', c.repeat(36)].join('_');
 	const synced: Record<string, string> = { 'Setup.md': `theirs: ${token('a')}\n` };
 	const g = gate({ lastSynced: async (path) => synced[path] ?? null });
-	g.hurry = true;
+	g.hurry();
 	files.set('Setup.md', [bytes(`theirs: ${token('a')}\nand a new line\n`)]);
 	expect(await whyOf(g, 'Setup.md')).toBe('send');
 	files.set('Setup.md', [bytes(`theirs: ${token('a')}\nmine: ${token('b')}\n`)]);

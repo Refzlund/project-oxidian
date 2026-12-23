@@ -115,7 +115,7 @@ export async function join(req: JoinRequest, before: (state: State) => Promise<v
 	const chats = known ? await atWork(known.id) : { chats: req.chat ? [req.chat] : [], unnamed: !req.chat };
 	let joined;
 	try {
-		joined = await joinWorkspace(net.fetch, target, { name: machine, build: version, machine: known?.device.deviceId, ...chats });
+		joined = await joinWorkspace(net.fetch, target, { name: machine, build: version, machine: known?.device.deviceId, hidden: true, ...chats });
 	} catch (e) {
 		throw joinFailure(e, target, net);
 	}

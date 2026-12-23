@@ -14,10 +14,10 @@
 
 import { SvelteSet } from 'svelte/reactivity'
 import { AGENT_COLORS, agentInstruction, hasEnd, parseWorkspaceKey, parseWorkspaceLink, workspaceLink, type Agent, type AgentChange, type AgentCreateInput, type AgentEditRequest, type AgentFolder, type AgentLogEntry, type PersonId } from '@oxidian/protocol'
-import { above, allFolders, choose, folderRows, foldersProblem, typedFolder, type FolderChoice, type FolderRow } from './folders'
+import { above, allFolders, choose, folderRows, foldersProblem, typedFolder, typedHidden, withoutClosed, type FolderChoice, type FolderRow } from './folders'
 import type { AgentPorts } from './ports'
 import { AgentUseList } from './use.svelte'
-import { cut, DELETES_HELD, endConfirm, errorText, isOldServer, nameProblem, newKeyConfirm, NO_END_UPDATE, refusesNoEnd, UNSEEN_LEFT, UPDATE_SERVER, wholeName } from './wording'
+import { cut, DELETES_HELD, endConfirm, errorText, HIDDEN, isOldServer, nameProblem, newKeyConfirm, NO_END_UPDATE, refusesNoEnd, UNSEEN_LEFT, UPDATE_SERVER, wholeName } from './wording'
 
 /** Which screen is shown. `whole`: an access to the whole vault is being made, and its key's screen follows. */
 export type Screen = { at: 'list' } | { at: 'agent'; id: string } | { at: 'form'; id: string | null } | { at: 'key' } | { at: 'whole' }
@@ -42,6 +42,8 @@ export class AgentsModel {
 	readonly mine: Agent[] = $derived(this.agents.filter((a) => a.personId === this.ports.me))
 	readonly working: Agent[] = $derived(this.mine.filter((a) => a.ended === null))
 	readonly over: Agent[] = $derived(this.mine.filter((a) => a.ended !== null))
+	/** Whether the server knows hidden folders can be given (`Agent.hidden`); null while there is no access to see it by. */
+	readonly knowsHidden: boolean | null = $derived(this.mine.length ? this.mine.some((a) => a.hidden !== undefined) : null)
 	/** Other people's, for an admin, less the ended ones: there is nothing to do about those. */
 	readonly others: Agent[] = $derived(this.agents.filter((a) => a.personId !== this.ports.me && a.ended === null && a.expires > this.now))
 	/** The access the screen is about. */
@@ -147,7 +149,7 @@ export class AgentsModel {
 			'agent',
 			async () => {
 				if (Object.keys(changes).length) {
-					await this.ports.api.edit(id, changes)
+					this.sayDropped(changes, await this.ports.api.edit(id, changes))
 					await this.load()
 				}
 				await this.show({ at: 'agent', id })
@@ -166,10 +168,16 @@ export class AgentsModel {
 				if (this.closed) return this.endUnseen(made.agent)
 				this.made = made
 				this.screen = { at: 'key' }
+				this.sayDropped(wanted, this.made.agent)
 				await this.load()
 			},
 			wanted.days
 		)
+	}
+
+	/** Says so when hidden folders were chosen and the server doesn't know them: it takes the rest without a word about it. */
+	private sayDropped({ hidden }: Pick<AgentEditRequest, 'hidden'>, answer: Agent): void {
+		if (hidden?.length && !answer.hidden) this.ports.notice(`AI access: ${HIDDEN.dropped}`)
 	}
 
 	/** Ends an access made for a window that was closed meanwhile: nobody has seen its key, and nobody can again. */
@@ -222,7 +230,7 @@ export class AgentsModel {
 	instruction(withKey: boolean): string {
 		if (!this.made) return ''
 		const { agent, key } = this.made
-		return agentInstruction({ server: this.ports.server, vault: this.ports.vault, name: agent.name, folders: agent.folders, key: withKey ? parseWorkspaceKey(key) : null })
+		return agentInstruction({ server: this.ports.server, vault: this.ports.vault, name: agent.name, folders: agent.folders, hidden: agent.hidden, key: withKey ? parseWorkspaceKey(key) : null })
 	}
 
 	/** Whether the agent's program will take a link to this server (it refuses to send a key over plain http). */
@@ -278,14 +286,19 @@ export class AgentForm {
 	query = $state('')
 	/** The path of a new folder; null while none is being typed. */
 	typed = $state<string | null>(null)
+	/** The hidden folders it may use, by name or by place, and whether files there are kept exact (`AgentHidden`). */
+	hidden = $state<string[]>([])
+	hiddenExact = $state(false)
+	/** The hidden folder being typed. */
+	hiddenTyped = $state('')
 	readonly open = new SvelteSet<string>()
 	private inVault = $state.raw<string[]>([])
 	/** The access as it was, when changing one. */
 	private was: Agent | null = null
 
-	readonly rows: FolderRow[] = $derived(folderRows(allFolders(this.inVault, this.chosen), this.inVault, this.chosen, this.open, this.query))
+	readonly rows: FolderRow[] = $derived(folderRows(allFolders(this.inVault, this.chosen, this.hidden), this.inVault, this.chosen, this.open, this.query))
 	/** Why it can't be saved yet, or null. */
-	readonly problem: string | null = $derived(nameProblem(this.name) ?? foldersProblem(this.chosen))
+	readonly problem: string | null = $derived(nameProblem(this.name) ?? foldersProblem(this.chosen) ?? (this.hiddenTyped.trim() ? HIDDEN.notAdded : null))
 
 	constructor(private readonly ports: Pick<AgentPorts, 'vaultFolders' | 'notice'>) {}
 
@@ -297,12 +310,15 @@ export class AgentForm {
 		this.chosen = agent ? agent.folders.map((f) => ({ ...f })) : []
 		this.includePrivate = agent?.includePrivate ?? false
 		this.end = agent && hasEnd(agent.expires) ? 'as-it-was' : 'never'
+		this.hidden = [...(agent?.hidden ?? [])]
+		this.hiddenExact = agent?.hiddenExact ?? false
+		this.hiddenTyped = ''
 		this.query = ''
 		this.typed = null
 		this.inVault = this.ports.vaultFolders()
 		this.open.clear()
 		// What was chosen is on screen, however deep.
-		for (const f of this.chosen) for (const up of above(f.path)) this.open.add(up)
+		for (const path of [...this.chosen.map((f) => f.path), ...this.hidden]) for (const up of above(path)) this.open.add(up)
 	}
 
 	choose(path: string, choice: FolderChoice): void {
@@ -323,7 +339,7 @@ export class AgentForm {
 	 * @returns its path, or null (having said why) when it can't be one
 	 */
 	addTyped(): string | null {
-		const folder = typedFolder(this.typed ?? '')
+		const folder = typedFolder(this.typed ?? '', this.hidden)
 		if ('problem' in folder) return this.ports.notice(folder.problem), null
 		this.choose(folder.path, 'edit')
 		for (const up of above(folder.path)) this.open.add(up)
@@ -332,9 +348,32 @@ export class AgentForm {
 		return folder.path
 	}
 
+	/** Adds the hidden folder that was typed; false (having said why) when it can't be given. */
+	addHidden(): boolean {
+		const typed = typedHidden(this.hiddenTyped, this.hidden)
+		if ('problem' in typed) return this.ports.notice(typed.problem), false
+		this.hidden = [...this.hidden, typed.entry]
+		for (const up of above(typed.entry)) this.open.add(up)
+		this.hiddenTyped = ''
+		return true
+	}
+
+	/** Takes a hidden folder back, and what was chosen for it or in it in the list. */
+	removeHidden(entry: string): void {
+		const after = this.hidden.filter((other) => other !== entry)
+		this.chosen = withoutClosed(this.chosen, this.hidden, after)
+		this.hidden = after
+	}
+
+	/** Whether files there are kept exact: nothing to keep without a hidden folder. */
+	private get exact(): boolean {
+		return this.hiddenExact && this.hidden.length > 0
+	}
+
 	/** A new access as the server takes it. No end is said (null), never left out: an older server would give it one. */
 	wanted(): AgentCreateInput {
-		return { name: this.name.trim(), color: this.color, folders: this.folders(), includePrivate: this.includePrivate, days: typeof this.end === 'number' ? this.end : null }
+		const given = this.hidden.length ? { hidden: [...this.hidden], hiddenExact: this.exact } : {}
+		return { name: this.name.trim(), color: this.color, folders: this.folders(), includePrivate: this.includePrivate, ...given, days: typeof this.end === 'number' ? this.end : null }
 	}
 
 	/** The chosen folders as the server takes them. */
@@ -350,6 +389,8 @@ export class AgentForm {
 		if (this.color.toLowerCase() !== was?.color.toLowerCase()) out.color = this.color
 		if (JSON.stringify(this.folders()) !== JSON.stringify(was?.folders)) out.folders = this.folders()
 		if (this.includePrivate !== was?.includePrivate) out.includePrivate = this.includePrivate
+		if (JSON.stringify(this.hidden) !== JSON.stringify(was?.hidden ?? [])) out.hidden = [...this.hidden]
+		if (this.exact !== (was?.hiddenExact ?? false)) out.hiddenExact = this.exact
 		if (typeof this.end === 'number') out.days = this.end
 		else if (this.end === 'never' && was && hasEnd(was.expires)) out.days = null
 		return out

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { agentFolderLevel } from '@oxidian/access'
 import { LIMITS, VaultPathSchema, type AgentFolder } from '@oxidian/protocol'
-import { allFolders, choose, choiceAt, chosenFolders, folderRows, foldersProblem, tidy, treeKey, typedFolder, type FolderChoice } from './folders'
+import { allFolders, choose, choiceAt, chosenFolders, folderRows, foldersProblem, tidy, treeKey, typedFolder, typedHidden, withoutClosed, type FolderChoice } from './folders'
 
 const VAULT = ['Site plan', 'Site', 'Site/Docs', 'Site/Agents', 'Diary', '.trash', '/']
 const rows = (chosen: AgentFolder[], open: string[] = [], query = '') =>
@@ -216,6 +216,39 @@ test('what is chosen must let it see something, and fit the server', () => {
 test('a folder typed by hand: tidied, or refused with the reason', () => {
 	expect(typedFolder(' /Projects\\Site/ Agents / ')).toEqual({ path: 'Projects/Site/Agents' })
 	expect(typedFolder(' / ')).toEqual({ problem: 'Type the name of a folder.' })
-	expect(typedFolder('Site/.obsidian')).toEqual({ problem: 'A folder whose name starts with a dot is never given to an agent.' })
+	expect(typedFolder('Site/.scratch')).toEqual({ problem: expect.stringContaining('Add it under “Hidden folders” first') })
+	expect(typedFolder('Site/.scratch/New', ['.scratch'])).toEqual({ path: 'Site/.scratch/New' })
+	for (const path of ['Site/.obsidian', 'Site/.scratch/.git']) expect([path, typedFolder(path, ['.scratch'])]).toEqual([path, { problem: expect.stringContaining('never given') }])
+	expect(typedFolder('.scratch/New', ['.scratch'])).toEqual({ problem: expect.stringContaining('very top') })
 	for (const bad of ['a:b', 'con', 'Site/..']) expect('problem' in typedFolder(bad)).toBe(true)
+})
+
+describe('hidden folders', () => {
+	test('typed by name or by place, tidied, once each; what can not be given says why', () => {
+		expect(typedHidden(' .scratch/ ', [])).toEqual({ entry: '.scratch' })
+		expect(typedHidden('Site\\.scratch', ['.scratch'])).toEqual({ entry: 'Site/.scratch' })
+		for (const [text, why] of [
+			['', 'Type the name'],
+			['scratch', 'starts with a dot'],
+			['.obsidian', 'never given'],
+			['Site/.GIT', 'never given'],
+			['.scratch/a/.b', 'very top'],
+			['.a:b', "can't hold"],
+			['.SCRATCH', 'there already']
+		]) expect([text, typedHidden(text, ['.scratch'])]).toEqual([text, { problem: expect.stringContaining(why) }])
+		const many = Array.from({ length: LIMITS.agentHiddenMax }, (_, i) => `.x${i}`)
+		expect(typedHidden('.more', many)).toEqual({ problem: expect.stringContaining(String(LIMITS.agentHiddenMax)) })
+	})
+
+	test('one given by its place has a row of its own, not said to be missing; one by name has none', () => {
+		const chosen: AgentFolder[] = [{ path: 'Site', level: 'read' }]
+		expect(allFolders(VAULT, chosen, ['.other', 'Site/.scratch'])).toEqual(['', 'Diary', 'Site', 'Site/.scratch', 'Site/Agents', 'Site/Docs', 'Site plan'])
+		const [row] = folderRows(allFolders(VAULT, chosen, ['Site/.scratch']), VAULT, chosen, new Set(['Site'])).filter((r) => r.name === '.scratch')
+		expect(row).toMatchObject({ choice: 'read', from: 'Site', missing: false })
+	})
+
+	test('taken back, what was chosen for it goes too, and nothing else (mutant: leaving it to be sent)', () => {
+		const chosen: AgentFolder[] = [{ path: 'Site', level: 'read' }, { path: 'Site/.a', level: 'edit' }, { path: 'Site/.b/c', level: 'edit' }, { path: 'Old/.gone', level: 'edit' }]
+		expect(withoutClosed(chosen, ['Site/.a', '.b'], ['.b']).map((f) => f.path)).toEqual(['Site', 'Site/.b/c', 'Old/.gone'])
+	})
 })

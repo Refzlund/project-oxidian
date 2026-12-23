@@ -157,7 +157,8 @@ export async function openAgentRoutes(r: VaultRequest): Promise<Response | null>
 			build: req.build,
 			country: countryOf(r.request),
 			chats: req.chats,
-			unnamed: req.unnamed
+			unnamed: req.unnamed,
+			hidden: req.hidden
 		})) as { person: string; device: string; agent: AgentSelf };
 		const who = { vault: r.vaultId, person: joined.person, device: joined.device };
 		const session: AgentSession = { token: await issueToken(r.secret, who, 's', LIMITS.sessionMs), expires: Date.now() + LIMITS.sessionMs, ...who, agent: joined.agent };
@@ -216,7 +217,7 @@ export async function agentRoutes(r: VaultRequest, p: Principal): Promise<Respon
 	if (post && rest === 'claims/release') return done(call('releaseClaim', p, (await r.body(ClaimFolderRequest)).folder));
 
 	// ── Lanes ──
-	if (get && rest === 'lanes') return json({ lanes: await call('lanes', p) });
+	if (get && rest === 'lanes') return json(await call('lanes', p));
 	if (post && rest === 'lanes') return json({ lane: await call('laneOpen', p, await r.body(LaneOpenRequest)) });
 	const lane = /^lanes\/([A-Za-z0-9_-]{8,32})\/(diff|file|take|merge|discard)$/.exec(rest);
 	if (lane) {

@@ -10,6 +10,7 @@
 	  the mark is due to go.
 	→ KEY: a server from before agents answers the first question `not-found`; nothing more is asked, or offered in menus,
 	  until sync connects again.
+	→ `plugin.lanes` (lane-record.ts), which the calendar goes by, has the lanes' folders from here.
 	→ The windows are imported when first opened: they are the only Svelte files here, so tests of sync itself never load them.
 */
 
@@ -27,6 +28,8 @@ import { errorText, exactConfirm, exactOffConfirm, freeConfirm, isOldServer } fr
 
 /** While agents work, lanes are looked at again at most this often (for the folder menu; the window asks by itself). */
 const LANES_EVERY_MS = 5 * 60_000
+/** After a question about lanes that wasn't answered, one because of a folder that came up waits this long. */
+const LANES_AGAIN_MS = 60_000
 /** How long after a mark is due to go the server is asked: it usually says so first. */
 const MARK_SLACK_MS = 10_000
 
@@ -43,6 +46,10 @@ export class AgentsFeature {
 	private folders: FoldersState = NO_FOLDERS
 	private lanes: Lane[] = []
 	private lanesAt = 0
+	/** A question about lanes is on its way. */
+	private lanesAsked = false
+	/** When one was last not answered. */
+	private lanesFailedAt = 0
 	private engine: SyncEngine | null = null
 	private connected = false
 	private offEngine: (() => void)[] = []
@@ -209,6 +216,7 @@ export class AgentsFeature {
 		const connected = engine?.connected ?? false
 		if (connected && !this.connected) void this.refresh()
 		this.connected = connected
+		this.offerLanes()
 	}
 
 	/** Forgets everything that was the last engine's. */
@@ -263,6 +271,7 @@ export class AgentsFeature {
 		const agents = await new AgentApi(engine.api).list()
 		if (engine === this.engine) {
 			this.supported = true
+			this.offerLanes()
 			this.agents = agents
 			this.drawMarks()
 		}
@@ -303,18 +312,44 @@ export class AgentsFeature {
 	private async refreshLanes(): Promise<void> {
 		const engine = this.engine
 		if (!engine || this.supported === false) return
-		this.lanesAt = Date.now()
+		const record = this.plugin.lanes
+		this.lanesAsked = true
 		try {
-			const lanes = await new AgentApi(engine.api).lanes()
-			if (engine === this.engine) this.lanes = lanes
+			// Again for a folder that came up meanwhile: the answer on its way may be from before it.
+			do {
+				this.lanesAt = Date.now()
+				const about = record.unknown()
+				const { lanes, folders } = await new AgentApi(engine.api).lanesAnswer()
+				if (engine !== this.engine) return
+				this.lanes = lanes
+				record.answered(folders, lanes.map((lane) => lane.folder), about)
+			} while (record.unknown().length)
 		} catch (e) {
+			this.lanesFailedAt = Date.now()
 			this.failed(e)
+		} finally {
+			this.lanesAsked = false
 		}
+	}
+
+	/** Who answers for a folder that may be a lane: the server, while sync is set up here with one that knows them. */
+	private offerLanes(): void {
+		const there = this.sync.device && this.supported !== false
+		this.plugin.lanes.askWith(there ? () => this.askLanes() : null)
+	}
+
+	/** A folder came up that may be a lane. Not while a question is on its way, and before sync connects it asks by itself. */
+	private askLanes(): void {
+		if (!this.connected || !this.supported || this.lanesAsked || Date.now() - this.lanesFailedAt < LANES_AGAIN_MS) return
+		void this.refreshLanes()
 	}
 
 	/** An unanswered question: who is working where isn't known any more, so no folder says so. */
 	private failed(e: unknown): void {
-		if (isOldServer(e)) this.supported = false
+		if (isOldServer(e)) {
+			this.supported = false
+			this.offerLanes()
+		}
 		// REPORT: in the console only: nobody asked for this, and the next event or connection asks again.
 		else console.warn('[Oxidian] AI access: could not ask the server', e)
 		this.agents = this.agents.map((a) => ({ ...a, working: [] }))

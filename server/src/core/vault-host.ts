@@ -34,8 +34,10 @@ export interface VaultHost {
 	 * @throws not-found or forbidden, as any edit of the caller's
 	 */
 	setNoteText(p: Principal, fileId: string, text: string): void;
-	/** Runs `make`, which copies a live note of an exact folder to another place in it (`FolderState.copied`). */
+	/** Runs `make`, which copies a live note into a lane, in an exact folder too (`FolderState.copied`). */
 	copied<T>(make: () => T): T;
+	/** A person, or an agent of theirs, is about to make a file: see `FolderState.markChosen`. */
+	markChosen(personId: string, path: string): void;
 	/** Tells every connected device the log moved (after `commit` this is done already). */
 	announceHead(): void;
 	/** Sends `changed` to connected plugins: `agents` to one person's, `folders` to everyone's. Gathered (`LIMITS.agentNudgeMs`). */

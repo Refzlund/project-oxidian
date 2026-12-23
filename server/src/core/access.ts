@@ -47,6 +47,6 @@ export function levelFor(reader: Reader, file: Pick<FileRow, 'scope' | 'owner' |
  */
 export function mayWritePath(reader: Reader, path: string, configDir: string, known = ''): boolean {
 	const shared = adminOnly(classifyPath(path, { configDir }));
-	if (reader.agent) return !shared && agentMayWrite(path, reader.agent.folders, [known]);
+	if (reader.agent) return !shared && agentMayWrite(path, reader.agent, [known]);
 	return reader.admin || !shared;
 }

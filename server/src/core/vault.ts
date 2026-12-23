@@ -1,6 +1,5 @@
 import {
 	LIMITS,
-	inLane,
 	SERVER_VERSION,
 	decodeFrame,
 	decodeUpdates,
@@ -55,6 +54,7 @@ import {
 	type LaneMergeRequest,
 	type LaneMergeResult,
 	type LaneOpenRequest,
+	type LanesAnswer,
 	type LaneTexts
 } from '@oxidian/protocol';
 import { Subscriptions, type SubscriptionAnswer } from './subscriptions';
@@ -289,9 +289,7 @@ export class VaultCore {
 			},
 			text: (fileId) => this.segments.text(fileId),
 			now,
-			// By its name too, as the plugin tells one: a lane's folder that its person gave another name is a folder of theirs, though
-			// what is kept from accesses there stays so.
-			inLane: (row) => inLane(row.path) && this.sharing.lanes.places(row.path).length > 0,
+			inLane: (row) => this.sharing.lanes.isIn(row.path),
 			path: (person, row) => {
 				const reader = this.people.readerFor(person);
 				return reader ? this.files.shownPath(reader, row) : row.path;
@@ -318,6 +316,7 @@ export class VaultCore {
 			commit: (p, ops, facts) => this.commit(p, ops, facts),
 			setNoteText: (p, fileId, text) => this.setNoteText(p, fileId, text),
 			copied: (make) => this.folderState.copied(make),
+			markChosen: (personId, path) => this.folderState.markChosen(personId, [path]),
 			announceHead: () => this.announceHead(),
 			nudge: (what, personId) => this.nudge(what, personId)
 		};
@@ -931,11 +930,17 @@ export class VaultCore {
 
 	/** Before sign-in: a machine showing a workspace's key (the Worker hashed its secret). See `Agents.signIn`. */
 	agentSignIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
-		return this.people.agents.signIn(agentId, secretHash, info);
+		const { rescoped, ...joined } = this.people.agents.signIn(agentId, secretHash, info);
+		if (rescoped) {
+			this.files.rescope(agentId);
+			this.tellRescoped();
+		}
+		return joined;
 	}
 
 	agentCreate(p: Principal, req: AgentCreateRequest, secretHash: string): Agent {
 		const agent = this.people.agents.create(this.people.authorize(p), req, secretHash, p.device);
+		if (agent.hiddenExact) this.folderState.markChosen(p.person);
 		this.agentPrivacy.awaitAll(p.person);
 		this.nudge('agents', p.person);
 		// As when a device joins: someone at a device that isn't theirs must not get themselves a way in unnoticed.
@@ -950,7 +955,9 @@ export class VaultCore {
 
 	/** Changes a workspace; when what it may see changed, its open notes are closed and its machines told, at once. */
 	agentEdit(p: Principal, agentId: string, req: AgentEditRequest): Agent {
-		const { agent, rescoped } = this.people.agents.edit(this.people.authorize(p), agentId, req);
+		const { agent, rescoped, exact } = this.people.agents.edit(this.people.authorize(p), agentId, req);
+		if (exact) this.folderState.unmarkChosen(p.person, exact);
+		if (agent.hiddenExact) this.folderState.markChosen(p.person);
 		if (rescoped) this.nudge('folders');
 		if (rescoped) {
 			this.files.rescope(agentId);
@@ -1065,8 +1072,8 @@ export class VaultCore {
 		this.folderState.release(p, folder);
 	}
 
-	lanes(p: Principal): Lane[] {
-		return this.laneBook.list(p);
+	lanes(p: Principal): LanesAnswer {
+		return { lanes: this.laneBook.list(p), folders: this.laneBook.folders(p) };
 	}
 
 	laneOpen(p: Principal, req: LaneOpenRequest): Lane {
@@ -1804,6 +1811,8 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		const hold =
 			marker === null && !fromDevice ? null : { device: p.device, mark: marker ?? 0, ahead: marker !== null && marker > this.appliedMark(p.device), markAfter };
+		// (Not within the op: what refuses it there would undo this too.)
+		this.folderState.markChosen(p.person, ops.flatMap((op) => (op.op === 'note' || (op.op === 'put' && op.base === null) ? [op.path] : [])));
 		const results = this.files.commit(
 			reader,
 			ops,

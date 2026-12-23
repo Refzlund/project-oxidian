@@ -1,10 +1,16 @@
 import { agentPathProblem, foldPath, foldPathWidely, hiddenFromAgents } from '@oxidian/paths';
 import { stricter, type AgentFolder, type Level } from '@oxidian/protocol';
 
-/** What narrows a person's access down to one of their agents' (see `AgentFolder`). */
-export interface AgentScope {
-	agentId: string;
+/** What of a vault an agent was given. */
+export interface AgentReach {
 	folders: readonly AgentFolder[];
+	/** The hidden folders its person chose (`Agent.hidden`). They give nothing by themselves: `folders` says how far it goes in one. */
+	hidden: readonly string[];
+}
+
+/** What narrows a person's access down to one of their agents' (see `AgentFolder`). */
+export interface AgentScope extends AgentReach {
+	agentId: string;
 	/** It may see the person's own files kept Private too. */
 	includePrivate: boolean;
 }
@@ -31,12 +37,15 @@ function nearestLevel(path: string, folders: readonly AgentFolder[], fold: (path
 	return best?.level ?? 'hidden';
 }
 
-/** What a workspace may see of a file by its path alone: its folders, less what no agent ever sees. */
-export const agentSees = (path: string, folders: readonly AgentFolder[]): Level => (hiddenFromAgents(path) ? 'hidden' : agentFolderLevel(path, folders));
+/** What a workspace may see of a file by its path alone: its folders, less what is hidden and wasn't chosen, or holds logins. */
+export const agentSees = (path: string, { folders, hidden }: AgentReach): Level => (hiddenFromAgents(path, hidden) ? 'hidden' : agentFolderLevel(path, folders));
+
+/** What a workspace may do in a folder. (`agentSees` asks about files: a folder may be called `old.pem`.) */
+export const agentReaches = (folder: string, { folders, hidden }: AgentReach): Level => (hiddenFromAgents(`${folder}/x`, hidden) ? 'hidden' : agentFolderLevel(folder, folders));
 
 /**
  * Whether a workspace may make, change, move or delete a file at a path, by the path alone.
  * @param known - what is there already besides the folders it was given (`agentPathProblem`)
  */
-export const agentMayWrite = (path: string, folders: readonly AgentFolder[], known: readonly string[] = []): boolean =>
-	agentPathProblem(path, [...known, ...folders.map((f) => f.path)]) === null && agentFolderLevel(path, folders) === 'edit';
+export const agentMayWrite = (path: string, { folders, hidden }: AgentReach, known: readonly string[] = []): boolean =>
+	agentPathProblem(path, [...known, ...folders.map((f) => f.path)], hidden) === null && agentFolderLevel(path, folders) === 'edit';

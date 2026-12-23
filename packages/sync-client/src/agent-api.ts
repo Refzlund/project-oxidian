@@ -23,8 +23,10 @@ import type {
 	FoldersState,
 	Lane,
 	LaneDiff,
+	LanesAnswer,
 	LaneMergeRequest,
 	LaneMergeResult,
+	LaneOpenRequest,
 	LaneTexts,
 	WorkspaceKey
 } from '@oxidian/protocol';
@@ -49,6 +51,8 @@ export interface Machine {
 	/** The chats at work in its folder now, and whether someone else is who gave no id (`AgentSessionRequest.chats`). */
 	chats?: AgentChatSaid[];
 	unnamed?: boolean;
+	/** It can keep the hidden folders the workspace was given (`AgentSessionRequest.hidden`). */
+	hidden?: boolean;
 }
 
 /**
@@ -131,8 +135,9 @@ export class AgentApi {
 
 	// ── Lanes ──
 
-	lanes = () => this.api.call<{ lanes: Lane[] }>('lanes').then((r) => r.lanes);
-	openLane = (req: { name: string; base: string }) => this.api.call<{ lane: Lane }>('lanes', post(req)).then((r) => r.lane);
+	lanesAnswer = () => this.api.call<LanesAnswer>('lanes');
+	lanes = () => this.lanesAnswer().then((r) => r.lanes);
+	openLane = (req: LaneOpenRequest) => this.api.call<{ lane: Lane }>('lanes', post(req)).then((r) => r.lane);
 	laneDiff = (laneId: string) => this.api.call<LaneDiff>(`lanes/${id(laneId)}/diff`);
 	laneTexts = (laneId: string, path: string) => this.api.call<LaneTexts>(`lanes/${id(laneId)}/file?path=${id(path)}`);
 	/** Copies base files into the lane to change them; `remove`: the lane deletes them instead. */

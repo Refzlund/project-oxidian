@@ -27,7 +27,6 @@ import {
 	type Field,
 	type Reminder
 } from '@oxidian/calendar'
-import { inLane } from '@oxidian/protocol'
 
 /** A deep copy, so the engine's shared `DEFAULT_SETTINGS` is never changed in place. */
 export function cloneSettings(settings: CalendarSettings): CalendarSettings {
@@ -147,8 +146,9 @@ export const cleanFolder = (path: string): string => path.trim().replace(/\\/g, 
  * @description Whether a note's reminders ring: it's inside one of the Calendar Folders, and not in a lane there, where it
  *   stands for an event that rings by itself or is only proposed.
  * @param path - as `inFolders` takes it, and so are `folders`
+ * @param lanes - the plugin's `LaneRecord`
  */
-export const reminds = (path: string, folders: readonly string[]): boolean => inFolders(path, folders) && !inLane(path)
+export const reminds = (path: string, folders: readonly string[], lanes: { has(path: string): boolean }): boolean => inFolders(path, folders) && !lanes.has(path)
 
 /**
  * @description Whether a note is inside one of the Calendar Folders.

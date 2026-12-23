@@ -72,6 +72,22 @@ describe('paths from an untrusted list of names', () => {
 		expect(await read('.oxidian/unsaved/a.md')).toBe('kept');
 	});
 
+	test('a hidden folder the workspace was given is written as any other, and links in it lead nowhere', async () => {
+		const fs = await opened({ hidden: (path) => /^a\/\.scratch(\/|$)/.test(path) });
+		await put('a/keep.md');
+		await fs.writeText('a/.scratch/deep/.x/a.md', 'mine');
+		await fs.rename('a/.scratch/deep/.x/a.md', 'a/.scratch/deep/b.md');
+		expect(await read('a/.scratch/deep/b.md')).toBe('mine');
+		for (const path of ['.scratch/a.md', 'a/.scratches/a.md', 'a/.other/a.md']) {
+			expect([path, await reason(fs.writeText(path, 'x'))]).toEqual([path, 'hidden']);
+			expect([path, await reason(fs.rename('a/.scratch/deep/b.md', path))]).toEqual([path, 'hidden']);
+		}
+		await linkFolder(outside, 'a/.scratch/link');
+		for (const run of [() => fs.readText('a/.scratch/link/secret.md'), () => fs.writeText('a/.scratch/link/new.md', 'x'), () => fs.remove('a/.scratch/link/secret.md', false)]) expect(await reason(run())).toBe('link');
+		expect((await fs.list()).map((e) => e.path)).not.toContain('a/.scratch/link/secret.md');
+		expect(await readFile(join(outside, 'secret.md'), 'utf8')).toBe('mine');
+	});
+
 	test('on Windows, names that mean something else there are refused before the disk sees them', async () => {
 		const fs = await opened({ platform: 'win32' });
 		for (const path of ['..\\outside\\secret.md', 'C:\\x.md', 'x:evil.pem', 'con.md', 'nul', 'a/aux.txt', 'dot.', 'a?.md']) {

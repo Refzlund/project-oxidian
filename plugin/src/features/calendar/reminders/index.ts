@@ -141,6 +141,7 @@ export class Reminders {
 			})
 		)
 		plugin.register(this.settings.onChange(() => this.#rescan()))
+		plugin.register(plugin.lanes.onChange(() => this.#scanned && this.#rescan()))
 		plugin.register(plugin.settings.onChange(() => this.#replan()))
 		plugin.registerInterval(window.setInterval(() => this.#replan(), REPLAN_MS))
 		plugin.registerInterval(window.setInterval(() => this.#check(), TICK_MS))
@@ -224,7 +225,7 @@ export class Reminders {
 		const names = this.#names()
 		this.#events.clear()
 		for (const file of this.#app.vault.getMarkdownFiles()) {
-			if (!reminds(file.path, folders)) continue
+			if (!reminds(file.path, folders, this.plugin.lanes)) continue
 			const event = this.#read(file, names)
 			if (event) this.#events.set(file.path, event)
 		}
@@ -247,7 +248,7 @@ export class Reminders {
 	/** One note changed (an edit here, or one arriving through sync). */
 	#update(file: TAbstractFile) {
 		if (!(file instanceof TFile) || file.extension !== 'md') return
-		const event = reminds(file.path, this.settings.get().folders) ? this.#read(file, this.#names()) : null
+		const event = reminds(file.path, this.settings.get().folders, this.plugin.lanes) ? this.#read(file, this.#names()) : null
 		if (event) {
 			this.#events.set(file.path, event)
 			if (this.#scanned) this.#silencePast(event)

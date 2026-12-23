@@ -3,7 +3,7 @@ import { matchesOrError, parseFilter, type FilterAst } from '@oxidian/filters';
 import { LEVEL_ORDER, stricter, type FileFacts, type Level, type PersonId, type Scope } from '@oxidian/protocol';
 
 export { isPrivate };
-export { agentFolderLevel, agentMayWrite, agentSees, type AgentScope } from './agent';
+export { agentFolderLevel, agentMayWrite, agentReaches, agentSees, type AgentReach, type AgentScope } from './agent';
 
 /**
  * One of an owner's sharing rules: files matching `filter` get `level` for the people in `who`. Among the rules

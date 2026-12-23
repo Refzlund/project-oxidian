@@ -111,8 +111,10 @@ describe('the Calendars note', () => {
 		expect(inFolders('Other/Gym.md', ['Calendar', 'Other/'])).toBe(true)
 		expect(inFolders('Anything.md', [''])).toBe(true)
 		// A copy in a lane stands for an event that rings by itself, or for one that is only proposed.
-		expect(reminds('Calendar/Entries/Gym.md', ['Calendar'])).toBe(true)
-		expect(reminds('Calendar/Lanes/plan the week x7Qa/Entries/Gym.md', ['Calendar'])).toBe(false)
-		expect(reminds('Calendar/Lanes/Gym.md', ['Calendar'])).toBe(true)
+		const lanes = { has: (path: string) => path.startsWith('Calendar/Lanes/plan the week x7Qa/') }
+		expect(reminds('Calendar/Entries/Gym.md', ['Calendar'], lanes)).toBe(true)
+		expect(reminds('Calendar/Lanes/plan the week x7Qa/Entries/Gym.md', ['Calendar'], lanes)).toBe(false)
+		expect(reminds('Calendar/Lanes/Bowling club/Gym.md', ['Calendar'], lanes)).toBe(true)
+		expect(reminds('Other/Gym.md', ['Calendar'], lanes)).toBe(false)
 	})
 })

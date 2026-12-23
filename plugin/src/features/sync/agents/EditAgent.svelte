@@ -11,7 +11,7 @@
 	import { tick } from 'svelte'
 	import { treeKey, type FolderChoice, type FolderRow } from './folders'
 	import type { AgentsModel, FormEnd } from './model.svelte'
-	import { CHOICES, cut, DAY_CHOICES, foldersSummary, FORM, LEFT_OUT, NEVER_INCLUDED, NO_END_UPDATE, runsOut, wholeVaultWarning } from './wording'
+	import { CHOICES, cut, DAY_CHOICES, foldersSummary, FORM, HIDDEN, hiddenLine, LEFT_OUT, neverIncluded, NO_END_UPDATE, runsOut, UPDATE_SERVER, wholeVaultWarning } from './wording'
 
 	interface Props {
 		model: AgentsModel
@@ -71,6 +71,14 @@
 		form.typed = null
 		await tick()
 		newButton?.focus()
+	}
+
+	let hiddenInput = $state<HTMLInputElement | null>(null)
+	/** Takes a hidden folder off the list; the row goes, so the keyboard goes to the field below it. */
+	async function closeHidden(entry: string) {
+		form.removeHidden(entry)
+		await tick()
+		hiddenInput?.focus()
 	}
 
 	/** The menu's value for when it ends, both ways. */
@@ -139,11 +147,53 @@
 	</div>
 	<p class="oxidian-agent-hint" aria-live="polite">{foldersSummary(form.chosen)}</p>
 	{#if warning}<p class="oxidian-agent-hint is-warning">{warning}</p>{/if}
-	<p class="oxidian-agent-hint">{NEVER_INCLUDED}</p>
+	<p class="oxidian-agent-hint">{neverIncluded(form.hidden)}</p>
 	{#if form.rows.some((r) => r.proposedAbove)}<p class="oxidian-agent-hint">{FORM.proposedAbove}</p>{/if}
 	{#if keptOut}<p class="oxidian-agent-hint">{FORM.rename}</p>{/if}
 	{#if agent && model.work.leftOutOf === agent.agentId}<p class="oxidian-agent-hint">{LEFT_OUT}</p>{/if}
 </div>
+
+<SettingItem name="Hidden folders" description={HIDDEN.about} />
+<div class="oxidian-agent-folders">
+	{#if model.knowsHidden === false}
+		<p class="oxidian-agent-hint">{UPDATE_SERVER}</p>
+	{:else}
+		{#if form.hidden.length}
+			<ul class="oxidian-agent-hidden">
+				{#each form.hidden as entry (entry)}
+					<li>
+						<span class="oxidian-agent-folder-name" aria-label={entry}>{hiddenLine(entry)}</span>
+						<button aria-label={`Remove ${entry}`} onclick={() => void closeHidden(entry)}>Remove</button>
+					</li>
+				{/each}
+			</ul>
+			<p class="oxidian-agent-hint">{HIDDEN.inside}</p>
+		{/if}
+		<div class="oxidian-agent-new">
+			<input
+				bind:this={hiddenInput}
+				type="text"
+				spellcheck="false"
+				autocapitalize="off"
+				aria-label="Hidden folder"
+				aria-describedby="oxidian-agent-hidden-hint"
+				placeholder=".scratch"
+				bind:value={form.hiddenTyped}
+				onkeydown={(e) => {
+					if (e.key === 'Enter') form.addHidden()
+				}}
+			/>
+			<button aria-label="Add hidden folder" disabled={!form.hiddenTyped.trim()} onclick={() => form.addHidden() && hiddenInput?.focus()}>Add</button>
+		</div>
+		<p class="oxidian-agent-hint" id="oxidian-agent-hidden-hint">{HIDDEN.hint}</p>
+		<p class="oxidian-agent-hint">{HIDDEN.runs}</p>
+	{/if}
+</div>
+{#if form.hidden.length}
+	<SettingItem name="Keep files there exactly as written" description={HIDDEN.exact}>
+		<Toggle label="Keep files in hidden folders exactly as written" checked={form.hiddenExact} onchange={(v) => (form.hiddenExact = v)} />
+	</SettingItem>
+{/if}
 {#if AGENTS_MAY_GET_CLOSED}
 	<SettingItem name="Also my Private notes" description={FORM.includePrivate}>
 		<Toggle label="Also my Private notes" checked={form.includePrivate} onchange={(v) => (form.includePrivate = v)} />
@@ -191,6 +241,26 @@
 	.oxidian-agent-new input {
 		flex: 1 1 12em;
 		min-width: 0;
+	}
+	.oxidian-agent-hidden {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.oxidian-agent-hidden li {
+		display: flex;
+		align-items: center;
+		gap: var(--size-4-2);
+		min-height: 34px;
+		padding-block: var(--size-2-1);
+	}
+	/* Its last part says which folder it is: whole, on a phone too. */
+	.oxidian-agent-hidden .oxidian-agent-folder-name {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	:global(body.is-mobile) .oxidian-agent-hidden li {
+		min-height: 44px;
 	}
 	.oxidian-agent-tree {
 		max-height: min(38vh, 22em);

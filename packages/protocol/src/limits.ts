@@ -162,6 +162,8 @@ export const LIMITS = {
 	agentDaysMax: 365,
 	/** Folders one workspace may name. */
 	agentFoldersMax: 50,
+	/** Most hidden folders chosen for one workspace (`Agent.hidden`). */
+	agentHiddenMax: 50,
 	/**
 	 * How many of a workspace's machines `GET agents` lists, the latest first: it's asked for every few seconds while an agent
 	 * works, and any number may have joined. `GET agents/<id>/use` has them all.

@@ -27,6 +27,7 @@ import { registerPdf } from './features/pdf'
 import { registerPlots } from './features/plots'
 import { registerSheets } from './features/sheets'
 import { registerSync } from './features/sync'
+import { LaneRecord } from './features/sync/agents/lane-record'
 import { registerUpdates } from './features/updates'
 import { registerVariables } from './features/variables'
 import type OxidianPlugin from './main'
@@ -70,6 +71,8 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	registerFormatting(plugin)
 	registerImageBar(plugin)
 	registerDrawings(plugin, variables)
+	// (Sync, which asks the server for it, starts after the calendar.)
+	plugin.lanes = new LaneRecord(plugin.app)
 	registerCalendar(plugin, locations)
 	registerCharts(plugin, variables)
 	registerPlots(plugin, variables)

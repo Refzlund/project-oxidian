@@ -1,0 +1,344 @@
+import { afterEach, expect, test } from 'bun:test';
+import { contentHash, hashChunk } from '@oxidian/content';
+import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
+import { utf8, type AgentFolder, type AgentTool, type CommitOp, type CommitResult } from '@oxidian/protocol';
+import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, rawAs, renameOp, sentTo, type AgentDevice, type MadeAgent } from './agent-harness';
+import { online, World, type JoinOptions, type TestDevice } from './harness';
+
+/**
+ * Hidden folders a person chose for an access: what opens, what stays shut, over every way in, and that it's taken back at
+ * once. The rule on names itself is tested in `@oxidian/paths`.
+ */
+let world: World;
+let laptop: TestDevice;
+afterEach(() => world.stop());
+
+const FOLDERS: AgentFolder[] = [
+	{ path: 'Site', level: 'edit' },
+	{ path: 'Docs', level: 'read' }
+];
+const FILES: Record<string, string> = {
+	'Site/readme.md': '# Site\n',
+	'Site/.scratch/plan.md': 'a plan\n',
+	'Site/.scratch/.gitignore': 'dist\n',
+	'Site/.scratch/.cache/x.txt': 'cached\n',
+	'Docs/.scratch/tips.txt': 'tips\n',
+	// None of these is ever the agent's; each holds the word.
+	'Site/.scratch/.env': 'hush\n',
+	'Site/.scratch/auth.json': '"hush"\n',
+	'Site/.scratch/.ssh/config': 'hush\n',
+	'Site/.scratch/mine.md': '---\nPrivate: true\n---\nhush\n',
+	'Site/.other/note.md': 'hush\n',
+	'Site/.hidden.txt': 'hush\n',
+	'Home/.scratch/diary.md': 'hush\n',
+	'.scratch/top.md': 'hush\n',
+	'.obsidian/app.json': '{"hush":1}'
+};
+/** What an access that may use `.scratch` sees of those. */
+const OPEN = ['Docs/.scratch/tips.txt read', 'Site/.scratch/.cache/x.txt edit', 'Site/.scratch/.gitignore edit', 'Site/.scratch/plan.md edit', 'Site/readme.md edit'];
+
+async function start(files = FILES): Promise<void> {
+	world = new World();
+	laptop = await world.setup('Arthur');
+	await online(laptop);
+	for (const [path, text] of Object.entries(files)) laptop.fs.put(path, text);
+	await world.settle();
+	world.server.advance(31_000);
+}
+
+const join = (made: MadeAgent, keep: string[] = [], options: JoinOptions & { hidden?: boolean } = {}): Promise<AgentDevice> => joinAgent(world, made, keep, { hidden: true, ...options });
+const as = (d: TestDevice) => new AgentApi(d.engine.api);
+const seenBy = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => `${f.path} ${f.level}`).sort();
+const codeOf = (call: Promise<unknown>) => call.then(() => 'ok', (e: { code: string }) => e.code);
+/** What became of each; one answer when the request was refused as a whole, for a path that is none. */
+const said = (results: CommitResult[] | undefined) => (results ?? [{ ok: false as const, code: 'refused' }]).map((r) => (r.ok ? 'ok' : r.code));
+const newNote = (path: string, text = 'x\n'): CommitOp => ({ op: 'note', path, update: noteOf(text), mtime: 1 });
+const kinds = async (d: TestDevice, folder: string) => Object.fromEntries((await d.engine.api.snapshot()).files.filter((f) => f.path.startsWith(`${folder}/`)).map((f) => [f.path.slice(folder.length + 1), f.kind]));
+
+/** Sends a text as a whole file, as a device that knows the folder is exact does. */
+async function putWhole(d: TestDevice, path: string, text: string): Promise<CommitResult[]> {
+	const { bytes, hash, size } = await hashChunk(utf8.encode(text));
+	await d.engine.api.putChunk(hash, bytes);
+	return commitAs(world, d, { op: 'put', path, base: null, hash: await contentHash([{ hash, size }]), size, mtime: 1, chunks: [{ hash, size }] } as CommitOp);
+}
+
+/** One call to a tool, with the key alone: its answer, or the sentence it was refused with. */
+async function tool(made: MadeAgent, name: AgentTool, args: object): Promise<string> {
+	const { body } = await raw(world, `Bearer ${made.bearer}`, 'POST', 'mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+	return `${body.result.isError ? 'refused: ' : ''}${JSON.stringify(body.result.structuredContent ?? body.result.content)}`;
+}
+
+test('no hidden folder is open until it is chosen; a chosen one is, with what its folder has and all that is in it but logins', async () => {
+	await start();
+	const plain = await join(await makeAgent(laptop, 'Plain', FOLDERS));
+	expect(plain.session.agent).toMatchObject({ hidden: [], hiddenExact: false });
+	expect(await seenBy(plain)).toEqual(['Site/readme.md edit']);
+
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.Scratch'] });
+	expect(made.agent).toMatchObject({ hidden: ['.Scratch'], hiddenExact: false });
+	const agent = await join(made, ['Site', 'Docs']);
+	expect(await seenBy(agent)).toEqual(OPEN);
+	await world.settle();
+	expect(agent.fs.text('Site/.scratch/plan.md')).toBe('a plan\n');
+	expect(agent.fs.text('Site/.scratch/.gitignore')).toBe('dist\n');
+
+	// What it writes there reaches its person, and what is only read stays so.
+	agent.fs.put('Site/.scratch/result.md', 'done\n');
+	expect((await agent.engine.flush()).done).toBe(true);
+	await world.settle();
+	expect(laptop.fs.text('Site/.scratch/result.md')).toBe('done\n');
+	expect(said(await commitAs(world, agent, newNote('Docs/.scratch/a.md')))).toEqual(['forbidden']);
+	for (const word of ['hush', '.other', '.env', 'auth.json', '.ssh', '.hidden', 'diary', 'top.md', 'app.json']) expect([word, sentTo(world, agent).includes(word)]).toEqual([word, false]);
+	// And the first one hears nothing of what was made there.
+	expect(sentTo(world, plain)).not.toContain('result.md');
+});
+
+test('one chosen by its place is that one alone, and it follows a folder its person renames', async () => {
+	await start({ 'Site/a/.x/one.md': '1\n', 'Site/b/.x/two.md': '2\n', 'Site/readme.md': 'r\n' });
+	const made = await makeAgent(laptop, 'Claude', [{ path: 'Site', level: 'read' }, { path: 'Site/a/.x', level: 'edit' }], { hidden: ['Site/a/.x'] });
+	const agent = await join(made);
+	expect(await seenBy(agent)).toEqual(['Site/a/.x/one.md edit', 'Site/readme.md read']);
+
+	const moves = await Promise.all(['a/.x/one.md', 'b/.x/two.md', 'readme.md'].map((path) => renameOp(laptop, `Site/${path}`, `Web/${path}`)));
+	await commitAs(world, laptop, { op: 'folder', from: 'Site', to: 'Web' }, ...moves);
+	expect((await as(laptop).list())[0].hidden).toEqual(['Web/a/.x']);
+	expect(await seenBy(agent)).toEqual(['Web/a/.x/one.md edit', 'Web/readme.md read']);
+	// Renamed to one no agent may have, it's chosen no more.
+	await commitAs(world, laptop, { op: 'folder', from: 'Web/a/.x', to: 'Web/a/.ssh' }, await renameOp(laptop, 'Web/a/.x/one.md', 'Web/a/.ssh/one.md'));
+	expect((await as(laptop).list())[0].hidden).toEqual([]);
+	expect(await seenBy(agent)).toEqual(['Web/readme.md read']);
+});
+
+test('one chosen by its place and moved to the top of the vault is chosen no more, and no other folder of its name is', async () => {
+	await start({ 'Site/a/.x/one.md': '1\n', 'Site/b/.x/two.md': '2\n', 'Site/readme.md': 'r\n' });
+	const agent = await join(await makeAgent(laptop, 'Claude', [{ path: 'Site', level: 'edit' }], { hidden: ['Site/a/.x', '.y'] }));
+	expect(await seenBy(agent)).toEqual(['Site/a/.x/one.md edit', 'Site/readme.md edit']);
+	await commitAs(world, laptop, { op: 'folder', from: 'Site/a/.x', to: '.x' }, await renameOp(laptop, 'Site/a/.x/one.md', '.x/one.md'));
+	expect((await as(laptop).list())[0].hidden).toEqual(['.y']);
+	expect(await seenBy(agent)).toEqual(['Site/readme.md edit']);
+});
+
+test('nothing gets from a chosen folder into a closed one, or out of one, by a rename, a new file or another spelling', async () => {
+	await start();
+	const agent = await join(await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] }));
+	const closed = ['Site/.other/x.md', 'Site/.x.md', 'Site/.obsidian/plugins/a/main.js', 'Site/.scratch/.obsidian/app.json', 'Site/.scratch/.git/hooks/x', 'Site/.scratch/.GIT/x', 'Site/.scratch/a/.trash/x.md', 'Site/.scratch/.ob\u017fidian/x.md', 'Site/.\u017fcratch/x.md', 'Site/.scr\u0430tch/x.md', 'Site/.scratch\u200b/x.md', 'Site/.scratch/.env', '.scratch/x.md', '.obsidian/x.md', 'Home/.scratch/x.md'];
+	for (const path of closed) {
+		expect([path, said(await commitAs(world, agent, newNote(path)))[0]]).not.toEqual([path, 'ok']);
+		expect([path, said(await commitAs(world, agent, await renameOp(agent, 'Site/.scratch/plan.md', path)))[0]]).not.toEqual([path, 'ok']);
+	}
+	expect(await seenBy(agent)).toEqual(OPEN);
+	// Files it was never told of can't be had by their id, wherever they'd be put.
+	for (const path of ['Site/.other/note.md', 'Site/.scratch/.env', 'Home/.scratch/diary.md']) {
+		const { fileId, version } = await fileAt(laptop, path);
+		expect([path, said(await commitAs(world, agent, { op: 'rename', fileId, to: 'Site/.scratch/mine now.md', base: version }))]).toEqual([path, ['not-found']]);
+	}
+	// Between a chosen folder and an open one, both of which it may edit, files go as they like.
+	expect(said(await commitAs(world, agent, await renameOp(agent, 'Site/.scratch/plan.md', 'Site/plan.md')))).toEqual(['ok']);
+	expect(said(await commitAs(world, agent, await renameOp(agent, 'Site/plan.md', 'Site/.SCRATCH/.plans/plan.md')))).toEqual(['ok']);
+});
+
+test('what its person moves into a chosen folder is the agent’s to see, and what they move out leaves it at once', async () => {
+	await start();
+	const agent = await join(await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] }), ['Site']);
+	await world.settle();
+	await commitAs(world, laptop, await renameOp(laptop, 'Site/.other/note.md', 'Site/.scratch/note.md'), await renameOp(laptop, 'Site/.scratch/plan.md', 'Site/.other/plan.md'));
+	await world.settle();
+	expect(agent.fs.text('Site/.scratch/note.md')).toBe('hush\n');
+	expect(agent.fs.text('Site/.scratch/plan.md')).toBeUndefined();
+	expect(await seenBy(agent)).not.toContain('Site/.other/plan.md edit');
+	expect(sentTo(world, agent)).not.toContain('.other');
+});
+
+test('a folder taken back is closed at once, on its machines and for its tools, and goes on for its person', async () => {
+	await start();
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] });
+	const agent = await join(made, ['Site']);
+	await world.settle();
+	const plan = await fileAt(agent, 'Site/.scratch/plan.md');
+	const rename = await renameOp(agent, 'Site/.scratch/plan.md', 'Site/taken.md');
+	expect(await tool(made, 'read', { path: 'Site/.scratch/plan.md' })).toContain('a plan');
+
+	expect((await as(laptop).edit(made.agent.agentId, { hidden: [] })).hidden).toEqual([]);
+	expect(await seenBy(agent)).toEqual(['Site/readme.md edit']);
+	expect(said(await commitAs(world, agent, rename, newNote('Site/.scratch/late.md')))).toEqual(['not-found', 'forbidden']);
+	expect((await rawAs(world, agent, 'POST', 'notes/texts', { ids: [plan.fileId] })).body).toMatchObject({ notes: [], missing: [plan.fileId] });
+	expect(await tool(made, 'read', { path: 'Site/.scratch/plan.md' })).toStartWith('refused: ');
+	expect(await tool(made, 'write', { path: 'Site/.scratch/late.md', text: 'x' })).toStartWith('refused: ');
+	await world.settle();
+	expect(agent.fs.text('Site/.scratch/plan.md')).toBeUndefined();
+	expect(agent.fs.text('Site/readme.md')).toBe('# Site\n');
+	expect(laptop.fs.text('Site/.scratch/plan.md')).toBe('a plan\n');
+});
+
+test('the tools reach a chosen folder as a machine does, and list nothing hidden beside it', async () => {
+	await start();
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] });
+	const all = await tool(made, 'list', { folder: '', deep: true });
+	for (const path of ['Site/.scratch/plan.md', 'Site/.scratch/.gitignore', 'Docs/.scratch/tips.txt']) expect([path, all.includes(path)]).toEqual([path, true]);
+	for (const word of ['.other', '.env', 'auth.json', '.ssh', '.hidden', 'Home', 'top.md', 'mine.md']) expect([word, all.includes(word)]).toEqual([word, false]);
+	expect(await tool(made, 'write', { path: 'Site/.scratch/new.md', text: 'by a tool\n' })).not.toStartWith('refused');
+	expect(await tool(made, 'write', { path: 'Site/.other/new.md', text: 'x\n' })).toMatch(/^refused: .*inside the folders you were given: \.scratch\./);
+	expect(await tool(made, 'write', { path: 'Site/.scratch/.git/config', text: 'x\n' })).toStartWith('refused: ');
+	expect(await tool(made, 'write', { path: 'Docs/.scratch/new.md', text: 'x\n' })).toStartWith('refused: ');
+	await world.settle();
+	expect(laptop.fs.text('Site/.scratch/new.md')).toBe('by a tool\n');
+});
+
+test('a program from before this sees and writes nothing hidden, and does once it is replaced', async () => {
+	await start();
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] });
+	const old = await join(made, ['Site'], { hidden: undefined });
+	expect(old.session.agent).not.toHaveProperty('hidden');
+	expect(old.session.agent).not.toHaveProperty('hiddenExact');
+	expect(await seenBy(old)).toEqual(['Site/readme.md edit']);
+	expect(said(await commitAs(world, old, newNote('Site/.scratch/a.md')))).toEqual(['forbidden']);
+	await world.settle();
+	expect(sentTo(world, old)).not.toContain('.scratch');
+
+	// The same machine, started again with today's program: what is there now comes by itself.
+	const login = { server: world.server.url, vault: world.vault, key: made.key };
+	const { session } = await joinWorkspace(fetch, login, { name: 'cloud', machine: old.info.deviceId, hidden: true });
+	expect([session.device, session.agent.hidden]).toEqual([old.info.deviceId, ['.scratch']]);
+	await old.engine.syncNow();
+	await world.settle();
+	expect(old.fs.text('Site/.scratch/plan.md')).toBe('a plan\n');
+});
+
+test('what no agent may have can’t be chosen, nor by an agent, and a change that doesn’t name it keeps it', async () => {
+	await start();
+	const make = (hidden: string[]) => codeOf(as(laptop).create({ name: 'x', folders: FOLDERS, hidden }));
+	for (const entry of ['.obsidian', '.OBSIDIAN', 'Site/.git', '.trash', '.oxidian', '.ssh', '.env', 'Site', '.scratch/x/.y', '.x\u200b']) expect([entry, await make([entry])]).toEqual([entry, 'bad-request']);
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch', '.SCRATCH', 'Docs/.tips'], hiddenExact: true });
+	expect(made.agent.hidden).toEqual(['.SCRATCH', 'Docs/.tips']);
+	const id = made.agent.agentId;
+	expect(await codeOf(as(laptop).edit(id, { hidden: ['.scratch', '.git'] }))).toBe('bad-request');
+	// As a plugin from before this changes one.
+	expect(await as(laptop).edit(id, { name: 'Claude 2', folders: FOLDERS.slice(0, 1) })).toMatchObject({ name: 'Claude 2', hidden: ['.SCRATCH', 'Docs/.tips'], hiddenExact: true });
+	const agent = await join(made);
+	expect(await codeOf(agent.calls.edit(id, { hidden: ['.other'] }))).toBe('forbidden');
+	// Another admin sees that there is one, not what it was given.
+	const basia = await world.join(await laptop.engine.api.invite('person', true), 'Basia', 'b', 'Basia');
+	const [seen] = await as(basia).list();
+	expect(seen).toMatchObject({ agentId: id, folders: [] });
+	expect(seen).not.toHaveProperty('hidden');
+});
+
+test('files in a chosen folder are kept exact when its person chose that: an agent’s, a tool’s and their own, and not once they take it back', async () => {
+	await start();
+	const made = await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'], hiddenExact: true });
+	const exact = async () => (await as(laptop).folders()).exact.sort();
+	// Those that hold files are so from the start; the one its access doesn't reach isn't.
+	expect(await exact()).toEqual(['Docs/.scratch', 'Site/.scratch']);
+	const agent = await join(made, ['Site']);
+	await world.settle();
+	const text = '---\r\nkind: log\r\n---\r\nno end';
+	agent.fs.put('Site/.scratch/day.md', text);
+	agent.fs.put('Site/day.md', 'live\n');
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(await tool(made, 'write', { path: 'Site/new/.scratch/first.md', text: 'one\r\n' })).not.toStartWith('refused');
+	expect(await exact()).toEqual(['Docs/.scratch', 'Site/.scratch', 'Site/new/.scratch']);
+	// A note its person's phone makes there is refused as a live one, as in every exact folder: it goes up whole.
+	expect(said(await commitAs(world, laptop, newNote('Site/more/.scratch/own.md')))).toEqual(['bad-request']);
+	expect(said(await putWhole(laptop, 'Site/more/.scratch/own.md', 'mine\r\n'))).toEqual(['ok']);
+	await world.settle();
+	expect(laptop.fs.text('Site/.scratch/day.md')).toBe(text);
+	expect(await kinds(laptop, 'Site')).toMatchObject({ '.scratch/day.md': 'blob', 'day.md': 'note', 'new/.scratch/first.md': 'blob', 'more/.scratch/own.md': 'blob', '.scratch/plan.md': 'note' });
+
+	// Another access keeps one of them so; the rest are as other folders again.
+	await makeAgent(laptop, 'Other', FOLDERS, { hidden: ['Docs/.scratch'], hiddenExact: true });
+	await as(laptop).edit(made.agent.agentId, { hiddenExact: false });
+	expect(await exact()).toEqual(['Docs/.scratch']);
+	expect(said(await commitAs(world, laptop, newNote('Site/.scratch/live.md')))).toEqual(['ok']);
+	expect((await kinds(laptop, 'Site'))['.scratch/day.md']).toBe('blob');
+});
+
+test('a folder others have files in is made exact by nobody’s access', async () => {
+	await start({ 'Site/readme.md': 'r\n' });
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+	await online(basia);
+	laptop.fs.put('Site/.scratch/his.md', 'his\n');
+	await world.settle();
+	world.server.advance(31_000);
+	await makeAgent(basia, 'Hers', FOLDERS, { hidden: ['.scratch'], hiddenExact: true });
+	expect((await as(laptop).folders()).exact).toEqual([]);
+	expect(said(await commitAs(world, basia, newNote('Site/.scratch/hers.md')))).toEqual(['ok']);
+});
+
+test('a lane may change a chosen folder, and lie in one', async () => {
+	await start();
+	const agent = await join(await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] }));
+	const { calls } = agent;
+
+	const beside = await calls.openLane({ name: 'tidy', base: 'Site', in: '.scratch' });
+	expect(beside.folder).toMatch(/^Site\/\.scratch\/tidy [\w-]{4}$/);
+	await calls.laneTake(beside.laneId, ['readme.md']);
+	const copy = await fileAt(agent, `${beside.folder}/readme.md`);
+	expect(copy.kind).toBe('note');
+	expect(said(await commitAs(world, agent, newNote(`${beside.folder}/extra.md`, 'extra\n')))).toEqual(['ok']);
+	expect((await calls.laneDiff(beside.laneId)).files.map((f) => `${f.path} ${f.state}`)).toContain('extra.md ready');
+	const versions = Object.fromEntries((await as(laptop).laneDiff(beside.laneId)).files.map((f) => [f.path, f.version]));
+	expect(await as(laptop).laneMerge(beside.laneId, { paths: ['extra.md'], seen: versions })).toMatchObject({ merged: ['extra.md'] });
+
+	const inside = await calls.openLane({ name: 'deep', base: 'Site/.scratch' });
+	expect(inside.folder).toMatch(/^Site\/\.scratch\/Lanes\/deep /);
+	await calls.laneTake(inside.laneId, ['plan.md', '.gitignore']);
+	expect((await seenBy(agent)).filter((p) => p.startsWith(`${inside.folder}/`))).toHaveLength(2);
+
+	// Nothing closed is a base or a place for one, and a login isn't taken.
+	for (const base of ['Site/.other', 'Site/.scratch/.ssh', 'Home/.scratch', '.scratch']) expect([base, await codeOf(calls.openLane({ name: 'n', base }))]).toEqual([base, 'not-found']);
+	expect(await codeOf(calls.openLane({ name: 'n', base: 'Site', in: '.other' }))).toBe('forbidden');
+	expect(await codeOf(calls.openLane({ name: 'n', base: 'Docs', in: '.scratch' }))).toBe('forbidden');
+	for (const place of ['.obsidian', '.git', '.scratch.']) expect([place, await codeOf(calls.openLane({ name: 'n', base: 'Site', in: place }))]).toEqual([place, 'bad-request']);
+	expect(await codeOf(calls.laneTake(inside.laneId, ['.env']))).not.toBe('ok');
+	expect(sentTo(world, agent)).not.toContain('hush');
+});
+
+test('a lane in a hidden folder, its folder renamed there by its person file by file, shows other accesses no more than before', async () => {
+	await start({ ...FILES, 'Site/.notes/a.md': 'hush, a note\n', 'Site/pay/b.md': 'hush, pay\n' });
+	const agent = await join(await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch', '.notes'] }));
+	const lane = await agent.calls.openLane({ name: 'tidy', base: 'Site', in: '.scratch' });
+	const taken = ['.notes/a.md', 'pay/b.md'];
+	await agent.calls.laneTake(lane.laneId, taken);
+	const other = await join(await makeAgent(laptop, 'Other', [...FOLDERS, { path: 'Site/pay', level: 'hidden' }], { hidden: ['.scratch'] }));
+	world.server.advance(31_000);
+	await world.settle(1);
+	const itSees = async () => (await seenBy(other)).filter((path) => /(a|b)\.md/.test(path));
+	expect(await itSees()).toEqual([]);
+	const move = async (from: string, to: string) => {
+		for (const path of taken) expect(said(await commitAs(world, laptop, await renameOp(laptop, `${from}/${path}`, `${to}/${path}`)))).toEqual(['ok']);
+	};
+	await move(lane.folder, 'Site/.scratch/tidy');
+	expect(await itSees()).toEqual([]);
+	// Taken out to an ordinary folder by its person, it's a file like any other.
+	await move('Site/.scratch/tidy', 'Site/kept');
+	expect(await itSees()).toEqual(['Site/kept/pay/b.md edit']);
+});
+
+test('what a lane outside a chosen folder took from it is as shut to other accesses as that folder, and goes when the folder is taken back', async () => {
+	await start({ ...FILES, 'Work/todo.md': 'todo\n' });
+	const vault: AgentFolder[] = [{ path: '', level: 'edit' }];
+	const before = await join(await makeAgent(laptop, 'Before', vault));
+	// It may only read the base, so its lane lies in the folder it may edit.
+	const made = await makeAgent(laptop, 'Claude', [{ path: 'Site', level: 'read' }, { path: 'Work', level: 'edit' }], { hidden: ['Site/.scratch'] });
+	const agent = await join(made);
+	const lane = await agent.calls.openLane({ name: 'deep', base: 'Site/.scratch' });
+	expect(lane.folder).toMatch(/^Work\/Lanes\/deep /);
+	await agent.calls.laneTake(lane.laneId, ['plan.md']);
+	// (Out there, a name that starts with a dot is closed as anywhere.)
+	expect(await codeOf(agent.calls.laneTake(lane.laneId, ['.gitignore']))).toBe('forbidden');
+	expect(said(await commitAs(world, agent, newNote(`${lane.folder}/extra.md`, 'extra\n')))).toEqual(['ok']);
+	const inLane = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => f.path).filter((path) => path.startsWith(`${lane.folder}/`)).map((path) => path.slice(lane.folder.length + 1)).sort();
+	expect(await inLane(agent)).toEqual(['extra.md', 'plan.md']);
+
+	const after = await join(await makeAgent(laptop, 'After', vault));
+	const given = await join(await makeAgent(laptop, 'Given', vault, { hidden: ['.scratch'] }));
+	// (Past the moment in which what was just made is kept from every other access.)
+	world.server.advance(31_000);
+	await world.settle(1);
+	for (const other of [before, after]) expect(await inLane(other)).toEqual([]);
+	expect(await inLane(given)).toEqual(['extra.md', 'plan.md']);
+
+	// Taken back: what it made itself is all that's left to it.
+	await as(laptop).edit(made.agent.agentId, { hidden: [] });
+	expect(await inLane(agent)).toEqual(['extra.md']);
+});
