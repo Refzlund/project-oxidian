@@ -3773,7 +3773,7 @@ export class SyncEngine {
 			// was bound (see `LiveNote.close`, `release`). Either way a file missing now was
 			// deleted or moved meanwhile, and isn't written back; nor is it looked at here: its own delete or rename
 			// event does that (a look here would take a rename for a delete, and the rename for a new note).
-			this.ctx.letGo.set(fileId, () => ({ leaving: true, base: saved?.(), editor, own, unsaid: bound && !saved && !own }));
+			this.ctx.letGo.set(fileId, () => ({ leaving: true, base: saved?.(), editor, own }));
 			this.enqueue(async () => {
 				if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
@@ -4651,9 +4651,10 @@ export class SyncEngine {
 		// date: acting on them would look like both sides changed and make a conflict copy.
 		const known = this.tree.byFile(file.fileId);
 		if (known && file.version < known.version) return;
-		// A file deleted that this machine has nothing of. One made here since may have its path, and isn't it.
-		// → NOTE: only where deletes are counted. Elsewhere that file is taken away for a moment and fetched again, as ever.
-		if (this.ctx.counted && file.deleted && !known) return;
+		// → KEY: a file that was deleted, and that this device has nothing of. One it has at that path is another: changed here
+		//   before the deletion was heard of, and sent as a new file. Taken away for the old one, to come down again, it was
+		//   gone for good when the disk refused that once: tried again later, nothing brought it back.
+		if (!known && file.deleted) return;
 		if (file.kind === 'note') return syncNoteRemote(this.ctx, file);
 		const rec = this.tree.byFile(file.fileId);
 		// On mobile data, a new file of the person's own over the limits arrives as a placeholder (the person sees it,

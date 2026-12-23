@@ -134,6 +134,22 @@ test('a spreadsheet or drawing view that loaded a note is bound to it, and its e
 	expect(notes.get('Budget.md')!.text.toString()).toBe('a\nb\n')
 })
 
+test('what a view says is only for those there now goes beside the text under a name of its own', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const waiting = [{ asks: 1 }, { change: 1 }]
+	Object.assign(host, { liveOps: () => waiting.splice(0), liveMomentary: (op: object) => 'asks' in op })
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	waiting.push({ asks: 1 }, { change: 1 })
+	host.type('a\nb\n')
+	await Bun.sleep(0)
+	const entries = notes.get('Budget.md')!.text.doc!.getArray<{ author: string; seq: number; op: object }>('live-ops').toArray()
+	const [asked, changed] = ['asks', 'change'].map((key) => entries.find(({ op }) => key in op)!)
+	expect([asked.seq, changed.seq]).toEqual([1, 1])
+	expect(asked.author).not.toBe(changed.author)
+	bindings.unbindAll()
+})
+
 test('sync stopping after a view moved to another note (no refresh yet) closes the note it left', async () => {
 	const host = new TextHost('One.md', 'one\n')
 	const { bindings, notes } = setup([host], { 'One.md': 'one\n' })
