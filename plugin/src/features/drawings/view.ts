@@ -15,6 +15,7 @@ import { embedLink, followFrameRename, frameEmbedLink } from './host-helpers'
 import { openLink } from '../../shared/open-link'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { refreshLiveViews, type LiveHost, type LiveLink } from '../../shared/live-view'
+import { reported } from '../../shared/reported'
 import { merge3 } from '@oxidian/content'
 import { renderProperties } from '../../shared/properties'
 import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } from './session.svelte'
@@ -57,6 +58,10 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#onDisk = ''
 	/** Changes not yet saved to disk, or while bound live, not yet sent to the live document. */
 	#pending = false
+	/** The drawing as last changed here, until it is written into `data` (a write that threw is made again). */
+	#unwritten: ParsedDrawing | null = null
+	/** Its live binding threw, and nothing of it is sent until that works again (`liveFailing`). */
+	#recovering = false
 	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
 	#diskText = ''
 	/** Bound to the note's live document by sync, or null. */
@@ -163,6 +168,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	getViewData(): string {
+		this.#writeData()
 		return this.data
 	}
 
@@ -171,6 +177,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#onDisk = data
 		this.#diskText = data
 		this.#pending = false
+		this.#unwritten = null
 		this.#session.file = this.file?.path ?? null
 		this.#session.path = this.#session.file
 		this.#session.drawing = readDrawingNote(data).drawing
@@ -201,6 +208,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	clear(): void {
 		this.data = ''
+		this.#unwritten = null
 		this.#session.file = null
 		this.#session.path = null
 		this.#session.drawing = { version: 1, elements: [] }
@@ -214,6 +222,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	/** Writes the text as it is now (inside `#serial`). */
 	async #write(clear?: boolean) {
+		this.#writeData()
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 		const written = this.data
 		// Bound live, text written straight into `data` (comments) goes to the live document too.
@@ -292,7 +301,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	/** `data` changed, or the note it is (another one, or renamed): what follows its comments section reads it again. */
 	#textChanged() {
-		for (const changed of [...this.#textListeners]) changed()
+		for (const changed of [...this.#textListeners]) reported('Drawing: what follows its comments failed.', changed)
 	}
 
 	/**
@@ -322,12 +331,20 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	#changed(drawing: ParsedDrawing) {
-		this.data = writeDrawingNote(this.data, drawing)
-		this.#textChanged()
+		this.#unwritten = drawing
 		this.#pending = true
 		this.requestSave()
-		this.#computeValues()
 		this.#live?.changed()
+		this.#writeData()
+		this.#textChanged()
+		this.#computeValues()
+	}
+
+	/** Writes the drawing into the note's text, when it changed here. */
+	#writeData() {
+		if (!this.#unwritten) return
+		this.data = writeDrawingNote(this.data, this.#unwritten)
+		this.#unwritten = null
 	}
 
 	// ── Bound live (LiveHost) ──
@@ -337,10 +354,12 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	liveText(): string {
+		this.#writeData()
 		return this.data
 	}
 
 	liveIncoming(text: string): boolean {
+		this.#writeData()
 		if (text === this.data) {
 			this.#onDisk = text
 			this.#pending = false
@@ -359,8 +378,13 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#pending = this.data !== text
 	}
 
+	liveFailing(failing: boolean): void {
+		this.#recovering = failing
+	}
+
 	liveAttach(link: LiveLink | null): void {
 		this.#live = link
+		if (!link) this.#recovering = false
 		this.#session.live = link
 		if (link) return
 		// Back to the disk as the base: whatever differs from it is saved.
@@ -390,6 +414,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const text = await this.app.vault.read(file)
 		// The pane may have moved to another note while reading.
 		if (this.file?.path !== file.path) return
+		this.#writeData()
 		if (text === this.data || text === this.#onDisk) return
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
 		this.#diskText = text
@@ -405,6 +430,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const text = await this.app.vault.read(file)
 		const live = this.#live
 		if (!live || this.file?.path !== file.path) return
+		this.#writeData()
 		if (text === this.#diskText || text === this.data || text === this.#onDisk) return
 		const base = this.#diskText
 		this.#diskText = text
@@ -433,39 +459,56 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	/**
 	 * Takes in another version of the note (`text`, read from disk or arrived live), merging it shape by shape
-	 * with changes here not saved (or sent) yet; `text` becomes the base.
+	 * with changes here not saved (or sent) yet; `text` becomes the base. Call with `data` written.
+	 * → KEY: all of it or none: what may throw comes before the drawing, the text and its base are set, or is reported after.
+	 *   With the text set and the drawing not, the next change here wrote the old drawing over what others had made.
 	 */
 	#takeIn(text: string) {
 		const ours = readDrawingNote(this.data).drawing
 		const theirs = readDrawingNote(text).drawing
 		const same = (a: ParsedDrawing, b: ParsedDrawing) => serializeDrawing(a) === serializeDrawing(b)
-		let next: ParsedDrawing
-		if (!this.#pending) {
-			next = theirs
-			this.data = text
-		} else {
+		let next = theirs
+		let data = text
+		if (this.#pending) {
 			const merged = mergeDrawings(readDrawingNote(this.#onDisk).drawing, ours, theirs)
 			if (merged.conflicts.length) console.warn(`[Oxidian] ${this.file?.path}: kept this device's version of ${merged.conflicts.length} changed shape(s) also changed elsewhere`)
 			next = merged.drawing
-			this.data = writeDrawingNote(text, next)
-			this.requestSave()
+			// (Otherwise what is written around the drawing is sent before anything else arrives.)
+			data = writeDrawingNote(this.#recovering ? this.#around(text) : text, next)
 		}
-		this.#onDisk = text
-		this.#textChanged()
 		// Only frontmatter or text around the drawing changed (such as the saved `variables`): the drawing,
 		// and its undo history, stay as they are.
 		if (!same(next, ours)) this.#session.drawing = next
+		this.data = data
+		this.#onDisk = text
+		if (this.#pending) this.requestSave()
+		this.#textChanged()
 		this.#computeValues()
+	}
+
+	/**
+	 * `text` with what changed here around the drawing and isn't sent yet (a comment, a property). The three texts are
+	 * compared with the same drawing in each: the drawing itself is merged shape by shape. Where one line changed on both
+	 * sides, `text` stands.
+	 */
+	#around(text: string): string {
+		const drawing = readDrawingNote(this.#onDisk).drawing
+		const [base, ours, theirs] = [this.#onDisk, this.data, text].map((note) => writeDrawingNote(note, drawing))
+		const merged = merge3(base, ours, theirs)
+		return 'text' in merged ? merged.text : text
 	}
 
 	#refreshValues = debounce(() => this.#computeValues(), 300, true)
 
+	/** Works out the values and charts the drawing shows; those shown stay where that fails. */
 	#computeValues() {
-		const path = this.file?.path
-		const values = path ? valuesFor(this.plugin, this.service, this.data, path) : null
-		this.#session.values = values
-		this.#session.chartContext = path ? chartContextFor(this.app, this.service, path, this.data, values) : null
-		this.#session.valuesVersion++
+		reported('Drawing: the values shown in it could not be worked out.', () => {
+			const path = this.file?.path
+			const values = path ? valuesFor(this.plugin, this.service, this.data, path) : null
+			this.#session.values = values
+			this.#session.chartContext = path ? chartContextFor(this.app, this.service, path, this.data, values) : null
+			this.#session.valuesVersion++
+		})
 	}
 
 	#applyOptions() {

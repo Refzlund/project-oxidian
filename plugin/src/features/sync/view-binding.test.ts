@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import * as Y from 'yjs'
 import { Awareness } from 'y-protocols/awareness'
 import type { LiveHost, LiveLink } from '../../shared/live-view'
@@ -531,4 +531,84 @@ test('another pane of the same note here advertises its part again when one lets
 	expect(one.link).toBeNull()
 	expect(two.link?.awareness).toBe(awareness)
 	expect(awareness.getLocalState()?.sheetLive).toEqual({ barrier: 1, writes: true })
+})
+
+describe('a view that throws stops neither its note\'s letting go, nor another view\'s binding', () => {
+	const fails = () => {
+		throw new TypeError('put in by a test')
+	}
+	/** The console's errors are read by the tests, not shown. */
+	const quietly = async (act: () => Promise<void>) => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			await act()
+			for (const call of said.mock.calls) expect(String(call[0])).not.toContain('put in by a test')
+			return said.mock.calls.length
+		} finally {
+			said.mockRestore()
+		}
+	}
+
+	test('one that throws as it is bound: its opening is released, never written over the file, and the next view is bound', async () => {
+		const said = await quietly(async () => {
+			const [one, two] = [new TextHost('Budget.md', 'a\n'), new TextHost('Plan.md', 'p\n')]
+			const attach = one.liveAttach.bind(one)
+			one.liveAttach = (link) => (link ? fails() : attach(link))
+			const { bindings, notes } = setup([one, two], { 'Budget.md': 'a\n', 'Plan.md': 'p\n' })
+			await bindings.refresh()
+			expect(notes.get('Budget.md')).toMatchObject({ released: true, closed: false })
+			expect(one.attached).toEqual([null])
+			two.type('p\nq\n')
+			await Bun.sleep(0)
+			expect(notes.get('Plan.md')!.text.toString()).toBe('p\nq\n')
+			bindings.unbindAll()
+		})
+		expect(said).toBe(1)
+	})
+
+	test('one that throws as it takes the note\'s text in is bound, and handed the text again', async () => {
+		await quietly(async () => {
+			const host = new TextHost('Budget.md', 'old\n')
+			const incoming = host.liveIncoming.bind(host)
+			host.liveIncoming = fails
+			const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+			await bindings.refresh()
+			host.link!.changed()
+			await Bun.sleep(0)
+			// (Its old text isn't written over the note's.)
+			expect(notes.get('Budget.md')!.text.toString()).toBe('a\n')
+			host.liveIncoming = incoming
+			host.link!.changed()
+			await Bun.sleep(0)
+			expect(host.text).toBe('a\n')
+			bindings.unbindAll()
+		})
+	})
+
+	test.each(['liveLeaving', 'liveSettling', 'liveText', 'liveAttach'] as const)('one that throws in %s as it is let go: its note is closed, and so is another\'s', async (part) => {
+		await quietly(async () => {
+			const [one, two] = [new TextHost('Budget.md', 'a\n'), new TextHost('Plan.md', 'p\n')]
+			const hosts = [one, two]
+			const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n', 'Plan.md': 'p\n' })
+			await bindings.refresh()
+			one[part] = fails
+			hosts.length = 0
+			await bindings.refresh()
+			for (const path of ['Budget.md', 'Plan.md']) expect(notes.get(path)!.closed).toBe(true)
+			expect(two.link).toBeNull()
+		})
+	})
+
+	test('one whose wait to take in what comes first fails is let go all the same', async () => {
+		const host = new TextHost('Budget.md', 'a\n')
+		const hosts = [host]
+		const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+		await bindings.refresh()
+		host.settling = Promise.reject(new TypeError('put in by a test'))
+		hosts.length = 0
+		await bindings.refresh()
+		await Bun.sleep(0)
+		expect(notes.get('Budget.md')!.closed).toBe(true)
+		expect(host.link).toBeNull()
+	})
 })

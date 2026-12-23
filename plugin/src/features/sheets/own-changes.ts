@@ -173,10 +173,17 @@ const cellKeyOf = (sheet: string, at: string) => `${sheet}!${at}`
 const raceKey = (run: readonly { op: SheetOp }[], author: string) => `${run[0].op.id}|${author}`
 
 /** "rows" or "columns": what a change moved. */
-const linesOf = (op: LineOp) => (op.kind === 'rows' || op.axis === 'row' ? 'rows' : 'columns')
+export const linesOf = (op: LineOp) => (op.kind === 'rows' || op.axis === 'row' ? 'rows' : 'columns')
 
 /** This device's recent changes to one live spreadsheet, and what another device's structural change does to them. */
 export class OwnChanges {
+	/**
+	 * The view threw, and isn't read and written again yet (`LiveTextView.failing`): several changes of rows may have come
+	 * since this device last sent, so an own edit moved for the first is moved again before its move went out.
+	 * → NOTE: then alone, for now. Coming back from offline can bring several too, and the value then stands twice (as up to
+	 *   0.9.6): that wants a cure of its own, as it changes what people see where nothing threw.
+	 */
+	recovering = false
 	/** What the next change is made from: the spreadsheet as the view last had it. */
 	#known: Spreadsheet | null = null
 	/** Own cell edits, by `cellKeyOf`. */
@@ -502,15 +509,20 @@ export class OwnChanges {
 
 	/**
 	 * Where `op`'s author, who had the line an own edit left when it moved (`Left`) but not the move, put a copy of
-	 * it: to be taken out with the edit's own line.
+	 * it: to be taken out with the edit's own line. While `recovering`, a copy an earlier change made is taken to be
+	 * moved on by this one, as it was.
 	 */
 	#copyOf(cell: OwnCell, op: LineOp, unseen: number, read: Spreadsheet, move: CellMove): Pick<CellMove, 'copies'> {
 		const left = cell.edits.at(-1)?.left
 		if (!left || this.#raced(left.send, unseen)) return {}
-		const at = movedAddress(read, cell.sheet, left.at, op)
-		const copied = at ? movedCell(read, { ...(JSON.parse(left.line) as CellData), sheet: cell.sheet, cell: left.at }, op) : null
-		const line = copied ? cellLine(copied) : null
-		return at && line ? { copies: [...(move.copies ?? []), { at, line }] } : {}
+		const [stay, go] = this.recovering && move.copies ? [[], move.copies] : [move.copies ?? [], [left]]
+		const moved = go.flatMap((copy) => {
+			const at = movedAddress(read, cell.sheet, copy.at, op)
+			const copied = at ? movedCell(read, { ...(JSON.parse(copy.line) as CellData), sheet: cell.sheet, cell: copy.at }, op) : null
+			const line = copied ? cellLine(copied) : null
+			return at && line ? [{ at, line }] : []
+		})
+		return { copies: [...stay, ...moved] }
 	}
 
 	/** A cell's own edits from the `first` an arriving change raced, as a move starting where they are. */
@@ -665,9 +677,15 @@ export class OwnChanges {
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 
-	/** The line a move leaves, where it really moves and that line was sent (see `Left`). */
+	/**
+	 * The line a move leaves, where it really moves and that line was sent (see `Left`). While `recovering`, one not sent
+	 * since it last moved still leaves the line it left then, wherever that is now.
+	 */
 	#leftBy(move: CellMove): Left | undefined {
-		const sent = lastSent(this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? [])
+		const edits = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? []
+		const sent = lastSent(edits)
+		const before = edits.at(-1)?.left
+		if (this.recovering && !sent && before) return { ...before, ...move.copies?.at(-1) }
 		const at = move.lineAt ?? move.from
 		if (!move.line || sent?.send == null || move.to === at) return undefined
 		return { at, line: move.line, send: sent.send }

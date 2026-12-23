@@ -1,6 +1,7 @@
 import type { App, View } from 'obsidian'
 import { LiveText, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
 import { isLiveHost, type LiveHost, type LiveLink } from '../../shared/live-view'
+import { reported } from '../../shared/reported'
 
 /** One view bound to its note. */
 interface Bound {
@@ -37,6 +38,9 @@ function printOf(text: string): number {
 	b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
 	return 4294967296 * (2097151 & b) + (a >>> 0)
 }
+
+/** Asks a view for something. An error it throws is reported, and stops neither its note's letting go nor another view's binding. */
+const asked = <T>(view: () => T): T | undefined => reported('Sync: a view of a note failed as the note was opened or let go.', view)
 
 /** What Obsidian last saved from a view, or loaded into it, while it shows the note at `path` (undefined: it can't say). */
 function lastSaved(host: LiveHost, path: string): string | undefined {
@@ -145,7 +149,10 @@ export class ViewBindings {
 			return
 		}
 		this.retries.delete(path)
-		this.attach(host, path, note)
+		// (One that can't be bound: its opening was never fed, so it's released, and the other views are bound all the same.)
+		if (asked(() => (this.attach(host, path, note), true)) || this.bound.has(host)) return
+		note.release()
+		asked(() => host.liveAttach(null))
 	}
 
 	private attach(host: LiveHost, path: string, note: LiveNote): void {
@@ -170,6 +177,7 @@ export class ViewBindings {
 			text: () => had(host.liveText()),
 			incoming: (text, arrived) => host.liveIncoming(had(text), arrived),
 			sent: (text) => host.liveSent(had(text)),
+			failing: (failing) => asked(() => host.liveFailing?.(failing)),
 			// (The path as it is now: a rename moves it, `fileRenamed`. The one bound with went dead at a rename.)
 			valid: () => host.liveFile() === bound.path,
 			...ops,
@@ -186,7 +194,7 @@ export class ViewBindings {
 		//   that drew itself writable for a reader would let them edit what's never sent and is written over
 		//   when the note closes; given a new link, it draws itself read-only at once.
 		note.onLevel?.(() => {
-			if (this.bound.get(host)?.live === live) host.liveAttach(link())
+			if (this.bound.get(host)?.live === live) asked(() => host.liveAttach(link()))
 		})
 	}
 
@@ -202,15 +210,16 @@ export class ViewBindings {
 		const bound = this.bound.get(host)
 		if (!bound) return
 		// (Asked again meanwhile, it waits for the same; once one let go, the rest find nothing bound.)
-		const settling = now ? null : host.liveSettling?.()
+		const settling = now ? null : asked(() => host.liveSettling?.())
 		if (settling) {
-			void settling.then(() => this.unbind(host, left, true))
+			const letGo = () => this.unbind(host, left, true)
+			void settling.then(letGo, letGo)
 			return
 		}
 		this.bound.delete(host)
 		// Its last changes go before the note is let go, what it held back included (a spreadsheet holding its sends
 		// while others agree a change: `barrier.ts`), or the document would write over them as the note closes.
-		host.liveLeaving?.()
+		asked(() => host.liveLeaving?.())
 		bound.live.sync()
 		// What Obsidian last saved from the view, while it still shows this note (a view cleared or moved on holds
 		// none, or another note's): the base the file is merged against, as `EditorBindings.unbind` does.
@@ -224,9 +233,9 @@ export class ViewBindings {
 				bound.live.close(() => bound.saved, (text) => bound.texts.has(printOf(text)))
 			} else bound.live.release(base)
 		} finally {
-			host.liveAttach(null)
+			asked(() => host.liveAttach(null))
 			// (Another pane of the note here shares that awareness, which the view's letting go cleared its part of.)
-			for (const other of this.bound.values()) if (other.awareness === bound.awareness) other.relink()
+			for (const other of this.bound.values()) if (other.awareness === bound.awareness) asked(other.relink)
 		}
 	}
 
@@ -249,7 +258,7 @@ export class ViewBindings {
 			const moved = bound.path === from ? to : bound.path.startsWith(from + '/') ? to + bound.path.slice(from.length) : null
 			if (moved === null) continue
 			bound.path = moved
-			host.liveRenamed?.(moved)
+			asked(() => host.liveRenamed?.(moved))
 		}
 	}
 

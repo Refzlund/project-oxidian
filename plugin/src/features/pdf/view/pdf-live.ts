@@ -225,6 +225,10 @@ export class PdfLive {
 		this.#store?.liveSent(text)
 	}
 
+	liveFailing(failing: boolean): void {
+		this.#store?.liveFailing(failing)
+	}
+
 	liveAttach(link: LiveLink | null): void {
 		const was = this.#companion
 		this.#companion = link

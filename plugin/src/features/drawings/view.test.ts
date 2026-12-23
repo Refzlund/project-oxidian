@@ -1,7 +1,8 @@
-import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
+import { throwingPlaces, throwingView, until } from '../../testing/throwing-view'
 import type { CommentsStore as Store } from '../comments/store.svelte'
 import { defaultSettings } from '../../settings/settings'
 import { drawingBlock, readDrawingNote, type ParsedDrawing } from './format'
@@ -483,23 +484,37 @@ describe('two people in one drawing, live', () => {
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness: new Awareness(new Y.Doc()), level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
 		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
-		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Sketch.md' })
-		return { ...opened, doc, ytext, live }
+		const bound = throwingView({ text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), failing: (now) => view.liveFailing(now), valid: () => view.liveFile() === 'Sketch.md' })
+		const live = new LiveText(note as never, bound.view)
+		return { ...opened, doc, ytext, live, throws: bound.throws }
 	}
 
-	/** Two people with the same starting document, whose updates reach each other after `ms`. */
+	/**
+	 * Two people with the same starting document, whose updates reach each other after `ms`. While `offline()`, each one's
+	 * updates wait, in order, until `online()`.
+	 */
 	async function pair(text: string, ms = 3) {
+		const held: (() => void)[] = []
+		let away = false
 		const first = new Y.Doc()
 		first.getText('content').insert(0, text)
 		const second = new Y.Doc()
 		Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
 		const relay = (from: InstanceType<typeof Y.Doc>, to: InstanceType<typeof Y.Doc>) =>
 			from.on('update', (update: Uint8Array, origin: unknown) => {
-				if (origin !== 'net') setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				if (origin === 'net') return
+				const deliver = () => void setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				if (away) held.push(deliver)
+				else deliver()
 			})
 		relay(first, second)
 		relay(second, first)
-		return { a: await person(text, first), b: await person(text, second) }
+		const offline = () => void (away = true)
+		const online = () => {
+			away = false
+			for (const deliver of held.splice(0)) deliver()
+		}
+		return { a: await person(text, first), b: await person(text, second), offline, online }
 	}
 
 	const shapes = (p: { session: SessionStandIn }) => Object.fromEntries(p.session.drawing.elements.map((e) => [e.id, e]))
@@ -545,6 +560,127 @@ describe('two people in one drawing, live', () => {
 		await Bun.sleep(30)
 		expect(Object.keys(shapes(a)).sort()).toEqual(['hers', 'mine', 'r1'])
 		expect(Object.keys(shapes(b)).sort()).toEqual(['hers', 'mine', 'r1'])
+	})
+
+	/*
+		A view that throws. Up to 0.9.6 an error as another person's text arrived took it as read: the next change here wrote
+		the old drawing over theirs, for everybody. And nothing of the note was stored or sent any more (`LiveText`).
+	*/
+	describe('an error in one of the two views', () => {
+		const add = (p: { session: SessionStandIn }, id: string) => p.session.edit((els) => [...els, { id, type: 'ellipse', x: 5, y: 5, w: 1, h: 1 }])
+		type Side = { session: SessionStandIn; ytext: { toString(): string } }
+		const sent = (side: Side) => elementsIn(side.ytext.toString()).map((e) => e.id).sort()
+		/** Every one of `sides` shows `ids`, and its note holds them, once each. */
+		const allHave = async (sides: Side[], ids: string[]) => {
+			const have = () => sides.map((side) => [Object.keys(shapes(side)).sort(), sent(side)])
+			await until(() => JSON.stringify(have()) === JSON.stringify(sides.map(() => [ids, ids])))
+			expect(have()).toEqual(sides.map(() => [ids, ids]))
+		}
+		/** The notes of `sides` hold `ids` at least. */
+		const reached = async (sides: Side[], ids: string[]) => {
+			await until(() => sides.every((side) => ids.every((id) => sent(side).includes(id))))
+			for (const side of sides) expect(sent(side)).toEqual(expect.arrayContaining(ids))
+		}
+		/** The console's errors are read by the tests, not shown. */
+		const quietly = async (act: () => Promise<void>) => {
+			const said = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await act()
+				return said.mock.calls.map((call) => String(call[0]))
+			} finally {
+				said.mockRestore()
+			}
+		}
+
+		test.each(throwingPlaces)('%s: nobody loses a shape, and the note goes on being sent', async (place) => {
+			await quietly(async () => {
+				const { a, b, offline, online } = await pair(noteText([rect]))
+				offline()
+				add(a, 'hers1')
+				add(b, 'his1')
+				await settle()
+				a.throws.add(place)
+				online()
+				// (Her note has his shape whatever her view does, and she goes on drawing.)
+				await reached([a, b], ['r1', 'his1'])
+				add(a, 'hers2')
+				add(b, 'his2')
+				await reached([a, b], ['r1', 'his1', 'his2'])
+				a.throws.clear()
+				add(a, 'hers3')
+				await allHave([a, b], ['hers1', 'hers2', 'hers3', 'his1', 'his2', 'r1'])
+			})
+		})
+
+		test('a comment written while the view throws is kept, beside what the other changed meanwhile', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				a.throws.add('before a text is taken in')
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				await a.view.writeComments((text) => [{ from: text.length, to: text.length, insert: comments(thread('hers0001')) }])
+				await b.view.writeComments((text) => [{ from: text.length, to: text.length, insert: comments(thread('his00001')) }])
+				await until(() => a.ytext.toString().includes('his00001'))
+				a.throws.clear()
+				add(a, 'hers1')
+				await allHave([a, b], ['hers1', 'his1', 'r1'])
+				for (const side of [a, b]) for (const id of ['hers0001', 'his00001']) expect(side.ytext.toString().split(id)).toHaveLength(2)
+			})
+		})
+
+		test('an error as the drawing is shown leaves the text as it was, so the next change writes nothing old over the others', async () => {
+			const said = await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				const { session } = a
+				let shown = session.drawing
+				let throws = true
+				Object.defineProperty(session, 'drawing', {
+					configurable: true,
+					get: () => shown,
+					set: (next: ParsedDrawing) => {
+						if (throws) throw new TypeError('put in by a test')
+						shown = next
+					}
+				})
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				throws = false
+				add(a, 'hers1')
+				await allHave([a, b], ['hers1', 'his1', 'r1'])
+			})
+			expect(said).toHaveLength(1)
+		})
+
+		test('a drawing that can\'t be written is kept, sends nothing, and is sent once it can be', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				let throws = true
+				const odd = { id: 'odd', type: 'ellipse', y: 5, w: 1, h: 1, get x() { if (throws) throw new TypeError('put in by a test'); return 5 } } as unknown as DrawingElement
+				expect(() => a.session.edit((els) => [...els, odd])).toThrow('put in by a test')
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				expect(sent(a)).toEqual(['his1', 'r1'])
+				await expect(a.view.save()).rejects.toThrow('put in by a test')
+				throws = false
+				add(b, 'his2')
+				await allHave([a, b], ['his1', 'his2', 'odd', 'r1'])
+			})
+		})
+
+		test('two panes of one device, one throwing: the other shows and sends on', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				const second = await person(noteText([rect]), a.doc)
+				a.throws.add('before a text is taken in')
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				add(second, 'hers1')
+				await allHave([second, b], ['hers1', 'his1', 'r1'])
+				a.throws.clear()
+				add(b, 'his2')
+				await allHave([a, second, b], ['hers1', 'his1', 'his2', 'r1'])
+			})
+		})
 	})
 })
 

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
@@ -17,6 +17,7 @@ import { appendLines, readLines } from '@oxidian/comments/section'
 import type { CommentLine } from '@oxidian/comments/lines'
 import { withThreadOn } from './comment-cells'
 import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
+import { throwingPlaces, throwingView, until } from '../../testing/throwing-view'
 
 /*
 	`SheetView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `onClose`, `loadFile`,
@@ -329,6 +330,7 @@ const deviceBar = {
 mock.module('./formula-bar.svelte', () => ({ formulaBarOf: () => deviceBar }))
 
 const { SheetView, tellHeldSaves } = await import('./view')
+const { OwnChanges } = await import('./own-changes')
 
 /** A spreadsheet note's text holding `cells`. */
 const noteText = (cells: Record<string, string>) => `---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith(cells))}\n`
@@ -908,8 +910,9 @@ describe('two people in one spreadsheet, live', () => {
 		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld(), momentary: (op: unknown) => view.liveMomentary(op) } : {}
 		// (Against the bound path, which a rename moves, as `ViewBindings` keeps it: `renamed`.)
 		const binding = { path: 'Budget.md' }
-		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === binding.path, ...ops })
-		return { ...opened, doc, ytext, live, binding }
+		const bound = throwingView({ text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), failing: (now) => view.liveFailing(now), valid: () => view.liveFile() === binding.path, ...ops })
+		const live = new LiveText(note as never, bound.view)
+		return { ...opened, doc, ytext, live, binding, throws: bound.throws }
 	}
 
 	/**
@@ -1071,6 +1074,229 @@ describe('two people in one spreadsheet, live', () => {
 			if (Date.now() > until) throw new Error(`not at rest: ${onTheWay} on the way, held by a ${a.view.liveHeld()}, by b ${b.view.liveHeld()}\n\na has\n${texts().join('\n\nb has\n')}`)
 		}
 	}
+
+	/*
+		A view that throws. Up to 0.9.6 an error as another person's text arrived took it as read: the next cell typed here
+		wrote the old sheet over theirs, for everybody. And nothing of the note was stored or sent any more (`LiveText`), so
+		one date too large to be one ended the whole sheet.
+	*/
+	describe('an error in one of the two views', () => {
+		/** The console's errors are read by the tests, not shown: what `act` had said there. */
+		const quietly = async (act: () => Promise<void>) => {
+			const said = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await act()
+				return said.mock.calls.map((call) => String(call[0]))
+			} finally {
+				said.mockRestore()
+			}
+		}
+		/** The notes of `sides` hold each of `values`. */
+		const reached = async (sides: Person[], ...values: string[]) => {
+			await until(() => sides.every((side) => values.every((value) => side.ytext.toString().includes(value))))
+			for (const side of sides) for (const value of values) expect(side.ytext.toString()).toContain(value)
+		}
+		/** Both rest with one text, in which every record has what `expected` says, and both show it. */
+		const bothHave = async (people: { a: Person; b: Person }, expected: Record<string, Record<string, string>>) => {
+			await atRest(people)
+			expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+			for (const side of [people.a, people.b]) expect(byRecord(side)).toEqual({ name1: {}, name2: {}, name3: {}, name4: {}, name5: {}, name6: {}, ...expected })
+		}
+		/** `session`'s sheet can't be written while `throws.now` holds, as when a date was too large to be one. */
+		const unwritable = (session: SessionStandIn, now = true) => {
+			const throws = { now }
+			Object.defineProperty(session, 'workbook', {
+				get() {
+					if (throws.now) throw new RangeError('put in by a test')
+					return new Workbook(session.spreadsheet)
+				}
+			})
+			return throws
+		}
+
+		test.each(throwingPlaces)('%s: nobody loses a value, and the note goes on being sent', async (place) => {
+			const said = await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B1', 'hers1')
+				b.session.type('B2', 'his1')
+				await until(() => a.ytext.toString().includes('hers1') && b.ytext.toString().includes('his1'))
+				a.throws.add(place)
+				online()
+				// (Her note has his value whatever her view does, and she goes on typing.)
+				await reached([a, b], 'his1')
+				a.session.type('B3', 'hers2')
+				b.session.type('B4', 'his2')
+				await reached([a, b], 'his1', 'his2')
+				a.throws.clear()
+				a.session.type('B5', 'hers3')
+				await bothHave(people, { name1: { B: 'hers1' }, name2: { B: 'his1' }, name3: { B: 'hers2' }, name4: { B: 'his2' }, name5: { B: 'hers3' } })
+			})
+			expect(said.join('\n')).not.toContain('put in by a test')
+		})
+
+		test.each(throwingPlaces)('%s: the rows others changed meanwhile are moved once each, every value beside its record', async (place) => {
+			const { insertLines, deleteLines } = await import('./structure')
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B5', 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await until(() => a.ytext.toString().includes('for name5'))
+				a.throws.add(place)
+				online()
+				await reached([b], 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 0, 2))
+				b.session.type('B3', 'for name1')
+				await reached([a], 'for name1')
+				b.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
+				await Bun.sleep(20)
+				a.throws.clear()
+				a.session.select(null)
+				a.live.sync()
+				await bothHave(people, { name1: { B: 'for name1' }, name5: { B: 'for name5' } })
+			})
+		})
+
+		test('an error in the middle of following a change of rows: the text alone is taken in, each value once, and she is asked to look', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B5', 'hers')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await until(() => a.ytext.toString().includes('hers'))
+				const arrived = spyOn(OwnChanges.prototype, 'arrived').mockImplementationOnce(() => {
+					throw new TypeError('put in by a test')
+				})
+				try {
+					online()
+					await atRest(people)
+				} finally {
+					arrived.mockRestore()
+				}
+				b.session.type('C1', 'his')
+				await atRest(people)
+				expect(a.ytext.toString()).toBe(b.ytext.toString())
+				for (const side of [a, b]) {
+					const inputs = Object.values(cells(side))
+					expect(inputs.filter((input) => ['hers', 'his'].includes(input!)).sort()).toEqual(['hers', 'his'])
+					expect(inputs.filter((input) => input!.startsWith('name')).sort()).toEqual(['name1', 'name2', 'name3', 'name4', 'name5', 'name6'])
+				}
+			})
+			expect(notices.slice(told)).toEqual(['Oxidian: Someone changed the rows of Sheet 1 at the same moment as you: check that its cells are where they should be.'])
+		})
+
+		test('an error as the sheet is shown: the next cell typed writes nothing old over the others', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				const { load } = a.session
+				a.session.load = () => {
+					throw new TypeError('put in by a test')
+				}
+				b.session.type('B1', 'his')
+				await reached([a], 'his')
+				a.session.type('B2', 'hers1')
+				await Bun.sleep(20)
+				a.session.load = load
+				a.session.type('B3', 'hers2')
+				await bothHave(people, { name1: { B: 'his' }, name2: { B: 'hers1' }, name3: { B: 'hers2' } })
+			})
+		})
+
+		test('a sheet that can\'t be written: the cell in the way cleared after his change came, his value stays and hers go out', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				const throws = unwritable(a.session)
+				a.session.type('B1', 'hers1')
+				a.session.type('C1', 'in the way')
+				b.session.type('B2', 'his1')
+				await reached([a], 'his1')
+				expect(b.ytext.toString()).not.toContain('hers1')
+				throws.now = false
+				a.session.type('C1', '')
+				await bothHave(people, { name1: { B: 'hers1' }, name2: { B: 'his1' } })
+			})
+		})
+
+		test('a sheet that can\'t be written, closed and opened again: his value is there, and what she types then goes out', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				unwritable(a.session)
+				a.session.type('B1', 'hers1')
+				b.session.type('B2', 'his1')
+				await reached([a], 'his1')
+				await expect(a.view.onClose()).rejects.toThrow('put in by a test')
+				unload(a)
+				a.view.liveAttach(null)
+				const again = await person(a.ytext.toString(), a.doc)
+				again.session.type('B3', 'hers2')
+				await bothHave({ a: again, b }, { name2: { B: 'his1' }, name3: { B: 'hers2' } })
+			})
+		})
+
+		test('two panes of one device, one throwing: the other shows what comes, and sends', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				const second = await person(records(), a.doc)
+				a.throws.add('before a text is taken in')
+				b.session.type('B1', 'his1')
+				await reached([a], 'his1')
+				second.session.type('B2', 'hers1')
+				await bothHave({ a: second, b }, { name1: { B: 'his1' }, name2: { B: 'hers1' } })
+				a.throws.clear()
+				b.session.type('B3', 'his2')
+				await bothHave(people, { name1: { B: 'his1' }, name2: { B: 'hers1' }, name3: { B: 'his2' } })
+			})
+		})
+
+		test('a view that throws every time: nothing of it is sent, the other goes on, and the console is told once', async () => {
+			const said = await quietly(async () => {
+				const { a, b } = await pair(records())
+				for (const place of throwingPlaces) a.throws.add(place)
+				for (let i = 0; i < 10; i++) {
+					a.session.type('B1', `hers${i}`)
+					b.session.type('B2', `his${i}`)
+					await reached([a], `his${i}`)
+				}
+				await atRest({ a: b, b })
+				expect(b.ytext.toString()).not.toContain('hers')
+				expect(cells(b)).toMatchObject({ B2: 'his9', A6: 'name6' })
+			})
+			expect(said.length).toBeLessThanOrEqual(2)
+		})
+
+		test('a change of rows that throws once the others agreed: they are let go on, and he is told it wasn\'t made', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const both = await steppedPair(records(), [10, 5], true)
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				both.a.session.apply = () => {
+					throw new TypeError('put in by a test')
+				}
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				both.b.session.type('B5', 'hers')
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) {
+					expect(byRecord(side)).toEqual({ name1: {}, name2: {}, name3: {}, name4: {}, name5: { B: 'hers' }, name6: {} })
+					expect(side.view.liveAgreeing).toBe(false)
+				}
+			})
+			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made. Try again."])
+		})
+	})
 
 	test('waiting for rest never waits for two devices to agree: one update lost, they come to rest apart (guard: of every test that compares after it)', async () => {
 		const people = await pair(records(), 20)

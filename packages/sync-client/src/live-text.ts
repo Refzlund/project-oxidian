@@ -12,6 +12,12 @@
 	  the same moment get a deterministic winner, not letters of both mixed.
 	→ GOTCHA: every incoming text is handed over synchronously, before anything else runs, so the view's base
 	  is always the document's text when it next sends: its diff then can't undo an edit it never saw.
+	→ KEY: a text counts as read only once the view has taken it in without an error. One that throws is handed the latest
+	  text again, with the structural changes it missed, before it writes anything: so it never writes an old state over
+	  what others wrote since.
+	→ KEY: no error of a view leaves this binding. It is reported by its kind and place, and the view told of (`failing`).
+	→ GOTCHA: Yjs calls its `update` listeners while it cleans up, and doesn't finish if one throws: that document then tells
+	  of no change any more, so nothing of the note was stored or sent until the app was started again (up to 0.9.6).
 	→ KEY: a view may also carry STRUCTURAL changes beside its text (`LiveTextView.ops`). Inserting a row in a
 	  spreadsheet rewrites the address of every cell line below it, so an edit another device made at the same
 	  moment, merged by Yjs, lands beside the wrong record. Each such change goes into the `live-ops` array of the
@@ -38,6 +44,7 @@
 */
 
 import { joinTexts, setSegmentsText, Y } from '@oxidian/notes';
+import { kindAndPlace } from '@oxidian/protocol';
 import type { LiveNote } from './live-notes';
 
 /** The array, in a note's first segment document, that carries views' structural changes beside its text. */
@@ -99,6 +106,8 @@ export interface LiveTextView {
 	 * it, so it takes none of the places kept for changes (see the section note). A view without it sends only changes.
 	 */
 	momentary?(op: LiveOp): boolean;
+	/** The view threw, so nothing of it is written now (true); or it is read and written again (false). */
+	failing?(failing: boolean): void;
 }
 
 /** One entry of the array. */
@@ -171,8 +180,13 @@ const entryKey = (entry: OpEntry): string => `${entry.author}:${entry.seq}`;
 export class LiveText {
 	/** The origin of this binding's own writes to the document: everything else is someone else's. */
 	private readonly origin = { name: 'oxidian.live-text' };
-	/** The document's text the view last agreed with (got or sent). */
-	private base: string;
+	/** The document's text the view last agreed with (got or sent); null where it threw as it took one in. */
+	private base: string | null = null;
+	/** Structural changes handed to the view as it threw: handed over again with the next text. */
+	private missed: ArrivedOp[] = [];
+	/** Whether the view threw last, and the errors it threw so far, by kind and place: each is reported once. */
+	private failing = false;
+	private readonly reported = new Set<string>();
 	private stops: (() => void)[] = [];
 	private queued = false;
 	private closed = false;
@@ -199,20 +213,24 @@ export class LiveText {
 	) {
 		// (Bound mid-swap, the base is empty until the note is whole again: `onLayout` then hands its text over.)
 		const whole = note.ready?.() !== false;
-		this.base = whole ? joinTexts(note.segments()) : '';
-		this.startOps();
-		if (whole) this.baseState = this.stateNow();
 		this.watch();
 		note.onLayout(() => {
 			if (this.closed) return;
 			// Other documents: what the old ones' clocks said means nothing in them.
-			this.startOps();
+			this.guarded(() => this.startOps());
 			this.watch();
 			this.schedule();
 		});
-		// The document may hold what the view hasn't seen (another device's edits, the disk merged in on
-		// opening), and the view may hold what the document hasn't (typed while the note was being opened).
-		if (whole && view.valid?.() !== false && view.incoming(this.base)) this.push();
+		this.guarded(() => {
+			this.startOps();
+			const text = whole ? joinTexts(note.segments()) : '';
+			// The document may hold what the view hasn't seen (another device's edits, the disk merged in on
+			// opening), and the view may hold what the document hasn't (typed while the note was being opened).
+			const more = whole && view.valid?.() !== false && view.incoming(text);
+			this.base = text;
+			if (whole) this.baseState = this.stateNow();
+			if (more) this.push();
+		});
 	}
 
 	/** Whether this device may only read the note: the view's changes then stay local. */
@@ -228,9 +246,29 @@ export class LiveText {
 	/** Takes in whatever the document has that the view hasn't, then sends what the view has, now. */
 	sync(): void {
 		this.queued = false;
-		if (this.closed || this.view.valid?.() === false) return;
-		this.take();
-		this.push();
+		if (this.closed) return;
+		this.guarded(() => {
+			if (this.view.valid?.() === false) return;
+			this.take();
+			this.push();
+			if (this.failing) this.view.failing?.((this.failing = false));
+		});
+	}
+
+	/** Runs what calls the view: an error it throws is reported, and goes no further (see the section note). */
+	private guarded(act: () => void): void {
+		try {
+			act();
+		} catch (error) {
+			const kind = kindAndPlace(error);
+			// (The same place, whichever way it was reached.)
+			const place = kind.split('\n', 2).join();
+			if (!this.reported.has(place)) console.error(`[Oxidian] Live note: the view showing it failed. Nothing it holds is sent until that works again. ${kind}`);
+			this.reported.add(place);
+			if (this.failing) return;
+			this.failing = true;
+			this.guarded(() => this.view.failing?.(true));
+		}
 	}
 
 	/**
@@ -244,16 +282,20 @@ export class LiveText {
 		// The view's own changes so far were made against the base this replaces.
 		this.collect();
 		const now = joinTexts(this.note.segments());
-		const arrived = this.arrivals();
+		const arrived = [...this.missed, ...this.arrivals()];
+		let more = false;
+		if (now !== this.base || arrived.length) {
+			// (Not read before the view has it: it may throw.)
+			this.base = null;
+			this.missed = arrived;
+			more = this.view.incoming(now, arrived.length ? arrived : undefined);
+			this.base = now;
+			this.missed = [];
+		}
 		// The view's base is the document's text either way: what the document holds now is what it has seen (and
 		// after a layout change, the first state it is known to have).
 		const shown = this.baseState;
 		this.noteActive(shown, (this.baseState = this.stateNow()));
-		let more = false;
-		if (now !== this.base || arrived.length) {
-			this.base = now;
-			more = this.view.incoming(now, arrived.length ? arrived : undefined);
-		}
 		// Holding (see `LiveTextView.held`), the view still shows what it had: its changes are made from that.
 		if (this.view.held?.()) this.baseState = shown;
 		return more;
@@ -333,10 +375,12 @@ export class LiveText {
 		const docs = new Set(this.note.segments().map((t) => t.doc!));
 		for (const doc of docs) {
 			const fn = (_update: Uint8Array, origin: unknown) => {
-				if (origin === this.origin || this.view.valid?.() === false) return;
+				if (origin === this.origin) return;
 				// Taken in right away, not later in the task: the view must never send from an old base. What the
 				// view still has to send goes after the document's own update is done (no write inside it).
-				if (this.take()) this.schedule();
+				this.guarded(() => {
+					if (this.view.valid?.() !== false && (this.take() || this.failing)) this.schedule();
+				});
 			};
 			doc.on('update', fn);
 			this.stops.push(() => doc.off('update', fn));
@@ -364,13 +408,14 @@ export class LiveText {
 	private startOps(): void {
 		this.sends = [];
 		this.outbox = [];
+		this.missed = [];
 		this.known.clear();
 		this.lastSeq.clear();
 		this.active.clear();
 		this.baseState = null;
-		this.view.ops?.();
 		const array = this.opsArray();
 		if (array) for (const entry of array.toArray()) if (isEntry(entry)) this.remember(entry);
+		this.view.ops?.();
 	}
 
 	/** Takes the view's new structural changes for the next send, each with the state its text had when it was made. */
