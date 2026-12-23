@@ -53,8 +53,15 @@ export class AgentPrivacy {
 	kept(given: Pick<FileRow, 'file_id'>, person: string, agentId: string): boolean {
 		const row = 'facts' in given ? (given as FileRow) : getFile(this.sql, given.file_id);
 		if (!row) return true;
-		const held = row.owner === person && this.sharing.newFileHeld(row) && !this.agents.touched(agentId, row.file_id);
+		const held = row.owner === person && this.isNew(row) && !this.agents.touched(agentId, row.file_id);
 		return held || this.saysPrivate(row, agentId);
+	}
+
+	/** Whether a file is in its first hold, or is a picture agents weren't told of yet (`agent_waits`) and a note that embeds it is in its own: nobody has seen it, and that note may close it still. */
+	private isNew(row: FileRow): boolean {
+		if (this.sharing.newFileHeld(row)) return true;
+		if (this.isNote(row) || !this.sql.all('SELECT 1 FROM agent_waits WHERE file_id = ?', row.file_id).length) return false;
+		return this.notesNaming(row).some(({ note }) => this.sharing.newFileHeld(note));
 	}
 
 	/**
@@ -538,7 +545,7 @@ export class AgentPrivacy {
 		const waiting = this.sql.all<{ file_id: string }>('SELECT file_id FROM agent_waits').map((w) => getFile(this.sql, w.file_id) ?? w.file_id);
 		let told = false;
 		for (const row of waiting) {
-			if (typeof row !== 'string' && !row.deleted && this.sharing.newFileHeld(row)) continue;
+			if (typeof row !== 'string' && !row.deleted && this.isNew(row)) continue;
 			this.sql.run('DELETE FROM agent_waits WHERE file_id = ?', typeof row === 'string' ? row : row.file_id);
 			if (typeof row === 'string' || row.deleted) continue;
 			for (const reader of this.agents.working()) {
@@ -579,12 +586,12 @@ export class AgentPrivacy {
 
 	/** When the next hold or wait ends; one waiting for its device's edits ends when they arrive, not at a time. */
 	nextDue(): number | null {
-		const hold = this.sql.all<{ t: number | null }>(
-			`SELECT MIN(f.created + COALESCE(f.hold_ms, ?)) AS t FROM agent_waits w JOIN files f ON f.file_id = w.file_id
-			 WHERE f.wait_device IS NULL AND f.deleted = 0`,
-			LIMITS.holdMs
-		)[0]?.t;
-		const times = [hold ?? null, this.sharing.keptClosed.nextDue()].filter((t): t is number => t !== null);
+		const ends = 'f.created + COALESCE(f.hold_ms, ?)';
+		const waiting = "FROM agent_waits w JOIN files f ON f.file_id = w.file_id WHERE f.wait_device IS NULL AND f.deleted = 0";
+		const next = this.sql.all<{ t: number | null }>(`SELECT MIN(${ends}) AS t ${waiting} AND ${ends} > ?`, LIMITS.holdMs, LIMITS.holdMs, this.now())[0]?.t ?? null;
+		// A picture past its own hold that waits for its note isn't due: the note is. Said to be, the alarm would never rest.
+		const over = this.sql.all<FileRow>(`SELECT f.* ${waiting} AND ${ends} <= ?`, LIMITS.holdMs, this.now()).some((row) => !this.isNew(row));
+		const times = [over ? this.now() : next, this.sharing.keptClosed.nextDue()].filter((t): t is number => t !== null);
 		return times.length ? Math.min(...times) : null;
 	}
 }
