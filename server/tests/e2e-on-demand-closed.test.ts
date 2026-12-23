@@ -321,7 +321,10 @@ describe('stand-ins gone from her disk with Obsidian closed, and she chooses "Ke
 			basia.offline = true;
 			await basia.engine.setDeviceMode('Library', 'keep');
 			expect(basia.fs.files.has(path)).toBe(false);
-			basia.offline = false;
+			// (Its connection starts anew, rather than at its next try, seconds later.)
+			basia.unplug();
+			basia.plugIn();
+			await basia.ready;
 			await settle(on, basia);
 			expect(wrongIn(on, basia, FILES)).toEqual([]);
 			expect(basia.engine.placeholders()).toEqual([]);
