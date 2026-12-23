@@ -766,6 +766,7 @@ export class Files {
 		this.sharing.agentPrivacy.moved(reader, row, op.to);
 		// Asked while it's at its old place: what a new file would get at the new one decides from here on.
 		this.sharing.agentPrivacy.turning(row.file_id);
+		this.sharing.renaming(row);
 		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
 		this.log(row.file_id, 'rename', op.to, row.path);
 		if (key !== row.path_key) {

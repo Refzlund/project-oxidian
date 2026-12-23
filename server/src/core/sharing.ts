@@ -723,8 +723,18 @@ export class Sharing {
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
 		for (const target of targets) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
 		const after = this.embeddedByIds(noteId);
-		for (const id of after) this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ?', id);
+		for (const id of new Set([...before, ...after])) this.shown(id);
 		for (const id of new Set([...before, ...after])) this.recompute(id, editor, false, undefined, false, noteId);
+	}
+
+	/** Notes that a note has shown this attachment. */
+	private shown(fileId: string): void {
+		this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ? AND embedded_ever = 0', fileId);
+	}
+
+	/** An attachment is about to get another name. */
+	renaming(row: FileRow): void {
+		if (!row.embedded_ever && !this.isNote(row) && this.embedders(row).length) this.shown(row.file_id);
 	}
 
 	/** An attachment's level for a person: the loosest of the notes (of its owner) that embed it. */
