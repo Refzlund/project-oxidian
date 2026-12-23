@@ -20,6 +20,7 @@
 	  person is told (`CellMove.cleared`), rather than come back unasked.
 */
 
+import { hasSheet } from './edit'
 import { cellRecordKey, lineKey, parseSheet, readSheetNote } from './format'
 import type { CellData, Spreadsheet } from './model'
 import { sameCell } from './op-replay'
@@ -121,13 +122,16 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
  * @returns what to show, and the moves written (or already there) and those that ended
  */
 export function placeMoves(next: Spreadsheet, theirs: Spreadsheet, moves: readonly CellMove[]): { spreadsheet: Spreadsheet; moved: CellMove[]; lost: CellMove[] } {
+	// → GOTCHA: a tab deleted here or elsewhere meanwhile takes no cell, neither theirs nor ours: a cell on no tab stops the
+	//   workbook, and the arrival with it.
+	const there = (move: CellMove) => hasSheet(next, move.sheet)
 	let out = next
-	for (const move of moves) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))
+	for (const move of moves.filter(there)) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))
 	const moved: CellMove[] = []
 	const lost: CellMove[] = []
 	for (const move of moves) {
 		const now = move.to === null ? undefined : cellAt(out, move.sheet, move.to)
-		if (move.to === null) lost.push(move)
+		if (move.to === null || !there(move)) lost.push(move)
 		else if (sameCell(now, move.value)) moved.push(move)
 		else if (!sameCell(now, move.expected) && !move.mine?.some((mine) => sameCell(now, mine))) lost.push(move)
 		else {

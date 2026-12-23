@@ -65,6 +65,7 @@
 	  arrives, with or without these.
 */
 
+import { hasSheet } from './edit'
 import { cellLine, cellRecordKey, parseSheet, readSheetNote } from './format'
 import { inverseOp, transformRuns } from './line-transform'
 import type { CellData, Spreadsheet } from './model'
@@ -173,10 +174,17 @@ const cellKeyOf = (sheet: string, at: string) => `${sheet}!${at}`
 const raceKey = (run: readonly { op: SheetOp }[], author: string) => `${run[0].op.id}|${author}`
 
 /** "rows" or "columns": what a change moved. */
-const linesOf = (op: LineOp) => (op.kind === 'rows' || op.axis === 'row' ? 'rows' : 'columns')
+export const linesOf = (op: LineOp) => (op.kind === 'rows' || op.axis === 'row' ? 'rows' : 'columns')
 
 /** This device's recent changes to one live spreadsheet, and what another device's structural change does to them. */
 export class OwnChanges {
+	/**
+	 * The view threw, and isn't read and written again yet (`LiveTextView.failing`): several changes of rows may have come
+	 * since this device last sent, so an own edit moved for the first is moved again before its move went out.
+	 * → NOTE: then alone, for now. Coming back from offline can bring several too, and the value then stands twice (as up to
+	 *   0.9.6): that wants a cure of its own, as it changes what people see where nothing threw.
+	 */
+	recovering = false
 	/** What the next change is made from: the spreadsheet as the view last had it. */
 	#known: Spreadsheet | null = null
 	/** Own cell edits, by `cellKeyOf`. */
@@ -432,8 +440,13 @@ export class OwnChanges {
 			// (Something besides an address, with nothing typed: a style, a number format, a comment's anchor.)
 			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
 			if (!tail) continue
+			// (By the name it had here: it is gone from what is shown next. Seen gone before this, by whoever's hand: no news.)
+			const gone = !hasSheet(next, move.sheet)
+			const tab = this.#known?.sheets.find(({ sheet }) => sheet === move.sheet)?.name
+			if (gone && tab === undefined) continue
 			let message: string
-			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
+			if (gone) message = `The tab “${tab}” was deleted elsewhere, so ${typed ? `your text in it wasn't saved: ${typed}` : tail}`
+			else if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
 			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
 			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
 			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
@@ -502,15 +515,20 @@ export class OwnChanges {
 
 	/**
 	 * Where `op`'s author, who had the line an own edit left when it moved (`Left`) but not the move, put a copy of
-	 * it: to be taken out with the edit's own line.
+	 * it: to be taken out with the edit's own line. While `recovering`, a copy an earlier change made is taken to be
+	 * moved on by this one, as it was.
 	 */
 	#copyOf(cell: OwnCell, op: LineOp, unseen: number, read: Spreadsheet, move: CellMove): Pick<CellMove, 'copies'> {
 		const left = cell.edits.at(-1)?.left
 		if (!left || this.#raced(left.send, unseen)) return {}
-		const at = movedAddress(read, cell.sheet, left.at, op)
-		const copied = at ? movedCell(read, { ...(JSON.parse(left.line) as CellData), sheet: cell.sheet, cell: left.at }, op) : null
-		const line = copied ? cellLine(copied) : null
-		return at && line ? { copies: [...(move.copies ?? []), { at, line }] } : {}
+		const [stay, go] = this.recovering && move.copies ? [[], move.copies] : [move.copies ?? [], [left]]
+		const moved = go.flatMap((copy) => {
+			const at = movedAddress(read, cell.sheet, copy.at, op)
+			const copied = at ? movedCell(read, { ...(JSON.parse(copy.line) as CellData), sheet: cell.sheet, cell: copy.at }, op) : null
+			const line = copied ? cellLine(copied) : null
+			return at && line ? [{ at, line }] : []
+		})
+		return { copies: [...stay, ...moved] }
 	}
 
 	/** A cell's own edits from the `first` an arriving change raced, as a move starting where they are. */
@@ -576,12 +594,12 @@ export class OwnChanges {
 			notices.push(`Someone changed the ${linesOf(winners[0])} of ${theirsOn} at the same moment, so your change to ${what} was undone.`)
 		}
 		const sheets = new Set([...ours, ...winners].map((op) => op.sheet))
-		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine) }, again: both ? both[0] : null }
+		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine, read) }, again: both ? both[0] : null }
 	}
 
 	/**
 	 * Does own changes again on `spreadsheet` (what the text holds with ours taken out), as new own changes: they go
-	 * out at the next send, and race like any other.
+	 * out at the next send, and race like any other. One on a tab that is gone isn't done: there is nothing left to change.
 	 * → GOTCHA: from their ops alone: an undo's content comes from history, never from its op, so what one brought back
 	 *   (the row or column a delete took, the duplicate Remove duplicates took) is gone after a race it lost, on both
 	 *   devices, and nobody is told. Nor is anyone told of a formula typed after the command, which the undo took along
@@ -592,6 +610,7 @@ export class OwnChanges {
 	#doAgain(ops: readonly LineOp[], spreadsheet: Spreadsheet): Spreadsheet {
 		let state = spreadsheet
 		for (const op of ops) {
+			if (!hasSheet(state, op.sheet)) continue
 			const after = replayOp(state, op)
 			const carried: SheetOp = { ...op, id: newId(), before: sheetHash(state), redo: true }
 			this.#outbox.push(carried)
@@ -665,9 +684,15 @@ export class OwnChanges {
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 
-	/** The line a move leaves, where it really moves and that line was sent (see `Left`). */
+	/**
+	 * The line a move leaves, where it really moves and that line was sent (see `Left`). While `recovering`, one not sent
+	 * since it last moved still leaves the line it left then, wherever that is now.
+	 */
 	#leftBy(move: CellMove): Left | undefined {
-		const sent = lastSent(this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? [])
+		const edits = this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? []
+		const sent = lastSent(edits)
+		const before = edits.at(-1)?.left
+		if (this.recovering && !sent && before) return { ...before, ...move.copies?.at(-1) }
 		const at = move.lineAt ?? move.from
 		if (!move.line || sent?.send == null || move.to === at) return undefined
 		return { at, line: move.line, send: sent.send }
@@ -693,15 +718,18 @@ export class OwnChanges {
 
 /**
  * What goes back for each record own changes made from `start` wrote, once they are taken out: the record as the
- * winner's changes made it from the same start (none where they deleted it).
+ * winner's changes made it from the same start (none where they deleted it, or `read` hasn't got its tab: put back, a
+ * line of a deleted tab would stay in the note, read by nobody).
  *
  * → GOTCHA: `withoutOwnLines` puts one back only where no line for the record is left, and that is the whole test.
  *   Where the winner wrote a line, it is in the text already. Where it didn't (it left the cell alone, OR moved in
  *   another whose line reads the same: a `z` moving up onto a `z`), ours, taken out, leaves none. A test of whether
  *   the winner moved the cell got that second case wrong and lost it.
  */
-function restoredLines(start: Spreadsheet, winners: readonly SheetOp[], mine: ReadonlyMap<string, string | null>): Map<string, string> {
-	const made = linesByRecord(winners.reduce<Spreadsheet>((s, op) => replayOp(s, op), start))
+function restoredLines(start: Spreadsheet, winners: readonly SheetOp[], mine: ReadonlyMap<string, string | null>, read: Spreadsheet): Map<string, string> {
+	const after = winners.reduce<Spreadsheet>((s, op) => replayOp(s, op), start)
+	const there = (one: { sheet: string }) => hasSheet(read, one.sheet)
+	const made = linesByRecord({ ...after, sheets: after.sheets.filter(there), cells: after.cells.filter(there), charts: after.charts.filter(there) })
 	const restore = new Map<string, string>()
 	for (const key of mine.keys()) {
 		const line = made.get(key)

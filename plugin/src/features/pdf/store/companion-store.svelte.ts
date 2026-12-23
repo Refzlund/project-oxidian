@@ -1,10 +1,12 @@
 import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
 import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
+import { kindAndPlace } from '@oxidian/protocol'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { annotationLine, companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, joinedCopies, keepEditsOverMoves, keepsSplit, layoutInPlace, settleReturnedPart, withWritten, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type JoinedCopy, type PartKey } from '../core/companion-parts'
+import { companionNoteMerge } from '../core/note-merge'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
@@ -18,6 +20,7 @@ import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
 import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type FoundPlace, type PlaceAgainOutcome } from './refind'
 import type { LiveLink } from '../../../shared/live-view'
+import { reported } from '../../../shared/reported'
 
 /*
 	──────────────────────────────
@@ -81,6 +84,12 @@ import type { LiveLink } from '../../../shared/live-view'
 	  lines go out as a second save that changes only the section (`Docs/Comments (design).md` → The section).
 	  `noteText` and `onNoteText` give the main note's text as this store knows it, for the comments host.
 */
+
+/**
+ * Tells one listener of a change the store holds already: an error of what shows it stops neither the other listeners nor
+ * the save and the sending that follow.
+ */
+const told = (listener: () => void) => void reported('PDFs: something showing the annotations failed.', listener)
 
 /** What `#writeNote` answers when what the store knew of the note was replaced while the write waited. */
 const replaced = Symbol('replaced')
@@ -247,6 +256,10 @@ export class CompanionStore {
 	 * an edit made elsewhere (a save of it coming back late, or the file before it followed the document).
 	 */
 	#liveTexts: string[] = []
+	/** The main note's text the live document and this store last had in common; null while no pane is bound. */
+	#agreedLive: string | null = null
+	/** Its pane's binding threw, and what is saved here isn't sent until it works again (`liveFailing`). */
+	#recovering = false
 	/**
 	 * The parts that were here, holding copies of what the main note holds, when that main note last arrived from
 	 * elsewhere (or, on opening, older than it): a join elsewhere has left them behind. A part that changes
@@ -577,7 +590,7 @@ export class CompanionStore {
 		const text = this.noteText
 		if (text === this.#toldText) return
 		this.#toldText = text
-		for (const listener of [...this.#textListeners]) listener()
+		for (const listener of [...this.#textListeners]) told(listener)
 		// Bound live: what the note now holds goes to everyone with it open (not back to the device it came from).
 		if (!this.#takingLive) for (const link of [...this.#links]) link.changed()
 	}
@@ -692,7 +705,7 @@ export class CompanionStore {
 		const file = this.liveFile()
 		if (file === this.#toldLiveFile) return
 		this.#toldLiveFile = file
-		for (const listener of [...this.#liveFileListeners]) listener()
+		for (const listener of [...this.#liveFileListeners]) told(listener)
 	}
 
 	/**
@@ -702,7 +715,11 @@ export class CompanionStore {
 	attachLive(link: LiveLink | null, was?: LiveLink | null): void {
 		if (was) this.#links.delete(was)
 		if (link) this.#links.add(link)
-		else if (!this.#links.size) this.#liveTexts = []
+		else if (!this.#links.size) {
+			this.#liveTexts = []
+			this.#agreedLive = null
+			this.#recovering = false
+		}
 		if (this.#pending) this.#schedule()
 	}
 
@@ -715,23 +732,55 @@ export class CompanionStore {
 	 * Another device's text of the main note arrived live (or the document's at binding): taken as that note's change
 	 * made elsewhere (`#take`, merged with unsaved changes here), and the file follows it, since sync doesn't write a
 	 * note it holds.
+	 * → KEY: a change saved here that an error kept from being sent (`liveFailing`) is merged with it, as the saved text
+	 *   already holds it: taken as the note's own state, it would be read as deleted by the others. Only then: otherwise
+	 *   what is saved is sent before anything else arrives, and one arriving in the middle of a save is met by the save.
 	 * @returns whether changes made here are still to be sent (saved, then sent: `#announceText`)
 	 */
 	liveIncoming(text: string): boolean {
-		this.#rememberLive(text)
 		const known = this.#notes.get(mainPart)
-		if (!known || this.#closed) return false
-		if (text !== known.text) {
+		if (!known || this.#closed) {
+			this.#rememberLive(text)
+			return false
+		}
+		const agreed = this.#agreedLive
+		const unsent = this.#recovering && agreed !== null && known.text !== agreed && known.text !== text && !this.reader
+		const taken = unsent ? this.#withUnsent(known, agreed, text) : text
+		if (taken !== known.text) {
 			const was = known.text
 			this.#takingLive = true
 			try {
-				this.#take(mainPart, known.file, text)
+				this.#take(mainPart, known.file, taken)
 			} finally {
 				this.#takingLive = false
 			}
 			this.#queue = this.#queue.then(() => this.#follow(known.file, was)).catch((error: unknown) => console.error(`[Oxidian] PDFs: ${known.file.path} couldn’t be written with what arrived live`, error))
 		}
-		return this.#pending
+		this.#rememberLive(text)
+		return this.#pending || taken !== text
+	}
+
+	/**
+	 * `text` with what was saved here since `agreed` and never sent. Where the two can't be put into one text, what was
+	 * saved counts as unsaved again, and `#take` merges it (two page tools at once: the one not kept goes to a copy).
+	 */
+	#withUnsent(known: KnownNote, agreed: string, text: string): string {
+		const merged = companionNoteMerge(agreed, known.text, text)
+		if (merged !== null) return merged
+		const { companion } = readCompanionNote(agreed, known.companion)
+		this.#notes.set(mainPart, { ...known, text: agreed, companion, agreed: companion })
+		this.#pending = true
+		return text
+	}
+
+	/** The view's binding threw, so nothing of it is sent (true), or it is read and sent again (`LiveHost.liveFailing`). */
+	liveFailing(failing: boolean): void {
+		this.#recovering = failing
+	}
+
+	/** Whether the main note as written here holds changes the live document lacks. */
+	get unsent(): boolean {
+		return this.#agreedLive !== null && this.noteText !== this.#agreedLive
 	}
 
 	/** The live document holds `text` now, this store's changes in it. */
@@ -740,6 +789,7 @@ export class CompanionStore {
 	}
 
 	#rememberLive(text: string): void {
+		this.#agreedLive = text
 		if (this.#liveTexts.includes(text)) return
 		this.#liveTexts.push(text)
 		if (this.#liveTexts.length > 20) this.#liveTexts.shift()
@@ -1000,6 +1050,9 @@ export class CompanionStore {
 			this.#announceLiveFile()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
+		}).catch((error: unknown) => {
+			// (Not taken in: the next save finds it in the file, and merges it before it writes.)
+			console.error(`[Oxidian] PDFs: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
 		})
 	}
 
@@ -1159,7 +1212,13 @@ export class CompanionStore {
 				this.#pending = true
 				return true
 			}
-			this.#take(key, known.file, theirs, held)
+			try {
+				this.#take(key, known.file, theirs, held)
+			} catch (error) {
+				// (Not taken in, it isn't this store's own write either: the next save mustn't write over it.)
+				known.lastWritten = null
+				throw error
+			}
 			// (Theirs may stand over ours: the notes this pass wrote before it are then behind what's shown.)
 			if (!this.#pending && this.#behind()) this.#pending = true
 			return this.#pending
@@ -1499,6 +1558,6 @@ export class CompanionStore {
 	/** Replaces the companion and tells every listener. */
 	#set(companion: Companion, origin: unknown): void {
 		this.companion = companion
-		for (const listener of this.#listeners) listener(companion, origin)
+		for (const listener of this.#listeners) told(() => listener(companion, origin))
 	}
 }

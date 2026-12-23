@@ -67,6 +67,8 @@ export interface LiveHost {
 	 * (`LiveTextView.held`): nothing is sent meanwhile. Optional: a view without it never holds.
 	 */
 	liveHeld?(): boolean
+	/** The view threw, so nothing of it is sent now (true), or it is read and sent again (`LiveTextView.failing`). Optional. */
+	liveFailing?(failing: boolean): void
 	/** Whether one of `liveOps` is only for the devices in the note right now (`LiveTextView.momentary`). Optional. */
 	liveMomentary?(op: unknown): boolean
 	/**

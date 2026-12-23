@@ -1482,6 +1482,10 @@ export class PdfView extends FileView implements FallbackView, LiveHost {
 		this.#editor.live.liveSent(text)
 	}
 
+	liveFailing(failing: boolean): void {
+		this.#editor.live.liveFailing(failing)
+	}
+
 	liveAttach(link: LiveLink | null): void {
 		this.#editor.live.liveAttach(link)
 	}

@@ -7,6 +7,7 @@ import { movedCell, replayOp, sheetHash } from './op-replay'
 import { OwnChanges, type Fix } from './own-changes'
 import { isSheetOp, lineOpBetween, type SheetOp } from './sheet-ops'
 import { deleteLines, insertLines } from './structure'
+import { deleteSheet } from './tabs'
 
 /*
 	This device's own changes and another device's structural change arriving (`own-changes.ts`), without views or
@@ -189,6 +190,118 @@ describe('two structural changes to one sheet at the same moment', () => {
 		expect(fix.notices).toEqual(['Someone changed the rows of Sheet 1 at the same moment as you: check that its cells are where they should be.'])
 		// (Carol's isn't decided as a race: only Arthur's answer is owed.)
 		expect(own.take()).toMatchObject([{ kind: 'lines' }, { kind: 'answer', to: '0' }])
+	})
+
+	describe('a tab deleted elsewhere meanwhile', () => {
+		/** Two tabs: names in both, and a formula on each that reads the other. */
+		const twoTabs = (): Spreadsheet => {
+			const [first, second] = [names(), names()]
+			const on = (cells: readonly CellData[]) => cells.map((cell) => ({ ...cell, sheet: 's2' }))
+			return { ...first, sheets: [...first.sheets, { sheet: 's2', name: 'Two', order: 1 }], cells: [...first.cells, { sheet: 's1', cell: 'C1', input: '=Two!A3' }, ...on(second.cells), { sheet: 's2', cell: 'C1', input: "='Sheet 1'!A3" }] }
+		}
+		const theirs = (op: Partial<SheetOp>, before: Spreadsheet): SheetOp => ({ kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1, id: '0', before: sheetHash(before), ...op }) as SheetOp
+		const arrival = (op: SheetOp) => ({ op, unseen: 1, gap: false, author: 'arthur' })
+		/** What `fix` shows, as its block. */
+		const shown = (own: OwnChanges, fix: Fix) => serializeSheet(own.place(fix, fix.theirs).spreadsheet)
+
+		test.each([true, false])('the loser’s change on it isn’t done again, nothing of the tab comes back, and what she typed there is told (its line left in the text: %p)', (left) => {
+			const start = twoTabs()
+			const inserted = insertLines(start, 's2', 'row', 2, 1)
+			const typed = setInput(inserted, 's2', { row: 4, col: 1 }, 'on the tab')
+			const own = new OwnChanges()
+			own.reset(start)
+			own.changed(inserted)
+			own.changed(typed)
+			own.take()
+			own.sent()
+			const without = insertLines(deleteSheet(start, 's2'), 's1', 'row', 0, 1)
+			const fix = own.arrived([arrival(theirs({}, start))], mergedNote(start, left ? typed : inserted, without))!
+			const placed = own.place(fix, fix.theirs)
+			expect(serializeSheet(placed.spreadsheet).split('\n').sort()).toEqual(serializeSheet(without).split('\n').sort())
+			expect(placed.notices).toEqual([{ message: "The tab “Two” was deleted elsewhere, so your text in it wasn't saved: on the tab", copy: 'on the tab' }])
+			expect(own.take()).toMatchObject([{ kind: 'answer', to: '0' }])
+		})
+
+		test('what she typed on a tab of her own, not sent yet, is left as it is', () => {
+			const start = names()
+			const inserted = insertLines(start, 's1', 'row', 2, 1)
+			const own = sentChange(start, inserted)
+			const added: Spreadsheet = { ...inserted, sheets: [...inserted.sheets, { sheet: 's9', name: 'New', order: 1 }], cells: [...inserted.cells, { sheet: 's9', cell: 'A2', input: 'new' }] }
+			own.changed(added)
+			const deleted = deleteLines(start, 's1', 'row', 3, 1)
+			const fix = own.arrived([arrival(theirs({ at: 3, count: -1 }, start))], mergedNote(start, inserted, deleted))!
+			const placed = own.place(fix, { ...fix.theirs, sheets: added.sheets, cells: [...fix.theirs.cells, added.cells.at(-1)!] })
+			expect(placed.spreadsheet.cells.filter(({ sheet }) => sheet === 's9')).toEqual([added.cells.at(-1)!])
+			expect(placed.notices).toEqual([])
+		})
+
+		test('with no exact way for her changes, her edits go back through those on the other tab alone', () => {
+			const start = twoTabs()
+			const onTwo = insertLines(start, 's2', 'row', 2, 1)
+			const both = insertLines(onTwo, 's1', 'row', 2, 1)
+			const typed = setInput(both, 's1', { row: 5, col: 1 }, 'for name5')
+			const own = new OwnChanges()
+			own.reset(start)
+			for (const next of [onTwo, both, typed]) own.changed(next)
+			own.take()
+			own.sent()
+			const sort = theirs({ kind: 'rows', first: 0, cols: [0, 0], order: [5, 4, 3, 2, 1, 0] } as Partial<SheetOp>, start)
+			const sorted = replayOp(deleteSheet(start, 's2'), sort)
+			const fix = own.arrived([arrival(sort)], mergedNote(start, typed, sorted))!
+			// (The row of name5 was sorted within column A only: B5 is where her change of rows is undone to.)
+			expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual({ ...byAddress(sorted), B5: 'for name5' })
+			expect(own.take()).toMatchObject([{ kind: 'answer', to: '0' }])
+		})
+
+		test('the winner’s change on a tab hers was made without: hers is done again, and its lines are as they were', () => {
+			const start = names()
+			const inserted = insertLines(start, 's1', 'row', 2, 1)
+			const own = sentChange(start, inserted)
+			const added: Spreadsheet = { ...start, sheets: [...start.sheets, { sheet: 's9', name: 'New', order: 1 }], cells: [...start.cells, { sheet: 's9', cell: 'A2', input: 'new' }] }
+			const fix = own.arrived([arrival(theirs({ sheet: 's9' }, added))], mergedNote(start, inserted, added))!
+			expect(shown(own, fix)).toBe(serializeSheet(insertLines(added, 's1', 'row', 2, 1)))
+		})
+
+		test('no race: a formula of hers on it that a change on the other tab rewrites isn’t put on a tab that is gone, though its line is still in the text', () => {
+			const start = twoTabs()
+			const typed = setInput(start, 's2', { row: 0, col: 5 }, "='Sheet 1'!A5")
+			const own = new OwnChanges()
+			own.reset(start)
+			own.changed(typed)
+			own.sent()
+			const without = insertLines(deleteSheet(start, 's2'), 's1', 'row', 0, 1)
+			const fix = own.arrived([arrival(theirs({}, start))], mergedNote(start, typed, without))!
+			const placed = own.place(fix, fix.theirs)
+			// (A cell on no tab isn't in the block, and stops the workbook.)
+			expect(placed.spreadsheet.cells.filter((cell) => cell.sheet === 's2')).toEqual([])
+			expect(placed.notices).toEqual([{ message: "The tab “Two” was deleted elsewhere, so your text in it wasn't saved: ='Sheet 1'!A6", copy: "='Sheet 1'!A6" }])
+		})
+
+		test('deleted by her, not sent yet, when a race is answered: none of its cells is put back, and nothing is told', () => {
+			const start = twoTabs()
+			const without = deleteSheet(start, 's2')
+			const own = new OwnChanges()
+			own.reset(start)
+			own.changed(without)
+			const fix = own.arrived([{ op: { kind: 'answer', id: 'x', to: 'w' }, unseen: 1, gap: false, author: 'arthur' }], noteOf(start))!
+			const placed = own.place(fix, without)
+			expect(placed.spreadsheet.sheets.map(({ sheet }) => sheet)).toEqual(['s1'])
+			expect(placed.spreadsheet.cells.filter((cell) => cell.sheet === 's2')).toEqual([])
+			expect(placed.notices).toEqual([])
+		})
+
+		test('a race answered: an edit of hers on it isn’t written again, and is told', () => {
+			const start = twoTabs()
+			const typed = setInput(start, 's2', { row: 0, col: 3 }, 'on the tab')
+			const own = new OwnChanges()
+			own.reset(start)
+			own.changed(typed)
+			own.sent()
+			const fix = own.arrived([{ op: { kind: 'answer', id: 'x', to: 'w' }, unseen: 1, gap: false, author: 'arthur' }], noteOf(deleteSheet(start, 's2')))!
+			const placed = own.place(fix, fix.theirs)
+			expect(serializeSheet(placed.spreadsheet)).toBe(serializeSheet(deleteSheet(start, 's2')))
+			expect(placed.notices).toEqual([{ message: "The tab “Two” was deleted elsewhere, so your text in it wasn't saved: on the tab", copy: 'on the tab' }])
+		})
 	})
 
 	describe("the loser's answer arriving, with an own edit it hadn't received", () => {

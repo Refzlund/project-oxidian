@@ -97,6 +97,7 @@ export const COMPANION_APK_URL = `https://github.com/${COMPANION_REPO}/releases/
 
 export * from './limits';
 export * from './errors';
+export * from './error-place';
 export * from './types';
 export * from './encoding';
 export * from './schemas';

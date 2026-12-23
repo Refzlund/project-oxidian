@@ -1,6 +1,7 @@
-import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, setSystemTime, test } from 'bun:test'
-import { LiveText, type LiveTextView } from '@oxidian/sync-client'
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, setSystemTime, spyOn, test } from 'bun:test'
+import { LiveText } from '@oxidian/sync-client'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
+import { throwingPlaces, throwingView, until } from '../../../testing/throwing-view'
 import { readCompanionNote, writeCompanionNote, emptyCompanion } from '../core/companion'
 import { splitAbove } from '../core/companion-parts'
 import { companionNoteMerge } from '../core/note-merge'
@@ -52,9 +53,9 @@ async function device(text: string, side: DeviceNote) {
 	let live: LiveText | null = null
 	const link: LiveLink = { changed: () => live?.changed(), awareness: side.awareness, readOnly: side.note.level === 'read' }
 	store.attachLive(link)
-	const view: LiveTextView = { text: () => store.liveText(), incoming: (t) => store.liveIncoming(t), sent: (t) => store.liveSent(t) }
-	live = new LiveText(side.note, view)
-	return { vault, store, live, link }
+	const bound = throwingView({ text: () => store.liveText(), incoming: (t) => store.liveIncoming(t), sent: (t) => store.liveSent(t), failing: (now) => store.liveFailing(now) })
+	live = new LiveText(side.note, bound.view)
+	return { vault, store, live, link, throws: bound.throws, doc: side.doc }
 }
 
 /** Two devices with the same companion note, bound live. */
@@ -248,6 +249,168 @@ describe('a PDF companion note bound live', () => {
 		await a.store.close(source)
 		await b.store.close(source)
 	})
+
+	/*
+		An error in one device's view of the annotations. Up to 0.9.6 one as another person's text arrived took it as read:
+		the next annotation here wrote the old note over theirs, for everybody. And nothing of the note was stored or sent any
+		more (`LiveText`).
+	*/
+	describe('an error in one of the two views', () => {
+		type Side = Awaited<ReturnType<typeof device>>
+		const sent = (side: Side) => readCompanionNote(side.doc.getText('content').toString()).companion.annotations.map((x) => x.id).sort()
+		/** The live notes of `sides` hold `expected` at least. */
+		const reached = async (sides: Side[], expected: string[]) => {
+			await until(() => sides.every((side) => expected.every((id) => sent(side).includes(id))))
+			for (const side of sides) expect(sent(side)).toEqual(expect.arrayContaining(expected))
+		}
+		/** Every one of `sides` shows `expected`, and its live note and its file hold them, once each. */
+		const allHave = async (sides: Side[], expected: string[]) => {
+			const have = () => sides.map((side) => [ids(side.store).sort(), sent(side), readCompanionNote(side.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()])
+			const wanted = sides.map(() => [expected, expected, expected])
+			await until(() => JSON.stringify(have()) === JSON.stringify(wanted))
+			expect(have()).toEqual(wanted)
+		}
+		/** The console's errors are read by the tests, not shown. */
+		const quietly = async (act: () => Promise<void>) => {
+			const said = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await act()
+				return said.mock.calls.map((call) => String(call[0]))
+			} finally {
+				said.mockRestore()
+			}
+		}
+
+		test.each(throwingPlaces)('%s: nobody loses an annotation, and the note goes on being sent', async (place) => {
+			await quietly(async () => {
+				const { net, a, b } = await pair()
+				net.cut()
+				a.store.add(stroke('hers1', 1))
+				b.store.add(stroke('his1', 1))
+				await until(() => sent(a).includes('hers1') && sent(b).includes('his1'))
+				a.throws.add(place)
+				net.reconnect()
+				// (Her note has his annotation whatever her view does, and she goes on annotating.)
+				await reached([a, b], ['s0', 'his1'])
+				a.store.add(stroke('hers2', 1))
+				b.store.add(stroke('his2', 2))
+				await reached([a, b], ['s0', 'his1', 'his2'])
+				a.throws.clear()
+				a.store.add(stroke('hers3', 2))
+				await allHave([a, b], ['hers1', 'hers2', 'hers3', 'his1', 'his2', 's0'])
+				await a.store.close(source)
+				await b.store.close(source)
+			})
+		})
+
+		test('a comment written while the view throws is kept, beside what the others changed meanwhile', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair()
+				a.throws.add('before a text is taken in')
+				b.store.add(stroke('his1', 1))
+				await reached([a], ['his1'])
+				await a.store.writeComments((text) => [{ from: text.length, to: text.length, insert: '\n> [!note] hers: a comment\n' }])
+				b.store.add(stroke('his2', 2))
+				await reached([a], ['his2'])
+				a.throws.clear()
+				a.store.add(stroke('hers1', 1))
+				await allHave([a, b], ['hers1', 'his1', 'his2', 's0'])
+				for (const side of [a, b]) expect(side.doc.getText('content').toString().split('hers: a comment')).toHaveLength(2)
+				await a.store.close(source)
+				await b.store.close(source)
+			})
+		})
+
+		test('what is saved here and not sent yet is said to be, as another\'s text is taken in after an error', async () => {
+			const { net, a, b } = await pair()
+			const start = a.store.liveText()
+			net.cut()
+			a.live.close()
+			b.store.add(stroke('his1', 1))
+			await until(() => sent(b).includes('his1'))
+			a.store.liveSent(start)
+			a.store.liveFailing(true)
+			a.store.add(stroke('hers1', 1))
+			await a.store.flush()
+			expect(a.store.liveIncoming(b.store.liveText())).toBe(true)
+			expect(ids(a.store).sort()).toEqual(['hers1', 'his1', 's0'])
+			// (Nothing more to send once it has them both.)
+			expect(a.store.liveIncoming(a.store.liveText())).toBe(false)
+			await a.store.close(source)
+			await b.store.close(source)
+		})
+
+		test('an error of what shows the annotations stops neither the others, nor the save and the sending', async () => {
+			const said = await quietly(async () => {
+				const { a, b } = await pair()
+				let told = 0
+				for (const stop of [a.store.subscribe, a.store.onNoteText]) {
+					stop.call(a.store, () => {
+						throw new TypeError('put in by a test')
+					})
+					stop.call(a.store, () => void told++)
+				}
+				b.store.add(stroke('his1', 1))
+				await allHave([a, b], ['his1', 's0'])
+				expect(told).toBeGreaterThanOrEqual(2)
+				a.store.add(stroke('hers1', 1))
+				await allHave([a, b], ['hers1', 'his1', 's0'])
+				await a.store.close(source)
+				await b.store.close(source)
+			})
+			expect(said.length).toBeGreaterThan(0)
+			expect(said.join('\n')).not.toContain('put in by a test')
+		})
+
+		test('an annotation that can\'t be written is kept, and saved and sent once it can be', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair()
+				let throws = true
+				const odd = { ...stroke('odd', 1), get y() { if (throws) throw new TypeError('put in by a test'); return 5 } } as Annotation
+				a.store.add(odd)
+				await a.store.flush()
+				b.store.add(stroke('his1', 1))
+				await reached([a, b], ['his1', 's0'])
+				throws = false
+				await a.store.flush()
+				await allHave([a, b], ['his1', 'odd', 's0'])
+				await a.store.close(source)
+				await b.store.close(source)
+			})
+		})
+	})
+})
+
+test('without sync, a change from elsewhere that can\'t be merged isn\'t written over by the next save', async () => {
+	const said = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const start = writeCompanionNote(null, { ...emptyCompanion(), annotations: [stroke('s0', 1)] }, 'Paper.pdf')
+		vault.put(notePath, start)
+		const store = CompanionStore.open(vault.app as never, pdf as never, source)
+		await store.ready
+		let throws = true
+		// (It throws as it is merged, and never as it is written.)
+		const merging = () => /[\\/]core[\\/]merge\.ts/.test(String(new Error('where').stack))
+		const odd = { ...stroke('s0', 1, 300), get y() { if (throws && merging()) throw new TypeError('put in by a test'); return 5 } } as Annotation
+		store.change((c) => ({ ...c, annotations: [odd] }))
+		const theirs = writeCompanionNote(start, { ...emptyCompanion(), annotations: [{ ...stroke('s0', 1), color: '#00ff00' } as Annotation, stroke('his', 2)] }, 'Paper.pdf')
+		vault.put(notePath, theirs)
+		for (let i = 0; i < 3; i++) {
+			await Bun.sleep(5)
+			await store.flush()
+		}
+		expect(vault.text(notePath)).toBe(theirs)
+		expect(store.error).toContain('put in by a test')
+		throws = false
+		await store.flush()
+		expect(ids(store).sort()).toEqual(['his', 's0'])
+		expect(readCompanionNote(vault.text(notePath)!).companion.annotations.map((x) => [x.id, x.x]).sort()).toEqual([['his', 100], ['s0', 300]])
+		await store.close(source)
+	} finally {
+		said.mockRestore()
+	}
 })
 
 describe('a companion in parts, and live binding', () => {

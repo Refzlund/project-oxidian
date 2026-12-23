@@ -65,6 +65,7 @@ import { DependentIndex, intersects, positionKey, type RangeDependency } from '.
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
 import { comparesAtTop, expressionText, splitInput, type InputShape } from './input'
+import { reportOnce } from '../one-cell'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
@@ -549,15 +550,17 @@ export class Workbook {
 		──────────────────────────────
 	*/
 
-	/** Creates a cell from its input, registers it and its dependencies, and sets a literal's value. */
+	/**
+	 * Creates a cell from its input, registers it and its dependencies, and sets a literal's value. One whose input throws
+	 * as it is read (a formula nested thousands deep, more than the stack holds) is `#ERROR!`, and the rest of the sheet as ever.
+	 */
 	private createNode(sheet: SheetState, row: number, col: number, input: string): CellNode {
-		const shape = splitInput(input)
 		const node: CellNode = {
 			sheet,
 			row,
 			col,
 			input,
-			isFormula: shape.kind === 'formula',
+			isFormula: false,
 			value: null,
 			volatile: false,
 			readsExternal: false,
@@ -565,6 +568,44 @@ export class Workbook {
 			resolvesReferences: false,
 			dependencies: { cells: [], ranges: [], variables: [], dynamic: [] }
 		}
+		const orError = (read: () => void) => {
+			try {
+				read()
+			} catch (error) {
+				// (Calculated all the same, it would show a value that doesn't follow every cell it reads.)
+				node.typed = node.formula = node.template = undefined
+				node.value = thrown(node, error)
+				if (node.isFormula) node.parseError = node.value as CellError
+			}
+		}
+		orError(() => this.readInput(node))
+		sheet.cells.set(positionKey(row, col), node)
+		if (sheet.inputExtent) {
+			sheet.inputExtent.rows = Math.max(sheet.inputExtent.rows, row + 1)
+			sheet.inputExtent.cols = Math.max(sheet.inputExtent.cols, col + 1)
+		}
+		orError(() => {
+			if (node.formula) this.register(node, node.formula)
+			// (The variables of maths asking for its answer, recorded as a `maths` part's are, so it is worked out again when
+			// one changes.)
+			const asked = node.typed ? askedLatex(input) : null
+			if (asked !== null) this.register(node, { type: 'maths', latex: asked, start: 0, end: 0 })
+			for (const piece of node.template ?? []) if (typeof piece !== 'string' && piece.parsed.ok) this.register(node, piece.parsed.node, node.name)
+		})
+		if (node.name !== undefined) {
+			let definers = this.nameDefinitions.get(node.name)
+			if (!definers) this.nameDefinitions.set(node.name, (definers = new Set()))
+			definers.add(node)
+			this.owners.delete(node.name)
+		}
+		return node
+	}
+
+	/** Reads a cell's input into its node: its formula, template or typed maths, its name, or a literal's value. */
+	private readInput(node: CellNode): void {
+		const { input } = node
+		const shape = splitInput(input)
+		node.isFormula = shape.kind === 'formula'
 		// Maths asking for its answer (`$x^2=$`) reads the sheet's variables, so it is calculated in the pass too.
 		const asked = shape.kind === 'literal' && canBeTypedMaths(input) ? askedLatex(input) : null
 		if (shape.kind === 'literal' && canBeTypedMaths(input)) {
@@ -586,22 +627,6 @@ export class Workbook {
 			if (parsed.ok) node.formula = parsed.node
 			else node.parseError = node.value = parsed.error
 		}
-		sheet.cells.set(positionKey(row, col), node)
-		if (sheet.inputExtent) {
-			sheet.inputExtent.rows = Math.max(sheet.inputExtent.rows, row + 1)
-			sheet.inputExtent.cols = Math.max(sheet.inputExtent.cols, col + 1)
-		}
-		if (node.formula) this.register(node, node.formula)
-		// (Its variables, recorded as a `maths` part's are, so it is worked out again when one changes.)
-		if (asked !== null) this.register(node, { type: 'maths', latex: asked, start: 0, end: 0 })
-		for (const piece of node.template ?? []) if (typeof piece !== 'string' && piece.parsed.ok) this.register(node, piece.parsed.node, node.name)
-		if (node.name !== undefined) {
-			let definers = this.nameDefinitions.get(node.name)
-			if (!definers) this.nameDefinitions.set(node.name, (definers = new Set()))
-			definers.add(node)
-			this.owners.delete(node.name)
-		}
-		return node
 	}
 
 	/** Removes a cell and everything registered for it. Returns the area its spill freed, if it had one. */
@@ -1040,6 +1065,9 @@ export class Workbook {
 			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => calculateTypedValue(node.input, this.context))))
 			value = recorded.value
 			node.jobs = recorded.jobs.length > 0 ? recorded.jobs : undefined
+		} catch (error) {
+			value = thrown(node, error)
+			node.jobs = undefined
 		} finally {
 			this.current = null
 		}
@@ -1099,7 +1127,8 @@ export class Workbook {
 
 	/**
 	 * Evaluates a cell's formula, then replaces its dynamic dependencies with the ranges OFFSET and
-	 * INDIRECT resolved to.
+	 * INDIRECT resolved to. A formula that throws is `#ERROR!`: passed on, one cell kept the whole note from being opened,
+	 * saved and taken in, on every device.
 	 * @returns the result, and whether the dynamic dependencies moved
 	 */
 	private evaluateTracked(node: CellNode): { result: Value; moved: boolean } {
@@ -1115,6 +1144,9 @@ export class Workbook {
 			const recorded = recordingJobs(() => (node.template ? this.evaluateTemplate(node, node.template) : evaluate(node.formula as Node, this.context)))
 			result = recorded.value
 			node.jobs = recorded.jobs.length > 0 ? recorded.jobs : undefined
+		} catch (error) {
+			result = thrown(node, error)
+			node.jobs = undefined
 		} finally {
 			this.current = null
 		}
@@ -1546,6 +1578,15 @@ function templatePieces(input: string, shape: Extract<InputShape, { kind: 'templ
 	}
 	if (shape.end > at) pieces.push(input.slice(at, shape.end))
 	return pieces
+}
+
+/**
+ * What a cell shows whose input threw as it was read or calculated: `#ERROR!` for a formula, text as it is written.
+ * Reported by its kind and place, once each.
+ */
+function thrown(node: CellNode, error: unknown): CellError | string {
+	reportOnce('a cell could not be worked out, so it shows #ERROR!, or its text as written.', error)
+	return node.isFormula ? err('#ERROR!', 'This formula can’t be worked out.') : node.input
 }
 
 /** The value a named cell gives its name, as one value: a template's part's, else the cell's own. */

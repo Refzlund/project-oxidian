@@ -21,6 +21,7 @@ import { cellDisplay } from '../math/value-text'
 import { applyFormatCode, formatCodeShows, parseFormatCode, type FormatMarks } from './format-code'
 import { codeLanguage } from './format-code-locale'
 import { isCellError, type CellError, type CellValue, type ColorName, type NumberFormat } from './model'
+import { oneCell, plainText } from './one-cell'
 
 /** Midnight of 1899-12-30 (UTC), Sheets' day 0. */
 const sheetsEpoch = Date.UTC(1899, 11, 30)
@@ -47,7 +48,8 @@ export function deviceLocale(): string {
  * - Numbers follow `format` (automatic when absent): automatic shows up to 10 significant digits with
  *   no float noise (`0.1 + 0.2` → `0.3`), whole numbers in full below 10^15, and scientific beyond;
  *   number and percent default to 2 decimals with thousands grouped; currency uses the ISO code's own
- *   decimals; dates and times use the locale's short forms; a duration is `26:15:00`.
+ *   decimals; dates and times use the locale's short forms; a duration is `26:15:00`. A number beyond what
+ *   can be a date, a time or a duration shows as automatic.
  *
  * @param locale - A BCP 47 tag for separators and date order (`da-DK` gives `1.234,50`). Default: the
  *   device's language. An invalid tag falls back to `en-US`.
@@ -66,7 +68,8 @@ export interface CellDisplay {
 /**
  * The text a cell shows for a value, as `formatCellValue` describes, and its colour: a `custom` format
  * shows numbers and text by its Excel code (with the colour its section names); a code that doesn't
- * parse shows the value as automatic, so a cell never fails to show.
+ * parse shows the value as automatic, so a cell never fails to show. Nor does an error in the formatting stop
+ * whatever shows the cell (the grid, the note's values, a chart, an export): it shows the plain value (`one-cell.ts`).
  *
  * @param locale - As for `formatCellValue`.
  * @example formatCellDisplay(-5, { kind: 'custom', code: '0.0;[Red]-0.0' }, 'en-US') // { text: '-5.0', color: 'red' }
@@ -80,6 +83,11 @@ export function formatCellDisplay(value: CellValue, format: NumberFormat | undef
 	// format. Only a number that is no number at all (NaN) shows #NUM!.
 	if (value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY) return { text: value > 0 ? '∞' : '-∞' }
 	if (typeof value === 'number' && Number.isNaN(value)) return { text: '#NUM!' }
+	return oneCell('a value in its format', () => formatted(value, format, locale), () => ({ text: plainText(value) }))
+}
+
+/** A finite number or a text in a format (`formatCellDisplay`). */
+function formatted(value: number | string, format: NumberFormat | undefined, locale: string): CellDisplay {
 	if (format?.kind === 'custom' && typeof format.code === 'string') {
 		const code = parseFormatCode(format.code)
 		// A language tag in the code (`[$kr.-414]`) sets its marks and names, whatever Obsidian's language is.
@@ -129,20 +137,13 @@ function formatNumber(value: number, format: NumberFormat | undefined, locale: s
 		case 'scientific':
 			return scientific(n, clampDecimals(format.decimals ?? 2), false, tag)
 		case 'date':
-			return dateFormatter(tag, { year: 'numeric', month: 'numeric', day: 'numeric' }).format(serialToDate(roundToSecond(n)))
+			return calendar(n, { year: 'numeric', month: 'numeric', day: 'numeric' }, tag)
 		case 'time':
-			return dateFormatter(tag, { hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(serialToDate(roundToSecond(n)))
+			return calendar(n, { hour: 'numeric', minute: '2-digit', second: '2-digit' }, tag)
 		case 'datetime':
-			return dateFormatter(tag, {
-				year: 'numeric',
-				month: 'numeric',
-				day: 'numeric',
-				hour: 'numeric',
-				minute: '2-digit',
-				second: '2-digit'
-			}).format(serialToDate(roundToSecond(n)))
+			return calendar(n, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }, tag)
 		case 'duration':
-			return duration(n)
+			return duration(n) ?? automatic(n, tag)
 		default:
 			// `automatic`, `text` (a number typed before the cell was set to text) and kinds from newer versions.
 			return automatic(n, tag)
@@ -150,8 +151,18 @@ function formatNumber(value: number, format: NumberFormat | undefined, locale: s
 }
 
 /**
+ * A serial as a date, a time or both.
+ * → GOTCHA: a date calculated with (`=A1*86400`) can lie beyond the last one there is (100 million days from 1970, either
+ *   way). `Intl` throws for it, and that one cell kept the whole note from being written (0.9.6): it shows as automatic.
+ */
+function calendar(serial: number, parts: Intl.DateTimeFormatOptions, locale: string): string {
+	const date = serialToDate(roundToSecond(serial))
+	return Number.isNaN(date.getTime()) ? automatic(serial, locale) : dateFormatter(locale, parts).format(date)
+}
+
+/**
  * A Sheets serial (days since 1899-12-30, fraction = time of day) as a Date whose UTC fields are that
- * wall-clock time. Rounded to the millisecond.
+ * wall-clock time. Rounded to the millisecond. An invalid Date beyond what a Date can hold.
  */
 export function serialToDate(serial: number): Date {
 	return new Date(sheetsEpoch + Math.round(serial * msPerDay))
@@ -206,17 +217,22 @@ function scientific(value: number, decimals: number, trim: boolean, locale: stri
  * locale puts it: `kr 100.00` in en-US, `100,00 kr.` in da-DK.
  */
 function currency(value: number, format: NumberFormat, locale: string): string {
-	const code = (format.currency ?? 'USD').toUpperCase()
+	// (A note may hold any JSON here, written by hand or by another program: what isn't text is no code.)
+	const code = typeof format.currency === 'string' ? format.currency.toUpperCase() : 'USD'
 	const digits = format.decimals === undefined ? {} : fixedDigits(format.decimals, 2, format.grouping)
-	const grouping = format.grouping === undefined ? {} : { useGrouping: format.grouping }
+	const grouping = format.grouping === undefined ? {} : { useGrouping: grouped(format.grouping) }
 	const display: Intl.NumberFormatOptions = format.symbol === 'narrow' ? { currencyDisplay: 'narrowSymbol' } : {}
 	if (!/^[A-Z]{3}$/.test(code)) return `${numberFormatter(locale, fixedDigits(format.decimals, 2, format.grouping)).format(value)} ${code}`
 	return numberFormatter(locale, { style: 'currency', currency: code, ...display, ...grouping, ...digits }).format(value)
 }
 
-/** A duration as hours (not wrapped at 24), minutes and seconds: `26:15:00`, `-0:30:00`. */
-function duration(days: number): string {
+/**
+ * A duration as hours (not wrapped at 24), minutes and seconds: `26:15:00`, `-0:30:00`. Null past 2^53 seconds, where
+ * no exact second is left to show.
+ */
+function duration(days: number): string | null {
 	const total = Math.round(Math.abs(days) * secondsPerDay)
+	if (!Number.isSafeInteger(total)) return null
 	const hours = Math.floor(total / 3600)
 	const minutes = Math.floor((total % 3600) / 60)
 	const seconds = total % 60
@@ -232,8 +248,11 @@ function roundToSecond(serial: number): number {
 /** Fixed decimals for `Intl.NumberFormat`. */
 function fixedDigits(decimals: number | undefined, fallback: number, grouping: boolean | undefined): Intl.NumberFormatOptions {
 	const digits = clampDecimals(decimals ?? fallback)
-	return { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: grouping ?? true }
+	return { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: grouped(grouping) }
 }
+
+/** Whether thousands are grouped: unless a format says `false` (a note may hold any JSON there, and `Intl` throws for most of it). */
+const grouped = (grouping: unknown): boolean => grouping !== false
 
 /** Decimals kept to what `Intl` and `toExponential` both take. */
 function clampDecimals(decimals: number): number {

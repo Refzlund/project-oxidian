@@ -105,6 +105,27 @@ describe('number formats', () => {
 		expect(show(0.5 / 24, { kind: 'duration' })).toBe('0:30:00')
 		expect(show(-1 / 24, { kind: 'duration' })).toBe('-1:00:00')
 	})
+
+	test('a number beyond what a date, a time or a duration can be shows as the plain number', () => {
+		// The last day a Date can hold, and the first: 100 million days from 1970.
+		const [last, first] = [100_025_569, -99_974_431]
+		for (const kind of ['date', 'time', 'datetime'] as const) {
+			for (const within of [last, first]) expect(show(within, { kind })).not.toBe(show(within))
+			for (const beyond of [last + 1, first - 1, 4_512_345_678, -4_512_345_678, 1e21, 1e300, -Number.MAX_VALUE]) expect(show(beyond, { kind })).toBe(show(beyond))
+		}
+		expect(show(200_000_000.5, { kind: 'date' }, 'da-DK')).toBe('200000000,5')
+		expect(show(1e11, { kind: 'duration' })).toBe('2400000000000:00:00')
+		for (const beyond of [1.1e11, -1.1e11, 1e300, Number.MAX_VALUE]) expect(show(beyond, { kind: 'duration' })).toBe(show(beyond))
+	})
+
+	test('settings of a format that are of another type (written by hand, or by another program) count as none', () => {
+		const odd = (format: object) => show(1234.5, format as NumberFormat)
+		expect(odd({ kind: 'number', grouping: 'yes' })).toBe('1,234.50')
+		expect(odd({ kind: 'percent', grouping: 2 })).toBe('123,450.00%')
+		expect(odd({ kind: 'currency', currency: 5, grouping: 'yes' })).toBe('$1,234.50')
+		expect(odd({ kind: 'currency', currency: { a: 1 }, decimals: 1 })).toBe('$1,234.5')
+		expect(odd({ kind: 'number', grouping: false })).toBe('1234.50')
+	})
 })
 
 describe('serials', () => {

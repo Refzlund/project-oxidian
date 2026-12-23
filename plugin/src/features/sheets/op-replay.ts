@@ -6,6 +6,8 @@
 	command used, so the result is the same to the letter: on a whole spreadsheet, or on one cell alone to learn
 	where it went and what its formula became.
 
+	→ KEY: on a tab that isn't there (somebody deleted it meanwhile, or made it and hasn't sent it), a change does nothing:
+	  its lines are gone with the tab, and formulas that read them say so already (`deleteSheet`).
 	→ KEY: one cell alone moves, and its formula is rewritten, as it would be among all the others: each change
 	  here reads only the cell's own address and formula and the sheets' names (`changeLines`, `moveCells`,
 	  `reorderRows`). The one difference: a row moved onto a cell holding comments gives the moved cell those
@@ -13,14 +15,16 @@
 */
 
 import { formatCell, parseCell, type CellRange } from './address'
+import { hasSheet } from './edit'
 import { cellLine, lineKey, serializeSheet } from './format'
 import type { CellData, Spreadsheet } from './model'
 import type { SheetShift } from './line-shift'
 import type { LineOp } from './sheet-ops'
 import { deleteLines, insertLines, moveLines, reorderRows } from './structure'
 
-/** `spreadsheet` with `op` done to it, as its author's command did it. Its sheet must be there. */
+/** `spreadsheet` with `op` done to it, as its author's command did it; as it is where it hasn't got `op`'s sheet. */
 export function replayOp(spreadsheet: Spreadsheet, op: LineOp): Spreadsheet {
+	if (!hasSheet(spreadsheet, op.sheet)) return spreadsheet
 	if (op.kind === 'rows') return reorderRows(spreadsheet, op.sheet, op.first, op.cols, op.order)
 	if (op.kind === 'move') return moveLines(spreadsheet, op.sheet, op.axis, op.at, op.count, op.to)
 	return op.count > 0 ? insertLines(spreadsheet, op.sheet, op.axis, op.at, op.count) : deleteLines(spreadsheet, op.sheet, op.axis, op.at, -op.count)

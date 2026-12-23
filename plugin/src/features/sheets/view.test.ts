@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
@@ -17,6 +17,8 @@ import { appendLines, readLines } from '@oxidian/comments/section'
 import type { CommentLine } from '@oxidian/comments/lines'
 import { withThreadOn } from './comment-cells'
 import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
+import { heldTimers, throwingPlaces, throwingView, until } from '../../testing/throwing-view'
+import { toldAfter } from '../../shared/not-saved'
 
 /*
 	`SheetView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `onClose`, `loadFile`,
@@ -270,8 +272,11 @@ class NoticeStandIn {
 		this.containerEl.appendChild(this.messageEl)
 		noticesShown.push(this)
 	}
-	/** Taken off the screen: one refreshed takes its place (`NoticeOptions.refreshed`). */
-	hide() {}
+	/** Taken off the screen: one refreshed takes its place (`NoticeOptions.refreshed`), or what it says is over (`NotSaved`). */
+	hide() {
+		this.hidden = true
+	}
+	hidden = false
 }
 /** Every notice shown, in the order of `noticesBy`. */
 const noticesShown: NoticeStandIn[] = []
@@ -329,6 +334,7 @@ const deviceBar = {
 mock.module('./formula-bar.svelte', () => ({ formulaBarOf: () => deviceBar }))
 
 const { SheetView, tellHeldSaves } = await import('./view')
+const { OwnChanges } = await import('./own-changes')
 
 /** A spreadsheet note's text holding `cells`. */
 const noteText = (cells: Record<string, string>) => `---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith(cells))}\n`
@@ -399,6 +405,16 @@ function fakeApp(notes: Record<string, string>) {
 		},
 		/** Another view of this vault told of every modify, as Obsidian tells every open view of the file. */
 		watch: (view: { onModify(file: TFile): void }) => void views.push(view)
+	}
+}
+
+/** Runs `act` with nothing in the console: errors put in by a test are said there. */
+async function withoutConsole(act: () => Promise<void>): Promise<void> {
+	const said = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		await act()
+	} finally {
+		said.mockRestore()
 	}
 }
 
@@ -720,6 +736,95 @@ describe('saving while a change arrives from elsewhere', () => {
 	})
 })
 
+describe('a sheet without sync that can\'t be written', () => {
+	test('is told of after five seconds, once, and the notice goes once it is saved', async () => {
+		const timers = heldTimers(toldAfter)
+		const from = noticesShown.length
+		try {
+			const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+			let throws = true
+			Object.defineProperty(session, 'workbook', {
+				get() {
+					if (throws) throw new RangeError('put in by a test')
+					return new Workbook(session.spreadsheet)
+				}
+			})
+			session.type('A2', 'ours')
+			for (let i = 0; i < 2; i++) await expect(view.save()).rejects.toThrow('put in by a test')
+			expect(noticesShown.slice(from)).toHaveLength(0)
+			timers.run()
+			await settle()
+			expect(noticesBy.slice(from).map(({ message }) => message)).toEqual(["Oxidian: Budget can't be saved right now. Copy what you've typed since, then close it and open it again."])
+			throws = false
+			await view.save()
+			expect(noticesShown[from].hidden).toBe(true)
+			expect(vault.disk('Budget')).toContain('ours')
+		} finally {
+			timers.stop()
+		}
+	})
+})
+
+describe('a change from elsewhere that can\'t be taken in', () => {
+	/** The view on `Budget`, its sheet throwing at each load until `throws.now` is false, and another's change of it in the file. */
+	async function opened() {
+		const made = await openView({ Budget: noteText({ A1: '1' }), Costs: noteText({ A1: '9' }) }, 'Budget')
+		const { load } = made.session
+		const throws = { now: true }
+		made.session.load = (...args) => {
+			if (throws.now) throw new TypeError('put in by a test')
+			load.apply(made.session, args)
+		}
+		const theirs = noteText({ A1: '1', B1: 'theirs' })
+		made.vault.outside('Budget', theirs)
+		await settle()
+		return { ...made, throws, theirs }
+	}
+
+	test('isn\'t written over by the next save: it is taken in first, or nothing is written', async () => {
+		await withoutConsole(async () => {
+			const { vault, view, session, throws, theirs } = await opened()
+			session.type('A2', 'ours')
+			for (let i = 0; i < 2; i++) await expect(view.save()).rejects.toThrow('put in by a test')
+			expect(vault.disk('Budget')).toBe(theirs)
+			throws.now = false
+			await view.save()
+			expect(readSheetNote(vault.disk('Budget')).spreadsheet.cells.map((c) => [c.cell, c.input]).sort()).toEqual([['A1', '1'], ['A2', 'ours'], ['B1', 'theirs']])
+			expect(session.spreadsheet.cells.map((c) => c.input).sort()).toEqual(['1', 'ours', 'theirs'])
+		})
+	})
+
+	test('nor as the sheet is closed, and what was typed is offered to copy', async () => {
+		await withoutConsole(async () => {
+			const { vault, view, session, theirs } = await opened()
+			session.type('A2', 'ours')
+			const from = noticesBy.length
+			await expect(view.onClose()).rejects.toThrow('put in by a test')
+			expect(vault.disk('Budget')).toBe(theirs)
+			const told = await offered(from)
+			expect(told.map(({ message }) => message)).toEqual(['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
+			expect(told[0].copy).toContain('"input":"ours"')
+		})
+	})
+
+	test('once the file is taken in, saves don\'t read it again', async () => {
+		await withoutConsole(async () => {
+			const { vault, view, session, throws } = await opened()
+			throws.now = false
+			await view.save()
+			let reads = 0
+			const { read } = vault.app.vault
+			vault.app.vault.read = (file) => (reads++, read(file))
+			session.type('A2', 'ours')
+			await view.save()
+			// (Its own save coming back is read once.)
+			await settle()
+			expect(reads).toBe(1)
+			expect(vault.disk('Budget')).toContain('ours')
+		})
+	})
+})
+
 describe('writing comments through the view’s own save path', () => {
 	/** A thread's line, or a message in it, by `name` (another device's or ours). */
 	const thread = (id: string): CommentLine => ({ type: 'thread', id, by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' })
@@ -908,8 +1013,9 @@ describe('two people in one spreadsheet, live', () => {
 		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld(), momentary: (op: unknown) => view.liveMomentary(op) } : {}
 		// (Against the bound path, which a rename moves, as `ViewBindings` keeps it: `renamed`.)
 		const binding = { path: 'Budget.md' }
-		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === binding.path, ...ops })
-		return { ...opened, doc, ytext, live, binding }
+		const bound = throwingView({ text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), failing: (now) => view.liveFailing(now), valid: () => view.liveFile() === binding.path, ...ops })
+		const live = new LiveText(note as never, bound.view)
+		return { ...opened, doc, ytext, live, binding, throws: bound.throws }
 	}
 
 	/**
@@ -1071,6 +1177,546 @@ describe('two people in one spreadsheet, live', () => {
 			if (Date.now() > until) throw new Error(`not at rest: ${onTheWay} on the way, held by a ${a.view.liveHeld()}, by b ${b.view.liveHeld()}\n\na has\n${texts().join('\n\nb has\n')}`)
 		}
 	}
+
+	/*
+		A view that throws. Up to 0.9.6 an error as another person's text arrived took it as read: the next cell typed here
+		wrote the old sheet over theirs, for everybody. And nothing of the note was stored or sent any more (`LiveText`), so
+		one date too large to be one ended the whole sheet.
+	*/
+	describe('an error in one of the two views', () => {
+		/** The console's errors are read by the tests, not shown: what `act` had said there. */
+		const quietly = async (act: () => Promise<void>) => {
+			const said = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await act()
+				return said.mock.calls.map((call) => String(call[0]))
+			} finally {
+				said.mockRestore()
+			}
+		}
+		/** The notes of `sides` hold each of `values`. */
+		const reached = async (sides: Person[], ...values: string[]) => {
+			await until(() => sides.every((side) => values.every((value) => side.ytext.toString().includes(value))))
+			for (const side of sides) for (const value of values) expect(side.ytext.toString()).toContain(value)
+		}
+		/** Both rest with one text, in which every record has what `expected` says, and both show it. */
+		const bothHave = async (people: { a: Person; b: Person }, expected: Record<string, Record<string, string>>) => {
+			await atRest(people)
+			expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+			for (const side of [people.a, people.b]) expect(byRecord(side)).toEqual({ name1: {}, name2: {}, name3: {}, name4: {}, name5: {}, name6: {}, ...expected })
+		}
+		/** `session`'s sheet can't be written while `throws.now` holds, as when a date was too large to be one. */
+		const unwritable = (session: SessionStandIn, now = true) => {
+			const throws = { now }
+			Object.defineProperty(session, 'workbook', {
+				get() {
+					if (throws.now) throw new RangeError('put in by a test')
+					return new Workbook(session.spreadsheet)
+				}
+			})
+			return throws
+		}
+
+		test.each(throwingPlaces)('%s: nobody loses a value, and the note goes on being sent', async (place) => {
+			const said = await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B1', 'hers1')
+				b.session.type('B2', 'his1')
+				await until(() => a.ytext.toString().includes('hers1') && b.ytext.toString().includes('his1'))
+				a.throws.add(place)
+				online()
+				// (Her note has his value whatever her view does, and she goes on typing.)
+				await reached([a, b], 'his1')
+				a.session.type('B3', 'hers2')
+				b.session.type('B4', 'his2')
+				await reached([a, b], 'his1', 'his2')
+				a.throws.clear()
+				a.session.type('B5', 'hers3')
+				await bothHave(people, { name1: { B: 'hers1' }, name2: { B: 'his1' }, name3: { B: 'hers2' }, name4: { B: 'his2' }, name5: { B: 'hers3' } })
+			})
+			expect(said.join('\n')).not.toContain('put in by a test')
+		})
+
+		test.each(throwingPlaces)('%s: the rows others changed meanwhile are moved once each, every value beside its record', async (place) => {
+			const { insertLines, deleteLines } = await import('./structure')
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B5', 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await until(() => a.ytext.toString().includes('for name5'))
+				a.throws.add(place)
+				online()
+				await reached([b], 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 0, 2))
+				b.session.type('B3', 'for name1')
+				await reached([a], 'for name1')
+				b.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
+				await Bun.sleep(20)
+				a.throws.clear()
+				a.session.select(null)
+				a.live.sync()
+				await bothHave(people, { name1: { B: 'for name1' }, name5: { B: 'for name5' } })
+			})
+		})
+
+		test('one change of rows followed but not sent, and two more missed: the value stands once, beside its record', async () => {
+			const { insertLines } = await import('./structure')
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B5', 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await until(() => a.ytext.toString().includes('for name5'))
+				a.throws.add('as its text is read')
+				online()
+				await until(() => cells(a).B6 === 'for name5' && b.ytext.toString().includes('for name5'))
+				a.throws.add('before a text is taken in')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 0, 2))
+				await settle()
+				b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				b.session.type('B4', 'for name1')
+				await reached([a], 'for name1')
+				a.throws.clear()
+				a.live.sync()
+				await bothHave(people, { name1: { B: 'for name1' }, name5: { B: 'for name5' } })
+			})
+		})
+
+		test('an error in the middle of following a change of rows: the text alone is taken in, each value once, and she is asked to look', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B5', 'hers')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await until(() => a.ytext.toString().includes('hers'))
+				const arrived = spyOn(OwnChanges.prototype, 'arrived').mockImplementationOnce(() => {
+					throw new TypeError('put in by a test')
+				})
+				try {
+					online()
+					await atRest(people)
+				} finally {
+					arrived.mockRestore()
+				}
+				b.session.type('C1', 'his')
+				await atRest(people)
+				expect(a.ytext.toString()).toBe(b.ytext.toString())
+				for (const side of [a, b]) {
+					const inputs = Object.values(cells(side))
+					expect(inputs.filter((input) => ['hers', 'his'].includes(input!)).sort()).toEqual(['hers', 'his'])
+					expect(inputs.filter((input) => input!.startsWith('name')).sort()).toEqual(['name1', 'name2', 'name3', 'name4', 'name5', 'name6'])
+				}
+			})
+			expect(notices.slice(told)).toEqual(['Oxidian: Someone changed the rows of Sheet 1 at the same moment as you: check that its cells are where they should be.'])
+		})
+
+		test('one that can\'t be written nor followed as it gives up waiting: what she typed is still there once his next value comes', async () => {
+			const { insertLines } = await import('./structure')
+			await quietly(async () => {
+				const both = await idsInOrder('first wins', () => steppedPair(records(), [2, 7]))
+				// (Rows below the names change no text, so what she holds reads as her note did before she typed.)
+				await idsInOrder('first wins', async () => {
+					both.a.session.apply((s) => insertLines(s, 's1', 'row', 30, 1))
+					both.b.session.apply((s) => insertLines(s, 's1', 'row', 40, 1))
+				})
+				await settle()
+				both.deliver('b', true)
+				await settle()
+				expect(both.a.view.liveHeld()).toBe(true)
+				const throws = unwritable(both.a.session)
+				both.a.session.type('C1', 'hers')
+				const arrived = spyOn(OwnChanges.prototype, 'arrived').mockImplementation(() => {
+					throw new TypeError('put in by a test')
+				})
+				await Bun.sleep(3200)
+				arrived.mockRestore()
+				expect(cells(both.a).C1).toBe('hers')
+				// (It can be written again just as his next value comes.)
+				throws.now = false
+				both.b.session.type('C2', 'his')
+				await settle()
+				both.deliver('b', true)
+				await settle()
+				expect(cells(both.a)).toMatchObject({ C1: 'hers', C2: 'his' })
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				expect(cells(both.b)).toMatchObject({ C1: 'hers', C2: 'his' })
+			})
+		}, 20_000)
+
+		test('own changes that can\'t be followed are given up at the first error: the next change of rows is followed as ever, and she is asked to look once', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				const { arrived, reset } = OwnChanges.prototype
+				let given = false
+				const hers = [
+					spyOn(OwnChanges.prototype, 'arrived').mockImplementation(function (this: InstanceType<typeof OwnChanges>, ...args) {
+						if (!given) throw new TypeError('put in by a test')
+						return arrived.apply(this, args)
+					}),
+					spyOn(OwnChanges.prototype, 'reset').mockImplementation(function (this: InstanceType<typeof OwnChanges>, ...args) {
+						given = true
+						return reset.apply(this, args)
+					})
+				]
+				try {
+					b.session.apply((s) => insertLines(s, 's1', 'row', 5, 1))
+					await atRest(people)
+					offline()
+					a.session.type('B4', 'for name4')
+					b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+					await until(() => a.ytext.toString().includes('for name4'))
+					online()
+					await bothHave(people, { name4: { B: 'for name4' } })
+				} finally {
+					for (const spy of hers) spy.mockRestore()
+				}
+			})
+			expect(notices.slice(told)).toEqual(['Oxidian: Someone changed the rows of Sheet 1 at the same moment as you: check that its cells are where they should be.'])
+		})
+
+		test('a sheet that can\'t be written is handed nothing it would have to merge unwritten, and then all of it', async () => {
+			const { insertLines } = await import('./structure')
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				const throws = unwritable(a.session)
+				a.session.type('B5', 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				b.session.type('B2', 'for name1')
+				await reached([a], 'for name1')
+				expect(cells(a)).toMatchObject({ A1: 'name1', B5: 'for name5' })
+				throws.now = false
+				a.live.sync()
+				await bothHave(people, { name1: { B: 'for name1' }, name5: { B: 'for name5' } })
+			})
+		})
+
+		test('one that can\'t be written only once it has taken a change of rows in: nothing is unknown, so she isn\'t asked to look', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b, offline, online } = people
+				offline()
+				a.session.type('B5', 'for name5')
+				b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await until(() => a.ytext.toString().includes('for name5'))
+				const throws = unwritable(a.session)
+				online()
+				await until(() => cells(a).A6 === 'name5')
+				expect(byRecord(a).name5).toEqual({ B: 'for name5' })
+				throws.now = false
+				a.session.type('C1', 'more')
+				await bothHave(people, { name1: { C: 'more' }, name5: { B: 'for name5' } })
+			})
+			expect(notices.slice(told)).toEqual([])
+		})
+
+		test.each([
+			['among the names', 4, 0],
+			['below them, which changes no text', 30, 40]
+		])('one that can\'t be written as it gives up waiting for a race\'s answer, rows put in %s: what she typed meanwhile is kept, and sent once it can be', async (_, hersAt, hisAt) => {
+			const { insertLines } = await import('./structure')
+			await quietly(async () => {
+				const both = await idsInOrder('first wins', () => steppedPair(records(), [2, 7]))
+				// (Change ids drawn in order: hers is the lower, and wins, so she holds his until his answer.)
+				await idsInOrder('first wins', async () => {
+					both.a.session.apply((s) => insertLines(s, 's1', 'row', hersAt, 1))
+					both.b.session.apply((s) => insertLines(s, 's1', 'row', hisAt, 1))
+				})
+				await settle()
+				both.deliver('b', true)
+				await settle()
+				expect(both.a.view.liveHeld()).toBe(true)
+				const throws = unwritable(both.a.session)
+				both.a.session.type('C1', 'typed while held')
+				// (The view holds a race's answer for 3 s: `maxAnswerWait`.)
+				await Bun.sleep(3200)
+				expect(both.a.view.liveHeld()).toBe(false)
+				expect(Object.values(cells(both.a))).toContain('typed while held')
+				throws.now = false
+				both.a.session.type('D1', 'more')
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) {
+					const inputs = Object.values(cells(side))
+					expect(inputs.filter((input) => input === 'typed while held')).toHaveLength(1)
+					expect(inputs.filter((input) => input!.startsWith('name')).sort()).toEqual(['name1', 'name2', 'name3', 'name4', 'name5', 'name6'])
+				}
+			})
+		}, 20_000)
+
+		test('an error as the sheet is shown: the next cell typed writes nothing old over the others', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				const { load } = a.session
+				a.session.load = () => {
+					throw new TypeError('put in by a test')
+				}
+				b.session.type('B1', 'his')
+				await reached([a], 'his')
+				a.session.type('B2', 'hers1')
+				await Bun.sleep(20)
+				a.session.load = load
+				a.session.type('B3', 'hers2')
+				await bothHave(people, { name1: { B: 'his' }, name2: { B: 'hers1' }, name3: { B: 'hers2' } })
+			})
+		})
+
+		test('a sheet that can\'t be written: the cell in the way cleared after his change came, his value stays and hers go out', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				const throws = unwritable(a.session)
+				a.session.type('B1', 'hers1')
+				a.session.type('C1', 'in the way')
+				b.session.type('B2', 'his1')
+				await reached([a], 'his1')
+				expect(b.ytext.toString()).not.toContain('hers1')
+				throws.now = false
+				a.session.type('C1', '')
+				await bothHave(people, { name1: { B: 'hers1' }, name2: { B: 'his1' } })
+			})
+		})
+
+		test('a sheet that can\'t be written, closed and opened again: his value is there, and what she types then goes out', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				unwritable(a.session)
+				a.session.type('B1', 'hers1')
+				b.session.type('B2', 'his1')
+				await reached([a], 'his1')
+				await expect(a.view.onClose()).rejects.toThrow('put in by a test')
+				unload(a)
+				a.view.liveAttach(null)
+				const again = await person(a.ytext.toString(), a.doc)
+				again.session.type('B3', 'hers2')
+				await bothHave({ a: again, b }, { name2: { B: 'his1' }, name3: { B: 'hers2' } })
+			})
+		})
+
+		test('two panes of one device, one throwing: the other shows what comes, and sends', async () => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				const second = await person(records(), a.doc)
+				a.throws.add('before a text is taken in')
+				b.session.type('B1', 'his1')
+				await reached([a], 'his1')
+				second.session.type('B2', 'hers1')
+				await bothHave({ a: second, b }, { name1: { B: 'his1' }, name2: { B: 'hers1' } })
+				a.throws.clear()
+				b.session.type('B3', 'his2')
+				await bothHave(people, { name1: { B: 'his1' }, name2: { B: 'hers1' }, name3: { B: 'his2' } })
+			})
+		})
+
+		test('a view that throws every time: nothing of it is sent, the other goes on, and the console is told once', async () => {
+			const said = await quietly(async () => {
+				const { a, b } = await pair(records())
+				for (const place of throwingPlaces) a.throws.add(place)
+				for (let i = 0; i < 10; i++) {
+					a.session.type('B1', `hers${i}`)
+					b.session.type('B2', `his${i}`)
+					await reached([a], `his${i}`)
+				}
+				await atRest({ a: b, b })
+				expect(b.ytext.toString()).not.toContain('hers')
+				expect(cells(b)).toMatchObject({ B2: 'his9', A6: 'name6' })
+			})
+			expect(said.length).toBeLessThanOrEqual(2)
+		})
+
+		const cantBeSaved = "Oxidian: Budget can't be saved right now. Copy what you've typed since, then close it and open it again."
+
+		test('after five seconds of it she is told, once; and the notice goes as soon as it works again', async () => {
+			const timers = heldTimers(toldAfter)
+			const from = noticesShown.length
+			try {
+				await quietly(async () => {
+					const people = await pair(records())
+					const { a, b } = people
+					a.throws.add('before a text is taken in')
+					b.session.type('B1', 'his1')
+					await reached([a], 'his1')
+					a.session.type('B2', 'hers1')
+					await settle()
+					expect(noticesShown.slice(from)).toHaveLength(0)
+					expect(timers.run()).toBe(1)
+					await settle()
+					expect(noticesBy.slice(from).map(({ message }) => message)).toEqual([cantBeSaved])
+					expect(noticesShown[from]).toMatchObject({ duration: 0, hidden: false })
+					// (Once, however long it goes on.)
+					b.session.type('B3', 'his2')
+					await reached([a], 'his2')
+					timers.run()
+					await settle()
+					expect(noticesShown.slice(from)).toHaveLength(1)
+					a.throws.clear()
+					a.session.type('B4', 'hers2')
+					await bothHave(people, { name1: { B: 'his1' }, name2: { B: 'hers1' }, name3: { B: 'his2' }, name4: { B: 'hers2' } })
+					expect(noticesShown[from].hidden).toBe(true)
+					expect(timers.run()).toBe(0)
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(noticesShown.slice(from)).toHaveLength(1)
+		})
+
+		test('an error of a moment isn\'t told: it works again before, or as it is tried once more', async () => {
+			const timers = heldTimers(toldAfter)
+			const from = noticesShown.length
+			try {
+				await quietly(async () => {
+					const people = await pair(records())
+					const { a, b } = people
+					a.throws.add('as its text is read')
+					a.session.type('B1', 'hers1')
+					await settle()
+					a.throws.clear()
+					a.session.type('B2', 'hers2')
+					await atRest(people)
+					expect(timers.run()).toBe(0)
+					// (Nothing happens any more until the five seconds are over.)
+					a.throws.add('before a text is taken in')
+					b.session.type('B3', 'his')
+					await reached([a], 'his')
+					await settle()
+					a.throws.clear()
+					expect(timers.run()).toBe(1)
+					await bothHave(people, { name1: { B: 'hers1' }, name2: { B: 'hers2' }, name3: { B: 'his' } })
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(noticesShown.slice(from)).toHaveLength(0)
+		})
+
+		test('someone who may only read is told nothing: there is nothing of theirs to save', async () => {
+			const timers = heldTimers(toldAfter)
+			const from = noticesShown.length
+			try {
+				await quietly(async () => {
+					const { a, b } = await pair(records())
+					a.view.liveAttach({ changed: () => a.live.changed(), awareness: new Awareness(new Y.Doc()), readOnly: true })
+					a.throws.add('before a text is taken in')
+					b.session.type('B1', 'his1')
+					await reached([a], 'his1')
+					expect(timers.run()).toBe(0)
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(noticesShown.slice(from)).toHaveLength(0)
+		})
+
+		test('closed while what she typed reaches nobody: told at once, with the note\'s text to copy; with nothing typed, not', async () => {
+			for (const typed of [true, false]) {
+				await quietly(async () => {
+					const { a, b } = await pair(records())
+					a.throws.add('before a text is taken in')
+					b.session.type('B1', 'his1')
+					await reached([a], 'his1')
+					if (typed) a.session.type('B2', 'hers1')
+					await settle()
+					const from = noticesBy.length
+					await a.view.onClose()
+					const told = await offered(from)
+					expect(told.map(({ message }) => message)).toEqual(typed ? ['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'] : [])
+					if (typed) expect(told[0].copy).toContain('"input":"hers1"')
+					unload(a)
+				})
+			}
+		})
+
+		test('a change of rows that throws once the others agreed: they are let go on, and he is told it wasn\'t made', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const both = await steppedPair(records(), [10, 5], true)
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				both.a.session.apply = () => {
+					throw new TypeError('put in by a test')
+				}
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				both.b.session.type('B5', 'hers')
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) {
+					expect(byRecord(side)).toEqual({ name1: {}, name2: {}, name3: {}, name4: {}, name5: { B: 'hers' }, name6: {} })
+					expect(side.view.liveAgreeing).toBe(false)
+				}
+			})
+			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made. Try again."])
+		})
+
+		test('one that throws only once it is made: he isn\'t told that it wasn\'t, and both have it', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			await quietly(async () => {
+				const both = await steppedPair(records(), [10, 5], true)
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				const { apply } = SessionStandIn.prototype
+				both.a.session.apply = (...args) => {
+					apply.apply(both.a.session, args)
+					throw new TypeError('put in by a test')
+				}
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				for (const side of [both.a, both.b]) {
+					expect(cells(side)).toMatchObject({ A2: 'name2', A4: 'name3' })
+					expect(side.view.liveAgreeing).toBe(false)
+				}
+			})
+			expect(notices.slice(told)).toEqual([])
+		})
+	})
+
+	test('bound live, an edit another program made in the file that can\'t be taken in isn\'t written over by a save: it is taken in later, and sent', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const people = await pair(records())
+			const { a, b } = people
+			const { load } = a.session
+			a.session.load = () => {
+				throw new TypeError('put in by a test')
+			}
+			const theirs = a.vault.disk('Budget').replace('"cell":"A2","input":"name2"', '"cell":"A2","input":"by hand"')
+			a.vault.outside('Budget', theirs)
+			await settle()
+			a.session.type('B1', 'hers')
+			await expect(a.view.save()).rejects.toThrow('put in by a test')
+			expect(a.vault.disk('Budget')).toBe(theirs)
+			a.session.load = load
+			await a.view.save()
+			await atRest(people)
+			for (const side of [a, b]) expect(cells(side)).toMatchObject({ A2: 'by hand', B1: 'hers' })
+			expect(cells({ session: { spreadsheet: readSheetNote(a.vault.disk('Budget')).spreadsheet } as never })).toMatchObject({ A2: 'by hand', B1: 'hers' })
+		} finally {
+			said.mockRestore()
+		}
+	})
 
 	test('waiting for rest never waits for two devices to agree: one update lost, they come to rest apart (guard: of every test that compares after it)', async () => {
 		const people = await pair(records(), 20)
@@ -2450,6 +3096,117 @@ describe('two people in one spreadsheet, live', () => {
 		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
 		for (const side of [both.a, both.b]) expect(cells(side).C2).toBe('arthur')
 		expect(notices.slice(told)).toEqual(["Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: basia"])
+	})
+
+	describe('a tab deleted elsewhere while its rows are being changed', () => {
+		/** Both with a second tab, "Two", with one record in it. */
+		async function withSecondTab(present: boolean) {
+			const { addSheet } = await import('./tabs')
+			const both = await steppedPair(records(), [10, 5], present)
+			let id = ''
+			both.a.session.apply((s) => {
+				const added = addSheet(s)
+				id = added.sheetId
+				return setInput(added.spreadsheet, id, { row: 0, col: 0 }, 'on the second')
+			})
+			await settle()
+			await drain(both)
+			return { both, id }
+		}
+
+		test.each([false, true])('the others answered, and it is gone: her change isn’t made, said (but where she deleted it herself), and both go on alike (hers: %p)', async (hers) => {
+			const { insertLines } = await import('./structure')
+			const { deleteSheet } = await import('./tabs')
+			const { both, id } = await withSecondTab(true)
+			const told = notices.length
+			both.b.session.apply((s) => insertLines(s, id, 'row', 0, 1))
+			await settle()
+			expect(both.b.view.liveAgreeing).toBe(true)
+			both[hers ? 'b' : 'a'].session.apply((s) => deleteSheet(s, id))
+			await settle()
+			await drain(both)
+			expect(notices.slice(told)).toEqual(hers ? [] : ["Oxidian: The tab “Sheet 2” was deleted elsewhere, so your change of its rows or columns wasn't made."])
+			// (What comes in after it is still taken in, on both sides.)
+			both.a.session.type('B2', 'after')
+			both.b.session.type('B3', 'hers')
+			await settle()
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) {
+				expect(side.session.spreadsheet.sheets).toHaveLength(1)
+				expect([cells(side).B2, cells(side).B3, side.view.liveAgreeing]).toEqual(['after', 'hers', false])
+			}
+		})
+
+		/** Basia typed five values on "Two", Arthur, away since before that, put a row into the first tab, and so did she once the tab was gone. */
+		test.each([
+			['Carl deleted it', 3],
+			['she deleted it herself', 2]
+		])('seen gone before a race on the first tab is settled (%s): nobody is told that its cells were changed', async (_case, count) => {
+			const { insertLines } = await import('./structure')
+			const { deleteSheet } = await import('./tabs')
+			const start = spreadsheetWith(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`A${n}`, `name${n}`])))
+			// (So many cells that deleting it isn't kept as an edit of each: `maxChanged`.)
+			const text = `---\noxidian-sheet: true\n---\n${sheetBlock({ ...start, sheets: [...start.sheets, { sheet: 's2', name: 'Two', order: 1 }], cells: [...start.cells, ...Array.from({ length: 210 }, (_, i) => ({ sheet: 's2', cell: `A${i + 1}`, input: `line${i + 1}` }))] })}\n`
+			for (const order of orders) {
+				const told = notices.length
+				await idsInOrder(order, async () => {
+					const group = await steppedGroup(text, [10, 5, 20].slice(0, count), false)
+					const { a, b, c } = group.people
+					for (let row = 0; row < 5; row++) {
+						b.session.apply((s) => setInput(s, 's2', { row, col: 3 }, `typed${row}`))
+						await settle()
+					}
+					// All but what is Arthur's goes on its way.
+					const withoutHim = async () => {
+						for (let round = 0; round < 10; round++) {
+							for (const hop of group.hops().filter(({ label }) => !label.endsWith('a') && !label.startsWith('a'))) {
+								hop.run(true)
+								await settle()
+							}
+						}
+					}
+					await withoutHim()
+					;(c ?? b).session.apply((s) => deleteSheet(s, 's2'))
+					await settle()
+					await withoutHim()
+					expect(b.session.spreadsheet.sheets).toHaveLength(1)
+					a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+					await settle()
+					b.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
+					await settle()
+					await drainGroup(group)
+					for (const side of [b, c ?? b]) expect([side.ytext.toString(), side.session.spreadsheet.sheets.length]).toEqual([a.ytext.toString(), 1])
+				})
+				expect(notices.slice(told)).toEqual([])
+			}
+		})
+
+		test('nobody present: her change there loses a race to his on the first tab, and both go on alike', async () => {
+			const { insertLines } = await import('./structure')
+			const { deleteSheet } = await import('./tabs')
+			// (Whose change wins goes by random ids: often enough for both.)
+			const pairs: Awaited<ReturnType<typeof steppedPair>>[] = []
+			for (let round = 0; round < 6; round++) {
+				const { both, id } = await withSecondTab(false)
+				both.b.session.apply((s) => insertLines(s, id, 'row', 0, 1))
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await settle()
+				both.a.session.apply((s) => deleteSheet(s, id))
+				await settle()
+				await drain(both)
+				both.a.session.type('B2', 'after')
+				await settle()
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				expect([cells(both.a).B2, cells(both.a).A4]).toEqual(['after', 'name3'])
+				// (Hers won, and she holds what came in till his answer: it doesn't come, as his text hadn't the tab any more. Then
+				// she shows it as it is.)
+				pairs.push(both)
+			}
+			await new Promise((resolve) => setTimeout(resolve, 3100))
+			for (const { a, b } of pairs) expect([cells(b), b.session.spreadsheet.sheets.length]).toEqual([cells(a), 1])
+		})
 	})
 
 	describe('with the others present, a structural change is agreed first', () => {
@@ -4819,6 +5576,32 @@ describe('two people in one spreadsheet, live', () => {
 		}
 		/** Types `text` in `cell`. */
 		const typed = (cell: string, text: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(cell)!, text)
+
+		test('a formula that can\'t be calculated stops neither person, and the note opens as ever', async () => {
+			// (What the console is told of it isn't asked here: `one-cell.test.ts`.)
+			const said = console.error
+			console.error = () => {}
+			try {
+				const deep = `=${'('.repeat(50_000)}A1${')'.repeat(50_000)}`
+				const people = await realSessions(() => pair(records(), 3, {}, [10, 20]))
+				const { a, b } = people
+				real(a).apply(typed('B1', deep))
+				await atRest(people)
+				real(b).apply(typed('B2', 'his'))
+				await atRest(people)
+				real(a).apply(typed('B3', 'hers'))
+				await atRest(people)
+				expect(a.ytext.toString()).toBe(b.ytext.toString())
+				const all = { name1: { B: deep }, name2: { B: 'his' }, name3: { B: 'hers' }, name4: {}, name5: {}, name6: {} }
+				for (const side of [a, b]) expect(byRecord(side)).toEqual(all)
+				await a.view.save()
+				expect(a.vault.disk('Budget')).toContain('| 1 | name1 | #ERROR! |')
+				const again = await realSessions(() => openView({ Budget: a.vault.disk('Budget') }, 'Budget'))
+				expect(byRecord(again as never)).toEqual(all)
+			} finally {
+				console.error = said
+			}
+		})
 
 		/** Two people live, each step of either reaching the other before the next. */
 		async function livePair(clients: [number, number] = [10, 5], present = false) {

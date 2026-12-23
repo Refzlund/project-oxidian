@@ -150,6 +150,8 @@ const fixed = lifted(([value, places, noCommas]) => {
 	if (isCellError(decimals)) return decimals
 	const plain = noCommas === undefined ? false : toBoolean(noCommas, 'FIXED', 3)
 	if (isCellError(plain)) return plain
+	// (`toFixed` takes no more.)
+	if (decimals >= 101) return err('#VALUE!', `Function FIXED parameter 2 value ${Math.trunc(decimals)} is out of range.`)
 	const rounded = roundTo(number, decimals, 'nearest')
 	const [whole, fraction] = Math.abs(rounded).toFixed(Math.max(0, Math.trunc(decimals))).split('.')
 	const grouped = plain ? whole : whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')

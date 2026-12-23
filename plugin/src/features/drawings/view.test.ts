@@ -1,7 +1,9 @@
-import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
+import { heldTimers, throwingPlaces, throwingView, until } from '../../testing/throwing-view'
+import { toldAfter } from '../../shared/not-saved'
 import type { CommentsStore as Store } from '../comments/store.svelte'
 import { defaultSettings } from '../../settings/settings'
 import { drawingBlock, readDrawingNote, type ParsedDrawing } from './format'
@@ -123,6 +125,8 @@ class SessionStandIn {
 const preloaded = await import('obsidian')
 /** Every notice shown, by its text. */
 const notices: string[] = []
+/** Those taken off the screen again (`NotSaved`). */
+const hidden: string[] = []
 mock.module('obsidian', () => ({
 	...preloaded,
 	TextFileView: TextFileViewStandIn,
@@ -133,8 +137,13 @@ mock.module('obsidian', () => ({
 		register() {}
 	},
 	Notice: class {
-		constructor(message: string) {
+		containerEl = { classList: { add() {} }, ownerDocument: { createElement: () => ({ addEventListener() {} }) }, insertBefore() {} }
+		messageEl = { addEventListener() {} }
+		constructor(private message: string) {
 			notices.push(message)
+		}
+		hide() {
+			hidden.push(this.message)
 		}
 	},
 	MarkdownRenderer: {},
@@ -228,6 +237,28 @@ async function openView(notes: Record<string, string>, name: string, extra: Reco
 /** Lets queued saves and outside changes run. */
 const settle = () => Bun.sleep(5)
 
+/**
+ * A view on `Sketch` whose drawing can't take in `pin` until `throws.now` is false, after another device put it in the
+ * file (`theirs`). `Other` is a second drawing.
+ */
+async function withPinThatThrows() {
+	const opened = await openView({ Sketch: noteText([rect]), Other: noteText([]) }, 'Sketch')
+	let shown = opened.session.drawing
+	const throws = { now: true }
+	Object.defineProperty(opened.session, 'drawing', {
+		configurable: true,
+		get: () => shown,
+		set: (next: ParsedDrawing) => {
+			if (throws.now && next.elements.some((el) => el.id === pin.id)) throw new TypeError('put in by a test')
+			shown = next
+		}
+	})
+	const theirs = noteText([rect, pin])
+	opened.vault.outside('Sketch', theirs)
+	await settle()
+	return { ...opened, throws, theirs }
+}
+
 describe('saving while a change arrives from elsewhere', () => {
 	test('a change landing while our save is under way is taken in once the save is done', async () => {
 		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
@@ -252,6 +283,56 @@ describe('saving while a change arrives from elsewhere', () => {
 		// (Taken in, it would be a new drawing object, which clears the editor's undo history.)
 		expect(session.drawing).toBe(edited)
 		expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }])
+	})
+
+	test('a change from elsewhere that can\'t be taken in isn\'t written over by a save: it is taken in first, or nothing is written', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const { vault, view, session, throws, theirs } = await withPinThatThrows()
+			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+			await expect(view.save()).rejects.toThrow('put in by a test')
+			expect(vault.disk('Sketch')).toBe(theirs)
+			throws.now = false
+			await view.save()
+			expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }, pin])
+			expect(session.drawing.elements).toEqual([{ ...rect, x: 40 }, pin])
+		} finally {
+			said.mockRestore()
+		}
+	})
+
+	test('going to another note with such a change: the drawing stays, can be drawn in and copied from, and is left once it is saved', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const from = notices.length
+		try {
+			const { vault, view, session, throws, theirs } = await withPinThatThrows()
+			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+			await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('put in by a test')
+			expect([view.file?.path, vault.disk('Sketch'), notices.slice(from)]).toEqual(['Sketch.md', theirs, ['Oxidian: this drawing couldn’t be saved, so it stays open here with your changes.']])
+			session.edit((elements) => elements.map((el) => ({ ...el, y: 30 })))
+			expect(elementsIn(view.getViewData())).toEqual([{ ...rect, x: 40, y: 30 }])
+			throws.now = false
+			await view.loadFile(vault.file('Other'))
+			expect(view.file?.path).toBe('Other.md')
+			expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40, y: 30 }, pin])
+			expect(notices.slice(from)).toHaveLength(1)
+		} finally {
+			said.mockRestore()
+		}
+	})
+
+	test('closed with such a change: told her changes aren’t in the note, and that the text to copy may lack what others changed', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const from = notices.length
+		try {
+			const { vault, view, session, theirs } = await withPinThatThrows()
+			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+			await view.onClose()
+			expect(notices.slice(from)).toEqual(['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
+			expect(vault.disk('Sketch')).toBe(theirs)
+		} finally {
+			said.mockRestore()
+		}
 	})
 
 	test('a change from elsewhere with no unsaved change here is shown as it is', async () => {
@@ -483,23 +564,37 @@ describe('two people in one drawing, live', () => {
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness: new Awareness(new Y.Doc()), level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
 		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
-		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Sketch.md' })
-		return { ...opened, doc, ytext, live }
+		const bound = throwingView({ text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), failing: (now) => view.liveFailing(now), valid: () => view.liveFile() === 'Sketch.md' })
+		const live = new LiveText(note as never, bound.view)
+		return { ...opened, doc, ytext, live, throws: bound.throws }
 	}
 
-	/** Two people with the same starting document, whose updates reach each other after `ms`. */
+	/**
+	 * Two people with the same starting document, whose updates reach each other after `ms`. While `offline()`, each one's
+	 * updates wait, in order, until `online()`.
+	 */
 	async function pair(text: string, ms = 3) {
+		const held: (() => void)[] = []
+		let away = false
 		const first = new Y.Doc()
 		first.getText('content').insert(0, text)
 		const second = new Y.Doc()
 		Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
 		const relay = (from: InstanceType<typeof Y.Doc>, to: InstanceType<typeof Y.Doc>) =>
 			from.on('update', (update: Uint8Array, origin: unknown) => {
-				if (origin !== 'net') setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				if (origin === 'net') return
+				const deliver = () => void setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				if (away) held.push(deliver)
+				else deliver()
 			})
 		relay(first, second)
 		relay(second, first)
-		return { a: await person(text, first), b: await person(text, second) }
+		const offline = () => void (away = true)
+		const online = () => {
+			away = false
+			for (const deliver of held.splice(0)) deliver()
+		}
+		return { a: await person(text, first), b: await person(text, second), offline, online }
 	}
 
 	const shapes = (p: { session: SessionStandIn }) => Object.fromEntries(p.session.drawing.elements.map((e) => [e.id, e]))
@@ -545,6 +640,173 @@ describe('two people in one drawing, live', () => {
 		await Bun.sleep(30)
 		expect(Object.keys(shapes(a)).sort()).toEqual(['hers', 'mine', 'r1'])
 		expect(Object.keys(shapes(b)).sort()).toEqual(['hers', 'mine', 'r1'])
+	})
+
+	/*
+		A view that throws. Up to 0.9.6 an error as another person's text arrived took it as read: the next change here wrote
+		the old drawing over theirs, for everybody. And nothing of the note was stored or sent any more (`LiveText`).
+	*/
+	describe('an error in one of the two views', () => {
+		const add = (p: { session: SessionStandIn }, id: string) => p.session.edit((els) => [...els, { id, type: 'ellipse', x: 5, y: 5, w: 1, h: 1 }])
+		type Side = { session: SessionStandIn; ytext: { toString(): string } }
+		const sent = (side: Side) => elementsIn(side.ytext.toString()).map((e) => e.id).sort()
+		/** Every one of `sides` shows `ids`, and its note holds them, once each. */
+		const allHave = async (sides: Side[], ids: string[]) => {
+			const have = () => sides.map((side) => [Object.keys(shapes(side)).sort(), sent(side)])
+			await until(() => JSON.stringify(have()) === JSON.stringify(sides.map(() => [ids, ids])))
+			expect(have()).toEqual(sides.map(() => [ids, ids]))
+		}
+		/** The notes of `sides` hold `ids` at least. */
+		const reached = async (sides: Side[], ids: string[]) => {
+			await until(() => sides.every((side) => ids.every((id) => sent(side).includes(id))))
+			for (const side of sides) expect(sent(side)).toEqual(expect.arrayContaining(ids))
+		}
+		/** The console's errors are read by the tests, not shown. */
+		const quietly = async (act: () => Promise<void>) => {
+			const said = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await act()
+				return said.mock.calls.map((call) => String(call[0]))
+			} finally {
+				said.mockRestore()
+			}
+		}
+
+		test.each(throwingPlaces)('%s: nobody loses a shape, and the note goes on being sent', async (place) => {
+			await quietly(async () => {
+				const { a, b, offline, online } = await pair(noteText([rect]))
+				offline()
+				add(a, 'hers1')
+				add(b, 'his1')
+				await settle()
+				a.throws.add(place)
+				online()
+				// (Her note has his shape whatever her view does, and she goes on drawing.)
+				await reached([a, b], ['r1', 'his1'])
+				add(a, 'hers2')
+				add(b, 'his2')
+				await reached([a, b], ['r1', 'his1', 'his2'])
+				a.throws.clear()
+				add(a, 'hers3')
+				await allHave([a, b], ['hers1', 'hers2', 'hers3', 'his1', 'his2', 'r1'])
+			})
+		})
+
+		test('a comment written while the view throws is kept, beside what the other changed meanwhile', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				a.throws.add('before a text is taken in')
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				await a.view.writeComments((text) => [{ from: text.length, to: text.length, insert: comments(thread('hers0001')) }])
+				await b.view.writeComments((text) => [{ from: text.length, to: text.length, insert: comments(thread('his00001')) }])
+				await until(() => a.ytext.toString().includes('his00001'))
+				a.throws.clear()
+				add(a, 'hers1')
+				await allHave([a, b], ['hers1', 'his1', 'r1'])
+				for (const side of [a, b]) for (const id of ['hers0001', 'his00001']) expect(side.ytext.toString().split(id)).toHaveLength(2)
+			})
+		})
+
+		test('an error as the drawing is shown leaves the text as it was, so the next change writes nothing old over the others', async () => {
+			const said = await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				const { session } = a
+				let shown = session.drawing
+				let throws = true
+				Object.defineProperty(session, 'drawing', {
+					configurable: true,
+					get: () => shown,
+					set: (next: ParsedDrawing) => {
+						if (throws) throw new TypeError('put in by a test')
+						shown = next
+					}
+				})
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				throws = false
+				add(a, 'hers1')
+				await allHave([a, b], ['hers1', 'his1', 'r1'])
+			})
+			expect(said).toHaveLength(1)
+		})
+
+		test('a drawing that can\'t be written is kept, sends nothing, and is sent once it can be', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				let throws = true
+				const odd = { id: 'odd', type: 'ellipse', y: 5, w: 1, h: 1, get x() { if (throws) throw new TypeError('put in by a test'); return 5 } } as unknown as DrawingElement
+				expect(() => a.session.edit((els) => [...els, odd])).toThrow('put in by a test')
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				expect(sent(a)).toEqual(['his1', 'r1'])
+				await expect(a.view.save()).rejects.toThrow('put in by a test')
+				throws = false
+				add(b, 'his2')
+				await allHave([a, b], ['his1', 'his2', 'odd', 'r1'])
+			})
+		})
+
+		test('after five seconds of it she is told, once; and the notice goes as soon as it works again', async () => {
+			const timers = heldTimers(toldAfter)
+			const cantBeSaved = "Oxidian: Sketch can't be saved right now. Copy what you've drawn since, then close it and open it again."
+			const from = notices.length
+			const gone = hidden.length
+			try {
+				await quietly(async () => {
+					const { a, b } = await pair(noteText([rect]))
+					a.throws.add('before a text is taken in')
+					add(b, 'his1')
+					await reached([a], ['his1'])
+					expect(timers.run()).toBe(1)
+					await settle()
+					add(a, 'hers1')
+					await settle()
+					timers.run()
+					await settle()
+					expect(notices.slice(from)).toEqual([cantBeSaved])
+					expect(hidden.slice(gone)).toEqual([])
+					a.throws.clear()
+					add(a, 'hers2')
+					await allHave([a, b], ['hers1', 'hers2', 'his1', 'r1'])
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(notices.slice(from)).toEqual([cantBeSaved])
+			expect(hidden.slice(gone)).toEqual([cantBeSaved])
+		})
+
+		test('closed while what she drew reaches nobody: told at once; with nothing drawn, not', async () => {
+			for (const drawn of [true, false]) {
+				await quietly(async () => {
+					const { a, b } = await pair(noteText([rect]))
+					a.throws.add('before a text is taken in')
+					add(b, 'his1')
+					await reached([a], ['his1'])
+					if (drawn) add(a, 'hers1')
+					await settle()
+					const from = notices.length
+					await a.view.onClose()
+					expect(notices.slice(from)).toEqual(drawn ? ['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'] : [])
+				})
+			}
+		})
+
+		test('two panes of one device, one throwing: the other shows and sends on', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				const second = await person(noteText([rect]), a.doc)
+				a.throws.add('before a text is taken in')
+				add(b, 'his1')
+				await reached([a], ['his1'])
+				add(second, 'hers1')
+				await allHave([second, b], ['hers1', 'his1', 'r1'])
+				a.throws.clear()
+				add(b, 'his2')
+				await allHave([a, second, b], ['hers1', 'his1', 'his2', 'r1'])
+			})
+		})
 	})
 })
 
