@@ -15,6 +15,8 @@ export class WatchedNet {
 	readonly asked: string[] = [];
 	/** Runs as each chunk arrives, before the device has it, with how many were asked for so far. */
 	onChunk: ((n: number) => Promise<void> | void) | null = null;
+	/** Runs with the address of each request, before the server has it. */
+	onAsk: ((url: string) => Promise<void> | void) | null = null;
 	/** Runs with the body of each commit the device sends, before the server has it. */
 	onCommit: ((body: string) => Promise<void>) | null = null;
 	/** Runs once the server has a commit, before the device hears so. */
@@ -23,6 +25,7 @@ export class WatchedNet {
 	onAnswer: ((url: string) => Promise<void> | void) | null = null;
 	readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const hash = (init?.method ?? 'GET') === 'GET' ? /\/chunks\/([^?]+)/.exec(String(input))?.[1] : undefined;
+		await this.onAsk?.(String(input));
 		if (String(input).includes('/commit')) await this.onCommit?.(String(init?.body));
 		const answer = await fetch(input, init);
 		await this.onAnswer?.(String(input));
@@ -51,8 +54,8 @@ export interface Shared {
 	pairing: { info: DeviceInfo; keys: ReturnType<typeof keysFrom> };
 }
 
-/** Two people with one file, `path` holding `content`, on both. */
-export async function sharing(path: string, content: Uint8Array | string): Promise<Shared> {
+/** Two people with one file, `path` holding `content`, on both. `socket`: Basia's connection. */
+export async function sharing(path: string, content: Uint8Array | string, socket?: (url: string) => SocketLike): Promise<Shared> {
 	const world = new World();
 	const net = new WatchedNet();
 	const arthur = await world.setup('Arthur');
@@ -60,7 +63,7 @@ export async function sharing(path: string, content: Uint8Array | string): Promi
 	const keys = keysFrom(await generateKeys());
 	const code = await arthur.engine.api.invite('person');
 	const info = await claimInvite(fetch, world.server.url, world.vault, { code, deviceName: "Basia's laptop", personName: 'Basia' }, keys);
-	const basia = await world.joined('Basia', info, keys, { fetch: net.fetch });
+	const basia = await world.joined('Basia', info, keys, { fetch: net.fetch, ...(socket ? { socket } : {}) });
 	await online(basia);
 	arthur.fs.put(path, content);
 	await world.settle();
