@@ -449,7 +449,7 @@ export class VaultCore {
 	 */
 	private keepDeleted(fileId: string, by: string): void {
 		const text = this.segments.text(fileId);
-		if (text) this.history.keep(fileId, text, by);
+		if (text) this.history.keepDeleted(fileId, text, by);
 		// Not left in memory: one commit may delete two hundred notes.
 		this.segments.forget(fileId);
 	}

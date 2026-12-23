@@ -206,6 +206,19 @@ export class NoteHistory {
 		return this.sql.tx(() => this.store(fileId, text, by));
 	}
 
+	/**
+	 * @description `keep` for a note that is being deleted. Its newest kept text is what it can be brought back as, and says since
+	 *   when: one that is just this text already, from before some change that was taken back, counts from now, as any other would.
+	 */
+	keepDeleted(fileId: string, text: string, by: string): void {
+		if (this.keep(fileId, text, by) !== null) return;
+		const newest = this.sql.all<{ n: number }>('SELECT MAX(n) AS n FROM note_versions WHERE file_id = ?', fileId)[0]?.n ?? null;
+		if (newest === null || this.text(fileId, newest) !== text) return;
+		this.sql.run('UPDATE note_versions SET created = ? WHERE file_id = ? AND n = ?', this.now(), fileId, newest);
+		// What a person deletes is theirs to bring back: no agent's later changes push it out.
+		if (!isAgent(by)) this.sql.run('UPDATE note_versions SET by_person = ?, own = ? WHERE file_id = ? AND n = ?', by, this.isAgents(fileId) ? TEXT.agents : TEXT.person, fileId, newest);
+	}
+
 	private store(fileId: string, text: string, by: string | null): number | null {
 		const latest = this.sql.all<{ n: number }>('SELECT MAX(n) AS n FROM note_versions WHERE file_id = ?', fileId)[0]?.n ?? null;
 		if (latest !== null && this.text(fileId, latest) === text) return null;

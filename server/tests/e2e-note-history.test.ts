@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { applyChange, joinTexts } from '@oxidian/notes';
+import { applyChange, joinTexts, textOf, Y } from '@oxidian/notes';
+import { toBase64 } from '@oxidian/protocol';
+import { NoteHistory } from '../src/core/note-history';
+import type { Sql } from '../src/core/sql';
 import { online, until, World, type TestDevice } from './harness';
 
 /**
@@ -15,6 +18,11 @@ const core = () => world.server.core(world.vault);
 const idOf = async (d: TestDevice, path: string) => (await d.engine.api.snapshot()).files.find((f) => f.path === path)!.fileId;
 const code = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string }) => e.code ?? String(e));
 const MIN = 60_000;
+const textDoc = (text: string) => {
+	const doc = new Y.Doc();
+	textOf(doc).insert(0, text);
+	return doc;
+};
 
 beforeAll(async () => {
 	world = new World();
@@ -313,4 +321,65 @@ test("after a person is removed, their notes' history from before is not shown t
 	expect((await laptop.engine.api.noteVersions(id)).versions).toEqual([]);
 	expect(await code(laptop.engine.api.noteVersion(id, 1))).toBe('not-found');
 	expect(JSON.stringify(core()['sql'].all('SELECT * FROM note_version_parts WHERE file_id = ?', id))).not.toContain('kiwi');
+});
+
+/** The notes under Recently deleted, once the daily clean-up has run. */
+const recentlyDeleted = async () => {
+	core().collectGarbage();
+	return (await laptop.engine.api.deletedFiles()).filter((f) => f.kind === 'note').map((f) => f.path);
+};
+const DAY = 24 * 60 * MIN;
+
+test('a deleted note can be brought back for 30 days from then, whatever its last kept text is from', async () => {
+	// Changed, and changed back: its last kept text is the one it has.
+	laptop.fs.put('Same.md', 'as it was\n');
+	await world.settle();
+	world.server.advance(DAY);
+	laptop.fs.put('Same.md', 'changed\n');
+	await world.settle();
+	laptop.fs.put('Same.md', 'as it was\n');
+	await world.settle();
+	const id = await idOf(laptop, 'Same.md');
+	expect((await laptop.engine.api.noteVersions(id)).versions).toHaveLength(1);
+	world.server.advance(29 * DAY);
+	await laptop.fs.remove('Same.md', true);
+	await world.settle();
+	expect((await laptop.engine.api.noteVersions(id)).versions).toHaveLength(1);
+	world.server.advance(29 * DAY);
+	expect(await recentlyDeleted()).toEqual(['Same.md']);
+
+	// Brought back and deleted again: from the second time.
+	expect(await laptop.engine.restoreDeletedNote(id)).toBe('Same.md');
+	await world.settle();
+	await laptop.fs.remove('Same.md', true);
+	await world.settle();
+	world.server.advance(2 * DAY);
+	expect(await recentlyDeleted()).toEqual(['Same.md']);
+	world.server.advance(27 * DAY);
+	const [again] = await laptop.engine.api.deletedFiles();
+	expect((await laptop.engine.api.noteVersion(again.fileId, (await laptop.engine.api.noteVersions(again.fileId)).versions[0].n)).text).toBe('as it was\n');
+	world.server.advance(2 * DAY);
+	expect(await recentlyDeleted()).toEqual([]);
+});
+
+test('the server says when it was deleted, not the clock of a device', async () => {
+	const update = toBase64(Y.encodeStateAsUpdate(textDoc('from a device whose clock is wrong\n')));
+	for (const [path, mtime] of [['Early.md', Date.UTC(2001, 0, 1)], ['Late.md', Date.UTC(2090, 0, 1)]] as const) {
+		const [made] = await laptop.engine.api.commit([{ op: 'note', path, update, mtime }]);
+		await laptop.engine.api.commit([{ op: 'delete', fileId: (made as { fileId: string }).fileId, base: 1 }]);
+	}
+	world.server.advance(29 * DAY);
+	expect((await recentlyDeleted()).sort()).toEqual(['Early.md', 'Late.md']);
+	world.server.advance(2 * DAY);
+	expect(await recentlyDeleted()).toEqual([]);
+});
+
+test('what a person deletes stays theirs to bring back when an agent had written it', async () => {
+	const history = new NoteHistory((core() as unknown as { sql: Sql }).sql, () => Date.now(), { vault: 1e9, agent: 20, agents: 1e9 });
+	history.changedBy('note', 'machine:sync', 'agent:a');
+	history.keep('note', 'by the agent\n', 'agent:a');
+	history.keepDeleted('note', 'by the agent\n', 'someone');
+	history.changedBy('other', 'machine:sync', 'agent:a');
+	history.keep('other', 'more by the agent\n', 'agent:a');
+	expect(history.text('note', 1)).toBe('by the agent\n');
 });
