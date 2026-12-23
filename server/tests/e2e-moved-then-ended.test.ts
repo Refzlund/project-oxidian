@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { closedAt, momentsOf, onDemand, settle, shown, startFrom, steppedVault, type DeviceState, type MakeVault, type OnDemand, type Run } from './closed-midway';
+import { closedAt, onDemand, settle, shown, startFrom, stateOf, steppedVault, type DeviceState, type OnDemand, type Run } from './closed-midway';
 import { until } from './harness';
 import { canvas } from './saved-meanwhile';
 
@@ -153,52 +153,103 @@ describe('he moves a note and writes in it, and she deletes it without having se
 		await end(basia);
 	});
 
-	describe('she deletes it as it lands, and before it is put back with his words', () => {
+	describe('she deletes it before his words are in the file', () => {
 		const to = 'New/Plan.md';
 		const WHOLE = 'A line.\nHis words.\n';
-		/** Deletes the note the moment it's at its new place. */
-		const deletes: MakeVault = (disk, power, engine) => {
-			const { rename } = disk;
-			let once = true;
-			disk.rename = async (from, at) => {
-				await rename.call(disk, from, at);
-				if (at !== to || !once) return;
-				once = false;
-				disk.files.delete(to);
-				engine().fileDeleted(to);
-			};
-			return steppedVault(disk, power, engine);
-		};
 
-		test('Obsidian ends, whenever: his words are there, for both', async () => {
-			await moves(NOTE, to);
-			await writes(to, WHOLE);
-			const probe = startFrom(on.whole, on.pairing, deletes);
-			probe.power.arm(undefined);
-			await probe.ready;
-			await settle(on, probe);
-			const { steps } = probe.power;
-			await end(probe);
-			// From the move to the note's being there again, with its record.
-			const moments = momentsOf(steps).filter((m, i) => m && /^(move|unstore tree|store tree|empty|fill)/.test(m.what) && m.what.includes('Plan.md') && i <= steps.indexOf(`fill ${to}`) + 1);
-			expect(moments.length).toBeGreaterThan(5);
-			for (const moment of moments) {
-				on = await onDemand({ ...FILES });
-				await moves(NOTE, to);
-				await writes(to, WHOLE);
-				const basia = await again(await closedAt(on.whole, on.pairing, null, moment, deletes));
-				expect({ moment, is: at(basia, to) }).toEqual({ moment, is: [WHOLE, WHOLE] });
-				await end(basia);
-			}
-		}, 60_000);
+		async function movesAndWrites({ arthur: { fs, engine } }: OnDemand): Promise<void> {
+			await fs.rename(NOTE, to);
+			engine.fileRenamed(NOTE, to);
+			await engine.idle();
+			fs.put(to, WHOLE);
+			engine.fileChanged(to);
+			await engine.idle();
+		}
+		const deletes = (basia: Run) => {
+			if (basia.fs.files.delete(to)) basia.engine.fileDeleted(to);
+		};
+		/**
+		 * Her device takes in what he did, as far as it gets. `at` runs before each change it makes from the move on, with its
+		 * number, and says whether Obsidian ends right after that one.
+		 */
+		async function takesIn({ whole, pairing }: OnDemand, at: (n: number, what: string, basia: Run) => boolean): Promise<Run> {
+			const basia = startFrom(whole, pairing);
+			let n = -1;
+			let last = false;
+			basia.power.step = (what) => {
+				if (last) {
+					basia.power.cut = true;
+					return new Promise(() => {});
+				}
+				if (n >= 0 || what === `move ${NOTE}`) last = at(++n, what, basia);
+				return Promise.resolve();
+			};
+			let done = false;
+			void basia.ready.then(() => basia.engine.idle()).then(() => (done = true));
+			await until(() => basia.power.cut || done, 20_000);
+			basia.end();
+			return basia;
+		}
+
+		// The two may lie anywhere, and apart: ended at each step, but always deleted as the note landed, a gap stayed unseen.
+		test('at any step of that, and Obsidian ends after any: his words are there, for both', async () => {
+			await movesAndWrites(on);
+			const steps: string[] = [];
+			await takesIn(on, (_n, what) => (steps.push(what), false));
+			// From the move to the note's record once his words are in the file.
+			const through = steps.findIndex((what, i) => what === `store tree:${to}` && i > steps.indexOf(`fill ${to}`));
+			expect(through).toBeGreaterThan(8);
+			const pairs: [number, number][] = [];
+			for (let gone = 1; gone <= through; gone++)
+				for (let ended = gone; ended <= through; ended++) if (/^(store tree|empty|fill)/.test(steps[ended])) pairs.push([gone, ended]);
+
+			const lost: string[] = [];
+			let unseen = 0;
+			const each = async () => {
+				for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
+					const [gone, ended] = pair;
+					const world = await onDemand({ [NOTE]: FILES[NOTE] });
+					await movesAndWrites(world);
+					let had: string | undefined;
+					const basia = await takesIn(world, (n, _what, run) => {
+						if (n === gone) {
+							had = run.fs.text(to);
+							deletes(run);
+						}
+						return n === ended;
+					});
+					if (had === 'A line.\n') {
+						unseen++;
+						const next = startFrom(stateOf(basia), world.pairing);
+						await next.ready;
+						await settle(world, next);
+						const is = [world.arthur.fs, next.fs].map((fs) => fs.text(to));
+						if (is.some((text) => text !== WHOLE)) lost.push(`deleted before "${steps[gone]}" (${gone}), ended after "${steps[ended]}" (${ended}): ${is.join(' | ')}`);
+						await next.engine.stop();
+					}
+					await world.world.stop();
+				}
+			};
+			await Promise.all([each(), each(), each(), each()]);
+			expect(lost).toEqual([]);
+			expect(unseen).toBeGreaterThan(20);
+		}, 90_000);
 
 		// A guard: the mark on its record (swap.ts) sees to this, with the number set early too.
-		test('her disk refuses it for a while: his words are there, for both, once it takes it', async () => {
-			await moves(NOTE, to);
-			await writes(to, WHOLE);
+		test('as it lands, and her disk refuses it for a while: his words are there, for both, once it takes it', async () => {
+			await movesAndWrites(on);
 			let refused = 0;
 			const basia = startFrom(on.whole, on.pairing, (disk, power, engine) => {
-				const vault = deletes(disk, power, engine);
+				const { rename } = disk;
+				let landed = false;
+				disk.rename = async (from, at) => {
+					await rename.call(disk, from, at);
+					if (at !== to || landed) return;
+					landed = true;
+					disk.files.delete(to);
+					engine().fileDeleted(to);
+				};
+				const vault = steppedVault(disk, power, engine);
 				const { replaceText } = vault;
 				return Object.assign(vault, {
 					async replaceText(path: string, was: string | null, text: string) {
