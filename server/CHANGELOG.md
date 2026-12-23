@@ -1,5 +1,11 @@
 # @oxidian/server
 
+## 0.8.2
+
+### Patch Changes
+
+- c6fdefe: The server reads far less from its database in a vault with many files: around each request, and every half a minute as somebody types, it looked at every file, to find the few that something is due for.
+
 ## 0.8.1
 
 ### Patch Changes
