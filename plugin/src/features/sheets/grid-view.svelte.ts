@@ -38,13 +38,14 @@ import { coloredRanges } from './formula-editing'
 import { Axis, defaultColumnWidth, defaultRowHeight, gridExtent, headerHeight, rowHeaderWidth } from './layout'
 import type { MarkdownCells } from './markdown-cells.svelte'
 import { emphasisOf, shownStyle, type Emphasis } from './emphasis'
-import { isCellError, showsFramePart } from './model'
+import { isCellError, showsFramePart, type CellData, type CellValue } from './model'
 import { cellSteps } from '../math/steps/cell-steps'
 import type { SheetSession } from './session.svelte'
 import { filterRange } from './filter'
 import { FloatingCharts } from './floating-charts.svelte'
 import { formulaInconsistency } from './formula-consistency'
 import type { TextMeasure } from './text-measure'
+import { oneCell, plainText } from './one-cell'
 import { peerMarks, type PeerMark } from './presence'
 import type { Peer } from '../../shared/live-view'
 
@@ -444,14 +445,27 @@ export class GridView {
 		return null
 	}
 
-	/** One cell as drawn, or null for an empty cell with no look of its own (unless `always`). */
+	/**
+	 * One cell as drawn, or null for an empty cell with no look of its own (unless `always`). One that can't be worked
+	 * out is drawn as its plain value, without a look, and the rest of the sheet as ever (`one-cell.ts`).
+	 */
 	#cellView(row: number, col: number, always = false): CellView | null {
 		const key = `${row}:${col}`
 		if (!always && this.#views.has(key)) return this.#views.get(key)!
+		const cell = this.session.cellAt(row, col)
+		let value: CellValue | undefined
+		const draw = () => {
+			value = this.session.value(row, col)
+			return this.#drawn(row, col, always, cell, value)
+		}
+		return oneCell('a cell as drawn', draw, () => this.#drawn(row, col, always, undefined, plainText(value, cell?.input)))
+	}
+
+	/** `#cellView`, for a cell and its value. */
+	#drawn(row: number, col: number, always: boolean, cell: CellData | undefined, value: CellValue): CellView | null {
+		const key = `${row}:${col}`
 		const session = this.session
 		const layout = this.layout
-		const value = session.value(row, col)
-		const cell = session.cellAt(row, col)
 		const merge = layout.mergeAt.get(`${row},${col}`)
 		const active = session.selection.active.row === row && session.selection.active.col === col
 		// (A cell with input can show text with a blank value: a named cell shows what is written.)

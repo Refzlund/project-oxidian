@@ -21,6 +21,7 @@ import { cellDisplay } from '../math/value-text'
 import { applyFormatCode, formatCodeShows, parseFormatCode, type FormatMarks } from './format-code'
 import { codeLanguage } from './format-code-locale'
 import { isCellError, type CellError, type CellValue, type ColorName, type NumberFormat } from './model'
+import { oneCell, plainText } from './one-cell'
 
 /** Midnight of 1899-12-30 (UTC), Sheets' day 0. */
 const sheetsEpoch = Date.UTC(1899, 11, 30)
@@ -67,7 +68,8 @@ export interface CellDisplay {
 /**
  * The text a cell shows for a value, as `formatCellValue` describes, and its colour: a `custom` format
  * shows numbers and text by its Excel code (with the colour its section names); a code that doesn't
- * parse shows the value as automatic, so a cell never fails to show.
+ * parse shows the value as automatic, so a cell never fails to show. Nor does an error in the formatting stop
+ * whatever shows the cell (the grid, the note's values, a chart, an export): it shows the plain value (`one-cell.ts`).
  *
  * @param locale - As for `formatCellValue`.
  * @example formatCellDisplay(-5, { kind: 'custom', code: '0.0;[Red]-0.0' }, 'en-US') // { text: '-5.0', color: 'red' }
@@ -81,6 +83,11 @@ export function formatCellDisplay(value: CellValue, format: NumberFormat | undef
 	// format. Only a number that is no number at all (NaN) shows #NUM!.
 	if (value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY) return { text: value > 0 ? '∞' : '-∞' }
 	if (typeof value === 'number' && Number.isNaN(value)) return { text: '#NUM!' }
+	return oneCell('a value in its format', () => formatted(value, format, locale), () => ({ text: plainText(value) }))
+}
+
+/** A finite number or a text in a format (`formatCellDisplay`). */
+function formatted(value: number | string, format: NumberFormat | undefined, locale: string): CellDisplay {
 	if (format?.kind === 'custom' && typeof format.code === 'string') {
 		const code = parseFormatCode(format.code)
 		// A language tag in the code (`[$kr.-414]`) sets its marks and names, whatever Obsidian's language is.
