@@ -3200,6 +3200,21 @@ export class SyncEngine {
 		return (await this.ports.store.get<string[]>(TO_REMOVE)) ?? [];
 	}
 
+	/** Forgets the files listed to be fetched that aren't here (`fetchAgain`). Returns those the disk won't say it of: they stay listed. */
+	private async forgetListed(paths: readonly string[]): Promise<string[]> {
+		const unsure: string[] = [];
+		for (const path of paths) {
+			if (!this.tree.get(path)) continue;
+			try {
+				if (!(await this.ports.fs.stat(path))) await this.tree.delete(path);
+			} catch {
+				// RECOVER: asked again at the next pass.
+				unsure.push(path);
+			}
+		}
+		return unsure;
+	}
+
 	private async toFetch(): Promise<string[]> {
 		return (await this.ports.store.get<string[]>(TO_FETCH)) ?? [];
 	}
@@ -3241,6 +3256,7 @@ export class SyncEngine {
 	private async fetchPending(): Promise<string[]> {
 		const downloaded = this.ports.deleteBrake ? await this.takeBack() : [];
 		const parts = await this.toFetch();
+		const unsure = await this.forgetListed(parts);
 		const state = (waiting: Iterable<string>) => JSON.stringify([[...waiting].sort(), [...this.ctx.gitRepos].sort()]);
 		if (!parts.length || this.onlyGits === state(parts)) return downloaded;
 		let files: FileMeta[];
@@ -3249,8 +3265,8 @@ export class SyncEngine {
 		} catch {
 			return downloaded;
 		}
-		const left = new Set<string>();
-		let onlyGits = true;
+		const left = new Set<string>(unsure);
+		let onlyGits = !unsure.length;
 		const partOf = partFinder(parts);
 		this.headsAhead.clear();
 		await this.fetchHeadsAhead(files.filter((f) => partOf(f.path) !== undefined));
@@ -3558,11 +3574,19 @@ export class SyncEngine {
 	 * the server's list (what this device keeps of each, as chosen). Returns what's left to delete: nothing.
 	 */
 	private async refill(gone: TreeRecord[]): Promise<TreeRecord[]> {
-		for (const rec of gone) await this.tree.delete(rec.path);
-		await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), ...gone.map((r) => r.path)])]);
-		this.events.emit('folder-reset', { reason: 'emptied', files: gone.length, kept: 0 });
-		await this.fetchPending();
+		await this.fetchAgain(gone, () => this.events.emit('folder-reset', { reason: 'emptied', files: gone.length, kept: 0 }));
 		return [];
+	}
+
+	/**
+	 * Forgets files that are gone from the disk, and fetches them.
+	 * → KEY: the list alone says so, written down for sure before anything is forgotten: `fetchPending` forgets what is on it, also at
+	 *   the next start when Obsidian ended half-way. A file still known then would be one that she deleted.
+	 */
+	private async fetchAgain(gone: readonly TreeRecord[], listed?: () => void): Promise<void> {
+		await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), ...gone.map((r) => r.path)])], true);
+		listed?.();
+		await this.fetchPending();
 	}
 
 	/** Every placeholder on this device (for the cloud marks). */
@@ -4206,10 +4230,9 @@ export class SyncEngine {
 
 	/**
 	 * The person's yes: the files they were asked about are deleted in the vault. What went missing since is counted anew: a yes to 40
-	 * files is none to the 5,000 of a drive that went away meanwhile. (Asked about nothing, it's for whatever the next pass finds.)
+	 * files is none to the 5,000 of a drive that went away meanwhile. Asked about nothing any more, it allows nothing.
 	 */
 	confirmDeletes(): void {
-		if (!this.heldDeletes.size) return this.allowDeletes();
 		this.answered = new Set(this.heldDeletes);
 		this.progressOf.paused = false;
 		this.queuePass();
@@ -5500,8 +5523,8 @@ export class SyncEngine {
 		// Whatever the brake's thresholds, none of it is deleted; the files come down again instead.
 		// An agent's machine may keep one folder, or one file, and delete it: there the brake decides (`Ports.deleteBrake`).
 		// But a folder gone with its own id was taken away whole, however few files it had: that is always asked about.
-		// (Nor is a vault emptied whose only notes were closed here with their files gone: those she deleted.)
-		const emptied = gone.length === this.keptRecords().length && gone.some((r) => !this.ctx.goneAtClose.has(r.fileId));
+		// (Nor is a vault emptied whose only file is a note that was closed here with its file gone: that one she deleted.)
+		const emptied = gone.length === this.keptRecords().length && gone.some((r) => gone.length > 1 || !this.ctx.goneAtClose.has(r.fileId));
 		this.ctx.goneAtClose.clear();
 		if (emptied && !this.ports.deleteBrake) gone = await this.refill(gone);
 		const taken = emptied && !!this.ports.deleteBrake && !(await this.ports.fs.stat(FOLDER_ID_FILE));
@@ -5652,7 +5675,8 @@ export class SyncEngine {
 	/** A file that is back is asked about no more, before the next scan too: deleted again after, that is another delete. */
 	private async endIfBack(path: string): Promise<void> {
 		const rec = this.tree.get(path);
-		if (rec && !(await this.isGone(path))) await this.setHeld(new Set([...this.heldDeletes].filter((id) => id !== rec.fileId)));
+		// (RECOVER: where the disk won't say, it isn't known to be back.)
+		if (rec && (await this.ports.fs.stat(path).catch(() => null))) await this.setHeld(new Set([...this.heldDeletes].filter((id) => id !== rec.fileId)));
 	}
 
 	private async setHeld(held: Set<string>): Promise<void> {

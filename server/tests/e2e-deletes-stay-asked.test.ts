@@ -96,6 +96,32 @@ test('one note missing here, with nothing told of it: it goes, but for one that 
 	}
 }, 30_000);
 
+for (const ext of ['md', 'csv'])
+	for (const times of [1, 2, 3])
+		test(`somebody else wrote into a missing file, and the disk refuses to write it ${times}x (.${ext}): it comes, and isn't deleted`, async () => {
+			const path = `Kept/x.${ext}`;
+			pc.fs.put(path, 'k');
+			await world.settle();
+			let refused = 0;
+			const refuse = <A extends [string, ...unknown[]], R>(write: (...args: A) => Promise<R>) => (...args: A): Promise<R> =>
+				args[0].startsWith('Kept/x') && refused < times ? (refused++, Promise.reject(new Error('EBUSY'))) : write(...args);
+			const { fs } = pc;
+			fs.write = refuse(fs.write.bind(fs)) as typeof fs.write;
+			fs.writeText = refuse(fs.writeText.bind(fs)) as typeof fs.writeText;
+			fs.rename = refuse(fs.rename.bind(fs)) as typeof fs.rename;
+			await closed(async () => {
+				lose([path]);
+				laptop.fs.put(path, 'k, and newer');
+				await laptop.engine.syncNow();
+			});
+			for (let i = 0; i < 4; i++) {
+				await pc.engine.syncNow();
+				await world.settle();
+				expect([i, laptop.fs.text(path)]).toEqual([i, 'k, and newer']);
+			}
+			expect([refused, pc.fs.text(path)]).toEqual([times, 'k, and newer']);
+		}, 30_000);
+
 test('the files are back: no question any more, and one of them deleted after that goes like any other', async () => {
 	await closed(() => lose(old));
 	await asked();
@@ -238,4 +264,72 @@ test('the whole folder is emptied while a note is open, which closes then: nothi
 		expect([has(d, old), has(d, Array.from({ length: 20 }, (_, i) => `Kept/${i}.md`))]).toEqual([40, 20]);
 		expect(d.fs.text('Kept/1.md')).toBe('k and more');
 	}
+}, 30_000);
+
+test('a vault of three notes, all of them open, and all their files gone at once: they come down again', async () => {
+	const small = new World();
+	try {
+		const one = await small.setup('Arthur');
+		await online(one);
+		const two = await small.join(await one.engine.api.invite('device'), 'Arthur', 'PC');
+		await online(two);
+		const notes = ['A.md', 'B.md', 'C.md'];
+		for (const path of notes) one.fs.put(path, 'text');
+		await small.settle();
+		const open = await Promise.all(notes.map((path) => two.engine.openNote(path)));
+		lose([...two.fs.files.keys()], two);
+		for (const live of open) live!.close();
+		await small.settle();
+		for (const d of [one, two]) expect(has(d, notes)).toBe(3);
+	} finally {
+		await small.stop();
+	}
+}, 30_000);
+
+for (const forgotten of [1, 50, 59])
+	test(`Obsidian ends as an emptied folder is fetched again, with ${forgotten} of 60 files forgotten: all of them come at the next start`, async () => {
+		const { store } = (pc.engine as unknown as { ports: Ports & { store: { data: Map<string, unknown> } } }).ports;
+		const remove = store.delete.bind(store);
+		const synced = () => [...pc.fs.files.keys()].filter((path) => /^(Big|Kept)\//.test(path));
+		let ended: Map<string, unknown> | null = null;
+		const all = () => (pc.engine as unknown as { tree: { size: number } }).tree.size;
+		await closed(() => {
+			lose(synced());
+			store.delete = async (key) => {
+				await remove(key);
+				if (!ended && all() === 60 - forgotten) ended = structuredClone(store.data);
+			};
+		});
+		expect(ended).not.toBeNull();
+		await closed(() => {
+			store.delete = remove;
+			store.data.clear();
+			for (const [key, value] of ended!) store.data.set(key, value);
+			lose(synced());
+		});
+		for (const d of [pc, laptop]) expect([has(d, old), [...d.fs.files.keys()].filter((path) => path.startsWith('Kept/')).length]).toEqual([40, 20]);
+	}, 30_000);
+
+test('a yes when the files are back already allows nothing: what goes missing after it is asked about', async () => {
+	await closed(() => lose(old));
+	await asked();
+	for (const path of old) pc.fs.put(path, 'old');
+	await world.settle();
+	pc.engine.confirmDeletes();
+	lose(old);
+	await world.settle();
+	await asked();
+}, 30_000);
+
+test('files that were sent, and lost before their own upload was read back: counted and asked about, not deleted by the log', async () => {
+	const { store } = (pc.engine as unknown as { ports: Ports }).ports;
+	const before = (await store.get<number>('position'))!;
+	const sent = Array.from({ length: 60 }, (_, i) => `Sent/${i}.csv`);
+	for (const path of sent) pc.fs.put(path, 'sent');
+	await world.settle();
+	expect(has(laptop, sent)).toBe(60);
+	await offline(pc);
+	await store.set('position', before);
+	await closed(() => lose([...sent, ...old]));
+	await asked([...sent, ...old]);
 }, 30_000);
