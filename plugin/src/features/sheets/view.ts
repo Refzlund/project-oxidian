@@ -199,6 +199,8 @@ function waitToSettle(): { settled: Promise<void>; settle: () => void } {
 interface Waiting {
 	/** The change as asked for. */
 	op: LineOp
+	/** Its tab's name when it was asked for; null once the person deleted that tab. */
+	tab: string | null
 	/** Makes it as asked, from the spreadsheet as it is then: when no other change of rows or columns came meanwhile. */
 	retry: () => boolean
 	/** An undo or redo (`SheetSession.#travel`): only ever gone as it was, never made again through others' changes. */
@@ -708,6 +710,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		// (One that can't be told apart goes as the text it makes.)
 		const op = this.#live && !this.#live.readOnly ? reported('Spreadsheet: what a change here did could not be told.', () => this.#own.changed(next)) : null
 		if (op) this.#opsSinceWrite.push(op)
+		for (const waiting of this.#pendingChanges()) if (!hasSheet(next, waiting.op.sheet)) waiting.tab = null
 		this.#dirty = true
 		this.#pending = true
 		this.requestSave()
@@ -960,14 +963,15 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!live || live.readOnly || !barrier || !op) return true
 		const peers = peersOf(live.awareness)
 		if (this.#refused(peers)) return false
+		const tab = before.sheets.find(({ sheet }) => sheet === op.sheet)?.name ?? null
 		if (!peers.capable.length && !barrier.answered && !this.#waiting) return true
 		if (barrier.mine || this.#waiting) {
 			// (An undo or redo goes only as the next step, which this one waiting may change: `SheetSession.#travel`.)
 			if (travel) new Notice('Oxidian: a change of rows or columns is still waiting for the others to answer, so this undo or redo wasn\'t made. Try again in a moment.')
-			else this.#asked.push({ op, retry, travel, landed: [], timer: null })
+			else this.#asked.push({ op, tab, retry, travel, landed: [], timer: null })
 			return false
 		}
-		this.#waiting = { op, retry, travel, landed: [], timer: null }
+		this.#waiting = { op, tab, retry, travel, landed: [], timer: null }
 		// (Having answered another's change, this one is asked for once that one arrived, and made through it.)
 		if (!barrier.answered) this.#ask()
 		return false
@@ -1049,8 +1053,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		// redo sees that for itself.)
 		const gone = !waiting.travel && !hasSheet(before, waiting.op.sheet)
 		const made = gone ? false : asAsked ? waiting.retry() : !waiting.travel && !!again && this.#session.apply((s) => madeBy(replayOp(s, again), s, again), {}, false)
-		// (An undo or redo gone as asked that couldn't be says why itself: `SheetSession.#travel`.)
-		if (!made && !(waiting.travel && asAsked)) new Notice('Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn\'t made. Try again.')
+		// (An undo or redo gone as asked that couldn't be says why itself: `SheetSession.#travel`. Her own deleting of the tab
+		// needs no word.)
+		if (gone) {
+			if (waiting.tab !== null) new Notice(`Oxidian: The tab “${waiting.tab}” was deleted elsewhere, so your change of its rows or columns wasn't made.`)
+		} else if (!made && !(waiting.travel && asAsked)) new Notice('Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn\'t made. Try again.')
 		const op = made ? lineOpBetween(before, this.#session.spreadsheet) : null
 		// (Lines named lost before it, held back while holding, were named as the text had them then.)
 		if (op && this.#lost.length) this.#lostThroughOps([op], before)

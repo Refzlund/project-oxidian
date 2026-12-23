@@ -277,6 +277,19 @@ describe('two structural changes to one sheet at the same moment', () => {
 			expect(placed.notices).toEqual([{ message: "The tab “Two” was deleted elsewhere, so your text in it wasn't saved: ='Sheet 1'!A6", copy: "='Sheet 1'!A6" }])
 		})
 
+		test('deleted by her, not sent yet, when a race is answered: none of its cells is put back, and nothing is told', () => {
+			const start = twoTabs()
+			const without = deleteSheet(start, 's2')
+			const own = new OwnChanges()
+			own.reset(start)
+			own.changed(without)
+			const fix = own.arrived([{ op: { kind: 'answer', id: 'x', to: 'w' }, unseen: 1, gap: false, author: 'arthur' }], noteOf(start))!
+			const placed = own.place(fix, without)
+			expect(placed.spreadsheet.sheets.map(({ sheet }) => sheet)).toEqual(['s1'])
+			expect(placed.spreadsheet.cells.filter((cell) => cell.sheet === 's2')).toEqual([])
+			expect(placed.notices).toEqual([])
+		})
+
 		test('a race answered: an edit of hers on it isn’t written again, and is told', () => {
 			const start = twoTabs()
 			const typed = setInput(start, 's2', { row: 0, col: 3 }, 'on the tab')
