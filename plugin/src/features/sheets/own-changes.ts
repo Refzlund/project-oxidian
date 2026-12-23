@@ -434,7 +434,7 @@ export class OwnChanges {
 			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
 			if (!tail) continue
 			let message: string
-			if (move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
+			if (hasSheet(next, move.sheet) && move.to !== null) message = `${move.to} was changed elsewhere at the same moment, so ${tail}`
 			else if (move.cleared) message = `${move.from} was cleared elsewhere at the same moment, so ${tail}`
 			else if (move.undone) message = `${move.from} was on a row or column your undone change added, so ${tail}`
 			else message = `The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`
@@ -523,14 +523,6 @@ export class OwnChanges {
 	}
 
 	/**
-	 * Own edits, from the `first` a race concerns, on a tab the text hasn't got: they end, told of. Never sent, they stay as
-	 * they are: the tab may be new here, or comes back with them (`mergeSheets`).
-	 */
-	#endOnGoneTab(key: string, cell: OwnCell, first: number, moves: Map<string, CellMove>): void {
-		if (lastSent(cell.edits)) moves.set(key, { ...this.#moveOf(cell, first), to: null, again: true })
-	}
-
-	/**
 	 * The answer to a race (`RaceAnswer`) arrived: own edits its author hadn't received that the text no longer shows
 	 * are written again where they are. The loser's undo put back what it had: beside an own line (and the first line
 	 * of a cell is the one read), or where an own edit had cleared the cell. That was what they replaced
@@ -542,10 +534,6 @@ export class OwnChanges {
 		for (const [key, cell] of this.#cells) {
 			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
 			if (first === -1 || moves.has(key)) continue
-			if (!hasSheet(read, cell.sheet)) {
-				this.#endOnGoneTab(key, cell, first, moves)
-				continue
-			}
 			const shown = read.cells.find((c) => c.sheet === cell.sheet && c.cell === cell.at)
 			if (!sameCell(shown, cell.edits.at(-1)!.value)) moves.set(key, { ...this.#moveOf(cell, first), again: true })
 		}
@@ -571,10 +559,6 @@ export class OwnChanges {
 		const on = both ? both[1] : winners
 		for (const [key, cell] of this.#cells) {
 			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
-			if (!hasSheet(read, cell.sheet)) {
-				if (first !== -1) this.#endOnGoneTab(key, cell, first, moves)
-				continue
-			}
 			if (first === -1) {
 				this.#cells.delete(key)
 				moves.delete(key)

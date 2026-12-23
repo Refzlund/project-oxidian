@@ -262,6 +262,21 @@ describe('two structural changes to one sheet at the same moment', () => {
 			expect(shown(own, fix)).toBe(serializeSheet(insertLines(added, 's1', 'row', 2, 1)))
 		})
 
+		test('no race: a formula of hers on it that a change on the other tab rewrites isn’t put on a tab that is gone, though its line is still in the text', () => {
+			const start = twoTabs()
+			const typed = setInput(start, 's2', { row: 0, col: 5 }, "='Sheet 1'!A5")
+			const own = new OwnChanges()
+			own.reset(start)
+			own.changed(typed)
+			own.sent()
+			const without = insertLines(deleteSheet(start, 's2'), 's1', 'row', 0, 1)
+			const fix = own.arrived([arrival(theirs({}, start))], mergedNote(start, typed, without))!
+			const placed = own.place(fix, fix.theirs)
+			// (A cell on no tab isn't in the block, and stops the workbook.)
+			expect(placed.spreadsheet.cells.filter((cell) => cell.sheet === 's2')).toEqual([])
+			expect(placed.notices).toEqual([{ message: "The row or column of F1 was deleted elsewhere at the same moment, so your text wasn't saved: ='Sheet 1'!A6", copy: "='Sheet 1'!A6" }])
+		})
+
 		test('a race answered: an edit of hers on it isn’t written again, and is told', () => {
 			const start = twoTabs()
 			const typed = setInput(start, 's2', { row: 0, col: 3 }, 'on the tab')
