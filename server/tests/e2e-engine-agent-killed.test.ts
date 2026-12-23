@@ -182,20 +182,22 @@ for (const [how, write] of Object.entries(WROTE))
 				expect(agent.fs.text(waiting[0])).toBe(mine);
 			}, 40_000);
 
-for (const how of ['failed once', 'was cut short as the program was killed'])
-	test(`deleted there just after its owner changed it, a note is put back, also when the first try ${how}`, async () => {
+/** Tries at writing it back that fail: at the third, the pass that would delete it is over. */
+const FAILS: Record<string, number> = { 'the first try fails': 1, 'three tries fail': 3, 'the first try is cut short as the program is killed': 0 };
+for (const [how, tries] of Object.entries(FAILS))
+	test(`deleted there just after its owner changed it, a note is put back, also when ${how}`, async () => {
 		const { ada, basia, join } = await vault('folder', { socket: noSocket });
 		const before = await ids(ada);
 		let agent = await join();
 		await agent.engine.syncNow();
 		const killed = killedAt(agent, 'before');
-		if (how === 'failed once') {
+		let left = tries;
+		if (tries) {
 			const { fs } = agent;
 			const replaceText = fs.replaceText.bind(fs);
-			let failed = false;
 			fs.replaceText = (path, was, text) => {
-				if (path !== NOTE || failed) return replaceText(path, was, text);
-				failed = true;
+				if (path !== NOTE || !left) return replaceText(path, was, text);
+				left--;
 				throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
 			};
 		}
@@ -205,12 +207,13 @@ for (const how of ['failed once', 'was cut short as the program was killed'])
 		world.server.advance(31_000);
 		agent.engine.fileDeleted(NOTE);
 		await agent.engine.syncNow();
-		if (how !== 'failed once') {
+		if (tries > 1) expect(await ids(ada)).toEqual(before);
+		if (!tries) {
 			await offline(agent);
 			expect(killed.left!.files.has(NOTE)).toBe(false);
 			agent = await join(killed.left!);
 		}
 		expect((await settled(ada, basia, agent)).stopped).toBeNull();
-		expect(await ids(ada)).toEqual(before);
+		expect([await ids(ada), left]).toEqual([before, 0]);
 		for (const { fs } of [ada, agent]) expect(fs.text(NOTE)).toBe(CHANGES['a change to the note']);
 	}, 40_000);
