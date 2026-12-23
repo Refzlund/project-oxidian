@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
 import { AgentApi, joinWorkspace } from '@oxidian/sync-client';
-import type { AgentFolder, Lane } from '@oxidian/protocol';
+import { LIMITS, type AgentFolder, type Claim, type Lane } from '@oxidian/protocol';
 import { joinAgent, makeAgent, type AgentDevice, type MadeAgent } from './agent-harness';
-import { online, World, type TestDevice } from './harness';
+import { online, until, World, type TestDevice } from './harness';
 
 /**
  * Lanes beside what they change: an agent's lane lies in its base when it may write there, so that the lanes of every chat are
@@ -51,6 +51,14 @@ async function open(agent: AgentDevice, name: string, base = 'Site'): Promise<La
 const seenBy = async (d: TestDevice, laneId: string) => Object.fromEntries((await as(d).laneDiff(laneId)).files.map((f) => [f.path, f.version]));
 const visible = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => f.path).sort();
 const plain = (folder: string) => folder.replace(/ [\w-]{4}(?=\/|$)/, ' ????');
+/**
+ * Waits until an agent's machine has heard of a claim as it is now. The server tells the machines of changed folders once in
+ * `agentNudgeMs`, so what changes soon after they hear that much later.
+ */
+async function hearsOf(agent: AgentDevice, isNow: (claim: Claim) => boolean): Promise<void> {
+	world.server.advance(LIMITS.agentNudgeMs);
+	await until(() => agent.engine.folderState().claims.some(isNow));
+}
 /** The chats a machine says are at work in its folder. */
 const says = (agent: AgentDevice, made: MadeAgent, chats: { id: string; name?: string }[]) =>
 	joinWorkspace(fetch, { server: world.server.url, vault: world.vault, key: made.key }, { name: 'cloud', machine: agent.info.deviceId, chats });
@@ -134,9 +142,12 @@ test('a claim on the base keeps no lane in it from being worked in, only from be
 	const [agent] = await claude(EDITS);
 	const [other] = await claude(EDITS, 'Other');
 	await other.calls.claim('Site');
+	await hearsOf(agent, (claim) => claim.folder === 'Site');
 	const lane = await open(agent, 'mine');
 	expect((await agent.calls.folders()).claims).toMatchObject([{ folder: 'Site', mine: false, lanes: [lane.folder] }]);
 	expect((await other.calls.folders()).claims[0].lanes).toBeUndefined();
+	// Its machine knows the claim, and sends nothing of the lane until it hears that the claim doesn't hold there.
+	await hearsOf(agent, (claim) => !!claim.lanes?.includes(lane.folder));
 	await agent.calls.laneTake(lane.laneId, ['about.md']);
 	await agent.engine.syncNow();
 	await write(agent, { [`${lane.folder}/about.md`]: 'mine\n', [`${lane.folder}/extra.csv`]: 'x\n' });
