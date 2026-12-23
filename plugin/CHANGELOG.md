@@ -1,5 +1,14 @@
 # @oxidian/plugin
 
+## 0.10.1
+
+### Patch Changes
+
+- a797bd6: A note you delete soon after it reached your device no longer comes back for everyone, unless someone wrote more in it that you hadn't seen. It did when sync was still busy with other things that came along with it, minutes with a large video or a whole folder. And a note or file someone else moved or renamed stays deleted too when you delete it right after that, or, with the note open as it was moved, even much later. Before, it came back on every device, and nobody was told.
+- f47d666: An error while a spreadsheet, drawing or PDF took in somebody else's change could stop it on that device until Obsidian was restarted, and what the device saved next could replace the others' changes. Now it takes in what it missed as soon as it works again, and doesn't write over what it hasn't taken in. If it still can't be saved after five seconds, Oxidian says so. Copy what you've typed, drawn or changed since, then close it and open it again: what you haven't copied can be lost. Everybody who shares spreadsheets, drawings or PDFs should update: an older version can still write its old state over the others' changes.
+- c4ea487: When somebody deleted a sheet of a spreadsheet while somebody else changed rows or columns, one device could stop taking in changes: it showed an old state, and what was typed there reached nobody. When the spreadsheet was opened again there, its old text could replace everybody's. With this version, a device goes on instead. Everybody who shares spreadsheets should update: a device with an older version can still stop, whatever the others have.
+- 4099fb1: A formula whose result was too large to be a date, such as a date times 86400, could stop the spreadsheet on a device: nothing typed there after it was saved or reached anybody else, and nothing said so. Such a result now shows as a plain number. If working out a formula fails altogether, its cell shows `#ERROR!`, and that formula no longer stops the spreadsheet. Everybody who shares spreadsheets should update: an older version still stops at such a cell, and can later write its old state over what the others typed.
+
 ## 0.10.0
 
 ### Minor Changes
