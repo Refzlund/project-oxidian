@@ -46,6 +46,9 @@ function patterned(source: string, file: string, pattern: RegExp): Copy {
 /** A JSON file's top-level `"version": "…"` (the first one, which is the top-level key in these files). */
 const jsonVersion = /("version":\s*")([^"]+)(")/
 
+/** A package.json's own version, held as a copy of itself: for whoever compares two of them but for that. */
+export const packageVersion = (file: string): Copy => patterned(file, file, jsonVersion)
+
 /**
  * Obsidian's versions.json: maps each plugin version to the oldest Obsidian it runs on. The copy is
  * "the version has an entry"; writing adds one with plugin/manifest.json's `minAppVersion`.

@@ -129,8 +129,8 @@ test.skipIf(!RUNTIMES.includes('node'))(
 		const { laptop, made } = await start();
 		const f = front();
 		const b = await box('node');
-		// The built program as it is, its background process on a clock and timers that run fifteen times as fast.
-		const TIMES = 15;
+		// The built program as it is, its background process on a clock and timers that run this many times as fast.
+		const TIMES = 30;
 		const shim = join(b.dir, 'fast.mjs');
 		await writeFile(
 			shim,

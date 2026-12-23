@@ -8,8 +8,22 @@
 #
 # → KEY: publishes only a NEW version. A server change under a version already published is not sent: a
 #   copy would never show it as "update available". The run then warns, and stays green.
-# → KEY: two jobs. `build` holds no secret: it installs packages, tests, and bundles. `publish` installs
-#   nothing and runs nothing from the repository; it only copies the bundle into the public repo and pushes.
+# → KEY: only `publish` holds a secret, and it installs nothing and runs nothing from the repository: it copies the
+#   bundle into the public repo and pushes. What installs packages, tests and bundles holds none (`plan` alone may also
+#   read this repository's runs).
+# → KEY: `plan` says how much there is to test, and `tested` that it was (scripts/server-tests.ts has the rules):
+#   - full: every test file, split over several machines. Nothing is published before all parts are green and each file is
+#     known to have run in exactly one of them.
+#   - quick: a full round passed on a commit that differs from this one in versions and change notes alone, compared byte
+#     for byte. Only the files that take a moment run again, beside the package tests and the bundle.
+#   - superseded: a newer round is on its way, with this commit in it. Nothing is tested or published here.
+# → KEY: a newer round's tests end an older one's (so a push's round shows as "cancelled" once Version has started the
+#   next), but a publication is never cut off: `publish` waits for one that is going. It never goes back either: a round
+#   with an older version than the public one publishes nothing.
+# → To have it tested before it is on `next`: start this workflow by hand on the branch. Only `next` publishes, and once
+#   that commit is on `next` its round is a quick one.
+# → A part that failed by chance: "Re-run failed jobs" runs that part alone. Not in an old round while a newer one tests,
+#   as that ends the newer one's.
 # → GOTCHA: the bundle carries hidden files (`.github/`, the copies' update workflow), so the artifact is
 #   uploaded with include-hidden-files.
 # → Secret: OXIDIAN_SERVER_RELEASE_TOKEN, a fine-grained GitHub token with Contents: Read and write on
@@ -26,23 +40,128 @@ on:
       - bun.lock
       - package.json
       - .github/workflows/server-release.yml
+      - scripts/server-tests.ts
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: server-release
-  cancel-in-progress: false
-
 env:
   SERVER_REPO: Refzlund/project-oxidian-server
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      round: ${{ steps.plan.outputs.round }}
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+
+      # Needs no packages. First its own tests, as it decides what isn't tested.
+      - name: How much there is to test
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun test ./scripts/server-tests.test.ts
+          bun scripts/server-tests.ts plan
+
+  test:
+    name: Server tests (${{ matrix.part }})
+    needs: plan
+    if: needs.plan.outputs.round != 'superseded'
+    runs-on: ubuntu-latest
+    # The slowest part takes about 5. Cut off here, nothing is published.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    concurrency:
+      group: server-tests-${{ github.ref }}-${{ matrix.part }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+
+      - name: Install packages
+        run: bun install --frozen-lockfile
+
+      # Each part writes down which files it ran, and how long they took.
+      - name: Server tests
+        working-directory: server
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        run: |
+          bun ../scripts/server-tests.ts files "$PART" "$PARTS" > "$RUNNER_TEMP/files.txt"
+          bun test --files-from="$RUNNER_TEMP/files.txt" --timings="$RUNNER_TEMP/ran-$PART.json" --update-timings
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ran-${{ needs.plan.outputs.round }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/ran-${{ matrix.part }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  tested:
+    needs: [plan, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ran-${{ needs.plan.outputs.round }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/ran
+
+      - name: Every test file ran in exactly one part
+        env:
+          ROUND: ${{ needs.plan.outputs.round }}
+        run: bun scripts/server-tests.ts check "$ROUND" "$RUNNER_TEMP/ran"
+
+      # Later rounds go by this: its name says that every test passed on this commit. For a week, as the machines change too.
+      - name: Remember that this commit passed
+        if: needs.plan.outputs.round == 'full'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-tests-passed
+          path: ${{ runner.temp }}/ran/timings.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   build:
     runs-on: ubuntu-latest
-    # The server tests run the built `oxidian` program as processes of its own, which takes minutes. Cut off here, nothing is published.
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,10 +181,6 @@ jobs:
       - name: Package tests
         run: bun test --cwd packages
 
-      - name: Server tests
-        working-directory: server
-        run: bun test
-
       - name: Bundle
         working-directory: server
         run: |
@@ -84,12 +199,17 @@ jobs:
           path: ${{ runner.temp }}/dist
           include-hidden-files: true
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   publish:
-    needs: build
+    needs: [build, tested]
+    if: github.ref == 'refs/heads/next'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: server-release-publish
+      cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -109,6 +229,12 @@ jobs:
           gh auth setup-git
           git clone --quiet --branch next --single-branch "https://github.com/$SERVER_REPO.git" repo
           cd repo
+          # Rounds run side by side, and an old one can be run again: neither may put an older server over a newer.
+          public="$(jq -r .version package.json)"
+          if [ "$(printf '%s\n' "$public" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            echo "::warning::$SERVER_REPO already has server $public, newer than this round's $version: nothing is published."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
