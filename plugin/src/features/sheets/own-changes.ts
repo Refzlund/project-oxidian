@@ -65,6 +65,7 @@
 	  arrives, with or without these.
 */
 
+import { hasSheet } from './edit'
 import { cellLine, cellRecordKey, parseSheet, readSheetNote } from './format'
 import { inverseOp, transformRuns } from './line-transform'
 import type { CellData, Spreadsheet } from './model'
@@ -522,6 +523,14 @@ export class OwnChanges {
 	}
 
 	/**
+	 * Own edits, from the `first` a race concerns, on a tab the text hasn't got: they end, told of. Never sent, they stay as
+	 * they are: the tab may be new here, or comes back with them (`mergeSheets`).
+	 */
+	#endOnGoneTab(key: string, cell: OwnCell, first: number, moves: Map<string, CellMove>): void {
+		if (lastSent(cell.edits)) moves.set(key, { ...this.#moveOf(cell, first), to: null, again: true })
+	}
+
+	/**
 	 * The answer to a race (`RaceAnswer`) arrived: own edits its author hadn't received that the text no longer shows
 	 * are written again where they are. The loser's undo put back what it had: beside an own line (and the first line
 	 * of a cell is the one read), or where an own edit had cleared the cell. That was what they replaced
@@ -533,6 +542,10 @@ export class OwnChanges {
 		for (const [key, cell] of this.#cells) {
 			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
 			if (first === -1 || moves.has(key)) continue
+			if (!hasSheet(read, cell.sheet)) {
+				this.#endOnGoneTab(key, cell, first, moves)
+				continue
+			}
 			const shown = read.cells.find((c) => c.sheet === cell.sheet && c.cell === cell.at)
 			if (!sameCell(shown, cell.edits.at(-1)!.value)) moves.set(key, { ...this.#moveOf(cell, first), again: true })
 		}
@@ -558,6 +571,10 @@ export class OwnChanges {
 		const on = both ? both[1] : winners
 		for (const [key, cell] of this.#cells) {
 			const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
+			if (!hasSheet(read, cell.sheet)) {
+				if (first !== -1) this.#endOnGoneTab(key, cell, first, moves)
+				continue
+			}
 			if (first === -1) {
 				this.#cells.delete(key)
 				moves.delete(key)
@@ -576,12 +593,12 @@ export class OwnChanges {
 			notices.push(`Someone changed the ${linesOf(winners[0])} of ${theirsOn} at the same moment, so your change to ${what} was undone.`)
 		}
 		const sheets = new Set([...ours, ...winners].map((op) => op.sheet))
-		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine) }, again: both ? both[0] : null }
+		return { sheets, to: winners[0].id, undo: { mine, restore: restoredLines(run[0].before, winners, mine, read) }, again: both ? both[0] : null }
 	}
 
 	/**
 	 * Does own changes again on `spreadsheet` (what the text holds with ours taken out), as new own changes: they go
-	 * out at the next send, and race like any other.
+	 * out at the next send, and race like any other. One on a tab that is gone isn't done: there is nothing left to change.
 	 * → GOTCHA: from their ops alone: an undo's content comes from history, never from its op, so what one brought back
 	 *   (the row or column a delete took, the duplicate Remove duplicates took) is gone after a race it lost, on both
 	 *   devices, and nobody is told. Nor is anyone told of a formula typed after the command, which the undo took along
@@ -592,6 +609,7 @@ export class OwnChanges {
 	#doAgain(ops: readonly LineOp[], spreadsheet: Spreadsheet): Spreadsheet {
 		let state = spreadsheet
 		for (const op of ops) {
+			if (!hasSheet(state, op.sheet)) continue
 			const after = replayOp(state, op)
 			const carried: SheetOp = { ...op, id: newId(), before: sheetHash(state), redo: true }
 			this.#outbox.push(carried)
@@ -693,15 +711,18 @@ export class OwnChanges {
 
 /**
  * What goes back for each record own changes made from `start` wrote, once they are taken out: the record as the
- * winner's changes made it from the same start (none where they deleted it).
+ * winner's changes made it from the same start (none where they deleted it, or `read` hasn't got its tab: put back, a
+ * line of a deleted tab would stay in the note, read by nobody).
  *
  * → GOTCHA: `withoutOwnLines` puts one back only where no line for the record is left, and that is the whole test.
  *   Where the winner wrote a line, it is in the text already. Where it didn't (it left the cell alone, OR moved in
  *   another whose line reads the same: a `z` moving up onto a `z`), ours, taken out, leaves none. A test of whether
  *   the winner moved the cell got that second case wrong and lost it.
  */
-function restoredLines(start: Spreadsheet, winners: readonly SheetOp[], mine: ReadonlyMap<string, string | null>): Map<string, string> {
-	const made = linesByRecord(winners.reduce<Spreadsheet>((s, op) => replayOp(s, op), start))
+function restoredLines(start: Spreadsheet, winners: readonly SheetOp[], mine: ReadonlyMap<string, string | null>, read: Spreadsheet): Map<string, string> {
+	const after = winners.reduce<Spreadsheet>((s, op) => replayOp(s, op), start)
+	const there = (one: { sheet: string }) => hasSheet(read, one.sheet)
+	const made = linesByRecord({ ...after, sheets: after.sheets.filter(there), cells: after.cells.filter(there), charts: after.charts.filter(there) })
 	const restore = new Map<string, string>()
 	for (const key of mine.keys()) {
 		const line = made.get(key)
