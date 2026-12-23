@@ -310,6 +310,25 @@ describe('left by an older Oxidian, whose Obsidian ended while it freed a file',
 	});
 });
 
+describe('stand-ins gone from her disk with Obsidian closed, and she chooses "Keep on this device" for their folder before there is a network', () => {
+	const FILES = { 'Library/Dune.md': LIBRARY[BOOK], 'Library/Emma.md': HEAD, 'Library/Empty.md': '', [PIC]: LIBRARY[PIC] };
+	// (The note that is all properties and the empty one are whole in their stand-ins: nothing in them says there is more to write.)
+	for (const [path, what] of [['Library/Dune.md', 'a note'], ['Library/Emma.md', 'a note of only properties'], ['Library/Empty.md', 'an empty note'], [PIC, 'a picture']] as const)
+		test(`${what} is there for both once there is one`, async () => {
+			await on.world.stop();
+			on = await onDemand(FILES);
+			const basia = startFrom(closed(copy(on.freed), path, null), on.pairing);
+			basia.offline = true;
+			await basia.engine.setDeviceMode('Library', 'keep');
+			expect(basia.fs.files.has(path)).toBe(false);
+			basia.offline = false;
+			await settle(on, basia);
+			expect(wrongIn(on, basia, FILES)).toEqual([]);
+			expect(basia.engine.placeholders()).toEqual([]);
+			await end(basia);
+		});
+});
+
 // ── Opened again: the whole file in its stand-in's place ──
 
 /** Opens the file at `path`, as Oxidian does when it is opened in a tab. */

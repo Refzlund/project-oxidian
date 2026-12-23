@@ -78,7 +78,10 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	if (rec && !ctx.movingFrom(path)) await deleteNote(ctx, path, rec);
 }
 
-/** Brings what a note's file holds, as `stat` says it is, into its document (`syncNoteLocal`). */
+/**
+ * Brings what a note's file holds, as `stat` says it is, into its document (`syncNoteLocal`). It was there a moment ago: missing as
+ * any of these write it, she deleted it since.
+ */
 async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Promise<void> {
 	const rec = ctx.tree.get(path);
 	if (!byContent && unchanged(rec, stat)) return;
@@ -395,7 +398,11 @@ export interface WriteHow {
 	docWins?: boolean;
 	/** The note was let go (an editor, or a refusal), or has nothing new: a file missing now was deleted or moved meanwhile, and that stands. */
 	leaving?: boolean;
-	/** Asked for again after its file went: the file is put back, whatever the document holds. */
+	/**
+	 * Asked for again after its file went: the file is put back, whatever the document holds.
+	 * → KEY: belongs wherever a missing file can't be a deletion of hers that stands, which only the caller knows. Without it, a note
+	 *   whose document has no more than its file had isn't written, and its absence is told as deleted, for everyone.
+	 */
 	wanted?: boolean;
 	/**
 	 * The text the file's changes are merged against, instead of the last agreed text: an editor bound to the note

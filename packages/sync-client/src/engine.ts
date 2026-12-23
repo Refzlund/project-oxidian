@@ -2793,6 +2793,7 @@ export class SyncEngine {
 					await this.forget(rec);
 					continue;
 				}
+				// Missing: it was deleted, and then asked for again.
 				await writeNote(this.ctx, rec.fileId, undefined, { wanted: true });
 				// (Only what is there is back. Anything else would be told as a delete by the next scan.)
 				if (await this.ports.fs.stat(rec.path)) back.push(rec.path);
@@ -2831,6 +2832,7 @@ export class SyncEngine {
 		// server's log names it (`apply` turned it down meanwhile, to be tried again).
 		if (rec && this.unsettled(rec)) return;
 		if (rec && this.ctx.counted && (await this.isGone(rec.path)) && (await textHash(await this.notes.text(fileId))) === rec.hash) return;
+		// Missing: she may have deleted it meanwhile, behind other work.
 		await writeNote(this.ctx, fileId);
 	}
 
@@ -3319,7 +3321,9 @@ export class SyncEngine {
 				await this.notes.setLayout(rec.fileId, await this.api.noteLayout(rec.fileId));
 				await this.notes.sync(rec.fileId);
 				await this.bodyUnderWrittenPlaceholder(rec);
-				await writeNote(this.ctx, rec.fileId, remote);
+				// Missing: she asked for it, or for its folder, after it went. (One of only properties, or empty, has no more in it than
+				// its stand-in had: left out, it would be told as deleted once this is over.)
+				await writeNote(this.ctx, rec.fileId, remote, { wanted: true });
 				await this.ports.store.delete(`spliced:${rec.fileId}`);
 			} else {
 				await syncBlob(this.ctx, rec.path, remote);
