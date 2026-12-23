@@ -381,6 +381,38 @@ describe('a PDF companion note bound live', () => {
 	})
 })
 
+test('without sync, a change from elsewhere that can\'t be merged isn\'t written over by the next save', async () => {
+	const said = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const start = writeCompanionNote(null, { ...emptyCompanion(), annotations: [stroke('s0', 1)] }, 'Paper.pdf')
+		vault.put(notePath, start)
+		const store = CompanionStore.open(vault.app as never, pdf as never, source)
+		await store.ready
+		let throws = true
+		// (It throws as it is merged, and never as it is written.)
+		const merging = () => /[\\/]core[\\/]merge\.ts/.test(String(new Error('where').stack))
+		const odd = { ...stroke('s0', 1, 300), get y() { if (throws && merging()) throw new TypeError('put in by a test'); return 5 } } as Annotation
+		store.change((c) => ({ ...c, annotations: [odd] }))
+		const theirs = writeCompanionNote(start, { ...emptyCompanion(), annotations: [{ ...stroke('s0', 1), color: '#00ff00' } as Annotation, stroke('his', 2)] }, 'Paper.pdf')
+		vault.put(notePath, theirs)
+		for (let i = 0; i < 3; i++) {
+			await Bun.sleep(5)
+			await store.flush()
+		}
+		expect(vault.text(notePath)).toBe(theirs)
+		expect(store.error).toContain('put in by a test')
+		throws = false
+		await store.flush()
+		expect(ids(store).sort()).toEqual(['his', 's0'])
+		expect(readCompanionNote(vault.text(notePath)!).companion.annotations.map((x) => [x.id, x.x]).sort()).toEqual([['his', 100], ['s0', 300]])
+		await store.close(source)
+	} finally {
+		said.mockRestore()
+	}
+})
+
 describe('a companion in parts, and live binding', () => {
 	/** A stroke of 120 points: 700 of them over 140 pages fill a note past 1 MB, so the next save splits it. */
 	const inked = (id: string, page: number): Annotation => ({ ...stroke(id, page), points: Array.from({ length: 120 }, (_, i) => [i * 1.37, (i * 7) % 23, 0.5 + (i % 5) / 10]) }) as Annotation

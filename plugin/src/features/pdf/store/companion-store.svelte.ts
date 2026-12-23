@@ -1,6 +1,7 @@
 import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
 import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
+import { kindAndPlace } from '@oxidian/protocol'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { annotationLine, companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
@@ -1044,6 +1045,9 @@ export class CompanionStore {
 			this.#announceLiveFile()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
+		}).catch((error: unknown) => {
+			// (Not taken in: the next save finds it in the file, and merges it before it writes.)
+			console.error(`[Oxidian] PDFs: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
 		})
 	}
 
@@ -1203,7 +1207,13 @@ export class CompanionStore {
 				this.#pending = true
 				return true
 			}
-			this.#take(key, known.file, theirs, held)
+			try {
+				this.#take(key, known.file, theirs, held)
+			} catch (error) {
+				// (Not taken in, it isn't this store's own write either: the next save mustn't write over it.)
+				known.lastWritten = null
+				throw error
+			}
 			// (Theirs may stand over ours: the notes this pass wrote before it are then behind what's shown.)
 			if (!this.#pending && this.#behind()) this.#pending = true
 			return this.#pending

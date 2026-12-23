@@ -55,6 +55,7 @@ import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { refreshLiveViews, type LiveArrival, type LiveHost, type LiveLink } from '../../shared/live-view'
+import { kindAndPlace } from '@oxidian/protocol'
 import { reported } from '../../shared/reported'
 import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
@@ -232,6 +233,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	#dirty = false
 	/** A link's subpath that arrived before its note was read (`setEphemeralState`), with that note's path (null: not known yet). */
 	#pendingSubpath: { path: string | null; subpath: string } | null = null
+	/** The file changed elsewhere and that isn't taken in yet (it failed): no save writes over it (`#fileChanged`). */
+	#unread = false
 	/** The last save or outside change under way; the next one waits for it (`#serial`). */
 	#queue: Promise<unknown> = Promise.resolve()
 	/** The comments on the cells, once the view is open and comments are set up (`comment-host.ts`). */
@@ -442,6 +445,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#diskText = data
 		this.#pending = false
 		this.#dirty = false
+		this.#unread = false
 		const path = this.file?.path ?? null
 		const fresh = clear || this.#session.file !== path
 		this.#session.file = path
@@ -493,6 +497,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		let made = false
 		let written = ''
 		try {
+			// (Written over, what somebody else saved in the file would be gone: taken in first, or nothing is written.)
+			if (this.#unread && this.file) await this.#fileChanged(this.file)
 			this.#writeData()
 			made = true
 			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
@@ -1217,13 +1223,20 @@ export class SheetView extends TextFileView implements LiveHost {
 	 */
 	onModify(file: TFile) {
 		if (!this.file || file.path !== this.file.path) return
-		if (this.#live) {
-			this.#serial(() => this.#diskChange(file)).catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not read ${file.path} after it changed`, error))
-			return
-		}
 		// Also our own save's write, and a change landing while we save: looked at once the save is done
 		// (our own then matches `#onDisk`), where skipping them during a save lost the other device's change.
-		this.#serial(() => this.#outsideChange(file)).catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not read ${file.path} after it changed`, error))
+		this.#serial(() => this.#fileChanged(file)).catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`))
+	}
+
+	/**
+	 * Takes in what changed in the file. Where that fails, the next save tries again before it writes, and writes nothing
+	 * if it fails too.
+	 * → GOTCHA: before, one error here was all it took for the next save to write over what somebody else had saved.
+	 */
+	async #fileChanged(file: TFile) {
+		this.#unread = true
+		await (this.#live ? this.#diskChange(file) : this.#outsideChange(file))
+		this.#unread = false
 	}
 
 	async #outsideChange(file: TFile) {
@@ -1233,9 +1246,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (this.file?.path !== file.path) return
 		this.#writeData()
 		if (text === this.data || text === this.#onDisk) return
-		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
-		this.#diskText = text
 		this.#takeIn(text)
+		this.#nowOnDisk(text)
 	}
 
 	/**
@@ -1255,10 +1267,12 @@ export class SheetView extends TextFileView implements LiveHost {
 		// taken in here as one, would be sent from here at the cells' places before that change, beside other records;
 		// that pane sends it itself, moved with the change.
 		const base = changedFrom(live.awareness, text, this.#diskText)
-		this.#diskText = text
-		if (base === text || text === this.data || text === this.#onDisk) return
-		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
+		if (base === text || text === this.data || text === this.#onDisk) {
+			this.#diskText = text
+			return
+		}
 		if (live.readOnly) {
+			this.#nowOnDisk(text)
 			// A reader's change (the properties sidebar) can't be sent (the server refuses a reader's edits): said
 			// now, rather than lost without a word later.
 			new Notice(`Oxidian: you can only read ${file.basename}, so this change to it isn't kept.`)
@@ -1267,20 +1281,27 @@ export class SheetView extends TextFileView implements LiveHost {
 		const merged = merge3(base, this.data, text)
 		if ('text' in merged) {
 			const next = readSheetNote(merged.text).spreadsheet
-			this.data = merged.text
 			if (serializeSheet(next) !== serializeSheet(this.#session.spreadsheet)) this.#session.load(next, false)
+			this.data = merged.text
 		} else {
 			// Lines changed on both sides: the sheet merged cell by cell, the rest of the note as the disk has it.
 			const sheet = mergeSheets(readSheetNote(base).spreadsheet, this.#session.spreadsheet, readSheetNote(text).spreadsheet)
-			this.data = text
 			this.#session.load(sheet.spreadsheet, false)
+			this.data = text
 			this.#dirty = true
-			this.#writeData()
 		}
+		this.#nowOnDisk(text)
 		this.#own.seen(this.#session.spreadsheet)
 		this.#pending = true
-		this.#comments?.textChanged()
 		live.changed()
+		reported(notWritten, () => this.#writeData())
+		reported('Spreadsheet: its comments could not be followed.', () => this.#comments?.textChanged())
+	}
+
+	/** The file holds `text`, which this view has taken in: the next change of it is told from that. */
+	#nowOnDisk(text: string) {
+		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
+		this.#diskText = text
 	}
 
 	/**

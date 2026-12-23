@@ -255,6 +255,35 @@ describe('saving while a change arrives from elsewhere', () => {
 		expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }])
 	})
 
+	test('a change from elsewhere that can\'t be taken in isn\'t written over by a save: it is taken in first, or nothing is written', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+			let shown = session.drawing
+			let throws = true
+			Object.defineProperty(session, 'drawing', {
+				configurable: true,
+				get: () => shown,
+				set: (next: ParsedDrawing) => {
+					if (throws && next.elements.some((el) => el.id === pin.id)) throw new TypeError('put in by a test')
+					shown = next
+				}
+			})
+			const theirs = noteText([rect, pin])
+			vault.outside('Sketch', theirs)
+			await settle()
+			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+			await expect(view.save()).rejects.toThrow('put in by a test')
+			expect(vault.disk('Sketch')).toBe(theirs)
+			throws = false
+			await view.save()
+			expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }, pin])
+			expect(session.drawing.elements).toEqual([{ ...rect, x: 40 }, pin])
+		} finally {
+			said.mockRestore()
+		}
+	})
+
 	test('a change from elsewhere with no unsaved change here is shown as it is', async () => {
 		const { vault, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
 		vault.outside('Sketch', noteText([rect, pin]))

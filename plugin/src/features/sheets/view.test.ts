@@ -404,6 +404,16 @@ function fakeApp(notes: Record<string, string>) {
 	}
 }
 
+/** Runs `act` with nothing in the console: errors put in by a test are said there. */
+async function withoutConsole(act: () => Promise<void>): Promise<void> {
+	const said = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		await act()
+	} finally {
+		said.mockRestore()
+	}
+}
+
 /** What `TextFileView` has at run time beyond Obsidian's typings (`loadFile` opens a note in the view). */
 type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
 
@@ -719,6 +729,66 @@ describe('saving while a change arrives from elsewhere', () => {
 		await settle()
 		expect(loads).toEqual([])
 		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('2')
+	})
+})
+
+describe('a change from elsewhere that can\'t be taken in', () => {
+	/** The view on `Budget`, its sheet throwing at each load until `throws.now` is false, and another's change of it in the file. */
+	async function opened() {
+		const made = await openView({ Budget: noteText({ A1: '1' }), Costs: noteText({ A1: '9' }) }, 'Budget')
+		const { load } = made.session
+		const throws = { now: true }
+		made.session.load = (...args) => {
+			if (throws.now) throw new TypeError('put in by a test')
+			load.apply(made.session, args)
+		}
+		const theirs = noteText({ A1: '1', B1: 'theirs' })
+		made.vault.outside('Budget', theirs)
+		await settle()
+		return { ...made, throws, theirs }
+	}
+
+	test('isn\'t written over by the next save: it is taken in first, or nothing is written', async () => {
+		await withoutConsole(async () => {
+			const { vault, view, session, throws, theirs } = await opened()
+			session.type('A2', 'ours')
+			for (let i = 0; i < 2; i++) await expect(view.save()).rejects.toThrow('put in by a test')
+			expect(vault.disk('Budget')).toBe(theirs)
+			throws.now = false
+			await view.save()
+			expect(readSheetNote(vault.disk('Budget')).spreadsheet.cells.map((c) => [c.cell, c.input]).sort()).toEqual([['A1', '1'], ['A2', 'ours'], ['B1', 'theirs']])
+			expect(session.spreadsheet.cells.map((c) => c.input).sort()).toEqual(['1', 'ours', 'theirs'])
+		})
+	})
+
+	test('nor as the sheet is closed, and what was typed is offered to copy', async () => {
+		await withoutConsole(async () => {
+			const { vault, view, session, theirs } = await opened()
+			session.type('A2', 'ours')
+			const from = noticesBy.length
+			await expect(view.onClose()).rejects.toThrow('put in by a test')
+			expect(vault.disk('Budget')).toBe(theirs)
+			const told = await offered(from)
+			expect(told).toHaveLength(1)
+			expect(told[0].copy).toContain('"input":"ours"')
+		})
+	})
+
+	test('once the file is taken in, saves don\'t read it again', async () => {
+		await withoutConsole(async () => {
+			const { vault, view, session, throws } = await opened()
+			throws.now = false
+			await view.save()
+			let reads = 0
+			const { read } = vault.app.vault
+			vault.app.vault.read = (file) => (reads++, read(file))
+			session.type('A2', 'ours')
+			await view.save()
+			// (Its own save coming back is read once.)
+			await settle()
+			expect(reads).toBe(1)
+			expect(vault.disk('Budget')).toContain('ours')
+		})
 	})
 })
 
@@ -1400,6 +1470,31 @@ describe('two people in one spreadsheet, live', () => {
 			})
 			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made. Try again."])
 		})
+	})
+
+	test('bound live, an edit another program made in the file that can\'t be taken in isn\'t written over by a save: it is taken in later, and sent', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const people = await pair(records())
+			const { a, b } = people
+			const { load } = a.session
+			a.session.load = () => {
+				throw new TypeError('put in by a test')
+			}
+			const theirs = a.vault.disk('Budget').replace('"cell":"A2","input":"name2"', '"cell":"A2","input":"by hand"')
+			a.vault.outside('Budget', theirs)
+			await settle()
+			a.session.type('B1', 'hers')
+			await expect(a.view.save()).rejects.toThrow('put in by a test')
+			expect(a.vault.disk('Budget')).toBe(theirs)
+			a.session.load = load
+			await a.view.save()
+			await atRest(people)
+			for (const side of [a, b]) expect(cells(side)).toMatchObject({ A2: 'by hand', B1: 'hers' })
+			expect(cells({ session: { spreadsheet: readSheetNote(a.vault.disk('Budget')).spreadsheet } as never })).toMatchObject({ A2: 'by hand', B1: 'hers' })
+		} finally {
+			said.mockRestore()
+		}
 	})
 
 	test('waiting for rest never waits for two devices to agree: one update lost, they come to rest apart (guard: of every test that compares after it)', async () => {
