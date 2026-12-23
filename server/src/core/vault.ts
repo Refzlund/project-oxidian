@@ -329,6 +329,7 @@ export class VaultCore {
 		};
 		this.files.afterWrite = (reader, row, kind, made, from) => {
 			if (kind === 'delete' && row.kind === 'note') this.keepDeleted(row.file_id, editorOf(reader));
+			if (!reader.agent && made && this.files.ofDevice) this.laneBook.sentAnew(reader, row);
 			if (!reader.agent) return;
 			const action = kind === 'delete' ? 'deleted' : made ? 'new' : kind === 'move' ? 'moved' : 'changed';
 			this.people.agents.changed(reader.agent, row.file_id, action, row.path, from);

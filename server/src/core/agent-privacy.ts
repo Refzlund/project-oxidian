@@ -454,14 +454,14 @@ export class AgentPrivacy {
 	 * @description A file is about to be moved: when that isn't its owner's doing, it is held back from every agent it would come
 	 *   into the folders of, as a lane's copy is (`Lanes.guard`), until its owner shares it: they may have meant to keep that
 	 *   agent from it. Moved out of an agent's folders, by anyone, there is nothing left to hold. A lane's copy that its owner
-	 *   takes out of the lane is a file of its own from then on. (Not one that is in another folder of lanes, or in a hidden one,
-	 *   where lanes lie too: a lane's folder renamed outside Obsidian comes here file by file.)
+	 *   takes out of the lane is a file of its own from then on. (Not where lanes lie: a lane's folder renamed outside Obsidian comes
+	 *   here file by file, or, when nothing told the device, as new files: `Lanes.sentAnew`.)
 	 */
 	moved(mover: Reader, row: FileRow, to: string): void {
 		const mine = mover.agent?.agentId;
 		const { lanes } = this.sharing;
 		const byOwner = editorOf(mover) === row.owner;
-		if (byOwner && !/((^|\/)lanes\/|\/\.)/i.test(to) && !lanes.places(to).length) lanes.letGo(row.file_id);
+		if (byOwner && !lanes.mayLieAt(to)) lanes.letGo(row.file_id);
 		const from = byOwner ? [] : this.keptAt(mover, row);
 		for (const { agent } of this.agents.notEnded()) {
 			const who = AGENT_EDITOR + agent.agentId;
@@ -473,15 +473,16 @@ export class AgentPrivacy {
 
 	/**
 	 * The places a file is judged by when someone moves it (`moved`): where it is; in a lane, where it stands for and, for a
-	 * copy, where its original is, rather than the lane's own folder, which may be its agent's alone. One the moving agent made
-	 * outside a lane was never kept from anyone.
+	 * copy, where its original is, rather than the lane's own folder, which may be its agent's alone. A copy that wasn't made by the
+	 * agent that took it goes by where it is too: it came from a person's device, and may be a file of their own that was taken for a
+	 * copy by its name (`Lanes.sentAnew`). One the moving agent made outside a lane was never kept from anyone.
 	 */
 	private keptAt(mover: Reader, row: FileRow): string[] {
 		const { lanes } = this.sharing;
 		const copy = lanes.copyOf(row.file_id);
 		const original = copy?.base_file_id ? getFile(this.sql, copy.base_file_id) : null;
 		const places = lanes.places(row.path);
-		if (original) return [original.path, ...places];
+		if (original) return [original.path, ...places, ...(copy!.by_agent && this.agents.made(copy!.by_agent, row.file_id) ? [] : [row.path])];
 		return mover.agent && this.agents.made(mover.agent.agentId, row.file_id) ? places : [row.path];
 	}
 

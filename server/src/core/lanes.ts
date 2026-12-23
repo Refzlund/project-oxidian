@@ -24,6 +24,7 @@ import {
 import { AGENT_EDITOR, editorOf, type Reader } from './access';
 import { firstEditFolder } from './agents';
 import { withoutOwner, type WorkerBaseFacts, type WorkerFacts } from './files';
+import type { CopyOf } from './lane-places';
 import { filesIn, inExactFolder, inFolder, isVaultFolder, knowsFolder, overlap, relativeTo, seesFilesIn, type PlacedFile } from './folder-state';
 import { contentKey, holds, judge, versionOf, type Content, type Taken, type Verdict } from './lane-merge';
 import { chunksOf, getFile, pathKey, type FileRow } from './rows';
@@ -104,6 +105,8 @@ const TEXT_MAX = 1024 * 1024;
 const TEXT_PART = 1024 * 1024;
 /** Merged and discarded lanes are listed this long. */
 const CLOSED_KEPT_MS = 30 * 86_400_000;
+/** How long after a copy was deleted a new file with its name alone may be it (`sentAnew`): a device cut short goes on later. */
+const ANEW_MS = 86_400_000;
 /** Random names tried for a lane's folder (`Lanes/redesign x7Qa`): the first is free unless chance has it otherwise. */
 const FOLDER_TRIES = 5;
 /** Longest path the protocol takes (`VaultPathSchema`). */
@@ -392,6 +395,61 @@ export class Lanes {
 		const level = this.openedToComing(base, copy);
 		for (const who of opened) sql.run("INSERT OR REPLACE INTO access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, 'hidden', NULL, NULL, 1)", copyId, who);
 		if (level) sharing.keptClosed.set(copyId, { level, says: null, was: null, until: null });
+	}
+
+	/**
+	 * @description A person's device sent a new file. When a lane's folder is renamed outside Obsidian and nothing tells the device,
+	 *   its files come like that: each deleted, and made anew elsewhere. One that was a lane's copy is that still, where lanes lie, and
+	 *   kept from everyone its original is kept from.
+	 * → KEY: this only ever takes something from an access's sight, so it needn't be sure. The access that took the copy keeps it, and
+	 *   its owner can share it (`LanePlaces.shared`).
+	 */
+	sentAnew(reader: Reader, file: FileRow): void {
+		const { people, sharing } = this.host;
+		if (file.scope !== 'vault' || !sharing.lanes.mayLieAt(file.path)) return;
+		const copy = this.copyAnew(reader.person, file);
+		// (One its owner shared as it is was let out of its tie, and says nothing of a new file.)
+		if (!copy || copy.base_file_id === null) return;
+		sharing.lanes.copied(file.file_id, { base_file_id: copy.base_file_id, by_agent: copy.by_agent });
+		const base = getFile(this.host.sql, copy.base_file_id);
+		if (base) this.guard(people.agents.notEnded().find(({ agent }) => agent.agentId === copy.by_agent) ?? reader, base, file.file_id);
+	}
+
+	/**
+	 * The copy a new file of a person's may be. It's known by what it holds; or, as it may have been written to meanwhile, by the name
+	 * of one that was deleted in the last day. Of several, the one whose folders are named most alike, and then the most closed one.
+	 */
+	private copyAnew(person: string, file: FileRow): (Held & CopyOf) | null {
+		const name = nameOf(file.path);
+		const copies = this.host.sql
+			.all<Held & CopyOf>('SELECT f.file_id, f.path, f.kind, f.size, f.hash, f.deleted, c.base_file_id, c.by_agent FROM lane_copies c JOIN files f ON f.file_id = c.file_id WHERE f.owner = ?', person)
+			.filter((copy) => nameOf(copy.path) === name || (copy.kind !== 'note' && copy.hash === file.hash))
+			.map((copy) => ({ copy, same: this.holdsSame(copy, file), alike: sameEnd(copy.path, file.path) }))
+			.filter(({ copy, same }) => same || (copy.deleted && this.deletedAt(copy.file_id) > this.host.now() - ANEW_MS))
+			.sort((a, b) => Number(b.same) - Number(a.same) || b.alike - a.alike);
+		const [best] = copies;
+		const alike = copies.filter(({ same, alike }) => same === best.same && alike === best.alike).map(({ copy }) => copy);
+		if (alike.length < 2) return alike[0] ?? null;
+		return alike.map((copy) => ({ copy, shut: this.shutTo(copy.base_file_id) })).sort((a, b) => b.shut - a.shut)[0].copy;
+	}
+
+	/** How many people and accesses a file is kept from. */
+	private shutTo(fileId: string | null): number {
+		const { people, sharing, sql } = this.host;
+		const row = fileId === null ? null : getFile(sql, fileId);
+		return row ? sharing.shutOut(row).length + people.agents.notEnded().filter((agent) => sharing.level(agent, row) === 'hidden').length : -1;
+	}
+
+	/** Whether two files hold the same, and not just nothing. A note that is live and one kept whole can't be compared here. */
+	private holdsSame(a: Held, b: Held): boolean {
+		if (a.kind !== b.kind) return false;
+		if (a.kind !== 'note') return a.size > 0 && a.hash === b.hash;
+		const [one, other] = [a, b].map((row) => this.host.segments.textUpTo(row.file_id, TEXT_MAX));
+		return !!one && one === other;
+	}
+
+	private deletedAt(fileId: string): number {
+		return this.host.sql.all<{ at: number | null }>("SELECT MAX(at) AS at FROM log WHERE file_id = ? AND action = 'delete'", fileId)[0]?.at ?? 0;
 	}
 
 	/**
@@ -762,10 +820,21 @@ export class Lanes {
 	}
 }
 
+const nameOf = (path: string): string => foldPath(path.slice(path.lastIndexOf('/') + 1));
+
+/** How many of two paths' last parts are the same. */
+function sameEnd(a: string, b: string): number {
+	const [one, other] = [a, b].map((path) => foldPath(path).split('/').reverse());
+	const n = one.findIndex((part, i) => part !== other[i]);
+	return n < 0 ? one.length : n;
+}
+
 /** What a request says of each path, found in any letter case. */
 const byKey = <T>(given: Record<string, T>): Map<string, T> => new Map(Object.entries(given).map(([path, value]) => [path.toLowerCase(), value]));
 
 type FileLevel = keyof typeof LEVEL_ORDER;
+/** What tells a file from another by its name and what it holds. */
+type Held = Pick<FileRow, 'file_id' | 'path' | 'kind' | 'size' | 'hash' | 'deleted'>;
 type Ready = Extract<Verdict, { state: 'ready' }>;
 
 /** The facts the Worker once read from a whole file, from its row, for storing the same content again. */

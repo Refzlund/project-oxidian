@@ -314,6 +314,64 @@ test('a lane in a hidden folder, its folder renamed there by its person file by 
 	expect(await itSees()).toEqual(['Site/kept/pay/b.md edit']);
 });
 
+test('a lane in a hidden folder, its folder renamed on the disk where nobody tells of it, shows other accesses no more than before', async () => {
+	await start({ ...FILES, 'Site/.notes/a.md': 'hush, a note\n', 'Site/pay/b.md': 'hush, pay\n' });
+	const agent = await join(await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch', '.notes'] }));
+	const lane = await agent.calls.openLane({ name: 'tidy', base: 'Site', in: '.scratch' });
+	await agent.calls.laneTake(lane.laneId, ['.notes/a.md', 'pay/b.md']);
+	const other = await join(await makeAgent(laptop, 'Other', [...FOLDERS, { path: 'Site/pay', level: 'hidden' }], { hidden: ['.scratch'] }));
+	// One that Claude took is where it doesn't come any more: it keeps what it took.
+	expect(said(await commitAs(world, laptop, await renameOp(laptop, 'Site/pay/b.md', 'Home/b.md')))).toEqual(['ok']);
+	await world.settle(2);
+	for (const path of ['.notes/a.md', 'pay/b.md']) {
+		laptop.fs.put(`Site/.scratch/tidy/${path}`, laptop.fs.text(`${lane.folder}/${path}`)!);
+		laptop.fs.files.delete(`${lane.folder}/${path}`);
+	}
+	await laptop.engine.syncNow();
+	world.server.advance(31_000);
+	await world.settle(2);
+	const copies = async (d: TestDevice) => (await seenBy(d)).filter((path) => /tidy.*(a|b)\.md/.test(path));
+	expect(await copies(laptop)).toEqual(['Site/.scratch/tidy/.notes/a.md edit', 'Site/.scratch/tidy/pay/b.md edit']);
+	expect(await copies(agent)).toEqual(await copies(laptop));
+	expect(await copies(other)).toEqual([]);
+	expect(sentTo(world, other)).not.toContain('hush');
+});
+
+test('a note of a person’s own with the name of a copy that is gone is as shut as its folder, also once an access moves it', async () => {
+	await start({ ...FILES, 'Site/plans.md': 'open plans\n' });
+	const agent = await join(await makeAgent(laptop, 'Claude', FOLDERS, { hidden: ['.scratch'] }));
+	const other = await join(await makeAgent(laptop, 'Other', FOLDERS));
+	const lane = await agent.calls.openLane({ name: 'tidy', base: 'Site' });
+	await agent.calls.laneTake(lane.laneId, ['plans.md']);
+	await agent.calls.laneDiscard(lane.laneId);
+	// Beside every lane, and in the folder of one.
+	const { folder } = await agent.calls.openLane({ name: 'second', base: 'Site', in: '.scratch' });
+	const own = [['Site/.scratch/plans.md', 'Site/ideas.md'], [`${folder}/plans.md`, 'Site/more ideas.md']];
+	for (const [path] of own) laptop.fs.put(path, `hush, plans of my own for ${path}\n`);
+	await laptop.engine.syncNow();
+	world.server.advance(31_000);
+	await world.settle(2);
+	for (const [path, to] of own) expect(said(await commitAs(world, agent, await renameOp(agent, path, to)))).toEqual(['ok']);
+	world.server.advance(31_000);
+	await world.settle(2);
+	expect(await seenBy(laptop)).toEqual(expect.arrayContaining(own.map(([, to]) => `${to} edit`)));
+	expect((await seenBy(other)).filter((path) => path.includes('ideas'))).toEqual([]);
+	expect(sentTo(world, other)).not.toContain('hush');
+});
+
+test('a copy an access took out of its lane is as open as its original, though the lane’s folder is that access’s alone', async () => {
+	await start({ 'Site/plans.md': 'open plans\n', 'Docs/readme.md': 'r\n' });
+	const agent = await join(await makeAgent(laptop, 'Claude', [{ path: 'Site', level: 'read' }, { path: 'Agents/Claude', level: 'edit' }, { path: 'Docs', level: 'edit' }]));
+	const other = await join(await makeAgent(laptop, 'Other', [{ path: 'Site', level: 'read' }, { path: 'Docs', level: 'read' }]));
+	const lane = await agent.calls.openLane({ name: 'tidy', base: 'Site' });
+	expect(lane.folder).toStartWith('Agents/Claude/');
+	await agent.calls.laneTake(lane.laneId, ['plans.md']);
+	expect(said(await commitAs(world, agent, await renameOp(agent, `${lane.folder}/plans.md`, 'Docs/plans.md')))).toEqual(['ok']);
+	world.server.advance(31_000);
+	await world.settle(2);
+	expect(await seenBy(other)).toEqual(['Docs/plans.md read', 'Docs/readme.md read', 'Site/plans.md read']);
+});
+
 test('what a lane outside a chosen folder took from it is as shut to other accesses as that folder, and goes when the folder is taken back', async () => {
 	await start({ ...FILES, 'Work/todo.md': 'todo\n' });
 	const vault: AgentFolder[] = [{ path: '', level: 'edit' }];

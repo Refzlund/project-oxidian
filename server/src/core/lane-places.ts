@@ -138,6 +138,14 @@ export class LanePlaces {
 		else this.letGo(file_id);
 	}
 
+	/**
+	 * Whether lanes' files may lie at a path: in a folder of lanes, in a hidden one, or where one is known to have been. A copy its
+	 * owner puts anywhere else is a file of its own; one that comes to such a place may be there for its lane's folder being renamed.
+	 */
+	mayLieAt(path: string): boolean {
+		return /(^|\/)lanes\/|\/\./i.test(path) || this.places(path).length > 0;
+	}
+
 	/** Whether files in lanes may stand for places in a folder. */
 	mayStandFor(folder: string): boolean {
 		return [...this.pairs().values()].some((pairs) => pairs.some(({ base }) => inFolder(base, folder) || inFolder(folder, base)));

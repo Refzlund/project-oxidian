@@ -435,6 +435,11 @@ export class Files {
 	private hold: Hold | null = null;
 	private device: string | null = null;
 
+	/** Whether the commit under way is a device's own, not a file the server makes itself. */
+	get ofDevice(): boolean {
+		return this.hold !== null;
+	}
+
 	/**
 	 * Asked before anything is written to a path, by `commit` here and by the vault for live edits: throws to refuse it (a
 	 * claimed folder, a live note in an exact one, an agent's deletes held). A move asks about both its paths. `fileId`:

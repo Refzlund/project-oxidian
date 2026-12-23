@@ -42,6 +42,7 @@ const claude = async (folders: AgentFolder[], name: string): Promise<[AgentDevic
 	const made = await makeAgent(laptop, name, folders);
 	return [await joinAgent(world, made), made];
 };
+const noteAt = async (d: TestDevice, path: string) => (await fileAt(d, path))?.fileId;
 const commit = async (d: TestDevice, ...ops: CommitOp[]) => (await commitAs(world, d, ...ops)).map((r) => (r.ok ? 'ok' : r.code));
 /** Renames a folder as a plugin does: the folder's name, and then each of its files. */
 async function renameFolder(d: TestDevice, from: string, to: string): Promise<string[]> {
@@ -297,6 +298,80 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 		const [last] = await claude(LESS, 'Last');
 		// The copies go by their originals; what was made in the lane is a file like any other there, as in the base itself.
 		expect((await paths(last)).filter((p) => p.startsWith('Site/Lanes/kept'))).toEqual(['Site/Lanes/kept/about.md', 'Site/Lanes/kept/money/bonus.md', 'Site/Lanes/kept/new.md']);
+	});
+
+	/** A folder is renamed on a person's disk and nothing tells the device: what was in it is gone, and new files are there. */
+	async function renameUnseen(d: TestDevice, from: string, to: string, text = (_path: string, was: string) => was): Promise<void> {
+		for (const path of [...d.fs.files.keys()].filter((p) => p.startsWith(`${from}/`))) {
+			d.fs.put(to + path.slice(from.length), text(path, d.fs.text(path)!));
+			d.fs.files.delete(path);
+		}
+		await write(d, {});
+	}
+
+	for (const written of [false, true])
+		test(`the lane’s folder is renamed on the disk, unseen${written ? ', and its files are written to' : ''}: the copies are as shut as before`, async () => {
+			const { worker, lane } = await start();
+			const [other] = await claude(LESS, 'Other');
+			const before = await noteAt(laptop, `${lane.folder}/pay/salaries.md`);
+			await renameUnseen(laptop, lane.folder, 'Site/Lanes/kept', (path, was) => (written && /salaries|table/.test(path) ? `${was}and more\n` : was));
+			// They are other files now, by their ids.
+			expect(await noteAt(laptop, 'Site/Lanes/kept/pay/salaries.md')).not.toBe(before);
+			const [later] = await claude(LESS, 'Later');
+			// (What was made in the lane is a file like any other there, as when each is renamed.)
+			for (const d of [other, later]) expect((await paths(d)).filter((p) => p.startsWith('Site/Lanes/'))).toEqual(['Site/Lanes/kept/about.md', 'Site/Lanes/kept/new.md', 'Site/Lanes/kept/pay/bonus.md']);
+			for (const d of [other, later]) for (const words of ['salary words', 'salary,table']) expect([words, sentTo(world, d).includes(words)]).toEqual([words, false]);
+			// The access that took them has them still.
+			expect(await paths(worker)).toEqual(expect.arrayContaining(['Site/Lanes/kept/pay/salaries.md', 'Site/Lanes/kept/pay/table.csv']));
+		});
+
+	test('a copy renamed unseen is kept from the people its original is kept from', async () => {
+		const { lane } = await start();
+		const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
+		await online(basia);
+		await laptop.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Site/pay") || file.inFolder("Site/Lanes")', who: 'everyone', level: 'hidden' }]);
+		await renameUnseen(laptop, lane.folder, 'Site/.kept/x');
+		expect((await paths(basia)).filter((p) => p.startsWith('Site/.kept/'))).toEqual(['Site/.kept/x/about.md', 'Site/.kept/x/new.md', 'Site/.kept/x/pay/bonus.md']);
+	});
+
+	test('of several copies of one name, a new file is the one whose folders are named most alike', async () => {
+		const plans = { 'Site/docs/plan.md': 'an open plan\n', 'Site/pay/plan.md': 'a shut plan\n', 'Site/docs/pay/list.md': 'an open list\n', 'Site/pay/list.md': 'a shut list\n' };
+		const { worker, lane } = await start(() => write(laptop, plans));
+		await worker.calls.laneTake(lane.laneId, Object.keys(plans).map((path) => path.slice('Site/'.length)));
+		await write(laptop, {});
+		const [other] = await claude(LESS, 'Other');
+		await renameUnseen(laptop, lane.folder, 'Site/Lanes/kept', (_, was) => `${was}and more\n`);
+		expect((await paths(other)).filter((p) => /kept.*(plan|list)\.md$/.test(p))).toEqual(['Site/Lanes/kept/docs/pay/list.md', 'Site/Lanes/kept/docs/plan.md']);
+	});
+
+	test('a copy its owner shared as it is opens no new file that holds the same: that one goes by its place', async () => {
+		const { lane } = await start();
+		const [other] = await claude(LESS, 'Other');
+		await laptop.engine.api.release((await fileAt(laptop, `${lane.folder}/pay/table.csv`)).fileId);
+		await write(laptop, { [`${lane.folder}/pay/again.csv`]: 'salary,table\n' });
+		expect((await paths(other)).filter((p) => p.startsWith(`${lane.folder}/pay/`))).toEqual([`${lane.folder}/pay/table.csv`]);
+	});
+
+	test('a new file is taken for a copy only where lanes lie, and by a name alone only soon after that copy was deleted', async () => {
+		const { lane } = await start();
+		const [other] = await claude(LESS, 'Other');
+		const seen = async (path: string) => (await paths(other)).includes(path);
+		// The same words and the same name, but in a folder of the person's own: theirs to open.
+		await write(laptop, { 'Site/mine/salaries.md': 'salary words\n' });
+		expect(await seen('Site/mine/salaries.md')).toBe(true);
+		// While the copy is there, its name says nothing, and what it holds does.
+		await write(laptop, { 'Site/Lanes/own/salaries.md': 'other words\n', 'Site/Lanes/own/table.csv': 'salary,table\n', 'Site/Lanes/own/again.csv': 'salary,table\n' });
+		expect([await seen('Site/Lanes/own/salaries.md'), await seen('Site/Lanes/own/table.csv'), await seen('Site/Lanes/own/again.csv')]).toEqual([true, false, false]);
+		laptop.fs.files.delete(`${lane.folder}/pay/salaries.md`);
+		await write(laptop, { 'Site/Lanes/soon/salaries.md': 'some words\n' });
+		world.server.advance(86_400_000);
+		await write(laptop, { 'Site/Lanes/late/salaries.md': 'late words\n' });
+		expect([await seen('Site/Lanes/soon/salaries.md'), await seen('Site/Lanes/late/salaries.md')]).toEqual([false, true]);
+		// What an access makes is its own, whatever it's called.
+		const [maker] = await claude([{ path: 'Site/Lanes', level: 'edit' }], 'Maker');
+		await maker.engine.setDeviceMode('Site/Lanes', 'keep');
+		await write(maker, { 'Site/Lanes/theirs/table.csv': 'salary,table\n' });
+		expect(await seen('Site/Lanes/theirs/table.csv')).toBe(true);
 	});
 
 	test('places are found by whichever way leads to them, and renames there and back come to an end', () => {
