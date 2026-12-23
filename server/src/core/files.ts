@@ -671,7 +671,7 @@ export class Files {
 			this.sharing.recompute(fileId, editorOf(reader), true);
 			if (facts) this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 			// A new attachment may already be embedded by notes made before it arrived.
-			else this.sharing.recompute(fileId, editorOf(reader));
+			else this.sharing.recompute(fileId, editorOf(reader), false, undefined, true);
 		} else {
 			const row = this.editable(reader, op.fileId, op.base ?? -1);
 			if (row.kind !== 'blob' || (row.path !== op.path && this.shownPath(reader, row) !== op.path)) throw new SyncError('bad-request');

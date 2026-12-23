@@ -399,10 +399,10 @@ export class Sharing {
 	/**
 	 * Works out every other person's access to a file after something about it changed. `editor` is who made the
 	 * change (null: the system, such as a hand-over; REREAD: the file read again by a newer reader).
-	 * `created`: a new file, held from others at first. `was`: where it was before the move that asks for this. Returns the
-	 * people whose access got stricter.
+	 * `created`: a new file, held from others at first. `was`: where it was before the move that asks for this. `making`: the
+	 * editor is making this file right now. Returns the people whose access got stricter.
 	 */
-	recompute(fileId: string, editor: Editor, created = false, was?: string): string[] {
+	recompute(fileId: string, editor: Editor, created = false, was?: string, making = false): string[] {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.scope === 'person') return [];
 		if (created) {
@@ -417,7 +417,9 @@ export class Sharing {
 		// What someone else once opened up stays closed on the file itself (kept-closed.ts), whoever's change this is: the
 		// system's own too, as when the wait of an agent's new note that embeds this picture ends (`tick`).
 		const keptClosed = !!this.keptClosed.of(fileId)?.level;
-		const byOther = editor !== null && editor !== row.owner;
+		// Not an agent that made the file itself: that was never kept from anyone.
+		const itsMaker = making || (typeof editor === 'string' && editor.startsWith(AGENT_EDITOR) && this.people.agents.made(editor.slice(AGENT_EDITOR.length), fileId));
+		const byOther = editor !== null && editor !== row.owner && !itsMaker;
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -454,11 +456,19 @@ export class Sharing {
 				}
 				tightened.push(person);
 			} else if (target === prev.level) {
-				// Back to what it is: no wait and no hold left, but for a note's.
-				if ((prev.pending && !awaited) || prev.held) this.change(fileId, person, prev.level, null, null, 0);
-				// Someone else put a picture they are kept from in a new note: open by that once the note is, by nobody's change
-				// then (`tick`). Held now, as putting it in an open one is.
-				else if (byOther && target === 'hidden' && !prev.pending && this.afterNotes(person, row) !== 'hidden') this.change(fileId, person, 'hidden', null, null, 1);
+				// Whether it's as closed as before only until a new note that embeds it opens.
+				const byNote = target === 'hidden' && this.afterNotes(person, row) !== 'hidden';
+				if (prev.held) {
+					// Back to what it is: no hold left. While a note's wait is all that closes it, the hold is what will.
+					if (!byNote) this.change(fileId, person, prev.level, null, null, 0);
+				} else if (prev.pending) {
+					// Nor a wait, but for that note's, which goes by the note and not by a time.
+					if (!awaited || prev.loosen_at !== null) this.change(fileId, person, prev.level, awaited, null, 0);
+				} else if (byOther && byNote) {
+					// Someone else put a picture they are kept from in a new note: open by that once the note is, by nobody's change
+					// then (`tick`). Held now, as putting it in an open one is.
+					this.change(fileId, person, 'hidden', null, null, 1);
+				}
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
 			} else if (keptClosed) {
@@ -467,9 +477,10 @@ export class Sharing {
 				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
 				// opening up by its owner, 30 quiet seconds.
 				this.change(fileId, person, prev.level, target, this.now() + (this.newFileHeld(row) ? this.holdOf(row) : LIMITS.loosenQuietMs), 0);
-			} else if (prev.pending) {
+			} else if (prev.pending && !(byOther && prev.loosen_at === null && !this.waiting(fileId))) {
 				// Someone else's change (or a reread) during the owner's wait: the wait stands, and it never ends
-				// looser than the owner's own change asked for (see tick).
+				// looser than the owner's own change asked for (see tick). Not the wait for a note that embeds it (no time, and no
+				// device it waits for): that note may close it still, so what opens it by another is held.
 			} else {
 				// Someone else's change, or a reread: held until the owner shares it as it is now.
 				this.change(fileId, person, prev.level, null, null, 1);
@@ -844,8 +855,9 @@ export class Sharing {
 		if (was !== is) this.agentPrivacy.turning(fileId);
 		this.write(fileId, person, level, pending, loosenAt, held);
 		if (is || loosenAt === null || !this.agentsWait) return;
-		if (was) this.agentPrivacy.waitAlong(fileId, loosenAt);
-		else this.agentPrivacy.waitLonger(fileId, loosenAt);
+		if (!was) this.agentPrivacy.waitLonger(fileId, loosenAt);
+		// (For a wait that goes on too: the file may have come into an agent's folders just now.)
+		this.agentPrivacy.waitAlong(fileId, loosenAt);
 	}
 
 	private write(fileId: string, person: string, level: Level, pending: Level | null, loosenAt: number | null, held: number): void {
