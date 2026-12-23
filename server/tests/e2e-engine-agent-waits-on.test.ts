@@ -253,18 +253,27 @@ test('a file moved out of a folder that a rule hides meanwhile, with another tex
 	expect(await paths(at.ada)).not.toContain('Work/out.md');
 }, 40_000);
 
-test('a picture that was changed and moved waits, and the vault keeps the old one meanwhile', async () => {
-	const at = await place({}, ['Work/Quiet'], { 'Work/Quiet/cow.png': '\u0000PNG a zebra' });
-	await does(at, async (fs) => {
-		fs.put('Work/Quiet/cow.png', '\u0000PNG a zebra, smaller');
-		await fs.rename('Work/Quiet/cow.png', 'Work/small.png');
+test('what she wrote is hers also where the look at the agent’s own save merges it: its copy stays in the vault', async () => {
+	const at = await place();
+	const part = 'Work/part 2.md';
+	await does(at, (fs) => fs.put(part, `${OWN}${LETTER.split('\n').slice(4).join('\n')}`));
+	expect(await waiting(at)).toEqual([]);
+	await at.ada.engine.syncNow();
+	const inside = at.agent.engine as unknown as { conn: { stop(): void }; notes: { sync(id: string): Promise<unknown> }; enqueue(task: () => Promise<void>): void; syncPath(path: string): Promise<void> };
+	inside.conn.stop();
+	at.ada.fs.put(part, `${at.ada.fs.text(part)}Her own words.\n`);
+	await at.ada.engine.syncNow();
+	const id = at.agent.engine.fileIdOf(part)!;
+	inside.enqueue(async () => {
+		at.agent.fs.put(part, `The agent’s own line.\n${at.agent.fs.text(part)}`);
+		await inside.notes.sync(id);
+		await inside.syncPath(part);
 	});
-	expect(await waiting(at)).toEqual(['Work/small.png']);
-	expect(await waiting(at)).toEqual(['Work/small.png']);
-	expect(await paths(at.ada)).toContain('Work/Quiet/cow.png');
-	await at.agent.engine.flush({ allowNew: ['Work/small.png'] });
-	await at.agent.engine.flush();
-	expect((await paths(at.ada)).filter((path) => path.endsWith('.png'))).toEqual(['Work/small.png']);
+	await at.agent.engine.idle();
+	at.agent.fs.files.delete(NOTE);
+	for (let i = 0; i < 2; i++) await waiting(at);
+	await at.ada.engine.syncNow();
+	expect(at.ada.fs.text(part)).toContain('Her own words.');
 }, 40_000);
 
 test('pictures that were changed and moved with their names are still those, though they can’t be compared', async () => {

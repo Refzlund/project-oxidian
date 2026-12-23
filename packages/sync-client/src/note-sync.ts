@@ -123,7 +123,10 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 		return;
 	}
 	// The document moved on too (the server's changes not yet written): merge both into it.
-	if (!(await mergeIntoDoc(ctx, path, rec, texts, last, text, current))) await writeNote(ctx, rec.fileId);
+	const written = await mergeIntoDoc(ctx, path, rec, texts, last, text, current);
+	// (Only now: nothing may come between reading `current` and merging into it.)
+	await ctx.gone?.others(path);
+	if (!written) await writeNote(ctx, rec.fileId);
 }
 
 /** Brings a note's document down. False when it's gone, or not for this person any more: the log says so, and what then becomes of it. */
@@ -308,6 +311,7 @@ async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void
 	}
 	if (result.code === 'conflict' && result.current && !result.current.deleted) {
 		// Renamed or handed over elsewhere while we deleted it: the other change wins, and the note comes back.
+		ctx.cameBack(rec);
 		await ctx.tree.delete(path);
 		await syncNoteRemote(ctx, result.current);
 		return;
@@ -351,6 +355,7 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 			// → KEY: on an agent's machine, missing here before this came, it was deleted where it no longer is. The move wins, as on a
 			//   person's device, and it comes down where it is now. With its record at the new path, a scan would take it for deleted
 			//   there, for everyone.
+			ctx.cameBack(rec);
 			await ctx.gone.comesBack([rec]);
 			await ctx.tree.delete(rec.path);
 			rec = undefined;
@@ -393,9 +398,10 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 		}
 	}
 	// Nothing in it that wasn't on this disk before it went: it isn't put back, only for being told of. Changed elsewhere, it is.
-	// → KEY: with the version it had when it was here, unless this device's own move raised that. Whatever else others did to it counts
-	//   against the delete, which the server then refuses, and it comes back (`deleteNote`).
-	if (missing && (await textHash(await ctx.notes.text(file.fileId))) === missing.hash) return own ? ctx.tree.set({ ...missing, version: file.version }) : undefined;
+	// → KEY: with the version it had when it was here, unless this device's own move raised that, or it was at its new place already
+	//   (`landed`). Whatever else others did to it counts against the delete, which the server then refuses, and it comes back
+	//   (`deleteNote`).
+	if (missing && (await textHash(await ctx.notes.text(file.fileId))) === missing.hash) return own || landed ? ctx.tree.set({ ...missing, version: file.version }) : undefined;
 	// → KEY: moved by someone, it has the number it got with that, now that its text was fetched, for an open note too: deleted
 	//   from here on, it was seen where it is and as it is. With the old number the deletion was taken for older than the move,
 	//   and undone. (Not left to the file's being written: a note an editor has isn't.)

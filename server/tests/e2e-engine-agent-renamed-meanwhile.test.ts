@@ -6,7 +6,8 @@ import { online, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
  * A file that an agent deletes before its machine has heard that somebody renamed it was deleted where it no longer is. It comes
- * back under its new name, as on a person's device, and stays in the vault for everyone. One deleted under its new name goes.
+ * back under its new name, as on a person's device, and stays in the vault for everyone, and `flush` says so once. One deleted under
+ * its new name goes.
  */
 let world: World;
 afterEach(() => world.stop());
@@ -49,6 +50,13 @@ async function rename(d: TestDevice, from: string, to: string): Promise<void> {
 	d.engine.fileRenamed(from, to);
 	await d.engine.syncNow();
 }
+/** What flush says of files that are here again. */
+const says = async ({ agent }: Place) => {
+	const { done, waiting, refused, stopped } = await agent.engine.flush();
+	expect([done, waiting, stopped]).toEqual([!refused.length, [], null]);
+	return refused;
+};
+const renamed = (from: string, to: string) => ({ path: from, why: `It was renamed to "${to}" in the vault before it was deleted here, so it's here again. If you still mean to delete it, delete it there.` });
 const twice = async ({ agent }: Place) => {
 	for (let i = 0; i < 2; i++) expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
 };
@@ -62,6 +70,7 @@ for (const kind of Object.keys(TEXT) as Kind[])
 			await rename(who === 'its person' ? at.ada : at.other, from, to);
 			at.agent.fs.files.delete(from);
 			at.agent.engine.fileDeleted(from);
+			expect(await says(at)).toEqual([renamed(from, to)]);
 			await twice(at);
 			expect(await vault(at)).toEqual({ [to]: id });
 			expect([here(at, from), here(at, to)]).toEqual([undefined, TEXT[kind]]);
@@ -87,9 +96,56 @@ for (const kind of ['md', 'txt'] as const)
 		for (let i = 0; i < 2; i++) expect((await at.agent.engine.flush()).waiting.map((f) => f.path)).toEqual([to]);
 		expect(await vault(at)).toEqual({ [to]: id });
 		for (const name of names) delete fs[name];
+		expect(await says(at)).toEqual([renamed(from, to)]);
 		await twice(at);
 		expect([await vault(at), here(at, to)]).toEqual([{ [to]: id }, TEXT[kind]]);
 	}, 30_000);
+
+for (const wrote of [false, true])
+	test(`a note deleted here in the moment its new name lands ${wrote ? 'comes back, as its person also wrote in it' : 'goes: it was deleted where it is'}`, async () => {
+		const at = await place('md');
+		await rename(at.ada, 'Work/a.md', 'Work/b.md');
+		if (wrote) at.ada.fs.put('Work/b.md', `${TEXT.md}and more\n`);
+		await at.ada.engine.syncNow();
+		const { fs, engine } = at.agent;
+		const real = fs.rename.bind(fs);
+		let landed = 0;
+		fs.rename = async (from, to) => {
+			await real(from, to);
+			landed++;
+			fs.files.delete(to);
+			engine.fileDeleted(to);
+		};
+		await twice(at);
+		expect(landed).toBe(1);
+		expect([Object.keys(await vault(at)), here(at, 'Work/b.md')]).toEqual(wrote ? [['Work/b.md'], `${TEXT.md}and more\n`] : [[], undefined]);
+	}, 30_000);
+
+test('a note renamed there and back again before it was deleted here is here again too, and goes once it’s deleted once more', async () => {
+	const at = await place('md');
+	const before = await vault(at);
+	await rename(at.ada, 'Work/a.md', 'Work/b.md');
+	await rename(at.ada, 'Work/b.md', 'Work/a.md');
+	at.agent.fs.files.delete('Work/a.md');
+	expect(await says(at)).toEqual([{ path: 'Work/a.md', why: expect.stringContaining('delete it once more') }]);
+	expect([await vault(at), here(at, 'Work/a.md')]).toEqual([before, TEXT.md]);
+	at.agent.fs.files.delete('Work/a.md');
+	await twice(at);
+	expect(await vault(at)).toEqual({});
+}, 30_000);
+
+test('a note that was asked for again is no surprise under its new name', async () => {
+	const at = await place('md');
+	at.agent.fs.files.delete('Work/a.md');
+	await rename(at.ada, 'Work/a.md', 'Work/b.md');
+	// (As it's asked for, the rename is heard of first.)
+	const end = at.agent.engine.wantBack(['Work']);
+	await at.agent.engine.syncNow();
+	await at.agent.engine.setDeviceMode('Work', 'keep');
+	end();
+	await twice(at);
+	expect(here(at, 'Work/b.md')).toBe(TEXT.md);
+}, 30_000);
 
 test('a note deleted under the name this machine gave it itself goes, also when the answer to that move was lost', async () => {
 	let lose = false;

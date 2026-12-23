@@ -16,7 +16,7 @@ import type { WriteHow } from './note-sync';
 import type { Progress } from './progress';
 import type { Clock, LocalStore, Stat, VaultFs } from './ports';
 import type { Transfers } from './transfers';
-import type { TreeStore } from './tree';
+import type { TreeRecord, TreeStore } from './tree';
 
 /** What the blob and note executors share. */
 export interface Ctx {
@@ -92,6 +92,11 @@ export interface Ctx {
 	 * hasn't started. A file missing there then isn't deleted: the move decides, once it runs.
 	 */
 	movingFrom(path: string): boolean;
+	/**
+	 * A file that is missing here comes back all the same: others had renamed it, or it's somebody else's now, before the vault heard of
+	 * the delete. Whoever deleted it on an agent's machine is told (`SyncEngine.flush`).
+	 */
+	cameBack(rec: TreeRecord): void;
 	/**
 	 * A device that joined an existing vault (the switch from YAOS, a copied vault), until its first complete pass:
 	 * the vault's settings win. Its own differing ones, and its own plugins and themes the vault doesn't have, are

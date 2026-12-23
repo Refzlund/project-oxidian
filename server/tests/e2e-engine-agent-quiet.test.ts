@@ -17,14 +17,14 @@ const deleteBrake = { share: LIMITS.agentDeleteBrakeShare, min: LIMITS.agentDele
 const outgoing = async (_path: string, stat: Stat): Promise<Outgoing> => (Date.now() - stat.mtime < LIMITS.agentQuietMs ? 'wait' : 'send');
 
 /** @param kept - a rule keeps somebody from the folder that the letter is in */
-async function place(kept: boolean, more: Record<string, string> = {}): Promise<{ ada: TestDevice; agent: AgentDevice }> {
+async function place(kept: boolean): Promise<{ ada: TestDevice; agent: AgentDevice }> {
 	world = new World();
 	const ada = await world.setup('Ada');
 	await online(ada);
 	const guest = await world.join(await ada.engine.api.invite('person'), 'Guest', 'laptop', 'Guest');
 	await online(guest);
 	if (kept) await ada.engine.api.setRules([{ id: 'quiet', filter: 'file.inFolder("Work/Quiet")', who: [guest.info.personId], level: 'hidden' }]);
-	for (const [path, text] of Object.entries({ ...more, 'Work/one.md': 'one\n', 'Work/two.md': 'two\n', 'Work/three.md': 'three\n', 'Work/Quiet/letter.md': LETTER })) ada.fs.put(path, text);
+	for (const [path, text] of Object.entries({ 'Work/one.md': 'one\n', 'Work/two.md': 'two\n', 'Work/three.md': 'three\n', 'Work/Quiet/letter.md': LETTER })) ada.fs.put(path, text);
 	await world.settle(2);
 	const agent = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { agent: { deleteBrake, outgoing } });
 	await agent.engine.syncNow();
@@ -52,14 +52,6 @@ for (const [when, kept, allowNew] of [
 		expect(await vault(ada)).toEqual(['Work/letter.txt', ...REST]);
 	}, 30_000);
 
-test('a picture drawn anew under another name goes up with the flush right after once it’s named, and the old one goes from the vault with it', async () => {
-	const { ada, agent } = await place(true, { 'Work/Quiet/plan.png': '\u0000PNG the first plan' });
-	await agent.fs.remove('Work/Quiet/plan.png', false);
-	agent.fs.put('Work/drawing.png', '\u0000PNG another drawing altogether');
-	expect(await agent.engine.flush({ waitMs, allowNew: ['Work/drawing.png'] })).toMatchObject({ done: true, waiting: [] });
-	expect(await vault(ada)).toEqual(['Work/Quiet/letter.md', 'Work/drawing.png', ...REST]);
-}, 30_000);
-
 test('a file changed and made another kind of file is said to be what it may be by the flush right after, not to be written to', async () => {
 	const { ada, agent } = await place(true);
 	await changedAndMoved(agent);
@@ -73,8 +65,5 @@ test('a file that something goes on writing to waits as long as flush does', asy
 	const writes = setInterval(() => agent.fs.put('Work/letter.txt', `${agent.fs.text('Work/letter.txt')}more\n`), 200);
 	const { waiting } = await agent.engine.flush({ waitMs });
 	clearInterval(writes);
-	expect(waiting).toEqual([
-		{ path: 'Work/letter.txt', why: 'Something is still writing to it.' },
-		{ path: 'Work/Quiet/letter.md', why: expect.stringContaining('the vault keeps it for now') }
-	]);
+	expect(waiting).toEqual([{ path: 'Work/letter.txt', why: 'Something is still writing to it.' }]);
 }, 30_000);

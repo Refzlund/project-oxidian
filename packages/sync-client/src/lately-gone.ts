@@ -31,8 +31,6 @@ import type { TreeRecord, TreeStore } from './tree';
 
 /** How long a file that went missing is remembered, once nothing here stands for it any more. */
 const REMEMBERED_MS = 5 * 60_000;
-/** How long the delete of a missing file waits for a new one that can't be compared with it (`mayWait`). */
-const WAITS_MS = 2 * 60_000;
 /** How long before a file went missing a new one may have gone up that is that file. */
 const BEFORE_MS = 2 * 60_000;
 const MADE_MAX = 100;
@@ -90,8 +88,6 @@ interface Gone extends Held {
 	taken?: true;
 	/** The server didn't say `oneAudience` when it was last remembered: somebody may be kept from it, whatever is said once it's gone. */
 	apart?: boolean;
-	/** Since when its delete waits for a new file that can't be compared with it (`mayWait`). A restart doesn't start that anew. */
-	waits?: number;
 }
 
 /** What a new file may be or hold a part of, by the ids of missing files. */
@@ -102,10 +98,8 @@ export interface Alike {
 	part: readonly string[];
 	/** These it can't be compared with. */
 	unknown: readonly string[];
-	/** It's no text itself: a picture, say. */
-	bytes: boolean;
 }
-const NOTHING: Alike = { same: new Map(), part: [], unknown: [], bytes: false };
+const NOTHING: Alike = { same: new Map(), part: [], unknown: [] };
 
 /** The missing files a new one may be: as it was judged last, and those it holds a part of whatever it's judged to be later. */
 interface Doubt {
@@ -121,8 +115,6 @@ export interface Explained {
 	pairs: { rec: TreeRecord; to: string }[];
 	/** Of the other new files, the missing ones that each may be or hold a part of, by its text. */
 	doubts: ReadonlyMap<string, readonly string[]>;
-	/** Of the other new files, pictures and the like: the missing ones of that kind that each can't be compared with, where they hold it back. */
-	cantTell: ReadonlyMap<string, readonly string[]>;
 	/** Those of them that went up already. */
 	sentInDoubt: string[];
 }
@@ -307,7 +299,7 @@ export class LatelyGone {
 		}
 		if (!back.size) return is;
 		const still = (id: string) => !back.has(id);
-		return { ...is, same: new Map([...is.same].filter(([id]) => still(id))), part: is.part.filter(still), unknown: is.unknown.filter(still) };
+		return { same: new Map([...is.same].filter(([id]) => still(id))), part: is.part.filter(still), unknown: is.unknown.filter(still) };
 	}
 
 	private async judge(file: Entry): Promise<Alike> {
@@ -338,7 +330,7 @@ export class LatelyGone {
 			else if (!toldApart(g, file, now) && (this.ports.now() - g.at < REMEMBERED_MS || this.ports.waits(g.fileId) || doubted.includes(g.fileId))) unknown.push(g.fileId);
 		}
 		same.sort(([, a], [, b]) => b - a);
-		const is = { same: new Map(this.first(same, ([id]) => id)), part: this.first(part, (id) => id), unknown: this.first(unknown, (id) => id), bytes: now === 'bytes' };
+		const is = { same: new Map(this.first(same, ([id]) => id)), part: this.first(part, (id) => id), unknown: this.first(unknown, (id) => id) };
 		this.judged.set(file.path, { size: file.size, mtime: file.mtime, is });
 		await this.rest();
 		return is;
@@ -361,13 +353,9 @@ export class LatelyGone {
 			return rec && !recs.has(rec.fileId) && this.ports.now() - at < BEFORE_MS ? [{ path, size: rec.size, mtime: rec.mtime }] : [];
 		});
 		const found = new Map<string, readonly string[]>();
-		const cantTell = new Map<string, readonly string[]>();
 		const alike: { rec: TreeRecord; to: string; share: number }[] = [];
-		for (const [i, file] of (gone.length ? [...fresh, ...made] : []).entries()) {
-			const { same, part, unknown, bytes } = await this.alike(file, recs);
-			// (A text that is too long to compare says nothing of a picture that is deleted, nor the other way round.)
-			const blind = i < fresh.length && bytes ? this.closed(unknown).filter((id) => this.gone.get(id)?.bytes) : [];
-			if (blind.length) cantTell.set(file.path, blind);
+		for (const file of gone.length ? [...fresh, ...made] : []) {
+			const { same, part } = await this.alike(file, recs);
 			if (same.size || part.length) found.set(file.path, [...same.keys(), ...part]);
 			for (const [fileId, share] of same) {
 				const rec = recs.get(fileId);
@@ -402,7 +390,7 @@ export class LatelyGone {
 			const before = this.doubts.get(path);
 			await this.doubt(path, { ...before, now: before?.now ?? [], always: [...new Set([...(before?.always ?? []), ...ids.filter((id) => moved.has(id))])] });
 		}
-		return { pairs, doubts, cantTell, sentInDoubt: made.flatMap(({ path }) => (doubts.has(path) ? [path] : [])) };
+		return { pairs, doubts, sentInDoubt: made.flatMap(({ path }) => (doubts.has(path) ? [path] : [])) };
 	}
 
 	/** Of these missing files, those that a file which is `rec` with an edit holds a part of that `rec` hadn't already, or may. */
@@ -442,21 +430,6 @@ export class LatelyGone {
 		const compared = same.size || part.length || before?.always.length;
 		const may = compared ? `may be ${which}, which ${here ? 'was' : 'is'} missing here, or hold a part of it` : `can't be compared with ${which}, which ${here ? 'was' : 'is'} missing here, and may be that file`;
 		return `It ${may}, so it isn't sent as a new file.${back} If it is a new one, for everyone who can see its folder, ${asNew}`;
-	}
-
-	/**
-	 * Whether the delete of a missing file may still wait for a new one that can't be compared with it. Only for a short while from the
-	 * first time on: what was meant goes, also where nobody ever says what the new one is.
-	 */
-	async mayWait(fileId: string): Promise<boolean> {
-		const g = this.gone.get(fileId);
-		if (!g) return false;
-		const now = this.ports.now();
-		if (g.waits === undefined) {
-			g.waits = now;
-			await this.ports.store.set(GONE + fileId, g);
-		}
-		return Math.abs(now - g.waits) < WAITS_MS;
 	}
 
 	/** The missing files a new one may be, for which it's held. */
