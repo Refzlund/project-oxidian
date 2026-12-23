@@ -50,6 +50,12 @@ async function vaultOf(files: Record<string, string>): Promise<void> {
 	await laptop.engine.syncNow();
 	for (const [path, content] of Object.entries(files)) laptop.fs.put(path, content);
 	await laptop.engine.syncNow();
+	// The hold counts from when the server has a file, which on a busy computer can be a little later.
+	const paths = Object.keys(files).map((path) => path.normalize());
+	await until(async () => {
+		const there = new Set((await sees(laptop)).map((path) => path.normalize()));
+		return paths.every((path) => there.has(path));
+	});
 	pastHold();
 }
 
