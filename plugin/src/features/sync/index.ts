@@ -64,6 +64,8 @@ export class SyncController {
 	/** What removing setup's copy of localStorage goes through, or null off the desktop (see setup-backup.ts). Tests replace it. */
 	setupBackupPorts: () => SetupBackupPorts | null = () => (Platform.isDesktopApp ? desktopPorts() : null)
 	state: SyncState = 'off'
+	/** Of how many missing files the person was last told that they are asked about them (0: of none now). */
+	private askedAbout = 0
 	private store: (LocalStore & { close(): Promise<void> }) | null = null
 	private readonly listeners = new Set<() => void>()
 	/** The editors bound to their notes' Yjs documents (comments write through them: `writeUntracked`). */
@@ -355,6 +357,7 @@ export class SyncController {
 			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
 			engine.on('status', ({ state, connected }) => {
 				this.setState(state)
+				if (state !== 'paused') this.askedAbout = 0
 				// Editors whose note couldn't be opened (offline, not synced yet) bind once sync connects.
 				if (connected && !wasConnected && this.bindings.waiting) void this.bindings.refresh()
 				wasConnected = connected
@@ -363,6 +366,9 @@ export class SyncController {
 			engine.on('file-removed', ({ path }) => new Notice(`${path} is no longer shared with you.`)),
 			engine.on('paused', ({ deletes }) => {
 				this.setState('paused')
+				// (Every pass finds them missing until there's an answer: said once, and again only of another number.)
+				if (deletes === this.askedAbout) return
+				this.askedAbout = deletes
 				new Notice(`Sync paused: ${deletes} files are missing on this device. Confirm in Oxidian's settings to delete them everywhere.`, 0)
 			}),
 			engine.on('config-adopted', ({ files, backup }) =>

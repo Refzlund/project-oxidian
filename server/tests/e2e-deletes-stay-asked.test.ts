@@ -1,0 +1,212 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { SyncEngine, type Ports } from '@oxidian/sync-client';
+import { offline, online, World, type TestDevice } from './harness';
+
+/**
+ * Many files are missing on a person's device, and they're asked whether to delete them for everyone. The question stays until it's
+ * answered or the files are back, whatever comes meanwhile.
+ */
+let world: World;
+let pc: TestDevice;
+let laptop: TestDevice;
+const old = Array.from({ length: 40 }, (_, i) => `Big/${i}.${i % 2 ? 'md' : 'csv'}`);
+
+beforeEach(async () => {
+	world = new World();
+	laptop = await world.setup('Arthur');
+	await online(laptop);
+	pc = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'PC');
+	await online(pc);
+	for (const path of old) pc.fs.put(path, 'old');
+	for (let i = 0; i < 20; i++) pc.fs.put(`Kept/${i}.md`, 'k');
+	await world.settle();
+});
+afterEach(() => world.stop());
+
+const has = (d: TestDevice, paths: string[]) => paths.filter((path) => d.fs.files.has(path)).length;
+const lose = (paths: string[], d = pc) => paths.forEach((path) => d.fs.files.delete(path));
+
+/** Obsidian is closed on the PC and opened again: a new engine, over the same store and disk. */
+async function closed(meanwhile: () => unknown, settings: Partial<Ports> = {}): Promise<void> {
+	if (pc.online) await offline(pc);
+	await meanwhile();
+	pc.engine = new SyncEngine({ ...(pc.engine as unknown as { ports: Ports }).ports, ...settings });
+	await online(pc);
+	await world.settle();
+}
+
+async function asked(still = old): Promise<void> {
+	for (let i = 0; i < 2; i++) {
+		await pc.engine.syncNow();
+		await world.settle();
+		expect([i, pc.engine.progress.state, has(laptop, still)]).toEqual([i, 'paused', still.length]);
+	}
+}
+
+test('new files from elsewhere and by hand, and a restart: still asked, and nothing goes before the yes', async () => {
+	await closed(() => lose(old));
+	await asked();
+	const added = Array.from({ length: 100 }, (_, i) => `${i % 2 ? 'Big' : 'New'}/more ${i}.md`);
+	for (const [i, path] of added.entries()) (i < 60 ? laptop : pc).fs.put(path, 'more');
+	await world.settle();
+	await asked();
+	await closed(() => {});
+	await asked();
+	for (const d of [pc, laptop]) expect(has(d, added)).toBe(100);
+
+	pc.engine.confirmDeletes();
+	await world.settle();
+	expect([pc.engine.progress.state, has(laptop, old), has(pc, old), has(laptop, added)]).toEqual(['idle', 0, 0, 100]);
+}, 30_000);
+
+test('what others wrote into missing files, before he was asked and after, deletes none of them: those come back', async () => {
+	const before = old.slice(0, 6);
+	const after = old.slice(6, 12);
+	await closed(async () => {
+		lose(old);
+		for (const path of before) laptop.fs.put(path, 'old, and newer');
+		await laptop.engine.syncNow();
+	});
+	await asked();
+	for (const path of after) laptop.fs.put(path, 'old, and newer');
+	await world.settle();
+	await asked();
+	pc.engine.confirmDeletes();
+	await world.settle();
+	for (const d of [pc, laptop]) {
+		for (const path of [...before, ...after]) expect([path, d.fs.text(path)]).toEqual([path, 'old, and newer']);
+		expect(has(d, old)).toBe(12);
+	}
+}, 30_000);
+
+test('the files are back: no question any more, and one of them deleted after that goes like any other', async () => {
+	await closed(() => lose(old));
+	await asked();
+	for (const path of old) pc.fs.put(path, 'old');
+	// (Told of by Obsidian, and deleted on purpose before anything looked at the whole vault.)
+	pc.engine.fileChanged(old[0]);
+	await pc.engine.idle();
+	await pc.fs.remove(old[0], false);
+	pc.engine.fileDeleted(old[0]);
+	await pc.engine.idle();
+	await laptop.engine.syncNow();
+	expect(has(laptop, old)).toBe(39);
+	await world.settle();
+	expect([pc.engine.progress.state, has(laptop, old), has(pc, old)]).toEqual(['idle', 39, 39]);
+}, 30_000);
+
+test('a yes is for the files he was asked about: many that went missing since are asked about anew, a few go along', async () => {
+	const more = Array.from({ length: 60 }, (_, i) => `Drive/${i}.csv`);
+	for (const path of more) pc.fs.put(path, 'x');
+	await world.settle();
+	await closed(() => lose([...old, ...more.slice(0, 25)]));
+	await asked([...old, ...more.slice(0, 25)]);
+	lose(['Kept/0.md']);
+	pc.engine.confirmDeletes();
+	await world.settle();
+	expect([pc.engine.progress.state, has(laptop, [...old, ...more]), has(laptop, ['Kept/0.md'])]).toEqual(['idle', 35, 0]);
+
+	await closed(() => lose(more.slice(25, 58)));
+	await asked(more.slice(25, 58));
+	for (let i = 0; i < 60; i++) pc.fs.put(`Other/${i}.csv`, 'y');
+	await world.settle();
+	lose(Array.from({ length: 60 }, (_, i) => `Other/${i}.csv`));
+	pc.engine.confirmDeletes();
+	await world.settle();
+	expect([pc.engine.progress.state, has(laptop, more), has(laptop, Array.from({ length: 60 }, (_, i) => `Other/${i}.csv`))]).toEqual(['paused', 2, 60]);
+	await asked(Array.from({ length: 60 }, (_, i) => `Other/${i}.csv`));
+}, 30_000);
+
+test('the folder is excluded while he is asked, and taken in again later: he is still asked', async () => {
+	await closed(() => lose(old));
+	await asked();
+	await closed(() => {}, { exclusions: ['Big'] });
+	for (let i = 0; i < 60; i++) laptop.fs.put(`New/${i}.md`, 'more');
+	await world.settle();
+	expect(has(laptop, old)).toBe(40);
+	// (What is missing elsewhere isn't held up by files that sync leaves alone.)
+	lose(['Kept/0.md']);
+	await world.settle();
+	expect(has(laptop, ['Kept/0.md'])).toBe(0);
+	await closed(() => {}, { exclusions: [] });
+	await asked();
+}, 30_000);
+
+test('a yes that was cut short: the rest is asked about again, and not deleted by itself', async () => {
+	const { ports } = pc.engine as unknown as { ports: Ports };
+	let cut = false;
+	let deletes = 0;
+	const fetch: Ports['fetch'] = (url, init) => {
+		if (cut && String(init?.body).includes('"op":"delete"') && ++deletes > 10) return Promise.reject(new TypeError('no network'));
+		return ports.fetch(url, init);
+	};
+	await closed(() => lose(old), { fetch });
+	await asked();
+	cut = true;
+	pc.engine.confirmDeletes();
+	await pc.engine.idle();
+	await laptop.engine.syncNow();
+	cut = false;
+	const left = has(laptop, old);
+	expect([left > 20, left < 40]).toEqual([true, true]);
+	await world.settle();
+	expect([pc.engine.progress.state, has(laptop, old)]).toEqual(['paused', left]);
+	pc.engine.confirmDeletes();
+	await world.settle();
+	expect([pc.engine.progress.state, has(laptop, old)]).toEqual(['idle', 0]);
+}, 30_000);
+
+const readOnly = { id: '', filter: 'file.inFolder("Big")', who: 'everyone' as const, level: 'read' as const };
+
+/** Basia, with files of her own beside those of `Big`, and her Obsidian closed and opened again with some of them missing. */
+async function withBasia(own: number): Promise<{ basia: TestDevice; hers: string[]; again: (missing: string[], meanwhile?: () => Promise<unknown>) => Promise<void> }> {
+	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
+	await online(basia);
+	const hers = Array.from({ length: own }, (_, i) => `Hers/${i}.md`);
+	for (const path of hers) basia.fs.put(path, 'hers');
+	await world.settle();
+	expect(has(basia, old)).toBe(40);
+	const again = async (missing: string[], meanwhile?: () => Promise<unknown>) => {
+		await offline(basia);
+		await meanwhile?.();
+		lose(missing, basia);
+		basia.engine = new SyncEngine({ ...(basia.engine as unknown as { ports: Ports }).ports });
+		await online(basia);
+		await world.settle();
+	};
+	return { basia, hers, again };
+}
+
+test('files a person may only read: asked about like all others, and after a yes the vault keeps them and no question is left', async () => {
+	await laptop.engine.api.setRules([readOnly]);
+	const { basia, hers, again } = await withBasia(30);
+	// (Her own alone are no large part of what she has.)
+	await again([...old, ...hers.slice(0, 25)]);
+	expect([basia.engine.progress.state, has(laptop, old), has(laptop, hers)]).toEqual(['paused', 40, 30]);
+	basia.engine.confirmDeletes();
+	await world.settle();
+	expect([basia.engine.progress.state === 'paused', has(laptop, old), has(laptop, hers)]).toEqual([false, 40, 5]);
+	// What she deletes from now on goes as ever, and a large part of what is left is asked about.
+	const more = Array.from({ length: 60 }, (_, i) => `More/${i}.csv`);
+	for (const path of more) basia.fs.put(path, 'x');
+	await world.settle();
+	lose(['Hers/29.md'], basia);
+	await world.settle();
+	expect(has(laptop, ['Hers/29.md'])).toBe(0);
+	lose(more, basia);
+	await world.settle();
+	expect([basia.engine.progress.state, has(laptop, more)]).toEqual(['paused', 60]);
+}, 30_000);
+
+test('files a person could only read, and may edit by now though her device has not heard: she is asked', async () => {
+	await laptop.engine.api.setRules([readOnly]);
+	const { basia, again } = await withBasia(5);
+	await again(old, async () => {
+		await laptop.engine.api.setRules([]);
+		world.server.advance(31_000);
+	});
+	expect([basia.engine.progress.state, has(laptop, old)]).toEqual(['paused', 40]);
+	basia.engine.confirmDeletes();
+	await world.settle();
+	expect(has(laptop, old)).toBe(0);
+}, 30_000);

@@ -378,10 +378,11 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 		const stat = landed && (await ctx.fs.stat(rec.path));
 		// (Gone again just as the move landed: that is for its own look, once what came with the move is here.)
 		if (stat) await readIn(ctx, rec.path, stat);
-		else if (!landed) await syncNoteLocal(ctx, rec.path);
+		// → KEY: what the log tells of a note never deletes one that is missing here. A scan counts what is missing first, and may have to ask.
+		else if (!landed && (await ctx.fs.stat(rec.path))) await syncNoteLocal(ctx, rec.path);
 	}
-	// Missing here, and not deleted by that look: a scan says whether it was (`Ctx.counted`).
-	const missing = rec && ctx.counted && !(await ctx.fs.stat(rec.path)) && ctx.tree.byFile(file.fileId);
+	// Missing here: a scan says whether it was deleted, or the event that tells of it.
+	const missing = rec && !(await ctx.fs.stat(rec.path)) && ctx.tree.byFile(file.fileId);
 	let news = false;
 	// (An open note's text comes over the socket, a move over the log: of a socket that has died unnoticed, only the move does.)
 	if (!ctx.notes.isLive(file.fileId) || (rec && rec.version !== file.version)) {
