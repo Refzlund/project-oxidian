@@ -996,7 +996,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (this.#refused(peers)) {
 			this.#waiting = null
 			this.#next(null)
-		} else if (!peers.capable.length) this.#next(this.#make(waiting))
+		} else if (!peers.capable.length) this.#next(this.#tryToMake(waiting))
 		else {
 			barrier.ask(waiting.op.sheet, peers.capable, Math.random().toString(36).slice(2, 12))
 			waiting.timer = setTimeout(() => this.#timedOut(), intentWait)
@@ -1026,12 +1026,20 @@ export class SheetView extends TextFileView implements LiveHost {
 	#makeAgreed() {
 		const waiting = this.#waiting
 		if (!waiting || !this.#barrier?.mine) return
-		const made = reported('Spreadsheet: a change of rows or columns could not be made.', () => this.#make(waiting))
-		// (The others hold their sends for it: they go on, and the person is told.)
-		if (made === undefined) new Notice(`Oxidian: ${waiting.landed.length ? 'someone changed rows or columns of this spreadsheet at the same moment, so ' : ''}your change of rows or columns wasn't made. Try again.`)
+		const made = this.#tryToMake(waiting)
 		this.#barrier.end(!!made)
 		this.#live?.changed()
-		this.#next(made ?? null)
+		this.#next(made)
+	}
+
+	/** `#make`; one that throws isn't made, and the person is told: the others, who hold their sends for it, go on. */
+	#tryToMake(waiting: Waiting): LineOp | null {
+		const before = this.#session.spreadsheet
+		const made = reported('Spreadsheet: a change of rows or columns could not be made.', () => this.#make(waiting))
+		if (made !== undefined) return made
+		const why = waiting.landed.length ? 'someone changed rows or columns of this spreadsheet at the same moment, so ' : ''
+		if (this.#session.spreadsheet === before) new Notice(`Oxidian: ${why}your change of rows or columns wasn't made. Try again.`)
+		return null
 	}
 
 	/**

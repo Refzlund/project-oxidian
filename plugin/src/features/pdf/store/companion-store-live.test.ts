@@ -321,6 +321,25 @@ describe('a PDF companion note bound live', () => {
 			})
 		})
 
+		test('what is saved here and not sent yet is said to be, as another\'s text is taken in after an error', async () => {
+			const { net, a, b } = await pair()
+			const start = a.store.liveText()
+			net.cut()
+			a.live.close()
+			b.store.add(stroke('his1', 1))
+			await until(() => sent(b).includes('his1'))
+			a.store.liveSent(start)
+			a.store.liveFailing(true)
+			a.store.add(stroke('hers1', 1))
+			await a.store.flush()
+			expect(a.store.liveIncoming(b.store.liveText())).toBe(true)
+			expect(ids(a.store).sort()).toEqual(['hers1', 'his1', 's0'])
+			// (Nothing more to send once it has them both.)
+			expect(a.store.liveIncoming(a.store.liveText())).toBe(false)
+			await a.store.close(source)
+			await b.store.close(source)
+		})
+
 		test('an error of what shows the annotations stops neither the others, nor the save and the sending', async () => {
 			const said = await quietly(async () => {
 				const { a, b } = await pair()
