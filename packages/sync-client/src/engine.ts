@@ -4735,7 +4735,7 @@ export class SyncEngine {
 		//   before the deletion was heard of, and sent as a new file. Taken away for the old one, to come down again, it was
 		//   gone for good when the disk refused that once: tried again later, nothing brought it back.
 		if (!known && file.deleted) return;
-		if (file.kind === 'note') return syncNoteRemote(this.ctx, file);
+		if (file.kind === 'note') return syncNoteRemote(this.ctx, file, here || this.owed.has(file.fileId));
 		const rec = this.tree.byFile(file.fileId);
 		// On mobile data, a new file of the person's own over the limits arrives as a placeholder (the person sees it,
 		// and may open it), which downloads whole once it may (`TO_DOWNLOAD`, each pass). Any other waits in

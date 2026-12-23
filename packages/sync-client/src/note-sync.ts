@@ -308,8 +308,11 @@ async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void
 	deleteRefused(ctx, path, result);
 }
 
-/** The server says a note changed, moved or went away. */
-export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
+/**
+ * The server says a note changed, moved or went away.
+ * @param own - this device moved it, and doesn't know yet that the vault has that move
+ */
+export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Promise<void> {
 	let rec = ctx.tree.byFile(file.fileId);
 	if (file.deleted) {
 		if (!rec) return;
@@ -334,9 +337,18 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	if (rec && rec.path !== file.path) {
 		// A change of letter case only is the same file on Windows and macOS: nothing to move aside.
 		if (rec.path.toLowerCase() !== file.path.toLowerCase()) await moveAside(ctx, file.path);
-		if (await ctx.fs.stat(rec.path)) await ctx.fs.rename(rec.path, file.path);
-		rec = { ...rec, path: file.path };
-		await ctx.tree.set(rec);
+		const there = await ctx.fs.stat(rec.path);
+		if (there) await ctx.fs.rename(rec.path, file.path);
+		if (!there && ctx.gone && !ctx.movingFrom(rec.path)) {
+			// → KEY: missing here before this came, it was deleted where it no longer is. The move wins, as on a person's device, and it
+			//   comes down where it is now. With its record at the new path, a scan would take it for deleted there, for everyone.
+			await ctx.gone.comesBack([rec]);
+			await ctx.tree.delete(rec.path);
+			rec = undefined;
+		} else {
+			rec = { ...rec, path: file.path };
+			await ctx.tree.set(rec);
+		}
 	}
 	if (!rec) {
 		const stat = await ctx.fs.stat(file.path);
@@ -365,7 +377,9 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 		}
 	}
 	// Nothing in it that wasn't on this disk before it went: it isn't put back, only for being told of. Changed elsewhere, it is.
-	if (missing && (await textHash(await ctx.notes.text(file.fileId))) === missing.hash) return ctx.tree.set({ ...missing, version: file.version });
+	// → KEY: with the version it had when it was here, unless this device's own move raised that. Whatever else others did to it counts
+	//   against the delete, which the server then refuses, and it comes back (`deleteNote`).
+	if (missing && (await textHash(await ctx.notes.text(file.fileId))) === missing.hash) return own ? ctx.tree.set({ ...missing, version: file.version }) : undefined;
 	// → KEY: a note already here, with nothing new from anyone else: a file missing now was deleted (or moved) while the text
 	//   was fetched. Written back, it would undo the deletion on every device: the look for the deletion would find a file.
 	//   A device reads its own move back like this, so deleting a note just after moving it met it.
