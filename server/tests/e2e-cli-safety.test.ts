@@ -56,6 +56,62 @@ test(
 );
 
 test(
+	'of many files deleted here, those that are named are deleted there, and `status` says which are left',
+	async () => {
+		const files = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`Site/Claude/many/${String(i).padStart(2, '0')}.txt`, `file ${i}`]));
+		const paths = Object.keys(files);
+		const { laptop, made } = await start(files);
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made), 'vault', '--no-watch');
+		await box.ask('add', 'Site/Claude');
+		for (const path of paths.slice(0, 9)) await rm(box.at(path));
+		expect(await box.ask('flush')).toMatchObject({ code: 8, json: { code: 'deletes-held', message: expect.stringContaining('None of them was deleted'), hint: expect.stringContaining('--allow-delete <file>') } });
+		expect((await box.ask('status')).json).toMatchObject({ deletesHeld: 9, missing: paths.slice(0, 9) });
+
+		// Nothing without a name, and nothing where it isn't clear what was meant.
+		for (const wrong of [['--allow-delete'], ['--allow-delete', '.'], ['--allow-delete', paths[0], '--allow-deletes'], ['--allow-delete', paths[0], paths[1], '--allow-new', 'Site/Claude/x.md']]) expect([wrong, (await box.ask('flush', ...wrong)).code]).toEqual([wrong, 2]);
+		expect(await inVault(laptop, 'Site/Claude/many/')).toEqual(paths);
+
+		const eight = await box.ask('flush', '--allow-delete', ...paths.slice(0, 7), `--allow-delete=vault/${paths[7]}`);
+		expect(eight).toMatchObject({ code: 8, json: { code: 'deletes-held', message: expect.stringMatching(/^1 file .* It wasn't deleted from the vault\.$/) } });
+		expect(await inVault(laptop, 'Site/Claude/many/')).toEqual(paths.slice(8));
+		expect((await box.ask('status')).json).toMatchObject({ deletesHeld: 1, missing: [paths[8]] });
+		expect((await laptop.engine.api.deletedFiles()).map((x) => x.path).sort()).toEqual(paths.slice(0, 8));
+
+		expect((await box.ask('flush', '--allow-delete', paths[8])).code).toBe(0);
+		expect((await box.ask('status')).json).toMatchObject({ deletesHeld: 0, missing: [] });
+		// One that isn't missing is said, and stays.
+		const none = await box.ask('flush', '--allow-delete', paths[8], paths[9], 'Site/Claude/typo.txt');
+		expect(none).toMatchObject({ code: 0, json: { ok: true, notMissing: [paths[8], paths[9], 'Site/Claude/typo.txt'] } });
+		expect(await inVault(laptop, 'Site/Claude/many/')).toEqual(paths.slice(9));
+	},
+	LONG
+);
+
+for (const [missing, how] of [[2, 'too few to be asked about'], [8, 'fewer than a share of them']] as const)
+	test(
+		`${missing} files are deleted here, ${how}, and the first command names all but one: that one stays, also at the next`,
+		async () => {
+			const files = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`Site/Claude/many/${String(i).padStart(2, '0')}.txt`, `file ${i}`]));
+			const paths = Object.keys(files);
+			const { laptop, made } = await start(files);
+			const box = await newBox();
+			await box.ask('join', linkTo(world, made), 'vault', '--no-watch');
+			await box.ask('add', 'Site/Claude');
+			for (const path of paths.slice(0, missing)) await rm(box.at(path));
+			// Nothing runs in the background: the program looks at everything before it does what it's asked.
+			const flush = await box.ask('flush', '--allow-delete', ...paths.slice(0, missing - 1));
+			expect(flush).toMatchObject({ code: 8, json: { code: 'deletes-held', message: expect.stringMatching(/^1 file /) } });
+			expect(flush.json).not.toHaveProperty('notMissing');
+			expect(await inVault(laptop, 'Site/Claude/many/')).toEqual(paths.slice(missing - 1));
+			expect((await box.ask('flush')).code).toBe(8);
+			expect((await box.ask('status')).json).toMatchObject({ missing: [paths[missing - 1]] });
+			expect(await inVault(laptop, 'Site/Claude/many/')).toEqual(paths.slice(missing - 1));
+		},
+		LONG
+	);
+
+test(
 	'files left alone after they were synced are never deleted there: a build cleaned away, and a folder made a repository',
 	async () => {
 		const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`Site/Claude/tool/${i}.txt`, `file ${i}`]));

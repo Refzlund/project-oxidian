@@ -2,9 +2,9 @@ import { expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { COMMANDS, numberOf, readArgs, vaultPath } from './args';
 import { Failure, failureOf, localFailure } from './failure';
-import { mayRepeat } from './commands';
+import { flushNames, mayRepeat } from './commands';
 import { argsOf, targetOf } from './join';
-import { flushText, helpText } from './text';
+import { flushText, helpText, statusText } from './text';
 
 const wrong = (run: () => unknown): string => {
 	try {
@@ -103,6 +103,33 @@ test('nothing says that everything is on the server while something was left out
 	const did = { ok: true, exit: 0, sent: 1, waiting: [], refused: [], moves: [], conflicts: [], seconds: 1 } as const;
 	expect(flushText({ ...did, waiting: [], refused: [], moves: [], conflicts: [], leftOut: [] })[0]).toBe('Everything here is on the server (1 file sent just now).');
 	expect(flushText({ ...did, waiting: [], refused: [], moves: [], conflicts: [], leftOut: [{ path: 'code', why: 'A Git repository' }] })[0]).toBe('Everything here is on the server, except what is left out (below) (1 file sent just now).');
+});
+
+test('files are let go by name: those after an option are its own, and where that isn\'t clear nothing is', () => {
+	const names = (...argv: string[]) => {
+		const { args, options } = readArgs(['flush', ...argv]);
+		return flushNames(args, options, (typed) => (typed === '.' ? '' : typed.replace(/^(vault|\/v)\//, '')));
+	};
+	expect(names()).toEqual({ allowDelete: [], allowNew: [] });
+	expect(names('--allow-delete', 'a.md', 'b.md', '--allow-delete=c.md')).toEqual({ allowDelete: [['a.md'], ['c.md'], ['b.md']], allowNew: [] });
+	// A name can be a path in the vault or one on the disk: as it's typed first, where it can be one there.
+	expect(names('--allow-delete', 'vault/a.md', '/v/b.md')).toEqual({ allowDelete: [['vault/a.md', 'a.md'], ['b.md']], allowNew: [] });
+	expect(names('--allow-new', 'a.md', 'b.md')).toEqual({ allowDelete: [], allowNew: ['a.md', 'b.md'] });
+	expect(names('--allow-delete', 'a.md', '--allow-new', 'b.md')).toEqual({ allowDelete: [['a.md']], allowNew: ['b.md'] });
+	expect(names('--allow-delete', 'a.md', '--wait', '5', 'b.md', '--allow-delete', 'c.md').allowDelete).toEqual([['a.md'], ['c.md'], ['b.md']]);
+	for (const argv of [['b.md', '--allow-delete', 'a.md'], ['--wait=5', 'b.md', '--allow-delete=a.md']]) expect(wrong(() => names(...argv))).toContain('Name the files for --allow-delete after it');
+	expect(wrong(() => names('--allow-delete', 'a.md', 'c.md', '--allow-new', 'b.md'))).toContain('each file needs its own');
+	expect(wrong(() => names('--allow-delete', 'a.md', '--allow-deletes'))).toContain('Give one of the two');
+	expect(wrong(() => names('--allow-deletes', 'a.md'))).toContain('takes no files');
+	for (const option of ['--allow-delete', '--allow-new']) expect(wrong(() => names(option, '.'))).toContain(`${option} names files`);
+});
+
+test('a status names the files that are missing here, and one of a program that doesn\'t say goes without', () => {
+	const status = { ok: true, folder: '/v', workspace: 'W', server: 'https://s', connection: 'idle', watching: false, kept: [], folders: [], waiting: [], refused: [], leftOut: [], conflicts: [], deletesHeld: 2, moves: [], claims: [], expires: null, version: '1' } as const;
+	const text = (more: object) => statusText({ ...status, ...more } as unknown as Parameters<typeof statusText>[0]).join('\n');
+	expect(text({ missing: ['Site/a.md', 'Site/b.md'] })).toContain('Missing here, and not deleted in the vault:\n  Site/a.md\n  Site/b.md');
+	expect(text({})).toContain('2 files missing here and not deleted there');
+	expect(text({})).not.toContain('Missing here');
 });
 
 test('only what does no more when done twice is asked for again', () => {

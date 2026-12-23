@@ -13,6 +13,8 @@ export interface Option {
 	about: string;
 	/** It may be given several times. */
 	many?: boolean;
+	/** Arguments that follow it are more of its values, so none may stand before it: nobody could say what that one was for. */
+	follow?: boolean;
 }
 
 export interface Command {
@@ -60,7 +62,7 @@ export const COMMANDS: Record<string, Command> = {
 		args: '',
 		takes: [0, MANY],
 		about: 'Sends everything, and succeeds only when all of it is on the server. Run it before you say you\'re done. A new file can be read by everyone who can see its folder, whatever it was copied from.',
-		options: { 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, 'allow-moves': { about: 'also move the files of a moved folder that aren\'t on this machine' }, 'allow-new': { value: 'file', many: true, about: 'also send these files as new ones, though they may be one that went missing here or hold a part of it; more of them can follow' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
+		options: { 'allow-delete': { value: 'file', many: true, follow: true, about: 'when files are missing here and held back (`oxidian status` names them; a few are deleted from the vault without asking): delete these, and no others; more of them can follow' }, 'allow-deletes': { about: 'also delete from the vault what was deleted here, however much it is' }, 'allow-moves': { about: 'also move the files of a moved folder that aren\'t on this machine' }, 'allow-new': { value: 'file', many: true, about: 'also send these files as new ones, though they may be one that went missing here or hold a part of it; more of them can follow' }, wait: { value: 'seconds', about: 'how long to wait for files something still writes to (30 otherwise)' } }
 	},
 	claim: { args: '<folder>', takes: [1, 1], about: 'Keeps other agents from changing a folder while you work in it. People always can. It frees itself 5 minutes after this machine stops syncing.' },
 	release: { args: '<folder>', takes: [1, 1], about: 'Gives a claimed folder back.' },
@@ -100,6 +102,8 @@ export function readArgs(argv: readonly string[]): Asked {
 	const args: string[] = [];
 	const options: Asked['options'] = {};
 	const given: [name: string, value: string | undefined][] = [];
+	/** Options that came after an argument of the command's own. */
+	const late = new Set<string>();
 	const rest = [...argv];
 	while (rest.length) {
 		const arg = rest.shift()!;
@@ -112,6 +116,7 @@ export function readArgs(argv: readonly string[]): Asked {
 			// option isn't one: `--allow-new --json` names no file. (`--allow-new=--json` does.)
 			const takes = [...Object.values(COMMANDS).map((c) => c.options?.[name]), EVERYWHERE[name]].some((o) => o?.value);
 			const value = equals >= 0 ? arg.slice(equals + 1) : takes && !rest[0]?.startsWith('--') ? rest.shift() : undefined;
+			if (args.length > 1 && !given.some(([before]) => before === name)) late.add(name);
 			given.push([name, value]);
 		} else args.push(arg);
 	}
@@ -125,6 +130,7 @@ export function readArgs(argv: readonly string[]): Asked {
 		if (!option) throw usage(`\`oxidian ${command}\` has no option --${name.slice(0, 40)}.`, `Run \`oxidian help ${command}\` to see what it takes.`);
 		if (option.value && value === undefined) throw usage(`--${name} needs a value: --${name} <${option.value}>.`);
 		if (!option.value && value !== undefined) throw usage(`--${name} takes no value.`);
+		if (option.follow && late.has(name)) throw usage(`Name the ${option.value}s for --${name} after it, not before.`);
 		if (option.many) options[name] = [...((options[name] as string[] | undefined) ?? []), value!];
 		else options[name] = value ?? true;
 	}

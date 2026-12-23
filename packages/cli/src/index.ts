@@ -31,7 +31,7 @@ export const EXIT = {
 	/** The server said no: a folder the workspace may not change, one another agent claimed, a lane's conflicts. */
 	refused: 7,
 	/**
-	 * Held back until it's said that it was meant: many files missing here, not deleted from the vault (`--allow-deletes`), or
+	 * Held back until it's said that it was meant: many files missing here, not deleted from the vault (`--allow-delete`, `--allow-deletes`), or
 	 * a folder moved here with files in the vault that aren't on this machine (`--allow-moves`).
 	 */
 	held: 8,
@@ -121,6 +121,8 @@ export interface StatusJson {
 	/** Files changed on both sides at once, since the last `flush`: the vault's is at `path`, the one from here at `copy`. */
 	conflicts: { path: string; copy: string }[];
 	deletesHeld: number;
+	/** Those files: missing here, and not deleted in the vault (`flush --allow-delete <file>`). An older program doesn't say. */
+	missing?: string[];
 	/** Folders moved here and not in the vault, until `flush --allow-moves`. */
 	moves: HeldMove[];
 	claims: Claim[];
@@ -139,6 +141,8 @@ export type FlushJson = Outcome & {
 	refused: PathWhy[];
 	leftOut: PathWhy[];
 	moves: HeldMove[];
+	/** Of the files named with `--allow-delete`, those that weren't missing here: nothing was done about them. */
+	notMissing?: string[];
 	conflicts: { path: string; copy: string }[];
 	seconds: number;
 };

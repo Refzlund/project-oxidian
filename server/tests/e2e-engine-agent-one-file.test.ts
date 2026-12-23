@@ -389,7 +389,7 @@ async function stuckCopy(closed = true): Promise<Stuck> {
 		}
 	};
 	expect(await waiting(stuck.agent)).toEqual({ stopped: null, waiting: [AT, 'Work/b.md'] });
-	expect((await stuck.agent.engine.unsent()).deletes).toBe(0);
+	expect((await stuck.agent.engine.unsent()).missing).toEqual([]);
 	return stuck;
 }
 
@@ -681,7 +681,7 @@ test('files asked for again while their folder is a link are said to wait, and c
 		expect(errors.map((e) => e.path)).toEqual(expect.arrayContaining(inside));
 		if (then.startsWith('starts again')) agent = await restarted(agent, made);
 		for (let i = 0; i < 2; i++) expect([then, await waiting(agent)]).toEqual([then, { stopped: null, waiting: inside }]);
-		expect((await agent.engine.unsent()).deletes).toBe(0);
+		expect((await agent.engine.unsent()).missing).toEqual([]);
 		expect(await ids(laptop)).toEqual(before);
 
 		if (then !== 'the folder is put back') for (const path of inside) agent.fs.files.delete(path);

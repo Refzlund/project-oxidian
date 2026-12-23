@@ -243,7 +243,7 @@ test('one made of two, and parts of one, wait and keep the deletes waiting; so t
 	expect(meeting).toContain('Tuesday');
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/both.md', 'Work/money.md'] });
 	expect(await ids(at.laptop)).toEqual(before);
-	expect((await at.agent.engine.unsent()).deletes).toBe(2);
+	expect((await at.agent.engine.unsent()).missing).toHaveLength(2);
 	expect(await leaked(at)).toBe(false);
 
 	const end = at.agent.engine.wantBack(['Work']);
@@ -432,6 +432,72 @@ test('files written to where they are hold nothing back but what was in them', a
 		sh.write('Work/new.md', '# Bread\n\nFlour, water, salt, and a night in the cold before it goes into the oven.\n');
 	});
 	expect(await flushed(at)).toEqual(CLEAN);
+}, 30_000);
+
+for (const [then, act, options] of [['sent as a new one', () => {}, { allowNew: ['Work/money.md'] }], ['thrown away', (at: Place) => void at.agent.fs.files.delete('Work/money.md'), {}]] as const)
+	test(`with names given, a file that isn’t named and that a new file may be is held too, also once that one is ${then}`, async () => {
+		const at = await place({ 'Work/letter.md': LETTER, 'Work/bread.md': 'the bread is what this one is about\n' });
+		const { 'Work/bread.md': _, ...rest } = await ids(at.laptop);
+		await does(at, (sh) => {
+			sh.write('Work/money.md', `My own words, a good deal more than what I took: ${'so it goes on and on '.repeat(12)}\n\n${LETTER.split('\n').at(-2)}\n`);
+			for (const path of ['Work/letter.md', 'Work/bread.md']) sh.rm(path);
+		});
+		expect(await at.agent.engine.flush({ allowDelete: ['Work/bread.md'] })).toMatchObject({ done: false, waiting: [{ path: 'Work/money.md' }] });
+		expect(await ids(at.laptop)).toEqual(rest);
+		act(at);
+		for (const opts of [options, {}]) {
+			expect(await at.agent.engine.flush(opts)).toMatchObject({ done: false, stopped: 'delete-brake', waiting: [] });
+			expect(Object.keys(await ids(at.laptop))).toContain('Work/letter.md');
+		}
+		expect((await at.agent.engine.unsent()).missing).toEqual(['Work/letter.md']);
+		expect((await at.agent.engine.flush({ allowDelete: ['Work/letter.md'] })).done).toBe(true);
+		expect(Object.keys(await ids(at.laptop))).not.toContain('Work/letter.md');
+	}, 30_000);
+
+test('a file named for deleting holds back no other that was changed and moved in the same step', async () => {
+	const at = await place({ 'Work/letter.md': LETTER });
+	const { 'Work/letter.md': letter, 'Work/one.md': _, ...rest } = await ids(at.laptop);
+	at.agent.fs.put('Work/post.md', LETTER.replace('Tuesday', 'Friday'));
+	for (const path of ['Work/letter.md', 'Work/one.md']) at.agent.fs.files.delete(path);
+	expect(await at.agent.engine.flush({ allowDelete: ['Work/one.md'] })).toEqual(DONE);
+	expect(await ids(at.laptop)).toEqual({ ...rest, 'Work/post.md': letter });
+	expect(await leaked(at)).toBe(false);
+}, 30_000);
+
+test('changed and moved while many are missing, a file is the one it was only when the deletes are allowed at once, all or each by its name', async () => {
+	const many = Array.from({ length: 8 }, (_, i) => `Work/old/${i}.md`);
+	for (const [allowed, options] of Object.entries({ none: {}, all: { allowDeletes: true }, named: { allowDelete: ['Work/letter.md', ...many] }, 'but for one': { allowDelete: ['Work/letter.md', ...many.slice(1)] } })) {
+		const at = await place({ 'Work/letter.md': LETTER, ...Object.fromEntries(many.map((path, i) => [path, `number ${i}, and nothing else is in it\n`])) });
+		const before = await ids(at.laptop);
+		at.agent.fs.put('Work/post.md', LETTER.replace('Tuesday', 'Friday'));
+		for (const path of ['Work/letter.md', ...many]) at.agent.fs.files.delete(path);
+		const report = await at.agent.engine.flush(options);
+		const { 'Work/letter.md': letter, ...rest } = before;
+		const left = (kept: string[]) => Object.fromEntries(Object.entries(rest).filter(([path]) => !many.includes(path) || kept.includes(path)));
+		if (allowed === 'all' || allowed === 'named') {
+			expect([allowed, report.done, await ids(at.laptop)]).toEqual([allowed, true, { ...left([]), 'Work/post.md': letter }]);
+		} else {
+			expect([allowed, report.stopped, await ids(at.laptop)]).toEqual([allowed, 'delete-brake', { ...left(allowed === 'none' ? many : [many[0]]), 'Work/letter.md': letter }]);
+			expect(report.waiting.map((f) => f.path)).toEqual(['Work/post.md']);
+		}
+		expect(await leaked(at)).toBe(false);
+		await world.stop();
+	}
+}, 60_000);
+
+test('one named for deleting among many that are missing isn’t deleted while a new file may be it', async () => {
+	const many = Array.from({ length: 8 }, (_, i) => `Work/old/${i}.md`);
+	const at = await place({ 'Work/letter.md': LETTER, ...Object.fromEntries(many.map((path, i) => [path, `the ${['bread', 'lamp', 'tiles', 'fence', 'paint', 'piano', 'garden', 'cellar'][i]} is what this one is about\n`])) });
+	const before = await ids(at.laptop);
+	await does(at, (sh) => {
+		sh.write('Work/money.md', `My own words, a good deal more than what I took: ${'so it goes on and on '.repeat(12)}\n\n${LETTER.split('\n').at(-2)}\n`);
+		for (const path of ['Work/letter.md', ...many]) sh.rm(path);
+	});
+	expect(await at.agent.engine.flush({ allowDelete: ['Work/letter.md', many[0]] })).toMatchObject({ done: false, stopped: 'delete-brake', waiting: [{ path: 'Work/money.md' }] });
+	const { [many[0]]: _, ...rest } = before;
+	expect(await ids(at.laptop)).toEqual(rest);
+	expect((await at.agent.engine.unsent()).missing).toEqual(['Work/letter.md', ...many.slice(1)]);
+	expect(await leaked(at)).toBe(false);
 }, 30_000);
 
 test('many files deleted and many new ones in one step cost as much as they are, not as many as they are times each other', async () => {

@@ -69,7 +69,7 @@ test('deletes the brake holds stay held however many files are made or fetched s
 	for (let i = 0; i < 14; i++) first.fs.put(`Work/out/${i}.txt`, `${i}`);
 	await first.engine.setDeviceMode('Read', 'keep');
 	for (let i = 0; i < 2; i++) expect(await first.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
-	expect((await first.engine.unsent()).deletes).toBe(5);
+	expect((await first.engine.unsent()).missing).toEqual(gone);
 	await offline(first);
 
 	const second = await joinAgent(world, made, ['Work'], { fs: first.fs, store: first.store, agent: { deleteBrake: BRAKE, formerDevice: first.info.deviceId } as JoinOptions['agent'] });
@@ -89,6 +89,80 @@ test('deletes the brake holds stay held however many files are made or fetched s
 	second.fs.files.delete('Work/n/11.md');
 	expect((await second.engine.flush()).done).toBe(true);
 	expect(await onServer(laptop)).not.toContain('Work/n/11.md');
+});
+
+test('deletes allowed by name go, and nothing else: not what went missing since, nor what a folder’s name or one that is here would cover', async () => {
+	const laptop = await laptopWith(notesIn('Work/n', 20));
+	const agent = await agentOf(laptop);
+	const paused = heard(agent, 'paused');
+	const [all, gone] = [20, 8].map((n) => Object.keys(notesIn('Work/n', n)));
+	for (const path of gone) agent.fs.files.delete(path);
+	expect(await agent.engine.flush({ allowDelete: ['Work', 'Work/n', 'Work/n/19.md', 'Work/N/00.md'] })).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect((await agent.engine.unsent()).missing).toEqual(gone);
+	expect([await onServer(laptop), agent.fs.text('Work/n/19.md')]).toEqual([all, '19\n']);
+
+	// A yes for eight files, and a ninth is gone by then.
+	agent.fs.files.delete('Work/n/08.md');
+	expect(await agent.engine.flush({ allowDelete: gone })).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(await onServer(laptop)).toEqual(all.slice(8));
+	expect((await agent.engine.unsent()).missing).toEqual(['Work/n/08.md']);
+	expect(paused.map((p) => p.deletes)).toEqual([8, 1]);
+	// It is held as before, though one alone would go.
+	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(await onServer(laptop)).toEqual(all.slice(8));
+
+	expect(await agent.engine.flush({ allowDelete: ['Work/n/08.md'] })).toMatchObject({ done: true, stopped: null });
+	agent.fs.files.delete('Work/n/09.md');
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(await onServer(laptop)).toEqual(all.slice(10));
+});
+
+test('of two files missing, far too few for the brake, one that is named goes and the other is held, until it is named too or back', async () => {
+	const laptop = await laptopWith(notesIn('Work/n', 20));
+	const agent = await agentOf(laptop);
+	const [all] = [Object.keys(notesIn('Work/n', 20))];
+	for (const path of all.slice(0, 2)) agent.fs.files.delete(path);
+	expect(await agent.engine.flush({ allowDelete: [all[0]] })).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect([await onServer(laptop), (await agent.engine.unsent()).missing]).toEqual([all.slice(1), [all[1]]]);
+	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
+	// A name that is no missing file's is no yes for those that are.
+	expect(await agent.engine.flush({ allowDelete: ['Work/n/none.md'] })).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(await onServer(laptop)).toEqual(all.slice(1));
+	expect(await agent.engine.flush({ allowDelete: [all[1]] })).toMatchObject({ done: true, stopped: null });
+	expect(await onServer(laptop)).toEqual(all.slice(2));
+	// Without a name given, few deletes go as ever.
+	agent.fs.files.delete(all[2]);
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(await onServer(laptop)).toEqual(all.slice(3));
+});
+
+test('a name that can be read as two files is the first that is missing, and stays that one', async () => {
+	const twice = (folder: string) => Object.fromEntries(['a', 'b'].map((name) => [`${folder}/${name}.md`, `${folder} ${name}\n`]));
+	const laptop = await laptopWith({ ...twice('Work'), ...twice('Work/Work'), ...notesIn('Work/n', 12) });
+	const agent = await agentOf(laptop);
+	for (const path of ['Work/Work/a.md', 'Work/a.md', 'Work/b.md']) agent.fs.files.delete(path);
+	const allowDelete = [['Work/Work/a.md', 'Work/a.md'], ['Work/Work/b.md', 'Work/b.md'], ['Work/Work/c.md', 'Work/c.md']];
+	// Said before a pass of its own, as the program does before its first one.
+	const over = agent.engine.deleteOnly(allowDelete);
+	await agent.engine.syncNow();
+	expect(await agent.engine.flush({ allowDelete })).toMatchObject({ stopped: 'delete-brake', notMissing: ['Work/Work/c.md'] });
+	over();
+	expect((await onServer(laptop)).filter((path) => !path.startsWith('Work/n/'))).toEqual(['Work/Work/b.md', 'Work/a.md']);
+	expect((await agent.engine.unsent()).missing).toEqual(['Work/a.md']);
+});
+
+test('names are for that pass alone, also when it never got to them', async () => {
+	const laptop = await laptopWith(notesIn('Work/n', 20));
+	let down = false;
+	const net = ((url: string, init?: RequestInit) => (down ? Promise.reject(new TypeError('no network')) : fetch(url, init))) as typeof fetch;
+	const agent = await agentOf(laptop, { options: { fetch: net } });
+	const gone = Object.keys(notesIn('Work/n', 6));
+	for (const path of gone) agent.fs.files.delete(path);
+	down = true;
+	expect(await agent.engine.flush({ allowDelete: gone })).toMatchObject({ done: false, stopped: 'offline' });
+	down = false;
+	expect(await agent.engine.flush()).toMatchObject({ done: false, stopped: 'delete-brake' });
+	expect(await onServer(laptop)).toHaveLength(20);
 });
 
 test('allowed deletes cut short are asked about again', async () => {
@@ -275,7 +349,7 @@ test('a read-only file deleted here is had again by asking for it, and flush is 
 	expect((await agent.engine.flush()).refused.map((f) => f.path)).toEqual(['Read/a.txt', 'Read/b.md']);
 	await agent.engine.setDeviceMode('Read/a.txt', 'keep');
 	await agent.engine.setDeviceMode('Read/b.md', 'skip');
-	expect(await agent.engine.unsent()).toMatchObject({ refused: [], deletes: 0 });
+	expect(await agent.engine.unsent()).toMatchObject({ refused: [], missing: [] });
 	expect((await agent.engine.flush()).done).toBe(true);
 	expect(Object.keys(filesOn(agent))).toEqual(['Read/a.txt', 'Read/c.md']);
 });

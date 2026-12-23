@@ -7,7 +7,7 @@
 */
 import { realpath } from 'node:fs/promises';
 import { text } from 'node:stream/consumers';
-import { fetchCommand, LIMITS, workspaceAddress } from '@oxidian/protocol';
+import { fetchCommand, LIMITS, parse, VaultPathSchema, workspaceAddress } from '@oxidian/protocol';
 import { numberOf, vaultPath, type Asked } from './args';
 import { lastLines, startBackground } from './background';
 import { scriptAs } from './called';
@@ -155,11 +155,8 @@ export async function runCommand({ command, args, options }: Asked, ctx: Context
 		}
 		case 'flush': {
 			const wait = numberOf(options, 'wait', 0, 86_400);
-			const named = (options['allow-new'] as string[] | undefined) ?? [];
-			if (args.length && !named.length) throw usage('`oxidian flush` takes no files: it sends everything.');
-			const allowNew = [...named, ...args].map(pathOf);
-			if (allowNew.includes('')) throw usage('--allow-new names files, one by one.');
-			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], allowMoves: !!options['allow-moves'], allowNew, waitMs: wait === undefined ? undefined : wait * 1000 });
+			const { allowDelete, allowNew } = flushNames(args, options, pathOf);
+			const json = await asked<FlushJson>('flush', { allowDeletes: !!options['allow-deletes'], allowDelete, allowMoves: !!options['allow-moves'], allowNew, waitMs: wait === undefined ? undefined : wait * 1000 });
 			return { json, text: flushText(json) };
 		}
 		case 'claim':
@@ -213,6 +210,29 @@ function fail(message: string): never {
 function done(state: State, watching: boolean): Answer {
 	const json: DoneJson = { ok: true, folder: state.folder, watching };
 	return { json, text: doneText(json) };
+}
+
+/**
+ * The files `flush` was told to let go, by what each was named for, as the vault names them. Files that follow an option belong to it.
+ * → KEY: named, and never more than that. Where it isn't clear which of the two a file was named for, nothing is done. A name copied
+ *   from `status` is a path in the vault, though typed beside the folder it can be read as one on the disk (`vaultPath`): `vault/a.md`,
+ *   where the vault has a folder `vault` too. For a delete it's that file first, if it's missing here.
+ */
+export function flushNames(args: readonly string[], options: Asked['options'], pathOf: (typed: string) => string): { allowDelete: string[][]; allowNew: string[] } {
+	const [toDelete, asNew] = ['allow-delete', 'allow-new'].map((name) => options[name] as string[] | undefined);
+	if (toDelete && options['allow-deletes']) throw usage('--allow-deletes deletes all that is missing here, --allow-delete only what it names. Give one of the two.');
+	if (args.length && !toDelete && !asNew) throw usage('`oxidian flush` takes no files: it sends everything.');
+	if (args.length && toDelete && asNew) throw usage('With both --allow-delete and --allow-new, each file needs its own: --allow-delete <file> --allow-delete <file> --allow-new <file>.');
+	const paths = (name: string, given: string[] | undefined) =>
+		(given ? [...given, ...args] : []).map((typed) => {
+			const path = pathOf(typed);
+			if (path === '') throw usage(`--${name} names files, one by one.`);
+			return { typed, path };
+		});
+	return {
+		allowDelete: paths('allow-delete', toDelete).map(({ typed, path }) => (typed !== path && parse(VaultPathSchema, typed) !== null ? [typed, path] : [path])),
+		allowNew: paths('allow-new', asNew).map(({ path }) => path)
+	};
 }
 
 /** What a lane command asks of the machine, its paths as the vault names them. */

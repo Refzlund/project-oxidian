@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, setupVault, type EngineEvents } from '@oxidian/sync-client';
-import { offline, online, World, type TestDevice } from './harness';
+import { offline, online, until, World, type TestDevice } from './harness';
 
 /**
  * A folder synced on people's devices that becomes a Git repository is left alone there: its files aren't missing, whatever is
@@ -401,6 +401,7 @@ for (const told of [true, false, '0.5.0'] as const)
 		await world.settle(3);
 		expect(filesOf(laptop)).toMatchObject(kept);
 		expect(filesOf(phone)).toEqual(filesOf(laptop));
+		expect(laptop.events.filter((e) => e.type === 'error')).toEqual([]);
 	});
 
 for (const none of [true, false])
@@ -443,7 +444,10 @@ for (const how of ['Obsidian tells of it', 'Obsidian tells nothing', 'before she
 			await close(ada);
 			await world.settle(3);
 			if (how === 'Obsidian tells of it') await move(basia, files);
-			else for (const [from, to] of files) await basia.fs.rename(from, to);
+			else {
+				for (const [from, to] of files) await basia.fs.rename(from, to);
+				await basia.fs.remove('App/.git', false);
+			}
 		}
 		await world.settle(4);
 		for (const device of [ada, carl]) expect(Object.keys(filesOf(device)).filter((path) => path.startsWith('Mine/'))).toEqual([]);
@@ -455,8 +459,9 @@ test('one that a person took out went up as a new file of theirs: it stays that,
 	const { ada, basia, carl } = await shared();
 	await move(ada, [['App/1.txt', 'Pay/1.txt'], ['App/3.txt', 'Pay/3.txt']]);
 	await world.settle(3);
+	// Sent by itself, and closed before anything has looked at the whole disk again.
 	await move(basia, [['App/1.txt', 'Mine/1.txt']]);
-	await basia.engine.syncNow();
+	await until(async () => (await onServer(basia)).includes('Mine/1.txt'));
 	await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay")', who: 'everyone', level: 'hidden' }]);
 	await world.settle(4);
 	for (const device of [ada, basia, carl]) expect(device.fs.text('Mine/1.txt')).toBe('one\n');
@@ -464,19 +469,68 @@ test('one that a person took out went up as a new file of theirs: it stays that,
 });
 
 test('one that a person took out while offline, to where another file comes meanwhile: both are there', async () => {
-	const { ada, basia, carl, net } = await shared();
+	const { ada, basia, carl, net, again } = await shared();
 	await move(ada, [['App/1.txt', 'Pay/1.txt']]);
 	await world.settle(3);
 	net.down = true;
 	await move(basia, [['App/1.txt', 'Mine/1.txt']]);
 	await basia.engine.syncNow();
+	await offline(basia);
 	ada.fs.put('Mine/1.txt', 'another\n');
-	await ada.engine.syncNow();
+	await world.settle(2);
 	net.down = false;
+	const started = await again();
 	await world.settle(4);
 	const mine = ({ fs }: TestDevice) => [...fs.files.keys()].filter((path) => path.startsWith('Mine/')).map((path) => fs.text(path)).sort();
-	for (const device of [ada, basia, carl]) expect(mine(device)).toEqual(['another\n', 'one\n']);
+	for (const device of [ada, started, carl]) expect(mine(device)).toEqual(['another\n', 'one\n']);
 });
+
+for (const [what, text] of [['put back, it is still that', HERS['App/note.md']], ['another file made there is hers', 'another note\n']] as const)
+	test(`what was closed to a person and is gone from her disk: ${what}`, async () => {
+		const { ada, basia, carl } = await shared();
+		await move(ada, [['App/2.txt', 'Pay/2.txt'], ['App/note.md', 'Pay/note.md']]);
+		await world.settle(3);
+		await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay")', who: 'everyone', level: 'hidden' }]);
+		await world.settle(3);
+		for (const path of Object.keys(HERS)) await basia.fs.remove(path, false);
+		await world.settle(2);
+		// One is back while the repository is there, the other once it is none.
+		basia.fs.put('App/2.txt', HERS['App/2.txt']);
+		await world.settle(2);
+		await basia.fs.remove('App/.git', false);
+		await world.settle(2);
+		basia.fs.put('App/note.md', text);
+		basia.engine.fileChanged('App/note.md');
+		await world.settle(3);
+		const hers = text === HERS['App/note.md'];
+		for (const device of [basia, carl]) expect([device.fs.text('App/note.md'), device.fs.text('App/2.txt')]).toEqual([hers ? undefined : text, undefined]);
+		expect(asideOf(basia)).toEqual(hers ? Object.values(HERS).sort() : [HERS['App/2.txt']]);
+	});
+
+for (const when of ['before it is closed', 'after, and written into unseen'] as const)
+	test(`a branch switched away ${when}, and back: what was closed to a person stays that, whatever is in it`, async () => {
+		const { ada, basia, carl } = await shared();
+		await move(ada, [['App/2.txt', 'Pay/2.txt']]);
+		await world.settle(3);
+		if (when === 'before it is closed') {
+			for (const path of Object.keys(HERS)) await basia.fs.remove(path, false);
+			await world.settle(1);
+		}
+		await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay") || file.name == "note.md"', who: 'everyone', level: 'hidden' }]);
+		await world.settle(3);
+		if (when !== 'before it is closed') {
+			for (const [path, text] of Object.entries(HERS)) basia.fs.put(path, `${text}more\n`);
+			for (const path of Object.keys(HERS)) await basia.fs.remove(path, false);
+			await world.settle(2);
+		}
+		const now = Object.fromEntries(Object.entries(HERS).map(([path, text]) => [path, when === 'before it is closed' ? text : `${text}more\n`]));
+		for (const [path, text] of Object.entries(now)) basia.fs.put(path, text);
+		await world.settle(2);
+		await basia.fs.remove('App/.git', false);
+		await world.settle(3);
+		expect(Object.values(filesOf(carl)).filter((text) => /her/.test(text ?? ''))).toEqual([]);
+		expect(asideOf(basia)).toEqual(Object.values(now).sort());
+	});
 
 test('moved out and then closed, a copy in the repository that nobody changed goes at once', async () => {
 	const { ada, basia } = await shared();

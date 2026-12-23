@@ -87,7 +87,7 @@ test('a refused move deletes nothing: into a folder it may only read, out of one
 		expect(why['Work/Idea: better.md']).toContain('Windows can\'t use');
 		expect(why['Work/Other/there.md']).toContain('already has a file');
 		expect(why['Work/theirs.md']).toContain('You may only read this file');
-		expect(await agent.engine.unsent()).toMatchObject({ refused: report.refused, waiting: [], deletes: 0 });
+		expect(await agent.engine.unsent()).toMatchObject({ refused: report.refused, waiting: [], missing: [] });
 	}
 	expect(await ids(laptop)).toEqual(before);
 	expect(await deleted(laptop)).toEqual([]);
@@ -160,7 +160,7 @@ test('a move made out of reach stays a move though the file is written to before
 	first.fs.put('Work/New/a.md', 'a, and more\n');
 	first.fs.put('Work/New/b.txt', 'b, and more');
 	expect(await first.engine.flush()).toMatchObject({ done: false, stopped: 'offline' });
-	expect(await first.engine.unsent()).toMatchObject({ deletes: 0, refused: [] });
+	expect(await first.engine.unsent()).toMatchObject({ missing: [], refused: [] });
 
 	await offline(first);
 	reachable = true;
@@ -282,7 +282,7 @@ test('a folder holding files this machine hasn’t got isn’t moved in the vaul
 		const report = await agent.engine.flush();
 		expect([report.done, report.stopped, report.moves, report.refused]).toEqual([false, null, moves, []]);
 		expect(report.waiting.map((f) => f.path)).toEqual(['Work/drafts/1.md', 'Work/drafts/new.md']);
-		expect(await agent.engine.unsent()).toMatchObject({ moves, deletes: 0 });
+		expect(await agent.engine.unsent()).toMatchObject({ moves, missing: [] });
 	}
 	expect(held).toEqual(moves);
 	expect(await ids(laptop)).toEqual(before);
@@ -358,7 +358,7 @@ test('removing the copy of a file whose move was refused deletes nothing: it’s
 		expect((await agent.engine.flush()).refused).toHaveLength(7);
 		expect(agent.engine.pathOfFile(before['Work/0.md'])).toBe('Read/0.md');
 		for (const path of Object.keys(files)) agent.fs.files.delete(path.replace('Work/', 'Read/'));
-		expect(await agent.engine.unsent()).toMatchObject({ deletes: 0 });
+		expect(await agent.engine.unsent()).toMatchObject({ missing: [] });
 
 		if (how === 'asked for') {
 			// By the path it has in the vault: only that one comes, and at once.

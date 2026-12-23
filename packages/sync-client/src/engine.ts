@@ -159,6 +159,8 @@ interface LeftWithGit extends Pick<TreeRecord, 'fileId' | 'kind' | 'hash' | 'siz
 	goes?: boolean;
 	/** Of one that is `closed`: what this person made of it, as last seen on the disk. It's told by that where it was moved unseen (`leftMovedUnseen`). */
 	theirs?: { hash: string; size: number; mtime: number };
+	/** Of one that is `closed`: it was seen to be gone from a folder that is no repository. Something else made there since is a file of this person's own. */
+	gone?: boolean;
 }
 /** It as 0.5.0 wrote it down: with those four alone. */
 type StoredLeft = Pick<LeftWithGit, 'fileId' | 'kind' | 'hash' | 'why'> & Partial<Omit<LeftWithGit, 'size' | 'mtime' | 'standIn' | 'repo'>>;
@@ -243,9 +245,17 @@ export interface DeviceModeResult {
 	downloaded: string[];
 }
 
+/** A file named for deleting. One that can be read as more than one path is given as those: it's the first that is missing here. */
+export type DeleteName = string | readonly string[];
+
 export interface FlushOptions {
 	/** Deletes the brake holds back go too, in this pass alone. */
 	allowDeletes?: boolean;
+	/**
+	 * Of the missing files these are deleted, in this pass alone, though the brake would hold them back. What else is missing is held
+	 * back then, however few it is and whenever it went missing: a yes for some files is none for another.
+	 */
+	allowDelete?: readonly DeleteName[];
 	/** Folders whose move is held (`FlushReport.moves`) move with all their files in the vault, in this pass alone. */
 	allowMoves?: boolean;
 	/** Of the new files that wait as they may be one that went missing here, or hold a part of it (`LatelyGone`): these go up, in this pass alone. */
@@ -267,18 +277,20 @@ export interface FlushReport {
 	/**
 	 * What kept the rest from being tried: null when nothing did. `offline`: the network, or a server in trouble. `local`:
 	 * something else (`error`), mostly this machine's own disk or store. Two brakes stop deletes: `delete-brake`, this machine's own
-	 * (`Ports.deleteBrake`): too many files are missing here, and none was deleted there (`FlushOptions.allowDeletes` deletes
-	 * them); `deletes-refused`, the server's: this workspace deleted too many files in an hour, and the ones left stay there
-	 * until it may again, whatever is allowed here.
+	 * (`Ports.deleteBrake`): too many files are missing here, and none of those in `UnsentReport.missing` was deleted there
+	 * (`FlushOptions.allowDeletes` deletes them, `allowDelete` the ones it names); `deletes-refused`, the server's: this
+	 * workspace deleted too many files in an hour, and the ones left stay there until it may again, whatever is allowed here.
 	 */
 	stopped: 'offline' | 'limited' | 'local' | 'delete-brake' | 'deletes-refused' | 'signed-out' | null;
 	/** With `local`: what went wrong. */
 	error?: unknown;
+	/** Of the files named for deleting (`FlushOptions.allowDelete`), those that weren't missing here: nothing was done about them. */
+	notMissing?: string[];
 }
 
-/** What isn't on the server (`SyncEngine.unsent`). `deletes`: files missing here that a pass would delete there. */
+/** What isn't on the server (`SyncEngine.unsent`). `missing`: the files that aren't here, whose delete a pass would send, or hold back. */
 export interface UnsentReport extends Pick<FlushReport, 'waiting' | 'refused' | 'moves'> {
-	deletes: number;
+	missing: string[];
 }
 
 /** Refusals that stand for a file as it is: trying the same content again only brings the same answer. */
@@ -321,6 +333,8 @@ export class SyncEngine {
 	private started = false;
 	private ready: Promise<void> | null = null;
 	private deletesAllowed = false;
+	/** What `deleteOnly` was asked for, per asking: each name's readings, and which of them was missing here, once one was. */
+	private readonly named = new Map<readonly DeleteName[], { readings: readonly string[]; is: string | null }[]>();
 	private readonly again = new Set<string>();
 	/** When a pass's deletes stop and ask (`Ports.deleteBrake`). */
 	private get brake(): DeleteBrake {
@@ -1086,6 +1100,8 @@ export class SyncEngine {
 		const until = this.clock().now() + (options.waitMs ?? FLUSH_WAIT_MS);
 		const before = this.lastPass.n;
 		if (options.allowDeletes) this.confirmDeletes();
+		const names = options.allowDelete?.length ? options.allowDelete : null;
+		const namesOver = names && this.deleteOnly(names);
 		if (options.allowMoves) this.movesAllowed = true;
 		if (options.allowNew) this.newAllowed = new Set(options.allowNew);
 		// Who holds which folder may have changed since it was heard: every file is tried.
@@ -1110,7 +1126,20 @@ export class SyncEngine {
 			if (options.allowMoves) this.movesAllowed = false;
 			if (options.allowNew) this.newAllowed = new Set();
 		}
-		return this.flushReport(before);
+		const notMissing = ((names && this.named.get(names)) ?? []).flatMap(({ readings, is }) => (is === null ? [readings[0]] : []));
+		namesOver?.();
+		return { ...this.flushReport(before), ...(notMissing.length ? { notMissing } : {}) };
+	}
+
+	/**
+	 * @description From now on, until what this answers is called, a missing file is deleted in the vault only when it's one of these
+	 *   (`FlushOptions.allowDelete`). Before `start` too, whose first pass would otherwise send a few deletes without asking.
+	 */
+	deleteOnly(names: readonly DeleteName[]): () => void {
+		// (Said already, for the pass that `start` made: what that found missing counts, and whoever said it first ends it.)
+		if (this.named.has(names)) return () => {};
+		this.named.set(names, names.map((name) => ({ readings: typeof name === 'string' ? [name] : name, is: null })));
+		return () => void this.named.delete(names);
 	}
 
 	/** Whether anything more can go up now: running, signed in, and not stopped by the network or the server's limits. */
@@ -1185,9 +1214,9 @@ export class SyncEngine {
 			waiting.push({ path: e.path, why: rec ? 'Changed here; not sent yet.' : 'New here; not sent yet.' });
 		}
 		const onDisk = new Set(entries.map((e) => e.path));
-		const deletes = this.keptRecords().filter((r) => !onDisk.has(r.path) && !this.owed.has(r.fileId) && !this.isWanted(r)).length;
+		const missing = this.keptRecords().filter((r) => !onDisk.has(r.path) && !this.owed.has(r.fileId) && !this.isWanted(r)).map((r) => r.path);
 		waiting.sort((a, b) => a.path.localeCompare(b.path));
-		return { waiting, refused, moves: this.owed.asked(), deletes };
+		return { waiting, refused, moves: this.owed.asked(), missing: missing.sort((a, b) => a.localeCompare(b)) };
 	}
 
 	/**
@@ -1286,7 +1315,7 @@ export class SyncEngine {
 				await this.notLeftWithGit(path);
 				continue;
 			}
-			const closed = await this.asTheirs(path, { ...left, why: 'closed', goes: undefined });
+			const closed = (await this.asTheirs(path, { ...left, why: 'closed', goes: undefined }, true))!;
 			// Written down first: cut short, it isn't sent either.
 			await this.listWithGit(path, closed);
 			if (!closed.theirs || runsOxidian(this.ctx, path) || !(await this.asLeft(path, left, closed.theirs.hash))) continue;
@@ -1300,11 +1329,21 @@ export class SyncEngine {
 		return (kind === 'note' ? await textHash(await this.ports.fs.readText(path)) : hash) === was;
 	}
 
-	/** One closed to this person, with what they made of it as it is on the disk now (`LeftWithGit.theirs`). */
-	private async asTheirs(path: string, left: LeftWithGit): Promise<LeftWithGit> {
+	/**
+	 * One closed to this person, with what they made of it as it is on the disk now (`LeftWithGit.theirs`), or seen to be gone.
+	 * → KEY: with a repository there it's never gone, and whatever is there is it. Its files come and go with its branches, and change
+	 *   unseen while they are away.
+	 * @param withGit - its folder is a repository, or it isn't known to be none
+	 * @returns null when that was gone, and what is there now is something else: a file of their own. Never `withGit`
+	 */
+	private async asTheirs(path: string, left: LeftWithGit, withGit: boolean): Promise<LeftWithGit | null> {
 		const stat = await this.ports.fs.stat(path);
-		if (!stat || (left.theirs?.mtime === stat.mtime && left.theirs.size === stat.size)) return left;
-		return { ...left, theirs: { hash: (await this.ctx.transfers.hashFile(path)).hash, size: stat.size, mtime: stat.mtime } };
+		if (!stat) return withGit || left.gone ? left : { ...left, gone: true };
+		if (!left.gone && left.theirs?.mtime === stat.mtime && left.theirs.size === stat.size) return left;
+		const { hash } = await this.ctx.transfers.hashFile(path);
+		// (Back as it was, it's the same one.)
+		if (!withGit && left.gone && hash !== left.theirs?.hash && !(await this.asLeft(path, left, hash))) return null;
+		return { ...left, gone: undefined, theirs: { hash, size: stat.size, mtime: stat.mtime } };
 	}
 
 	/**
@@ -1347,8 +1386,9 @@ export class SyncEngine {
 			if (left.theirs!.size !== stat.size || (await this.ports.fs.stat(was))) continue;
 			hash ??= (await this.ctx.transfers.hashFile(path)).hash;
 			if (hash !== left.theirs!.hash) continue;
-			await this.leftNowAt(was, path, left);
-			return left;
+			const found = { ...left, gone: undefined };
+			await this.leftNowAt(was, path, found);
+			return found;
 		}
 		return undefined;
 	}
@@ -1372,6 +1412,7 @@ export class SyncEngine {
 		const left = this.leftWithGit.get(path);
 		if (!left || left.fileId === fileId || this.tree.get(path) || runsOxidian(this.ctx, path) || (await this.inRepository(path))) return;
 		const stat = await this.ports.fs.stat(path);
+		if (left.why === 'closed' && !(await this.asTheirs(path, left, false))) return this.notLeftWithGit(path);
 		const now = stat && (await this.ctx.transfers.hashFile(path)).hash;
 		const same = !!stat && (await this.asLeft(path, left, now!));
 		if (stat && left.why !== 'closed' && (left.goes || !same)) return;
@@ -1400,16 +1441,22 @@ export class SyncEngine {
 	 */
 	private async settleLeft(path: string, plain?: Set<string>): Promise<boolean> {
 		try {
-			const left = this.leftWithGit.get(path) ?? (await this.leftMovedUnseen(path));
+			let left = this.leftWithGit.get(path) ?? (await this.leftMovedUnseen(path));
 			if (!left) return true;
 			const held = !!this.tree.get(path);
 			// (What Oxidian runs from is neither taken away nor sent.)
 			if (!held && runsOxidian(this.ctx, path)) return false;
-			if (await inRepo(this.ctx, path, plain)) {
-				const now = left.why === 'closed' ? await this.asTheirs(path, left) : left;
+			const withGit = await inRepo(this.ctx, path, plain);
+			if (left.why === 'closed' && !held) {
+				const now = await this.asTheirs(path, left, withGit);
+				if (!now) {
+					await this.notLeftWithGit(path);
+					return true;
+				}
 				if (now !== left) await this.listWithGit(path, now);
-				return false;
+				left = now;
 			}
+			if (withGit) return false;
 			const stat = held ? null : await this.ports.fs.stat(path);
 			if (stat && left.goes) return true;
 			// Nothing told where it went: it may be found elsewhere yet.
@@ -2162,6 +2209,7 @@ export class SyncEngine {
 		// (One that can't be taken back yet waits for the next pass, and so does the delete of what it is.)
 		for (const pair of went) if (!this.tree.get(pair.to) || (await this.takeBackNew(pair.to))) moved.push(pair);
 		this.goesAfter = waits.flatMap(({ places }) => places);
+		this.waitsWithIt = waits.map(({ rec }) => rec);
 		const waitedFor = new Set(this.goesAfter);
 		if (writtenTo) this.newBefore = new Set(fresh.flatMap((e) => (waitedFor.has(e.path) ? [] : [e.path])));
 		if (moved.length) {
@@ -2239,9 +2287,11 @@ export class SyncEngine {
 		}
 		const left = this.stillToExplain(gone, paired());
 		const tripped = this.trips(left);
-		if (writtenTo && (!tripped || this.deletesAllowed)) {
+		const held = new Set(tripped ? this.heldBack(left) : []);
+		const goes = left.filter((rec) => !held.has(rec));
+		if (writtenTo && goes.length) {
 			const named = sameNames(
-				left.filter((rec) => this.mayBeWrittenTo(rec)),
+				goes.filter((rec) => this.mayBeWrittenTo(rec)),
 				fresh.filter((e) => !taken.has(e.path) && !this.newBefore.has(e.path))
 			);
 			for (const { rec, places, alone } of named) {
@@ -2253,7 +2303,7 @@ export class SyncEngine {
 			const maybe = new Map<string, string[]>();
 			for (const [path, ids] of doubts) for (const fileId of ids) maybe.set(fileId, [...(maybe.get(fileId) ?? []), path]);
 			const known = new Set([...paired(), ...waits.map(({ rec }) => rec)]);
-			for (const rec of left) if (maybe.has(rec.fileId) && !known.has(rec)) waits.push({ rec, places: maybe.get(rec.fileId)! });
+			for (const rec of goes) if (maybe.has(rec.fileId) && !known.has(rec)) waits.push({ rec, places: maybe.get(rec.fileId)! });
 		}
 		const moved = pairs.filter(({ rec, to }) => this.movesAsIs(rec, to));
 		for (const { rec, to } of pairs) if (!this.movesAsIs(rec, to)) waits.push({ rec, places: [to] });
@@ -2265,7 +2315,7 @@ export class SyncEngine {
 			gone,
 			fresh,
 			(rec, to) => this.mayBeWrittenTo(rec) && this.movesAsIs(rec, to) && !this.newBefore.has(to),
-			(recs) => !this.deletesAllowed && this.trips(recs)
+			(recs) => this.trips(recs) && this.heldBack(recs).length > 0
 		);
 	}
 
@@ -2280,6 +2330,13 @@ export class SyncEngine {
 	 */
 	private trips(gone: readonly TreeRecord[]): boolean {
 		return gone.some((r) => this.heldDeletes.has(r.fileId)) || brakeTripped(gone.length, this.keptRecords().length, this.brake.share, this.brake.min, this.brake.max);
+	}
+
+	/** Of missing files whose deletes are to be asked about, those held back now: nobody said that they are meant (`FlushOptions`). */
+	private heldBack(gone: readonly TreeRecord[]): TreeRecord[] {
+		if (this.deletesAllowed) return [];
+		const named = new Set([...this.named.values()].flat().map(({ is }) => is));
+		return gone.filter((r) => !named.has(r.path));
 	}
 
 	/** The new files the last scan met: one still not in the vault, a login refused say, isn't where a file deleted later went. */
@@ -2342,6 +2399,8 @@ export class SyncEngine {
 
 	/** The new files that deletes of the last scan wait for (see `whereTheyWent`). */
 	private goesAfter: string[] = [];
+	/** The missing files those deletes are of. */
+	private waitsWithIt: TreeRecord[] = [];
 
 	/** The files missing here, where each one that moved went, and the new ones, as `findMoved` last saw them (null: not looked yet). */
 	private missingNow: { gone: ReadonlySet<string>; movedTo: ReadonlyMap<string, string>; fresh: readonly Entry[] } | null = null;
@@ -5171,7 +5230,7 @@ export class SyncEngine {
 		// What this person changed in a repository of theirs stays there. The rest goes from it, as from any folder.
 		if ((await this.staysWithGit(rec.path)) && !(await this.stillAsSynced(rec))) {
 			await this.leaveWithGit(rec, 'closed');
-			await this.listWithGit(rec.path, await this.asTheirs(rec.path, this.leftWithGit.get(rec.path)!));
+			await this.listWithGit(rec.path, (await this.asTheirs(rec.path, this.leftWithGit.get(rec.path)!, true))!);
 			if (this.readOnly.delete(fileId)) await this.ports.store.delete(READ_ONLY + fileId);
 			return;
 		}
@@ -5338,6 +5397,9 @@ export class SyncEngine {
 			this.keptRecords().filter((r) => !onDisk.has(r.path) && !this.unsettled(r)),
 			entries
 		);
+		// Which file a name is stays so once it was missing: after its delete, the name must not become another one's.
+		const missing = new Set(gone.map((r) => r.path));
+		for (const name of [...this.named.values()].flat()) name.is ??= name.readings.find((path) => missing.has(path)) ?? null;
 		if (this.api.forAgent) {
 			for (const e of entries) {
 				const rec = this.tree.get(e.path);
@@ -5366,10 +5428,14 @@ export class SyncEngine {
 		const taken = emptied && !!this.ports.deleteBrake && !(await this.ports.fs.stat(FOLDER_ID_FILE));
 		this.scanGone = new Set(gone.filter((r) => r.placeholder).map((r) => r.path));
 		const tripped = taken || this.trips(gone);
-		const braked = tripped && !this.deletesAllowed;
+		// (By name: only now that what was moved has been found, which is no delete.)
+		const heldNow = new Set(tripped || this.named.size ? this.heldBack(gone) : []);
+		// One whose delete waits for a new file isn't among them; by a pass without names it would go unasked, once that file is sent or gone.
+		const heldThen = this.named.size ? this.heldBack(this.waitsWithIt) : [];
 		this.deletesAllowed = false;
 		// (Allowed ones too: what this pass doesn't get to, cut short, is asked about again.)
-		if (this.ports.deleteBrake) await this.holdDeletes([...(tripped ? gone : []), ...wanted.filter((r) => this.heldDeletes.has(r.fileId))]);
+		if (this.ports.deleteBrake) await this.holdDeletes([...(tripped ? gone : heldNow), ...heldThen, ...wanted.filter((r) => this.heldDeletes.has(r.fileId))]);
+		gone = gone.filter((r) => !heldNow.has(r));
 		// The pile of new files waiting for Wi-Fi is judged again from what this scan finds.
 		for (const [path, why] of this.mobile.waiting) if (why === 'files') this.mobile.waiting.delete(path);
 		const changed = this.newFilesMayGo(
@@ -5385,7 +5451,7 @@ export class SyncEngine {
 		}
 		const scan = {
 			done: 0,
-			total: changed.length + (braked ? 0 : gone.length),
+			total: changed.length + gone.length,
 			bytesDone: 0,
 			bytesTotal: changed.reduce((n, e) => n + e.size, 0)
 		};
@@ -5400,23 +5466,19 @@ export class SyncEngine {
 			return true;
 		};
 		try {
-			if (braked) {
-				this.progressOf.paused = true;
-				this.events.emit('paused', { reason: 'delete-brake', deletes: gone.length });
-			} else {
-				this.progressOf.paused = false;
-				// (One that the vault refuses to delete, as it changed there, comes back.)
-				if (this.gone) await this.gone.comesBack(gone);
-				if (this.ctx.counted) this.ctx.counted = new Set(gone.map((r) => r.path));
-				const finished = await this.lookAll(
-					gone.map((r) => ({ path: r.path, size: 0 })),
-					(result) => {
-						scan.done++;
-						return limited(result);
-					}
-				);
-				if (!finished) return;
-			}
+			this.progressOf.paused = heldNow.size > 0;
+			if (heldNow.size) this.events.emit('paused', { reason: 'delete-brake', deletes: heldNow.size });
+			// (One that the vault refuses to delete, as it changed there, comes back.)
+			if (this.gone) await this.gone.comesBack(gone);
+			if (this.ctx.counted) this.ctx.counted = new Set(gone.map((r) => r.path));
+			const deleted = await this.lookAll(
+				gone.map((r) => ({ path: r.path, size: 0 })),
+				(result) => {
+					scan.done++;
+					return limited(result);
+				}
+			);
+			if (!deleted) return;
 			// A plugin's code files that changed here go in one commit, so no device gets half of an install or update.
 			const together = new Set<string>();
 			const groups = new Map<string, string[]>();
@@ -5478,7 +5540,7 @@ export class SyncEngine {
 				true
 			);
 			if (!finished) return;
-			this.scanFinished = !braked;
+			this.scanFinished = !heldNow.size;
 		} finally {
 			this.progressOf.scan = null;
 			if (this.ctx.counted) this.ctx.counted = new Set();

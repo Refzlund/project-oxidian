@@ -79,7 +79,7 @@ test('an ignored file is neither sent, fetched nor deleted, and catches up once 
 	await laptop.engine.syncNow();
 	await shared(agent, 'Work/dist/theirs.js');
 	expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], missing: [] });
 	expect(Object.keys(filesOn(agent)).sort()).toEqual(['Work/a.md', 'Work/dist/new.js']);
 	expect(await onServer(laptop)).toEqual(['Work/a.md', 'Work/dist/old.js', 'Work/dist/theirs.js']);
 
@@ -428,13 +428,13 @@ test('unsent lists what a pass would send and delete, and asks the server nothin
 	const agent = await agentOf(laptop, { deleteBrake: BRAKE }, { options: { fetch: counted } });
 	await until(() => agent.engine.connected);
 	await agent.engine.syncNow();
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], missing: [] });
 	const before = requests;
 	agent.fs.put('Work/a.md', 'changed\n');
 	agent.fs.put('Work/new.txt', 'new');
 	agent.fs.files.delete('Work/b.txt');
 	const unsent = await agent.engine.unsent();
-	expect([unsent.waiting.map((f) => f.path), unsent.refused, unsent.deletes]).toEqual([['Work/a.md', 'Work/new.txt'], [], 1]);
+	expect([unsent.waiting.map((f) => f.path), unsent.refused, unsent.missing]).toEqual([['Work/a.md', 'Work/new.txt'], [], ['Work/b.txt']]);
 	expect(requests).toBe(before);
 	expect(await onServer(laptop)).toEqual(['Work/a.md', 'Work/b.txt', 'Work/c.md']);
 });
@@ -664,7 +664,7 @@ test('keeping nothing of the vault goes with placeholders for a folder, which co
 	await agent.engine.setDeviceMode('', 'demand');
 	expect([filesOn(agent)['Read/later.txt'], filesOn(agent)['Read/c.md']]).toEqual(['', '']);
 	expect(await agent.engine.flush()).toMatchObject({ done: true });
-	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], deletes: 0 });
+	expect(await agent.engine.unsent()).toEqual({ waiting: [], refused: [], moves: [], missing: [] });
 	await laptop.engine.syncNow();
 	expect([laptop.fs.text('Read/c.md'), laptop.fs.text('Read/later.txt')]).toEqual(['c\n', 'later']);
 	expect(await onServer(laptop)).toHaveLength(5);

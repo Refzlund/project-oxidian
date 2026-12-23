@@ -84,6 +84,7 @@ export function flushText(a: FlushJson): string[] {
 		...list('Not sent yet', reasons(a.waiting)),
 		...list('Left out, and so only on this machine', reasons(a.leftOut)),
 		...moveLines(a.moves),
+		...list('Named with --allow-delete, but not missing here, so nothing was done', a.notMissing ?? []),
 		...conflictLines(a.conflicts),
 		...ending(a)
 	];
@@ -116,6 +117,7 @@ export function statusText(a: StatusJson): string[] {
 		...list('Not sent yet', reasons(a.waiting)),
 		...list('Can\'t go to the vault as it is', reasons(a.refused)),
 		...list('Left out, and so only on this machine', reasons(a.leftOut)),
+		...list('Missing here, and not deleted in the vault', a.missing ?? []),
 		...moveLines(a.moves),
 		...conflictLines(a.conflicts),
 		...list('Claimed folders', a.claims.map((c) => `${c.folder}: ${c.mine ? 'this machine' : `${c.name} (${c.machine})`}, until ${new Date(c.until).toISOString()}`))

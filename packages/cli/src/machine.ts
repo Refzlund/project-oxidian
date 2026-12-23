@@ -185,12 +185,14 @@ export class Machine {
 	}
 
 	/**
-	 * What a call needs said before the first pass (`begin`): a file asked for again may be missing here, and the pass would tell
-	 * the server it was deleted.
-	 * @returns to be called once the call is done, however it ended: until then nothing missing there is told as deleted
+	 * What a call needs said before the first pass (`begin`), which tells the server of a few missing files that they were deleted:
+	 * one asked for again isn't, and with files named for deleting, nothing but those is.
+	 * @returns to be called once the call is done, however it ended: until then that holds
 	 */
 	prepare(call: string, args: unknown): () => void {
-		return call === 'add' ? this.engine.wantBack((args as { paths: string[] }).paths) : () => {};
+		if (call === 'add') return this.engine.wantBack((args as { paths: string[] }).paths);
+		const { allowDelete } = call === 'flush' ? (args as FlushOptions) : {};
+		return allowDelete?.length ? this.engine.deleteOnly(allowDelete) : () => {};
 	}
 
 	/** Starts syncing: a pass over everything is queued. */
@@ -281,8 +283,8 @@ export class Machine {
 		const now = Date.now();
 		if (!(await someQuiet(this.state.id, now))) return;
 		await this.catchUp();
-		const { waiting, deletes, moves } = await this.engine.unsent();
-		if (waiting.length || deletes || moves.length) return;
+		const { waiting, missing, moves } = await this.engine.unsent();
+		if (waiting.length || missing.length || moves.length) return;
 		await allSent(this.state.id, now);
 		await this.nameChats();
 	}
@@ -522,7 +524,8 @@ export class Machine {
 			...(await this.told(unsent)),
 			leftOut: this.leftOut(),
 			conflicts: this.conflicts,
-			deletesHeld: unsent.deletes,
+			deletesHeld: unsent.missing.length,
+			missing: unsent.missing,
 			moves: unsent.moves,
 			claims,
 			expires: endOf(self.expires),
@@ -571,7 +574,17 @@ export class Machine {
 	}
 
 	/** Sends everything, and says for certain whether the server has it. */
-	async flush({ allowDeletes = false, allowMoves = false, allowNew = [], waitMs }: FlushOptions = {}): Promise<FlushJson> {
+	async flush(options: FlushOptions = {}): Promise<FlushJson> {
+		// (Said before what this machine missed is looked for, too.)
+		const done = this.prepare('flush', options);
+		try {
+			return await this.flushNow(options);
+		} finally {
+			done();
+		}
+	}
+
+	private async flushNow({ allowDeletes = false, allowDelete = [], allowMoves = false, allowNew = [], waitMs }: FlushOptions): Promise<FlushJson> {
 		const started = performance.now();
 		const before = this.engine.progress.uploaded.files;
 		const waited = this.gate.hurry();
@@ -579,7 +592,7 @@ export class Machine {
 		let report;
 		try {
 			await this.catchUp();
-			report = await this.engine.flush({ allowDeletes, allowMoves, allowNew, waitMs });
+			report = await this.engine.flush({ allowDeletes, allowDelete, allowMoves, allowNew, waitMs });
 		} finally {
 			waited();
 		}
@@ -592,6 +605,7 @@ export class Machine {
 			refused,
 			leftOut: this.leftOut(),
 			moves: report.moves,
+			...(report.notMissing ? { notMissing: report.notMissing } : {}),
 			conflicts: this.conflicts,
 			seconds: Math.round((performance.now() - started) / 100) / 10
 		};
@@ -619,12 +633,12 @@ export class Machine {
 			case 'deletes-refused':
 				return this.failure(new SyncError('delete-brake'));
 			case 'delete-brake': {
-				const { deletes } = await this.engine.unsent();
+				const { length: missing } = (await this.engine.unsent()).missing;
 				return new Failure(
 					EXIT.held,
 					'deletes-held',
-					`${count(deletes, 'file')} this machine keeps ${deletes === 1 ? 'is' : 'are'} missing here, too many to take for meant. None was deleted from the vault.`,
-					'If you meant to delete them, run `oxidian flush --allow-deletes` (they stay under Recently deleted for 30 days). If not, `oxidian add <folder>` gets them again.'
+					`${count(missing, 'file')} this machine keeps ${missing === 1 ? 'is' : 'are'} missing here, and nobody said yet that this was meant. ${missing === 1 ? 'It wasn\'t' : 'None of them was'} deleted from the vault.`,
+					'`oxidian status` names them. Delete those you meant to with `oxidian flush --allow-delete <file>…`, or all of them with `oxidian flush --allow-deletes` (they stay under Recently deleted for 30 days). `oxidian add <folder>` gets the others again.'
 				);
 			}
 		}
