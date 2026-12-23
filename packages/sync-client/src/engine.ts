@@ -1385,6 +1385,7 @@ export class SyncEngine {
 			going.filter((f) => !sent.has(f.path)),
 			(result) => result.code === 'rate-limited'
 		);
+		this.deleteWhatWaited();
 	}
 
 	/** The server's release, from its welcome (null until then, and from servers before 0.1.17). */
@@ -1972,6 +1973,11 @@ export class SyncEngine {
 
 	/** The new files that deletes of the last scan wait for (see `whereTheyWent`). */
 	private goesAfter: string[] = [];
+
+	/** Once the vault has such a new file, a pass sends the deletes that waited for it. */
+	private deleteWhatWaited(): void {
+		if (this.goesAfter.some((path) => this.tree.get(path))) this.queuePass();
+	}
 
 	/** The files missing here, where each one that moved went, and the new ones, as `findMoved` last saw them (null: not looked yet). */
 	private missingNow: { gone: ReadonlySet<string>; movedTo: ReadonlyMap<string, string>; fresh: readonly Entry[] } | null = null;
@@ -3949,8 +3955,7 @@ export class SyncEngine {
 		// A clash the scan found over a plugin's code goes in now, not at the next pass.
 		await this.placeStagedPlugins();
 		await this.takeUnignored();
-		// The vault has them under their new names now: the old ones go.
-		if (this.goesAfter.some((path) => this.tree.get(path))) this.queuePass();
+		this.deleteWhatWaited();
 		this.notes.retryParked();
 		await this.notes.flush();
 		// The first pass of a device that joined that read the whole log and looked at every file: from now on its
