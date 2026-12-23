@@ -126,6 +126,35 @@ describe('a formula that throws as it is read or calculated', () => {
 		expect(said.mock.calls.join()).not.toMatch(/ABS\(|\(\(\(|A1/)
 	})
 
+	/** Runs `act` while `name` of `of` throws, as `toFixed` does for 101 decimals. */
+	function refusing<T, O extends object>(of: O, name: keyof O, act: () => T): T {
+		const kept = of[name]
+		of[name] = (() => { throw new RangeError('secret 5') }) as never
+		try {
+			return act()
+		} finally {
+			of[name] = kept
+		}
+	}
+
+	test.each([
+		['a function of a formula', '=FIXED(A1,2)', Number.prototype, 'toFixed'],
+		['one in a text with a formula in it', 'total {{=FIXED(A1,2)}}', Number.prototype, 'toFixed'],
+		['maths that asks for its answer', '$\\sqrt{16}=$', Math, 'sqrt']
+	])('%s that throws: #ERROR!, and every other cell is calculated and written', (_, input, of, name) => {
+		const spreadsheet = spreadsheetWith({ A1: '5', B1: input, C1: '=A1*2', D1: '=B1' })
+		const workbook = refusing(of as Math, name as 'sqrt', () => new Workbook(spreadsheet))
+		expect(rowOf(writeSheetWithValues(newSheetNote(), spreadsheet, workbook), 1)).toBe('| 1 | 5 | #ERROR! | 10 | #ERROR! |')
+		expect(said.mock.calls.join()).not.toContain('secret')
+		// (And it is worked out as ever once nothing throws.)
+		workbook.setInput('s1', 'A1', '6')
+		expect(workbook.value('s1', 0, 2)).toBe(12)
+	})
+
+	test('a formula of which only a part it doesn\'t need can\'t be read is #ERROR! too: its value wouldn\'t follow that part', () => {
+		expect(new Workbook(spreadsheetWith({ A1: '5', B1: `=IF(TRUE,1,${inputs['a sum of 100,000 terms'].slice(1)})` })).value('s1', 0, 1)).toMatchObject({ error: '#ERROR!' })
+	})
+
 	test('the calculation goes on after it: typed over, typed again, and what reads it follows', () => {
 		const workbook = new Workbook(spreadsheetWith({ A1: '5', B1: '=A1+1', C1: '=B1*2' }))
 		const values = () => [1, 2].map((col) => { const value = workbook.value('s1', 0, col); return value && typeof value === 'object' && 'error' in value ? value.error : value })

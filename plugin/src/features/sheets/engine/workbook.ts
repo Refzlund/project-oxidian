@@ -572,7 +572,7 @@ export class Workbook {
 			try {
 				read()
 			} catch (error) {
-				this.unregister(node)
+				// (Calculated all the same, it would show a value that doesn't follow every cell it reads.)
 				node.typed = node.formula = node.template = undefined
 				node.value = thrown(node, error)
 				if (node.isFormula) node.parseError = node.value as CellError
