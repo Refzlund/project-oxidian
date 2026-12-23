@@ -115,6 +115,8 @@ export interface Explained {
 	pairs: { rec: TreeRecord; to: string }[];
 	/** Of the other new files, the missing ones that each may be or hold a part of, by its text. */
 	doubts: ReadonlyMap<string, readonly string[]>;
+	/** Of the other new files, the missing ones that each can't be compared with, where they hold it back. */
+	cantTell: ReadonlyMap<string, readonly string[]>;
 	/** Those of them that went up already. */
 	sentInDoubt: string[];
 }
@@ -130,6 +132,8 @@ export interface GonePorts {
 	textOf(fileId: string): Promise<string | null>;
 	/** Whether the server says that no file this workspace gets can open to anybody by being taken for a new one. */
 	oneAudience(): boolean;
+	/** Whether the server tells of a change to that at once. */
+	hears(): boolean;
 	/** Whether a missing file is still waited for (its copies are held): it isn't forgotten then. */
 	waits(fileId: string): boolean;
 }
@@ -184,16 +188,20 @@ export class LatelyGone {
 
 	/**
 	 * One that was on its way as the program ended. There as it came, it's that file. Whatever else is there, or nothing, whoever
-	 * works here may have moved it or written to it since: it counts as missing.
+	 * works here may have moved it or written to it since: it counts as missing. So does one that was here before and isn't now,
+	 * which may be either version of it.
 	 */
 	private async landed({ text, ...file }: Coming & { text: string | null }): Promise<void> {
 		const { store, fs, tree, hashOf } = this.ports;
-		if (tree.get(file.path) || tree.byFile(file.fileId)) return;
+		const known = tree.byFile(file.fileId);
+		const at = await fs.stat(file.path).catch(() => null);
+		if (known && !at && known.path === file.path && known.hash !== file.hash) await this.remember([known], { here: 'back', next: text });
+		if (known || tree.get(file.path)) return;
 		// (A time no file has: looked at by what it holds.)
 		const rec: TreeRecord = { ...file, mtime: -1 };
 		// RECOVER: one that can't be read now counts as missing, which only holds more back.
 		const is = await (text === null ? hashOf(file.path) : fs.readText(file.path).then(textHash)).catch(() => null);
-		if (is === file.hash && (await fs.stat(file.path))) {
+		if (is === file.hash && at) {
 			if (text !== null) await store.set(`text:${file.fileId}`, text);
 			return tree.set(rec);
 		}
@@ -243,8 +251,8 @@ export class LatelyGone {
 		for (const rec of recs) {
 			const stat = await this.ports.fs.stat(rec.path).catch(() => null);
 			if (!stat) gone.push(rec);
-			// (Only where that may hold something back: it means reading every file that is written to.)
-			else if (!this.ports.oneAudience()) {
+			// (Only where that may hold something back, or it can't be told: it means reading every file that is written to.)
+			else if (!this.ports.oneAudience() || !this.ports.hears()) {
 				const held = await this.holdsOther(rec, stat);
 				if (held) other.set(rec, held);
 			}
@@ -347,9 +355,12 @@ export class LatelyGone {
 			return rec && !recs.has(rec.fileId) && this.ports.now() - at < BEFORE_MS ? [{ path, size: rec.size, mtime: rec.mtime }] : [];
 		});
 		const found = new Map<string, readonly string[]>();
+		const cantTell = new Map<string, readonly string[]>();
 		const alike: { rec: TreeRecord; to: string; share: number }[] = [];
-		for (const file of gone.length ? [...fresh, ...made] : []) {
-			const { same, part } = await this.alike(file, recs);
+		for (const [i, file] of (gone.length ? [...fresh, ...made] : []).entries()) {
+			const { same, part, unknown } = await this.alike(file, recs);
+			const blind = i < fresh.length ? this.closed(unknown) : [];
+			if (blind.length) cantTell.set(file.path, blind);
 			if (same.size || part.length) found.set(file.path, [...same.keys(), ...part]);
 			for (const [fileId, share] of same) {
 				const rec = recs.get(fileId);
@@ -384,7 +395,7 @@ export class LatelyGone {
 			const before = this.doubts.get(path);
 			await this.doubt(path, { ...before, now: before?.now ?? [], always: [...new Set([...(before?.always ?? []), ...ids.filter((id) => moved.has(id))])] });
 		}
-		return { pairs, doubts, sentInDoubt: made.flatMap(({ path }) => (doubts.has(path) ? [path] : [])) };
+		return { pairs, doubts, cantTell, sentInDoubt: made.flatMap(({ path }) => (doubts.has(path) ? [path] : [])) };
 	}
 
 	/** Of these missing files, those that a file which is `rec` with an edit holds a part of that `rec` hadn't already, or may. */
@@ -452,6 +463,11 @@ export class LatelyGone {
 		if (meant) return;
 		this.made.set(path, this.ports.now());
 		await this.ports.store.set(MADE + path, this.ports.now());
+	}
+
+	/** Others changed this file. One that went up from here lately is theirs too now, and isn't taken for a missing one later. */
+	async others(path: string): Promise<void> {
+		if (this.made.delete(path)) await this.ports.store.delete(MADE + path);
 	}
 
 	/** A file or folder was moved here. */

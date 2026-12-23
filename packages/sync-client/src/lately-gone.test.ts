@@ -13,7 +13,7 @@ test('with many files missing, they are not all looked at again for each new one
 	const stat = fs.stat.bind(fs);
 	fs.stat = (path) => ((now += 3), looks++, stat(path));
 	const tree = new TreeStore(store, () => now);
-	const gone = new LatelyGone({ store, fs, tree, now: () => now, hashOf: async () => '', textOf: async () => null, oneAudience: () => false, waits: () => false });
+	const gone = new LatelyGone({ store, fs, tree, now: () => now, hashOf: async () => '', textOf: async () => null, oneAudience: () => false, hears: () => true, waits: () => false });
 	for (let i = 0; i < missing; i++) {
 		const text = `page ${i} has the words ${i * 7} and ${i * 13}\n`;
 		await store.set(`text:n${i}`, text);

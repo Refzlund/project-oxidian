@@ -290,6 +290,8 @@ export class SyncEngine {
 	}
 	/** The last scan looked at every path (it wasn't stopped, braked or cut short by the request limit). */
 	private scanFinished = false;
+	/** On an agent's machine: whether a scan since the start has looked for what went missing while the program was off. */
+	private missingKnown = false;
 	private readonly progressOf = new Progress();
 	/** What may go up now, and what is held here and why (outgoing.ts). */
 	private readonly leaving: OutgoingGate;
@@ -404,6 +406,7 @@ export class SyncEngine {
 				hashOf: async (path) => (await this.ctx.transfers.hashFile(path)).hash,
 				textOf: (fileId) => this.textThere(fileId),
 				oneAudience: () => this.api.oneAudience,
+				hears: () => this.conn.connected,
 				waits: (fileId) => this.copiesLeft.has(fileId)
 			});
 			this.leaving.last = (path, stat) => this.mayComeNew(path, stat);
@@ -578,6 +581,7 @@ export class SyncEngine {
 	async start(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
+		this.missingKnown = false;
 		// A new session: a first sync left unfinished asks for the server's list once more (see `wholeCount`).
 		this.wholeCount = null;
 		this.wholeListAsked = false;
@@ -1794,7 +1798,12 @@ export class SyncEngine {
 	/** Takes a new file out of the vault again that went up from here just before the one it is went missing: that one goes there instead. */
 	private async takeBackNew(path: string): Promise<boolean> {
 		const rec = this.tree.get(path)!;
-		if (rec.kind === 'note' && this.notes.unsent(rec.fileId)) return false;
+		if (rec.kind === 'note') {
+			if (this.notes.unsent(rec.fileId)) return false;
+			// Not one that others wrote in since. (A note's version says nothing of that.)
+			await this.notes.sync(rec.fileId);
+			if ((await textHash(await this.notes.text(rec.fileId))) !== rec.hash) return false;
+		}
 		const [answer] = await this.renamed([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
 		if (answer.ok) await this.forget(rec);
 		return answer.ok;
@@ -1806,6 +1815,7 @@ export class SyncEngine {
 	 */
 	private async mayComeNew(path: string, stat: Stat): Promise<string | null> {
 		if (this.tree.get(path)) return null;
+		if (!this.missingKnown) return 'It may be a file that was moved while `oxidian` wasn’t running. It goes up once all files here have been looked at.';
 		const why = await this.gone!.why({ path, ...stat });
 		if (why && (!this.newAllowed.has(path) || this.gone!.mayBe(path).some((fileId) => this.copiesLeft.has(fileId)))) return why;
 		await this.gone!.sent(path, !!why);
@@ -1843,7 +1853,7 @@ export class SyncEngine {
 		const waits: { rec: TreeRecord; places: string[] }[] = [];
 		const paired = () => new Set(pairs.map(({ rec }) => rec));
 		const taken = new Set(pairs.map(({ to }) => to));
-		const byText: Explained = writtenTo && this.gone ? await this.byText(this.stillToExplain(gone, paired()), fresh.filter((e) => !taken.has(e.path))) : { pairs: [], doubts: new Map(), sentInDoubt: [] };
+		const byText: Explained = writtenTo && this.gone ? await this.byText(this.stillToExplain(gone, paired()), fresh.filter((e) => !taken.has(e.path))) : { pairs: [], doubts: new Map(), cantTell: new Map(), sentInDoubt: [] };
 		const { doubts } = byText;
 		const movedByText = new Set(byText.pairs.map(({ rec }) => rec.fileId));
 		for (const pair of byText.pairs) {
@@ -1864,7 +1874,8 @@ export class SyncEngine {
 				else waits.push({ rec, places });
 			}
 			const maybe = new Map<string, string[]>();
-			for (const [path, ids] of doubts) for (const fileId of ids) maybe.set(fileId, [...(maybe.get(fileId) ?? []), path]);
+			// (One that can't be compared waits here as well: with the missing one deleted, the vault would have neither.)
+			for (const [path, ids] of [...doubts, ...byText.cantTell]) for (const fileId of ids) maybe.set(fileId, [...(maybe.get(fileId) ?? []), path]);
 			const known = new Set([...paired(), ...waits.map(({ rec }) => rec)]);
 			for (const rec of left) if (maybe.has(rec.fileId) && !known.has(rec)) waits.push({ rec, places: maybe.get(rec.fileId)! });
 		}
@@ -4833,6 +4844,7 @@ export class SyncEngine {
 			await this.gone!.heard();
 			const left = await this.sendMissedMoves(gone, entries, true);
 			await this.gone!.settle(onDisk);
+			this.missingKnown = true;
 			// Not one that a change from elsewhere still has to be written for (`retryFailedRemote`): that puts it back. Moved, it was found above.
 			gone = (await this.endMoves(left)).filter((r) => !this.retryRemote.has(r.fileId));
 			// They come down at a pass of their own. (One that couldn't be settled waits for the next one that comes.)

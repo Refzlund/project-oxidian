@@ -357,7 +357,7 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 		const at = await ctx.transfers.download(remote, path, async () => {
 			const to = await arrival.where();
 			const { fileId, version, hash, size } = remote;
-			if (ctx.gone && to?.path === path && !ctx.tree.get(path)) await ctx.gone.comes({ path, fileId, kind: 'blob', version, hash, size });
+			if (ctx.gone && to?.path === path) await ctx.gone.comes({ path, fileId, kind: 'blob', version, hash, size });
 			return to;
 		});
 		if (at) ctx.progress.downloaded.files++;
@@ -392,7 +392,10 @@ const movesAlong = (ctx: Ctx, path: string): boolean => !!ctx.tree.get(path) && 
 async function arrived(ctx: Ctx, path: string, remote: FileMeta): Promise<void> {
 	const stat = (await ctx.fs.stat(path))!;
 	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: stat.mtime });
-	if (ctx.gone) await ctx.gone.came(path);
+	if (ctx.gone) {
+		await ctx.gone.came(path);
+		await ctx.gone.others(path);
+	}
 	await keepBase(ctx, path, remote.fileId);
 	ctx.events.emit('remote-file', { path, deleted: false });
 }

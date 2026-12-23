@@ -4,4 +4,4 @@
 "@oxidian/sync-client": patch
 ---
 
-AI agents: a file that its owner deletes, moves or makes Private stays that way, also when an agent's program is stopped at a bad moment or its machine has another file with the new name.
+AI agents: a file that its owner deletes, moves or makes Private stays that way, also when an agent's program is stopped at a bad moment, starts without reaching the server, or has another file with the new name. What somebody else writes in an agent's new file stays in the vault, and so does a picture that the agent changed and moved until the new one may go up.

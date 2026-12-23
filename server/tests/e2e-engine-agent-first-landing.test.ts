@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { MemoryFs, MemoryStore } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, type AgentDevice } from './agent-harness';
-import { offline, online, snapshot, World, type JoinOptions, type TestDevice } from './harness';
+import { offline, online, snapshot, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
  * A file that comes down to an agent's machine for the first time has no record until it's there. What the machine knows of it has to
@@ -119,7 +119,7 @@ for (const [how, then] of Object.entries(THEN))
 				await ada.engine.syncNow();
 				await later();
 				const before = await paths(ada);
-				expect(JSON.stringify(filesOn(guest))).toBe(JSON.stringify({ 'Shared/keep.md': 'keep\n' }));
+				await until(() => !guest.fs.files.has(path));
 				if (write) left.fs.put(path, write(TEXT));
 
 				const agent = await join(left);
@@ -168,6 +168,19 @@ for (const when of ['before', 'after'] as const)
 			// Nothing of it is left to look at the next time.
 			expect(await agent.store.keys('coming:')).toEqual([]);
 		}, 40_000);
+
+test('killed as a table came down with another text, and moved before the next start, it waits', async () => {
+	const { ada, guest, join } = await vault({ 'Work/list.csv': 'horse,2\ncow,3\n' });
+	const left = await killedAsItCame(ada, join, 'Work/list.csv');
+	const before = await paths(ada);
+	await left.fs.rename('Work/list.csv', 'Shared/animals.csv');
+
+	const agent = await join(left);
+	expect((await agent.engine.flush()).waiting.map((f) => f.path)).toEqual(['Shared/animals.csv']);
+	await later();
+	expect(await paths(ada)).toEqual(before);
+	expect(JSON.stringify(filesOn(guest))).toBe(JSON.stringify({ 'Shared/keep.md': 'keep\n' }));
+}, 40_000);
 
 test('a file its owner moves goes along here too where another file has its new path, and isn’t sent again where it was', async () => {
 	const { ada, guest, join } = await vault({ 'Shared/list.csv': 'zebra,1\n' });
