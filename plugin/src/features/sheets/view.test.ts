@@ -1028,8 +1028,10 @@ describe('two people in one spreadsheet, live', () => {
 	}
 
 	/** One person: their view and vault, bound live to `doc` (their copy of the note's document). */
-	async function person(text: string, doc: InstanceType<typeof Y.Doc>, { carries = true, awareness = new Awareness(new Y.Doc()), vault }: Device = {}) {
-		const opened = await openView({ Budget: text }, 'Budget', undefined, vault)
+	const person = async (text: string, doc: InstanceType<typeof Y.Doc>, device: Device = {}) => boundTo(await openView({ Budget: text }, 'Budget', undefined, device.vault), doc, device)
+
+	/** An open view, bound live to `doc`, as sync does once it has the note. */
+	function boundTo(opened: Awaited<ReturnType<typeof openView>>, doc: InstanceType<typeof Y.Doc>, { carries = true, awareness = new Awareness(new Y.Doc()) }: Device = {}) {
 		const ytext = doc.getText('content')
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness, level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
@@ -1765,6 +1767,32 @@ describe('two people in one spreadsheet, live', () => {
 			a.session.type('B1', 'hers')
 			await atRest(people)
 			for (const side of [a, b]) expect(cells(side)).toMatchObject({ A2: 'by hand', B1: 'hers' })
+		} finally {
+			said.mockRestore()
+		}
+	})
+
+	// Mutant killed: `#outsideChange` noting the file's text before it is taken in (bound, that text is then the base).
+	test('an edit another program made in the file that can\'t be taken in before sync has the sheet is taken in once it does, and sent', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const doc = new Y.Doc()
+			doc.getText('content').insert(0, records())
+			const opened = await openView({ Budget: records() }, 'Budget')
+			const { load } = opened.session
+			opened.session.load = () => {
+				throw new TypeError('put in by a test')
+			}
+			opened.vault.outside('Budget', records().replace('"input":"name2"', '"input":"by hand"'))
+			await settle()
+			opened.session.load = load
+			const a = boundTo(opened, doc)
+			a.session.type('B1', 'hers')
+			await settle()
+			await a.view.save()
+			await until(() => a.ytext.toString().includes('by hand'))
+			expect(cells(a)).toMatchObject({ A2: 'by hand', B1: 'hers' })
+			for (const text of [a.ytext.toString(), a.vault.disk('Budget')]) expect(cells({ session: { spreadsheet: readSheetNote(text).spreadsheet } as never })).toMatchObject({ A2: 'by hand', B1: 'hers' })
 		} finally {
 			said.mockRestore()
 		}
