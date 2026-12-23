@@ -20,6 +20,7 @@
 	  person is told (`CellMove.cleared`), rather than come back unasked.
 */
 
+import { hasSheet } from './edit'
 import { cellRecordKey, lineKey, parseSheet, readSheetNote } from './format'
 import type { CellData, Spreadsheet } from './model'
 import { sameCell } from './op-replay'
@@ -127,7 +128,8 @@ export function placeMoves(next: Spreadsheet, theirs: Spreadsheet, moves: readon
 	const lost: CellMove[] = []
 	for (const move of moves) {
 		const now = move.to === null ? undefined : cellAt(out, move.sheet, move.to)
-		if (move.to === null) lost.push(move)
+		// (Its tab deleted meanwhile, it has nowhere to go: a cell on no tab would stop the workbook.)
+		if (move.to === null || !hasSheet(out, move.sheet)) lost.push(move)
 		else if (sameCell(now, move.value)) moved.push(move)
 		else if (!sameCell(now, move.expected) && !move.mine?.some((mine) => sameCell(now, mine))) lost.push(move)
 		else {

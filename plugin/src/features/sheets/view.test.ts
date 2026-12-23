@@ -2678,6 +2678,73 @@ describe('two people in one spreadsheet, live', () => {
 		expect(notices.slice(told)).toEqual(["Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: basia"])
 	})
 
+	describe('a tab deleted elsewhere while its rows are being changed', () => {
+		/** Both with a second tab, "Two", with one record in it. */
+		async function withSecondTab(present: boolean) {
+			const { addSheet } = await import('./tabs')
+			const both = await steppedPair(records(), [10, 5], present)
+			let id = ''
+			both.a.session.apply((s) => {
+				const added = addSheet(s)
+				id = added.sheetId
+				return setInput(added.spreadsheet, id, { row: 0, col: 0 }, 'on the second')
+			})
+			await settle()
+			await drain(both)
+			return { both, id }
+		}
+
+		test('the others answered, and it is gone: her change isn’t made, said, and both go on alike', async () => {
+			const { insertLines } = await import('./structure')
+			const { deleteSheet } = await import('./tabs')
+			const { both, id } = await withSecondTab(true)
+			const told = notices.length
+			both.b.session.apply((s) => insertLines(s, id, 'row', 0, 1))
+			await settle()
+			expect(both.b.view.liveAgreeing).toBe(true)
+			both.a.session.apply((s) => deleteSheet(s, id))
+			await settle()
+			await drain(both)
+			expect(notices.slice(told)).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
+			// (What comes in after it is still taken in, on both sides.)
+			both.a.session.type('B2', 'after')
+			both.b.session.type('B3', 'hers')
+			await settle()
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) {
+				expect(side.session.spreadsheet.sheets).toHaveLength(1)
+				expect([cells(side).B2, cells(side).B3, side.view.liveAgreeing]).toEqual(['after', 'hers', false])
+			}
+		})
+
+		test('nobody present: her change there loses a race to his on the first tab, and both go on alike', async () => {
+			const { insertLines } = await import('./structure')
+			const { deleteSheet } = await import('./tabs')
+			// (Whose change wins goes by random ids: often enough for both.)
+			const pairs: Awaited<ReturnType<typeof steppedPair>>[] = []
+			for (let round = 0; round < 6; round++) {
+				const { both, id } = await withSecondTab(false)
+				both.b.session.apply((s) => insertLines(s, id, 'row', 0, 1))
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+				await settle()
+				both.a.session.apply((s) => deleteSheet(s, id))
+				await settle()
+				await drain(both)
+				both.a.session.type('B2', 'after')
+				await settle()
+				await drain(both)
+				expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+				expect([cells(both.a).B2, cells(both.a).A4]).toEqual(['after', 'name3'])
+				// (Hers won, and she holds what came in till his answer: it doesn't come, as his text hadn't the tab any more. Then
+				// she shows it as it is.)
+				pairs.push(both)
+			}
+			await new Promise((resolve) => setTimeout(resolve, 3100))
+			for (const { a, b } of pairs) expect([cells(b), b.session.spreadsheet.sheets.length]).toEqual([cells(a), 1])
+		})
+	})
+
 	describe('with the others present, a structural change is agreed first', () => {
 		test('it waits for their answer; what they typed before it and while holding stays beside its record', async () => {
 			const { insertLines } = await import('./structure')
@@ -5045,6 +5112,32 @@ describe('two people in one spreadsheet, live', () => {
 		}
 		/** Types `text` in `cell`. */
 		const typed = (cell: string, text: string) => (s: Spreadsheet) => setInput(s, 's1', parseCell(cell)!, text)
+
+		test('a formula that can\'t be calculated stops neither person, and the note opens as ever', async () => {
+			// (What the console is told of it isn't asked here: `one-cell.test.ts`.)
+			const said = console.error
+			console.error = () => {}
+			try {
+				const deep = `=${'('.repeat(50_000)}A1${')'.repeat(50_000)}`
+				const people = await realSessions(() => pair(records(), 3, {}, [10, 20]))
+				const { a, b } = people
+				real(a).apply(typed('B1', deep))
+				await atRest(people)
+				real(b).apply(typed('B2', 'his'))
+				await atRest(people)
+				real(a).apply(typed('B3', 'hers'))
+				await atRest(people)
+				expect(a.ytext.toString()).toBe(b.ytext.toString())
+				const all = { name1: { B: deep }, name2: { B: 'his' }, name3: { B: 'hers' }, name4: {}, name5: {}, name6: {} }
+				for (const side of [a, b]) expect(byRecord(side)).toEqual(all)
+				await a.view.save()
+				expect(a.vault.disk('Budget')).toContain('| 1 | name1 | #ERROR! |')
+				const again = await realSessions(() => openView({ Budget: a.vault.disk('Budget') }, 'Budget'))
+				expect(byRecord(again as never)).toEqual(all)
+			} finally {
+				console.error = said
+			}
+		})
 
 		/** Two people live, each step of either reaching the other before the next. */
 		async function livePair(clients: [number, number] = [10, 5], present = false) {

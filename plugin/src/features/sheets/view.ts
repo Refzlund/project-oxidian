@@ -64,6 +64,7 @@ import { cellLine, findSheetBlocks, parseSheet, readSheetNote, serializeSheet, s
 import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
 import { mergeAroundSheet } from './around-sheet'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
+import { hasSheet } from './edit'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
 import { mountSheet } from './mount'
@@ -1032,7 +1033,7 @@ export class SheetView extends TextFileView implements LiveHost {
 	/**
 	 * Makes this device's waiting structural change: as asked, when no other change of rows or columns came
 	 * meanwhile; else as it is after those (`transformRuns`, the record the person meant, not the place), or, where
-	 * there is no exact way, not at all, said.
+	 * there is no exact way, or its tab is gone, not at all, said.
 	 * @returns what it did to the lines, or null when it wasn't made
 	 */
 	#make(waiting: Waiting): LineOp | null {
@@ -1044,7 +1045,10 @@ export class SheetView extends TextFileView implements LiveHost {
 		// (One the others' left where it was is made as asked, on the sheet as it is now: so it keeps all it does
 		// beyond the lines, such as the selection after it, or a sort's order read from the values there now.)
 		const asAsked = !waiting.landed.length || (!!again && sameLineOp(again, waiting.op))
-		const made = asAsked ? waiting.retry() : !waiting.travel && !!again && this.#session.apply((s) => madeBy(replayOp(s, again), s, again), {}, false)
+		// (Its tab may have been deleted elsewhere while they answered: the command it was asked with would look for it. An undo or
+		// redo sees that for itself.)
+		const gone = !waiting.travel && !hasSheet(before, waiting.op.sheet)
+		const made = gone ? false : asAsked ? waiting.retry() : !waiting.travel && !!again && this.#session.apply((s) => madeBy(replayOp(s, again), s, again), {}, false)
 		// (An undo or redo gone as asked that couldn't be says why itself: `SheetSession.#travel`.)
 		if (!made && !(waiting.travel && asAsked)) new Notice('Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn\'t made. Try again.')
 		const op = made ? lineOpBetween(before, this.#session.spreadsheet) : null

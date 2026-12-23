@@ -520,6 +520,9 @@ table('more text', [
 	['=FIXED(1234.567,-1)', '1,230'],
 	['=FIXED(-1234.567,-1,TRUE)', '-1230'],
 	['=FIXED(2.5,0)', '3'],
+	['=FIXED(0,100.9)', `0.${'0'.repeat(100)}`],
+	// (More decimals than a number can be written with.)
+	['=FIXED(2,101)', { error: '#VALUE!' }],
 	['=JOIN("-",{1,2,3})', '1-2-3'],
 	['=JOIN(",",A1:A3,"z")', '1,,3,z', { A1: '1', A3: '3' }],
 	['=REGEXMATCH("Hello","^H")', true],
