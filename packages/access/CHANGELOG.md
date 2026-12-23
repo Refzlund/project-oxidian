@@ -1,5 +1,15 @@
 # @oxidian/access
 
+## 0.1.7
+
+### Patch Changes
+
+- Updated dependencies [c23ce24]
+  - @oxidian/protocol@0.4.0
+  - @oxidian/filters@0.1.7
+  - @oxidian/metadata@0.1.7
+  - @oxidian/paths@0.1.7
+
 ## 0.1.6
 
 ### Patch Changes
