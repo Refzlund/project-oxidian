@@ -4735,6 +4735,7 @@ export class SyncEngine {
 		//   before the deletion was heard of, and sent as a new file. Taken away for the old one, to come down again, it was
 		//   gone for good when the disk refused that once: tried again later, nothing brought it back.
 		if (!known && file.deleted) return;
+		if (known && file.deleted) await this.keepWanted(known);
 		if (file.kind === 'note') return syncNoteRemote(this.ctx, file, here || this.owed.has(file.fileId));
 		const rec = this.tree.byFile(file.fileId);
 		// On mobile data, a new file of the person's own over the limits arrives as a placeholder (the person sees it,
@@ -4781,6 +4782,7 @@ export class SyncEngine {
 		// What Oxidian runs from stays, whatever became of it on the server: without it this device never syncs again.
 		if (!rec || runsOxidian(this.ctx, rec.path)) return;
 		if (this.gone) await this.gone.taken(rec, true);
+		await this.keepWanted(rec);
 		await this.keepUnsaved(rec);
 		await this.ports.fs.remove(rec.path, false);
 		await this.tree.delete(rec.path);
@@ -4810,6 +4812,15 @@ export class SyncEngine {
 			if (hash === rec.hash) return;
 			await putAside(this.ctx, rec.path, hash, stat);
 		}
+	}
+
+	/**
+	 * A note that was asked for again (`takeBack`) and isn't on the disk yet goes from the vault, or from what this workspace may see.
+	 * An edit of it that the server never took is in its document alone, and would go with that.
+	 */
+	private async keepWanted(rec: TreeRecord): Promise<void> {
+		if (rec.kind !== 'note' || !this.isWanted(rec) || !this.ctx.notTaken(rec.fileId) || !(await this.isGone(rec.path))) return;
+		await this.saveUnsaved(rec.path, await this.notes.text(rec.fileId));
 	}
 
 	/**
@@ -4852,7 +4863,8 @@ export class SyncEngine {
 		// words typed last may be in the document alone. Both are kept, but for what had reached the server anyway.
 		const later = this.api.forAgent && disk !== null && !this.ctx.held.has(fileId) && (await textHash(disk)) !== rec.hash;
 		const mine = new Set([later ? disk : null, text ?? disk]);
-		for (const kept of mine) if (stat && kept !== null && kept !== theirs) await this.saveUnsaved(rec.path, kept);
+		// (Of one that is missing, only what was asked for again: deleted here, it went with what was in it.)
+		for (const kept of mine) if ((stat || this.isWanted(rec)) && kept !== null && kept !== theirs) await this.saveUnsaved(rec.path, kept);
 		this.events.emit('refused', { path: rec.path, code });
 		if (failed !== undefined) {
 			// The file still has the refused text: a time no file has makes the next look put the server's there.

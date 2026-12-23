@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
-import type { EngineEvents, SocketLike } from '@oxidian/sync-client';
+import { AgentApi, type EngineEvents, type SocketLike } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, sentTo, type AgentDevice, type MadeAgent } from './agent-harness';
 import { offline, online, snapshot, until, World, type JoinOptions, type TestDevice } from './harness';
 
@@ -227,6 +227,40 @@ test('a note asked for again that can’t be written yet is no delete, holds up 
 	await laptop.engine.syncNow();
 	expect(laptop.fs.text('Work/a.md')).toBe('a, and more\n');
 });
+
+for (const what of ['deleted', 'closed to the workspace', 'made read-only for it'] as const)
+	test(`a note asked for again that can’t be written yet, and is then ${what}, doesn’t take the edit in it along: it’s kept aside, and flush says so`, async () => {
+		const laptop = await laptopWith({ 'Work/In/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n', 'Work/d.md': 'd\n' });
+		let cut = false;
+		const net = ((url: string, init?: RequestInit) => (cut && init?.method === 'POST' && /\/notes\//.test(url) ? Promise.reject(new TypeError('no network')) : fetch(url, init))) as typeof fetch;
+		const made = await makeAgent(laptop, 'Claude', FOLDERS);
+		const agent = await agentOf(made, { fetch: net, socket: noSocket });
+		cut = true;
+		agent.fs.put('Work/In/a.md', 'a, and more\n');
+		await agent.engine.syncNow();
+		agent.fs.files.delete('Work/In/a.md');
+		const write = agent.fs.writeText.bind(agent.fs);
+		agent.fs.writeText = (path, text) => (path === 'Work/In/a.md' ? Promise.reject(new Error("EACCES: permission denied, open 'Work/In/a.md'")) : write(path, text));
+		const end = agent.engine.wantBack(['Work/In/a.md']);
+		expect((await agent.engine.setDeviceMode('Work/In/a.md', 'keep')).downloaded).toEqual([]);
+		end();
+		expect(aside(agent)).toEqual({});
+
+		if (what === 'deleted') {
+			laptop.fs.files.delete('Work/In/a.md');
+			await laptop.engine.syncNow();
+		} else await new AgentApi(laptop.engine.api).edit(made.agent.agentId, { folders: [...FOLDERS, { path: 'Work/In', level: what === 'made read-only for it' ? 'read' : 'hidden' }] });
+		const told = heard(agent, 'unsaved');
+		cut = false;
+		const says = [];
+		for (let i = 0; i < 3; i++) says.push(await agent.engine.flush());
+		expect(says.flatMap((s) => s.refused)).toEqual([{ path: 'Work/In/a.md', why: expect.stringContaining('.oxidian/unsaved/Work/In/a.md') }]);
+		expect(told.map((t) => t.path)).toEqual(['Work/In/a.md']);
+		expect(aside(agent)).toEqual({ 'Work/In/a.md': 'a, and more\n' });
+		// Nothing of it went where it no longer belongs.
+		expect((await onServer(laptop)).includes('Work/In/a.md')).toBe(what !== 'deleted');
+		if (what !== 'deleted') expect(laptop.fs.text('Work/In/a.md')).toBe('a\n');
+	}, 30_000);
 
 test('an edit in a removed copy that can’t be kept aside yet stays where it is, and holds up nothing else', async () => {
 	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Work/b.md': 'the b\n', 'Work/c.md': 'c\n' });
