@@ -148,13 +148,20 @@ const LET_GO_FORGOTTEN_MS = 2 * LET_GO_MAX_MS;
 const FLUSH_WAIT_MS = 30_000;
 const FLUSH_LOOK_MS = 500;
 /** A file left with Git (`LEFT_WITH_GIT`): what was last synced of it, and why it has no record. */
-interface LeftWithGit {
-	fileId: string;
-	kind: TreeRecord['kind'];
-	hash: string;
-	/** `closed`: this person may not see it any more, and had changed it here. `moved`: others moved it out of the folder. */
-	why: 'closed' | 'moved';
+interface LeftWithGit extends Pick<TreeRecord, 'fileId' | 'kind' | 'hash' | 'size' | 'mtime' | 'seen'> {
+	/** `closed`: this person may not see it any more. `moved`, `deleted`: by others, out of the folder or altogether. */
+	why: 'closed' | 'moved' | 'deleted';
+	/** It was only a stand-in for the file (`TreeRecord.placeholder`). */
+	standIn: boolean;
+	/** The repository's folder; the outermost, when one lies in another. */
+	repo: string;
+	/** It's a new file of this person's: they changed it, or took it out of that folder. Listed until it has a record, as it may still be closed to them before it goes up. */
+	goes?: boolean;
+	/** Of one that is `closed`: what this person made of it, as last seen on the disk. It's told by that where it was moved unseen (`leftMovedUnseen`). */
+	theirs?: { hash: string; size: number; mtime: number };
 }
+/** It as 0.5.0 wrote it down: with those four alone. */
+type StoredLeft = Pick<LeftWithGit, 'fileId' | 'kind' | 'hash' | 'why'> & Partial<Omit<LeftWithGit, 'size' | 'mtime' | 'standIn' | 'repo'>>;
 
 /** What a store keeps when it starts over for another folder: this device's own choices, and whose it is. */
 const KEPT_FOR_ANOTHER_FOLDER = [DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE];
@@ -620,7 +627,10 @@ export class SyncEngine {
 			await this.tree.load();
 			await this.ctx.madeEmpty.load();
 			this.leftWithGit.clear();
-			for (const key of await this.ports.store.keys(LEFT_WITH_GIT)) this.leftWithGit.set(key.slice(LEFT_WITH_GIT.length), (await this.ports.store.get<LeftWithGit>(key))!);
+			for (const key of await this.ports.store.keys(LEFT_WITH_GIT)) {
+				const left = (await this.ports.store.get<StoredLeft>(key))!;
+				this.leftWithGit.set(key.slice(LEFT_WITH_GIT.length), { size: -1, mtime: 0, standIn: false, repo: '', ...left });
+			}
 			this.readOnly = new Set((await this.ports.store.keys(READ_ONLY)).map((key) => key.slice(READ_ONLY.length)));
 			this.levelChecked = new Set();
 			await this.notes.load();
@@ -1233,12 +1243,104 @@ export class SyncEngine {
 	 * → KEY: written down, so that it never goes up as a new file, which others who lost it would then get again: not while Git has the
 	 *   folder, and not once it doesn't (`settleLeftWithGit`).
 	 */
-	private async leaveWithGit({ path, fileId, kind, hash }: TreeRecord, why: LeftWithGit['why']): Promise<void> {
-		const left: LeftWithGit = { fileId, kind, hash, why };
-		this.leftWithGit.set(path, left);
-		await this.ports.store.set(LEFT_WITH_GIT + path, left);
+	private async leaveWithGit({ path, fileId, kind, hash, size, mtime, seen, placeholder }: TreeRecord, why: LeftWithGit['why']): Promise<void> {
+		await this.listWithGit(path, { fileId, kind, hash, size, mtime, seen, why, standIn: !!placeholder, repo: this.repoOver(path) });
 		const rec = this.tree.byFile(fileId);
 		if (rec) await this.forget(rec);
+	}
+
+	/** The Git repository a path is in, as last seen: the outermost one. */
+	private repoOver(path: string): string {
+		return this.ctx.gitRepos.filter((repo) => repo !== '' && within(path, repo)).sort((a, b) => a.length - b.length)[0] ?? '';
+	}
+
+	/** Others deleted a file that stayed with Git, after they had moved it out of its folder. */
+	private async deletedSince(fileId: string): Promise<void> {
+		for (const [path, left] of [...this.leftWithGit]) if (left.fileId === fileId && left.why === 'moved') await this.listWithGit(path, { ...left, why: 'deleted' });
+	}
+
+	/**
+	 * A file that stayed with Git, after others had moved it out of its folder or deleted it, is closed to this person: as one that is
+	 * closed there, it goes if it's as it was last synced, and stays, never to be sent, when they changed it.
+	 */
+	private async closedSince(fileId: string): Promise<void> {
+		for (const [path, left] of [...this.leftWithGit]) {
+			if (left.fileId !== fileId || left.why === 'closed') continue;
+			// It went up as a new file of theirs by now, and is one.
+			if (this.tree.get(path)) {
+				await this.notLeftWithGit(path);
+				continue;
+			}
+			const closed = await this.asTheirs(path, { ...left, why: 'closed', goes: undefined });
+			// Written down first: cut short, it isn't sent either.
+			await this.listWithGit(path, closed);
+			if (!closed.theirs || runsOxidian(this.ctx, path) || !(await this.asLeft(path, left, closed.theirs.hash))) continue;
+			await this.ports.fs.remove(path, false);
+			await this.notLeftWithGit(path);
+		}
+	}
+
+	/** Whether what is at a path is what was last synced of it. @param hash - its content's, as it is now */
+	private async asLeft(path: string, { kind, hash: was }: LeftWithGit, hash: string): Promise<boolean> {
+		return (kind === 'note' ? await textHash(await this.ports.fs.readText(path)) : hash) === was;
+	}
+
+	/** One closed to this person, with what they made of it as it is on the disk now (`LeftWithGit.theirs`). */
+	private async asTheirs(path: string, left: LeftWithGit): Promise<LeftWithGit> {
+		const stat = await this.ports.fs.stat(path);
+		if (!stat || (left.theirs?.mtime === stat.mtime && left.theirs.size === stat.size)) return left;
+		return { ...left, theirs: { hash: (await this.ctx.transfers.hashFile(path)).hash, size: stat.size, mtime: stat.mtime } };
+	}
+
+	/**
+	 * This person moved a file that stayed with Git. With its repository, or inside that folder, it's as before. Taken out of it, it's a
+	 * new file of theirs, wherever the vault's own is; but not one that is closed to them.
+	 * @param repo - the repository's new folder, when that was moved with everything in it
+	 */
+	private async leftMoved(from: string, to: string, repo?: string): Promise<void> {
+		const left = this.leftWithGit.get(from);
+		if (!left) return;
+		const was = left.repo || this.repoOver(from);
+		let now = repo ?? (was !== '' && within(to, was) ? was : null);
+		// (While the disk won't say, it isn't taken for a new file.)
+		if (now === null && was !== '' && (await this.movedAlong(was, to).catch(() => true))) now = this.repoOver(to) || was;
+		await this.leftNowAt(from, to, now === null ? { ...left, goes: left.why !== 'closed' && !left.standIn } : { ...left, repo: now });
+	}
+
+	/** (Written down at its new place first: cut short, it's on the list twice, and never on none.) */
+	private async leftNowAt(from: string, to: string, left: LeftWithGit): Promise<void> {
+		await this.listWithGit(to, left);
+		await this.notLeftWithGit(from);
+	}
+
+	/** Whether a path a file was moved to is in the repository it was in, that folder renamed and this told of file by file. */
+	private async movedAlong(repo: string, to: string): Promise<boolean> {
+		return !(await this.ports.fs.isRepo(repo)) && (await this.inRepository(to));
+	}
+
+	/**
+	 * A file closed to this person that was moved where nothing told of it (another program, or Obsidian not running): the one at `path`,
+	 * when it is what they had made of that. It's listed there from now on.
+	 */
+	private async leftMovedUnseen(path: string): Promise<LeftWithGit | undefined> {
+		if (!this.leftWithGit.size || this.tree.get(path)) return undefined;
+		const closed = [...this.leftWithGit].filter(([, left]) => left.why === 'closed' && left.theirs?.size);
+		const stat = closed.length ? await this.ports.fs.stat(path) : null;
+		if (!stat) return undefined;
+		let hash: string | undefined;
+		for (const [was, left] of closed) {
+			if (left.theirs!.size !== stat.size || (await this.ports.fs.stat(was))) continue;
+			hash ??= (await this.ctx.transfers.hashFile(path)).hash;
+			if (hash !== left.theirs!.hash) continue;
+			await this.leftNowAt(was, path, left);
+			return left;
+		}
+		return undefined;
+	}
+
+	private async listWithGit(path: string, left: LeftWithGit): Promise<void> {
+		this.leftWithGit.set(path, left);
+		await this.ports.store.set(LEFT_WITH_GIT + path, left);
 	}
 
 	private async notLeftWithGit(path: string): Promise<void> {
@@ -1246,23 +1348,78 @@ export class SyncEngine {
 	}
 
 	/**
-	 * Files that stayed with Git, in folders that are no repository any more: what would have been done to them then is done now. One
-	 * still as it was last synced goes, to the trash; one changed since is kept aside when it was closed to this person, as when access
-	 * to a file is lost elsewhere, and is a new file otherwise. After a look at the disk, before anything it found goes up.
+	 * Another file of the vault comes to where one is that stayed with Git, in a folder that is no repository any more: at a start the log
+	 * is read before anything has looked at the disk. What isn't a new file of this person's goes first, or a copy of it would be made
+	 * beside the one that comes, and sent. Theirs is kept as any other: beside it.
+	 * @throws when the disk refuses: the file that comes is then tried again
 	 */
-	private async settleLeftWithGit(): Promise<void> {
-		for (const [path, { kind, hash, why }] of [...this.leftWithGit]) {
-			if (this.leftAlone(path)) continue;
-			try {
-				const stat = this.tree.get(path) ? null : await this.ports.fs.stat(path);
-				const now = stat && (await this.ctx.transfers.hashFile(path)).hash;
-				if (stat && (kind === 'note' ? await textHash(await this.ports.fs.readText(path)) : now) === hash) await this.ports.fs.remove(path, true);
-				else if (stat && why === 'closed') await putAside(this.ctx, path, now!, stat);
-				await this.notLeftWithGit(path);
-			} catch (e) {
-				// REPORT: it stays listed, so it isn't sent. The next pass tries again.
-				this.fileFailed(path, e);
+	private async makeRoomFor({ path, fileId }: FileMeta): Promise<void> {
+		const left = this.leftWithGit.get(path);
+		if (!left || left.fileId === fileId || this.tree.get(path) || runsOxidian(this.ctx, path) || (await this.inRepository(path))) return;
+		const stat = await this.ports.fs.stat(path);
+		const now = stat && (await this.ctx.transfers.hashFile(path)).hash;
+		const same = !!stat && (await this.asLeft(path, left, now!));
+		if (stat && left.why !== 'closed' && (left.goes || !same)) return;
+		if (same) await this.ports.fs.remove(path, true);
+		else if (stat) await putAside(this.ctx, path, now!, stat);
+		await this.notLeftWithGit(path);
+	}
+
+	/** Every file that stayed with Git (`settleLeft`). After a look at the disk, before anything it found goes up. */
+	private async settleLeftWithGit(entries: readonly Entry[]): Promise<void> {
+		if (!this.leftWithGit.size) return;
+		const plain = new Set<string>();
+		for (const path of [...this.leftWithGit.keys()]) await this.settleLeft(path, plain);
+		// One of them may be what was found at another place.
+		const sizes = new Set([...this.leftWithGit.values()].flatMap((left) => (left.theirs?.size ? [left.theirs.size] : [])));
+		for (const { path, size } of entries) if (sizes.has(size) && !this.tree.get(path) && !this.leftWithGit.has(path)) await this.settleLeft(path, plain);
+	}
+
+	/**
+	 * @description A file that stayed with Git, in a folder that may be no repository any more. One changed since is kept aside when
+	 *   it was closed to this person, as when access to a file is lost elsewhere, and is a new file otherwise. One still as it was
+	 *   last synced goes, to the trash. But not one that others deleted: this may be the last copy, and whoever makes an ordinary
+	 *   folder of a repository doesn't mean to empty it. It stays as it is, and isn't sent, until it's changed.
+	 * @param plain - folders found to be no repository just now (`inRepo`)
+	 * @returns whether what is there now is a file like any other
+	 */
+	private async settleLeft(path: string, plain?: Set<string>): Promise<boolean> {
+		try {
+			const left = this.leftWithGit.get(path) ?? (await this.leftMovedUnseen(path));
+			if (!left) return true;
+			const held = !!this.tree.get(path);
+			// (What Oxidian runs from is neither taken away nor sent.)
+			if (!held && runsOxidian(this.ctx, path)) return false;
+			if (await inRepo(this.ctx, path, plain)) {
+				const now = left.why === 'closed' ? await this.asTheirs(path, left) : left;
+				if (now !== left) await this.listWithGit(path, now);
+				return false;
 			}
+			const stat = held ? null : await this.ports.fs.stat(path);
+			if (stat && left.goes) return true;
+			// Nothing told where it went: it may be found elsewhere yet.
+			if (!stat && !held && left.why === 'closed' && left.theirs?.size) return false;
+			const stays = left.why === 'deleted' && !left.standIn;
+			if (stat && stays && unchanged({ path, version: 0, ...left }, stat)) return false;
+			const now = stat && (await this.ctx.transfers.hashFile(path)).hash;
+			const same = !!stat && (await this.asLeft(path, left, now!));
+			if (same && stays) {
+				await this.listWithGit(path, { ...left, ...stat, seen: this.clock().now() });
+				return false;
+			}
+			if (stat && !same && left.why !== 'closed') {
+				await this.listWithGit(path, { ...left, goes: true });
+				return true;
+			}
+			if (same) await this.ports.fs.remove(path, true);
+			else if (stat) await putAside(this.ctx, path, now!, stat);
+			await this.notLeftWithGit(path);
+			this.clearFailure(path);
+			return true;
+		} catch (e) {
+			// REPORT: it stays listed, so it isn't sent. The next pass tries again.
+			this.fileFailed(path, e);
+			return false;
 		}
 	}
 
@@ -1460,6 +1617,7 @@ export class SyncEngine {
 		const files: { path: string; size: number; mtime: number }[] = [];
 		for (const path of paths) {
 			if (await this.leftToScan(path, again)) continue;
+			if (this.leftWithGit.size) await this.settleLeft(path);
 			// On an agent's machine one that can't be looked at doesn't hold up the others: its own look, below, says why.
 			const stat = await this.ports.fs.stat(path).catch((e: unknown) => {
 				if (!this.api.forAgent) throw e;
@@ -1535,6 +1693,9 @@ export class SyncEngine {
 		this.enqueueMove(`${from}/`, `${to}/`, async () => {
 			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
 			const prefix = from + '/';
+			for (const [path, { repo }] of [...this.leftWithGit]) {
+				if (path.startsWith(prefix)) await this.leftMoved(path, to + path.slice(from.length), within(repo, from) ? to + repo.slice(from.length) : undefined);
+			}
 			// `rec` null: a file this device doesn't keep, renamed on the server only.
 			const moves: { fileId: string; version: number; rec: TreeRecord | null; to: string }[] = [];
 			for (const rec of this.tree.all()) {
@@ -1848,12 +2009,7 @@ export class SyncEngine {
 		if (this.started) this.ctx.madeEmpty.moved(from, to);
 		this.enqueueMove(from, to, async () => {
 			await this.gone?.moved(from, to);
-			const left = this.leftWithGit.get(from);
-			if (left) {
-				await this.notLeftWithGit(from);
-				this.leftWithGit.set(to, left);
-				await this.ports.store.set(LEFT_WITH_GIT + to, left);
-			}
+			await this.leftMoved(from, to);
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
@@ -4817,12 +4973,12 @@ export class SyncEngine {
 		if (had && had.path !== file.path) await this.inRepository(file.path);
 		// Given back, or moved back: it's the vault's file again that is there.
 		if (!file.deleted && this.leftWithGit.get(file.path)?.fileId === file.fileId) await this.notLeftWithGit(file.path);
+		if (file.deleted) await this.deletedSince(file.fileId);
+		else if (comes) await this.makeRoomFor(file);
+		if (had && withGit && !this.api.forAgent && file.deleted) return this.leaveWithGit(had, 'deleted');
 		if (!syncs(classify(this.ctx, file.path))) return this.leaveIgnored(file);
-		if (had && withGit && !this.api.forAgent) {
-			if (file.deleted) return;
-			// Moved out of the repository's folder elsewhere: Git's copy stays, and the vault's comes down where it is now.
-			await this.leaveWithGit(had, 'moved');
-		}
+		// Moved out of the repository's folder elsewhere: Git's copy stays, and the vault's comes down where it is now.
+		if (had && withGit && !this.api.forAgent) await this.leaveWithGit(had, 'moved');
 		if (!file.deleted) await this.learnLevel(file.fileId, file.level);
 		// "Not on this device": a file this device doesn't have isn't fetched there. One it has stays synced,
 		// wherever it moves (see device-modes.ts).
@@ -4896,12 +5052,15 @@ export class SyncEngine {
 	/** Access was taken away: the file goes without passing through the trash, and its offline copy goes too. */
 	private async lostAccess(fileId: string): Promise<void> {
 		if (this.ignoredChanges.delete(fileId)) this.ignoredChanged = true;
+		// Git's copy of one that was moved out of its folder before this: it's no new file of theirs either.
+		await this.closedSince(fileId);
 		const rec = this.tree.byFile(fileId);
 		// What Oxidian runs from stays, whatever became of it on the server: without it this device never syncs again.
 		if (!rec || runsOxidian(this.ctx, rec.path)) return;
 		// What this person changed in a repository of theirs stays there. The rest goes from it, as from any folder.
 		if ((await this.staysWithGit(rec.path)) && !(await this.stillAsSynced(rec))) {
 			await this.leaveWithGit(rec, 'closed');
+			await this.listWithGit(rec.path, await this.asTheirs(rec.path, this.leftWithGit.get(rec.path)!));
 			if (this.readOnly.delete(fileId)) await this.ports.store.delete(READ_ONLY + fileId);
 			return;
 		}
@@ -5014,8 +5173,7 @@ export class SyncEngine {
 		if (!syncs(cls)) return;
 		let stand = this.tree.get(path);
 		if (await this.inRepository(path)) return;
-		// (No repository any more: the next look settles it.)
-		if (!stand && this.leftWithGit.has(path)) return;
+		if (!stand && !(await this.settleLeft(path))) return;
 		if (stand?.swap) stand = await this.settled(stand);
 		if (stand && this.unsettled(stand)) return;
 		if (stand?.placeholder && !this.fetching.has(stand.fileId)) {
@@ -5059,7 +5217,7 @@ export class SyncEngine {
 		await clearOwnCopies(this.ctx, entries);
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));
-		await this.settleLeftWithGit();
+		await this.settleLeftWithGit(entries);
 		this.leaving.begin(onDisk);
 		this.ctx.deletesHeld = false;
 		this.deletesTimer?.();
@@ -5233,14 +5391,17 @@ export class SyncEngine {
 	}
 
 	/**
-	 * What a scan or a burst of vault events found changed, less the new files (no record, the person's own: `ownFile`) when they and
-	 * the pile already waiting are more than the mobile-data limits let go at once (`waitAboveFiles`): then all of
-	 * them wait for Wi-Fi together, so a pile of pictures dropped in never trickles out over mobile data. Notes go.
+	 * What a scan or a burst of vault events found changed. Not what is no new file at all (`leftWithGit`). Nor the new files (no
+	 * record, the person's own: `ownFile`) when they and the pile already waiting are more than the mobile-data limits let go at
+	 * once (`waitAboveFiles`): then all of them wait for Wi-Fi together, so a pile of pictures dropped in never trickles out over
+	 * mobile data. Notes go.
 	 * → NOTE: a burst is judged with the pile waiting, not with new files an earlier burst already sent: a pile that
 	 *   arrives slower than a burst gathers (`BURST_MAX_MS`) can send its first files before it is a pile. Each scan
 	 *   judges every new file on disk at once (it forgets the pile first).
 	 */
-	private newFilesMayGo<T extends { path: string }>(changed: T[]): T[] {
+	private newFilesMayGo<T extends { path: string }>(found: T[]): T[] {
+		const waits = ({ path }: T) => !this.tree.get(path) && this.leftWithGit.has(path) && !this.leftWithGit.get(path)!.goes;
+		const changed = found.filter((e) => !waits(e));
 		const fresh = changed.filter((e) => !this.tree.get(e.path) && ownFile(classify(this.ctx, e.path)));
 		const paths = new Set(fresh.map((e) => e.path));
 		const piled = [...this.mobile.waiting].filter(([path, why]) => why === 'files' && !paths.has(path)).length;

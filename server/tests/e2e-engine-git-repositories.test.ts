@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
-import { generateKeys, keysFrom, MemoryFs, MemoryStore, setupVault, type EngineEvents } from '@oxidian/sync-client';
+import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, setupVault, type EngineEvents } from '@oxidian/sync-client';
 import { offline, online, World, type TestDevice } from './harness';
 
 /**
@@ -242,22 +242,41 @@ test('the folder of the repository renamed on its device, told of file by file o
 	world = new World();
 });
 
-/** Ada's files, her folder a repository at Basia's, who changed two of them there, and Carl beside them. */
-async function shared(): Promise<{ ada: TestDevice; basia: TestDevice; carl: TestDevice }> {
+/**
+ * Ada's files, her folder a repository at Basia's, who changed two of them there, and Carl beside them. `net`: Basia's network;
+ * `again` starts her device anew, on its own disk.
+ */
+async function shared(): Promise<{ ada: TestDevice; basia: TestDevice; carl: TestDevice; net: { down: boolean }; again: () => Promise<TestDevice> }> {
 	world = new World();
 	const ada = await world.setup('Ada');
 	await online(ada);
 	for (const [path, text] of Object.entries(APP)) ada.fs.put(path, text);
 	await world.settle(2);
-	const [basia, carl] = [await world.join(await ada.engine.api.invite('person'), 'Basia', 'b', 'Basia'), await world.join(await ada.engine.api.invite('person'), 'Carl', 'c', 'Carl')];
+	const net = { down: false };
+	const request = (async (url: string, init?: RequestInit) => {
+		if (net.down) throw new TypeError('offline');
+		return fetch(url, init);
+	}) as typeof fetch;
+	const keys = keysFrom(await generateKeys());
+	const info = await claimInvite(fetch, world.server.url, world.vault, { code: await ada.engine.api.invite('person'), personName: 'Basia', deviceName: 'b' }, keys);
+	const hers = { fs: new MemoryFs(), store: new MemoryStore(), fetch: request };
+	const again = async () => {
+		const started = await world.joined('Basia', info, keys, hers);
+		await online(started);
+		return started;
+	};
+	const basia = await world.joined('Basia', info, keys, hers);
+	const carl = await world.join(await ada.engine.api.invite('person'), 'Carl', 'c', 'Carl');
 	for (const d of [basia, carl]) await online(d);
 	await world.settle(3);
 	expect(filesOf(carl)).toEqual(APP);
 	for (const [path, text] of Object.entries({ 'App/.git': POINTER, 'App/2.txt': 'her own work\n', 'App/note.md': 'a note, and hers\n' })) basia.fs.put(path, text);
 	await world.settle(2);
-	return { ada, basia, carl };
+	return { ada, basia, carl, net, again };
 }
 const HERS = { 'App/2.txt': 'her own work\n', 'App/note.md': 'a note, and hers\n' };
+/** What was kept aside on a device, in no order. */
+const asideOf = ({ fs }: TestDevice) => [...fs.files.keys()].filter((p) => p.startsWith('.oxidian/unsaved/')).map((p) => fs.text(p)).sort();
 const close = (ada: TestDevice) => ada.engine.api.setRules([{ id: 'app', filter: 'file.inFolder("App")', who: 'everyone', level: 'hidden' }]);
 
 test('what somebody else shares no more goes from the repository too, but for what was changed there; none of it ever comes back to others', async () => {
@@ -276,8 +295,7 @@ test('what somebody else shares no more goes from the repository too, but for wh
 	expect(filesOf(ada)).toEqual(APP);
 	// Hers are kept on her device, where nothing syncs, and she is told.
 	expect(filesOf(basia)).toEqual({ 'Plan.md': 'plan\n' });
-	const aside = [...basia.fs.files.keys()].filter((p) => p.startsWith('.oxidian/unsaved/')).map((p) => basia.fs.text(p)).sort();
-	expect(aside).toEqual(['a note, and hers\n', 'her own work, more\n']);
+	expect(asideOf(basia)).toEqual(['a note, and hers\n', 'her own work, more\n']);
 	expect(basia.events.filter((e) => e.type === 'unsaved')).toHaveLength(2);
 });
 
@@ -304,12 +322,259 @@ test('moved out by others, a file’s old copy doesn’t come back for everyone 
 	await world.settle(2);
 	expect(filesOf(laptop)).toEqual({ ...KEPT, 'Out/1.txt': 'one\n', 'Out/note.md': 'a note\n', 'Out/2.txt': 'two\n' });
 	await laptop.fs.remove('App/.git', false);
-	await world.settle(3);
+	// One that another program holds just then waits for the next pass. It isn't sent meanwhile either.
+	const remove = laptop.fs.remove.bind(laptop.fs);
+	let held = 0;
+	laptop.fs.remove = async (path, trash) => {
+		if (path === 'App/1.txt' && !held++) throw new Error('in use by another program');
+		return remove(path, trash);
+	};
+	await world.settle(1);
+	expect(held).toBe(1);
+	laptop.engine.fileChanged('App/1.txt');
+	await world.settle(2);
+	expect(held).toBe(2);
 	const { 'App/1.txt': _one, 'App/note.md': _note, ...rest } = KEPT;
 	// The one changed in the repository is this person's own, and goes up like any new file.
 	const now = { ...rest, 'Out/1.txt': 'one\n', 'Out/note.md': 'a note\n', 'Out/2.txt': 'two\n' };
 	expect(filesOf(laptop)).toEqual(now);
 	expect(filesOf(phone)).toEqual(now);
+});
+
+test('moved out by its owner and then shared no more: what was changed in the repository doesn’t come back for others either', async () => {
+	const { ada, basia, carl } = await shared();
+	for (const path of ['2.txt', 'note.md']) {
+		await ada.fs.rename(`App/${path}`, `Pay/${path}`);
+		ada.engine.fileRenamed(`App/${path}`, `Pay/${path}`);
+	}
+	await world.settle(3);
+	expect(filesOf(basia)).toMatchObject({ ...HERS, 'Pay/2.txt': 'two\n', 'Pay/note.md': 'a note\n' });
+	await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay")', who: 'everyone', level: 'hidden' }]);
+	await world.settle(3);
+	const { 'App/2.txt': _two, 'App/note.md': _note, ...rest } = APP;
+	expect(filesOf(basia)).toEqual({ ...rest, ...HERS });
+	await basia.fs.remove('App/.git', false);
+	await world.settle(4);
+	for (const device of [basia, carl]) expect(filesOf(device)).toEqual(rest);
+	expect(filesOf(ada)).toEqual({ ...rest, 'Pay/2.txt': 'two\n', 'Pay/note.md': 'a note\n' });
+	expect(asideOf(basia)).toEqual(Object.values(HERS).sort());
+});
+
+/** Renames files on a device, as Obsidian tells of it: `folder`, of the folder they are in first. */
+async function move(device: TestDevice, files: [from: string, to: string][], folder?: [from: string, to: string]): Promise<void> {
+	for (const [from, to] of files) await device.fs.rename(from, to);
+	if (folder) device.engine.folderRenamed(...folder);
+	for (const [from, to] of files) device.engine.fileRenamed(from, to);
+}
+/** The files in a folder of a device, each with its place in another. */
+const allTo = ({ fs }: TestDevice, folder: string, other: string) => [...fs.files.keys()].filter((path) => path.startsWith(`${folder}/`)).map((path): [string, string] => [path, other + path.slice(folder.length)]);
+
+for (const told of [true, false, '0.5.0'] as const)
+	test(`a file that others moved or deleted, taken out of the repository by its person, is a new one of theirs; Obsidian ${told ? 'tells of it' : 'tells nothing'}${told === '0.5.0' ? ', and 0.5.0 wrote down that it was moved' : ''}`, async () => {
+		const { laptop: first, phone, again } = await twoDevices();
+		let laptop = first;
+		await world.settle(2);
+		await move(phone, [['App/3.txt', 'Out/3.txt'], ['App/plan.md', 'Out/plan.md']]);
+		for (const path of ['App/1.txt', 'App/note.md', 'App/src/deep.ts']) {
+			await phone.fs.remove(path, false);
+			phone.engine.fileDeleted(path);
+		}
+		await world.settle(2);
+		const out: [string, string][] = ['1.txt', 'note.md', '3.txt', 'plan.md'].map((name) => [`App/${name}`, `Mine/${name}`]);
+		const src: [string, string][] = [['App/src/deep.ts', 'Mine/src/deep.ts']];
+		if (told === '0.5.0') {
+			await offline(laptop);
+			for (const key of await laptop.store.keys('left-with-git:')) {
+				const { fileId, kind, hash, why } = (await laptop.store.get<Record<string, unknown>>(key))!;
+				await laptop.store.set(key, { fileId, kind, hash, why });
+			}
+			laptop = await again();
+		}
+		if (told) {
+			await move(laptop, out);
+			await move(laptop, src, ['App/src', 'Mine/src']);
+		} else for (const [from, to] of [...out, ...src]) await laptop.fs.rename(from, to);
+		await world.settle(3);
+		const kept = Object.fromEntries([...out, ...src].map(([from, to]) => [to, APP[from]]));
+		expect(filesOf(phone)).toMatchObject(kept);
+		await laptop.fs.remove('App/.git', false);
+		await world.settle(3);
+		expect(filesOf(laptop)).toMatchObject(kept);
+		expect(filesOf(phone)).toEqual(filesOf(laptop));
+	});
+
+for (const none of [true, false])
+	test(`what others deleted isn’t sent for the folder being renamed, ${none ? 'no repository any more by then' : 'and no repository later'}`, async () => {
+		const { laptop, phone } = await twoDevices();
+		await world.settle(2);
+		await move(phone, [['App/3.txt', 'Out/3.txt']]);
+		await phone.fs.remove('App/1.txt', false);
+		phone.engine.fileDeleted('App/1.txt');
+		await world.settle(2);
+		if (none) {
+			await laptop.fs.remove('App/.git', false);
+			await world.settle(2);
+		}
+		await move(laptop, allTo(laptop, 'App', 'Web'), ['App', 'Web']);
+		await world.settle(2);
+		if (!none) await laptop.fs.remove('Web/.git', false);
+		await world.settle(3);
+		expect(laptop.fs.text('Web/1.txt')).toBe('one\n');
+		const { 'Web/1.txt': _one, ...rest } = filesOf(laptop);
+		expect(filesOf(phone)).toEqual(rest);
+		expect(rest).toMatchObject({ 'Web/2.txt': WORK['App/2.txt'], 'Web/plan.md': 'a plan\n', 'Out/3.txt': 'three\n' });
+		expect(Object.keys(rest)).not.toContain('Web/3.txt');
+	});
+
+for (const how of ['Obsidian tells of it', 'Obsidian tells nothing', 'before she could know that it is closed'] as const)
+	test(`what is closed to a person, and changed in her repository, goes to nobody from where she takes it: ${how}`, async () => {
+		const { ada, basia, carl, net } = await shared();
+		const files: [string, string][] = [['App/2.txt', 'Mine/2.txt'], ['App/note.md', 'Mine/note.md']];
+		if (how === 'before she could know that it is closed') {
+			await move(ada, files.map(([from]) => [from, from.replace('App', 'Pay')]));
+			await world.settle(3);
+			net.down = true;
+			await move(basia, files);
+			await basia.engine.syncNow();
+			await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay")', who: 'everyone', level: 'hidden' }]);
+			await ada.engine.syncNow();
+			net.down = false;
+		} else {
+			await close(ada);
+			await world.settle(3);
+			if (how === 'Obsidian tells of it') await move(basia, files);
+			else for (const [from, to] of files) await basia.fs.rename(from, to);
+		}
+		await world.settle(4);
+		for (const device of [ada, carl]) expect(Object.keys(filesOf(device)).filter((path) => path.startsWith('Mine/'))).toEqual([]);
+		expect(Object.keys(filesOf(basia)).filter((path) => /(2.txt|note.md)$/.test(path))).toEqual([]);
+		expect(asideOf(basia)).toEqual(Object.values(HERS).sort());
+	});
+
+test('one that a person took out went up as a new file of theirs: it stays that, whatever becomes of the other', async () => {
+	const { ada, basia, carl } = await shared();
+	await move(ada, [['App/1.txt', 'Pay/1.txt'], ['App/3.txt', 'Pay/3.txt']]);
+	await world.settle(3);
+	await move(basia, [['App/1.txt', 'Mine/1.txt']]);
+	await basia.engine.syncNow();
+	await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay")', who: 'everyone', level: 'hidden' }]);
+	await world.settle(4);
+	for (const device of [ada, basia, carl]) expect(device.fs.text('Mine/1.txt')).toBe('one\n');
+	expect(basia.fs.text('Pay/1.txt')).toBeUndefined();
+});
+
+test('one that a person took out while offline, to where another file comes meanwhile: both are there', async () => {
+	const { ada, basia, carl, net } = await shared();
+	await move(ada, [['App/1.txt', 'Pay/1.txt']]);
+	await world.settle(3);
+	net.down = true;
+	await move(basia, [['App/1.txt', 'Mine/1.txt']]);
+	await basia.engine.syncNow();
+	ada.fs.put('Mine/1.txt', 'another\n');
+	await ada.engine.syncNow();
+	net.down = false;
+	await world.settle(4);
+	const mine = ({ fs }: TestDevice) => [...fs.files.keys()].filter((path) => path.startsWith('Mine/')).map((path) => fs.text(path)).sort();
+	for (const device of [ada, basia, carl]) expect(mine(device)).toEqual(['another\n', 'one\n']);
+});
+
+test('moved out and then closed, a copy in the repository that nobody changed goes at once', async () => {
+	const { ada, basia } = await shared();
+	await move(ada, [['App/1.txt', 'Pay/1.txt'], ['App/plan.md', 'Pay/plan.md']]);
+	await world.settle(3);
+	expect(filesOf(basia)).toMatchObject({ 'App/1.txt': 'one\n', 'App/plan.md': 'a plan\n', 'Pay/1.txt': 'one\n' });
+	await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay")', who: 'everyone', level: 'hidden' }]);
+	await world.settle(3);
+	expect(Object.keys(filesOf(basia)).filter((path) => /(1.txt|plan.md)$/.test(path))).toEqual([]);
+	expect(basia.fs.text('App/.git')).toBe(POINTER);
+});
+
+test('another file comes to where one was left, before anything has looked at the disk: no copy of the old one is made for others', async () => {
+	const { ada, basia, carl, again } = await shared();
+	// Two that Basia changed are closed to her, and two that she didn't are deleted.
+	await move(ada, [['App/2.txt', 'Pay/2.txt'], ['App/note.md', 'Pay/note.md']]);
+	for (const path of ['App/1.txt', 'App/plan.md']) {
+		await ada.fs.remove(path, false);
+		ada.engine.fileDeleted(path);
+	}
+	await world.settle(3);
+	await ada.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Pay")', who: 'everyone', level: 'hidden' }]);
+	await world.settle(3);
+	await offline(basia);
+	const fresh = Object.fromEntries(['1.txt', 'plan.md', '2.txt', 'note.md'].map((name) => [`App/${name}`, `another ${name}\n`]));
+	for (const [path, text] of Object.entries(fresh)) {
+		ada.fs.put(path, text);
+		ada.engine.fileChanged(path);
+	}
+	await world.settle(3);
+	await basia.fs.remove('App/.git', false);
+	const started = await again();
+	await world.settle(3);
+	const all = { ...fresh, 'App/3.txt': 'three\n', 'App/src/deep.ts': 'deep\n', 'Plan.md': 'plan\n' };
+	for (const device of [started, carl]) expect(filesOf(device)).toEqual(all);
+	expect(asideOf(started)).toEqual(Object.values(HERS).sort());
+});
+
+const DELETED = ['App/1.txt', 'App/note.md', 'App/plan.md'];
+for (const changed of [false, true])
+	test(`deleted elsewhere, a file ${changed ? 'changed in the repository is a new one' : 'left as it was stays, unsent until it is changed,'} once the folder is none, also after a restart`, async () => {
+		const { laptop, phone, again } = await twoDevices();
+		await world.settle(1);
+		if (changed) for (const path of DELETED) laptop.fs.put(path, 'changed in the repository\n');
+		// (One note only after it was moved out of the folder.)
+		await phone.fs.rename('App/note.md', 'Out/note.md');
+		phone.engine.fileRenamed('App/note.md', 'Out/note.md');
+		await world.settle(2);
+		for (const path of ['App/1.txt', 'App/plan.md', 'Out/note.md']) {
+			await phone.fs.remove(path, false);
+			phone.engine.fileDeleted(path);
+		}
+		await world.settle(2);
+		const theirs: Record<string, string> = { ...KEPT, ...(changed && Object.fromEntries(DELETED.map((path) => [path, 'changed in the repository\n']))) };
+		expect(filesOf(laptop)).toEqual(theirs);
+		await offline(laptop);
+		const started = await again();
+		expect(filesOf(started)).toEqual(theirs);
+		await started.fs.remove('App/.git', false);
+		await world.settle(3);
+		const rest = Object.fromEntries(Object.entries(KEPT).filter(([path]) => !DELETED.includes(path)));
+		expect(filesOf(started)).toEqual(theirs);
+		expect(filesOf(phone)).toEqual(changed ? theirs : rest);
+		// Written again as they are, they stay here alone; written into, they sync like any file. Told of one by one, or together.
+		const write = async (more: string) => {
+			for (const path of DELETED) {
+				started.fs.put(path, started.fs.text(path)! + more);
+				started.engine.fileChanged(path);
+			}
+			await world.settle(2);
+		};
+		await write('');
+		expect(filesOf(phone)).toEqual(changed ? theirs : rest);
+		await write('written later\n');
+		expect(filesOf(phone)).toEqual(filesOf(started));
+		for (const path of DELETED) expect(phone.fs.text(path)).toBe(`${theirs[path]}written later\n`);
+		expect(started.events.filter((e) => e.type === 'error')).toEqual([]);
+	});
+
+test('an empty stand-in in a repository is no file that was emptied there, wherever others move it', async () => {
+	const { laptop, phone } = await twoDevices({});
+	await laptop.engine.setDeviceMode('App', 'demand');
+	await world.settle(1);
+	await laptop.engine.evictIdle(0);
+	expect(laptop.fs.text('App/1.txt')).toBe('');
+	laptop.fs.put('App/.git', POINTER);
+	await world.settle(1);
+	for (const [from, to] of [['App/1.txt', 'Out/1.txt'], ['App/plan.md', 'Out/plan.md']]) {
+		await phone.fs.rename(from, to);
+		phone.engine.fileRenamed(from, to);
+	}
+	await phone.fs.remove('App/3.txt', false);
+	phone.engine.fileDeleted('App/3.txt');
+	await world.settle(2);
+	await laptop.fs.remove('App/.git', false);
+	await world.settle(3);
+	for (const device of [laptop, phone]) for (const path of ['App/1.txt', 'App/plan.md', 'App/3.txt']) expect(device.fs.text(path)).toBeUndefined();
+	expect(filesOf(phone)).toMatchObject({ 'Out/1.txt': 'one\n', 'Out/plan.md': 'a plan\n' });
 });
 
 test('a folder kept again with a repository in it: the rest comes down, and the whole list isn’t asked for at every pass', async () => {

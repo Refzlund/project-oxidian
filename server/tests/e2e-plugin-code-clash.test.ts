@@ -767,6 +767,26 @@ describe("Oxidian's own code is never taken off a device by sync", () => {
 		expect(notJust(phone.fs, 'C')).toEqual([]);
 	});
 
+	test('its folder a Git repository here, and none once it was removed from the vault: it stays, and is not sent back', async () => {
+		install(owner, 'A');
+		await owner.engine.syncNow();
+		const phone = await closedPhone();
+		await online(phone);
+		phone.fs.put(`${OWN}/.git`, 'gitdir: elsewhere\n');
+		await phone.engine.syncNow();
+		const gone = (await owner.engine.api.snapshot()).files.filter((f) => f.path.startsWith(OWN));
+		await owner.engine.api.commit(gone.map((f) => ({ op: 'delete' as const, fileId: f.fileId, base: f.version })));
+		await world.settle();
+		phone.fs.files.delete(`${OWN}/.git`);
+		await world.settle();
+		expect(notJust(phone.fs, 'A')).toEqual([]);
+		expect(await vaultPaths()).toEqual([]);
+
+		install(owner, 'C');
+		await world.settle();
+		expect(notJust(phone.fs, 'C')).toEqual([]);
+	});
+
 	test("gone from this disk while Oxidian runs: it comes back from the vault, and isn't deleted for everyone; other plugins are", async () => {
 		install(owner, 'A');
 		install(owner, '1', `${PLUGINS}/tasks`);
