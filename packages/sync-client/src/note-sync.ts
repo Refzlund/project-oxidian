@@ -307,7 +307,8 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 		else if (!landed) await syncNoteLocal(ctx, rec.path);
 	}
 	let news = false;
-	if (!ctx.notes.isLive(file.fileId)) {
+	// (An open note's text comes over the socket, a move over the log: of a socket that has died unnoticed, only the move does.)
+	if (!ctx.notes.isLive(file.fileId) || (rec && rec.version !== file.version)) {
 		try {
 			const traffic = await ctx.notes.sync(file.fileId);
 			if (traffic.changed) {
@@ -320,9 +321,9 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 			throw e;
 		}
 	}
-	// → KEY: moved by someone, it has the number it got with that, now that its text is here too: deleted from here on, it was
-	//   seen where it is and as it is. With the old number the deletion was taken for older than the move, and undone. (Not left
-	//   to the file's being written: a note an editor has isn't.)
+	// → KEY: moved by someone, it has the number it got with that, now that its text was fetched, for an open note too: deleted
+	//   from here on, it was seen where it is and as it is. With the old number the deletion was taken for older than the move,
+	//   and undone. (Not left to the file's being written: a note an editor has isn't.)
 	// → GOTCHA: not before. The number says where a note is and whose, never what it holds: were the text not to come (no
 	//   connection), a deletion would take along what he wrote and nobody here has seen. And only of a note that is or was
 	//   here: one that is missing may have been taken away by sync itself, and Obsidian ended.

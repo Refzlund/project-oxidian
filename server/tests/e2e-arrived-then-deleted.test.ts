@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { until, type TestDevice, type World } from './harness';
-import { canvas, sharing as share, type WatchedNet } from './saved-meanwhile';
+import { canvas, heldLine, sharing as share, type WatchedNet } from './saved-meanwhile';
 
 /**
  * What Arthur makes, changes or moves reaches Basia's device, and she deletes it while sync is still busy with the rest:
@@ -18,8 +18,8 @@ const KINDS = { note: ['plan.md', 'A line.\n'], canvas: ['plan.canvas', CANVAS],
 const PHOTO = 'Photo.png';
 const FIRST = 'First.png';
 
-async function sharing(): Promise<void> {
-	({ world, arthur, basia, net } = await share('Other.md', 'Other.\n'));
+async function sharing(socket?: ReturnType<typeof heldLine>['socket']): Promise<void> {
+	({ world, arthur, basia, net } = await share('Other.md', 'Other.\n', socket));
 }
 /** What a device has besides `Other.md` and the pictures that keep sync busy, path → text. */
 const has = (d: TestDevice) => Object.fromEntries([...d.fs.files.keys()].filter((p) => !p.startsWith('.') && ![FIRST, 'Other.md', PHOTO].includes(p)).map((p) => [p, d.fs.text(p)!]));
@@ -182,4 +182,116 @@ describe('he moves a note she has open, and she deletes it much later: it stays 
 				await world.settle(4);
 				for (const d of [arthur, basia]) expect(has(d)).toEqual({});
 			});
+});
+
+/** A device moves a file, as Obsidian tells of it. */
+async function moves(d: TestDevice, from: string, to: string): Promise<void> {
+	await d.fs.rename(from, to);
+	d.engine.fileRenamed(from, to);
+}
+
+describe('he moves a note she has open and writes in it, and her connection has died without her device knowing', () => {
+	const [FROM, TO] = ['Plan.md', 'New/plan.md'];
+	/** Her laptop slept: what others type doesn't come. Then the log is read, and says that the note moved. Returns what lets it come. */
+	async function asSheWakes(): Promise<{ line: ReturnType<typeof heldLine>; text: () => string; close: () => void }> {
+		const line = heldLine();
+		await sharing(line.socket);
+		arthur.fs.put(FROM, 'A line.\n');
+		await world.settle();
+		const live = (await basia.engine.openNote(FROM))!;
+		await until(() => basia.engine.connected);
+		line.hold();
+		await moves(arthur, FROM, TO);
+		await arthur.engine.idle();
+		arthur.fs.put(TO, 'A line.\nHis words.\n');
+		arthur.engine.fileChanged(TO);
+		await arthur.engine.idle();
+		return { line, text: () => live.segments().map(String).join(''), close: () => live.close(() => 'A line.\n') };
+	}
+
+	test('his words are in her open note before the move counts: what she then deletes, she has seen', async () => {
+		const { line, text, close } = await asSheWakes();
+		await basia.engine.syncNow();
+		expect(basia.fs.files.has(TO)).toBe(true);
+		expect(text()).toBe('A line.\nHis words.\n');
+		removes(basia, TO);
+		close();
+		await basia.engine.syncNow();
+		line.release();
+		await world.settle(4);
+		for (const d of [arthur, basia]) expect(has(d)).toEqual({});
+	});
+
+	test("they can't be fetched, and she deletes it: it is there for both, with his words", async () => {
+		const { line, text, close } = await asSheWakes();
+		let gone = false;
+		net.onAsk = (url) => {
+			if (url.includes('/notes/')) throw ((gone = true), new TypeError('no connection'));
+		};
+		await basia.engine.syncNow().catch(() => {});
+		await until(() => gone && basia.fs.files.has(TO));
+		expect(text()).toBe('A line.\n');
+		removes(basia, TO);
+		close();
+		await basia.engine.syncNow().catch(() => {});
+		net.onAsk = null;
+		line.release();
+		await world.settle(4);
+		for (const d of [arthur, basia]) expect(has(d)).toEqual({ [TO]: 'A line.\nHis words.\n' });
+	});
+});
+
+describe('what he moved is not hers to delete, when she never had it at its new place', () => {
+	const [FROM, HIS, HERS] = ['Plan.md', 'His.md', 'Hers.md'];
+
+	for (const open of [false, true])
+		for (const when of ['before her device has heard of it', 'as her device reads of it'] as const)
+			test(`a note${open ? ' she has open' : ''}, deleted at its old name ${when}: it is there for both, at his`, async () => {
+				await sharing();
+				arthur.fs.put(FROM, 'A line.\n');
+				await world.settle();
+				const live = open ? await basia.engine.openNote(FROM) : null;
+				let deleted = false;
+				let heard = false;
+				const act = () => {
+					deleted = true;
+					removes(basia, FROM);
+					live?.close();
+				};
+				const early = when.startsWith('before');
+				net.onAsk = async (url) => {
+					if (early && url.includes('/changes')) await until(() => heard, 5_000);
+				};
+				net.onAnswer = (url) => {
+					if (!early && !deleted && url.includes('/changes')) act();
+				};
+				await moves(arthur, FROM, HIS);
+				await arthur.engine.idle();
+				if (early) act();
+				heard = true;
+				await until(() => deleted);
+				await world.settle(4);
+				for (const d of [arthur, basia]) expect(has(d)).toEqual({ [HIS]: 'A line.\n' });
+			});
+
+	test('a note she has open and renames as his rename is read: his stays with him, whether her tab closes or not', async () => {
+		await sharing();
+		arthur.fs.put(FROM, 'A line.\n');
+		await world.settle();
+		const live = (await basia.engine.openNote(FROM))!;
+		let renamed = false;
+		net.onAnswer = async (url) => {
+			if (renamed || !url.includes('/changes')) return;
+			renamed = true;
+			await moves(basia, FROM, HERS);
+		};
+		await moves(arthur, FROM, HIS);
+		await until(() => renamed);
+		await world.settle(3);
+		expect(has(arthur)[HIS]).toBe('A line.\n');
+		live.close();
+		await world.settle(4);
+		expect(has(arthur)[HIS]).toBe('A line.\n');
+		for (const d of [arthur, basia]) expect(has(d)[HERS]).toBe('A line.\n');
+	});
 });

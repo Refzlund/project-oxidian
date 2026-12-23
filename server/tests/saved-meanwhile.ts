@@ -54,8 +54,8 @@ export interface Shared {
 	pairing: { info: DeviceInfo; keys: ReturnType<typeof keysFrom> };
 }
 
-/** Two people with one file, `path` holding `content`, on both. */
-export async function sharing(path: string, content: Uint8Array | string): Promise<Shared> {
+/** Two people with one file, `path` holding `content`, on both. `socket`: Basia's connection. */
+export async function sharing(path: string, content: Uint8Array | string, socket?: (url: string) => SocketLike): Promise<Shared> {
 	const world = new World();
 	const net = new WatchedNet();
 	const arthur = await world.setup('Arthur');
@@ -63,7 +63,7 @@ export async function sharing(path: string, content: Uint8Array | string): Promi
 	const keys = keysFrom(await generateKeys());
 	const code = await arthur.engine.api.invite('person');
 	const info = await claimInvite(fetch, world.server.url, world.vault, { code, deviceName: "Basia's laptop", personName: 'Basia' }, keys);
-	const basia = await world.joined('Basia', info, keys, { fetch: net.fetch });
+	const basia = await world.joined('Basia', info, keys, { fetch: net.fetch, ...(socket ? { socket } : {}) });
 	await online(basia);
 	arthur.fs.put(path, content);
 	await world.settle();
