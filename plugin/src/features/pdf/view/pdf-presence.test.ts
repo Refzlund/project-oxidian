@@ -100,6 +100,15 @@ async function until(ready: () => boolean): Promise<void> {
 	}
 }
 
+/** Waits until what glides to a place on a page has come to it, however slow the machine is, and is still there a trip later. */
+async function comesTo(place: () => readonly number[], at: readonly number[]): Promise<void> {
+	const start = performance.now()
+	const off = () => (place()[0] === at[0] ? Math.hypot(place()[1] - at[1], place()[2] - at[2]) : Infinity)
+	while (off() >= 1 && performance.now() - start < 4000) await Bun.sleep(2)
+	await Bun.sleep(TRIP_MS)
+	near(place(), at)
+}
+
 describe('a PDF on two devices laid out differently', () => {
 	test('the laptop’s pointer shows on the other device at the same place on the page, and follows it smoothly', async () => {
 		const { net, laptop, other } = await devices()
@@ -112,9 +121,8 @@ describe('a PDF on two devices laid out differently', () => {
 			const them = other.seen.peers.find((x) => x.name === 'Laptop')?.place as { x: number | null; y: number | null } | undefined
 			if (them?.x != null) shown.push(onPage(other.layout, { x: them.x, y: them.y! }))
 		}
-		await Bun.sleep(400)
-		const last = other.seen.peers.find((x) => x.name === 'Laptop')!.place as { x: number; y: number }
-		near(onPage(other.layout, last), onPage(laptop.layout, path.at(-1)!))
+		const last = () => other.seen.peers.find((x) => x.name === 'Laptop')!.place as { x: number; y: number }
+		await comesTo(() => onPage(other.layout, last()), onPage(laptop.layout, path.at(-1)!))
 		// Many distinct places on the way, not a jump every packet.
 		expect(new Set(shown.map((s) => s.join())).size).toBeGreaterThan(15)
 		laptop.presence.leave()
@@ -142,13 +150,16 @@ describe('a PDF on two devices laid out differently', () => {
 				await Bun.sleep(30)
 			}
 			await until(() => other.seen.previews.length > 0)
-			await Bun.sleep(300)
-			const preview = other.seen.previews[0]
-			expect(preview.kind).toBe('put')
-			const shownThere = (preview as Extract<Preview, { kind: 'put' }>).put[0]
+			const showing = () => {
+				const preview = other.seen.previews[0]
+				expect(preview.kind).toBe('put')
+				return (preview as Extract<Preview, { kind: 'put' }>).put[0]
+			}
+			// (Its place is the same from its first letter on.)
+			if (kind === 'text') await until(() => (showing() as unknown as { text: string }).text === 'Hello world')
 			// On the same place of the same page as the laptop has it, though the page is elsewhere (and turned) there.
-			near(onPage(other.layout, middle(shownThere)), onPage(laptop.layout, middle(step(10))))
-			if (kind === 'text') expect((shownThere as unknown as { text: string }).text).toBe('Hello world'.slice(0, 11))
+			await comesTo(() => onPage(other.layout, middle(showing())), onPage(laptop.layout, middle(step(10))))
+			const shownThere = showing()
 
 			// The drop: committed into the store (saved at once, bound live) and sent as dropped.
 			const final = step(10)
@@ -210,13 +221,9 @@ describe("the PDF's own tools on two devices laid out differently", () => {
 				await Bun.sleep(30)
 			}
 			await until(() => other.seen.marks.length > 0)
-			await Bun.sleep(300)
-			const [mark] = other.seen.marks
-			expect(mark).toMatchObject({ kind, name: 'Laptop', color: '#3366ff' })
 			// Its middle is the same place on page 2 as the laptop's rectangle, on a page laid out and turned otherwise.
-			const [page, ux, uy] = boxOnPage(other.layout, mark.boxes[0])
-			expect(page).toBe(2)
-			expect(Math.hypot(ux - 150, uy - 325)).toBeLessThan(1)
+			await comesTo(() => boxOnPage(other.layout, other.seen.marks[0].boxes[0]), [2, 150, 325])
+			expect(other.seen.marks[0]).toMatchObject({ kind, name: 'Laptop', color: '#3366ff' })
 
 			// Dropped, and made: the preview stays until the annotation with its id is in the other device's note.
 			laptop.hold(null)
