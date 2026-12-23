@@ -16,6 +16,13 @@ import { Notice } from 'obsidian'
 /** How long a view may fail before the person is told (ms). */
 export const toldAfter = 5000
 
+/**
+ * What Copy offers in a notice that a note closed without the latest changes: the note's whole text with them in.
+ * @param behind - the view couldn't take in what others changed, so the text may lack it: said, as pasted over the note it
+ *   would undo their changes for everybody
+ */
+export const copyOffer = (behind: boolean): string => `Copy gives the note’s text with them in${behind ? ', but it may lack what others changed since' : ''}.`
+
 /** What the person has done in the view, for the notice: what they are to copy. */
 export type Done = 'typed' | 'drawn' | 'changed'
 

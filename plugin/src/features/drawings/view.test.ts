@@ -237,6 +237,28 @@ async function openView(notes: Record<string, string>, name: string, extra: Reco
 /** Lets queued saves and outside changes run. */
 const settle = () => Bun.sleep(5)
 
+/**
+ * A view on `Sketch` whose drawing can't take in `pin` until `throws.now` is false, after another device put it in the
+ * file (`theirs`). `Other` is a second drawing.
+ */
+async function withPinThatThrows() {
+	const opened = await openView({ Sketch: noteText([rect]), Other: noteText([]) }, 'Sketch')
+	let shown = opened.session.drawing
+	const throws = { now: true }
+	Object.defineProperty(opened.session, 'drawing', {
+		configurable: true,
+		get: () => shown,
+		set: (next: ParsedDrawing) => {
+			if (throws.now && next.elements.some((el) => el.id === pin.id)) throw new TypeError('put in by a test')
+			shown = next
+		}
+	})
+	const theirs = noteText([rect, pin])
+	opened.vault.outside('Sketch', theirs)
+	await settle()
+	return { ...opened, throws, theirs }
+}
+
 describe('saving while a change arrives from elsewhere', () => {
 	test('a change landing while our save is under way is taken in once the save is done', async () => {
 		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
@@ -266,27 +288,48 @@ describe('saving while a change arrives from elsewhere', () => {
 	test('a change from elsewhere that can\'t be taken in isn\'t written over by a save: it is taken in first, or nothing is written', async () => {
 		const said = spyOn(console, 'error').mockImplementation(() => {})
 		try {
-			const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
-			let shown = session.drawing
-			let throws = true
-			Object.defineProperty(session, 'drawing', {
-				configurable: true,
-				get: () => shown,
-				set: (next: ParsedDrawing) => {
-					if (throws && next.elements.some((el) => el.id === pin.id)) throw new TypeError('put in by a test')
-					shown = next
-				}
-			})
-			const theirs = noteText([rect, pin])
-			vault.outside('Sketch', theirs)
-			await settle()
+			const { vault, view, session, throws, theirs } = await withPinThatThrows()
 			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
 			await expect(view.save()).rejects.toThrow('put in by a test')
 			expect(vault.disk('Sketch')).toBe(theirs)
-			throws = false
+			throws.now = false
 			await view.save()
 			expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }, pin])
 			expect(session.drawing.elements).toEqual([{ ...rect, x: 40 }, pin])
+		} finally {
+			said.mockRestore()
+		}
+	})
+
+	test('going to another note with such a change: the drawing stays, can be drawn in and copied from, and is left once it is saved', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const from = notices.length
+		try {
+			const { vault, view, session, throws, theirs } = await withPinThatThrows()
+			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+			await expect(view.loadFile(vault.file('Other'))).rejects.toThrow('put in by a test')
+			expect([view.file?.path, vault.disk('Sketch'), notices.slice(from)]).toEqual(['Sketch.md', theirs, ['Oxidian: this drawing couldn’t be saved, so it stays open here with your changes.']])
+			session.edit((elements) => elements.map((el) => ({ ...el, y: 30 })))
+			expect(elementsIn(view.getViewData())).toEqual([{ ...rect, x: 40, y: 30 }])
+			throws.now = false
+			await view.loadFile(vault.file('Other'))
+			expect(view.file?.path).toBe('Other.md')
+			expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40, y: 30 }, pin])
+			expect(notices.slice(from)).toHaveLength(1)
+		} finally {
+			said.mockRestore()
+		}
+	})
+
+	test('closed with such a change: told her changes aren’t in the note, and that the text to copy may lack what others changed', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const from = notices.length
+		try {
+			const { vault, view, session, theirs } = await withPinThatThrows()
+			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+			await view.onClose()
+			expect(notices.slice(from)).toEqual(['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
+			expect(vault.disk('Sketch')).toBe(theirs)
 		} finally {
 			said.mockRestore()
 		}
@@ -745,7 +788,7 @@ describe('two people in one drawing, live', () => {
 					await settle()
 					const from = notices.length
 					await a.view.onClose()
-					expect(notices.slice(from)).toEqual(drawn ? ['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in.'] : [])
+					expect(notices.slice(from)).toEqual(drawn ? ['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'] : [])
 				})
 			}
 		})

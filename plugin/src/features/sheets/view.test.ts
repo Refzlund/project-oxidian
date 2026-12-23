@@ -802,7 +802,7 @@ describe('a change from elsewhere that can\'t be taken in', () => {
 			await expect(view.onClose()).rejects.toThrow('put in by a test')
 			expect(vault.disk('Budget')).toBe(theirs)
 			const told = await offered(from)
-			expect(told).toHaveLength(1)
+			expect(told.map(({ message }) => message)).toEqual(['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
 			expect(told[0].copy).toContain('"input":"ours"')
 		})
 	})
@@ -1638,7 +1638,7 @@ describe('two people in one spreadsheet, live', () => {
 					const from = noticesBy.length
 					await a.view.onClose()
 					const told = await offered(from)
-					expect(told.map(({ message }) => message)).toEqual(typed ? ['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in.'] : [])
+					expect(told.map(({ message }) => message)).toEqual(typed ? ['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'] : [])
 					if (typed) expect(told[0].copy).toContain('"input":"hers1"')
 					unload(a)
 				})

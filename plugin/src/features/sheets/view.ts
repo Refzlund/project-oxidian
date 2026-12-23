@@ -56,7 +56,7 @@ import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { refreshLiveViews, type LiveArrival, type LiveHost, type LiveLink } from '../../shared/live-view'
 import { kindAndPlace } from '@oxidian/protocol'
-import { NotSaved } from '../../shared/not-saved'
+import { copyOffer, NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
 import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
@@ -569,7 +569,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		const name = this.file ? `\u201c${this.file.basename}\u201d` : 'This spreadsheet'
 		const lost = `${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.`
 		const copy = this.#unsavedText()
-		if (copy !== undefined) return void sheetNotice(`${lost} Copy gives the note\u2019s text with them in.`, { copy })
+		if (copy !== undefined) return void sheetNotice(`${lost} ${copyOffer(this.#notSaved.unsent || this.#unread)}`, { copy })
 		// (0: kept until dismissed, as a notice of changes lost should be, though there is nothing to copy.)
 		new Notice(`Oxidian: ${lost}`, 0)
 	}

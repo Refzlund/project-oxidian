@@ -16,7 +16,7 @@ import { openLink } from '../../shared/open-link'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { refreshLiveViews, type LiveHost, type LiveLink } from '../../shared/live-view'
 import { kindAndPlace } from '@oxidian/protocol'
-import { NotSaved } from '../../shared/not-saved'
+import { copyOffer, NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
 import { sheetNotice } from '../sheets/sheet-notice'
 import { merge3 } from '@oxidian/content'
@@ -276,7 +276,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#tellLost() {
 		const copy = reported('Drawing: its unsaved changes could not be written out to copy.', () => this.getViewData())
 		const lost = `“${this.file?.basename ?? 'This drawing'}” couldn’t be saved as it closed, so your latest changes aren’t in the note.`
-		sheetNotice(copy === undefined ? lost : `${lost} Copy gives the note’s text with them in.`, { copy })
+		sheetNotice(copy === undefined ? lost : `${lost} ${copyOffer(this.#notSaved.unsent || this.#unread)}`, { copy })
 	}
 
 	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
