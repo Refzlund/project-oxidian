@@ -1,5 +1,24 @@
 # @oxidian/cli
 
+## 0.2.0
+
+### Minor Changes
+
+- 004fec4: AI access: the program an agent runs tells your server which chat it works for, so you can see what each chat made. Where several work in one folder on one computer, you see which few it can have been. Claude Code, Codex, GitHub Copilot CLI and OpenCode say it by themselves; any other agent can with `--chat`. Opening a lane now answers where its files are, and the program's messages no longer speak of an end or a limit your access doesn't have.
+
+### Patch Changes
+
+- 004fec4: The program an agent runs: a file that was deleted in the vault, and that the agent moved twice in the same moment, is recognised at its last place too. It was held back there as a new file until somebody looked at it.
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+  - @oxidian/sync-client@0.2.0
+  - @oxidian/protocol@0.2.0
+  - @oxidian/access@0.1.5
+  - @oxidian/content@0.1.5
+  - @oxidian/paths@0.1.5
+
 ## 0.1.2
 
 ### Patch Changes

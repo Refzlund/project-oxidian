@@ -1,5 +1,29 @@
 # @oxidian/sync-client
 
+## 0.2.0
+
+### Minor Changes
+
+- 004fec4: AI access: one access for as many chats and computers as you like. A new one has no end unless you choose one; those you have keep theirs. It has no limit on requests, computers or chats: you see how many requests it made today. (Its deletes still stop after 100 in an hour, until that hour has passed or you allow more, and at most 100 lanes can be open.) The server keeps which chat changed which file, as far as that can be known, and which chat opened a lane. Lanes now lie in the folder they change, in "Lanes", so those of all chats are together; what an access may not see in that folder, it doesn't see in its lanes either. The server now always chooses a lane's folder itself: a `folder` sent when opening a lane is ignored, and the answer says where the lane lies. The instruction for agents names Bun first, and Node where there is no Bun.
+
+### Patch Changes
+
+- 004fec4: AI access: the program an agent runs tells your server which chat it works for, so you can see what each chat made. Where several work in one folder on one computer, you see which few it can have been. Claude Code, Codex, GitHub Copilot CLI and OpenCode say it by themselves; any other agent can with `--chat`. Opening a lane now answers where its files are, and the program's messages no longer speak of an end or a limit your access doesn't have.
+- 004fec4: Sync leaves every Git repository in your vault to Git: now also a worktree or a submodule, whose `.git` is a file and not a folder, and one you clone or make while Obsidian is running, as soon as its `.git` is there.
+  
+  This update deletes nothing. A folder that was synced already stops syncing on the device that has the repository. Other devices, also those of people you share the folder with, keep the copies they have, and go on syncing them with each other. If somebody renames the folder there, or moves files out of it, those come to the device with the repository too, beside it. To remove the copies, first update every device that has the repository, then delete the folder on a device that doesn't have it. The repository itself stays, also on a device that was off meanwhile.
+  
+  If somebody stops sharing the folder with you, its files leave your device as they always did, also from a repository. The ones you changed there stay.
+  
+  When a synced folder becomes a repository, Oxidian no longer asks whether to delete its files everywhere.
+- 004fec4: The program an agent runs: a file that was deleted in the vault, and that the agent moved twice in the same moment, is recognised at its last place too. It was held back there as a new file until somebody looked at it.
+- Updated dependencies [004fec4]
+  - @oxidian/protocol@0.2.0
+  - @oxidian/content@0.1.5
+  - @oxidian/metadata@0.1.5
+  - @oxidian/notes@0.1.5
+  - @oxidian/paths@0.1.5
+
 ## 0.1.11
 
 ### Patch Changes

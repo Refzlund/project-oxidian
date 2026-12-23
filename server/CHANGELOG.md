@@ -1,5 +1,31 @@
 # @oxidian/server
 
+## 0.5.0
+
+### Minor Changes
+
+- 004fec4: AI access: one access for as many chats and computers as you like. A new one has no end unless you choose one; those you have keep theirs. It has no limit on requests, computers or chats: you see how many requests it made today. (Its deletes still stop after 100 in an hour, until that hour has passed or you allow more, and at most 100 lanes can be open.) The server keeps which chat changed which file, as far as that can be known, and which chat opened a lane. Lanes now lie in the folder they change, in "Lanes", so those of all chats are together; what an access may not see in that folder, it doesn't see in its lanes either. The server now always chooses a lane's folder itself: a `folder` sent when opening a lane is ignored, and the answer says where the lane lies. The instruction for agents names Bun first, and Node where there is no Bun.
+
+### Patch Changes
+
+- 004fec4: AI access: the program an agent runs tells your server which chat it works for, so you can see what each chat made. Where several work in one folder on one computer, you see which few it can have been. Claude Code, Codex, GitHub Copilot CLI and OpenCode say it by themselves; any other agent can with `--chat`. Opening a lane now answers where its files are, and the program's messages no longer speak of an end or a limit your access doesn't have.
+- 004fec4: Calendar: an event that an AI access has taken into a lane shows and rings once, not twice. One it proposes there shows and rings after you merge it. The same in the phone app.
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+  - @oxidian/cli@0.2.0
+  - @oxidian/sync-client@0.2.0
+  - @oxidian/protocol@0.2.0
+  - @oxidian/access@0.1.5
+  - @oxidian/content@0.1.5
+  - @oxidian/filters@0.1.5
+  - @oxidian/metadata@0.1.5
+  - @oxidian/notes@0.1.5
+  - @oxidian/paths@0.1.5
+  - @oxidian/calendar@0.1.5
+  - @oxidian/drawing@0.2.2
+
 ## 0.4.2
 
 ### Patch Changes

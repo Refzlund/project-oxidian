@@ -1,5 +1,36 @@
 # @oxidian/plugin
 
+## 0.11.0
+
+### Minor Changes
+
+- 004fec4: "Agents" in the settings is now **AI access**. An access is a way into your vault that any number of chats can use, and it has no end unless you choose one. The agents you have are there as they were, with the ends they had, and **Change it** can set one to *Never*. Press **Whole vault** and the instruction is there to copy, or choose folders: a folder can now also be **Propose changes**, where chats read it and work in lanes, and you merge what you want. An access's page lists the chats that use it with what each one changed, and says so when it can't be known which of a few it was. It also shows how many requests were made today. Chats, that count and an access without an end need an updated server; with an older one everything else works as before.
+
+### Patch Changes
+
+- 004fec4: Sync leaves every Git repository in your vault to Git: now also a worktree or a submodule, whose `.git` is a file and not a folder, and one you clone or make while Obsidian is running, as soon as its `.git` is there.
+  
+  This update deletes nothing. A folder that was synced already stops syncing on the device that has the repository. Other devices, also those of people you share the folder with, keep the copies they have, and go on syncing them with each other. If somebody renames the folder there, or moves files out of it, those come to the device with the repository too, beside it. To remove the copies, first update every device that has the repository, then delete the folder on a device that doesn't have it. The repository itself stays, also on a device that was off meanwhile.
+  
+  If somebody stops sharing the folder with you, its files leave your device as they always did, also from a repository. The ones you changed there stay.
+  
+  When a synced folder becomes a repository, Oxidian no longer asks whether to delete its files everywhere.
+- 004fec4: Calendar: an event that an AI access has taken into a lane shows and rings once, not twice. One it proposes there shows and rings after you merge it. The same in the phone app.
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+- Updated dependencies [004fec4]
+  - @oxidian/sync-client@0.2.0
+  - @oxidian/protocol@0.2.0
+  - @oxidian/access@0.1.5
+  - @oxidian/content@0.1.5
+  - @oxidian/filters@0.1.5
+  - @oxidian/metadata@0.1.5
+  - @oxidian/notes@0.1.5
+  - @oxidian/paths@0.1.5
+  - @oxidian/calendar@0.1.5
+  - @oxidian/drawing@0.2.2
+
 ## 0.10.1
 
 ### Patch Changes
