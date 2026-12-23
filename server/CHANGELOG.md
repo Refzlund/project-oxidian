@@ -1,5 +1,13 @@
 # @oxidian/server
 
+## 0.8.3
+
+### Patch Changes
+
+- Updated dependencies [6bd95f9]
+  - @oxidian/sync-client@0.3.2
+  - @oxidian/cli@0.4.3
+
 ## 0.8.2
 
 ### Patch Changes
