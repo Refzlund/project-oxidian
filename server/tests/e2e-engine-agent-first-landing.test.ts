@@ -95,6 +95,12 @@ async function killedAsItCame(ada: TestDevice, join: (left?: Left, options?: Joi
 	if (mine) first.fs.put(path, 'mine\n');
 	if (mine !== 'going up') await comes();
 	await first.engine.syncNow();
+	// A picture or table may still be held on the server then, until its device has said what embeds it, or for half a minute more.
+	for (let i = 0; i < 20 && left === null; i++) {
+		await world.settle(1);
+		world.server.advance(31_000);
+		await first.engine.syncNow();
+	}
 	await offline(first);
 	expect([left === null, goesUp]).toEqual([false, null]);
 	return left!;
