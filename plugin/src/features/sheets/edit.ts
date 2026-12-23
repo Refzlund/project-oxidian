@@ -19,6 +19,9 @@ import { unionComments, withoutEmptyComments, type BorderSide, type CellComment,
 import { bareEqualsAsText, unwrapEmphasis } from './engine/input'
 import { keepingEmphasis } from './emphasis'
 
+/** Whether a spreadsheet has a sheet: another device may have deleted it meanwhile. */
+export const hasSheet = (spreadsheet: Spreadsheet, sheetId: string): boolean => spreadsheet.sheets.some((sheet) => sheet.sheet === sheetId)
+
 /** The sheet with an id. Throws when there is none: an edit for a missing sheet is a bug in the caller. */
 export function sheetById(spreadsheet: Spreadsheet, sheetId: string): SheetData {
 	const sheet = spreadsheet.sheets.find((s) => s.sheet === sheetId)
