@@ -1336,7 +1336,7 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	/** Whether everything this view has is in the live note. */
 	get #allSent(): boolean {
-		return !!this.#live && !this.#notSaved.unsent && !this.#dirty && this.data === this.#onDisk
+		return !!this.#live && !this.#dirty && this.data === this.#onDisk
 	}
 
 	/** Whether everything this view has is in the file as it last saved or read it: a save would write nothing. */
