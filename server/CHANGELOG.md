@@ -1,5 +1,13 @@
 # @oxidian/server
 
+## 0.4.2
+
+### Patch Changes
+
+- 1786ea3: **A note you had changed and then changed back could leave "Recently deleted" too soon.** Its 30 days could count from that earlier change instead of from when you deleted it. For notes you delete from now on, they count from the deletion.
+- e25f9a0: A vault whose only file is a note showing a picture or note that isn't there now syncs. The server refused it at every try until the vault had a second file, with "The request was malformed". A first sync that began with such a note showed that message once.
+- 3ea0e79: A picture that belonged to a private note stays private when the note is deleted or no longer shows it.
+
 ## 0.4.1
 
 ### Patch Changes
