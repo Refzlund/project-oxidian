@@ -220,7 +220,10 @@ export interface FlushOptions {
 export interface FlushReport {
 	/** The server has everything on this device that syncs. */
 	done: boolean;
-	/** Files whose content here the server doesn't have yet, and why, for whoever asked: a later try may send them. */
+	/**
+	 * Files whose content here the server doesn't have yet, and why, for whoever asked: a later try may send them. And files missing
+	 * here that it still has, as they may be a new one that isn't there yet.
+	 */
 	waiting: { path: string; why: string }[];
 	/** Those that never go as they are: `Ports.outgoing` or the server refused them, and what to do is the agent's. */
 	refused: { path: string; why: string }[];
@@ -236,6 +239,13 @@ export interface FlushReport {
 	stopped: 'offline' | 'limited' | 'local' | 'delete-brake' | 'deletes-refused' | 'signed-out' | null;
 	/** With `local`: what went wrong. */
 	error?: unknown;
+}
+
+/** A file missing here whose delete waits for one of these new files: see `SyncEngine.whereTheyWent`. */
+interface Kept {
+	rec: TreeRecord;
+	places: string[];
+	briefly?: true;
 }
 
 /** What isn't on the server (`SyncEngine.unsent`). `deletes`: files missing here that a pass would delete there. */
@@ -1080,6 +1090,8 @@ export class SyncEngine {
 		const moves = this.owed.asked();
 		for (const [path, copy] of this.movedAside) refused.push({ path, why: `The server didn't take this change. Your version is kept in ${copy}.` });
 		this.movedAside.clear();
+		waiting.push(...this.keptUnsaid());
+		waiting.sort((a, b) => a.path.localeCompare(b.path));
 		return {
 			done: stopped === null && !waiting.length && !refused.length && !moves.length && !this.busy(),
 			waiting,
@@ -1781,7 +1793,7 @@ export class SyncEngine {
 	 *   history and who may see it. Offline this stops the pass, before anything is told as deleted.
 	 * @param writtenTo - those written to since they were moved as well (`whereTheyWent`)
 	 * @returns the records of the files that really are gone. Not one that waits for the vault to have what it may have become: it
-	 *   goes at a later pass (`goesAfter`).
+	 *   goes at a later pass (`kept`).
 	 */
 	private async sendMissedMoves(gone: TreeRecord[], entries: readonly Entry[], writtenTo = false): Promise<TreeRecord[]> {
 		const fresh = this.unknownFiles(entries);
@@ -1791,8 +1803,8 @@ export class SyncEngine {
 		const moved: typeof went = [];
 		// (One that can't be taken back yet waits for the next pass, and so does the delete of what it is.)
 		for (const pair of went) if (!this.tree.get(pair.to) || (await this.takeBackNew(pair.to))) moved.push(pair);
-		this.goesAfter = waits.flatMap(({ places }) => places);
-		const waitedFor = new Set(this.goesAfter);
+		this.kept = waits;
+		const waitedFor = new Set(waits.flatMap(({ places }) => places));
 		if (writtenTo) this.newBefore = new Set(fresh.flatMap((e) => (waitedFor.has(e.path) ? [] : [e.path])));
 		if (moved.length) {
 			await this.moveHere(moved);
@@ -1824,7 +1836,7 @@ export class SyncEngine {
 		if (this.tree.get(path)) return null;
 		if (!this.missingKnown) return 'It may be a file that was moved while `oxidian` wasn’t running. It goes up once all files here have been looked at.';
 		const why = await this.gone!.why({ path, ...stat });
-		if (why && (!this.newAllowed.has(path) || this.gone!.mayBe(path).some((fileId) => this.copiesLeft.has(fileId)))) return why;
+		if (why && (!this.newAllowed.has(path) || this.gone!.mayBe(path).some((fileId) => this.copiesLeft.has(fileId)))) return `${why}${this.keptFor(path)}`;
 		await this.gone!.sent(path, !!why);
 		return null;
 	}
@@ -1853,11 +1865,12 @@ export class SyncEngine {
 	 *   `index.md` somewhere else, would otherwise turn one of its files into that one, with nobody asked.
 	 * @returns `moved`: the same files, elsewhere; `waits`: those that can't stay the same file where they went (a note to `.txt`), or
 	 *   only may be one of these new files (`places`). Their delete waits until the vault has those, which may be held in doubt.
+	 *   `briefly`: for a while only, as the two can't be compared (`LatelyGone.mayWait`).
 	 *   `sentInDoubt`: those of these new files that went up before their doubt was known.
 	 */
-	private async whereTheyWent(gone: readonly TreeRecord[], fresh: readonly Entry[], writtenTo: boolean): Promise<{ moved: { rec: TreeRecord; to: string }[]; waits: { rec: TreeRecord; places: string[] }[]; sentInDoubt: string[] }> {
+	private async whereTheyWent(gone: readonly TreeRecord[], fresh: readonly Entry[], writtenTo: boolean): Promise<{ moved: { rec: TreeRecord; to: string }[]; waits: Kept[]; sentInDoubt: string[] }> {
 		const pairs = missedMoves(gone, fresh);
-		const waits: { rec: TreeRecord; places: string[] }[] = [];
+		const waits: Kept[] = [];
 		const paired = () => new Set(pairs.map(({ rec }) => rec));
 		const taken = new Set(pairs.map(({ to }) => to));
 		const byText: Explained = writtenTo && this.gone ? await this.byText(this.stillToExplain(gone, paired()), fresh.filter((e) => !taken.has(e.path))) : { pairs: [], doubts: new Map(), cantTell: new Map(), sentInDoubt: [] };
@@ -1881,14 +1894,36 @@ export class SyncEngine {
 				else waits.push({ rec, places });
 			}
 			const maybe = new Map<string, string[]>();
-			// (One that can't be compared waits here as well: with the missing one deleted, the vault would have neither.)
-			for (const [path, ids] of [...doubts, ...byText.cantTell]) for (const fileId of ids) maybe.set(fileId, [...(maybe.get(fileId) ?? []), path]);
+			for (const [path, ids] of doubts) for (const fileId of ids) maybe.set(fileId, [...(maybe.get(fileId) ?? []), path]);
+			const cantTell = await this.keptBriefly(byText.cantTell, fresh);
 			const known = new Set([...paired(), ...waits.map(({ rec }) => rec)]);
-			for (const rec of left) if (maybe.has(rec.fileId) && !known.has(rec)) waits.push({ rec, places: maybe.get(rec.fileId)! });
+			for (const rec of left) {
+				if (known.has(rec)) continue;
+				const [places, blind] = [maybe.get(rec.fileId), cantTell.get(rec.fileId)];
+				if (places) waits.push({ rec, places });
+				else if (blind) waits.push({ rec, places: blind, briefly: true });
+			}
 		}
 		const moved = pairs.filter(({ rec, to }) => this.movesAsIs(rec, to));
 		for (const { rec, to } of pairs) if (!this.movesAsIs(rec, to)) waits.push({ rec, places: [to] });
 		return { moved, waits, sentInDoubt: byText.sentInDoubt };
+	}
+
+	/**
+	 * Missing files, by id, that new ones may be which can't be compared with them. With the one deleted and the other in doubt, the
+	 * vault would have neither. A delete that was meant mustn't wait for a file that has nothing to do with it, though: only for one
+	 * that has just come and that this machine sends at all, and for a short while.
+	 */
+	private async keptBriefly(cantTell: Explained['cantTell'], fresh: readonly Entry[]): Promise<Map<string, string[]>> {
+		const kept = new Map<string, string[]>();
+		for (const entry of fresh) {
+			const ids = cantTell.get(entry.path);
+			if (!ids || this.newBefore.has(entry.path)) continue;
+			// RECOVER: one that can't be read just now may still go. Its own look says why it doesn't.
+			if (await this.leaving.refuses(entry.path, entry).catch(() => false)) continue;
+			for (const fileId of ids) if (await this.gone!.mayWait(fileId)) kept.set(fileId, [...(kept.get(fileId) ?? []), entry.path]);
+		}
+		return kept;
 	}
 
 	private byText(gone: readonly TreeRecord[], fresh: readonly Entry[]): Promise<Explained> {
@@ -1971,12 +2006,29 @@ export class SyncEngine {
 		return same.some((fileId) => !!this.tree.byFile(fileId));
 	}
 
-	/** The new files that deletes of the last scan wait for (see `whereTheyWent`). */
-	private goesAfter: string[] = [];
+	/** The missing files whose delete the last scan kept back, and the new ones it waits for (see `whereTheyWent`). */
+	private kept: readonly Kept[] = [];
+
+	/** What is said of them with a new file that waits itself. */
+	private keptFor(path: string): string {
+		const [first, ...more] = this.kept.filter(({ places }) => places.includes(path));
+		if (!first) return '';
+		return ` Until then the vault keeps "${first.rec.path}"${more.length ? ` (and ${more.length} other${more.length > 1 ? 's' : ''})` : ''}${first.briefly ? ', for a few minutes at most' : ''}.`;
+	}
+
+	/** The others of them: a new file that is refused, say, or still being written, says nothing of what waits for it. */
+	private keptUnsaid(): FlushReport['waiting'] {
+		const says = new Set(this.leaving.list().flatMap(({ path, kind }) => (kind === 'moved' ? [path] : [])));
+		return this.kept.flatMap(({ rec, places }) => {
+			const path = this.tree.byFile(rec.fileId)?.path;
+			if (path === undefined || places.some((place) => says.has(place))) return [];
+			return [{ path, why: `It's missing here, and the vault keeps it for now: it may be "${places[0]}", which isn't there yet.` }];
+		});
+	}
 
 	/** Once the vault has such a new file, a pass sends the deletes that waited for it. */
 	private deleteWhatWaited(): void {
-		if (this.goesAfter.some((path) => this.tree.get(path))) this.queuePass();
+		if (this.kept.some(({ places }) => places.some((path) => this.tree.get(path)))) this.queuePass();
 	}
 
 	/** The files missing here, where each one that moved went, and the new ones, as `findMoved` last saw them (null: not looked yet). */

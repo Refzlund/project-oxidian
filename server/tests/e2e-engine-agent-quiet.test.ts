@@ -73,5 +73,8 @@ test('a file that something goes on writing to waits as long as flush does', asy
 	const writes = setInterval(() => agent.fs.put('Work/letter.txt', `${agent.fs.text('Work/letter.txt')}more\n`), 200);
 	const { waiting } = await agent.engine.flush({ waitMs });
 	clearInterval(writes);
-	expect(waiting).toEqual([{ path: 'Work/letter.txt', why: 'Something is still writing to it.' }]);
+	expect(waiting).toEqual([
+		{ path: 'Work/letter.txt', why: 'Something is still writing to it.' },
+		{ path: 'Work/Quiet/letter.md', why: expect.stringContaining('the vault keeps it for now') }
+	]);
 }, 30_000);

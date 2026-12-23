@@ -167,7 +167,7 @@ test('a new file made of a table waits also once the owner of that one renamed i
 	expect(await leaked(at)).toBe(false);
 }, 40_000);
 
-for (const [when, part] of [['before', 'Work/part 2.md'], ['before', 'Work/part 2.csv'], ['as', 'Work/part 2.md']] as const)
+for (const [when, part] of [['before', 'Work/part 2.md'], ['before', 'Work/part 2.csv'], ['as', 'Work/part 2.md'], ['together with the agent before', 'Work/part 2.md'], ['together with the agent before', 'Work/part 2.csv']] as const)
 	test(`${part}, a part that others wrote in ${when} its original is deleted, is theirs too, and stays in the vault`, async () => {
 		let meanwhile: (() => Promise<void>) | null = null;
 		const at = await place({
@@ -189,10 +189,14 @@ for (const [when, part] of [['before', 'Work/part 2.md'], ['before', 'Work/part 
 			at.ada.fs.put(part, `${at.ada.fs.text(part)}Her own words.\n`);
 			await at.ada.engine.syncNow();
 		};
-		if (when === 'before') {
+		if (when === 'as') meanwhile = writes;
+		else {
 			await writes();
+			if (when !== 'before') at.agent.fs.put(part, `The agent’s own line.\n${at.agent.fs.text(part)}`);
 			await at.agent.engine.syncNow();
-		} else meanwhile = writes;
+			await at.agent.engine.syncNow();
+			expect(at.agent.fs.text(part)).toContain('Her own words.');
+		}
 		await does(at, (fs) => fs.files.delete(NOTE));
 		await waiting(at);
 		await waiting(at);
@@ -200,6 +204,7 @@ for (const [when, part] of [['before', 'Work/part 2.md'], ['before', 'Work/part 
 		await at.ada.engine.syncNow();
 		expect(await paths(at.ada)).toContain(part);
 		expect(at.ada.fs.text(part)).toContain('Her own words.');
+		if (when.startsWith('together')) expect(at.ada.fs.text(part)).toContain('The agent’s own line.');
 	}, 40_000);
 
 for (const fails of [0, 1])

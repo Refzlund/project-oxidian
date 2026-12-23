@@ -645,6 +645,7 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 			if (merged && 'text' in merged && checkStructured(path, merged.text)) {
 				// Saved again in the moment since it was read: planned again.
 				if (!(await ctx.fs.replaceText(path, ours!, merged.text))) return lookAgain(ctx, path);
+				await ctx.gone?.others(path);
 				await ctx.tree.set({ ...rec, version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
 				await ctx.store.set(`base:${rec.fileId}`, theirs);
 				if (merged.text !== theirs) await upload(ctx, path, ctx.tree.get(path), depth);

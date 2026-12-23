@@ -40,31 +40,25 @@ const not = (say: MaySay): MaySay => ({ yes: say.no, no: say.yes });
  * @description What a rule's filter may say of new files at a place.
  * @example ofNewFiles(ast of '!file.inFolder("Shared")', { in: 'Work' }) // { yes: true, no: false }
  */
-export const ofNewFiles = (ast: FilterAst, place: Place): MaySay => ofFiles(ast, place, NEW_FILE);
-
-/** What a rule's filter may say of files at a place that are there already, whatever is in them: what goes by that can't be told. */
-export const ofAnyFiles = (ast: FilterAst, place: Place): MaySay => ofFiles(ast, place, null);
-
-/** @param facts - what is in the files (null: anything) */
-function ofFiles(ast: FilterAst, place: Place, facts: FileFacts | null): MaySay {
-	const each = (items: FilterAst[]) => items.map((item) => ofFiles(item, place, facts));
+export function ofNewFiles(ast: FilterAst, place: Place): MaySay {
+	const each = (items: FilterAst[]) => items.map((item) => ofNewFiles(item, place));
 	if ('and' in ast) return all(each(ast.and));
 	if ('or' in ast) return any(each(ast.or));
 	if ('not' in ast) return not(any(each(ast.not)));
-	return 'expr' in ast ? ofExpr(ast.expr, place, facts) : EITHER;
+	return 'expr' in ast ? ofExpr(ast.expr, place) : EITHER;
 }
 
-function ofExpr(e: Expr, place: Place, facts: FileFacts | null): MaySay {
-	if (e.k === 'not') return not(ofExpr(e.e, place, facts));
-	if (e.k === 'bin' && e.op === '&&') return all([ofExpr(e.a, place, facts), ofExpr(e.b, place, facts)]);
-	if (e.k === 'bin' && e.op === '||') return any([ofExpr(e.a, place, facts), ofExpr(e.b, place, facts)]);
+function ofExpr(e: Expr, place: Place): MaySay {
+	if (e.k === 'not') return not(ofExpr(e.e, place));
+	if (e.k === 'bin' && e.op === '&&') return all([ofExpr(e.a, place), ofExpr(e.b, place)]);
+	if (e.k === 'bin' && e.op === '||') return any([ofExpr(e.a, place), ofExpr(e.b, place)]);
 	if (e.k === 'method' && e.name === 'inFolder' && e.target.k === 'name' && e.target.path.join() === 'file' && e.args.every((arg) => arg.k === 'lit'))
 		return any(e.args.map((arg) => (arg.k === 'lit' && typeof arg.v === 'string' ? inFolder(arg.v, place) : NO)));
 	const folder = folderAsText(e, place);
 	if (folder) return folder;
-	if (!facts || !byContent(e)) return EITHER;
+	if (!byContent(e)) return EITHER;
 	try {
-		return truthy(evaluate(e, { path: '', facts }, {})) ? YES : NO;
+		return truthy(evaluate(e, { path: '', facts: NEW_FILE }, {})) ? YES : NO;
 	} catch {
 		// RECOVER: what can't be worked out can't be told.
 		return EITHER;

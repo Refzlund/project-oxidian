@@ -652,8 +652,8 @@ test('who joins, who leaves and whose rules change decide on files nobody touche
 		at = page.next;
 		return page.rescope ? 'compare' : page.entries.map((e) => (e.action === 'hidden' ? 'gone' : e.file.path));
 	};
-	// Alone in the vault, a rule keeps nothing from anybody. It would from somebody invited later.
-	expect([await sees(agent), await word(agent)]).toEqual([ALL, false]);
+	// Alone in the vault, a rule keeps nothing from anybody.
+	expect([await sees(agent), await word(agent)]).toEqual([ALL, true]);
 	const basia = await person('Basia');
 	expect([await told(), await sees(agent), await word(agent)]).toEqual(['compare', ALL.slice(0, 2), true]);
 
@@ -833,25 +833,9 @@ test('one person’s vault keeps nothing narrower, only what is Private', async 
 	await hide(['file.hasTag("hush")']);
 	const [agent, made] = await agentIn(EDIT(''));
 	expect((await sees(agent)).filter((p) => p.startsWith('Site/'))).toEqual(['Site/a.md', 'Site/hushed.md']);
-	// (Somebody invited later would see a new file, and not the hushed one.)
-	expect(await word(agent)).toBe(false);
+	expect(await word(agent)).toBe(true);
 	expect((await new AgentApi(laptop.engine.api).opened(made.agent.agentId)).leftOut).toBeUndefined();
 	expect((await laptop.engine.api.snapshot()).oneAudience).toBeUndefined();
-});
-
-test('alone in a vault, the word goes by what somebody invited later would see', async () => {
-	await write({ 'Work/plan.md': '#draft plan\n', 'Work/other.md': 'other\n', 'Diary/monday.md': 'mine\n' });
-	const [agent] = await agentIn(EDIT('Work'), 'Claude', ['Work']);
-	expect(await word(agent)).toBe(true);
-	// A new file is open or closed by what is in it: a draft that becomes another kind of file would open.
-	await hide(['file.hasTag("draft")']);
-	expect(await sees(agent)).toEqual(['Work/other.md', 'Work/plan.md']);
-	expect(await word(agent)).toBe(false);
-	// Whatever is hidden outside its folders, or all of its folder, says nothing of that.
-	await hide(['file.inFolder("Diary")']);
-	expect(await word(agent)).toBe(true);
-	await hide(['file.inFolder("Work")']);
-	expect(await word(agent)).toBe(true);
 });
 
 test('Private notes can’t be given to an agent, and one that has them on goes without', async () => {

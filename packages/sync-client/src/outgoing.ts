@@ -134,6 +134,14 @@ export class OutgoingGate {
 		return true;
 	}
 
+	/** Whether this machine never sends what is at `path` as it is (`Ports.outgoing`). One that has to wait may still go. */
+	async refuses(path: string, stat: Stat): Promise<boolean> {
+		if (!this.ask || sameStat(this.passed.get(path) ?? null, stat)) return false;
+		const answer = await this.ask(path, stat);
+		if (answer === 'send') this.passed.set(path, stat);
+		return answer !== 'send' && answer !== 'wait';
+	}
+
 	/** The content at `path` is on the server: nothing of it is held, and the next content is asked about anew. */
 	went(path: string): void {
 		this.held.delete(path);
