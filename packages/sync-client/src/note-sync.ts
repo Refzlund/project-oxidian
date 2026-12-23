@@ -325,11 +325,12 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	//   from here on, it was seen where it is and as it is. With the old number the deletion was taken for older than the move,
 	//   and undone. (Not left to the file's being written: a note an editor has isn't.)
 	// → GOTCHA: not before. The number says where a note is and whose, never what it holds: were the text not to come (no
-	//   connection), a deletion would take along what he wrote and nobody here has seen. And only of a note that is or was
-	//   here: one that is missing may have been taken away by sync itself, and Obsidian ended.
+	//   connection), a deletion would take along what he wrote and nobody here has seen. Nor of one gone again as it landed, when
+	//   that brought something: it's put back below, and gets its number with that. And only of a note that is or was here: one
+	//   that is missing may have been taken away by sync itself, and Obsidian ended.
 	const here = ctx.tree.byFile(file.fileId);
 	const behind = here?.path === file.path && here.version !== file.version;
-	if (behind && (landed || (await ctx.fs.stat(file.path)))) await ctx.tree.set({ ...here, version: file.version });
+	if (behind && ((landed && !news) || (await ctx.fs.stat(file.path)))) await ctx.tree.set({ ...here, version: file.version });
 	// → KEY: a note already here, with nothing new from anyone else: a file missing now was deleted (or moved) while the text
 	//   was fetched. Written back, it would undo the deletion on every device: the look for the deletion would find a file.
 	//   A device reads its own move back like this, so deleting a note just after moving it met it.

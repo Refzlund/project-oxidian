@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { closedAt, onDemand, settle, shown, startFrom, type DeviceState, type OnDemand, type Run } from './closed-midway';
+import { closedAt, momentsOf, onDemand, settle, shown, startFrom, steppedVault, type DeviceState, type MakeVault, type OnDemand, type Run } from './closed-midway';
 import { until } from './harness';
 import { canvas } from './saved-meanwhile';
 
@@ -151,6 +151,68 @@ describe('he moves a note and writes in it, and she deletes it without having se
 		await settle(on, basia);
 		expect(at(basia, to)).toEqual(['his new picture', 'his new picture']);
 		await end(basia);
+	});
+
+	describe('she deletes it as it lands, and before it is put back with his words', () => {
+		const to = 'New/Plan.md';
+		const WHOLE = 'A line.\nHis words.\n';
+		/** Deletes the note the moment it's at its new place. */
+		const deletes: MakeVault = (disk, power, engine) => {
+			const { rename } = disk;
+			let once = true;
+			disk.rename = async (from, at) => {
+				await rename.call(disk, from, at);
+				if (at !== to || !once) return;
+				once = false;
+				disk.files.delete(to);
+				engine().fileDeleted(to);
+			};
+			return steppedVault(disk, power, engine);
+		};
+
+		test('Obsidian ends, whenever: his words are there, for both', async () => {
+			await moves(NOTE, to);
+			await writes(to, WHOLE);
+			const probe = startFrom(on.whole, on.pairing, deletes);
+			probe.power.arm(undefined);
+			await probe.ready;
+			await settle(on, probe);
+			const { steps } = probe.power;
+			await end(probe);
+			// From the move to the note's being there again, with its record.
+			const moments = momentsOf(steps).filter((m, i) => m && /^(move|unstore tree|store tree|empty|fill)/.test(m.what) && m.what.includes('Plan.md') && i <= steps.indexOf(`fill ${to}`) + 1);
+			expect(moments.length).toBeGreaterThan(5);
+			for (const moment of moments) {
+				on = await onDemand({ ...FILES });
+				await moves(NOTE, to);
+				await writes(to, WHOLE);
+				const basia = await again(await closedAt(on.whole, on.pairing, null, moment, deletes));
+				expect({ moment, is: at(basia, to) }).toEqual({ moment, is: [WHOLE, WHOLE] });
+				await end(basia);
+			}
+		}, 60_000);
+
+		// A guard: the mark on its record (swap.ts) sees to this, with the number set early too.
+		test('her disk refuses it for a while: his words are there, for both, once it takes it', async () => {
+			await moves(NOTE, to);
+			await writes(to, WHOLE);
+			let refused = 0;
+			const basia = startFrom(on.whole, on.pairing, (disk, power, engine) => {
+				const vault = deletes(disk, power, engine);
+				const { replaceText } = vault;
+				return Object.assign(vault, {
+					async replaceText(path: string, was: string | null, text: string) {
+						if (path === to && refused < 2) throw (refused++, Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+						return replaceText.call(vault, path, was, text);
+					}
+				});
+			});
+			await basia.ready;
+			await settle(on, basia, 6);
+			expect(refused).toBe(2);
+			expect(at(basia, to)).toEqual([WHOLE, WHOLE]);
+			await end(basia);
+		});
 	});
 
 	for (const ms of [0, 1, 3, 10])
