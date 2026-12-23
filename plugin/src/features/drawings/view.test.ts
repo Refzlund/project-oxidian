@@ -2,7 +2,8 @@ import { afterAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
-import { throwingPlaces, throwingView, until } from '../../testing/throwing-view'
+import { heldTimers, throwingPlaces, throwingView, until } from '../../testing/throwing-view'
+import { toldAfter } from '../../shared/not-saved'
 import type { CommentsStore as Store } from '../comments/store.svelte'
 import { defaultSettings } from '../../settings/settings'
 import { drawingBlock, readDrawingNote, type ParsedDrawing } from './format'
@@ -124,6 +125,8 @@ class SessionStandIn {
 const preloaded = await import('obsidian')
 /** Every notice shown, by its text. */
 const notices: string[] = []
+/** Those taken off the screen again (`NotSaved`). */
+const hidden: string[] = []
 mock.module('obsidian', () => ({
 	...preloaded,
 	TextFileView: TextFileViewStandIn,
@@ -134,8 +137,13 @@ mock.module('obsidian', () => ({
 		register() {}
 	},
 	Notice: class {
-		constructor(message: string) {
+		containerEl = { classList: { add() {} }, ownerDocument: { createElement: () => ({ addEventListener() {} }) }, insertBefore() {} }
+		messageEl = { addEventListener() {} }
+		constructor(private message: string) {
 			notices.push(message)
+		}
+		hide() {
+			hidden.push(this.message)
 		}
 	},
 	MarkdownRenderer: {},
@@ -694,6 +702,52 @@ describe('two people in one drawing, live', () => {
 				add(b, 'his2')
 				await allHave([a, b], ['his1', 'his2', 'odd', 'r1'])
 			})
+		})
+
+		test('after five seconds of it she is told, once; and the notice goes as soon as it works again', async () => {
+			const timers = heldTimers(toldAfter)
+			const cantBeSaved = "Oxidian: Sketch can't be saved right now. Copy what you've drawn since, then close it and open it again."
+			const from = notices.length
+			const gone = hidden.length
+			try {
+				await quietly(async () => {
+					const { a, b } = await pair(noteText([rect]))
+					a.throws.add('before a text is taken in')
+					add(b, 'his1')
+					await reached([a], ['his1'])
+					expect(timers.run()).toBe(1)
+					await settle()
+					add(a, 'hers1')
+					await settle()
+					timers.run()
+					await settle()
+					expect(notices.slice(from)).toEqual([cantBeSaved])
+					expect(hidden.slice(gone)).toEqual([])
+					a.throws.clear()
+					add(a, 'hers2')
+					await allHave([a, b], ['hers1', 'hers2', 'his1', 'r1'])
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(notices.slice(from)).toEqual([cantBeSaved])
+			expect(hidden.slice(gone)).toEqual([cantBeSaved])
+		})
+
+		test('closed while what she drew reaches nobody: told at once; with nothing drawn, not', async () => {
+			for (const drawn of [true, false]) {
+				await quietly(async () => {
+					const { a, b } = await pair(noteText([rect]))
+					a.throws.add('before a text is taken in')
+					add(b, 'his1')
+					await reached([a], ['his1'])
+					if (drawn) add(a, 'hers1')
+					await settle()
+					const from = notices.length
+					await a.view.onClose()
+					expect(notices.slice(from)).toEqual(drawn ? ['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in.'] : [])
+				})
+			}
 		})
 
 		test('two panes of one device, one throwing: the other shows and sends on', async () => {

@@ -778,6 +778,11 @@ export class CompanionStore {
 		this.#recovering = failing
 	}
 
+	/** Whether the main note as written here holds changes the live document lacks. */
+	get unsent(): boolean {
+		return this.#agreedLive !== null && this.noteText !== this.#agreedLive
+	}
+
 	/** The live document holds `text` now, this store's changes in it. */
 	liveSent(text: string): void {
 		this.#rememberLive(text)

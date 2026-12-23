@@ -17,7 +17,8 @@ import { appendLines, readLines } from '@oxidian/comments/section'
 import type { CommentLine } from '@oxidian/comments/lines'
 import { withThreadOn } from './comment-cells'
 import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
-import { throwingPlaces, throwingView, until } from '../../testing/throwing-view'
+import { heldTimers, throwingPlaces, throwingView, until } from '../../testing/throwing-view'
+import { toldAfter } from '../../shared/not-saved'
 
 /*
 	`SheetView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `onClose`, `loadFile`,
@@ -271,8 +272,11 @@ class NoticeStandIn {
 		this.containerEl.appendChild(this.messageEl)
 		noticesShown.push(this)
 	}
-	/** Taken off the screen: one refreshed takes its place (`NoticeOptions.refreshed`). */
-	hide() {}
+	/** Taken off the screen: one refreshed takes its place (`NoticeOptions.refreshed`), or what it says is over (`NotSaved`). */
+	hide() {
+		this.hidden = true
+	}
+	hidden = false
 }
 /** Every notice shown, in the order of `noticesBy`. */
 const noticesShown: NoticeStandIn[] = []
@@ -729,6 +733,35 @@ describe('saving while a change arrives from elsewhere', () => {
 		await settle()
 		expect(loads).toEqual([])
 		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('2')
+	})
+})
+
+describe('a sheet without sync that can\'t be written', () => {
+	test('is told of after five seconds, once, and the notice goes once it is saved', async () => {
+		const timers = heldTimers(toldAfter)
+		const from = noticesShown.length
+		try {
+			const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+			let throws = true
+			Object.defineProperty(session, 'workbook', {
+				get() {
+					if (throws) throw new RangeError('put in by a test')
+					return new Workbook(session.spreadsheet)
+				}
+			})
+			session.type('A2', 'ours')
+			for (let i = 0; i < 2; i++) await expect(view.save()).rejects.toThrow('put in by a test')
+			expect(noticesShown.slice(from)).toHaveLength(0)
+			timers.run()
+			await settle()
+			expect(noticesBy.slice(from).map(({ message }) => message)).toEqual(["Oxidian: Budget can't be saved right now. Copy what you've typed since, then close it and open it again."])
+			throws = false
+			await view.save()
+			expect(noticesShown[from].hidden).toBe(true)
+			expect(vault.disk('Budget')).toContain('ours')
+		} finally {
+			timers.stop()
+		}
 	})
 })
 
@@ -1507,6 +1540,109 @@ describe('two people in one spreadsheet, live', () => {
 				expect(cells(b)).toMatchObject({ B2: 'his9', A6: 'name6' })
 			})
 			expect(said.length).toBeLessThanOrEqual(2)
+		})
+
+		const cantBeSaved = "Oxidian: Budget can't be saved right now. Copy what you've typed since, then close it and open it again."
+
+		test('after five seconds of it she is told, once; and the notice goes as soon as it works again', async () => {
+			const timers = heldTimers(toldAfter)
+			const from = noticesShown.length
+			try {
+				await quietly(async () => {
+					const people = await pair(records())
+					const { a, b } = people
+					a.throws.add('before a text is taken in')
+					b.session.type('B1', 'his1')
+					await reached([a], 'his1')
+					a.session.type('B2', 'hers1')
+					await settle()
+					expect(noticesShown.slice(from)).toHaveLength(0)
+					expect(timers.run()).toBe(1)
+					await settle()
+					expect(noticesBy.slice(from).map(({ message }) => message)).toEqual([cantBeSaved])
+					expect(noticesShown[from]).toMatchObject({ duration: 0, hidden: false })
+					// (Once, however long it goes on.)
+					b.session.type('B3', 'his2')
+					await reached([a], 'his2')
+					timers.run()
+					await settle()
+					expect(noticesShown.slice(from)).toHaveLength(1)
+					a.throws.clear()
+					a.session.type('B4', 'hers2')
+					await bothHave(people, { name1: { B: 'his1' }, name2: { B: 'hers1' }, name3: { B: 'his2' }, name4: { B: 'hers2' } })
+					expect(noticesShown[from].hidden).toBe(true)
+					expect(timers.run()).toBe(0)
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(noticesShown.slice(from)).toHaveLength(1)
+		})
+
+		test('an error of a moment isn\'t told: it works again before, or as it is tried once more', async () => {
+			const timers = heldTimers(toldAfter)
+			const from = noticesShown.length
+			try {
+				await quietly(async () => {
+					const people = await pair(records())
+					const { a, b } = people
+					a.throws.add('as its text is read')
+					a.session.type('B1', 'hers1')
+					await settle()
+					a.throws.clear()
+					a.session.type('B2', 'hers2')
+					await atRest(people)
+					expect(timers.run()).toBe(0)
+					// (Nothing happens any more until the five seconds are over.)
+					a.throws.add('before a text is taken in')
+					b.session.type('B3', 'his')
+					await reached([a], 'his')
+					await settle()
+					a.throws.clear()
+					expect(timers.run()).toBe(1)
+					await bothHave(people, { name1: { B: 'hers1' }, name2: { B: 'hers2' }, name3: { B: 'his' } })
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(noticesShown.slice(from)).toHaveLength(0)
+		})
+
+		test('someone who may only read is told nothing: there is nothing of theirs to save', async () => {
+			const timers = heldTimers(toldAfter)
+			const from = noticesShown.length
+			try {
+				await quietly(async () => {
+					const { a, b } = await pair(records())
+					a.view.liveAttach({ changed: () => a.live.changed(), awareness: new Awareness(new Y.Doc()), readOnly: true })
+					a.throws.add('before a text is taken in')
+					b.session.type('B1', 'his1')
+					await reached([a], 'his1')
+					expect(timers.run()).toBe(0)
+				})
+			} finally {
+				timers.stop()
+			}
+			expect(noticesShown.slice(from)).toHaveLength(0)
+		})
+
+		test('closed while what she typed reaches nobody: told at once, with the note\'s text to copy; with nothing typed, not', async () => {
+			for (const typed of [true, false]) {
+				await quietly(async () => {
+					const { a, b } = await pair(records())
+					a.throws.add('before a text is taken in')
+					b.session.type('B1', 'his1')
+					await reached([a], 'his1')
+					if (typed) a.session.type('B2', 'hers1')
+					await settle()
+					const from = noticesBy.length
+					await a.view.onClose()
+					const told = await offered(from)
+					expect(told.map(({ message }) => message)).toEqual(typed ? ['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in.'] : [])
+					if (typed) expect(told[0].copy).toContain('"input":"hers1"')
+					unload(a)
+				})
+			}
 		})
 
 		test('a change of rows that throws once the others agreed: they are let go on, and he is told it wasn\'t made', async () => {

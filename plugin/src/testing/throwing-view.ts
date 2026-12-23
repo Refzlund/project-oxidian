@@ -15,6 +15,33 @@ export async function until(holds: () => boolean): Promise<void> {
 	for (const end = Date.now() + 4000; !holds() && Date.now() < end; ) await Bun.sleep(5)
 }
 
+/**
+ * Takes hold of the timers of `ms` set from now on, so a test needn't wait for them: `run` ends the wait of those not
+ * cleared. Every other timer is as ever.
+ */
+export function heldTimers(ms: number): { run(): number; stop(): void } {
+	const { setTimeout: set, clearTimeout: clear } = globalThis
+	const held = new Map<object, () => void>()
+	globalThis.setTimeout = ((fn: () => void, wait?: number, ...rest: []) => {
+		if (wait !== ms) return set(fn, wait, ...rest)
+		const timer = {}
+		held.set(timer, fn)
+		return timer
+	}) as unknown as typeof setTimeout
+	globalThis.clearTimeout = ((timer: object) => {
+		if (!held.delete(timer)) clear(timer as never)
+	}) as typeof clearTimeout
+	return {
+		run: () => {
+			const due = [...held.values()]
+			held.clear()
+			for (const fn of due) fn()
+			return due.length
+		},
+		stop: () => void Object.assign(globalThis, { setTimeout: set, clearTimeout: clear })
+	}
+}
+
 /** `view`, throwing at each place in `throws` until it is taken out again. */
 export function throwingView(view: LiveTextView): { view: LiveTextView; throws: Set<ThrowingPlace> } {
 	const throws = new Set<ThrowingPlace>()

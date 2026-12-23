@@ -56,6 +56,7 @@ import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { refreshLiveViews, type LiveArrival, type LiveHost, type LiveLink } from '../../shared/live-view'
 import { kindAndPlace } from '@oxidian/protocol'
+import { NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
 import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
@@ -235,6 +236,11 @@ export class SheetView extends TextFileView implements LiveHost {
 	#pendingSubpath: { path: string | null; subpath: string } | null = null
 	/** The file changed elsewhere and that isn't taken in yet (it failed): no save writes over it (`#fileChanged`). */
 	#unread = false
+	/** Tells the person of a sheet that can't be saved for a while. */
+	readonly #notSaved = new NotSaved(() => this.file?.basename ?? 'This spreadsheet', 'typed', () => {
+		this.#live?.changed()
+		return this.save()
+	})
 	/** The last save or outside change under way; the next one waits for it (`#serial`). */
 	#queue: Promise<unknown> = Promise.resolve()
 	/** The comments on the cells, once the view is open and comments are set up (`comment-host.ts`). */
@@ -431,7 +437,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#session.markdown.clear()
 		// Obsidian's own close makes the last save (`loadFile(null)` → `onUnloadFile`, which commits what is
 		// being typed, → `save(true)`): without it, finished edits waited for the 2 s timer and quitting lost them.
-		await super.onClose()
+		try {
+			await super.onClose()
+		} finally {
+			this.#notSaved.end()
+		}
 	}
 
 	getViewData(): string {
@@ -474,6 +484,7 @@ export class SheetView extends TextFileView implements LiveHost {
 	clear(): void {
 		this.data = ''
 		this.#dirty = false
+		this.#notSaved.end()
 		this.#session.file = null
 		this.#session.path = null
 		this.#comments?.textChanged()
@@ -501,6 +512,13 @@ export class SheetView extends TextFileView implements LiveHost {
 			if (this.#unread && this.file) await this.#fileChanged(this.file)
 			this.#writeData()
 			made = true
+			this.#notSaved.tell('file', false)
+			// (Its live binding failing, the note is let go without the changes since: said, after one more try.)
+			if (clear && this.#notSaved.unsent) {
+				this.#live?.changed()
+				await Promise.resolve()
+				if (this.#notSaved.unsent && this.data !== this.#onDisk) this.#tellNotSaved(true)
+			}
 			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 			written = this.data
 			if (this.#live) savedHere(this.#live.awareness, written)
@@ -515,9 +533,10 @@ export class SheetView extends TextFileView implements LiveHost {
 			// (`loadFile` awaits `onUnloadFile` outside its try). So the person can go on: input comes back, and they are
 			// told, unless Obsidian was (`#tellNotSaved`).
 			// → GOTCHA: left stopped, every key, change, undo and redo did nothing on the note still shown, unsaid.
+			if (!made) this.#notSaved.tell('file', true)
 			if (clear) {
 				this.#session.noteResumed()
-				if (!made) this.#tellNotSaved()
+				if (!made) this.#tellNotSaved(this.#leaving)
 			}
 			throw error
 		}
@@ -542,10 +561,11 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * → GOTCHA: told "stays open here with your changes" on every path, the sentence was false on these two, as the
 	 *   changes were lost (0.6.1 review, 3-delta 🟡A). And with nothing to copy, its Copy clause was false, and it went
 	 *   after 4 s (3-delta 🟡C).
+	 * @param gone - the note is let go without the changes, rather than kept here with them
 	 * @sideeffect tells the person
 	 */
-	#tellNotSaved() {
-		if (!this.#leaving) return void new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
+	#tellNotSaved(gone: boolean) {
+		if (!gone) return void new Notice('Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.')
 		const name = this.file ? `\u201c${this.file.basename}\u201d` : 'This spreadsheet'
 		const lost = `${name} couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.`
 		const copy = this.#unsavedText()
@@ -912,6 +932,8 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	liveFailing(failing: boolean): void {
 		this.#own.recovering = failing
+		// (Someone who may only read has nothing to save.)
+		this.#notSaved.tell('live', failing && !this.#live?.readOnly)
 	}
 
 	/** An entry of the agreement (`barrier.ts`) is only for those here now: it takes no change's place (`LiveText`). */
@@ -1175,6 +1197,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		// (Bound afresh, or let go: nothing made before races what comes now.)
 		this.#own.reset(this.#session.spreadsheet)
 		if (link) return
+		this.#notSaved.tell('live', false)
 		// Back to the disk as the base: whatever differs from it is saved.
 		this.#onDisk = this.#diskText
 		this.#pending = this.#dirty || this.data !== this.#diskText
@@ -1225,7 +1248,10 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!this.file || file.path !== this.file.path) return
 		// Also our own save's write, and a change landing while we save: looked at once the save is done
 		// (our own then matches `#onDisk`), where skipping them during a save lost the other device's change.
-		this.#serial(() => this.#fileChanged(file)).catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`))
+		this.#serial(() => this.#fileChanged(file)).catch((error: unknown) => {
+			this.#notSaved.tell('file', true)
+			console.error(`[Oxidian] Spreadsheet: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
+		})
 	}
 
 	/**
@@ -1237,6 +1263,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#unread = true
 		await (this.#live ? this.#diskChange(file) : this.#outsideChange(file))
 		this.#unread = false
+		this.#notSaved.tell('file', false)
 	}
 
 	async #outsideChange(file: TFile) {

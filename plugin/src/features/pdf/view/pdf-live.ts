@@ -1,7 +1,8 @@
-import type { TFile } from 'obsidian'
+import { Notice, type TFile } from 'obsidian'
 import type { LivePresence, SyncEngine } from '@oxidian/sync-client'
 import type OxidianPlugin from '../../../main'
 import { refreshLiveViews, type LiveLink } from '../../../shared/live-view'
+import { NotSaved } from '../../../shared/not-saved'
 import type { SharedSpace } from '../../drawings/presence'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import type { CompanionStore } from '../store/companion-store.svelte'
@@ -92,6 +93,11 @@ export class PdfLive {
 	 * the editor let the PDF go, so the binding never sees the note vanish with a change still unsent.
 	 */
 	#store: CompanionStore | null = null
+	/** Tells the person of annotations that reach nobody for a while. (One that can't be written the store tells.) */
+	readonly #notSaved = new NotSaved(() => this.#file?.basename ?? 'This PDF', 'changed', async () => {
+		this.#companion?.changed()
+		await this.#store?.flush()
+	})
 
 	/**
 	 * @param later - calls `fn` in `ms` (tests pass their own); returns nothing, as the retry it times checks
@@ -189,6 +195,7 @@ export class PdfLive {
 	 * this person in it, and its store's last changes are saved and sent before the binding is told the note went.
 	 */
 	async closed(): Promise<void> {
+		const name = this.#file?.basename
 		this.#unwatchFile?.()
 		this.#unwatchFile = null
 		this.#unwatchSync?.()
@@ -201,6 +208,8 @@ export class PdfLive {
 			await store.flush()
 			// (The save told the binding, which sends in a microtask: after it, while the note is still ours.)
 			await Promise.resolve()
+			if (this.#notSaved.unsent && store.unsent) new Notice(`Oxidian: “${name ?? 'This PDF'}” couldn’t be saved as it closed, so your latest changes aren’t in the note.`, 0)
+			this.#notSaved.end()
 			if (this.#companion) store.attachLive(null, this.#companion)
 			if (this.#store === store) this.#store = null
 		}
@@ -227,11 +236,14 @@ export class PdfLive {
 
 	liveFailing(failing: boolean): void {
 		this.#store?.liveFailing(failing)
+		// (Someone who may only read has nothing to save.)
+		this.#notSaved.tell('live', failing && !this.#companion?.readOnly)
 	}
 
 	liveAttach(link: LiveLink | null): void {
 		const was = this.#companion
 		this.#companion = link
+		if (!link) this.#notSaved.end()
 		this.#store?.attachLive(link, was)
 		this.#follow()
 	}
