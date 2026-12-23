@@ -115,8 +115,8 @@ export class FolderState {
 		this.dropLeft();
 		const set = this.host.sql.all<{ folder_key: string; path: string; by_person: string }>('SELECT folder_key, path, by_person FROM exact_folders ORDER BY folder_key');
 		const exact = set.flatMap((row) => {
-			// (A hidden one is marked for what an agent of theirs was given, not by its name: while it holds files, they go by those.)
-			const named = !reader.agent && row.by_person === reader.person && (!row.path.includes('/.') || !filesIn(this.host.sql, row.path, 1).length);
+			// (A hidden one is marked for what an agent of theirs was given, not by its name.)
+			const named = !reader.agent && row.by_person === reader.person && !row.path.includes('/.');
 			if (named || knowsFolder(this.host, reader, row.path)) return [row.path];
 			const asked = this.asked.get(askedKey(reader, row.folder_key));
 			return asked === undefined ? [] : [asked];

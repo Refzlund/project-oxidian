@@ -329,11 +329,19 @@ test('a folder of somebody else’s that a person doesn’t know of isn’t made
 	expect([await told(laptop), await told(basia)]).toEqual([[], []]);
 	expect(said(await commitAs(world, laptop, newNote('Home/.scratch/live again.md')))).toEqual(['ok']);
 	// Nor is one told that stands in her name from before.
-	const { sql } = world.server.core(world.vault) as unknown as { sql: { run(query: string, ...values: (string | number)[]): void } };
+	const { sql } = world.server.core(world.vault) as unknown as { sql: { run(query: string, ...values: (string | number)[]): void; all(query: string): unknown[] } };
 	sql.run('INSERT INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, 1)', 'home/.scratch', 'Home/.scratch', basia.info.personId);
 	expect([await told(laptop), await told(basia)]).toEqual([['Home/.scratch'], []]);
+	// Also once nothing is left in it.
+	for (const name of ['diary', 'live', 'live again']) {
+		const { fileId, version } = await fileAt(laptop, `Home/.scratch/${name}.md`);
+		expect(said(await commitAs(world, laptop, { op: 'delete', fileId, base: version }))).toEqual(['ok']);
+	}
+	expect([await told(laptop), await told(basia)]).toEqual([[], []]);
+	const marked = () => sql.all('SELECT path FROM exact_folders');
+	expect(marked()).toContainEqual({ path: 'Home/.scratch' });
 	await as(basia).end(hers.agent.agentId);
-	expect(await told(laptop)).toEqual([]);
+	expect(marked()).not.toContainEqual({ path: 'Home/.scratch' });
 	const sent = sentTo(world, basia);
 	expect(['readme.md', 'Home/.scratch', 'diary', 'live'].map((word) => sent.includes(word))).toEqual([true, false, false, false]);
 });
@@ -372,7 +380,8 @@ test('a lane’s own copies of a chosen folder are kept exact while there are an
 	expect(said(await putWhole(laptop, `${person.folder}/.scratch/mine.txt`, 'mine\r\n'))).toEqual(['ok']);
 	await agent.calls.laneDiscard(person.laneId);
 	expect(await inLanes()).toEqual([open, person].map((lane) => `${lane.folder}/.scratch`).sort());
-	expect(await exact()).toContain('Site/x/.scratch');
+	const { sql } = world.server.core(world.vault) as unknown as { sql: { all(query: string): unknown[] } };
+	expect(sql.all("SELECT path FROM exact_folders WHERE folder_key = 'site/x/.scratch'")).toEqual([{ path: 'Site/x/.scratch' }]);
 });
 
 test('a hidden folder chosen by its place is told no more once it is where the access doesn’t come', async () => {

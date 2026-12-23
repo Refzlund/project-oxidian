@@ -1,3 +1,6 @@
+import { agentReaches } from '@oxidian/access';
+import { chosenHidden } from '@oxidian/paths';
+import type { AgentFolder } from '@oxidian/protocol';
 import { pathKey } from './rows';
 import type { Sql } from './sql';
 
@@ -388,8 +391,43 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	`
 	CREATE INDEX IF NOT EXISTS files_log_due ON files (log_due) WHERE log_due IS NOT NULL;
 	CREATE INDEX IF NOT EXISTS files_wait_device ON files (wait_device) WHERE wait_device IS NOT NULL;
-	`
+	`,
+	// 38 is held for another branch, as 27 and 28 are: its step goes in this one's place, not after it.
+	undefined,
+	// 39: hidden folders that are kept exact go by somebody who chose that (`marksByChoice`).
+	marksByChoice
 ];
+
+/**
+ * A hidden folder is kept exact in the name of somebody who works in it (`FolderState.markChosen`). A mark made for what an access of
+ * somebody else may use goes over to one of those whose access keeps the folder exact, or it ends.
+ * → KEY: one that somebody chose stays, also while the folder is empty: made by hand, for a folder an access was given by its place, or
+ *   where they ever had a file. So does one that nothing is left to tell by.
+ */
+function marksByChoice(sql: Sql): void {
+	const given = sql
+		.all<{ person: string; folders: string; hidden: string; works: number }>(
+			`SELECT a.person_id AS person, a.folders, a.hidden, (a.ended IS NULL AND a.expires > ? AND p.removed = 0) AS works
+			 FROM agents a JOIN people p ON p.person_id = a.person_id WHERE a.hidden_exact = 1 AND a.hidden IS NOT NULL`,
+			Date.now()
+		)
+		.map(({ person, works, folders, hidden }) => ({ person, works: !!works, reach: { folders: JSON.parse(folders) as AgentFolder[], hidden: JSON.parse(hidden) as string[] } }));
+	for (const { folder_key, path, by_person } of sql.all<{ folder_key: string; path: string; by_person: string }>("SELECT folder_key, path, by_person FROM exact_folders WHERE path LIKE '%/.%'")) {
+		const key = pathKey(path, 'vault', '');
+		// (Deleted files too: they say whose folder it was.)
+		const files = (whose: string, ...of: string[]) => sql.all(`SELECT 1 FROM files f WHERE f.scope = 'vault' AND f.path_key >= ? AND f.path_key < ? ${whose} LIMIT 1`, key + '/', key + '0', ...of).length > 0;
+		const knew = (person: string) => files("AND (f.owner = ? OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.person_id = ? AND a.level <> 'hidden'))", person, person);
+
+		const covering = given.filter(({ reach }) => chosenHidden(path, reach.hidden) === path);
+		const own = covering.filter(({ person }) => person === by_person);
+		const byPlace = own.some(({ reach }) => chosenHidden(path, reach.hidden.filter((entry) => entry.includes('/'))) === path);
+		if (!own.length || byPlace || knew(by_person) || !files('')) continue;
+
+		const next = covering.find(({ person, works, reach }) => works && agentReaches(path, reach) !== 'hidden' && knew(person));
+		if (next) sql.run('UPDATE exact_folders SET by_person = ? WHERE folder_key = ?', next.person, folder_key);
+		else sql.run('DELETE FROM exact_folders WHERE folder_key = ?', folder_key);
+	}
+}
 
 /** Runs the statements of a script, parted by `;`. */
 function runEach(sql: Sql, script: string): void {
