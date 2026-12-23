@@ -167,6 +167,9 @@ const pin: DrawingElement = { id: 'pz81q0ad', type: 'comment', x: 92, y: 7.5, w:
 /** A drawing note's text holding `elements`, with `after` following the block (a comments section, say). */
 const noteText = (elements: DrawingElement[], after = '') => `---\noxidian-drawing: true\n---\n${drawingBlock({ version: 1, elements })}\n${after}`
 
+/** An element no note's text can be made with: JSON has no big integers. */
+const unwritable = { ...rect, id: 'odd', x: 1n } as unknown as DrawingElement
+
 /** The elements a note's text holds. */
 const elementsIn = (text: string) => readDrawingNote(text).drawing.elements
 
@@ -321,6 +324,20 @@ describe('saving while a change arrives from elsewhere', () => {
 		}
 	})
 
+	test('with everything of hers saved, such a change doesn’t keep her on the drawing: she goes to another note, told nothing', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const from = notices.length
+		try {
+			const { vault, view, session, throws, theirs } = await withPinThatThrows()
+			await view.loadFile(vault.file('Other'))
+			expect([view.file?.path, vault.disk('Sketch')]).toEqual(['Other.md', theirs])
+			expect(notices.slice(from)).toEqual([])
+			expect([throws.now, session.drawing.elements]).toEqual([true, []])
+		} finally {
+			said.mockRestore()
+		}
+	})
+
 	test('closed with such a change: told her changes aren’t in the note, and that the text to copy may lack what others changed', async () => {
 		const said = spyOn(console, 'error').mockImplementation(() => {})
 		const from = notices.length
@@ -330,6 +347,22 @@ describe('saving while a change arrives from elsewhere', () => {
 			await view.onClose()
 			expect(notices.slice(from)).toEqual(['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
 			expect(vault.disk('Sketch')).toBe(theirs)
+		} finally {
+			said.mockRestore()
+		}
+	})
+
+	test('closed once what couldn’t be written is gone again: it is saved, and nobody is told', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const from = notices.length
+		try {
+			const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+			expect(() => session.edit((elements) => [...elements, unwritable])).toThrow('BigInt')
+			await expect(view.save()).rejects.toThrow('BigInt')
+			session.edit((elements) => elements.filter((el) => el.id !== unwritable.id).map((el) => ({ ...el, x: 40 })))
+			await view.onClose()
+			expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }])
+			expect(notices.slice(from)).toEqual([])
 		} finally {
 			said.mockRestore()
 		}

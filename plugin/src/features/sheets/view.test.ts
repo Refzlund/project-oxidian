@@ -807,6 +807,31 @@ describe('a change from elsewhere that can\'t be taken in', () => {
 		})
 	})
 
+	test('nor does it keep her on the note, with everything of hers saved: she goes to another, or closes it, told nothing', async () => {
+		for (const leave of ['another note', 'closed']) {
+			await withoutConsole(async () => {
+				const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Costs: noteText({ A1: '9' }) }, 'Budget')
+				session.type('A2', 'ours')
+				await view.save()
+				await settle()
+				const { load } = session
+				session.load = (next, fresh) => {
+					if (next.cells.some((cell) => cell.input === 'theirs')) throw new TypeError('put in by a test')
+					load.call(session, next, fresh)
+				}
+				const theirs = vault.disk('Budget').replace('"input":"1"', '"input":"theirs"')
+				vault.outside('Budget', theirs)
+				await settle()
+				const from = noticesBy.length
+				if (leave === 'closed') await view.onClose()
+				else await view.loadFile(vault.file('Costs'))
+				expect(view.file?.path).toBe(leave === 'closed' ? undefined : 'Costs.md')
+				expect(vault.disk('Budget')).toBe(theirs)
+				expect(noticesBy.slice(from)).toEqual([])
+			})
+		}
+	})
+
 	test('once the file is taken in, saves don\'t read it again', async () => {
 		await withoutConsole(async () => {
 			const { vault, view, session, throws } = await opened()
@@ -1003,8 +1028,10 @@ describe('two people in one spreadsheet, live', () => {
 	}
 
 	/** One person: their view and vault, bound live to `doc` (their copy of the note's document). */
-	async function person(text: string, doc: InstanceType<typeof Y.Doc>, { carries = true, awareness = new Awareness(new Y.Doc()), vault }: Device = {}) {
-		const opened = await openView({ Budget: text }, 'Budget', undefined, vault)
+	const person = async (text: string, doc: InstanceType<typeof Y.Doc>, device: Device = {}) => boundTo(await openView({ Budget: text }, 'Budget', undefined, device.vault), doc, device)
+
+	/** An open view, bound live to `doc`, as sync does once it has the note. */
+	function boundTo(opened: Awaited<ReturnType<typeof openView>>, doc: InstanceType<typeof Y.Doc>, { carries = true, awareness = new Awareness(new Y.Doc()) }: Device = {}) {
 		const ytext = doc.getText('content')
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness, level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
@@ -1608,6 +1635,35 @@ describe('two people in one spreadsheet, live', () => {
 			expect(noticesShown.slice(from)).toHaveLength(0)
 		})
 
+		// Mutant killed: the second merged against the text the first left, which this view never took in.
+		test.each(['before the second', 'only after it'])('a program edits the file twice, the first can\'t be taken in, and the error is gone %s: both have both edits, and hers', async (gone) => {
+			await quietly(async () => {
+				const people = await pair(records())
+				const { a, b } = people
+				a.session.type('B1', 'hers')
+				await atRest(people)
+				await a.view.save()
+				await settle()
+				const { load } = a.session
+				a.session.load = () => {
+					throw new TypeError('put in by a test')
+				}
+				const first = a.vault.disk('Budget').replace('"cell":"A2","input":"name2"', '"cell":"A2","input":"by hand"')
+				a.vault.outside('Budget', first)
+				await settle()
+				if (gone === 'before the second') a.session.load = load
+				const second = first.replace('"cell":"A5","input":"name5"', '"cell":"A5","input":"by hand too"')
+				a.vault.outside('Budget', second)
+				await settle()
+				a.session.load = load
+				await a.view.save()
+				await atRest(people)
+				for (const side of [a, b]) expect(cells(side)).toMatchObject({ A2: 'by hand', A5: 'by hand too', B1: 'hers' })
+				expect(a.vault.disk('Budget')).toContain('"by hand"')
+				expect(a.vault.disk('Budget')).toContain('"by hand too"')
+			})
+		})
+
 		test('someone who may only read is told nothing: there is nothing of theirs to save', async () => {
 			const timers = heldTimers(toldAfter)
 			const from = noticesShown.length
@@ -1640,6 +1696,30 @@ describe('two people in one spreadsheet, live', () => {
 					const told = await offered(from)
 					expect(told.map(({ message }) => message)).toEqual(typed ? ['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'] : [])
 					if (typed) expect(told[0].copy).toContain('"input":"hers1"')
+					unload(a)
+				})
+			}
+		})
+
+		test('closed while the file can\'t be taken in: told nothing where what she typed has reached him, told where it can\'t', async () => {
+			for (const sent of [true, false]) {
+				await quietly(async () => {
+					const { a, b } = await pair(records())
+					a.session.load = () => {
+						throw new TypeError('put in by a test')
+					}
+					a.vault.outside('Budget', a.vault.disk('Budget').replace('"input":"name2"', '"input":"by hand"'))
+					await settle()
+					if (!sent) {
+						a.throws.add('before a text is taken in')
+						b.session.type('B2', 'his')
+						await reached([a], 'his')
+					}
+					a.session.type('B1', 'hers')
+					if (sent) await reached([b], 'hers')
+					const from = noticesBy.length
+					await expect(a.view.onClose()).rejects.toThrow('put in by a test')
+					expect(noticesBy.slice(from).map(({ message }) => message.includes('aren’t in the note'))).toEqual(sent ? [] : [true])
 					unload(a)
 				})
 			}
@@ -1691,6 +1771,55 @@ describe('two people in one spreadsheet, live', () => {
 			})
 			expect(notices.slice(told)).toEqual([])
 		})
+	})
+
+	// Mutant killed: `#diskChange` giving the view the merged text before the sheet has it (the file then counts as taken in).
+	test('bound live, an edit another program made in the file that can\'t be taken in at first, nothing typed here: it shows once it is tried again, and what is typed then goes beside it', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const people = await pair(records())
+			const { a, b } = people
+			const { load } = a.session
+			a.session.load = () => {
+				throw new TypeError('put in by a test')
+			}
+			a.vault.outside('Budget', a.vault.disk('Budget').replace('"cell":"A2","input":"name2"', '"cell":"A2","input":"by hand"'))
+			await settle()
+			a.session.load = load
+			await a.view.save()
+			expect(cells(a)).toMatchObject({ A2: 'by hand' })
+			a.session.type('B1', 'hers')
+			await atRest(people)
+			for (const side of [a, b]) expect(cells(side)).toMatchObject({ A2: 'by hand', B1: 'hers' })
+		} finally {
+			said.mockRestore()
+		}
+	})
+
+	// Mutant killed: `#outsideChange` noting the file's text before it is taken in (bound, that text is then the base).
+	test('an edit another program made in the file that can\'t be taken in before sync has the sheet is taken in once it does, and sent', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const doc = new Y.Doc()
+			doc.getText('content').insert(0, records())
+			const opened = await openView({ Budget: records() }, 'Budget')
+			const { load } = opened.session
+			opened.session.load = () => {
+				throw new TypeError('put in by a test')
+			}
+			opened.vault.outside('Budget', records().replace('"input":"name2"', '"input":"by hand"'))
+			await settle()
+			opened.session.load = load
+			const a = boundTo(opened, doc)
+			a.session.type('B1', 'hers')
+			await settle()
+			await a.view.save()
+			await until(() => a.ytext.toString().includes('by hand'))
+			expect(cells(a)).toMatchObject({ A2: 'by hand', B1: 'hers' })
+			for (const text of [a.ytext.toString(), a.vault.disk('Budget')]) expect(cells({ session: { spreadsheet: readSheetNote(text).spreadsheet } as never })).toMatchObject({ A2: 'by hand', B1: 'hers' })
+		} finally {
+			said.mockRestore()
+		}
 	})
 
 	test('bound live, an edit another program made in the file that can\'t be taken in isn\'t written over by a save: it is taken in later, and sent', async () => {

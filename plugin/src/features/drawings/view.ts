@@ -176,9 +176,11 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#unmount?.()
 		this.#unmount = null
 		if (this.#notSaved.failing) {
-			// (One more try; then the changes since are said to be lost, as nothing of this view is read after it.)
+			// (One more try; then the changes since are said to be lost, as nothing of this view is read after it. The file's
+			// too: untried, a save that would have worked two seconds later came after she was told it was lost.)
 			this.#live?.changed()
 			await Promise.resolve()
+			if (this.#notSaved.failing) await this.save().catch((error: unknown) => console.error(`[Oxidian] Drawing: could not be saved as it closed. ${kindAndPlace(error)}`))
 			if (this.#notSaved.failing && this.#pending) this.#tellLost()
 		}
 		this.#notSaved.end()
@@ -242,8 +244,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 	/** Writes the text as it is now (inside `#serial`). */
 	async #write(clear?: boolean) {
 		try {
-			// (Written over, what somebody else saved in the file would be gone: taken in first, or nothing is written.)
-			if (this.#unread && this.file) await this.#fileChanged(this.file)
+			// (Written over, what somebody else saved in the file would be gone: taken in first, or nothing is written. Let go of
+			// with nothing to write, the note is left as the file has it: such a change would only keep her on it.)
+			if (this.#unread && this.file && !(clear && this.#allInFile)) await this.#fileChanged(this.file)
 			this.#writeData()
 		} catch (error) {
 			this.#notSaved.tell('file', true)
@@ -272,11 +275,14 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#pending = this.data !== written
 	}
 
-	/** The note is let go without the latest changes: said, with the note's text that has them to copy, where it can be made. */
+	/**
+	 * The note is let go without the latest changes: said, with the note's text that has them to copy, where it can be made.
+	 * (It can only where taking in is what fails, so the text may always lack what others changed.)
+	 */
 	#tellLost() {
 		const copy = reported('Drawing: its unsaved changes could not be written out to copy.', () => this.getViewData())
 		const lost = `“${this.file?.basename ?? 'This drawing'}” couldn’t be saved as it closed, so your latest changes aren’t in the note.`
-		sheetNotice(copy === undefined ? lost : `${lost} ${copyOffer(this.#notSaved.unsent || this.#unread)}`, { copy })
+		sheetNotice(copy === undefined ? lost : `${lost} ${copyOffer(true)}`, { copy })
 	}
 
 	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
@@ -462,6 +468,11 @@ export class DrawingView extends TextFileView implements LiveHost {
 		await (this.#live ? this.#diskChange(file) : this.#outsideChange(file))
 		this.#unread = false
 		this.#notSaved.tell('file', false)
+	}
+
+	/** Whether everything this view has is in the file as it last saved or read it: a save would write nothing. */
+	get #allInFile(): boolean {
+		return !this.#unwritten && this.data === (this as unknown as { lastSavedData?: string }).lastSavedData
 	}
 
 	/** The file holds `text`, which this view has taken in: the next change of it is told from that. */

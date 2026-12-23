@@ -507,9 +507,12 @@ export class SheetView extends TextFileView implements LiveHost {
 		// (Whether the text to write was made: a failure after that is Obsidian's write, which tells it itself.)
 		let made = false
 		let written = ''
+		// (Let go of with nothing to write, the note is left as the file has it: a change there that can't be taken in would
+		// only keep her on it.)
+		const left = !!clear && this.#unread && this.#allInFile
 		try {
 			// (Written over, what somebody else saved in the file would be gone: taken in first, or nothing is written.)
-			if (this.#unread && this.file) await this.#fileChanged(this.file)
+			if (this.#unread && this.file && !left) await this.#fileChanged(this.file)
 			this.#writeData()
 			made = true
 			this.#notSaved.tell('file', false)
@@ -521,7 +524,7 @@ export class SheetView extends TextFileView implements LiveHost {
 			}
 			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 			written = this.data
-			if (this.#live) savedHere(this.#live.awareness, written)
+			if (this.#live && !left) savedHere(this.#live.awareness, written)
 			// Bound live, text written straight into `data` (comments) goes to the live document too.
 			if (this.#live && written !== this.#onDisk) {
 				this.#pending = true
@@ -536,7 +539,8 @@ export class SheetView extends TextFileView implements LiveHost {
 			if (!made) this.#notSaved.tell('file', true)
 			if (clear) {
 				this.#session.noteResumed()
-				if (!made) this.#tellNotSaved(this.#leaving)
+				// (Closed with everything of hers sent: none of it is missing from the note.)
+				if (!made && !(this.#leaving && this.#allSent)) this.#tellNotSaved(this.#leaving)
 			}
 			throw error
 		}
@@ -1260,8 +1264,9 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * → GOTCHA: before, one error here was all it took for the next save to write over what somebody else had saved.
 	 */
 	async #fileChanged(file: TFile) {
+		const missed = this.#unread
 		this.#unread = true
-		await (this.#live ? this.#diskChange(file) : this.#outsideChange(file))
+		await (this.#live ? this.#diskChange(file, missed) : this.#outsideChange(file))
 		this.#unread = false
 		this.#notSaved.tell('file', false)
 	}
@@ -1281,8 +1286,9 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * Bound live, the file changed on disk. Mostly Obsidian's own save coming back (possibly older than what
 	 * arrived live since): ignored. A real edit from elsewhere (the properties sidebar, another app) is merged
 	 * against the disk's previous text and sent on, as a local change.
+	 * @param missed - a change before this one couldn't be taken in
 	 */
-	async #diskChange(file: TFile) {
+	async #diskChange(file: TFile, missed: boolean) {
 		const text = await this.app.vault.read(file)
 		const live = this.#live
 		if (!live || this.file?.path !== file.path) return
@@ -1293,8 +1299,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		// note here, coming back, is no outside edit. What that pane holds back while holding for another device's change,
 		// taken in here as one, would be sent from here at the cells' places before that change, beside other records;
 		// that pane sends it itself, moved with the change.
-		const base = changedFrom(live.awareness, text, this.#diskText)
-		if (base === text || text === this.data || text === this.#onDisk) {
+		const from = changedFrom(live.awareness, text, this.#diskText)
+		// → GOTCHA: with one before it missed, `from` has that one, which this view never took in: merged against it, what it
+		//   changed looked like something taken out here, and went back to the old values for everybody.
+		const base = missed ? this.#diskText : from
+		if (from === text || text === this.data || text === this.#onDisk) {
 			this.#diskText = text
 			return
 		}
@@ -1323,6 +1332,16 @@ export class SheetView extends TextFileView implements LiveHost {
 		live.changed()
 		reported(notWritten, () => this.#writeData())
 		reported('Spreadsheet: its comments could not be followed.', () => this.#comments?.textChanged())
+	}
+
+	/** Whether everything this view has is in the live note. */
+	get #allSent(): boolean {
+		return !!this.#live && !this.#dirty && this.data === this.#onDisk
+	}
+
+	/** Whether everything this view has is in the file as it last saved or read it: a save would write nothing. */
+	get #allInFile(): boolean {
+		return !this.#dirty && this.data === (this as unknown as { lastSavedData?: string }).lastSavedData
 	}
 
 	/** The file holds `text`, which this view has taken in: the next change of it is told from that. */
