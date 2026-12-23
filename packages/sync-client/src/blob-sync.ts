@@ -202,6 +202,7 @@ async function execute(
 			// Changed or gone there meanwhile: planned again with what is there now. (On a person's device any refusal ends so: one of
 			// an attachment they may only read has never said anything.)
 			else if (!ctx.api.forAgent || result.code === 'conflict' || result.code === 'not-found') {
+				if (result.code === 'forbidden') ctx.notTheirs(path);
 				if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
 			} else deleteRefused(ctx, path, result);
 			return;

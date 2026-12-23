@@ -378,10 +378,11 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 		const stat = landed && (await ctx.fs.stat(rec.path));
 		// (Gone again just as the move landed: that is for its own look, once what came with the move is here.)
 		if (stat) await readIn(ctx, rec.path, stat);
-		else if (!landed) await syncNoteLocal(ctx, rec.path);
+		// → KEY: what the log tells of a note never deletes one that is missing here. A scan counts what is missing first, and may have to ask.
+		else if (!landed && (await ctx.fs.stat(rec.path))) await syncNoteLocal(ctx, rec.path);
 	}
-	// Missing here, and not deleted by that look: a scan says whether it was (`Ctx.counted`).
-	const missing = rec && ctx.counted && !(await ctx.fs.stat(rec.path)) && ctx.tree.byFile(file.fileId);
+	// Missing here: a scan says whether it was deleted, or the event that tells of it.
+	const missing = rec && !(await ctx.fs.stat(rec.path)) && ctx.tree.byFile(file.fileId);
 	let news = false;
 	// (An open note's text comes over the socket, a move over the log: of a socket that has died unnoticed, only the move does.)
 	if (!ctx.notes.isLive(file.fileId) || (rec && rec.version !== file.version)) {
@@ -401,7 +402,11 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 	// → KEY: with the version it had when it was here, unless this device's own move raised that, or it was at its new place already
 	//   (`landed`). Whatever else others did to it counts against the delete, which the server then refuses, and it comes back
 	//   (`deleteNote`).
-	if (missing && (await textHash(await ctx.notes.text(file.fileId))) === missing.hash) return own || landed ? ctx.tree.set({ ...missing, version: file.version }) : undefined;
+	// → GOTCHA: on a person's device, "changed elsewhere" is what this brought into the note's document. The text alone doesn't say it: the
+	//   last words she typed before she closed the note and deleted it come back from the log as well, and the file never had them.
+	if (missing && ((!ctx.api.forAgent && !news) || (await textHash(await ctx.notes.text(file.fileId))) === missing.hash)) {
+		return own || landed ? ctx.tree.set({ ...missing, version: file.version }) : undefined;
+	}
 	// → KEY: moved by someone, it has the number it got with that, now that its text was fetched, for an open note too: deleted
 	//   from here on, it was seen where it is and as it is. With the old number the deletion was taken for older than the move,
 	//   and undone. (Not left to the file's being written: a note an editor has isn't.)
@@ -425,6 +430,8 @@ export interface WriteHow {
 	docWins?: boolean;
 	/** The note was let go (an editor, or a refusal), or has nothing new: a file missing now was deleted or moved meanwhile, and that stands. */
 	leaving?: boolean;
+	/** An editor lets go of the note (`Ctx.goneAtClose`). */
+	letsGo?: boolean;
 	/**
 	 * Asked for again after its file went: the file is put back, whatever the document holds.
 	 * → KEY: belongs wherever a missing file can't be a deletion of hers that stands, which only the caller knows. Without it, a note
@@ -464,7 +471,7 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 
 /** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
 async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
-	const { docWins = false, leaving = false, wanted = false, base, editor, own } = how;
+	const { docWins = false, leaving = false, wanted = false, letsGo = false, base, editor, own } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return null;
@@ -473,7 +480,10 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	const stat = await ctx.fs.stat(path);
 	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back. With no record it's
 	// no longer that file: someone renamed the note, that wins over the deletion, and it's written where it went.
-	if (!stat && leaving && rec) return null;
+	if (!stat && leaving && rec) {
+		if (letsGo) ctx.goneAtClose.add(fileId);
+		return null;
+	}
 	// Nor may anything else when the document has no more than the file had.
 	// → KEY: a note that arrives is written as it's applied, and once more for the change that brought its text, which waits its
 	//   turn: behind all else that came with it, minutes in a large vault. Deleted in between, it came back, the look for the

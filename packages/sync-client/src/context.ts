@@ -51,11 +51,17 @@ export interface Ctx {
 	deletesHeld: boolean;
 	/**
 	 * On a machine that counts its deletes (`Ports.deleteBrake`), the missing files the scan under way counted and may delete in
-	 * the vault; empty outside one. Null on people's devices, where any look may.
+	 * the vault; empty outside one. Null on people's devices, where any look may, but for `askedAbout`.
 	 * → KEY: a missing file met anywhere else is no delete yet. The server's log tells of this machine's own uploads as well:
 	 *   read after `rm -rf`, it met the files one by one, and deleted each past the brake.
 	 */
 	counted: ReadonlySet<string> | null;
+	/** Whether the person is asked about the delete of the file at a path, and hasn't answered: nothing deletes it in the vault then. */
+	askedAbout(path: string): boolean;
+	/** Notes (ids) whose file was gone as an editor let go of them, since the last scan: deleted or moved with sync at work. */
+	readonly goneAtClose: Set<string>;
+	/** The server refused the delete of the file at a path, as this person may only read there. */
+	notTheirs(path: string): void;
 	/**
 	 * Whether an edit of a note made here may never have reached the server, so its text is kept when the note goes. True once too
 	 * often only keeps a copy. Agents' machines alone: on a person's device the disk decides, and this is never true.
@@ -288,12 +294,12 @@ export const REFUSED_DELETE = 'delete';
 const NOT_DELETED = 'You may only read there, so it wasn’t deleted in the vault.';
 
 /**
- * @description Whether a delete at `path` may be asked of the server now: not one no scan counted (`Ctx.counted`), not while
- *   the server holds this workspace's deletes back, nor one it refused as read-only, which stays said (`OutgoingGate`) without
+ * @description Whether a delete at `path` may be asked of the server now: not one no scan counted (`Ctx.counted`), or that
+ *   the person is still asked about, not while the server holds this workspace's deletes back, nor one it refused as read-only, which stays said (`OutgoingGate`) without
  *   being asked over and over.
  */
 export function mayDelete(ctx: Ctx, path: string): boolean {
-	if (ctx.deletesHeld || (ctx.counted && !ctx.counted.has(path))) return false;
+	if (ctx.deletesHeld || ctx.askedAbout(path) || (ctx.counted && !ctx.counted.has(path))) return false;
 	if (ctx.refused.get(path) !== REFUSED_DELETE) return true;
 	ctx.leaving.forbid(path, NOT_DELETED);
 	return false;
@@ -304,6 +310,7 @@ export function mayDelete(ctx: Ctx, path: string): boolean {
  * the workspace may edit there (`SyncEngine.learnLevel`); a person's device tries it at every pass, as ever.
  */
 export function deleteRefused(ctx: Ctx, path: string, result: Extract<CommitResult, { ok: false }>): void {
+	if (result.code === 'forbidden') ctx.notTheirs(path);
 	if (result.code === 'forbidden' && ctx.api.forAgent) {
 		ctx.refused.set(path, REFUSED_DELETE);
 		ctx.leaving.forbid(path, NOT_DELETED);
