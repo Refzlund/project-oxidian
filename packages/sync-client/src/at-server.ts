@@ -75,10 +75,10 @@ type Here = { content: string; bytes: string } | null;
 /**
  * @description Whether the server has what the files at `paths` hold (see the top of this file). Sends nothing of them: what
  *   isn't there is `waiting` until a pass has looked, or says what is in its way.
- * @param sha256 - made anew for each file
+ * @param sha256 - made anew for each file, right before it's read; one that isn't read has none made
  * @param way - what is in a path's way
  */
-export async function atServer(ctx: Ctx, api: Pick<Api, 'filesAt'>, paths: readonly string[], sha256: () => ByteHash, way: (path: string) => InTheWay): Promise<Map<string, AtServer>> {
+export async function atServer(ctx: Ctx, api: Pick<Api, 'filesAt'>, paths: readonly string[], sha256: (path: string) => ByteHash, way: (path: string) => InTheWay): Promise<Map<string, AtServer>> {
 	const answers = new Map<string, AtServer>();
 	const ask = new Map<string, Here>();
 	for (const path of new Set(paths)) {
@@ -102,7 +102,7 @@ export async function atServer(ctx: Ctx, api: Pick<Api, 'filesAt'>, paths: reado
 }
 
 /** What the file at `path` holds, or the answer when the server needn't be asked: what only this device can say. */
-async function readHere(ctx: Ctx, path: string, sha256: () => ByteHash, way: InTheWay): Promise<Here | AtServer> {
+async function readHere(ctx: Ctx, path: string, sha256: (path: string) => ByteHash, way: InTheWay): Promise<Here | AtServer> {
 	if (way.stopped === 'off') return { state: 'unknown', reason: 'sync-off' };
 	if (!syncs(classify(ctx, path))) return { state: 'refused', reason: 'not-synced' };
 	const stat = await ctx.fs.stat(path);
@@ -114,7 +114,7 @@ async function readHere(ctx: Ctx, path: string, sha256: () => ByteHash, way: InT
 	// Not read for nothing, over and over, while a large one is on its way.
 	if (!rec || (rec.kind === 'blob' && rec.size !== stat.size)) return notThere(way);
 
-	const hash = sha256();
+	const hash = sha256(path);
 	const content = (await ctx.transfers.hashFile(path, (bytes) => hash.update(bytes))).hash;
 	const bytes = hash.digest();
 	if (rec.placeholder && rec.hash === (rec.kind === 'note' ? bytes : content)) return { state: 'refused', reason: 'placeholder' };

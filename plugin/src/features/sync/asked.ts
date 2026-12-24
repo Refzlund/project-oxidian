@@ -157,8 +157,8 @@ export class Asks {
 	private readonly looks = new Pace(2_000, 2)
 	/** ...and requests to the server: some 400 an hour. */
 	private readonly requests = new Pace(250, 20)
-	/** No sooner than this (a large file that is read again and again gets time in between). */
-	private notBefore = 0
+	/** By path: when a file was last read for a question, and how long that took (`rests`). */
+	private readonly reads = new Map<string, { at: number; took: number }>()
 	/** Answers are written one after the other: never an older one over a newer. */
 	private writes: Promise<void> = Promise.resolve()
 	/** What failed last, so it's told once and not every second. */
@@ -169,22 +169,21 @@ export class Asks {
 	/** Looks for questions, and answers what can be answered. Never throws. While the last look is still at it, it only keeps answers fresh. */
 	async tick(): Promise<void> {
 		for (const [id, asked] of this.asked) void this.write(id, asked)
-		if (this.running || this.ports.now() < this.notBefore) return this.writes
+		if (this.running) return this.writes
 		this.running = true
-		const began = this.ports.now()
 		try {
 			await this.round()
 		} catch (e) {
 			this.failed('looking for questions', e)
 		} finally {
 			this.running = false
-			const now = this.ports.now()
-			this.notBefore = now + 5 * (now - began)
 		}
 	}
 
 	private async round(): Promise<void> {
-		const { disk } = this.ports
+		const { disk, now } = this.ports
+		// (Either way: a clock that was set back would have a file rest for good.)
+		for (const [path, { at }] of this.reads) if (Math.abs(now() - at) > FORGOTTEN_MS) this.reads.delete(path)
 		const names = await disk.list(ASK_FOLDER)
 		if (!names.length && !this.asked.size) return
 		const there = new Set(names.flatMap((name) => ASK.exec(name)?.[1] ?? []))
@@ -274,9 +273,9 @@ export class Asks {
 
 	private async answer(id: string, asked: Asked): Promise<void> {
 		const { now } = this.ports
-		if (!asked.last && now() >= asked.next && this.requests.mayGo(now())) {
+		const open = asked.last ? [] : asked.paths.filter((path) => !isLast(asked.files.get(path)!))
+		if (!asked.last && now() >= asked.next && !this.rests(open) && this.requests.mayGo(now())) {
 			const { looked } = asked
-			const open = asked.paths.filter((path) => !isLast(asked.files.get(path)!))
 			for (const [path, found] of await this.find(open, looked)) asked.files.set(path, found)
 			const settled = [...asked.files.values()].every(isLast)
 			// (Another look, for who else sees them: with sync off there is none to wait for.)
@@ -292,9 +291,35 @@ export class Asks {
 		await this.write(id, asked)
 	}
 
+	/**
+	 * Whether it's too soon to read these files again: that waits five times as long as reading them took last time, so a large one
+	 * that isn't there yet, or that is asked about all the time, doesn't keep the disk busy.
+	 * → KEY: only what would be read AGAIN rests. A pause after every round held up all questions, for minutes on a busy computer, also
+	 *   those with nothing to read; and the look they had waited for was too old by then (`LOOK_HOLDS_MS`), so it was made once more.
+	 */
+	private rests(paths: string[]): boolean {
+		const before = paths.flatMap((path) => this.reads.get(path) ?? [])
+		const took = before.reduce((sum, read) => sum + read.took, 0)
+		return before.some(({ at }) => this.ports.now() < at + 5 * took)
+	}
+
+	/** Takes a file's SHA-256, and notes how long reading it takes: at each piece, as one that fails halfway was read too. */
+	private timed(path: string): ByteHash {
+		const { now, sha256 } = this.ports
+		const hash = sha256()
+		const began = now()
+		return {
+			update: (bytes) => {
+				this.reads.set(path, { at: now(), took: now() - began })
+				hash.update(bytes)
+			},
+			digest: () => hash.digest()
+		}
+	}
+
 	/** What the answers for some paths are now. */
 	private async find(paths: string[], looked: boolean): Promise<Map<string, FileAnswer>> {
-		const { disk, engine, now, sha256, starting } = this.ports
+		const { disk, engine, now, starting } = this.ports
 		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'refused', reason: 'bad-path' }]))
 		const inside = paths.filter((path) => isInside(path.replace(/\/$/, '')))
 		const sync = engine()
@@ -311,7 +336,8 @@ export class Asks {
 		}
 		if (!names.length) return files
 		this.requests.went(now())
-		for (const [path, found] of await sync.atServer(names, sha256)) files.set(path, looked || SURE_AT_ONCE.has(found.state) ? found : { state: 'waiting' })
+		for (const [path, found] of await sync.atServer(names, (path) => this.timed(path)))
+			files.set(path, looked || SURE_AT_ONCE.has(found.state) ? found : { state: 'waiting' })
 		return files
 	}
 

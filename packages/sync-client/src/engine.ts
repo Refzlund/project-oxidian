@@ -1255,9 +1255,9 @@ export class SyncEngine {
 	/**
 	 * @description Whether the server has exactly what the files at `paths` hold, by its own word for this question (at-server.ts), or
 	 *   why not as far as the looks so far know: `flush` has them looked at and sent.
-	 * @param sha256 - what to take a file's SHA-256 with; made anew for each
+	 * @param sha256 - what to take a file's SHA-256 with; made anew for each that is read, right before
 	 */
-	async atServer(paths: readonly string[], sha256: () => ByteHash): Promise<Map<string, AtServer>> {
+	async atServer(paths: readonly string[], sha256: (path: string) => ByteHash): Promise<Map<string, AtServer>> {
 		if (!(await this.loaded())) return new Map(paths.map((path) => [path, { state: 'unknown', reason: 'sync-off' }]));
 		const forbidden = new Set(this.leaving.list().flatMap((f) => (f.kind === 'forbidden' ? [f.path] : [])));
 		return atServer(this.ctx, this.api, paths, sha256, (path) => {

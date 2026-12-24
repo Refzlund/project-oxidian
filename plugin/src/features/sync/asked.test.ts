@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentsGet, OthersSee } from '@oxidian/protocol'
-import type { AskedPath, AtServer } from '@oxidian/sync-client'
+import type { AskedPath, AtServer, ByteHash } from '@oxidian/sync-client'
 import { ASK_FOLDER, askDisk, Asks, type Answer, type AskPorts } from './asked'
 
 // (As in controller.test.ts: ./index only after the stub.)
@@ -21,6 +21,12 @@ let at: (path: string) => AtServer | Promise<AtServer>
 let looks: number
 /** What a look at everything waits for, when a test holds it. */
 let held: Promise<void>
+/** How long a look at everything takes, and reading each file (0: it isn't read), by the test's clock. */
+let lookTakes: number
+let readTakes: (path: string) => number
+/** The files read, one after the other, and when the last look ended. */
+let reads: string[]
+let lookEnded: number
 let on: boolean
 let starting: boolean
 /** When the test began, by the real time, which is what the files have. */
@@ -44,6 +50,10 @@ beforeEach(async () => {
 	at = () => ({ state: 'waiting' })
 	looks = 0
 	held = Promise.resolve()
+	lookTakes = 0
+	readTakes = () => 0
+	reads = []
+	lookEnded = -Infinity
 	on = true
 	starting = false
 	began = Date.now()
@@ -59,7 +69,16 @@ afterEach(() => fs.rm(vault, { recursive: true, force: true }))
 
 function ports(): AskPorts {
 	const engine = {
-		atServer: async (paths: string[]) => new Map(await Promise.all(paths.map(async (path) => [path, await at(path)] as const))),
+		atServer: async (paths: string[], sha256: (path: string) => ByteHash) => {
+			for (const path of paths) {
+				if (!readTakes(path)) continue
+				const hash = sha256(path)
+				later += readTakes(path)
+				hash.update(new Uint8Array(1))
+				reads.push(path)
+			}
+			return new Map(await Promise.all(paths.map(async (path) => [path, await at(path)] as const)))
+		},
 		othersSee: async (asked: AskedPath[]) => {
 			seen.push(asked)
 			return new Map(asked.flatMap((a) => (others(a) === undefined ? [] : [[a.path, others(a)!] as const])))
@@ -78,6 +97,8 @@ function ports(): AskPorts {
 		flush: async () => {
 			looks++
 			await held
+			later += lookTakes
+			lookEnded = later
 		}
 	}
 	return {
@@ -101,6 +122,16 @@ const answer = async (id: string): Promise<Answer | null> => fs.readFile(join(fo
 async function tick(ms = 1000): Promise<void> {
 	later += ms
 	await asks.tick()
+}
+
+/** Goes on, turn by turn, until a question's last answer. @returns how long that took by the test's clock */
+async function untilDone(id: string): Promise<number> {
+	const from = later
+	while (!(await answer(id))?.done) {
+		if (later - from > 9 * 60_000) throw new Error('no last answer within nine minutes')
+		await tick()
+	}
+	return later - from
 }
 
 /** Waits until something is so, however long the disk takes; the test's own time limit ends it. */
@@ -176,7 +207,8 @@ test('whoever asks all the time waits longer and longer, for looks and for the s
 	expect(looks).toBeLessThan(30)
 	expect(requests).toBeLessThan(110)
 	expect(requests).toBeGreaterThan(20)
-})
+	// (600 turns on the real disk: on a busy computer they take longer than the usual 5 s.)
+}, 30_000)
 
 test('an answer that is not the last is renewed, also while a large file is being read', async () => {
 	await ask('q1', { paths: ['film.mp4'] })
@@ -560,4 +592,84 @@ test('who sees a folder is said right after a look at everything, and never afte
 	await ask('q2', { paths: ['Work/'], others: true })
 	await tick()
 	expect((await answer('q2'))!).toMatchObject({ done: true, files: { 'Work/': { state: 'unknown', reason: 'sync-off', others: 'unknown' } } })
+})
+
+/** 100 names of files. */
+const HUNDRED = Array.from({ length: 100 }, (_, i) => `Work/${i}.md`)
+
+test('100 files that are slow to read: one reading, one look, and no rest in between', async () => {
+	at = () => synced()
+	readTakes = () => 300
+	lookTakes = 6000
+	await ask('q1', { paths: HUNDRED, others: true })
+	expect(await untilDone('q1')).toBeLessThan(30_000 + 6000 + 5000)
+	expect([reads.length, looks]).toEqual([100, 1])
+	expect(Object.values((await answer('q1'))!.files!)).toEqual(HUNDRED.map(() => ({ ...synced(), others: false })))
+})
+
+test('folders that the disk is slow to tell of: nothing was read, so nothing rests, and one look is enough', async () => {
+	const real = ports()
+	asks = new Asks({ ...real, disk: { ...real.disk, isFolder: async () => ((later += 150), true) } })
+	lookTakes = 10_000
+	await ask('q1', { paths: HUNDRED.map((path) => `${path}/`), others: true })
+	expect(await untilDone('q1')).toBeLessThan(15_000 + 10_000 + 5000)
+	expect(looks).toBe(1)
+})
+
+test('of many files a few had yet to go: only those are read again, and only they rest', async () => {
+	const changed = new Set(HUNDRED.slice(0, 5))
+	at = (path) => (changed.has(path) && !looks ? { state: 'waiting' } : synced())
+	readTakes = () => 300
+	lookTakes = 4000
+	await ask('q1', { paths: HUNDRED, others: true })
+	// (Five times the 1.5 s that reading the five took.)
+	expect(await untilDone('q1')).toBeLessThan(30_000 + 7500 + 1500 + 5000)
+	expect([reads.length, looks]).toEqual([105, 1])
+})
+
+test('files that somebody else asked about hold up no question about others', async () => {
+	at = () => synced()
+	readTakes = (path) => (path === 'film.mp4' ? 60_000 : 10)
+	await ask('film', { paths: ['film.mp4'] })
+	await untilDone('film')
+	await ask('q1', { paths: ['a.md'], others: true })
+	expect(await untilDone('q1')).toBeLessThan(5000)
+})
+
+test('a large file that is not there yet is read again only after a long rest, by one question or by many', async () => {
+	readTakes = () => 20_000
+	const from = later
+	for (let i = 0; later - from < 9 * 60_000; i++) {
+		await ask(`q${i}`, { paths: ['film.mp4'] })
+		const now = new Date(began + later)
+		await fs.utimes(join(folder(), `q${i}.ask.json`), now, now)
+		if (i > 1) await fs.rm(join(folder(), `q${i - 1}.ask.json`))
+		await tick(15_000)
+	}
+	expect(reads.length).toBeGreaterThan(2)
+	expect((reads.length * 20_000) / (later - from)).toBeLessThan(0.2)
+})
+
+test('many files that are asked about while offline rest together, not each by itself', async () => {
+	at = () => ({ state: 'unknown', reason: 'offline' })
+	readTakes = () => 300
+	await ask('q1', { paths: HUNDRED })
+	const from = later
+	while (later - from < 9 * 60_000) await tick(15_000)
+	expect(reads.length).toBeGreaterThan(200)
+	expect((reads.length * 300) / (later - from)).toBeLessThan(0.25)
+})
+
+test('that nobody else sees it is never said on a look older than 20 seconds, however long reading takes after it', async () => {
+	const ages: number[] = []
+	others = () => (ages.push(later - lookEnded), false)
+	at = () => (looks ? synced() : { state: 'waiting' })
+	// Not read before they were sent; then for longer than a look holds.
+	readTakes = () => (looks ? 300 : 0)
+	lookTakes = 6000
+	await ask('q1', { paths: HUNDRED, others: true })
+	expect(await untilDone('q1')).toBeLessThan(6000 + 30_000 + 6000 + 5000)
+	expect([reads.length, looks]).toEqual([100, 2])
+	expect(ages).not.toBeEmpty()
+	expect(Math.max(...ages)).toBeLessThanOrEqual(20_000)
 })

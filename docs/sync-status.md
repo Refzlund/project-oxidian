@@ -77,7 +77,7 @@ There may be more reasons later. Go by the `state` for one you don't know.
 **Three things to hold to:**
 
 1. **Compare the hash** with the content you mean. The file may have changed between your writing it and the answer. And each file is as it was when the server was asked about it: once it's `synced`, it isn't looked at again for this question.
-2. **No answer after 10 seconds** means it can't be told: Obsidian is closed, or its Oxidian is older than this. So does an answer that isn't `done` and whose `at` is over 15 seconds old: Obsidian was closed meanwhile.
+2. **No answer after 90 seconds** means it can't be told: Obsidian is closed, or its Oxidian is older than this. (Right after Obsidian was opened, the first answer can take up to a minute on a busy computer.) So does an answer that isn't `done` and whose `at` is over 15 seconds old: Obsidian was closed meanwhile.
 3. **Delete your question** when you're finished. Oxidian then removes the answer. Questions older than 10 minutes are removed with their answers.
 
 Spell a path exactly as on the disk, capitals too. Windows and macOS open `plan.md` when the file is `Plan.md`, but the answer stays `waiting`.
@@ -110,6 +110,8 @@ Ask about a path where nothing is yet, and it's about a new file there. Ask abou
 - The folder syncs, and is kept on this device.
 
 A file that is private only by its own `Private` property, or a picture only by the notes that show it, is `"unknown"`: the next change may open it. So is everything in Obsidian's settings folder, and what the server is too old for or can't be asked about. If you need a `false`, write into a folder that is closed as a whole.
+
+A program that copies a file somewhere should ask about the file itself, and treat it as seen by others only when that says `true`. `"unknown"` includes a file that still waits for its person to share it.
 
 What it can't know: if somebody made a link elsewhere in the vault that leads into the folder, Obsidian may list the files there, too, and they are shared as that place is. `false` is about the folder as it is now: the person may open it later. Their own AI accesses don't count as somebody else: ask for those as below.
 
@@ -166,7 +168,7 @@ async function sha256(file) {
 	return hash.digest('hex')
 }
 
-export async function has(vault, paths, waitMs = 60_000) {
+export async function has(vault, paths, waitMs = 120_000) {
 	const unknown = (reason) => Object.fromEntries(paths.map((path) => [path, { state: 'unknown', reason }]))
 	try {
 		await access(join(vault, '.oxidian/paired.json'))
@@ -185,7 +187,7 @@ export async function has(vault, paths, waitMs = 60_000) {
 		while (Date.now() - asked < waitMs && !answer?.done) {
 			await sleep(500)
 			answer = await readFile(`${file}.answer.json`, 'utf8').then(JSON.parse, () => answer)
-			if (!answer?.done && Date.now() - (answer?.at ?? asked) > (answer ? 15_000 : 10_000)) return unknown('closed')
+			if (!answer?.done && Date.now() - (answer?.at ?? asked) > (answer ? 15_000 : 90_000)) return unknown('closed')
 		}
 		if (!answer?.files) return unknown(answer?.error ?? 'closed')
 
