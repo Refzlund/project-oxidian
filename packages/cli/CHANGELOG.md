@@ -1,5 +1,14 @@
 # @oxidian/cli
 
+## 0.4.6
+
+### Patch Changes
+
+- 167d1f9: `oxidian add` with many paths asks the server for its list of files once, not once for each path, and `oxidian drop` no longer asks for it for each path either. A folder with a Git repository in it that was taken off a device comes back when it's kept again, without a restart. In a big vault, an agent's computer that joins no longer keeps everybody else waiting.
+- Updated dependencies [167d1f9]
+- Updated dependencies [167d1f9]
+  - @oxidian/sync-client@0.3.5
+
 ## 0.4.5
 
 ### Patch Changes

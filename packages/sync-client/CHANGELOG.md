@@ -1,5 +1,12 @@
 # @oxidian/sync-client
 
+## 0.3.5
+
+### Patch Changes
+
+- 167d1f9: `oxidian add` with many paths asks the server for its list of files once, not once for each path, and `oxidian drop` no longer asks for it for each path either. A folder with a Git repository in it that was taken off a device comes back when it's kept again, without a restart. In a big vault, an agent's computer that joins no longer keeps everybody else waiting.
+- 167d1f9: Files that came down into a folder just as it was renamed, as can happen during a device's first sync, are no longer deleted on every device and made anew under the old name. They go along to the new name as the files they are, with their history. Files that haven't come down yet by then stay under the old name, unharmed. A file or folder renamed just before Obsidian is closed, while sync was still busy with something else, stays the one it was too. A large file whose folder is renamed while it is written is fetched again, whole.
+
 ## 0.3.4
 
 ### Patch Changes
