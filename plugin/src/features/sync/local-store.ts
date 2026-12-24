@@ -32,6 +32,10 @@ export class IndexedDbStore implements LocalStore {
 	 * → GOTCHA: resolves once the transaction has ended, not once its request succeeded. Chromium finds out that there is no
 	 *   room as the transaction ends: every request in it has succeeded by then, and nothing of it is kept. (Waiting for the
 	 *   end costs nothing: 0.5 ms a write either way.)
+	 * → GOTCHA: ended with `commit` right away. Left to the browser, a transaction ends only once this window has heard that its
+	 *   requests succeeded, and is thrown away should the window close before that. Right after a folder is renamed Obsidian is busy
+	 *   for long enough: closed then, the move was never written down, and all its files were deleted and sent anew at the next start.
+	 * @param fn - makes all its requests at once: none can be added after it returns
 	 */
 	private async write(fn: (store: IDBObjectStore) => void, durability: IDBTransactionDurability = 'default'): Promise<void> {
 		const db = await this.db
@@ -40,6 +44,8 @@ export class IndexedDbStore implements LocalStore {
 			transaction.oncomplete = () => resolve()
 			transaction.onabort = () => reject(transaction.error ?? new Error("This device's store stopped the write"))
 			fn(transaction.objectStore(STORE))
+			// (A phone's older WebView hasn't got it: there it ends as the browser sees fit.)
+			transaction.commit?.()
 		})
 	}
 
