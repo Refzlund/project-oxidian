@@ -415,7 +415,12 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	undefined,
 	undefined,
 	// 43: the log keeps one line for a file that changed many times; one written before that is gone through in steps (log-repeats.ts).
-	markLogRepeats
+	markLogRepeats,
+	// 44: the chunks nothing uses any more, which each round of the clean-up asks for (clean-up.ts): without it, that's a look at every one.
+	'CREATE INDEX IF NOT EXISTS chunks_unused ON chunks (unused_since) WHERE unused_since IS NOT NULL',
+	// 45: the device or machine each version came from (null: from before this): chats on two machines may share one access, and neither's
+	// last version is one of the other's many (`Files.oneOfMany`).
+	(sql) => addColumn(sql, 'blob_versions', 'device', 'TEXT')
 ];
 
 /**

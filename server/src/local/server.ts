@@ -90,9 +90,12 @@ export function startLocalServer(
 	const collect = () => {
 		for (const [id, v] of vaults) {
 			if (!v.gcDue()) continue;
-			const hashes = v.collectGarbage();
-			for (const h of hashes) store.delete(`${id}/${h}`);
-			v.chunksDeleted(hashes);
+			// All the rounds it has room for at once: nobody waits here.
+			do {
+				const hashes = v.collectGarbage();
+				for (const h of hashes) store.delete(`${id}/${h}`);
+				v.chunksDeleted(hashes);
+			} while (v.cleanUp.underWay() && v.meter.spare() > 0);
 		}
 	};
 

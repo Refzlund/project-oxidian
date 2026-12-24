@@ -18,6 +18,8 @@ import type { Sql } from './sql';
 import type { Agents } from './agents';
 import type { Sharing } from './sharing';
 import { isBasePath } from './base-facts';
+import { VERSION_KEEP_MS } from './clean-up';
+import { NOTE_VERSION_EVERY_MS } from './note-history';
 import { LogRepeats } from './log-repeats';
 import type { Meter } from './meter';
 import type { WriteKind } from './vault-host';
@@ -75,10 +77,13 @@ export class Files {
 	 * leaves it alone for a day.
 	 * → KEY: to an agent, a chunk it can't read and didn't upload itself is missing too. A hash says what a content is, so
 	 *   "there" would tell it that the vault holds a file it may not see, and a commit naming the hash would hand it over.
+	 * @param toStore - the caller puts what is missing into storage next (http/store-chunk.ts)
+	 * @throws server-error for `toStore` while one of them is being deleted there: that is over in a moment
 	 */
-	missing(reader: Reader, hashes: string[]): string[] {
+	missing(reader: Reader, hashes: string[], toStore = false): string[] {
 		const present = new Set<string>();
 		const now = this.now();
+		if (toStore && hashes.some((h) => this.sql.all('SELECT 1 FROM gc_pending WHERE hash = ?', h).length > 0)) throw new SyncError('server-error');
 		for (let i = 0; i < hashes.length; i += 90) {
 			const batch = hashes.slice(i, i + 90);
 			const marks = batch.map(() => '?').join(',');
@@ -100,22 +105,53 @@ export class Files {
 		this.sql.run('UPDATE chunks SET offered = ?, unused_since = NULL WHERE hash = ?', now, hash);
 	}
 
-	// ── Versions and clean-up ──
+	// ── Versions ──
 
-	/** A new content version of a blob: recorded, and the one it replaces starts its time in the history. */
-	private recordVersion(fileId: string, version: number, op: { hash: string; size: number; mtime: number }, by: string): void {
+	/**
+	 * A new content version of a blob: recorded, and the one it replaces starts its time in the history. One of many counts as
+	 * replaced so long ago that little of that time is left (`oneOfMany`).
+	 * @param over - the file as it was; null for a new one
+	 */
+	private recordVersion(fileId: string, version: number, op: { hash: string; size: number; mtime: number }, by: string, over: FileRow | null): void {
 		const now = this.now();
-		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', now, fileId);
+		const replaced = over && this.oneOfMany(over, by) ? now - VERSION_KEEP_MS + ONE_OF_MANY_KEEP_MS : now;
+		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', replaced, fileId);
 		this.sql.run(
-			'INSERT OR REPLACE INTO blob_versions (file_id, version, hash, size, mtime, created, replaced, by_person) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)',
+			'INSERT OR REPLACE INTO blob_versions (file_id, version, hash, size, mtime, created, replaced, by_person, device) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)',
 			fileId,
 			version,
 			op.hash,
 			op.size,
 			op.mtime,
 			now,
-			by
+			by,
+			this.device
 		);
+	}
+
+	/**
+	 * @description Whether the version that is being replaced is one of many an agent wrote one after another, with another of them kept
+	 *   from less than ten minutes ago: an agent may rewrite a file every few seconds, all day. About one every ten minutes stays, as
+	 *   of a note that is being edited (note-history.ts). So of any moment the history has what the file held, or what it held less
+	 *   than ten minutes before.
+	 * → KEY: ten minutes until NOW, as it's replaced, not until it was made. What an agent ended its work with stands for hours or days,
+	 *   and is the very one to have back when the same agent spoils it later.
+	 * → KEY: never one that a person wrote, or another agent, or another machine of the same agent's access, nor the last one before any
+	 *   of them did something to the file. A move or a handing over raises the file's version without a new content, so what it was
+	 *   then stays too, whoever moved it.
+	 * → NOTE: chats at work in one machine's folder can't be told apart, nor can those that have only the tools (they are one machine).
+	 */
+	private oneOfMany(file: FileRow, by: string): boolean {
+		if (!by.startsWith(AGENT_EDITOR)) return false;
+		// Those that count as replaced before they were made are the many.
+		const [last, before] = this.sql.all<{ version: number; created: number; by_person: string | null; device: string | null }>(
+			'SELECT version, created, by_person, device FROM blob_versions WHERE file_id = ? AND (replaced IS NULL OR replaced >= created) ORDER BY version DESC LIMIT 2',
+			file.file_id
+		);
+		// (Null: from before the machine was written down.)
+		if (!before || last.version !== file.version || last.device === null) return false;
+		const own = [last, before].every((v) => v.by_person === by && v.device === this.device);
+		return own && this.now() - before.created < NOTE_VERSION_EVERY_MS;
 	}
 
 	/** A file's versions still kept, newest first, with each one's chunks (to restore it). The owner's only. */
@@ -176,51 +212,6 @@ export class Files {
 				agents ? 1 : 0
 			)
 			.map((r) => ({ fileId: r.file_id, path: r.path, size: r.size, deleted: r.at, kind: 'blob' as const }));
-	}
-
-	/**
-	 * The daily clean-up, step one (inside the vault): versions replaced longer ago than `keepMs` are dropped, chunks
-	 * no version uses start counting, and chunks unused and not offered for `graceMs` are handed out for deletion
-	 * from storage. Until `chunksDeleted` confirms, they count as missing, so nothing can commit them meanwhile.
-	 */
-	collect(keepMs: number, graceMs: number, max = 1000): string[] {
-		const now = this.now();
-		return this.sql.tx(() => {
-			for (const v of this.sql.all<{ file_id: string; version: number }>(
-				'SELECT file_id, version FROM blob_versions WHERE replaced IS NOT NULL AND replaced < ?',
-				now - keepMs
-			)) {
-				this.sql.run('DELETE FROM file_chunks WHERE file_id = ? AND version = ?', v.file_id, v.version);
-				this.sql.run('DELETE FROM blob_versions WHERE file_id = ? AND version = ?', v.file_id, v.version);
-			}
-			this.sql.run(
-				'UPDATE chunks SET unused_since = ? WHERE unused_since IS NULL AND NOT EXISTS (SELECT 1 FROM file_chunks fc WHERE fc.hash = chunks.hash)',
-				now
-			);
-			this.sql.run('UPDATE chunks SET unused_since = NULL WHERE unused_since IS NOT NULL AND EXISTS (SELECT 1 FROM file_chunks fc WHERE fc.hash = chunks.hash)');
-			const due = this.sql
-				.all<{ hash: string }>(
-					`SELECT hash FROM chunks WHERE unused_since IS NOT NULL AND unused_since < ? AND COALESCE(offered, created) < ?
-					 AND hash NOT IN (SELECT hash FROM gc_pending) LIMIT ?`,
-					now - graceMs,
-					now - graceMs,
-					max
-				)
-				.map((r) => r.hash);
-			for (const h of due) this.sql.run('INSERT OR IGNORE INTO gc_pending (hash) VALUES (?)', h);
-			// Ones handed out before whose deletion was never confirmed (the platform stopped part-way) go again.
-			return this.sql.all<{ hash: string }>('SELECT hash FROM gc_pending LIMIT ?', max).map((r) => r.hash);
-		});
-	}
-
-	/** Step two: storage no longer has them. Any re-uploaded meanwhile is gone with them, so it counts as missing. */
-	chunksDeleted(hashes: string[]): void {
-		this.sql.tx(() => {
-			for (const h of hashes) {
-				this.sql.run('DELETE FROM chunks WHERE hash = ?', h);
-				this.sql.run('DELETE FROM gc_pending WHERE hash = ?', h);
-			}
-		});
 	}
 
 	/** A chunk may be read by anyone who may see a current version that uses it. */
@@ -690,7 +681,7 @@ export class Files {
 				baseFacts === null ? null : op.hash
 			);
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
-			this.recordVersion(fileId, version, op, editorOf(reader));
+			this.recordVersion(fileId, version, op, editorOf(reader), null);
 			this.holdNew(fileId, scope, 'blob', reader.person);
 			this.sharing.embedAccess.named(fileId, null, editorOf(reader));
 			this.sharing.recompute(fileId, editorOf(reader), true);
@@ -715,7 +706,7 @@ export class Files {
 				baseFacts === null ? null : op.hash,
 				fileId
 			);
-			this.recordVersion(fileId, version, op, editorOf(reader));
+			this.recordVersion(fileId, version, op, editorOf(reader), row);
 			if (facts) {
 				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 				this.sharing.recompute(fileId, editorOf(reader));
@@ -811,6 +802,8 @@ export class Files {
 	}
 }
 
+/** One of many versions (`Files.oneOfMany`) is kept this long still, and goes with the next clean-up after: a device may be fetching it. */
+const ONE_OF_MANY_KEEP_MS = 3_600_000;
 /** Most files `deletedFiles` lists of a person's, and most of their agents'. */
 const DELETED_MAX = 200;
 /** SQL: whether an agent made a file `f`. */
@@ -892,7 +885,7 @@ export interface BlobVersion {
 	mtime: number;
 	/** When the server got it (0: from before versions were recorded). */
 	created: number;
-	/** When a newer version (or deleting the file) replaced it; kept until that's VERSION_KEEP_MS ago. */
+	/** When a newer version (or deleting the file) replaced it; kept until that's VERSION_KEEP_MS ago. Of one of many (`oneOfMany`), a time that says how long it's kept. */
 	replaced: number | null;
 	current: boolean;
 	chunks: { hash: string; size: number }[];

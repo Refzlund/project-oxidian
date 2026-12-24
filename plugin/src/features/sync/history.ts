@@ -6,7 +6,7 @@ import type { SyncController } from './index'
 
 const KEEP_MS = 30 * 86_400_000
 
-/** The versions the server keeps of a file (30 days after each was replaced), each with Restore. */
+/** The versions the server keeps of a file (30 days after each was replaced, fewer of an agent's many), each with Restore. */
 export class HistoryModal extends Modal {
 	constructor(
 		app: App,
@@ -32,7 +32,7 @@ export class HistoryModal extends Modal {
 			return
 		}
 		this.contentEl.empty()
-		this.contentEl.createEl('p', { text: 'Earlier versions are kept for 30 days after they’re replaced. Restoring one makes it the newest version on every device; the history keeps the others.' })
+		this.contentEl.createEl('p', { text: 'Earlier versions are kept for 30 days after they’re replaced. Where an agent saved a file many times in a row, that is one about every ten minutes, and always the last one before a longer pause or somebody else’s change. Restoring one makes it the newest version on every device; the history keeps the others.' })
 		for (const v of versions) {
 			const { name, desc } = describeVersion(v, Date.now(), KEEP_MS)
 			const row = new Setting(this.contentEl).setName(name).setDesc(desc)

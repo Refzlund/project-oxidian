@@ -43,7 +43,6 @@ describe('paths from an untrusted list of names', () => {
 			await put('ok.md');
 			const tries = [
 				() => fs.stat(path),
-				() => fs.isRepo(path),
 				() => fs.readText(path),
 				() => fs.read(path)[Symbol.asyncIterator]().next(),
 				() => fs.write(path, pieces('x')),
@@ -55,6 +54,10 @@ describe('paths from an untrusted list of names', () => {
 				() => fs.remove(path, true)
 			];
 			for (const run of tries) expect(await reason(run())).toBe('outside');
+			// Of a name that this computer has no place for, `..` on Windows too, it's said that no repository is there: the disk isn't asked.
+			const repo = fs.isRepo(path);
+			if (cannotHold(path)) expect(await repo).toBe(false);
+			else expect(await reason(repo)).toBe('outside');
 			expect(await readdir(base)).toEqual(['outside', 'vault']);
 			expect(await readFile(join(outside, 'secret.md'), 'utf8')).toBe('mine');
 			expect(await read('ok.md')).toBe('ok.md');

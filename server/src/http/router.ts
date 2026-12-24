@@ -58,6 +58,7 @@ import type { RpcMethod, RpcReply } from '../core/rpc';
 import { agentPage, type AgentProgram } from './agent-page';
 import { agentRoutes, openAgentRoutes, type VaultRequest } from './agents';
 import { fail, json } from './answer';
+import { storeChunk } from './store-chunk';
 import { bodyBytes, bodyText } from './body';
 import { issueToken, verifyToken } from './tokens';
 import { stepUpPassed, stepUpPublicKey } from './step-up';
@@ -553,11 +554,7 @@ async function putChunk(
 	const bytes = await bodyBytes(request, LIMITS.chunkMax);
 	if (!bytes) return fail('too-large');
 	if ((await sha256(bytes)) !== hash) return fail('bad-hash');
-	const missing = (await call('missing', p, [hash])) as string[];
-	if (missing.length) {
-		await platform.blobs.put(`${vaultId}/${hash}`, bytes);
-		await call('chunkPresent', p, hash, bytes.length);
-	}
+	await storeChunk(platform, vaultId, call, p, { hash, bytes });
 	return json({ ok: true });
 }
 

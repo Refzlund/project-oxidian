@@ -6,7 +6,7 @@ const DAY = 24 * HOUR;
  * Rows Cloudflare's free plan lets all vaults of an account write in a day. Past them none of the account's vaults can be used until
  * midnight (UTC).
  */
-const FREE_DAY = 100_000;
+export const FREE_DAY = 100_000;
 /** A vault that wrote more than this in a day is surely on a larger plan. Cloudflare stops a little late, so a little over `FREE_DAY` says nothing. */
 const SURELY_LARGER = 2 * FREE_DAY;
 /** On any other, tidying waits for the last two hours of the day, when what the vault itself needs of it is known, and never takes it past this. */
@@ -128,7 +128,8 @@ export class Meter {
 		return this.now() < evening ? evening : evening + DAY;
 	}
 
-	private today(): { written: number; most: number } {
+	/** Rows written today, and on the busiest of the days before that are kept. */
+	today(): { written: number; most: number } {
 		this.roll();
 		const day = Math.floor(this.now() / DAY);
 		if (this.known?.day !== day) {

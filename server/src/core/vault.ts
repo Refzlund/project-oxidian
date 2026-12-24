@@ -79,6 +79,7 @@ import { Lanes } from './lanes';
 import type { RequestPrincipal } from './agent-chats';
 import { MESSAGE_SHARE, type MachineInfo, type Over } from './agents';
 import type { VaultHost } from './vault-host';
+import { CleanUp, VERSION_KEEP_MS } from './clean-up';
 import { Files } from './files';
 import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
@@ -108,9 +109,6 @@ import { migrate } from './schema';
 import { Meter } from './meter';
 import type { Sql } from './sql';
 
-/** How long a replaced version of a file is kept; chunks unused for a day (and not offered) are deleted. */
-export const VERSION_KEEP_MS = 30 * 86_400_000;
-export const CHUNK_GRACE_MS = 86_400_000;
 const GC_EVERY_MS = 86_400_000;
 /** Deletions from storage that weren't confirmed are tried again this soon. */
 const GC_RETRY_MS = 60_000;
@@ -233,6 +231,7 @@ function isPrivateRow(row: FileRow): boolean {
 export class VaultCore {
 	readonly people: People;
 	readonly files: Files;
+	readonly cleanUp: CleanUp;
 	readonly notes: NoteHost;
 	readonly segments: NoteSegments;
 	readonly history: NoteHistory;
@@ -284,6 +283,7 @@ export class VaultCore {
 		this.configDir = options.configDir ?? '.obsidian';
 		this.people = new People(sql, now);
 		this.files = new Files(sql, this.configDir, now, this.people.agents, this.meter);
+		this.cleanUp = new CleanUp(sql, now, this.meter);
 		this.notes = new NoteHost(sql);
 		this.segments = new NoteSegments(sql, this.notes, now, (fileId) => this.readersNow(fileId));
 		this.history = new NoteHistory(sql, now);
@@ -500,8 +500,8 @@ export class VaultCore {
 	}
 
 	/**
-	 * When the next clean-up is due: daily, or a minute after one whose deletions weren't all confirmed. None
-	 * while the vault's id isn't known (its storage keys need it), so the alarm is never left in the past.
+	 * When the next clean-up is due: daily, in rounds until nothing is left (clean-up.ts), or a minute after one whose deletions
+	 * weren't all confirmed. None while the vault's id isn't known (its storage keys need it), so the alarm is never left in the past.
 	 */
 	private gcAt(): number | null {
 		if (!this.people.isSetUp() || !this.vaultId()) return null;
@@ -511,9 +511,8 @@ export class VaultCore {
 			at = String(this.now() + GC_EVERY_MS);
 			this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_at', ?)", at);
 		}
-		const retry = meta('gc_retry_at');
-		const pending = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM gc_pending')[0].n > 0;
-		return pending && retry ? Math.min(Number(at), Number(retry)) : Number(at);
+		const again = this.cleanUp.unconfirmed() ? meta('gc_retry_at') : this.cleanUp.nextDue();
+		return again == null ? Number(at) : Math.min(Number(at), Number(again));
 	}
 
 	gcDue(): boolean {
@@ -522,25 +521,29 @@ export class VaultCore {
 	}
 
 	/**
-	 * The daily clean-up, run by the platform (which owns the chunk storage): returns the chunks to delete from
-	 * storage, then the platform calls `chunksDeleted` with those it deleted.
+	 * A round of the clean-up, run by the platform (which owns the chunk storage) when it is due: returns the chunks to delete
+	 * from storage, then the platform calls `chunksDeleted` with those it deleted. The day's first round does the rest too.
 	 */
 	collectGarbage(): string[] {
 		const meta = (key: string) => this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0]?.value;
-		// A retry of unconfirmed deletions doesn't move the daily run.
-		if (Number(meta('gc_at') ?? 0) <= this.now()) this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_at', ?)", String(this.now() + GC_EVERY_MS));
+		// A retry of unconfirmed deletions doesn't move the daily run, nor does another round.
+		const first = Number(meta('gc_at') ?? 0) <= this.now();
+		if (first) {
+			this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_at', ?)", String(this.now() + GC_EVERY_MS));
+			this.cleanUp.begin();
+			this.history.collect(VERSION_KEEP_MS);
+			// A replaced segment's copy is kept as long as a replaced version: a device offline for longer keeps its
+			// unsent edits to it as a conflict copy instead of merged.
+			this.segments.collectRetired(this.now() - VERSION_KEEP_MS);
+			this.people.agents.forgetOld();
+			this.dropGoneMachines();
+		}
 		this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_retry_at', ?)", String(this.now() + GC_RETRY_MS));
-		this.history.collect(VERSION_KEEP_MS);
-		// A replaced segment's copy is kept as long as a replaced version: a device offline for longer keeps its
-		// unsent edits to it as a conflict copy instead of merged.
-		this.segments.collectRetired(this.now() - VERSION_KEEP_MS);
-		this.people.agents.forgetOld();
-		this.dropGoneMachines();
-		return this.files.collect(VERSION_KEEP_MS, CHUNK_GRACE_MS);
+		return this.cleanUp.round(first);
 	}
 
 	chunksDeleted(hashes: string[]): void {
-		this.files.chunksDeleted(hashes);
+		this.cleanUp.deleted(hashes);
 	}
 
 	/** The vault's id (its chunk keys' prefix), remembered from the first signed call. */
@@ -1874,8 +1877,8 @@ export class VaultCore {
 
 	// ── Files ───────────────────────────────────────────────────────────
 
-	missing(p: Principal, hashes: string[]): string[] {
-		return this.files.missing(this.people.authorize(p), hashes);
+	missing(p: Principal, hashes: string[], toStore = false): string[] {
+		return this.files.missing(this.people.authorize(p), hashes, toStore);
 	}
 
 	/** Called by the Worker after it stored a chunk in R2 and checked its hash. */
