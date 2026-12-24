@@ -29,6 +29,7 @@ import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
 import { HistoryModal, NoteHistoryModal } from './history'
 import { pluginCodeDir } from '@oxidian/paths'
+import { OwnPriority, PRIORITY_EVERY_MS, type ProcessPriority } from './own-priority'
 import { PluginSync } from './plugin-sync'
 import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type YaosDeps, type YaosState } from './yaos-switch'
 import type { NoteText } from './rules'
@@ -190,6 +191,7 @@ export class SyncController {
 			plugin.register(() => connection.removeEventListener('change', moved))
 		}
 		if (Platform.isDesktopApp) this.answerOtherPrograms()
+		if (Platform.isDesktopApp && Platform.isWin) this.keepPace()
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
 		// The sync colour is the person's on the server too (comment authors see it). Sent once the colour picker
@@ -261,6 +263,14 @@ export class SyncController {
 			now: () => Date.now()
 		})
 		plugin.registerInterval(window.setInterval(() => void asks.tick(), 1000))
+	}
+
+	/** Sync isn't slowed down while no window of Obsidian is seen (own-priority.ts). Without sync, the priority is left to Chromium. */
+	private keepPace(): void {
+		const node = (window as unknown as { require?<T>(name: string): T }).require
+		if (typeof node !== 'function') return
+		const own = new OwnPriority(node<ProcessPriority>('os'))
+		this.plugin.registerInterval(window.setInterval(() => this.engine && own.tick(), PRIORITY_EVERY_MS))
 	}
 
 	/** Shows a synced file's earlier versions: a note's texts, or another file's versions. */

@@ -1,5 +1,6 @@
-import { expect, test } from 'bun:test'
-import { TFile } from 'obsidian'
+import { expect, spyOn, test } from 'bun:test'
+import { Platform, TFile } from 'obsidian'
+import { PRIORITY_EVERY_MS } from './own-priority'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
@@ -80,5 +81,54 @@ test("a file's create event tells the engine its size as made; a change event do
 		await sync.stop()
 	} finally {
 		if (!hadWindow) delete (globalThis as { window?: unknown }).window
+	}
+})
+
+test('on Windows alone, and only with sync on, a hidden Obsidian gets its ordinary priority back; the look ends with the plugin', async () => {
+	const own = { priority: 19, getPriority: () => own.priority, setPriority: (_: number, to: number) => void (own.priority = to) }
+	const world = globalThis as { window?: unknown; require?: unknown }
+	const had = { window: world.window, require: world.require }
+	// (Whatever another test file left there: `register` finds its timers and Node's modules on it.)
+	world.window = globalThis
+	world.require = (name: string) => (name === 'os' ? own : {})
+	const platform = { ...Platform }
+	const every = spyOn(globalThis, 'setInterval')
+	/** Registers sync on such a computer, and runs once what it does every so often about the priority. */
+	const looksOnce = async (on: { isDesktopApp: boolean; isWin: boolean }, paired: boolean) => {
+		own.priority = 19
+		Object.assign(Platform, on)
+		every.mockClear()
+		const { plugin } = obsidianPlugin()
+		const endsWithPlugin: unknown[] = []
+		const sync = new SyncController({ ...plugin, registerInterval: (id: number) => (endsWithPlugin.push(id), clearInterval(id)) } as never)
+		sync.setupBackupPorts = () => ({ platform: 'linux', appData: '', storage: { getItem: () => null, removeItem: () => {} }, rm: async () => {} })
+		sync.start = async () => {}
+		sync.joinFromFile = async () => {}
+		sync.register()
+		if (paired) sync.engine = {} as never
+		let looks = 0
+		for (const [i, [look, ms]] of every.mock.calls.entries()) {
+			if (ms !== PRIORITY_EVERY_MS) continue
+			looks++
+			expect(endsWithPlugin).toContain(every.mock.results[i]!.value)
+			;(look as () => void)()
+		}
+		sync.engine = null
+		await sync.stop()
+		return { looks, priority: own.priority }
+	}
+	try {
+		expect(await looksOnce({ isDesktopApp: true, isWin: true }, true)).toEqual({ looks: 1, priority: 0 })
+		expect(await looksOnce({ isDesktopApp: true, isWin: true }, false)).toEqual({ looks: 1, priority: 19 })
+		expect(await looksOnce({ isDesktopApp: true, isWin: false }, true)).toEqual({ looks: 0, priority: 19 })
+		expect(await looksOnce({ isDesktopApp: false, isWin: false }, true)).toEqual({ looks: 0, priority: 19 })
+	} finally {
+		every.mockRestore()
+		for (const key of Object.keys(Platform)) delete (Platform as unknown as Record<string, unknown>)[key]
+		Object.assign(Platform, platform)
+		for (const name of ['window', 'require'] as const) {
+			if (had[name] === undefined) delete world[name]
+			else world[name] = had[name]
+		}
 	}
 })
