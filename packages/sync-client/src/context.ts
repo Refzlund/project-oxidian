@@ -1,5 +1,6 @@
 import { ofAWrite } from './cut-short';
 import type { MadeEmpty } from './made-empty';
+import type { MayBe } from './may-be';
 import { codeCopyDir, UNSAVED, type OwnUpdates } from './plugin-code';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
@@ -128,6 +129,8 @@ export interface Ctx {
 	merges: NoteMerges;
 	/** New notes Obsidian made empty, until their first upload (it says so: see `MadeEmpty`). */
 	madeEmpty: MadeEmpty;
+	/** The files missing here, for new ones that may be one of them. */
+	mayBe: MayBe;
 }
 
 export const CONFIG_BACKUP = '.oxidian/config-backup/';

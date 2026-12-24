@@ -50,6 +50,10 @@ export const LIMITS = {
 	missingBatch: 1000,
 	/** Most operations in one commit. */
 	commitBatch: 200,
+	/** Files a new one says it may be (`CommitOp.mayBe`), and files from elsewhere in a moved folder (`joined`). Of more, it says so. */
+	mayBeMost: 50,
+	/** Files asked about in one `files/closed`. */
+	closedMost: 1000,
 	/** Most log entries one changes request returns. */
 	changesPage: 500,
 	/** How long a socket ticket lasts. */

@@ -117,6 +117,12 @@ export const ChunkBundleRequest = v.object({
 });
 export type ChunkBundleRequest = v.InferOutput<typeof ChunkBundleRequest>;
 
+/** `CommitOp.mayBe`, and what goes with it. */
+const mayBe = v.optional(v.pipe(v.array(id), v.maxLength(LIMITS.mayBeMost)));
+const word = { mayBe, mayBeMore: v.optional(v.boolean()), copyOf: mayBe };
+/** `CommitOp.joined`. */
+const joined = v.optional(v.union([v.literal('many'), v.pipe(v.array(v.object({ fileId: id, to: path })), v.maxLength(LIMITS.mayBeMost))]));
+
 export const CommitOpSchema = v.variant('op', [
 	v.object({
 		op: v.literal('put'),
@@ -126,7 +132,8 @@ export const CommitOpSchema = v.variant('op', [
 		hash,
 		size: count,
 		mtime: count,
-		chunks: v.array(ChunkRefSchema)
+		chunks: v.array(ChunkRefSchema),
+		...word
 	}),
 	/**
 	 * A new note: `update` (a small note), or `segments` (one Yjs update per segment, in order) for a large one.
@@ -139,12 +146,13 @@ export const CommitOpSchema = v.variant('op', [
 		update: b64,
 		mtime: count,
 		segments: v.optional(v.pipe(v.array(b64), v.minLength(2), v.maxLength(200))),
-		madeEmpty: v.optional(v.boolean())
+		madeEmpty: v.optional(v.boolean()),
+		...word
 	}),
 	v.object({ op: v.literal('delete'), fileId: id, base: count }),
-	v.object({ op: v.literal('rename'), fileId: id, to: path, base: count }),
+	v.object({ op: v.literal('rename'), fileId: id, to: path, base: count, unseen: v.optional(v.boolean()) }),
 	/** The caller renamed a folder: their folder settings move with it, before the renames in the same commit (0.1.23+). */
-	v.object({ op: v.literal('folder'), from: path, to: path })
+	v.object({ op: v.literal('folder'), from: path, to: path, unseen: v.optional(v.boolean()), joined })
 ]);
 
 export const CommitRequest = v.object({
@@ -218,6 +226,14 @@ export const OthersSeeRequest = v.object({
 	agents: v.optional(v.literal(true))
 });
 export type OthersSeeRequest = v.InferOutput<typeof OthersSeeRequest>;
+
+/** Whether a file that is there may hold from now on what another held (`OverAnswer`). `hash`, `size`: of that. `mayBe`: as a new file's. */
+export const OverRequest = v.object({ fileId: id, hash, size: count, mayBe });
+export type OverRequest = v.InferOutput<typeof OverRequest>;
+
+/** Which of these files somebody is kept from, for a device that wonders whether a new file is one of them (`ClosedAnswer`). */
+export const ClosedRequest = v.object({ fileIds: v.pipe(v.array(id), v.maxLength(LIMITS.closedMost)) });
+export type ClosedRequest = v.InferOutput<typeof ClosedRequest>;
 
 export const PathSettingRequest = v.object({
 	kind: v.picklist(['file', 'folder']),
@@ -410,9 +426,10 @@ export type ServerMessage =
 	| { t: 'closed'; file: string; reason: 'hidden' | 'deleted' }
 	/**
 	 * Something to fetch again, at most every `LIMITS.agentNudgeMs`: `agents`, one of this person's agents did something
-	 * (`GET agents`); `folders`, the vault's exact folders or claims changed (`GET folders`). Older plugins ignore it.
+	 * (`GET agents`); `folders`, the vault's exact folders or claims changed (`GET folders`); `held`, somebody else's change left files of
+	 * this person's waiting for them (`GET held`). Older plugins ignore it.
 	 */
-	| { t: 'changed'; what: 'agents' | 'folders' }
+	| { t: 'changed'; what: 'agents' | 'folders' | 'held' }
 	| { t: 'error'; code: string; file?: string };
 
 /** Any schema here, and what one parses to: for packages that check with `parse` without depending on valibot. */

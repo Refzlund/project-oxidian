@@ -673,6 +673,11 @@ export class People {
 		return over;
 	}
 
+	/** When somebody joined the vault. */
+	joined(personId: string): number {
+		return this.sql.all<{ created: number }>('SELECT created FROM people WHERE person_id = ?', personId)[0]?.created ?? 0;
+	}
+
 	others(personId: string): string[] {
 		return this.sql
 			.all<{ person_id: string }>('SELECT person_id FROM people WHERE removed = 0 AND person_id != ?', personId)

@@ -88,11 +88,16 @@ function byName(paths: readonly string[]): Map<string, string[]> {
 /**
  * @description Whether one text is the other with changes made to it: at least half of the shorter one's pairs of neighbouring words
  *   are in the other too. Files that only share a name (`README.md`, `index.md`) share words as well, but seldom two in a row.
+ * @param common - pairs that don't count, as others have them too; a text that has nothing else is like none
  */
-export function alikeTexts(a: string, b: string): boolean {
-	const [short, long] = [neighbours(a), neighbours(b)].sort((x, y) => x.length - y.length);
-	return inBoth(short, long) * 2 >= short.length;
+export function alikeTexts(a: string, b: string, common?: ReadonlySet<string>): boolean {
+	const pairs = [neighbours(a), neighbours(b)];
+	const [short, long] = (common ? pairs.map((all) => all.filter((pair) => !common.has(pair))) : pairs).sort((x, y) => x.length - y.length);
+	return short.length > 0 && inBoth(short, long) * 2 >= short.length;
 }
+
+/** A text without its dates and times, which two notes of one day have in common, and without a template's places for these. */
+export const withoutDates = (text: string): string => text.replace(/\b\d{1,4}([-./])\d{1,2}\1\d{1,4}\b|\b\d{1,2}:\d{2}(:\d{2})?\b|\{\{.*?\}\}|<%.*?%>/g, ' ');
 
 /** Whether at least half of what a file held is in it still, by the same pairs of words. */
 export function stillHolds(was: string, now: string): boolean {
@@ -101,7 +106,7 @@ export function stillHolds(was: string, now: string): boolean {
 }
 
 /** A text's words, each with the one after it; its beginning and its end count as words. */
-function neighbours(text: string): string[] {
+export function neighbours(text: string): string[] {
 	const words = ['', ...wordsOf(text), ''];
 	return words.slice(1).map((word, i) => `${words[i]} ${word}`);
 }

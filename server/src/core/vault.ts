@@ -31,6 +31,9 @@ import {
 	type NoteHead,
 	type NoteTextsAnswer,
 	type OthersSeeAnswer,
+	type MarkedFolder,
+	type OverAnswer,
+	type OverRequest,
 	type PathSetting,
 	type SharingAccess,
 	type SharingEntry,
@@ -77,6 +80,7 @@ import { agentsGet } from './agents-get';
 import { AgentMade } from './agent-made';
 import { AgentPrivacy } from './agent-privacy';
 import { FolderState } from './folder-state';
+import { LeftClosed } from './left-closed';
 import { Lanes } from './lanes';
 import type { RequestPrincipal } from './agent-chats';
 import { MESSAGE_SHARE, type MachineInfo, type Over } from './agents';
@@ -138,6 +142,7 @@ export const COMMAND_KEEP_MS = 7 * 86_400_000;
  * everyone's): one held back as one of a burst (`nudge`), or the end of an agent's work in a folder (`watchWork`).
  */
 const NUDGE = 'nudge:';
+type Nudge = Extract<ServerMessage, { t: 'changed' }>['what'];
 /** Past every key starting with `NUDGE` (its last character raised by one). */
 const NUDGE_END = 'nudge;';
 
@@ -295,6 +300,7 @@ export class VaultCore {
 		this.agentPrivacy = new AgentPrivacy(sql, this.sharing, this.files, this.people.agents, this.history, this.configDir, now);
 		this.sharing.agentPrivacy = this.agentPrivacy;
 		this.sharing.agentMade = new AgentMade(sql, this.sharing, this.agentPrivacy);
+		this.sharing.leftClosed = new LeftClosed(sql, this.sharing, now, (fileId) => this.segments.text(fileId));
 		this.subs = new Subscriptions(sql, {
 			// Every device alike, a phone's widget key included: what its person may (the key's limit is on the
 			// calls it may make, see rpc.ts, never on which of its person's files a subscription reads).
@@ -538,6 +544,7 @@ export class VaultCore {
 		// A replaced segment's copy is kept as long as a replaced version: a device offline for longer keeps its
 		// unsent edits to it as a conflict copy instead of merged.
 		this.segments.collectRetired(this.now() - VERSION_KEEP_MS);
+		this.sharing.leftClosed.collect(VERSION_KEEP_MS);
 		this.people.agents.forgetOld();
 		this.dropGoneMachines();
 		return this.files.collect(VERSION_KEEP_MS, CHUNK_GRACE_MS);
@@ -890,6 +897,27 @@ export class VaultCore {
 		return this.sharing.heldFiles(this.people.authorize(p).person);
 	}
 
+	/** The caller's folders that are Private since they were found under another name (left-closed.ts). */
+	markedFolders(p: Principal): MarkedFolder[] {
+		const reader = this.people.authorize(p);
+		return reader.agent ? [] : this.sharing.leftClosed.marked(reader.person);
+	}
+
+	/** What becomes of a file that is there and holds now what another one held, by its device (`OverAnswer`). */
+	over(p: Principal, { fileId, mayBe, ...is }: OverRequest): OverAnswer {
+		const reader = this.people.authorize(p);
+		const row = getFile(this.sql, fileId);
+		if (!row || row.deleted || this.sharing.level(reader, row) === 'hidden') throw new SyncError('not-found');
+		if (reader.agent || !this.sharing.leftClosed.showsAnother(row, is, { person: reader.person, device: p.device }, mayBe && { ids: mayBe, more: false })) return { over: 'edit' };
+		return { over: row.owner === reader.person ? 'replace' : 'beside' };
+	}
+
+	/** Which of some files somebody is kept from, for the caller's own device (`ClosedAnswer`). One they can't know of isn't among them. */
+	closedOf(p: Principal, fileIds: string[]): string[] {
+		const reader = this.people.authorize(p);
+		return reader.agent ? [] : this.sharing.leftClosed.closedOf(fileIds, reader.person);
+	}
+
 	/** The owner's "Share as it is now" for a file someone else's change held back. */
 	release(p: Principal, fileId: string): void {
 		this.sharing.release(fileId, this.people.authorize(p).person);
@@ -1208,8 +1236,8 @@ export class VaultCore {
 	private readonly nudged = new Map<string, number>();
 
 	/** See `VaultHost.nudge`. The first goes at once, and one more when the gap ends if others came within it. */
-	private nudge(what: 'agents' | 'folders', personId?: string): void {
-		const conns = (what === 'agents' ? this.personConns() : this.fullConns()).filter((c) => !personId || c.principal.person === personId);
+	private nudge(what: Nudge, personId?: string): void {
+		const conns = (what === 'folders' ? this.fullConns() : this.personConns()).filter((c) => !personId || c.principal.person === personId);
 		// Nobody to tell: they ask when they connect.
 		if (!conns.length) return;
 		const key = `${NUDGE}${what}:${personId ?? ''}`;
@@ -1256,7 +1284,7 @@ export class VaultCore {
 			// Forgotten first: with nobody left to tell, `nudge` does nothing, and this would stay due for ever.
 			this.sql.run('DELETE FROM meta WHERE key = ?', key);
 			const [what, personId] = key.slice(NUDGE.length).split(':');
-			this.nudge(what as 'agents' | 'folders', personId || undefined);
+			this.nudge(what as Nudge, personId || undefined);
 		}
 	}
 
@@ -1875,6 +1903,7 @@ export class VaultCore {
 			}
 		}
 		this.sql.run('DELETE FROM access WHERE person_id = ?', personId);
+		this.sharing.leftClosed.forgetPerson(personId);
 		this.sharing.embedAccess.forget(personId);
 		this.sharing.embedAccess.forgetNames();
 		this.sharing.handOverRules(personId, reader.person);
@@ -1912,6 +1941,7 @@ export class VaultCore {
 			marker === null && !fromDevice ? null : { device: p.device, mark: marker ?? 0, ahead: marker !== null && marker > this.appliedMark(p.device), markAfter };
 		// (Not within the op: what refuses it there would undo this too.)
 		this.folderState.markChosen(p.person, ops.flatMap((op) => (op.op === 'note' || (op.op === 'put' && op.base === null) ? [op.path] : [])));
+		this.sharing.leftClosed.begins();
 		const results = this.files.commit(
 			reader,
 			ops,
@@ -1920,6 +1950,13 @@ export class VaultCore {
 			hold,
 			p.device
 		);
+		if (hold && !reader.agent) this.sql.tx(() => this.sharing.leftClosed.settle({ person: reader.person, device: p.device }));
+		// Only who can do something about it is told: the caller by the answer, somebody else whose files they are by themselves.
+		for (const person of this.sharing.leftClosed.takeNews()) {
+			const answer = results.find((r) => r.ok);
+			if (person !== reader.person) this.nudge('held', person);
+			else if (answer?.ok) answer.waits = true;
+		}
 		for (const [i, r] of results.entries()) if (r.ok && ops[i].op === 'delete') this.closeEverywhere(r.fileId, 'deleted');
 		// A file moved out of someone's sight, as a folder's marks moving can, is closed where they have it open, as after a rule
 		// change: left open, its later delete would tell them of it.
@@ -2198,6 +2235,8 @@ export class VaultCore {
 			conn.send(JSON.stringify(welcome));
 			// Connected while an agent works: told when it stops, as the devices that saw it start are.
 			if (!reader.agent) this.watchWork(reader.person);
+			// Something came into their list while none of their devices was there to hear of it. (Each tells of the same once.)
+			if (!reader.agent && this.sharing.leftClosed.hasList(reader.person)) conn.send(JSON.stringify({ t: 'changed', what: 'held' } satisfies ServerMessage));
 			return;
 		}
 		if (msg.t === 'close') {

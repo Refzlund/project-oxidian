@@ -10,6 +10,7 @@ import { EmbedAccess, type EmbedAccessHost, type NowAndSoon } from './embed-acce
 import type { Files } from './files';
 import { KeptClosed } from './kept-closed';
 import { LanePlaces } from './lane-places';
+import { NEXT, type LeftClosed } from './left-closed';
 import type { People } from './people';
 import { inFolder } from './folder-state';
 import { getFile, handedFrom, pathKey, type FileRow, type NoteRef } from './rows';
@@ -39,8 +40,14 @@ const SETTING_RULE = 'setting:';
  */
 export const REREAD = Symbol('read again by a newer reader');
 
-/** Who made a change, for `recompute`: a person or an agent (`editorOf`), null for the system, or REREAD. */
-export type Editor = string | null | typeof REREAD;
+/**
+ * The editor of a move that no device saw (`CommitOp` `unseen`): its owner moved the file, but Oxidian wasn't there to say what that opens.
+ * Stricter applies at once; looser is held until they share it, as for someone else's change (left-closed.ts).
+ */
+export const UNSEEN = Symbol('moved where no device saw it');
+
+/** Who made a change, for `recompute`: a person or an agent (`editorOf`), null for the system, REREAD or UNSEEN. */
+export type Editor = string | null | typeof REREAD | typeof UNSEEN;
 /** Whoever is invited next, as a person's id: nobody's. */
 const NEWCOMER = '\u0000newcomer';
 const TRUE_AST: FilterAst = { expr: { k: 'lit', v: true }, source: 'true' } as FilterAst;
@@ -72,6 +79,8 @@ export class Sharing implements EmbedAccessHost {
 	agentPrivacy!: AgentPrivacy;
 	/** What an access makes of files that somebody can't see. */
 	agentMade!: AgentMade;
+	/** What was closed when it went, for when it comes again elsewhere. */
+	leftClosed!: LeftClosed;
 	/** What someone other than a file's owner would have opened up, for those without a row in `access`. */
 	readonly keptClosed: KeptClosed;
 	/** What the files in lanes stand for in their bases, which an access goes by too. */
@@ -400,6 +409,7 @@ export class Sharing implements EmbedAccessHost {
 		this.sql.tx(() => {
 			// Only the owner's own mark: a handed-over one, or a renamed folder's old one, stays until it's empty.
 			this.sql.run("DELETE FROM path_settings WHERE owner = ? AND kind = ? AND target_key = ? AND scope = '' AND moving = 0", owner, kind, key);
+			if (kind === 'folder') this.leftClosed.marks(owner, resolved, level);
 			if (level) {
 				// Replaces a renamed folder's old mark on this same place: it's the owner's own mark again.
 				this.sql.run('INSERT OR REPLACE INTO path_settings (owner, kind, target, target_key, level) VALUES (?, ?, ?, ?, ?)', owner, kind, resolved, key, level);
@@ -417,12 +427,14 @@ export class Sharing implements EmbedAccessHost {
 	 * renames of that folder's files (sent in the same commit). The old mark stays, marked `moving`, for as long as
 	 * any of the owner's files are still at the old place: a rename that's refused, or a batch that never arrives,
 	 * leaves its file private rather than opening it up. It goes once the last one has left (`dropMoved`).
+	 * @param but - folders whose marks stay where they are, and those of all in them
 	 */
-	moveFolder(owner: string, from: string, to: string): void {
+	moveFolder(owner: string, from: string, to: string, but: readonly string[] = []): void {
 		const fromPath = this.folderTarget(from);
 		const toPath = this.folderTarget(to);
 		const fromKey = fromPath.toLowerCase();
-		const moving = this.settingRows(owner).filter((s) => s.kind === 'folder' && !s.moving && (s.target_key === fromKey || s.target_key.startsWith(fromKey + '/')));
+		const stays = (key: string) => but.some((folder) => `${key}/`.startsWith(`${folder.toLowerCase()}/`));
+		const moving = this.settingRows(owner).filter((s) => s.kind === 'folder' && !s.moving && (s.target_key === fromKey || s.target_key.startsWith(fromKey + '/')) && !stays(s.target_key));
 		for (const s of moving) {
 			const target = toPath + s.target.slice(fromPath.length);
 			const key = target.toLowerCase();
@@ -511,11 +523,11 @@ export class Sharing implements EmbedAccessHost {
 	 * The owner's files anywhere under a folder. Matched on `path_key` (lower-cased by JavaScript, as marks are):
 	 * SQLite's own `lower()` and `LIKE` fold only ASCII, so `Økonomi` would never match `økonomi`.
 	 */
-	ownFilesIn(owner: string, folder: string): FileRow[] {
+	ownFilesIn(owner: string, folder: string, limit = -1): FileRow[] {
 		const prefix = pathKey(folder, 'vault', owner) + '/';
 		// Every key starting with `prefix`: from it up to the same text with its last character ('/') raised by one.
 		const end = prefix.slice(0, -1) + '0';
-		return this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ?", owner, prefix, end);
+		return this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ? LIMIT ?", owner, prefix, end, limit);
 	}
 
 	// ── Working access out ──
@@ -548,6 +560,7 @@ export class Sharing implements EmbedAccessHost {
 			// (Before anybody has a row for it below: each starts held.)
 			if (agentId !== null) this.agentMade.keep(row, agentId);
 			else if (editor === row.owner) this.agentMade.keepCopy(row);
+			this.leftClosed.keep(row);
 		}
 		// Its owner's change (a rename, a move into a folder) to a new file still in its first hold: the hold starts
 		// again, as for typing (`typed`), so typing after it still restarts it.
@@ -574,7 +587,8 @@ export class Sharing implements EmbedAccessHost {
 			if (!prev) {
 				// Someone else's change is held back on this file, or a reread would open it (no row reads as
 				// hidden): a newcomer starts held too, never looser.
-				if (this.heldBack(fileId) || (editor === REREAD && target !== 'hidden')) {
+				// (A new one, from those alone who may not get it by itself: left-closed.ts.)
+				if ((created ? (this.leftClosed.waits(fileId, person) ?? this.heldBack(fileId)) : this.heldBack(fileId)) || (editor === REREAD && target !== 'hidden')) {
 					this.change(fileId, person, 'hidden', null, null, 1);
 					continue;
 				}
@@ -613,7 +627,7 @@ export class Sharing implements EmbedAccessHost {
 				}
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
-			} else if (keptClosed) {
+			} else if (keptClosed && this.leftClosed.waits(fileId, person) !== false) {
 				this.change(fileId, person, prev.level, null, null, 1);
 			} else if (editor === row.owner || editor === null) {
 				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
@@ -720,6 +734,7 @@ export class Sharing implements EmbedAccessHost {
 					this.keptClosed.set(file.file_id, null);
 				}
 				this.lanes.shared(row);
+				this.leftClosed.shared(fileId);
 				this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
 				this.changed(fileId, owner);
 				this.openUnshown(row);
@@ -732,6 +747,27 @@ export class Sharing implements EmbedAccessHost {
 		// (Where somebody has it, that it's held from another is what keeps it from who comes later: `heldBack`.)
 		if (!this.isHad(file_id)) this.keptClosed.set(file_id, kept);
 		this.sql.run("UPDATE access SET pending = NULL, loosen_at = NULL, held = 1 WHERE file_id = ? AND level = 'hidden' AND person_id NOT LIKE ?", file_id, AGENT_EDITOR + '%');
+	}
+
+	/** Nothing is held of a file any more: from here on it goes by its place and its own words. To be worked out again by whoever asks. */
+	waitNoMore(fileId: string): void {
+		this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
+		this.keptClosed.set(fileId, null);
+	}
+
+	/** A new file that nobody has yet isn't to open to these people before its owner shares it (`LeftClosed.settle`). */
+	closeTo(row: FileRow, people: readonly string[]): void {
+		this.agentPrivacy.telling([row.file_id, ...this.agentPrivacy.picturesOf(row, null)], null, () => {
+			this.leftClosed.keep(row);
+			for (const person of this.others(row.owner)) if (people.includes(person)) this.change(row.file_id, person, 'hidden', null, null, 1);
+			if (this.isNote(row)) this.recomputeAttachments(row, null);
+		});
+	}
+
+	/** The people a file is held from until its owner shares it, and `NEXT` when whoever is invited next wouldn't get it. */
+	heldFrom(fileId: string): string[] {
+		const held = this.sql.all<{ person_id: string }>('SELECT person_id FROM access WHERE file_id = ? AND held = 1 AND person_id NOT LIKE ?', fileId, AGENT_EDITOR + '%');
+		return [...(this.keptItself(fileId) ? [NEXT] : []), ...held.map((row) => row.person_id)];
 	}
 
 	/**
@@ -834,11 +870,13 @@ export class Sharing implements EmbedAccessHost {
 	 * An owner's files that others don't get yet for a reason only the owner can end with "Share now", so none that a mark covers:
 	 * - `waiting`: new, waiting for a device's live edits (the commit marker) that haven't arrived;
 	 * - `held`: someone else's change would open it up;
-	 * - `agent-made`: an access that was given files others can't see made it (agent-made.ts), and which.
+	 * - `agent-made`: an access that was given files others can't see made it (agent-made.ts), and which;
+	 * - `was-closed`: somebody couldn't see it where it was before, and no device saw it move (left-closed.ts).
 	 * `embedded`: an attachment no note of the owner's embeds (sharing it then follows the rules alone).
 	 */
-	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean }[] {
+	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made' | 'was-closed'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean }[] {
 		const makers = this.waitingMade(owner);
+		const wasClosed = this.leftClosed.waiting(owner);
 		const rows = this.sql.all<FileRow & { device_name: string | null; held_itself: number }>(
 			`SELECT f.*, COALESCE(d.name, m.name) AS device_name,
 			   (f.wait_device IS NOT NULL OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1)
@@ -858,7 +896,7 @@ export class Sharing implements EmbedAccessHost {
 		return rows.filter((r) => (r.held_itself || offered(r)) && (r.wait_device || !this.settingsCovering(r).length)).map((r) => ({
 			fileId: r.file_id,
 			path: r.path,
-			reason: r.wait_device ? 'waiting' : makers.has(r.file_id) ? 'agent-made' : 'held',
+			reason: r.wait_device ? 'waiting' : makers.has(r.file_id) ? 'agent-made' : wasClosed.has(r.file_id) ? 'was-closed' : 'held',
 			agent: r.wait_device ? undefined : (makers.get(r.file_id) ?? undefined),
 			device: r.wait_device ? (r.device_name ?? 'a removed device') : null,
 			embedded: this.isNote(r) || this.embedders(r).length > 0

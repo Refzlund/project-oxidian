@@ -8,6 +8,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
 import { SyncError } from '@oxidian/protocol'
 import type { HeldFile } from '@oxidian/sync-client'
+import type { MarkedFolder } from '@oxidian/protocol'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { settle, useTestDom, window } from '../maths-editor/test-dom'
 import type { SyncController } from './index'
@@ -19,6 +20,7 @@ const made = (path: string, name = 'Claude'): HeldFile => ({ fileId: path, path,
 
 /** What the server holds back, what it was told to share, and what it refuses. */
 let held: HeldFile[]
+let folders: MarkedFolder[]
 let released: string[]
 let refuses: string | null
 /** The file whose answer gets lost after it was shared, and whether the list can't be asked for either. */
@@ -43,6 +45,7 @@ afterAll(() => {
 })
 beforeEach(async () => {
 	held = [made('a.md'), made('b.md'), made('c.md'), made('hers.md', 'Helper')]
+	folders = []
 	released = []
 	refuses = loses = null
 	unreachable = false
@@ -51,9 +54,13 @@ beforeEach(async () => {
 	yes = true
 	globalThis.confirm = (text) => (asked.push(text!), whileAsked(), yes)
 	const api = {
-		heldFiles: async () => {
+		held: async () => {
 			if (unreachable) throw new SyncError('network')
-			return [...held]
+			return { files: [...held], folders: [...folders] }
+		},
+		setPathSetting: async (_kind: string, folder: string, level: string | null) => {
+			released.push(`${folder} ${level}`)
+			folders = folders.filter((f) => f.folder !== folder)
 		},
 		release: async (id: string) => {
 			released.push(id)
@@ -152,6 +159,24 @@ test('while the list is fetched again nothing can be shared: it would come back 
 	expect(buttons('Share all 3')[0].disabled).toBe(true)
 	await settle(30)
 	expect(buttons('Share all 3')[0].disabled).toBe(false)
+})
+
+test('folders that are Private under a new name: with nothing else in the list too, and one press takes the marks off, or keeps them', async () => {
+	held = []
+	folders = [{ folder: 'Journal', was: 'Diary' }, { folder: 'Trip', was: 'Travel' }, { folder: 'Work/Me', was: 'Job/Me' }]
+	await press('Refresh')
+	expect(text()).toContain('Private under a new name')
+	expect(text()).toContain('It was “Diary” before.')
+	await press('Keep it Private')
+	expect(released).toEqual(['Journal hidden'])
+	yes = false
+	await press('Share all 2')
+	expect(asked).toEqual(['Take the Private mark off “Trip” and “Work/Me”? Others get what is in them after about 30 seconds.'])
+	expect(released).toHaveLength(1)
+	yes = true
+	await press('Share all 2')
+	expect(released.slice(1)).toEqual(['Trip null', 'Work/Me null'])
+	expect(text()).toBe('')
 })
 
 test('not confirmed, nothing is shared', async () => {

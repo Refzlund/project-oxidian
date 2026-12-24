@@ -3,6 +3,7 @@ import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, ty
 import { syncBlob } from './blob-sync';
 import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, textHash, type Ctx } from './context';
 import type { Stat } from './ports';
+import { putOver } from './put-over';
 import { replaceNote } from './swap';
 import { unchanged, type TreeRecord } from './tree';
 
@@ -109,6 +110,7 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 	}
 	// An edit put into the document goes up by itself: held, it stays on the disk alone.
 	if (!(await ctx.leaving.mayGo(path, stat, hash))) return;
+	if (await putOver(ctx, rec, { hash, size: text.length })) return;
 	// A note with a record but no Yjs state here (imported from the setup program's list, or kept through a folder
 	// reset) would read as an empty document, and the disk's edit merged into it would send the whole text again:
 	// the server's state comes first. Offline, that throws, and the edit waits for the next look.
@@ -238,11 +240,11 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 	const stat = await ctx.fs.stat(path);
 	const mtime = stat?.mtime ?? 0;
 	// Obsidian made it empty: the server holds it while it's typed, whatever it holds now (see `MadeEmpty`).
-	const madeEmpty = ctx.madeEmpty.has(path) ? { madeEmpty: true } : {};
+	const made = ctx.madeEmpty.has(path) ? { madeEmpty: true, ...(await ctx.mayBe.of(path, { text: '' })) } : await ctx.mayBe.of(path, { text });
 	const op =
 		docs.length > 1
-			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))), ...madeEmpty }
-			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime, ...madeEmpty };
+			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))), ...made }
+			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime, ...made };
 	return { op, docs, text, read: { size: stat?.size ?? 0, mtime } };
 }
 
@@ -302,6 +304,7 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 
 async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void> {
 	if (!mayDelete(ctx, path)) return;
+	await ctx.mayBe.more([rec]);
 	const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
 	if (result.ok || result.code === 'not-found') {
 		await ctx.tree.delete(path);

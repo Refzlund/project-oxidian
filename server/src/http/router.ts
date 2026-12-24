@@ -35,6 +35,8 @@ import {
 	RulesRequest,
 	FilesAtRequest,
 	OthersSeeRequest,
+	ClosedRequest,
+	OverRequest,
 	PathSettingRequest,
 	NoteHeadsRequest,
 	NoteTextsRequest,
@@ -343,7 +345,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'GET' && rest === 'snapshot') return json(await call('snapshot', p));
 	if (method === 'GET' && rest === 'invites/preview') return json(await call('invitePreview', p));
-	if (method === 'GET' && rest === 'held') return json({ files: await call('heldFiles', p) });
+	if (method === 'GET' && rest === 'held') return json({ files: await call('heldFiles', p), folders: await call('markedFolders', p) });
 	if (method === 'GET' && rest === 'sharing') return json(await call('sharingTree', p));
 	if (method === 'POST' && rest === 'notes/heads') {
 		const req = await body<{ ids: string[] }>(NoteHeadsRequest);
@@ -357,6 +359,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const req = await body<OthersSeeRequest>(OthersSeeRequest);
 		return json(await call('othersSee', p, req.files, req.folders, !!req.agents));
 	}
+	if (method === 'POST' && rest === 'files/over') return json(await call('over', p, await body<OverRequest>(OverRequest)));
+	if (method === 'POST' && rest === 'files/closed') return json({ closed: await call('closedOf', p, (await body<ClosedRequest>(ClosedRequest)).fileIds) });
 	// The setup program's note download before Obsidian opens: whole texts as UTF-8 bytes (0.1.33+).
 	if (method === 'POST' && rest === 'notes/texts') {
 		const req = await body<NoteTextsRequest>(NoteTextsRequest);

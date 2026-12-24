@@ -166,7 +166,7 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 				return;
 			}
 			if (!after || after.mtime !== item.mtime || after.size !== up.size) return void left.push(item.path);
-			const op: CommitOp = { op: 'put', path: item.path, base: null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks };
+			const op: CommitOp = { op: 'put', path: item.path, base: null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks, ...(await ctx.mayBe.of(item.path, up)) };
 			ready.push({ path: item.path, op, done: (r) => blobDone(ctx, item.path, up, after.mtime, r) });
 		});
 	}

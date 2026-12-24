@@ -11,12 +11,17 @@ import {
 	type CommitResult,
 	type Device,
 	type FileBuilds,
+	type FileId,
 	type FileMeta,
 	type FilesAtAnswer,
 	type InviteKind,
 	type LogEntry,
 	type OpenInvite,
 	type OthersSeeAnswer,
+	type MarkedFolder,
+	type ClosedAnswer,
+	type OverAnswer,
+	type OverRequest,
 	type NoteHead,
 	type NoteTextsAnswer,
 	type PathSetting,
@@ -342,7 +347,16 @@ export class Api {
 	widgetCommand = (cmd: WidgetCommand) => this.authed<{ fileId: string }>('widget', { method: 'POST', body: JSON.stringify({ cmd }) });
 
 	/** The caller's own files held back from others, and why (`HeldFile.reason`). */
-	heldFiles = () => this.authed<{ files: HeldFile[] }>('held').then((r) => r.files);
+	heldFiles = () => this.held().then((r) => r.files);
+
+	/** `heldFiles`, and the caller's folders that are Private since they were found under another name (none from an older server). */
+	held = () => this.authed<{ files: HeldFile[]; folders?: MarkedFolder[] }>('held').then(({ files, folders = [] }) => ({ files, folders }));
+
+	/** What becomes of a file that is there and holds now what another held (`OverAnswer`). */
+	over = (fileId: FileId, is: Omit<OverRequest, 'fileId'>) => this.authed<OverAnswer>('files/over', { method: 'POST', body: JSON.stringify({ fileId, ...is }) }).then((r) => r.over);
+
+	/** Those of some files, `LIMITS.closedMost` at most, that somebody is kept from (`ClosedAnswer`). */
+	closed = (fileIds: FileId[]) => this.authed<ClosedAnswer>('files/closed', { method: 'POST', body: JSON.stringify({ fileIds }) }).then((r) => r.closed);
 
 	/** Makes the caller's recovery link (cancelling the one before); its code is only ever returned here. */
 	createRecovery = () => this.authed<{ code: string; created: number }>('recovery', { method: 'POST', body: '{}' });
@@ -361,6 +375,9 @@ export class Api {
 	/** Where `commit` reports each request sent and answered (`Ports.trace`); the engine sets it. */
 	trace: (event: 'send' | 'ack', fields: Record<string, unknown>) => void = () => {};
 
+	/** Hears of something new that waits for this person, or was marked Private for them (`held`); the engine sets it. */
+	waiting: () => void = () => {};
+
 	/** `marker`: this device's live note edits made so far (new files wait on the server until it has them). */
 	commit = async (ops: CommitOp[], marker?: number): Promise<CommitResult[]> => {
 		this.trace('send', { ops: ops.length, first: opLabel(ops[0]) });
@@ -369,6 +386,7 @@ export class Api {
 		const body = marker !== undefined ? { ops, marker, markAfter: true } : { ops };
 		const { results } = await this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(body) });
 		this.trace('ack', { ops: ops.length, ok: results.filter((r) => r.ok).length, first: opLabel(ops[0]) });
+		if (results.some((result) => result.ok && result.waits)) this.waiting();
 		return results;
 	};
 
@@ -399,8 +417,8 @@ export class Api {
 	noteHeads = (ids: string[]) => this.authed<{ heads: NoteHead[] }>('notes/heads', { method: 'POST', body: JSON.stringify({ ids }) }).then((r) => r.heads);
 
 	/**
-	 * Notes' whole texts as UTF-8 bytes (base64), at most `LIMITS.noteTextsBatch` ids a call (servers 0.1.33+). The
-	 * engine never needs it (it syncs Yjs state); it is the setup program's download, called here by its tests.
+	 * Notes' whole texts as UTF-8 bytes (base64), at most `LIMITS.noteTextsBatch` ids a call (servers 0.1.33+): the setup
+	 * program's download, called here by its tests. The engine syncs Yjs state, and asks for one note only (put-over.ts).
 	 */
 	noteTexts = (ids: string[]) => this.authed<NoteTextsAnswer>('notes/texts', { method: 'POST', body: JSON.stringify({ ids }) });
 
@@ -450,9 +468,10 @@ export interface HeldFile {
 	 * What its owner alone ends (`Api.release`):
 	 * - `waiting`: it's new, and waits for live edits of its `device`;
 	 * - `held`: somebody else's change, or that of one of their AI accesses, would open it;
-	 * - `agent-made`: an access of theirs that was given files others can't see made it (`agent`), and nobody has shared it yet.
+	 * - `agent-made`: an access of theirs that was given files others can't see made it (`agent`), and nobody has shared it yet;
+	 * - `was-closed`: somebody couldn't see it where it was before, and it was moved while Oxidian didn't hear of it.
 	 */
-	reason: 'waiting' | 'held' | 'agent-made';
+	reason: 'waiting' | 'held' | 'agent-made' | 'was-closed';
 	/** `agent-made`: the access, also one that has ended; absent when it isn't known any more. */
 	agent?: { agentId: string; name: string };
 	/** The device whose live edits it waits for. */

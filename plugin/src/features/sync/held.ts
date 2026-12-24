@@ -5,35 +5,56 @@ import { count, cut, listed } from './agents/wording'
 /** Why a file is kept from others that was made through an AI access that has Private files. */
 export const AGENT_MADE = "Others don't see this file yet. An AI that has your Private files made it. Share it when you've looked at it. If it's a note, pictures in it that the AI made and that wait too are shared with it."
 
+/** Why files wait that were moved, or got another name, where Oxidian didn't see it, or that may have been. */
+const wasClosed = (n: number): string =>
+	n === 1
+		? "This may be a file that others couldn't see where it was before, and Oxidian didn't see it move. So they don't see it here until you share it."
+		: "These may be files that others couldn't see where they were before, and Oxidian didn't see them move. So they don't see them here until you share them. To keep the folder they're in from others, mark it Private in the Sharing view."
+
+/** Over folders that are Private under a new name. */
+export const foldersText = (n: number): string => `Oxidian didn't see ${n === 1 ? 'this folder get its name. It is Private, as it was' : 'these folders get their names. They are Private, as they were'} under the one before, with all that you put in ${n === 1 ? 'it' : 'them'}.`
+
+/** What is asked before folders' marks are taken off. */
+export const unmarkQuestion = (folders: readonly string[]): string => `Take the Private mark off ${listed(folders.map((folder) => `“${cut(folder, 120)}”`), 10)}? Others get what is in ${folders.length === 1 ? 'it' : 'them'} after about 30 seconds.`
+
 /** Why one of your files isn't shared yet, in a sentence. */
 export function describeHeld(f: HeldFile): string {
 	if (f.reason === 'waiting') {
 		return `New, and waiting for the edits made on ${f.device} to arrive (a note there may embed it). Until then nobody else gets it. If that device is lost or can't connect, share it now.`
 	}
 	if (f.reason === 'agent-made') return AGENT_MADE
+	if (f.reason === 'was-closed') return wasClosed(1)
 	return "A change by someone else, or by an AI of yours, would share it more widely, so it stays as it was until you share it as it is now."
 }
 
-/** The new files one AI access made that wait for their owner's look: an AI can easily make fifty. */
-export interface MadeGroup {
+/** Files that wait for one reason, which is said once over them: the new ones of an AI access, or those that were moved. Either can easily be fifty. */
+export interface HeldGroup {
 	id: string
 	title: string
+	/** Why these wait. */
+	why: string
 	files: HeldFile[]
 }
 
-/** What waits, those an AI made by the access they were made with, in the order they came in. */
-export function heldGroups(files: readonly HeldFile[]): { made: MadeGroup[]; rest: HeldFile[] } {
-	const made = new Map<string, MadeGroup>()
+/** What waits: those that were moved together, those an AI made by the access they were made with, in the order they came in. */
+export function heldGroups(files: readonly HeldFile[]): { groups: HeldGroup[]; rest: HeldFile[] } {
+	const byId = new Map<string, Omit<HeldGroup, 'why'> & { why: (n: number) => string }>()
+	const rest: HeldFile[] = []
 	for (const file of files) {
-		if (file.reason !== 'agent-made') continue
-		const id = file.agent?.agentId ?? ''
-		if (!made.has(id)) made.set(id, { id, title: file.agent ? `Made with “${cut(file.agent.name)}”` : 'Made by an AI', files: [] })
-		made.get(id)!.files.push(file)
+		if (file.reason !== 'agent-made' && file.reason !== 'was-closed') {
+			rest.push(file)
+			continue
+		}
+		const moved = file.reason === 'was-closed'
+		const id = moved ? 'moved' : `by ${file.agent?.agentId ?? ''}`
+		const title = moved ? 'Moved, or under another name' : file.agent ? `Made with “${cut(file.agent.name)}”` : 'Made by an AI'
+		if (!byId.has(id)) byId.set(id, { id, title, why: moved ? wasClosed : groupText, files: [] })
+		byId.get(id)!.files.push(file)
 	}
-	return { made: [...made.values()], rest: files.filter((f) => f.reason !== 'agent-made') }
+	return { groups: [...byId.values()].map((group) => ({ ...group, why: group.why(group.files.length) })), rest }
 }
 
-/** Over a group's files. */
+/** Over the files an AI made. */
 export const groupText = (n: number): string => (n === 1 ? AGENT_MADE : "Others don't see these files yet. An AI that has your Private files made them. Share them when you've looked at them. With a note, pictures in it that the AI made and that wait too are shared.")
 
 // ── Sharing them ──
@@ -57,7 +78,7 @@ export const atOnceQuestion = (file: Waiting): string | null => (isNote(file) ? 
 
 /** What "Share now" asks before going ahead, or null when there's nothing to say first. */
 export function shareWarning(f: HeldFile): string | null {
-	if (!f.embedded && f.reason !== 'agent-made') return 'The note that embeds this never arrived. It will follow your rules, and with none everyone gets it, at once.'
+	if (!f.embedded && f.reason !== 'agent-made' && f.reason !== 'was-closed') return 'The note that embeds this never arrived. It will follow your rules, and with none everyone gets it, at once.'
 	return atOnceQuestion(f)
 }
 /** What "Share all" asks first. */

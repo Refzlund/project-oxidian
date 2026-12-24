@@ -24,6 +24,7 @@ import { askDisk, Asks } from './asked'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { askText, personNoticeText, startedOverText } from './notice-text'
+import { TellHeld } from './tell-held'
 import { removePairedFile, writePairedFile } from './paired-file'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -47,6 +48,9 @@ export type SyncState = EngineEvents['status']['state'] | 'off'
 
 /** Hidden folders and settings aren't in Obsidian's vault events, so they're rescanned now and then. */
 const RESCAN_MS = 60_000
+
+/** What was in "Held back from others" when it was last told of, on this device. */
+const HELD_TOLD_KEY = 'oxidian-sync-held-told'
 
 /** Everything sync does inside Obsidian: pairing, the engine's lifetime, vault events, editors, status. */
 export class SyncController {
@@ -245,6 +249,18 @@ export class SyncController {
 		})
 	}
 
+	/** What waits for this person to share it, told of in one line. */
+	private readonly tellHeld = new TellHeld({
+		held: async () => (await this.engine?.api.held()) ?? { files: [], folders: [] },
+		told: () => (this.plugin.app.loadLocalStorage(HELD_TOLD_KEY) as string[] | null) ?? [],
+		setTold: (keys) => this.plugin.app.saveLocalStorage(HELD_TOLD_KEY, keys.length ? keys : null),
+		notice: (text) => new Notice(text, 0),
+		after: (ms, run) => {
+			const timer = window.setTimeout(run, ms)
+			return () => window.clearTimeout(timer)
+		}
+	})
+
 	/** Programs on this computer may ask whether files have reached the server (asked.ts). Only where Oxidian runs on a computer. */
 	private answerOtherPrograms(): void {
 		const { plugin } = this
@@ -381,6 +397,8 @@ export class SyncController {
 				this.askedAbout = deletes
 				new Notice(askText(deletes), 0)
 			}),
+			engine.on('waits-to-be-shared', () => this.tellHeld.soon()),
+			engine.on('replaced', ({ path }) => this.tellHeld.gone(path)),
 			engine.on('config-adopted', ({ files, backup }) =>
 				new Notice(
 					`Sync: this device took the vault's settings. Its own ${files.length} differing settings file${files.length === 1 ? '' : 's'} (plugins, themes and the like) are kept in ${backup}, which doesn't sync.`,
@@ -506,6 +524,7 @@ export class SyncController {
 		this.pluginSync = null
 		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
 		this.localPluginTimer = null
+		this.tellHeld.end()
 		this.bindings.unbindAll()
 		this.views.unbindAll()
 		for (const off of this.offEngine) off()

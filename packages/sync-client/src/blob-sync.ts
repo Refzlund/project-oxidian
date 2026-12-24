@@ -8,6 +8,7 @@ import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
 import { isOwnCode, keepCopy, manifestVersion, ownCodeDir, ownCodeOnServer, runsOxidian, runsPlugins, tellReplaced, UNSAVED } from './plugin-code';
 import { diskOf } from './plugin-staging';
+import { putOver } from './put-over';
 import { afterFailing } from './swap';
 import { RACY_MS, unchanged, type TreeRecord } from './tree';
 
@@ -69,6 +70,7 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 	// Missing, but not deleted: a write of ours was cut short, and the file it was to replace is still beside it.
 	if (rec && !disk.exists && (await putOldBack(ctx, path))) return syncBlob(ctx, path, remote, depth);
 	if (remote === undefined && rec && disk.exists && disk.hash !== rec.hash && !(await ctx.leaving.mayGo(path, disk, disk.hash))) return;
+	if (rec && disk.exists && disk.hash !== rec.hash && (await putOver(ctx, rec, disk))) return;
 	const unknown = remote === undefined && !rec && own;
 	// (Refused as it is, by a vault without Oxidian: only its log can bring news of that, not another look at its list.)
 	if (unknown && disk.exists && ctx.refused.get(path) === disk.hash) return;
@@ -200,6 +202,7 @@ async function execute(
 			// The move decides. Notes have the same guard (`syncNoteLocal`).
 			// What the log tells of a file never deletes one that is missing here: a scan counts what is missing first (as for notes).
 			if (told || ctx.movingFrom(path) || !mayDelete(ctx, path)) return;
+			await ctx.mayBe.more([rec!]);
 			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
 			if (result.ok) await ctx.tree.delete(path);
 			// Changed or gone there meanwhile: planned again with what is there now. (On a person's device any refusal ends so: one of
@@ -257,7 +260,8 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		hash: up.hash,
 		size: up.size,
 		mtime: after.mtime,
-		chunks: up.chunks
+		chunks: up.chunks,
+		...(rec ? {} : await ctx.mayBe.of(path, up))
 	};
 	const [result] = await ctx.api.commit([op], rec ? undefined : ctx.notes.markerForCommit());
 	if (result.ok) {

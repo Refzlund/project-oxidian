@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { askText, personNoticeText, startedOverText } from './notice-text'
+import { askText, personNoticeText, startedOverText, waitsText } from './notice-text'
 
 const when = () => 'yesterday'
 
@@ -54,6 +54,18 @@ test('missing files: that they can be put back, and that nothing goes before an 
 	)
 	expect(askText(1)).toContain("1 file is missing on this device. If you didn't")
 	expect(askText(1)).toContain("It isn't deleted on the server until you answer")
+})
+
+test('files that wait to be shared: why, and where', () => {
+	const said = (more: Partial<Parameters<typeof waitsText>[0]>) => waitsText({ files: [], folders: [], replaced: [], ...more })
+	const where = ' See Settings → Oxidian → Sync → Held back from others.'
+	const [journal, trip] = [{ folder: 'Journal', was: 'Diary' }, { folder: 'Trip', was: 'Travel' }]
+	expect(said({})).toBeNull()
+	expect(said({ files: ['Open/a.md'] })).toBe(`Sync: others don’t see Open/a.md until you share it.${where}`)
+	expect(said({ files: Array.from({ length: 1200 }, (_, i) => `${i}.md`) })).toBe(`Sync: others don’t see 1,200 files until you share them.${where}`)
+	expect(said({ folders: [journal], files: ['a.md', 'b.md'] })).toBe(`Sync: “Journal” is Private, as “Diary” was before. Others don’t see a.md, b.md until you share them.${where}`)
+	expect(said({ folders: [journal, trip] })).toBe(`Sync: 2 folders are Private, as they were under the names they had before.${where}`)
+	expect(said({ files: ['a.md'], replaced: ['a.md'] })).toBe(`Sync: others don’t see a.md until you share it. The file that was there before, a.md, is under Recently deleted.${where}`)
 })
 
 test('starting over says nothing was deleted, and why, in plain words', () => {

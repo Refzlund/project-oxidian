@@ -415,7 +415,39 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	undefined,
 	undefined,
 	// 43: the log keeps one line for a file that changed many times; one written before that is gone through in steps (log-repeats.ts).
-	markLogRepeats
+	markLogRepeats,
+	// 44 and 45 are held for another branch, as 27 and 28 are.
+	undefined,
+	undefined,
+	// 46: left-closed.ts. Files a person's device deleted, and from whom each was kept (`left_closed`: `kept`, JSON, `[]` for an open one;
+	// `words`: those of them who were by nothing but what it said itself); who waits for a new or moved file until its owner shares it, and
+	// the closed file it may be (`came_closed`: `people`, JSON; `was`); new files, with what they held as they came, which of them are ones
+	// that went (`was`), and the folder that seems to be a closed one's new name by that (`came_from`); when a device last made one of those
+	// (`came_last`); folders marked Private because of it (`marked_closed`: `off_at`, when their person took the mark off).
+	// → KEY: Cloudflare counts a written row for the table and for each index (100,000 a day on its free plan, for a whole server). So the
+	//   key is the content, which is asked for most, and an open file is in no other index.
+	`
+	CREATE TABLE IF NOT EXISTS left_closed (
+		person TEXT NOT NULL, hash TEXT NOT NULL, name_key TEXT NOT NULL, file_id TEXT NOT NULL, device TEXT, path TEXT NOT NULL,
+		path_key TEXT NOT NULL, size INTEGER NOT NULL, kept TEXT NOT NULL, words TEXT NOT NULL, at INTEGER NOT NULL,
+		PRIMARY KEY (person, hash, name_key, file_id)
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS left_closed_name ON left_closed (person, name_key, device, at) WHERE kept != '[]';
+	CREATE INDEX IF NOT EXISTS left_closed_path ON left_closed (person, path_key) WHERE kept != '[]';
+	CREATE TABLE IF NOT EXISTS came_closed (file_id TEXT PRIMARY KEY, people TEXT NOT NULL, was TEXT NOT NULL) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS came_from (
+		file_id TEXT PRIMARY KEY, person TEXT NOT NULL, device TEXT, hash TEXT NOT NULL, name_key TEXT NOT NULL,
+		was INTEGER NOT NULL, folder_key TEXT, at INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS came_from_hash ON came_from (person, hash, name_key);
+	CREATE INDEX IF NOT EXISTS came_from_name ON came_from (person, name_key) WHERE was = 0;
+	CREATE INDEX IF NOT EXISTS came_from_folder ON came_from (folder_key) WHERE folder_key IS NOT NULL;
+	CREATE TABLE IF NOT EXISTS came_last (device TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS marked_closed (
+		person TEXT NOT NULL, was TEXT NOT NULL, was_key TEXT NOT NULL, folder TEXT NOT NULL, folder_key TEXT NOT NULL,
+		at INTEGER NOT NULL, off_at INTEGER, PRIMARY KEY (person, was_key, folder_key)
+	) WITHOUT ROWID
+	`
 ];
 
 /**

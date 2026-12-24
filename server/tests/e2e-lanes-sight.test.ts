@@ -315,12 +315,11 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 			const [other] = await claude(LESS, 'Other');
 			const before = await noteAt(laptop, `${lane.folder}/pay/salaries.md`);
 			await renameUnseen(laptop, lane.folder, 'Site/Lanes/kept', (path, was) => (written && /salaries|table/.test(path) ? `${was}and more\n` : was));
-			// They are other files now, by their ids.
-			expect(await noteAt(laptop, 'Site/Lanes/kept/pay/salaries.md')).not.toBe(before);
+			expect(await noteAt(laptop, 'Site/Lanes/kept/pay/salaries.md')).toBe(before);
 			const [later] = await claude(LESS, 'Later');
-			// (What was made in the lane is a file like any other there, as when each is renamed.)
-			for (const d of [other, later]) expect((await paths(d)).filter((p) => p.startsWith('Site/Lanes/'))).toEqual(['Site/Lanes/kept/about.md', 'Site/Lanes/kept/new.md', 'Site/Lanes/kept/pay/bonus.md']);
-			for (const d of [other, later]) for (const words of ['salary words', 'salary,table']) expect([words, sentTo(world, d).includes(words)]).toEqual([words, false]);
+			// (They are the same files, and what was made in the lane's `pay` goes by that place still, as with a folder renamed in Obsidian.)
+			for (const d of [other, later]) expect((await paths(d)).filter((p) => p.startsWith('Site/Lanes/'))).toEqual(['Site/Lanes/kept/about.md', 'Site/Lanes/kept/new.md']);
+			for (const d of [other, later]) for (const words of ['salary words', 'salary,table', 'bonus words']) expect([words, sentTo(world, d).includes(words)]).toEqual([words, false]);
 			// The access that took them has them still.
 			expect(await paths(worker)).toEqual(expect.arrayContaining(['Site/Lanes/kept/pay/salaries.md', 'Site/Lanes/kept/pay/table.csv']));
 		});
@@ -331,7 +330,14 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 		await online(basia);
 		await laptop.engine.api.setRules([{ id: 'pay', filter: 'file.inFolder("Site/pay") || file.inFolder("Site/Lanes")', who: 'everyone', level: 'hidden' }]);
 		await renameUnseen(laptop, lane.folder, 'Site/.kept/x');
-		expect((await paths(basia)).filter((p) => p.startsWith('Site/.kept/'))).toEqual(['Site/.kept/x/about.md', 'Site/.kept/x/new.md', 'Site/.kept/x/pay/bonus.md']);
+		// (All of the lane was kept from her by its place, so each waits here for its owner to share it.)
+		const seen = async () => (await paths(basia)).filter((p) => p.startsWith('Site/.kept/'));
+		expect(await seen()).toEqual([]);
+		const { files } = await laptop.engine.api.held();
+		expect(files).toHaveLength(5);
+		for (const { fileId, path } of files) if (!/salaries|table/.test(path)) await laptop.engine.api.release(fileId);
+		await write(laptop, {});
+		expect(await seen()).toEqual(['Site/.kept/x/about.md', 'Site/.kept/x/new.md', 'Site/.kept/x/pay/bonus.md']);
 	});
 
 	test('of several copies of one name, a new file is the one whose folders are named most alike', async () => {

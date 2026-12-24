@@ -91,6 +91,16 @@ export type CommitOp =
 			size: number;
 			mtime: number;
 			chunks: ChunkRef[];
+			/**
+			 * Of a new file: those it may be, that are missing on this device or went lately. If one of them is closed to somebody, this one stays
+			 * so until its person shares it. Always there, empty when it's none of them: a device that looked says so. (Older servers don't know
+			 * any of these.)
+			 */
+			mayBe?: FileId[];
+			/** All of `mayBe` are closed to somebody, and there are more such than it may list. */
+			mayBeMore?: boolean;
+			/** Files that are there and hold the same: if one of them is closed to somebody, others get this one a little later. */
+			copyOf?: FileId[];
 	  }
 	| {
 			op: 'note';
@@ -102,11 +112,20 @@ export type CommitOp =
 			segments?: string[];
 			/** Obsidian made it empty: held from others while it's typed, whatever it holds now (servers 0.1.35+). */
 			madeEmpty?: boolean;
+			/** As a `put`'s. */
+			mayBe?: FileId[];
+			mayBeMore?: boolean;
+			copyOf?: FileId[];
 	  }
 	| { op: 'delete'; fileId: FileId; base: number }
-	| { op: 'rename'; fileId: FileId; to: string; base: number }
-	/** The caller renamed a folder: their folder settings move with it (send it before that folder's renames). */
-	| { op: 'folder'; from: string; to: string };
+	/** `unseen`: the device found it moved, with nothing that told of it. What that would open waits for its owner to share it. */
+	| { op: 'rename'; fileId: FileId; to: string; base: number; unseen?: boolean }
+	/**
+	 * The caller renamed a folder: their folder settings move with it (send it before that folder's renames). `unseen`: found by a device,
+	 * with nothing that told of it. Closed as a whole at its old place, it's marked Private at the new one, unless somebody else has one of
+	 * the files that are in it now and came from elsewhere (`joined`; `many`: more than `LIMITS.mayBeMost`).
+	 */
+	| { op: 'folder'; from: string; to: string; unseen?: boolean; joined?: { fileId: FileId; to: string }[] | 'many' };
 
 /**
  * A Private mark an owner set in the Sharing view: on one of their files (`target` is its id, so it follows renames)
@@ -209,8 +228,29 @@ export interface OthersSeeAnswer {
 }
 
 export type CommitResult =
-	| { ok: true; fileId: FileId; version: number }
+	/** `waits`, on one of a commit's: something new waits for the caller, or was marked Private for them (`GET held`). */
+	| { ok: true; fileId: FileId; version: number; waits?: true }
 	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta };
+
+/**
+ * `POST files/over`: `edit`, it's a change like any other; `replace`, the caller's file there goes, and what is there now goes up as a new
+ * one; `beside`, the file is somebody else's and stays as it is, and what is there now goes to a name beside it. An older server: 404.
+ */
+export interface OverAnswer {
+	over: 'edit' | 'replace' | 'beside';
+}
+
+/** `POST files/closed`: those of the files asked about that somebody is kept from, also of ones that went lately. An older server: 404. */
+export interface ClosedAnswer {
+	closed: FileId[];
+}
+
+/** A folder that is Private since it was found under another name, or its files were (`GET held`). */
+export interface MarkedFolder {
+	folder: string;
+	/** The name it had. */
+	was: string;
+}
 
 export interface Person {
 	personId: PersonId;

@@ -1,3 +1,4 @@
+import { foldPath } from '@oxidian/paths';
 import type { FileKind } from '@oxidian/protocol';
 import type { LocalStore } from './ports';
 import type { Swap } from './swap';
@@ -52,6 +53,8 @@ const F = 'fid:';
 export class TreeStore {
 	private byPath = new Map<string, TreeRecord>();
 	private byId = new Map<string, string>();
+	/** The paths of each name, and of each content: made when first asked for (`named`, `holding`), and kept up from then on. */
+	private lists: { names: Map<string, Set<string>>; contents: Map<string, Set<string>> } | null = null;
 
 	constructor(
 		private readonly store: LocalStore,
@@ -78,6 +81,37 @@ export class TreeStore {
 		return this.byPath.size;
 	}
 
+	/** The files of a name, by its folded spelling (`foldPath`). */
+	named(name: string): TreeRecord[] {
+		return this.at(this.listed().names.get(name));
+	}
+
+	/** The files that hold this, as they were last synced; a stand-in, as the server has it. */
+	holding(hash: string): TreeRecord[] {
+		return this.at(this.listed().contents.get(hash));
+	}
+
+	private at(paths: Iterable<string> = []): TreeRecord[] {
+		return [...paths].flatMap((path) => this.byPath.get(path) ?? []);
+	}
+
+	private listed() {
+		if (this.lists) return this.lists;
+		this.lists = { names: new Map(), contents: new Map() };
+		for (const rec of this.byPath.values()) this.list(rec, true);
+		return this.lists;
+	}
+
+	private list(rec: TreeRecord, isThere: boolean): void {
+		if (!this.lists) return;
+		const { names, contents } = this.lists;
+		for (const [paths, key] of [[names, foldPath(rec.path.slice(rec.path.lastIndexOf('/') + 1))], [contents, rec.placeholder?.hash || rec.hash]] as const) {
+			const same = paths.get(key) ?? new Set();
+			if (isThere) paths.set(key, same.add(rec.path));
+			else if (same.delete(rec.path) && !same.size) paths.delete(key);
+		}
+	}
+
 	all(): TreeRecord[] {
 		return [...this.byPath.values()];
 	}
@@ -98,6 +132,7 @@ export class TreeStore {
 		const rec = this.byPath.get(path);
 		if (!rec) return;
 		this.byPath.delete(path);
+		this.list(rec, false);
 		if (this.byId.get(rec.fileId) === path) {
 			this.byId.delete(rec.fileId);
 			await this.store.delete(F + rec.fileId);
@@ -106,6 +141,9 @@ export class TreeStore {
 	}
 
 	private remember(rec: TreeRecord) {
+		const had = this.byPath.get(rec.path);
+		if (had) this.list(had, false);
+		this.list(rec, true);
 		this.byPath.set(rec.path, rec);
 		this.byId.set(rec.fileId, rec.path);
 	}

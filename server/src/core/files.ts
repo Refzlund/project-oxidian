@@ -9,14 +9,14 @@ import {
 	type FileMeta,
 	type LogEntry
 } from '@oxidian/protocol';
-import { classifyPath, scopeOf, syncs } from '@oxidian/paths';
+import { adminOnly, classifyPath, scopeOf, syncs } from '@oxidian/paths';
 import { AGENT_EDITOR, editorOf, mayWritePath, type Reader } from './access';
 import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
 import type { Level } from '@oxidian/protocol';
 import type { AgentScope } from '@oxidian/access';
 import type { Sql } from './sql';
 import type { Agents } from './agents';
-import type { Sharing } from './sharing';
+import { UNSEEN, type Editor, type Sharing } from './sharing';
 import { isBasePath } from './base-facts';
 import { LogRepeats } from './log-repeats';
 import type { Meter } from './meter';
@@ -291,6 +291,7 @@ export class Files {
 	commit(reader: Reader, ops: CommitOp[], notes: NoteSink, facts: (WorkerFacts | WorkerBaseFacts | null)[] = [], hold: Hold | null = null, device: string | null = null): CommitResult[] {
 		this.hold = hold;
 		this.device = device;
+		this.ownerCloses = null;
 		return ops.map((op, i) => {
 			try {
 				return this.sql.tx(() => this.apply(reader, op, notes, facts[i] ?? null));
@@ -442,6 +443,8 @@ export class Files {
 
 	private hold: Hold | null = null;
 	private device: string | null = null;
+	/** `LeftClosed.hasClosed` of who makes the commit under way, once it's asked. */
+	private ownerCloses: boolean | null = null;
 
 	/** Whether the commit under way is a device's own, not a file the server makes itself. */
 	get ofDevice(): boolean {
@@ -468,13 +471,16 @@ export class Files {
 	 * then `LIMITS.newFileHoldMs`. From a device before `markAfter`, after its marker's edits if ahead, it is held
 	 * `LIMITS.holdMs`, as every new file was, since an embed typed during its commit could still be on its way.
 	 */
-	private holdNew(fileId: string, scope: string, kind: 'empty-note' | 'note' | 'blob', owner: string): void {
+	private holdNew(fileId: string, scope: string, kind: 'empty-note' | 'note' | 'blob', owner: string, { looked, copyOf = [] }: { looked: boolean; copyOf?: readonly string[] }): void {
 		if (scope !== 'vault') return;
 		const from = this.hold;
 		const waits = kind === 'blob' && !!from && (from.ahead || from.markAfter);
 		const chosen = this.sql.all<{ h: number | null }>('SELECT note_hold AS h FROM people WHERE person_id = ?', owner)[0]?.h;
-		// A device from before it marked after commits (`markAfter`) also sends no `madeEmpty`: its notes are held as before.
-		const older = !!from && !from.markAfter;
+		// A device from before it marked after commits (`markAfter`) also sends no `madeEmpty`: its notes are held as before. So are the
+		// files of one that doesn't say what is missing there (`looked`), where that matters; and one that holds what a closed one does, as
+		// a program that moves a file may copy it first and delete the old one a little later (left-closed.ts).
+		const isUnsure = () => (looked ? copyOf.length > 0 && this.sharing.leftClosed.closedOf(copyOf, owner).length > 0 : (this.ownerCloses ??= this.sharing.leftClosed.hasClosed(owner)));
+		const older = !!from && (!from.markAfter || isUnsure());
 		const holdMs = kind === 'empty-note' ? (chosen ?? LIMITS.holdMs) : !older && (kind === 'note' || waits) ? LIMITS.newFileHoldMs : LIMITS.holdMs;
 		this.sql.run('UPDATE files SET hold_ms = ? WHERE file_id = ?', holdMs, fileId);
 		// A note waits for the edits ahead of it too: they may be its own (typed as it was made).
@@ -482,7 +488,7 @@ export class Files {
 	}
 
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
-		const editor = editorOf(reader);
+		const editor = editorFor(reader, op);
 		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(editor, op, facts), editor, () => this.applyOne(reader, op, notes, facts));
 	}
 
@@ -491,7 +497,7 @@ export class Files {
 	 * entry saying so: the pictures a note embeds, a picture given another name than its notes embed it by, and those with the
 	 * name of a file that is made, moved or deleted (`namedAs`). What a new note embeds is told by `Sharing.setEmbeds`.
 	 */
-	private mayOpenOrHide(editor: string, op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
+	private mayOpenOrHide(editor: Editor, op: CommitOp, facts: WorkerFacts | WorkerBaseFacts | null): string[] {
 		if (op.op === 'folder') return [];
 		const privacy = this.sharing.agentPrivacy;
 		const row = op.op !== 'note' && op.fileId ? getFile(this.sql, op.fileId) : null;
@@ -514,7 +520,8 @@ export class Files {
 				// Private marks are its person's to move.
 				if (reader.agent) throw new SyncError('forbidden');
 				// Not a file: moves the caller's folder marks (see Sharing.moveFolder). No file id or version to report.
-				this.sharing.moveFolder(reader.person, op.from, op.to);
+				if (op.unseen) this.sharing.leftClosed.folderMoved(reader.person, op.from, op.to, op.joined, (but) => this.sharing.moveFolder(reader.person, op.from, op.to, but));
+				else this.sharing.moveFolder(reader.person, op.from, op.to);
 				// Their agents' folders go along, before the files do; what was at the new place already is the agents' now, or Private.
 				const real = this.renameOf(reader, op.from, op.to);
 				for (const agentId of this.agents.moveFolder(reader.person, op.from, op.to, real)) this.rescope(agentId);
@@ -691,8 +698,9 @@ export class Files {
 			);
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 			this.recordVersion(fileId, version, op, editorOf(reader));
-			this.holdNew(fileId, scope, 'blob', reader.person);
+			this.holdNew(fileId, scope, 'blob', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf });
 			this.sharing.embedAccess.named(fileId, null, editorOf(reader));
+			this.arrives(reader, fileId, !op.size, op);
 			this.sharing.changed(fileId, editorOf(reader), true);
 			if (facts) this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 			// A new attachment may already be embedded by notes made before it arrived.
@@ -700,6 +708,12 @@ export class Files {
 		} else {
 			const row = this.editable(reader, op.fileId, op.base ?? -1);
 			if (row.kind !== 'blob' || (row.path !== op.path && this.shownPath(reader, row) !== op.path)) throw new SyncError('bad-request');
+			// Another file was put over it: that one is a new file, and this one is gone (`files/over`, which an older device doesn't ask).
+			if (this.mayBeClosed(reader, row.path) && this.sharing.leftClosed.showsAnother(row, op, { person: reader.person, device: this.device })) {
+				if (row.owner !== reader.person) throw new SyncError('forbidden');
+				this.remove(reader, { op: 'delete', fileId: row.file_id, base: row.version });
+				return this.put(reader, { ...op, path: row.path, fileId: undefined, base: null }, read);
+			}
 			fileId = row.file_id;
 			version = row.version + 1;
 			this.sharing.agentPrivacy.writing(row, editorOf(reader));
@@ -732,6 +746,17 @@ export class Files {
 		return { ok: true, fileId, version };
 	}
 
+	/** A person's device made a file: it may be one that went (left-closed.ts). Not one the server makes itself, nor an access's (agent-made.ts). */
+	private arrives(reader: Reader, fileId: string, isEmpty: boolean, { path, mayBe, mayBeMore }: Extract<CommitOp, { op: 'put' | 'note' }>): void {
+		if (!this.mayBeClosed(reader, path)) return;
+		this.sharing.leftClosed.arrives(getFile(this.sql, fileId)!, { person: reader.person, device: this.device }, isEmpty, mayBe && { ids: mayBe, more: !!mayBeMore });
+	}
+
+	/** Whether left-closed.ts is asked of a file: one of a person's device, and none of the plugins, themes and settings that all devices share. */
+	private mayBeClosed(reader: Reader, path: string): boolean {
+		return this.ofDevice && !reader.agent && !adminOnly(classifyPath(path, { configDir: this.configDir }));
+	}
+
 	private createNote(reader: Reader, op: Extract<CommitOp, { op: 'note' }>, notes: NoteSink): CommitResult {
 		const cls = this.classify(reader, op.path);
 		if (cls !== 'note') throw new SyncError('bad-request');
@@ -755,7 +780,8 @@ export class Files {
 		this.log(fileId, 'note', op.path);
 		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
 		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
-		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person);
+		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf });
+		this.arrives(reader, fileId, facts.empty || !!op.madeEmpty, op);
 		this.sharing.changed(fileId, editorOf(reader), true);
 		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 		this.afterWrite(reader, getFile(this.sql, fileId)!, 'note', true);
@@ -766,6 +792,7 @@ export class Files {
 		const row = this.editable(reader, op.fileId, op.base);
 		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
+		if (this.mayBeClosed(reader, row.path)) this.sharing.leftClosed.leaves(row, { person: reader.person, device: this.device });
 		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
 		// Its last content is kept for a while too, like any replaced version.
 		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
@@ -789,6 +816,7 @@ export class Files {
 		const key = pathKey(op.to, row.scope, row.owner);
 		if (key !== row.path_key) this.taken(reader, key, op.to);
 		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];
+		const heldFrom = op.unseen && !reader.agent ? this.sharing.heldFrom(row.file_id) : null;
 		this.sharing.agentPrivacy.moved(reader, row, op.to);
 		this.sharing.agentMade.moved(reader, row, op.to);
 		// Asked while it's at its old place: what a new file would get at the new one decides from here on.
@@ -803,7 +831,8 @@ export class Files {
 		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
 		// is told it left the place they knew, never the new one.
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
-		this.sharing.changed(row.file_id, editorOf(reader), false, row.path);
+		this.sharing.changed(row.file_id, editorFor(reader, op), false, row.path);
+		if (heldFrom) this.sharing.leftClosed.moved(row, heldFrom, this.device);
 		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
 		this.sharing.dropMoved(row.owner);
@@ -811,6 +840,9 @@ export class Files {
 		return { ok: true, fileId: row.file_id, version: row.version + 1 };
 	}
 }
+
+/** Who makes a change, for sharing: a move no device saw is nobody's word to open anything (`UNSEEN`). */
+const editorFor = (reader: Reader, op: CommitOp): Editor => (op.op === 'rename' && op.unseen && !reader.agent ? UNSEEN : editorOf(reader));
 
 /** Most files `deletedFiles` lists of a person's, and most of their agents'. */
 const DELETED_MAX = 200;

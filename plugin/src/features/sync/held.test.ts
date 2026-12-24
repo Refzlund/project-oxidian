@@ -18,7 +18,7 @@ const made = (path: string, agentId = 'a1', name = 'Claude'): HeldFile => ({ fil
 
 test('what an AI made is listed by its access, apart from the rest', () => {
 	const other = file({ reason: 'held', device: null })
-	const { made: groups, rest } = heldGroups([made('a.md'), other, made('b.md', 'a2', 'Helper'), made('c.md'), { ...made('d.md'), agent: undefined }])
+	const { groups, rest } = heldGroups([made('a.md'), other, made('b.md', 'a2', 'Helper'), made('c.md'), { ...made('d.md'), agent: undefined }])
 	expect(rest).toEqual([other])
 	expect(groups.map((g) => [g.title, g.files.map((f) => f.path)])).toEqual([
 		['Made with “Claude”', ['a.md', 'c.md']],
@@ -29,6 +29,20 @@ test('what an AI made is listed by its access, apart from the rest', () => {
 	expect(groupText(1)).toBe(AGENT_MADE)
 	for (const text of [AGENT_MADE, groupText(2)]) expect(text).toContain('pictures in it that the AI made and that wait too are shared')
 	expect(groupText(2)).toStartWith("Others don't see these files yet. An AI that has your Private files made them.")
+})
+
+test('files that were moved where Oxidian didn’t see it are listed together, with one plain reason', () => {
+	const moved = (path: string): HeldFile => ({ fileId: path, path, reason: 'was-closed', device: null, embedded: false })
+	const { groups, rest } = heldGroups([moved('Open/a.md'), made('b.md'), moved('Open/c.png')])
+	expect(rest).toEqual([])
+	expect(groups.map((g) => [g.title, g.files.map((f) => f.path)])).toEqual([
+		['Moved, or under another name', ['Open/a.md', 'Open/c.png']],
+		['Made with “Claude”', ['b.md']]
+	])
+	expect(groups[0].why).toBe("These may be files that others couldn't see where they were before, and Oxidian didn't see them move. So they don't see them here until you share them. To keep the folder they're in from others, mark it Private in the Sharing view.")
+	expect(describeHeld(moved('Open/a.md'))).toBe("This may be a file that others couldn't see where it was before, and Oxidian didn't see it move. So they don't see it here until you share it.")
+	expect(heldGroups([moved('Open/a.md')]).groups[0].why).toBe(describeHeld(moved('Open/a.md')))
+	expect([moved('Open/a.md'), moved('Open/c.png')].map(shareWarning)).toEqual([null, "It isn't a note, so others get it at once."])
 })
 
 test('sharing all: those listed and no other, and one that is refused stops none', async () => {

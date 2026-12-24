@@ -1,4 +1,4 @@
-import type { PersonNotice } from '@oxidian/protocol'
+import type { MarkedFolder, PersonNotice } from '@oxidian/protocol'
 
 /**
  * @description What a person's devices show when something happened that they should know of: another device joined
@@ -36,6 +36,23 @@ export const PUT_BACK = "If you didn't delete what is missing, put it back where
 export function askText(files: number): string {
 	const [are, none] = files === 1 ? ['1 file is', "It isn't"] : [`${files.toLocaleString('en-US')} files are`, 'None of them is']
 	return `Sync paused: ${are} missing on this device. ${PUT_BACK} ${none} deleted on the server until you answer in Oxidian's settings.`
+}
+
+/**
+ * @description What the person reads of what is new in "Held back from others": files that wait for them, and folders that are Private under a
+ *   new name (tell-held.ts).
+ * @param replaced - files of theirs that another was put over
+ * @returns null when there is nothing to say
+ */
+export function waitsText({ files, folders, replaced }: { files: readonly string[]; folders: readonly MarkedFolder[]; replaced: readonly string[] }): string | null {
+	const some = (names: readonly string[]) => (names.length > 3 ? `${names.length.toLocaleString('en-US')} files` : names.join(', '))
+	const parts: string[] = []
+	if (folders.length === 1) parts.push(`“${folders[0].folder}” is Private, as “${folders[0].was}” was before.`)
+	if (folders.length > 1) parts.push(`${folders.length} folders are Private, as they were under the names they had before.`)
+	if (files.length) parts.push(`${parts.length ? 'Others' : 'others'} don’t see ${some(files)} until you share ${files.length === 1 ? 'it' : 'them'}.`)
+	if (!parts.length && !replaced.length) return null
+	if (replaced.length) parts.push(`The ${replaced.length === 1 ? 'file that was there before' : 'files that were there before'}, ${some(replaced)}, ${replaced.length === 1 ? 'is' : 'are'} under Recently deleted.`)
+	return `Sync: ${parts.join(' ')} See Settings → Oxidian → Sync → Held back from others.`
 }
 
 /**

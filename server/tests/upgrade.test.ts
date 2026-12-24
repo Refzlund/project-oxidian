@@ -105,6 +105,35 @@ test('a vault from server 0.3.0 (before agents) works after updating, and its pe
 	expect(columns(sql)).toEqual(columns(fresh()));
 });
 
+test('step 46 runs before 44 and 45 are there, which come later; and a server from before it, and up again', () => {
+	const sql = bunSql();
+	const ran = () => sql.all<{ n: number }>('SELECT n FROM _migrations ORDER BY n').map((r) => r.n);
+	const options = { conns: () => [], now: () => 1_800_000_000_000 };
+	const core = new VaultCore(sql, options);
+	// They are another branch's: neither run nor written down, so a server that has them runs them then.
+	expect(ran()).toContain(46);
+	expect(ran()).not.toContain(44);
+	expect(ran()).not.toContain(45);
+
+	const admin = core.setup('Anna', 'Laptop', 'AAAA');
+	const p = { vault: 'v', person: admin.personId, device: admin.deviceId };
+	core.setPathSetting(p, 'folder', 'Diary', 'hidden');
+	const note = (path: string) => core.commit(p, [{ op: 'note', path, update: 'AAA=', mtime: 1 }], [], null, false, true)[0];
+	const made = note('Diary/a.md');
+	expect(made.ok).toBe(true);
+	// As a server from before the step leaves it: it knows none of these tables, and what it's not told stays.
+	sql.run("INSERT INTO left_closed (file_id, person, device, path, path_key, name_key, hash, size, kept, words, at) VALUES ('x', ?, ?, 'Diary/b.csv', 'diary/b.csv', 'b.csv', 'h', 99, '[\"\"]', '[]', 1)", p.person, p.device);
+	sql.run("INSERT INTO files (file_id, path, scope, owner, kind, version, path_key) VALUES ('old', 'Diary/old.md', 'vault', ?, 'note', 1, 'old')", p.person);
+	const again = new VaultCore(sql, options);
+	expect(sql.all('SELECT file_id FROM left_closed')).toEqual([{ file_id: 'x' }]);
+	expect(again.pathSettings(p)).toEqual([{ kind: 'folder', target: 'Diary', level: 'hidden' }]);
+	// From before the step: it's made, and the rest is as it was.
+	for (const table of ['left_closed', 'came_closed', 'came_from', 'marked_closed']) sql.db.run(`DROP TABLE ${table}`);
+	sql.run('DELETE FROM _migrations WHERE n = 46');
+	new VaultCore(sql, options);
+	expect(columns(sql)).toEqual(columns(fresh()));
+});
+
 test('a vault from server 0.4 keeps its accesses and their ends after updating, and one rolled back to it goes on', () => {
 	const sql = bunSql();
 	const DAY = 86_400_000;

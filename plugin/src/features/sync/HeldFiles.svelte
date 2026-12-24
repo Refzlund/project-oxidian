@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { Notice } from 'obsidian'
 	import type { HeldFile } from '@oxidian/sync-client'
+	import type { MarkedFolder } from '@oxidian/protocol'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import type { SyncController } from './index'
-	import { describeHeld, groupText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning } from './held'
+	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion } from './held'
 
 	interface Props {
 		sync: SyncController
@@ -12,16 +13,20 @@
 	let { sync }: Props = $props()
 
 	let files = $state<HeldFile[] | null>(null)
+	/** Folders that are Private since they were found under another name. */
+	let folders = $state<MarkedFolder[]>([])
 	let busy = $state(false)
-	const groups = $derived(heldGroups(files ?? []))
+	const held = $derived(heldGroups(files ?? []))
 	/** What came of the last sharing when that's more than that all went well: it stays said. */
 	let said = $state('')
 
 	/** Asks what waits now. When that can't be answered, what was listed stays: false. */
 	async function load(): Promise<boolean> {
 		try {
-			files = (await sync.engine?.api.heldFiles()) ?? null
-			return files !== null
+			const held = await sync.engine?.api.held()
+			files = held?.files ?? null
+			folders = held?.folders ?? []
+			return !!held
 		} catch {
 			// RECOVER: whoever pressed something is told by what called this.
 			return false
@@ -51,6 +56,19 @@
 		new Notice(text)
 		busy = false
 	}
+	/** Takes the marks off, or makes them the person's own: either way the folders are done with here. */
+	async function decide(those: MarkedFolder[], level: 'hidden' | null) {
+		const api = sync.engine?.api
+		if (!api || (!level && !confirm(unmarkQuestion(those.map((f) => f.folder))))) return
+		busy = true
+		try {
+			for (const { folder } of those) await api.setPathSetting('folder', folder, level)
+		} catch (e) {
+			new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)
+		}
+		await load()
+		busy = false
+	}
 	const shareOne = (f: HeldFile) => {
 		const warning = shareWarning(f)
 		return share([f], warning && `${f.path}\n\n${warning}\n\nShare it now?`)
@@ -64,14 +82,25 @@
 	</SettingItem>
 {/snippet}
 
-{#if said || files?.length}
+{#if said || files?.length || folders.length}
 	<SettingItem name="Held back from others" heading description="Your files others don't get yet. Each waits for something only you can end.">
 		<button disabled={busy} onclick={refresh}>Refresh</button>
 	</SettingItem>
 	{#if said}<SettingItem name="Look at these again" description={said} />{/if}
-	{#each groups.rest as f (f.fileId)}{@render row(f, describeHeld(f))}{/each}
-	{#each groups.made as group (group.id)}
-		<SettingItem name={group.title} description={groupText(group.files.length)}>
+	{#if folders.length}
+		<SettingItem name="Private under a new name" description={foldersText(folders.length)}>
+			{#if folders.length > 1}<button disabled={busy} onclick={() => decide(folders, null)}>Share all {folders.length}</button>{/if}
+		</SettingItem>
+		{#each folders as folder (folder.folder)}
+			<SettingItem name={folder.folder} description={`It was “${folder.was}” before.`}>
+				<button disabled={busy} onclick={() => decide([folder], null)}>Share it</button>
+				<button disabled={busy} onclick={() => decide([folder], 'hidden')}>Keep it Private</button>
+			</SettingItem>
+		{/each}
+	{/if}
+	{#each held.rest as f (f.fileId)}{@render row(f, describeHeld(f))}{/each}
+	{#each held.groups as group (group.id)}
+		<SettingItem name={group.title} description={group.why}>
 			{#if group.files.length > 1}<button class="mod-cta" disabled={busy} onclick={() => share(group.files, shareAllQuestion(group.files))}>Share all {group.files.length}</button>{/if}
 		</SettingItem>
 		{#each group.files as f (f.fileId)}{@render row(f, '')}{/each}

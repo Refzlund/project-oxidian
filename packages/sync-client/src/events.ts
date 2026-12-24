@@ -42,6 +42,10 @@ export interface EngineEvents {
 	 * on an agent's machine (owed-moves.ts) is told once, with its new path.
 	 */
 	refused: { path: string; code: string; claim?: Claim };
+	/** Something new waits for this person to share it, or is Private since it was found under another name: `Api.held` says what. */
+	'waits-to-be-shared': Record<string, never>;
+	/** Another program put a file over this one, which was this person's: it's deleted, and the other one waits in its place (`putOver`). */
+	replaced: { path: string };
 	/** What this person may do with a note changed between editing and only reading it (see `mayOnlyRead`). */
 	'read-only': { path: string; readOnly: boolean };
 	/**
