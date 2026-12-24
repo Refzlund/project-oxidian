@@ -211,7 +211,7 @@
     },
     "server": {
       "name": "@oxidian/server",
-      "version": "0.8.4",
+      "version": "0.8.5",
       "dependencies": {
         "@oxidian/access": "workspace:*",
         "@oxidian/calendar": "workspace:*",

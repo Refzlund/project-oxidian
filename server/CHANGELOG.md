@@ -1,5 +1,11 @@
 # @oxidian/server
 
+## 0.8.5
+
+### Patch Changes
+
+- 26feaa9: Access to files that notes embed is worked out more strictly.
+
 ## 0.8.4
 
 ### Patch Changes
