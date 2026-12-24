@@ -53,6 +53,10 @@ const FOLDERS_MOST = 5;
 /** So many folders in others are marked by one commit. Where there are more, the one around them is likely on its way, and their files wait one by one. */
 const INNER_MOST = 20;
 
+/** So many lines of a table are forgotten in a day at most, and so many rows each of them is at most, with its indexes. */
+const FORGOTTEN_MOST = 100_000;
+const LINE_ROWS = 4;
+
 /** Whoever is invited next, in a list of people. */
 export const NEXT = '';
 
@@ -885,12 +889,17 @@ export class LeftClosed {
 		}
 	}
 
-	/** The daily clean-up: what went longer ago than deleted files are kept, and files that are gone. */
-	collect(keepMs: number): void {
-		this.sql.run('DELETE FROM left_closed WHERE at < ?', this.now() - keepMs);
+	/**
+	 * The daily clean-up: what went longer ago than deleted files are kept, and files that are gone.
+	 * @param room - rows it may still write: thousands of files may have come or gone in one day. What doesn't fit goes on another day
+	 */
+	collect(keepMs: number, room: () => number): void {
+		const forget = (table: string, key: string, which: string, ...of: number[]) =>
+			this.sql.run(`DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} WHERE ${which} LIMIT ?)`, ...of, Math.min(FORGOTTEN_MOST, Math.floor(room() / LINE_ROWS)));
+		for (const table of ['came_closed', 'came_from']) forget(table, 'file_id', 'file_id NOT IN (SELECT file_id FROM files WHERE deleted = 0)');
+		forget('came_from', 'file_id', 'at < ? AND file_id NOT IN (SELECT file_id FROM came_closed)', this.now() - NAME_MOST_MS);
+		forget('left_closed', 'person, hash, name_key, file_id', 'at < ?', this.now() - keepMs);
 		this.sql.run('DELETE FROM marked_closed WHERE at < ?', this.now() - keepMs);
-		for (const table of ['came_closed', 'came_from']) this.sql.run(`DELETE FROM ${table} WHERE file_id NOT IN (SELECT file_id FROM files WHERE deleted = 0)`);
-		this.sql.run('DELETE FROM came_from WHERE at < ? AND file_id NOT IN (SELECT file_id FROM came_closed)', this.now() - NAME_MOST_MS);
 		this.sql.run('DELETE FROM came_last WHERE at < ?', this.now() - NAME_MOST_MS);
 	}
 }

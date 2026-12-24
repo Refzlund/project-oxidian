@@ -105,14 +105,13 @@ test('a vault from server 0.3.0 (before agents) works after updating, and its pe
 	expect(columns(sql)).toEqual(columns(fresh()));
 });
 
-test('step 46 runs before 44 and 45 are there, which come later; and a server from before it, and up again', () => {
+test('a server that ran step 46 before 44 was there gets that too; and one from before both, and up again', () => {
 	const sql = bunSql();
 	const ran = () => sql.all<{ n: number }>('SELECT n FROM _migrations ORDER BY n').map((r) => r.n);
 	const options = { conns: () => [], now: () => 1_800_000_000_000 };
 	const core = new VaultCore(sql, options);
-	// They are another branch's: neither run nor written down, so a server that has them runs them then.
-	expect(ran()).toContain(46);
-	expect(ran()).not.toContain(44);
+	expect(ran().slice(-3)).toEqual([44, 46, 47]);
+	// It's another branch's: neither run nor written down, so a server that has it runs it then.
 	expect(ran()).not.toContain(45);
 
 	const admin = core.setup('Anna', 'Laptop', 'AAAA');
@@ -124,14 +123,44 @@ test('step 46 runs before 44 and 45 are there, which come later; and a server fr
 	// As a server from before the step leaves it: it knows none of these tables, and what it's not told stays.
 	sql.run("INSERT INTO left_closed (file_id, person, device, path, path_key, name_key, hash, size, kept, words, at) VALUES ('x', ?, ?, 'Diary/b.csv', 'diary/b.csv', 'b.csv', 'h', 99, '[\"\"]', '[]', 1)", p.person, p.device);
 	sql.run("INSERT INTO files (file_id, path, scope, owner, kind, version, path_key) VALUES ('old', 'Diary/old.md', 'vault', ?, 'note', 1, 'old')", p.person);
+	// 0.10.0 to 0.11.1 had 46 alone, and neither ran nor wrote down the one before it.
+	const without = () => {
+		sql.db.run('DROP INDEX chunks_unused');
+		sql.run('DELETE FROM _migrations WHERE n = 44');
+	};
+	without();
 	const again = new VaultCore(sql, options);
+	expect(ran().slice(-3)).toEqual([44, 46, 47]);
+	expect(columns(sql)).toEqual(columns(fresh()));
+	expect(sql.all("SELECT name FROM sqlite_master WHERE name = 'chunks_unused'")).toHaveLength(1);
 	expect(sql.all('SELECT file_id FROM left_closed')).toEqual([{ file_id: 'x' }]);
 	expect(again.pathSettings(p)).toEqual([{ kind: 'folder', target: 'Diary', level: 'hidden' }]);
 	// From before the step: it's made, and the rest is as it was.
 	for (const table of ['left_closed', 'came_closed', 'came_from', 'marked_closed']) sql.db.run(`DROP TABLE ${table}`);
+	without();
 	sql.run('DELETE FROM _migrations WHERE n = 46');
 	new VaultCore(sql, options);
 	expect(columns(sql)).toEqual(columns(fresh()));
+});
+
+test('a vault from before step 47: what is in its files is there, and what was under way is sent once more', () => {
+	const sql = bunSql();
+	const options = { conns: () => [], now: () => 1_800_000_000_000 };
+	const earlier = new VaultCore(sql, options);
+	const admin = earlier.setup('Anna', 'Laptop', 'AAAA');
+	const p = { vault: 'v', person: admin.personId, device: admin.deviceId };
+	const [stored, underWay] = ['a'.repeat(64), 'b'.repeat(64)];
+	const put = (core: VaultCore, path: string, hash: string) => core.commit(p, [{ op: 'put', path, base: null, hash, size: 5, mtime: 1, chunks: [{ hash, size: 5 }] }], [], null, false, true)[0];
+	for (const hash of [stored, underWay]) earlier.chunkPresent(p, hash, 5);
+	expect(put(earlier, 'a.bin', stored)).toMatchObject({ ok: true });
+	sql.db.run('ALTER TABLE chunks DROP COLUMN sent');
+	sql.run('DELETE FROM _migrations WHERE n = 47');
+
+	const core = new VaultCore(sql, options);
+	expect(columns(sql)).toEqual(columns(fresh()));
+	expect(core.missing(p, [stored, underWay])).toEqual([underWay]);
+	core.chunkPresent(p, underWay, 5);
+	expect(put(core, 'b.bin', underWay)).toMatchObject({ ok: true });
 });
 
 test('a vault from server 0.4 keeps its accesses and their ends after updating, and one rolled back to it goes on', () => {

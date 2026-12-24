@@ -416,8 +416,10 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	undefined,
 	// 43: the log keeps one line for a file that changed many times; one written before that is gone through in steps (log-repeats.ts).
 	markLogRepeats,
-	// 44 and 45 are held for another branch, as 27 and 28 are.
-	undefined,
+	// 44: the chunks nothing uses any more, which each round of the clean-up asks for (clean-up.ts): without it, that's a look at every one.
+	// Where many are left over, the clean-up makes it later (`indexUnused`).
+	(sql) => indexUnused(sql, false),
+	// 45 is held for another branch, as 27 and 28 are.
 	undefined,
 	// 46: left-closed.ts. Files a person's device deleted, and from whom each was kept (`left_closed`: `kept`, JSON, `[]` for an open one;
 	// `words`: those of them who were by nothing but what it said itself); who waits for a new or moved file until its owner shares it, and
@@ -447,7 +449,11 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 		person TEXT NOT NULL, was TEXT NOT NULL, was_key TEXT NOT NULL, folder TEXT NOT NULL, folder_key TEXT NOT NULL,
 		at INTEGER NOT NULL, off_at INTEGER, PRIMARY KEY (person, was_key, folder_key)
 	) WITHOUT ROWID
-	`
+	`,
+	// 47: who sent a chunk in the last day, a person or an agent, and when (`chunks.sent`: JSON, ms by `editorOf`), null for nobody
+	// known, as from before this (`Files.missing`). `agent_chunks` is written no more, and stays for a server that is rolled back: an
+	// agent then sends once more what it had under way.
+	(sql) => addColumn(sql, 'chunks', 'sent', 'TEXT')
 ];
 
 /**
@@ -491,16 +497,42 @@ function addColumn(sql: Sql, table: string, column: string, type: string): void 
 	if (!has) sql.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
 
-export function migrate(sql: Sql): void {
+/** So many unused chunks at most get their index at once, on a server that may be on the free plan. */
+const INDEXED_AT_ONCE = 10_000;
+
+/**
+ * Makes the index of the unused chunks (step 44), if it isn't there and that is few rows.
+ * → KEY: it's a row for each, all in one go. With the 100,000 that an older server may have left over, that would be all that a free day
+ *   has, for every vault of the account (`FREE_DAY`, meter.ts). Those go first then, and the clean-up asks for it again each day.
+ * @param many - however many there are: the server is surely on a larger plan
+ */
+export function indexUnused(sql: Sql, many: boolean): void {
+	if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chunks_unused'").length) return;
+	const unused = many ? 0 : sql.all('SELECT 1 FROM chunks WHERE unused_since IS NOT NULL LIMIT ?', INDEXED_AT_ONCE + 1).length;
+	if (unused <= INDEXED_AT_ONCE) sql.run('CREATE INDEX IF NOT EXISTS chunks_unused ON chunks (unused_since) WHERE unused_since IS NOT NULL');
+}
+
+/** Brings the database up to date. Returns the rows its steps wrote, as far as the platform says: none when it was already. */
+export function migrate(sql: Sql): number {
+	let written = 0;
+	const counted: Sql = {
+		...sql,
+		run: (query, ...params) => {
+			const rows = sql.run(query, ...params);
+			if (typeof rows === 'number') written += rows;
+			return rows;
+		}
+	};
 	sql.run('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');
 	const done = new Set(sql.all<{ n: number }>('SELECT n FROM _migrations').map((r) => r.n));
 	MIGRATIONS.forEach((script, n) => {
 		// `undefined`: a number held for a migration on another branch (see 27 and 28), neither run nor recorded.
 		if (script === undefined || done.has(n)) return;
 		sql.tx(() => {
-			if (typeof script === 'function') script(sql);
-			else runEach(sql, script);
-			sql.run('INSERT INTO _migrations (n) VALUES (?)', n);
+			if (typeof script === 'function') script(counted);
+			else runEach(counted, script);
+			counted.run('INSERT INTO _migrations (n) VALUES (?)', n);
 		});
 	});
+	return written;
 }

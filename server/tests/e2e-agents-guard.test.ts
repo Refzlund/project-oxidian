@@ -105,13 +105,17 @@ test('content is only usable by its hash when the agent can read it or brought i
 	const second = await joinAgent(world, made);
 	expect(await missing(second, hash)).toEqual([]);
 	expect(await take(`${EDIT}/photo.bin`)).toMatchObject({ ok: true });
+	// Its person's devices send for themselves too, what they can read nowhere yet.
+	const brought = utf8.encode('from the web');
+	await agent.engine.api.putChunk(await sha256(brought), brought);
+	expect(await missing(second, await sha256(brought))).toEqual([]);
+	expect(await missing(laptop, await sha256(brought))).toEqual([await sha256(brought)]);
 
 	// An upload that was never used is forgotten after a day, though the vault still has it from someone else.
 	await agent.engine.api.putChunk(await sha256(later), later);
 	await laptop.engine.api.putChunk(await sha256(later), later);
 	expect(await missing(agent, await sha256(later))).toEqual([]);
 	world.server.advance(DAY + HOUR);
-	expect(sql().all('SELECT hash FROM agent_chunks')).toEqual([]);
 	expect(await missing(agent, await sha256(later))).toEqual([await sha256(later)]);
 	expect(await missing(agent, hash)).toEqual([]);
 }, 30_000);

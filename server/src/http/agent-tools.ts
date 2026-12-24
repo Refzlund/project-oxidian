@@ -27,6 +27,7 @@ import { FROM_THE_VAULT, TOOL_LIST } from './agent-tool-list';
 import { json, NO_STORE } from './answer';
 import { bodyText } from './body';
 import { forgetCaller } from './key-cache';
+import { storeChunk } from './store-chunk';
 
 /*
 	──────────────────────────────
@@ -288,12 +289,7 @@ async function saveText(r: VaultRequest, p: Principal, tool: 'write' | 'edit', a
 	const hash = await contentHash(refs);
 	if (had?.hash === hash) return answer(had.fileId);
 
-	const missing = new Set((await r.call('missing', p, refs.map((c) => c.hash))) as string[]);
-	for (const chunk of chunks) {
-		if (!missing.delete(chunk.hash)) continue;
-		await r.platform.blobs.put(`${r.vaultId}/${chunk.hash}`, chunk.bytes);
-		await r.call('chunkPresent', p, chunk.hash, chunk.size);
-	}
+	for (const chunk of new Map(chunks.map((c) => [c.hash, c])).values()) await storeChunk(r.platform, r.vaultId, r.call, p, chunk);
 	const op = { op: 'put' as const, path, ...(had ? { fileId: had.fileId } : {}), base, hash, size: bytes.length, mtime: Date.now(), chunks: refs };
 	const [result] = (await r.call('commit', p, [op], [factsFor(path, text)])) as CommitResult[];
 	return result.ok ? answer(result.fileId) : result;

@@ -6,7 +6,7 @@ const DAY = 24 * HOUR;
  * Rows Cloudflare's free plan lets all vaults of an account write in a day. Past them none of the account's vaults can be used until
  * midnight (UTC).
  */
-const FREE_DAY = 100_000;
+export const FREE_DAY = 100_000;
 /** A vault that wrote more than this in a day is surely on a larger plan. Cloudflare stops a little late, so a little over `FREE_DAY` says nothing. */
 const SURELY_LARGER = 2 * FREE_DAY;
 /** On any other, tidying waits for the last two hours of the day, when what the vault itself needs of it is known, and never takes it past this. */
@@ -16,6 +16,8 @@ const TIDY_UP_TO = 0.7 * FREE_DAY;
 const TIDY_LEAST = 5_000;
 /** How often the counts are written: each write is itself a row, so not on every request. */
 const FLUSH_MS = 60_000;
+/** The `meta` row of the rows an update of the database took, with their day (`Meter.updated`). */
+const STEPS = 'steps_rows';
 /** Hours kept, for the diagnostics. */
 const KEEP_HOURS = 24 * 14;
 
@@ -47,8 +49,8 @@ export class Meter {
 	 * work that is done bit by bit: a Durable Object's clock stands still while it works, so it can't go by time.
 	 */
 	asked = 0;
-	/** Rows written on a day, as far as they are written down, and on the busiest of the days before it that are kept. */
-	private known: { day: number; written: number; most: number } | null = null;
+	/** Rows written on a day, as far as they are written down, and on the busiest of the days before it that are kept; `steps`: see `updated`. */
+	private known: { day: number; written: number; most: number; steps: number } | null = null;
 
 	constructor(
 		private readonly sql: Sql,
@@ -69,6 +71,23 @@ export class Meter {
 
 	write(rows = 1): void {
 		this.counts.writes += rows;
+	}
+
+	/**
+	 * @description The database was brought up to date just now, which took so many rows. They count for what this day has left to `spare`.
+	 * → KEY: apart from all others, and for this day alone. They say nothing of what a vault writes in a day: as many as an update may
+	 *   take in one go would make a server on the free plan look like one on a larger, without any limit.
+	 */
+	updated(rows: number): void {
+		const day = Math.floor(this.now() / DAY);
+		this.sql.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', STEPS, `${day} ${this.steps(day) + rows + 1}`);
+		this.known = null;
+	}
+
+	/** Rows that updates of the database took on a day (`updated`). */
+	private steps(day: number): number {
+		const [of, rows] = (this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', STEPS)[0]?.value ?? '').split(' ').map(Number);
+		return of === day ? rows : 0;
 	}
 
 	/** The `Sql` the vault's services use: its writes are counted, and what it's asked for. */
@@ -115,9 +134,9 @@ export class Meter {
 	 * → KEY: whoever tidies writes the counts down right after (`flush`). A sleep forgets the others, and the same rows would be spared twice.
 	 */
 	spare(): number {
-		const { written, most } = this.today();
+		const { written, most, steps } = this.today();
 		if (Math.max(written, most) > SURELY_LARGER) return Infinity;
-		const left = TIDY_UP_TO - written;
+		const left = TIDY_UP_TO - written - steps;
 		return this.now() % DAY < TIDY_FROM || left < TIDY_LEAST ? 0 : left;
 	}
 
@@ -128,7 +147,8 @@ export class Meter {
 		return this.now() < evening ? evening : evening + DAY;
 	}
 
-	private today(): { written: number; most: number } {
+	/** Rows written today, and on the busiest of the days before that are kept; and today by an update of the database (`steps`), in neither. */
+	today(): { written: number; most: number; steps: number } {
 		this.roll();
 		const day = Math.floor(this.now() / DAY);
 		if (this.known?.day !== day) {
@@ -139,9 +159,9 @@ export class Meter {
 			}
 			const written = days.get(day) ?? 0;
 			days.delete(day);
-			this.known = { day, written, most: Math.max(0, ...days.values()) };
+			this.known = { day, written, most: Math.max(0, ...days.values()), steps: this.steps(day) };
 		}
-		return { written: this.known.written + this.counts.writes, most: this.known.most };
+		return { ...this.known, written: this.known.written + this.counts.writes };
 	}
 
 	/** Whether rows were counted that a sleep would forget (`flush`). */

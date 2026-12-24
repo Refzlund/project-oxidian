@@ -16,6 +16,7 @@ import type { Level } from '@oxidian/protocol';
 import type { AgentScope } from '@oxidian/access';
 import type { Sql } from './sql';
 import type { Agents } from './agents';
+import { CHUNK_GRACE_MS } from './clean-up';
 import { UNSEEN, type Editor, type Sharing } from './sharing';
 import { isBasePath } from './base-facts';
 import { LogRepeats } from './log-repeats';
@@ -50,6 +51,9 @@ export interface NoteSink {
 	create(fileId: string, updates: Uint8Array[], path: string): { private: boolean; facts: string; empty?: boolean };
 }
 
+/** Where `chunks.sent` says when this reader last sent a chunk: all devices of a person are one, and so are an agent's machines. */
+const sentBy = (reader: Reader): string => `$."${editorOf(reader)}"`;
+
 /** The file pipeline: chunks, versions, commits and the numbered log. Runs inside the vault's single thread. */
 export class Files {
 	sharing!: Sharing;
@@ -70,37 +74,67 @@ export class Files {
 	}
 
 	/**
-	 * Which of these chunks the server lacks. A chunk being cleaned up counts as missing (so it's uploaded again,
-	 * and a commit can't use it until the clean-up is done); a present one is marked as offered, so clean-up
-	 * leaves it alone for a day.
-	 * → KEY: to an agent, a chunk it can't read and didn't upload itself is missing too. A hash says what a content is, so
-	 *   "there" would tell it that the vault holds a file it may not see, and a commit naming the hash would hand it over.
+	 * Which of these chunks the reader has to send before a file of theirs can hold them. A chunk being cleaned up counts as
+	 * missing (so it's uploaded again, and a commit can't use it until the clean-up is done); a present one is marked as
+	 * offered, so clean-up leaves it alone for a day.
+	 * → KEY: a chunk is there for whoever can read it or sent it in the last day (`chunkPresent`), and missing to everybody
+	 *   else, stored or not. A hash says what a content is: files that hold the same content are stored once, and each person,
+	 *   and each agent, sends what they can't read themselves.
+	 * @param toStore - the caller puts what is missing into storage next (http/store-chunk.ts)
+	 * @throws server-error for `toStore` while one of them is being deleted there: that is over in a moment
 	 */
-	missing(reader: Reader, hashes: string[]): string[] {
-		const present = new Set<string>();
+	missing(reader: Reader, hashes: string[], toStore = false): string[] {
+		if (toStore && hashes.some((h) => this.sql.all('SELECT 1 FROM gc_pending WHERE hash = ?', h).length > 0)) throw new SyncError('server-error');
 		const now = this.now();
+		const own = sentBy(reader);
+		const since = now - CHUNK_GRACE_MS;
+		const lacks = new Set(hashes);
+		// (Cloudflare takes 100 values with a statement.)
 		for (let i = 0; i < hashes.length; i += 90) {
 			const batch = hashes.slice(i, i + 90);
 			const marks = batch.map(() => '?').join(',');
-			for (const r of this.sql.all<{ hash: string }>(
-				`SELECT hash FROM chunks WHERE hash IN (${marks}) AND hash NOT IN (SELECT hash FROM gc_pending)`,
+			for (const { hash, sent } of this.sql.all<{ hash: string; sent: number | null }>(
+				`SELECT hash, json_extract(sent, ?) > ? AS sent FROM chunks WHERE hash IN (${marks}) AND hash NOT IN (SELECT hash FROM gc_pending)`,
+				own,
+				since,
 				...batch
 			))
-				present.add(r.hash);
-			this.sql.run(`UPDATE chunks SET offered = ? WHERE hash IN (${marks})`, now, ...batch);
+				if (sent || this.canReadChunk(reader, hash)) lacks.delete(hash);
+			// Marked as asked for whoever asks: who lacks a chunk is about to send it, and no deletion may begin meanwhile (clean-up.ts).
+			// What they sent themselves counts from now on again too: a large file may take longer than a day to send.
+			this.sql.run(
+				`UPDATE chunks SET offered = ?, sent = CASE WHEN json_extract(sent, ?) > ? THEN json_set(sent, ?, ?) ELSE sent END WHERE hash IN (${marks})`,
+				now,
+				own,
+				since,
+				own,
+				now,
+				...batch
+			);
 		}
-		const usable = (h: string) => present.has(h) && (!reader.agent || this.agents.hasUploaded(reader.agent.agentId, h) || this.canReadChunk(reader, h));
-		return [...new Set(hashes)].filter((h) => !usable(h));
+		return [...lacks];
 	}
 
+	/**
+	 * A reader sent this chunk, and storage has it: for a day they may put it in a file, though they can read it nowhere yet.
+	 * → KEY: who sent it is written in the chunk's own row, which is written here anyway. A table of its own would be one more
+	 *   row, or two with its index, for each chunk of a first sync, of the 100,000 a day on Cloudflare's free plan.
+	 */
 	chunkPresent(reader: Reader, hash: string, size: number): void {
 		const now = this.now();
-		if (reader.agent) this.agents.uploaded(reader.agent.agentId, hash);
 		this.sql.run('INSERT OR IGNORE INTO chunks (hash, size, created) VALUES (?, ?, ?)', hash, size, now);
-		this.sql.run('UPDATE chunks SET offered = ?, unused_since = NULL WHERE hash = ?', now, hash);
+		this.sql.run(
+			`UPDATE chunks SET offered = ?, unused_since = NULL,
+			 sent = json_set((SELECT json_group_object(key, value) FROM json_each(chunks.sent) WHERE value > ?), ?, ?) WHERE hash = ?`,
+			now,
+			now - CHUNK_GRACE_MS,
+			sentBy(reader),
+			now,
+			hash
+		);
 	}
 
-	// ── Versions and clean-up ──
+	// ── Versions ──
 
 	/** A new content version of a blob: recorded, and the one it replaces starts its time in the history. */
 	private recordVersion(fileId: string, version: number, op: { hash: string; size: number; mtime: number }, by: string): void {
@@ -178,70 +212,27 @@ export class Files {
 			.map((r) => ({ fileId: r.file_id, path: r.path, size: r.size, deleted: r.at, kind: 'blob' as const }));
 	}
 
-	/**
-	 * The daily clean-up, step one (inside the vault): versions replaced longer ago than `keepMs` are dropped, chunks
-	 * no version uses start counting, and chunks unused and not offered for `graceMs` are handed out for deletion
-	 * from storage. Until `chunksDeleted` confirms, they count as missing, so nothing can commit them meanwhile.
-	 */
-	collect(keepMs: number, graceMs: number, max = 1000): string[] {
-		const now = this.now();
-		return this.sql.tx(() => {
-			for (const v of this.sql.all<{ file_id: string; version: number }>(
-				'SELECT file_id, version FROM blob_versions WHERE replaced IS NOT NULL AND replaced < ?',
-				now - keepMs
-			)) {
-				this.sql.run('DELETE FROM file_chunks WHERE file_id = ? AND version = ?', v.file_id, v.version);
-				this.sql.run('DELETE FROM blob_versions WHERE file_id = ? AND version = ?', v.file_id, v.version);
-			}
-			this.sql.run(
-				'UPDATE chunks SET unused_since = ? WHERE unused_since IS NULL AND NOT EXISTS (SELECT 1 FROM file_chunks fc WHERE fc.hash = chunks.hash)',
-				now
-			);
-			this.sql.run('UPDATE chunks SET unused_since = NULL WHERE unused_since IS NOT NULL AND EXISTS (SELECT 1 FROM file_chunks fc WHERE fc.hash = chunks.hash)');
-			const due = this.sql
-				.all<{ hash: string }>(
-					`SELECT hash FROM chunks WHERE unused_since IS NOT NULL AND unused_since < ? AND COALESCE(offered, created) < ?
-					 AND hash NOT IN (SELECT hash FROM gc_pending) LIMIT ?`,
-					now - graceMs,
-					now - graceMs,
-					max
-				)
-				.map((r) => r.hash);
-			for (const h of due) this.sql.run('INSERT OR IGNORE INTO gc_pending (hash) VALUES (?)', h);
-			// Ones handed out before whose deletion was never confirmed (the platform stopped part-way) go again.
-			return this.sql.all<{ hash: string }>('SELECT hash FROM gc_pending LIMIT ?', max).map((r) => r.hash);
-		});
-	}
-
-	/** Step two: storage no longer has them. Any re-uploaded meanwhile is gone with them, so it counts as missing. */
-	chunksDeleted(hashes: string[]): void {
-		this.sql.tx(() => {
-			for (const h of hashes) {
-				this.sql.run('DELETE FROM chunks WHERE hash = ?', h);
-				this.sql.run('DELETE FROM gc_pending WHERE hash = ?', h);
-			}
-		});
-	}
-
-	/** A chunk may be read by anyone who may see a current version that uses it. */
+	/** A chunk may be read by anyone who may see a current version that uses it, and by the owner of a file any kept version of which does. */
 	canReadChunk(reader: Reader, hash: string): boolean {
-		const rows = this.sql.all<FileRow>(
-			`SELECT f.* FROM file_chunks fc JOIN files f ON f.file_id = fc.file_id AND fc.version = COALESCE(f.content_version, f.version)
-			 WHERE fc.hash = ? AND f.deleted = 0 LIMIT 50`,
-			hash
-		);
-		if (rows.some((row) => this.sharing.level(reader, row) !== 'hidden')) return true;
-		// An agent reads as its person, but not what they keep of their files' past: that is theirs to restore.
-		if (reader.agent) return false;
-		// An earlier version still kept, of a file the reader owns (to restore it).
-		return (
-			this.sql.all<{ n: number }>(
-				`SELECT COUNT(*) AS n FROM file_chunks fc JOIN blob_versions bv ON bv.file_id = fc.file_id AND bv.version = fc.version
-				 JOIN files f ON f.file_id = fc.file_id WHERE fc.hash = ? AND f.owner = ?`,
+		// Their own files, with the earlier versions still kept (to restore them). Asked first, as it ends at the first it finds: a
+		// large file that is saved often has each of its chunks in every version, and all of them are asked for at each save.
+		// → An agent reads as its person, but not what they keep of their files' past: that is theirs to restore.
+		const own =
+			!reader.agent &&
+			this.sql.all(
+				`SELECT 1 FROM file_chunks fc JOIN blob_versions bv ON bv.file_id = fc.file_id AND bv.version = fc.version
+				 JOIN files f ON f.file_id = fc.file_id WHERE fc.hash = ? AND f.owner = ? LIMIT 1`,
 				hash,
 				reader.person
-			)[0].n > 0
-		);
+			).length > 0;
+		if (own) return true;
+		return this.sql
+			.all<FileRow>(
+				`SELECT f.* FROM file_chunks fc JOIN files f ON f.file_id = fc.file_id AND fc.version = COALESCE(f.content_version, f.version)
+				 WHERE fc.hash = ? AND f.deleted = 0 LIMIT 50`,
+				hash
+			)
+			.some((row) => this.sharing.level(reader, row) !== 'hidden');
 	}
 
 	// ── Base facts read after upload ──

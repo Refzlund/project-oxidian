@@ -60,6 +60,7 @@ import type { RpcMethod, RpcReply } from '../core/rpc';
 import { agentPage, type AgentProgram } from './agent-page';
 import { agentRoutes, openAgentRoutes, type VaultRequest } from './agents';
 import { fail, json } from './answer';
+import { storeChunk } from './store-chunk';
 import { bodyBytes, bodyText } from './body';
 import { issueToken, verifyToken } from './tokens';
 import { stepUpPassed, stepUpPublicKey } from './step-up';
@@ -332,7 +333,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const req = await body<CommitRequest>(CommitRequest);
 		for (const op of req.ops) if (op.op === 'put' && (await contentHash(op.chunks)) !== op.hash) return fail('bad-hash');
 		// The vault first says which of the chunks to be read the caller lacks, and refuses who may not ask at all: how long
-		// reading takes would tell an agent, or a key that was just ended, that a file it guessed at is stored here.
+		// reading takes says nothing of what is stored here to a person or an agent who can't read it, or to a key that was just ended.
 		const reads = req.ops.flatMap((op) => (op.op === 'put' && (isBasePath(op.path) || isNotePath(op.path)) ? op.chunks.map((c) => c.hash) : []));
 		const lacks = new Set(reads.length ? ((await call('missing', p, reads)) as string[]) : []);
 		const facts = await Promise.all(req.ops.map((op) => wholeFileFacts(platform, vaultId, op, lacks)));
@@ -558,11 +559,7 @@ async function putChunk(
 	const bytes = await bodyBytes(request, LIMITS.chunkMax);
 	if (!bytes) return fail('too-large');
 	if ((await sha256(bytes)) !== hash) return fail('bad-hash');
-	const missing = (await call('missing', p, [hash])) as string[];
-	if (missing.length) {
-		await platform.blobs.put(`${vaultId}/${hash}`, bytes);
-		await call('chunkPresent', p, hash, bytes.length);
-	}
+	await storeChunk(platform, vaultId, call, p, { hash, bytes });
 	return json({ ok: true });
 }
 

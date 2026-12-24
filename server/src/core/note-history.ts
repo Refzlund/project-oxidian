@@ -345,10 +345,12 @@ export class NoteHistory {
 		return textOf(this.sql.all<Part>('SELECT data FROM note_version_parts WHERE file_id = ? AND n = (SELECT MAX(n) FROM note_versions WHERE file_id = ?) ORDER BY part', fileId, fileId));
 	}
 
-	/** Drops versions made longer ago than `keepMs`. */
-	collect(keepMs: number): void {
-		for (const v of this.sql.all<{ file_id: string; n: number }>('SELECT file_id, n FROM note_versions WHERE created < ?', this.now() - keepMs))
+	/** Drops versions made longer ago than `keepMs`, the oldest first, as long as there is `room` for the rows that takes. */
+	collect(keepMs: number, room: () => number): void {
+		for (const v of this.sql.all<{ file_id: string; n: number }>('SELECT file_id, n FROM note_versions WHERE created < ? ORDER BY created', this.now() - keepMs)) {
+			if (room() <= 0) return;
 			this.drop(v.file_id, v.n);
+		}
 	}
 
 	/** Every kept text of a note (it was handed to someone who mustn't read them). */

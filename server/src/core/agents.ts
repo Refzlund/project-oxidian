@@ -357,11 +357,10 @@ export class Agents {
 		this.sql.run("UPDATE lanes SET state = 'discarded', closed = ? WHERE agent_id = ? AND state = 'open'", this.now(), agentId);
 	}
 
-	/** Its machines go, with the claims they held and the uploads they had under way. */
+	/** Its machines go, with the claims they held. */
 	private dropMachines(agentId: string): void {
 		this.sql.run('DELETE FROM agent_machines WHERE agent_id = ?', agentId);
 		this.sql.run('DELETE FROM claims WHERE agent_id = ?', agentId);
-		this.sql.run('DELETE FROM agent_chunks WHERE agent_id = ?', agentId);
 	}
 
 	/**
@@ -566,26 +565,16 @@ export class Agents {
 		return oldest ? oldest.last_at + HOUR_MS : null;
 	}
 
-	// ── Content it brought itself ──
-
-	/** A workspace uploaded a chunk: for a day it may put it in a file, though it can read it nowhere (`Files.missing`). */
-	uploaded(agentId: string, hash: string): void {
-		this.sql.run('INSERT OR REPLACE INTO agent_chunks (agent_id, hash, at) VALUES (?, ?, ?)', agentId, hash, this.now());
-	}
-
-	hasUploaded(agentId: string, hash: string): boolean {
-		return this.sql.all('SELECT 1 FROM agent_chunks WHERE agent_id = ? AND hash = ?', agentId, hash).length > 0;
-	}
-
 	/**
-	 * The daily clean-up: uploads a day old, in a file by now or never to be, and machines and chats not heard of for
-	 * `LIMITS.agentForgetMs`. Any number may join, and most never come back.
+	 * The daily clean-up: machines and chats not heard of for `LIMITS.agentForgetMs`. Any number may join, and most never come
+	 * back.
 	 * → A machine that does come back joins anew with its key, under a new id, and its program takes over what it had not sent
 	 *   yet (`Ports.formerDevice`). Not under its old id: for the ten minutes a token lasts, "New key" would then let one of a
 	 *   machine it had shut out in again.
 	 */
 	forgetOld(): void {
 		const now = this.now();
+		// What a server from before step 47 (schema.ts) wrote of their uploads. Nothing reads it any more.
 		this.sql.run('DELETE FROM agent_chunks WHERE at < ?', now - DAY_MS);
 		this.sql.run('DELETE FROM claims WHERE device_id IN (SELECT device_id FROM agent_machines WHERE last_seen < ?)', now - LIMITS.agentForgetMs);
 		this.sql.run('DELETE FROM agent_machines WHERE last_seen < ?', now - LIMITS.agentForgetMs);
