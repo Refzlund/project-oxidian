@@ -1,5 +1,31 @@
 # @oxidian/plugin
 
+## 0.16.0
+
+### Minor Changes
+
+- 914ad68: Oxidian asks you once on each device about folders you marked Private that have nothing in them any more. If most of what was in one is in another folder now, it names that folder, and one press makes it Private. Only you are asked, and nothing changes unless you press.
+
+### Patch Changes
+
+- 914ad68: What another program writes into a file that is open in a tab goes to others the same way as when the file isn't open. This holds for notes, tables, drawings and the annotations of a PDF.
+  
+  - An ordinary edit, a formatter or `git checkout` reaches others at once, together with what you are typing.
+  - When a program puts one of your Private notes over an open one of yours, the open one goes to your deleted files and the tab shows the Private one. What you type from then on goes into that one. If the open one is somebody else's, or was written in a moment before, it stays where it is, and yours gets a name beside it.
+  - A note in two panes that you save by hand while you type has each word once.
+- Updated dependencies [914ad68]
+- Updated dependencies [914ad68]
+  - @oxidian/sync-client@0.6.0
+  - @oxidian/protocol@0.7.0
+  - @oxidian/access@0.1.11
+  - @oxidian/content@0.1.11
+  - @oxidian/filters@0.1.11
+  - @oxidian/metadata@0.1.11
+  - @oxidian/notes@0.1.11
+  - @oxidian/paths@0.1.11
+  - @oxidian/calendar@0.1.11
+  - @oxidian/drawing@0.2.8
+
 ## 0.15.0
 
 ### Minor Changes

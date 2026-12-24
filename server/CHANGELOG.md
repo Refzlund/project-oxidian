@@ -1,5 +1,27 @@
 # @oxidian/server
 
+## 0.11.0
+
+### Minor Changes
+
+- 914ad68: Oxidian asks you once on each device about folders you marked Private that have nothing in them any more. If most of what was in one is in another folder now, it names that folder, and one press makes it Private. Only you are asked, and nothing changes unless you press.
+
+### Patch Changes
+
+- Updated dependencies [914ad68]
+- Updated dependencies [914ad68]
+  - @oxidian/sync-client@0.6.0
+  - @oxidian/protocol@0.7.0
+  - @oxidian/cli@0.5.2
+  - @oxidian/access@0.1.11
+  - @oxidian/content@0.1.11
+  - @oxidian/filters@0.1.11
+  - @oxidian/metadata@0.1.11
+  - @oxidian/notes@0.1.11
+  - @oxidian/paths@0.1.11
+  - @oxidian/calendar@0.1.11
+  - @oxidian/drawing@0.2.8
+
 ## 0.10.0
 
 ### Minor Changes
