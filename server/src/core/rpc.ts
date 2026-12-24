@@ -52,6 +52,7 @@ export const RPC_METHODS = [
 	'over',
 	'closedOf',
 	'pathSettings',
+	'lookBack',
 	'setPathSetting',
 	'sharingTree',
 	'noteHeads',

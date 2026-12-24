@@ -1290,6 +1290,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	 */
 	async #diskChange(file: TFile, missed: boolean) {
 		const text = await this.app.vault.read(file)
+		// (Another file may have been put there, of which nothing goes to the others from here.)
+		if (text !== this.#diskText && (await this.#live?.mayTakeIn?.(text, this.#diskText)) === false) return this.#outsideChange(file)
 		const live = this.#live
 		if (!live || this.file?.path !== file.path) return
 		this.#writeData()

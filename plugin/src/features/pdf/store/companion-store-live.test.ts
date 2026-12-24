@@ -250,6 +250,41 @@ describe('a PDF companion note bound live', () => {
 		await b.store.close(source)
 	})
 
+	for (const when of ['nothing changed here', 'a save finds it there'])
+		test(`the annotations of another PDF put over these by a program are shown, and none of them goes to the others where sync says so: ${when}`, async () => {
+			const { net, a, b } = await pair()
+			const asked: string[] = []
+			b.store.attachLive(null, b.link)
+			const link: LiveLink = {
+				...b.link,
+				mayTakeIn: async (now) => {
+					asked.push(now)
+					// (Let go of by the time it says no: `ViewBindings`.)
+					b.live.release()
+					b.store.attachLive(null, link)
+					return false
+				}
+			}
+			b.store.attachLive(link)
+			const current = b.vault.text(notePath)!
+			const other = writeCompanionNote(current, { ...readCompanionNote(current).companion, annotations: [stroke('hers', 1)] }, 'Paper.pdf')
+			if (when === 'nothing changed here') b.vault.put(notePath, other)
+			else {
+				// (Written with no word of it yet: the save is the first to find it.)
+				b.vault.quiet(notePath, other)
+				b.store.add(stroke('new', 1))
+			}
+			await timeUntil(() => ids(b.store).includes('hers'))
+			await b.store.flush()
+			await net.quiet()
+			expect(asked).toEqual([other])
+			expect(readCompanionNote(b.vault.text(notePath)!).companion.annotations.map((x) => x.id)).toContain('hers')
+			expect(b.doc.getText('content').toString()).not.toContain('hers')
+			expect(ids(a.store)).not.toContain('hers')
+			await a.store.close(source)
+			await b.store.close(source)
+		})
+
 	/*
 		An error in one device's view of the annotations. Up to 0.9.6 one as another person's text arrived took it as read:
 		the next annotation here wrote the old note over theirs, for everybody. And nothing of the note was stored or sent any

@@ -52,6 +52,24 @@ interface Source {
 	by: string | null;
 }
 
+/** A piece of a kept text, as the platform hands bytes over. */
+interface Part {
+	data: Uint8Array | ArrayBuffer;
+}
+
+/** A kept text, put together from its pieces in their order; null when there are none. */
+function textOf(parts: readonly Part[]): string | null {
+	if (!parts.length) return null;
+	const chunks = parts.map((p) => (p.data instanceof Uint8Array ? p.data : new Uint8Array(p.data)));
+	const all = new Uint8Array(chunks.reduce((s, c) => s + c.length, 0));
+	let at = 0;
+	for (const c of chunks) {
+		all.set(c, at);
+		at += c.length;
+	}
+	return new TextDecoder().decode(all);
+}
+
 export interface NoteVersion {
 	n: number;
 	created: number;
@@ -319,16 +337,12 @@ export class NoteHistory {
 	}
 
 	text(fileId: string, n: number): string | null {
-		const parts = this.sql.all<{ data: Uint8Array | ArrayBuffer }>('SELECT data FROM note_version_parts WHERE file_id = ? AND n = ? ORDER BY part', fileId, n);
-		if (!parts.length) return null;
-		const chunks = parts.map((p) => (p.data instanceof Uint8Array ? p.data : new Uint8Array(p.data)));
-		const all = new Uint8Array(chunks.reduce((s, c) => s + c.length, 0));
-		let at = 0;
-		for (const c of chunks) {
-			all.set(c, at);
-			at += c.length;
-		}
-		return new TextDecoder().decode(all);
+		return textOf(this.sql.all<Part>('SELECT data FROM note_version_parts WHERE file_id = ? AND n = ? ORDER BY part', fileId, n));
+	}
+
+	/** The newest text kept of a note, which for a deleted one is what it was deleted with; null when none is kept any more. */
+	lastText(fileId: string): string | null {
+		return textOf(this.sql.all<Part>('SELECT data FROM note_version_parts WHERE file_id = ? AND n = (SELECT MAX(n) FROM note_versions WHERE file_id = ?) ORDER BY part', fileId, fileId));
 	}
 
 	/** Drops versions made longer ago than `keepMs`. */

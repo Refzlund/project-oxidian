@@ -1033,16 +1033,28 @@ describe('two people in one spreadsheet, live', () => {
 	/** An open view, bound live to `doc`, as sync does once it has the note. */
 	function boundTo(opened: Awaited<ReturnType<typeof openView>>, doc: InstanceType<typeof Y.Doc>, { carries = true, awareness = new Awareness(new Y.Doc()) }: Device = {}) {
 		const ytext = doc.getText('content')
-		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness, level: 'edit' as const, onClosed() {}, close() {} }
+		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness, level: 'edit' as const, onClosed() {}, close() {}, release() {} }
 		const { view } = opened
-		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false, fileId: note.fileId })
+		/** What sync says of a text another program put into the file, and the texts it was asked about. */
+		const asked: string[] = []
+		const outside = { mayTakeIn: true, asked }
+		const mayTakeIn = async (now: string) => {
+			asked.push(now)
+			// (Every view is let go of by the time it says no: `ViewBindings`.)
+			if (!outside.mayTakeIn) {
+				live.release()
+				view.liveAttach(null)
+			}
+			return outside.mayTakeIn
+		}
+		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false, fileId: note.fileId, mayTakeIn })
 		// (As `ViewBindings` binds it; an older version's binding has no `ops`, so nothing goes beside the text or comes from it.)
 		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld(), momentary: (op: unknown) => view.liveMomentary(op) } : {}
 		// (Against the bound path, which a rename moves, as `ViewBindings` keeps it: `renamed`.)
 		const binding = { path: 'Budget.md' }
 		const bound = throwingView({ text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), failing: (now) => view.liveFailing(now), valid: () => view.liveFile() === binding.path, ...ops })
 		const live = new LiveText(note as never, bound.view)
-		return { ...opened, doc, ytext, live, binding, throws: bound.throws }
+		return { ...opened, doc, ytext, live, binding, outside, throws: bound.throws }
 	}
 
 	/**
@@ -1794,6 +1806,22 @@ describe('two people in one spreadsheet, live', () => {
 		} finally {
 			said.mockRestore()
 		}
+	})
+
+	test('bound live, another sheet that a program puts over this one is shown, and none of it goes to the others', async () => {
+		const people = await pair(records())
+		const { a, b } = people
+		a.outside.mayTakeIn = false
+		a.vault.outside('Budget', noteText({ A1: 'hers alone' }))
+		await until(() => cells(a).A1 === 'hers alone')
+		await settle()
+		expect(a.outside.asked).toEqual([noteText({ A1: 'hers alone' })])
+		a.session.type('B1', 'typed in it')
+		await a.view.save()
+		await atRest(people)
+		expect(cells(a)).toEqual({ A1: 'hers alone', B1: 'typed in it' })
+		expect(a.vault.disk('Budget')).toContain('typed in it')
+		expect(b.ytext.toString()).toBe(records())
 	})
 
 	// Mutant killed: `#outsideChange` noting the file's text before it is taken in (bound, that text is then the base).

@@ -7,7 +7,7 @@
 */
 
 import { SyncError, type Level, type PersonId } from '@oxidian/protocol'
-import { filesIn, type FileNode, type Filter, type FolderNode, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
+import { filesIn, findNode, isClosed, toggleOf, type FileNode, type Filter, type FolderNode, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
 import type { DeviceMode } from '@oxidian/sync-client'
 
 /** Display names by person id; someone missing is "someone". */
@@ -154,9 +154,26 @@ export const closedAnywayText = ({ kind, name }: TreeNode, why: string) =>
 /** It failed, and it isn't at its place any more. */
 export const goneText = (name: string, why: string) => `${name} isn’t there any more, and making it Private didn’t work (${why}). Please look in the Sharing view where it is now.`
 
+/** Nothing was tried: the files that were to be made Private with their folder aren't in it any more. */
+export const wentOnText = (name: string) => `Your files aren’t in ${name} any more, so it wasn’t made Private. Please look in the Sharing view where they are now.`
+
 /** It failed, and the server can't be asked. */
 export const unknownMarkText = (name: string, why: string) =>
 	`Nobody can say yet whether ${name} is Private: it didn’t work or wasn’t confirmed (${why}). Take it that others see it as before, until the Sharing view shows it as Private.`
+
+/**
+ * @description What to say of a row that couldn't be made Private, and whether that stays, by the tree that was asked for since: the
+ *   server may have done it all the same (the connection went before its answer came).
+ * → KEY: by what others get of it, not by the mark.
+ * @param root - null: the tree couldn't be asked for
+ */
+export function standsAs(root: FolderNode | null, { path, name }: Pick<TreeNode, 'path' | 'name'>, why: string): [text: string, stays: boolean] {
+	if (!root) return [unknownMarkText(name, why), true]
+	const now = findNode(root, path)
+	if (!now) return [goneText(name, why), true]
+	if (!isClosed(now)) return [notMarkedText(name, why), true]
+	return toggleOf(now).state === 'on' ? [markedText(name), false] : [closedAnywayText(now, why), true]
+}
 
 /** The banner on someone else's file inside one of the reader's Private folders. */
 export function sharedInPrivateBanner(owner: string, folder: string): string {

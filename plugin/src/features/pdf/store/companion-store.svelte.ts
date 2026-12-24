@@ -1027,6 +1027,23 @@ export class CompanionStore {
 		return key !== null && !this.#notes.has(key) ? key : null
 	}
 
+	/** Whether a note's text on disk is one this store wrote, read or was sent: nothing changed it elsewhere. */
+	#isKnown(key: PartKey, text: string): boolean {
+		const known = this.#notes.get(key)
+		return text === (known?.text ?? '') || text === known?.lastWritten || this.#behindLive(key, text)
+	}
+
+	/**
+	 * A text found in a note's file that is none of this store's: bound live, what is taken in here goes to everyone, so sync is asked first
+	 * (`LiveLink.mayTakeIn`). Where another file may have been put there, every pane is let go of by the time this is done, and the text is
+	 * taken in as that of a note that isn't live.
+	 * @param had - what the file held before, as this store last wrote or read it
+	 */
+	async #askAbout(key: PartKey, text: string, had = this.#notes.get(key)?.lastWritten ?? this.#notes.get(key)?.text ?? ''): Promise<void> {
+		const [link] = this.#links
+		if (key === mainPart) await link?.mayTakeIn?.(text, had)
+	}
+
 	#diskChanged(file: TAbstractFile): void {
 		// (A change while the constructor is still reading, a download it asked for: `#load` reads the file after it.)
 		if (this.#keyOf(file) === null || this.#closed || !this.ready) return
@@ -1036,12 +1053,15 @@ export class CompanionStore {
 			// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is. Worked out
 			// before the read, so nothing is awaited between reading the file and taking it in.)
 			if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
-			const text = await this.app.vault.read(file as TFile)
+			const read = () => this.app.vault.read(file as TFile)
+			let text = await read()
+			// (Read again once asked about, for the same reason.)
+			for (let asked = ''; text !== asked && this.#links.size && !this.#isKnown(key, text); text = await read()) await this.#askAbout(key, (asked = text))
 			// Not whole here (sync's on demand cleared it): waited for, never taken for a note emptied.
 			if (!wholeHere(key, file.path, text) || this.#mayBePlaceholder(key, text)) return this.#notHere(key, file as TFile)
 			const arrived = this.#missing.delete(key)
 			const known = this.#notes.get(key)
-			if (text === (known?.text ?? '') || text === known?.lastWritten || this.#behindLive(key, text)) {
+			if (this.#isKnown(key, text)) {
 				if (!known) {
 					const { companion } = readCompanionNote(text)
 					this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion, agreed: companion })
@@ -1200,6 +1220,7 @@ export class CompanionStore {
 				this.#wrote(key, splits)
 				continue
 			}
+			const had = known.lastWritten ?? known.text
 			const theirs = await this.#writeNote(key, known, note, linkpath)
 			if (theirs === null) {
 				known.wrote = withWritten(known.companion, known.agreed, known.wrote)
@@ -1212,6 +1233,9 @@ export class CompanionStore {
 				this.#pending = true
 				return true
 			}
+			await this.#askAbout(key, theirs, had)
+			// (Taken in meanwhile, by its own event.)
+			if (this.#notes.get(key) !== known) return (this.#pending = true)
 			try {
 				this.#take(key, known.file, theirs, held)
 			} catch (error) {

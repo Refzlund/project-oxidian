@@ -862,6 +862,32 @@ test("someone who may only read a live drawing can't write comments into it (the
 	expect(view.cannotWriteComments()).toBeNull()
 })
 
+for (const mayTakeIn of [false, true])
+	test(`what another program puts over a live drawing is shown, and ${mayTakeIn ? 'goes to the others' : 'none of it goes to the others where sync says so'}`, async () => {
+		const { view, vault, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		const { Awareness } = await import('y-protocols/awareness')
+		const Y = await import('yjs')
+		const asked: string[] = []
+		let sent = 0
+		view.liveAttach({
+			changed: () => void sent++,
+			awareness: new Awareness(new Y.Doc()),
+			readOnly: false,
+			mayTakeIn: async (now) => {
+				asked.push(now)
+				if (!mayTakeIn) view.liveAttach(null)
+				return mayTakeIn
+			}
+		})
+		const other = noteText([{ ...rect, id: 'another' }])
+		vault.outside('Sketch', other)
+		await Bun.sleep(20)
+		expect(asked).toEqual([other])
+		expect(session.drawing.elements.map((e) => e.id)).toEqual(['another'])
+		expect(vault.disk('Sketch')).toBe(other)
+		expect(sent).toBe(mayTakeIn ? 1 : 0)
+	})
+
 test("a reader's edit of a live drawing's file (the properties sidebar) isn't taken in, where it would be lost unsaid", async () => {
 	const { view, vault } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
 	const { Awareness } = await import('y-protocols/awareness')

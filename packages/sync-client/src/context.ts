@@ -92,6 +92,16 @@ export interface Ctx {
 	 * editor's own, which would be read in as a change to the text from before it opened.
 	 */
 	letGo: Map<string, () => WriteHow>;
+	/**
+	 * Notes that were open live, by id, over whose file another program may have put another one: what it put there, and what the file
+	 * held before. Nothing opens such a note live, nor takes the file into it, before the server said what becomes of it (`putOver`).
+	 */
+	inQuestion: Map<string, { text: string; had?: string }>;
+	/**
+	 * Files that were put over such a note and written in since, by path, until they went up: the text they were put there with. That goes
+	 * up first, as by it the server knows which file it is, and what the file holds by now as an edit of it.
+	 */
+	asPut: Map<string, string>;
 	/** Queues another look at a path, after the current step. */
 	again(path: string): void;
 	/**

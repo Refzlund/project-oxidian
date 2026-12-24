@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { LIMITS, SyncError, type OverAnswer } from '@oxidian/protocol';
 import type { Api } from './api';
+import { textHash } from './context';
 import { MayBe } from './may-be';
 import type { LocalStore } from './ports';
 import { TreeStore, type TreeRecord } from './tree';
@@ -17,6 +18,8 @@ let questions: string[][];
 let texts: Map<string, string | null>;
 let answer: OverAnswer['over'] | SyncError;
 let mayBe: MayBe;
+/** What the notes hold that are open live, by path. */
+let open: Map<string, string>;
 let isAgent: boolean;
 let data: Map<string, unknown>;
 let now: number;
@@ -51,7 +54,10 @@ beforeEach(() => {
 	} as unknown as Api;
 	const isMissing = async (rec: TreeRecord) => (looks++, missing.has(rec.path));
 	const hasText = (path: string) => /\.(md|csv|canvas)$/.test(path);
-	mayBe = new MayBe({ store, tree, api, isMissing, hasText, textOf: async (path) => texts.get(path) ?? null, now: () => now });
+	open = new Map();
+	const openNotes = () => [...open.keys()].map((path) => tree.get(path)!);
+	const openText = async (fileId: string) => open.get(tree.byFile(fileId)!.path)!;
+	mayBe = new MayBe({ store, tree, api, isMissing, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, now: () => now });
 });
 
 const know = (path: string, hash = path) => tree.set({ path, fileId: `id ${path}`, kind: 'blob', version: 1, hash, size: 100, mtime: 1 });
@@ -252,6 +258,18 @@ test('one file over another: the server is asked, but only when it holds what a 
 	// One that can't be reached says nothing: it isn't sent.
 	answer = new SyncError('network');
 	expect(await over().catch((e: SyncError) => e.code)).toBe('network');
+});
+
+test('a missing one that is open: what was written in it since counts, not only what it held before', async () => {
+	await know('Diary/a.md', 'as it was opened');
+	await know('Open/a.md', 'open');
+	open.set('Diary/a.md', 'written in it').set('Open/a.md', 'open');
+	const over = async () => mayBe.over(tree.get('Open/a.md')!, { hash: await textHash('written in it'), size: 13 });
+	expect(await over()).toBe('edit');
+	missing.add('Diary/a.md');
+	mayBe.changed();
+	expect(await over()).toBe('replace');
+	expect(asked).toEqual([{ fileId: 'id Open/a.md', mayBe: ['id Diary/a.md'] }]);
 });
 
 test('an access says nothing of it: its person’s files aren’t its to know of', async () => {

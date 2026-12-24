@@ -10,19 +10,24 @@
 */
 
 import { MarkdownView, Notice, TFile, TFolder, type MenuItem, type TAbstractFile } from 'obsidian'
-import { olderVersion, type PathSetting, type PersonId, type SharingTree } from '@oxidian/protocol'
+import { olderVersion, SyncError, type PathSetting, type PersonId, type SharingTree } from '@oxidian/protocol'
 import type OxidianPlugin from '../../../main'
 import type { SyncController } from '../index'
 import { syncRenames } from '../vault-fs'
 import { moveWarning, newArrivals, ownerCss, theirsInPrivate, type TheirsInPrivate } from './guards'
 import { SharingModal, SHARING_SERVER } from './modal'
 import { addedNotice, sharedInPrivateBanner } from './wording'
+import { closedByPerson } from './closed-by-person'
+import { LookBack, lookBackBody, makePrivate, type LookBackPorts, type Offer } from './look-back'
+import { buildTree } from './tree'
 import { deviceChoice, menuChoices, resultNotice, skipConfirm } from './device-choice'
 import { confirmChoice } from '../../../shared/confirm-choice'
 import type { DeviceMode } from '@oxidian/sync-client'
 
 /** File ids already announced (v2: ids; v1 held paths, which re-announced a file after every move). */
 const SEEN_KEY = 'oxidian-sharing-seen-v2'
+/** Set once this device's person was asked about Private folders with nothing in them (look-back.ts). */
+const LOOKED_BACK_KEY = 'oxidian-sharing-looked-back'
 /** How long after the last vault change the marks are looked at again. */
 const REFRESH_DELAY_MS = 4000
 /** How long the events of one folder rename take to arrive (the folder's and each file's). */
@@ -44,11 +49,14 @@ export class SharingFeature {
 	private moves: { from: string; to: string }[] = []
 	private folderMoves = new Map<string, string>()
 	private moveTimer: number | null = null
+	private readonly lookBack: LookBack
 
 	constructor(
 		private readonly plugin: OxidianPlugin,
 		private readonly sync: SyncController
-	) {}
+	) {
+		this.lookBack = new LookBack(this.lookBackPorts())
+	}
 
 	register(): void {
 		const { plugin } = this
@@ -194,6 +202,8 @@ export class SharingFeature {
 		if (engine.serverVersion && olderVersion(engine.serverVersion, SHARING_SERVER)) return
 		try {
 			this.settings = await engine.api.pathSettings()
+			// RECOVER: asked again at the next start, also of a server from before the question.
+			this.lookBack.look().catch((e: unknown) => console.debug('[Oxidian] Sharing: could not ask about Private folders with nothing in them', e))
 			if (!this.settings.some((s) => s.kind === 'folder')) {
 				this.apply(null, me)
 				return
@@ -203,6 +213,32 @@ export class SharingFeature {
 			this.apply(tree, me)
 		} catch (e) {
 			console.warn('[Oxidian] Sharing: could not look at Private folders', e)
+		}
+	}
+
+	/** What the question about Private folders with nothing in them needs of Obsidian and the server. */
+	private lookBackPorts(): LookBackPorts {
+		const { app } = this.plugin
+		const engine = () => {
+			if (!this.sync.engine) throw new SyncError('network')
+			return this.sync.engine
+		}
+		const setAsked = () => app.saveLocalStorage(LOOKED_BACK_KEY, true)
+		const press = (offer: Offer) =>
+			makePrivate(offer, {
+				tree: async () => buildTree(await engine().api.sharingTree(), this.sync.device?.device.personId ?? '', 0, app.vault.configDir),
+				// (When its answer never comes, the server may have done it all the same.)
+				mark: async (folder) => void (await engine().api.setPathSetting('folder', folder, 'hidden').finally(() => this.refreshSoon(500)))
+			})
+		return {
+			asked: () => app.loadLocalStorage(LOOKED_BACK_KEY) !== null,
+			setAsked,
+			marks: async () => (this.settings.some((mark) => mark.kind === 'folder') ? engine().api.lookBack() : []),
+			isHere: (folder) => app.vault.adapter.exists(folder),
+			show: (text) => {
+				const body = lookBackBody(text, { makePrivate: press, failed: (message) => new Notice(message, 0), openSharing: () => this.open(null) })
+				closedByPerson(new Notice(body, 0), setAsked)
+			}
 		}
 	}
 

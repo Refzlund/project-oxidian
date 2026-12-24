@@ -16,6 +16,8 @@ export const REMOTE = Symbol('remote');
  * server never got.
  */
 export const EDITED_NOTES = 'edited-notes';
+/** Why an open note is let go of that is neither deleted nor hidden: another program may have put another file over it (`SyncEngine.mayTakeIn`). */
+export const PUT_OVER = 'put-over';
 /** What a segment's document is stored under, before the segment's own key. */
 const DOC = 'doc:';
 /** The note a key in the store is of; null for the edit count and the edited-notes list, which are of all of them. */
@@ -46,7 +48,10 @@ export interface LiveNote {
 	 * ('edit'), not the server's word.
 	 */
 	readonly answered?: boolean;
-	/** Called when the server closes the note for this device (it became hidden or was deleted). */
+	/**
+	 * Called when the server closes the note for this device (it became hidden or was deleted), and when another file may have been put over
+	 * its own (`PUT_OVER`): then the note is still there, and is opened again once it's known what became of it.
+	 */
 	onClosed(fn: (reason: string) => void): void;
 	/**
 	 * Called when `level` changes: the server's answer to opening can come after the note was bound (opened
@@ -1317,10 +1322,14 @@ export class NoteDocs {
 		}
 	}
 
+	/** Has every view that shows a note let go of it. (Over a copy: each takes itself off the list.) */
+	letGo(fileId: string, reason: string): void {
+		for (const fn of [...(this.live.get(fileId)?.closed ?? [])]) fn(reason);
+	}
+
 	/** Forgets a note entirely: it was deleted, or this person lost access. */
 	async drop(fileId: string, reason: 'hidden' | 'deleted' = 'deleted'): Promise<void> {
-		const live = this.live.get(fileId);
-		if (live) for (const fn of [...live.closed]) fn(reason);
+		this.letGo(fileId, reason);
 		this.live.delete(fileId);
 		const layout = await this.layoutOf(fileId);
 		for (const key of layout.keys) {

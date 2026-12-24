@@ -31,6 +31,7 @@ import {
 	type NoteHead,
 	type NoteTextsAnswer,
 	type OthersSeeAnswer,
+	type LeftMark,
 	type MarkedFolder,
 	type OverAnswer,
 	type OverRequest,
@@ -81,6 +82,7 @@ import { AgentMade } from './agent-made';
 import { AgentPrivacy } from './agent-privacy';
 import { FolderState } from './folder-state';
 import { LeftClosed } from './left-closed';
+import { LookBack } from './look-back';
 import { Lanes } from './lanes';
 import type { RequestPrincipal } from './agent-chats';
 import { MESSAGE_SHARE, type MachineInfo, type Over } from './agents';
@@ -739,6 +741,13 @@ export class VaultCore {
 	/** The caller's Private marks from the Sharing view. */
 	pathSettings(p: Principal): PathSetting[] {
 		return this.sharing.pathSettings(this.people.authorize(p).person);
+	}
+
+	/** The caller's Private folders that have nothing in them any more, and where those files seem to be now. Nothing is changed by it. */
+	lookBack(p: Principal): LeftMark[] {
+		const reader = this.people.authorize(p);
+		if (reader.agent) throw new SyncError('forbidden');
+		return new LookBack(this.sql, this.sharing, (fileId) => this.history.lastText(fileId)).of(reader.person);
 	}
 
 	/** Marks one of the caller's files or folders Private, or clears the mark. Tighter at once; looser after the wait. */

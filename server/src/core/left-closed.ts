@@ -203,7 +203,8 @@ export class LeftClosed {
 		return kept.filter((person) => !opensTo(row, person) && opensTo(silent, person));
 	}
 
-	private contentOf(row: Pick<FileRow, 'file_id' | 'kind' | 'hash' | 'size'>): { hash: string; size: number } {
+	/** What a live file holds. */
+	contentOf(row: Pick<FileRow, 'file_id' | 'kind' | 'hash' | 'size'>): { hash: string; size: number } {
 		if (row.kind !== 'note') return row;
 		const text = this.textOf(row.file_id);
 		return { hash: textHash(text), size: text.length };
@@ -412,7 +413,7 @@ export class LeftClosed {
 			owner
 		);
 		if (!waiting.length) return null;
-		const isOlder = this.isOlder(folder, Math.min(...waiting.map(({ at }) => at)) - NAME_MS, file_id);
+		const isOlder = this.wasThere(folder, waiting, { except: file_id });
 		const people = new Map(waiting.flatMap(({ people, was }) => (JSON.parse(people) as string[]).map((person): [string, string | null] => [person, was])));
 		// (One closed to everybody is that as long as nobody has anything there; one closed to some, for those of them who don't.)
 		const isForAll = people.has(NEXT);
@@ -442,17 +443,23 @@ export class LeftClosed {
 		);
 	}
 
-	/** Whether a folder has a file that was there before a time, and that isn't known to be one that went. */
-	private isOlder(folder: string, before: number, except = ''): boolean {
+	/**
+	 * Whether a folder has a file that was there well before these went or came, and that isn't known to be one that went: it isn't the new
+	 * name of another one then.
+	 * @param of - only by the files of this person; '': by anybody's
+	 */
+	wasThere(folder: string, files: readonly { at: number }[], { except = '', of = '' } = {}): boolean {
 		const [from, to] = within(folder);
+		const before = files.reduce((first, { at }) => Math.min(first, at), files[0]?.at ?? 0) - NAME_MS;
 		return (
 			this.sql.all(
-				`SELECT 1 FROM files f WHERE f.path_key >= ? AND f.path_key < ? AND f.deleted = 0 AND f.scope = 'vault' AND f.file_id != ? AND f.created < ?
+				`SELECT 1 FROM files f WHERE f.path_key >= ? AND f.path_key < ? AND f.deleted = 0 AND f.scope = 'vault' AND f.file_id != ? AND f.created < ? AND ? IN ('', f.owner)
 				   AND NOT EXISTS (SELECT 1 FROM came_from c WHERE c.file_id = f.file_id AND c.was = 1) LIMIT 1`,
 				from,
 				to,
 				except,
-				before
+				before,
+				of
 			).length > 0
 		);
 	}
@@ -636,9 +643,8 @@ export class LeftClosed {
 				.map((file) => [file.path_key, file.hash])
 		);
 		const found = went.filter(({ path_key, hash }) => came.get(start + path_key.slice(first.length)) === hash);
-		if (this.isHad(person, to) || this.isOlder(to, went.reduce((first, { at }) => Math.min(first, at), last) - NAME_MS)) return false;
-		const isIt = found.length * 2 > went.length && (found.length > 1 || found[0].size >= SAYS_FROM);
-		if (isIt && !this.isTakenOff(person, { from, to }, last)) this.mark(person, from, to);
+		if (this.isHad(person, to) || this.wasThere(to, went)) return false;
+		if (isMost(found, went) && !this.isTakenOff(person, { from, to }, last)) this.mark(person, from, to);
 		return true;
 	}
 
@@ -865,6 +871,9 @@ export class LeftClosed {
 /** Of the files of a table `f`: those nobody waits for by what is written here. */
 const NOT_WAITING = 'NOT EXISTS (SELECT 1 FROM came_closed w WHERE w.file_id = f.file_id)';
 
+/** Whether a folder is another one's new name by those files of it that are in there, by what they hold and at the same place inside: most of all that went, and more than a few bytes. */
+export const isMost = (found: readonly { size: number }[], went: readonly unknown[]): boolean => found.length * 2 > went.length && (found.length > 1 || found[0].size >= SAYS_FROM);
+
 /** Files by a key of theirs, in the order they come in. */
 function groupBy<K>(rows: readonly { file_id: string; key: K }[]): Map<K, string[]> {
 	const groups = new Map<K, string[]>();
@@ -896,18 +905,18 @@ function likest(path: string, files: readonly { path: string }[]): string[] {
 }
 
 /** How many of the folders that two files are in have the same names, from the innermost outwards. */
-function sameInside(one: string, other: string): number {
+export function sameInside(one: string, other: string): number {
 	const [a, b] = [one, other].map((path) => foldPath(path).split('/').slice(0, -1).reverse());
 	const differs = a.findIndex((name, i) => name !== b[i]);
 	return differs === -1 ? a.length : differs;
 }
 
 /** The keys of all that is in a folder (`files.path_key`): from the first to the second, that one not included. */
-function within(folder: string): [string, string] {
+export function within(folder: string): [string, string] {
 	const key = pathKey(folder, 'vault', '');
 	return [`${key}/`, `${key}0`];
 }
 
 const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 const nameKey = (path: string): string => foldPath(path.slice(path.lastIndexOf('/') + 1));
-const inside = (path: string, folder: string): boolean => foldPath(path).startsWith(`${foldPath(folder)}/`);
+export const inside = (path: string, folder: string): boolean => foldPath(path).startsWith(`${foldPath(folder)}/`);

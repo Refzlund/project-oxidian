@@ -367,6 +367,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json(await call('noteTexts', p, req.ids));
 	}
 	if (method === 'GET' && rest === 'sharing/settings') return json({ settings: await call('pathSettings', p) });
+	if (method === 'GET' && rest === 'sharing/look-back') return json({ folders: await call('lookBack', p) });
 	if (method === 'POST' && rest === 'sharing/settings') {
 		const req = await body<PathSettingRequest>(PathSettingRequest);
 		await call('setPathSetting', p, req.kind, req.target, req.level);

@@ -13,8 +13,8 @@
 import { SvelteSet } from 'svelte/reactivity'
 import type { PathSetting, Person, PersonId, RuleInput, SharingTree } from '@oxidian/protocol'
 import { atOnceQuestion, shareAll, sharedText } from '../held'
-import { buildTree, filesIn, findNode, foldersTo, isClosed, markAgain, NO_FILTER, toggleOf, toggleOps, visibleRows, type FileNode, type Filter, type FolderNode, type Row, type SharingKind, type TreeNode } from './tree'
-import { closedAnywayText, goneText, markedText, markingText, notMarkedText, privateConfirm, shareConfirm, unknownMarkText, whyNotMarked, type Names } from './wording'
+import { buildTree, filesIn, findNode, foldersTo, markAgain, NO_FILTER, toggleOps, visibleRows, type FileNode, type Filter, type FolderNode, type Row, type SharingKind, type TreeNode } from './tree'
+import { markedText, markingText, privateConfirm, shareConfirm, standsAs, whyNotMarked, type Names } from './wording'
 import type { DeviceChoice } from './device-choice'
 import type { DeviceMode } from '@oxidian/sync-client'
 
@@ -233,24 +233,11 @@ export class SharingModel {
 			said?.(markedText(node.name), false)
 		} catch (e) {
 			if (!said) return this.ports.notice(`Sharing: ${e instanceof Error ? e.message : String(e)}`)
-			// The server may have done it all the same (the connection went before its answer came): it's asked.
 			await this.load()
-			said(...this.standsAs(node, whyNotMarked(e)))
+			said(...standsAs(this.error ? null : this.root, node, whyNotMarked(e)))
 		} finally {
 			this.marking = null
 			this.busy = false
 		}
-	}
-
-	/**
-	 * What to say of a row that couldn't be made Private, and whether that stays, by the tree that was just asked for.
-	 * → KEY: by what others get of it, not by the mark.
-	 */
-	private standsAs({ path, name }: TreeNode, why: string): [text: string, stays: boolean] {
-		if (!this.root || this.error) return [unknownMarkText(name, why), true]
-		const now = findNode(this.root, path)
-		if (!now) return [goneText(name, why), true]
-		if (!isClosed(now)) return [notMarkedText(name, why), true]
-		return toggleOf(now).state === 'on' ? [markedText(name), false] : [closedAnywayText(now, why), true]
 	}
 }

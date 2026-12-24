@@ -138,6 +138,16 @@ export interface PathSetting {
 	level: 'hidden';
 }
 
+/** A folder its person marked Private, with nothing in it any more though it had (`GET sharing/look-back`; an older server: 404). */
+export interface LeftMark {
+	/** As marked. */
+	folder: string;
+	/** The folder its files seem to be in now, which isn't Private as a whole; null when they aren't found together anywhere. */
+	now: string | null;
+	/** Some of its files that are in `now`, a hundred at most. */
+	files: FileId[];
+}
+
 /** One person's access to one of the reader's own files, as the Sharing view shows it. */
 export interface SharingAccess {
 	person: PersonId;

@@ -28,6 +28,14 @@ export interface LiveLink {
 	readonly readOnly: boolean
 	/** The note's id in sync, which a rename doesn't change. Optional. */
 	readonly fileId?: string
+	/**
+	 * Another program changed the note's file: asked before any of that is taken in, as it goes to everyone from here
+	 * (`SyncEngine.mayTakeIn`). False: another file may have been put there. The view was let go of by then (`liveAttach(null)`), and takes
+	 * the file as one that isn't live.
+	 * @param text - what the file holds now
+	 * @param had - what it held before, as this view last read or wrote it
+	 */
+	mayTakeIn?(text: string, had: string): Promise<boolean>
 }
 
 /**

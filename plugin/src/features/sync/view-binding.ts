@@ -1,5 +1,5 @@
 import type { App, View } from 'obsidian'
-import { LiveText, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
+import { LiveText, PUT_OVER, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
 import { isLiveHost, type LiveHost, type LiveLink } from '../../shared/live-view'
 import { reported } from '../../shared/reported'
 
@@ -158,7 +158,13 @@ export class ViewBindings {
 	private attach(host: LiveHost, path: string, note: LiveNote): void {
 		let live: LiveText | null = null
 		/** A link as the note is now: `readOnly` is fixed in it, so a view watching its link sees a change. */
-		const link = (): LiveLink => ({ changed: () => live?.changed(), awareness: note.awareness, readOnly: note.level === 'read', fileId: note.fileId })
+		const link = (): LiveLink => ({
+			changed: () => live?.changed(),
+			awareness: note.awareness,
+			readOnly: note.level === 'read',
+			fileId: note.fileId,
+			mayTakeIn: async (text, had) => (await this.engine()?.mayTakeIn(note.fileId, text, had)) ?? true
+		})
 		// Bound first, so the view merges what the document has as a live change, not a disk one.
 		host.liveAttach(link())
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
@@ -187,8 +193,11 @@ export class ViewBindings {
 		bound.live = live
 		this.bound.set(host, bound)
 		// (Guarded: closing the view's opening drops this, but the note may be part-way through its callbacks then.)
-		note.onClosed(() => {
-			if (this.bound.get(host)?.live === live) this.unbind(host, false, true)
+		note.onClosed((reason) => {
+			if (this.bound.get(host)?.live !== live) return
+			this.unbind(host, false, true)
+			// (Bound again to whichever file is there then. One that is new here tells of itself, too: `note-created`.)
+			if (reason === PUT_OVER) window.setTimeout(() => void this.refresh(), 1000)
 		})
 		// → GOTCHA: the level can arrive after binding (opened offline, or before the socket connected). A view
 		//   that drew itself writable for a reader would let them edit what's never sent and is written over

@@ -45,6 +45,10 @@ export interface MayBePorts {
 	api: Api;
 	/** Whether a known file isn't at its place on the disk. */
 	isMissing(rec: TreeRecord): Promise<boolean>;
+	/** The notes that are open live, or were as their files went. What was written in them since isn't in their records. */
+	openNotes(): TreeRecord[];
+	/** What one of them holds now. */
+	openText(fileId: FileId): Promise<string>;
 	/** Whether a file holds text, as a note or a table does. */
 	hasText(path: string): boolean;
 	/** What one on the disk holds; null: too much, or it can't be read. */
@@ -158,7 +162,9 @@ export class MayBe {
 	private async holding(hash: string, size: number, but?: FileId): Promise<FileId[]> {
 		if (size < SAYS_FROM) return [];
 		const went = [...this.went.values()].flatMap(({ rec }) => (holds(rec, hash) ? [rec.fileId] : []));
-		return (await this.withMissing(went, this.ports.tree.holding(hash))).filter((fileId) => fileId !== but);
+		const ids = new Set(await this.withMissing(went, this.ports.tree.holding(hash)));
+		for (const fileId of await this.withMissing([], this.ports.openNotes())) if ((await textHash(await this.ports.openText(fileId))) === hash) ids.add(fileId);
+		return [...ids].filter((fileId) => fileId !== but);
 	}
 
 	/** Missing files of its name, but for those this device has told as deleted: which of them were closed the server has written down. */
@@ -273,6 +279,11 @@ export class MayBe {
 		return [...new Set(ids)].filter((fileId) => closed.get(fileId));
 	}
 
+	/** The missing files that held what is now in one that is there. None: whatever is there is an edit, and nobody needs to be asked. */
+	async elsewhere(rec: TreeRecord, { hash, size }: { hash: string; size: number }): Promise<FileId[]> {
+		return this.ports.api.forAgent ? [] : this.holding(hash, size, rec.fileId);
+	}
+
 	/**
 	 * @description Whether a file that is there holds now what another one held that is missing: it was put over this one. The server says
 	 *   what becomes of it then.
@@ -280,8 +291,7 @@ export class MayBe {
 	 * @param is - what is there now
 	 */
 	async over(rec: TreeRecord, { hash, size }: { hash: string; size: number }): Promise<OverAnswer['over']> {
-		if (this.ports.api.forAgent) return 'edit';
-		const same = await this.holding(hash, size, rec.fileId);
+		const same = await this.elsewhere(rec, { hash, size });
 		if (!same.length) return 'edit';
 		// (Or the file is gone there, which its own look finds.)
 		return orOlder(this.ports.api.over(rec.fileId, { hash, size, mayBe: same.slice(0, LIMITS.mayBeMost) }), 'edit');

@@ -15,6 +15,7 @@ import {
 	type FileMeta,
 	type FilesAtAnswer,
 	type InviteKind,
+	type LeftMark,
 	type LogEntry,
 	type OpenInvite,
 	type OthersSeeAnswer,
@@ -424,6 +425,9 @@ export class Api {
 
 	/** The caller's Private marks from the Sharing view. */
 	pathSettings = () => this.authed<{ settings: PathSetting[] }>('sharing/settings').then((r) => r.settings);
+
+	/** This person's Private folders that have nothing in them any more. An older server doesn't know the question (`not-found`). */
+	lookBack = () => this.authed<{ folders: LeftMark[] }>('sharing/look-back').then((r) => r.folders);
 
 	/** Marks one of the caller's files (by id) or folders (by path) Private, or clears the mark (`level` null). */
 	setPathSetting = (kind: PathSetting['kind'], target: string, level: 'hidden' | null) =>

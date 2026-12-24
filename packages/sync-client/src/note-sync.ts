@@ -58,6 +58,7 @@ export async function lastRead(ctx: Ctx, path: string): Promise<string> {
  * → GOTCHA: merged against what was read before. Others' changes may be in the document by then, and aren't in the file (a
  *   held note's isn't written): against anything newer they would read as taken out.
  * @param last - what was read in from the file before (`lastRead`)
+ * → KEY: not another file that may have been put there: then the note isn't opened, and the file is looked at by itself (`putOver`).
  * @throws as `syncNoteLocal` does, when it may make no conflict copy now
  */
 export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise<void> {
@@ -67,6 +68,7 @@ export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise
 		if (!rec || !(await ctx.fs.stat(rec.path))) return;
 		const disk = await ctx.fs.readText(rec.path);
 		if (disk === last) return;
+		if ((await ctx.mayBe.elsewhere(rec, { hash: await textHash(disk), size: disk.length })).length) return void ctx.inQuestion.set(fileId, { text: disk, had: last });
 		const texts = await ctx.notes.texts(fileId);
 		await mergeIntoDoc(ctx, rec.path, rec, texts, last, disk, joinTexts(texts));
 		last = disk;
@@ -80,6 +82,7 @@ export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise
 export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): Promise<void> {
 	const stat = await ctx.fs.stat(path);
 	if (stat) return readIn(ctx, path, stat, byContent);
+	ctx.asPut.delete(path);
 	const rec = ctx.tree.get(path);
 	// Moved in the vault, with the move still queued behind this: a delete now would make the move a new note,
 	// without the note's id and history, nor any edit from elsewhere since. The move decides.
@@ -197,6 +200,7 @@ async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
 	const made = await newNote(ctx, path, text);
 	if (!made) return syncBlob(ctx, path, undefined);
 	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
+	ctx.asPut.delete(path);
 	if (!result.ok && result.code === 'bad-request' && (await exactAfterAll(ctx, path))) {
 		made.docs.forEach((d) => d.destroy());
 		return syncBlob(ctx, path, undefined);
@@ -219,7 +223,7 @@ export interface NewNote {
 	op: Extract<CommitOp, { op: 'note' }>;
 	docs: Y.Doc[];
 	text: string;
-	/** The file's size and time when `text` was read, to tell an edit made while it went up. */
+	/** The file's size and time when `text` was read, to tell an edit made while it went up. None that a file has, if it holds another text (`Ctx.asPut`). */
 	read: { size: number; mtime: number };
 }
 
@@ -228,6 +232,8 @@ export interface NewNote {
  * @returns null when the note can't be live (its frontmatter alone is over the cap): it syncs as a whole file
  */
 export async function newNote(ctx: Ctx, path: string, text: string): Promise<NewNote | null> {
+	const put = ctx.asPut.get(path);
+	text = put ?? text;
 	// A large note goes up already in segments; one whose frontmatter alone is over the cap syncs as a whole file.
 	const pieces = text.length > LIMITS.segmentSplitAt ? layoutText(text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap }) : [text];
 	if (!pieces) return null;
@@ -245,7 +251,7 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 		docs.length > 1
 			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))), ...made }
 			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime, ...made };
-	return { op, docs, text, read: { size: stat?.size ?? 0, mtime } };
+	return { op, docs, text, read: put === undefined ? { size: stat?.size ?? 0, mtime } : { size: -1, mtime: -1 } };
 }
 
 /**
@@ -302,9 +308,12 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 	reportRefused(ctx, path, result);
 }
 
+/** Notes (ids) that may hold more than their records say: open in an editor, or let go of by one and not written since, or gone by then. */
+export const notesAhead = (ctx: Ctx): string[] => [...new Set([...ctx.held, ...ctx.letGo.keys(), ...ctx.goneAtClose])];
+
 async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void> {
 	if (!mayDelete(ctx, path)) return;
-	await ctx.mayBe.more([rec]);
+	await ctx.mayBe.more([notesAhead(ctx).includes(rec.fileId) ? { ...rec, hash: await textHash(await ctx.notes.text(rec.fileId)) } : rec]);
 	const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
 	if (result.ok || result.code === 'not-found') {
 		await ctx.tree.delete(path);
@@ -340,6 +349,9 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 			if (!unchanged || ctx.notTaken(file.fileId)) await putAside(ctx, rec.path, (await ctx.transfers.hashFile(rec.path)).hash, stat);
 			else await ctx.fs.remove(rec.path, true);
 		}
+		const asked = ctx.inQuestion.get(file.fileId);
+		if (asked) ctx.asPut.set(rec.path, asked.text);
+		ctx.inQuestion.delete(file.fileId);
 		await ctx.tree.delete(rec.path);
 		await ctx.notes.drop(file.fileId);
 		await ctx.store.delete(`text:${file.fileId}`);
@@ -483,6 +495,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	const version = file?.version ?? rec?.version ?? 1;
 	const current = joinTexts(await ctx.notes.texts(fileId));
 	const stat = await ctx.fs.stat(path);
+	if (!stat) ctx.inQuestion.delete(fileId);
 	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back. With no record it's
 	// no longer that file: someone renamed the note, that wins over the deletion, and it's written where it went.
 	if (!stat && leaving && rec) {
@@ -501,13 +514,17 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// Already the same text: no write, so a note that was only looked at keeps its modified time (and its place
 	// in "recently changed" lists). Closing an editor lands here for every note opened without editing.
 	if (disk === current) {
+		ctx.inQuestion.delete(fileId);
 		await agree(ctx, path, fileId, version, current);
 		return null;
 	}
-	await ctx.gone?.others(path);
+	const asked = ctx.inQuestion.get(fileId);
 	// Nothing in the file that the document lacks: it's as last agreed or as the editor saved it, gives way, or (new to
 	// this device) holds a beginning of this text at most, as it does when Obsidian ended while it was first written.
-	if (disk === null || docWins || disk === editor || disk === base || own?.(disk) || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))) {
+	const givesWay = disk === null || (!asked && (docWins || disk === editor || disk === base || own?.(disk) || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))));
+	if (!givesWay && rec && (await putOver(ctx, rec, { hash: await textHash(disk), size: disk.length }, base))) return null;
+	await ctx.gone?.others(path);
+	if (givesWay) {
 		if (disk === null && rec && ctx.gone) await ctx.gone.comesBack([rec]);
 		if (!(await (rec ? replaceNote(ctx, rec, version, disk, current) : putFirst(ctx, { path, fileId, version }, disk, current)))) return how;
 		await agree(ctx, path, fileId, version, current);
@@ -531,7 +548,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		return null;
 	}
 	// Tried again, it merges against what this try took into the document, no longer against `base`.
-	const last = base ?? (await agreed(ctx, fileId)) ?? '';
+	const last = asked?.had ?? base ?? (await agreed(ctx, fileId)) ?? '';
 	const texts = await ctx.notes.texts(fileId);
 	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, last, disk, joinTexts(texts))) ? null : { ...how, base: undefined };
 }

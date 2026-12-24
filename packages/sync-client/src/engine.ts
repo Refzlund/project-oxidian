@@ -10,10 +10,10 @@ import { diskState, sameAsSynced, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
 import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, freePath, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
-import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
+import { EDITED_NOTES, NoteDocs, PUT_OVER, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
 import { agentsGet, othersAndAgents, othersSee, type AskedPath } from './others-see';
-import { lastRead, moveAside, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
+import { lastRead, moveAside, notesAhead, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { sameStat } from './landing';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
@@ -675,6 +675,8 @@ export class SyncEngine {
 			keptOwn: new Map(),
 			held: new Set(),
 			letGo: new Map(),
+			inQuestion: new Map(),
+			asPut: new Map(),
 			merges: ports.merges ?? new NoteMerges(),
 			mayBe: new MayBe({
 				store: ports.store,
@@ -683,6 +685,8 @@ export class SyncEngine {
 				now: () => clock.now(),
 				// (One that can't be looked at isn't known to be there.)
 				isMissing: async (rec) => !this.unsettled(rec) && !this.ctx.movingFrom(rec.path) && (await this.isGone(this.nowAt(rec)).catch(() => true)),
+				openNotes: () => notesAhead(this.ctx).flatMap((fileId) => this.tree.byFile(fileId) ?? []),
+				openText: (fileId) => this.notes.text(fileId),
 				hasText: (path) => isText(classify(this.ctx, path), path),
 				textOf: async (path) => ((await ports.fs.stat(path))?.size ?? Infinity) <= BASE_TEXT_MAX ? ports.fs.readText(path) : null
 			}),
@@ -5006,6 +5010,8 @@ export class SyncEngine {
 		const rec = this.tree.get(path);
 		// (Being written, or freed, in this moment: the binding tries again. Nor one that is to come again: what is there is something else.)
 		if (!rec || rec.kind !== 'note' || rec.placeholder || this.unsettled(rec) || this.comesAgain(path)) return null;
+		// (What is there may be another file, which the server hasn't said yet.)
+		if (this.ctx.inQuestion.has(rec.fileId)) return null;
 		// Git's, or the disk won't say: an editor of its own, as for any file that doesn't sync.
 		if (await this.staysWithGit(path).catch(() => true)) return null;
 		const fileId = rec.fileId;
@@ -5056,9 +5062,39 @@ export class SyncEngine {
 		// → KEY: that waited for the server, up to seconds. What was saved into the file meanwhile (a mark drawn at once) is in
 		//   no document, and whoever gets the note takes the document for the truth: it would be taken out again, for everyone.
 		opening.read ??= this.takenIn(path, () => readSaved(this.ctx, fileId, opening.last));
-		if (await opening.read) return live;
+		if ((await opening.read) && !this.ctx.inQuestion.has(fileId)) return live;
 		live.release();
 		return null;
+	}
+
+	/**
+	 * @description Another program changed the file of a note that is open live. Every view that shows one asks this before it takes that in,
+	 *   as whatever a view of a live note takes in is with everybody a moment later.
+	 * → KEY: only what is known here is asked, so an edit goes on at once, with or without a connection.
+	 * @param text - what the file holds now
+	 * @param had - what it held before, as the view last read or saved it
+	 * @returns true: an edit like any other. False: another file may have been put over this one. Every view of the note was let go of by
+	 *   then (`LiveNote.onClosed`, `PUT_OVER`), and shows the file as one that isn't live; the server is asked (`putOver`).
+	 */
+	async mayTakeIn(fileId: string, text: string, had?: string): Promise<boolean> {
+		const rec = this.tree.byFile(fileId);
+		if (rec && this.ctx.held.has(fileId) && (await this.mayBeAnother(rec, text)) && this.ctx.held.has(fileId)) {
+			this.ctx.inQuestion.set(fileId, { text, had });
+			this.notes.letGo(fileId, PUT_OVER);
+		}
+		return !this.ctx.inQuestion.has(fileId);
+	}
+
+	/** Whether `text` is what another file held that is missing now. */
+	private async mayBeAnother(rec: TreeRecord, text: string): Promise<boolean> {
+		this.ctx.mayBe.changed();
+		try {
+			return (await this.ctx.mayBe.elsewhere(rec, { hash: await textHash(text), size: text.length })).length > 0;
+		} catch (e) {
+			// RECOVER: it may be, then. The file goes its own way, which asks again.
+			this.events.emit('error', { message: `Couldn't look at what changed: ${e instanceof Error ? e.message : String(e)}`, path: rec.path });
+			return true;
+		}
 	}
 
 	// ── Inside ──
