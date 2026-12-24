@@ -1,5 +1,11 @@
 # @oxidian/calendar
 
+## 0.1.9
+
+### Patch Changes
+
+- @oxidian/metadata@0.1.9
+
 ## 0.1.8
 
 ### Patch Changes

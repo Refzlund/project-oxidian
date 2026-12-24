@@ -12,7 +12,7 @@
     },
     "app": {
       "name": "@oxidian/app",
-      "version": "0.4.6",
+      "version": "0.4.7",
       "dependencies": {
         "@oxidian/calendar": "workspace:*",
         "@oxidian/drawing": "workspace:*",
@@ -39,7 +39,7 @@
     },
     "packages/access": {
       "name": "@oxidian/access",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/filters": "workspace:*",
         "@oxidian/metadata": "workspace:*",
@@ -49,14 +49,14 @@
     },
     "packages/calendar": {
       "name": "@oxidian/calendar",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/metadata": "workspace:*",
       },
     },
     "packages/cli": {
       "name": "@oxidian/cli",
-      "version": "0.4.6",
+      "version": "0.5.0",
       "dependencies": {
         "@oxidian/access": "workspace:*",
         "@oxidian/content": "workspace:*",
@@ -74,7 +74,7 @@
     },
     "packages/content": {
       "name": "@oxidian/content",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/comments": "workspace:*",
         "@oxidian/protocol": "workspace:*",
@@ -82,7 +82,7 @@
     },
     "packages/drawing": {
       "name": "@oxidian/drawing",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "dependencies": {
         "@oxidian/metadata": "workspace:*",
         "perfect-freehand": "^1.2.3",
@@ -90,14 +90,14 @@
     },
     "packages/filters": {
       "name": "@oxidian/filters",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/protocol": "workspace:*",
       },
     },
     "packages/metadata": {
       "name": "@oxidian/metadata",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/protocol": "workspace:*",
         "yaml": "^2.9.1",
@@ -105,7 +105,7 @@
     },
     "packages/notes": {
       "name": "@oxidian/notes",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/comments": "workspace:*",
         "@oxidian/content": "workspace:*",
@@ -116,14 +116,14 @@
     },
     "packages/paths": {
       "name": "@oxidian/paths",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/protocol": "workspace:*",
       },
     },
     "packages/protocol": {
       "name": "@oxidian/protocol",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "dependencies": {
         "valibot": "^1.6.0",
       },
@@ -133,7 +133,7 @@
     },
     "packages/sync-client": {
       "name": "@oxidian/sync-client",
-      "version": "0.3.5",
+      "version": "0.4.0",
       "dependencies": {
         "@noble/curves": "^2.5.0",
         "@oxidian/content": "workspace:*",
@@ -147,7 +147,7 @@
     },
     "plugin": {
       "name": "@oxidian/plugin",
-      "version": "0.13.6",
+      "version": "0.14.0",
       "dependencies": {
         "@cantoo/fontkit": "2.0.12",
         "@cantoo/pdf-lib": "2.11.1",
@@ -201,7 +201,7 @@
     },
     "relay": {
       "name": "@oxidian/relay",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@oxidian/protocol": "workspace:*",
       },
@@ -211,7 +211,7 @@
     },
     "server": {
       "name": "@oxidian/server",
-      "version": "0.8.10",
+      "version": "0.9.0",
       "dependencies": {
         "@oxidian/access": "workspace:*",
         "@oxidian/calendar": "workspace:*",

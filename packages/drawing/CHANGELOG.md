@@ -1,5 +1,11 @@
 # @oxidian/drawing
 
+## 0.2.6
+
+### Patch Changes
+
+- @oxidian/metadata@0.1.9
+
 ## 0.2.5
 
 ### Patch Changes
