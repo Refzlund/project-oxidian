@@ -7,7 +7,7 @@ import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
 import { keepClosed, UNTIL_READ, type Change, type Standing } from './kept-closed';
 import type { NoteHistory } from './note-history';
-import { getFile, pathKey, type FileRow } from './rows';
+import { getFile, pathKey, type FileRow, type NoteRef } from './rows';
 import { factsOf, normaliseTarget, REREAD, type Editor, type Sharing } from './sharing';
 import type { Sql } from './sql';
 
@@ -21,9 +21,8 @@ import type { Sql } from './sql';
 	(`Sharing.level`), so what an agent may see is never older than the file.
 
 	→ KEY: when in doubt, Private. A person sees at once that an agent lacks a file; nobody sees that it has one too many.
-	→ GOTCHA: `Sharing.resolve` and `files.embedded_ever` say an embed points at every attachment its owner has (its LIKE stops
-	  at the NUL in `path_key`; being repaired apart from this). Neither is used here: pictures and embeds are matched by file
-	  name, in JavaScript.
+	→ GOTCHA: for `access` and `files.embedded_ever` an embed counts for every attachment its owner has (`Sharing.recompute`). Neither
+	  is used here: pictures and embeds are matched by file name, in JavaScript.
 
 	Beside Private there is what is only narrower than its place: kept from somebody who would see a new file in its folder
 	(`narrower`). An agent gets none of those either: a machine that takes such a file for a new one sends it up open. A
@@ -60,7 +59,7 @@ export class AgentPrivacy {
 	private isNew(row: FileRow): boolean {
 		if (this.sharing.newFileHeld(row)) return true;
 		if (this.isNote(row) || !this.sql.all('SELECT 1 FROM agent_waits WHERE file_id = ?', row.file_id).length) return false;
-		return this.notesNaming(row).some(({ note }) => this.sharing.newFileHeld(note));
+		return this.notesNaming(row).some(({ notes }) => notes.some((note) => this.sharing.newFileHeld(getFile(this.sql, note.file_id)!)));
 	}
 
 	/**
@@ -101,7 +100,8 @@ export class AgentPrivacy {
 
 	/** What an agent's own file says somebody may do with it, a note of its own that embeds it counting by what that says too. */
 	private ownSays(person: string, row: FileRow, agentId: string): Level {
-		return this.sharing.says(person, row, (note) => {
+		return this.sharing.says(person, row, ({ file_id }) => {
+			const note = getFile(this.sql, file_id)!;
 			if (!this.sharing.shutOut(note).includes(person)) return 'edit';
 			return this.isOwnWork(note, agentId) ? this.sharing.says(person, note, () => 'hidden') : 'hidden';
 		});
@@ -130,8 +130,18 @@ export class AgentPrivacy {
 		if (this.isNote(row)) return saysOf(row);
 		const naming = this.notesNaming(row);
 		if (!naming.length) return this.wasPrivate(row.file_id) ? 'unread' : 'open';
-		const open = naming.filter(({ note }) => !this.once('says', `${agentId} ${note.file_id}`, () => this.saysPrivate(note, agentId)));
-		return open.length === naming.length || open.some(({ target }) => this.surelyMeans(target, row)) ? 'open' : 'private';
+		const open = naming.map((by) => ({ target: by.target, all: by.notes.length, open: this.openOf(by, row.owner, agentId) }));
+		return open.every((by) => by.open === by.all) || open.some((by) => by.open > 0 && this.surelyMeans(by.target, row)) ? 'open' : 'private';
+	}
+
+	/** How many of somebody's notes with an embed aren't Private to an agent. Kept (attachments.ts), as many files may go by the same notes. */
+	private openOf({ target, notes, areNotes }: NamedBy, owner: string, agentId: string): number {
+		const { attachments } = this.sharing;
+		const isPrivate = (note: NoteRef) => this.saysPrivate(getFile(this.sql, note.file_id)!, agentId);
+		// (What is no note any more goes by others in its turn.)
+		if (!areNotes) return notes.filter((note) => !isPrivate(note)).length;
+		const known = (note: NoteRef) => attachments.ofFile(note.file_id, `private ${agentId}`, () => isPrivate(note));
+		return attachments.ofName(baseName(target), `open ${agentId} ${owner} ${target}`, () => notes.filter((note) => !known(note)).length);
 	}
 
 	/**
@@ -144,33 +154,24 @@ export class AgentPrivacy {
 		);
 	}
 
-	private isNote(row: FileRow): boolean {
+	private isNote(row: Pick<FileRow, 'path'> & Partial<Pick<FileRow, 'kind'>>): boolean {
 		return row.kind === 'note' || classifyPath(row.path, { configDir: this.configDir }) === 'note';
 	}
 
 	// ── Many files at once ──
 
 	/** What is asked of one picture after the other, once each, while a request only reads (`reading`). */
-	private read: { notes: Map<string, FileRow | null>; whole: Map<string, boolean>; says: Map<string, boolean> } | null = null;
+	private read: { whole: Map<string, boolean> } | null = null;
 
-	/** Reads what many files are to somebody. Nothing may change meanwhile: a note that many pictures go by is read once. */
+	/** Reads what many files are to somebody. Nothing may change meanwhile. */
 	reading<T>(work: () => T): T {
 		if (this.read) return work();
-		this.read = { notes: new Map(), whole: new Map(), says: new Map() };
+		this.read = { whole: new Map() };
 		try {
 			return this.sharing.embedAccess.reading(work);
 		} finally {
 			this.read = null;
 		}
-	}
-
-	private once<K extends 'notes' | 'whole' | 'says', T extends FileRow | null | boolean>(what: K, key: string, ask: () => T): T {
-		const known = this.read?.[what] as Map<string, T> | undefined;
-		const had = known?.get(key);
-		if (had !== undefined) return had;
-		const is = ask();
-		known?.set(key, is);
-		return is;
 	}
 
 	// ── Which notes embed a picture ──
@@ -195,17 +196,17 @@ export class AgentPrivacy {
 		// An owner alone may open what is theirs, and there is nobody to tell.
 		const alone = (typeof editor !== 'string' || !editor.startsWith(AGENT_EDITOR)) && !this.toTell().length && this.sql.all('SELECT 1 FROM people WHERE removed = 0 LIMIT 2').length < 2;
 		const names = alone ? [] : paths.map((path) => baseName(plain(path))).filter((name) => this.embedded().get(name)?.length);
-		if (!names.length) return [];
-		return this.sql
-			.all<{ file_id: string; path: string }>("SELECT file_id, path FROM files WHERE deleted = 0 AND kind = 'blob' AND scope = 'vault'")
-			.filter((f) => names.includes(baseName(plain(f.path))))
-			.map((f) => f.file_id);
+		return this.picturesNamed(names);
+	}
+
+	/** The live attachments of some names (`plain`): one person's, or everybody's. */
+	private picturesNamed(names: Iterable<string>, owner?: string): string[] {
+		return this.sharing.attachments.named(names, owner).filter((f) => f.scope === 'vault').map((f) => f.id);
 	}
 
 	/** The embeds may have been put back as they were (a transaction undone): read again when asked for. */
 	forgetEmbeds(): void {
 		this.byName = null;
-		this.paths = null;
 	}
 
 	/** A note's embeds are about to be these. Kept up here, as a vault's first sync would read all of them again for each note. */
@@ -224,13 +225,32 @@ export class AgentPrivacy {
 	 * its path, and by a path relative to the note (`../`), taken for this one whenever the name fits. Not one that is
 	 * another file's whole path.
 	 */
-	private notesNaming(row: FileRow): { note: FileRow; target: string }[] {
+	private notesNaming(row: FileRow): NamedBy[] {
 		const path = plain(row.path);
-		return (this.embedded().get(baseName(path)) ?? []).flatMap(({ noteId, target }) => {
-			if (!target.split('/').includes('..') && !endsIn(path, target)) return [];
-			if (target !== path && this.isWholePath(target)) return [];
-			const note = this.once('notes', noteId, () => getFile(this.sql, noteId));
-			return note && !note.deleted && note.owner === row.owner ? [{ note, target }] : [];
+		const { byTarget, fromNotes } = this.embedsOfName(baseName(path));
+		// Every end of the path from a folder on, and those from a note.
+		const targets = new Set([...path.split('/').map((_, i, parts) => parts.slice(i).join('/')), ...fromNotes]);
+		return [...targets].flatMap((target) => {
+			const ids = byTarget.get(target);
+			if (!ids || (target !== path && this.isWholePath(target))) return [];
+			const by = this.sharing.attachments.ofEmbeds(baseName(path), `by ${row.owner} ${target}`, () => {
+				const notes = ids.flatMap((id) => this.sharing.attachments.note(id) ?? []).filter((note) => note.owner === row.owner);
+				return { target, notes, areNotes: notes.every((note) => this.isNote(note)) };
+			});
+			return by.notes.length ? [by] : [];
+		});
+	}
+
+	/** The embeds that end in a file name: by what they say, the notes they're in; and which of them are paths relative to the note. */
+	private embedsOfName(name: string): { byTarget: Map<string, string[]>; fromNotes: string[] } {
+		return this.sharing.attachments.ofEmbeds(name, 'by target', () => {
+			const byTarget = new Map<string, string[]>();
+			for (const { noteId, target } of this.embeddedAs(name)) {
+				const ids = byTarget.get(target);
+				if (ids) ids.push(noteId);
+				else byTarget.set(target, [noteId]);
+			}
+			return { byTarget, fromNotes: [...byTarget.keys()].filter((target) => target.split('/').includes('..')) };
 		});
 	}
 
@@ -241,7 +261,10 @@ export class AgentPrivacy {
 
 	/** Whether an embed is some live file's path from the top of the vault, so it means that file. */
 	private isWholePath(target: string): boolean {
-		return target.includes('/') && this.once('whole', target, () => this.sql.all('SELECT 1 FROM files WHERE path_key = ? AND deleted = 0', pathKey(target, 'vault', '')).length > 0);
+		if (!target.includes('/')) return false;
+		const is = this.read?.whole.get(target) ?? this.sql.all('SELECT 1 FROM files WHERE path_key = ? AND deleted = 0', pathKey(target, 'vault', '')).length > 0;
+		this.read?.whole.set(target, is);
+		return is;
 	}
 
 	/** Whether an embed can mean no file but this one: its whole path, or the end of it that no other live file has. */
@@ -251,43 +274,18 @@ export class AgentPrivacy {
 		return endsIn(path, target) && this.isOnlyOne(target);
 	}
 
-	/**
-	 * Where the live attachments are, as `plain` spells it, by file name, and whether just one of them ends as an embed does, by that. Memory
-	 * only, read when first asked for (`pathsChanged`).
-	 */
-	private paths: { byName: Map<string, string[]>; onlyOne: Map<string, boolean> } | null = null;
-
 	/** Whether just one live attachment's path ends so, whoever's it is. */
 	private isOnlyOne(target: string): boolean {
-		if (!this.paths) {
-			this.paths = { byName: new Map(), onlyOne: new Map() };
-			for (const { path } of this.sql.all<{ path: string }>("SELECT path FROM files WHERE deleted = 0 AND scope = 'vault'")) {
-				if (classifyPath(path, { configDir: this.configDir }) === 'note') continue;
-				const spelled = plain(path);
-				const known = this.paths.byName.get(baseName(spelled));
-				if (known) known.push(spelled);
-				else this.paths.byName.set(baseName(spelled), [spelled]);
-			}
-		}
-		const { byName, onlyOne } = this.paths;
-		const is = onlyOne.get(target) ?? (byName.get(baseName(target)) ?? []).filter((path) => endsIn(path, target)).length === 1;
-		onlyOne.set(target, is);
-		return is;
+		const { attachments } = this.sharing;
+		return attachments.ofEmbeds(baseName(target), `one ${target}`, () => {
+			const paths = attachments.named([baseName(target)]).flatMap((f) => (f.scope === 'vault' && classifyPath(f.path, { configDir: this.configDir }) !== 'note' ? [plain(f.path)] : []));
+			return paths.filter((path) => endsIn(path, target)).length === 1;
+		});
 	}
 
-	/** An attachment came, went or got another path just now: they're read again when asked for. */
-	pathsChanged(): void {
-		this.paths = null;
-	}
-
-	/** The attachments of `owner` these embeds (as a note's facts hold them) may mean, by file name alone. Reads all of them. */
+	/** The attachments of `owner` these embeds (as a note's facts hold them) may mean, by file name alone. */
 	private picturesFor(owner: string, embeds: readonly string[]): string[] {
-		const names = new Set(embeds.map((embed) => baseName(plain(normaliseTarget(embed)))));
-		if (!names.size) return [];
-		return this.sql
-			.all<{ file_id: string; path: string }>("SELECT file_id, path FROM files WHERE deleted = 0 AND kind = 'blob' AND scope = 'vault' AND owner = ?", owner)
-			.filter((f) => names.has(baseName(plain(f.path))))
-			.map((f) => f.file_id);
+		return this.picturesNamed(embeds.map((embed) => baseName(plain(normaliseTarget(embed)))), owner);
 	}
 
 	/**
@@ -719,17 +717,25 @@ interface Watched {
 	embedded: boolean;
 }
 
-/** An embed as it's looked up: its note, and what it says, spelled as `plain` does. */
+/** Somebody's live notes that say the same to embed a file. `areNotes`: each is one still, by its path. */
+interface NamedBy {
+	target: string;
+	notes: readonly NoteRef[];
+	areNotes: boolean;
+}
+
+/** An embed as it's looked up: its note, and what it says, spelled as `plain` does, and as `embeds` keeps it. */
 export interface Named {
 	noteId: string;
 	target: string;
+	written: string;
 }
 
-function addTo(byName: Map<string, Named[]>, noteId: string, target: string): void {
-	const spelled = plain(target);
-	const list = byName.get(baseName(spelled));
-	if (list) list.push({ noteId, target: spelled });
-	else byName.set(baseName(spelled), [{ noteId, target: spelled }]);
+function addTo(byName: Map<string, Named[]>, noteId: string, written: string): void {
+	const target = plain(written);
+	const list = byName.get(baseName(target));
+	if (list) list.push({ noteId, target, written });
+	else byName.set(baseName(target), [{ noteId, target, written }]);
 }
 
 /** Whether a change to a file isn't its owner's own, nor the system's (a hand-over). */

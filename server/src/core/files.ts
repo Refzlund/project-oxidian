@@ -681,7 +681,6 @@ export class Files {
 				baseFacts,
 				baseFacts === null ? null : op.hash
 			);
-			this.sharing.agentPrivacy.pathsChanged();
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 			this.recordVersion(fileId, version, op, editorOf(reader));
 			this.holdNew(fileId, scope, 'blob', reader.person);
@@ -760,7 +759,6 @@ export class Files {
 		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
 		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
-		this.sharing.agentPrivacy.pathsChanged();
 		// Its last content is kept for a while too, like any replaced version.
 		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
 		this.log(row.file_id, 'delete', row.path);
@@ -788,7 +786,6 @@ export class Files {
 		this.sharing.agentPrivacy.turning(row.file_id);
 		this.sharing.renaming(row);
 		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
-		this.sharing.agentPrivacy.pathsChanged();
 		this.log(row.file_id, 'rename', op.to, row.path);
 		if (key !== row.path_key) {
 			this.tellWitnesses(row.file_id, row.path_key, leaving);

@@ -2,9 +2,10 @@ import { loosens, loosest } from '@oxidian/access';
 import { classifyPath } from '@oxidian/paths';
 import { LEVEL_ORDER, LIMITS, stricter, type Level, type SharingAccess } from '@oxidian/protocol';
 import type { AgentPrivacy } from './agent-privacy';
+import type { Attachments } from './attachments';
 import { embedsOf } from './files';
 import type { Meter } from './meter';
-import { getFile, type FileRow } from './rows';
+import { getFile, type FileRow, type NoteRef } from './rows';
 import { isShut, normaliseTarget } from './sharing';
 import type { Sql } from './sql';
 
@@ -52,11 +53,15 @@ interface Limit {
 
 /** Somebody other than the owner would have lifted a limit. */
 const HELD = 1;
+/** The one list of no notes, as what is found by a list is kept by it (`notesOf`). */
+const NONE: readonly string[] = [];
 
 /** The notes that name a file: those that surely do, and all that may. */
 interface Naming {
-	sure: FileRow[];
-	all: FileRow[];
+	/** What they end in, as `plain` spells it. */
+	name: string;
+	sure: readonly NoteRef[];
+	all: readonly NoteRef[];
 }
 
 /** What somebody has of a file now, and once what they still wait for is over: by the notes that name it, or by `access`. */
@@ -113,12 +118,13 @@ const ASKED_PER_STEP = 20_000;
 /** What this asks of the sharing service. */
 export interface EmbedAccessHost {
 	readonly agentPrivacy: AgentPrivacy;
+	readonly attachments: Attachments;
 	/** Everybody but a file's owner. */
 	others(owner: string): string[];
 	/** Whose change a note makes to a file it embeds, when the note is worked out again for `editor`'s. */
 	changerOf(fileId: string, editor: string | symbol | null): string | symbol | null;
 	/** What somebody has of a note. */
-	ofNote(person: string, note: FileRow): NowAndSoon;
+	ofNote(person: string, note: NoteRef): NowAndSoon;
 	/** The most whoever is invited next gets of a file that somebody else's change took from its notes, until its owner shares it. */
 	keptToCome(fileId: string): Level;
 	/** Whether an access made a file. */
@@ -151,8 +157,8 @@ export class EmbedAccess {
 	private readonly embeds = new Map<string, Embed[]>();
 	/** What those mean, by whose notes they're in, until they or the files of that name change. */
 	private readonly meanings = new Map<string, Map<string, Meanings>>();
-	/** Notes, those of a list of `Meanings`, and what people have of them, while many files are worked out at once (`together`). */
-	private read: { notes: Map<string, FileRow | null>; lists: Map<readonly string[], FileRow[]>; levels: Map<string, NowAndSoon> } | null = null;
+	/** Notes, while many files are worked out at once (`together`). */
+	private read: { notes: Map<string, FileRow | null> } | null = null;
 	/** Somebody sees a file from now on, or no more, and the embeds of its name haven't been looked at since (`seen`). */
 	private readonly unseen: { person: string; name: string; fileId: string; had: boolean; by: string }[] = [];
 	/** While what embeds meant before is worked out: whether somebody saw a file then, by both ids. */
@@ -187,12 +193,12 @@ export class EmbedAccess {
 	}
 
 	/** What the notes that name a file leave of it to whoever is invited next: `ofNote` says what they would have of a note. */
-	byNotesToCome(row: FileRow, ofNote: (note: FileRow) => Level, { sure, all } = this.naming(row)): Level {
+	byNotesToCome(row: FileRow, ofNote: (note: NoteRef) => Level, { sure, all } = this.naming(row)): Level {
 		return this.isNote(row) || !all.length ? 'edit' : sure.length ? loosest(sure.map(ofNote)) : strictest(all.map(ofNote));
 	}
 
 	/** The most they get of it: that, and no more than what it's kept to for those who are here. */
-	limitToCome(row: FileRow, ofNote: (note: FileRow) => Level): Level {
+	limitToCome(row: FileRow, ofNote: (note: NoteRef) => Level): Level {
 		if (this.isNote(row)) return 'edit';
 		const naming = this.naming(row);
 		return stricter(this.byNotesToCome(row, ofNote, naming), this.toOthers(row.file_id, naming));
@@ -267,7 +273,7 @@ export class EmbedAccess {
 				const lay = (file: Embeddable | null) => {
 					files.delete(fileId);
 					if (file && baseName(file.path) === name) files.set(fileId, file);
-					this.meanings.delete(name);
+					this.drop(name);
 				};
 				// (What is in memory may be from just now, with the change in it, or from before.)
 				lay(before);
@@ -282,7 +288,7 @@ export class EmbedAccess {
 	/** A file that was moved has been worked out again: whoever still sees it has it at its new place from now on. */
 	arrived(row: FileRow): void {
 		const name = baseName(plain(row.path));
-		this.meanings.delete(name);
+		this.drop(name);
 		for (const person of new Set(this.embedsOf(name).map((embed) => embed.owner))) if (person !== row.owner && this.sees(person, row.file_id)) this.seen(person, row, true);
 	}
 
@@ -309,8 +315,7 @@ export class EmbedAccess {
 		const means = () => new Map(owners.map((owner) => [owner, this.meaningsOf(name, owner)]));
 		const before = means();
 		change();
-		if (whose === undefined) this.meanings.delete(name);
-		else this.meanings.get(name)?.delete(whose);
+		this.drop(name, whose);
 		const after = means();
 		const ends = new Map(owners.map((owner) => {
 			const [was, is] = [before.get(owner)!.may, after.get(owner)!.may];
@@ -332,7 +337,7 @@ export class EmbedAccess {
 				const key = `${person} ${u.fileId}`;
 				if (!this.saw.has(key)) this.saw.set(key, u.had);
 			}
-			this.meanings.get(name)?.delete(person);
+			this.drop(name, person);
 			this.changing(name, by, () => this.saw.clear(), person);
 		}
 	}
@@ -342,8 +347,15 @@ export class EmbedAccess {
 		for (const target of [...this.host.agentPrivacy.embedsIn(noteId), ...targets]) {
 			const name = baseName(plain(target));
 			this.embeds.delete(name);
-			this.meanings.delete(name);
+			this.drop(name);
 		}
+	}
+
+	/** What embeds of a name mean is worked out anew when it's asked for next: all, or in one person's notes. */
+	private drop(name: string, whose?: string): void {
+		if (whose === undefined) this.meanings.delete(name);
+		else this.meanings.get(name)?.delete(whose);
+		this.host.attachments.changedName(name);
 	}
 
 	/** What is kept in memory may never have been (a transaction undone), or be another's now: read again when asked for. */
@@ -487,7 +499,7 @@ export class EmbedAccess {
 				after?.();
 			}
 		}
-		this.read = { notes: new Map(), lists: new Map(), levels: new Map() };
+		this.read = { notes: new Map() };
 		try {
 			const done = work();
 			this.lookAgain();
@@ -513,8 +525,12 @@ export class EmbedAccess {
 		for (const person of this.host.others(row.owner)) this.settle(row, person, this.host.gives(person, row.file_id), editor, { ...more, naming });
 	}
 
-	private byNotes({ sure, all }: Naming, person: string): NowAndSoon {
-		const [notes, pick, most]: [FileRow[], (levels: Level[]) => Level, Level] = sure.length ? [sure, loosest, 'edit'] : [all, strictest, 'hidden'];
+	private byNotes({ name, sure, all }: Naming, person: string): NowAndSoon {
+		const [notes, pick, most]: [readonly NoteRef[], (levels: Level[]) => Level, Level] = sure.length ? [sure, loosest, 'edit'] : [all, strictest, 'hidden'];
+		// (Many files may go by the same notes.)
+		const lists = this.host.attachments.ofName(name, `by notes ${person}`, () => new WeakMap<readonly NoteRef[], NowAndSoon>());
+		const known = lists.get(notes);
+		if (known) return known;
 		let has: NowAndSoon | null = null;
 		for (const note of notes) {
 			const { now, soon } = this.ofNote(person, note);
@@ -522,31 +538,40 @@ export class EmbedAccess {
 			// The rest can't change it any more.
 			if (has.now === most && has.soon === most) break;
 		}
-		return has ?? { now: 'edit', soon: 'edit' };
+		has ??= { now: 'edit', soon: 'edit' };
+		lists.set(notes, has);
+		return has;
+	}
+
+	/** What `settle` goes by of other files, for a change of a file's owner or nobody's, as text (`Asking.goesBy`). */
+	goesBy(row: Pick<FileRow, 'file_id' | 'owner' | 'path'>, others: readonly string[]): string {
+		const naming = this.naming(row);
+		const has = others.map((person) => this.byNotes(naming, person));
+		return [naming.sure.length ? 'sure' : naming.all.length ? 'may' : 'none', ...has.map(({ now, soon }) => `${now} ${soon}`)].join();
 	}
 
 	/** What somebody has of a note. */
-	private ofNote(person: string, note: FileRow): NowAndSoon {
-		const key = `${person} ${note.file_id}`;
-		const has = this.read?.levels.get(key) ?? this.host.ofNote(person, note);
-		this.read?.levels.set(key, has);
-		return has;
+	private ofNote(person: string, note: NoteRef): NowAndSoon {
+		return this.host.ofNote(person, note);
 	}
 
 	/** The notes that name a file (see the section above). */
 	naming(row: Pick<FileRow, 'file_id' | 'owner' | 'path'>): Naming {
 		const path = plain(row.path);
-		const { sure, may } = this.meaningsOf(baseName(path), row.owner);
-		const surely = this.notesOf(sure.get(row.file_id) ?? []);
-		return { sure: surely, all: [...surely, ...[...may].flatMap(([end, ids]) => (path.endsWith(end) ? this.notesOf(ids) : []))] };
+		const name = baseName(path);
+		const { sure, may } = this.meaningsOf(name, row.owner);
+		const surely = this.notesOf(name, sure.get(row.file_id) ?? NONE);
+		const lists = [surely, ...[...may].flatMap(([end, ids]) => (path.endsWith(end) ? [this.notesOf(name, ids)] : []))].filter((notes) => notes.length);
+		return { name, sure: surely, all: lists.length === 1 ? lists[0] : lists.flat() };
 	}
 
 	/** The live notes of a list of `Meanings`: many files may have the same one. */
-	private notesOf(ids: readonly string[]): FileRow[] {
-		const known = this.read?.lists.get(ids);
+	private notesOf(name: string, ids: readonly string[]): NoteRef[] {
+		const lists = this.host.attachments.ofEmbeds(name, 'lists', () => new Map<readonly string[], NoteRef[]>());
+		const known = lists.get(ids);
 		if (known) return known;
-		const notes = [...new Set(ids)].flatMap((id) => this.note(id) ?? []);
-		this.read?.lists.set(ids, notes);
+		const notes = [...new Set(ids)].flatMap((id) => this.host.attachments.note(id) ?? []);
+		lists.set(ids, notes);
 		return notes;
 	}
 

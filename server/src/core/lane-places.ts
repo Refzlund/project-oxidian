@@ -50,11 +50,16 @@ export class LanePlaces {
 	/** By the folder's name as folders are compared; read once and dropped when one changes: every look at a file asks. */
 	private known: ReadonlyMap<string, Known[]> | null = null;
 
-	constructor(private readonly sql: Sql) {}
+	/** @param onChange - what goes by these places is another now */
+	constructor(
+		private readonly sql: Sql,
+		private readonly onChange = () => {}
+	) {}
 
 	/** A lane was opened, moved or forgotten, or that was undone. */
 	changed(): void {
 		this.known = null;
+		this.onChange();
 	}
 
 	private pairs(): ReadonlyMap<string, Known[]> {

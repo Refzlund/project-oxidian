@@ -33,6 +33,9 @@ export interface FileRow {
 	hold_ms?: number | null;
 }
 
+/** What there is to know of a note to say what somebody has of it. */
+export type NoteRef = Pick<FileRow, 'file_id' | 'owner' | 'path' | 'scope'>;
+
 /** Everyone a file was handed over from, oldest first (a removed admin may have taken over someone else's files). */
 // Server 0.1.2 stored a single person id, not a list.
 export const handedFrom = (row: Pick<FileRow, 'handed_from'>): string[] =>

@@ -59,6 +59,7 @@ import {
 	type LanesAnswer,
 	type LaneTexts
 } from '@oxidian/protocol';
+import { Attachments } from './attachments';
 import { atMost } from './embed-access';
 import { Subscriptions, type SubscriptionAnswer } from './subscriptions';
 import { textHash } from './text-hash';
@@ -260,13 +261,17 @@ export class VaultCore {
 		this.meter = new Meter(raw, now);
 		// Every service writes through this, so the meter counts the vault's writes.
 		const counted = this.meter.counted(raw);
+		const attachments = new Attachments(counted);
 		const sql: Sql = {
 			...counted,
+			run: (query, ...params) => attachments.write(query, params, () => counted.run(query, ...params)),
 			tx: (fn) => {
 				try {
 					return counted.tx(fn);
 				} catch (e) {
 					// What was read inside it may never have been: the things kept in memory of what it writes.
+					attachments.forget();
+					this.sharing.forgetRules();
 					this.agentPrivacy.forgetEmbeds();
 					this.sharing.embedAccess.forgetNames();
 					this.sharing.lanes.changed();
@@ -282,7 +287,7 @@ export class VaultCore {
 		this.notes = new NoteHost(sql);
 		this.segments = new NoteSegments(sql, this.notes, now, (fileId) => this.readersNow(fileId));
 		this.history = new NoteHistory(sql, now);
-		this.sharing = new Sharing(sql, this.files, this.people, this.configDir, now);
+		this.sharing = new Sharing(sql, this.files, this.people, attachments, this.configDir, now);
 		this.files.sharing = this.sharing;
 		this.agentPrivacy = new AgentPrivacy(sql, this.sharing, this.files, this.people.agents, this.history, this.configDir, now);
 		this.sharing.agentPrivacy = this.agentPrivacy;

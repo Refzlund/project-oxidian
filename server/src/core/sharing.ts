@@ -1,16 +1,17 @@
-import { accessFor, agentSees, attachmentAccess, compileRule, loosens, loosest, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
+import { accessFor, agentSees, attachmentAccess, compileRule, loosest, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
 import { AGENT_EDITOR, levelFor, type Reader } from './access';
 import type { AgentPrivacy } from './agent-privacy';
+import { nameOf, type Attachment, type Attachments } from './attachments';
 import { EmbedAccess, type EmbedAccessHost, type NowAndSoon } from './embed-access';
 import type { Files } from './files';
 import { KeptClosed } from './kept-closed';
 import { LanePlaces } from './lane-places';
 import type { People } from './people';
 import { inFolder } from './folder-state';
-import { getFile, handedFrom, pathKey, type FileRow } from './rows';
+import { getFile, handedFrom, pathKey, type FileRow, type NoteRef } from './rows';
 import type { Sql } from './sql';
 
 interface SettingRow {
@@ -81,23 +82,31 @@ export class Sharing implements EmbedAccessHost {
 		private readonly sql: Sql,
 		private readonly files: Files,
 		private readonly people: People,
+		readonly attachments: Attachments,
 		private readonly configDir: string,
 		private readonly now: () => number
 	) {
 		this.keptClosed = new KeptClosed(sql);
-		this.lanes = new LanePlaces(sql);
+		this.lanes = new LanePlaces(sql, () => attachments.forgetKnown());
 		this.embedAccess = new EmbedAccess(sql, this, configDir, now);
+	}
+
+	/** Rules and marks may have been put back as they were (a transaction undone): read again when asked for. */
+	forgetRules(): void {
+		this.cache.clear();
+		this.settingCache.clear();
 	}
 
 	/**
 	 * What `reader` may do with a file: personal and own files directly, everyone else's from `access`.
 	 * @param copies - asked of the file a lane's copy was taken from (`keptInLane`): the ids of that copy, and of its own copies
+	 * @param has - what `access` has of it for them, when that was read already
 	 */
-	level(reader: Reader, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, copies: readonly string[] = []): Level {
+	level(reader: Reader, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>, copies: readonly string[] = [], has?: Level): Level {
 		const stored =
 			row.scope === 'person' || row.owner === reader.person
 				? null
-				: (this.sql.all<{ level: Level }>('SELECT level FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person)[0]
+				: (has ?? this.sql.all<{ level: Level }>('SELECT level FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person)[0]
 						?.level ?? 'hidden');
 		const most = stored === null || stored === 'hidden' ? stored : stricter(stored, this.embedAccess.limit(row, reader.person));
 		const level = levelFor(reader, row, this.configDir, most);
@@ -207,7 +216,7 @@ export class Sharing implements EmbedAccessHost {
 	}
 
 	/** What a file says a person may do with it, whatever waits or is held of it. `notes`: what they have of the notes that embed it. */
-	says(person: string, row: FileRow, notes: (note: FileRow) => Level): Level {
+	says(person: string, row: FileRow, notes: (note: NoteRef) => Level): Level {
 		return this.levelBy(person, row, 'edit', notes);
 	}
 
@@ -216,11 +225,7 @@ export class Sharing implements EmbedAccessHost {
 	 * isn't those it waits for. A new note that embeds it is kept from them at first, and the picture with it.
 	 */
 	private afterNotes(person: string, row: FileRow): Level {
-		if (this.isNote(row)) return 'hidden';
-		return this.levelBy(person, row, 'hidden', (note) => {
-			const has = this.row(note.file_id, person);
-			return !has ? 'hidden' : has.level === 'hidden' ? (has.pending ?? 'hidden') : has.level;
-		});
+		return this.isNote(row) ? 'hidden' : this.levelBy(person, row, 'hidden', (note) => this.hasOf(person, note).after);
 	}
 
 	/**
@@ -486,12 +491,12 @@ export class Sharing implements EmbedAccessHost {
 		const agentId = typeof editor === 'string' && editor.startsWith(AGENT_EDITOR) ? editor.slice(AGENT_EDITOR.length) : null;
 		// What an agent made itself was kept from nobody at first. Its person may have closed it since: see `waitsForOwn`.
 		const itsMaker = making || (agentId !== null && this.people.agents.made(agentId, fileId));
-		// → GOTCHA: `embeddedBy` gives more pictures than a note names, so somebody else's note asks about ones it has nothing to
+		// → GOTCHA: a note's change comes by more pictures than it names (`recomputeAttachments`), so somebody else's note asks about ones it has nothing to
 		//   do with. Those stay as they are: held, a picture its person is just pasting would never open by itself.
 		const names = via === undefined || !byOther || this.embedders(row).some((note) => note.file_id === via);
 		const tightened: string[] = [];
 		const naming = this.isNote(row) ? null : this.embedAccess.naming(row);
-		for (const person of this.people.others(row.owner)) {
+		for (const person of this.others(row.owner)) {
 			const prev = this.row(fileId, person);
 			const target = this.target(person, row, prev?.level ?? null);
 			// Before the rest, so that nobody is told of a file they don't get after all.
@@ -554,7 +559,7 @@ export class Sharing implements EmbedAccessHost {
 				this.change(fileId, person, prev.level, null, null, 1);
 			}
 		}
-		if (row.kind === 'note') for (const pic of this.embeddedBy(row)) this.recompute(pic, this.changerOf(pic, editor), false, undefined, false, fileId);
+		if (row.kind === 'note') this.recomputeAttachments(row, editor);
 		else if (this.isNote(row)) this.embedAccess.noteChanged(row, editor);
 		return tightened;
 	}
@@ -670,7 +675,7 @@ export class Sharing implements EmbedAccessHost {
 					this.tellOf(a.person_id, row, true);
 					opened++;
 				}
-				if (row.kind === 'note') for (const pic of this.embeddedBy(row)) this.recompute(pic, null);
+				if (row.kind === 'note') this.recomputeAttachments(row, null);
 				else if (this.isNote(row)) this.embedAccess.noteChanged(row, null);
 			});
 		}
@@ -749,7 +754,7 @@ export class Sharing implements EmbedAccessHost {
 		// Held from somebody, or from whoever is invited next, only by the notes that embed it (embed-access.ts).
 		const offered = (row: FileRow) =>
 			this.people.others(owner).some((person) => this.embedAccess.offers(row, person)) ||
-			(!!this.keptClosed.of(row.file_id)?.byNotes && this.embedAccess.naming(row).sure.some((note) => this.newcomerLevel(note) !== 'hidden'));
+			(!!this.keptClosed.of(row.file_id)?.byNotes && this.embedAccess.naming(row).sure.some((note) => this.newcomerLevel(getFile(this.sql, note.file_id)!) !== 'hidden'));
 		return rows.filter((r) => r.held_itself || offered(r)).map((r) => ({
 			fileId: r.file_id,
 			path: r.path,
@@ -801,14 +806,54 @@ export class Sharing implements EmbedAccessHost {
 	}
 
 	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
-		const before = this.embeddedByIds(noteId);
+		const note = getFile(this.sql, noteId);
+		const before = this.embedsAny(noteId);
 		const targets = [...new Set(embeds.map(normaliseTarget))];
 		this.agentPrivacy.embedsChanged(noteId, targets);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
 		for (const target of targets) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
-		const after = this.embeddedByIds(noteId);
-		for (const id of new Set([...before, ...after])) this.shown(id);
-		for (const id of new Set([...before, ...after])) this.recompute(id, editor, false, undefined, false, noteId);
+		if (!note || !(before || targets.length)) return;
+		for (const { id } of this.attachments.of(note.owner).filter((file) => !file.embedded)) this.shown(id);
+		this.recomputeAttachments(note, editor, true);
+	}
+
+	/**
+	 * Who sees the attachments of a note's owner is worked out again: an embed counts for all of them, whatever it names.
+	 * @param embedded - it embeds something, or did until now; else that's looked up
+	 */
+	private recomputeAttachments(note: FileRow, editor: Editor, embedded = this.embedsAny(note.file_id)): void {
+		if (!embedded) return;
+		this.attachments.again(note.owner, {
+			by: (id) => this.changerOf(id, editor),
+			editors: this.goingOver ? [editor, this.goingOver.from] : [editor],
+			note: note.file_id,
+			now: this.now(),
+			goesBy: (file) => this.goesBy(file),
+			workOut: (file, by) => this.recompute(file.id, by, false, undefined, false, note.file_id)
+		});
+	}
+
+	/**
+	 * What `recompute` of an attachment goes by of other files, for a change of its owner's or nobody's, as text (`Asking.goesBy`): what
+	 * each of the others has of the notes that embed it, as `levelBy` asks that, and what embed-access.ts makes of them.
+	 */
+	private goesBy(file: Attachment): string | null {
+		// Somebody's personal files are left alone, and what is no attachment goes by itself, unless others go by it.
+		if (file.scope !== 'vault') return '';
+		if (this.isNote(file)) return this.goesByItself(file) && !this.embedsAny(file.id) ? '' : null;
+		const others = this.others(file.owner);
+		const parts = embedsOfPath(file.path).map((embed) =>
+			this.attachments.ofName(nameOf(embed), `says ${file.owner} ${embed}`, () => {
+				const notes = this.notesWith(embed, file.owner);
+				if (!notes.every((note) => this.goesByItself(note))) return 'unsure';
+				return others.map((person) => (notes.length ? `${loosestOf(notes, (note) => this.hasOf(person, note).now)} ${loosestOf(notes, (note) => this.hasOf(person, note).after)}` : '')).join();
+			})
+		);
+		return parts.includes('unsure') ? null : [...parts, this.embedAccess.goesBy({ file_id: file.id, owner: file.owner, path: file.path }, others)].join('|');
+	}
+
+	private embedsAny(noteId: string): boolean {
+		return this.sql.all('SELECT 1 FROM embeds WHERE note_id = ? LIMIT 1', noteId).length > 0;
 	}
 
 	/** Notes that a note has shown this attachment. */
@@ -824,8 +869,38 @@ export class Sharing implements EmbedAccessHost {
 
 	/** An attachment's level for a person: the loosest of the notes (of its owner) that embed it. */
 	private target(person: string, row: FileRow, previous: Level | null): Level {
-		const reader = this.people.readerFor(person);
-		return this.levelBy(person, row, previous, (n) => (reader ? this.level(reader, n) : 'hidden'));
+		return this.levelBy(person, row, previous, (note) => this.hasOf(person, note).now);
+	}
+
+	private readerOf(person: string): Reader | null {
+		return this.attachments.ofAll(`reader ${person}`, () => this.people.readerFor(person));
+	}
+
+	/**
+	 * What somebody has of a note: now, by `access` once its wait is over (`after`), and what an attachment has of it then (`soon`).
+	 * Kept (attachments.ts), as one note counts for many files.
+	 */
+	private hasOf(person: string, note: NoteRef): NowAndSoon & { after: Level } {
+		const ask = (who: string, has: AccessRow | null | undefined) => {
+			const reader = this.readerOf(who);
+			const now = reader ? this.level(reader, note, [], has?.level ?? 'hidden') : 'hidden';
+			return { now, soon: now === 'hidden' ? (has?.pending ?? 'hidden') : now, after: !has ? 'hidden' : has.level === 'hidden' ? (has.pending ?? 'hidden') : has.level };
+		};
+		// (What is no note any more goes by others in its turn.)
+		if (!this.goesByItself(note)) return ask(person, this.row(note.file_id, person));
+		const all = this.attachments.ofFile(note.file_id, 'has', () => {
+			const rows = new Map(this.sql.all<AccessRow>('SELECT * FROM access WHERE file_id = ?', note.file_id).map((row) => [row.person_id, row]));
+			return new Map(this.others(note.owner).map((who) => [who, ask(who, rows.get(who))]));
+		});
+		return all.get(person) ?? ask(person, this.row(note.file_id, person));
+	}
+
+	/**
+	 * Whether what somebody has of a file that embeds others goes by its own rows alone.
+	 * → KEY: one that goes by another file too must be told apart here, as what is found by it is kept (attachments.ts).
+	 */
+	private goesByItself(file: Pick<FileRow, 'path'>): boolean {
+		return this.isNote(file);
 	}
 
 	/**
@@ -841,12 +916,12 @@ export class Sharing implements EmbedAccessHost {
 		return rules;
 	}
 
-	private isNote(row: FileRow): boolean {
+	private isNote(row: Pick<FileRow, 'path'> & Partial<Pick<FileRow, 'kind'>>): boolean {
 		return row.kind === 'note' || classifyPath(row.path, { configDir: this.configDir }) === 'note';
 	}
 
 	/** `noteLevel`: what the person has of a note that embeds an attachment. */
-	private levelBy(person: string, row: FileRow, previous: Level | null, noteLevel: (note: FileRow) => Level): Level {
+	private levelBy(person: string, row: FileRow, previous: Level | null, noteLevel: (note: NoteRef) => Level): Level {
 		// A Private mark hides the file whatever else holds: even a note whose frontmatter can't be read, where
 		// `accessFor` would otherwise keep its earlier level before looking at any rule.
 		if (row.scope === 'vault' && row.owner !== person && this.settingsCovering(row).length) return 'hidden';
@@ -855,7 +930,7 @@ export class Sharing implements EmbedAccessHost {
 		if (this.isNote(row)) return accessFor(person, file, rules, previous);
 		const embedders = this.embedders(row);
 		if (!embedders.length) return attachmentAccess(person, file, rules, row.embedded_ever ? [] : null, previous);
-		return attachmentAccess(person, file, rules, embedders.map(noteLevel), previous);
+		return attachmentAccess(person, file, rules, [loosestOf(embedders, noteLevel)], previous);
 	}
 
 	/**
@@ -897,7 +972,7 @@ export class Sharing implements EmbedAccessHost {
 	newcomerStands(row: FileRow): Level {
 		return stricter(
 			this.newcomerSays(row),
-			this.embedAccess.byNotesToCome(row, (note) => this.newcomerLevel(note))
+			this.embedAccess.byNotesToCome(row, (note) => this.newcomerLevel(getFile(this.sql, note.file_id)!))
 		);
 	}
 
@@ -905,76 +980,37 @@ export class Sharing implements EmbedAccessHost {
 	newcomerGets(row: FileRow): Level {
 		return stricter(
 			this.newcomerLevel(row),
-			this.embedAccess.limitToCome(row, (note) => this.newcomerLevel(note))
+			this.embedAccess.limitToCome(row, (note) => this.newcomerLevel(getFile(this.sql, note.file_id)!))
 		);
 	}
 
 	/** What someone invited now would get of one file going by what it says itself, whatever is held back of it. */
 	newcomerSays(row: FileRow): Level {
-		return this.levelBy(NEWCOMER, row, null, (note) => (this.heldBack(note.file_id) ? 'hidden' : this.levelBy(NEWCOMER, note, null, () => 'hidden')));
+		return this.levelBy(NEWCOMER, row, null, (note) => (this.heldBack(note.file_id) ? 'hidden' : this.levelBy(NEWCOMER, getFile(this.sql, note.file_id)!, null, () => 'hidden')));
 	}
 
-	/** The owner's live notes that embed this attachment. */
-	private embedders(row: FileRow): FileRow[] {
-		return this.sql
-			.all<FileRow & { target: string }>(
-				`SELECT f.*, e.target FROM embeds e JOIN files f ON f.file_id = e.note_id WHERE f.deleted = 0 AND f.owner = ?
-				 AND (e.target = ? OR e.target = ?)`,
-				row.owner,
-				row.path.toLowerCase(),
-				baseName(row.path).toLowerCase()
-			)
-			.filter((n) => this.resolve(n.target, row.owner).includes(row.file_id));
+	/** The owner's live notes that embed this attachment, by its path or its name. */
+	private embedders(row: FileRow): NoteRef[] {
+		const [is] = this.attachments.ofFile(row.file_id, 'attachment of', () => this.sql.all<{ owner: string }>("SELECT owner FROM files WHERE file_id = ? AND deleted = 0 AND kind = 'blob'", row.file_id));
+		return is?.owner === row.owner ? embedsOfPath(row.path).flatMap((embed) => this.notesWith(embed, row.owner)) : [];
 	}
 
-	/** Attachments a note embeds. */
-	private embeddedBy(note: FileRow): string[] {
-		return this.embeddedByIds(note.file_id);
-	}
-
-	private embeddedByIds(noteId: string): string[] {
-		const note = getFile(this.sql, noteId);
-		if (!note) return [];
-		const targets = this.sql.all<{ target: string }>('SELECT target FROM embeds WHERE note_id = ?', noteId).map((r) => r.target);
-		return [...new Set(targets.flatMap((target) => this.resolve(target, note.owner)))];
-	}
-
-	/**
-	 * Which of an owner's attachments an embed points at: an exact path, or a bare name when exactly one live file
-	 * in the vault has that name. An ambiguous name points at none, so it can't open up the wrong file.
-	 * → KEY: never a note. What a note embeds is worked out again with it, so one that pointed at itself had the server do that
-	 *   until it gave up: a note that names anything, alone in its vault, was refused at every try.
-	 */
-	private resolve(target: string, owner: string): string[] {
-		// On `path_key` (lower-cased by JavaScript, as `target` is), never `lower(path)`: SQLite folds only ASCII, so
-		// `Pas Ødegaard.png` would match nothing and a picture embedded only in a private note would count as never
-		// embedded, and be shared. A key is the path after a NUL (and, for a person's own files, their id before it).
-		const escaped = target.replace(/[%_\\]/g, (c) => '\\' + c);
-		const exact = this.sql.all<{ file_id: string }>(
-			"SELECT file_id FROM files WHERE deleted = 0 AND kind = 'blob' AND owner = ? AND path_key LIKE ? ESCAPE '\\' AND path_key NOT LIKE '%.md'",
-			owner,
-			'%\u0000' + escaped
-		);
-		if (exact.length || target.includes('/')) return exact.map((r) => r.file_id);
-		const named = this.sql.all<{ file_id: string; owner: string; kind: string }>(
-			"SELECT file_id, owner, kind FROM files WHERE deleted = 0 AND (path_key LIKE ? ESCAPE '\\' OR path_key LIKE ? ESCAPE '\\')",
-			'%\u0000' + escaped,
-			'%/' + escaped
-		);
-		return named.length === 1 && named[0].owner === owner && named[0].kind !== 'note' ? [named[0].file_id] : [];
+	/** Somebody's live notes with an embed. (In lower case by JavaScript, as embeds are kept: SQLite folds only ASCII.) */
+	private notesWith(embed: string, owner: string): NoteRef[] {
+		return this.attachments.ofEmbeds(nameOf(embed), `with ${owner} ${embed}`, () => {
+			const named = this.agentPrivacy.embeddedAs(nameOf(embed)).filter(({ written }) => written === embed);
+			return named.flatMap(({ noteId }) => this.attachments.note(noteId) ?? []).filter((note) => note.owner === owner);
+		});
 	}
 
 	// ── What embed-access.ts asks ──
 
 	others(owner: string): string[] {
-		return this.people.others(owner);
+		return this.attachments.ofAll(`others ${owner}`, () => this.people.others(owner));
 	}
 
-	ofNote(person: string, note: FileRow): NowAndSoon {
-		const has = this.row(note.file_id, person);
-		const reader = has && this.people.readerFor(person);
-		const now = reader ? this.level(reader, note) : 'hidden';
-		return { now, soon: now === 'hidden' ? (has?.pending ?? 'hidden') : now };
+	ofNote(person: string, note: NoteRef): NowAndSoon {
+		return this.hasOf(person, note);
 	}
 
 	keptToCome(fileId: string): Level {
@@ -1064,6 +1100,15 @@ export class Sharing implements EmbedAccessHost {
 export const isShut = ({ level, pending }: Pick<AccessRow, 'level' | 'pending'>): boolean => level === 'hidden' && (pending ?? 'hidden') === 'hidden';
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+/** The embeds that count for an attachment at a path, as `embeds` keeps them: its whole path, and its name alone. */
+const embedsOfPath = (path: string): string[] => [...new Set([path.toLowerCase(), baseName(path).toLowerCase()])];
+
+/** The loosest of what somebody has of some notes: as open as can be is enough. */
+function loosestOf(notes: readonly NoteRef[], levelOf: (note: NoteRef) => Level): Level {
+	let level: Level = 'hidden';
+	for (const note of notes) if ((level = loosest([level, levelOf(note)])) === 'edit') break;
+	return level;
+}
 
 /** A file's stored facts, read; an error when it has none it should have, or they can't be read. */
 export function factsOf(row: FileRow): FileFacts | { error: string } {
