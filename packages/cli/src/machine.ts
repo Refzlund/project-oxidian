@@ -384,12 +384,6 @@ export class Machine {
 
 	// ── What a machine keeps ──
 
-	/** What is on the server below any of `paths`, as far as this workspace may see. */
-	private async filesUnder(paths: readonly string[]): Promise<{ fileId: string; path: string }[]> {
-		const { files } = await this.engine.api.snapshot();
-		return files.filter((f) => !f.deleted && paths.some((p) => within(f.path, p)));
-	}
-
 	/** Fetches files or folders, those removed here included, and keeps them in step from now on. */
 	async add(args: { paths: string[] }): Promise<KeepJson> {
 		const done = this.prepare('add', args);
@@ -401,30 +395,27 @@ export class Machine {
 	}
 
 	private async addNow({ paths }: { paths: string[] }): Promise<KeepJson> {
-		const there = await this.filesUnder(paths).catch(async (e: unknown) => {
-			// Out of reach: the engine notes what was asked for all the same, and fetches it on a later pass. Else a file removed
-			// here would be told as deleted once the server answers, though it was asked for again. (Only what is known here
-			// already: whether anything else is there can't be told now.)
-			for (const path of paths) if (this.engine.onDevice(path).files) await this.engine.setDeviceMode(path, 'keep');
-			throw e;
-		});
-		const { folders, hidden = NONE } = this.state.self;
-		for (const path of paths) {
-			// An empty folder it may write in is worth keeping: what other machines put there comes here.
-			const own = agentReaches(path, { folders, hidden }) === 'edit' || folders.some((f) => within(f.path, path));
-			if (!own && !there.some((f) => within(f.path, path))) throw this.failure(new SyncError('not-found'), path);
-		}
-		// Which of it is a project's build output is known before any of it comes down.
-		this.gate.learnProjects(there.map((f) => f.path));
-		const lanes = await this.calls.lanes();
-		const downloaded: string[] = [];
+		/** What is on the server below any of the paths, as far as this workspace may see. */
+		const there: { fileId: string; path: string }[] = [];
 		const missing: PathWhy[] = [];
-		for (const path of paths) {
-			// What was kept already stays.
-			const apart = lanesInside(path, there, lanes, folders).filter((folder) => modeFor(folder, this.engine.deviceModes()) === 'skip');
-			downloaded.push(...(await this.engine.setDeviceMode(path, 'keep', apart)).downloaded);
-			for (const folder of apart) if (there.some((f) => within(f.path, folder))) missing.push({ path: folder, why: `The lanes there aren't fetched with what they change: \`oxidian lane list\` says which there are, and \`oxidian add "${folder}"\` gets them all.` });
-		}
+		const downloaded = await this.engine.keepTogether(paths, async (files) => {
+			for (const f of files) if (!f.deleted && paths.some((p) => within(f.path, p))) there.push(f);
+			const { folders, hidden = NONE } = this.state.self;
+			for (const path of paths) {
+				// An empty folder it may write in is worth keeping: what other machines put there comes here.
+				const own = agentReaches(path, { folders, hidden }) === 'edit' || folders.some((f) => within(f.path, path));
+				if (!own && !there.some((f) => within(f.path, path))) throw this.failure(new SyncError('not-found'), path);
+			}
+			// Which of it is a project's build output is known before any of it comes down.
+			this.gate.learnProjects(there.map((f) => f.path));
+			const lanes = await this.calls.lanes();
+			return (path) => {
+				// What was kept already stays.
+				const apart = lanesInside(path, there, lanes, folders).filter((folder) => modeFor(folder, this.engine.deviceModes()) === 'skip');
+				for (const folder of apart) if (there.some((f) => within(f.path, folder))) missing.push({ path: folder, why: `The lanes there aren't fetched with what they change: \`oxidian lane list\` says which there are, and \`oxidian add "${folder}"\` gets them all.` });
+				return apart;
+			};
+		});
 		const modes = this.engine.deviceModes();
 
 		let failed = 0;

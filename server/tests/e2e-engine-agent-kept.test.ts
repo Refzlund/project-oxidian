@@ -225,6 +225,67 @@ test('a file deleted here and asked for again comes back, and is never deleted i
 	expect(await onServer(laptop)).not.toContain('Work/lost.md');
 });
 
+test('of two folders asked for again at once, a file missing in the first is no delete though the second fails', async () => {
+	const laptop = await laptopWith({ 'Work/A/lost.txt': 'lost', 'Work/B/old.txt': 'moved here', 'Work/keep.md': 'keep\n' });
+	let failing = false;
+	const net = ((url: string, init?: RequestInit) => (failing && url.endsWith('/commit') ? Promise.resolve(Response.json({ error: 'server-error' }, { status: 503 })) : fetch(url, init))) as typeof fetch;
+	const agent = await agentOf(laptop, { options: { fetch: net } });
+	agent.fs.files.delete('Work/A/lost.txt');
+	await agent.fs.rename('Work/B/old.txt', 'Work/B/new.txt');
+	const end = agent.engine.wantBack(['Work/A', 'Work/B']);
+	failing = true;
+	expect(await agent.engine.keepTogether(['Work/A', 'Work/B'], async () => () => []).then(() => 'kept', (e: { code: string }) => e.code)).toBe('server-error');
+	failing = false;
+	end();
+	// It stays asked for, and so isn't told as missing either, which would ask whether to delete it.
+	expect((await agent.engine.unsent()).missing).toEqual([]);
+	// Only now is the machine told what went.
+	agent.engine.fileDeleted('Work/A/lost.txt');
+	await agent.engine.idle();
+	expect(await onServer(laptop)).toContain('Work/A/lost.txt');
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(agent.fs.text('Work/A/lost.txt')).toBe('lost');
+	expect(await onServer(laptop)).toEqual(['Work/A/lost.txt', 'Work/B/new.txt', 'Work/keep.md']);
+});
+
+test('files deleted or renamed in the vault while the answer that lists them as before is on its way are here as they are there', async () => {
+	// (What the deleted one holds can still be had: another has the same.)
+	const laptop = await laptopWith({ 'Work/gone.txt': 'same', 'Work/stays.txt': 'same', 'Work/old.txt': 'renamed', 'Work/old.md': 'a note\n' });
+	let hold: Promise<void> | null = null;
+	let listed = () => {};
+	const net = (async (url: string, init?: RequestInit) => {
+		const answer = await fetch(url, init);
+		if (hold && url.includes('/snapshot')) {
+			listed();
+			await hold;
+		}
+		return answer;
+	}) as typeof fetch;
+	const agent = await agentOf(laptop, { keep: [], options: { fetch: net } });
+	let release = () => {};
+	hold = new Promise((resolve) => (release = resolve));
+	const answered = new Promise<void>((resolve) => (listed = resolve));
+	const kept = agent.engine.keepTogether(['Work'], async () => () => []);
+	await answered;
+	laptop.fs.files.delete('Work/gone.txt');
+	for (const kind of ['txt', 'md']) {
+		await laptop.fs.rename(`Work/old.${kind}`, `Work/new.${kind}`);
+		laptop.engine.fileRenamed(`Work/old.${kind}`, `Work/new.${kind}`);
+	}
+	await laptop.engine.syncNow();
+	const now = ['Work/new.md', 'Work/new.txt', 'Work/stays.txt'];
+	expect(await onServer(laptop)).toEqual(now);
+	// The machine would read of that now, if nothing kept it from it.
+	const read = agent.engine.syncNow();
+	await Promise.race([read, Bun.sleep(1_000)]);
+	hold = null;
+	release();
+	await Promise.all([kept, read]);
+	expect((await agent.engine.flush()).done).toBe(true);
+	expect(filesOn(agent)).toEqual({ 'Work/new.md': 'a note\n', 'Work/new.txt': 'renamed', 'Work/stays.txt': 'same' });
+	expect(await onServer(laptop)).toEqual(now);
+});
+
 test('only what was missing when it was asked for comes back: a file deleted since, in a folder still coming down, is deleted', async () => {
 	const laptop = await laptopWith({ 'Work/In/a.md': 'a\n', 'Work/In/b.md': 'b\n', 'Work/In/x.txt': 'x', 'Work/keep.md': 'keep\n', 'Work/keep2.md': 'keep\n' });
 	let cut = false;

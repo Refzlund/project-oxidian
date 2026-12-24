@@ -637,6 +637,7 @@ describe('whether a placeholder record may still change', () => {
 
 		await phone.fs.rename('Lib/Ask/a.md', 'Lib/Ask/a moved.md');
 		phone.engine.fileRenamed('Lib/Ask/a.md', 'Lib/Ask/a moved.md');
+		await phone.fs.rename('Lib/Ask/a moved.md', 'Lib/Asked/a moved.md');
 		await phone.fs.rename('Lib/Ask/b.md', 'Lib/Asked/b.md');
 		phone.engine.folderRenamed('Lib/Ask', 'Lib/Asked');
 		// Asked before the queue has got to either: the record doesn't know the new paths yet.
@@ -647,7 +648,7 @@ describe('whether a placeholder record may still change', () => {
 		expect(phone.engine.placeholderMayChange('Lib/Asked other.md')).toBe(false);
 
 		await world.settle();
-		expect(placeholder('Lib/Ask/a moved.md')).not.toBeNull();
+		expect(placeholder('Lib/Asked/a moved.md')).not.toBeNull();
 		expect(phone.engine.placeholderMayChange('Lib/Ask/a moved.md')).toBe(false);
 		expect(phone.engine.placeholderMayChange('Lib/Asked/b.md')).toBe(false);
 	});

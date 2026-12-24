@@ -153,6 +153,21 @@ describe('ObsidianVaultFs', () => {
 		expect(calls).toContain('write notes~1.md')
 	})
 
+	test('a file whose folder is renamed between two of its pieces is no half file: the write fails, and nothing of it stays', async () => {
+		const { app, store } = fakeApp({})
+		const { adapter } = (app as unknown as { vault: { adapter: Record<string, (...args: never[]) => Promise<unknown>> } }).vault
+		const append = adapter.appendBinary as unknown as (path: string, data: ArrayBuffer) => Promise<void>
+		// As Node's: a file that isn't there is made.
+		adapter.appendBinary = (async (path: string, data: ArrayBuffer) => (store.has(path) ? append(path, data) : void store.set(path, new Uint8Array(data)))) as never
+		async function* moved() {
+			yield new TextEncoder().encode('first ')
+			for (const [path, bytes] of [...store]) store.delete(path), store.set(path.replace('Old/', 'New/'), bytes)
+			yield new TextEncoder().encode('second')
+		}
+		await expect(new ObsidianVaultFs(app, false).write('Old/a.bin', moved())).rejects.toThrow('moved while it was written')
+		expect([...store.keys()].filter((path) => path.startsWith('Old/'))).toEqual([])
+	})
+
 	test('on the desktop, files stream from disk, so a file is never held whole', () => {
 		const { app } = fakeApp({})
 		expect(new ObsidianVaultFs(app, true).readsWhole).toBe(false)

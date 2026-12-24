@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { online, World, type TestDevice } from './harness';
+import { offline, online, World, type TestDevice } from './harness';
 
 /**
  * A folder renamed, or moved, on a device without a connection. Afterwards every file is where it was moved to, once, for everybody,
@@ -420,3 +420,41 @@ describe("folders that end on each other's old names", () => {
 		await once(before, { 'P/A/n.md': 'note of B\n', 'P/A/y.txt': 'text of B\n', 'P/B/n.md': 'note of A\nand more\n', 'P/B/y.txt': 'text of A\nand more\n' });
 	});
 });
+
+for (const ext of ['md', 'txt'])
+	for (const what of ['a file', 'a folder'])
+		for (const closed of [false, true])
+			test(`${what} (.${ext}) renamed, another made at its old name and renamed too, and the first deleted${closed ? ', Obsidian closed before the connection is back' : ''}: the other is a file of its own`, async () => {
+				await start();
+				const path = (name: string) => (what === 'a file' ? `P/${name}.${ext}` : `P/${name}/f.${ext}`);
+				for (let i = 0; i < 40; i++) laptop.fs.put(`Other/${i}.txt`, `${i}\n`);
+				laptop.fs.put(path('Untitled'), 'the first\n');
+				await world.settle();
+				const before = await listed();
+				const first = [...before].find(([, p]) => p === path('Untitled'))![0];
+				const go = async (from: string, to: string) => {
+					if (what === 'a folder') return rename(`P/${from}`, `P/${to}`);
+					await phone.fs.rename(path(from), path(to));
+					phone.engine.fileRenamed(path(from), path(to));
+					await phone.engine.idle();
+				};
+				cut = true;
+				await go('Untitled', 'A');
+				phone.fs.put(path('Untitled'), 'the second\n');
+				phone.engine.fileCreated(path('Untitled'), 11);
+				await phone.engine.idle();
+				await go('Untitled', 'B');
+				phone.fs.files.delete(path('A'));
+				phone.engine.fileDeleted(path('A'));
+				await phone.engine.idle();
+				if (closed) {
+					await offline(phone);
+					cut = false;
+					await online(phone);
+				}
+				await back();
+				expect([texts(laptop), texts(phone)]).toEqual([{ [path('B')]: 'the second\n' }, { [path('B')]: 'the second\n' }]);
+				const now = await listed();
+				expect(now.has(first)).toBe(false);
+				expect(now.size).toBe(before.size);
+			}, 60_000);

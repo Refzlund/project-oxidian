@@ -208,16 +208,25 @@ export class ObsidianVaultFs implements VaultFs {
 	/** Writes a new file in pieces. Returns its whole content when that is small (`SMALL_FILE`), else null. */
 	private async writePieces(path: string, pieces: AsyncIterable<Uint8Array>): Promise<ArrayBuffer | null> {
 		let size = 0
+		let appended = false
 		let small: ArrayBuffer[] | null = []
 		for await (const piece of pieces) {
 			const buffer = piece.buffer.slice(piece.byteOffset, piece.byteOffset + piece.byteLength) as ArrayBuffer
 			if (size === 0) await this.adapter.writeBinary(path, buffer)
-			else await this.adapter.appendBinary(path, buffer)
+			else {
+				await this.adapter.appendBinary(path, buffer)
+				appended = true
+			}
 			size += buffer.byteLength
 			if (size > SMALL_FILE) small = null
 			else small?.push(buffer)
 		}
 		if (size === 0) await this.adapter.writeBinary(path, new ArrayBuffer(0))
+		// Its folder may have been renamed between two pieces, and the first ones with it: a piece is added to a new file then.
+		if (appended && (await this.stat(path))?.size !== size) {
+			if (await this.adapter.exists(path)) await this.adapter.remove(path)
+			throw new Error(`${path} was moved while it was written`)
+		}
 		return small && new Blob(small).arrayBuffer()
 	}
 

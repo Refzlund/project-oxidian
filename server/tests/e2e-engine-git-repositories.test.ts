@@ -647,6 +647,12 @@ test('a folder kept again with a repository in it: the rest comes down, and the 
 	api.snapshot = () => (asked++, snapshot());
 	await world.settle(3);
 	expect(asked).toBe(0);
+	// Taken off the device and kept once more, it comes again, though the same is missing as before.
+	await laptop.engine.setDeviceMode('App', 'skip');
+	await world.settle(1);
+	expect(Object.keys(filesOf(laptop))).not.toContain('App/1.txt');
+	await laptop.engine.setDeviceMode('App', 'keep');
+	expect(filesOf(laptop)).toMatchObject({ 'App/1.txt': 'one\n', 'App/note.md': 'a note\n' });
 	// No repository any more: what it kept away comes down.
 	await laptop.fs.remove('App/src/.git', false);
 	await world.settle(3);
