@@ -406,9 +406,9 @@ export class Files {
 	/** Every file a reader may see, for a first sync. */
 	snapshot(reader: Reader): { files: FileMeta[]; head: number } & AgentAudience {
 		const head = this.head();
-		const files = this.sql
-			.all<FileRow>('SELECT * FROM files WHERE deleted = 0')
-			.map((row) => ({ row, level: this.sharing.level(reader, row) }))
+		const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0');
+		const files = this.sharing.agentPrivacy
+			.reading(() => rows.map((row) => ({ row, level: this.sharing.level(reader, row) })))
 			.filter((x) => x.level !== 'hidden')
 			.map((x) => this.meta(reader, x.row, x.level));
 		return { files, head, ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}) };
@@ -681,9 +681,11 @@ export class Files {
 				baseFacts,
 				baseFacts === null ? null : op.hash
 			);
+			this.sharing.agentPrivacy.pathsChanged();
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 			this.recordVersion(fileId, version, op, editorOf(reader));
 			this.holdNew(fileId, scope, 'blob', reader.person);
+			this.sharing.embedAccess.named(fileId, null, editorOf(reader));
 			this.sharing.recompute(fileId, editorOf(reader), true);
 			if (facts) this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 			// A new attachment may already be embedded by notes made before it arrived.
@@ -758,10 +760,12 @@ export class Files {
 		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
 		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
+		this.sharing.agentPrivacy.pathsChanged();
 		// Its last content is kept for a while too, like any replaced version.
 		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
 		this.log(row.file_id, 'delete', row.path);
 		this.tellWitnesses(row.file_id, row.path_key, witnesses);
+		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
 		// What it embedded may now be orphaned, which never opens anything up.
 		if (row.kind === 'note' || row.path.toLowerCase().endsWith('.md')) this.sharing.setEmbeds(row.file_id, [], editorOf(reader));
 		this.sharing.dropMoved(row.owner);
@@ -784,6 +788,7 @@ export class Files {
 		this.sharing.agentPrivacy.turning(row.file_id);
 		this.sharing.renaming(row);
 		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
+		this.sharing.agentPrivacy.pathsChanged();
 		this.log(row.file_id, 'rename', op.to, row.path);
 		if (key !== row.path_key) {
 			this.tellWitnesses(row.file_id, row.path_key, leaving);
@@ -791,7 +796,9 @@ export class Files {
 		}
 		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
 		// is told it left the place they knew, never the new one.
+		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
 		this.sharing.recompute(row.file_id, editorOf(reader), false, row.path);
+		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
 		this.sharing.dropMoved(row.owner);
 		this.afterWrite(reader, getFile(this.sql, row.file_id)!, 'move', false, row.path);

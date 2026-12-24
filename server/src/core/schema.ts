@@ -392,8 +392,21 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	CREATE INDEX IF NOT EXISTS files_log_due ON files (log_due) WHERE log_due IS NOT NULL;
 	CREATE INDEX IF NOT EXISTS files_wait_device ON files (wait_device) WHERE wait_device IS NOT NULL;
 	`,
-	// 38 is held for another branch, as 27 and 28 are: its step goes in this one's place, not after it.
-	undefined,
+	// 38: how far a file that notes embed is open to each other person at most, by those notes (embed-access.ts). Files that are there
+	// are worked out in steps after the update (`EmbedAccess.step`; `meta` keeps how far that has got). `by_notes`: `Kept.byNotes`.
+	(sql) => {
+		runEach(
+			sql,
+			`
+			CREATE TABLE IF NOT EXISTS embed_access (
+				file_id TEXT NOT NULL, person_id TEXT NOT NULL, level TEXT NOT NULL, pending TEXT, loosen_at INTEGER,
+				held INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_id, person_id)
+			);
+			CREATE INDEX IF NOT EXISTS embed_access_loosen ON embed_access (loosen_at) WHERE loosen_at IS NOT NULL
+			`
+		);
+		addColumn(sql, 'kept_closed', 'by_notes', 'INTEGER NOT NULL DEFAULT 0');
+	},
 	// 39: hidden folders that are kept exact go by somebody who chose that (`marksByChoice`).
 	marksByChoice
 ];

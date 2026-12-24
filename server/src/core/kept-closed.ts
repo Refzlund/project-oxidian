@@ -23,12 +23,16 @@ export interface Standing {
 	/** `unread`: a note whose frontmatter can't be read, or a picture its Private note let go of: Private, but not to an agent that worked on it. */
 	says: 'private' | 'unread' | 'open';
 	level: Level;
+	/** `level` without what the notes that embed it leave of it (embed-access.ts); absent: they leave all of it. */
+	itself?: Level;
 }
 
 /** What is kept of one file. */
 export interface Kept {
 	/** By the file's own word someone invited gets no more than this, so nothing until it's shared; null: nothing is held. */
 	level: Level | null;
+	/** Only the notes that embedded it kept it that close: its owner is offered to share it once one that others read surely names it. */
+	byNotes?: boolean;
 	/**
 	 * It goes on counting as this to its owner's agents: `private` for all that may not see Private files, `unread` for
 	 * those that never worked on it, as a note that can't be read does (`Agents.touched`).
@@ -78,7 +82,7 @@ export function keepClosed(had: Kept | null, { by, stood, now, until }: Change):
 		// From Private to unreadable too: an agent that worked on it before may see one of those.
 		if (before.says === 'private' && now.says !== 'private') kept.says = 'private';
 		if (before.says === 'unread' && now.says === 'open') kept.says = 'unread';
-		if (loosens(before.level, now.level)) kept.level = before.level;
+		if (loosens(before.level, now.level)) Object.assign(kept, { level: before.level, byNotes: !loosens(before.itself ?? before.level, now.itself ?? now.level) || undefined });
 		// Their edit during the owner's own wait only makes it longer, unless what the owner left unreadable is open by it.
 		if (waits) kept.until = stood.says === 'unread' && now.says === 'open' ? null : until;
 	}
@@ -86,14 +90,18 @@ export function keepClosed(had: Kept | null, { by, stood, now, until }: Change):
 
 	// As strict by itself again: from here on it goes by what it says, whoever changes it.
 	if (now.says === 'private') Object.assign(kept, { says: null, until: null });
-	if (kept.level !== null && now.says !== 'unread' && !loosens(kept.level, now.level)) kept.level = null;
+	if (kept.level !== null && now.says !== 'unread' && !loosens(kept.level, now.level)) Object.assign(kept, { level: null, byNotes: undefined });
 	return kept.level === null && kept.says === null && kept.was === null ? null : kept;
 }
 
 /** How a file stood, what was kept of it included. */
 function standing(had: Kept | null, stood: Standing): Standing {
 	if (stood.says === 'unread' && had?.was) return { says: 'open', level: had.was };
-	return { says: stood.says === 'private' ? stood.says : (had?.says ?? stood.says), level: stricter(stood.level, had?.level ?? 'edit') };
+	return {
+		says: stood.says === 'private' ? stood.says : (had?.says ?? stood.says),
+		level: stricter(stood.level, had?.level ?? 'edit'),
+		itself: stricter(stood.itself ?? stood.level, had?.byNotes ? 'edit' : (had?.level ?? 'edit'))
+	};
 }
 
 /** A folder whose Private mark its owner took off. */
@@ -121,9 +129,9 @@ export class KeptClosed {
 	/** Keeps this of a file from now on; null forgets it. Writes nothing when that is what is kept. */
 	set(fileId: string, kept: Kept | null): void {
 		const had = this.of(fileId);
-		if (had?.level === kept?.level && had?.says === kept?.says && had?.was === kept?.was && had?.until === kept?.until) return;
+		if (had?.level === kept?.level && had?.says === kept?.says && had?.was === kept?.was && had?.until === kept?.until && !had?.byNotes === !kept?.byNotes) return;
 		if (kept) {
-			this.sql.run('INSERT OR REPLACE INTO kept_closed (file_id, level, says, was, until) VALUES (?, ?, ?, ?, ?)', fileId, kept.level, kept.says, kept.was, kept.until);
+			this.sql.run('INSERT OR REPLACE INTO kept_closed (file_id, level, says, was, until, by_notes) VALUES (?, ?, ?, ?, ?, ?)', fileId, kept.level, kept.says, kept.was, kept.until, kept.byNotes ? 1 : 0);
 			this.all().set(fileId, kept);
 		} else {
 			this.sql.run('DELETE FROM kept_closed WHERE file_id = ?', fileId);
@@ -169,7 +177,7 @@ export class KeptClosed {
 	}
 
 	private all(): Map<string, Kept> {
-		this.rows ??= new Map(this.sql.all<Kept & { file_id: string }>('SELECT file_id, level, says, was, until FROM kept_closed').map(({ file_id, ...kept }) => [file_id, kept]));
+		this.rows ??= new Map(this.sql.all<Kept & { file_id: string; by_notes: number }>('SELECT file_id, level, says, was, until, by_notes FROM kept_closed').map(({ file_id, by_notes, ...kept }) => [file_id, by_notes ? { ...kept, byNotes: true } : kept]));
 		return this.rows;
 	}
 

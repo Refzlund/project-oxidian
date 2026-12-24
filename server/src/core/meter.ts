@@ -29,6 +29,11 @@ export class Meter {
 	private hour = -1;
 	private counts = { requests: 0, messages: 0, writes: 0 };
 	private flushedAt = 0;
+	/**
+	 * What the vault's services have asked for since the object started: a question counts as one, and each row it got as another. For
+	 * work that is done bit by bit: a Durable Object's clock stands still while it works, so it can't go by time.
+	 */
+	asked = 0;
 
 	constructor(
 		private readonly sql: Sql,
@@ -51,10 +56,14 @@ export class Meter {
 		this.counts.writes += rows;
 	}
 
-	/** The `Sql` the vault's services use: its writes are counted. */
+	/** The `Sql` the vault's services use: its writes are counted, and what it's asked for. */
 	counted(sql: Sql): Sql {
 		return {
-			all: (q, ...p) => sql.all(q, ...p),
+			all: <T>(q: string, ...p: SqlValue[]) => {
+				const rows = sql.all<T>(q, ...p);
+				this.asked += 1 + rows.length;
+				return rows;
+			},
 			run: (q: string, ...p: SqlValue[]) => {
 				const rows = sql.run(q, ...p);
 				// A platform that doesn't say: one row per statement.

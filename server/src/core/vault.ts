@@ -59,6 +59,7 @@ import {
 	type LanesAnswer,
 	type LaneTexts
 } from '@oxidian/protocol';
+import { atMost } from './embed-access';
 import { Subscriptions, type SubscriptionAnswer } from './subscriptions';
 import { textHash } from './text-hash';
 import { addTask, noteText, toggleTask, widgetInkPath, widgetNotePath } from './widgets';
@@ -267,6 +268,7 @@ export class VaultCore {
 				} catch (e) {
 					// What was read inside it may never have been: the things kept in memory of what it writes.
 					this.agentPrivacy.forgetEmbeds();
+					this.sharing.embedAccess.forgetNames();
 					this.sharing.lanes.changed();
 					this.sharing.keptClosed.forget();
 					throw e;
@@ -349,6 +351,10 @@ export class VaultCore {
 	 */
 	tick(): void {
 		if (this.sharing.tick() > 0) {
+			this.enforceOpen();
+			this.announceHead();
+		}
+		if (this.sharing.embedAccess.step(this.meter)) {
 			this.enforceOpen();
 			this.announceHead();
 		}
@@ -830,13 +836,15 @@ export class VaultCore {
 			reader.person
 		);
 		const access = new Map<string, SharingAccess[]>();
-		for (const a of this.sql.all<{ file_id: string; person_id: string; level: Level; pending: Level | null; loosen_at: number | null; held: number }>(
-			`SELECT a.* FROM access a JOIN files f ON f.file_id = a.file_id JOIN people pe ON pe.person_id = a.person_id
+		for (const a of this.sql.all<{ file_id: string; person_id: string; level: Level; pending: Level | null; loosen_at: number | null; held: number; most: Level | null; most_pending: Level | null; most_at: number | null; most_held: number | null }>(
+			`SELECT a.*, e.level AS most, e.pending AS most_pending, e.loosen_at AS most_at, e.held AS most_held
+			 FROM access a JOIN files f ON f.file_id = a.file_id JOIN people pe ON pe.person_id = a.person_id
+			 LEFT JOIN embed_access e ON e.file_id = a.file_id AND e.person_id = a.person_id
 			 WHERE f.owner = ? AND f.deleted = 0 AND pe.removed = 0`,
 			reader.person
 		)) {
 			const list = access.get(a.file_id) ?? [];
-			list.push({ person: a.person_id, level: a.level, pending: a.pending, loosenAt: a.loosen_at, held: !!a.held });
+			list.push(a.most === null ? { person: a.person_id, level: a.level, pending: a.pending, loosenAt: a.loosen_at, held: !!a.held } : atMost(a, { level: a.most, pending: a.most_pending, loosen_at: a.most_at }, !!a.most_held && this.sharing.embedAccess.offers(getFile(this.sql, a.file_id)!, a.person_id)));
 			access.set(a.file_id, list);
 		}
 		const entries: SharingEntry[] = [];
@@ -1807,29 +1815,41 @@ export class VaultCore {
 			this.exactNoMore(this.people.remove(reader, personId));
 			this.subs.dropDevices({ person: personId });
 			const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE owner = ? AND deleted = 0', personId);
-			for (const row of rows) {
-				if (row.scope === 'person') {
-					this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
-					// Their versions start their time too, so the clean-up frees them later.
-					this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
-					this.files.log(row.file_id, 'delete', row.path, null, personId);
-				} else {
-					const chain = JSON.stringify([...handedFrom(row), personId]);
-					// The new owner never sees versions from before: they may hold text that was hidden from them.
-					this.sql.run('UPDATE files SET owner = ?, handed_from = ?, version = version + 1, history_from = ? WHERE file_id = ?', reader.person, chain, this.now(), row.file_id);
-					this.history.dropFile(row.file_id);
-					this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person);
-					this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, reader.person);
-				}
-			}
-			this.sql.run('DELETE FROM access WHERE person_id = ?', personId);
-			this.sharing.handOverRules(personId, reader.person);
-			for (const row of rows) if (row.scope !== 'person') this.sharing.recompute(row.file_id, null);
+			// What their notes embed of the admin's own is left as it is, also for whoever is invited next.
+			const embedded = this.agentPrivacy.picturesIn(reader.person, rows.map((row) => row.file_id));
+			this.agentPrivacy.telling(embedded, personId, () => this.takeOver(reader, personId, rows));
 			this.agentPrivacy.lookAgain();
 		});
 		this.enforceOpen();
 		this.kick((c) => c.principal.person === personId);
 		this.announceHead();
+	}
+
+	/** Somebody's files, after their devices stopped, become `reader`'s, and their own personal ones go. */
+	private takeOver(reader: Reader, personId: string, rows: readonly FileRow[]): void {
+		for (const row of rows) {
+			if (row.scope === 'person') {
+				this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
+				// Their versions start their time too, so the clean-up frees them later.
+				this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
+				this.files.log(row.file_id, 'delete', row.path, null, personId);
+			} else {
+				const chain = JSON.stringify([...handedFrom(row), personId]);
+				// The new owner never sees versions from before: they may hold text that was hidden from them.
+				this.sql.run('UPDATE files SET owner = ?, handed_from = ?, version = version + 1, history_from = ? WHERE file_id = ?', reader.person, chain, this.now(), row.file_id);
+				this.history.dropFile(row.file_id);
+				this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person);
+				this.sharing.embedAccess.forget(reader.person, row.file_id);
+				this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, reader.person);
+			}
+		}
+		this.sql.run('DELETE FROM access WHERE person_id = ?', personId);
+		this.sharing.embedAccess.forget(personId);
+		this.sharing.embedAccess.forgetNames();
+		this.sharing.handOverRules(personId, reader.person);
+		const shared = rows.filter((row) => row.scope !== 'person');
+		this.sharing.handOver(personId, shared.map((row) => row.file_id));
+		this.sharing.embedAccess.tookOver(reader.person, shared.filter((row) => row.kind !== 'note').map((row) => row.path), personId);
 	}
 
 	// ── Files ───────────────────────────────────────────────────────────

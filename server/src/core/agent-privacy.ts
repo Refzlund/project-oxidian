@@ -87,7 +87,7 @@ export class AgentPrivacy {
 		const agent = this.agents.notEnded().find((reader) => reader.agent.agentId === agentId)?.agent;
 		if (!agent || this.agents.closedToo) return false;
 		return this.sql
-			.all<FileRow>("SELECT * FROM files f WHERE deleted = 0 AND scope = 'vault' AND EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.level = 'hidden')")
+			.all<FileRow>("SELECT * FROM files f WHERE deleted = 0 AND scope = 'vault' AND (EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.level = 'hidden') OR EXISTS (SELECT 1 FROM embed_access e WHERE e.file_id = f.file_id AND e.level = 'hidden'))")
 			.some((row) => this.sharing.lanes.sees(row.path, agent) !== 'hidden' && this.narrower(row, person, agentId) && !this.kept(row, person, agentId) && this.sharing.level({ person, admin }, row) !== 'hidden');
 	}
 
@@ -130,7 +130,7 @@ export class AgentPrivacy {
 		if (this.isNote(row)) return saysOf(row);
 		const naming = this.notesNaming(row);
 		if (!naming.length) return this.wasPrivate(row.file_id) ? 'unread' : 'open';
-		const open = naming.filter(({ note }) => !this.saysPrivate(note, agentId));
+		const open = naming.filter(({ note }) => !this.once('says', `${agentId} ${note.file_id}`, () => this.saysPrivate(note, agentId)));
 		return open.length === naming.length || open.some(({ target }) => this.surelyMeans(target, row)) ? 'open' : 'private';
 	}
 
@@ -146,6 +146,31 @@ export class AgentPrivacy {
 
 	private isNote(row: FileRow): boolean {
 		return row.kind === 'note' || classifyPath(row.path, { configDir: this.configDir }) === 'note';
+	}
+
+	// ── Many files at once ──
+
+	/** What is asked of one picture after the other, once each, while a request only reads (`reading`). */
+	private read: { notes: Map<string, FileRow | null>; whole: Map<string, boolean>; says: Map<string, boolean> } | null = null;
+
+	/** Reads what many files are to somebody. Nothing may change meanwhile: a note that many pictures go by is read once. */
+	reading<T>(work: () => T): T {
+		if (this.read) return work();
+		this.read = { notes: new Map(), whole: new Map(), says: new Map() };
+		try {
+			return this.sharing.embedAccess.reading(work);
+		} finally {
+			this.read = null;
+		}
+	}
+
+	private once<K extends 'notes' | 'whole' | 'says', T extends FileRow | null | boolean>(what: K, key: string, ask: () => T): T {
+		const known = this.read?.[what] as Map<string, T> | undefined;
+		const had = known?.get(key);
+		if (had !== undefined) return had;
+		const is = ask();
+		known?.set(key, is);
+		return is;
 	}
 
 	// ── Which notes embed a picture ──
@@ -180,10 +205,12 @@ export class AgentPrivacy {
 	/** The embeds may have been put back as they were (a transaction undone): read again when asked for. */
 	forgetEmbeds(): void {
 		this.byName = null;
+		this.paths = null;
 	}
 
 	/** A note's embeds are about to be these. Kept up here, as a vault's first sync would read all of them again for each note. */
 	embedsChanged(noteId: string, now: readonly string[]): void {
+		this.sharing.embedAccess.embedding(noteId, now);
 		if (!this.byName) return;
 		for (const target of this.embedsIn(noteId)) {
 			const name = baseName(plain(target));
@@ -202,22 +229,55 @@ export class AgentPrivacy {
 		return (this.embedded().get(baseName(path)) ?? []).flatMap(({ noteId, target }) => {
 			if (!target.split('/').includes('..') && !endsIn(path, target)) return [];
 			if (target !== path && this.isWholePath(target)) return [];
-			const note = getFile(this.sql, noteId);
+			const note = this.once('notes', noteId, () => getFile(this.sql, noteId));
 			return note && !note.deleted && note.owner === row.owner ? [{ note, target }] : [];
 		});
 	}
 
+	/** The embeds that end in a file name (as `plain` spells it), and the notes they're in, whoever's. */
+	embeddedAs(name: string): readonly Named[] {
+		return this.embedded().get(name) ?? [];
+	}
+
 	/** Whether an embed is some live file's path from the top of the vault, so it means that file. */
 	private isWholePath(target: string): boolean {
-		return target.includes('/') && this.sql.all('SELECT 1 FROM files WHERE path_key = ? AND deleted = 0', pathKey(target, 'vault', '')).length > 0;
+		return target.includes('/') && this.once('whole', target, () => this.sql.all('SELECT 1 FROM files WHERE path_key = ? AND deleted = 0', pathKey(target, 'vault', '')).length > 0);
 	}
 
 	/** Whether an embed can mean no file but this one: its whole path, or the end of it that no other live file has. */
 	private surelyMeans(target: string, row: FileRow): boolean {
 		const path = plain(row.path);
 		if (path === target) return true;
-		if (!endsIn(path, target)) return false;
-		return this.sql.all<{ path: string }>("SELECT path FROM files WHERE deleted = 0 AND scope = 'vault'").filter((f) => endsIn(plain(f.path), target)).length === 1;
+		return endsIn(path, target) && this.isOnlyOne(target);
+	}
+
+	/**
+	 * Where the live attachments are, as `plain` spells it, by file name, and whether just one of them ends as an embed does, by that. Memory
+	 * only, read when first asked for (`pathsChanged`).
+	 */
+	private paths: { byName: Map<string, string[]>; onlyOne: Map<string, boolean> } | null = null;
+
+	/** Whether just one live attachment's path ends so, whoever's it is. */
+	private isOnlyOne(target: string): boolean {
+		if (!this.paths) {
+			this.paths = { byName: new Map(), onlyOne: new Map() };
+			for (const { path } of this.sql.all<{ path: string }>("SELECT path FROM files WHERE deleted = 0 AND scope = 'vault'")) {
+				if (classifyPath(path, { configDir: this.configDir }) === 'note') continue;
+				const spelled = plain(path);
+				const known = this.paths.byName.get(baseName(spelled));
+				if (known) known.push(spelled);
+				else this.paths.byName.set(baseName(spelled), [spelled]);
+			}
+		}
+		const { byName, onlyOne } = this.paths;
+		const is = onlyOne.get(target) ?? (byName.get(baseName(target)) ?? []).filter((path) => endsIn(path, target)).length === 1;
+		onlyOne.set(target, is);
+		return is;
+	}
+
+	/** An attachment came, went or got another path just now: they're read again when asked for. */
+	pathsChanged(): void {
+		this.paths = null;
 	}
 
 	/** The attachments of `owner` these embeds (as a note's facts hold them) may mean, by file name alone. Reads all of them. */
@@ -241,6 +301,11 @@ export class AgentPrivacy {
 		return this.picturesFor(note.owner, [...this.embedsIn(note.file_id), ...(all ? next : [])]);
 	}
 
+	/** The attachments of `owner` that any of these notes' embeds may mean, for `telling`. */
+	picturesIn(owner: string, noteIds: readonly string[]): string[] {
+		return this.picturesFor(owner, noteIds.flatMap((id) => this.embedsIn(id)));
+	}
+
 	/** The files a note's new facts can make Private or open, for `telling`. */
 	touchedBy(note: FileRow, facts: string, editor: Editor): string[] {
 		const after = { ...note, facts };
@@ -255,7 +320,7 @@ export class AgentPrivacy {
 		return this.agents.working().filter((reader) => !reader.agent.includePrivate);
 	}
 
-	private embedsIn(noteId: string): string[] {
+	embedsIn(noteId: string): string[] {
 		return this.sql.all<{ target: string }>('SELECT target FROM embeds WHERE note_id = ?', noteId).map((r) => r.target);
 	}
 
@@ -269,12 +334,35 @@ export class AgentPrivacy {
 	/** Files that somebody was just kept from, or no more, and how each stood to the agents before, by the agent's id. */
 	private turned = new Map<string, Map<string, ReturnType<AgentPrivacy['seenBy']>>>();
 
+	/** `withoutAsking`: nobody looks at how files stand to agents. */
+	private unasked = false;
+
+	/**
+	 * Work that keeps people from many files (`EmbedAccess.step`): how each stands to every agent isn't asked, before and after, as that is
+	 * more than the work itself. What agents may read goes by it at once all the same; their machines compare when all of it is done
+	 * (`compareAll`).
+	 */
+	withoutAsking<T>(work: () => T): T {
+		this.unasked = true;
+		try {
+			return work();
+		} finally {
+			this.unasked = false;
+		}
+	}
+
+	/** Every agent's machines compare what they have with what they may, from the entry in the log this writes now. */
+	compareAll(): void {
+		this.lookAgain();
+		this.files.writeRescopes();
+	}
+
 	/**
 	 * Somebody is about to be kept from a file, or no more (`Sharing.change`), or someone writes in it: whether agents get it
 	 * may turn on that (`narrower`). Told once the request is done (`tellTurned`), as several people may be in it.
 	 */
 	turning(fileId: string): void {
-		if (this.agents.closedToo || this.turned.has(fileId)) return;
+		if (this.unasked || this.agents.closedToo || this.turned.has(fileId)) return;
 		const row = getFile(this.sql, fileId);
 		this.turned.set(fileId, new Map(this.toTell().map((reader) => [reader.agent.agentId, this.seenBy(reader, row)])));
 	}
@@ -282,7 +370,10 @@ export class AgentPrivacy {
 	/** Somebody's rules are about to change, and with them what a new file beside any other would get: how each stands is asked now. */
 	turningRules(): void {
 		if (this.agents.closedToo || !this.toTell().length) return;
-		const kept = this.sql.all<{ file_id: string }>("SELECT DISTINCT a.file_id FROM access a JOIN files f ON f.file_id = a.file_id WHERE a.level = 'hidden' AND f.deleted = 0 AND f.scope = 'vault'");
+		const kept = this.sql.all<{ file_id: string }>(
+			`SELECT f.file_id FROM files f WHERE f.deleted = 0 AND f.scope = 'vault'
+			   AND f.file_id IN (SELECT file_id FROM access WHERE level = 'hidden' UNION SELECT file_id FROM embed_access WHERE level = 'hidden')`
+		);
 		for (const { file_id } of kept) this.turning(file_id);
 	}
 
@@ -447,7 +538,7 @@ export class AgentPrivacy {
 	 */
 	private standing(row: FileRow, by: Change['by']): Standing {
 		const says = this.itself(row, '');
-		return { says: says === 'unread' && by !== 'owner' && !this.isNote(row) ? 'private' : says, level: this.sharing.newcomerSays(row) };
+		return { says: says === 'unread' && by !== 'owner' && !this.isNote(row) ? 'private' : says, level: this.sharing.newcomerStands(row), itself: this.sharing.newcomerSays(row) };
 	}
 
 	/**
@@ -579,8 +670,8 @@ export class AgentPrivacy {
 			});
 			this.telling([...due, ...pictures], null, () => {
 				for (const id of due) {
-					const { level } = keptClosed.of(id)!;
-					keptClosed.set(id, level === null ? null : { level, says: null, was: null, until: null });
+					const { level, byNotes } = keptClosed.of(id)!;
+					keptClosed.set(id, level === null ? null : { level, byNotes, says: null, was: null, until: null });
 				}
 			});
 		}
@@ -629,7 +720,7 @@ interface Watched {
 }
 
 /** An embed as it's looked up: its note, and what it says, spelled as `plain` does. */
-interface Named {
+export interface Named {
 	noteId: string;
 	target: string;
 }

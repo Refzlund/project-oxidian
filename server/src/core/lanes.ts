@@ -457,7 +457,8 @@ export class Lanes {
 	 * vault with nobody else yet, a rule for everyone refuses no one `openedTo` asks about.
 	 */
 	private openedToComing(base: FileRow, copy: FileRow): FileLevel | null {
-		const [had, has] = [base, copy].map((row) => this.host.sharing.newcomerLevel(row));
+		const { sharing } = this.host;
+		const [had, has] = [sharing.newcomerGets(base), sharing.newcomerLevel(copy)];
 		return LEVEL_ORDER[has] > LEVEL_ORDER[had] ? had : null;
 	}
 
