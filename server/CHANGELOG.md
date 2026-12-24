@@ -1,5 +1,11 @@
 # @oxidian/server
 
+## 0.8.8
+
+### Patch Changes
+
+- 40edffa: Marking a folder or a file Private, and saving a note that embeds something, is quick in large vaults.
+
 ## 0.8.7
 
 ### Patch Changes
