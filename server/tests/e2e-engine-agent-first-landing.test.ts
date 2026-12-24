@@ -15,11 +15,19 @@ afterEach(() => world.stop());
 const BRAKE = { share: LIMITS.agentDeleteBrakeShare, min: LIMITS.agentDeleteBrakeMin, max: LIMITS.agentDeleteBrakeMax };
 const TEXT = 'the zebra plan\nfor the winter\nwith the old boat and two oars\n';
 const KEEP = { 'Shared/keep.md': 'keep\n', 'Work/keep.md': 'keep\n' };
+/**
+ * When a file that whoever works on the machine made at that same path goes up. A new file is shown to others half a minute later at the
+ * earliest, one that is no note only once its device sent word too, and until then nobody is told of it. So the vault answers that the
+ * path is taken once the owner's is shown (`made before` that, or `going up` meanwhile), but `going up unseen` it takes both.
+ */
+type Mine = 'made before' | 'going up' | 'going up unseen';
 /** What is left of the machine: its disk and its store. */
 type Left = Pick<AgentDevice, 'fs' | 'store'>;
 
 const paths = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => f.path).sort();
 const filesOn = (d: { fs: MemoryFs }) => Object.fromEntries(Object.entries(snapshot(d.fs)).filter(([path]) => path !== '.oxidian/folder-id'));
+/** Everything there, as text: `snapshot` tells only the size of a table. */
+const textsOn = (d: { fs: MemoryFs }) => [...d.fs.files.values()].map(({ bytes }) => new TextDecoder().decode(bytes));
 const later = async (): Promise<void> => {
 	world.server.advance(31_000);
 	await world.settle(3);
@@ -50,15 +58,13 @@ async function vault(files: Record<string, string> = {}): Promise<{ ada: TestDev
 
 /**
  * A file comes down for the first time, and the program is killed the moment it is at its path, or just before.
- * @param mine - a file whoever works there made at that path: before it came, or while it goes up itself
+ * @param mine - with a file of its own at that path
  */
-async function killedAsItCame(ada: TestDevice, join: (left?: Left, options?: JoinOptions) => Promise<AgentDevice>, path: string, when: 'before' | 'after' = 'after', mine?: 'made before' | 'going up'): Promise<Left> {
-	let goesUp: (() => Promise<void>) | null = null;
+async function killedAsItCame(ada: TestDevice, join: (left?: Left, options?: JoinOptions) => Promise<AgentDevice>, path: string, when: 'before' | 'after' = 'after', mine?: Mine): Promise<Left> {
+	let beforeCommit: (() => Promise<void>) | null = null;
 	const first = await join(undefined, {
 		fetch: (async (url: string, init?: RequestInit) => {
-			const act = init?.method === 'POST' && /\/commit$/.test(url) ? goesUp : null;
-			if (act) goesUp = null;
-			await act?.();
+			if (init?.method === 'POST' && /\/commit$/.test(url)) await beforeCommit?.();
 			return fetch(url, init);
 		}) as typeof fetch
 	});
@@ -86,14 +92,25 @@ async function killedAsItCame(ada: TestDevice, join: (left?: Left, options?: Joi
 		if (at === path) take();
 		return landed;
 	};
-	const comes = async (): Promise<void> => {
-		ada.fs.put(path, TEXT);
-		await ada.engine.syncNow();
-		world.server.advance(31_000);
-	};
-	if (mine === 'going up') goesUp = comes;
-	if (mine) first.fs.put(path, 'mine\n');
-	if (mine !== 'going up') await comes();
+	let coming: Promise<void> | null = null;
+	const comes = (): Promise<void> =>
+		(coming ??= (async () => {
+			ada.fs.put(path, TEXT);
+			await ada.engine.syncNow();
+			if (mine === 'going up unseen') return;
+			world.server.advance(31_000);
+			if (!mine) return;
+			await until(async () => {
+				world.server.advance(31_000);
+				return (await paths(first)).includes(path);
+			}, 20_000);
+		})());
+	if (mine) {
+		// → KEY: nothing goes up from here before the vault is where `mine` says. Left to chance, a slow start decided which it was.
+		beforeCommit = comes;
+		first.fs.put(path, 'mine\n');
+	}
+	if (!mine || mine === 'made before') await comes();
 	await first.engine.syncNow();
 	// A picture or table may still be held on the server then, until its device has said what embeds it, or for half a minute more.
 	for (let i = 0; i < 20 && left === null; i++) {
@@ -102,7 +119,7 @@ async function killedAsItCame(ada: TestDevice, join: (left?: Left, options?: Joi
 		await first.engine.syncNow();
 	}
 	await offline(first);
-	expect([left === null, goesUp]).toEqual([false, null]);
+	expect([left === null, coming === null]).toEqual([false, false]);
 	return left!;
 }
 
@@ -151,9 +168,30 @@ for (const mine of ['made before', 'going up'] as const)
 			await agent.engine.flush();
 			await later();
 			expect(await paths(ada)).not.toContain(path);
-			expect(JSON.stringify(filesOn(guest))).not.toContain('zebra');
-			expect(Object.values(snapshot(agent.fs))).toContainEqual(path.endsWith('md') ? 'mine\n' : '<5 bytes>');
+			expect([ada, guest, agent].flatMap(textsOn).join()).not.toContain('zebra');
+			expect(textsOn(agent)).toContain('mine\n');
 		}, 40_000);
+
+for (const path of ['Shared/plan.md', 'Shared/plan.csv'])
+	test(`the same where one of its own went up to ${path} while its owner’s wasn’t shown yet: that one stays, under its own name`, async () => {
+		const { ada, guest, join } = await vault();
+		const left = await killedAsItCame(ada, join, path, 'after', 'going up unseen');
+		expect(left.fs.text(path)).toBe(TEXT);
+		await later();
+		// Two files made at one path: the owner sees both, the later one with a name added to it.
+		expect(await paths(ada)).toEqual(['Shared/keep.md', path.replace('.', ' (Ada).'), path, 'Work/keep.md']);
+		expect(ada.fs.text(path)).toBe(TEXT);
+		ada.fs.files.delete(path);
+		await ada.engine.syncNow();
+		await later();
+
+		const agent = await join(left);
+		await agent.engine.flush();
+		await later();
+		expect(await paths(ada)).toEqual(['Shared/keep.md', path, 'Work/keep.md']);
+		for (const device of [ada, guest, agent]) expect(device.fs.text(path)).toBe('mine\n');
+		expect([ada, guest, agent].flatMap(textsOn).join()).not.toContain('zebra');
+	}, 40_000);
 
 for (const when of ['before', 'after'] as const)
 	for (const path of ['Work/plan.md', 'Work/plan.csv'])

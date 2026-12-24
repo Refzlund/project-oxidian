@@ -462,6 +462,8 @@ export interface WriteHow {
  */
 export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
 	if (ctx.held.has(fileId)) return;
+	const at = ctx.tree.byFile(fileId)?.path;
+	if (at !== undefined && (await ctx.fs.stat(at)) && ctx.waitsForMove(at, fileId, () => writeNote(ctx, fileId, file, how))) return;
 	const letGo = ctx.letGo.get(fileId);
 	let next: WriteHow | null = { ...letGo?.(), ...how };
 	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);

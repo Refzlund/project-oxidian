@@ -236,6 +236,9 @@ const MOVE_TRIES = 3;
 
 /** Whether a move put something at `path`: the file itself, or a folder it's in. */
 const putAt = (move: OwedRename, path: string): boolean => (move.file ? move.to === path : path.startsWith(`${move.to}/`));
+/** Where moves, one after the other, bring what was at `path`. */
+const movedBy = (moves: readonly OwedRename[], path: string): string =>
+	moves.reduce((at, m) => (m.file ? (at === m.from ? m.to : at) : at.startsWith(`${m.from}/`) ? m.to + at.slice(m.from.length) : at), path);
 
 /** What choosing what this device keeps did. */
 export interface DeviceModeResult {
@@ -446,6 +449,12 @@ export class SyncEngine {
 	private readonly movesFrom = new Map<string, number>();
 	/** The same moves, per destination: a file there that sync doesn't know is the one moved, never a new one. */
 	private readonly movesAhead = new Map<string, number>();
+	/** Moves queued or going up now, in order (`movedAway`). */
+	private readonly moving: (OwedRename & { begun?: true })[] = [];
+	/** Those written down for the server (`folderMoves`), as long as the rest of sync waits for them. */
+	private owedNow: readonly OwedRename[] = [];
+	/** What is done once moves have gone up, by what it's for (`waitsForMove`). */
+	private readonly afterMoves = new Map<string, () => Promise<unknown>>();
 	/** Passes clearing unused files (`evictIdle`) queued or running. */
 	private evictions = 0;
 	/**
@@ -642,6 +651,7 @@ export class SyncEngine {
 			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),
 			movingFrom: (path) => amongMoves(this.movesFrom, path),
+			waitsForMove: (path, key, then) => this.waitsForMove(path, key, then),
 			cameBack: (rec) => {
 				if (this.api.forAgent && !this.isWanted(rec)) this.cameBack.set(rec.fileId, rec.path);
 			}
@@ -673,6 +683,7 @@ export class SyncEngine {
 			await this.checkFolder();
 			await this.tree.load();
 			await this.ctx.madeEmpty.load();
+			this.owedNow = await this.folderMoves();
 			this.leftWithGit.clear();
 			for (const key of await this.ports.store.keys(LEFT_WITH_GIT)) {
 				const left = (await this.ports.store.get<StoredLeft>(key))!;
@@ -1646,7 +1657,7 @@ export class SyncEngine {
 	 * → NOTE: only while started: Obsidian reports every file as created while it opens the vault, before sync starts.
 	 */
 	fileCreated(path: string, size: number): void {
-		if (this.started && size === 0 && !this.tree.get(path) && classify(this.ctx, path) === 'note') this.ctx.madeEmpty.add(path);
+		if (this.started && size === 0 && (!this.tree.get(path) || this.movedAway(path)) && classify(this.ctx, path) === 'note') this.ctx.madeEmpty.add(path);
 		this.fileChanged(path);
 	}
 
@@ -1822,7 +1833,7 @@ export class SyncEngine {
 				if (!transient(e)) throw e;
 			});
 			const earlier = await this.folderMoves();
-			await this.ports.store.set(FOLDER_MOVES, [...earlier, { from, to }]);
+			await this.oweMoves([...earlier, { from, to }]);
 			const prefix = from + '/';
 			for (const [path, { repo }] of [...this.leftWithGit]) {
 				if (path.startsWith(prefix)) await this.leftMoved(path, to + path.slice(from.length), within(repo, from) ? to + repo.slice(from.length) : undefined);
@@ -2112,7 +2123,37 @@ export class SyncEngine {
 
 	private async forgetFolderMove(from: string, to: string): Promise<void> {
 		const left = (await this.folderMoves()).filter((m) => m.from !== from || m.to !== to);
-		await this.ports.store.set(FOLDER_MOVES, left);
+		await this.oweMoves(left);
+	}
+
+	private async oweMoves(moves: OwedRename[]): Promise<void> {
+		this.owedNow = moves;
+		await this.ports.store.set(FOLDER_MOVES, moves);
+	}
+
+	/**
+	 * @description Whether the file known by `path` went elsewhere by moves made here that the server hasn't had yet: its record stays
+	 *   behind until then, and what is at `path` meanwhile is another file. Read in for the one that left, a new note emptied it for everybody.
+	 */
+	private movedAway(path: string, moves: readonly OwedRename[] = [...this.owedNow, ...this.moving]): boolean {
+		const rec = this.api.forAgent ? undefined : this.tree.get(path);
+		// (Of a name that differs in letter case alone it's the same file, on Windows and macOS.)
+		return !!rec && !rec.placeholder && movedBy(moves, path).toLowerCase() !== path.toLowerCase();
+	}
+
+	/** Whether something about `path` has to wait for such a move, or for the one that brings its file there: `then` is done after it. */
+	private waitsForMove(path: string, key: string, then: () => Promise<unknown>): boolean {
+		// (Not for one going up now: it is the one that asks.)
+		const waits = this.tree.get(path) ? this.movedAway(path, [...this.owedNow, ...this.moving.filter((m) => !m.begun)]) : this.owedNow.some((m) => putAt(m, path));
+		if (waits) this.afterMoves.set(key, then);
+		return waits;
+	}
+
+	/** Moves went up, or were given up on: what waited for them is tried again (and waits on, where others are left). */
+	private movesWent(): void {
+		const waited = [...this.afterMoves.values()];
+		this.afterMoves.clear();
+		for (const then of waited) this.enqueue(async () => void (this.started && (await then())));
 	}
 
 	/**
@@ -2125,8 +2166,20 @@ export class SyncEngine {
 	 *   the rest, is waited for `MOVE_TRIES` times: then the files go as the scan finds them.)
 	 */
 	private async resendFolderMoves(): Promise<void> {
-		if (this.serverVersion && olderVersion(this.serverVersion, '0.1.23')) return;
 		const owed = await this.folderMoves();
+		if (!owed.length) return;
+		this.owedNow = owed;
+		try {
+			await this.sendFolderMovesOwed(owed);
+			// (Whatever is left was given up on for now.)
+			this.owedNow = [];
+		} finally {
+			this.movesWent();
+		}
+	}
+
+	private async sendFolderMovesOwed(owed: readonly OwedRename[]): Promise<void> {
+		if (this.serverVersion && olderVersion(this.serverVersion, '0.1.23')) return;
 		for (const [i, m] of owed.entries()) {
 			try {
 				if (!m.file) await this.api.commit([{ op: 'folder', from: m.from, to: m.to }]);
@@ -2151,31 +2204,42 @@ export class SyncEngine {
 	private async oweRename(from: string, to: string): Promise<void> {
 		const owed = await this.folderMoves();
 		const withFolder = owed.some((m) => !m.file && from.startsWith(`${m.from}/`) && to === m.to + from.slice(m.from.length));
-		if (!withFolder) await this.ports.store.set(FOLDER_MOVES, [...owed, { from, to, file: true }]);
+		if (!withFolder) await this.oweMoves([...owed, { from, to, file: true }]);
 	}
 
 	/** Moves the files this device keeps of what was moved here, on the server and in the records (see `resendFolderMoves`). */
 	private async moveKept({ from, to, file }: OwedRename, later: readonly OwedRename[]): Promise<void> {
-		const moves: { rec: TreeRecord; to: string }[] = [];
+		const moves: { rec: TreeRecord; to: string; last: string }[] = [];
 		for (const rec of this.tree.all()) {
 			if (rec.placeholder || !(file ? rec.path === from : rec.path.startsWith(`${from}/`))) continue;
 			const dest = to + rec.path.slice(from.length);
 			if (!this.movesAsIs(rec, dest) || this.tree.get(dest)) continue;
 			// (Put back since: it never left.)
-			const last = later.reduce((path, m) => (m.file ? (path === m.from ? m.to : path) : path.startsWith(`${m.from}/`) ? m.to + path.slice(m.from.length) : path), dest);
+			const last = movedBy(later, dest);
 			if ((await this.ports.fs.stat(rec.path)) && !(await this.ports.fs.stat(last))) continue;
-			moves.push({ rec, to: dest });
+			moves.push({ rec, to: dest, last });
 		}
 		for (let i = 0; i < moves.length; i += LIMITS.commitBatch) {
 			const batch = moves.slice(i, i + LIMITS.commitBatch);
 			const results = await this.api.commit(batch.map((m) => ({ op: 'rename' as const, fileId: m.rec.fileId, to: m.to, base: m.rec.version })));
 			for (const [j, result] of results.entries()) {
-				const { rec, to: dest } = batch[j];
+				const { rec, to: dest, last } = batch[j];
 				if (result.ok) await this.tree.set(movedRecord(rec, dest, result.version));
 				// Edited elsewhere meanwhile. (Refused otherwise, it stays as it was, for the scan.)
-				else if (result.code === 'conflict') await this.sendRename(rec, dest);
+				else if (result.code !== 'conflict' || (await this.sendRename(rec, dest))) await this.notTheOther(rec, last);
 			}
 		}
+	}
+
+	/**
+	 * A move the server refused (renamed elsewhere too, or the name is taken there), and another file has the old name here by now: that one
+	 * isn't the file that left. Both go up as what they are, and the vault's own comes down again, as it is there.
+	 */
+	private async notTheOther(rec: TreeRecord, at: string): Promise<void> {
+		// (One an editor has: closed under it, it would say she lost access.)
+		if (this.api.forAgent || this.tree.byFile(rec.fileId)?.path !== rec.path || this.ctx.held.has(rec.fileId)) return;
+		const two = rec.path.toLowerCase() !== at.toLowerCase();
+		if (two && (await this.ports.fs.stat(rec.path)) && (await this.ports.fs.stat(at))) await this.forget(rec);
 	}
 
 	/**
@@ -2209,10 +2273,12 @@ export class SyncEngine {
 			await this.gone?.moved(from, to);
 			await this.leftMoved(from, to);
 			const rec = this.tree.get(from);
-			// Already moved with its folder (see folderRenamed).
-			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
+			// Already moved with its folder (see folderRenamed), or back where the server has it: that move is written down after the other.
+			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return this.owedNow.some((m) => putAt(m, from)) ? this.oweRename(from, to) : undefined;
 			// Moved to `from` before, and the server not told of that yet: it's still known by the name before that one.
-			if (!rec && !this.api.forAgent && (await this.folderMoves()).some((m) => putAt(m, from))) {
+			// Or another file had one of the names, and is still known by it: that one's move goes first.
+			const other = (this.movedAway(from, this.owedNow) && movedBy(this.owedNow, from) !== to) || (!!rec && this.movedAway(to, this.owedNow));
+			if (other || (!rec && !this.api.forAgent && (await this.folderMoves()).some((m) => putAt(m, from)))) {
 				await this.oweRename(from, to);
 				await this.resendFolderMoves();
 				await this.syncPath(to);
@@ -2245,7 +2311,7 @@ export class SyncEngine {
 				await this.resendPlaceholderMoves();
 			} else {
 				try {
-					await this.sendRename(rec, to);
+					if (await this.sendRename(rec, to)) await this.notTheOther(rec, to);
 				} catch (e) {
 					// PROPAGATE: written down, it's sent as a rename once there is a connection (see `resendFolderMoves`).
 					if (transient(e)) await this.oweRename(from, to);
@@ -4085,7 +4151,7 @@ export class SyncEngine {
 
 	/** The server's id for a synced file on this device, or null. */
 	fileIdOf(path: string): string | null {
-		return this.tree.get(path)?.fileId ?? null;
+		return this.movedAway(path) ? null : (this.tree.get(path)?.fileId ?? null);
 	}
 
 	/** Whether a synced file is a note (live text) or a file kept whole (a very large .md is one too). */
@@ -4306,6 +4372,8 @@ export class SyncEngine {
 	async openNote(path: string): Promise<LiveNote | null> {
 		// Only the tree must be loaded: waiting for the queue (uploads, the network) would hold up the editor.
 		await this.ready;
+		// Another file by now than the one known by the name: not synced yet, as any new note.
+		if (this.movedAway(path)) return null;
 		// A placeholder is downloaded first: opening is what "on demand" waits for.
 		if (this.tree.get(path)?.placeholder) await this.downloadNow(path);
 		const rec = this.tree.get(path);
@@ -4405,6 +4473,8 @@ export class SyncEngine {
 		count(this.movesTo, to, 1);
 		count(this.movesFrom, from, 1);
 		count(this.movesAhead, to, 1);
+		const move: (typeof this.moving)[number] = from.endsWith('/') ? { from: from.slice(0, -1), to: to.slice(0, -1) } : { from, to, file: true };
+		this.moving.push(move);
 		let recorded!: () => void;
 		this.lastMove = new Promise((resolve) => (recorded = resolve));
 		this.enqueue(async () => {
@@ -4412,10 +4482,13 @@ export class SyncEngine {
 			// → NOTE: kept until the end, that delete would only wait for the next pass's scan; no test tells the two apart.
 			count(this.movesFrom, from, -1);
 			count(this.movesAhead, to, -1);
+			move.begun = true;
 			try {
 				await task();
 			} finally {
 				count(this.movesTo, to, -1);
+				this.moving.splice(this.moving.indexOf(move), 1);
+				this.movesWent();
 				recorded();
 			}
 		});
@@ -5247,6 +5320,8 @@ export class SyncEngine {
 		// date: acting on them would look like both sides changed and make a conflict copy.
 		const known = this.tree.byFile(file.fileId);
 		if (known && file.version < known.version) return;
+		// (What is there now would be read in for it, or written over.)
+		if (known && !file.deleted && this.movedAway(known.path) && (await this.ports.fs.stat(known.path))) throw new Error('Waits until the server has a move that was made here.');
 		// → KEY: a file that was deleted, and that this device has nothing of. One it has at that path is another: changed here
 		//   before the deletion was heard of, and sent as a new file. Taken away for the old one, to come down again, it was
 		//   gone for good when the disk refused that once: tried again later, nothing brought it back.
@@ -5419,6 +5494,7 @@ export class SyncEngine {
 		if (!syncs(cls)) return;
 		let stand = this.tree.get(path);
 		if (await this.inRepository(path)) return;
+		if (this.waitsForMove(path, path, () => this.look(path))) return;
 		if (!stand && !(await this.settleLeft(path))) return;
 		if (stand?.swap) stand = await this.settled(stand);
 		if (stand && this.unsettled(stand)) return;
@@ -5701,7 +5777,7 @@ export class SyncEngine {
 		progress: (sent: string[]) => void
 	): Promise<{ sent: Set<string>; limited: { path: string; error: SyncError } | null }> {
 		const fresh: typeof changed = [];
-		for (const e of changed) if (batchable(this.ctx, e) && !amongMoves(this.movesAhead, e.path) && !(await this.mayBeMovedPlaceholder(e.path))) fresh.push(e);
+		for (const e of changed) if (batchable(this.ctx, e) && !amongMoves(this.movesAhead, e.path) && !this.owedNow.some((m) => putAt(m, e.path)) && !(await this.mayBeMovedPlaceholder(e.path))) fresh.push(e);
 		if (fresh.length < 2) return { sent: new Set(), limited: null };
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		const { left, limited } = await uploadNewFiles(this.ctx, fresh, pool, {

@@ -145,7 +145,7 @@ test('a write that fails while a plugin is put in place puts back the files alre
 	expect(phone.events.filter((e) => e.type === 'conflict')).toEqual([]);
 });
 
-test('a write that fails and takes the old file with it: that file is put back too, the manifest as well', async () => {
+test('a write that fails and takes the old file with it: that file is put back first, the manifest as well', async () => {
 	const owner = world.devices[0];
 	const phone = world.devices[world.devices.length - 1];
 	const Q = '.obsidian/plugins/quux';
@@ -156,21 +156,28 @@ test('a write that fails and takes the old file with it: that file is put back t
 	const fs = phone.fs as unknown as { set: (p: string, b: Uint8Array) => void };
 	const set = fs.set.bind(fs);
 	let failing = true;
+	/** What Obsidian would find if it were closed after each write in the plugin's folder, from the one that failed on. */
+	const seen: unknown[] = [];
 	fs.set = (p, b) => {
-		if (!failing || p !== `${Q}/manifest.json`) return set(p, b);
+		if (!failing || p !== `${Q}/manifest.json`) {
+			set(p, b);
+			if (!failing && p.startsWith(`${Q}/`)) seen.push(state());
+			return;
+		}
 		failing = false;
 		phone.fs.files.delete(p);
 		throw new Error('Unable to rename, unknown reason');
 	};
-	const seen: unknown[] = [];
-	const off = phone.engine.on('error', () => queueMicrotask(() => setTimeout(() => seen.push(state()), 0)));
 	owner.fs.put(`${Q}/main.js`, 'q2');
 	owner.fs.put(`${Q}/manifest.json`, '{"version":"2.0.0"}');
 	await owner.engine.syncNow();
-	await until(() => seen.length > 0);
-	off();
+	await until(() => seen.length > 1);
 	fs.set = set;
-	expect(seen).toEqual([['q1', '{"version":"1.0.0"}']]);
+	// Never without a manifest again, and whole before anything else is tried.
+	expect(seen.slice(0, 2)).toEqual([
+		['q2', '{"version":"1.0.0"}'],
+		['q1', '{"version":"1.0.0"}']
+	]);
 	await world.settle(3);
 	expect(state()).toEqual(['q2', '{"version":"2.0.0"}']);
 });

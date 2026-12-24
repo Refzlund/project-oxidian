@@ -378,11 +378,13 @@ export class PluginStaging {
 	/**
 	 * Puts the old files back after a write failed, whatever it left in their places: the old one, nothing, one cut off,
 	 * or the new one after all.
+	 * → KEY: the last one touched first. Only that one, whose write failed, can be missing, and it may be the manifest: a plugin
+	 *   without it isn't listed by Obsidian. Closed while megabytes of code were put back before it, Oxidian was gone for good.
 	 * → GOTCHA: only a file found or put back here as it was counts as looked at (`seen`). Any other may hold what the
 	 *   person saved meanwhile, and is found changed at the next try, which keeps a copy of it.
 	 */
 	private async putBack(old: ReadonlyMap<string, Uint8Array[] | null>): Promise<void> {
-		for (const [path, bytes] of old) {
+		for (const [path, bytes] of [...old].reverse()) {
 			try {
 				if (!(await this.isStill(path, bytes))) await this.restore(path, bytes);
 				// (Looked at before it's read: saved in between, or since it was put back, it isn't the old one any more.)

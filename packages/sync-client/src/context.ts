@@ -99,6 +99,11 @@ export interface Ctx {
 	 */
 	movingFrom(path: string): boolean;
 	/**
+	 * Whether what is to be done with the file at `path` has to wait for a move made here that the server hasn't had yet: another file has
+	 * its name by now. `then` is done after that. (`key`: what it's for; asked again meanwhile, only the last counts.)
+	 */
+	waitsForMove(path: string, key: string, then: () => Promise<unknown>): boolean;
+	/**
 	 * A file that is missing here comes back all the same: others had renamed it, or it's somebody else's now, before the vault heard of
 	 * the delete. Whoever deleted it on an agent's machine is told (`SyncEngine.flush`).
 	 */
