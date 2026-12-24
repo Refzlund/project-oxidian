@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { agentSees } from '@oxidian/access'
 import { isSecretFile } from '@oxidian/paths'
 import { ERROR_MESSAGES, NO_END, SyncError, type Agent, type AgentChange, type AgentChat, type AgentLogEntry, type Claim, type Lane, type LaneFile } from '@oxidian/protocol'
 import {
@@ -18,7 +19,7 @@ import {
 	exactConfirm,
 	folderLines,
 	foldersSummary,
-	GIVE,
+	give,
 	isOldServer,
 	keepChoices,
 	laneLine,
@@ -41,6 +42,7 @@ import {
 	UPDATE_SERVER,
 	waitsUntil,
 	wholeName,
+	whatComes,
 	wholeVaultWarning,
 	whoText
 } from './wording'
@@ -153,8 +155,23 @@ test('an access to the whole vault gets the first name still free', () => {
 test('what comes along is said wherever the whole vault is given: a password in a note is no login file', () => {
 	// (By name only, and never a note: what the sentence says is what the server does.)
 	expect(['.env', 'key.pem', 'Passwords.md', 'logins.txt', 'Accounts.xlsx'].map((name) => isSecretFile(name))).toEqual([true, true, false, false, false])
-	for (const text of [GIVE, neverIncluded(), neverIncluded(['.scratch'])]) expect(text).toContain('A password in any other note or file is included.')
-	expect(GIVE).toContain('what others share with you')
+	for (const text of [give(false), neverIncluded(), neverIncluded(['.scratch'])]) expect(text).toContain('A password in any other note or file is included.')
+	for (const text of [give(false), give(true)]) expect(text).toContain('what others share with you')
+})
+
+test('with Private files: what is said to stay out is what the code keeps out, and Private is not among it', () => {
+	const all = { folders: [{ path: '', level: 'edit' as const }, { path: 'Diary', level: 'hidden' as const }], hidden: ['.scratch'] }
+	expect(['Site/Passwords.md', 'Site/.scratch/a.md', 'Diary/a.md', 'Site/.obsidian/a.md', 'Site/.other/a.md', 'Site/key.pem'].map((path) => agentSees(path, all))).toEqual(['edit', 'edit', 'hidden', 'hidden', 'hidden', 'hidden'])
+	for (const text of [give(true), whatComes([], true).join(' ')]) {
+		expect(text).toContain('files you marked Private, with any passwords or other secrets in them.')
+		expect(text).toContain('a folder you leave out, a hidden folder such as .obsidian, and a name known for logins (.env, *.pem…).')
+		expect(text).not.toContain('Never included')
+		// What it copies word for word is seen as well: nothing here may say otherwise.
+		expect(text).toContain('what the AI writes into a file others can already see, they see, also when it copies from a Private one')
+		expect(text).not.toContain('own words')
+		expect(text).toContain('the company that runs the AI gets what a chat reads')
+	}
+	expect(whatComes(['.scratch'], true).join(' ')).toContain("a hidden folder such as .obsidian that you didn't add")
 })
 
 test('no chat listed: unused only when nothing says otherwise', () => {

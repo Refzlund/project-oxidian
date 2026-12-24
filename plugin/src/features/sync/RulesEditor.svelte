@@ -127,7 +127,7 @@
 <SettingItem
 	name="Sharing rules"
 	heading
-	description="Which of your files others see. The strictest matching rule wins; a file no rule matches can be edited by everyone, and Private: true hides a note from everyone else."
+	description="Which of your files others see. The strictest matching rule wins; a file no rule matches can be edited by everyone, and Private: true hides a note from everyone else and their AIs."
 >
 	<button onclick={() => sync.sharing?.open(null)}>Open the Sharing view</button>
 	<button disabled={busy} onclick={load}>{drafts ? 'Reload' : 'Show'}</button>

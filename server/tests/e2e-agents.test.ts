@@ -270,10 +270,15 @@ test('what an agent changes never opens a file to other people', async () => {
 	await world.settle(6);
 	expect(laptop.fs.text('Site/Agents/Claude/draft.md')).toBe('text for all\n');
 	expect(basia.fs.text('Site/Agents/Claude/draft.md')).toBeUndefined();
-	// A file it made itself is shared as its person's new files are.
+	// Nor does one it made itself, as it was given Private files: its person shares that, and then what it put in it still isn't shared.
+	const held = async () => (await laptop.engine.api.heldFiles()).map((f) => [f.path, f.reason]);
+	expect(basia.fs.text('Site/Agents/Claude/shared.md')).toBeUndefined();
+	expect(await held()).toEqual([['Site/Agents/Claude/draft.md', 'held'], ['Site/Agents/Claude/shared.md', 'agent-made']]);
+	await laptop.engine.api.release((await laptop.engine.api.heldFiles())[1].fileId);
+	await world.settle(6);
 	expect(basia.fs.text('Site/Agents/Claude/shared.md')).toBe('hello ![[holiday.png]]\n');
 	expect(basia.fs.text('Site/Agents/Claude/holiday.png')).toBeUndefined();
-	expect((await laptop.engine.api.heldFiles()).map((f) => [f.path, f.reason])).toEqual([['Site/Agents/Claude/draft.md', 'held'], ['Site/Agents/Claude/holiday.png', 'held']]);
+	expect(await held()).toEqual([['Site/Agents/Claude/draft.md', 'held'], ['Site/Agents/Claude/holiday.png', 'held']]);
 });
 
 test('what an agent opens in a vault nobody else is in yet stays closed to whoever is invited later, until its person shares it', async () => {
@@ -296,12 +301,17 @@ test('what an agent opens in a vault nobody else is in yet stays closed to whoev
 	await write('plain.md', '---\nstatus: [\n---\nfour\n');
 	await write('put back.md', priv('two again'));
 	await write('plain.md', '---\nstatus: done\n---\nfour\n');
-	// Its own new picture in its own new note is shared; its person's private one isn't, though both are in that note.
+	// Its own new picture is shared with its own new note; its person's private one isn't, though both are in that note.
 	agent.fs.put('Site/Agents/Claude/chart.png', 'a chart');
 	await write('gallery.md', '![[photo.png]] ![[chart.png]]\n');
 	await world.settle(6);
 
-	const held = async () => (await laptop.engine.api.heldFiles()).filter((f) => f.reason === 'held');
+	const held = async (reason = 'held') => (await laptop.engine.api.heldFiles()).filter((f) => f.reason === reason);
+	expect((await held()).map((f) => f.path)).toEqual(['Site/Agents/Claude/taken out.md']);
+	expect((await held('agent-made')).map((f) => f.path)).toEqual(['Site/Agents/Claude/chart.png', 'Site/Agents/Claude/gallery.md']);
+	await laptop.engine.api.release((await held('agent-made'))[1].fileId);
+	await world.settle(6);
+	expect(await held('agent-made')).toEqual([]);
 	expect((await held()).map((f) => f.path)).toEqual(['Site/Agents/Claude/photo.png', 'Site/Agents/Claude/taken out.md']);
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
 	await online(basia);

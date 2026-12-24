@@ -23,6 +23,7 @@ import {
 	VaultPathSchema,
 	workspaceKey,
 	type Agent,
+	type AgentsAnswer,
 	type AgentSelf,
 	type AgentSession,
 	type AgentTool,
@@ -176,7 +177,7 @@ export async function agentRoutes(r: VaultRequest, p: Principal): Promise<Respon
 	const post = method === 'POST';
 
 	// ── The person's workspaces ──
-	if (get && rest === 'agents') return json({ agents: await call('agentList', p) });
+	if (get && rest === 'agents') return json({ agents: (await call('agentList', p)) as Agent[], privateToo: true } satisfies AgentsAnswer);
 	if (post && rest === 'agents') {
 		const req = await r.body(AgentCreateRequest);
 		const secret = randomId(32);

@@ -5,11 +5,15 @@ import { confirmChoice } from '../../../shared/confirm-choice'
 import type { SyncController } from '../index'
 import { SharingModel, type SharingPorts } from './model.svelte'
 import SharingView from './SharingView.svelte'
+import { Sayings } from './sayings'
 import { deviceChoice } from './device-choice'
 import type { DeviceMode } from '@oxidian/sync-client'
 
 /** The first server release with the Sharing view's calls. */
 export const SHARING_SERVER = '0.1.23'
+
+/** Kept beyond one opening of the view: what one said may be done with only in the next. */
+const sayings = new Sayings((text, stays) => new Notice(text, stays ? 0 : undefined))
 
 /**
  * The Sharing view: every file and folder the person can see, with who else sees it, and a Private switch on
@@ -72,8 +76,8 @@ export function sharingPorts(
 			return { tree, people: people.filter((p) => !p.removed), rules }
 		},
 		async setMark(kind, target, level) {
-			await engine.api.setPathSetting(kind, target, level)
-			changed()
+			// (When its answer never comes, the server may have done it all the same.)
+			await engine.api.setPathSetting(kind, target, level).finally(changed)
 		},
 		async removeProperty(path) {
 			const file = app.vault.getFileByPath(path)
@@ -85,6 +89,7 @@ export function sharingPorts(
 		},
 		confirm: (message, action) => confirmChoice(app, { title: action === 'Share' ? 'Share?' : 'Make private?', message, confirm: action }),
 		notice: (text) => new Notice(text),
+		progress: (path, text) => sayings.about(path, text),
 		release: (fileId) => engine.api.release(fileId).then(() => {}),
 		open(path) {
 			const file = app.vault.getAbstractFileByPath(path)

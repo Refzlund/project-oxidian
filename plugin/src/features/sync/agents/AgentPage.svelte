@@ -8,7 +8,7 @@
 	import AgentChats from './AgentChats.svelte'
 	import MadeFiles from './MadeFiles.svelte'
 	import type { AgentsModel } from './model.svelte'
-	import { agentLine, agentState, CHATS, cut, DELETES_HELD, folderLines, hiddenLine, LEFT_OUT, logLine, machineLine, NEW_KEY, noComputers, requestsLine, splitChanges, splitQuiet, waitsUntil, waitText, whoText } from './wording'
+	import { agentLine, agentState, CHATS, cut, DELETES_HELD, folderLines, hiddenLine, LEFT_OUT, logLine, machineLine, NEW_KEY, noComputers, NOT_PRIVATE, requestsLine, splitChanges, splitQuiet, waitsUntil, waitText, whatComes, whoText } from './wording'
 	import { safeColor } from './marks'
 	import { formatAgo } from '../status-text'
 
@@ -83,8 +83,16 @@
 		{#each folderLines(agent.folders) as line (line.path)}<li>{line.text}</li>{/each}
 		{#each agent.hidden ?? [] as entry (entry)}<li>{hiddenLine(entry)}: a hidden folder{agent.hiddenExact ? ', files kept exactly' : ''}</li>{/each}
 	</ul>
-	{#if work.leftOutOf === agent.agentId}<p class="oxidian-agent-note">{LEFT_OUT}</p>{/if}
-	<p class="oxidian-agent-note">{agent.includePrivate ? 'Your notes marked Private there are given too.' : 'Your notes marked Private are never given.'}</p>
+	{#if work.leftOutOf === agent.agentId && !agent.includePrivate}<p class="oxidian-agent-note">{LEFT_OUT}</p>{/if}
+	{#if agent.includePrivate}
+		{#each whatComes(agent.hidden ?? [], true) as said (said)}<p class="oxidian-agent-note">{said}</p>{/each}
+	{:else if model.notPrivate.includes(agent)}
+		<SettingItem name={NOT_PRIVATE.name} description={NOT_PRIVATE.about(agent.hidden)}>
+			<button disabled={model.busy} onclick={() => void model.givePrivate(agent)}>{NOT_PRIVATE.button}</button>
+		</SettingItem>
+	{:else if !model.privateToo}
+		<p class="oxidian-agent-note">{NOT_PRIVATE.never}</p>
+	{/if}
 
 	<h4>Its computers</h4>
 	{#each machines.recent as machine (machine.deviceId)}{@render computer(machine)}{/each}
@@ -143,7 +151,7 @@
 		color: var(--text-error);
 	}
 	.oxidian-agent-lines {
-		margin: 0;
+		margin: 0 0 var(--size-4-2);
 		overflow-wrap: anywhere;
 	}
 	.oxidian-agent-where {

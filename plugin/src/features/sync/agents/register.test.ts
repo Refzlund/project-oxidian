@@ -144,6 +144,32 @@ describe('what it asks, and when', () => {
 		expect(w.calls).toHaveLength(4)
 	})
 
+	test('whether files marked Private can be given is what the server said last with its list', async () => {
+		await w.connect()
+		const ports = w.feature.ports()!
+		// (An older server doesn't say.)
+		expect(ports.privateToo()).toBe(false)
+		w.answers.agents = () => ({ agents: [agent], privateToo: true })
+		await ports.list()
+		expect(ports.privateToo()).toBe(true)
+		w.answers.agents = () => ({ agents: [agent] })
+		await ports.list()
+		expect(ports.privateToo()).toBe(false)
+	})
+
+	test('connected again, open pages hear what the server says now, without another question (it may have been updated)', async () => {
+		await w.connect()
+		const ports = w.feature.ports()!
+		const said: boolean[] = []
+		ports.onChanged(() => void ports.list().then(() => said.push(ports.privateToo())))
+		await w.connect(false)
+		w.answers.agents = () => ({ agents: [agent], privateToo: true })
+		w.calls.length = 0
+		await w.connect()
+		expect(said).toEqual([true])
+		expect(w.calls).toEqual(['agents', 'lanes'])
+	})
+
 	test('a server from before agents is asked one thing, offers nothing, and nobody is told', async () => {
 		w.answers.agents = () => {
 			throw new SyncError('not-found')

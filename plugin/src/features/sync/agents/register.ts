@@ -43,6 +43,8 @@ export class AgentsFeature {
 	/** Null until the server answered; false for one from before agents. */
 	private supported: boolean | null = null
 	private agents: Agent[] = []
+	/** The server gives an access files its person marked Private (`AgentPorts.privateToo`). */
+	private privateToo = false
 	private folders: FoldersState = NO_FOLDERS
 	private lanes: Lane[] = []
 	private lanesAt = 0
@@ -171,6 +173,7 @@ export class AgentsFeature {
 			vault: device.vault,
 			api: new AgentApi(engine.api),
 			list: () => this.shared ?? this.fetchAgents(engine),
+			privateToo: () => this.privateToo,
 			people: async () => new Map((await engine.api.people()).people.map((p) => [p.personId, p.name])),
 			vaultFolders: () => app.vault.getAllFolders(false).map((f) => f.path),
 			confirm: (title, message, confirm) => confirmChoice(app, { title, message, confirm }),
@@ -227,6 +230,7 @@ export class AgentsFeature {
 		this.engine = null
 		this.connected = false
 		this.supported = null
+		this.privateToo = false
 		this.agents = []
 		this.folders = NO_FOLDERS
 		this.lanes = []
@@ -243,6 +247,10 @@ export class AgentsFeature {
 		if (!engine || !(await this.refreshAgents())) return
 		// The engine asks for the folders itself each time it connects, and says when they're different.
 		this.takeFolders(engine.folderState())
+		// What stands on an open page may be from before: the server may have been updated meanwhile. It goes by this same answer.
+		this.shared = Promise.resolve(this.agents)
+		this.tell()
+		this.shared = null
 		await this.refreshLanes()
 	}
 
@@ -271,11 +279,12 @@ export class AgentsFeature {
 
 	/** Fetches the agents and draws the marks from them. @throws what the call throws */
 	private async fetchAgents(engine: SyncEngine): Promise<Agent[]> {
-		const agents = await new AgentApi(engine.api).list()
+		const { agents, privateToo } = await new AgentApi(engine.api).listed()
 		if (engine === this.engine) {
 			this.supported = true
 			this.offerLanes()
 			this.agents = agents
+			this.privateToo = privateToo === true
 			this.drawMarks()
 		}
 		return agents

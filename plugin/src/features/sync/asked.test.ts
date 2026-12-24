@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { OthersSee } from '@oxidian/protocol'
+import type { AgentsGet, OthersSee } from '@oxidian/protocol'
 import type { AskedPath, AtServer } from '@oxidian/sync-client'
 import { ASK_FOLDER, askDisk, Asks, type Answer, type AskPorts } from './asked'
 
@@ -31,6 +31,11 @@ let asks: Asks
 /** Who sees a path, and what was asked in each go. */
 let others: (asked: AskedPath) => OthersSee | undefined
 let seen: AskedPath[][]
+/** What the server says of the person's AI accesses, and what was asked in each go. */
+let gets: (asked: AskedPath) => AgentsGet | undefined
+let askedOfAgents: AskedPath[][]
+/** Both asked for in one request. */
+let askedOfBoth: AskedPath[][]
 
 const synced = (hash = 'h'): AtServer => ({ state: 'synced', hash })
 
@@ -45,6 +50,9 @@ beforeEach(async () => {
 	later = 0
 	others = () => false
 	seen = []
+	gets = () => true
+	askedOfAgents = []
+	askedOfBoth = []
 	asks = new Asks(ports())
 })
 afterEach(() => fs.rm(vault, { recursive: true, force: true }))
@@ -55,6 +63,17 @@ function ports(): AskPorts {
 		othersSee: async (asked: AskedPath[]) => {
 			seen.push(asked)
 			return new Map(asked.flatMap((a) => (others(a) === undefined ? [] : [[a.path, others(a)!] as const])))
+		},
+		agentsGet: async (asked: AskedPath[]) => {
+			askedOfAgents.push(asked)
+			return new Map(asked.flatMap((a) => (gets(a) === undefined ? [] : [[a.path, gets(a)!] as const])))
+		},
+		othersAndAgents: async (asked: AskedPath[]) => {
+			askedOfBoth.push(asked)
+			return {
+				others: new Map(asked.flatMap((a) => (others(a) === undefined ? [] : [[a.path, others(a)!] as const]))),
+				agents: new Map(asked.flatMap((a) => (gets(a) === undefined ? [] : [[a.path, gets(a)!] as const])))
+			}
 		},
 		flush: async () => {
 			looks++
@@ -368,6 +387,61 @@ test('a reader never finds half an answer', async () => {
 	await tick()
 	expect(new Set(written)).toEqual(new Set([`${ASK_FOLDER}/q1.answer.json.part`]))
 	expect((await fs.readdir(folder())).sort()).toEqual(['q1.answer.json', 'q1.ask.json'])
+})
+
+test('whether an AI access gets it: only when asked, with why none does, and nothing where it is not known', async () => {
+	const says: Record<string, AgentsGet> = { 'a.md': true, 'b.md': 'no-folder', 'c.md': 'private', 'd.md': 'hidden', 'e.md': 'new', 'f.md': 'not-there', 'Work/': 'private' }
+	gets = ({ path }) => says[path]
+	at = (path) => (path === 'f.md' ? { state: 'missing' } : synced())
+	await fs.mkdir(join(vault, 'Work'))
+	await ask('plain', { paths: ['a.md'] })
+	await tick()
+	expect((await answer('plain'))!.files).toEqual({ 'a.md': synced() })
+	expect(askedOfAgents).toEqual([])
+
+	await ask('q1', { paths: ['a.md', 'b.md', 'c.md', 'd.md', 'e.md', 'Work/', 'old.md', '../x'], agents: true })
+	await tick()
+	// All settled without a look at everything: none is had for this.
+	expect(looks).toBe(0)
+	expect((await answer('q1'))!).toEqual({
+		version: 1,
+		at: expect.any(Number) as unknown as number,
+		done: true,
+		files: {
+			'a.md': { ...synced(), agents: true },
+			'b.md': { ...synced(), agents: false, agentsWhy: 'no-folder' },
+			'c.md': { ...synced(), agents: false, agentsWhy: 'private' },
+			'd.md': { ...synced(), agents: false, agentsWhy: 'hidden' },
+			'e.md': { ...synced(), agents: false, agentsWhy: 'new' },
+			'Work/': { state: 'folder', agents: false, agentsWhy: 'private' },
+			// (As from a server that doesn't know the question: neither yes nor no.)
+			'old.md': synced(),
+			'../x': { state: 'refused', reason: 'bad-path' }
+		}
+	} as Answer)
+	expect(askedOfAgents).toHaveLength(1)
+	expect(askedOfAgents[0].map((a) => [a.path, a.folder])).toContainEqual(['Work/', true])
+	expect(seen).toEqual([])
+})
+
+test('until all is settled nothing is said of AI accesses; with sync off neither', async () => {
+	await ask('q1', { paths: ['a.md', 'f.md'], agents: true, others: true })
+	at = (path) => (path === 'a.md' ? synced() : { state: 'waiting' })
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: false })
+	expect((await answer('q1'))!.files!['a.md']).toEqual({ ...synced(), others: 'unknown' })
+	gets = ({ path }) => (path === 'a.md' ? true : 'not-there')
+	at = (path) => (path === 'a.md' ? synced() : { state: 'missing' })
+	await tick()
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { others: false, agents: true }, 'f.md': { state: 'missing', agents: false, agentsWhy: 'not-there' } } })
+	// (One request for both.)
+	expect([askedOfBoth.length, askedOfAgents.length, seen.length]).toEqual([1, 0, 0])
+
+	on = false
+	await ask('q2', { paths: ['a.md'], agents: true })
+	await tick()
+	expect((await answer('q2'))!.files).toEqual({ 'a.md': { state: 'unknown', reason: 'sync-off' } })
 })
 
 test('whether others see it: only when asked, once all paths have settled, and in one go', async () => {

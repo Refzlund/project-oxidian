@@ -16,7 +16,7 @@ Ask only if the vault has `.oxidian/paired.json`: it's there while this computer
 ```
 
 - `<name>` is 1 to 64 letters, digits, `_` or `-`. Take a new one for each question, or you may read the answer to the last one.
-- Paths start at the vault's folder, with `/` between, spelled exactly as on the disk. Name files: a folder only tells you who would see a file in it (below). A question holds up to 1,000 paths and 1 MB.
+- Paths start at the vault's folder, with `/` between, spelled exactly as on the disk. Name files: a folder only tells you who would see or get a file in it (below). A question holds up to 1,000 paths and 1 MB.
 - Ask once for many files, not once for each: who asks all the time is answered later and later.
 
 If any of the files isn't on the server yet, Oxidian looks through the whole vault at once and sends what's new, as it does every minute. A file you change after asking needs a new question. So does one that isn't there after 10 minutes, such as a large film: questions are kept no longer.
@@ -111,7 +111,39 @@ Ask about a path where nothing is yet, and it's about a new file there. Ask abou
 
 A file that is private only by its own `Private` property, or a picture only by the notes that show it, is `"unknown"`: the next change may open it. So is everything in Obsidian's settings folder, and what the server is too old for or can't be asked about. If you need a `false`, write into a folder that is closed as a whole.
 
-What it can't know: if somebody made a link elsewhere in the vault that leads into the folder, Obsidian may list the files there, too, and they are shared as that place is. `false` is about the folder as it is now: the person may open it later. Their own agents don't count as somebody else.
+What it can't know: if somebody made a link elsewhere in the vault that leads into the folder, Obsidian may list the files there, too, and they are shared as that place is. `false` is about the folder as it is now: the person may open it later. Their own AI accesses don't count as somebody else: ask for those as below.
+
+## Does their AI get it?
+
+A person can give AI agents access to folders of the vault (Settings → Oxidian → Sync → AI access). A program that wants an agent to work on a file can ask whether one of this person's accesses gets it. Add `agents` to the question:
+
+```json
+{ "paths": ["Work/Report.md", "Work/"], "agents": true }
+```
+
+Once it's known, a file in the answer has `agents` beside its `state`:
+
+```json
+{ "state": "synced", "hash": "9f86…0a08", "agents": false, "agentsWhy": "private" }
+```
+
+| `agents` | Meaning |
+| --- | --- |
+| `true` | At least one access gets it. |
+| `false` | None does. `agentsWhy` says why. |
+| left out | It isn't known: the answer isn't `done`, the server is older than this question, can't be asked or can't tell, or the path doesn't sync. Don't take it for either. |
+
+| `agentsWhy` | Meaning |
+| --- | --- |
+| `no-folder` | No access has this folder, or there is no access. |
+| `private` | It's marked Private, or others who see its folder are kept from it, and the access that has the folder isn't given Private files. The person can change that on its page. |
+| `hidden` | It's never given: it's in a hidden folder that wasn't added to the access, or its name is known for logins (`.env`, `*.pem`…). |
+| `new` | It was only just made and is held for a moment. Ask again later. |
+| `not-there` | The person sees no such file on the server, or it isn't there yet. To ask about a new file, ask about its folder. |
+
+There may be more reasons later. With several accesses it's the reason of the one closest to getting it. Ask about a folder, with a `/` at its end, and it's about a new file right in it. It's only about this person's own accesses: never which, nor anything of other people's.
+
+This is the server's word at that moment. Whether an agent's computer has fetched the file already is another matter.
 
 ## Example
 

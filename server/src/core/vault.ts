@@ -73,6 +73,8 @@ import { frontmatterBlock, isPrivate, readFacts } from '@oxidian/metadata';
 import { textOf, Y } from '@oxidian/notes';
 import { editorOf, mayWritePath, type Reader } from './access';
 import { AgentFiles, type AgentToolReply } from './agent-files';
+import { agentsGet } from './agents-get';
+import { AgentMade } from './agent-made';
 import { AgentPrivacy } from './agent-privacy';
 import { FolderState } from './folder-state';
 import { Lanes } from './lanes';
@@ -276,6 +278,7 @@ export class VaultCore {
 					this.sharing.embedAccess.forgetNames();
 					this.sharing.lanes.changed();
 					this.sharing.keptClosed.forget();
+					this.sharing.agentMade.forget();
 					throw e;
 				}
 			}
@@ -291,6 +294,7 @@ export class VaultCore {
 		this.files.sharing = this.sharing;
 		this.agentPrivacy = new AgentPrivacy(sql, this.sharing, this.files, this.people.agents, this.history, this.configDir, now);
 		this.sharing.agentPrivacy = this.agentPrivacy;
+		this.sharing.agentMade = new AgentMade(sql, this.sharing, this.agentPrivacy);
 		this.subs = new Subscriptions(sql, {
 			// Every device alike, a phone's widget key included: what its person may (the key's limit is on the
 			// calls it may make, see rpc.ts, never on which of its person's files a subscription reads).
@@ -782,10 +786,13 @@ export class VaultCore {
 
 	/**
 	 * Whether anybody else sees the files at some paths, or would see new ones there: for a program that is about to write
-	 * something personal. `folders`: of a new file right in each.
+	 * something personal. `folders`: of a new file right in each. With `agents`, also whether the caller's own accesses get them.
 	 */
-	othersSee(p: Principal, files: string[], folders: string[]): OthersSeeAnswer {
-		return othersSee(this, this.people.authorize(p), files, folders);
+	othersSee(p: Principal, files: string[], folders: string[], agents = false): OthersSeeAnswer {
+		const reader = this.people.authorize(p);
+		const seen = othersSee(this, reader, files, folders);
+		const { sql, sharing, people, agentPrivacy } = this;
+		return agents ? { ...seen, agents: agentsGet({ sql, files: this.files, sharing, people, agentPrivacy }, reader, files, folders) } : seen;
 	}
 
 	/**
@@ -857,6 +864,7 @@ export class VaultCore {
 			list.push(a.most === null ? { person: a.person_id, level: a.level, pending: a.pending, loosenAt: a.loosen_at, held: !!a.held } : atMost(a, { level: a.most, pending: a.most_pending, loosen_at: a.most_at }, !!a.most_held && this.sharing.embedAccess.offers(getFile(this.sql, a.file_id)!, a.person_id)));
 			access.set(a.file_id, list);
 		}
+		const made = this.sharing.waitingMade(reader.person);
 		const entries: SharingEntry[] = [];
 		for (const row of rows) {
 			const level = this.sharing.level(reader, row);
@@ -868,7 +876,8 @@ export class VaultCore {
 					property: isPrivateRow(row),
 					settings: this.sharing.settingsCovering(row),
 					rules: this.sharing.rulesMatching(row),
-					waiting: !!row.wait_device
+					waiting: !!row.wait_device,
+					agentMade: made.has(row.file_id) || undefined
 				};
 			}
 			entries.push(entry);
@@ -1000,6 +1009,7 @@ export class VaultCore {
 
 	agentCreate(p: Principal, req: AgentCreateRequest, secretHash: string): Agent {
 		const agent = this.people.agents.create(this.people.authorize(p), req, secretHash, p.device);
+		this.sharing.agentMade.forget();
 		if (agent.hiddenExact) this.folderState.markChosen(p.person);
 		this.agentPrivacy.awaitAll(p.person);
 		this.nudge('agents', p.person);
@@ -1016,6 +1026,7 @@ export class VaultCore {
 	/** Changes a workspace; when what it may see changed, its open notes are closed and its machines told, at once. */
 	agentEdit(p: Principal, agentId: string, req: AgentEditRequest): Agent {
 		const { agent, rescoped, exact } = this.people.agents.edit(this.people.authorize(p), agentId, req);
+		this.sharing.agentMade.forget();
 		if (exact) this.folderState.unmarkChosen(p.person, exact);
 		if (agent.hiddenExact) this.folderState.markChosen(p.person);
 		if (rescoped) this.nudge('folders');
@@ -2057,7 +2068,7 @@ export class VaultCore {
 		// Private or not now, for agents too: the note, and the pictures it embedded and embeds.
 		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts, editor), editor, () => {
 			this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
-			this.sharing.recompute(row.file_id, editor);
+			this.sharing.changed(row.file_id, editor);
 			if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, editor);
 		});
 	}

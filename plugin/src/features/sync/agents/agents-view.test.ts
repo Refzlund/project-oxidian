@@ -12,7 +12,7 @@ import { compileComponent, compileRunes, type CompiledComponent, type CompiledRu
 import { settle, useTestDom, window } from '../../maths-editor/test-dom'
 import type { Screen } from './model.svelte'
 import type { AgentPorts } from './ports'
-import { HIDDEN, LEFT_OUT, NO_END_UPDATE, UPDATE_SERVER } from './wording'
+import { HIDDEN, LEFT_OUT, NO_END_UPDATE, NOT_PRIVATE, PRIVATE_UPDATE, READ_AGAIN, UPDATE_SERVER } from './wording'
 
 useTestDom()
 Object.assign(globalThis, { Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement })
@@ -36,6 +36,13 @@ function world() {
 		old: false,
 		/** A server from before 0.5: it knows no access without an end, no chats and no count of requests. */
 		before05: false,
+		/** The server gives an access files marked Private, and says so with its list; older ones do neither. */
+		privateToo: false,
+		/** It says so, and refuses all the same (it was put back to an older version meanwhile). */
+		refusesPrivate: false,
+		/** The answer to a change gets lost, once it's made or before; and whether the list can't be asked for after that. */
+		loses: null as null | 'after' | 'before',
+		unreachable: false,
 		/** A server that doesn't know hidden folders can be given: it drops them. */
 		beforeHidden: false,
 		chats: [] as AgentChat[],
@@ -83,18 +90,27 @@ function world() {
 	const checkEnd = (days: number | null | undefined) => {
 		if (state.before05 && days === null) throw new SyncError('bad-request', 400)
 	}
+	const checkPrivate = (wanted: boolean | undefined) => {
+		if (wanted && (!state.privateToo || state.refusesPrivate)) throw new SyncError('no-private', 400)
+	}
 	const api = {
 		create: async (req: AgentCreateInput) => {
 			calls.push('create')
 			state.created.push(req)
+			checkPrivate(req.includePrivate)
 			checkEnd(req.days)
-			return { agent: add({ name: req.name, folders: req.folders, expires: req.days ? NOW + req.days * DAY : NO_END, hidden: req.hidden ?? [], hiddenExact: req.hiddenExact ?? false }), key: KEY }
+			return { agent: add({ name: req.name, folders: req.folders, includePrivate: req.includePrivate ?? false, expires: req.days ? NOW + req.days * DAY : NO_END, hidden: req.hidden ?? [], hiddenExact: req.hiddenExact ?? false }), key: KEY }
 		},
 		edit: async (id: string, req: AgentEditRequest) => {
 			calls.push(`edit ${id}`)
 			state.edited.push(req)
+			checkPrivate(req.includePrivate)
 			checkEnd(req.days)
-			return agents[0]
+			const agent = agents.find((a) => a.agentId === id)!
+			if (state.loses === 'before') throw new SyncError('network')
+			if (req.includePrivate !== undefined) agent.includePrivate = req.includePrivate
+			if (state.loses) throw new SyncError('network')
+			return agent
 		},
 		newKey: async (id: string) => (calls.push(`key ${id}`), { agent: agents[0], key: KEY }),
 		end: async (id: string) => {
@@ -148,8 +164,10 @@ function world() {
 		api: api as unknown as AgentPorts['api'],
 		list: async () => {
 			if (state.old) throw new SyncError('not-found')
+			if (state.unreachable) throw new SyncError('network')
 			return structuredClone(agents)
 		},
+		privateToo: () => state.privateToo,
 		people: async () => new Map([['b', 'Basia']]),
 		vaultFolders: () => ['Site', 'Site/Docs', 'Diary'],
 		confirm: async (title, text) => (asked.push(`${title} ${text}`), state.asking(), await settle(20), state.confirm),
@@ -593,6 +611,161 @@ describe('the key', () => {
 	})
 })
 
+describe('files marked Private', () => {
+	const INCLUDED = 'files you marked Private, with any passwords or other secrets in them.'
+	const OLD = 'notes you marked Private, and login files'
+	/** All that keeps a file from an access that has them. */
+	const STAYS_OUT = 'What still keeps a file from it: a folder you leave out, a hidden folder such as .obsidian, and a name known for logins'
+	const oldServer = () => (w.state.privateToo = false)
+	beforeEach(() => void (w.state.privateToo = true))
+
+	test('a new access has them from the start, and it is said before and after, with what still stays out', async () => {
+		await openAgents()
+		for (const said of [INCLUDED, 'The computer the AI works on then holds them, and the company that runs the AI gets what a chat reads.', 'they see, also when it copies from a Private one', "Other people still don't see them", 'A new file it makes in a shared folder may first wait for you to share it', STAYS_OUT]) expect(text()).toContain(said)
+		await press('Choose folders…')
+		expect(text()).toContain(INCLUDED)
+		expect(text()).toContain(STAYS_OUT)
+		expect(target.querySelector('[aria-label*="Private"]')).toBeNull()
+		await set('input[aria-label="Name"]', 'Claude')
+		await set('select[aria-label="What chats may do in Site"]', 'edit', 'change')
+		await press('Give access')
+		await press('Done')
+		expect(text()).toContain(INCLUDED)
+		expect(button(NOT_PRIVATE.button)).toBeUndefined()
+		await press('Back to the list')
+		await press('Whole vault')
+		expect(text()).toContain(INCLUDED)
+		expect(w.state.created.map((req) => req.includePrivate)).toEqual([true, true])
+		expect(text()).not.toContain(OLD)
+	})
+
+	test('one from before stays as it is until its person presses, once: then the sentence is the new one (mutant: giving them with any other change)', async () => {
+		w.add()
+		w.state.leftOut = true
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(text()).toContain(NOT_PRIVATE.name)
+		expect(text()).toContain('also notes with passwords or other secrets in them')
+		expect(text()).toContain(STAYS_OUT)
+		expect(text()).not.toContain(INCLUDED)
+		await press('Change it')
+		expect(text()).toContain(OLD)
+		expect(text()).not.toContain(INCLUDED)
+		await set('input[aria-label="Name"]', 'Site')
+		await press('Save')
+		expect(w.state.edited).toEqual([{ name: 'Site' }])
+
+		expect(text()).toContain(LEFT_OUT)
+		await press(NOT_PRIVATE.button)
+		// Those that were left out come with them.
+		expect(text()).not.toContain(LEFT_OUT)
+		expect(w.state.edited.slice(1)).toEqual([{ includePrivate: true }])
+		expect(w.notices).toEqual([expect.stringContaining('now gets files you marked Private') as unknown as string])
+		expect(text()).toContain(INCLUDED)
+		expect(text()).not.toContain(NOT_PRIVATE.name)
+		expect(button(NOT_PRIVATE.button)).toBeUndefined()
+	})
+
+	test('the answer to the press got lost: what the access has by the server is said, or that nobody can say', async () => {
+		w.add()
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		w.state.loses = 'before'
+		await press(NOT_PRIVATE.button)
+		expect(w.notices).toHaveLength(1)
+		expect(w.notices[0]).not.toContain('Private')
+		expect(button(NOT_PRIVATE.button)).toBeDefined()
+
+		w.state.loses = 'after'
+		w.state.unreachable = true
+		await press(NOT_PRIVATE.button)
+		expect(w.notices[1]).toStartWith('Nobody can say yet whether “Claude” gets files you marked Private')
+		w.state.unreachable = false
+		await press(NOT_PRIVATE.button)
+		expect(w.notices[2]).toBe('“Claude” now gets files you marked Private.')
+		expect(text()).toContain(INCLUDED)
+	})
+
+	test('the notice and the page go by the answer, also when the list can not be fetched after it', async () => {
+		w.add()
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		w.state.unreachable = true
+		await press(NOT_PRIVATE.button)
+		expect(w.notices).toEqual(['“Claude” now gets files you marked Private.'])
+		expect(text()).toContain(INCLUDED)
+	})
+
+	test('an access that would have other files than stood beside "Whole vault" is not made: its person reads it again first', async () => {
+		oldServer()
+		await openAgents()
+		expect(text()).toContain(OLD)
+		// Updated meanwhile; the page hears it with the next list.
+		w.state.privateToo = true
+		unmount()
+		await openAgents({ at: 'whole', privateToo: false })
+		expect(w.state.created).toEqual([])
+		expect(w.notices).toEqual([`AI access: ${READ_AGAIN}`])
+		expect(text()).toContain(INCLUDED)
+		expect(target.querySelector<HTMLSelectElement>('select[aria-label="What chats may do in the whole vault"]')!.value).toBe('edit')
+		await press('Give access')
+		expect(w.state.created.map((req) => [req.includePrivate, req.folders])).toEqual([[true, [{ path: '', level: 'edit' }]]])
+	})
+
+	test('the list says once that some are waiting for it, not of ended ones, and no more when none is', async () => {
+		w.add()
+		await openAgents()
+		expect(text()).toContain("“Claude” doesn't get files you marked Private. Open it to change that.")
+		w.add({ agentId: 'agent0002', name: 'Second' })
+		w.add({ agentId: 'agent0003', name: 'Has them', includePrivate: true })
+		w.add({ agentId: 'agent0004', name: 'Over', ended: NOW })
+		w.add({ agentId: 'agent0005', name: 'Run out', expires: NOW - 1 })
+		w.add({ agentId: 'agent0006', name: 'Hers', personId: 'b' })
+		await press('Refresh')
+		expect(text().match(/n't get files you marked Private/g)).toHaveLength(1)
+		expect(text()).toContain("2 accesses don't get files you marked Private. Open each to change that.")
+		for (const id of ['agent0001', 'agent0002']) await w.ports.api.edit(id, { includePrivate: true })
+		await press('Refresh')
+		expect(text()).not.toContain("n't get files you marked Private")
+	})
+
+	test('an ended one offers nothing', async () => {
+		w.add({ ended: NOW })
+		await openAgents({ at: 'agent', id: 'agent0001' })
+		expect(button(NOT_PRIVATE.button)).toBeUndefined()
+	})
+
+	test('an older server: the old sentence everywhere, nothing asked for and nothing to press', async () => {
+		oldServer()
+		w.add()
+		await openAgents()
+		expect(text()).toContain(OLD)
+		expect(text()).not.toContain('Open it to change that')
+		await press('Open')
+		expect(text()).toContain(NOT_PRIVATE.never)
+		expect(button(NOT_PRIVATE.button)).toBeUndefined()
+		await press('Back to the list')
+		await press('Whole vault')
+		expect(w.state.created.map((req) => req.includePrivate)).toEqual([false])
+		expect(text()).toContain(OLD)
+		expect(text()).not.toContain(INCLUDED)
+		expect(w.notices).toEqual([])
+	})
+
+	test('one that refuses all the same: the access is made without them, and that is what is said', async () => {
+		w.state.refusesPrivate = true
+		await openAgents()
+		await press('Whole vault')
+		expect(w.state.created.map((req) => req.includePrivate)).toEqual([true, false])
+		expect(w.notices).toEqual([`AI access: ${PRIVATE_UPDATE}`])
+		expect(text()).toContain('AI is ready')
+		expect(text()).toContain(OLD)
+		expect(text()).not.toContain(INCLUDED)
+		await press('Done')
+		await press(NOT_PRIVATE.button)
+		expect(w.notices).toHaveLength(2)
+		expect(w.notices[1]).toBe(w.notices[0])
+		expect(text()).not.toContain(INCLUDED)
+	})
+})
+
 describe('what was made', () => {
 	const change = (n: number, more: Partial<AgentChange> = {}): AgentChange => ({ fileId: `f${n}`, path: `Site/n${n}.md`, action: 'changed', first: NOW - n * 1000, last: NOW - n * 1000, ...more })
 
@@ -614,8 +787,6 @@ describe('what was made', () => {
 		expect(text()).not.toContain(LEFT_OUT)
 		await press('Change it')
 		expect(text()).not.toContain(LEFT_OUT)
-		// Nor is there a choice to let it have Private notes: the server refuses it.
-		expect(text()).not.toContain('Also my Private notes')
 	})
 
 	test('split at the last look, opened, its history shown; then marked as looked at up to the newest shown', async () => {

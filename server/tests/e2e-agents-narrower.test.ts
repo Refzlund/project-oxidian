@@ -838,15 +838,23 @@ test('one person’s vault keeps nothing narrower, only what is Private', async 
 	expect((await laptop.engine.api.snapshot()).oneAudience).toBeUndefined();
 });
 
-test('Private notes can’t be given to an agent, and one that has them on goes without', async () => {
-	await write({ 'Site/a.md': 'a\n', 'Site/mine.md': '---\nPrivate: true\n---\nmine\n' });
+test('an agent made without a word about Private files goes without them, also beside one that has them, until its person gives them to it', async () => {
+	await write({ 'Site/a.md': 'a\n', 'Site/hushed.md': '#hush\n', 'Site/mine.md': '---\nPrivate: true\n---\nmine\n' });
+	const basia = await person('Basia');
+	await hide(['file.hasTag("hush")', basia]);
 	const calls = new AgentApi(laptop.engine.api);
-	const refused = { code: 'no-private', message: "Agents can't be given Private notes in this version of Oxidian." };
-	expect(await calls.create({ name: 'A', folders: EDIT('Site'), includePrivate: true }).catch((e) => ({ code: e.code, message: e.message }))).toEqual(refused);
+	expect((await calls.listed()).privateToo).toBe(true);
+	const given = await joinAgent(world, await makeAgent(laptop, 'Given', EDIT('Site'), { includePrivate: true }));
+	// As a plugin from before asks for one.
 	const [agent, made] = await agentIn(EDIT('Site'));
-	expect(await calls.edit(made.agent.agentId, { includePrivate: true }).catch((e) => ({ code: e.code, message: e.message }))).toEqual(refused);
-	expect((await calls.edit(made.agent.agentId, { includePrivate: false, name: 'B' })).name).toBe('B');
-	sql().run('UPDATE agents SET include_private = 1');
-	expect(await sees(agent)).toEqual(['Site/a.md']);
-	expect([(await calls.list())[0].includePrivate, (await agent.calls.me()).includePrivate]).toEqual([false, false]);
+	expect((await calls.list()).map((a) => [a.name, a.includePrivate])).toEqual([[made.agent.name, false], ['Given', true]]);
+	expect([await sees(given), await sees(agent), (await agent.calls.me()).includePrivate]).toEqual([['Site/a.md', 'Site/hushed.md', 'Site/mine.md'], ['Site/a.md'], false]);
+	expect((await calls.opened(made.agent.agentId)).leftOut).toBe(true);
+	expect((await calls.edit(made.agent.agentId, { name: 'B' })).includePrivate).toBe(false);
+
+	expect((await calls.edit(made.agent.agentId, { includePrivate: true })).includePrivate).toBe(true);
+	expect([await sees(agent), (await agent.calls.me()).includePrivate]).toEqual([['Site/a.md', 'Site/hushed.md', 'Site/mine.md'], true]);
+	expect((await calls.opened(made.agent.agentId)).leftOut).toBeUndefined();
+	await calls.edit(made.agent.agentId, { includePrivate: false });
+	expect([await sees(agent), await sees(basia)]).toEqual([['Site/a.md'], ['Site/a.md']]);
 });

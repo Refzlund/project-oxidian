@@ -5,15 +5,16 @@
 	What the modal shows (the tree, which folders are open, the selection, the filter) and what its menus do.
 	Obsidian and the server stay behind `SharingPorts`, so this runs in tests without either.
 
-	→ Making something Private applies at once; making it Shared asks first (the server then waits 30 quiet
-	  seconds before anyone else gets it).
+	→ Making something Private applies as soon as the server answers, and only then is it shown as Private (`marking` says so
+	  meanwhile); making it Shared asks first (the server then waits 30 quiet seconds before anyone else gets it).
 	→ The tree comes from the server only: the local vault can't say who else sees a file.
 */
 
 import { SvelteSet } from 'svelte/reactivity'
 import type { PathSetting, Person, PersonId, RuleInput, SharingTree } from '@oxidian/protocol'
-import { buildTree, findNode, foldersTo, NO_FILTER, toggleOps, visibleRows, type Filter, type FolderNode, type Row, type SharingKind, type TreeNode } from './tree'
-import { privateConfirm, shareConfirm, type Names } from './wording'
+import { atOnceQuestion, shareAll, sharedText } from '../held'
+import { buildTree, filesIn, findNode, foldersTo, isClosed, markAgain, NO_FILTER, toggleOf, toggleOps, visibleRows, type FileNode, type Filter, type FolderNode, type Row, type SharingKind, type TreeNode } from './tree'
+import { closedAnywayText, goneText, markedText, markingText, notMarkedText, privateConfirm, shareConfirm, unknownMarkText, whyNotMarked, type Names } from './wording'
 import type { DeviceChoice } from './device-choice'
 import type { DeviceMode } from '@oxidian/sync-client'
 
@@ -33,6 +34,11 @@ export interface SharingPorts {
 	confirm(text: string, action: string): Promise<boolean>
 	/** Says something briefly (an error, what just changed). */
 	notice(text: string): void
+	/**
+	 * Says something of a row for as long as it takes, also once the view is closed; what it returns says what came of it instead.
+	 * `stays`: until the reader has seen it, or tries again (sayings.ts).
+	 */
+	progress(path: string, text: string): (result: string, stays: boolean) => void
 	/** The owner's "Share as it is now" for a held file. */
 	release(fileId: string): Promise<void>
 	/** Opens a file in the workspace. */
@@ -61,6 +67,8 @@ export class SharingModel {
 	filter = $state<Filter>({ ...NO_FILTER, sharing: [], device: [] })
 	error = $state<string | null>(null)
 	busy = $state(false)
+	/** The row being made Private: the server hasn't answered yet, so it isn't. */
+	marking = $state<string | null>(null)
 	loaded = $state(false)
 	/** The reader's clock minus the server's, for countdowns. */
 	skew = $state(0)
@@ -181,21 +189,23 @@ export class SharingModel {
 
 	/** Makes a row Private or Shared, as chosen from its menu; nothing when it already is (or can't be changed). */
 	async setPrivate(node: TreeNode, makePrivate: boolean): Promise<void> {
-		if (toggleOps(node)?.makePrivate !== makePrivate) return
-		await this.toggle(node)
+		const plan = toggleOps(node)
+		if (plan?.makePrivate === makePrivate) await this.toggle(node, plan)
+		else if (makePrivate) await this.toggle(node, markAgain(node))
 	}
 
 	/** "Share as it is now" for one of the reader's held files. */
-	async release(fileId: string): Promise<void> {
+	async release(node: FileNode): Promise<void> {
+		const question = atOnceQuestion(node)
+		if (question && !(await this.ports.confirm(`${node.path}: ${question}`, 'Share'))) return
 		this.busy = true
-		try {
-			await this.ports.release(fileId)
-			await this.load()
-		} catch (e) {
-			this.ports.notice(`Sharing: ${e instanceof Error ? e.message : String(e)}`)
-		} finally {
-			this.busy = false
-		}
+		const tried = await shareAll([node], this.ports.release)
+		await this.load()
+		this.busy = false
+		const waiting = this.root && !this.error ? new Set(filesIn(this.root).flatMap((f) => (f.status === 'held' || f.status === 'new' ? [f.fileId] : []))) : null
+		const { text, stays } = sharedText(tried, waiting)
+		// (That it went well is seen on its row, unless the view couldn't be fetched again: that still says that it's held.)
+		if (stays || !waiting) this.ports.notice(`Sharing: ${text}`)
 	}
 
 	open(path: string): void {
@@ -203,26 +213,44 @@ export class SharingModel {
 	}
 
 	/**
-	 * Switches a row between Private and Shared. Private applies at once (after a word when other people's files
-	 * are in the folder); Shared asks first, saying who will see what.
+	 * Switches a row between Private and Shared. Private asks only when other people's files are in the folder, and applies once the
+	 * server has answered; Shared asks first, saying who will see what.
 	 */
-	async toggle(node: TreeNode): Promise<void> {
-		const plan = toggleOps(node)
+	async toggle(node: TreeNode, plan = toggleOps(node)): Promise<void> {
 		if (!plan || this.busy) return
 		const { makePrivate, ops } = plan
 		const text = makePrivate ? privateConfirm(node, this.names) : shareConfirm(node, this.names, this.ports.me)
 		if (text && !(await this.ports.confirm(text, makePrivate ? 'Make private' : 'Share'))) return
 		this.busy = true
+		const said = makePrivate ? this.ports.progress(node.path, markingText(node.name)) : null
+		if (makePrivate) this.marking = node.path
 		try {
 			for (const op of ops) {
 				if (op.op === 'mark') await this.ports.setMark(op.kind, op.target, op.level)
 				else await this.ports.removeProperty(op.path)
 			}
 			await this.load()
+			said?.(markedText(node.name), false)
 		} catch (e) {
-			this.ports.notice(`Sharing: ${e instanceof Error ? e.message : String(e)}`)
+			if (!said) return this.ports.notice(`Sharing: ${e instanceof Error ? e.message : String(e)}`)
+			// The server may have done it all the same (the connection went before its answer came): it's asked.
+			await this.load()
+			said(...this.standsAs(node, whyNotMarked(e)))
 		} finally {
+			this.marking = null
 			this.busy = false
 		}
+	}
+
+	/**
+	 * What to say of a row that couldn't be made Private, and whether that stays, by the tree that was just asked for.
+	 * → KEY: by what others get of it, not by the mark.
+	 */
+	private standsAs({ path, name }: TreeNode, why: string): [text: string, stays: boolean] {
+		if (!this.root || this.error) return [unknownMarkText(name, why), true]
+		const now = findNode(this.root, path)
+		if (!now) return [goneText(name, why), true]
+		if (!isClosed(now)) return [notMarkedText(name, why), true]
+		return toggleOf(now).state === 'on' ? [markedText(name), false] : [closedAnywayText(now, why), true]
 	}
 }

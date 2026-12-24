@@ -355,7 +355,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'POST' && rest === 'files/others') {
 		const req = await body<OthersSeeRequest>(OthersSeeRequest);
-		return json(await call('othersSee', p, req.files, req.folders));
+		return json(await call('othersSee', p, req.files, req.folders, !!req.agents));
 	}
 	// The setup program's note download before Obsidian opens: whole texts as UTF-8 bytes (0.1.33+).
 	if (method === 'POST' && rest === 'notes/texts') {

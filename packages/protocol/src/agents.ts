@@ -126,13 +126,6 @@ export interface AgentHidden {
 	hiddenExact: boolean;
 }
 
-/**
- * Whether a workspace may be given its person's Private notes (`includePrivate`), and files somebody who sees their folder
- * can't see. Off in this release: a machine that has such a file can send its text back as a new one, which opens it.
- * → KEY: the one switch. The server goes by it (`Agents.closedToo`), and the plugin shows the choice by it.
- */
-export const AGENTS_MAY_GET_CLOSED: boolean = false;
-
 // ── The chats that use it ──
 
 /**
@@ -246,7 +239,11 @@ export interface Agent extends Partial<AgentHidden> {
 	/** `#rrggbb`: its cursor, its mark in the file list, its row in settings. */
 	color: string;
 	folders: AgentFolder[];
-	/** It may also see the person's own notes marked Private (in its folders). Always off for now: `AGENTS_MAY_GET_CLOSED`. */
+	/**
+	 * It gets everything its person can see in its folders, their Private files too, and files somebody else who sees the folder
+	 * can't. Off: neither. Never what its person can't see, hidden folders or logins, on or off. What it makes in a place others
+	 * see then waits for its person to share it (`HeldFile` `agent-made`).
+	 */
 	includePrivate: boolean;
 	created: number;
 	/** When its key was made (the last "New key"). */
@@ -270,6 +267,13 @@ export interface Agent extends Partial<AgentHidden> {
 	requestsToday?: number;
 	/** The device its person made it on: whoever has that device had the key. Absent from an older server. */
 	madeOn?: DeviceId;
+}
+
+/** `GET agents`: the caller's workspaces, and an admin's view of other people's (`Agents.list` on the server). */
+export interface AgentsAnswer {
+	agents: Agent[];
+	/** This server gives a workspace its person's Private files when they choose that (`Agent.includePrivate`). Absent: it can't. */
+	privateToo?: true;
 }
 
 /**
@@ -407,7 +411,10 @@ export const AgentCreateRequest = v.object({
 	name: NameSchema,
 	color: v.optional(agentColor),
 	folders: agentFolders,
-	/** `true` is refused (`no-private`) while `AGENTS_MAY_GET_CLOSED` is off. */
+	/**
+	 * `Agent.includePrivate`. Absent: off, as plugins that don't send it tell their person that a workspace never gets such files.
+	 * A server that can't give them refuses `true` (`no-private`); `AgentsAnswer.privateToo` says beforehand.
+	 */
 	includePrivate: v.optional(v.boolean(), false),
 	/** `AgentHidden`. A server that doesn't know it drops both: its answer has neither, and nothing hidden is given. */
 	hidden: v.optional(agentHidden, []),

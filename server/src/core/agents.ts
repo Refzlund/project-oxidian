@@ -2,7 +2,6 @@ import { agentMayWrite, agentReaches, type AgentReach } from '@oxidian/access';
 import { foldPath, hiddenChoiceProblem } from '@oxidian/paths';
 import {
 	AGENT_COLORS,
-	AGENTS_MAY_GET_CLOSED,
 	LIMITS,
 	NO_END,
 	randomId,
@@ -183,8 +182,6 @@ export class Agents {
 	private readonly refusals = new Map<string, { n: number; written: number }>();
 	/** Workspaces whose delete was just refused by the brake (`logBrakes`). */
 	private readonly braked = new Set<string>();
-	/** `AGENTS_MAY_GET_CLOSED`, for tests of what stands behind it to turn on. Asked where a file's level is worked out (`Sharing`). */
-	closedToo = AGENTS_MAY_GET_CLOSED;
 
 	constructor(
 		private readonly sql: Sql,
@@ -200,11 +197,11 @@ export class Agents {
 	 *   never more than the caller may (`Sharing.level`).
 	 * @param secretHash - SHA-256 of the key's secret, as the Worker made it
 	 * @param device - the caller's, which is shown the key
-	 * @throws forbidden for an agent (the RPC list refuses it first); no-private; bad-request for a hidden folder no agent may have
+	 * @throws forbidden for an agent (the RPC list refuses it first); bad-request for a hidden folder no agent may have
 	 */
 	create(reader: Reader, req: AgentCreateRequest, secretHash: string, device: string): Agent {
 		if (reader.agent) throw new SyncError('forbidden');
-		this.mayBe(req);
+		mayBe(req.hidden);
 		const now = this.now();
 		const id = randomId(9);
 		const color = req.color?.toLowerCase() ?? AGENT_COLORS[this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM agents')[0].n % AGENT_COLORS.length];
@@ -253,7 +250,7 @@ export class Agents {
 	 * Changes a workspace; what isn't named stays. Its person only.
 	 * @returns the workspace; `rescoped`: what it may see changed (its machines are then told: `Files.rescope`); `exact`: what it was given
 	 *   until now, when its hidden folders were kept exact (`FolderState.unmarkChosen`)
-	 * @throws no-private, agent-ended; bad-request for a hidden folder no agent may have
+	 * @throws agent-ended; bad-request for a hidden folder no agent may have
 	 */
 	edit(reader: Reader, agentId: string, req: AgentEditRequest): { agent: Agent; rescoped: boolean; exact: AgentReach | null } {
 		const row = this.own(reader, agentId);
@@ -261,7 +258,7 @@ export class Agents {
 		// One chosen before no agent might have it any more comes back with the whole list: it's dropped, rather than the list refused.
 		const had = new Set(hiddenOf(row).map(foldPath));
 		const chosen = req.hidden?.filter((folder) => !had.has(foldPath(folder)) || hiddenChoiceProblem(folder) === null);
-		this.mayBe({ ...req, hidden: chosen });
+		mayBe(chosen);
 		const folders = req.folders ? JSON.stringify(strictestEach([...req.folders, ...unshown(row, req.folders)])) : row.folders;
 		const include = req.includePrivate === undefined ? row.include_private : req.includePrivate ? 1 : 0;
 		const hidden = chosen === undefined ? row.hidden : storedHidden(chosen);
@@ -744,18 +741,7 @@ export class Agents {
 
 	/** An agent of a workspace, as a reader. */
 	private readerOf(row: AgentRow): AgentReader {
-		return { person: row.person_id, admin: false, agent: { agentId: row.agent_id, ...reachOf(row), includePrivate: this.seesPrivate(row) } };
-	}
-
-	/** Whether a workspace sees its person's Private notes: chosen for it, and allowed at all. */
-	private seesPrivate(row: AgentRow): boolean {
-		return this.closedToo && !!row.include_private;
-	}
-
-	/** @throws no-private or bad-request when it asks for what no workspace may have */
-	private mayBe({ includePrivate, hidden = [] }: Pick<AgentEditRequest, 'includePrivate' | 'hidden'>): void {
-		if (includePrivate && !this.closedToo) throw new SyncError('no-private');
-		if (hidden.some((folder) => hiddenChoiceProblem(folder) !== null)) throw new SyncError('bad-request');
+		return { person: row.person_id, admin: false, agent: { agentId: row.agent_id, ...reachOf(row), includePrivate: !!row.include_private } };
 	}
 
 	/** What everybody's workspaces that work now were given, of those whose hidden folders are to be kept exact (`AgentHidden.hiddenExact`), and whose each is. */
@@ -846,7 +832,7 @@ export class Agents {
 			color: row.color,
 			personName,
 			folders: shownFolders(row).filter((f) => f.level !== 'hidden'),
-			includePrivate: this.seesPrivate(row),
+			includePrivate: !!row.include_private,
 			...(hidden ? { hidden: hiddenOf(row).filter((entry) => !entry.includes('/') || agentReaches(entry, reachOf(row)) !== 'hidden'), hiddenExact: !!row.hidden_exact } : {}),
 			expires: row.expires
 		};
@@ -870,7 +856,7 @@ export class Agents {
 			name: row.name,
 			color: row.color,
 			folders: shownFolders(row),
-			includePrivate: this.seesPrivate(row),
+			includePrivate: !!row.include_private,
 			hidden: hiddenOf(row),
 			hiddenExact: !!row.hidden_exact,
 			created: row.created,
@@ -907,6 +893,11 @@ export class Agents {
 		}
 		return [...at].map(([folder, last]) => ({ folder, at: last }));
 	}
+}
+
+/** @throws bad-request for a hidden folder no agent may have */
+function mayBe(hidden: readonly string[] = []): void {
+	if (hidden.some((folder) => hiddenChoiceProblem(folder) !== null)) throw new SyncError('bad-request');
 }
 
 /** An agent as a reader: `agent` is always there. */

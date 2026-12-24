@@ -328,7 +328,8 @@ export class Api {
 	filesAt = (paths: string[]) => this.authed<FilesAtAnswer>('files/at', { method: 'POST', body: JSON.stringify({ paths }) });
 
 	/** Whether anybody else sees files, or would see new ones there or right in folders (at most `LIMITS.filesAtBatch` of each). */
-	othersSee = (files: string[], folders: string[]) => this.authed<OthersSeeAnswer>('files/others', { method: 'POST', body: JSON.stringify({ files, folders }) });
+	othersSee = (files: string[], folders: string[], more: { agents?: true } = {}) =>
+		this.authed<OthersSeeAnswer>('files/others', { method: 'POST', body: JSON.stringify({ files, folders, ...more }) });
 
 	/** A file's kept versions, newest first, each with its chunks (the owner's files only). */
 	versions = (fileId: string) => this.authed<{ path: string; deleted: boolean; versions: FileVersion[] }>(`files/${fileId}/versions`);
@@ -340,7 +341,7 @@ export class Api {
 	/** A widget's small edit (tick or add a to-do, add a note). */
 	widgetCommand = (cmd: WidgetCommand) => this.authed<{ fileId: string }>('widget', { method: 'POST', body: JSON.stringify({ cmd }) });
 
-	/** The caller's own files held back from others, and why: `waiting` for a device's edits, or `held`. */
+	/** The caller's own files held back from others, and why (`HeldFile.reason`). */
 	heldFiles = () => this.authed<{ files: HeldFile[] }>('held').then((r) => r.files);
 
 	/** Makes the caller's recovery link (cancelling the one before); its code is only ever returned here. */
@@ -445,7 +446,15 @@ export interface SubscriptionAnswerBody {
 export interface HeldFile {
 	fileId: string;
 	path: string;
-	reason: 'waiting' | 'held';
+	/**
+	 * What its owner alone ends (`Api.release`):
+	 * - `waiting`: it's new, and waits for live edits of its `device`;
+	 * - `held`: somebody else's change, or that of one of their AI accesses, would open it;
+	 * - `agent-made`: an access of theirs that was given files others can't see made it (`agent`), and nobody has shared it yet.
+	 */
+	reason: 'waiting' | 'held' | 'agent-made';
+	/** `agent-made`: the access, also one that has ended; absent when it isn't known any more. */
+	agent?: { agentId: string; name: string };
 	/** The device whose live edits it waits for. */
 	device: string | null;
 	/** False for an attachment no note of its owner embeds: sharing it then follows the rules alone. */

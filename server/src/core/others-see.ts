@@ -35,7 +35,6 @@ export function othersSee(
 	folders: readonly string[]
 ): OthersSeeAnswer {
 	const others = people.others(reader.person);
-	const marked = sharing.pathSettings(reader.person).flatMap((s) => (s.kind === 'folder' && s.level === 'hidden' ? [`${s.target.toLowerCase()}/`] : []));
 
 	/** Of a new file right in a folder, by the folder alone. */
 	const ofFolder = remembered((folder: string): OthersSee => {
@@ -43,8 +42,7 @@ export function othersSee(
 		if (inFolder(folder, configDir)) return 'unknown';
 		// (A hidden folder at the top of the vault is its person's own, with all that is in it.)
 		if (scopeOf(classifyPath(`${folder}/new`, { configDir })) === 'person') return false;
-		if (marked.some((mark) => `${folder.toLowerCase()}/`.startsWith(mark))) return false;
-		if (sharing.keepsAll(reader.person, folder)) return false;
+		if (sharing.isClosedFolder(reader.person, folder)) return false;
 		return others.some((person) => sharing.newFile(reader.person, person, { in: folder }) === 'seen') || 'unknown';
 	});
 

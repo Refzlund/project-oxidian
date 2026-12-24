@@ -129,6 +129,8 @@ export interface EmbedAccessHost {
 	keptToCome(fileId: string): Level;
 	/** Whether an access made a file. */
 	madeBy(agentId: string, fileId: string): boolean;
+	/** Of the notes that name a file, those that count for it. */
+	naming(notes: readonly NoteRef[], file: Pick<FileRow, 'file_id'>): NoteRef[];
 	/** What `access` has for somebody of a file. */
 	gives(person: string, fileId: string): NowAndSoon;
 	/** A file opens to somebody then: agents wait for it as long. `anew`: they were kept from it until now, and didn't only wait. */
@@ -560,9 +562,20 @@ export class EmbedAccess {
 		const path = plain(row.path);
 		const name = baseName(path);
 		const { sure, may } = this.meaningsOf(name, row.owner);
-		const surely = this.notesOf(name, sure.get(row.file_id) ?? NONE);
-		const lists = [surely, ...[...may].flatMap(([end, ids]) => (path.endsWith(end) ? [this.notesOf(name, ids)] : []))].filter((notes) => notes.length);
+		const counting = (ids: readonly string[]) => {
+			const notes = this.notesOf(name, ids);
+			const some = this.host.naming(notes, row);
+			// (The same list, for what is kept by it.)
+			return some.length === notes.length ? notes : some;
+		};
+		const surely = counting(sure.get(row.file_id) ?? NONE);
+		const lists = [surely, ...[...may].flatMap(([end, ids]) => (path.endsWith(end) ? [counting(ids)] : []))].filter((notes) => notes.length);
 		return { name, sure: surely, all: lists.length === 1 ? lists[0] : lists.flat() };
+	}
+
+	/** Whether a note surely names a file, whatever it counts for (`EmbedAccessHost.naming`). */
+	surelyNames(noteId: string, row: Pick<FileRow, 'file_id' | 'owner' | 'path'>): boolean {
+		return this.meaningsOf(baseName(plain(row.path)), row.owner).sure.get(row.file_id)?.includes(noteId) ?? false;
 	}
 
 	/** The live notes of a list of `Meanings`: many files may have the same one. */

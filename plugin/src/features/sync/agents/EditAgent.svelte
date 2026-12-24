@@ -7,11 +7,11 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import TextInput from '../../../ui/TextInput.svelte'
 	import Toggle from '../../../ui/Toggle.svelte'
-	import { AGENTS_MAY_GET_CLOSED, hasEnd } from '@oxidian/protocol'
+	import { hasEnd } from '@oxidian/protocol'
 	import { tick } from 'svelte'
 	import { treeKey, type FolderChoice, type FolderRow } from './folders'
 	import type { AgentsModel, FormEnd } from './model.svelte'
-	import { CHOICES, cut, DAY_CHOICES, foldersSummary, FORM, HIDDEN, hiddenLine, LEFT_OUT, neverIncluded, NO_END_UPDATE, runsOut, UPDATE_SERVER, wholeVaultWarning } from './wording'
+	import { CHOICES, cut, DAY_CHOICES, foldersSummary, FORM, HIDDEN, hiddenLine, LEFT_OUT, NO_END_UPDATE, runsOut, UPDATE_SERVER, whatComes, wholeVaultWarning } from './wording'
 
 	interface Props {
 		model: AgentsModel
@@ -147,10 +147,10 @@
 	</div>
 	<p class="oxidian-agent-hint" aria-live="polite">{foldersSummary(form.chosen)}</p>
 	{#if warning}<p class="oxidian-agent-hint is-warning">{warning}</p>{/if}
-	<p class="oxidian-agent-hint">{neverIncluded(form.hidden)}</p>
+	{#each whatComes(form.hidden, agent ? agent.includePrivate : model.privateToo) as said (said)}<p class="oxidian-agent-hint">{said}</p>{/each}
 	{#if form.rows.some((r) => r.proposedAbove)}<p class="oxidian-agent-hint">{FORM.proposedAbove}</p>{/if}
 	{#if keptOut}<p class="oxidian-agent-hint">{FORM.rename}</p>{/if}
-	{#if agent && model.work.leftOutOf === agent.agentId}<p class="oxidian-agent-hint">{LEFT_OUT}</p>{/if}
+	{#if agent && model.work.leftOutOf === agent.agentId && !agent.includePrivate}<p class="oxidian-agent-hint">{LEFT_OUT}</p>{/if}
 </div>
 
 <SettingItem name="Hidden folders" description={HIDDEN.about} />
@@ -192,11 +192,6 @@
 {#if form.hidden.length}
 	<SettingItem name="Keep files there exactly as written" description={HIDDEN.exact}>
 		<Toggle label="Keep files in hidden folders exactly as written" checked={form.hiddenExact} onchange={(v) => (form.hiddenExact = v)} />
-	</SettingItem>
-{/if}
-{#if AGENTS_MAY_GET_CLOSED}
-	<SettingItem name="Also my Private notes" description={FORM.includePrivate}>
-		<Toggle label="Also my Private notes" checked={form.includePrivate} onchange={(v) => (form.includePrivate = v)} />
 	</SettingItem>
 {/if}
 <SettingItem name="Ends" description={FORM.end}>

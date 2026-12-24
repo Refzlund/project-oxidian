@@ -19,6 +19,7 @@ import type {
 	AgentToolAnswers,
 	AgentToolInput,
 	AgentUse,
+	AgentsAnswer,
 	Claim,
 	FoldersState,
 	Lane,
@@ -94,7 +95,9 @@ export class AgentApi {
 
 	// ── A person's workspaces (full devices) ──
 
-	list = () => this.api.call<{ agents: Agent[] }>('agents').then((r) => r.agents);
+	list = () => this.listed().then((r) => r.agents);
+	/** `list`, with what this server can do for them. */
+	listed = () => this.api.call<AgentsAnswer>('agents');
 	/** The only time the key can be read: show it, then forget it. */
 	create = (req: AgentCreateInput) => this.api.call<{ agent: Agent; key: string }>('agents', post(req));
 	edit = (agentId: string, req: AgentEditRequest) => this.api.call<{ agent: Agent }>(`agents/${id(agentId)}`, post(req)).then((r) => r.agent);

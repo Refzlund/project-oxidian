@@ -94,8 +94,15 @@ test('a file made Private after it was taken is copied again as Private', async 
 	world.server.advance(31_000);
 	expect(await pathsUnder(trusted, folder)).toEqual(['about.md', 'other.md']);
 	expect(core().segments.text((await fileAt(trusted, `${folder}/about.md`))!.fileId)).toBe('for him alone\n');
-	// Another of his agents, made only now, so nobody the copy was open to when it was taken again.
+	// Another of his agents, made only now, so nobody the copy was open to when it was taken again. The other copy was made just before
+	// the first one was given a Private file, so it may be writing in it still: that one waits for him, who finds it in his list.
 	const other = await joinAgent(world, await makeAgent(laptop, 'Other', LOOKS));
+	expect(await pathsUnder(other, folder)).toEqual([]);
+	world.server.advance(31_000);
+	expect(await pathsUnder(other, folder)).toEqual([]);
+	const held = await laptop.engine.api.heldFiles();
+	expect(held.map(({ path, reason, agent }) => [path, reason, agent?.name])).toEqual(['about.md', 'other.md'].map((name) => [`${folder}/${name}`, 'agent-made', 'Claude']));
+	await laptop.engine.api.release(held[1].fileId);
 	expect(await pathsUnder(other, folder)).toEqual(['other.md']);
 });
 

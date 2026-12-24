@@ -693,10 +693,10 @@ export class Files {
 			this.recordVersion(fileId, version, op, editorOf(reader));
 			this.holdNew(fileId, scope, 'blob', reader.person);
 			this.sharing.embedAccess.named(fileId, null, editorOf(reader));
-			this.sharing.recompute(fileId, editorOf(reader), true);
+			this.sharing.changed(fileId, editorOf(reader), true);
 			if (facts) this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 			// A new attachment may already be embedded by notes made before it arrived.
-			else this.sharing.recompute(fileId, editorOf(reader), false, undefined, true);
+			else this.sharing.changed(fileId, editorOf(reader), false, undefined, true);
 		} else {
 			const row = this.editable(reader, op.fileId, op.base ?? -1);
 			if (row.kind !== 'blob' || (row.path !== op.path && this.shownPath(reader, row) !== op.path)) throw new SyncError('bad-request');
@@ -718,7 +718,7 @@ export class Files {
 			this.recordVersion(fileId, version, op, editorOf(reader));
 			if (facts) {
 				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
-				this.sharing.recompute(fileId, editorOf(reader));
+				this.sharing.changed(fileId, editorOf(reader));
 				this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 			}
 		}
@@ -756,7 +756,7 @@ export class Files {
 		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
 		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
 		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person);
-		this.sharing.recompute(fileId, editorOf(reader), true);
+		this.sharing.changed(fileId, editorOf(reader), true);
 		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 		this.afterWrite(reader, getFile(this.sql, fileId)!, 'note', true);
 		return { ok: true, fileId, version: 1 };
@@ -790,6 +790,7 @@ export class Files {
 		if (key !== row.path_key) this.taken(reader, key, op.to);
 		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];
 		this.sharing.agentPrivacy.moved(reader, row, op.to);
+		this.sharing.agentMade.moved(reader, row, op.to);
 		// Asked while it's at its old place: what a new file would get at the new one decides from here on.
 		this.sharing.agentPrivacy.turning(row.file_id);
 		this.sharing.renaming(row);
@@ -802,7 +803,7 @@ export class Files {
 		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
 		// is told it left the place they knew, never the new one.
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
-		this.sharing.recompute(row.file_id, editorOf(reader), false, row.path);
+		this.sharing.changed(row.file_id, editorOf(reader), false, row.path);
 		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
 		this.sharing.dropMoved(row.owner);

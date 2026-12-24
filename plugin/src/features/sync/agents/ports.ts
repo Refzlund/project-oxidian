@@ -12,6 +12,8 @@ export interface AgentPorts {
 	api: Pick<AgentApi, 'create' | 'edit' | 'newKey' | 'end' | 'opened' | 'changes' | 'use' | 'log' | 'seen' | 'allowDeletes' | 'laneDiff' | 'laneTexts' | 'laneMerge' | 'laneDiscard' | 'lanes'>
 	/** Fetches the accesses afresh. @throws not-found from a server without agents */
 	list(): Promise<Agent[]>
+	/** Whether the server gives an access files its person marked Private, as it said with the last `list`. */
+	privateToo(): boolean
 	/** Names of the vault's people, for whose access another person's is. */
 	people(): Promise<ReadonlyMap<PersonId, string>>
 	/** Every folder in the vault, by path. */

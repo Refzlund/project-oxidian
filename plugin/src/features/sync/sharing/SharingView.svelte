@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { Menu, setIcon } from 'obsidian'
 	import { onMount } from 'svelte'
+	import { AGENT_MADE } from '../held'
 	import type { SharingModel } from './model.svelte'
-	import { toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
-	import { accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, reasonText, SHARING_FILTERS, statusLabel } from './wording'
+	import { isMarkedOpen, toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
+	import { ABOUT_PRIVATE, accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel } from './wording'
 	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, MODE_CHOICES } from './device-choice'
 
 	interface Props {
@@ -61,7 +62,11 @@
 		const toggle = toggleOf(node)
 		if (toggle.state === 'none') return
 		const menu = new Menu()
-		if (toggle.locked) menu.addItem((item) => item.setTitle(`${lockedText(toggle.folder)}. Share that folder to change this.`).setIcon('lock').setDisabled(true))
+		const open = isMarkedOpen(node)
+		if (toggle.locked) {
+			const why = open ? markedOpenText(node, toggle.folder) : `${lockedText(toggle.folder)}. Share that folder to change this.`
+			menu.addItem((item) => item.setTitle(why).setIcon('lock').setDisabled(true))
+		}
 		menu.addItem((item) =>
 			item
 				.setTitle('Shared')
@@ -74,7 +79,7 @@
 			item
 				.setTitle('Private')
 				.setIcon('lock')
-				.setChecked(toggle.state === 'on')
+				.setChecked(toggle.state === 'on' && !open)
 				.setDisabled(toggle.locked)
 				.onClick(() => void model.setPrivate(node, true))
 		)
@@ -176,9 +181,10 @@
 	const initial = (id: string) => (model.names.get(id) ?? '?').slice(0, 1).toUpperCase()
 
 	function pill(node: TreeNode): { text: string; tone: string } {
+		if (model.marking === node.path) return { text: MARKING_LABEL, tone: 'becoming' }
 		if (node.kind === 'folder') {
 			const { label } = folderLabel(node, model.names)
-			return { text: label, tone: node.marked || node.markedAbove ? 'private' : node.summary }
+			return { text: label, tone: (node.marked || node.markedAbove) && !isMarkedOpen(node) ? 'private' : node.summary }
 		}
 		const text = node.status === 'becoming' && node.opensAt !== null ? `Shared ${countdown(node.opensAt, model.now)}` : statusLabel(node, model.names)
 		return { text, tone: node.status }
@@ -243,6 +249,7 @@
 						class={['oxidian-sharing-row', { 'is-selected': model.selected === node.path, 'is-not-here': here.mode === 'skip' }]}
 						role="treeitem"
 						aria-selected={model.selected === node.path}
+						aria-busy={model.marking === node.path}
 						aria-expanded={node.kind === 'folder' ? model.expanded.has(node.path) : undefined}
 						aria-level={row.depth + 1}
 						tabindex="-1"
@@ -274,7 +281,7 @@
 							<button
 								class={['oxidian-sharing-pill', 'is-menu', `is-${p.tone}`, { 'is-locked': toggle.state === 'on' && toggle.locked }]}
 								data-pill={node.path}
-								aria-label={toggle.state === 'on' && toggle.locked ? `${lockedText(toggle.folder)}` : 'Shared or Private: click to choose'}
+								aria-label={toggle.state === 'on' && toggle.locked && !isMarkedOpen(node) ? `${lockedText(toggle.folder)}` : 'Shared or Private: click to choose'}
 								aria-haspopup="menu"
 								tabindex="-1"
 								disabled={model.busy}
@@ -325,6 +332,7 @@
 					each row; a Private folder makes every file of yours in it private, also files you add later. The icon next to it chooses what
 					this device keeps.
 				</p>
+				<p class="oxidian-sharing-hint">{ABOUT_PRIVATE}</p>
 			{/if}
 		</aside>
 	</div>
@@ -346,8 +354,11 @@
 
 {#snippet folderDetails(node: FolderNode)}
 	{@const { label, counts } = folderLabel(node, model.names)}
-	<p><strong>{node.marked || node.markedAbove ? 'Private' : label}</strong>{counts ? ` · ${counts}` : ''}</p>
-	{#if node.markedAbove}
+	{@const open = isMarkedOpen(node)}
+	<p><strong>{(node.marked || node.markedAbove) && !open ? 'Private' : label}</strong>{counts ? ` · ${counts}` : ''}</p>
+	{#if open}
+		<p>{markedOpenText(node, node.markedAbove)}</p>
+	{:else if node.markedAbove}
 		<p>{lockedText(node.markedAbove)}. Share that folder to change this one.</p>
 	{:else if node.marked}
 		<p>Every file of yours in it is private, including files you add or move here later.</p>
@@ -364,8 +375,12 @@
 
 {#snippet ownDetails(node: FileNode)}
 	{@const toggle = toggleOf(node)}
+	{@const open = isMarkedOpen(node)}
+	{@const reasons = open ? node.reasons.filter((r) => r.kind === 'rule') : node.reasons}
 	<p><strong>{statusLabel(node, model.names)}</strong>{node.status === 'becoming' && node.opensAt !== null ? ` ${countdown(node.opensAt, model.now)}` : ''}</p>
-	{#if toggle.state === 'on' && toggle.locked}
+	{#if open}
+		<p>{markedOpenText(node, toggle.state === 'on' && toggle.locked ? toggle.folder : null)}</p>
+	{:else if toggle.state === 'on' && toggle.locked}
 		<p>{lockedText(toggle.folder)}. Move it out of that folder to share it.</p>
 	{/if}
 	{@const lines = accessLines(node, model.names, model.now, model.skew)}
@@ -377,25 +392,27 @@
 	{:else}
 		<p>Nobody else is in this vault yet.</p>
 	{/if}
-	{#if node.reasons.length}
+	{#if reasons.length}
 		<h4>Why</h4>
 		<ul>
-			{#each node.reasons as reason, i (i)}<li>{reasonText(reason, model.ruleNames)}</li>{/each}
+			{#each reasons as reason, i (i)}<li>{reasonText(reason, model.ruleNames)}</li>{/each}
 		</ul>
-		{#if node.reasons.some((r) => r.kind === 'rule')}
+		{#if reasons.some((r) => r.kind === 'rule')}
 			<p class="oxidian-sharing-note">Rules are edited in Settings → Oxidian → Sync → Sharing rules.</p>
 		{/if}
 	{/if}
 	{#if node.status === 'new'}
 		<p class="oxidian-sharing-note">New: waiting for the device it was made on to send its edits, then 30 seconds, before anyone else gets it.</p>
 	{/if}
-	{#if node.status === 'held'}
-		<p class="oxidian-sharing-note">A change you didn't make (someone else's edit, or the server reading notes again after an update) would have opened this up, so it was kept as strict as before.</p>
+	{#if node.status === 'held' && node.entry.mine?.agentMade}
+		<p class="oxidian-sharing-note">{AGENT_MADE}</p>
+	{:else if node.status === 'held'}
+		<p class="oxidian-sharing-note">A change you didn't make (someone else's edit, an AI's, or the server reading notes again after an update) would have opened this up, so it was kept as strict as before.</p>
 	{/if}
 	<div class="oxidian-sharing-actions">
 		<button onclick={() => model.open(node.path)}>Open</button>
 		{#if node.status === 'held' || node.status === 'new'}
-			<button class="mod-cta" disabled={model.busy} onclick={() => void model.release(node.fileId)}>Share as it is now</button>
+			<button class="mod-cta" disabled={model.busy} onclick={() => void model.release(node)}>Share as it is now</button>
 		{/if}
 	</div>
 {/snippet}

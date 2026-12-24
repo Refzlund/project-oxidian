@@ -149,6 +149,8 @@ export interface SharingEntry {
 		rules: string[];
 		/** New, waiting for its device's live edits before its first 30 seconds start. */
 		waiting: boolean;
+		/** Made by an AI access that has the reader's Private files, and kept from everybody until they share it (`HeldFile` `agent-made`). */
+		agentMade?: true;
 	};
 }
 
@@ -186,10 +188,24 @@ export interface FilesAtAnswer {
 /** Whether anybody but the person who asks sees a file: never who, nor how many. */
 export type OthersSee = boolean | 'unknown';
 
+/**
+ * Whether an AI access of the person who asks gets the file at a path, or a new one there: `true`, or what keeps it back from all of
+ * their accesses that work now.
+ *
+ * - `no-folder`: no access was given a folder it lies in.
+ * - `not-there`: there is no file, and nothing would go there.
+ * - `hidden`: it is of a kind that is never given, such as a hidden folder.
+ * - `private`: somebody else doesn't see it, and the access goes without Private files.
+ * - `new`: it is new, and waits for a moment as any new file does.
+ */
+export type AgentsGet = true | 'no-folder' | 'not-there' | 'hidden' | 'private' | 'new';
+
 /** `POST files/others`, by path as asked. */
 export interface OthersSeeAnswer {
 	files: Record<string, OthersSee>;
 	folders: Record<string, OthersSee>;
+	/** Only when asked for with `agents`. A path that can't be told is left out. Missing from an older server. */
+	agents?: { files: Record<string, AgentsGet>; folders: Record<string, AgentsGet> };
 }
 
 export type CommitResult =

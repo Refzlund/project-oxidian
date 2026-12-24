@@ -125,7 +125,7 @@ test('files are let go by name: those after an option are its own, and where tha
 });
 
 test('a status names the files that are missing here, and one of a program that doesn\'t say goes without', () => {
-	const status = { ok: true, folder: '/v', workspace: 'W', server: 'https://s', connection: 'idle', watching: false, kept: [], folders: [], waiting: [], refused: [], leftOut: [], conflicts: [], deletesHeld: 2, moves: [], claims: [], expires: null, version: '1' } as const;
+	const status = { ok: true, folder: '/v', workspace: 'W', server: 'https://s', connection: 'idle', watching: false, kept: [], folders: [], includePrivate: false, waiting: [], refused: [], leftOut: [], conflicts: [], deletesHeld: 2, moves: [], claims: [], expires: null, version: '1' } as const;
 	const text = (more: object) => statusText({ ...status, ...more } as unknown as Parameters<typeof statusText>[0]).join('\n');
 	expect(text({ missing: ['Site/a.md', 'Site/b.md'] })).toContain('Missing here, and not deleted in the vault:\n  Site/a.md\n  Site/b.md');
 	expect(text({})).toContain('2 files missing here and not deleted there');

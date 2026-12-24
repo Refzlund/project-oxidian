@@ -6,7 +6,7 @@
 	describes.
 */
 
-import type { Level, PersonId } from '@oxidian/protocol'
+import { SyncError, type Level, type PersonId } from '@oxidian/protocol'
 import { filesIn, type FileNode, type Filter, type FolderNode, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
 import type { DeviceMode } from '@oxidian/sync-client'
 
@@ -74,8 +74,15 @@ export function accessLines(node: FileNode, names: Names, now: number, skew = 0)
 	})
 }
 
+/** What Private is about. True of every access, also one that isn't given Private files yet: its page says that. */
+export const ABOUT_PRIVATE = 'Private keeps a file from other people and their AIs. What your own AI gets, you choose in Settings → Oxidian → Sync → AI access.'
+
 /** The sentence for a locked toggle. */
 export const lockedText = (folder: string) => `Private, from folder ${folder}`
+
+/** The sentence for a row with a mark that others get files of still. `folder`: the one above it whose mark that is. */
+export const markedOpenText = (node: TreeNode, folder: string | null) =>
+	`Others get ${node.kind === 'folder' ? 'files of yours in it' : 'it'}. Choose Private once more${folder ? ` for folder ${folder}` : ''}.`
 
 /** What the "make it Shared" confirm says, or null when nothing needs confirming. */
 export function shareConfirm(node: TreeNode, names: Names, me: PersonId): string | null {
@@ -106,6 +113,50 @@ export function privateConfirm(node: TreeNode, names: Names): string | null {
 	const theirs = listNames([...node.counts.others.entries()].map(([id, n]) => `${nameOf(names, id)}'s ${count(n, 'file')}`))
 	return `${theirs} here stay as their owners set them. Only your files become private.`
 }
+
+// ── While a row is being made Private ──
+
+/** The row's own word meanwhile. */
+export const MARKING_LABEL = 'Not Private yet…'
+
+/** From the click until the server's answer, which can take a while for a large folder. */
+export const markingText = (name: string) => `Making ${name} Private… It isn’t Private yet: others see it as before until the server has finished.`
+
+/** The server said it is. */
+export const markedText = (name: string) => `${name} is Private now.`
+
+/**
+ * Why a mark didn't take, as the other texts have it in brackets. Errors have words for files, which sync tries again by itself: nothing
+ * does that with a mark.
+ */
+export function whyNotMarked(error: unknown): string {
+	switch (error instanceof SyncError ? error.code : null) {
+		case 'network':
+			return 'the server couldn’t be reached'
+		case 'rate-limited':
+			return 'the server is over its request limit, which on Cloudflare’s free plan is about 100,000 a day'
+		case 'server-error':
+			return 'the server had a problem'
+		case 'bad-request':
+			return 'the server couldn’t do it'
+		default:
+			return (error instanceof Error ? error.message : String(error)).replace(/\.$/, '')
+	}
+}
+
+/** It failed, and others get it still. */
+export const notMarkedText = (name: string, why: string) => `${name} is NOT Private: making it Private didn’t work (${why}). Others see it as before. Please try again.`
+
+/** It failed. Other people don't get it as it is, but someone invited later may, and an AI access of the reader's own that goes without Private files. */
+export const closedAnywayText = ({ kind, name }: TreeNode, why: string) =>
+	`${name} is NOT marked Private: it didn’t work (${why}). Other people don’t get ${kind === 'folder' ? 'your files there' : 'it'} as it is, but anybody you invite may, and so may an AI access of yours that doesn’t get Private files. Please try again.`
+
+/** It failed, and it isn't at its place any more. */
+export const goneText = (name: string, why: string) => `${name} isn’t there any more, and making it Private didn’t work (${why}). Please look in the Sharing view where it is now.`
+
+/** It failed, and the server can't be asked. */
+export const unknownMarkText = (name: string, why: string) =>
+	`Nobody can say yet whether ${name} is Private: it didn’t work or wasn’t confirmed (${why}). Take it that others see it as before, until the Sharing view shows it as Private.`
 
 /** The banner on someone else's file inside one of the reader's Private folders. */
 export function sharedInPrivateBanner(owner: string, folder: string): string {

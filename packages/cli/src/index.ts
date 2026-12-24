@@ -84,6 +84,11 @@ export interface JoinJson {
 	hidden?: string[];
 	/** Files in those are kept exactly as they are written, never merged. */
 	hiddenExact?: boolean;
+	/**
+	 * It's given its person's files marked Private too, and what others in the vault can't see (`Agent.includePrivate`). False: neither, and
+	 * nothing says which files those are. An older program doesn't say it.
+	 */
+	includePrivate: boolean;
 	/** When the access ends by itself (ISO 8601); null: it doesn't. */
 	expires: string | null;
 	/** Syncing goes on in the background. */
@@ -112,6 +117,7 @@ export interface StatusJson {
 	/** As in `JoinJson`. */
 	hidden?: string[];
 	hiddenExact?: boolean;
+	includePrivate: boolean;
 	/** Files not on the server yet, and why. Empty: everything here is. */
 	waiting: PathWhy[];
 	/** Files that are never sent as they are (a login in them, a name the vault can't hold), and why. */

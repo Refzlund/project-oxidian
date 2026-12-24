@@ -5,7 +5,7 @@
 <script lang="ts">
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import type { AgentsModel } from './model.svelte'
-	import { cut, KEY, neverIncluded } from './wording'
+	import { cut, KEY, whatComes } from './wording'
 
 	interface Props {
 		model: AgentsModel
@@ -21,7 +21,7 @@
 	<h3 class="oxidian-agent-title" tabindex="-1">{cut(agent.name)} is ready</h3>
 	<p>{KEY.about}</p>
 	{#if agent.folders.some((f) => f.path === '' && f.level !== 'hidden')}
-		<p>{neverIncluded(agent.hidden)}</p>
+		{#each whatComes(agent.hidden ?? [], agent.includePrivate) as said (said)}<p>{said}</p>{/each}
 	{/if}
 	{#if !model.safeAddress}
 		<p class="oxidian-agent-warning">{KEY.unsafe}</p>

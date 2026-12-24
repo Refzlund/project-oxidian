@@ -289,7 +289,7 @@ async function joinCommand(args: string[], options: Asked['options'], ctx: Conte
 		}
 	const { self } = state;
 	// The folders again from the sign-in just made; `hidden` ones aren't an agent's to know of.
-	const json: JoinJson = { ok: true, folder: state.folder, workspace: self.name, person: self.personName, folders: self.folders, ...givenHidden(self), expires: endOf(self.expires), watching, again, chat: chat?.id ?? null };
+	const json: JoinJson = { ok: true, folder: state.folder, workspace: self.name, person: self.personName, folders: self.folders, ...givenHidden(self), includePrivate: self.includePrivate, expires: endOf(self.expires), watching, again, chat: chat?.id ?? null };
 	return { json, text: joinText(json) };
 }
 

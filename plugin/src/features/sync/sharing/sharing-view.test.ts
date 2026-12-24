@@ -10,12 +10,15 @@
 	  `.svelte.ts` files for the browser and points their `svelte` imports at the client build.
 */
 
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { compile, compileModule } from 'svelte/compiler'
-import type { SharingTree } from '@oxidian/protocol'
+import { SyncError, type SharingTree } from '@oxidian/protocol'
 import type { DeviceMode } from '@oxidian/sync-client'
 import type { SharingPorts } from './model.svelte'
+import { Sayings } from './sayings'
+import { AGENT_MADE } from '../held'
+import { ABOUT_PRIVATE, notMarkedText, whyNotMarked } from './wording'
 
 // ── Svelte for the browser ──
 
@@ -132,6 +135,7 @@ const ports: SharingPorts = {
 	removeProperty: async (path) => void calls.push(`unproperty ${path}`),
 	confirm: async () => true,
 	notice: () => {},
+	progress: () => () => {},
 	release: async () => {},
 	open: () => {},
 	now: () => 0,
@@ -230,6 +234,198 @@ describe('row controls', () => {
 	})
 })
 
+describe('making something Private', () => {
+	/** What the reader was told, in order: `!` what stays until they have seen it, or it's another. */
+	const told: string[] = []
+	/** What is on the screen, as notices are: until it's taken away. */
+	const standing = new Set<string>()
+	const sayings = new Sayings((text, stays) => {
+		told.push(`${stays ? '! ' : ''}${text}`)
+		if (stays) standing.add(text)
+		return { hide: () => void standing.delete(text) }
+	})
+	beforeEach(() => standing.clear())
+	const { setMark, load, progress } = ports
+	/** The answers the server owes, each to be given or refused. */
+	let answer: { give(): void; refuse(why: string): void }
+	beforeAll(() => {
+		ports.setMark = (_, target) => new Promise((done, failed) => (answer = { give: () => (marked.add(target), done()), refuse: (why) => failed(new Error(why)) }))
+		ports.progress = (path, text) => sayings.about(path, text)
+		ports.load = async () => ({
+			...(await load()),
+			tree: {
+				...tree,
+				settings: [...tree.settings, ...(marked.has('Trips') ? [{ kind: 'folder', target: 'Trips', level: 'hidden' }] : [])],
+				entries: [
+					...tree.entries.map((e) => (marked.has(e.fileId) ? { ...e, mine: { ...e.mine, settings: [{ kind: 'file', target: e.fileId, level: 'hidden' }], access: [{ person: 'basia', level: 'hidden' }] } } : e)),
+					{ path: 'Trips/Plan.md', fileId: 'f5', owner: ME, level: 'edit', mine: { access: [{ person: 'basia', level: marked.has('Trips') ? 'hidden' : 'edit' }], settings: [], rules: [], property: false } }
+				]
+			} as unknown as SharingTree
+		})
+	})
+	afterAll(() => void Object.assign(ports, { setMark, load, progress }))
+	const marked = new Set<string>()
+	const label = (name: string) => row(name).querySelector('.oxidian-sharing-pill')?.textContent
+	const choosePrivate = async (name: string) => {
+		marked.clear()
+		await model.load()
+		flush()
+		told.length = 0
+		click(row(name).querySelector('.oxidian-sharing-pill'))
+		lastMenu()[1].click()
+		await settled()
+	}
+	const settled = async () => {
+		await Bun.sleep(10)
+		flush()
+	}
+
+	for (const name of ['Trips', 'Open.md'])
+		test(`${name} is said not to be Private yet until the server answers, and shown as Private only then`, async () => {
+			await choosePrivate(name)
+			expect([label(name), row(name).getAttribute('aria-busy')]).toEqual(['Not Private yet…', 'true'])
+			expect(told).toEqual([`! Making ${name} Private… It isn’t Private yet: others see it as before until the server has finished.`])
+			answer.give()
+			await settled()
+			expect([label(name), row(name).getAttribute('aria-busy')]).toEqual(['Private', 'false'])
+			expect(told.slice(1)).toEqual([`${name} is Private now.`])
+		})
+
+	test('when it fails, it is said plainly that it is not Private, and stays shown as Shared', async () => {
+		for (const name of ['Trips', 'Open.md']) {
+			await choosePrivate(name)
+			answer.refuse('the server took too long')
+			await settled()
+			expect(label(name)).toBe('Shared')
+			expect(told.slice(1)).toEqual([`! ${name} is NOT Private: making it Private didn’t work (the server took too long). Others see it as before. Please try again.`])
+		}
+	})
+
+	test('when only the answer got lost, the server is asked, and what it says holds', async () => {
+		await choosePrivate('Trips')
+		marked.add('Trips')
+		answer.refuse('the connection was lost')
+		await settled()
+		expect(label('Trips')).toBe('Private')
+		expect(told.slice(1)).toEqual(['Trips is Private now.'])
+	})
+
+	test('when the server can’t be asked either, it isn’t shown as Private, nor said to be or not to be', async () => {
+		await choosePrivate('Trips')
+		const asked = ports.load
+		ports.load = async () => Promise.reject(new Error('no connection'))
+		marked.add('Trips')
+		answer.refuse('no connection')
+		await settled()
+		ports.load = asked
+		expect(label('Trips')).toBe('Shared')
+		expect(told.slice(1)).toEqual(['! Nobody can say yet whether Trips is Private: it didn’t work or wasn’t confirmed (no connection). Take it that others see it as before, until the Sharing view shows it as Private.'])
+	})
+
+	/** Has the server answer with another tree from now on; what it gives back ends that. */
+	const showing = (change: (tree: SharingTree) => Partial<SharingTree>) => {
+		const asked = ports.load
+		ports.load = async () => {
+			const answer = await asked()
+			return { ...answer, tree: { ...answer.tree, ...change(answer.tree) } }
+		}
+		return () => void (ports.load = asked)
+	}
+	/** One file as the server has it, its reader's part changed. */
+	const withMine = (tree: SharingTree, path: string, mine: object) => tree.entries.map((e) => (e.path === path ? ({ ...e, mine: { ...e.mine, ...mine } } as typeof e) : e))
+	const panel = () => target.querySelector('aside')!.textContent!.replace(/\s+/g, ' ')
+
+	test('a row goes by who gets it, and can be marked once more', async () => {
+		await choosePrivate('Trips')
+		const mark = { kind: 'folder' as const, target: 'Trips', level: 'hidden' as const }
+		const done = showing((tree) => ({ settings: [...tree.settings, mark], entries: withMine(tree, 'Trips/Plan.md', { settings: [mark] }) }))
+		answer.refuse('the request failed')
+		await settled()
+		done()
+		expect(told.slice(1)).toEqual([expect.stringContaining('Trips is NOT Private')])
+
+		// The list, the panel beside it and the menu say the same as the notice.
+		expect([label('Trips'), row('Trips').querySelector('.oxidian-sharing-pill')!.className]).toEqual(['Shared', expect.not.stringContaining('is-private')])
+		expect(panel()).toContain('Shared · 1 shared Others get files of yours in it. Choose Private once more.')
+		expect(panel()).not.toMatch(/Private ·|is private/)
+		model.reveal('Trips/Plan.md')
+		flush()
+		expect(panel()).toContain('Others get it. Choose Private once more for folder Trips.')
+		expect(panel()).not.toMatch(/from folder|is Private/)
+
+		click(row('Trips').querySelector('.oxidian-sharing-pill'))
+		expect(titles(lastMenu())).toEqual(['Shared', 'Private'])
+		lastMenu()[1].click()
+		await settled()
+		expect(label('Trips')).toBe('Not Private yet…')
+		answer.give()
+		await settled()
+		expect(told.at(-1)).toBe('Trips is Private now.')
+	})
+
+	test('what was said to stay goes once the same thing is Private after all', async () => {
+		await choosePrivate('Trips')
+		answer.refuse('the server took too long')
+		await settled()
+		expect([...standing]).toEqual([expect.stringContaining('Trips is NOT Private')])
+		click(row('Trips').querySelector('.oxidian-sharing-pill'))
+		lastMenu()[1].click()
+		await settled()
+		expect([...standing]).toEqual([expect.stringContaining('isn’t Private yet')])
+		answer.give()
+		await settled()
+		expect(label('Trips')).toBe('Private')
+		expect([...standing]).toEqual([])
+	})
+
+	for (const [who, mine] of [
+		['somebody alone in the vault', { access: [] }],
+		['somebody whose rule keeps it from everyone', { access: [{ person: 'basia', level: 'hidden' }], rules: ['r1'] }]
+	] as const)
+		test(`to ${who}, only what the server tells of is said`, async () => {
+			for (const [name, path, them] of [['Trips', 'Trips/Plan.md', 'your files there'], ['Open.md', 'Open.md', 'it']]) {
+				await choosePrivate(name)
+				const done = showing((tree) => ({ entries: withMine(tree, path, mine) }))
+				answer.refuse('the request failed')
+				await settled()
+				done()
+				expect(told.slice(1)).toEqual([
+					`! ${name} is NOT marked Private: it didn’t work (the request failed). Other people don’t get ${them} as it is, but anybody you invite may, and so may an AI access of yours that doesn’t get Private files. Please try again.`
+				])
+			}
+		})
+
+	test('one that is gone meanwhile is said to be', async () => {
+		await choosePrivate('Open.md')
+		const done = showing((tree) => ({ entries: tree.entries.filter((e) => e.path !== 'Open.md') }))
+		answer.refuse('the request failed')
+		await settled()
+		done()
+		expect(told.slice(1)).toEqual(['! Open.md isn’t there any more, and making it Private didn’t work (the request failed). Please look in the Sharing view where it is now.'])
+	})
+
+	test('why it failed is said in words of its own: nothing tries a mark again by itself', () => {
+		const codes = ['network', 'rate-limited', 'server-error', 'bad-request', 'forbidden'] as const
+		const whys = codes.map((code) => whyNotMarked(new SyncError(code)))
+		expect(whys).toEqual([
+			'the server couldn’t be reached',
+			'the server is over its request limit, which on Cloudflare’s free plan is about 100,000 a day',
+			'the server had a problem',
+			'the server couldn’t do it',
+			'You are not allowed to do that'
+		])
+		for (const why of whys) expect(notMarkedText('Trips', why)).not.toMatch(/sync|malformed|\.\)/i)
+	})
+
+	test('what is said of what is in a folder goes when the folder is Private, and nothing beside it', () => {
+		for (const path of ['Trips/A.md', 'trips/In/B.md', 'Trips 2/C.md']) sayings.about(path, 'it goes on')(`${path} isn’t`, true)
+		sayings.about('Trips', 'it goes on')('Trips is', false)
+		expect([...standing]).toEqual(['Trips 2/C.md isn’t'])
+		sayings.about('Trips 2/C.md', 'it goes on')('it is', false)
+		expect([...standing]).toEqual([])
+	})
+})
+
 describe('the filter', () => {
 	const files = () =>
 		[...target.querySelectorAll('.oxidian-sharing-row')]
@@ -256,5 +452,84 @@ describe('the filter', () => {
 		lastMenu()[0].click()
 		flush()
 		expect(target.querySelector('.oxidian-sharing-filtering')).toBeNull()
+	})
+})
+
+describe('files an AI made', () => {
+	const { load, release, notice, confirm } = ports
+	const told: string[] = []
+	const asked: string[] = []
+	const waiting = new Set<string>()
+	const shared: string[] = []
+	let lost = false
+	let unreachable = false
+	const mine = (fileId: string) => ({ access: [{ person: 'basia', level: 'hidden', pending: null, held: waiting.has(fileId), loosenAt: null }], settings: [], rules: [], property: false, ...(waiting.has(fileId) ? { agentMade: true } : {}) })
+	beforeAll(() => {
+		ports.load = async () => {
+			if (unreachable) throw new SyncError('network')
+			const entries = ['Made.md', 'Table.csv'].map((path) => ({ path, fileId: path, owner: ME, level: 'edit', mine: mine(path) }))
+			return { ...(await load()), tree: { ...tree, entries: [...tree.entries, ...entries] } as unknown as SharingTree }
+		}
+		ports.release = async (id) => {
+			shared.push(id)
+			waiting.delete(id)
+			if (lost) throw new SyncError('network')
+		}
+		ports.notice = (text) => void told.push(text)
+		ports.confirm = async (text) => (asked.push(text), true)
+	})
+	afterAll(async () => {
+		Object.assign(ports, { load, release, notice, confirm })
+		await model.load()
+	})
+	beforeEach(async () => {
+		told.length = asked.length = shared.length = 0
+		lost = unreachable = false
+		for (const path of ['Made.md', 'Table.csv']) waiting.add(path)
+		await model.load()
+	})
+	const panel = () => target.querySelector('aside')!.textContent!.replace(/\s+/g, ' ')
+	const share = async (path: string) => {
+		model.reveal(path)
+		flush()
+		click([...target.querySelectorAll('aside button')].find((b) => b.textContent === 'Share as it is now'))
+		await Bun.sleep(10)
+		flush()
+	}
+
+	test('what Private is about stands where nothing is picked, and why such a file waits where it is', async () => {
+		model.selected = null
+		flush()
+		expect(panel()).toContain(ABOUT_PRIVATE)
+		model.reveal('Made.md')
+		flush()
+		expect(panel()).toContain(AGENT_MADE)
+		await share('Made.md')
+		expect([shared, asked, told]).toEqual([['Made.md'], [], []])
+		expect(panel()).not.toContain(AGENT_MADE)
+	})
+
+	test('one that is no note is asked about first: others get it at once', async () => {
+		await share('Table.csv')
+		expect(asked).toEqual(["Table.csv: It isn't a note, so others get it at once."])
+		expect(shared).toEqual(['Table.csv'])
+	})
+
+	test('when the answer gets lost, what the server says of it now is said, or that nobody can say', async () => {
+		lost = true
+		await share('Made.md')
+		expect(told).toEqual([expect.stringContaining("Not held back any more, though the server's answer never said so: Made.md.") as unknown as string])
+		waiting.add('Made.md')
+		await model.load()
+		unreachable = true
+		await share('Made.md')
+		expect(told[1]).toContain('Nobody can say yet whether this was shared: Made.md')
+	})
+
+	test('shared, and the view can not be fetched after it: said, as its row still says that others do not see it', async () => {
+		unreachable = true
+		await share('Made.md')
+		expect(panel()).toContain(AGENT_MADE)
+		expect(told).toEqual(['Sharing: Made.md is shared as it is now. Others get it after about 30 seconds.'])
 	})
 })

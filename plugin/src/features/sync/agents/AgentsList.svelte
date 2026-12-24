@@ -6,7 +6,7 @@
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import type { AgentsModel, Screen } from './model.svelte'
 	import { safeColor } from './marks'
-	import { ABOUT, agentLine, count, cut, GIVE, LANES_HELP, othersLine, reachLine } from './wording'
+	import { ABOUT, agentLine, count, cut, give, LANES_HELP, notPrivateHint, othersLine, reachLine } from './wording'
 
 	interface Props {
 		model: AgentsModel
@@ -16,6 +16,7 @@
 		onlanes: () => void
 	}
 	let { model, onopen, onlanes }: Props = $props()
+	const hint = $derived(notPrivateHint(model.notPrivate.map((a) => a.name)))
 </script>
 
 <SettingItem name="AI access" heading description={ABOUT}>
@@ -24,9 +25,9 @@
 	{/if}
 </SettingItem>
 {#if model.supported}
-	<SettingItem name="Give access" description={GIVE}>
+	<SettingItem name="Give access" description={give(model.privateToo)}>
 		<div class="oxidian-agents-give">
-			<button class="mod-cta" disabled={model.busy} onclick={() => onopen({ at: 'whole' })}>Whole vault</button>
+			<button class="mod-cta" disabled={model.busy} onclick={() => onopen({ at: 'whole', privateToo: model.privateToo })}>Whole vault</button>
 			<button disabled={model.busy} onclick={() => onopen({ at: 'form', id: null })}>Choose folders…</button>
 		</div>
 	</SettingItem>
@@ -36,6 +37,7 @@
 {:else if model.supported && !model.working.length}
 	<SettingItem name="" description="You haven't given any access yet." />
 {/if}
+{#if hint}<SettingItem name="" description={hint} />{/if}
 {#each model.working as agent (agent.agentId)}
 	<div class="setting-item oxidian-agent-row">
 		<div class="setting-item-info">

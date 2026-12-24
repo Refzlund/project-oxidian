@@ -30,8 +30,8 @@ export const ERROR_MESSAGES = {
 	'delete-brake': 'Too many files deleted in a short time. The person who gave this access must allow more.',
 	/** An agent replaced or deleted as much of what others wrote as its changes may have kept (server `AGENT_HISTORY_BYTES_MAX`). */
 	'history-full': 'As much of what others wrote was replaced or deleted through this access as can be kept for them. More is possible as those texts pass 30 days.',
-	/** `includePrivate` while `AGENTS_MAY_GET_CLOSED` is off. */
-	'no-private': "Agents can't be given Private notes in this version of Oxidian.",
+	/** `includePrivate`, from a server that can't give Private files yet (before `AgentsAnswer.privateToo`). */
+	'no-private': "Your Oxidian server can't give Private files to an AI yet. Update it first.",
 	// Never sent by the server: what the client calls an answer without a code of ours (Cloudflare's own pages).
 	'rate-limited': "The server is over its request limit (on Cloudflare's free plan, about 100,000 a day). Sync carries on when the limit resets.",
 	'server-error': 'The server had a problem. Sync tries again shortly.',

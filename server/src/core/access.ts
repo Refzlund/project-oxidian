@@ -25,6 +25,8 @@ export const AGENT_EDITOR = 'agent:';
  *   person shares it.
  */
 export const editorOf = (reader: Reader): string => (reader.agent ? AGENT_EDITOR + reader.agent.agentId : reader.person);
+/** The access an editor is (`editorOf`), by its id; null for a person, or for nobody. */
+export const agentOf = (editor: unknown): string | null => (typeof editor === 'string' && editor.startsWith(AGENT_EDITOR) ? editor.slice(AGENT_EDITOR.length) : null);
 
 /**
  * Who may do what with a file, given what `access` stores for this reader (`stored`, worked out by the sharing

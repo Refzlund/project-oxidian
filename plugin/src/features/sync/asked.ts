@@ -8,7 +8,8 @@
 	→ KEY: files, not a local port. Any web page could call a port, which then needs a key, and a file to find both.
 	→ KEY: an answer says only what the asker could find out from the disk, but for whether the server has it: never a word
 	  of the engine's own messages (they can name the server or a person), only the reasons in `WhyNot` and `WhyUnknown`.
-	  Asked for it, also whether anybody else in the vault sees a file: never who, nor how many.
+	  Asked for it, also whether anybody else in the vault sees a file: never who, nor how many; and whether one of the
+	  person's own AI accesses gets it, or why none does: never which, and nothing of what the person themselves can't see.
 	→ KEY: who may write in the vault may not write everywhere (an agent that is held to one folder), and an answer has some of
 	  the asker's own words in it. So no link is followed in here: not the folder's, nor one that lies where an answer goes.
 	→ KEY: nothing is written, and no folder made, until somebody asks. Until then this lists one folder that isn't there,
@@ -18,7 +19,7 @@
 	  some network drives. Obsidian's timers keep going when it's minimised (it says so to Chromium).
 */
 
-import type { OthersSee } from '@oxidian/protocol'
+import type { AgentsGet, OthersSee } from '@oxidian/protocol'
 import type { AskedPath, AtServer, ByteHash, SyncEngine } from '@oxidian/sync-client'
 
 /** Where questions and answers lie, in the vault. */
@@ -51,9 +52,15 @@ export interface Answer {
 	/** Nothing more comes: this is the last answer to the question. */
 	done: boolean
 	/** Each path as it was asked. */
-	files?: Record<string, FileAnswer & { others?: OthersSee }>
+	files?: Record<string, FileAnswer & { others?: OthersSee } & AgentsSay>
 	/** The question can't be read, or asks for too much. */
 	error?: 'bad-ask'
+}
+
+/** Whether one of the person's AI accesses gets what is at a path; `agentsWhy`: why none does. Both left out: it isn't known. */
+export interface AgentsSay {
+	agents?: boolean
+	agentsWhy?: Exclude<AgentsGet, true>
 }
 
 /** `folder`: only files are looked at. `bad-path`: no path inside the vault. */
@@ -82,7 +89,7 @@ export interface AskDisk {
 export interface AskPorts {
 	disk: AskDisk
 	/** The engine, or null while there is none. */
-	engine(): Pick<SyncEngine, 'atServer' | 'othersSee' | 'flush'> | null
+	engine(): Pick<SyncEngine, 'atServer' | 'othersSee' | 'agentsGet' | 'othersAndAgents' | 'flush'> | null
 	/** There is none yet, but there will be: Obsidian is only just starting. */
 	starting(): boolean
 	sha256(): ByteHash
@@ -98,6 +105,8 @@ interface Asked {
 	files: Map<string, FileAnswer>
 	/** Whether anybody else sees them, once all have settled; null: not asked. */
 	others: Map<string, OthersSee> | null
+	/** The server's word on which of them the person's AI accesses get, once all have settled; null: not asked. */
+	agents: Map<string, AgentsGet> | null
 	/** Sync has looked at everything since it was put: until then nothing found in a file's way counts, as it may be old. */
 	looked: boolean
 	lookedAt: number
@@ -235,8 +244,9 @@ export class Asks {
 		const paths = ask?.paths ?? []
 		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'waiting' }]))
 		const others = ask?.others ? new Map<string, OthersSee>() : null
-		const says: Asked['says'] = ask ? { files: shown(files, others) } : { error: 'bad-ask' }
-		this.asked.set(id, { from, paths, files, others, looked: false, lookedAt: 0, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
+		const agents = ask?.agents ? new Map<string, AgentsGet>() : null
+		const says: Asked['says'] = ask ? { files: shown({ files, others, agents }) } : { error: 'bad-ask' }
+		this.asked.set(id, { from, paths, files, others, agents, looked: false, lookedAt: 0, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
 	}
 
 	/**
@@ -273,8 +283,8 @@ export class Asks {
 			const old = asked.others !== null && this.ports.engine() !== null && (!looked || now() - asked.lookedAt > LOOK_HOLDS_MS)
 			if (settled && old) asked.looked = false
 			const last = settled && !old
-			if (last && asked.others) await this.see(asked.files, asked.others)
-			asked.says = { files: shown(asked.files, asked.others) }
+			if (last && (asked.others || asked.agents)) await this.see(asked)
+			asked.says = { files: shown(asked) }
 			asked.last = last
 			// (Looked meanwhile: asked about at once.)
 			if (asked.looked === looked || old) asked.next = now() + Math.min(1000 * 2 ** asked.tries++, AGAIN_AT_MOST_MS)
@@ -305,8 +315,8 @@ export class Asks {
 		return files
 	}
 
-	/** Finds whether anybody else sees what is at each path, or a new file there. What stays out of `others` can't be told. */
-	private async see(files: ReadonlyMap<string, FileAnswer>, others: Map<string, OthersSee>): Promise<void> {
+	/** Finds whether anybody else sees what is at each path, or a new file there, and whether an AI access gets it, as was asked. What stays out of either can't be told. */
+	private async see({ files, others, agents }: Pick<Asked, 'files' | 'others' | 'agents'>): Promise<void> {
 		const { disk, engine, now } = this.ports
 		const asked: AskedPath[] = []
 		for (const [path, found] of files) {
@@ -314,9 +324,13 @@ export class Asks {
 			// (Through a link it lies somewhere else in the vault too, or outside it, where others may see it.)
 			if (await disk.isItself(path.replace(/\/$/, ''))) asked.push({ path, folder: found.state === 'folder' || path.endsWith('/') })
 		}
-		if (!asked.length) return
+		const sync = engine()
+		if (!asked.length || !sync) return
 		this.requests.went(now())
-		for (const [path, seen] of (await engine()?.othersSee(asked)) ?? []) others.set(path, seen)
+		// (Asked for both, in one request.)
+		const both = others && agents ? await sync.othersAndAgents(asked) : { others: others ? await sync.othersSee(asked) : [], agents: agents ? await sync.agentsGet(asked) : [] }
+		for (const [path, seen] of both.others) others?.set(path, seen)
+		for (const [path, get] of both.agents) agents?.set(path, get)
 	}
 
 	/** Writes what a question's answer says by now, unless the one there says the same and is recent enough, or was the last. */
@@ -354,13 +368,17 @@ function isLast(answer: FileAnswer): boolean {
 	)
 }
 
-/** An answer's files: with who else sees them only when that was asked, and `unknown` until it's settled. */
-function shown(files: ReadonlyMap<string, FileAnswer>, others: ReadonlyMap<string, OthersSee> | null): NonNullable<Answer['files']> {
-	return Object.fromEntries([...files].map(([path, found]) => [path, others ? { ...found, others: others.get(path) ?? ('unknown' as const) } : found]))
+/**
+ * An answer's files: with who else sees them only when that was asked, and `unknown` until it's settled; with whether an AI access gets
+ * them only when that was asked and is known.
+ */
+function shown({ files, others, agents }: Pick<Asked, 'files' | 'others' | 'agents'>): NonNullable<Answer['files']> {
+	const say = (get: AgentsGet | undefined): AgentsSay => (get === undefined ? {} : get === true ? { agents: true } : { agents: false, agentsWhy: get })
+	return Object.fromEntries([...files].map(([path, found]) => [path, { ...found, ...(others ? { others: others.get(path) ?? ('unknown' as const) } : {}), ...say(agents?.get(path)) }]))
 }
 
 /** What a question asks for, each path once; null when it isn't one, or asks for too many. */
-function askIn(text: string): { paths: string[]; others: boolean } | null {
+function askIn(text: string): { paths: string[]; others: boolean; agents: boolean } | null {
 	let ask: unknown
 	try {
 		ask = JSON.parse(text.replace(/^\uFEFF/, ''))
@@ -368,9 +386,9 @@ function askIn(text: string): { paths: string[]; others: boolean } | null {
 		// RECOVER: said to whoever asked, as `bad-ask`.
 		return null
 	}
-	const { paths, others } = (ask ?? {}) as { paths?: unknown; others?: unknown }
+	const { paths, others, agents } = (ask ?? {}) as { paths?: unknown; others?: unknown; agents?: unknown }
 	if (!Array.isArray(paths) || paths.length > MAX_PATHS || !paths.every((p) => typeof p === 'string')) return null
-	return { paths: [...new Set(paths as string[])], others: others === true }
+	return { paths: [...new Set(paths as string[])], others: others === true, agents: agents === true }
 }
 
 /** Whether a path is one inside the vault, written as Obsidian writes them. */

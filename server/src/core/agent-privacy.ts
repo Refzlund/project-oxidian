@@ -25,8 +25,8 @@ import type { Sql } from './sql';
 	  is used here: pictures and embeds are matched by file name, in JavaScript.
 
 	Beside Private there is what is only narrower than its place: kept from somebody who would see a new file in its folder
-	(`narrower`). An agent gets none of those either: a machine that takes such a file for a new one sends it up open. A
-	folder somebody can't see at all is another matter: a new file there is kept from them too.
+	(`narrower`). An agent without Private files gets none of those either. A folder somebody can't see at all is another matter:
+	a new file there is kept from them too.
 */
 
 /** Whether a person's files are Private to their agents, and telling the agents' machines when that changes. */
@@ -51,8 +51,12 @@ export class AgentPrivacy {
 	kept(given: Pick<FileRow, 'file_id'>, person: string, agentId: string): boolean {
 		const row = 'facts' in given ? (given as FileRow) : getFile(this.sql, given.file_id);
 		if (!row) return true;
-		const held = row.owner === person && this.isNew(row) && !this.agents.touched(agentId, row.file_id);
-		return held || this.saysPrivate(row, agentId);
+		return this.waitsToBeSeen(row, person, agentId) || this.saysPrivate(row, agentId);
+	}
+
+	/** Whether a file of its person's is in its first hold still, and not of an agent's own making. */
+	waitsToBeSeen(row: FileRow, person: string, agentId: string): boolean {
+		return row.owner === person && this.isNew(row) && !this.agents.touched(agentId, row.file_id);
 	}
 
 	/** Whether a file is in its first hold, or is a picture agents weren't told of yet (`agent_waits`) and a note that embeds it is in its own: nobody has seen it, and that note may close it still. */
@@ -84,7 +88,7 @@ export class AgentPrivacy {
 	 */
 	leavesOut({ person, admin }: Reader, agentId: string): boolean {
 		const agent = this.agents.notEnded().find((reader) => reader.agent.agentId === agentId)?.agent;
-		if (!agent || this.agents.closedToo) return false;
+		if (!agent || agent.includePrivate) return false;
 		return this.sql
 			.all<FileRow>("SELECT * FROM files f WHERE deleted = 0 AND scope = 'vault' AND (EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.level = 'hidden') OR EXISTS (SELECT 1 FROM embed_access e WHERE e.file_id = f.file_id AND e.level = 'hidden'))")
 			.some((row) => this.sharing.lanes.sees(row.path, agent) !== 'hidden' && this.narrower(row, person, agentId) && !this.kept(row, person, agentId) && this.sharing.level({ person, admin }, row) !== 'hidden');
@@ -148,10 +152,15 @@ export class AgentPrivacy {
 	 * Whether a Private mark covers a file, or did until a moment ago (`KeptClosed.lift`): where it is, or where it stands for in
 	 * a lane's base. Only a mark that hides: one that shares it says nothing of the sort.
 	 */
-	private marked(row: FileRow): boolean {
+	private marked(row: Pick<FileRow, 'file_id' | 'owner' | 'path' | 'handed_from'>): boolean {
 		return [row.path, ...this.sharing.lanes.places(row.path)].some(
 			(path) => this.sharing.settingsCovering({ ...row, path }).some((mark) => mark.level === 'hidden') || this.sharing.keptClosed.inLifted(row.owner, path)
 		);
+	}
+
+	/** Whether a mark of somebody's covers whatever they make at a path. */
+	marks(owner: string, path: string): boolean {
+		return this.marked({ file_id: '', owner, path, handed_from: null });
 	}
 
 	private isNote(row: Pick<FileRow, 'path'> & Partial<Pick<FileRow, 'kind'>>): boolean {
@@ -193,8 +202,8 @@ export class AgentPrivacy {
 	 *   name surely means a file only while no other has it, so a file made or deleted here can open a Private picture there.
 	 */
 	namedAs(editor: Editor, ...paths: string[]): string[] {
-		// An owner alone may open what is theirs, and there is nobody to tell.
-		const alone = (typeof editor !== 'string' || !editor.startsWith(AGENT_EDITOR)) && !this.toTell().length && this.sql.all('SELECT 1 FROM people WHERE removed = 0 LIMIT 2').length < 2;
+		// An owner alone may open what is theirs, and there is nobody to tell, nor an access to note something of.
+		const alone = (typeof editor !== 'string' || !editor.startsWith(AGENT_EDITOR)) && !this.toTell().length && !this.sharing.agentMade.watches() && this.sql.all('SELECT 1 FROM people WHERE removed = 0 LIMIT 2').length < 2;
 		const names = alone ? [] : paths.map((path) => baseName(plain(path))).filter((name) => this.embedded().get(name)?.length);
 		return this.picturesNamed(names);
 	}
@@ -237,7 +246,10 @@ export class AgentPrivacy {
 				const notes = ids.flatMap((id) => this.sharing.attachments.note(id) ?? []).filter((note) => note.owner === row.owner);
 				return { target, notes, areNotes: notes.every((note) => this.isNote(note)) };
 			});
-			return by.notes.length ? [by] : [];
+			// (One that says nothing of the file doesn't count. The same list otherwise, for what is kept by it.)
+			const notes = this.sharing.naming(by.notes, row);
+			if (notes.length === by.notes.length) return notes.length ? [by] : [];
+			return notes.length ? [{ ...by, notes, areNotes: false }] : [];
 		});
 	}
 
@@ -293,9 +305,9 @@ export class AgentPrivacy {
 	 * @param next - what its new facts say it embeds
 	 */
 	picturesOf(note: Pick<FileRow, 'file_id' | 'owner'>, editor: Editor, next: readonly string[] = []): string[] {
-		// Its owner may open a picture by embedding it. Without an agent to tell, all that's then noted down is what a note
-		// lets go of (`private_pictures`).
-		const all = next.length && (byOthers(note, editor) || this.toTell().length);
+		// Its owner may open a picture by embedding it. Without an agent to tell, or to note something of, all that's then noted down is
+		// what a note lets go of (`private_pictures`).
+		const all = next.length && (byOthers(note, editor) || this.toTell().length || this.sharing.agentMade.watches());
 		return this.picturesFor(note.owner, [...this.embedsIn(note.file_id), ...(all ? next : [])]);
 	}
 
@@ -360,14 +372,14 @@ export class AgentPrivacy {
 	 * may turn on that (`narrower`). Told once the request is done (`tellTurned`), as several people may be in it.
 	 */
 	turning(fileId: string): void {
-		if (this.unasked || this.agents.closedToo || this.turned.has(fileId)) return;
+		if (this.unasked || this.turned.has(fileId)) return;
 		const row = getFile(this.sql, fileId);
 		this.turned.set(fileId, new Map(this.toTell().map((reader) => [reader.agent.agentId, this.seenBy(reader, row)])));
 	}
 
 	/** Somebody's rules are about to change, and with them what a new file beside any other would get: how each stands is asked now. */
 	turningRules(): void {
-		if (this.agents.closedToo || !this.toTell().length) return;
+		if (!this.toTell().length) return;
 		const kept = this.sql.all<{ file_id: string }>(
 			`SELECT f.file_id FROM files f WHERE f.deleted = 0 AND f.scope = 'vault'
 			   AND f.file_id IN (SELECT file_id FROM access WHERE level = 'hidden' UNION SELECT file_id FROM embed_access WHERE level = 'hidden')`
@@ -508,11 +520,14 @@ export class AgentPrivacy {
 			});
 			if (flipped) this.files.rescope(reader.agent.agentId);
 		});
+		this.sharing.agentMade.closes(() => live.map((row) => row.file_id));
 	}
 
 	private keep(row: FileRow, { by, stood }: Watched): void {
 		const { keptClosed } = this.sharing;
 		const had = keptClosed.of(row.file_id);
+		// What waits to be shared goes on waiting, whichever notes show it by now, until its place or its own words close it.
+		if (this.sharing.agentMade.goesOnWaiting(row)) return;
 		// Nothing was kept, and nothing its owner may not open at once was there: most changes are this one.
 		if (!stood || (!had && (by === 'system' || (by === 'owner' && stood.says !== 'private')))) return;
 		keptClosed.set(row.file_id, keepClosed(had, { by, stood, now: this.standing(row, by), until: this.quietUntil(row) }));
@@ -620,7 +635,7 @@ export class AgentPrivacy {
 	made(row: FileRow, editor: Editor): void {
 		if (this.isNote(row) && saysOf(row) === 'unread')
 			this.sharing.keptClosed.set(row.file_id, byOthers(row, editor) ? { level: null, says: null, was: 'edit', until: null } : { level: null, says: 'private', was: null, until: UNTIL_READ });
-		if (!this.toTell().some((reader) => reader.person === row.owner)) return;
+		if (!this.agents.working().some((reader) => reader.person === row.owner)) return;
 		this.sql.run('INSERT OR IGNORE INTO agent_waits (file_id) VALUES (?)', row.file_id);
 	}
 
@@ -648,8 +663,8 @@ export class AgentPrivacy {
 			this.sql.run('DELETE FROM agent_waits WHERE file_id = ?', typeof row === 'string' ? row : row.file_id);
 			if (typeof row === 'string' || row.deleted) continue;
 			for (const reader of this.agents.working()) {
-				const { agentId, includePrivate } = reader.agent;
-				if (includePrivate || reader.person !== row.owner || this.agents.touched(agentId, row.file_id) || this.sharing.level(reader, row) === 'hidden') continue;
+				const { agentId } = reader.agent;
+				if (reader.person !== row.owner || this.agents.touched(agentId, row.file_id) || this.sharing.level(reader, row) === 'hidden') continue;
 				this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, editorOf(reader));
 				told = true;
 			}

@@ -151,6 +151,10 @@ for (const [when, act] of Object.entries(WAYS)) {
 		// What it may be isn't deleted meanwhile, and what is really new went up at once.
 		expect(await ids(at.laptop)).toEqual({ ...before, 'Work/new.md': expect.any(String) });
 		expect(await leaked(at)).toBe(false);
+		// (It was given a Private file, so what it makes new waits for its person to share it.)
+		expect(at.basia.fs.text('Work/new.md')).toBeUndefined();
+		await at.laptop.engine.api.release((await ids(at.laptop))['Work/new.md']);
+		expect(await leaked(at)).toBe(false);
 		expect(at.basia.fs.text('Work/new.md')).toContain('Bread');
 
 		// Told so, the agent puts it back, and it is that note again.

@@ -43,12 +43,16 @@ const ending = (o: { ok: true } | FailureJson): string[] => (o.ok ? [] : ['', o.
 const hiddenLines = ({ hidden, hiddenExact }: Pick<JoinJson, 'hidden' | 'hiddenExact'>): string[] =>
 	hidden?.length ? [`Hidden folders in those that you may use too, with everything in them: ${hidden.join(', ')}.${hiddenExact ? ' Files there are kept exactly as you write them, never merged.' : ''}`] : [];
 
+/** Said only of an access that hasn't got them: it would look for a file it was told of, and find nothing. */
+const privateLines = ({ includePrivate }: Pick<JoinJson, 'includePrivate'>): string[] => (includePrivate ? [] : ["Files marked Private aren't given to this access."]);
+
 export function joinText(a: JoinJson): string[] {
 	return [
 		`${a.again ? 'Joined again' : 'Joined'}: "${a.workspace}", working for ${a.person}${until(a.expires)}.`,
 		`The vault's folders appear in ${a.folder}.`,
 		...list('You may use', a.folders.map(folderText)),
 		...hiddenLines(a),
+		...privateLines(a),
 		'',
 		a.again ? 'What this folder keeps is kept in step from here on.' : 'Nothing is downloaded yet. `oxidian ls` lists what is there, `oxidian add <folder>` downloads it and keeps it in step.',
 		a.watching ? 'Changes go up by themselves in the background. Run `oxidian flush` before you say you\'re done.' : 'Nothing runs in the background: `oxidian flush` sends what you changed.',
@@ -114,6 +118,7 @@ export function statusText(a: StatusJson): string[] {
 		...list('Kept here', a.kept.map((k) => `${k.path || 'the whole vault'} (${count(k.files, 'file')}, ${size(k.bytes)})`)),
 		...list('You may use', a.folders.map(folderText)),
 		...hiddenLines(a),
+		...privateLines(a),
 		...list('Not sent yet', reasons(a.waiting)),
 		...list('Can\'t go to the vault as it is', reasons(a.refused)),
 		...list('Left out, and so only on this machine', reasons(a.leftOut)),

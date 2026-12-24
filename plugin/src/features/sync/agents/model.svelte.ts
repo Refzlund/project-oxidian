@@ -17,16 +17,21 @@ import { AGENT_COLORS, agentInstruction, hasEnd, parseWorkspaceKey, parseWorkspa
 import { above, allFolders, choose, folderRows, foldersProblem, typedFolder, typedHidden, withoutClosed, type FolderChoice, type FolderRow } from './folders'
 import type { AgentPorts } from './ports'
 import { AgentUseList } from './use.svelte'
-import { cut, DELETES_HELD, endConfirm, errorText, HIDDEN, isOldServer, nameProblem, newKeyConfirm, NO_END_UPDATE, refusesNoEnd, UNSEEN_LEFT, UPDATE_SERVER, wholeName } from './wording'
+import { cut, DELETES_HELD, endConfirm, errorText, HIDDEN, isOldServer, nameProblem, newKeyConfirm, NO_END_UPDATE, PRIVATE_UPDATE, privateGiven, READ_AGAIN, refusesNoEnd, refusesPrivate, UNSEEN_LEFT, UPDATE_SERVER, wholeName } from './wording'
 
-/** Which screen is shown. `whole`: an access to the whole vault is being made, and its key's screen follows. */
-export type Screen = { at: 'list' } | { at: 'agent'; id: string } | { at: 'form'; id: string | null } | { at: 'key' } | { at: 'whole' }
+/**
+ * Which screen is shown. `whole`: an access to the whole vault is being made, and its key's screen follows; `privateToo`: what was said
+ * beside the button of files marked Private.
+ */
+export type Screen = { at: 'list' } | { at: 'agent'; id: string } | { at: 'form'; id: string | null } | { at: 'key' } | { at: 'whole'; privateToo?: boolean }
 
 /** The AI access window, and the list in settings. */
 export class AgentsModel {
 	agents = $state<Agent[]>([])
 	/** False: the server is from before agents. Null: not known yet. */
 	supported = $state<boolean | null>(null)
+	/** Whether an access here can have files its person marked Private: then a new one has them, and nothing says otherwise. */
+	privateToo = $state(false)
 	error = $state<string | null>(null)
 	busy = $state(false)
 	now = $state(0)
@@ -42,6 +47,8 @@ export class AgentsModel {
 	readonly mine: Agent[] = $derived(this.agents.filter((a) => a.personId === this.ports.me))
 	readonly working: Agent[] = $derived(this.mine.filter((a) => a.ended === null))
 	readonly over: Agent[] = $derived(this.mine.filter((a) => a.ended !== null))
+	/** Those that work and don't have files marked Private, though they could: from before the server gave them. */
+	readonly notPrivate: Agent[] = $derived(this.privateToo ? this.working.filter((a) => !a.includePrivate && a.expires > this.now) : [])
 	/** Whether the server knows hidden folders can be given (`Agent.hidden`); null while there is no access to see it by. */
 	readonly knowsHidden: boolean | null = $derived(this.mine.length ? this.mine.some((a) => a.hidden !== undefined) : null)
 	/** Other people's, for an admin, less the ended ones: there is nothing to do about those. */
@@ -72,6 +79,7 @@ export class AgentsModel {
 		try {
 			this.agents = await this.ports.list()
 			this.supported = true
+			this.privateToo = this.ports.privateToo()
 			this.error = null
 		} catch (e) {
 			if (isOldServer(e)) this.supported = false
@@ -91,18 +99,23 @@ export class AgentsModel {
 		this.noEndRefused = false
 		if (screen.at === 'form') this.form.fill(this.agent, this.agents.length)
 		if (screen.at === 'agent') await Promise.all([this.work.open(screen.id), this.use.open(screen.id)])
-		if (screen.at === 'whole') await this.giveWhole()
+		if (screen.at === 'whole') await this.giveWhole(screen.privateToo ?? this.privateToo)
 	}
 
 	/**
 	 * Makes an access to the whole vault, to read and edit, without an end: one press, and its key is on the screen. A server
-	 * that can't leave out the end leaves the person at the form, filled in the same, to choose one.
+	 * that can't leave out the end leaves the person at the form, filled in the same, to choose one; so does one that by now gives other
+	 * files than the person was told.
 	 */
-	private async giveWhole(): Promise<void> {
+	private async giveWhole(said: boolean): Promise<void> {
 		const { form } = this
 		form.fill(null, this.agents.length)
 		form.name = wholeName(this.working.map((a) => a.name))
 		form.choose('', 'edit')
+		if (said !== this.privateToo) {
+			this.screen = { at: 'form', id: null }
+			return this.ports.notice(`AI access: ${READ_AGAIN}`)
+		}
 		await this.create()
 		if (this.screen.at === 'whole') this.screen = this.noEndRefused ? { at: 'form', id: null } : { at: 'list' }
 	}
@@ -160,11 +173,11 @@ export class AgentsModel {
 
 	/** Makes a new access as the form has it. */
 	private async create(): Promise<void> {
-		const wanted = this.form.wanted()
+		const wanted = { ...this.form.wanted(), includePrivate: this.privateToo }
 		await this.run(
 			'new-agent',
 			async () => {
-				const made = await this.ports.api.create(wanted)
+				const made = await this.make(wanted)
 				if (this.closed) return this.endUnseen(made.agent)
 				this.made = made
 				this.screen = { at: 'key' }
@@ -173,6 +186,19 @@ export class AgentsModel {
 			},
 			wanted.days
 		)
+	}
+
+	/** Asks the server for a new access: without Private files, and having said so, where it refuses only those. */
+	private async make(wanted: AgentCreateInput): ReturnType<AgentPorts['api']['create']> {
+		try {
+			return await this.ports.api.create(wanted)
+		} catch (e) {
+			if (!wanted.includePrivate || !refusesPrivate(e)) throw e
+			this.privateToo = false
+			const made = await this.ports.api.create({ ...wanted, includePrivate: false })
+			this.ports.notice(`AI access: ${PRIVATE_UPDATE}`)
+			return made
+		}
 	}
 
 	/** Says so when hidden folders were chosen and the server doesn't know them: it takes the rest without a word about it. */
@@ -208,6 +234,27 @@ export class AgentsModel {
 			await this.ports.api.end(agent.agentId)
 			await this.load()
 			if (this.screen.at !== 'list') await this.show({ at: 'list' })
+		})
+	}
+
+	/** Gives an access from before the files its person marked Private, by the one press beside what that means. */
+	async givePrivate(agent: Agent): Promise<void> {
+		await this.run('agent', async () => {
+			let has: boolean | null
+			try {
+				const now = await this.ports.api.edit(agent.agentId, { includePrivate: true })
+				this.agents = this.agents.map((a) => (a.agentId === now.agentId ? now : a))
+				has = now.includePrivate
+				await this.load()
+			} catch (e) {
+				// Its answer may only have got lost, and the access have them: the server is asked.
+				await this.load()
+				const now = this.agents.find((a) => a.agentId === agent.agentId)
+				has = this.error ? null : !!now?.includePrivate
+				// REPORT: `run` says why.
+				if (has === false) throw e
+			}
+			this.ports.notice(privateGiven(agent.name, has))
 		})
 	}
 
@@ -281,7 +328,6 @@ export class AgentForm {
 	color = $state<string>(AGENT_COLORS[0])
 	/** Kept short by `choose`. */
 	chosen = $state<AgentFolder[]>([])
-	includePrivate = $state(false)
 	end = $state<FormEnd>('never')
 	query = $state('')
 	/** The path of a new folder; null while none is being typed. */
@@ -308,7 +354,6 @@ export class AgentForm {
 		this.name = agent?.name ?? ''
 		this.color = agent?.color ?? AGENT_COLORS[had % AGENT_COLORS.length]
 		this.chosen = agent ? agent.folders.map((f) => ({ ...f })) : []
-		this.includePrivate = agent?.includePrivate ?? false
 		this.end = agent && hasEnd(agent.expires) ? 'as-it-was' : 'never'
 		this.hidden = [...(agent?.hidden ?? [])]
 		this.hiddenExact = agent?.hiddenExact ?? false
@@ -371,9 +416,9 @@ export class AgentForm {
 	}
 
 	/** A new access as the server takes it. No end is said (null), never left out: an older server would give it one. */
-	wanted(): AgentCreateInput {
+	wanted(): Omit<AgentCreateInput, 'includePrivate'> {
 		const given = this.hidden.length ? { hidden: [...this.hidden], hiddenExact: this.exact } : {}
-		return { name: this.name.trim(), color: this.color, folders: this.folders(), includePrivate: this.includePrivate, ...given, days: typeof this.end === 'number' ? this.end : null }
+		return { name: this.name.trim(), color: this.color, folders: this.folders(), ...given, days: typeof this.end === 'number' ? this.end : null }
 	}
 
 	/** The chosen folders as the server takes them. */
@@ -388,7 +433,6 @@ export class AgentForm {
 		if (this.name.trim() !== was?.name) out.name = this.name.trim()
 		if (this.color.toLowerCase() !== was?.color.toLowerCase()) out.color = this.color
 		if (JSON.stringify(this.folders()) !== JSON.stringify(was?.folders)) out.folders = this.folders()
-		if (this.includePrivate !== was?.includePrivate) out.includePrivate = this.includePrivate
 		if (JSON.stringify(this.hidden) !== JSON.stringify(was?.hidden ?? [])) out.hidden = [...this.hidden]
 		if (this.exact !== (was?.hiddenExact ?? false)) out.hiddenExact = this.exact
 		if (typeof this.end === 'number') out.days = this.end

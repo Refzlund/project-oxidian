@@ -247,17 +247,22 @@ test(
 		expect(laptop.fs.text('Diary/written over.md')).toBe('wordsover, rewritten\n');
 		const MOVED = ['Shared/moved by tool.md', 'Shared/moved on disk.md', 'Shared/moved while away.md', 'Shared/seen moving.md', 'Shared/tool.md'];
 		expect([...laptop.fs.files.keys()].filter((p) => /^(Shared|Locked)\//.test(p)).sort()).toEqual(['Shared/gallery.md', ...MOVED, 'Shared/public.md'].sort());
-		// …and only what was shared, or made by the agent itself, for the others: those there, and one who comes later.
+		// …and only what was shared already for the others: those there, and one who comes later. What the agent made waits too.
 		const carl = await world.join(await laptop.engine.api.invite('person'), 'Carl', 'c', 'Carl');
 		await online(carl);
 		await world.settle(4);
 		for (const other of [basia, carl]) {
-			expect([other.name, ...[...other.fs.files.keys()].filter((p) => p.endsWith('.md') || p.endsWith('.png')).sort()]).toEqual([other.name, 'Shared/gallery.md', 'Shared/public.md']);
+			expect([other.name, ...[...other.fs.files.keys()].filter((p) => p.endsWith('.md') || p.endsWith('.png')).sort()]).toEqual([other.name, 'Shared/public.md']);
 			const sent = sentTo(world, other);
 			expect(sent).toContain('and from the agent');
-			expect(['wordsdisk', 'wordstool', 'wordsover', 'wordsbroken', 'wordsmoved', 'wordslocked', 'wordsaway', 'picturewords', ...MOVED].filter((w) => sent.includes(w))).toEqual([]);
+			expect(['wordsdisk', 'wordstool', 'wordsover', 'wordsbroken', 'wordsmoved', 'wordslocked', 'wordsaway', 'picturewords', 'gallery', ...MOVED].filter((w) => sent.includes(w))).toEqual([]);
 		}
-		// Its person is told which wait for them.
+		// Its person is told which wait for them. Shared, the agent's own note is there for the others, and still not the picture it put in it.
+		const itsOwn = (await laptop.engine.api.heldFiles()).filter((f) => f.reason === 'agent-made');
+		expect(itsOwn.map((f) => f.path)).toEqual(['Shared/gallery.md']);
+		await laptop.engine.api.release(itsOwn[0].fileId);
+		await world.settle(4);
+		for (const other of [basia, carl]) expect([other.fs.text('Shared/gallery.md'), sentTo(world, other).includes('picturewords')]).toEqual(['look: ![[secret.png]]\n', false]);
 		expect((await laptop.engine.api.heldFiles()).filter((f) => f.reason === 'held').map((f) => f.path)).toEqual(expect.arrayContaining(['Diary/edited on disk.md', 'Diary/edited by tool.md', 'Diary/written over.md', 'Shared/seen moving.md', 'Shared/tool.md']));
 	},
 	LONG

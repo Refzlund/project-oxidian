@@ -359,7 +359,7 @@ export class Lanes {
 	/** Makes the lane's copy of a base file: a live note of a live note, and a whole file by its chunks. */
 	private copy(p: Principal, reader: Reader, base: FileRow, content: Content, path: string): void {
 		if (path.length > PATH_MAX) throw new SyncError('bad-request');
-		const copyId = content.note ? this.copyNote(p, content.text, path) : this.put(p, base, { path, base: null });
+		const copyId = this.host.sharing.agentMade.copying(() => (content.note ? this.copyNote(p, content.text, path) : this.put(p, base, { path, base: null })));
 		this.host.sharing.lanes.copied(copyId, { base_file_id: base.file_id, by_agent: reader.agent?.agentId ?? null });
 		this.guard(reader, base, copyId);
 	}
@@ -484,7 +484,8 @@ export class Lanes {
 			const who = AGENT_EDITOR + agent.agentId;
 			if (agent.agentId === caller.agent?.agentId || access.some((a) => a.person_id === who && a.held)) return false;
 			if (agentSees(copy.path, agent) === 'hidden' || (!agent.includePrivate && sharing.keptPrivate(copy, agent.agentId))) return false;
-			return sharing.level({ ...reader, agent }, base) === 'hidden';
+			// (Whoever is kept from the original is kept from the copy above, or by its place, and their accesses with them.)
+			return sharing.level({ ...reader, agent }, base) === 'hidden' && sharing.level(reader, base) !== 'hidden';
 		});
 		return [...persons.map((a) => a.person_id), ...agents.map(({ agent }) => AGENT_EDITOR + agent.agentId)];
 	}

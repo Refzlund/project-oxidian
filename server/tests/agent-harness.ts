@@ -30,15 +30,8 @@ export interface AgentDevice extends TestDevice {
 	calls: AgentApi;
 }
 
-/**
- * Makes a workspace as `owner`'s plugin would. `includePrivate`: this server then goes on as if `AGENTS_MAY_GET_CLOSED` were on,
- * for what stands behind it: an agent with Private and narrower files, and an engine that must keep those closed.
- */
+/** Makes a workspace as `owner`'s plugin would. */
 export async function makeAgent(owner: TestDevice, name: string, folders: AgentFolder[], more: { includePrivate?: boolean; days?: number; hidden?: string[]; hiddenExact?: boolean } = {}): Promise<MadeAgent> {
-	if (more.includePrivate) {
-		const world = World.of(owner);
-		world.server.core(world.vault).people.agents.closedToo = true;
-	}
 	const { agent, key } = await new AgentApi(owner.engine.api).create({ name, folders, ...more });
 	return { agent, key: parseWorkspaceKey(key)!, bearer: key };
 }

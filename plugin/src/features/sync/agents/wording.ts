@@ -69,10 +69,16 @@ export const isOldServer = (e: unknown) => e instanceof SyncError && e.code === 
 /** Whether an access without an end was refused because the server is from before those (it answers `bad-request`). */
 export const refusesNoEnd = (e: unknown, days: number | null | undefined) => days === null && e instanceof SyncError && e.code === 'bad-request'
 
+/** Whether files marked Private were refused: the server is from before an access could have them. */
+export const refusesPrivate = (e: unknown) => e instanceof SyncError && e.code === 'no-private'
+/** Said where it was asked for all the same. */
+export const PRIVATE_UPDATE = "Your server needs an update before an access can get files you marked Private, so this one doesn't get them. Settings → Oxidian → Updates says how."
+
 /** What a failed action says. `what`: what the refusal is about, where the server's own words are too general. */
 export function errorText(e: unknown, what: 'agent' | 'exact' | 'exact-off' | 'claim' | 'lane' | 'new-agent'): string {
 	if (e instanceof SyncError) {
 		if (e.code === 'not-found') return what === 'agent' ? "That access isn't there any more." : what === 'lane' ? "That lane isn't there any more." : UPDATE_SERVER
+		if (refusesPrivate(e)) return PRIVATE_UPDATE
 		if (e.code === 'agent-ended') return 'That access has ended. Make a new one instead.'
 		// Only a server before 0.5 counts them.
 		if (e.code === 'conflict' && what === 'new-agent') return 'Your server allows no more than you have. End one you no longer use, or update your server: a newer one has no limit.'
@@ -87,15 +93,57 @@ export function errorText(e: unknown, what: 'agent' | 'exact' | 'exact-off' | 'c
 
 export const ABOUT =
 	'An access lets AI agents, such as Claude, work in this vault from their own computers. Any number of chats can use the same one. Each sees only the folders you gave it, and you can end it at any time.'
+
+/** What it means that an access has files its person marked Private. */
+const PRIVATE_MEANS =
+	"The computer the AI works on then holds them, and the company that runs the AI gets what a chat reads. Other people still don't see them. But what the AI writes into a file others can already see, they see, also when it copies from a Private one. A new file it makes in a shared folder may first wait for you to share it: see “Held back from others” in the sync settings."
+/** Said wherever such an access is given or shown. (Oxidian's pages once advised to mark a note with passwords Private to keep it from an AI.) */
+const PRIVATE_TOO = `files you marked Private, with any passwords or other secrets in them. ${PRIVATE_MEANS}`
 /**
- * What no access gives.
+ * What keeps a file from an access that has Private files: its folders and its name, and nothing else (`agentSees`).
+ * @param hidden - the hidden folders this one gives
+ */
+const staysOut = (hidden: readonly string[]): string =>
+	`What still keeps a file from it: a folder you leave out, a hidden folder such as .obsidian${hidden.length ? " that you didn't add" : ''}, and a name known for logins (.env, *.pem…).`
+
+/**
+ * What an access without Private files doesn't give.
  * @param hidden - the hidden folders this one gives
  * → GOTCHA: files with logins are known by their NAME alone (`isSecretFile`), and a note never is one: `Passwords.md` is given.
  *   Never say here that logins are left out without saying that.
  */
 export const neverIncluded = (hidden: readonly string[] = []): string =>
 	`Never included: ${hidden.length ? 'other hidden folders' : 'hidden folders'} such as .obsidian, notes you marked Private, and login files known by their name (.env, *.pem…). A password in any other note or file is included.`
-export const GIVE = `Whole vault: chats can read and edit what you can, also what others share with you and what you add later, until you end it. ${neverIncluded()}`
+/**
+ * What an access gives and leaves out beside its folders, a paragraph each.
+ * @param privateToo - it has, or will have, files its person marked Private
+ */
+export const whatComes = (hidden: readonly string[], privateToo: boolean): string[] => (privateToo ? [`It gets what you can see in its folders, also ${PRIVATE_TOO}`, staysOut(hidden)] : [neverIncluded(hidden)])
+export const give = (privateToo: boolean): string =>
+	`Whole vault: chats can read and edit what you can, also what others share with you and what you add later, until you end it. ${privateToo ? `They also get ${PRIVATE_TOO} ${staysOut([])}` : neverIncluded()}`
+
+/** On the page of an access made before Private files could be given, until its person gives them. */
+export const NOT_PRIVATE = {
+	name: "It doesn't get files you marked Private",
+	/** Beside the button. (An AI that has read something has read it: no switch says it can be taken back.) */
+	about: (hidden: readonly string[] = []) =>
+		`Give them, and it gets what you can see in its folders, also notes with passwords or other secrets in them. ${PRIVATE_MEANS} ${staysOut(hidden)} You can't undo this, but you can still leave out folders or end the access.`,
+	button: 'Give them too',
+	/** The server can't give them. */
+	never: 'Your notes marked Private are never given.'
+} as const
+/** After the press, by what the server says the access has now; null: its answer got lost, and it couldn't be asked again. */
+export function privateGiven(name: string, has: boolean | null): string {
+	if (has === null) return `Nobody can say yet whether “${cut(name)}” gets files you marked Private: the server's answer didn't come. Take it that it does, until its page says otherwise.`
+	return has ? `“${cut(name)}” now gets files you marked Private.` : `“${cut(name)}” still doesn't get files you marked Private. Please try again.`
+}
+/** An access to the whole vault wasn't made: what it would have isn't what stood beside the button. */
+export const READ_AGAIN = 'Your server has changed what an access gets since this was shown. Please read it again below, then give access.'
+/** Above the list, once for all accesses that don't have them; null without one. */
+export function notPrivateHint(names: readonly string[]): string | null {
+	if (!names.length) return null
+	return names.length === 1 ? `“${cut(names[0])}” doesn't get files you marked Private. Open it to change that.` : `${names.length} accesses don't get files you marked Private. Open each to change that.`
+}
 
 /**
  * The name an access to the whole vault gets by itself: the first not taken by one that still works. It's what its cursor
@@ -388,7 +436,7 @@ export function logLine(entry: AgentLogEntry): string {
 		case 'made':
 			return 'You made it.'
 		case 'edited':
-			return 'You changed its name, colour, folders or end.'
+			return 'You changed its name, colour, folders or end, or gave it files you marked Private.'
 		case 'new-key':
 			return 'You gave it a new key. The old one stopped working.'
 		case 'ended':
@@ -430,7 +478,6 @@ export const FORM = {
 	rename: 'Rename a folder you keep out in Obsidian only: renamed in another program, or while Obsidian is closed, it counts as a new folder and has what the folder above it has.',
 	/** Under the list, while a folder is on screen whose "Read only" can't be chosen. */
 	proposedAbove: "Below a folder with “Propose changes” you can't choose “Read only”: a lane is for everything in its folder.",
-	includePrivate: 'Off, chats never see notes you marked Private, not even in these folders.',
 	end: "You can end it yourself whenever you want. If you choose a time, nobody gets in with it after that until you give it more. What was made stays.",
 	newFolder: "Its path in the vault. It appears once a chat writes there."
 } as const

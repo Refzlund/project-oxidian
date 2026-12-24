@@ -318,11 +318,11 @@ test('a copy is never more open than what it was taken from', async () => {
 	expect(states(await trusted.calls.laneDiff(laneId))).toHaveLength(5);
 	expect(Object.keys(contentsOn(basia)).filter((p) => p.startsWith('Agents/'))).toEqual([`${LANE}/about.md`]);
 
-	// Another of his agents, that wasn't given his Private notes, sees none of their copies either.
+	// Another of his agents, that wasn't given his Private notes, sees none of their copies either, nor one that is narrower than its place.
 	const other = await joinAgent(world, await makeAgent(laptop, 'Other', [{ path: 'Agents', level: 'read' }, { path: 'Site', level: 'read' }]));
 	const seen = (await other.engine.api.snapshot()).files.map((f) => f.path).filter((p) => p.startsWith('Agents/'));
-	expect(seen.sort()).toEqual([`${LANE}/about.md`, `${LANE}/quiet/rule.md`]);
-	expect(states(await other.calls.laneDiff(laneId)).map((s) => s.split(':')[0])).toEqual(['about.md', 'quiet/rule.md']);
+	expect(seen.sort()).toEqual([`${LANE}/about.md`]);
+	expect(states(await other.calls.laneDiff(laneId)).map((s) => s.split(':')[0])).toEqual(['about.md']);
 	expect(await codeOf(other.calls.laneTexts(laneId, 'plan.md'))).toBe('not-found');
 
 	// Kept from her after it was taken: taking it again doesn't show her the new text.

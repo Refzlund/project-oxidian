@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import type { CommitOp, PathSetting, Principal } from '@oxidian/protocol';
 import type { Attachments } from '../src/core/attachments';
-import type { FileRow } from '../src/core/rows';
+import type { Reader } from '../src/core/access';
+import { getFile, type FileRow } from '../src/core/rows';
 import type { Sql } from '../src/core/sql';
 import { VaultCore } from '../src/core/vault';
 import { bunSql } from '../src/local/bun-sql';
@@ -17,11 +18,14 @@ import { PRIVATE, updatedVault, type UpdatedVault } from './updated-vault';
 
 /** What these look into of `Sharing`. */
 interface Inside {
+	level(reader: Reader, row: FileRow): string;
+	agentMade: { forget(): void };
 	attachments: Attachments;
 	recompute(id: string, editor: unknown, created?: boolean, was?: string, making?: boolean, via?: string): string[];
 	recomputeAttachments(note: FileRow, editor: unknown, embedded?: boolean): void;
 	changerOf(id: string, editor: unknown): unknown;
 	embedders(row: FileRow): FileRow[];
+	naming(notes: FileRow[], row: FileRow): FileRow[];
 }
 const inside = (core: VaultCore) => (core as unknown as { sharing: Inside }).sharing;
 
@@ -48,7 +52,7 @@ function asBefore(core: VaultCore, sql: Sql): VaultCore {
 	for (const [what, make] of [['ofFile', 2], ['ofName', 2], ['ofEmbeds', 2], ['ofAll', 1]] as const) sharing.attachments[what] = ((...args: unknown[]) => (args[make] as () => unknown)()) as never;
 	sharing.embedders = (row) => {
 		const path = row.path.toLowerCase();
-		return sql
+		const notes = sql
 			.all<FileRow & { target: string }>(
 				'SELECT f.*, e.target FROM embeds e JOIN files f ON f.file_id = e.note_id WHERE f.deleted = 0 AND f.owner = ? AND (e.target = ? OR e.target = ?)',
 				row.owner,
@@ -56,6 +60,7 @@ function asBefore(core: VaultCore, sql: Sql): VaultCore {
 				path.slice(path.lastIndexOf('/') + 1)
 			)
 			.filter((note) => resolve(sql, note.target, row.owner).includes(row.file_id));
+		return sharing.naming(notes, row);
 	};
 	// What a note embedded until now counts too, when it embeds nothing any more (`embedded`).
 	sharing.recomputeAttachments = (note, editor, embedded = false) => {
@@ -90,8 +95,12 @@ function wholeFacts(path: string, text: string): WorkerFacts {
 	return { private: facts.ok ? isPrivate(facts.value.properties) : true, facts: JSON.stringify(storedFacts(facts)) };
 }
 
-/** The same random changes to two vaults, one of them `asBefore`; every table compared after each. `look` is asked of the other one then. */
-function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) => void): number {
+/**
+ * The same random changes to two vaults, one of them `asBefore`; every table compared after each. `look` is asked of the other one then.
+ * @param withPrivate - some agents get their person's Private files, switched on and off, in a vault of one person at first or of three. In
+ *   the first vault, each of them is asked after every change about every file it has: whether it was given a closed one is then noted there
+ */
+function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) => void, withPrivate = false): number {
 	const random = numbers(seed);
 	const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)];
 	const chance = (p: number) => random() < p;
@@ -142,8 +151,60 @@ function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) 
 	const people = [arthur];
 	const agents: Principal[] = [];
 	const join = (name: string) => people.push(as(both((core) => core.claim(core.invite(arthur, 'person'), name, name, name))));
-	join('Basia');
-	join('Carl');
+	if (!withPrivate || seed % 2) {
+		join('Basia');
+		join('Carl');
+	}
+	/** What the machine of each agent with Private files got the last time it asked, by the agent's id. */
+	const has = new Map<string, { fileId: string; version: number }[]>();
+	/** What a device gets now: asked in both vaults when that may be noted there. */
+	const filesOf = (by: Principal) => {
+		if (!withPrivate) return after.core.snapshot(by).files;
+		const { files } = both((core) => core.snapshot(by));
+		const agent = after.core.people.agents.notEnded().find(({ agent }) => agent.agentId === agentOf.get(by.device));
+		if (agent?.agent.includePrivate) has.set(agent.agent.agentId, files.map(({ fileId, version }) => ({ fileId, version })));
+		return files;
+	};
+	/** The agents by their machines. */
+	const agentOf = new Map<string, string>();
+	/** (Of a file it made, that somebody else has written in since, it has what it made itself.) */
+	const askOf = (reader: Reader, { fileId, version }: { fileId: string; version: number }) => {
+		const row = getFile(before.sql, fileId);
+		if (!row || row.deleted || (row.version !== version && before.core.people.agents.made(reader.agent!.agentId, fileId))) return 'hidden';
+		return inside(before.core).level(reader, row);
+	};
+	const askOfAll = () => {
+		for (const reader of before.core.people.agents.notEnded()) if (reader.agent.includePrivate) for (const file of has.get(reader.agent.agentId) ?? []) askOf(reader, file);
+	};
+	/** Those that were given a closed file go on as if they weren't, with what they would have then: so that what closes next is asked about too. */
+	const startAnew = () => {
+		const { sql } = before.core as unknown as { sql: Sql };
+		for (const reader of before.core.people.agents.notEnded()) {
+			const [agentId, key] = [reader.agent.agentId, `closed-given:${reader.agent.agentId}`];
+			const isNoted = () => sql.all('SELECT 1 FROM meta WHERE key = ?', key).length > 0;
+			if (!isNoted()) continue;
+			const getsOpen = (file: { fileId: string; version: number }) => {
+				let gets = false;
+				const undone = new Error();
+				try {
+					sql.tx(() => {
+						sql.run('DELETE FROM meta WHERE key = ?', key);
+						inside(before.core).agentMade.forget();
+						gets = askOf(reader, file) !== 'hidden' && !isNoted();
+						throw undone;
+					});
+				} catch (error) {
+					if (error !== undone) throw error;
+				}
+				return gets;
+			};
+			has.set(agentId, (has.get(agentId) ?? []).filter(getsOpen));
+			for (const side of sides) {
+				side.sql.run('DELETE FROM meta WHERE key = ?', key);
+				inside(side.core).agentMade.forget();
+			}
+		}
+	};
 
 	const embed = () => pick([(n: string) => `![[${n}]]`, (n: string) => `![[${n}#page=2|200]]`, (n: string) => `![[${pick(FOLDERS)}${n}]]`, (n: string) => `![](../${encodeURI(n)})`, (n: string) => `![[${n.toUpperCase()}]]`])(pick(NAMES));
 	const text = () => `${chance(0.35) ? PRIVATE : ''}${chance(0.2) ? '#hush\n' : ''}${Array.from({ length: Math.floor(random() * 3) }, embed).join(' ')}\n`;
@@ -165,7 +226,7 @@ function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) 
 		});
 	const step = () => {
 		const by = chance(0.65) ? arthur : pick([...people, ...agents]);
-		const files = after.core.snapshot(by).files;
+		const files = filesOf(by);
 		const file = files.length ? pick(files) : null;
 		const some = (): CommitOp[] => {
 			if (!file || chance(0.55)) return [chance(0.4) ? picture(pick(FOLDERS) + pick(NAMES), { base: null }) : { op: 'note', path: pick(FOLDERS) + pick(NOTES), update: noteOf(text()), mtime: 1 }];
@@ -194,13 +255,24 @@ function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) 
 			() => {
 				// (More than `Attachments` keeps lists of, and of several people, some with a folder alone.)
 				if (agents.length >= 10) return;
+				const includePrivate = withPrivate && chance(0.7);
 				const [owner, folders, secret] = [chance(0.7) ? arthur : pick(people), pick([[''], ['One'], ['Two', 'A']]), `key ${draws}`];
-				let made: { person: string; device: string } | null = null;
+				let made: { person: string; device: string; agent: { agentId: string } } | null = null;
 				tried((core) => {
-					const { agentId } = core.agentCreate(owner, { name: `Claude ${draws}`, folders: folders.map((path) => ({ path, level: 'edit' as const })), includePrivate: false, hidden: [], hiddenExact: false, days: 30 }, secret);
+					const { agentId } = core.agentCreate(owner, { name: `Claude ${draws}`, folders: folders.map((path) => ({ path, level: 'edit' as const })), includePrivate, hidden: [], hiddenExact: false, days: 30 }, secret);
 					made = core.agentSignIn(agentId, secret, { name: 'cloud' });
 				});
-				if (made) agents.push({ vault: 'v', ...(made as { person: string; device: string }) });
+				if (!made) return;
+				const { person, device, agent } = made as { person: string; device: string; agent: { agentId: string } };
+				agents.push({ vault: 'v', person, device });
+				agentOf.set(device, agent.agentId);
+			},
+			// Whether one gets Private files is changed. (Its machine then asks for all it may have.)
+			() => {
+				if (!withPrivate || !agents.length) return;
+				const [{ person, device }, includePrivate] = [pick(agents), chance(0.7)];
+				tried((core) => core.agentEdit(people.find((one) => one.person === person)!, agentOf.get(device)!, { includePrivate }));
+				has.delete(agentOf.get(device)!);
 			},
 			// A note sent as a whole file: it's an attachment by its kind and a note by its name, until it's renamed to a picture's.
 			() => {
@@ -225,7 +297,7 @@ function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) 
 				const [agent, base] = [pick(agents), pick(['One', 'Two', 'A'])];
 				let laneId = '';
 				tried((core) => (laneId = core.laneOpen(agent, { name: 'try', base }).laneId));
-				const there = after.core.snapshot(agent).files.filter(({ path }) => path.startsWith(`${base}/`)).map(({ path }) => path.slice(base.length + 1));
+				const there = filesOf(agent).filter(({ path }) => path.startsWith(`${base}/`)).map(({ path }) => path.slice(base.length + 1));
 				if (laneId && there.length) ((paths) => tried((core) => core.laneTake(agent, laneId, paths, false)))([pick(there)]);
 			},
 			// The server starts again as after an update: it works out every file anew.
@@ -258,12 +330,14 @@ function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) 
 
 	let rows = 0;
 	for (let i = 0; i < steps; i++) {
+		if (withPrivate && chance(0.7)) startAnew();
 		step();
 		if (chance(0.5)) {
 			now += pick([500, 2000, 31_000]);
 			both((core) => core.tick());
 		}
-		for (const table of TABLES) {
+		askOfAll();
+		for (const table of [...TABLES, "meta WHERE key LIKE 'closed-given:%'"]) {
 			const [was, is] = sides.map(({ sql }) => sql.all(`SELECT * FROM ${table}`).map((row) => JSON.stringify(row)).sort());
 			rows += is.length;
 			expect([seed, i, table, is]).toEqual([seed, i, table, was]);
@@ -294,11 +368,17 @@ test('passing over the attachments nothing would come of leaves every table as w
 	expect(asked).toBeGreaterThan(SEEDS * 50);
 }, 600_000);
 
+test('that an access was given a closed file is noted as if it were asked about every file it has after every change, in random vaults', () => {
+	let noted = 0;
+	for (let seed = 1; seed <= SEEDS; seed++) compare(seed, 40, (_, sql) => (noted += sql.all("SELECT 1 FROM meta WHERE key LIKE 'closed-given:%'").length), true);
+	expect(noted).toBeGreaterThan(SEEDS * 5);
+}, 600_000);
+
 test('all tables that working an attachment out goes by are looked at when they are written', async () => {
 	const { BY_FILE, COUNTS_IN_META, FOR_ALL, FOR_AGENTS } = await import('../src/core/attachments');
 	const read = new Set<string>();
 	const watched = new WeakSet<VaultCore>();
-	for (let seed = 1; seed <= 12; seed++)
+	for (let seed = 1; seed <= 24; seed++)
 		compare(seed, 25, (core) => {
 			if (watched.has(core)) return;
 			watched.add(core);
@@ -327,7 +407,7 @@ test('all tables that working an attachment out goes by are looked at when they 
 				const keep = attachments[what] as (...args: unknown[]) => unknown;
 				attachments[what] = ((...args: unknown[]) => keep.apply(attachments, args.map((arg, i) => (i === make ? () => during(arg as () => unknown) : arg)))) as never;
 			}
-		});
+		}, seed > 12);
 	expect(read.size).toBeGreaterThan(5);
 	expect([...read].filter((table) => ![BY_FILE, FOR_ALL, FOR_AGENTS].some((tables) => tables.has(table)))).toEqual([]);
 }, 120_000);

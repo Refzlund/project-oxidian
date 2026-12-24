@@ -1,4 +1,4 @@
-import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type CommitResult, type Claim, type ErrorCode, type FileMeta, type FoldersState, type Level, type LogEntry, type OthersSee, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
+import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type AgentsGet, type CommitOp, type CommitResult, type Claim, type ErrorCode, type FileMeta, type FoldersState, type Level, type LogEntry, type OthersSee, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { mendWrites, PART, waitsBeside } from './cut-short';
 import { clearOwnCopies, isOwnCode, ownCodeDir, OwnUpdates, runsOxidian } from './plugin-code';
 import { PluginStaging } from './plugin-staging';
@@ -12,7 +12,7 @@ import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, free
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
-import { othersSee, type AskedPath } from './others-see';
+import { agentsGet, othersAndAgents, othersSee, type AskedPath } from './others-see';
 import { lastRead, moveAside, readSaved, syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { MadeEmpty } from './made-empty';
 import { sameStat } from './landing';
@@ -1284,8 +1284,30 @@ export class SyncEngine {
 		if (!(await this.loaded())) return new Map();
 		const before = await this.nothingWaits();
 		const seen = await othersSee(this.api, asked, (path) => willSync(this.ctx, path) && this.deviceModeOf(path) !== 'skip');
-		if (!before || !(await this.nothingWaits())) for (const [path, others] of seen) if (!others) seen.set(path, 'unknown');
+		await this.keepSure(seen, before);
 		return seen;
+	}
+
+	/** Takes back that nobody sees a file, when something of this device waited before the server was asked, or waits now. */
+	private async keepSure(seen: Map<string, OthersSee>, before: boolean): Promise<void> {
+		if (!before || !(await this.nothingWaits())) for (const [path, others] of seen) if (!others) seen.set(path, 'unknown');
+	}
+
+	/**
+	 * @description Whether an AI access of this person gets what is at some paths, or a new file there, or why not, by the server's word
+	 *   now. What can't be told is missing, and so is everything from an older server.
+	 */
+	async agentsGet(asked: readonly AskedPath[]): Promise<Map<string, AgentsGet>> {
+		return (await this.loaded()) ? agentsGet(this.api, asked, (path) => willSync(this.ctx, path) && this.deviceModeOf(path) !== 'skip') : new Map();
+	}
+
+	/** `othersSee` and `agentsGet` of the same paths, in one request. */
+	async othersAndAgents(asked: readonly AskedPath[]): Promise<{ others: Map<string, OthersSee>; agents: Map<string, AgentsGet> }> {
+		if (!(await this.loaded())) return { others: new Map(), agents: new Map() };
+		const before = await this.nothingWaits();
+		const both = await othersAndAgents(this.api, asked, (path) => willSync(this.ctx, path) && this.deviceModeOf(path) !== 'skip');
+		await this.keepSure(both.others, before);
+		return both;
 	}
 
 	/** Whether the last look at everything was a whole one, and nothing waits since: to be sent, moved or deleted, or for the person. */

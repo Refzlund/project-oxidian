@@ -384,14 +384,17 @@ test('what an agent opens up stays closed until its person shares it: to their o
 	await online(basia);
 	await world.settle(3);
 	expect([...basia.fs.files.keys()].filter((p) => p.startsWith('Site/')).sort()).toEqual(['Site/open.md']);
-	expect(await sees(plain)).toEqual(seen);
+	// (The note held from her beside one she has is narrower than its place now, and so not for an access without Private files.)
+	const beside = ['Site/open.md'];
+	expect(await sees(plain)).toEqual(beside);
 
-	// Shared by its person: there for both, the picture in it too.
+	// Shared by its person: there for both, the picture in it too once she has that.
 	const { fileId } = await fileAt(laptop, 'Site/plan.md');
 	await laptop.engine.api.release(fileId);
 	expect((await plain.engine.api.changes(at)).rescope).toBe(true);
-	expect(await sees(plain)).toEqual([...seen, 'Site/plan.md', 'Site/plan.png']);
+	expect(await sees(plain)).toEqual([...beside, 'Site/plan.md']);
 	await world.settle(3);
+	expect(await sees(plain)).toEqual([...beside, 'Site/plan.md', 'Site/plan.png']);
 	expect(basia.fs.text('Site/plan.md')).toContain('secretplan');
 	expect(await held()).toEqual(kept.filter((path) => path !== 'Site/plan.md').map((path) => `held ${path}`));
 

@@ -512,6 +512,7 @@ export class Machine {
 			kept,
 			folders: self.folders,
 			...givenHidden(self),
+			includePrivate: self.includePrivate,
 			...(await this.told(unsent)),
 			leftOut: this.leftOut(),
 			conflicts: this.conflicts,

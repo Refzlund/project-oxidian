@@ -66,8 +66,22 @@ describe('statuses', () => {
 	})
 
 	test('a file nobody else is in the vault for is shared', () => {
-		const alone = buildTree({ now: 0, settings: [], entries: [own('A.md', { access: [] })] }, ME)
+		const alone = buildTree({ now: 0, settings: [], entries: [own('A.md', { access: [] }), own('Made.md', { access: [], agentMade: true })] }, ME)
 		expect((findNode(alone, 'A.md') as FileNode).status).toBe('shared')
+		// But for one an AI made that waits for its owner: it's held from whoever is invited later.
+		expect((findNode(alone, 'Made.md') as FileNode).status).toBe('held')
+	})
+
+	test('a file an AI made and its person marked Private is Private, in its folder and in the filter too, unless somebody gets it', () => {
+		const mark = { kind: 'file' as const, target: 'x', level: 'hidden' as const }
+		const made = (access: SharingAccess[], more = {}) => buildTree({ now: 0, settings: [], entries: [own('Work/A.md', { access, agentMade: true, ...more })] }, ME)
+		for (const more of [{ settings: [mark] }, { property: true }])
+			for (const access of [[], hiddenFromAll]) {
+				const work = findNode(made(access, more), 'Work') as FolderNode
+				expect([(work.children[0] as FileNode).status, work.summary]).toEqual(['private', 'private'])
+			}
+		expect((findNode(made(hiddenFromAll), 'Work/A.md') as FileNode).status).toBe('held')
+		expect((findNode(made(editByAll, { settings: [mark] }), 'Work/A.md') as FileNode).status).toBe('held')
 	})
 
 	test('the countdown is moved to my clock', () => {

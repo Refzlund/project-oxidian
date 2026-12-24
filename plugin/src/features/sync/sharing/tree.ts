@@ -185,7 +185,11 @@ function fileNode(entry: SharingEntry, me: PersonId, skew: number): FileNode {
 function ownStatus(entry: SharingEntry, skew: number): { status: Status; opensAt: number | null } {
 	const mine = entry.mine!
 	if (mine.waiting) return { status: 'new', opensAt: null }
-	if (mine.access.some((a) => a.held)) return { status: 'held', opensAt: null }
+	// What an AI made and its person then marked Private is Private, whatever else it waits for.
+	const covered = mine.property || mine.settings.length > 0
+	if (mine.agentMade && covered && mine.access.every((a) => a.level === 'hidden' && !a.pending)) return { status: 'private', opensAt: null }
+	// (Also while nobody else is here yet: it's held from whoever is invited later.)
+	if (mine.agentMade || mine.access.some((a) => a.held)) return { status: 'held', opensAt: null }
 	const pending = mine.access.filter((a) => a.pending && a.loosenAt !== null)
 	if (pending.length) return { status: 'becoming', opensAt: Math.min(...pending.map((a) => a.loosenAt!)) + skew }
 	if (!mine.access.length) return { status: 'shared', opensAt: null }
@@ -270,6 +274,28 @@ export function toggleOps(node: TreeNode): { makePrivate: boolean; ops: ToggleOp
 	if (node.reasons.some((r) => r.kind === 'file')) ops.push({ op: 'mark', kind: 'file', target: node.fileId, level: null })
 	if (toggle.state === 'on' && toggle.removesProperty) ops.push({ op: 'unproperty', path: node.path })
 	return { makePrivate, ops }
+}
+
+/**
+ * Whether no other person gets one of the reader's files, or any of theirs in a folder: not now, and not once a wait is over.
+ * → NOTE: persons only. The server's answer says nothing here of the reader's own agents, nor of who is invited later.
+ */
+export function isClosed(node: TreeNode): boolean {
+	const files = node.kind === 'file' ? [node] : filesIn(node).filter((f) => f.mine)
+	// (An empty folder has nothing but its mark to go by.)
+	if (!files.length) return toggleOf(node).state === 'on'
+	return files.every((f) => (f.entry.mine?.access ?? []).every((a) => a.level === 'hidden' && !a.pending))
+}
+
+/** Whether a row has a mark, its own or a folder's above it, while others get files of it still. */
+export const isMarkedOpen = (node: TreeNode): boolean => toggleOf(node).state === 'on' && !isClosed(node)
+
+/** The mark once more, for a row that has it while others get files of it still. Null for any other. */
+export function markAgain(node: TreeNode): ReturnType<typeof toggleOps> {
+	const toggle = toggleOf(node)
+	if (toggle.state !== 'on' || toggle.locked || !isMarkedOpen(node)) return null
+	const [kind, target] = node.kind === 'folder' ? (['folder', node.path] as const) : (['file', node.fileId] as const)
+	return { makePrivate: true, ops: [{ op: 'mark', kind, target, level: 'hidden' }] }
 }
 
 // ── Filtering and rows ──

@@ -213,7 +213,9 @@ export type FilesAtRequest = v.InferOutput<typeof FilesAtRequest>;
 /** Whether anybody else sees the files at some paths, or would see new ones there (`OthersSeeAnswer`). `folders`: new ones right in them. */
 export const OthersSeeRequest = v.object({
 	files: v.pipe(v.array(path), v.maxLength(LIMITS.filesAtBatch)),
-	folders: v.pipe(v.array(path), v.maxLength(LIMITS.filesAtBatch))
+	folders: v.pipe(v.array(path), v.maxLength(LIMITS.filesAtBatch)),
+	/** Also whether the caller's own AI accesses get them (`AgentsGet`). */
+	agents: v.optional(v.literal(true))
 });
 export type OthersSeeRequest = v.InferOutput<typeof OthersSeeRequest>;
 
