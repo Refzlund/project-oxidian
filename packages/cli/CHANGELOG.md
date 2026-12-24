@@ -1,5 +1,13 @@
 # @oxidian/cli
 
+## 0.4.4
+
+### Patch Changes
+
+- Updated dependencies [cc8730c]
+- Updated dependencies [cc8730c]
+  - @oxidian/sync-client@0.3.3
+
 ## 0.4.3
 
 ### Patch Changes

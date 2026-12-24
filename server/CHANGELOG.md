@@ -1,5 +1,14 @@
 # @oxidian/server
 
+## 0.8.6
+
+### Patch Changes
+
+- Updated dependencies [cc8730c]
+- Updated dependencies [cc8730c]
+  - @oxidian/sync-client@0.3.3
+  - @oxidian/cli@0.4.4
+
 ## 0.8.5
 
 ### Patch Changes
