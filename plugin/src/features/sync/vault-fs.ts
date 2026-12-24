@@ -1,6 +1,6 @@
 import type { App, DataAdapter, FileSystemAdapter } from 'obsidian'
 import { opensHiddenFolder } from '@oxidian/paths'
-import { LANDING_TRIES, PART, sameStat, type Entry, type Landing, type Stat, type VaultFs } from '@oxidian/sync-client'
+import { LANDING_TRIES, PART, sameStat, type Entry, type Landing, type Stat, type Unseen, type VaultFs } from '@oxidian/sync-client'
 import { replaceFile, SMALL_FILE, type ReplacingDisk } from './replace-file'
 
 const PIECE = 4 * 1024 * 1024
@@ -73,20 +73,32 @@ export class ObsidianVaultFs implements VaultFs {
 		return this.adapter.exists(`${folder}/.git`)
 	}
 
+	private notSeen: Unseen[] = []
+
+	unseen(): Unseen[] {
+		return this.notSeen
+	}
+
 	/** → NOTE: files of a write that was cut short are listed too: the engine puts back or clears each (`mendWrites`). */
 	async list(): Promise<Entry[]> {
 		const out: Entry[] = []
 		const repos: string[] = []
+		const notSeen: Unseen[] = []
 		const walk = async (dir: string) => {
-			const listed = await this.adapter.list(dir)
+			const listed = await this.listFolder(dir, notSeen)
 			// A git repository inside the vault (a code project) never syncs; git syncs it. A worktree's `.git`, and a submodule's, is a file.
-			if (dir && [...listed.folders, ...listed.files].some((path) => path.slice(path.lastIndexOf('/') + 1) === '.git')) {
+			const all = [...listed.folders, ...listed.files, ...notSeen.map(({ path }) => path)]
+			if (dir && all.includes(`${dir}/.git`)) {
 				repos.push(dir)
 				return
 			}
 			for (const file of listed.files) {
-				const stat = await this.adapter.stat(file)
-				if (stat?.type === 'file') out.push({ path: file, size: stat.size, mtime: stat.mtime })
+				try {
+					const stat = await this.adapter.stat(file)
+					if (stat?.type === 'file') out.push({ path: file, size: stat.size, mtime: stat.mtime })
+				} catch (e) {
+					notSeen.push({ path: file, why: whyNot(e) })
+				}
 			}
 			for (const folder of listed.folders) {
 				const name = folder.slice(folder.lastIndexOf('/') + 1)
@@ -97,11 +109,56 @@ export class ObsidianVaultFs implements VaultFs {
 		}
 		await walk('')
 		this.repos = repos
+		this.notSeen = notSeen
 		return out
 	}
 
+	/**
+	 * What lies in a folder, as Obsidian names it.
+	 * → KEY: the adapter answers for all of a folder or not at all: one link in it that leads nowhere (its drive was taken out), or one
+	 *   thing in it that may not be looked at, and it fails. On a computer each is then asked for by itself, by Node.
+	 * @param notSeen - gets the folder, or what in it can't be looked at
+	 * @throws when it's the vault's own folder that can't be read, or links go round in a circle
+	 */
+	private async listFolder(dir: string, notSeen: Unseen[]): Promise<{ files: string[]; folders: string[] }> {
+		const listed: { files: string[]; folders: string[] } = { files: [], folders: [] }
+		let names: string[]
+		try {
+			return await this.adapter.list(dir)
+		} catch (e) {
+			// RECOVER: a phone's fails for the folder itself alone.
+			if (this.desktop) names = await nodeFs().readdir(this.onComputer(dir)).catch((e: unknown) => this.cantList(dir, e, notSeen))
+			else names = this.cantList(dir, e, notSeen)
+		}
+		for (const name of names) {
+			// (The adapter's own way to write a name.)
+			const path = (dir ? `${dir}/${name}` : name).replace(/[\u00a0\u202f]/g, ' ').normalize('NFC')
+			try {
+				const found = await this.adapter.stat(path)
+				if (found) listed[found.type === 'file' ? 'files' : 'folders'].push(path)
+				else await surelyGone(path, this.onComputer)
+			} catch (e) {
+				if (goesRound(path, e)) throw e
+				notSeen.push({ path, why: whyNot(e) })
+			}
+		}
+		return listed
+	}
+
+	/** A folder can't be listed: it's noted as that, and nothing in it is known. @throws for the vault's own, or in a circle of links */
+	private cantList(dir: string, e: unknown, notSeen: Unseen[]): string[] {
+		if (!dir || goesRound(dir, e)) throw e
+		notSeen.push({ path: dir, why: whyNot(e) })
+		return []
+	}
+
+	/** A vault path as Node knows it, on a computer. */
+	private readonly onComputer = (path: string): string => (this.adapter as FileSystemAdapter).getFullPath(path)
+
+	/** @throws when the disk won't say, or can't be seen now (`surelyGone`) */
 	async stat(path: string): Promise<Stat | null> {
 		const stat = await this.adapter.stat(path)
+		if (!stat && this.desktop) await surelyGone(path, this.onComputer)
 		return stat?.type === 'file' ? { size: stat.size, mtime: stat.mtime } : null
 	}
 
@@ -341,9 +398,52 @@ export class ObsidianVaultFs implements VaultFs {
 	}
 }
 
+const nodeFs = () => (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs').promises
+
+/** What the disk said, for a person to read. */
+const whyNot = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** Fewer links than any system follows on one path before it gives up (32 on a Mac, 40 on Linux, 63 on Windows). */
+const LINKS_FOLLOWED = 30
+
+/**
+ * Whether links went round in a circle, a folder's to one that it lies in, until the system gave up.
+ * → KEY: such a list has every file many times over, under longer and longer names. Taken for whole up to there, each would be sent as a
+ *   new file. (A link to itself is refused at once, and is only one that leads nowhere.) With a long name in the circle, a path grows too
+ *   long (1,024 characters on a Mac) before the links are too many: after how many folders can't be said.
+ */
+const goesRound = (path: string, e: unknown): boolean => {
+	const { code } = (e ?? {}) as NodeJS.ErrnoException
+	return code === 'ENAMETOOLONG' || (code === 'ELOOP' && path.split('/').length > LINKS_FOLLOWED)
+}
+
+/**
+ * @description Makes sure, on a computer, that a file isn't there, rather than that it can't be seen now.
+ * → KEY: Obsidian answers both alike. Of a folder that is a link to a drive that was taken out, or of a whole vault on that drive, every
+ *   file would be taken for deleted, and go for everyone.
+ * @param full - a vault path as Node knows it
+ * @throws when a link on the way leads nowhere, the vault's own folder isn't there, or the disk won't say
+ */
+async function surelyGone(path: string, full: (path: string) => string): Promise<void> {
+	const { lstat, stat } = nodeFs()
+	const found = <T>(look: Promise<T>) =>
+		look.catch((e: NodeJS.ErrnoException) => {
+			if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null
+			throw e
+		})
+
+	// The nearest thing above it that is there says it: a folder (then it's gone), or a link to something that isn't.
+	for (let at = path; ; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) {
+		const here = await found(lstat(full(at)))
+		if (here?.isSymbolicLink() && !(await found(stat(full(at))))) throw new Error(`"${at}" is a link to something that isn't there now`)
+		if (here) return
+		if (!at) throw new Error("the vault's folder isn't there now")
+	}
+}
+
 /** A computer's disk, by Node: `rename` replaces a file at once. `full`: a vault path as Node knows it. */
 function computersDisk(full: (path: string) => string): ReplacingDisk {
-	const node = (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs').promises
+	const node = nodeFs()
 	const rename = (from: string, to: string) => node.rename(full(from), full(to))
 	return {
 		exists: (path) =>

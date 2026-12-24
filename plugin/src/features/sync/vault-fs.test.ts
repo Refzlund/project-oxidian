@@ -668,11 +668,24 @@ describe('on the desktop, a file written over an older one', () => {
 			getFullPath: full,
 			queue,
 			reconcileInternalFile: async () => {},
+			// (Null too for what is there and leads nowhere, as Obsidian's.)
 			stat: (path: string) =>
 				queue(async () => {
-					if (!(await exists(path))) return null
-					const { size, mtimeMs } = await promises.stat(full(path))
-					return { type: 'file', size, mtime: Math.round(mtimeMs) }
+					const found = await promises.stat(full(path)).catch((e: NodeJS.ErrnoException) => {
+						if (e.code !== 'ENOENT') throw e
+						return null
+					})
+					return found && { type: found.isDirectory() ? 'folder' : 'file', size: found.size, mtime: Math.round(found.mtimeMs) }
+				}),
+			// (As Obsidian's 1.16.2: whatever is wrong with one thing in a folder fails all of it.)
+			list: (path: string) =>
+				queue(async () => {
+					const listed = { files: [] as string[], folders: [] as string[] }
+					for (const name of await promises.readdir(full(path))) {
+						const at = path ? `${path}/${name}` : name
+						listed[(await promises.stat(full(at))).isDirectory() ? 'folders' : 'files'].push(at)
+					}
+					return listed
 				}),
 			// As the desktop's adapter has it: Node's fs, whose `rename` takes a callback.
 			fs: { rename: () => steps.push('callback rename') },
@@ -701,6 +714,117 @@ describe('on the desktop, a file written over an older one', () => {
 			}
 		}
 	}
+
+	test("a file that can't be seen now, its drive taken out or the whole vault with it, isn't told as gone", async () => {
+		const { fs, full, done } = await desktop()
+		const { mkdir, mkdtemp, rename, rm, symlink, writeFile } = await import('node:fs/promises')
+		const { tmpdir } = await import('node:os')
+		const { join } = await import('node:path')
+		const drive = await mkdtemp(join(tmpdir(), 'oxidian-drive-'))
+		try {
+			await writeFile(join(drive, 'a.md'), 'a')
+			await symlink(drive, full('Drive'), 'junction')
+			await mkdir(full('Notes'))
+			expect((await fs.stat('Drive/a.md'))?.size).toBe(1)
+			for (const path of ['none.md', 'Notes/none.md', 'None/none.md', 'Drive/none.md', 'Drive/None/none.md']) expect([path, await fs.stat(path)]).toEqual([path, null])
+
+			await rename(drive, `${drive}-out`)
+			for (const path of ['Drive/a.md', 'Drive/None/none.md', 'Drive']) await expect(fs.stat(path)).rejects.toThrow('"Drive" is a link to something')
+			expect(await fs.stat('Notes/none.md')).toBeNull()
+
+			await rename(full(''), `${full('')}-out`)
+			await expect(fs.stat('Notes/none.md')).rejects.toThrow("the vault's folder isn't there now")
+			await rename(`${full('')}-out`, full(''))
+		} finally {
+			await done()
+			for (const folder of [drive, `${drive}-out`]) await rm(folder, { recursive: true, force: true })
+		}
+	})
+
+	test("one thing that can't be looked at (a link that leads nowhere, a folder or a file closed to Obsidian) is named, and the rest is listed", async () => {
+		const closed = (path: string) => /[\\/](Private|locked\.md)$/.test(path)
+		const refused = (path: string) => Object.assign(new Error(`EPERM: operation not permitted, '${path}'`), { code: 'EPERM' })
+		const { fs, full, done } = await desktop((own) => ({
+			readdir: (path: string) => (closed(path) ? Promise.reject(refused(path)) : own.readdir(path)),
+			stat: (path: string) => (path.endsWith('locked.md') ? Promise.reject(refused(path)) : own.stat(path))
+		}))
+		const { mkdir, symlink, writeFile } = await import('node:fs/promises')
+		const listed = async () => [(await fs.list()).map((e) => e.path).sort(), fs.unseen().map(({ path }) => path).sort()]
+		try {
+			for (const folder of ['Notes/Deep', 'Private', 'Code']) await mkdir(full(folder), { recursive: true })
+			for (const file of ['a.md', 'Notes/b.md', 'Notes/Deep/c.md', 'Notes/Deep/locked.md', 'Private/d.md', 'Code/x.ts']) await writeFile(full(file), file)
+			await symlink(full('Nowhere'), full('Drive'), 'junction')
+			await symlink(full('Nowhere'), full('Notes/Gone'), 'junction')
+			await symlink(full('Nowhere'), full('Code/.git'), 'junction')
+			await symlink(full('Itself'), full('Itself'), 'junction')
+			expect(await listed()).toEqual([
+				['Notes/Deep/c.md', 'Notes/b.md', 'a.md'],
+				['Code/.git', 'Drive', 'Itself', 'Notes/Deep/locked.md', 'Notes/Gone', 'Private']
+			])
+			expect(fs.gitRepos()).toEqual(['Code'])
+			expect(fs.unseen().find(({ path }) => path === 'Drive')?.why).toBe('"Drive" is a link to something that isn\'t there now')
+
+			// The drive is there again.
+			await mkdir(full('Nowhere'))
+			await writeFile(full('Nowhere/e.md'), 'e')
+			expect((await listed())[0]).toContain('Drive/e.md')
+			expect((await listed())[1]).toEqual(['Itself', 'Notes/Deep/locked.md', 'Private'])
+		} finally {
+			await done()
+		}
+	})
+
+	test("links that go round in a circle, and a vault whose own folder can't be read, are no list at all", async () => {
+		let closed = false
+		const { fs, full, done } = await desktop((own) => ({ readdir: (path: string) => (closed ? Promise.reject(new Error('EACCES: the vault')) : own.readdir(path)) }))
+		const { mkdir, symlink, writeFile, rm } = await import('node:fs/promises')
+		try {
+			await mkdir(full('Notes'))
+			await writeFile(full('Notes/a.md'), 'a')
+			await symlink(full('Notes'), full('Notes/Round'), 'junction')
+			await expect(fs.list()).rejects.toThrow()
+			await rm(full('Notes/Round'))
+			expect((await fs.list()).map((e) => e.path)).toEqual(['Notes/a.md'])
+			closed = true
+			await expect(fs.list()).rejects.toThrow('EACCES: the vault')
+		} finally {
+			await done()
+		}
+	}, 60_000)
+
+	test("links that go round in a circle under a long name, until a Mac finds the path too long: no list either", async () => {
+		// (A Mac takes 1,024 characters: too few for as many rounds as it follows links.)
+		const onMac = <T>(path: string, look: (path: string) => Promise<T>): Promise<T> =>
+			path.length > 1024 ? Promise.reject(Object.assign(new Error('ENAMETOOLONG: name too long'), { code: 'ENAMETOOLONG' })) : look(path)
+		const { fs, full, done } = await desktop((own) => ({
+			readdir: (path: string) => onMac(path, (p) => own.readdir(p)),
+			stat: (path: string) => onMac(path, (p) => own.stat(p)),
+			lstat: (path: string) => onMac(path, (p) => own.lstat(p))
+		}))
+		const { rm, symlink, writeFile } = await import('node:fs/promises')
+		const round = full('Everything that is in this vault, once more')
+		try {
+			await writeFile(full('a.md'), 'a')
+			await symlink(full(''), round, 'junction')
+			await expect(fs.list()).rejects.toThrow('ENAMETOOLONG')
+			await rm(round)
+			expect((await fs.list()).map((e) => e.path)).toEqual(['a.md'])
+		} finally {
+			await done()
+		}
+	}, 60_000)
+
+	test("on a phone, a folder that can't be read is named and the rest listed; the vault's own is no list", async () => {
+		const { app, vault } = fakeApp({ 'a.md': 'a', 'Notes/b.md': 'b', 'Private/c.md': 'c' })
+		const { list } = vault.adapter
+		let closed = 'Private'
+		vault.adapter.list = (dir: string) => (dir === closed ? Promise.reject(new Error(`EACCES: ${dir}`)) : list(dir))
+		const fs = new ObsidianVaultFs(app, false)
+		expect((await fs.list()).map((e) => e.path).sort()).toEqual(['Notes/b.md', 'a.md'])
+		expect(fs.unseen()).toEqual([{ path: 'Private', why: 'EACCES: Private' }])
+		closed = ''
+		await expect(fs.list()).rejects.toThrow('EACCES: ')
+	})
 
 	test("takes its place by the file system's own rename, which replaces it at once", async () => {
 		const { fs, steps, full, done } = await desktop()

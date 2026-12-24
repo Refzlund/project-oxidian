@@ -1,4 +1,5 @@
 import type { SyncProgress } from '@oxidian/sync-client'
+import { PUT_BACK } from './notice-text'
 
 const count = (n: number) => n.toLocaleString('en-US')
 
@@ -65,17 +66,28 @@ export function bigDownload(p: SyncProgress): number | null {
 	return p.state === 'syncing' && p.pull && !p.pull.more && p.pull.total >= BIG_DOWNLOAD ? p.pull.total : null
 }
 
+/** Of the parts of this device's vault that can't be looked at (`SyncProgress.unseen`), at most this many are named. */
+const NAMED = 3
+
+/** What can't be looked at on this device, and why: the first few by name. */
+function unseenText(parts: NonNullable<SyncProgress['unseen']>): string {
+	const named = parts.slice(0, NAMED).map(({ path, why }) => `"${path}" (${why})`)
+	return [...named, ...(parts.length > NAMED ? [`${count(parts.length - NAMED)} more`] : [])].join(', ')
+}
+
 /** Everything the settings and the status bar say about sync, from one progress snapshot. */
 export function describe(p: SyncProgress, server: string, now: number): StatusText {
 	const host = server.replace(/^https?:\/\//, '').replace(/\/$/, '')
 	const connection = p.connected ? `Connected to ${host}` : `Not connected to ${host}. Retrying; changes are kept on this device until then.`
 	const behind = p.log.head - p.log.position
+	const holds = (p.unseen ?? []).filter(({ files }) => files > 0)
+	const empty = (p.unseen ?? []).filter(({ files }) => files === 0)
 	let activity: string
 	let fraction: number | null = null
 	let short: string
 	let beside: string | null = null
 	if (p.state === 'paused') {
-		activity = 'Paused: many files are missing on this device. Nothing is deleted on the server until you confirm.'
+		activity = `Paused: files are missing on this device. ${PUT_BACK} None of them is deleted on the server until you answer.`
 		short = 'Sync paused: see Oxidian settings'
 	} else if (p.scan && p.scan.total > 0) {
 		// By size when there's any: one large video shouldn't look like one file's worth of the work.
@@ -106,8 +118,10 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		activity = 'Syncing…'
 		short = 'Syncing…'
 	} else if (p.state === 'incomplete') {
-		const { failed, notTried, sample, pullFailed } = p.incomplete
+		const { failed, notTried, sample, pullFailed, lookFailed } = p.incomplete
 		const parts: string[] = []
+		if (lookFailed !== undefined) parts.push(`couldn't look through all of this device's files (${lookFailed})`)
+		if (holds.length) parts.push(`can't look at ${unseenText(holds)}, so nothing in there is sent or deleted`)
 		if (pullFailed) parts.push(`couldn't fetch changes from the server (${pullFailed})`)
 		if (failed) parts.push(`${count(failed)} file${failed === 1 ? '' : 's'} couldn't be synced`)
 		if (notTried) parts.push(`${count(notTried)} not tried yet`)
@@ -119,6 +133,7 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		short = 'Offline: changes are kept and sent when back online'
 	} else {
 		activity = p.lastSynced ? `Up to date (checked ${formatAgo(p.lastSynced, now)})` : 'Up to date'
+		if (empty.length) activity += `, but for what this device can't look at: ${unseenText(empty)}`
 		short = 'Synced'
 	}
 	if (p.current) activity += ` · ${p.current}`

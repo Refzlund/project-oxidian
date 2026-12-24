@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { personNoticeText, startedOverText } from './notice-text'
+import { askText, personNoticeText, startedOverText } from './notice-text'
 
 const when = () => 'yesterday'
 
@@ -48,9 +48,17 @@ test("a kind this release doesn't know reads neutrally, never as another kind's 
 	for (const kind of ['recovery-used', 'device-joined', 'phone-link', 'step-up-key', 'agent-made'] as const) expect(personNoticeText({ id: 9, kind, deviceId: 'd', deviceName: 'Pixel', at: 0 }, when)).not.toBe(text)
 })
 
+test('missing files: that they can be put back, and that nothing goes before an answer, comes before the answer', () => {
+	expect(askText(1200)).toBe(
+		"Sync paused: 1,200 files are missing on this device. If you didn't delete what is missing, put it back where it was, and the question ends by itself. None of them is deleted on the server until you answer in Oxidian's settings."
+	)
+	expect(askText(1)).toContain("1 file is missing on this device. If you didn't")
+	expect(askText(1)).toContain("It isn't deleted on the server until you answer")
+})
+
 test('starting over says nothing was deleted, and why, in plain words', () => {
 	expect(startedOverText({ reason: 'other-folder', files: 9, kept: 1 })).toBe(
 		"Sync: this folder isn't the one this device last synced. Nothing was deleted; the vault's files come down to this device again."
 	)
-	expect(startedOverText({ reason: 'emptied', files: 9, kept: 0 })).toContain('every synced file (9) was gone from this folder')
+	expect(startedOverText({ reason: 'emptied', files: 9, kept: 0 })).toContain("all of the vault's notes and files (9) were gone from this folder")
 })

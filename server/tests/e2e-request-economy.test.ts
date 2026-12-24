@@ -70,15 +70,25 @@ test('many files made at once (one paste, one sync tool) go up in a batch, not o
 }, 60_000);
 
 /**
- * The phone's next stat of `path` sees the disk as it is, then the file is saved again with the same bytes (an app
- * re-saving it unchanged): a download planned before that puts itself off (`again`). Returns how many touches ran.
+ * The phone's next stat of `path` as a change from elsewhere is applied to it sees the disk as it is, then the file is
+ * saved again with the same bytes (an app re-saving it unchanged): a download planned before that puts itself off
+ * (`again`). Returns how many touches ran.
+ * → GOTCHA: not at any stat of it. The look for what was taken away comes before, and touched there, the file is only
+ *   planned from its new time: nothing is put off.
  */
 function touchOnce(d: TestDevice, path: string): () => number {
+	const engine = d.engine as unknown as { apply(entry: { file?: { path: string } }, ...rest: unknown[]): Promise<void> };
+	const apply = engine.apply.bind(d.engine);
 	const realStat = d.fs.stat.bind(d.fs);
+	let applying = false;
 	let touched = 0;
+	engine.apply = (entry, ...rest) => {
+		applying ||= entry.file?.path === path;
+		return apply(entry, ...rest);
+	};
 	d.fs.stat = async (p: string) => {
 		const s = await realStat(p);
-		if (p === path && touched === 0) {
+		if (p === path && applying && touched === 0) {
 			touched++;
 			d.fs.put(path, d.fs.text(path)!);
 		}

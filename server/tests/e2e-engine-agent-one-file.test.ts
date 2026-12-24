@@ -228,13 +228,13 @@ test('a note asked for again that can’t be written yet is no delete, holds up 
 	expect(laptop.fs.text('Work/a.md')).toBe('a, and more\n');
 });
 
-for (const what of ['deleted', 'closed to the workspace', 'made read-only for it'] as const)
-	test(`a note asked for again that can’t be written yet, and is then ${what}, doesn’t take the edit in it along: it’s kept aside, and flush says so`, async () => {
+for (const [what, again] of [['deleted', false], ['closed to the workspace', false], ['made read-only for it', false], ['deleted', true], ['closed to the workspace', true]] as const)
+	test(`a note asked for again that can’t be written yet, and is then ${what}${again ? ' while the program isn’t running' : ''}, doesn’t take the edit in it along: it’s kept aside, and flush says so`, async () => {
 		const laptop = await laptopWith({ 'Work/In/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.md': 'c\n', 'Work/d.md': 'd\n' });
 		let cut = false;
 		const net = ((url: string, init?: RequestInit) => (cut && init?.method === 'POST' && /\/notes\//.test(url) ? Promise.reject(new TypeError('no network')) : fetch(url, init))) as typeof fetch;
 		const made = await makeAgent(laptop, 'Claude', FOLDERS);
-		const agent = await agentOf(made, { fetch: net, socket: noSocket });
+		let agent = await agentOf(made, { fetch: net, socket: noSocket });
 		cut = true;
 		agent.fs.put('Work/In/a.md', 'a, and more\n');
 		await agent.engine.syncNow();
@@ -246,16 +246,19 @@ for (const what of ['deleted', 'closed to the workspace', 'made read-only for it
 		end();
 		expect(aside(agent)).toEqual({});
 
+		if (again) await offline(agent);
 		if (what === 'deleted') {
 			laptop.fs.files.delete('Work/In/a.md');
 			await laptop.engine.syncNow();
 		} else await new AgentApi(laptop.engine.api).edit(made.agent.agentId, { folders: [...FOLDERS, { path: 'Work/In', level: what === 'made read-only for it' ? 'read' : 'hidden' }] });
-		const told = heard(agent, 'unsaved');
 		cut = false;
+		// (The new program knows from its list, before it reads what happened meanwhile, that the note was asked for.)
+		if (again) agent = await joinAgent(world, made, ['Work', 'Read'], { fs: agent.fs, store: agent.store, fetch: net, agent: { deleteBrake: BRAKE, formerDevice: agent.info.deviceId } as JoinOptions['agent'] });
+		const told = heard(agent, 'unsaved');
 		const says = [];
 		for (let i = 0; i < 3; i++) says.push(await agent.engine.flush());
 		expect(says.flatMap((s) => s.refused)).toEqual([{ path: 'Work/In/a.md', why: expect.stringContaining('.oxidian/unsaved/Work/In/a.md') }]);
-		expect(told.map((t) => t.path)).toEqual(['Work/In/a.md']);
+		if (!again) expect(told.map((t) => t.path)).toEqual(['Work/In/a.md']);
 		expect(aside(agent)).toEqual({ 'Work/In/a.md': 'a, and more\n' });
 		// Nothing of it went where it no longer belongs.
 		expect((await onServer(laptop)).includes('Work/In/a.md')).toBe(what !== 'deleted');

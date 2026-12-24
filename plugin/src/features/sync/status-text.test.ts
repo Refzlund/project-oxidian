@@ -102,6 +102,9 @@ test('receiving, idle, offline, paused and problems', () => {
 	expect(off.connection).toContain('Not connected to oxidian-sync.me.workers.dev')
 	expect(off.activity).toBe('Offline. Last in sync an hour ago.')
 	expect(at({ state: 'paused' }).short).toBe('Sync paused: see Oxidian settings')
+	expect(at({ state: 'paused' }).activity).toBe(
+		"Paused: files are missing on this device. If you didn't delete what is missing, put it back where it was, and the question ends by itself. None of them is deleted on the server until you answer."
+	)
 	expect(at({ lastError: { message: 'bad-hash', path: 'a.png', at: 1_000_000 } }).problem).toBe('a.png: bad-hash (just now)')
 	expect(at({}).problem).toBeNull()
 })
@@ -115,8 +118,20 @@ test("failures are never shown as synced", () => {
 	expect(s.activity).toBe("Sync incomplete: 1 file couldn't be synced, 29 not tried yet. Tried again every minute. First: N/a.md: over limit")
 	expect(s.short).toBe("Sync incomplete: 1 file couldn't be synced, 29 not tried yet")
 	expect(s.activity).not.toContain('Up to date')
+	const look = at({ state: 'incomplete', incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: null, lookFailed: 'EACCES: Drive' } })
+	expect(look.activity).toBe("Sync incomplete: couldn't look through all of this device's files (EACCES: Drive). Tried again every minute.")
 	const pull = at({ state: 'incomplete', incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: 'The server had a problem.' } })
 	expect(pull.short).toBe("Sync incomplete: couldn't fetch changes from the server (The server had a problem.)")
+})
+
+test("a part of the vault that can't be looked at is named: with synced files in it that is no sync, without it's only said", () => {
+	const drive = { path: 'Drive', why: "it isn't there", files: 37 }
+	const s = at({ state: 'incomplete', unseen: [{ path: 'System', why: 'EPERM', files: 0 }, drive] })
+	expect(s.activity).toBe(`Sync incomplete: can't look at "Drive" (it isn't there), so nothing in there is sent or deleted. Tried again every minute.`)
+	const idle = at({ lastSynced: 1_000_000, unseen: [{ path: 'System', why: 'EPERM', files: 0 }] })
+	expect([idle.activity, idle.short]).toEqual([`Up to date (checked just now), but for what this device can't look at: "System" (EPERM)`, 'Synced'])
+	const five = at({ state: 'incomplete', unseen: Array.from({ length: 5 }, (_, i) => ({ path: `P${i}`, why: 'no', files: 1 })) })
+	expect(five.short).toBe(`Sync incomplete: can't look at "P0" (no), "P1" (no), "P2" (no), 2 more, so nothing in there is sent or deleted`)
 })
 
 test('sizes and times', () => {

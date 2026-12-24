@@ -23,7 +23,7 @@ import { ViewBindings } from './view-binding'
 import { askDisk, Asks } from './asked'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
-import { personNoticeText, startedOverText } from './notice-text'
+import { askText, personNoticeText, startedOverText } from './notice-text'
 import { removePairedFile, writePairedFile } from './paired-file'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -369,7 +369,7 @@ export class SyncController {
 				// (Every pass finds them missing until there's an answer: said once, and again only of another number.)
 				if (deletes === this.askedAbout) return
 				this.askedAbout = deletes
-				new Notice(`Sync paused: ${deletes} files are missing on this device. Confirm in Oxidian's settings to delete them everywhere.`, 0)
+				new Notice(askText(deletes), 0)
 			}),
 			engine.on('config-adopted', ({ files, backup }) =>
 				new Notice(
@@ -415,7 +415,8 @@ export class SyncController {
 			}),
 			engine.on('folder-reset', (reset) => {
 				console.warn('Oxidian: sync started over for this folder', reset)
-				new Notice(startedOverText(reset))
+				// (It stays: Obsidian may still be starting, and a notice of a few seconds is gone before anybody reads it.)
+				new Notice(startedOverText(reset), 0)
 			}),
 			engine.on('unsaved', ({ path, copy }) => new Notice(`You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
 		]

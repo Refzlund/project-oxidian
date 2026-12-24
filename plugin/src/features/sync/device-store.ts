@@ -64,6 +64,12 @@ export function saveDevice(app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage
 }
 
 /**
+ * What Windows keeps at the top of a drive, for a vault that is a whole one: its recycle bin (whose files were thrown away) and a folder
+ * that nobody may read. Never anybody's notes. (Not Linux' `lost+found`, which may be somebody's own folder: the real one can't be read.)
+ */
+const OF_THE_DRIVE = ['$RECYCLE.BIN', '$Recycle.Bin', 'System Volume Information']
+
+/**
  * @description What the sync engine gets from this device's pairing and the person's sync settings (the rest of its
  *   ports are Obsidian's own pieces). The join choices travel with the pairing (see `DeviceState.joinChoices`).
  * @param configDir - the vault's config folder (`.obsidian`)
@@ -77,7 +83,7 @@ export function engineOptions(
 	return {
 		device: state.device,
 		configDir,
-		exclusions: lines(settings.exclusions),
+		exclusions: [...lines(settings.exclusions), ...OF_THE_DRIVE],
 		deviceFiles: lines(settings.deviceFiles),
 		adoptConfig: state.joined === true,
 		joinChoices: state.joinChoices,

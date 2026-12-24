@@ -20,7 +20,8 @@ describe("what the engine gets from this device's pairing", () => {
 		expect(engineOptions(state, settings, '.obsidian')).toEqual({
 			device: state.device,
 			configDir: '.obsidian',
-			exclusions: ['Big/', 'Tmp'],
+			// (And what a system keeps at the top of a drive, for a vault that is one.)
+			exclusions: ['Big/', 'Tmp', '$RECYCLE.BIN', '$Recycle.Bin', 'System Volume Information'],
 			deviceFiles: ['Local.md'],
 			adoptConfig: true,
 			joinChoices: undefined,

@@ -48,6 +48,33 @@ export function sameNames(gone: readonly TreeRecord[], fresh: readonly Entry[]):
 	});
 }
 
+/**
+ * @description Which missing files are in another place now, moved with nothing that said so: for each a new file of its size and time, or
+ *   else of its name (moved and written to, or by a program that keeps no times). Good enough to count them, not to say which is which.
+ * @returns the missing files' paths
+ */
+export function elsewhere(gone: readonly TreeRecord[], fresh: readonly Entry[]): Set<string> {
+	const found = new Set<string>();
+	let left = [...fresh];
+	for (const like of [({ size, mtime }: TreeRecord | Entry) => `${size} ${mtime}`, ({ path }: TreeRecord | Entry) => nameOf(path)]) {
+		const places = new Map<string, Entry[]>();
+		for (const e of left) {
+			const same = places.get(like(e));
+			if (same) same.push(e);
+			else places.set(like(e), [e]);
+		}
+		const taken = new Set<Entry>();
+		for (const rec of gone) {
+			const place = found.has(rec.path) ? undefined : places.get(like(rec))?.pop();
+			if (!place) continue;
+			found.add(rec.path);
+			taken.add(place);
+		}
+		left = left.filter((e) => !taken.has(e));
+	}
+	return found;
+}
+
 function byName(paths: readonly string[]): Map<string, string[]> {
 	const out = new Map<string, string[]>();
 	for (const path of paths) {

@@ -149,6 +149,11 @@ export const nodeFsOver = ({ files }: Disk, step: (what: string) => Promise<void
 		async access(path: string) {
 			if (!files.has(path)) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })
 		},
+		// (The vault's own folder is `''` here.)
+		async lstat(path: string) {
+			if (path && !files.has(path) && ![...files.keys()].some((p) => p.startsWith(`${path}/`))) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })
+			return { isSymbolicLink: () => false }
+		},
 		async stat(path: string) {
 			const file = files.get(path)
 			if (!file) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })

@@ -25,9 +25,24 @@ export interface Landing {
 	over: Stat | null;
 }
 
+/** A part of a vault's disk that can't be looked at now: a folder that may not be read, a link to a drive that isn't there, one file. */
+export interface Unseen {
+	path: string;
+	/** What the disk said, for a person to read. */
+	why: string;
+}
+
 export interface VaultFs {
-	/** Every file in the vault, hidden folders included, but nothing inside a git repository or node_modules. */
+	/**
+	 * Every file in the vault, hidden folders included, but nothing inside a git repository or node_modules.
+	 * @throws when the vault's own folder can't be listed (or, without `unseen`, any part of it)
+	 */
 	list(): Promise<Entry[]>;
+	/**
+	 * What the last `list` couldn't look at, and left out. The rest of it holds. Of what lies at or below these paths nothing is known: it
+	 * isn't missing. Optional: without it, one such part fails the whole `list`.
+	 */
+	unseen?(): Unseen[];
 	/** Folders holding a `.git`, found by the last `list`: never synced. A folder, or in a worktree or a submodule a file. */
 	gitRepos(): string[];
 	/** Whether a folder holds a `.git` now, without a `list`: see `inRepo`. @throws when the disk won't say */

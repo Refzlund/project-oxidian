@@ -1,3 +1,5 @@
+import type { Unseen } from './ports';
+
 /** What the engine is doing and has done, for a status display. A plain snapshot: safe to keep or compare. */
 export interface SyncProgress {
 	connected: boolean;
@@ -51,9 +53,15 @@ export interface SyncProgress {
 	lastError: { message: string; path?: string; at: number } | null;
 	/**
 	 * Files the last look couldn't sync (each is tried again on the next pass), and files a pass stopped before
-	 * (the server's request limit was reached). While either is above zero, nothing claims to be in sync.
+	 * (the server's request limit was reached). While either is above zero, nothing claims to be in sync. `lookFailed`: why
+	 * the last pass over this device's files ended early (the vault's folder can't be listed, say): none of them is taken for deleted.
 	 */
-	incomplete: { failed: number; notTried: number; sample: { path: string; message: string }[]; pullFailed: string | null };
+	incomplete: { failed: number; notTried: number; sample: { path: string; message: string }[]; pullFailed: string | null; lookFailed?: string };
+	/**
+	 * The parts of this device's vault that the last look couldn't see, and how many of the synced files here lie in each. Those files are
+	 * neither compared nor taken for deleted, and while there are any, nothing claims to be in sync. Left out: it saw everything.
+	 */
+	unseen?: (Unseen & { files: number })[];
 	/** Files waiting because a conflict copy would pass the day's or the vault's cap, until the person allows more. */
 	conflictCap: { paths: string[]; kind: 'file' | 'vault' } | null;
 }
@@ -125,10 +133,15 @@ export class Progress {
 	notTried = 0;
 	/** Why the last read of the server's changes failed, until one succeeds. */
 	pullFailed: string | null = null;
+	/** Why the last pass ended early for another reason than the server's, until one doesn't. */
+	lookFailed: string | null = null;
+	/** See `SyncProgress.unseen`. */
+	unseen: NonNullable<SyncProgress['unseen']> = [];
 	conflictCap: SyncProgress['conflictCap'] = null;
 
 	get complete(): boolean {
-		return this.failed.size === 0 && !this.unkept().length && this.notTried === 0 && this.pullFailed === null;
+		const allSeen = this.lookFailed === null && !this.unseen.some(({ files }) => files > 0);
+		return this.failed.size === 0 && !this.unkept().length && this.notTried === 0 && this.pullFailed === null && allSeen;
 	}
 
 	snapshot(connected: boolean, busy: boolean, synced: number): SyncProgress {
@@ -150,8 +163,10 @@ export class Progress {
 				failed: failing.size,
 				notTried: this.notTried,
 				sample: [...failing].slice(0, 3).map(([path, message]) => ({ path, message })),
-				pullFailed: this.pullFailed
+				pullFailed: this.pullFailed,
+				...(this.lookFailed === null ? {} : { lookFailed: this.lookFailed })
 			},
+			...(this.unseen.length ? { unseen: this.unseen.map((part) => ({ ...part })) } : {}),
 			conflictCap: this.conflictCap && { ...this.conflictCap, paths: [...this.conflictCap.paths] }
 		};
 	}

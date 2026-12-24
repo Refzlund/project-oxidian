@@ -96,7 +96,7 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 	if (step.do === 'none' && rec && disk.exists && server && disk.hash === rec.hash && rec.seen !== undefined && Math.abs(rec.mtime - rec.seen) < RACY_MS) {
 		await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
 	}
-	await execute(ctx, path, step, rec, disk, server, depth);
+	await execute(ctx, path, step, rec, disk, server, depth, remote !== undefined && depth === 0);
 }
 
 /**
@@ -149,7 +149,9 @@ async function execute(
 	rec: TreeRecord | undefined,
 	disk: DiskState,
 	remote: FileMeta | null,
-	depth: number
+	depth: number,
+	/** It's done as the server told of the file, and not for a look at the disk. */
+	told: boolean
 ): Promise<void> {
 	switch (step.do) {
 		case 'none':
@@ -196,7 +198,8 @@ async function execute(
 			// Moved in the vault, with the move still queued behind this (renamed again before sync ran the rename
 			// before it): a delete now would make the move a new file, without the file's id, history and sharing.
 			// The move decides. Notes have the same guard (`syncNoteLocal`).
-			if (ctx.movingFrom(path) || !mayDelete(ctx, path)) return;
+			// What the log tells of a file never deletes one that is missing here: a scan counts what is missing first (as for notes).
+			if (told || ctx.movingFrom(path) || !mayDelete(ctx, path)) return;
 			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
 			if (result.ok) await ctx.tree.delete(path);
 			// Changed or gone there meanwhile: planned again with what is there now. (On a person's device any refusal ends so: one of

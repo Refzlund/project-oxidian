@@ -140,6 +140,33 @@ test('every file here moved aside at once: they go back, and nobody is told that
 	expect(told).toEqual([]);
 });
 
+for (const n of [2, 8])
+	test(`only the new version beside the place of each of ${n} files here: they come down again, and nobody is told or asked`, async () => {
+		const paths = [PIC, 'Pics/other.png', ...Array.from({ length: n - 2 }, (_, i) => `Pics/${i}.png`)];
+		for (const path of paths.slice(2)) owner.fs.put(path, `text of ${path}`);
+		await world.settle();
+		await offline(phone);
+		const texts = paths.map((path) => phone.fs.text(path));
+		const told: string[] = [];
+		for (const event of ['folder-reset', 'paused'] as const) phone.engine.on(event, () => told.push(event));
+		for (const path of paths) await phone.fs.rename(path, path + PART);
+		await online(phone);
+		await world.settle();
+		expect([paths.map((path) => phone.fs.text(path)), (await vault()).length, told]).toEqual([texts, n, []]);
+	});
+
+test("all files taken away, where the disk won't say whether something lies beside their places: that is an emptied vault like any", async () => {
+	await offline(phone);
+	const told: string[] = [];
+	phone.engine.on('folder-reset', ({ files }) => told.push(`emptied: ${files}`));
+	for (const path of [PIC, 'Pics/other.png']) phone.fs.files.delete(path);
+	const { stat } = phone.fs;
+	phone.fs.stat = (path) => (path.endsWith(OLD) || path.endsWith(PART) ? Promise.reject(new Error('ENAMETOOLONG')) : stat.call(phone.fs, path));
+	await online(phone);
+	await world.settle();
+	expect([phone.fs.text(PIC), await vault(), told]).toEqual(['the picture', [PIC, 'Pics/other.png'], ['emptied: 2']]);
+});
+
 test('the files of a write never sync, however the engine hears of them, and are cleared once their file is in its place', async () => {
 	for (const suffix of [PART, OLD]) {
 		phone.fs.put(PIC + suffix, 'half');

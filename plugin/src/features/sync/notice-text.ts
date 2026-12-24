@@ -29,6 +29,15 @@ export function personNoticeText(notice: PersonNotice, when: (at: number) => str
 	return `Sync: there is news about your device "${deviceName}" (${when(at)}). See Settings → Oxidian → Sync → People.`
 }
 
+/** What to do about missing files that weren't deleted on purpose: said before the one button there is, which deletes them for everyone. */
+export const PUT_BACK = "If you didn't delete what is missing, put it back where it was, and the question ends by itself."
+
+/** @description What the person reads when so many files are missing here that they're asked whether to delete them for everyone. */
+export function askText(files: number): string {
+	const [are, none] = files === 1 ? ['1 file is', "It isn't"] : [`${files.toLocaleString('en-US')} files are`, 'None of them is']
+	return `Sync paused: ${are} missing on this device. ${PUT_BACK} ${none} deleted on the server until you answer in Oxidian's settings.`
+}
+
 /**
  * @description What the person reads when sync started over for this vault folder (`folder-reset`): nothing was
  *   deleted, and what's missing comes down again.
@@ -36,7 +45,7 @@ export function personNoticeText(notice: PersonNotice, when: (at: number) => str
 export function startedOverText(reset: { reason: 'other-folder' | 'not-here' | 'emptied'; files: number; kept: number }): string {
 	const why =
 		reset.reason === 'emptied'
-			? `every synced file (${reset.files}) was gone from this folder`
+			? `all of the vault's notes and files (${reset.files}) were gone from this folder`
 			: "this folder isn't the one this device last synced"
 	return `Sync: ${why}. Nothing was deleted; the vault's files come down to this device again.`
 }

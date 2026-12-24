@@ -1,6 +1,6 @@
 import type { Ctx } from './context';
 import { sameStat } from './landing';
-import type { Entry } from './ports';
+import type { Entry, Stat } from './ports';
 
 /*
 	──────────────────────────────
@@ -30,11 +30,18 @@ export const ofAWrite = (path: string): boolean => path.endsWith(PART) || path.e
  */
 export async function putOldBack(ctx: Pick<Ctx, 'fs' | 'tree'>, path: string): Promise<boolean> {
 	const old = await ctx.fs.stat(path + OLD);
-	if (!old) return false;
-	const recorded = sameStat(old, ctx.tree.get(path) ?? null);
-	if (!recorded && !(await lostToAWrite(ctx, path))) return false;
+	if (!old || !(await waitsBeside(ctx, path, old))) return false;
 	await ctx.fs.rename(path + OLD, path);
 	return true;
+}
+
+/**
+ * @description Whether the file missing at `path` lies beside its place, where a write that was cut short left it: nobody took it away.
+ * @param old - what lies there under `OLD`, when that was looked at already
+ */
+export async function waitsBeside(ctx: Pick<Ctx, 'fs' | 'tree'>, path: string, old?: Stat | null): Promise<boolean> {
+	old ??= await ctx.fs.stat(path + OLD);
+	return (!!old && sameStat(old, ctx.tree.get(path) ?? null)) || lostToAWrite(ctx, path);
 }
 
 /**
