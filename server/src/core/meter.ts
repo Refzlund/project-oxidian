@@ -1,6 +1,19 @@
 import type { Sql, SqlValue } from './sql';
 
 const HOUR = 3600_000;
+const DAY = 24 * HOUR;
+/**
+ * Rows Cloudflare's free plan lets all vaults of an account write in a day. Past them none of the account's vaults can be used until
+ * midnight (UTC).
+ */
+const FREE_DAY = 100_000;
+/** A vault that wrote more than this in a day is surely on a larger plan. Cloudflare stops a little late, so a little over `FREE_DAY` says nothing. */
+const SURELY_LARGER = 2 * FREE_DAY;
+/** On any other, tidying waits for the last two hours of the day, when what the vault itself needs of it is known, and never takes it past this. */
+const TIDY_FROM = 22 * HOUR;
+const TIDY_UP_TO = 0.7 * FREE_DAY;
+/** The least it begins with: no step of the log's tidying writes more (log-repeats.ts). */
+const TIDY_LEAST = 5_000;
 /** How often the counts are written: each write is itself a row, so not on every request. */
 const FLUSH_MS = 60_000;
 /** Hours kept, for the diagnostics. */
@@ -22,8 +35,8 @@ export interface MeterHour {
 /**
  * Requests and writes per hour, for the request budget and the diagnostics (Cloudflare's free plan: 100,000
  * Durable Object requests and 100,000 rows written a day). Counted in memory and written about once a minute, so
- * metering adds about 60 rows an hour; a count not yet written when the Durable Object is evicted is lost, which
- * only makes the numbers a little low.
+ * metering adds about 60 rows an hour, and one each time the vault comes to rest after something was written (`VaultCore.saveCounts`).
+ * A count not yet written when the Durable Object is evicted is lost, which only makes the numbers a little low.
  */
 export class Meter {
 	private hour = -1;
@@ -34,6 +47,8 @@ export class Meter {
 	 * work that is done bit by bit: a Durable Object's clock stands still while it works, so it can't go by time.
 	 */
 	asked = 0;
+	/** Rows written on a day, as far as they are written down, and on the busiest of the days before it that are kept. */
+	private known: { day: number; written: number; most: number } | null = null;
 
 	constructor(
 		private readonly sql: Sql,
@@ -93,6 +108,47 @@ export class Meter {
 			.map((r) => ({ ...r, billable: Math.ceil(r.requests + r.messages / 20) }));
 	}
 
+	/**
+	 * @description How many rows the vault may write now for its own tidying, beyond what people and agents make it write. On a free
+	 *   plan that is what the end of the day has left, and nothing until then; else there is no limit. Which plan it is can't be asked,
+	 *   only seen: a vault that wrote `SURELY_LARGER` today, or on a day kept here, isn't on the free one.
+	 * → KEY: whoever tidies writes the counts down right after (`flush`). A sleep forgets the others, and the same rows would be spared twice.
+	 */
+	spare(): number {
+		const { written, most } = this.today();
+		if (Math.max(written, most) > SURELY_LARGER) return Infinity;
+		const left = TIDY_UP_TO - written;
+		return this.now() % DAY < TIDY_FROM || left < TIDY_LEAST ? 0 : left;
+	}
+
+	/** When there will be something to `spare`, as far as is known now. */
+	spareFrom(): number {
+		if (this.spare() > 0) return this.now();
+		const evening = Math.floor(this.now() / DAY) * DAY + TIDY_FROM;
+		return this.now() < evening ? evening : evening + DAY;
+	}
+
+	private today(): { written: number; most: number } {
+		this.roll();
+		const day = Math.floor(this.now() / DAY);
+		if (this.known?.day !== day) {
+			const days = new Map<number, number>();
+			for (const { hour, writes } of this.sql.all<{ hour: number; writes: number }>('SELECT hour, writes FROM meter')) {
+				const of = Math.floor(hour / DAY);
+				days.set(of, (days.get(of) ?? 0) + writes);
+			}
+			const written = days.get(day) ?? 0;
+			days.delete(day);
+			this.known = { day, written, most: Math.max(0, ...days.values()) };
+		}
+		return { written: this.known.written + this.counts.writes, most: this.known.most };
+	}
+
+	/** Whether rows were counted that a sleep would forget (`flush`). */
+	unsaved(): boolean {
+		return this.counts.writes > 0;
+	}
+
 	/** Writes the counts so far (also on a new hour). */
 	flush(): void {
 		const { requests, messages, writes } = this.counts;
@@ -108,6 +164,7 @@ export class Meter {
 			messages,
 			writes + 1
 		);
+		if (this.known?.day === Math.floor(this.hour / DAY)) this.known.written += writes + 1;
 	}
 
 	private roll(): void {

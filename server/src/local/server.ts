@@ -184,14 +184,19 @@ export function startLocalServer(
 	const ticker = setInterval(() => {
 		for (const v of vaults.values()) {
 			const due = v.nextDue();
-			if (due !== null && due <= now()) v.tick();
+			if (due === null || due > now()) continue;
+			v.tick();
+			v.tidy();
 		}
 	}, 250);
 
 	return {
 		advance(ms) {
 			offset += ms;
-			for (const v of vaults.values()) v.tick();
+			for (const v of vaults.values()) {
+				v.tick();
+				v.tidy();
+			}
 			collect();
 		},
 		url: `http://127.0.0.1:${server.port}`,

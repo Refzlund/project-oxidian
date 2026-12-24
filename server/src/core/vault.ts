@@ -283,7 +283,7 @@ export class VaultCore {
 		this.sql = sql;
 		this.configDir = options.configDir ?? '.obsidian';
 		this.people = new People(sql, now);
-		this.files = new Files(sql, this.configDir, now, this.people.agents);
+		this.files = new Files(sql, this.configDir, now, this.people.agents, this.meter);
 		this.notes = new NoteHost(sql);
 		this.segments = new NoteSegments(sql, this.notes, now, (fileId) => this.readersNow(fileId));
 		this.history = new NoteHistory(sql, now);
@@ -380,6 +380,11 @@ export class VaultCore {
 		this.forgetOldCommands();
 	}
 
+	/** What only the alarm does, after its `tick`: nobody's request waits for it. */
+	tidy(): void {
+		this.files.repeats.step();
+	}
+
 	/** Drops widget command ids older than `COMMAND_KEEP_MS` (a read only, unless some are due). */
 	private forgetOldCommands(): void {
 		const cutoff = this.now() - COMMAND_KEEP_MS;
@@ -387,12 +392,12 @@ export class VaultCore {
 		if (oldest !== null && oldest < cutoff) this.sql.run('DELETE FROM widget_cmds WHERE at < ?', cutoff);
 	}
 
-	/** When `tick` next has work, for the Durable Object's alarm. */
+	/** When `tick` or `tidy` next has work, for the Durable Object's alarm. */
 	nextDue(): number | null {
 		const wake = this.sql.all<{ t: number | null }>('SELECT MIN(wake_due) AS t FROM devices WHERE wake_due IS NOT NULL')[0]?.t ?? null;
 		const logDue = this.sql.all<{ t: number | null }>('SELECT MIN(log_due) AS t FROM files WHERE log_due IS NOT NULL')[0]?.t ?? null;
 		const reread = this.factsReread.pending() ? this.now() : null;
-		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue, reread, this.nudgeDue(), this.agentPrivacy.nextDue(), this.people.agents.nextExpiry()].filter((t): t is number => t !== null);
+		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue, reread, this.nudgeDue(), this.agentPrivacy.nextDue(), this.people.agents.nextExpiry(), this.files.repeats.nextDue()].filter((t): t is number => t !== null);
 		return due.length ? Math.min(...due) : null;
 	}
 
@@ -1098,7 +1103,17 @@ export class VaultCore {
 		this.people.authorize(p);
 	}
 
-	/** Whether agents' requests were counted that a sleep would forget: `saveAgentCalls` is then due (do.vault.ts). */
+	/** Whether something was counted that a sleep would forget: `saveCounts` is then due (do.vault.ts). */
+	countsUnsaved(): boolean {
+		return this.agentCallsUnsaved() || this.meter.unsaved();
+	}
+
+	saveCounts(): void {
+		this.saveAgentCalls();
+		this.meter.flush();
+	}
+
+	/** Whether agents' requests are among it. */
 	agentCallsUnsaved(): boolean {
 		return this.people.agents.callsUnsaved();
 	}

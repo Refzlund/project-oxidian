@@ -1,6 +1,7 @@
 import { agentReaches } from '@oxidian/access';
 import { chosenHidden } from '@oxidian/paths';
 import type { AgentFolder } from '@oxidian/protocol';
+import { markLogRepeats } from './log-repeats';
 import { pathKey } from './rows';
 import type { Sql } from './sql';
 
@@ -408,7 +409,13 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 		addColumn(sql, 'kept_closed', 'by_notes', 'INTEGER NOT NULL DEFAULT 0');
 	},
 	// 39: hidden folders that are kept exact go by somebody who chose that (`marksByChoice`).
-	marksByChoice
+	marksByChoice,
+	// 40 to 42 are held for other branches, as 27 and 28 are.
+	undefined,
+	undefined,
+	undefined,
+	// 43: the log keeps one line for a file that changed many times; one written before that is gone through in steps (log-repeats.ts).
+	markLogRepeats
 ];
 
 /**

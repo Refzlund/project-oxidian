@@ -18,6 +18,8 @@ import type { Sql } from './sql';
 import type { Agents } from './agents';
 import type { Sharing } from './sharing';
 import { isBasePath } from './base-facts';
+import { LogRepeats } from './log-repeats';
+import type { Meter } from './meter';
 import type { WriteKind } from './vault-host';
 
 /** What the Worker read from a whole-file note's text: only the Worker sets this, never the device. */
@@ -51,13 +53,17 @@ export interface NoteSink {
 /** The file pipeline: chunks, versions, commits and the numbered log. Runs inside the vault's single thread. */
 export class Files {
 	sharing!: Sharing;
+	readonly repeats: LogRepeats;
 
 	constructor(
 		private readonly sql: Sql,
 		private readonly configDir: string,
 		private readonly now: () => number,
-		private readonly agents: Agents
-	) {}
+		private readonly agents: Agents,
+		meter: Meter
+	) {
+		this.repeats = new LogRepeats(sql, configDir, now, meter);
+	}
 
 	head(): number {
 		return this.sql.all<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM log')[0]?.seq ?? 0;
@@ -429,6 +435,8 @@ export class Files {
 			person,
 			this.now()
 		);
+		// The same of any other file, but never past a move or a delete of it (log-repeats.ts).
+		if (action === 'put') this.repeats.written(fileId);
 		this.onLog?.(fileId);
 	}
 

@@ -24,7 +24,7 @@ interface Env {
 export class VaultRoom extends DurableObject<Env> {
 	private readonly core: VaultCore;
 	private readonly conns = new WeakMap<WebSocket, Conn>();
-	/** Until agents' requests are written down (`saveCallsSoon`). */
+	/** Until what was counted is written down (`saveCountsSoon`). */
 	private saving: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(ctx: DurableObjectState, env: Env) {
@@ -73,6 +73,7 @@ export class VaultRoom extends DurableObject<Env> {
 		// An alarm is billed as a request too.
 		this.core.meter.request();
 		this.core.tick();
+		this.core.tidy();
 		// The daily clean-up: the vault picks the chunks, storage deletes them, the vault forgets them.
 		const vault = this.core.gcDue() ? this.core.vaultId() : null;
 		if (vault) {
@@ -87,19 +88,19 @@ export class VaultRoom extends DurableObject<Env> {
 	}
 
 	/**
-	 * Agents' requests are counted in memory, which a sleep forgets: a moment after the last one the count is written. By a
-	 * timer rather than the alarm, which is billed as a write and a request each time; the object sleeps no sooner than ten
-	 * seconds after a request anyway, and never with a timer waiting.
+	 * Agents' requests and the rows written are counted in memory, which a sleep forgets: a moment after the last request the
+	 * counts are written. By a timer rather than the alarm, which is billed as a write and a request each time; the object sleeps
+	 * no sooner than ten seconds after a request anyway, and never with a timer waiting.
 	 */
-	private saveCallsSoon(): void {
-		if (!this.core.agentCallsUnsaved()) return;
+	private saveCountsSoon(): void {
+		if (!this.core.countsUnsaved()) return;
 		clearTimeout(this.saving);
-		this.saving = setTimeout(() => this.core.saveAgentCalls(), CALLS_SAVED_AFTER_MS);
+		this.saving = setTimeout(() => this.core.saveCounts(), CALLS_SAVED_AFTER_MS);
 	}
 
 	/** After every request, message and alarm: when the vault next has work by itself. */
 	private async schedule(): Promise<void> {
-		this.saveCallsSoon();
+		this.saveCountsSoon();
 		const due = this.core.nextDue();
 		if (due === null) return;
 		const current = await this.ctx.storage.getAlarm();
