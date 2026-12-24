@@ -119,7 +119,7 @@ export type ChunkBundleRequest = v.InferOutput<typeof ChunkBundleRequest>;
 
 /** `CommitOp.mayBe`, and what goes with it. */
 const mayBe = v.optional(v.pipe(v.array(id), v.maxLength(LIMITS.mayBeMost)));
-const word = { mayBe, mayBeMore: v.optional(v.boolean()), copyOf: mayBe };
+const word = { mayBe, mayBeMore: v.optional(v.boolean()), copyOf: mayBe, was: v.optional(id) };
 /** `CommitOp.joined`. */
 const joined = v.optional(v.union([v.literal('many'), v.pipe(v.array(v.object({ fileId: id, to: path })), v.maxLength(LIMITS.mayBeMost))]));
 

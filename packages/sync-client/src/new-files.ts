@@ -35,10 +35,10 @@ interface Item {
 /**
  * @description Whether a file found by a pass may go up in a batch: new here (no record), a note or a file small
  *   enough, outside the settings folder (whose files a joining device and plugin staging decide on one by one), and
- *   not one the server refused before.
+ *   not one the server refused before, nor one that comes back (`mayComeBack`).
  */
 export function batchable(ctx: Ctx, e: Item): boolean {
-	if (ctx.tree.get(e.path) || ctx.adoptConfig || ctx.refused.has(e.path) || ctx.staging?.has(e.path)) return false;
+	if (ctx.tree.get(e.path) || ctx.adoptConfig || ctx.refused.has(e.path) || ctx.staging?.has(e.path) || ctx.madeEmpty.isBack(e.path)) return false;
 	if (e.path.startsWith(ctx.configDir + '/')) return false;
 	const cls = classify(ctx, e.path);
 	if (cls === 'note' && !ctx.isExact(e.path)) return e.size <= LIMITS.segmentSplitAt;

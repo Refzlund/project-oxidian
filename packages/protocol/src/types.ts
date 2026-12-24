@@ -101,6 +101,11 @@ export type CommitOp =
 			mayBeMore?: boolean;
 			/** Files that are there and hold the same: if one of them is closed to somebody, others get this one a little later. */
 			copyOf?: FileId[];
+			/**
+			 * Of a new file: the one it is, that was deleted elsewhere while it was written in on this device. Whoever was kept from that waits
+			 * for this one until its person shares it. Only for a server that says it knows this (`ClosedAnswer.takesBack`).
+			 */
+			was?: FileId;
 	  }
 	| {
 			op: 'note';
@@ -116,6 +121,7 @@ export type CommitOp =
 			mayBe?: FileId[];
 			mayBeMore?: boolean;
 			copyOf?: FileId[];
+			was?: FileId;
 	  }
 	| { op: 'delete'; fileId: FileId; base: number }
 	/** `unseen`: the device found it moved, with nothing that told of it. What that would open waits for its owner to share it. */
@@ -253,6 +259,8 @@ export interface OverAnswer {
 /** `POST files/closed`: those of the files asked about that somebody is kept from, also of ones that went lately. An older server: 404. */
 export interface ClosedAnswer {
 	closed: FileId[];
+	/** This server knows `CommitOp.was`. Missing from an older one. */
+	takesBack?: true;
 }
 
 /** A folder that is Private since it was found under another name, or its files were (`GET held`). */

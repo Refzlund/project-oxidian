@@ -55,7 +55,7 @@ import {
 import { contentHash, sha256 } from '@oxidian/content';
 import { createFactsReader, isPrivate, storedFacts } from '@oxidian/metadata';
 import { classifyPath } from '@oxidian/paths';
-import type { CommitOp } from '@oxidian/protocol';
+import type { ClosedAnswer, CommitOp } from '@oxidian/protocol';
 import type { RpcMethod, RpcReply } from '../core/rpc';
 import { agentPage, type AgentProgram } from './agent-page';
 import { agentRoutes, openAgentRoutes, type VaultRequest } from './agents';
@@ -360,7 +360,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json(await call('othersSee', p, req.files, req.folders, !!req.agents));
 	}
 	if (method === 'POST' && rest === 'files/over') return json(await call('over', p, await body<OverRequest>(OverRequest)));
-	if (method === 'POST' && rest === 'files/closed') return json({ closed: await call('closedOf', p, (await body<ClosedRequest>(ClosedRequest)).fileIds) });
+	if (method === 'POST' && rest === 'files/closed') return json({ closed: (await call('closedOf', p, (await body<ClosedRequest>(ClosedRequest)).fileIds)) as string[], takesBack: true } satisfies ClosedAnswer);
 	// The setup program's note download before Obsidian opens: whole texts as UTF-8 bytes (0.1.33+).
 	if (method === 'POST' && rest === 'notes/texts') {
 		const req = await body<NoteTextsRequest>(NoteTextsRequest);

@@ -389,7 +389,8 @@ export class SyncController {
 				wasConnected = connected
 			}),
 			engine.on('conflict', ({ path, copy }) => new Notice(`Sync kept both versions of ${path}; the other is ${copy}.`)),
-			engine.on('file-removed', ({ path }) => new Notice(`${path} is no longer shared with you.`)),
+			engine.on('file-removed', ({ path, reason }) => new Notice(reason === 'deleted' ? `${path} was deleted.` : `${path} is no longer shared with you.`)),
+			engine.on('stays', ({ path }) => new Notice(`Sync: ${path} was deleted elsewhere. Changes made to it on this device hadn’t been sent yet, so it stays, with them in it.`)),
 			engine.on('paused', ({ deletes }) => {
 				this.setState('paused')
 				// (Every pass finds them missing until there's an answer: said once, and again only of another number.)
@@ -446,7 +447,7 @@ export class SyncController {
 				// (It stays: Obsidian may still be starting, and a notice of a few seconds is gone before anybody reads it.)
 				new Notice(startedOverText(reset), 0)
 			}),
-			engine.on('unsaved', ({ path, copy }) => new Notice(`You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
+			engine.on('unsaved', ({ path, copy, deleted }) => new Notice(deleted ? `Sync: ${path} was deleted elsewhere. Changes made to it on this device may not have been sent yet, so what it held here is kept in ${copy}.` : `You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
 		]
 		try {
 			await engine.start()

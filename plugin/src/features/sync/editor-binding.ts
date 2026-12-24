@@ -4,7 +4,7 @@ import { MarkdownView, Notice, type App, type TFile, type WorkspaceLeaf } from '
 import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import { changeBetween, joinTexts } from '@oxidian/notes'
-import { PUT_OVER, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
+import { DELETED_THERE, PUT_OVER, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
 import { segmentsExtension, segmentSyncAnnotation } from './segment-sync'
 import { SEGMENT_CURSOR, segmentCursors } from './segment-cursors'
 
@@ -399,6 +399,8 @@ export class EditorBindings {
 				this.unbind(cm, false)
 				// (Bound again to whichever file is there then. One that is new here tells of itself, too: `note-created`.)
 				if (reason === PUT_OVER) return this.lookAgain(this.timings.openMs)
+				// (Sync says what becomes of it. One that stays is a new note, which is bound as any other: `note-created`.)
+				if (reason === DELETED_THERE) return
 				new Notice(reason === 'hidden' ? `You no longer have access to ${binding.path}.` : `${binding.path} was deleted.`)
 			})
 		} finally {

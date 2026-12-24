@@ -10,6 +10,7 @@ import { diskState, sameAsSynced, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
 import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, freePath, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
+import { renamedAndGone } from './deleted-there';
 import { EDITED_NOTES, NoteDocs, PUT_OVER, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
 import { agentsGet, othersAndAgents, othersSee, type AskedPath } from './others-see';
@@ -663,7 +664,7 @@ export class SyncEngine {
 				if (!this.api.forAgent && this.askedStill(path)) this.keptThere.add(this.tree.get(path)!.fileId);
 			},
 			gone: this.gone,
-			notTaken: (fileId) => this.api.forAgent && (this.notes.notSent(fileId) || this.refusing.has(fileId)),
+			notTaken: (fileId) => (this.api.forAgent ? this.notes.notSent(fileId) || this.refusing.has(fileId) : this.notes.isOnlyHere(fileId)),
 			conflicts: 0,
 			conflictLog: [],
 			conflictAllowed: new Set(),
@@ -2413,7 +2414,12 @@ export class SyncEngine {
 				if (late) continue;
 				if (result.ok) await this.tree.set(movedRecord(rec, dest, result.version));
 				// Edited elsewhere meanwhile. (Refused otherwise, it stays as it was, for the scan.)
-				else if (result.code !== 'conflict' || (await this.sendRename(rec, dest, move.unseen))) await this.notTheOther(rec, last);
+				else {
+					const code = result.code === 'conflict' ? await this.sendRename(rec, dest, move.unseen) : result.code;
+					// Deleted there, or closed to this person: what is under the new name here is that file still.
+					if (code && !this.api.forAgent && (result.current?.deleted || code === 'not-found')) await renamedAndGone(this.ctx, rec, last, code === 'not-found');
+					if (code) await this.notTheOther(rec, last);
+				}
 			}
 		}
 	}
@@ -2505,8 +2511,11 @@ export class SyncEngine {
 			for (const [j, { rec, to }] of batch.entries()) {
 				const answer = answers[j];
 				if (answer.ok) await this.tree.set(movedRecord(rec, to, answer.version));
-				// (Refused for another reason, it stays as it was, for the scan.)
-				else if (answer.code === 'conflict') await this.sendRename(rec, to, true);
+				// (Refused for another reason, it stays as it was, for the scan. Deleted there or closed, as in `moveKept`.)
+				else {
+					const code = answer.code === 'conflict' ? await this.sendRename(rec, to, true) : answer.code;
+					if (code && (answer.current?.deleted || code === 'not-found')) await renamedAndGone(this.ctx, rec, to, code === 'not-found');
+				}
 			}
 		}
 	}
@@ -6110,8 +6119,11 @@ export class SyncEngine {
 		if (!stat || (!inDocument && stat.mtime === rec.mtime && stat.size === rec.size)) return;
 		if (rec.kind === 'note') {
 			const text = await this.ports.fs.readText(rec.path);
-			if (!inDocument && (await textHash(text)) === rec.hash) return;
-			await this.saveUnsaved(rec.path, text);
+			// → GOTCHA: a person's tab saves what all have too, and its record hears of that only as it closes. What was typed last is in
+			//   the document alone, and what isn't sent is told by that (`isOnlyHere`), not by the file.
+			const typed = this.api.forAgent ? text : await this.notes.text(rec.fileId);
+			const isEdited = (await textHash(text)) !== rec.hash && (this.api.forAgent || (text !== typed && !this.ctx.held.has(rec.fileId)));
+			for (const kept of new Set([...(inDocument ? [typed] : []), ...(isEdited ? [text] : [])])) await this.saveUnsaved(rec.path, kept);
 		} else {
 			const { hash } = await this.ctx.transfers.hashFile(rec.path);
 			if (hash === rec.hash) return;
@@ -6148,6 +6160,14 @@ export class SyncEngine {
 	 * server's text, so no device is left with a copy the others never get.
 	 */
 	private async refusedNote(fileId: string, code = 'forbidden'): Promise<void> {
+		// Deleted, or closed to this person: the log says which, and that decides what becomes of what was written here.
+		if (code === 'not-found' && !this.api.forAgent) {
+			await this.pullNow();
+			// (Not done with it yet, the file being locked say: tried again at each pass.)
+			if (this.retryRemote.has(fileId)) return;
+			// (Nor is it here any more, Obsidian having ended as that was settled: nothing of it is kept.)
+			if (!this.tree.byFile(fileId)) return this.notes.drop(fileId);
+		}
 		const rec = this.tree.byFile(fileId);
 		if (!rec) return;
 		const stat = await this.ports.fs.stat(rec.path);

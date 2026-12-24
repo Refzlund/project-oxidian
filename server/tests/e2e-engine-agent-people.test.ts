@@ -5,7 +5,7 @@ import { offline, online, sentText, until, World, type TestDevice } from './harn
 /**
  * The engine agents' machines run is the one in everyone's Obsidian. What was changed in it for them changes nothing there: each
  * of these sequences ends as it did before agents. (Nothing here asks for what only agents have, so the file runs against an
- * engine from before them too.)
+ * engine from before them too.) But for one: an edit that the server never got isn't lost any more when its note is deleted elsewhere.
  */
 let world: World;
 afterEach(() => world.stop());
@@ -125,7 +125,7 @@ test('a note edited before the app was killed and deleted elsewhere since is del
 	expect(keptAside(again)).toEqual([]);
 });
 
-test('a note edited just before the connection went and deleted elsewhere since is deleted, sent or not', async () => {
+test('a note edited just before the connection went and deleted elsewhere since is deleted if the edit was sent, and stays if it wasn’t', async () => {
 	for (const sent of [true, false]) {
 		const laptop = await laptopWith({ 'a.md': 'one\n', 'b.md': 'b\n', 'c.md': 'c\n' });
 		const phone = await another(laptop, 'Ada');
@@ -141,8 +141,9 @@ test('a note edited just before the connection went and deleted elsewhere since 
 		phone.line.mend();
 		phone.engine.nudge();
 		await world.settle(3);
-		expect([sent, phone.fs.text('a.md'), laptop.fs.text('a.md')]).toEqual([sent, undefined, undefined]);
-		expect(await onServer(laptop)).toEqual(['b.md', 'c.md']);
+		const left = sent ? undefined : 'one\nfrom the phone\n';
+		expect([sent, phone.fs.text('a.md'), laptop.fs.text('a.md')]).toEqual([sent, left, left]);
+		expect(await onServer(laptop)).toEqual(sent ? ['b.md', 'c.md'] : ['a.md', 'b.md', 'c.md']);
 		expect(keptAside(phone)).toEqual([]);
 		if (sent) await world.stop();
 	}

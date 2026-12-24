@@ -3,6 +3,7 @@ import { adminOnly, isText, pluginCodeDir } from '@oxidian/paths';
 import { olderVersion, SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
 import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, type Ctx } from './context';
 import { lostToAWrite, putOldBack } from './cut-short';
+import { isContent, mayComeBack } from './deleted-there';
 import { sameStat } from './landing';
 import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
@@ -159,11 +160,16 @@ async function execute(
 		case 'none':
 			return;
 		case 'upload':
+			// (One with no record may be one that comes back all the same: under another name, or as a copy.)
+			if (!rec && !(await mayComeBack(ctx, path))) return;
 			return upload(ctx, path, rec, depth, disk);
 		case 'upload-new':
 			// As for a note (`syncNoteRemote`): on an agent's machine an edit never brings back what is gone from the vault.
-			if (!ctx.api.forAgent || !rec || !disk.exists) return upload(ctx, path, undefined, depth, disk);
-			await putAside(ctx, path, disk.hash, disk);
+			if (!ctx.api.forAgent || !rec || !disk.exists) {
+				if (rec && isContent(ctx, path)) await ctx.madeEmpty.stays(path, rec.fileId);
+				if (await mayComeBack(ctx, path)) return upload(ctx, path, undefined, depth, disk);
+			} else await putAside(ctx, path, disk.hash, disk);
+			if (!rec) return;
 			await ctx.tree.delete(path);
 			await ctx.store.delete(`base:${rec.fileId}`);
 			return;
@@ -261,7 +267,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		size: up.size,
 		mtime: after.mtime,
 		chunks: up.chunks,
-		...(rec ? {} : await ctx.mayBe.of(path, up))
+		...(rec ? {} : { ...(await ctx.mayBe.of(path, up)), ...ctx.madeEmpty.word(path) })
 	};
 	const [result] = await ctx.api.commit([op], rec ? undefined : ctx.notes.markerForCommit());
 	if (result.ok) {

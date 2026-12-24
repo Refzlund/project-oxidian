@@ -18,6 +18,12 @@ export const REMOTE = Symbol('remote');
 export const EDITED_NOTES = 'edited-notes';
 /** Why an open note is let go of that is neither deleted nor hidden: another program may have put another file over it (`SyncEngine.mayTakeIn`). */
 export const PUT_OVER = 'put-over';
+/** The notes of `NoteDocs.turned`, in the store. */
+const TURNED_DOWN = 'turned-down';
+/** The notes of `NoteDocs.onlyHere`, in the store. */
+const ONLY_HERE = 'only-here';
+/** Why an open note is let go of that was deleted elsewhere: it goes, or stays with what was written here, and the engine says which (`stays`, `file-removed`). */
+export const DELETED_THERE = 'deleted-there';
 /** What a segment's document is stored under, before the segment's own key. */
 const DOC = 'doc:';
 /** The note a key in the store is of; null for the edit count and the edited-notes list, which are of all of them. */
@@ -49,8 +55,9 @@ export interface LiveNote {
 	 */
 	readonly answered?: boolean;
 	/**
-	 * Called when the server closes the note for this device (it became hidden or was deleted), and when another file may have been put over
-	 * its own (`PUT_OVER`): then the note is still there, and is opened again once it's known what became of it.
+	 * Called when the server closes the note for this device (it became hidden, or was deleted and may stay here: `DELETED_THERE`), and when
+	 * another file may have been put over its own (`PUT_OVER`): then the note is still there, and is opened again once it's known what became
+	 * of it.
 	 */
 	onClosed(fn: (reason: string) => void): void;
 	/**
@@ -151,6 +158,19 @@ export class NoteDocs {
 	private cancelMark: (() => void) | null = null;
 	/** Each note's count at its last edit here, until the server's count passes it: those are synced again on connect. */
 	private edited = new Map<string, number>();
+	/** Each note's count as of which the server answered, over HTTP, that it has all that was written here (`isUnanswered`). */
+	private readonly answered = new Map<string, number>();
+	/**
+	 * Notes with words that the server turned down as it has no such note any more, until the log says what became of it.
+	 * → KEY: apart from `edited`, whose count goes on. What is new here waits on the server for that count, and mustn't wait for these: a
+	 *   file that another program has open can keep them for long.
+	 */
+	private readonly turned = new Set<string>();
+	/**
+	 * Notes that were written in without a connection, until that is sent: the server surely has none of it. What went into a connection that
+	 * closed then may have arrived, and isn't among them.
+	 */
+	private readonly onlyHere = new Set<string>();
 	/** Of those, the ones the last session left, each with its count then, until a welcome says what the server has. */
 	private readonly unsure = new Map<string, number>();
 	/** The highest count this device can have told the server: what it remembered at the start, or sent since. */
@@ -227,6 +247,8 @@ export class NoteDocs {
 			this.dirty.add(id);
 			this.unsure.set(id, n);
 		}
+		for (const id of (await this.store.get<string[]>(TURNED_DOWN)) ?? []) this.turned.add(id);
+		for (const id of (await this.store.get<string[]>(ONLY_HERE)) ?? []) this.onlyHere.add(id);
 		this.told = this.made;
 		this.retrySoon();
 	}
@@ -351,6 +373,7 @@ export class NoteDocs {
 
 	/** The server has all of a note's edits. Its document waits for the list no more: it'd be behind its file (`write`). */
 	private sent(fileId: string): void {
+		this.setOnlyHere(fileId, false);
 		if (this.dirty.delete(fileId)) this.keepWaiting(fileId);
 	}
 
@@ -436,6 +459,7 @@ export class NoteDocs {
 			// → KEY: listed before the document is kept. Ended in between the other way round, the next start found the edit in
 			//   the document and in the file, and on no list: it was taken for sent.
 			this.saveEdited();
+			if (!this.conn.connected) this.setOnlyHere(fileId, true);
 			this.keep('edit-mark', () => this.made);
 			this.save(key, doc);
 			this.scheduleMark();
@@ -577,6 +601,8 @@ export class NoteDocs {
 				traffic.changed ||= adopted.changed;
 			}
 		}
+		if (editedBefore !== undefined) this.answered.set(fileId, editedBefore);
+		this.setTurned(fileId, false);
 		if (this.edited.get(fileId) === editedBefore) this.sent(fileId);
 		else this.scheduleFlush();
 		if (this.progress) {
@@ -1236,14 +1262,14 @@ export class NoteDocs {
 			const live = this.live.get(msg.file);
 			if (!live) return;
 			live.opened = false;
+			// It may stay, with what was written here: the log tells of the delete too, and that settles it (`syncNoteRemote`).
+			if (msg.reason === 'deleted' && !live.presenceOnly && this.isUnanswered(msg.file)) return;
 			for (const fn of [...live.closed]) fn(msg.reason);
 		} else if (msg.t === 'error' && msg.file && this.live.has(msg.file)) {
 			// The server refused an edit to an open note. Edits it can never take (no edit access, too large) are
 			// kept aside and the note goes back to the server's text; anything else is sent again by catching up.
-			if (msg.code === 'forbidden' || msg.code === 'not-found' || msg.code === 'too-large') {
-				this.dirty.delete(msg.file);
-				this.refused(msg.file, msg.code);
-			} else if (msg.code !== 'old-epoch') {
+			if (msg.code === 'forbidden' || msg.code === 'not-found' || msg.code === 'too-large') this.turnedDown(msg.file, msg.code);
+			else if (msg.code !== 'old-epoch') {
 				this.dirty.add(msg.file);
 				this.scheduleFlush();
 			}
@@ -1287,6 +1313,8 @@ export class NoteDocs {
 		).catch(() => null);
 		// What was refused is given up here, so the next start has nothing of it to try and to tell of again.
 		if (this.edited.delete(fileId)) this.saveEdited();
+		this.setTurned(fileId, false);
+		this.setOnlyHere(fileId, false);
 		this.dirty.delete(fileId);
 		this.parked.delete(fileId);
 		this.outgoing.delete(fileId);
@@ -1322,6 +1350,65 @@ export class NoteDocs {
 		}
 	}
 
+	/**
+	 * The server never takes what was written in a note here.
+	 * → KEY: of one it has no more, that is remembered until the log says what became of the note. Often this comes first, and forgotten
+	 *   here, the words would go with the file.
+	 */
+	private turnedDown(fileId: string, code: ErrorCode): void {
+		this.dirty.delete(fileId);
+		if (code === 'not-found' && !this.api.forAgent && this.edited.has(fileId)) this.setTurned(fileId, true);
+		this.refused(fileId, code);
+	}
+
+	private setTurned(fileId: string, is: boolean): void {
+		this.list(TURNED_DOWN, this.turned, fileId, is);
+	}
+
+	private setOnlyHere(fileId: string, is: boolean): void {
+		this.list(ONLY_HERE, this.onlyHere, fileId, is);
+	}
+
+	/** Puts a note on one of the lists that are kept, or takes it off. */
+	private list(key: string, notes: Set<string>, fileId: string, is: boolean): void {
+		if (notes.has(fileId) === is) return;
+		if (is) notes.add(fileId);
+		else notes.delete(fileId);
+		this.keep(key, () => [...notes]);
+	}
+
+	/** Whether a note has words of this device's that surely never left it. */
+	isOnlyHere(fileId: string): boolean {
+		return this.onlyHere.has(fileId);
+	}
+
+	/**
+	 * @description Whether the server had everything this device holds of a note that was deleted there. Asked only where it hasn't answered
+	 *   for all that was written here: this device can't tell by itself.
+	 * → NOTE: an older server answers as if it hadn't. What is here goes to `.oxidian/unsaved/` then (`mayComeBack`).
+	 * @throws SyncError when it gives no answer now
+	 */
+	async hadAll(fileId: string): Promise<boolean> {
+		if (!this.isUnanswered(fileId)) return true;
+		try {
+			for (const key of (await this.layoutOf(fileId)).keys) await this.api.noteUpdate(key, toBase64(Y.encodeStateAsUpdate(await this.doc(key))));
+			return true;
+		} catch (e) {
+			if (e instanceof SyncError && (e.code === 'not-found' || e.code === 'old-epoch' || e.code === 'too-large' || e.code === 'bad-request')) return false;
+			throw e;
+		}
+	}
+
+	/**
+	 * Whether something written in a note here was never answered for by the server.
+	 * → GOTCHA: not `unsent`. That takes a count that went into the socket for told: words typed into one that had died unnoticed went
+	 *   nowhere, and neither did the count after them. The next welcome sets that right, but the log may be read before it. And it's true of
+	 *   each note a tab has just let go of, though nobody wrote in it.
+	 */
+	isUnanswered(fileId: string): boolean {
+		return this.turned.has(fileId) || (this.edited.get(fileId) ?? 0) > (this.answered.get(fileId) ?? 0);
+	}
+
 	/** Has every view that shows a note let go of it. (Over a copy: each takes itself off the list.) */
 	letGo(fileId: string, reason: string): void {
 		for (const fn of [...(this.live.get(fileId)?.closed ?? [])]) fn(reason);
@@ -1339,6 +1426,9 @@ export class NoteDocs {
 		this.dirty.delete(fileId);
 		this.parked.delete(fileId);
 		this.layouts.delete(fileId);
+		this.answered.delete(fileId);
+		this.setTurned(fileId, false);
+		this.setOnlyHere(fileId, false);
 		if (this.edited.delete(fileId)) this.saveEdited();
 		await this.saving;
 		for (const key of layout.keys) await this.store.delete(`doc:${key}`);
@@ -1359,8 +1449,7 @@ export class NoteDocs {
 					await this.sync(fileId);
 				} catch (e) {
 					if (e instanceof SyncError && (e.code === 'forbidden' || e.code === 'not-found' || e.code === 'too-large')) {
-						this.dirty.delete(fileId);
-						this.refused(fileId, e.code);
+						this.turnedDown(fileId, e.code);
 						continue;
 					}
 					if (e instanceof SyncError && e.code === 'claimed') {

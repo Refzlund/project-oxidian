@@ -11,7 +11,7 @@ export { generateKeys, keysFrom, type StoredKeys } from './keys';
 export { LANDING_TRIES, sameStat } from './landing';
 export { MemoryFs, MemoryStore } from './memory';
 export { plan, brakeTripped, type DiskState, type Step } from './planner';
-export { PUT_OVER, REMOTE, type LiveNote, type LivePresence } from './live-notes';
+export { DELETED_THERE, PUT_OVER, REMOTE, type LiveNote, type LivePresence } from './live-notes';
 export { LIVE_OPS_KEY, LiveText, type ArrivedOp, type LiveOp, type LiveTextView } from './live-text';
 export { willSync, type PathScope } from './context';
 export { manifestVersion, MARKS_ITS_UPDATES } from './plugin-code';

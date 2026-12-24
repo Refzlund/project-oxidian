@@ -1,10 +1,22 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { MarkdownView, type App } from 'obsidian'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import type { LiveNote, SyncEngine } from '@oxidian/sync-client'
 import type { BindingTimings } from './editor-binding'
+import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
+
+/** What the person was told, in order. */
+const told: string[] = []
+mock.module('obsidian', () => ({
+	...obsidianStandIns,
+	Notice: class {
+		constructor(text: string) {
+			told.push(text)
+		}
+	}
+}))
 
 // A real editor needs a DOM: happy-dom's, as globals, before CodeMirror's view is loaded (the bindings load it; the
 // level tests run a real editor). The bindings look again on this window's timers.
@@ -1180,6 +1192,23 @@ describe('a note the server closes', () => {
 		n.serverCloses()
 		expect(n.released).toEqual(['N'])
 		expect(n.closed).toEqual([])
+	})
+
+	test.each([
+		['deleted', ['N.md was deleted.']],
+		['hidden', ['You no longer have access to N.md.']],
+		// Sync says itself whether it's gone or stays.
+		['deleted-there', []]
+	])('let go of as it was %s: what the person is told', async (reason, says) => {
+		const t = tab('N.md', 'one\n')
+		const binding = t.bindings.refresh()
+		await settle()
+		const n = liveNote('N', 'one\n')
+		t.opened[0].answer(n.live)
+		await binding
+		told.length = 0
+		n.serverCloses(reason)
+		expect([n.released, told]).toEqual([['N'], says])
 	})
 })
 

@@ -13,7 +13,7 @@ import { MemoryStore } from './memory';
  */
 function docs(store = new MemoryStore()) {
 	const never = { now: () => 0, after: () => () => {} };
-	return { store, notes: new NoteDocs(null as unknown as Api, store, null as unknown as Connection, never, () => {}, { name: 'd', color: '#000' }) };
+	return { store, notes: new NoteDocs(null as unknown as Api, store, { connected: false } as unknown as Connection, never, () => {}, { name: 'd', color: '#000' }) };
 }
 
 describe('whether this device holds a note’s Yjs state', () => {

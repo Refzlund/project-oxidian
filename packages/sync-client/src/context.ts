@@ -64,8 +64,8 @@ export interface Ctx {
 	/** The server refused the delete of the file at a path, as this person may only read there. */
 	notTheirs(path: string): void;
 	/**
-	 * Whether an edit of a note made here may never have reached the server, so its text is kept when the note goes. True once too
-	 * often only keeps a copy. Agents' machines alone: on a person's device the disk decides, and this is never true.
+	 * Whether an edit of a note made here may never have reached the server, so its text is kept when the note goes. On an agent's machine,
+	 * true once too often only keeps a copy. A person is told of that copy, so there it's one that surely never did (`NoteDocs.isOnlyHere`).
 	 */
 	notTaken(fileId: string): boolean;
 	/** What went missing on an agent's machine: told before a file is put back there, or read in from the disk. Null on a person's. */
@@ -227,6 +227,7 @@ export async function conflictPath(ctx: Ctx, path: string, whose = ctx.label): P
 	for (let i = 2; (await ctx.fs.stat(name)) || ctx.tree.get(name); i++) {
 		name = conflictName(path, `${whose} ${i}`, '', now);
 	}
+	ctx.madeEmpty.copied(path, name);
 	return name;
 }
 
@@ -291,9 +292,12 @@ export async function moveToUnsaved(ctx: Pick<Ctx, 'fs' | 'transfers'>, path: st
 	return free;
 }
 
-/** `moveToUnsaved` for a file that is gone from the vault, or from what this device may see, and says so. */
-export async function putAside(ctx: Pick<Ctx, 'fs' | 'transfers' | 'events'>, path: string, hash: string, seen: Stat): Promise<void> {
-	ctx.events.emit('unsaved', { path, copy: await moveToUnsaved(ctx, path, hash, seen) });
+/**
+ * `moveToUnsaved` for a file that is gone from the vault, or from what this device may see, and says so.
+ * @param deleted - it was deleted elsewhere, and could come back, but for a server that doesn't know how (`mayComeBack`)
+ */
+export async function putAside(ctx: Pick<Ctx, 'fs' | 'transfers' | 'events'>, path: string, hash: string, seen: Stat, deleted = false): Promise<void> {
+	ctx.events.emit('unsaved', { path, copy: await moveToUnsaved(ctx, path, hash, seen), ...(deleted ? { deleted } : {}) });
 }
 
 /**

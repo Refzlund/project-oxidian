@@ -426,6 +426,19 @@ export class Api {
 	/** The caller's Private marks from the Sharing view. */
 	pathSettings = () => this.authed<{ settings: PathSetting[] }>('sharing/settings').then((r) => r.settings);
 
+	/**
+	 * Whether the server knows what a file says of itself that comes back after it was deleted (`CommitOp.was`). An older one knows neither
+	 * that nor, some of them, this question.
+	 */
+	takesBack = async (): Promise<boolean> => {
+		try {
+			return !!(await this.authed<ClosedAnswer>('files/closed', { method: 'POST', body: JSON.stringify({ fileIds: [] }) })).takesBack;
+		} catch (e) {
+			if (e instanceof SyncError && e.code === 'not-found') return false;
+			throw e;
+		}
+	};
+
 	/** This person's Private folders that have nothing in them any more. An older server doesn't know the question (`not-found`). */
 	lookBack = () => this.authed<{ folders: LeftMark[] }>('sharing/look-back').then((r) => r.folders);
 

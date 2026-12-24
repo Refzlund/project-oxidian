@@ -2034,9 +2034,27 @@ export class VaultCore {
 		return { update: toBase64(state.update), sv: toBase64(state.sv) };
 	}
 
+	/** @throws not-found for a note that's gone, but for one deleted with all of `update` in it (`deletedWith`) */
 	noteUpdate(p: Principal, key: string, update: string): void {
 		const reader = this.people.authorize(p);
-		this.applyNoteUpdate(reader, key, fromBase64(update), null, `${p.device}:sync`);
+		const bytes = fromBase64(update);
+		if (this.deletedWith(reader, key, bytes)) return;
+		this.applyNoteUpdate(reader, key, bytes, null, `${p.device}:sync`);
+	}
+
+	/**
+	 * Whether a note was deleted with everything in it that `update` says. A device with words that may never have got here asks so before
+	 * it deletes its file, too (`NoteDocs.hadAll`). Only of a delete that this reader is told of (`Files.changes`).
+	 */
+	private deletedWith(reader: Reader, key: string, update: Uint8Array): boolean {
+		const row = getFile(this.sql, fileOfKey(key));
+		if (!row?.deleted || row.kind !== 'note' || this.sharing.level(reader, row) === 'hidden') return false;
+		try {
+			return this.segments.has(key, update);
+		} finally {
+			// Not left in memory, as after its delete (`keepDeleted`).
+			this.segments.forget(row.file_id);
+		}
 	}
 
 	/**

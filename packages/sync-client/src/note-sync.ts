@@ -2,6 +2,7 @@ import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
 import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, textHash, type Ctx } from './context';
+import { mayComeBack, noteDeletedThere } from './deleted-there';
 import type { Stat } from './ports';
 import { putOver } from './put-over';
 import { replaceNote } from './swap';
@@ -197,6 +198,7 @@ async function writeOver(ctx: Ctx, path: string, copy: string, kept: string, tex
 }
 
 async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
+	if (!(await mayComeBack(ctx, path))) return;
 	const made = await newNote(ctx, path, text);
 	if (!made) return syncBlob(ctx, path, undefined);
 	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
@@ -246,7 +248,8 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 	const stat = await ctx.fs.stat(path);
 	const mtime = stat?.mtime ?? 0;
 	// Obsidian made it empty: the server holds it while it's typed, whatever it holds now (see `MadeEmpty`).
-	const made = ctx.madeEmpty.has(path) ? { madeEmpty: true, ...(await ctx.mayBe.of(path, { text: '' })) } : await ctx.mayBe.of(path, { text });
+	const word = ctx.madeEmpty.has(path) ? { madeEmpty: true, ...(await ctx.mayBe.of(path, { text: '' })) } : await ctx.mayBe.of(path, { text });
+	const made = { ...word, ...ctx.madeEmpty.word(path) };
 	const op =
 		docs.length > 1
 			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))), ...made }
@@ -340,25 +343,19 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 	let landed = false;
 	if (file.deleted) {
 		if (!rec) return;
+		if (!ctx.api.forAgent) return noteDeletedThere(ctx, rec);
 		const stat = await ctx.fs.stat(rec.path);
 		const unchanged = !stat || (await textHash(await ctx.fs.readText(rec.path))) === rec.hash;
 		// → KEY: on an agent's machine an edit never makes the note anew. It would be back for everyone though its owner deleted it,
 		//   and open though it was Private. (An edit read in is in the record already, so the disk looks unchanged.)
 		//   So is one left on the disk with its record gone, which is why the file goes first there: locked, it's tried again.
-		if (ctx.api.forAgent && stat) {
+		if (stat) {
 			if (!unchanged || ctx.notTaken(file.fileId)) await putAside(ctx, rec.path, (await ctx.transfers.hashFile(rec.path)).hash, stat);
 			else await ctx.fs.remove(rec.path, true);
 		}
-		const asked = ctx.inQuestion.get(file.fileId);
-		if (asked) ctx.asPut.set(rec.path, asked.text);
-		ctx.inQuestion.delete(file.fileId);
 		await ctx.tree.delete(rec.path);
 		await ctx.notes.drop(file.fileId);
 		await ctx.store.delete(`text:${file.fileId}`);
-		if (ctx.api.forAgent) return;
-		// Edited here while deleted there: the edit wins, as a new note.
-		if (unchanged) await ctx.fs.remove(rec.path, true);
-		else ctx.again(rec.path);
 		return;
 	}
 	if (rec && rec.path !== file.path) {

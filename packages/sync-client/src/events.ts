@@ -7,6 +7,7 @@ export interface EngineEvents {
 	/** `incomplete`: idle, but some files couldn't be sent or fetched; they're tried again on the next pass. */
 	status: { state: 'idle' | 'syncing' | 'offline' | 'paused' | 'incomplete'; connected: boolean };
 	conflict: { path: string; copy: string };
+	/** A file left this device: it's closed to this person, or a note they have open was deleted elsewhere. */
 	'file-removed': { path: string; reason: 'hidden' | 'deleted' };
 	paused: { reason: 'delete-brake'; deletes: number };
 	/**
@@ -46,6 +47,8 @@ export interface EngineEvents {
 	'waits-to-be-shared': Record<string, never>;
 	/** Another program put a file over this one, which was this person's: it's deleted, and the other one waits in its place (`putOver`). */
 	replaced: { path: string };
+	/** A note was deleted elsewhere, and what was written in it here hadn't got there: it stays, and comes back as a new one. */
+	stays: { path: string };
 	/** What this person may do with a note changed between editing and only reading it (see `mayOnlyRead`). */
 	'read-only': { path: string; readOnly: boolean };
 	/**
@@ -53,8 +56,11 @@ export interface EngineEvents {
 	 * told that they may go along (`allowMoves`), or it's moved back.
 	 */
 	'move-held': HeldFolderMove;
-	/** Edits the server never took, kept on this device only. */
-	unsaved: { path: string; copy: string };
+	/**
+	 * Edits the server never took, kept on this device only. `deleted`: the file was deleted elsewhere, and only a newer server would have it
+	 * come back (`mayComeBack`).
+	 */
+	unsaved: { path: string; copy: string; deleted?: boolean };
 	/** The server's change was written to (or removed from) this device's disk: for apps to pick it up. */
 	'remote-file': { path: string; deleted: boolean };
 	/** A note made on this device is now on the server and can be edited live. */

@@ -15,6 +15,8 @@ import { textHash } from './text-hash';
 	shares it. The server is told of a move only when a device knows of one. Otherwise it hears of a file that went and of a new one, and
 	`judge` tells, for each new file of a person's device, whether it may be one that went, and who was kept from that:
 
+	- First of all by its device's certain word (`CommitOp.was`): it was deleted elsewhere while something was written in it there, and comes
+	  back with that. This holds whoever deleted it, and however long ago (`back`).
 	- By its content: the files that went (`left_closed`), and those its device says are missing there (`CommitOp.mayBe`). Where there are
 	  any, only these count. Somebody was kept from it if they were kept from all of them, and can read that content in no other file.
 	- Else by its name, for an hour and on the same device, or by its device's word: somebody waits if they were kept from one of them.
@@ -60,8 +62,8 @@ interface By {
 	device: string | null;
 }
 
-/** What a device says of a new file (`CommitOp.mayBe`); undefined: an older one, which says nothing. */
-type Word = { ids: readonly string[]; more: boolean } | undefined;
+/** What a device says of a new file (`CommitOp.mayBe`, `was`); undefined: an older one, which says nothing. */
+type Word = { ids: readonly string[]; more: boolean; was?: string } | undefined;
 /** Files from elsewhere that are in a folder that has another name now (`CommitOp.joined`). */
 type Joined = Extract<CommitOp, { op: 'folder' }>['joined'];
 
@@ -219,9 +221,34 @@ export class LeftClosed {
 	 */
 	arrives(row: FileRow, by: By, isEmpty: boolean, word: Word): void {
 		if (row.scope !== 'vault') return;
-		const judged = isEmpty ? { waits: [], hash: '' } : this.judge(row, by, word);
+		const judged = this.back(row, word?.was) ?? (isEmpty ? { waits: [], hash: '' } : this.judge(row, by, word));
 		// (A device that doesn't say what is missing there may have told of the new files first, thousands of them.)
 		this.write(row, judged, by, word === undefined);
+	}
+
+	/**
+	 * @description A file that is one that was deleted, by its device's word: whoever was kept from that waits for this one.
+	 * → KEY: also whom only its own words closed it to (`unsaid`). They may have been put in elsewhere, after this device last had it. (Where
+	 *   it has them still, it's closed by them, and nobody waits.)
+	 * → NOTE: whom that was is written down when a person's device deletes it, for as long as deleted files are kept (`leaves`). Deleted by
+	 *   an AI access, or longer ago, the marks and rules it has still say so.
+	 * @returns null when nobody has to wait by that
+	 */
+	private back(row: FileRow, fileId: string | undefined): Judged | null {
+		const gone = fileId === undefined ? null : getFile(this.sql, fileId);
+		if (!gone?.deleted || gone.scope !== 'vault') return null;
+		// (Whoever deleted it: by its key, which begins with that person.)
+		const [left] = this.sql.all<LeftRow>(
+			'SELECT l.file_id, l.path, l.hash, l.kept, l.words, l.at FROM people p CROSS JOIN left_closed l ON l.person = p.person_id AND l.hash = ? AND l.name_key = ? AND l.file_id = ? LIMIT 1',
+			this.contentOf(gone).hash,
+			nameKey(gone.path),
+			gone.file_id
+		);
+		const isClosed = (person: string) => !this.sharing.opensTo(gone, person === NEXT ? undefined : person);
+		const kept = left ? [] : [NEXT, ...this.sharing.others(gone.owner)].filter(isClosed);
+		const was: Was = left ? asWas(left) : { fileId: gone.file_id, path: gone.path, hash: '', kept, byWords: [], at: this.now() };
+		const waits = this.opensTo(row).filter((person) => this.isKept(was, person));
+		return waits.length ? { waits, was: was.fileId, hash: this.contentOf(row).hash } : null;
 	}
 
 	/**
