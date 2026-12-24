@@ -1,5 +1,25 @@
 # @oxidian/plugin
 
+## 0.15.0
+
+### Minor Changes
+
+- 068e652: Settings → Oxidian → Sync → Held back from others also lists your files that wait for you since they were moved, and your Private folders that have a new name. Each group has one button for all of it, and a message tells you when something new is there.
+
+### Patch Changes
+
+- Updated dependencies [068e652]
+  - @oxidian/protocol@0.6.0
+  - @oxidian/sync-client@0.5.0
+  - @oxidian/access@0.1.10
+  - @oxidian/content@0.1.10
+  - @oxidian/filters@0.1.10
+  - @oxidian/metadata@0.1.10
+  - @oxidian/notes@0.1.10
+  - @oxidian/paths@0.1.10
+  - @oxidian/calendar@0.1.10
+  - @oxidian/drawing@0.2.7
+
 ## 0.14.2
 
 ### Patch Changes
