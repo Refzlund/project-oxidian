@@ -20,7 +20,7 @@ import { sameStat } from './landing';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
 import { OutgoingGate, type HeldFileHere } from './outgoing';
 import { MayBe } from './may-be';
-import { maybeSame, movedUnseen, type UnseenMove, type UnseenMoves } from './moved-unseen';
+import { foundAgain, movedUnseen, type UnseenMove, type UnseenMoves } from './moved-unseen';
 import { OwedMoves, whyNotMoved, type HeldFolderMove, type OwedMove } from './owed-moves';
 import { brakeTripped } from './planner';
 import { realClock, type DeleteBrake, type Entry, type LocalStore, type Ports, type Stat, type TraceEvent, type Unseen } from './ports';
@@ -273,6 +273,8 @@ interface StandInMove extends Pick<OwedRename, 'from' | 'unseen'> {
 
 /** How often a server that fails over a move (5xx) holds back the rest of sync. After that sync goes on without it, and it's tried at each read. */
 const MOVE_TRIES = 3;
+/** Once it failed over so many in one go, it isn't asked about the others then: they wait as well. */
+const MOVES_FAILED_MOST = 20;
 
 /** What the server is told of a move that nothing told this device of. */
 const unseen = ({ unseen, joined }: { unseen?: boolean; joined?: OwedRename['joined'] }): Pick<OwedRename, 'unseen' | 'joined'> => (unseen ? { unseen, ...(joined ? { joined } : {}) } : {});
@@ -282,6 +284,19 @@ const putAt = (move: OwedRename, path: string): boolean => (move.file ? move.to 
 /** Where a move brings what is at `path`: elsewhere, or nowhere else. */
 type Move = Pick<OwedRename, 'from' | 'to' | 'file'>;
 const movedOnce = (path: string, m: Move): string => (m.file ? (path === m.from ? m.to : path) : path.startsWith(`${m.from}/`) ? m.to + path.slice(m.from.length) : path);
+/** Whether one of two moves has a name of the other's, or one inside or around it: then they are only right one after the other. */
+const areTied = (a: Move, b: Move): boolean => [a.from, a.to].some((name) => [b.from, b.to].some((other) => within(name, other) || within(other, name)));
+/** Of moves that are left, those that wait for the server: all but those of folders that it failed over itself, and what has to do with one of these. */
+function movesHeld(left: readonly OwedRename[]): OwedRename[] {
+	const given = left.filter((m) => !m.file && (m.tries ?? 0) >= MOVE_TRIES);
+	let held = left.filter((m) => !given.includes(m));
+	// (It grows on the way: one has to do with the next.)
+	for (const other of given) {
+		given.push(...held.filter((m) => areTied(other, m)));
+		held = held.filter((m) => !given.includes(m));
+	}
+	return held;
+}
 /** Where moves, one after the other, bring what was at `path`. */
 const movedBy = (moves: readonly Move[], path: string): string => moves.reduce(movedOnce, path);
 /** Whether moves brought what was at `path` elsewhere, and then something else to that place. */
@@ -757,6 +772,9 @@ export class SyncEngine {
 				now: () => clock.now(),
 				// (One that can't be looked at isn't known to be there.)
 				isMissing: async (rec) => !!this.tree.leftFile(rec.fileId) || (!this.unsettled(rec) && !this.ctx.movingFrom(rec.path) && (await this.isGone(this.placeOf(rec)).catch(() => true))),
+				told: () => [...this.told].flatMap(([path, { fileId, was }]) => ((rec) => (rec ? [{ rec, was }] : []))(fileId === undefined ? this.tree.get(path) : this.tree.byFile(fileId))),
+				placeOf: (rec) => this.placeOf(rec),
+				isAsSynced: (rec) => this.holdsAsSynced(rec),
 				openNotes: () => notesAhead(this.ctx).flatMap((fileId) => this.tree.byFile(fileId) ?? this.tree.leftFile(fileId) ?? []),
 				openText: (fileId) => this.notes.text(fileId),
 				hasText: (path) => isText(classify(this.ctx, path), path),
@@ -2663,11 +2681,15 @@ export class SyncEngine {
 	/** Whether something about `path` has to wait for such a move, or for one that brings a file there or takes what was there away: `then` is done after it. */
 	private waitsForMove(path: string, key: string, then: () => Promise<unknown>): boolean {
 		// (Not for one going up now: it is the one that asks. A new file where one was that moved on and was deleted would go along with that one's move.)
-		const waits = this.tree.get(path)
-			? this.movedAway(path, [...this.owedNow, ...this.moving.filter((m) => !m.begun)])
-			: this.owedNow.some((m) => putAt(m, path) || movedOnce(path, m) !== path);
-		if (waits) this.afterMoves.set(key, then);
-		return waits;
+		const isBehind = (moving: readonly OwedRename[]) =>
+			this.tree.get(path) ? this.movedAway(path, [...this.owedNow, ...moving]) : this.owedNow.some((m) => putAt(m, path) || movedOnce(path, m) !== path);
+		const waits = isBehind(this.moving.filter((m) => !m.begun));
+		if (!waits) return false;
+		this.afterMoves.set(key, then);
+		// REPORT: behind one that the server fails over it may be for long. (Said anew at each pass, as long as that is so.)
+		const { unmoved } = this.progressOf;
+		if (unmoved.size && !unmoved.has(path) && isBehind([])) unmoved.set(path, 'Waits until the server has the move of another file.');
+		return true;
 	}
 
 	/** Moves went up, or were given up on: what waited for them is tried again (and waits on, where others are left). */
@@ -2684,29 +2706,42 @@ export class SyncEngine {
 	 *   one, and everybody had it twice whenever that delete didn't go: refused, as the file was edited elsewhere meanwhile; held by
 	 *   the brake, for a large folder; or undone, where the folder was all that this device keeps (`emptied` in `scan`).
 	 * @throws a transient failure: nothing is read, or looked at, until they are sent. (A server that fails over a move, and does
-	 *   the rest, is waited for `MOVE_TRIES` times: then the files go as the scan finds them.)
+	 *   the rest, is waited for `MOVE_TRIES` times. Where that is a folder's, its files go as the scan finds them then, which is as new ones. A
+	 *   file that was moved by itself waits with its move, which goes later, and so does whatever has to do with one of its names, a folder's
+	 *   move too: nothing else does.)
 	 */
 	private async resendFolderMoves(): Promise<void> {
 		const owed = await this.folderMoves();
+		this.progressOf.unmoved.clear();
 		if (!owed.length) return;
 		this.owedNow = owed;
 		try {
-			await this.sendFolderMovesOwed(owed);
-			// (Whatever is left was given up on for now.)
-			this.owedNow = [];
+			// (Whatever else is left was given up on for now.)
+			this.owedNow = movesHeld(await this.sendFolderMovesOwed(owed));
 		} finally {
 			this.movesWent();
 		}
 	}
 
-	private async sendFolderMovesOwed(owed: readonly OwedRename[]): Promise<void> {
-		if (this.serverVersion && olderVersion(this.serverVersion, '0.1.23')) return;
+	/** @returns those that stay, as the server fails over them, or over one that has to go before them */
+	private async sendFolderMovesOwed(owed: readonly OwedRename[]): Promise<OwedRename[]> {
+		if (this.serverVersion && olderVersion(this.serverVersion, '0.1.23')) return [];
 		await this.freeNames(owed);
 		await this.leaveFirst();
+		/** They stay written down, in their order. */
+		const stay: OwedRename[] = [];
+		const hasToWait = (m: OwedRename) => stay.some((other) => areTied(other, m));
+		const failed: { last?: SyncError; holds: boolean; times: number } = { holds: false, times: 0 };
 		// (Those of files that go on since then are among them: `goesOn`.)
 		for (let left: readonly OwedRename[] = await this.folderMoves(); left.length; ) {
 			const m = left[0];
 			let later: readonly OwedRename[] = left.slice(1);
+			// (Those behind so many that failed aren't asked about, and so aren't given up on either.)
+			if (failed.times >= MOVES_FAILED_MOST || hasToWait(m)) {
+				stay.push(m);
+				left = later;
+				continue;
+			}
 			try {
 				if (m.still !== undefined) await this.takeOtherName(m.still, movedBy(later, m.to));
 				if (!m.file) await this.api.commit([{ op: 'folder', from: m.from, to: m.to, ...unseen(m) }]);
@@ -2715,19 +2750,28 @@ export class SyncEngine {
 				if (!m.file) await this.moveUnkept(m, later);
 				for (const { rec, to, passed } of taken) later = passed ? straightOn(rec, to, later) : await this.underOtherName(rec, to, later);
 			} catch (e) {
-				if (!transient(e)) return;
+				if (!transient(e)) {
+					for (const other of left) if ((other.tries ?? 0) >= MOVE_TRIES || hasToWait(other)) stay.push(other);
+					return stay;
+				}
 				if (!(e instanceof SyncError) || e.code !== 'server-error') throw e;
-				const tries = (m.tries ?? 0) + 1;
-				if (tries <= MOVE_TRIES) await this.ports.store.set(FOLDER_MOVES, (await this.folderMoves()).map((x) => (x.from === m.from && x.to === m.to ? { ...x, tries } : x)));
-				if (tries < MOVE_TRIES) throw e;
+				const tries = Math.min((m.tries ?? 0) + 1, MOVE_TRIES + 1);
+				Object.assign(failed, { last: e, holds: failed.holds || tries < MOVE_TRIES, times: failed.times + 1 });
+				stay.push({ ...m, tries });
+				if (tries <= MOVE_TRIES) await this.oweMoves([...stay, ...later]);
 				// REPORT: once, as sync goes on without it.
-				if (tries === MOVE_TRIES) this.events.emit('error', { message: `The server couldn't take that ${m.from} was moved to ${m.to}: ${e.message}`, path: m.to });
-				return;
+				const message = `The server couldn't take that ${m.from} was moved to ${m.to}: ${e.message}`;
+				if (tries === MOVE_TRIES) this.events.emit('error', { message, path: m.to });
+				if (tries >= MOVE_TRIES && m.file) this.progressOf.unmoved.set(m.to, message);
+				left = later;
+				continue;
 			}
 			// Sent, refused or not: a refused one (a path the server won't mark) would be refused again.
-			await this.oweMoves([...later]);
+			await this.oweMoves([...stay, ...later]);
 			left = later;
 		}
+		if (failed.holds) throw failed.last!;
+		return stay;
 	}
 
 	/**
@@ -2771,15 +2815,15 @@ export class SyncEngine {
 				await this.forget(rec);
 				if (!this.passing) this.queuePass();
 			} catch (e) {
-				// PROPAGATE: no connection, or no more requests for now. That holds for everything. So does a failure of the server's own, a few times.
-				const failed = e instanceof SyncError && e.code === 'server-error';
-				const tries = (this.leftTries.get(rec.fileId) ?? 0) + (failed ? 1 : 0);
-				this.leftTries.set(rec.fileId, tries);
-				if (transient(e) && !(failed && tries >= MOVE_TRIES)) throw e;
-				this.fileFailed(rec.path, e);
+				this.failsAlone(rec, e);
 			}
 		};
 		for (let i = 0; i < inTheWay.length; i += this.pool.size) await Promise.all(inTheWay.slice(i, i + this.pool.size).map(go));
+	}
+
+	/** Whether a file waits with a move that the server fails over (`resendFolderMoves`), or with one behind that. */
+	private isStuck(rec: TreeRecord): boolean {
+		return this.progressOf.unmoved.size > 0 && movedBy(this.owedNow, rec.path) !== rec.path;
 	}
 
 	/** Files kept whole that a waiting move takes along by a name the server doesn't know them by yet (`goesOn`) get that name there first. */
@@ -2787,14 +2831,31 @@ export class SyncEngine {
 		for (const { fileId, from, unseen: isUnseen } of await this.placeholderMoves()) {
 			const rec = this.tree.byFile(fileId);
 			if (!rec || rec.placeholder || movedBy(this.owedNow, rec.path) === rec.path) continue;
-			// (Refused, it's as with a stand-in that is in the way: `standInsLeave`.)
-			if (await this.sendRename({ ...rec, path: from }, rec.path, isUnseen)) continue;
+			try {
+				// (Refused, it's as with a stand-in that is in the way: `standInsLeave`.)
+				if (await this.sendRename({ ...rec, path: from }, rec.path, isUnseen)) continue;
+			} catch (e) {
+				this.failsAlone(rec, e);
+				continue;
+			}
 			await this.keepPlaceholderMoves((await this.placeholderMoves()).filter((m) => m.fileId !== fileId));
 		}
 	}
 
-	/** How often the server failed over the delete of such a file (ids), as `OwedRename.tries` of a move. */
+	/** How often the server failed over the delete of such a file, or its move (ids), as `OwedRename.tries` of a move. */
 	private readonly leftTries = new Map<string, number>();
+
+	/**
+	 * Something failed over one file: said for it alone, and the rest goes on.
+	 * @throws no connection, or no more requests for now: that holds for everything. So does a failure of the server's own, a few times
+	 */
+	private failsAlone(rec: TreeRecord, e: unknown): void {
+		const failed = e instanceof SyncError && e.code === 'server-error';
+		const tries = (this.leftTries.get(rec.fileId) ?? 0) + (failed ? 1 : 0);
+		this.leftTries.set(rec.fileId, tries);
+		if (transient(e) && !(failed && tries >= MOVE_TRIES)) throw e;
+		this.fileFailed(rec.path, e);
+	}
 
 	/**
 	 * @description Tells the server that a file was deleted here (`TreeRecord.deletedHere`), by its id.
@@ -2809,7 +2870,11 @@ export class SyncEngine {
 		for (let tries = 0; ; tries++) {
 			if (this.wordsCame.has(rec.fileId) || (written && rec.kind === 'note' && (await this.wordsSince(rec, written)))) {
 				const file = await this.fileById(rec.fileId);
-				if (file && !file.deleted) return { file, refused: false };
+				if (file && !file.deleted) {
+					// (It comes back as others have it: what it was here may be in a new file.)
+					await this.ctx.mayBe.more([rec]);
+					return { file, refused: false };
+				}
 			}
 			// (What was typed in it last may be in its document alone.)
 			const typed = rec.kind === 'note' && !rec.placeholder && (await this.notes.hasState(rec.fileId));
@@ -3031,7 +3096,10 @@ export class SyncEngine {
 				const files = joined?.flatMap(({ from, to }) => ({ fileId: ([...told.keys()].find((rec) => rec.deletedHere!.place === from) ?? this.tree.get(from))?.fileId ?? '', to })).filter((file) => file.fileId);
 				return { ...move, unseen: true, ...(files?.length ? { joined: files.length > LIMITS.mayBeMost ? 'many' : files } : {}) };
 			};
-			await this.oweMoves([...(await this.folderMoves()), ...inTurn.map(asTold)]);
+			const owed = await this.folderMoves();
+			// (One the server fails over is written down already.)
+			const isOwed = (move: UnseenMove) => owed.some((m) => m.from === move.from && m.to === move.to && m.file === move.file);
+			await this.oweMoves([...owed, ...inTurn.filter((move) => !isOwed(move)).map(asTold)]);
 			for (const { from, to, file } of inTurn) {
 				if (file) continue;
 				await this.exactFolderMoved(from, to);
@@ -3079,13 +3147,12 @@ export class SyncEngine {
 		if (!lost.length || (lost.length === 1 && onDisk.has(lost[0].path) && !left.size)) return none;
 		const wasAt = (path: string) => (recs.has(path) && !sameStat(onDisk.get(path) ?? null, recs.get(path)!) ? recs.get(path)! : (left.get(path) ?? recs.get(path)!));
 		const seen = entries.filter((e) => !this.outOfSight(e.path) && !this.leftWithGit.has(e.path) && !amongMoves(this.movesAhead, e.path) && syncs(classify(this.ctx, e.path)));
-		const same = new Map<string, string>();
-		for (const [from, to] of maybeSame(known, seen)) {
+		const { same, not } = await foundAgain(known, seen, async (from, to) => {
 			const rec = wasAt(from);
-			// (RECOVER: one that can't be read isn't known to be the same.)
-			if (rec.deletedHere ? await this.isItself(rec, to) : await this.holdsSame(to, rec).catch(() => false)) same.set(from, to);
-		}
-		const { free, inTurn } = movedUnseen(known, seen, same);
+			// (RECOVER: one that can't be read isn't known to be the same, nor another.)
+			return rec.deletedHere ? this.isItself(rec, to) : this.holdsSame(to, rec).catch(() => null);
+		});
+		const { free, inTurn } = movedUnseen(known, seen, same, not);
 
 		const [told, theirs] = [new Map<TreeRecord, string>(), new Set<UnseenMove>()];
 		for (const [place, rec] of left) {
@@ -3116,7 +3183,16 @@ export class SyncEngine {
 		});
 		for (let i = 0; i < list.length; i += LIMITS.commitBatch) {
 			const batch = list.slice(i, i + LIMITS.commitBatch);
-			const answers = await this.renamed(batch.map(({ rec, to }) => ({ op: 'rename' as const, fileId: rec.fileId, to, base: rec.version, unseen: true })));
+			let answers: CommitResult[];
+			try {
+				answers = await this.renamed(batch.map(({ rec, to }) => ({ op: 'rename' as const, fileId: rec.fileId, to, base: rec.version, unseen: true })));
+			} catch (e) {
+				if (!(e instanceof SyncError) || e.code !== 'server-error') throw e;
+				// RECOVER: over one of them, maybe. Written down, each is tried by itself, and holds back the rest for a few times only.
+				await this.oweMoves([...(await this.folderMoves()), ...batch.map(({ rec, to }): OwedRename => ({ from: rec.path, to, file: true, unseen: true }))]);
+				await this.resendFolderMoves();
+				continue;
+			}
 			for (const [j, { rec, to }] of batch.entries()) {
 				const answer = answers[j];
 				if (answer.ok) await this.tree.set(movedRecord(rec, to, answer.version));
@@ -3166,7 +3242,9 @@ export class SyncEngine {
 		// (One an editor has: closed under it, it would say she lost access.)
 		if (this.api.forAgent || this.tree.byFile(rec.fileId)?.path !== rec.path || this.ctx.held.has(rec.fileId)) return;
 		const two = rec.path.toLowerCase() !== at.toLowerCase();
-		if (two && !(await this.mayBeGone(rec.path)) && !(await this.mayBeGone(at))) await this.forget(rec);
+		if (!two || (await this.mayBeGone(rec.path)) || (await this.mayBeGone(at))) return;
+		await this.ctx.mayBe.more([rec]);
+		await this.forget(rec);
 	}
 
 	/**
@@ -3804,6 +3882,17 @@ export class SyncEngine {
 	 * (locked, or not to be read), by id. Every pass tries again before its scan. Stored with that (`saveRetries`).
 	 */
 	private readonly copiesLeft = new Set<string>();
+
+	/** Whether a file is where it is now as it was last synced. (RECOVER: one that can't be looked at isn't known to have changed.) */
+	private async holdsAsSynced(rec: TreeRecord): Promise<boolean> {
+		const at = this.placeOf(rec);
+		try {
+			const stat = await this.ports.fs.stat(at);
+			return !stat || unchanged(rec, stat) || (await this.holdsSame(at, rec));
+		} catch {
+			return true;
+		}
+	}
 
 	private async holdsSame(path: string, rec: TreeRecord): Promise<boolean> {
 		return rec.kind === 'note' ? (await textHash(await this.ports.fs.readText(path))) === rec.hash : this.diskHashIs(path, rec.hash);
@@ -5837,14 +5926,17 @@ export class SyncEngine {
 			this.ctx.inQuestion.set(fileId, { text, had });
 			this.notes.letGo(fileId, PUT_OVER);
 		}
-		return !this.ctx.inQuestion.has(fileId);
+		const isEdit = !this.ctx.inQuestion.has(fileId);
+		// (Whether the server hears of that at once is nothing the edit waits for.)
+		if (rec && isEdit) this.ctx.mayBe.textReplaced(rec, text, had).catch((e: unknown) => this.fileFailed(rec.path, e));
+		return isEdit;
 	}
 
 	/** Whether `text` is what another file held that is missing now. */
 	private async mayBeAnother(rec: TreeRecord, text: string): Promise<boolean> {
 		this.ctx.mayBe.changed();
 		try {
-			return (await this.ctx.mayBe.elsewhere(rec, { hash: await textHash(text), size: text.length })).length > 0;
+			return (await this.ctx.mayBe.elsewhere(rec, { hash: await textHash(text), size: text.length, text })).length > 0;
 		} catch (e) {
 			// RECOVER: it may be, then. The file goes its own way, which asks again.
 			this.events.emit('error', { message: `Couldn't look at what changed: ${e instanceof Error ? e.message : String(e)}`, path: rec.path });
@@ -6780,7 +6872,9 @@ export class SyncEngine {
 		const known = this.tree.byFile(file.fileId);
 		if (known && file.version < known.version) return;
 		// (What is there now would be read in for it, or written over.)
-		if (known && !file.deleted && this.movedAway(known.path) && (await this.ports.fs.stat(known.path))) throw new Error('Waits until the server has a move that was made here.');
+		// (Or of one whose move the server fails over: here it has another name, and none for the server.)
+		const isMoved = known && !file.deleted && this.movedAway(known.path);
+		if (isMoved && (this.isStuck(known) || (await this.ports.fs.stat(known.path)))) throw new Error('Waits until the server has a move that was made here.');
 		// → KEY: a file that was deleted, and that this device has nothing of. One it has at that path is another: changed here
 		//   before the deletion was heard of, and sent as a new file. Taken away for the old one, to come down again, it was
 		//   gone for good when the disk refused that once: tried again later, nothing brought it back.
@@ -7219,8 +7313,9 @@ export class SyncEngine {
 		gone = gone.filter((r) => !wanted.includes(r));
 		if (!this.api.forAgent) {
 			const fresh = entries.filter((e) => !this.tree.get(e.path)).map((e) => e.path);
+			const changed = entries.flatMap((e) => ((rec) => (rec && !unchanged(rec, e) ? [rec] : []))(this.tree.get(e.path)));
 			// (Those too that have a new one in their place, and whose delete is on its way.)
-			await this.ctx.mayBe.missing([...new Set([...gone, ...this.tree.allLeft()])], fresh);
+			await this.ctx.mayBe.missing([...new Set([...gone, ...this.tree.allLeft()])], fresh, changed);
 		}
 		// Whatever was waiting for a check of its own: this scan has just done it.
 		const told = new Map(this.placeholdersGone);

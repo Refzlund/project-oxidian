@@ -8,8 +8,8 @@ export const AGENT_MADE = "Others don't see this file yet. An AI that has your P
 /** Why files wait that were moved, or got another name, where Oxidian didn't see it, or that may have been. */
 const wasClosed = (n: number): string =>
 	n === 1
-		? "This may be a file that others couldn't see where it was before, and Oxidian didn't see it move. So they don't see it here until you share it."
-		: "These may be files that others couldn't see where they were before, and Oxidian didn't see them move. So they don't see them here until you share them. To keep the folder they're in from others, mark it Private in the Sharing view."
+		? "This may be a file that others couldn't see, moved or copied here, or it holds the same as one did. So others don't see it until you share it."
+		: "These may be files that others couldn't see, moved or copied here, or they hold the same as some did. So others don't see them until you share them. To keep the folder they're in from others, mark it Private in the Sharing view."
 
 /** Over folders that are Private under a new name. */
 export const foldersText = (n: number): string => `Oxidian didn't see ${n === 1 ? 'this folder get its name. It is Private, as it was' : 'these folders get their names. They are Private, as they were'} under the one before, with all that you put in ${n === 1 ? 'it' : 'them'}.`
@@ -47,7 +47,7 @@ export function heldGroups(files: readonly HeldFile[]): { groups: HeldGroup[]; r
 		}
 		const moved = file.reason === 'was-closed'
 		const id = moved ? 'moved' : `by ${file.agent?.agentId ?? ''}`
-		const title = moved ? 'Moved, or under another name' : file.agent ? `Made with “${cut(file.agent.name)}”` : 'Made by an AI'
+		const title = moved ? 'Moved or copied' : file.agent ? `Made with “${cut(file.agent.name)}”` : 'Made by an AI'
 		if (!byId.has(id)) byId.set(id, { id, title, why: moved ? wasClosed : groupText, files: [] })
 		byId.get(id)!.files.push(file)
 	}

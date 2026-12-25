@@ -705,6 +705,7 @@ export class Files {
 				this.remove(reader, { op: 'delete', fileId: row.file_id, base: row.version });
 				return this.put(reader, { ...op, path: row.path, fileId: undefined, base: null }, read);
 			}
+			if (op.replaces && this.mayBeClosed(reader, row.path)) this.sharing.leftClosed.replaced(row, { person: reader.person, device: this.device }, { hash: row.hash, size: row.size });
 			fileId = row.file_id;
 			version = row.version + 1;
 			this.sharing.agentPrivacy.writing(row, editorOf(reader));
@@ -738,9 +739,9 @@ export class Files {
 	}
 
 	/** A person's device made a file: it may be one that went (left-closed.ts). Not one the server makes itself, nor an access's (agent-made.ts). */
-	private arrives(reader: Reader, fileId: string, isEmpty: boolean, { path, mayBe, mayBeMore, was }: Extract<CommitOp, { op: 'put' | 'note' }>): void {
+	private arrives(reader: Reader, fileId: string, isEmpty: boolean, { path, mayBe, alike, stays, mayBeMore, was }: Extract<CommitOp, { op: 'put' | 'note' }>): void {
 		if (!this.mayBeClosed(reader, path)) return;
-		this.sharing.leftClosed.arrives(getFile(this.sql, fileId)!, { person: reader.person, device: this.device }, isEmpty, mayBe && { ids: mayBe, more: !!mayBeMore, was });
+		this.sharing.leftClosed.arrives(getFile(this.sql, fileId)!, { person: reader.person, device: this.device }, isEmpty, mayBe && { ids: mayBe, alike, stays, more: !!mayBeMore, was });
 	}
 
 	/** Whether left-closed.ts is asked of a file: one of a person's device, and none of the plugins, themes and settings that all devices share. */

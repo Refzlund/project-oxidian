@@ -69,7 +69,8 @@ export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise
 		if (!rec || !(await ctx.fs.stat(rec.path))) return;
 		const disk = await ctx.fs.readText(rec.path);
 		if (disk === last) return;
-		if ((await ctx.mayBe.elsewhere(rec, { hash: await textHash(disk), size: disk.length })).length) return void ctx.inQuestion.set(fileId, { text: disk, had: last });
+		if ((await ctx.mayBe.elsewhere(rec, { hash: await textHash(disk), size: disk.length, text: disk })).length) return void ctx.inQuestion.set(fileId, { text: disk, had: last });
+		await ctx.mayBe.textReplaced(rec, disk, last);
 		const texts = await ctx.notes.texts(fileId);
 		await mergeIntoDoc(ctx, rec.path, rec, texts, last, disk, joinTexts(texts));
 		last = disk;
@@ -114,7 +115,8 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 	}
 	// An edit put into the document goes up by itself: held, it stays on the disk alone.
 	if (!(await ctx.leaving.mayGo(path, stat, hash))) return;
-	if (await putOver(ctx, rec, { hash, size: text.length })) return;
+	if (await putOver(ctx, rec, { hash, size: text.length, text })) return;
+	await ctx.mayBe.textReplaced(rec, text);
 	// A note with a record but no Yjs state here (imported from the setup program's list, or kept through a folder
 	// reset) would read as an empty document, and the disk's edit merged into it would send the whole text again:
 	// the server's state comes first. Offline, that throws, and the edit waits for the next look.

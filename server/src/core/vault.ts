@@ -35,6 +35,7 @@ import {
 	type MarkedFolder,
 	type OverAnswer,
 	type OverRequest,
+	type ReplacedRequest,
 	type PathSetting,
 	type SharingAccess,
 	type SharingEntry,
@@ -917,12 +918,31 @@ export class VaultCore {
 	}
 
 	/** What becomes of a file that is there and holds now what another one held, by its device (`OverAnswer`). */
-	over(p: Principal, { fileId, mayBe, ...is }: OverRequest): OverAnswer {
+	over(p: Principal, { fileId, mayBe, alike, ...is }: OverRequest): OverAnswer {
 		const reader = this.people.authorize(p);
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || this.sharing.level(reader, row) === 'hidden') throw new SyncError('not-found');
-		if (reader.agent || !this.sharing.leftClosed.showsAnother(row, is, { person: reader.person, device: p.device }, mayBe && { ids: mayBe, more: false })) return { over: 'edit' };
+		if (reader.agent || !this.sharing.leftClosed.showsAnother(row, is, { person: reader.person, device: p.device }, mayBe && { ids: mayBe, alike, more: false })) return { over: 'edit' };
 		return { over: row.owner === reader.person ? 'replace' : 'beside' };
+	}
+
+	/**
+	 * Something else was put in the place of notes on the caller's device: what they held until then went, and a new file may be that
+	 * (left-closed.ts). Of those only that the caller may write, as nobody else puts anything there.
+	 */
+	replaced(p: Principal, files: ReplacedRequest['files']): void {
+		const reader = this.people.authorize(p);
+		if (reader.agent) return;
+		const by = { person: reader.person, device: p.device };
+		this.sharing.leftClosed.begins();
+		this.sql.tx(() => {
+			for (const { fileId, ...held } of files) {
+				const row = getFile(this.sql, fileId);
+				if (row && !row.deleted && this.sharing.level(reader, row) === 'edit') this.sharing.leftClosed.replaced(row, by, held);
+			}
+			this.sharing.leftClosed.settle(by);
+		});
+		for (const person of this.sharing.leftClosed.takeNews()) this.nudge('held', person);
 	}
 
 	/** Which of some files somebody is kept from, for the caller's own device (`ClosedAnswer`). One they can't know of isn't among them. */

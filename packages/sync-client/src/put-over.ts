@@ -15,11 +15,11 @@ import type { TreeRecord } from './tree';
  * @param had - what the file of a note held before, where this device knows it better than by its record: it was open live
  * @returns false: it's an edit like any other. True: all is done, and what is there is looked at anew
  */
-export async function putOver(ctx: Ctx, rec: TreeRecord, now: { hash: string; size: number }, had?: string): Promise<boolean> {
+export async function putOver(ctx: Ctx, rec: TreeRecord, now: { hash: string; size: number; text?: string }, had?: string): Promise<boolean> {
 	const { path, fileId } = rec;
 	const asked = ctx.inQuestion.get(fileId);
-	const is = asked ? { hash: await textHash(asked.text), size: asked.text.length } : now;
-	const theirs = (await ctx.mayBe.elsewhere(rec, is)).length ? await ctx.api.file(fileId) : null;
+	const is = asked ? { hash: await textHash(asked.text), size: asked.text.length, text: asked.text } : now;
+	const theirs = (await ctx.mayBe.elsewhere(rec, is, true)).length ? await ctx.api.file(fileId) : null;
 	// (Deleted by somebody meanwhile, there is nothing any more that this could be an edit of.)
 	const over = theirs?.deleted ? 'replace' : await ctx.mayBe.over(rec, is);
 	if (!theirs || over === 'edit') {

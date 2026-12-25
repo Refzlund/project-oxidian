@@ -50,6 +50,7 @@ export const RPC_METHODS = [
 	'heldFiles',
 	'markedFolders',
 	'over',
+	'replaced',
 	'closedOf',
 	'pathSettings',
 	'lookBack',

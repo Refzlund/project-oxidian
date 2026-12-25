@@ -2,7 +2,7 @@ import { extensionOf, foldPath } from '@oxidian/paths';
 import { LIMITS, SyncError, type CommitOp, type FileId, type OverAnswer } from '@oxidian/protocol';
 import type { Api } from './api';
 import { textHash } from './context';
-import { alikeTexts, nameOf, neighbours, withoutDates } from './missed-moves';
+import { alikeTexts, likeness, nameOf, neighbours, stillHolds, withoutDates } from './missed-moves';
 import type { LocalStore } from './ports';
 import { asItWent, type TreeRecord, type TreeStore } from './tree';
 
@@ -20,6 +20,15 @@ const COMMON_TEXT = 1_000_000;
 const SAYS_FROM = 4;
 /** So many files that hold the same as a new one are named. */
 const COPIES_MOST = 10;
+/** A size smaller than this is no sign of one file where nothing else can be compared, in bytes. */
+const SIZE_SAYS_FROM = 32;
+/**
+ * As long as so much of what a file held is in it still, it was written on, and a copy of what it was is a copy. With less of it there, the copy has what
+ * is nowhere else: tables of one kind have all their labels in common, but not their numbers.
+ */
+const KEPT_SHARE = 0.75;
+/** Store key prefix: what a note held until something else was put in its place, for as long as the server hasn't been told (`Replaced`). */
+const REPLACED = 'replaced:';
 /** So long one that went counts, whatever has its place by now. */
 const WENT_MS = 60 * 60_000;
 /** What isn't written to under another name: a new picture is another one. */
@@ -34,8 +43,24 @@ interface Went {
 	unread?: boolean;
 	/** A new file holds just what it did. */
 	found?: boolean;
+	/** The size it was deleted with, when it had been written in since it was last synced. */
+	edited?: number;
 	/** Null: until the next look at the whole vault. */
 	until: number | null;
+}
+
+/** What a note held until something else was put in its place. */
+interface Replaced {
+	fileId: FileId;
+	hash: string;
+	size: number;
+}
+
+/** What is in a file now. (Its text, where that was read already.) */
+interface Is {
+	hash: string;
+	size: number;
+	text?: string;
 }
 
 /** What `MayBe` asks of its engine. */
@@ -45,6 +70,12 @@ export interface MayBePorts {
 	api: Api;
 	/** Whether a known file isn't at its place on the disk. */
 	isMissing(rec: TreeRecord): Promise<boolean>;
+	/** The files whose delete was told of, and whose look at that is still to come, with what they were then. */
+	told(): { rec: TreeRecord; was?: { size: number; mtime: number } }[];
+	/** Where a known file is on the disk. */
+	placeOf(rec: TreeRecord): string;
+	/** Whether what is there is what was last synced. Also when it can't be looked at. */
+	isAsSynced(rec: TreeRecord): Promise<boolean>;
 	/** The notes that are open live, or were as their files went. What was written in them since isn't in their records. */
 	openNotes(): TreeRecord[];
 	/** What one of them holds now. */
@@ -57,7 +88,7 @@ export interface MayBePorts {
 }
 
 /** What goes along with a new file, in its operation. */
-type Word = Pick<Extract<CommitOp, { op: 'put' }>, 'mayBe' | 'mayBeMore' | 'copyOf'>;
+type Word = Pick<Extract<CommitOp, { op: 'put' }>, 'mayBe' | 'alike' | 'stays' | 'mayBeMore' | 'copyOf'>;
 
 /**
  * Which files that are missing on this device a new one may be: the one thing the server can't know (left-closed.ts there, which decides
@@ -67,6 +98,8 @@ type Word = Pick<Extract<CommitOp, { op: 'put' }>, 'mayBe' | 'mayBeMore' | 'copy
  *   is deleted, by another program, is known again by that alone.
  * → KEY: only what is said of a closed file has anything follow. So where there is much to look at, the server is asked first which of it is
  *   closed (`closedOf`), and only that is looked at. What is still too much to say, or to compare, is said to be more: never none.
+ * → KEY: so does a file count that is there, and that something else was put in the place of: what it held isn't in it any more. A program may
+ *   copy a file first, and then write another one where it was. (An edit is none of that: `KEPT_SHARE`.)
  * → NOTE: what surely is the same file was told as a move before, if a whole look at the vault came first (moved-unseen.ts).
  */
 export class MayBe {
@@ -76,10 +109,27 @@ export class MayBe {
 	private compared = { since: 0, size: 0 };
 	/** Which files are closed to somebody, as the server said. */
 	private asked = { since: 0, closed: new Map<FileId, boolean>() };
+	/** When the server last gave no answer to that, for an edit (`mayBeClosed`). */
+	private unanswered = -Infinity;
 	/** What open files have in common (`commonIn`), for the folder and the kind of file it was last asked for. */
 	private common = { key: '', since: 0, pairs: new Set<string>() };
 	/** The files that were at their place since something last changed on the disk: thousands of one name aren't asked for with each new one. */
 	private readonly there = new Set<string>();
+	/** Those of them that hold what they did as they were last synced. */
+	private readonly asSynced = new Set<string>();
+	/** The files whose delete was told of just now (`MayBePorts.told`). */
+	private told = new Map<FileId, Went>();
+	/** Closed files that a look at the whole vault found with something else in their place, with what they held as they were last synced. */
+	private written = new Map<FileId, Went>();
+	/** Files that held something until something else was put in their place, by the hash of that, and since when. */
+	private readonly former = new Map<string, Map<FileId, number>>();
+	/** The contents (hashes) that new files were asked about, and when: one may be on its way, or wait to be shared, that holds what another one did. */
+	private readonly asNew = new Map<string, number>();
+	/** Of notes, what the server is still to be told of that, by the store's keys. What is there from before a start is read once (`owed`). */
+	private readonly untold = new Map<string, Replaced>();
+	private reading: Promise<void> | null = null;
+	/** Telling it failed since the last look at the whole vault: it's tried again with the next one. */
+	private isUnheard = false;
 	/** The new files that a look at the whole vault found, and their names. */
 	private fresh = { paths: new Set<string>(), names: new Set<string>() };
 
@@ -88,14 +138,19 @@ export class MayBe {
 	/** Something changed on the disk: what was there may not be. */
 	changed(): void {
 		this.there.clear();
+		this.asSynced.clear();
 	}
 
 	/**
 	 * The files that are missing now, as a look at the whole vault found.
 	 * @param fresh - the paths of the new ones it found
+	 * @param changed - the known ones that aren't as they were last synced
 	 */
-	async missing(recs: readonly TreeRecord[], fresh: readonly string[]): Promise<void> {
+	async missing(recs: readonly TreeRecord[], fresh: readonly string[], changed: readonly TreeRecord[] = []): Promise<void> {
 		const now = this.ports.now();
+		this.isUnheard = false;
+		await this.tell();
+		const mayHaveLeft = fresh.length ? changed.filter((rec) => !rec.placeholder && this.ports.hasText(rec.path)) : [];
 		this.changed();
 		this.went = new Map([...this.went].filter(([, { until }]) => until !== null && until > now));
 		this.read = [...this.went.values()].reduce((sum, { text }) => sum + (text?.length ?? 0), 0);
@@ -103,11 +158,20 @@ export class MayBe {
 		this.asked = { since: now, closed: new Map() };
 		this.common.key = '';
 		try {
-			if (recs.length && fresh.length) await this.closedOf(recs.map((rec) => rec.fileId));
+			if (recs.length + mayHaveLeft.length && fresh.length) await this.closedOf([...recs, ...mayHaveLeft].map((rec) => rec.fileId));
 		} catch {
 			// RECOVER: their texts are all read then, and it's asked again with the new file, which doesn't go up without the answer.
 		}
 		await this.note(recs, null);
+		for (const [hash, files] of this.former) if ([...files.values()].every((since) => now - since > WENT_MS)) this.former.delete(hash);
+		for (const [hash, since] of this.asNew) if (now - since > GO_MS) this.asNew.delete(hash);
+		this.written = new Map();
+		for (const rec of mayHaveLeft) {
+			if (this.isOpen(rec.fileId) || this.read > TEXTS_MOST) continue;
+			const text = await this.keptText(rec);
+			this.read += text?.length ?? 0;
+			if (text?.trim() && !(await this.stillHas(rec, await this.ports.textOf(this.ports.placeOf(rec)), text))) this.written.set(rec.fileId, { rec, text, until: null });
+		}
 	}
 
 	/** Files that are missing as something is about to have their place, or as they are deleted: they count for a while from now on. */
@@ -117,15 +181,43 @@ export class MayBe {
 
 	private async note(recs: readonly TreeRecord[], until: number | null): Promise<void> {
 		for (const rec of recs) {
-			const had = this.went.get(rec.fileId);
+			const had = this.went.get(rec.fileId) ?? this.told.get(rec.fileId);
 			const file: Went = { ...had, rec, until: until ?? had?.until ?? null };
 			this.went.set(rec.fileId, file);
-			const wants = !rec.placeholder && file.text === undefined && this.ports.hasText(rec.path) && !this.isOpen(rec.fileId);
-			if (!wants) continue;
-			const text = this.read > TEXTS_MOST ? undefined : await this.keptText(rec);
-			file.unread = text === undefined;
-			file.text = text?.trim() ? text : undefined;
+			if (rec.deletedHere) file.edited ??= editedSize(rec, rec.deletedHere.was);
+			await this.readText(file);
+		}
+	}
+
+	private async readText(file: Went): Promise<void> {
+		const { rec } = file;
+		if (rec.placeholder || file.text !== undefined || !this.ports.hasText(rec.path)) return;
+		if (this.isOpen(rec.fileId)) {
+			// (Only `isBackAt` asks for it: a build writes its open files anew, and those of a closed one are much like them. The closed ones come first.)
+			if (this.read <= TEXTS_MOST / 2) file.text = (await this.keptText(rec)) || undefined;
 			this.read += file.text?.length ?? 0;
+			return;
+		}
+		const text = this.read > TEXTS_MOST ? undefined : await this.keptText(rec);
+		file.unread = text === undefined;
+		file.text = text?.trim() ? text : undefined;
+		this.read += file.text?.length ?? 0;
+	}
+
+	/**
+	 * The files that were told of as deleted, and whose own look hasn't noted them yet (`more`), are looked at as well: only as long as that is so, as
+	 * a program that saves a file may put it back in a moment.
+	 */
+	private async noteTold(): Promise<void> {
+		const told = this.ports.told().filter(({ rec }) => !this.went.has(rec.fileId));
+		const missing = new Set(told.length ? await this.withMissing([], told.map(({ rec }) => rec)) : []);
+		const before = this.told;
+		this.told = new Map();
+		for (const { rec, was } of told) {
+			if (!missing.has(rec.fileId)) continue;
+			const file = before.get(rec.fileId) ?? { rec, until: null, edited: editedSize(rec, was) };
+			this.told.set(rec.fileId, file);
+			await this.readText(file);
 		}
 	}
 
@@ -135,36 +227,183 @@ export class MayBe {
 		return text === undefined ? undefined : saidIn(rec.path, text);
 	}
 
+	// ── What something else was put in the place of ──
+
+	/**
+	 * @description Whether a file still has what it held, by its text. Without one that can be compared it's another one whenever it changed.
+	 * @param now - its text now; null: it has none, or that can't be read
+	 * @param was - what it held, as `keptText` gives it
+	 */
+	private async stillHas(rec: TreeRecord, now: string | null, was?: string): Promise<boolean> {
+		const before = was ?? (await this.keptText(rec));
+		if (before === undefined || now === null) return false;
+		const after = saidIn(rec.path, now);
+		// (It said nothing. So nothing went: programs begin their files like that.)
+		if (!before.trim()) return true;
+		return mostlySame(before, after) || stillHolds(before, after, KEPT_SHARE);
+	}
+
+	/** Whether something else was put in the place of a file that is there, which nothing has looked at yet. */
+	private async isReplaced(rec: TreeRecord): Promise<boolean> {
+		const at = this.ports.placeOf(rec);
+		if (rec.placeholder || rec.deletedHere || this.asSynced.has(at)) return false;
+		if (await this.ports.isAsSynced(rec)) {
+			this.asSynced.add(at);
+			return false;
+		}
+		return !(await this.stillHas(rec, this.ports.hasText(rec.path) ? await this.ports.textOf(at) : null));
+	}
+
+	/**
+	 * @description What goes along with the new content of a file kept whole: whether what it held isn't in it any more.
+	 * @param text - what it is now, where that is a text
+	 */
+	async replaces(rec: TreeRecord, hash: string, text: string | null): Promise<{ replaces?: true }> {
+		if (this.ports.api.forAgent || rec.placeholder || rec.size < SAYS_FROM || rec.hash === hash || (await this.stillHas(rec, text))) return {};
+		this.held(rec.fileId, rec.hash);
+		return { replaces: true };
+	}
+
+	/**
+	 * A note's file has another text now. Where what it held isn't in it any more, the server is told: at once where a new file may have that, else
+	 * before the next new one goes, or at the next look at the whole vault.
+	 * → KEY: in one request, however many notes a program writes anew.
+	 * → KEY: the edit waits for nothing here, neither for the server nor for the store.
+	 * @param had - what it held, where this device knows it better than by what is kept: it's open live
+	 */
+	async textReplaced(rec: TreeRecord, now: string, had?: string): Promise<void> {
+		if (this.ports.api.forAgent || rec.placeholder) return;
+		const was = had ?? (await this.ports.store.get<string>(`text:${rec.fileId}`));
+		if (was === undefined || was.length < SAYS_FROM || !was.trim() || (await this.stillHas(rec, now, was))) return;
+		const untold = await this.owed();
+		const hashes = new Set([rec.hash, await textHash(was)]);
+		for (const hash of hashes) {
+			this.held(rec.fileId, hash);
+			const [key, told]: [string, Replaced] = [`${REPLACED}${rec.fileId}:${hash}`, { fileId: rec.fileId, hash, size: was.length }];
+			untold.set(key, told);
+			// RECOVER: a store that is full doesn't take it. It's known here as long as Obsidian is open, and told from there.
+			await this.ports.store.set(key, told).catch(() => undefined);
+		}
+		if ([...hashes].some((hash) => this.asNew.has(hash) || this.ports.tree.holding(hash).some((other) => other.fileId !== rec.fileId))) await this.tell();
+	}
+
+	private held(fileId: FileId, hash: string): void {
+		this.former.set(hash, (this.former.get(hash) ?? new Map<FileId, number>()).set(fileId, this.ports.now()));
+	}
+
+	private async owed(): Promise<Map<string, Replaced>> {
+		this.reading ??= (async () => {
+			for (const key of await this.ports.store.keys(REPLACED)) {
+				const told = await this.ports.store.get<Replaced>(key);
+				if (!told) continue;
+				this.untold.set(key, told);
+				this.held(told.fileId, told.hash);
+			}
+		})();
+		try {
+			await this.reading;
+		} catch {
+			// RECOVER: what the store doesn't say now it's asked for again the next time. What is known here counts.
+			this.reading = null;
+		}
+		return this.untold;
+	}
+
+	/** Tells the server what notes held until something else was put in their place. A new file goes up after that. */
+	private async tell(): Promise<void> {
+		const untold = await this.owed();
+		if (!untold.size || this.isUnheard || this.ports.api.forAgent) return;
+		const some = [...untold].slice(0, LIMITS.closedMost);
+		try {
+			await orOlder(this.ports.api.replaced(some.map(([, told]) => told)), undefined);
+		} catch {
+			// RECOVER: no connection, or a server that fails over it. It's told later, and a new file of just that says so itself (`former`).
+			this.isUnheard = true;
+			return;
+		}
+		for (const [key, told] of some) {
+			if (untold.get(key) === told) untold.delete(key);
+			// RECOVER: it's told once more after the next start, which changes nothing.
+			await this.ports.store.delete(key).catch(() => undefined);
+		}
+		if (untold.size) await this.tell();
+	}
+
 	/** @param file - a new file's content: a note's by its text */
 	async of(path: string, file: { hash: string; size: number } | { text: string }): Promise<Word> {
 		if (this.ports.api.forAgent) return {};
 		const text = 'text' in file ? file.text : undefined;
 		const { hash, size } = 'text' in file ? { hash: await textHash(file.text), size: file.text.length } : file;
 		if (!size) return { mayBe: [] };
+		this.asNew.set(hash, this.ports.now());
+		await this.tell();
 		const same = await this.holding(hash, size);
 		for (const fileId of same) {
 			const went = this.went.get(fileId);
 			if (went) went.found = true;
 		}
-		// (Of so many that hold the same, some say it for all.)
-		if (same.length) return { mayBe: same.slice(0, LIMITS.mayBeMost) };
-
-		const copies = size < SAYS_FROM ? [] : this.ports.tree.holding(hash).slice(0, COPIES_MOST);
+		// (Of so many that hold the same, some say it for all. What was written in one without a connection the server doesn't know: it goes by this word.)
+		// (Others that hold it are named as well: a program that moves one of them may copy it first, and take it away a little later.)
+		const copies = size < SAYS_FROM ? [] : this.ports.tree.holding(hash).filter((rec) => !same.includes(rec.fileId)).slice(0, COPIES_MOST);
 		const word = copies.length ? { copyOf: copies.map((rec) => rec.fileId) } : {};
-		const like = new Set([...(await this.named(path)), ...(await this.alike(path, text))]);
+		if (same.length) {
+			const some = same.slice(0, LIMITS.mayBeMost);
+			const stays = await this.staying(some);
+			return { mayBe: some, alike: some, ...(stays.length ? { stays } : {}), ...word };
+		}
+
+		await this.noteTold();
+		const { sure, unsure } = await this.alike(path, size, text);
+		const alike = sure.length && !(await this.isBackAt(path, size, sure, text)) ? sure.slice(0, LIMITS.mayBeMost) : [];
+		const how = { ...(alike.length ? { alike } : {}), ...word };
+		const like = new Set([...(await this.named(path)), ...sure, ...unsure]);
 		const all = [...(like.size ? like : this.besides(path))];
-		if (all.length <= LIMITS.mayBeMost) return { mayBe: all, ...word };
-		const closed = await this.closedOf(all);
-		return { mayBe: closed.slice(0, LIMITS.mayBeMost), ...(closed.length > LIMITS.mayBeMost ? { mayBeMore: true } : {}), ...word };
+		if (all.length <= LIMITS.mayBeMost) return { mayBe: all, ...how };
+		const closed = new Set([...alike, ...(await this.closedOf(all))]);
+		return { mayBe: [...closed].slice(0, LIMITS.mayBeMost), ...(closed.size > LIMITS.mayBeMost ? { mayBeMore: true } : {}), ...how };
 	}
 
-	/** Missing files that held just this. */
+	/** Whether a new file may be the one that went from its very place, written anew: then that it's like others (`alike`) as well says nothing. */
+	private async isBackAt(path: string, size: number, alike: readonly FileId[], text?: string): Promise<boolean> {
+		const files = this.leftOf(extensionOf(path));
+		const were = files.filter(([, { rec }]) => asItWent(rec).path === path);
+		if (!were.length) return false;
+		if (!this.ports.hasText(path)) return were.some(([, { rec }]) => rec.size === size);
+		const now = text ?? (await this.ports.textOf(path));
+		if (now === null || were.some(([, was]) => was.unread)) return true;
+		const is = withoutDates(saidIn(path, now));
+		const most = (some: typeof files, how: (was: string) => number) => Math.max(0, ...some.map(([, was]) => (was.text === undefined ? 0 : how(withoutDates(was.text)))));
+		if (most(were, (was) => likeness(was, is)) < 0.5) return false;
+		const pairs = neighbours(is);
+		// (How much of the new text each accounts for. Of a bare template all is in whatever was made from it.)
+		const explains = (was: string) => {
+			const had = new Set(neighbours(was));
+			return pairs.filter((pair) => had.has(pair)).length;
+		};
+		return most(were, explains) >= most(files.filter(([fileId]) => alike.includes(fileId)), explains);
+	}
+
+	/** Missing files that held just this, and those that something else was put in the place of. */
 	private async holding(hash: string, size: number, but?: FileId): Promise<FileId[]> {
 		if (size < SAYS_FROM) return [];
 		const went = [...this.went.values()].flatMap(({ rec }) => (holds(rec, hash) ? [rec.fileId] : []));
-		const ids = new Set(await this.withMissing(went, this.ports.tree.holding(hash)));
+		const recs = this.ports.tree.holding(hash);
+		const ids = new Set(await this.withMissing(went, recs));
+		for (const rec of recs.slice(0, COPIES_MOST)) if (rec.fileId !== but && !ids.has(rec.fileId) && (await this.isReplaced(rec))) ids.add(rec.fileId);
+		for (const [fileId, since] of this.former.get(hash) ?? []) {
+			if (this.ports.now() - since >= WENT_MS || ids.has(fileId)) continue;
+			const rec = this.ports.tree.byFile(fileId);
+			if (!rec || !holds(rec, hash) || !(await this.ports.isAsSynced(rec))) ids.add(fileId);
+		}
 		for (const fileId of await this.withMissing([], this.ports.openNotes())) if ((await textHash(await this.ports.openText(fileId))) === hash) ids.add(fileId);
 		return [...ids].filter((fileId) => fileId !== but);
+	}
+
+	/** Those of some files that are at their place, whatever is in them by now. */
+	private async staying(ids: readonly FileId[]): Promise<FileId[]> {
+		const recs = ids.flatMap((fileId) => this.ports.tree.byFile(fileId) ?? []);
+		const gone = new Set(await this.withMissing([], recs));
+		return recs.flatMap(({ fileId }) => (gone.has(fileId) ? [] : [fileId]));
 	}
 
 	/** Missing files of its name, but for those this device has told as deleted, by that name: which of them were closed the server has written down. */
@@ -198,32 +437,57 @@ export class MayBe {
 		return [...ids];
 	}
 
-	/** Closed files that went whose text this one's is with changes made to it, or may be, where there is too much to compare. */
-	private async alike(path: string, text?: string): Promise<FileId[]> {
-		const kind = extensionOf(path);
-		const held = [...this.went].flatMap(([fileId, { rec, text: was, unread }]) => ((was !== undefined || unread) && extensionOf(rec.path) === kind ? [{ fileId, was }] : []));
-		if (!held.length) return [];
+	/** The files of a kind that went, or that something else is in the place of, but for one. */
+	private leftOf(kind: string, but?: FileId): [FileId, Went][] {
+		return [...this.went, ...this.told, ...this.written].filter(([fileId, { rec }]) => fileId !== but && extensionOf(rec.path) === kind);
+	}
+
+	/**
+	 * @description Closed files that went whose text this one's is with changes made to it (`sure`), or may be, where there is too much to compare. Of what
+	 *   has no text, those that had just this size as they went, written in since they were last synced.
+	 */
+	private async alike(path: string, size: number, text?: string, but?: FileId): Promise<{ sure: FileId[]; unsure: FileId[] }> {
+		const files = this.leftOf(extensionOf(path), but);
+		const none = { sure: [], unsure: [] };
+		if (!this.ports.hasText(path)) {
+			const sized = size < SIZE_SAYS_FROM ? [] : files.flatMap(([fileId, { edited }]) => (edited === size ? [fileId] : []));
+			return sized.length ? { ...none, sure: await this.closedOf(sized) } : none;
+		}
+		const held = files.flatMap(([fileId, { text: was, unread }]) => (was !== undefined || unread ? [{ fileId, was }] : []));
+		if (!held.length) return none;
 		const closed = new Set(await this.closedOf(held.map(({ fileId }) => fileId)));
 		const texts = held.filter(({ fileId }) => closed.has(fileId));
 		const is = texts.length ? (text ?? (await this.ports.textOf(path))) : null;
-		if (is === null) return texts.map(({ fileId }) => fileId);
+		if (is === null) return { ...none, unsure: texts.map(({ fileId }) => fileId) };
 
+		const said = saidIn(path, is);
+		const alike = await this.compare(texts, (was) => was === undefined || alikeTexts(was, said));
+		if (!alike) return { ...none, unsure: texts.map(({ fileId }) => fileId) };
+		if (!alike.length) return none;
+		const common = await this.commonIn(path);
+		const unsure = alike.flatMap(({ fileId, was }) => (was === undefined ? [fileId] : []));
+		return { sure: alike.flatMap(({ fileId, was }) => (was !== undefined && alikeTexts(withoutDates(was), withoutDates(said), common) ? [fileId] : [])), unsure };
+	}
+
+	/**
+	 * Those of some texts that are as asked for, with a turn for Obsidian after so much of them (`TURN`).
+	 * @returns null: it's too much to compare in one go
+	 */
+	private async compare<T extends { was?: string }>(texts: readonly T[], isIt: (was: string | undefined) => boolean): Promise<T[] | null> {
 		const now = this.ports.now();
 		if (now - this.compared.since > GO_MS) this.compared = { since: now, size: 0 };
-		this.compared.size += texts.reduce((sum, { was }) => sum + (was?.length ?? 0), 0);
-		if (this.compared.size > COMPARED_MOST) return texts.map(({ fileId }) => fileId);
-		const said = saidIn(path, is);
-		const alike: typeof texts = [];
+		const size = this.compared.size + texts.reduce((sum, { was }) => sum + (was?.length ?? 0), 0);
+		if (size > COMPARED_MOST) return null;
+		this.compared.size = size;
+		const found: T[] = [];
 		let turn = 0;
 		for (const file of texts) {
-			if (file.was === undefined || alikeTexts(file.was, said)) alike.push(file);
+			if (isIt(file.was)) found.push(file);
 			if ((turn += file.was?.length ?? 0) < TURN) continue;
 			turn = 0;
 			await new Promise((resolve) => setTimeout(resolve, 0));
 		}
-		if (!alike.length) return [];
-		const common = await this.commonIn(path);
-		return alike.flatMap(({ fileId, was }) => (was === undefined || alikeTexts(withoutDates(was), withoutDates(said), common) ? [fileId] : []));
+		return found;
 	}
 
 	/**
@@ -272,6 +536,20 @@ export class MayBe {
 		return this.ports.now() - this.asked.since <= GO_MS && this.asked.closed.get(fileId) === false;
 	}
 
+	/**
+	 * Of some files, all that may be closed to somebody, as far as that is known.
+	 * @param mayAsk - whether the server may be asked for it: once in a while, if it doesn't answer
+	 */
+	private async mayBeClosed(ids: readonly FileId[], mayAsk: boolean): Promise<FileId[]> {
+		try {
+			if (mayAsk && this.ports.now() - this.unanswered > GO_MS) return await this.closedOf(ids);
+		} catch {
+			// RECOVER: no connection, say. An edit goes on without one, and only what may be another file waits for the server then (`over`).
+			this.unanswered = this.ports.now();
+		}
+		return ids.filter((fileId) => !this.isOpen(fileId));
+	}
+
 	/** Those of some files that somebody is kept from, or was as they went. The server is asked about each once in a while. */
 	private async closedOf(ids: readonly FileId[]): Promise<FileId[]> {
 		const now = this.ports.now();
@@ -286,9 +564,44 @@ export class MayBe {
 		return [...new Set(ids)].filter((fileId) => closed.get(fileId));
 	}
 
-	/** The missing files that held what is now in one that is there. None: whatever is there is an edit, and nobody needs to be asked. */
-	async elsewhere(rec: TreeRecord, { hash, size }: { hash: string; size: number }): Promise<FileId[]> {
-		return this.ports.api.forAgent ? [] : this.holding(hash, size, rec.fileId);
+	/**
+	 * @description The missing files that held what is now in one that is there, or whose text it has with changes made to it. None: whatever is there is an
+	 *   edit, and nobody needs to be asked.
+	 * @param mayAsk - whether the server may be asked which of them are closed. Else those count that it didn't say of that they're open
+	 */
+	async elsewhere(rec: TreeRecord, is: Is, mayAsk = false): Promise<FileId[]> {
+		if (this.ports.api.forAgent) return [];
+		const same = await this.holding(is.hash, is.size, rec.fileId);
+		return same.length ? same : this.changedFrom(rec, is, mayAsk);
+	}
+
+	/**
+	 * @description Missing files whose text is now in one that is there, with changes made to it: what that one held itself isn't. (Of what has no text, by
+	 *   its size.)
+	 * → KEY: only of those that may be closed to somebody (`mayBeClosed`), as nothing follows from any other.
+	 * @returns all of these, where that is too much to compare
+	 */
+	private async changedFrom(rec: TreeRecord, { size, text }: Is, mayAsk: boolean): Promise<FileId[]> {
+		await this.noteTold();
+		const files = this.leftOf(extensionOf(rec.path), rec.fileId);
+		if (!files.length) return [];
+		if (!this.ports.hasText(rec.path)) return size < SIZE_SAYS_FROM ? [] : this.mayBeClosed(files.flatMap(([fileId, { edited }]) => (edited === size ? [fileId] : [])), mayAsk);
+		const [now, own] = [text ?? (await this.ports.textOf(this.ports.placeOf(rec))), await this.keptText(rec)];
+		if (now === null) return [];
+		const said = saidIn(rec.path, now);
+		// (Not by a short beginning alone: what is put over it may begin the same.)
+		if (own !== undefined && mostlySame(own, said) && own.length * 2 >= said.length) return [];
+		const held = files.flatMap(([fileId, { text: was }]) => (was === undefined ? [] : [{ fileId, was }]));
+		const closed = new Set(await this.mayBeClosed(held.map(({ fileId }) => fileId), mayAsk));
+		const texts = held.filter(({ fileId }) => closed.has(fileId));
+		if (!texts.length) return [];
+		// (Files made from one template are all like each other: it's the one that it's most like.)
+		const [bare, least] = [withoutDates(said), own === undefined ? 0 : likeness(withoutDates(own), withoutDates(said))];
+		const alike = await this.compare(texts, (was = '') => {
+			const how = likeness(withoutDates(was), bare);
+			return how >= 0.5 && how > least;
+		});
+		return (alike ?? texts).map(({ fileId }) => fileId);
 	}
 
 	/**
@@ -297,11 +610,15 @@ export class MayBe {
 	 * @param rec - the file that was there
 	 * @param is - what is there now
 	 */
-	async over(rec: TreeRecord, { hash, size }: { hash: string; size: number }): Promise<OverAnswer['over']> {
-		const same = await this.elsewhere(rec, { hash, size });
-		if (!same.length) return 'edit';
+	async over(rec: TreeRecord, is: Is): Promise<OverAnswer['over']> {
+		if (this.ports.api.forAgent) return 'edit';
+		const { hash, size } = is;
+		const mayBe = (await this.holding(hash, size, rec.fileId)).slice(0, LIMITS.mayBeMost);
+		const isChanged = !mayBe.length && (await this.changedFrom(rec, is, true)).length > 0;
+		const alike = isChanged ? (await this.alike(rec.path, size, is.text, rec.fileId)).sure.slice(0, LIMITS.mayBeMost) : mayBe;
+		if (!alike.length) return 'edit';
 		// (Or the file is gone there, which its own look finds.)
-		return orOlder(this.ports.api.over(rec.fileId, { hash, size, mayBe: same.slice(0, LIMITS.mayBeMost) }), 'edit');
+		return orOlder(this.ports.api.over(rec.fileId, { hash, size, mayBe, alike }), 'edit');
 	}
 }
 
@@ -327,6 +644,18 @@ function saidIn(path: string, text: string): string {
 	}
 }
 
+/** Whether so much of a text (`KEPT_SHARE`) is still there in one piece, at its beginning and its end: a quick yes for an edit. */
+function mostlySame(was: string, is: string): boolean {
+	const most = Math.min(was.length, is.length);
+	let [first, last] = [0, 0];
+	while (first < most && was.charCodeAt(first) === is.charCodeAt(first)) first++;
+	while (last < most - first && was.charCodeAt(was.length - 1 - last) === is.charCodeAt(is.length - 1 - last)) last++;
+	return first + last >= was.length * KEPT_SHARE;
+}
+
+/** The size a file was deleted with, when that says that it was written in since it was last synced. */
+const editedSize = (rec: TreeRecord, was?: { size: number; mtime: number }): number | undefined =>
+	was && !rec.placeholder && (was.size !== rec.size || was.mtime !== rec.mtime) ? was.size : undefined;
 /** Whether a file held this, as this device last had it; a stand-in, as the server had it. */
 const holds = (rec: TreeRecord, hash: string): boolean => (rec.placeholder?.hash || rec.hash) === hash;
 const nameKey = (path: string): string => foldPath(nameOf(path));

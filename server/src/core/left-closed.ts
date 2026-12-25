@@ -22,11 +22,15 @@ import { textHash } from './text-hash';
 	- Else by its name, for an hour and on the same device, or by its device's word: somebody waits if they were kept from one of them.
 	- Else it goes along with its folder (`alongside`), if that seems to be a closed one's new name by the files that wait there.
 	- By its name or its folder, though, only if the last file that went from its very place was closed too (`lastAt`): a build writes its
-	  files anew, open ones as well. And not for whom nothing but a file's own words closed it: the new one says for itself what it is.
+	  files anew, open ones as well. Not so where its device says that it has the text of a closed one, changed (`CommitOp.alike`). And not
+	  for whom nothing but a file's own words closed it: the new one says for itself what it is.
+	- What a file held went, too, when something else was put in its place (`replaced`): a program may copy a file first, and then write
+	  another one where it was. That counts for an hour, and says nothing at all once the file itself was shared: neither that its former text
+	  is closed, nor that it's open. Its name and its folder are its own still, so they say nothing of others (`Was.still`).
 
 	It waits then for its owner's "Share now", for those people alone, and is listed to its owner. Whoever isn't among them gets it as ever.
 
-	→ KEY: a file waits only for a closed one that is gone or missing, and which that is, is known (`Judged.was`). That something in the vault
+	→ KEY: a file waits only for a closed one that is gone or missing, or that holds something else now, and which that is, is known (`Judged.was`). That something in the vault
 	  is closed, or that much went, is no reason: most of what programs make anew was open.
 	→ KEY: only a file that nobody has yet can wait. What somebody has is never taken from them by a guess.
 	→ KEY: a name never marks a folder. One is marked Private when the old one was closed as a whole and is empty, most of what went from
@@ -66,8 +70,10 @@ interface By {
 	device: string | null;
 }
 
-/** What a device says of a new file (`CommitOp.mayBe`, `was`); undefined: an older one, which says nothing. */
-type Word = { ids: readonly string[]; more: boolean; was?: string } | undefined;
+/** What a device says of a new file (`CommitOp.mayBe`, `alike`, `stays`, `was`); undefined: an older one, which says nothing. */
+type Word = { ids: readonly string[]; alike?: readonly string[]; stays?: readonly string[]; more: boolean; was?: string } | undefined;
+/** What a file held. */
+type Held = { hash: string; size: number };
 /** Files from elsewhere that are in a folder that has another name now (`CommitOp.joined`). */
 type Joined = Extract<CommitOp, { op: 'folder' }>['joined'];
 
@@ -80,6 +86,8 @@ interface Was {
 	/** Those of them who are by nothing but what it says itself. */
 	byWords: readonly string[];
 	at: number;
+	/** Of one that is there, with something else in it than this: whom it's kept from by now. A copy of what it held shows no new name of its folder. */
+	still?: readonly string[];
 }
 
 interface LeftRow {
@@ -103,7 +111,7 @@ interface Judged {
 	was?: string;
 	/** What it holds; left out for one that opens to nobody. */
 	hash?: string;
-	/** When its content says which one it is: the folder that seems to be a closed one's new name by it. */
+	/** When its content says which one it is, of those that went: the folder that seems to be a closed one's new name by it. */
 	is?: { folder: string | null };
 }
 
@@ -126,6 +134,8 @@ export class LeftClosed {
 	private readonly come = new Set<string>();
 	/** One of the new files is one that went. */
 	private hasCome = false;
+	/** The files whose content this commit replaced, by what they held: of a new one that holds just that, the device's word is that it's from there. */
+	private readonly emptied = new Map<string, string[]>();
 	private readonly renamed = new Map<string, Renamed[]>();
 	/** By folder, for whom files wait there by their content, and for which closed one (`waitingIn`), as long as this commit goes on. */
 	private readonly along = new Map<string, Map<string, string | null>>();
@@ -162,24 +172,9 @@ export class LeftClosed {
 		const { hash, size } = this.contentOf(row);
 		if (!size) return;
 		const name = nameKey(row.path);
-		const left: LeftRow = { file_id: row.file_id, path: row.path, hash, kept: JSON.stringify(kept), words: JSON.stringify(this.byWords(row, kept)), at: this.now() };
+		const left = this.writeDown(row, by, kept, { hash, size }, name, row.path_key);
 		this.places?.set(row.path_key, left);
-		this.sql.run(
-			'INSERT OR REPLACE INTO left_closed (file_id, person, device, path, path_key, name_key, hash, size, kept, words, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-			row.file_id,
-			by.person,
-			by.device,
-			row.path,
-			row.path_key,
-			name,
-			hash,
-			size,
-			left.kept,
-			left.words,
-			left.at
-		);
 		if (!kept.length) return;
-		this.left.set(`${hash} ${name}`, { hash, name });
 		// Those told of before it, that wait already: with this one gone, their folder may be the old one as a whole.
 		const told = this.sql.all<{ path: string }>(
 			'SELECT f.path FROM came_from c JOIN files f ON f.file_id = c.file_id WHERE c.person = ? AND c.hash = ? AND c.name_key = ? AND c.file_id != ? AND f.deleted = 0 LIMIT ?',
@@ -190,6 +185,39 @@ export class LeftClosed {
 			MOST
 		);
 		for (const is of likest(row.path, told)) this.lookAt(by.person, row.path, is);
+	}
+
+	/**
+	 * Something else was put in a file's place by a person's device: what it held until then is written down like that of one that went, if
+	 * somebody was kept from it. (Without its name and its place: it's there still.)
+	 * @param held - by the device's word. Of a file kept whole it has to be so; which texts a note has had isn't known without reading them all
+	 */
+	replaced(row: FileRow, by: By, held: Held): void {
+		if (row.kind === 'blob' && row.hash !== held.hash && !this.sql.all('SELECT 1 FROM blob_versions WHERE file_id = ? AND hash = ? LIMIT 1', row.file_id, held.hash).length) return;
+		const kept = row.scope === 'vault' && held.size ? this.keptFrom(row) : [];
+		if (!kept.length) return;
+		this.writeDown(row, by, kept, held, '', '');
+		this.emptied.set(held.hash, [...(this.emptied.get(held.hash) ?? []), row.file_id]);
+	}
+
+	private writeDown(row: FileRow, by: By, kept: readonly string[], { hash, size }: Held, name: string, place: string): LeftRow {
+		const left: LeftRow = { file_id: row.file_id, path: row.path, hash, kept: JSON.stringify(kept), words: JSON.stringify(this.byWords(row, kept)), at: this.now() };
+		this.sql.run(
+			'INSERT OR REPLACE INTO left_closed (file_id, person, device, path, path_key, name_key, hash, size, kept, words, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+			row.file_id,
+			by.person,
+			by.device,
+			row.path,
+			place,
+			name,
+			hash,
+			size,
+			left.kept,
+			left.words,
+			left.at
+		);
+		if (kept.length) this.left.set(`${hash} ${name}`, { hash, name });
+		return left;
 	}
 
 	/** The people a file is kept from, and `NEXT` when whoever is invited next wouldn't get it. */
@@ -210,7 +238,7 @@ export class LeftClosed {
 	}
 
 	/** What a live file holds. */
-	contentOf(row: Pick<FileRow, 'file_id' | 'kind' | 'hash' | 'size'>): { hash: string; size: number } {
+	contentOf(row: Pick<FileRow, 'file_id' | 'kind' | 'hash' | 'size'>): Held {
 		if (row.kind !== 'note') return row;
 		const text = this.textOf(row.file_id);
 		return { hash: textHash(text), size: text.length };
@@ -262,11 +290,13 @@ export class LeftClosed {
 		const opens = this.opensTo(row);
 		if (!opens.length) return { waits: [] };
 		const { hash, size } = this.contentOf(row);
-		const said = word ? this.said(word.ids, by.person, hash) : [];
+		const said = word ? this.said(word, by.person, hash) : [];
 		const same = this.unlessShared(row, [...said.filter((was) => was.hash === hash), ...this.leftByContent(row, hash, size, by)]);
 		if (same.length) {
 			const waits = this.keptByAll(row, same, opens);
-			return { waits, was: same[0].fileId, hash, is: { folder: waits.length ? this.newNameOf(row, same, waits) : null } };
+			// (A copy of what one held that is there still: another file with the same may go yet, and close it to more people.)
+			const is = same.every((was) => was.still) ? undefined : { folder: waits.length ? this.newNameOf(row, same, waits) : null };
+			return { waits, was: same[0].fileId, hash, is };
 		}
 		const byName = this.leftByName(row, by);
 		const closed = this.unlessShared(row, [...said, ...byName]).map(unsaid).filter(({ kept }) => kept.length);
@@ -276,7 +306,10 @@ export class LeftClosed {
 		const found = waits.length ? { waits, was: closed[0].fileId } : this.alongside(row, opens);
 		const last = found.waits.length ? this.lastAt(row, by) : undefined;
 		if (!last) return { ...found, hash };
-		return { waits: opens.filter((person) => this.isKept(unsaid(last), person)), was: last.fileId, hash };
+		const byText = closed.filter((was) => word?.alike?.includes(was.fileId));
+		const files = [unsaid(last), ...byText];
+		const whose = opens.filter((person) => files.some((was) => this.isKept(was, person)));
+		return { waits: whose, was: files.find((was) => whose.some((person) => this.isKept(was, person)))?.fileId, hash };
 	}
 
 	/** The person's file that went last from the very same place, as long as a name counts. */
@@ -303,9 +336,9 @@ export class LeftClosed {
 		return [NEXT, ...this.sharing.others(row.owner)].filter((person) => this.sharing.opensTo(row, person === NEXT ? undefined : person));
 	}
 
-	/** Those a content is closed to: kept from every file that had it, and from every other that has it now. */
+	/** Those a content is closed to: kept from every file that had it, from one of them still, and from every other that has it now. */
 	private keptByAll(row: FileRow, same: readonly Was[], people: readonly string[]): string[] {
-		const kept = people.filter((person) => same.every((was) => this.isKept(was, person)));
+		const kept = people.filter((person) => same.every((was) => this.isKept(was, person)) && same.some(({ still }) => !still || still.includes(person)));
 		if (!kept.length || same.every((was) => this.isBack(was, row))) return [];
 		const elsewhere = this.keptElsewhere(row, same[0]);
 		return kept.filter((person) => elsewhere.every((closed) => closed.includes(person)));
@@ -317,14 +350,32 @@ export class LeftClosed {
 	}
 
 	/** Those of the files its device named that the person may know of at all, also ones that went just now. */
-	private said(ids: readonly string[], person: string, hash: string): Was[] {
+	private said({ ids, stays }: Pick<NonNullable<Word>, 'ids' | 'stays'>, person: string, hash: string): Was[] {
 		return ids.flatMap((id) => {
 			const row = getFile(this.sql, id);
 			if (row?.deleted) return this.leftAs(row, person, hash);
 			const knows = row && row.scope === 'vault' && (row.owner === person || !this.sharing.shutOut(row).includes(person));
 			if (!knows) return [];
 			const kept = this.keptFrom(row);
-			return [{ fileId: id, path: row.path, hash: this.contentOf(row).hash, kept, byWords: this.byWords(row, kept), at: this.now() }];
+			const held = this.contentOf(row).hash;
+			const before = held === hash ? [] : this.heldBefore(person, hash, id);
+			// (One that the device says is there has something else in it on that device, which didn't come here yet.)
+			return before.length ? before : [{ fileId: id, path: row.path, hash: held, kept, byWords: this.byWords(row, kept), at: this.now(), ...(stays?.includes(id) ? { still: kept } : {}) }];
+		});
+	}
+
+	/**
+	 * The person's files that held this within the last hour, until something else was put in their place. (Only so long: programs begin each of
+	 * their files with the same.) Those that nobody of these is kept from any more say nothing by it, nor do those that hold it again.
+	 * @param fileId - only this one; '': any
+	 */
+	private heldBefore(person: string, hash: string, fileId = ''): Was[] {
+		const left = this.sql.all<LeftRow>("SELECT file_id, path, hash, kept, words, at FROM left_closed WHERE person = ? AND hash = ? AND name_key = '' AND ? IN ('', file_id) AND at > ? LIMIT ?", person, hash, fileId, this.now() - NAME_MS, MOST);
+		return left.map(asWas).flatMap((was) => {
+			const file = getFile(this.sql, was.fileId);
+			if (!file || file.deleted) return [was];
+			const still = this.contentOf(file).hash === hash ? [] : this.keptFrom(file);
+			return was.kept.some((person) => still.includes(person)) ? [{ ...was, still }] : [];
 		});
 	}
 
@@ -357,7 +408,9 @@ export class LeftClosed {
 	private leftByContent(row: FileRow, hash: string, size: number, { person, device }: By): Was[] {
 		const named = this.sql.all<LeftRow & { device: string | null }>('SELECT file_id, path, hash, kept, words, at, device FROM left_closed WHERE person = ? AND hash = ? AND name_key = ? LIMIT ?', person, hash, nameKey(row.path), MOST);
 		if (size < SAYS_FROM) return named.filter((was) => was.device === device && was.at > this.nameSince(device)).map(asWas);
-		return [...named, ...this.sql.all<LeftRow>('SELECT file_id, path, hash, kept, words, at FROM left_closed WHERE person = ? AND hash = ? LIMIT ?', person, hash, MOST)].map(asWas);
+		const all = this.sql.all<LeftRow>("SELECT file_id, path, hash, kept, words, at FROM left_closed WHERE person = ? AND hash = ? AND name_key > '' LIMIT ?", person, hash, MOST);
+		const left = [...named, ...all].map(asWas);
+		return [...left, ...this.heldBefore(person, hash).filter((was) => !left.some(({ fileId }) => fileId === was.fileId))];
 	}
 
 	/** Its person took the mark off that a folder got under its new name: that is their word for what had left the old one by then. */
@@ -365,6 +418,11 @@ export class LeftClosed {
 		const once = [...new Map(files.map((was) => [was.fileId, was])).values()];
 		if (!once.length || !this.sql.all('SELECT 1 FROM marked_closed WHERE person = ? AND off_at IS NOT NULL LIMIT 1', row.owner).length) return once;
 		return once.filter((was) => !newNames(was.path, row.path).some((names) => this.isTakenOff(row.owner, names, was.at)));
+	}
+
+	/** Whether a file is in its first wait, and nobody else has it: that it opens where it is says nothing of what it holds yet. */
+	private isUnseen(file: FileRow): boolean {
+		return this.sharing.newFileHeld(file) && !this.sharing.isHad(file.file_id);
 	}
 
 	private notesWith(facts: string | null): Known[] {
@@ -379,22 +437,23 @@ export class LeftClosed {
 
 	/** Whom other files with a content are kept from, some of those files (`ALIKE`). */
 	private keptElsewhere(row: FileRow, was: Was): (readonly string[])[] {
-		// (Of a note that went, what its text said is still there.)
+		// (Of a note that went, what its text said is still there. One that is there says something else by now.)
 		if (row.kind === 'note') {
-			const notes = this.notesWith(getFile(this.sql, was.fileId)?.facts ?? row.facts);
-			const others = notes.filter(({ note, hash }) => hash === was.hash && note.file_id !== row.file_id && note.file_id !== was.fileId);
+			const notes = this.notesWith((was.still ? null : getFile(this.sql, was.fileId)?.facts) ?? row.facts);
+			const others = notes.filter(({ note, hash }) => hash === was.hash && note.file_id !== row.file_id && note.file_id !== was.fileId && !this.isUnseen(note));
 			return others.map((other) => (other.kept ??= this.keptFrom(other.note)));
 		}
 		const files = this.sql.all<FileRow>(
 			`SELECT f.* FROM file_chunks c JOIN files f ON f.file_id = c.file_id
-			 WHERE c.hash = (SELECT hash FROM file_chunks WHERE file_id = ? AND ord = 0 ORDER BY version DESC LIMIT 1) AND c.ord = 0
+			 WHERE c.hash = (SELECT o.hash FROM file_chunks o JOIN blob_versions v ON v.file_id = o.file_id AND v.version = o.version WHERE o.file_id = ? AND o.ord = 0 AND v.hash = ? ORDER BY o.version DESC LIMIT 1) AND c.ord = 0
 			   AND f.deleted = 0 AND f.hash = ? AND f.file_id != ? LIMIT ?`,
 			was.fileId,
+			was.hash,
 			was.hash,
 			row.file_id,
 			ALIKE
 		);
-		return files.map((file) => this.keptFrom(file));
+		return files.filter((file) => !this.isUnseen(file)).map((file) => this.keptFrom(file));
 	}
 
 	/**
@@ -404,7 +463,7 @@ export class LeftClosed {
 	private newNameOf(row: FileRow, same: readonly Was[], people: readonly string[]): string | null {
 		let folder: string | null = null;
 		// (Days later another folder may hold some of the same, made by the same program: that is asked about file by file.)
-		const lately = same.filter((was) => was.at > this.now() - NAME_MOST_MS);
+		const lately = same.filter((was) => !was.still && was.at > this.now() - NAME_MOST_MS);
 		for (const was of likest(row.path, lately)) {
 			this.lookAt(row.owner, was, row.path);
 			const names = newNames(was, row.path).find(({ from }) => this.isClosedTo(row.owner, from, people));
@@ -555,10 +614,13 @@ export class LeftClosed {
 		this.notes.clear();
 		this.along.clear();
 		for (const row of this.maybeLeft(by)) {
-			const judged = this.judge(row, by);
-			if (!judged.waits.length && !judged.is) continue;
+			const from = this.emptied.size ? this.emptied.get(this.contentOf(row).hash) : undefined;
+			const judged = this.judge(row, by, from && { ids: from, more: false });
+			const had = this.waitFor(row.file_id) ?? [];
+			const waits = judged.waits.filter((person) => !had.includes(person));
+			if (!waits.length && (had.length || !judged.is)) continue;
 			this.write(row, judged, by);
-			if (judged.waits.length) this.sharing.closeTo(row, judged.waits);
+			if (waits.length) this.sharing.closeTo(row, waits);
 		}
 		this.along.clear();
 		for (const folder of this.come) {
@@ -595,7 +657,7 @@ export class LeftClosed {
 	}
 
 	private forgetCommit(): void {
-		for (const kept of [this.left, this.come, this.renamed, this.along, this.notes]) kept.clear();
+		for (const kept of [this.left, this.come, this.emptied, this.renamed, this.along, this.notes]) kept.clear();
 		this.knownToClose = this.byFacts = this.places = null;
 		this.hasCome = false;
 	}
@@ -607,10 +669,11 @@ export class LeftClosed {
 		const names = new Set([...this.left.values()].map((was) => was.name));
 		const ids = new Set<string>();
 		const add = (which: string, ...of: (string | null)[]) => {
-			for (const { file_id } of this.sql.all<{ file_id: string }>(`SELECT f.file_id FROM came_from f WHERE f.person = ? AND f.was = 0 AND ${which} AND ${NOT_WAITING}`, person, ...of)) ids.add(file_id);
+			for (const { file_id } of this.sql.all<{ file_id: string }>(`SELECT f.file_id FROM came_from f WHERE f.person = ? AND f.was = 0 AND ${which}`, person, ...of)) ids.add(file_id);
 		};
+		// (Also one that waits for somebody already: it may be closed to others too.)
 		for (const hash of ['', ...hashes]) add('f.hash = ?', hash);
-		for (const name of names) add('f.name_key = ? AND f.device IS ?', name, device);
+		for (const name of names) add(`f.name_key = ? AND f.device IS ? AND ${NOT_WAITING}`, name, device);
 		// Those of a device that says what is missing there aren't written down. They are the few that began to wait just now.
 		const others = this.notYetHad(this.justMade(), person).filter((row) => names.has(nameKey(row.path)) || hashes.has(this.contentOf(row).hash));
 		return [...this.notYetHad(ids, person), ...others];
@@ -806,11 +869,14 @@ export class LeftClosed {
 		// (What others see may have changed since: this is asked between commits too.)
 		this.notes.clear();
 		this.byFacts = null;
-		const said = word ? this.said(word.ids, by.person, is.hash).filter((was) => was.fileId !== row.file_id && was.hash === is.hash) : [];
+		const said = word ? this.said(word, by.person, is.hash).filter((was) => was.fileId !== row.file_id && was.hash === is.hash) : [];
 		const same = [...said, ...(is.size < SAYS_FROM ? [] : this.leftByContent(row, is.hash, is.size, by))];
-		if (!same.length) return false;
+		const alike = this.said({ ids: word?.alike ?? [] }, by.person, is.hash).filter((was) => was.fileId !== row.file_id).map(unsaid);
+		if (!same.length && !alike.length) return false;
 		const has = this.sharing.readers(row).filter((reader) => reader !== row.owner);
-		return this.keptByAll(row, same, this.sharing.opensTo(row) ? [NEXT, ...has] : has).length > 0;
+		const people = this.sharing.opensTo(row) ? [NEXT, ...has] : has;
+		if (same.length) return this.keptByAll(row, same, people).length > 0;
+		return people.some((person) => alike.some((was) => this.isKept(was, person)));
 	}
 
 	/** Of some files, those that somebody is kept from by more than their words, or was when they went lately. Not those this person can't know of. */
@@ -893,7 +959,7 @@ export class LeftClosed {
 	}
 
 	/**
-	 * The daily clean-up: what went longer ago than deleted files are kept, and files that are gone.
+	 * The daily clean-up: what went longer ago than deleted files are kept, what was replaced as long as that counts, and files that are gone.
 	 * @param room - rows it may still write: thousands of files may have come or gone in one day. What doesn't fit goes on another day
 	 */
 	collect(keepMs: number, room: () => number): void {
@@ -901,7 +967,7 @@ export class LeftClosed {
 			this.sql.run(`DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} WHERE ${which} LIMIT ?)`, ...of, Math.min(FORGOTTEN_MOST, Math.floor(room() / LINE_ROWS)));
 		for (const table of ['came_closed', 'came_from']) forget(table, 'file_id', 'file_id NOT IN (SELECT file_id FROM files WHERE deleted = 0)');
 		forget('came_from', 'file_id', 'at < ? AND file_id NOT IN (SELECT file_id FROM came_closed)', this.now() - NAME_MOST_MS);
-		forget('left_closed', 'person, hash, name_key, file_id', 'at < ?', this.now() - keepMs);
+		forget('left_closed', 'person, hash, name_key, file_id', "at < ? OR (name_key = '' AND at < ?)", this.now() - keepMs, this.now() - NAME_MS);
 		this.sql.run('DELETE FROM marked_closed WHERE at < ?', this.now() - keepMs);
 		this.sql.run('DELETE FROM came_last WHERE at < ?', this.now() - NAME_MOST_MS);
 	}

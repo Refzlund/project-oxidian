@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { maybeSame, movedUnseen, type UnseenMove } from './moved-unseen';
+import { foundAgain, maybeSame, movedUnseen, type UnseenMove } from './moved-unseen';
 
 interface File {
 	path: string;
@@ -185,4 +185,54 @@ test('twenty thousand files, five hundred folders with other names', () => {
 	const none = performance.now();
 	expect(movedUnseen(known, known).inTurn).toHaveLength(0);
 	expect(performance.now() - none).toBeLessThan(500);
+});
+
+describe('what a file holds is asked where its name, its size and its time could be another one’s', () => {
+	/** What each file holds, by its path before and now: its name, unless it's given. */
+	const looked = async (known: readonly File[], disk: readonly File[], held: Record<string, string | null> = {}) => {
+		const reads: string[] = [];
+		const [was, is] = [(path: string) => held[`was ${path}`] ?? nameOf(path), (path: string) => (path in held ? held[path] : nameOf(path))];
+		const { same, not } = await foundAgain(known, disk, async (from, to) => (reads.push(`${from} > ${to}`), is(to) === null ? null : was(from) === is(to)));
+		const { inTurn, free } = movedUnseen(known, disk, same, not);
+		return { reads, moves: [...inTurn, ...free].map(said).sort() };
+	};
+	const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+	test('a renamed folder isn’t read through', async () => {
+		const known = vault(...Array.from({ length: 5_000 }, (_, i) => `Old/${i % 50}/${i}.md`), 'Open/a.md');
+		const { reads, moves } = await looked(known, renamed(known, folder('Old', 'New')));
+		expect(moves).toEqual(['Old > New']);
+		expect(reads.length).toBeLessThanOrEqual(100);
+	});
+
+	test('all of it is, once one of its files is another one', async () => {
+		const known = vault(...Array.from({ length: 1_000 }, (_, i) => `Old/${i}.md`), 'Open/a.md');
+		const others = Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`New/${i}.md`, i === 700 || i % 10 === 0 ? 'another' : `${i}.md`]));
+		const { reads, moves } = await looked(known, renamed(known, folder('Old', 'New')), { ...others, 'New/701.md': 'another' });
+		expect(reads).toContain('Old/701.md > New/701.md');
+		expect(moves).toEqual(['Old > New']);
+	});
+
+	test('one that went by itself, and that is another one: it’s new, and nothing went', async () => {
+		const known = vault('A/x.md', 'A/stays.md');
+		const disk = renamed(known, (path) => (path === 'A/x.md' ? 'B/x.md' : path));
+		expect((await looked(known, disk)).moves).toEqual(['A/x.md > B/x.md (file)']);
+		expect((await looked(known, disk, { 'B/x.md': 'another' })).moves).toEqual([]);
+		// One that can't be read is what its name, its size and its time say.
+		expect((await looked(known, disk, { 'B/x.md': null })).moves).toEqual(['A/x.md > B/x.md (file)']);
+	});
+
+	test('a twin of a file that is still at its place, edited: each is the one it was', async () => {
+		const known = [{ path: 'F/x.md', size: 9, mtime: 5 }, { path: 'C.md', size: 9, mtime: 5 }, { path: 'F/stays.md', size: 3, mtime: 1 }];
+		const disk = [{ path: 'F/x.md', size: 20, mtime: 90 }, { path: 'G/x.md', size: 9, mtime: 5 }, known[2]];
+		expect((await looked(known, disk, { 'G/x.md': 'C.md' })).moves).toEqual(['C.md > G/x.md (file)']);
+		expect((await looked(known, disk, { 'G/x.md': 'x.md' })).moves).toEqual(['F/x.md > G/x.md (file)']);
+		expect((await looked(known, disk, { 'G/x.md': 'another' })).moves).toEqual([]);
+	});
+
+	test('of many files with the time of others every doubtful one is read, wherever it is among them', async () => {
+		const known = Array.from({ length: 1_000 }, (_, i) => ({ path: `Old/${i}.md`, size: 10 + (i >> 1), mtime: 0 }));
+		const { reads } = await looked(known, renamed(known, folder('Old', 'New')));
+		expect(reads).toHaveLength(1_000);
+	});
 });

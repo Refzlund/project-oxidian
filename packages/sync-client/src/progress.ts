@@ -128,6 +128,8 @@ export class Progress {
 	lastError: SyncProgress['lastError'] = null;
 	paused = false;
 	readonly failed = new Map<string, string>();
+	/** What was moved here and the server fails over, by where it is now, and what waits for its old name or its new one: a look at that says nothing of it. */
+	readonly unmoved = new Map<string, string>();
 	/** The notes whose changes this device's store refuses (it's full, say): in sync or not, a restart would lose them here. */
 	unkept: () => { path: string; message: string }[] = () => [];
 	notTried = 0;
@@ -141,11 +143,11 @@ export class Progress {
 
 	get complete(): boolean {
 		const allSeen = this.lookFailed === null && !this.unseen.some(({ files }) => files > 0);
-		return this.failed.size === 0 && !this.unkept().length && this.notTried === 0 && this.pullFailed === null && allSeen;
+		return this.failed.size === 0 && this.unmoved.size === 0 && !this.unkept().length && this.notTried === 0 && this.pullFailed === null && allSeen;
 	}
 
 	snapshot(connected: boolean, busy: boolean, synced: number): SyncProgress {
-		const failing = new Map([...this.unkept().map(({ path, message }) => [path, message] as const), ...this.failed]);
+		const failing = new Map([...this.unkept().map(({ path, message }) => [path, message] as const), ...this.unmoved, ...this.failed]);
 		return {
 			connected,
 			state: this.paused ? 'paused' : !connected ? 'offline' : busy ? 'syncing' : this.complete ? 'idle' : 'incomplete',

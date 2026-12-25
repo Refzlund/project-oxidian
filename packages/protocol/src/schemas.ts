@@ -119,7 +119,7 @@ export type ChunkBundleRequest = v.InferOutput<typeof ChunkBundleRequest>;
 
 /** `CommitOp.mayBe`, and what goes with it. */
 const mayBe = v.optional(v.pipe(v.array(id), v.maxLength(LIMITS.mayBeMost)));
-const word = { mayBe, mayBeMore: v.optional(v.boolean()), copyOf: mayBe, was: v.optional(id) };
+const word = { mayBe, alike: mayBe, stays: mayBe, mayBeMore: v.optional(v.boolean()), copyOf: mayBe, was: v.optional(id) };
 /** `CommitOp.joined`. */
 const joined = v.optional(v.union([v.literal('many'), v.pipe(v.array(v.object({ fileId: id, to: path })), v.maxLength(LIMITS.mayBeMost))]));
 
@@ -133,6 +133,7 @@ export const CommitOpSchema = v.variant('op', [
 		size: count,
 		mtime: count,
 		chunks: v.array(ChunkRefSchema),
+		replaces: v.optional(v.literal(true)),
 		...word
 	}),
 	/**
@@ -227,9 +228,13 @@ export const OthersSeeRequest = v.object({
 });
 export type OthersSeeRequest = v.InferOutput<typeof OthersSeeRequest>;
 
-/** Whether a file that is there may hold from now on what another held (`OverAnswer`). `hash`, `size`: of that. `mayBe`: as a new file's. */
-export const OverRequest = v.object({ fileId: id, hash, size: count, mayBe });
+/** Whether a file that is there may hold from now on what another held (`OverAnswer`). `hash`, `size`: of that. `mayBe`, `alike`: as a new file's. */
+export const OverRequest = v.object({ fileId: id, hash, size: count, mayBe, alike: mayBe });
 export type OverRequest = v.InferOutput<typeof OverRequest>;
+
+/** What notes held (`hash`, `size`) until something else was put in their place on the caller's device, as `replaces` says of any other file. */
+export const ReplacedRequest = v.object({ files: v.pipe(v.array(v.object({ fileId: id, hash, size: count })), v.maxLength(LIMITS.closedMost)) });
+export type ReplacedRequest = v.InferOutput<typeof ReplacedRequest>;
 
 /** Which of these files somebody is kept from, for a device that wonders whether a new file is one of them (`ClosedAnswer`). */
 export const ClosedRequest = v.object({ fileIds: v.pipe(v.array(id), v.maxLength(LIMITS.closedMost)) });

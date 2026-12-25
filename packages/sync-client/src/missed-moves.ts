@@ -90,19 +90,22 @@ function byName(paths: readonly string[]): Map<string, string[]> {
  *   are in the other too. Files that only share a name (`README.md`, `index.md`) share words as well, but seldom two in a row.
  * @param common - pairs that don't count, as others have them too; a text that has nothing else is like none
  */
-export function alikeTexts(a: string, b: string, common?: ReadonlySet<string>): boolean {
+export const alikeTexts = (a: string, b: string, common?: ReadonlySet<string>): boolean => likeness(a, b, common) >= 0.5;
+
+/** How much of the shorter one of two texts is in the other too, from 0 to 1, by the same pairs of words. */
+export function likeness(a: string, b: string, common?: ReadonlySet<string>): number {
 	const pairs = [neighbours(a), neighbours(b)];
 	const [short, long] = (common ? pairs.map((all) => all.filter((pair) => !common.has(pair))) : pairs).sort((x, y) => x.length - y.length);
-	return short.length > 0 && inBoth(short, long) * 2 >= short.length;
+	return short.length > 0 ? inBoth(short, long) / short.length : 0;
 }
 
 /** A text without its dates and times, which two notes of one day have in common, and without a template's places for these. */
 export const withoutDates = (text: string): string => text.replace(/\b\d{1,4}([-./])\d{1,2}\1\d{1,4}\b|\b\d{1,2}:\d{2}(:\d{2})?\b|\{\{.*?\}\}|<%.*?%>/g, ' ');
 
-/** Whether at least half of what a file held is in it still, by the same pairs of words. */
-export function stillHolds(was: string, now: string): boolean {
+/** Whether so much of what a file held is in it still, by the same pairs of words. */
+export function stillHolds(was: string, now: string, share = 0.5): boolean {
 	const before = neighbours(was);
-	return !was || inBoth(before, neighbours(now)) * 2 >= before.length;
+	return !was || inBoth(before, neighbours(now)) >= before.length * share;
 }
 
 /** A text's words, each with the one after it; its beginning and its end count as words. */

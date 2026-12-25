@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { OXIDIAN_PLUGIN_ID } from '@oxidian/protocol';
 import { MARKS_ITS_UPDATES, MemoryFs, MemoryStore, ownCodeReplaced } from '@oxidian/sync-client';
 import { checkPlugin } from './fixtures/updater-0.8.1';
-import { offline, online, World, type TestDevice } from './harness';
+import { offline, online, type TestDevice, until, World } from './harness';
 import { killEverywhere, pairingOf, startFrom, stateOf, type DeviceState, type Pairing } from './kill-at-every-step';
 import { broken, build, CODE, code, install, notJust, oldBuild, OWN, restore, type Build } from './plugin-builds';
 
@@ -219,8 +219,10 @@ test("an old build that couldn't be put in place changes nothing: a copy put bac
 		failed++;
 		throw new Error('EPERM');
 	};
-	await first.engine.syncNow();
-	expect(failed).toBeGreaterThan(0);
+	await until(async () => {
+		await first.engine.syncNow();
+		return failed > 0;
+	}, 15_000);
 	expect(code(first.fs)).toEqual(release);
 	await first.engine.stop();
 

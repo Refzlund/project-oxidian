@@ -23,6 +23,7 @@ import {
 	type ClosedAnswer,
 	type OverAnswer,
 	type OverRequest,
+	type ReplacedRequest,
 	type NoteHead,
 	type NoteTextsAnswer,
 	type PathSetting,
@@ -355,6 +356,9 @@ export class Api {
 
 	/** What becomes of a file that is there and holds now what another held (`OverAnswer`). */
 	over = (fileId: FileId, is: Omit<OverRequest, 'fileId'>) => this.authed<OverAnswer>('files/over', { method: 'POST', body: JSON.stringify({ fileId, ...is }) }).then((r) => r.over);
+
+	/** What some notes held until something else was put in their place here, `LIMITS.closedMost` at most. */
+	replaced = (files: ReplacedRequest['files']) => this.authed<unknown>('files/replaced', { method: 'POST', body: JSON.stringify({ files }) }).then(() => undefined);
 
 	/** Those of some files, `LIMITS.closedMost` at most, that somebody is kept from (`ClosedAnswer`). */
 	closed = (fileIds: FileId[]) => this.authed<ClosedAnswer>('files/closed', { method: 'POST', body: JSON.stringify({ fileIds }) }).then((r) => r.closed);

@@ -13,6 +13,8 @@ import type { Entry } from './ports';
 	→ KEY: a file is known again by its name, its size and its time to the millisecond, which a move keeps, and only where one pair fits.
 	  With another name, or another time (some programs copy and delete, and keep none), it's only the same if its content is: the
 	  proposals of `maybeSame` have to be read first.
+	→ KEY: also with its name, its size and its time where another file could be meant: something is still where it was, or another one has
+	  its size and time too. Taken for it, that one's text would be there for nobody but this device (`foundAgain`).
 	→ KEY: a folder is known again by its files: none is left in it, nothing known is in the other one, and more than half of those found
 	  again are there, each at the same place inside it. What else it had goes along then: a file that was edited is that file, edited.
 	→ KEY: no guesses. What isn't sure is left out here, and goes on as a file that is missing and a new one, or as an edit.
@@ -37,7 +39,14 @@ export interface UnseenMoves {
 /** A file as it was last synced, by where it was. */
 type Known = Pick<Entry, 'path' | 'size' | 'mtime'>;
 
+/** So many files that went are read though nothing else could be meant, and so much of them, in bytes. Where these are what they were, so are the rest. */
+const READ_MOST = 100;
+const READ_BYTES = 16 * 1024 * 1024;
+/** So many files of one size and time, on either side, are told apart by what they hold. */
+const TWINS_MOST = 8;
+
 const isIn = (path: string, folder: string): boolean => path.startsWith(`${folder}/`);
+const sizeAndTime = ({ size, mtime }: Known): string => `${size} ${mtime}`;
 
 /** What isn't as it was: the files of `known` that aren't at their place any more (or aren't what is there), and what else is on the disk. */
 function apart(known: readonly Known[], entries: readonly Entry[]): { own: Known[]; lost: Known[]; come: Entry[]; onDisk: Map<string, Entry> } {
@@ -66,17 +75,18 @@ function pairUp(lost: readonly Known[], come: readonly Known[], like: (file: Kno
 /**
  * @description Files that may be somewhere else, with another name but their size and time, or with their name and size but another time.
  *   They are the same only if their contents are, which is for the caller to see.
+ * @param not - pairs that seemed sure, and aren't the same
  * @returns where each was, and where it may be
  */
-export function maybeSame(known: readonly Known[], entries: readonly Entry[]): Map<string, string> {
+export function maybeSame(known: readonly Known[], entries: readonly Entry[], not: ReadonlyMap<string, string> = new Map()): Map<string, string> {
 	const { own, lost, come, onDisk } = apart(known, entries);
-	const sure = surePairs(lost, come);
+	const sure = surePairs(lost, come, not);
 	const without = <T extends Known>(files: readonly T[], taken: Iterable<string>) => {
 		const paths = new Set(taken);
 		return files.filter((file) => file.size > 0 && !paths.has(file.path));
 	};
 	const [left, fresh] = [without(lost, sure.keys()), without(come, sure.values())];
-	const byTime = pairUp(left, fresh, ({ size, mtime }) => `${size} ${mtime}`);
+	const byTime = pairUp(left, fresh, sizeAndTime);
 	// (Something else at its old place says that it was edited there, not that it went.)
 	const places = own.map((file) => file.path);
 	const byName = pairUp(without(left, [...byTime.keys(), ...onDisk.keys()]), without(fresh, [...byTime.values(), ...places]), ({ path, size }) => `${size} ${nameOf(path)}`);
@@ -84,17 +94,87 @@ export function maybeSame(known: readonly Known[], entries: readonly Entry[]): M
 }
 
 /** Pairs with the same name, size and time. An empty file is like every other empty one. */
-const surePairs = (lost: readonly Known[], come: readonly Entry[]): Map<string, string> => pairUp(lost.filter((file) => file.size > 0), come, ({ path, size, mtime }) => `${size} ${mtime} ${nameOf(path)}`);
+function surePairs(lost: readonly Known[], come: readonly Entry[], not: ReadonlyMap<string, string>): Map<string, string> {
+	const pairs = pairUp(lost.filter((file) => file.size > 0), come, (file) => `${sizeAndTime(file)} ${nameOf(file.path)}`);
+	return new Map([...pairs].filter(([from, to]) => not.get(from) !== to));
+}
+
+/**
+ * @description The files that are somewhere else now, by what they hold where that isn't certain without it.
+ * → KEY: a renamed folder isn't read through: some of its files are (`READ_MOST`), and all of them only if one of these is another file, as
+ *   then a program gave its files the times of others. (Each is that has the size and the time of another one: out of an archive with one time for
+ *   all of its files, that is most of them.)
+ * @param holds - whether what is at a place now is what a known file held; null: that can't be read
+ * @returns `same`: where each was that isn't told by its name, size and time, and where it is; `not`: pairs that seem sure by these, and are two files
+ */
+export async function foundAgain(known: readonly Known[], entries: readonly Entry[], holds: (from: string, to: string) => Promise<boolean | null>): Promise<{ same: Map<string, string>; not: Map<string, string> }> {
+	const { own, lost, come, onDisk } = apart(known, entries);
+	const [same, not] = [new Map<string, string>(), new Map<string, string>()];
+	const asked = new Map<string, boolean | null>();
+	const isSame = async (from: string, to: string) => {
+		const key = `${from}\n${to}`;
+		if (!asked.has(key)) asked.set(key, await holds(from, to));
+		return asked.get(key)!;
+	};
+	const sizes = new Map(lost.map((file) => [file.path, file]));
+	const [likeKnown, likeCome] = [bySizeAndTime(own), bySizeAndTime(come)];
+
+	const pairs = [...surePairs(lost, come, not)];
+	const isDoubtful = ([from]: [string, string]) => onDisk.has(from) || [likeKnown, likeCome].some((like) => like.get(sizeAndTime(sizes.get(from)!))!.length > 1);
+	const doubtful = pairs.filter(isDoubtful);
+	const others = pairs.filter((pair) => !doubtful.includes(pair));
+	const some = readable(others, (from) => sizes.get(from)!.size);
+	const compare = async (these: readonly [string, string][]) => {
+		// (RECOVER: one that can't be read is what its name, its size and its time say.)
+		for (const [from, to] of these) if ((await isSame(from, to)) === false) not.set(from, to);
+	};
+	await compare(some);
+	if (not.size) await compare(others);
+	await compare(doubtful);
+
+	// Another file is where one of these seemed to be: whichever of its size and time it is.
+	const settled = new Set(pairs.filter(([from]) => !not.has(from)).flat());
+	for (const key of new Set([...not.keys()].map((from) => sizeAndTime(sizes.get(from)!)))) {
+		const isLeft = ({ path }: Known) => !settled.has(path);
+		const [was, is] = [likeKnown.get(key)!.filter((file) => sizes.has(file.path) && isLeft(file)), likeCome.get(key)!.filter(isLeft)];
+		if (Math.max(was.length, is.length) > TWINS_MOST) continue;
+		const fits: [string, string][] = [];
+		for (const { path } of was) for (const there of is) if (await isSame(path, there.path)) fits.push([path, there.path]);
+		for (const [path, there] of fits) if (fits.filter((pair) => pair[0] === path || pair[1] === there).length === 1) same.set(path, there);
+	}
+	const taken = new Set([...same].flat());
+	for (const [from, to] of maybeSame(known, entries, not)) if (!taken.has(from) && !taken.has(to) && (await isSame(from, to))) same.set(from, to);
+	return { same, not };
+}
+
+function bySizeAndTime<T extends Known>(files: readonly T[]): Map<string, T[]> {
+	const out = new Map<string, T[]>();
+	for (const file of files) {
+		const key = sizeAndTime(file);
+		const like = out.get(key);
+		if (like) like.push(file);
+		else out.set(key, [file]);
+	}
+	return out;
+}
+
+/** Some of many pairs, from all over the vault, that are quickly read. */
+function readable(pairs: readonly [string, string][], sizeOf: (from: string) => number): [string, string][] {
+	const every = Math.max(1, Math.ceil(pairs.length / READ_MOST));
+	let bytes = 0;
+	return pairs.filter(([from], i) => i % every === 0 && bytes + sizeOf(from) <= READ_BYTES && (bytes += sizeOf(from)) >= 0);
+}
 
 /**
  * @param known - the files this device had, where each was
  * @param entries - all that is on the disk
  * @param same - those of `maybeSame` whose contents are the same
+ * @param not - those that only seem the same by their names, sizes and times (`foundAgain`)
  */
-export function movedUnseen(known: readonly Known[], entries: readonly Entry[], same: ReadonlyMap<string, string> = new Map()): UnseenMoves {
+export function movedUnseen(known: readonly Known[], entries: readonly Entry[], same: ReadonlyMap<string, string> = new Map(), not: ReadonlyMap<string, string> = new Map()): UnseenMoves {
 	const { own, lost, come, onDisk } = apart(known, entries);
 	if (!lost.length || !come.length) return { inTurn: [], free: [] };
-	const pairs = new Map([...surePairs(lost, come), ...same]);
+	const pairs = new Map([...surePairs(lost, come, not), ...same]);
 	const folders = renamedFolders(own, onDisk, pairs, new Set(lost.map((file) => file.path)));
 
 	// Told from the innermost folder outwards, a place inside a folder's new name is still one inside its old one.

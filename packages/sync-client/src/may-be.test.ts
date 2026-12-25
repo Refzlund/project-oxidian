@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { LIMITS, SyncError, type OverAnswer } from '@oxidian/protocol';
 import type { Api } from './api';
 import { textHash } from './context';
 import { MayBe } from './may-be';
+import * as compares from './missed-moves';
 import type { LocalStore } from './ports';
 import { TreeStore, type TreeRecord } from './tree';
 
@@ -11,9 +12,15 @@ let tree: TreeStore;
 let missing: Set<string>;
 let looks: number;
 let asked: { fileId: string; mayBe?: unknown }[];
+/** What the server was told of as replaced, and the files whose delete was told of, or that hold something else on the disk by now. */
+let replaced: { fileId: string; hash: string; size: number }[];
+let tells: number;
+let told: { rec: TreeRecord; was?: { size: number; mtime: number } }[];
+let written: Set<string>;
 /** Which files somebody is kept from, and what the server was asked of that. */
 let closed: Set<string> | SyncError;
 let questions: string[][];
+let asks: number;
 /** What new tables hold. */
 let texts: Map<string, string | null>;
 let answer: OverAnswer['over'] | SyncError;
@@ -27,15 +34,16 @@ let now: number;
 beforeEach(() => {
 	data = new Map();
 	now = 0;
-	const store = { get: async (key: string) => data.get(key), set: async (key: string, value: unknown) => void data.set(key, value), delete: async (key: string) => void data.delete(key), keys: async () => [] } as unknown as LocalStore;
+	const store = { get: async (key: string) => data.get(key), set: async (key: string, value: unknown) => void data.set(key, value), delete: async (key: string) => void data.delete(key), keys: async (prefix: string) => [...data.keys()].filter((key) => key.startsWith(prefix)) } as unknown as LocalStore;
 	tree = new TreeStore(store);
 	missing = new Set();
 	looks = 0;
 	asked = [];
+	[replaced, tells, told, written] = [[], 0, [], new Set()];
 	answer = 'replace';
 	isAgent = false;
 	closed = new Set();
-	questions = [];
+	[questions, asks] = [[], 0];
 	texts = new Map();
 	const api = {
 		get forAgent() {
@@ -46,7 +54,13 @@ beforeEach(() => {
 			if (answer instanceof SyncError) throw answer;
 			return answer;
 		},
+		replaced: async (files: typeof replaced) => {
+			tells++;
+			if (answer instanceof SyncError) throw answer;
+			replaced.push(...files);
+		},
 		closed: async (ids: string[]) => {
+			asks++;
 			if (closed instanceof SyncError) throw closed;
 			questions.push(ids);
 			return ids.filter((id) => (closed as Set<string>).has(id));
@@ -57,11 +71,16 @@ beforeEach(() => {
 	open = new Map();
 	const openNotes = () => [...open.keys()].map((path) => tree.get(path)!);
 	const openText = async (fileId: string) => open.get(tree.byFile(fileId)!.path)!;
-	mayBe = new MayBe({ store, tree, api, isMissing, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, now: () => now });
+	const where = { told: () => told, placeOf: (rec: TreeRecord) => rec.path, isAsSynced: async (rec: TreeRecord) => !written.has(rec.path) };
+	mayBe = new MayBe({ store, tree, api, isMissing, ...where, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, now: () => now });
 });
 
 const know = (path: string, hash = path) => tree.set({ path, fileId: `id ${path}`, kind: 'blob', version: 1, hash, size: 100, mtime: 1 });
 const file = (hash: string, size = 100) => ({ hash, size });
+/** What is said of a new file that has what a known one held. */
+const holds = (path: string) => ({ mayBe: [`id ${path}`], alike: [`id ${path}`] });
+/** The same, where that one is at its place, with something else in it. */
+const held = (path: string) => ({ ...holds(path), stays: [`id ${path}`] });
 const closeAll = () => (closed = new Set(tree.all().map((rec) => rec.fileId)));
 
 test('missing files that held the same; and only where there are none, those of its name', async () => {
@@ -69,7 +88,7 @@ test('missing files that held the same; and only where there are none, those of 
 	await know('Other/idea.csv', 'other');
 	await know('Here/idea.csv', 'here');
 	missing.add('Plans/gift.csv').add('Other/idea.csv');
-	expect(await mayBe.of('New/idea.csv', file('gift'))).toEqual({ mayBe: ['id Plans/gift.csv'] });
+	expect(await mayBe.of('New/idea.csv', file('gift'))).toEqual(holds('Plans/gift.csv'));
 	expect(await mayBe.of('New/IDEA.csv', file('new'))).toEqual({ mayBe: ['id Other/idea.csv'] });
 	// It says that it looked, also when it’s none of them.
 	expect(await mayBe.of('New/else.csv', file('new'))).toEqual({ mayBe: [] });
@@ -97,7 +116,7 @@ test('more than can be listed: only the closed ones count, and if these are more
 	closeAll();
 	expect(await ask()).toMatchObject({ mayBe: { length: LIMITS.mayBeMost }, mayBeMore: true });
 	// What it holds says which one it is, however many there are of its name.
-	expect(await mayBe.of('Job/index.md', file('Work/50/index.md'))).toEqual({ mayBe: ['id Work/50/index.md'] });
+	expect(await mayBe.of('Job/index.md', file('Work/50/index.md'))).toEqual(holds('Work/50/index.md'));
 	// A server from before the question asks for none of it.
 	now += 2 * 60_000;
 	closed = new SyncError('not-found');
@@ -116,7 +135,7 @@ test('what this device has told as deleted isn’t named: the server knows of it
 	expect(await mayBe.of('Site/0/index.html', file('built'))).toEqual({ mayBe: [] });
 	expect(questions).toEqual([]);
 	// By what it held it is, and one that is there says so too.
-	expect(await mayBe.of('Site/0/index.html', file('Site/3/index.html'))).toEqual({ mayBe: ['id Site/3/index.html'] });
+	expect(await mayBe.of('Site/0/index.html', file('Site/3/index.html'))).toEqual(holds('Site/3/index.html'));
 	await know('Site/a.html');
 	expect(await mayBe.of('Site/b.html', file('Site/a.html'))).toEqual({ mayBe: [], copyOf: ['id Site/a.html'] });
 });
@@ -143,12 +162,12 @@ describe('a missing file that was written to as well', () => {
 		expect(await ask()).toEqual({ mayBe: [] });
 		closeAll();
 		await look();
-		expect(await ask()).toEqual({ mayBe: ['id Diary/monday.md'] });
+		expect(await ask()).toEqual(holds('Diary/monday.md'));
 		expect(await mayBe.of('New/two.md', { text: words(50, 'else') })).toEqual({ mayBe: [] });
 		// Its name says so too, whichever other file has it.
 		await went('Work/one.md', 'something else');
 		mayBe.changed();
-		expect(await ask()).toEqual({ mayBe: ['id Work/one.md', 'id Diary/monday.md'] });
+		expect(await ask()).toEqual({ mayBe: ['id Work/one.md', 'id Diary/monday.md'], alike: ['id Diary/monday.md'] });
 	});
 
 	test('what it shares with open files says nothing: a template, a day', async () => {
@@ -160,7 +179,7 @@ describe('a missing file that was written to as well', () => {
 		await look();
 		expect(await mayBe.of('Work/2026-12-24 b.md', { text: day('2026-12-24') })).toEqual({ mayBe: [] });
 		expect(await mayBe.of('Work/2026-12-24 b.md', { text: day('2026-12-24', 'call the bank at nine') })).toEqual({ mayBe: [] });
-		expect(await mayBe.of('Work/2026-12-24 b.md', { text: day('2026-12-24', 'the ring is under the stairs now') })).toEqual({ mayBe: ['id Secret/2026-12-24.md'] });
+		expect(await mayBe.of('Work/2026-12-24 b.md', { text: day('2026-12-24', 'the ring is under the stairs now') })).toEqual(holds('Secret/2026-12-24.md'));
 	});
 
 	test('a table by its rows, a board by what is written on it', async () => {
@@ -169,9 +188,9 @@ describe('a missing file that was written to as well', () => {
 		await went('Plans/ideas.canvas', board('a boat for two', 'the island in June'));
 		closeAll();
 		await look();
-		expect(await table('Plans/pay 2027.csv', 'who,what\nBen,4100\nCarl,3900\nEve,4000\n')).toEqual({ mayBe: ['id Plans/pay.csv'] });
+		expect(await table('Plans/pay 2027.csv', 'who,what\nBen,4100\nCarl,3900\nEve,4000\n')).toEqual(holds('Plans/pay.csv'));
 		expect(await table('Plans/list.csv', 'one,two\nthree,four\n')).toEqual({ mayBe: [] });
-		expect(await table('Work/plan.canvas', board('a boat for two', 'the island in June', 'and a tent'))).toEqual({ mayBe: ['id Plans/ideas.canvas'] });
+		expect(await table('Work/plan.canvas', board('a boat for two', 'the island in June', 'and a tent'))).toEqual(holds('Plans/ideas.canvas'));
 		expect(await table('Work/other.canvas', board('sales', 'numbers of May'))).toEqual({ mayBe: [] });
 	});
 
@@ -185,7 +204,7 @@ describe('a missing file that was written to as well', () => {
 		// Made with Obsidian open, in another folder, of another kind; and a new picture is another one.
 		for (const path of ['Plans/pay b.xlsx', 'Other/pay 2027.xlsx', 'Plans/pay.docx', 'Plans/dog.png']) expect(await mayBe.of(path, file('new'))).toEqual({ mayBe: [] });
 		// That one is elsewhere by what it held.
-		expect(await mayBe.of('Work/a.xlsx', file('pay'))).toEqual({ mayBe: ['id Plans/pay.xlsx'] });
+		expect(await mayBe.of('Work/a.xlsx', file('pay'))).toEqual(holds('Plans/pay.xlsx'));
 		expect(await mayBe.of('Plans/pay 2027.xlsx', file('new'))).toEqual({ mayBe: [] });
 	});
 
@@ -235,11 +254,11 @@ test('those of a name are looked at once, until something changes on the disk', 
 test('one that was missing counts on, though something has its place again', async () => {
 	await know('Diary/2.csv', 'numbers');
 	await mayBe.more([tree.get('Diary/2.csv')!]);
-	expect(await mayBe.of('Journal/2.csv', file('numbers'))).toEqual({ mayBe: ['id Diary/2.csv'] });
+	expect(await mayBe.of('Journal/2.csv', file('numbers'))).toEqual(held('Diary/2.csv'));
 	// Known by another content since.
 	await know('Diary/2.csv', 'of the phone');
 	await mayBe.missing([], []);
-	expect(await mayBe.of('Journal/2.csv', file('numbers'))).toEqual({ mayBe: ['id Diary/2.csv'] });
+	expect(await mayBe.of('Journal/2.csv', file('numbers'))).toEqual(held('Diary/2.csv'));
 });
 
 test('one file over another: the server is asked, but only when it holds what a missing one held', async () => {
@@ -270,6 +289,211 @@ test('a missing one that is open: what was written in it since counts, not only 
 	mayBe.changed();
 	expect(await over()).toBe('replace');
 	expect(asked).toEqual([{ fileId: 'id Open/a.md', mayBe: ['id Diary/a.md'] }]);
+});
+
+describe('something else is in the place of a file that is there', () => {
+	const PLUM = 'the plum is ripe, and nobody knows which tree it hangs on\n';
+	const OTHER = 'quite another text has its place now\n';
+	const there = async (path: string, text: string) => {
+		const hash = await textHash(text);
+		await tree.set({ path, fileId: `id ${path}`, kind: path.endsWith('.md') ? 'note' : 'blob', version: 1, hash, size: text.length, mtime: 1 });
+		data.set(`${path.endsWith('.md') ? 'text' : 'base'}:id ${path}`, text);
+		return { path, hash };
+	};
+	/** Another text on the disk, that nothing has looked at. */
+	const write = (path: string, text: string) => void (written.add(path), texts.set(path, text), mayBe.changed());
+	const ask = async (path: string, text: string) => (texts.set(path, text), await mayBe.of(path, path.endsWith('.md') ? { text } : { hash: await textHash(text), size: text.length }));
+
+	test('what it held is said to be from there, seen on the disk alone; as long as it’s only written on, it’s a copy', async () => {
+		for (const path of ['In/a.csv', 'In/a.md']) {
+			await there(path, PLUM);
+			expect(await ask(`Out/1${path.slice(4)}`, PLUM)).toEqual({ mayBe: [], copyOf: [`id ${path}`] });
+			write(path, `${PLUM}and more\n`);
+			expect(await ask(`Out/1${path.slice(4)}`, PLUM)).not.toHaveProperty('alike');
+			write(path, OTHER);
+			expect(await ask(`Out/1${path.slice(4)}`, PLUM)).toEqual(held(path));
+			// (Another one that has it still is named as well: it may go a little later.)
+			await there(`Else/b${path.slice(4)}`, PLUM);
+			expect(await ask(`Out/1${path.slice(4)}`, PLUM)).toEqual({ ...held(path), copyOf: [`id Else/b${path.slice(4)}`] });
+			for (const one of [path, `Else/b${path.slice(4)}`]) await tree.delete(one);
+		}
+	});
+
+	test('a canvas that nothing was written on yet held nothing', async () => {
+		const empty = '{\n\t"nodes":[],\n\t"edges":[]\n}';
+		await there('In/a.canvas', empty);
+		write('In/a.canvas', JSON.stringify({ nodes: [{ id: '1', type: 'text', text: PLUM }], edges: [] }));
+		expect(await ask('Out/b.canvas', empty)).toEqual({ mayBe: [], copyOf: ['id In/a.canvas'] });
+	});
+
+	test('a store that takes nothing more, or gives nothing, holds up no edit: it’s kept in mind, and told from there', async () => {
+		const { store } = (mayBe as unknown as { ports: { store: LocalStore } }).ports;
+		const { set, keys } = store;
+		const { hash } = await there('In/a.md', PLUM);
+		store.set = store.keys = async () => {
+			throw new Error('The disk is full');
+		};
+		await mayBe.textReplaced(tree.get('In/a.md')!, OTHER);
+		answer = new SyncError('network');
+		expect(await ask('Out/b.md', PLUM)).toEqual({ mayBe: [], copyOf: ['id In/a.md'] });
+		[store.set, store.keys] = [set, keys];
+		// (From before the start: that it couldn't be read once isn't for good.)
+		data.set('replaced:id Old/b.md:b', { fileId: 'id Old/b.md', hash: 'b', size: 9 });
+		await there('In/a.md', OTHER);
+		expect(await ask('Out/b.md', PLUM)).toEqual(held('In/a.md'));
+		answer = 'replace';
+		await mayBe.missing([], []);
+		expect(replaced).toEqual([{ fileId: 'id In/a.md', hash, size: PLUM.length }, { fileId: 'id Old/b.md', hash: 'b', size: 9 }]);
+	});
+
+	test('with little of it left it’s another one; a file without a text is with every change', async () => {
+		await there('In/a.csv', 'who,what\nBen,4100\nCarl,3900\nEve,4000\n');
+		const rec = tree.get('In/a.csv')!;
+		expect(await mayBe.replaces(rec, 'new', 'who,what\nBen,4100\nCarl,3900\nEve,4000\nIda,1\n')).toEqual({});
+		expect(await mayBe.replaces(rec, 'new', 'who,what\nBen,5200\nCarl,2700\nEve,8800\n')).toEqual({ replaces: true });
+		expect(await mayBe.replaces(rec, rec.hash, null)).toEqual({});
+		await know('In/a.xlsx', 'numbers');
+		expect(await mayBe.replaces(tree.get('In/a.xlsx')!, 'new', null)).toEqual({ replaces: true });
+	});
+
+	const again = () => (mayBe = new MayBe((mayBe as unknown as { ports: ConstructorParameters<typeof MayBe>[0] }).ports));
+
+	test('a note: the server is told before the next new file goes, also after a start; a server that fails over that holds up nothing', async () => {
+		const { hash } = await there('In/a.md', PLUM);
+		const rec = tree.get('In/a.md')!;
+		await mayBe.textReplaced(rec, `${PLUM}and more\n`);
+		await mayBe.textReplaced(rec, OTHER);
+		await there('In/a.md', OTHER);
+		expect(tells).toBe(0);
+		answer = new SyncError('server-error');
+		again();
+		for (const n of [1, 2]) expect(await ask(`Out/${n}.md`, PLUM)).toEqual(held('In/a.md'));
+		expect(await ask('Out/c.md', 'nothing of it at all\n')).toEqual({ mayBe: [] });
+		expect(tells).toBe(1);
+		answer = 'replace';
+		again();
+		await mayBe.missing([], []);
+		expect(replaced).toEqual([{ fileId: 'id In/a.md', hash, size: PLUM.length }]);
+		again();
+		await ask('Out/c.md', 'nothing of it at all\n');
+		expect(tells).toBe(2);
+	});
+
+	test('it’s told at once where a new file may have what a note held, and of many notes in one request', async () => {
+		for (let i = 0; i < 30; i++) await there(`In/${i}.md`, `${i} ${PLUM}`);
+		for (let i = 0; i < 29; i++) await mayBe.textReplaced(tree.get(`In/${i}.md`)!, OTHER);
+		expect(tells).toBe(0);
+		expect(await ask('Out/b.md', `29 ${PLUM}`)).toEqual({ mayBe: [], copyOf: ['id In/29.md'] });
+		expect([tells, replaced.length]).toEqual([1, 29]);
+		await mayBe.textReplaced(tree.get('In/29.md')!, OTHER);
+		expect([tells, replaced.length]).toEqual([2, 30]);
+	});
+
+	test('written in without a connection, copied, and written over then: a look at the whole vault knows it by its words', async () => {
+		await there('In/a.csv', PLUM);
+		closeAll();
+		write('In/a.csv', OTHER);
+		await mayBe.missing([], ['Out/b.csv'], [tree.get('In/a.csv')!]);
+		expect(await ask('Out/b.csv', `${PLUM}and what came after\n`)).toEqual(holds('In/a.csv'));
+		expect(await ask('Out/c.csv', 'nothing of it at all\n')).toEqual({ mayBe: [] });
+	});
+});
+
+describe('a file that has the words of a missing one, written in since', () => {
+	const day = (date: string, own: string) => `# ${date}\n\n## Tasks\n\n- [ ] water the plants\n- [ ] read the post\n\n## Notes of today\n${own}`;
+	const there = async (path: string, text: string) => {
+		await tree.set({ path, fileId: `id ${path}`, kind: 'note', version: 1, hash: await textHash(text), size: text.length, mtime: 1 });
+		data.set(`text:id ${path}`, text);
+	};
+	const isIn = async (path: string, text: string) => mayBe.elsewhere(tree.get(path)!, { hash: await textHash(text), size: text.length, text });
+
+	const WORDS = Array.from({ length: 30_000 }, (_, i) => (i * 7_919).toString(36)).join(' ');
+	/** Notes that went, each with a long text of its own. */
+	const manyWent = async (n: number) => {
+		for (let i = 0; i < n; i++) {
+			await there(`Old/${i}.md`, `${i} ${WORDS}`);
+			missing.add(`Old/${i}.md`);
+		}
+		told = Array.from({ length: n }, (_, i) => ({ rec: tree.get(`Old/${i}.md`)! }));
+		await there('Now/a.md', day('Monday', 'the ring is under the stairs'));
+	};
+	const rewritten = async (own: string) => {
+		const text = `# Another day\n\n${own}\n`;
+		return { hash: await textHash(text), size: text.length, text };
+	};
+
+	test('compared only with those that are closed to somebody: the server is asked first, and once for many', async () => {
+		await manyWent(3);
+		const compare = spyOn(compares, 'likeness');
+		try {
+			for (const own of ['call the bank at nine', 'water the plants, and read the post']) expect(await mayBe.over(tree.get('Now/a.md')!, await rewritten(own))).toBe('edit');
+			expect([compare.mock.calls.length, questions.length]).toEqual([0, 1]);
+			now += 2 * 60_000;
+			closed = new Set(['id Old/1.md']);
+			expect(await mayBe.over(tree.get('Now/a.md')!, await rewritten('call the bank at nine'))).toBe('edit');
+			expect(compare.mock.calls.filter(([was]) => was.length > 100_000)).toHaveLength(1);
+		} finally {
+			compare.mockRestore();
+		}
+	});
+
+	test('where the server isn’t asked, or doesn’t answer: with those it didn’t say it of, and Obsidian has its turns; of too much it may be any', async () => {
+		await manyWent(12);
+		const size = 12 * WORDS.length;
+		const ask = async (own: string) => mayBe.elsewhere(tree.get('Now/a.md')!, await rewritten(own));
+		let turns = 0;
+		const timer = setInterval(() => turns++, 0);
+		expect(await ask('call the bank at nine')).toEqual([]);
+		clearInterval(timer);
+		expect(turns).toBeGreaterThan(5);
+		expect(questions).toEqual([]);
+		closed = new SyncError('network');
+		for (const at of ['ten', 'eleven']) expect(await mayBe.over(tree.get('Now/a.md')!, await rewritten(`call the bank at ${at}`))).toBe('edit');
+		expect(asks).toBe(1);
+		for (let compared = 3 * size; compared + size < 20_000_000; compared += size) expect(await ask('water the plants')).toEqual([]);
+		expect(await ask('water the plants')).toHaveLength(12);
+		// What the server says of them leaves room for the one that is closed.
+		closed = new Set(['id Old/1.md']);
+		(mayBe as unknown as { unanswered: number }).unanswered = -Infinity;
+		expect(await mayBe.elsewhere(tree.get('Now/a.md')!, await rewritten('water the plants'), true)).toEqual([]);
+		now += 2 * 60_000;
+		expect(await ask('water the plants')).toEqual([]);
+	}, 60_000);
+
+	test('it’s the one it is most like, and an edit of itself as long as that is so', async () => {
+		await there('In/monday.md', day('Monday', 'the ring is under the stairs, behind the third stone'));
+		await there('Out/tuesday.md', day('Tuesday', 'call the bank at nine, and ask for Mister Lund'));
+		missing.add('In/monday.md');
+		told = [{ rec: tree.get('In/monday.md')! }];
+		expect(await isIn('Out/tuesday.md', day('Tuesday', 'call the bank at ten, and ask for Misses Lund'))).toEqual([]);
+		expect(await isIn('Out/tuesday.md', day('Monday', 'the ring is under the stairs, behind the fourth stone'))).toEqual(['id In/monday.md']);
+		// Only as long as it's missing: a program that saves it puts it back.
+		missing.clear();
+		mayBe.changed();
+		expect(await isIn('Out/tuesday.md', day('Monday', 'the ring is under the stairs, behind the fourth stone'))).toEqual([]);
+	});
+
+	test('a new file at the place of one that went is that one, as long as it’s like it too', async () => {
+		await there('In/index.md', day('Site', 'the ring is under the stairs, behind the third stone'));
+		await there('Out/index.md', day('Site', 'call the bank at nine, and ask for Mister Lund'));
+		missing.add('In/index.md').add('Out/index.md');
+		closed = new Set(['id In/index.md']);
+		await mayBe.missing(tree.all(), []);
+		expect(await mayBe.of('Out/index.md', { text: day('Site', 'call the bank at ten, and ask for Mister Lund') })).toEqual({ mayBe: ['id In/index.md'] });
+		expect(await mayBe.of('Out/index.md', { text: day('Site', 'the ring is under the stairs, behind the fourth stone') })).toEqual(holds('In/index.md'));
+	});
+
+	test('one without a text by the size it had as it went', async () => {
+		await know('In/pay.xlsx', 'pay');
+		await know('Out/tax.xlsx', 'tax');
+		missing.add('In/pay.xlsx');
+		told = [{ rec: tree.get('In/pay.xlsx')!, was: { size: 1234, mtime: 9 } }];
+		closeAll();
+		expect(await mayBe.elsewhere(tree.get('Out/tax.xlsx')!, file('new', 1234))).toEqual(['id In/pay.xlsx']);
+		expect(await mayBe.elsewhere(tree.get('Out/tax.xlsx')!, file('new', 1235))).toEqual([]);
+		expect(await mayBe.of('Out/new.xlsx', file('new', 1234))).toEqual(holds('In/pay.xlsx'));
+		expect(await mayBe.of('Out/new.xlsx', file('new', 1235))).toEqual({ mayBe: [] });
+	});
 });
 
 test('an access says nothing of it: its person’s files aren’t its to know of', async () => {

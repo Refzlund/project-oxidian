@@ -268,7 +268,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		size: up.size,
 		mtime: after.mtime,
 		chunks: up.chunks,
-		...(rec ? {} : { ...(await ctx.mayBe.of(path, up)), ...ctx.madeEmpty.word(path) })
+		...(rec ? await ctx.mayBe.replaces(rec, up.hash, text) : { ...(await ctx.mayBe.of(path, up)), ...ctx.madeEmpty.word(path) })
 	};
 	const [result] = await ctx.api.commit([op], rec ? undefined : ctx.notes.markerForCommit());
 	if (result.ok) {

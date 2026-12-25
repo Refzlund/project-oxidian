@@ -91,12 +91,18 @@ export type CommitOp =
 			size: number;
 			mtime: number;
 			chunks: ChunkRef[];
+			/** Of one that is there: what it held is not in it any more, as something else was put in its place. A new file may hold it now. */
+			replaces?: true;
 			/**
 			 * Of a new file: those it may be, that are missing on this device or went lately. If one of them is closed to somebody, this one stays
 			 * so until its person shares it. Always there, empty when it's none of them: a device that looked says so. (Older servers don't know
 			 * any of these.)
 			 */
 			mayBe?: FileId[];
+			/** Those of `mayBe` whose text it has, with changes made to it. That counts wherever it is now, unlike a name. */
+			alike?: FileId[];
+			/** Those of `mayBe` that are at their place, with something else in them: this one is a copy of what they held, and their folder stays the one it is. */
+			stays?: FileId[];
 			/** All of `mayBe` are closed to somebody, and there are more such than it may list. */
 			mayBeMore?: boolean;
 			/** Files that are there and hold the same: if one of them is closed to somebody, others get this one a little later. */
@@ -119,6 +125,8 @@ export type CommitOp =
 			madeEmpty?: boolean;
 			/** As a `put`'s. */
 			mayBe?: FileId[];
+			alike?: FileId[];
+			stays?: FileId[];
 			mayBeMore?: boolean;
 			copyOf?: FileId[];
 			was?: FileId;
