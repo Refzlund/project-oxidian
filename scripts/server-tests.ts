@@ -23,7 +23,7 @@ import { join } from 'node:path'
 import { copies, packageVersion, type Copy } from './versions'
 
 /** How many machines share a full round. The slowest file alone sets the floor, so more of them gain nothing. */
-const PARTS = 6
+const PARTS = 10
 /** What a file counts for that was never measured, in ms. */
 const UNMEASURED_MS = 5000
 /** A quick round runs the files measured under this, in ms: together under a minute, and still most of the files. */
