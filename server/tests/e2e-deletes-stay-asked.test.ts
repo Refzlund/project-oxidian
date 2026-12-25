@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { SyncEngine, type Ports, type SocketLike } from '@oxidian/sync-client';
+import { OLD, PART, SyncEngine, type Ports, type SocketLike, type SyncProgress } from '@oxidian/sync-client';
 import { offline, online, World, type TestDevice } from './harness';
 
 /**
@@ -401,6 +401,258 @@ test('a small vault is emptied twice while an open note has an edit that hasn’
 	}
 }, 30_000);
 
+test('he brings them back: they come down as the vault has them by now, and what he put back himself stays', async () => {
+	await closed(() => lose(old));
+	await asked();
+	await laptop.fs.rename(old[0], 'Moved.csv');
+	laptop.engine.fileRenamed(old[0], 'Moved.csv');
+	laptop.fs.put(old[1], 'old, and newer');
+	await laptop.fs.remove(old[2], false);
+	laptop.engine.fileDeleted(old[2]);
+	await laptop.engine.syncNow();
+	pc.fs.put(old[3], 'mine');
+	await pc.engine.bringBack();
+	await world.settle();
+	expect(pc.engine.progress.state).toBe('idle');
+	for (const d of [pc, laptop]) {
+		expect([d.fs.text('Moved.csv'), d.fs.text(old[1]), d.fs.files.has(old[2]), d.fs.text(old[3])]).toEqual(['old', 'old, and newer', false, 'mine']);
+		expect(has(d, old)).toBe(38);
+	}
+	// Answered: a delete of one of them after that is a delete.
+	await pc.fs.remove(old[5], false);
+	pc.engine.fileDeleted(old[5]);
+	await world.settle();
+	expect(has(laptop, old)).toBe(37);
+}, 30_000);
+
+test('while they come down again, the progress says so and how many are left, and not that it\'s paused', async () => {
+	await closed(() => lose(old));
+	await asked();
+	const seen: SyncProgress[] = [];
+	const write = pc.fs.write.bind(pc.fs);
+	pc.fs.write = (async (...args: Parameters<typeof write>) => {
+		seen.push(pc.engine.progress);
+		return write(...args);
+	}) as typeof write;
+	await pc.engine.bringBack();
+	expect(has(pc, old)).toBe(40);
+	expect(new Set(seen.map((p) => `${p.state} ${p.comingBack} ${p.pull?.total}`))).toEqual(new Set(['syncing true 40']));
+	expect(seen.at(-1)!.pull!.done).toBeGreaterThan(seen[0].pull!.done);
+	await world.settle();
+	expect([pc.engine.progress.state, pc.engine.progress.comingBack]).toEqual(['idle', undefined]);
+}, 30_000);
+
+test('he brings them back while their folder is excluded: they stay in the vault, the server isn\'t asked for its list at every pass, and he is asked once it syncs', async () => {
+	const { ports } = pc.engine as unknown as { ports: Ports };
+	let lists = 0;
+	const fetch: Ports['fetch'] = (url, init) => {
+		if (/\/snapshot\b/.test(url)) lists++;
+		return ports.fetch(url, init);
+	};
+	await closed(() => lose(old));
+	await asked();
+	await closed(() => {}, { fetch, exclusions: ['Big'] });
+	await pc.engine.bringBack();
+	await pc.engine.idle();
+	lists = 0;
+	for (let i = 0; i < 3; i++) await pc.engine.syncNow();
+	expect([lists, has(laptop, old)]).toEqual([0, 40]);
+	await closed(() => {}, { exclusions: [] });
+	await asked();
+	await pc.engine.bringBack();
+	await world.settle();
+	expect([has(pc, old), has(laptop, old), pc.engine.progress.state]).toEqual([40, 40, 'idle']);
+}, 30_000);
+
+test('he brings them back with no connection, and closes Obsidian: nothing is deleted, and they come later', async () => {
+	const { ports } = pc.engine as unknown as { ports: Ports };
+	let cut = false;
+	const fetch: Ports['fetch'] = (url, init) => (cut ? Promise.reject(new TypeError('no network')) : ports.fetch(url, init));
+	await closed(() => lose(old), { fetch });
+	await asked();
+	cut = true;
+	await pc.engine.bringBack();
+	await pc.engine.idle();
+	expect([has(pc, old), has(laptop, old)]).toEqual([0, 40]);
+	await closed(() => (cut = false));
+	expect([pc.engine.progress.state, has(pc, old), has(laptop, old)]).toEqual(['idle', 40, 40]);
+}, 30_000);
+
+test("he brings them back, and two can't be written here: that's said of those two, at the next start too, and they come once they can be", async () => {
+	const refused = new Set([old[0], old[1]]);
+	const refuse = <A extends [string, ...unknown[]], R>(write: (...args: A) => Promise<R>) => (...args: A): Promise<R> => (refused.has(args[0]) ? Promise.reject(new Error('EACCES')) : write(...args));
+	const { fs } = pc;
+	fs.write = refuse(fs.write.bind(fs)) as typeof fs.write;
+	fs.writeText = refuse(fs.writeText.bind(fs));
+	fs.replaceText = refuse(fs.replaceText.bind(fs));
+	const { ports } = pc.engine as unknown as { ports: Ports };
+	let lists = 0;
+	const fetch: Ports['fetch'] = (url, init) => {
+		if (/\/snapshot\b/.test(url)) lists++;
+		return ports.fetch(url, init);
+	};
+	const left = () => {
+		const { state, incomplete } = pc.engine.progress;
+		return [state, has(pc, old), has(laptop, old), incomplete.failed, incomplete.sample.map(({ path }) => path).sort()];
+	};
+	await closed(() => lose(old), { fetch });
+	await asked();
+	expect(await pc.engine.bringBack()).toEqual({ notKept: 0 });
+	await pc.engine.idle();
+	expect(left()).toEqual(['incomplete', 38, 40, 2, [...refused].sort()]);
+	lists = 0;
+	for (let i = 0; i < 3; i++) await pc.engine.syncNow();
+	expect([lists, ...left()]).toEqual([0, 'incomplete', 38, 40, 2, [...refused].sort()]);
+	await closed(() => {});
+	expect(left()).toEqual(['incomplete', 38, 40, 2, [...refused].sort()]);
+	refused.clear();
+	await world.settle();
+	expect(left()).toEqual(['idle', 40, 40, 0, []]);
+}, 30_000);
+
+test("he brings back files of a folder that he chose not to keep on this device: the vault has them, and he's told that they don't come", async () => {
+	await pc.engine.setDeviceMode('Off', 'skip');
+	const off = old.map((path) => path.replace('Big', 'Off'));
+	for (const [i, path] of old.entries()) {
+		await pc.fs.rename(path, off[i]);
+		pc.engine.fileRenamed(path, off[i]);
+	}
+	await world.settle();
+	expect([has(pc, off), has(laptop, off)]).toEqual([40, 40]);
+	await closed(() => lose(off));
+	await asked(off);
+	expect(await pc.engine.bringBack()).toEqual({ notKept: 40 });
+	await world.settle();
+	expect([pc.engine.progress.state, has(pc, off), has(laptop, off)]).toEqual(['idle', 0, 40]);
+}, 30_000);
+
+test('more goes missing before he brings them back, with nothing told of it: that comes back too, and what he moved meanwhile stays where it is', async () => {
+	await closed(() => lose(old));
+	await asked();
+	const more = ['Kept/0.md', 'Kept/1.md', 'Kept/2.md'];
+	lose(more);
+	// (All of them of the same size and time: only its name says which one was moved.)
+	pc.fs.files.set('Else/3.md', pc.fs.files.get('Kept/3.md')!);
+	lose(['Kept/3.md']);
+	await pc.engine.bringBack();
+	await world.settle();
+	for (const d of [pc, laptop]) expect([has(d, old), has(d, more), has(d, ['Kept/3.md']), has(d, ['Else/3.md'])]).toEqual([40, 3, 0, 1]);
+	expect(pc.engine.progress.state).toBe('idle');
+}, 30_000);
+
+test('one of the missing files was moved and renamed, and could be any of them by its size and time: all of them come back, and the moved one stays', async () => {
+	await closed(() => lose(old));
+	await asked();
+	const { mtime } = pc.fs.files.get('Kept/7.md')!;
+	const alike = ['Kept/7.md', 'Kept/8.md', 'Kept/9.md'];
+	for (const path of alike) pc.fs.files.get(path)!.mtime = mtime;
+	await pc.engine.syncNow();
+	pc.fs.files.set('Else/renamed.md', { ...pc.fs.files.get('Kept/9.md')! });
+	lose(alike);
+	await pc.engine.bringBack();
+	await world.settle();
+	for (const d of [pc, laptop]) expect([has(d, old), has(d, alike), has(d, ['Else/renamed.md'])]).toEqual([40, 3, 1]);
+}, 30_000);
+
+test('he brings them back while a write that was cut short left his own edit beside its place: that is put back, and not the vault’s text over it', async () => {
+	await closed(() => lose(old));
+	await asked();
+	lose(['Kept/5.md']);
+	pc.fs.put('Kept/5.md' + OLD, 'mine');
+	pc.fs.put('Kept/5.md' + PART, 'half');
+	await pc.engine.bringBack();
+	await world.settle();
+	for (const d of [pc, laptop]) expect([has(d, old), d.fs.text('Kept/5.md')]).toEqual([40, 'mine']);
+	expect([...pc.fs.files.keys()].filter((path) => path.endsWith(OLD) || path.endsWith(PART))).toEqual([]);
+}, 30_000);
+
+test('they are put back while he is asked: the question ends by itself, and that is told', async () => {
+	await closed(() => lose(old));
+	const states: string[] = [];
+	pc.engine.on('status', ({ state }) => states.push(state));
+	await asked();
+	expect(states.at(-1)).toBe('paused');
+	for (const path of old) pc.fs.put(path, 'old');
+	for (const path of old) pc.engine.fileCreated(path, 3);
+	await world.settle();
+	expect([states.at(-1), pc.engine.progress.state, has(laptop, old)]).toEqual(['idle', 'idle', 40]);
+}, 30_000);
+
+test('he brings them back, and the network ends after some of them: the rest comes later, and he isn’t asked again', async () => {
+	const { ports } = pc.engine as unknown as { ports: Ports };
+	const net = { left: Infinity };
+	await closed(() => {}, { fetch: (url, init) => (net.left-- <= 0 ? Promise.reject(new TypeError('no network')) : ports.fetch(url, init)) });
+	for (const after of [1, 2, 10, 35]) {
+		net.left = Infinity;
+		await closed(() => lose(old));
+		await asked();
+		net.left = after;
+		await pc.engine.bringBack();
+		await pc.engine.syncNow();
+		expect([after, has(laptop, old), has(pc, old) < 40, pc.engine.progress.state === 'paused']).toEqual([after, 40, true, false]);
+		net.left = Infinity;
+		await world.settle();
+		expect([after, has(laptop, old), has(pc, old), pc.engine.progress.state]).toEqual([after, 40, 40, 'idle']);
+	}
+}, 60_000);
+
+test('he brings them back, and Obsidian ends after some of what it writes down: all of them come at the next start, or he is asked again', async () => {
+	const { ports } = pc.engine as unknown as { ports: Ports };
+	for (const ends of [0, 1, 2, 3, 5, 20, 45, 60, 120]) {
+		const state = { armed: false, dead: false, written: 0 };
+		const ending = <T extends object>(of: T, counted: string[], stopped: string[]): T =>
+			new Proxy(of, {
+				get(target, key) {
+					const was = Reflect.get(target, key, target) as unknown;
+					if (typeof was !== 'function') return was;
+					return (...args: unknown[]) => {
+						if (state.armed && counted.includes(String(key)) && state.written++ === ends) state.dead = true;
+						if (state.dead && stopped.includes(String(key))) return Promise.reject(new Error('ended'));
+						return (was as (...a: unknown[]) => unknown).apply(target, args);
+					};
+				}
+			});
+		await closed(() => lose(old), {
+			store: ending(ports.store, ['set', 'delete'], ['get', 'set', 'delete', 'keys']),
+			fs: ending(ports.fs, [], ['list', 'write', 'writeText', 'replaceText', 'rename', 'remove']),
+			fetch: (url, init) => (state.dead ? Promise.reject(new TypeError('ended')) : ports.fetch(url, init))
+		});
+		expect([ends, pc.engine.progress.state]).toEqual([ends, 'paused']);
+		state.armed = true;
+		await Promise.race([pc.engine.bringBack().catch(() => {}), Bun.sleep(1500)]);
+		await Promise.race([pc.engine.idle().catch(() => {}), Bun.sleep(500)]);
+		state.dead = true;
+		await Promise.race([pc.engine.stop().catch(() => {}), Bun.sleep(300)]);
+		pc.online = false;
+		await closed(() => {}, { store: ports.store, fs: ports.fs, fetch: ports.fetch });
+		// (Before anything was written down, it's as if he hadn't answered.)
+		if (ends === 0) {
+			expect(pc.engine.progress.state).toBe('paused');
+			await pc.engine.bringBack();
+			await world.settle();
+		}
+		expect([ends, has(laptop, old), has(pc, old), pc.engine.progress.state]).toEqual([ends, 40, 40, 'idle']);
+	}
+}, 120_000);
+
+test('she brings back a folder without a network, and may no longer see it by the time it could come: nothing of it does, and the vault keeps it', async () => {
+	const { basia, again } = await withBasia(5);
+	const { ports } = basia.engine as unknown as { ports: Ports };
+	const net = { cut: false };
+	await offline(basia);
+	basia.engine = new SyncEngine({ ...ports, fetch: (url, init) => (net.cut ? Promise.reject(new TypeError('no network')) : ports.fetch(url, init)) });
+	await online(basia);
+	await again(old);
+	expect(basia.engine.progress.state).toBe('paused');
+	net.cut = true;
+	await basia.engine.bringBack();
+	await laptop.engine.api.setRules([{ id: '', filter: 'file.inFolder("Big")', who: 'everyone', level: 'hidden' }]);
+	world.server.advance(31_000);
+	net.cut = false;
+	await world.settle();
+	expect([basia.engine.progress.state, has(basia, old), has(laptop, old)]).toEqual(['idle', 0, 40]);
+}, 30_000);
+
 test('a yes when the files are back already allows nothing: what goes missing after it is asked about', async () => {
 	await closed(() => lose(old));
 	await asked();
@@ -424,3 +676,22 @@ test('files that were sent, and lost before their own upload was read back: coun
 	await closed(() => lose([...sent, ...old]));
 	await asked([...sent, ...old]);
 }, 30_000);
+for (const known of [false, true])
+	test(`he brings back files kept in the cloud, and a new file has the name of one of them${known ? ', which the vault has already' : ''}: that one comes back too`, async () => {
+		for (const folder of ['Big', 'Kept']) await pc.engine.setDeviceMode(folder, 'demand');
+		const cloud = Array.from({ length: 45 }, (_, i) => `Big/In the cloud/film ${i}.${i % 3 ? 'md' : 'csv'}`);
+		for (const path of cloud) laptop.fs.put(path, `text of ${path}`);
+		await world.settle();
+		await closed(() => lose([...old, ...cloud]));
+		await asked([...old, ...cloud]);
+		const mine = 'Else/film 6.csv';
+		pc.fs.put(mine, 'something else, with a name that one of them has');
+		if (known) {
+			pc.engine.fileCreated(mine, 9);
+			await world.settle(2);
+		}
+		await pc.engine.bringBack();
+		await world.settle();
+		for (const d of [pc, laptop]) expect([has(d, cloud), has(d, old), has(d, [mine])]).toEqual([45, 40, 1]);
+		expect(pc.engine.progress.state).toBe('idle');
+	}, 60_000);

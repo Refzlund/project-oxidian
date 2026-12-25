@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { modeFor, withMode, within, type DeviceModeSetting } from './device-modes';
+import { folderOfAll, modeFor, withMode, within, type DeviceModeSetting } from './device-modes';
 
 const settings: DeviceModeSetting[] = [
 	{ path: 'Archive', mode: 'skip' },
@@ -57,4 +57,12 @@ describe('withMode', () => {
 		expect(withMode([], 'Notes', 'keep')).toEqual([]);
 		expect(withMode(settings, 'Archive/Sub', 'skip').some((s) => s.path === 'Archive/Sub')).toBe(false);
 	});
+});
+
+test('folderOfAll: the nearest folder that all of the files are in, and none when that is the vault', () => {
+	expect(folderOfAll(['A/B/1.md', 'A/B/2.md'])).toBe('A/B');
+	expect(folderOfAll(['A/B/1.md', 'A/B/C/2.md', 'A/BC/3.md'])).toBe('A');
+	expect(folderOfAll(['A/1.md', '2.md'])).toBeNull();
+	expect(folderOfAll(['A/1.md', 'B/2.md', 'A/3.md'])).toBeNull();
+	expect(folderOfAll([])).toBeNull();
 });

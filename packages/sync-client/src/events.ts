@@ -9,7 +9,11 @@ export interface EngineEvents {
 	conflict: { path: string; copy: string };
 	/** A file left this device: it's closed to this person, or a note they have open was deleted elsewhere. */
 	'file-removed': { path: string; reason: 'hidden' | 'deleted' };
-	paused: { reason: 'delete-brake'; deletes: number };
+	/**
+	 * So many files are missing here that the person is asked first (from which folder: `SyncProgress.missing`). Told at every look at the whole
+	 * vault until there's an answer. `known`: all of them were among those that he was asked about last.
+	 */
+	paused: { reason: 'delete-brake'; deletes: number; known?: true };
 	/**
 	 * The store's file list wasn't this folder's, or every listed file vanished at once: nothing was deleted, and the
 	 * folder is filled from the server again. `files`: how many were listed; `kept`: how many of them the disk proved

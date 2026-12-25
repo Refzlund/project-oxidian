@@ -45,6 +45,12 @@ async function vaultOf(files: Record<string, string | Uint8Array>): Promise<void
 	await laptop.engine.syncNow();
 	for (const [path, content] of Object.entries(files)) laptop.fs.put(path, content);
 	await laptop.engine.syncNow();
+	// (One that comes after the clock was moved on would be held from everyone else still.)
+	const there = async () => (await laptop.engine.api.snapshot()).files.map((f) => f.path);
+	await until(async () => {
+		const paths = await there();
+		return Object.keys(files).every((path) => paths.includes(path));
+	}, 20_000);
 	pastHold();
 }
 

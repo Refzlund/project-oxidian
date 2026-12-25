@@ -1,7 +1,7 @@
 import { checkStructured, merge3 } from '@oxidian/content';
 import { adminOnly, isText, pluginCodeDir } from '@oxidian/paths';
 import { olderVersion, SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, sendDelete, type Ctx } from './context';
 import { lostToAWrite, putOldBack } from './cut-short';
 import { isContent, mayComeBack } from './deleted-there';
 import { sameStat } from './landing';
@@ -209,7 +209,8 @@ async function execute(
 			// What the log tells of a file never deletes one that is missing here: a scan counts what is missing first (as for notes).
 			if (told || ctx.movingFrom(path) || !mayDelete(ctx, path)) return;
 			await ctx.mayBe.more([rec!]);
-			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
+			const result = await sendDelete(ctx, { fileId: rec!.fileId, base: rec!.version }, path);
+			if (!result) return ctx.again(path);
 			if (result.ok) await ctx.tree.delete(path);
 			// Changed or gone there meanwhile: planned again with what is there now. (On a person's device any refusal ends so: one of
 			// an attachment they may only read has never said anything.)

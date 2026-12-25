@@ -5,7 +5,7 @@ import { LanePlaces } from '../src/core/lane-places';
 import { bunSql } from '../src/local/bun-sql';
 import type { Sql } from '../src/core/sql';
 import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, renameOp, sentTo, socketOf, type AgentDevice, type MadeAgent } from './agent-harness';
-import { online, World, type TestDevice } from './harness';
+import { offline, online, World, type TestDevice } from './harness';
 
 /**
  * Lanes follow what an access may see: a file in a lane is seen by an access only where it may see the place in the base that
@@ -42,6 +42,19 @@ const claude = async (folders: AgentFolder[], name: string): Promise<[AgentDevic
 	const made = await makeAgent(laptop, name, folders);
 	return [await joinAgent(world, made), made];
 };
+/** The server is one that doesn't know a lane's copy by what may be missing on the device that sends it, and doesn't say so. `isCut`: nothing gets there. */
+function withOlderServer(d: TestDevice): { isCut: boolean } {
+	const api = d.engine.api as unknown as { fetcher: (url: string, init?: RequestInit) => Promise<Response> };
+	const { fetcher } = api;
+	const without = (json: string, ...keys: string[]) => JSON.stringify(JSON.parse(json, (key, value) => (keys.includes(key) ? undefined : value)));
+	const line = { isCut: false };
+	api.fetcher = async (url, init) => {
+		if (line.isCut) throw new TypeError('no network');
+		const answer = await fetcher(url, typeof init?.body === 'string' ? { ...init, body: without(init.body, 'mayBe') } : init);
+		return url.includes('/files/closed') && answer.ok ? new Response(without(await answer.text(), 'copies'), answer) : answer;
+	};
+	return line;
+}
 const noteAt = async (d: TestDevice, path: string) => (await fileAt(d, path))?.fileId;
 const commit = async (d: TestDevice, ...ops: CommitOp[]) => (await commitAs(world, d, ...ops)).map((r) => (r.ok ? 'ok' : r.code));
 /** Renames a folder as a plugin does: the folder's name, and then each of its files. */
@@ -324,6 +337,35 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 			expect(await paths(worker)).toEqual(expect.arrayContaining(['Site/Lanes/kept/pay/salaries.md', 'Site/Lanes/kept/pay/table.csv']));
 		});
 
+	for (const [first, many, isOlder] of [['the new ones', false, false], ['the old ones', false, false], ['the old ones', true, false], ['the old ones', false, true], ['the old ones', true, true]] as const)
+		test(`a program moves the lane’s files and writes to them while Obsidian is open, which tells of ${first} first${many ? '; so many that the person is asked' : ''}${isOlder ? ', with an older server' : ''}: the copies are as shut as before`, async () => {
+			const more = many ? Array.from({ length: 30 }, (_, i) => `pay/list ${i}.md`) : [];
+			const { worker, lane } = await start(() => write(laptop, Object.fromEntries(more.map((path) => [`Site/${path}`, `salary words of ${path}\n`]))));
+			if (many) await worker.calls.laneTake(lane.laneId, more);
+			if (isOlder) withOlderServer(laptop);
+			await write(laptop, {});
+			const [other] = await claude(LESS, 'Other');
+			// (Those that are kept from it are told of first.)
+			const isShut = (path: string) => Number(path.includes('/pay/'));
+			const old = [...laptop.fs.files.keys()].filter((path) => path.startsWith(`${lane.folder}/`)).sort((a, b) => isShut(b) - isShut(a));
+			const to = (path: string) => path.replace(lane.folder, 'Site/Lanes/kept');
+			for (const path of old) {
+				laptop.fs.put(to(path), `${laptop.fs.text(path)}and more\n`);
+				laptop.fs.files.delete(path);
+			}
+			const tells = [() => old.forEach((path) => laptop.engine.fileChanged(to(path))), () => old.forEach((path) => laptop.engine.fileDeleted(path))];
+			for (const tell of first === 'the new ones' ? tells : tells.reverse()) {
+				tell();
+				await Bun.sleep(100);
+			}
+			await write(laptop, {});
+			// (There, they go before anybody could be asked, as ever: only a delete that it has heard of keeps a copy shut.)
+			expect(laptop.engine.progress.state).toBe(many && !isOlder ? 'paused' : 'idle');
+			expect((await paths(laptop)).filter((path) => path.startsWith('Site/Lanes/kept/'))).toEqual(old.map(to).sort());
+			expect((await paths(other)).filter((path) => /^Site\/Lanes\/kept\/.*(salaries|table|list)/.test(path))).toEqual([]);
+			for (const words of ['salary words', 'salary,table']) expect([words, sentTo(world, other).includes(words)]).toEqual([words, false]);
+		}, 30_000);
+
 	test('a copy renamed unseen is kept from the people its original is kept from', async () => {
 		const { lane } = await start();
 		const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', 'b', 'Basia');
@@ -340,15 +382,22 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 		expect(await seen()).toEqual(['Site/.kept/x/about.md', 'Site/.kept/x/new.md', 'Site/.kept/x/pay/bonus.md']);
 	});
 
-	test('of several copies of one name, a new file is the one whose folders are named most alike', async () => {
-		const plans = { 'Site/docs/plan.md': 'an open plan\n', 'Site/pay/plan.md': 'a shut plan\n', 'Site/docs/pay/list.md': 'an open list\n', 'Site/pay/list.md': 'a shut list\n' };
-		const { worker, lane } = await start(() => write(laptop, plans));
-		await worker.calls.laneTake(lane.laneId, Object.keys(plans).map((path) => path.slice('Site/'.length)));
-		await write(laptop, {});
-		const [other] = await claude(LESS, 'Other');
-		await renameUnseen(laptop, lane.folder, 'Site/Lanes/kept', (_, was) => `${was}and more\n`);
-		expect((await paths(other)).filter((p) => /kept.*(plan|list)\.md$/.test(p))).toEqual(['Site/Lanes/kept/docs/pay/list.md', 'Site/Lanes/kept/docs/plan.md']);
-	});
+	for (const how of ['', ', with an older server', ', with an older server, and Obsidian is closed as that happens', ', with an older server that is out of reach as that happens'] as const)
+		test(`of several copies of one name, a new file is the one whose folders are named most alike${how}`, async () => {
+			const plans = { 'Site/docs/plan.md': 'an open plan\n', 'Site/pay/plan.md': 'a shut plan\n', 'Site/docs/pay/list.md': 'an open list\n', 'Site/pay/list.md': 'a shut list\n' };
+			const { worker, lane } = await start(() => write(laptop, plans));
+			await worker.calls.laneTake(lane.laneId, Object.keys(plans).map((path) => path.slice('Site/'.length)));
+			await write(laptop, {});
+			const [other] = await claude(LESS, 'Other');
+			const line = how ? withOlderServer(laptop) : null;
+			if (how.includes('closed')) await offline(laptop);
+			if (how.includes('out of reach')) line!.isCut = true;
+			await renameUnseen(laptop, lane.folder, 'Site/Lanes/kept', (_, was) => `${was}and more\n`);
+			if (how.includes('closed')) await online(laptop);
+			if (line) line.isCut = false;
+			await write(laptop, {});
+			expect((await paths(other)).filter((p) => /kept.*(plan|list)\.md$/.test(p))).toEqual(['Site/Lanes/kept/docs/pay/list.md', 'Site/Lanes/kept/docs/plan.md']);
+		});
 
 	test('a copy its owner shared as it is opens no new file that holds the same: that one goes by its place', async () => {
 		const { lane } = await start();

@@ -353,9 +353,9 @@ export class VaultCore {
 			this.folderState.beforeWrite(reader, device, path, kind, fileId);
 			if (reader.agent && kind === 'delete') this.people.agents.mayDelete(reader.agent.agentId, fileId ?? null);
 		};
-		this.files.afterWrite = (reader, row, kind, made, from) => {
+		this.files.afterWrite = (reader, row, kind, made, { from, mayBe } = {}) => {
 			if (kind === 'delete' && row.kind === 'note') this.keepDeleted(row.file_id, editorOf(reader));
-			if (!reader.agent && made && this.files.ofDevice) this.laneBook.sentAnew(reader, row);
+			if (!reader.agent && made && this.files.ofDevice) this.laneBook.sentAnew(reader, row, mayBe);
 			if (!reader.agent) return;
 			const action = kind === 'delete' ? 'deleted' : made ? 'new' : kind === 'move' ? 'moved' : 'changed';
 			this.people.agents.changed(reader.agent, row.file_id, action, row.path, from);
@@ -948,7 +948,11 @@ export class VaultCore {
 	/** Which of some files somebody is kept from, for the caller's own device (`ClosedAnswer`). One they can't know of isn't among them. */
 	closedOf(p: Principal, fileIds: string[]): string[] {
 		const reader = this.people.authorize(p);
-		return reader.agent ? [] : this.sharing.leftClosed.closedOf(fileIds, reader.person);
+		if (reader.agent) return [];
+		// (And their copies in lanes: a new file that may be one of those is kept from whom its original is, see `Lanes.sentAnew`.)
+		const isCopy = (fileId: string) => !!this.sharing.lanes.copyOf(fileId)?.base_file_id && getFile(this.sql, fileId)?.owner === reader.person;
+		const closed = new Set(this.sharing.leftClosed.closedOf(fileIds, reader.person));
+		return fileIds.filter((fileId) => closed.has(fileId) || isCopy(fileId));
 	}
 
 	/** The owner's "Share as it is now" for a file someone else's change held back. */

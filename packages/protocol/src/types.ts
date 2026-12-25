@@ -269,6 +269,8 @@ export interface ClosedAnswer {
 	closed: FileId[];
 	/** This server knows `CommitOp.was`. Missing from an older one. */
 	takesBack?: true;
+	/** So are copies in lanes, whose original somebody is kept from or not: a new file that may be one of those (`CommitOp.mayBe`) is tied to it. As above. */
+	copies?: true;
 }
 
 /** A folder that is Private since it was found under another name, or its files were (`GET held`). */

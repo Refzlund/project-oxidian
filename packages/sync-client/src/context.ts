@@ -52,12 +52,15 @@ export interface Ctx {
 	deletesHeld: boolean;
 	/**
 	 * On a machine that counts its deletes (`Ports.deleteBrake`), the missing files the scan under way counted and may delete in
-	 * the vault; empty outside one. Null on people's devices, where any look may, but for `askedAbout`.
+	 * the vault; empty outside one. Null on people's devices, where `askedAbout` says it.
 	 * → KEY: a missing file met anywhere else is no delete yet. The server's log tells of this machine's own uploads as well:
 	 *   read after `rm -rf`, it met the files one by one, and deleted each past the brake.
 	 */
 	counted: ReadonlySet<string> | null;
-	/** Whether the person is asked about the delete of the file at a path, and hasn't answered: nothing deletes it in the vault then. */
+	/**
+	 * Whether the delete of the missing file at a path has to wait: the person is asked about it, and hasn't answered, or it wasn't
+	 * counted with the others yet, which is done in a moment then (`SyncEngine.isCounted`).
+	 */
 	askedAbout(path: string): boolean;
 	/** Notes (ids) whose file was gone as an editor let go of them, since the last scan: deleted or moved with sync at work. */
 	readonly goneAtClose: Set<string>;
@@ -328,6 +331,23 @@ export function mayDelete(ctx: Ctx, path: string): boolean {
 	if (ctx.refused.get(path) !== REFUSED_DELETE) return true;
 	ctx.leaving.forbid(path, NOT_DELETED);
 	return false;
+}
+
+/**
+ * @description Tells the server that a file which is missing here was deleted. Every such delete goes through this, on every device.
+ * → KEY: the disk is asked once more, right before. Another program that saves by replacing the file has it back in a moment, and whatever found
+ *   it missing looked before that: deleted then, it came back as a new file, without its history and its own setting.
+ * @param at - where it was
+ * @param isBack - whether it's there again, or can't be looked at: then nothing is known to be gone
+ * @returns null: it's there again. Nothing was sent, and the caller sees to it that it's looked at anew
+ */
+export async function sendDelete(
+	ctx: Pick<Ctx, 'api' | 'fs'>,
+	{ fileId, base }: { fileId: string; base: number },
+	at: string,
+	isBack = () => ctx.fs.stat(at).then((there) => !!there, () => true)
+): Promise<CommitResult | null> {
+	return (await isBack()) ? null : (await ctx.api.commit([{ op: 'delete', fileId, base }]))[0];
 }
 
 /**

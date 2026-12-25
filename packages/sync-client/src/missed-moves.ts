@@ -49,28 +49,22 @@ export function sameNames(gone: readonly TreeRecord[], fresh: readonly Entry[]):
 }
 
 /**
- * @description Which missing files are in another place now, moved with nothing that said so: for each a new file of its size and time, or
- *   else of its name (moved and written to, or by a program that keeps no times). Good enough to count them, not to say which is which.
+ * @description Which missing files are in another place now, moved with nothing that said so: for each a new file of its size and time.
+ *   Good enough to count them, not to say which is which.
+ * → KEY: a name alone says nothing. An older backup of a folder, put beside it, has all of its names: taken for the files that were
+ *   missing, their newest versions were deleted for everyone and nobody was asked.
  * @returns the missing files' paths
  */
 export function elsewhere(gone: readonly TreeRecord[], fresh: readonly Entry[]): Set<string> {
+	const like = ({ size, mtime }: TreeRecord | Entry) => `${size} ${mtime}`;
+	const places = new Map<string, number>();
+	for (const e of fresh) places.set(like(e), (places.get(like(e)) ?? 0) + 1);
 	const found = new Set<string>();
-	let left = [...fresh];
-	for (const like of [({ size, mtime }: TreeRecord | Entry) => `${size} ${mtime}`, ({ path }: TreeRecord | Entry) => nameOf(path)]) {
-		const places = new Map<string, Entry[]>();
-		for (const e of left) {
-			const same = places.get(like(e));
-			if (same) same.push(e);
-			else places.set(like(e), [e]);
-		}
-		const taken = new Set<Entry>();
-		for (const rec of gone) {
-			const place = found.has(rec.path) ? undefined : places.get(like(rec))?.pop();
-			if (!place) continue;
-			found.add(rec.path);
-			taken.add(place);
-		}
-		left = left.filter((e) => !taken.has(e));
+	for (const rec of gone) {
+		const left = places.get(like(rec)) ?? 0;
+		if (!left) continue;
+		places.set(like(rec), left - 1);
+		found.add(rec.path);
 	}
 	return found;
 }

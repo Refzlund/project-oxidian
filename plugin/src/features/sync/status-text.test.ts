@@ -101,10 +101,7 @@ test('receiving, idle, offline, paused and problems', () => {
 	const off = at({ connected: false, state: 'offline', lastSynced: 1_000_000 - 3_600_000 })
 	expect(off.connection).toContain('Not connected to oxidian-sync.me.workers.dev')
 	expect(off.activity).toBe('Offline. Last in sync an hour ago.')
-	expect(at({ state: 'paused' }).short).toBe('Sync paused: see Oxidian settings')
-	expect(at({ state: 'paused' }).activity).toBe(
-		"Paused: files are missing on this device. If you didn't delete what is missing, put it back where it was, and the question ends by itself. None of them is deleted on the server until you answer."
-	)
+	expect(at({ state: 'paused' }).short).toBe('Files are missing here: see Oxidian settings')
 	expect(at({ lastError: { message: 'bad-hash', path: 'a.png', at: 1_000_000 } }).problem).toBe('a.png: bad-hash (just now)')
 	expect(at({}).problem).toBeNull()
 })
@@ -140,4 +137,16 @@ test('sizes and times', () => {
 	expect(formatBytes(5 * 1024 ** 3)).toBe('5.0 GB')
 	expect(formatAgo(0, 30_000)).toBe('30 seconds ago')
 	expect(formatAgo(0, 60_000)).toBe('a minute ago')
+})
+
+test('missing files that were asked to come back: said as that, with how many are left', () => {
+	const s = at({ state: 'syncing', comingBack: true, pull: { done: 12, total: 40, bytesDone: 0, bytesTotal: 0, more: false } })
+	expect([s.activity, s.fraction]).toEqual(['Bringing your files back from the server: 12 of 40 (30%), 28 left', 0.3])
+	expect(at({ state: 'syncing', comingBack: true }).activity).toBe('Bringing your files back from the server…')
+	expect(at({ state: 'paused', missing: { files: 1200, folder: 'Work/Old' } }).activity).toBe(
+		'1,200 files from the folder "Work/Old" are gone from this device. Bring them back, or delete them for everyone. Until you choose, none of them is deleted on the server. Everything else keeps syncing.'
+	)
+	expect(at({ state: 'paused', missing: { files: 1, folder: 'Work' } }).activity).toBe(
+		'1 file from the folder "Work" is gone from this device. Bring it back, or delete it for everyone. Until you choose, it isn\'t deleted on the server. Everything else keeps syncing.'
+	)
 })

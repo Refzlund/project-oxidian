@@ -3,6 +3,7 @@
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import type { DeviceState } from './device-store'
 	import type { SyncController } from './index'
+	import { missingWords } from './notice-text'
 	import { describe } from './status-text'
 
 	interface Props {
@@ -43,7 +44,8 @@
 	</SettingItem>
 	<SettingItem name="Sync" description={text.activity}>
 		{#if progress.state === 'paused'}
-			<button class="mod-warning" onclick={() => sync.confirmDeletes()}>Delete the missing files everywhere</button>
+			<button class="mod-cta" disabled={busy} onclick={() => run(() => sync.bringBack())}>{missingWords(progress.missing?.files ?? 0).back}</button>
+			<button class="mod-warning" disabled={busy} onclick={() => sync.confirmDeletes()}>Delete for everyone</button>
 		{/if}
 	</SettingItem>
 	{#if text.fraction !== null}

@@ -203,6 +203,14 @@ export class MayBe {
 		await this.note(recs, this.ports.now() + WENT_MS);
 	}
 
+	/**
+	 * A file went from its name for a moment at least, or was written anew while a new file has its size and its time: a new file with just what it held isn't a
+	 * copy that somebody made of it, but what a program kept of it.
+	 */
+	leaves(rec: TreeRecord): void {
+		if (!this.ports.api.forAgent && !rec.placeholder && rec.size >= SAYS_FROM) this.held(rec.fileId, rec.hash, rec.size);
+	}
+
 	private async note(recs: readonly TreeRecord[], until: number | null): Promise<void> {
 		for (const rec of recs) {
 			const had = this.went.get(rec.fileId) ?? this.told.get(rec.fileId);
@@ -667,7 +675,7 @@ export class MayBe {
 	}
 
 	/** Those of some files that somebody is kept from, or was as they went. The server is asked about each once in a while. */
-	private async closedOf(ids: readonly FileId[]): Promise<FileId[]> {
+	async closedOf(ids: readonly FileId[]): Promise<FileId[]> {
 		const now = this.ports.now();
 		if (now - this.asked.since > GO_MS) this.asked = { since: now, closed: new Map() };
 		const { closed } = this.asked;
@@ -689,8 +697,16 @@ export class MayBe {
 		if (this.ports.api.forAgent) return [];
 		const same = await this.holding(is.hash, is.size, rec.fileId);
 		if (same.length) return same;
+		const other = await this.closedAsOther(rec, is, mayAsk);
+		if (other.length) return other;
 		const changed = await this.changedFrom(rec, is, mayAsk);
 		return changed.length ? changed : this.backedUpIn(rec, mayAsk);
+	}
+
+	/** The closed files of the other kind that hold just what is in this one now, or did lately (`asOther`): a note, for its backup in whatever folder (`a.md.bak`). */
+	private async closedAsOther(rec: TreeRecord, { size, text }: Is, mayAsk: boolean): Promise<FileId[]> {
+		const others = (await this.asOther(this.ports.placeOf(rec), text === undefined ? size : bytesOf(text), text)).filter((fileId) => fileId !== rec.fileId);
+		return others.length ? this.mayBeClosed(others, mayAsk) : [];
 	}
 
 	/**
@@ -742,12 +758,16 @@ export class MayBe {
 	async over(rec: TreeRecord, is: Is): Promise<OverAnswer['over']> {
 		if (this.ports.api.forAgent) return 'edit';
 		const { hash, size } = is;
-		const mayBe = (await this.holding(hash, size, rec.fileId)).slice(0, LIMITS.mayBeMost);
+		const held = await this.holding(hash, size, rec.fileId);
+		const others = held.length ? [] : await this.closedAsOther(rec, is, true);
+		const mayBe = [...held, ...others].slice(0, LIMITS.mayBeMost);
 		const isChanged = !mayBe.length && (await this.changedFrom(rec, is, true)).length > 0;
 		const alike = isChanged ? (await this.alike(rec.path, size, is.text, rec.fileId)).sure.slice(0, LIMITS.mayBeMost) : mayBe;
 		if (!alike.length && !(await this.backedUpIn(rec, true)).length) return 'edit';
 		// (Or the file is gone there, which its own look finds.)
-		return orOlder(this.ports.api.over(rec.fileId, { hash, size, mayBe, alike }), 'edit');
+		const over = await orOlder(this.ports.api.over(rec.fileId, { hash, size, mayBe, alike }), 'edit');
+		// (A program that writes such a backup over somebody else's file does so at each save: that would be one more copy beside it each time.)
+		return over === 'beside' && others.length ? 'edit' : over;
 	}
 }
 

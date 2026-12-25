@@ -16,6 +16,8 @@ export interface TreeRecord {
 	mtime: number;
 	/** When this record was written (this device's clock). See `unchanged`. */
 	seen?: number;
+	/** When it became known here, for a file that was made on this device: none for one that came from elsewhere (`TreeStore.fromElsewhere`). */
+	madeHere?: number;
 	/**
 	 * On demand: the disk holds a placeholder (a note's frontmatter, or an empty file), and `hash`, `size` and
 	 * `mtime` describe the placeholder (`version` is 0). This is the server's file it stands for.
@@ -92,6 +94,10 @@ export class TreeStore {
 	private readonly goneBy = new Map<string, Set<string>>();
 	/** Those of them (ids) that the store still has as a file like any other, at this path (`keepLeft`). */
 	private readonly unwritten = new Map<string, string>();
+	/** When each file was recorded that this device didn't know before, since the list was loaded (`addedAt`). */
+	private readonly added = new Map<string, number>();
+	/** Files (ids) that came from elsewhere since the list was loaded: whenever their records are written, they weren't made here. */
+	private readonly came = new Set<string>();
 
 	constructor(
 		private readonly store: LocalStore,
@@ -140,6 +146,16 @@ export class TreeStore {
 	left(path: string): TreeRecord | undefined {
 		const [fileId] = this.goneBy.get(path.toLowerCase()) ?? [];
 		return fileId === undefined ? undefined : this.gone.get(fileId);
+	}
+
+	/** When a file (by id) became known here; undefined for one that was known as the list was loaded. */
+	addedAt(fileId: string): number | undefined {
+		return this.added.get(fileId);
+	}
+
+	/** This file (by id), of which there is no record yet, comes from elsewhere: it isn't made here (`TreeRecord.madeHere`). */
+	fromElsewhere(fileId: string): void {
+		this.came.add(fileId);
 	}
 
 	/** The files of a name, by its folded spelling (`foldPath`). Those that were deleted here too, as long as the server has them: `asItWent`. */
@@ -257,7 +273,9 @@ export class TreeStore {
 		if (!rec || path === undefined || this.byPath.has(path)) return false;
 		this.setGone(fileId, null);
 		this.unwritten.delete(fileId);
-		await this.set({ ...rec, path });
+		const added = this.added.get(fileId);
+		await this.put({ ...rec, path }, rec.madeHere);
+		if (added === undefined) this.added.delete(fileId);
 		await this.store.delete(L + fileId);
 		return true;
 	}
@@ -266,6 +284,7 @@ export class TreeStore {
 	async forgetLeft(fileId: string): Promise<void> {
 		if (!this.gone.has(fileId)) return;
 		this.setGone(fileId, null);
+		this.added.delete(fileId);
 		await this.takeOut(fileId);
 		await this.store.delete(L + fileId);
 	}
@@ -281,7 +300,15 @@ export class TreeStore {
 
 	/** @param sure - see `LocalStore.set` */
 	async set(record: TreeRecord, sure = false): Promise<void> {
+		const old = this.byFile(record.fileId) ?? this.gone.get(record.fileId);
+		await this.put(record, old ? old.madeHere : this.came.has(record.fileId) ? undefined : (record.madeHere ?? this.now()), sure);
+	}
+
+	/** @param madeHere - see `TreeRecord.madeHere`: that is never the caller's to say */
+	private async put(record: TreeRecord, madeHere: number | undefined, sure = false): Promise<void> {
 		const rec: TreeRecord = { ...record, seen: this.now() };
+		if (madeHere === undefined) delete rec.madeHere;
+		else rec.madeHere = madeHere;
 		const deletedHere = this.gone.get(rec.fileId)?.deletedHere;
 		if (deletedHere) {
 			this.setGone(rec.fileId, { ...rec, deletedHere });
@@ -289,7 +316,9 @@ export class TreeStore {
 		}
 		delete rec.deletedHere;
 		const old = this.byId.get(rec.fileId);
+		const added = old ? this.added.get(rec.fileId) : rec.seen;
 		if (old && old !== rec.path) await this.delete(old);
+		if (added !== undefined) this.added.set(rec.fileId, added);
 		const prev = this.byPath.get(rec.path);
 		if (prev && prev.fileId !== rec.fileId) this.byId.delete(prev.fileId);
 		this.remember(rec);
@@ -304,6 +333,7 @@ export class TreeStore {
 		this.list(rec, false);
 		if (this.byId.get(rec.fileId) === path) {
 			this.byId.delete(rec.fileId);
+			this.added.delete(rec.fileId);
 			await this.store.delete(F + rec.fileId);
 		}
 		await this.store.delete(P + path);

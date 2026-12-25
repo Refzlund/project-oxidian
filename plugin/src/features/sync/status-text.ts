@@ -1,5 +1,5 @@
 import type { SyncProgress } from '@oxidian/sync-client'
-import { PUT_BACK } from './notice-text'
+import { missingText, missingWords } from './notice-text'
 
 const count = (n: number) => n.toLocaleString('en-US')
 
@@ -87,8 +87,10 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 	let short: string
 	let beside: string | null = null
 	if (p.state === 'paused') {
-		activity = `Paused: files are missing on this device. ${PUT_BACK} None of them is deleted on the server until you answer.`
-		short = 'Sync paused: see Oxidian settings'
+		const missing = p.missing ? missingText(p.missing) : 'Many files are gone from this device.'
+		const { back, them, until } = missingWords(p.missing?.files ?? 0)
+		activity = `${missing} ${back}, or delete ${them} for everyone. ${until} Everything else keeps syncing.`
+		short = 'Files are missing here: see Oxidian settings'
 	} else if (p.scan && p.scan.total > 0) {
 		// By size when there's any: one large video shouldn't look like one file's worth of the work.
 		fraction = p.scan.bytesTotal > 0 ? p.scan.bytesDone / p.scan.bytesTotal : p.scan.done / p.scan.total
@@ -107,10 +109,14 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 			short = `Syncing: ${count(done)} of ${count(total)}+ files`
 		} else {
 			fraction = done / total
-			activity = `Receiving new and changed files from the server: ${count(done)} of ${count(total)}${size} (${Math.floor(fraction * 100)}%)`
+			const what = p.comingBack ? 'Bringing your files back from the server' : 'Receiving new and changed files from the server'
+			activity = `${what}: ${count(done)} of ${count(total)}${size} (${Math.floor(fraction * 100)}%)${p.comingBack ? `, ${count(total - done)} left` : ''}`
 			short = `Syncing: ${count(done)} of ${count(total)} files`
 		}
 		if (isLots(total, bytesTotal)) beside = short
+	} else if (p.comingBack && p.state === 'syncing') {
+		activity = 'Bringing your files back from the server…'
+		short = 'Syncing: bringing files back'
 	} else if (behind > 0 && p.state === 'syncing') {
 		activity = `Receiving changes from the server: ${count(behind)} left`
 		short = 'Syncing: receiving changes'

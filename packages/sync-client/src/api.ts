@@ -434,11 +434,16 @@ export class Api {
 	 * Whether the server knows what a file says of itself that comes back after it was deleted (`CommitOp.was`). An older one knows neither
 	 * that nor, some of them, this question.
 	 */
-	takesBack = async (): Promise<boolean> => {
+	takesBack = async (): Promise<boolean> => !!(await this.closedKnows()).takesBack;
+
+	/** Whether the server knows a lane's copy again by what is missing here (`ClosedAnswer.copies`). An older one has to hear of its delete first. */
+	knowsCopies = async (): Promise<boolean> => !!(await this.closedKnows()).copies;
+
+	private closedKnows = async (): Promise<Pick<ClosedAnswer, 'takesBack' | 'copies'>> => {
 		try {
-			return !!(await this.authed<ClosedAnswer>('files/closed', { method: 'POST', body: JSON.stringify({ fileIds: [] }) })).takesBack;
+			return await this.authed<ClosedAnswer>('files/closed', { method: 'POST', body: JSON.stringify({ fileIds: [] }) });
 		} catch (e) {
-			if (e instanceof SyncError && e.code === 'not-found') return false;
+			if (e instanceof SyncError && e.code === 'not-found') return {};
 			throw e;
 		}
 	};

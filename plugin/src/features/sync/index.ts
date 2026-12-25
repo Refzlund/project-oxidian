@@ -10,6 +10,7 @@ import {
 	setupVault,
 	SyncEngine,
 	StoreOfAnotherDevice,
+	type DeletedBy,
 	type EngineEvents,
 	type LocalStore,
 	type SocketLike,
@@ -23,7 +24,9 @@ import { ViewBindings } from './view-binding'
 import { askDisk, Asks } from './asked'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
-import { askText, personNoticeText, startedOverText } from './notice-text'
+import { askAboutMissing, MissingQuestion } from './missing-notice'
+import { personNoticeText, startedOverText } from './notice-text'
+import { OwnDeletes } from './own-deletes'
 import { TellHeld } from './tell-held'
 import { removePairedFile, writePairedFile } from './paired-file'
 import { peopleList, type PeopleList } from './people-rows'
@@ -69,8 +72,10 @@ export class SyncController {
 	/** What removing setup's copy of localStorage goes through, or null off the desktop (see setup-backup.ts). Tests replace it. */
 	setupBackupPorts: () => SetupBackupPorts | null = () => (Platform.isDesktopApp ? desktopPorts() : null)
 	state: SyncState = 'off'
-	/** Of how many missing files the person was last told that they are asked about them (0: of none now). */
-	private askedAbout = 0
+	/** The question about files missing on this device, as long as there is one. */
+	private readonly question = new MissingQuestion()
+	/** Tells what is deleted in Obsidian from what other programs delete; null where that can't be told. */
+	private ownDeletes: OwnDeletes | null = null
 	private store: (LocalStore & { close(): Promise<void> }) | null = null
 	private readonly listeners = new Set<() => void>()
 	/** The editors bound to their notes' Yjs documents (comments write through them: `writeUntracked`). */
@@ -120,6 +125,8 @@ export class SyncController {
 		// Its size as made: a note Obsidian makes empty ("New note") is held from others while it's typed.
 		plugin.registerEvent(app.vault.on('create', (file) => file instanceof TFile && this.engine?.fileCreated(file.path, file.stat.size)))
 		plugin.registerEvent(app.vault.on('modify', changed))
+		this.ownDeletes = OwnDeletes.watch(app)
+		plugin.register(() => this.ownDeletes?.stop())
 		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path, file.stat)))
 		plugin.registerEvent(
 			app.vault.on('rename', (file, old) => {
@@ -340,6 +347,7 @@ export class SyncController {
 			merges: this.merges,
 			transfers: Platform.isMobile ? LIMITS.transfersMobile : LIMITS.transfersDesktop,
 			ownCodeByUpdaterOnly: !Platform.isDesktopApp,
+			deletedBy: (path) => this.deletedBy(path),
 			// Timings of each file operation (vault event, commit sent and answered, push heard, entry applied), for
 			// finding where a slow one waited: in the developer console at its Verbose level.
 			trace: (event, fields) => console.debug(`Oxidian sync: ${event} ${new Date(fields.at).toISOString().slice(11, 23)}`, fields),
@@ -383,7 +391,7 @@ export class SyncController {
 			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
 			engine.on('status', ({ state, connected }) => {
 				this.setState(state)
-				if (state !== 'paused') this.askedAbout = 0
+				if (state !== 'paused') this.question.over()
 				// Editors whose note couldn't be opened (offline, not synced yet) bind once sync connects.
 				if (connected && !wasConnected && this.bindings.waiting) void this.bindings.refresh()
 				wasConnected = connected
@@ -391,12 +399,13 @@ export class SyncController {
 			engine.on('conflict', ({ path, copy }) => new Notice(`Sync kept both versions of ${path}; the other is ${copy}.`)),
 			engine.on('file-removed', ({ path, reason }) => new Notice(reason === 'deleted' ? `${path} was deleted.` : `${path} is no longer shared with you.`)),
 			engine.on('stays', ({ path }) => new Notice(`Sync: ${path} was deleted elsewhere. Changes made to it on this device hadn’t been sent yet, so it stays, with them in it.`)),
-			engine.on('paused', ({ deletes }) => {
+			engine.on('paused', ({ deletes, known }) => {
 				this.setState('paused')
-				// (Every pass finds them missing until there's an answer: said once, and again only of another number.)
-				if (deletes === this.askedAbout) return
-				this.askedAbout = deletes
-				new Notice(askText(deletes), 0)
+				const answers = {
+					bringBack: () => void this.bringBack().catch((e: unknown) => new Notice(`Sync couldn't bring them back: ${e instanceof Error ? e.message : String(e)}`)),
+					deleteForAll: () => this.confirmDeletes()
+				}
+				this.question.ask(engine.progress.missing ?? { files: deletes, folder: null }, !known, (missing) => askAboutMissing(missing, answers))
 			}),
 			engine.on('waits-to-be-shared', () => this.tellHeld.soon()),
 			engine.on('replaced', ({ path }) => this.tellHeld.gone(path)),
@@ -521,6 +530,7 @@ export class SyncController {
 		this.startFailed = false
 		// First, before anything is awaited: the plugin may be unloading (closed, or updating itself).
 		this.progressNotice.close()
+		this.question.over()
 		this.pluginSync?.unload()
 		this.pluginSync = null
 		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
@@ -956,6 +966,17 @@ export class SyncController {
 
 	confirmDeletes(): void {
 		this.engine?.confirmDeletes()
+	}
+
+	/** Who deleted a file that is gone here, or is deleting it (`Ports.deletedBy`). */
+	deletedBy(path: string): DeletedBy | null {
+		return this.ownDeletes?.by(path) ?? null
+	}
+
+	/** The other answer about missing files: they come down again. */
+	async bringBack(): Promise<void> {
+		const notKept = (await this.engine?.bringBack())?.notKept ?? 0
+		if (notKept) new Notice(`${notKept === 1 ? '1 file stays' : `${notKept.toLocaleString('en-US')} files stay`} on the server only, from folders that you chose not to keep on this device.`, 0)
 	}
 
 	defaultDeviceName(): string {

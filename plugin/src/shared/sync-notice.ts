@@ -24,7 +24,7 @@ export interface SyncNotice {
 
 const notices: Record<string, SyncNotice> = {
 	offline: { icon: 'lucide-cloud-off', label: 'Offline', detail: 'Offline: changes are kept and sent when back online' },
-	paused: { icon: 'lucide-pause-circle', label: 'Sync paused', detail: 'Sync paused: see Oxidian settings' },
+	paused: { icon: 'lucide-pause-circle', label: 'Files missing', detail: 'Files are missing here: see Oxidian settings' },
 	incomplete: { icon: 'lucide-alert-triangle', label: 'Not all synced', detail: "Some files couldn't be synced: see Oxidian settings" }
 }
 

@@ -29,13 +29,19 @@ export function personNoticeText(notice: PersonNotice, when: (at: number) => str
 	return `Sync: there is news about your device "${deviceName}" (${when(at)}). See Settings → Oxidian → Sync → People.`
 }
 
-/** What to do about missing files that weren't deleted on purpose: said before the one button there is, which deletes them for everyone. */
-export const PUT_BACK = "If you didn't delete what is missing, put it back where it was, and the question ends by itself."
+/** Files gone from this device that the person is asked about: how many, and the folder all of them were in (null: the vault). */
+export type Missing = { files: number; folder: string | null }
 
-/** @description What the person reads when so many files are missing here that they're asked whether to delete them for everyone. */
-export function askText(files: number): string {
-	const [are, none] = files === 1 ? ['1 file is', "It isn't"] : [`${files.toLocaleString('en-US')} files are`, 'None of them is']
-	return `Sync paused: ${are} missing on this device. ${PUT_BACK} ${none} deleted on the server until you answer in Oxidian's settings.`
+/** @description The words of the question about them that depend on how many they are. */
+export const missingWords = (files: number) =>
+	files === 1
+		? { back: 'Bring it back', they: 'it', them: 'it', until: "Until you choose, it isn't deleted on the server." }
+		: { back: 'Bring them back', they: 'they', them: 'them', until: 'Until you choose, none of them is deleted on the server.' }
+
+/** @description How many files are gone from this device, and from where: the first sentence of the question about them. */
+export function missingText({ files, folder }: Missing): string {
+	const which = `${files.toLocaleString('en-US')} file${files === 1 ? '' : 's'}${folder === null ? '' : ` from the folder "${folder}"`}`
+	return `${which} ${files === 1 ? 'is' : 'are'} gone from this device.`
 }
 
 /**

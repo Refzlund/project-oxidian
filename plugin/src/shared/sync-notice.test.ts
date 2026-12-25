@@ -18,7 +18,7 @@ describe('sync notice', () => {
 		set('paused')
 		stop()
 		set('offline')
-		expect(seen).toEqual([null, 'Offline', null, 'Sync paused'])
+		expect(seen).toEqual([null, 'Offline', null, 'Files missing'])
 		expect(listeners.size).toBe(0)
 	})
 

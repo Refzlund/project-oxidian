@@ -403,11 +403,12 @@ export class Lanes {
 	 *   kept from everyone its original is kept from.
 	 * → KEY: this only ever takes something from an access's sight, so it needn't be sure. The access that took the copy keeps it, and
 	 *   its owner can share it (`LanePlaces.shared`).
+	 * @param mayBe - the files that it may be, as its device says, and that are missing there: their deletes may come later than this one
 	 */
-	sentAnew(reader: Reader, file: FileRow): void {
+	sentAnew(reader: Reader, file: FileRow, mayBe: readonly string[] = []): void {
 		const { people, sharing } = this.host;
 		if (file.scope !== 'vault' || !sharing.lanes.mayLieAt(file.path)) return;
-		const copy = this.copyAnew(reader.person, file);
+		const copy = this.copyAnew(reader.person, file, mayBe);
 		// (One its owner shared as it is was let out of its tie, and says nothing of a new file.)
 		if (!copy || copy.base_file_id === null) return;
 		sharing.lanes.copied(file.file_id, { base_file_id: copy.base_file_id, by_agent: copy.by_agent });
@@ -417,15 +418,16 @@ export class Lanes {
 
 	/**
 	 * The copy a new file of a person's may be. It's known by what it holds; or, as it may have been written to meanwhile, by the name
-	 * of one that was deleted in the last day. Of several, the one whose folders are named most alike, and then the most closed one.
+	 * of one that was deleted in the last day, or is missing on the device that sent it. Of several, the one whose folders are named most
+	 * alike, and then the most closed one.
 	 */
-	private copyAnew(person: string, file: FileRow): (Held & CopyOf) | null {
+	private copyAnew(person: string, file: FileRow, mayBe: readonly string[]): (Held & CopyOf) | null {
 		const name = nameOf(file.path);
 		const copies = this.host.sql
 			.all<Held & CopyOf>('SELECT f.file_id, f.path, f.kind, f.size, f.hash, f.deleted, c.base_file_id, c.by_agent FROM lane_copies c JOIN files f ON f.file_id = c.file_id WHERE f.owner = ?', person)
 			.filter((copy) => nameOf(copy.path) === name || (copy.kind !== 'note' && copy.hash === file.hash))
 			.map((copy) => ({ copy, same: this.holdsSame(copy, file), alike: sameEnd(copy.path, file.path) }))
-			.filter(({ copy, same }) => same || (copy.deleted && this.deletedAt(copy.file_id) > this.host.now() - ANEW_MS))
+			.filter(({ copy, same }) => same || (copy.deleted ? this.deletedAt(copy.file_id) > this.host.now() - ANEW_MS : mayBe.includes(copy.file_id)))
 			.sort((a, b) => Number(b.same) - Number(a.same) || b.alike - a.alike);
 		const [best] = copies;
 		const alike = copies.filter(({ same, alike }) => same === best.same && alike === best.alike).map(({ copy }) => copy);

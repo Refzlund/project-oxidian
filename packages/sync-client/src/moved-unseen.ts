@@ -18,6 +18,8 @@ import type { Entry } from './ports';
 	  its size and time too. Taken for it, that one's text would be there for nobody but this device (`foundAgain`).
 	→ KEY: a folder is known again by its files: none is left in it, nothing known is in the other one, and more than half of those found
 	  again are there, each at the same place inside it. What else it had goes along then: a file that was edited is that file, edited.
+	→ KEY: but an older copy of a folder isn't that folder (`olderCopies`). Most of its files are as they were last synced, and the others older: taken
+	  for the folder, their older text went to everybody as an edit, and nobody was asked about those that were gone.
 	→ KEY: no guesses. What isn't sure is left out here, and goes on as a file that is missing and a new one, or as an edit.
 */
 
@@ -49,28 +51,55 @@ const TWINS_MOST = 8;
 const isIn = (path: string, folder: string): boolean => path.startsWith(`${folder}/`);
 const sizeAndTime = ({ size, mtime }: Known): string => `${size} ${mtime}`;
 
+/** The time of a file may be cut to two seconds by the disk or the archive that a copy came from. */
+const TIME_CUT_MS = 2_000;
+/** Of more new files that share a name, such as `index.md`, only those are looked at whose folder has the same name too. */
+const SAME_NAME_MOST = 50;
+
+/**
+ * @description The files of older copies of folders: a copy has another text at the same place inside it than one of the folder's missing files, from an earlier
+ *   time than the one last synced. (Written into since, or moved by a program that keeps no times, it has a later one.)
+ * @param missing - the known files that nothing is at the place of
+ * @param come - what else is on the disk
+ * @param isOther - whether a file of the same size as a missing one is known to hold something else
+ * @returns the places of those that one of the missing files may be taken for
+ */
+export function olderCopies(missing: readonly Known[], come: readonly Known[], isOther: (missing: Known, there: Known) => boolean = () => false): Set<string> {
+	if (!missing.length) return new Set();
+	const lastTwo = (path: string) => path.split('/').slice(-2).join('/');
+	const byName = groupedBy(come, ({ path }) => nameOf(path));
+	const byTwo = groupedBy([...byName.values()].flatMap((named) => (named.length > SAME_NAME_MOST ? named : [])), ({ path }) => lastTwo(path));
+	const sameName = ({ path }: Known) => {
+		const named = byName.get(nameOf(path)) ?? [];
+		return named.length > SAME_NAME_MOST ? (byTwo.get(lastTwo(path)) ?? []).slice(0, SAME_NAME_MOST) : named;
+	};
+	const names = (from: string, to: string) => namesOf(from, to).map((move) => `${move.from}\n${move.to}`);
+
+	const older = new Set<string>();
+	for (const file of missing) {
+		for (const e of sameName(file)) if (e.mtime < file.mtime - TIME_CUT_MS && (e.size !== file.size || isOther(file, e))) for (const name of names(file.path, e.path)) older.add(name);
+	}
+	const out = new Set<string>();
+	if (older.size) for (const file of missing) for (const e of sameName(file)) if (names(file.path, e.path).some((name) => older.has(name))) out.add(e.path);
+	return out;
+}
+
 /** What isn't as it was: the files of `known` that aren't at their place any more (or aren't what is there), and what else is on the disk. */
-function apart(known: readonly Known[], entries: readonly Entry[]): { own: Known[]; lost: Known[]; come: Entry[]; onDisk: Map<string, Entry> } {
+function apart(known: readonly Known[], entries: readonly Entry[], not?: ReadonlyMap<string, string>): { own: Known[]; lost: Known[]; come: Entry[]; onDisk: Map<string, Entry> } {
 	const own = known.filter((file) => !staysBehind(file.path));
 	const was = new Map(own.map((file) => [file.path, file]));
 	const onDisk = new Map(entries.filter((e) => !staysBehind(e.path)).map((e) => [e.path, e]));
 	const same = (file: Known | undefined, e: Entry | undefined) => !!file && !!e && file.size === e.size && file.mtime === e.mtime;
-	return { own, onDisk, lost: own.filter((file) => !same(file, onDisk.get(file.path))), come: [...onDisk.values()].filter((e) => !same(was.get(e.path), e)) };
+	const lost = own.filter((file) => !same(file, onDisk.get(file.path)));
+	const come = [...onDisk.values()].filter((e) => !same(was.get(e.path), e));
+	const copies = olderCopies(lost.filter((file) => !onDisk.has(file.path)), come, (file, e) => not?.get(file.path) === e.path);
+	return { own, onDisk, lost, come: come.filter((e) => !copies.has(e.path)) };
 }
 
 /** Pairs where one of each side fits the other alone. */
 function pairUp(lost: readonly Known[], come: readonly Known[], like: (file: Known) => string): Map<string, string> {
-	const byLike = (files: readonly Known[]) => {
-		const out = new Map<string, Known[]>();
-		for (const file of files) {
-			const same = out.get(like(file));
-			if (same) same.push(file);
-			else out.set(like(file), [file]);
-		}
-		return out;
-	};
-	const there = byLike(come);
-	return new Map([...byLike(lost)].flatMap(([key, files]) => (files.length === 1 && there.get(key)?.length === 1 ? [[files[0].path, there.get(key)![0].path]] : [])));
+	const there = groupedBy(come, like);
+	return new Map([...groupedBy(lost, like)].flatMap(([key, files]) => (files.length === 1 && there.get(key)?.length === 1 ? [[files[0].path, there.get(key)![0].path]] : [])));
 }
 
 /**
@@ -80,7 +109,7 @@ function pairUp(lost: readonly Known[], come: readonly Known[], like: (file: Kno
  * @returns where each was, and where it may be
  */
 export function maybeSame(known: readonly Known[], entries: readonly Entry[], not: ReadonlyMap<string, string> = new Map()): Map<string, string> {
-	const { own, lost, come, onDisk } = apart(known, entries);
+	const { own, lost, come, onDisk } = apart(known, entries, not);
 	const sure = surePairs(lost, come, not);
 	const without = <T extends Known>(files: readonly T[], taken: Iterable<string>) => {
 		const paths = new Set(taken);
@@ -110,7 +139,8 @@ function surePairs(lost: readonly Known[], come: readonly Entry[], not: Readonly
  *   then a program gave its files the times of others. (Each is that has the size and the time of another one: out of an archive with one time for
  *   all of its files, that is most of them.)
  * @param holds - whether what is at a place now is what a known file held; null: that can't be read
- * @returns `same`: where each was that isn't told by its name, size and time, and where it is; `not`: pairs that seem sure by these, and are two files
+ * @returns `same`: where each was that isn't told by its name, size and time, and where it is; `not`: pairs that seem to be one file by some of these, and
+ *   are two
  */
 export async function foundAgain(known: readonly Known[], entries: readonly Entry[], holds: (from: string, to: string) => Promise<boolean | null>): Promise<{ same: Map<string, string>; not: Map<string, string> }> {
 	const { own, lost, come, onDisk } = apart(known, entries);
@@ -122,7 +152,7 @@ export async function foundAgain(known: readonly Known[], entries: readonly Entr
 		return asked.get(key)!;
 	};
 	const sizes = new Map(lost.map((file) => [file.path, file]));
-	const [likeKnown, likeCome] = [bySizeAndTime(own), bySizeAndTime(come)];
+	const [likeKnown, likeCome] = [groupedBy(own, sizeAndTime), groupedBy(come, sizeAndTime)];
 
 	const pairs = [...surePairs(lost, come, not)];
 	const isDoubtful = ([from]: [string, string]) => onDisk.has(from) || [likeKnown, likeCome].some((like) => like.get(sizeAndTime(sizes.get(from)!))!.length > 1);
@@ -148,14 +178,20 @@ export async function foundAgain(known: readonly Known[], entries: readonly Entr
 		for (const [path, there] of fits) if (fits.filter((pair) => pair[0] === path || pair[1] === there).length === 1) same.set(path, there);
 	}
 	const taken = new Set([...same].flat());
-	for (const [from, to] of maybeSame(known, entries, not)) if (!taken.has(from) && !taken.has(to) && (await isSame(from, to))) same.set(from, to);
+	for (const [from, to] of maybeSame(known, entries, not)) {
+		if (taken.has(from) || taken.has(to)) continue;
+		const is = await isSame(from, to);
+		if (is) same.set(from, to);
+		else if (is === false) not.set(from, to);
+	}
 	return { same, not };
 }
 
-function bySizeAndTime<T extends Known>(files: readonly T[]): Map<string, T[]> {
+/** Files by what a key says of each. */
+function groupedBy<T extends Known>(files: readonly T[], keyOf: (file: T) => string): Map<string, T[]> {
 	const out = new Map<string, T[]>();
 	for (const file of files) {
-		const key = sizeAndTime(file);
+		const key = keyOf(file);
 		const like = out.get(key);
 		if (like) like.push(file);
 		else out.set(key, [file]);
@@ -177,9 +213,10 @@ function readable(pairs: readonly [string, string][], sizeOf: (from: string) => 
  * @param not - those that only seem the same by their names, sizes and times (`foundAgain`)
  */
 export function movedUnseen(known: readonly Known[], entries: readonly Entry[], same: ReadonlyMap<string, string> = new Map(), not: ReadonlyMap<string, string> = new Map()): UnseenMoves {
-	const { own, lost, come, onDisk } = apart(known, entries);
+	const { own, lost, come, onDisk } = apart(known, entries, not);
 	if (!lost.length || !come.length) return { inTurn: [], free: [] };
-	const pairs = new Map([...surePairs(lost, come, not), ...same]);
+	const isNew = new Set(come.map((e) => e.path));
+	const pairs = new Map([...surePairs(lost, come, not), ...[...same].filter(([, to]) => isNew.has(to))]);
 	const folders = renamedFolders(own, onDisk, pairs, new Set(lost.map((file) => file.path)));
 
 	// Told from the innermost folder outwards, a place inside a folder's new name is still one inside its old one.

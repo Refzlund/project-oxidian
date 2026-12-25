@@ -1,7 +1,7 @@
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
-import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, textHash, type Ctx } from './context';
+import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, sendDelete, textHash, type Ctx } from './context';
 import { mayComeBack, noteDeletedThere } from './deleted-there';
 import type { Stat } from './ports';
 import { putOver } from './put-over';
@@ -321,7 +321,8 @@ export const notesAhead = (ctx: Ctx): string[] => [...new Set([...ctx.held, ...c
 async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void> {
 	if (!mayDelete(ctx, path)) return;
 	await ctx.mayBe.more([notesAhead(ctx).includes(rec.fileId) ? { ...rec, hash: await textHash(await ctx.notes.text(rec.fileId)) } : rec]);
-	const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
+	const result = await sendDelete(ctx, { fileId: rec.fileId, base: rec.version }, path);
+	if (!result) return ctx.again(path);
 	if (result.ok || result.code === 'not-found') {
 		await ctx.tree.delete(path);
 		await ctx.notes.drop(rec.fileId);

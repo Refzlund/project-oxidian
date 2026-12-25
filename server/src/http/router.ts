@@ -366,7 +366,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		await call('replaced', p, (await body<ReplacedRequest>(ReplacedRequest)).files);
 		return json({ ok: true });
 	}
-	if (method === 'POST' && rest === 'files/closed') return json({ closed: (await call('closedOf', p, (await body<ClosedRequest>(ClosedRequest)).fileIds)) as string[], takesBack: true } satisfies ClosedAnswer);
+	if (method === 'POST' && rest === 'files/closed') return json({ closed: (await call('closedOf', p, (await body<ClosedRequest>(ClosedRequest)).fileIds)) as string[], takesBack: true, copies: true } satisfies ClosedAnswer);
 	// The setup program's note download before Obsidian opens: whole texts as UTF-8 bytes (0.1.33+).
 	if (method === 'POST' && rest === 'notes/texts') {
 		const req = await body<NoteTextsRequest>(NoteTextsRequest);

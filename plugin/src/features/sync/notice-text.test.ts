@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { askText, personNoticeText, startedOverText, waitsText } from './notice-text'
+import { missingText, personNoticeText, startedOverText, waitsText } from './notice-text'
 
 const when = () => 'yesterday'
 
@@ -48,12 +48,9 @@ test("a kind this release doesn't know reads neutrally, never as another kind's 
 	for (const kind of ['recovery-used', 'device-joined', 'phone-link', 'step-up-key', 'agent-made'] as const) expect(personNoticeText({ id: 9, kind, deviceId: 'd', deviceName: 'Pixel', at: 0 }, when)).not.toBe(text)
 })
 
-test('missing files: that they can be put back, and that nothing goes before an answer, comes before the answer', () => {
-	expect(askText(1200)).toBe(
-		"Sync paused: 1,200 files are missing on this device. If you didn't delete what is missing, put it back where it was, and the question ends by itself. None of them is deleted on the server until you answer in Oxidian's settings."
-	)
-	expect(askText(1)).toContain("1 file is missing on this device. If you didn't")
-	expect(askText(1)).toContain("It isn't deleted on the server until you answer")
+test('files gone from this device: how many, and from which folder when they have one', () => {
+	expect(missingText({ files: 60, folder: null })).toBe('60 files are gone from this device.')
+	expect(missingText({ files: 1, folder: 'Work' })).toBe('1 file from the folder "Work" is gone from this device.')
 })
 
 test('files that wait to be shared: why, and where', () => {

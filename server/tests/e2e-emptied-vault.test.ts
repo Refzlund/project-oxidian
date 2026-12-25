@@ -528,6 +528,7 @@ for (const stat of ['fails', 'says that nothing is there'] as const)
 			end = hide('Drive', stat);
 			await elsewhere([others[8]]);
 		});
+		const inSync = () => pc.engine.progress.synced;
 		await restSyncs(others);
 		for (let i = 0; i < 2; i++) {
 			// (Obsidian tells that they are gone as the drive goes.)
@@ -535,6 +536,7 @@ for (const stat of ['fails', 'says that nothing is there'] as const)
 			await pc.engine.idle();
 			await world.settle();
 			const { state, incomplete, unseen } = pc.engine.progress;
+			expect(inSync()).toBe(laptop.engine.progress.synced - 9);
 			expect([i, has(laptop, drive), state, unseen, incomplete.failed, incomplete.lookFailed, said]).toEqual([i, 9, 'incomplete', [{ path: 'Drive', why: 'EACCES: Drive', files: 9 }], 0, undefined, []]);
 		}
 		end();
@@ -542,6 +544,7 @@ for (const stat of ['fails', 'says that nothing is there'] as const)
 		lose([drive[1]]);
 		await world.settle();
 		expect([laptop.fs.text(drive[0]), has(laptop, drive), pc.engine.progress.state, pc.engine.progress.unseen, said]).toEqual(['mine', 8, 'idle', undefined, []]);
+		expect(inSync()).toBe(laptop.engine.progress.synced);
 	}, 60_000);
 
 test("a part of the disk that never had a synced file and can't be looked at: it's named, and sync is up to date and as ever", async () => {
@@ -855,6 +858,45 @@ for (const what of ['the vault', 'only that folder'] as const)
 		else await asked(renamed);
 		expect([has(laptop, trips), has(pc, trips), renamed.map((path) => laptop.engine.fileIdOf(path))]).toEqual([0, 0, ids]);
 	}, 60_000);
+
+test('while he is asked about one folder, another is renamed without a network and emptied too, and he brings them back: both come, that one under its new name', async () => {
+	const trips = inFolder('Trips', 12);
+	const work = inFolder('Work', 9);
+	const others = files(14);
+	await vault([...trips, ...work, ...others]);
+	const ids = trips.map((path) => pc.engine.fileIdOf(path));
+	await closed(() => lose(work));
+	await asked(work);
+	const back = await cutOff();
+	expect(pc.engine.progress.state).toBe('paused');
+	const renamed = await renameFolder('Trips', 'Journeys', trips);
+	await pc.engine.idle();
+	lose(renamed);
+	expect(await pc.engine.bringBack()).toEqual({ notKept: 0 });
+	await pc.engine.idle();
+	expect([pc.engine.progress.state === 'paused', has(laptop, trips), has(laptop, work)]).toEqual([false, 12, 9]);
+	back();
+	await world.settle(3);
+	for (const d of [pc, laptop]) expect([d.engine.progress.state, has(d, renamed), has(d, trips), has(d, work), has(d, others), renamed.map((path) => d.engine.fileIdOf(path))]).toEqual(['idle', 12, 0, 9, 14, ids]);
+}, 60_000);
+
+test('a folder renamed without a network, the vault emptied, and one of its notes made anew: both stay, the old one under the new name too', async () => {
+	const trips = inFolder('Trips', 4);
+	const others = files(9);
+	await vault([...trips, ...others]);
+	const back = await cutOff();
+	const renamed = await renameFolder('Trips', 'Journeys', trips);
+	await pc.engine.idle();
+	await closed(() => {
+		lose([...renamed, ...others]);
+		pc.fs.put(renamed[0], '# Today');
+	});
+	await world.settle(2);
+	await closed(back);
+	await whole([...renamed, ...others], null);
+	await bothKept(renamed[0], `text of ${trips[0]}`);
+	for (const d of [laptop, pc]) expect([d.name, has(d, trips), [...d.fs.files.keys()].filter((path) => path.startsWith('Trips/'))]).toEqual([d.name, 0, []]);
+}, 60_000);
 
 for (const left of ['that one', 'nothing'] as const)
 	test(`"Untitled" is renamed without a network and a new one made, and of what was there ${left} is left: the new one stands for none of them`, async () => {

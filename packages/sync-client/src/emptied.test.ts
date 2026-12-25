@@ -1,5 +1,5 @@
-import { expect, test } from 'bun:test';
-import { foldersOf, foldersThatCount, mayBeEmptied, spread, staysBehind, takenAway, type Found } from './emptied';
+import { describe, expect, test } from 'bun:test';
+import { foldersOf, foldersThatCount, leftOut, mayBeEmptied, spread, staysBehind, takenAway, type Found } from './emptied';
 
 /** `there`, `other` and `gone` files of a folder. */
 const folder = (at: string, there: number, other: number, gone: number): [string, Found][] =>
@@ -69,4 +69,23 @@ test('files are looked at in an order that is spread over all of them, each once
 		// (Where one of eleven is left, side by side as a delete that stopped leaves them, those are never the only ones met.)
 		for (let left = from; left < to; left++) expect(first.filter((i) => i >= left && i < left + (to - from) / 11).length).toBeLessThan(5);
 	}
+});
+
+describe('what a program left out as it wrote its files anew', () => {
+	const at = (folder: string, n: number, from = 0) => Array.from({ length: n }, (_, i) => `${folder}/${from + i}.md`);
+
+	test('is what is missing of a folder that most of is back in', () => {
+		expect(leftOut(at('Site', 7), at('Site', 5, 7))).toEqual(at('Site', 5, 7));
+		expect(leftOut(at('Site', 6), at('Site', 6, 6))).toEqual([]);
+	});
+
+	test('isn’t a folder that nothing is back in, whatever was written anew elsewhere', () => {
+		expect(leftOut(at('Site', 40), at('Recipes', 5))).toEqual([]);
+		expect(leftOut([...at('Site', 40), ...at('Big/One', 30)], [...at('Big/Two', 5), ...at('Site', 3, 40)])).toEqual(at('Site', 3, 40));
+	});
+
+	test('up to four in a folder are no emptied one: they go where most of all came back', () => {
+		expect(leftOut(at('Site', 9), at('Recipes', 4))).toEqual(at('Recipes', 4));
+		expect(leftOut(at('Site', 4), at('Recipes', 4))).toEqual([]);
+	});
 });

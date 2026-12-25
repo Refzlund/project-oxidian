@@ -33,11 +33,10 @@ test('by name: one of each may be the same, several are told as what they may be
 	expect(named(['A/n.md'], ['C/n.md', 'n.md'])).toEqual([['A/n.md', ['C/n.md', 'n.md'], false]]);
 });
 
-test('missing files that are elsewhere now, counted: by size and time first, then by name, and each new file for one of them only', () => {
+test('missing files that are elsewhere now, counted: by size and time, never by their names, and each new file for one of them only', () => {
 	const gone = [rec('A/x.md', 5, 100), rec('A/y.md', 5, 100), rec('A/z.md', 5, 100), rec('A/empty.md', 0, 7)];
-	expect([...elsewhere(gone, [at('B/1.md', 5, 100), at('B/2.md', 5, 100), at('B/empty.md', 0, 9)])]).toEqual(['A/x.md', 'A/y.md', 'A/empty.md']);
-	expect([...elsewhere(gone, [at('B/z.md', 6, 200), at('B/x.md', 5, 100)])]).toEqual(['A/x.md', 'A/z.md']);
-	expect([...elsewhere([rec('A/n.md', 5, 1), rec('B/n.md', 5, 1)], [at('C/n.md', 6, 2)])]).toEqual(['A/n.md']);
+	expect([...elsewhere(gone, [at('B/1.md', 5, 100), at('B/2.md', 5, 100), at('B/empty.md', 0, 9)])]).toEqual(['A/x.md', 'A/y.md']);
+	expect([...elsewhere(gone, [at('B/z.md', 6, 200), at('B/x.md', 5, 100)])]).toEqual(['A/x.md']);
 	expect([...elsewhere(gone, [at('B/other.md', 6, 100)])]).toEqual([]);
 	expect([...elsewhere([], [at('B/other.md', 6, 100)])]).toEqual([]);
 });

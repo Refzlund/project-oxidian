@@ -7,7 +7,7 @@ const LABELS: Record<SyncState, { icon: string; text: string }> = {
 	idle: { icon: 'cloud', text: 'Synced' },
 	syncing: { icon: 'refresh-cw', text: 'Syncing…' },
 	offline: { icon: 'cloud-off', text: 'Offline: changes are kept and sent when back online' },
-	paused: { icon: 'pause-circle', text: 'Sync paused: see Oxidian settings' },
+	paused: { icon: 'pause-circle', text: 'Files are missing here: see Oxidian settings' },
 	incomplete: { icon: 'alert-triangle', text: "Some files couldn't be synced: see Oxidian settings" }
 }
 

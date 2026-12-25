@@ -113,6 +113,8 @@ export async function leaves({ laptop, net }: Vault): Promise<void> {
 /** And comes back, with Obsidian open all the while or started again. */
 export async function comesBack(vault: Vault, how: 'connected again' | 'started again'): Promise<void> {
 	const laptop = how === 'started again' ? await newObsidian(vault) : vault.laptop;
+	// (What was deleted elsewhere has gone up by then.)
+	for (const d of [vault.phone, vault.basia]) await d.engine.idle();
 	vault.net.down = false;
 	laptop.online = true;
 	if (how === 'started again') await laptop.engine.start();

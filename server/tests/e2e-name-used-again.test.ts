@@ -178,6 +178,22 @@ function givenItsName(steps: Step[]): string | null {
 	return at.get(place) === 'new' && born !== place ? place : null;
 }
 
+/**
+ * Where a new file is at the end that was made before A was deleted. In a folder it has the name of A's file, so without a connection it seems to be
+ * that one. With one, others have it by then, unless both are told of within a second.
+ */
+function madeBeforeAWent(steps: Step[]): string | null {
+	const at = new Map([['A', 'A'], ['B', 'B']]);
+	let went = false;
+	for (const [what, a, b] of steps) {
+		if (what === 'new') at.set(a, 'new');
+		else if (what === 'mv') at.set(b, at.get(a)!);
+		else if (at.get(a) === 'A') went = [...at.values()].includes('new');
+		if (what !== 'new') at.delete(a);
+	}
+	return went ? ([...at].find(([, which]) => which === 'new')?.[0] ?? null) : null;
+}
+
 describe('every short chain of renames, deletes and a new file ends without a connection as it does with one', () => {
 	const all = chains(3);
 	for (const kind of ['files', 'folders', 'files on demand'] as const)
@@ -233,7 +249,7 @@ describe('every short chain of renames, deletes and a new file ends without a co
 				};
 				for (const [i, steps] of mine.entries()) {
 					const [off, on] = [result('Off', i), result('On', i)];
-					const given = givenItsName(steps);
+					const given = givenItsName(steps) ?? (kind === 'folders' ? madeBeforeAWent(steps) : null);
 					if (given) {
 						// (It's told of by its last name only, and waits to be shared. With a connection it was there before it had that one.)
 						const file = path('', i, given).slice(`/${i}/`.length).replaceAll(own('', i), '');
@@ -267,8 +283,9 @@ describe('something at the name of a deleted file', () => {
 				for (const d of [laptop, basia, phone]) expect(texts(d)).toEqual({ [A]: 'a, and more\n', [B]: 'b, and more\n' });
 			}, 30_000);
 
-		for (const wait of [30, 300, 900])
-			test(`(${ext}) made ${wait} ms after it was deleted: the same without a connection as with one`, async () => {
+		// (A delete is counted with what else goes in that moment before it goes itself, about 300 ms: that is the span of a save.)
+		for (const [wait, which] of [[30, 'the file it was'], [900, 'another']] as const)
+			test(`(${ext}) made ${wait} ms after it was deleted: it's ${which}, without a connection as with one`, async () => {
 				await start({ [`On/${B}`]: 'b\n', [`Off/${B}`]: 'b\n' });
 				const now = await known();
 				for (const top of ['On', 'Off']) {
@@ -281,7 +298,8 @@ describe('something at the name of a deleted file', () => {
 					await phone.engine.idle();
 				}
 				await back();
-				expect(await now()).toEqual({ [`On/${B}`]: 'new', [`Off/${B}`]: 'new' });
+				const id = (path: string) => (which === 'another' ? 'new' : path);
+				expect(await now()).toEqual({ [`On/${B}`]: id(`On/${B}`), [`Off/${B}`]: id(`Off/${B}`) });
 				for (const d of [laptop, basia, phone]) expect([texts(d, 'On/'), texts(d, 'Off/')]).toEqual([{ [B]: 'made anew\n' }, { [B]: 'made anew\n' }]);
 			}, 30_000);
 
@@ -985,12 +1003,13 @@ describe('something at the name of a deleted file', () => {
 	}, 30_000);
 
 	describe('many are missing, and the person is asked about them', () => {
-		const old = Array.from({ length: 12 }, (_, i) => `Big/${i}.${i % 2 ? 'md' : 'csv'}`);
+		// (Half of the vault: a few that she deletes herself are no question, with a connection or without.)
+		const old = Array.from({ length: 24 }, (_, i) => `Big/${i}.${i % 2 ? 'md' : 'csv'}`);
 		const files = { ...Object.fromEntries(old.map((path) => [path, `the text of ${path}\n`])), 'Big/stays.md': 'stays\n' };
 
 		for (const ended of [false, true])
 			test(`put back from a backup${ended ? ' while Obsidian was closed' : ''}, with other times: nobody is asked any more, and they are the files they were`, async () => {
-				await start(files);
+				await start(files, { others: 10 });
 				const now = await known();
 				cut = true;
 				for (const path of old) remove(path);
@@ -1018,7 +1037,7 @@ describe('something at the name of a deleted file', () => {
 
 		for (const first of ['deleted', 'renamed'] as const)
 			test(`their folder is renamed ${first === 'renamed' ? 'before they are deleted' : 'while the question is open'}: they stay with the rest of it until the answer`, async () => {
-				await start(files);
+				await start(files, { others: 10 });
 				const now = await known();
 				const inNew = (path: string) => path.replace('Big/', 'New/');
 				cut = true;
@@ -1105,11 +1124,12 @@ describe('something at the name of a deleted file', () => {
 				const ids = await now();
 				// (Where the laptop wrote into it meanwhile, that is what has the name. The other is beside it.)
 				const copy = Object.keys(ids).find((path) => path.startsWith('Both/') && path !== own[7])!;
-				const made = [own[1], own[2], own[3], own[4], own[6], renamed, renamed2, copy, at('Next', 'Mine, by its next name')];
-				expect(ids).toEqual({ ...Object.fromEntries(made.map((path) => [path, 'new'])), [own[0]]: own[0], [own[7]]: own[7], [moved]: at('Passed', 'Draft'), [at('Plain', 'Plan')]: 'new' });
+				const made = [own[1], own[3], own[4], own[6], renamed, renamed2, copy, at('Next', 'Mine, by its next name')];
+				// (Of the ones that went together, the one that was made again while they were still counted was saved.)
+				expect(ids).toEqual({ ...Object.fromEntries(made.map((path) => [path, 'new'])), [own[0]]: own[0], [own[2]]: own[2], [own[7]]: own[7], [moved]: at('Passed', 'Draft'), [at('Plain', 'Plan')]: 'new' });
 				expect((await laptop.engine.api.heldFiles()).map((f) => f.path).sort()).toEqual([...made].sort());
 				expect([laptop.fs.text(own[7]), laptop.fs.text(copy)]).toEqual([`${own[7]}\n${text}written on the laptop\n`, 'line one, written anew\n']);
-				expect(has()).toEqual(had.map((paths) => (paths.length ? [...made, own[0], own[7]].sort() : [])));
+				expect(has()).toEqual(had.map((paths) => (paths.length ? [...made, own[0], own[2], own[7]].sort() : [])));
 				expect([0, 1, 2, 3, 4].map((n) => laptop.fs.text(own[n]))).toEqual([`${own[0]}\n${text}`, older(own[1]), `${own[2]}\n${text}and saved\n`, 'something else\n', older(own[4])]);
 				expect([laptop.fs.text(renamed), laptop.fs.text(own[6]), laptop.fs.text(renamed2), laptop.fs.text(moved)]).toEqual([older(own[5]), older(own[6]), older(own[8]), `${at('Passed', 'Draft')}\n${text}`]);
 				expect(phone.engine.progress.state).toBe('idle');
@@ -1477,9 +1497,11 @@ describe('something at the name of a deleted file', () => {
 
 	for (const when of ['before the connection is back', 'while the person is asked', 'while Obsidian is closed', 'in a renamed folder', 'under new names on demand', 'in a vault with little else'] as const)
 		test(`a folder's files deleted, and newer copies put in their place ${when}: nothing is missing, and everybody has the newer ones`, async () => {
-			const alone = when === 'in a vault with little else';
+			// (So many of a vault are asked about at once, with a connection or without.)
+			const alone = when === 'in a vault with little else' || when === 'while the person is asked';
 			const standIns = when === 'under new names on demand';
-			const old = Object.fromEntries(Array.from({ length: alone ? 24 : 12 }, (_, i) => [`Big/${i}.${i % 2 ? 'md' : 'csv'}`, `${i}\n`]));
+			// (No other file has a text of these: written in one moment, it would be the missing one, moved.)
+			const old = Object.fromEntries(Array.from({ length: alone ? 24 : 12 }, (_, i) => [`Big/${i}.${i % 2 ? 'md' : 'csv'}`, `${i} in a folder\n`]));
 			await start(old, { others: alone ? 10 : 40, demand: standIns ? ['Big'] : [] });
 			const now = await known();
 			cut = true;
@@ -1500,9 +1522,9 @@ describe('something at the name of a deleted file', () => {
 			const { store } = phone;
 			const set = store.set.bind(store);
 			store.set = (key, value, ...sure) => (key === 'held-deletes' && (value as string[]).length && asked++, set(key, value, ...sure));
-			// (Some are the same as ever: those are the files they were.)
-			const newer = Object.fromEntries(paths.map((path, i) => [path, i < 4 ? `${i}\n` : `${i}, the newer one\n`]));
-			const same = standIns ? 0 : 4;
+			// (Some are the same as ever: those are the files they were. Asked about, all of them are: nothing that the question names goes before the answer.)
+			const newer = Object.fromEntries(paths.map((path, i) => [path, i < 4 ? `${i} in a folder\n` : `${i}, the newer one\n`]));
+			const same = standIns ? 0 : alone ? paths.length : 4;
 			if (when === 'while Obsidian is closed') {
 				await closed(() => Object.entries(newer).forEach(([path, text]) => phone.fs.put(path, text)));
 				for (const type of ['paused'] as const) phone.engine.on(type, (value) => phone.events.push({ type, value }));
@@ -1512,15 +1534,15 @@ describe('something at the name of a deleted file', () => {
 				await phone.engine.idle();
 			}
 			await back();
-			expect([phone.events.filter((e) => e.type === 'paused'), when === 'while the person is asked' || asked === 0]).toEqual([[], true]);
+			expect([phone.events.filter((e) => e.type === 'paused'), alone || asked === 0]).toEqual([[], true]);
 			expect(phone.engine.progress.state).toBe('idle');
 			expect(await now()).toEqual(Object.fromEntries(paths.map((path, i) => [path, i < same ? path.replace(top, 'Big') : 'new'] as const).sort(([a], [b]) => a.localeCompare(b))));
 			for (const d of [laptop, basia, phone]) expect(texts(d)).toEqual(newer);
 		}, 30_000);
 
 	test('many are missing, and a program asks about one of them: it hears that the delete waits for the person', async () => {
-		const old = Array.from({ length: 12 }, (_, i) => `Big/${i}.${i % 2 ? 'md' : 'csv'}`);
-		await start(Object.fromEntries(old.map((path) => [path, `${path}\n`])));
+		const old = Array.from({ length: 24 }, (_, i) => `Big/${i}.${i % 2 ? 'md' : 'csv'}`);
+		await start(Object.fromEntries(old.map((path) => [path, `${path}\n`])), { others: 10 });
 		cut = true;
 		for (const path of old) remove(path);
 		await phone.engine.idle();
@@ -1800,8 +1822,8 @@ describe('something at the name of a deleted file', () => {
 	}, 30_000);
 
 	test('many are missing and the person is asked about them: one of them keeps its name until they answered, and the other goes beside it', async () => {
-		const old = Array.from({ length: 12 }, (_, i) => `Big/${i}.md`);
-		await start({ ...Object.fromEntries(old.map((path) => [path, `${path}\n`])), 'A.md': 'a\n' });
+		const old = Array.from({ length: 24 }, (_, i) => `Big/${i}.md`);
+		await start({ ...Object.fromEntries(old.map((path) => [path, `${path}\n`])), 'A.md': 'a\n' }, { others: 10 });
 		const now = await known();
 		cut = true;
 		for (const path of old) remove(path);
@@ -1813,15 +1835,15 @@ describe('something at the name of a deleted file', () => {
 		make('Big/4.md', 'made anew\n');
 		await phone.engine.idle();
 		await world.settle();
-		// (Nobody has to answer for the new one: nothing is missing there.)
-		expect([phone.engine.progress.state, (await now())['Big/3.md'], (await now())['Big/3 2.md'], (await now())['Big/4.md']]).toEqual(['paused', 'Big/3.md', 'A.md', 'new']);
+		// (What is made anew is an edit: she needn't answer for that one any more.)
+		expect([phone.engine.progress.state, (await now())['Big/3.md'], (await now())['Big/3 2.md'], (await now())['Big/4.md']]).toEqual(['paused', 'Big/3.md', 'A.md', 'Big/4.md']);
 		// (Nor does it wait for a whole pass.)
 		make('Big/5.md', 'made anew\n');
 		await phone.engine.idle();
-		expect([(await now())['Big/5.md'], (await now())['Big/6.md']]).toEqual(['new', 'Big/6.md']);
+		expect([(await now())['Big/5.md'], (await now())['Big/6.md']]).toEqual(['Big/5.md', 'Big/6.md']);
 		phone.engine.confirmDeletes();
 		await back();
-		expect(await now()).toEqual({ 'Big/3 2.md': 'A.md', 'Big/4.md': 'new', 'Big/5.md': 'new' });
+		expect(await now()).toEqual({ 'Big/3 2.md': 'A.md', 'Big/4.md': 'Big/4.md', 'Big/5.md': 'Big/5.md' });
 		for (const d of [laptop, basia, phone]) expect(texts(d)).toEqual({ 'Big/3 2.md': 'a\n', 'Big/4.md': 'made anew\n', 'Big/5.md': 'made anew\n' });
 	}, 30_000);
 });

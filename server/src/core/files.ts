@@ -448,8 +448,11 @@ export class Files {
 	 * the file being deleted, for `delete` alone.
 	 */
 	beforeWrite: (reader: Reader, device: string | null, path: string, kind: WriteKind, fileId?: string) => void = () => {};
-	/** Told after a commit changed a file: what an agent did is listed for its person. `from`: where a moved one was. */
-	afterWrite: (reader: Reader, row: FileRow, kind: WriteKind, made: boolean, from?: string) => void = () => {};
+	/**
+	 * Told after a commit changed a file: what an agent did is listed for its person. `from`: where a moved one was. `mayBe`: what its device says
+	 * a new one may be (`CommitOp.mayBe`).
+	 */
+	afterWrite: (reader: Reader, row: FileRow, kind: WriteKind, made: boolean, more?: { from?: string; mayBe?: readonly string[] }) => void = () => {};
 
 	/**
 	 * How long a new file is held from other people (`hold_ms`), and what it waits for first. Only a note made empty
@@ -734,7 +737,7 @@ export class Files {
 		const stored = getFile(this.sql, fileId)!;
 		this.log(fileId, 'put', stored.path);
 		if (!op.fileId) this.tellWitnesses(fileId, stored.path_key, this.clashWitnesses(stored, stored.path_key));
-		this.afterWrite(reader, stored, 'put', !op.fileId);
+		this.afterWrite(reader, stored, 'put', !op.fileId, op);
 		return { ok: true, fileId, version };
 	}
 
@@ -776,7 +779,7 @@ export class Files {
 		this.arrives(reader, fileId, facts.empty || !!op.madeEmpty, op);
 		this.sharing.changed(fileId, editorOf(reader), true);
 		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
-		this.afterWrite(reader, getFile(this.sql, fileId)!, 'note', true);
+		this.afterWrite(reader, getFile(this.sql, fileId)!, 'note', true, op);
 		return { ok: true, fileId, version: 1 };
 	}
 
@@ -829,7 +832,7 @@ export class Files {
 		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
 		this.sharing.dropMoved(row.owner);
-		this.afterWrite(reader, getFile(this.sql, row.file_id)!, 'move', false, row.path);
+		this.afterWrite(reader, getFile(this.sql, row.file_id)!, 'move', false, { from: row.path });
 		return { ok: true, fileId: row.file_id, version: row.version + 1 };
 	}
 }

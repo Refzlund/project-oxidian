@@ -64,6 +64,10 @@ export interface SyncProgress {
 	unseen?: (Unseen & { files: number })[];
 	/** Files waiting because a conflict copy would pass the day's or the vault's cap, until the person allows more. */
 	conflictCap: { paths: string[]; kind: 'file' | 'vault' } | null;
+	/** The missing files the person is asked about: how many, and the folder all of them were in (null: the vault). */
+	missing?: { files: number; folder: string | null };
+	/** What comes down now are files that were missing here and that the person wanted back. */
+	comingBack?: true;
 }
 
 /**
@@ -127,6 +131,10 @@ export class Progress {
 	lastSynced: number | null = null;
 	lastError: SyncProgress['lastError'] = null;
 	paused = false;
+	/** `SyncProgress.missing`: told of while `paused`. */
+	missing: { files: number; folder: string | null } | null = null;
+	/** `SyncProgress.comingBack`. */
+	comingBack = false;
 	readonly failed = new Map<string, string>();
 	/** What was moved here and the server fails over, by where it is now, and what waits for its old name or its new one: a look at that says nothing of it. */
 	readonly unmoved = new Map<string, string>();
@@ -169,7 +177,9 @@ export class Progress {
 				...(this.lookFailed === null ? {} : { lookFailed: this.lookFailed })
 			},
 			...(this.unseen.length ? { unseen: this.unseen.map((part) => ({ ...part })) } : {}),
-			conflictCap: this.conflictCap && { ...this.conflictCap, paths: [...this.conflictCap.paths] }
+			conflictCap: this.conflictCap && { ...this.conflictCap, paths: [...this.conflictCap.paths] },
+			...(this.paused && this.missing ? { missing: { ...this.missing } } : {}),
+			...(this.comingBack ? { comingBack: true as const } : {})
 		};
 	}
 }

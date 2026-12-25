@@ -65,11 +65,29 @@ export function spread<T>(list: readonly T[]): T[] {
 }
 
 /**
+ * @description Of the files that a program took away: which of those that are still missing it only left out, as it wrote most of the others in their
+ *   folders anew.
+ * → KEY: said of each folder by itself. What it wrote anew in one says nothing of another one that has nothing back in it: that was emptied.
+ * @param back - the places of those that are there again, or somewhere else in the vault
+ * @param missing - the places of the others
+ */
+export function leftOut(back: Iterable<string>, missing: readonly string[]): string[] {
+	const count = (paths: Iterable<string>) => {
+		const files = new Map<string, number>();
+		for (const path of paths) for (const folder of foldersOf(path)) files.set(folder, (files.get(folder) ?? 0) + 1);
+		return files;
+	};
+	const [there, gone] = [count(back), count(missing)];
+	const isAnew = (folder: string) => (there.get(folder) ?? 0) > gone.get(folder)! || (folder !== '' && gone.get(folder)! < FOLDER_MIN);
+	return missing.filter((path) => foldersOf(path).every(isAnew));
+}
+
+/**
  * @description Which files were taken away together.
  * @param found - what became of each file the device had
- * @returns `vault`: nothing is left of the vault; `gone`: the missing files of it, or of the folders that were emptied
+ * @returns `vault`: nothing is left of the vault; `folders`: those that were emptied; `gone`: the missing files of either
  */
-export function takenAway(found: ReadonlyMap<string, Found>): { vault: boolean; gone: Set<string> } {
+export function takenAway(found: ReadonlyMap<string, Found>): { vault: boolean; folders: Set<string>; gone: Set<string> } {
 	const counts = new Map<string, Record<Found, number>>();
 	for (const [path, now] of found) {
 		for (const folder of foldersOf(path)) {
@@ -83,5 +101,5 @@ export function takenAway(found: ReadonlyMap<string, Found>): { vault: boolean; 
 	const vault = !!all && !all.there && all.gone > all.other;
 	const emptied = new Set([...counts].flatMap(([folder, count]) => (wasEmptied(count) ? [folder] : [])));
 	const gone = [...found].flatMap(([path, now]) => (now === 'gone' && (vault || foldersOf(path).some((folder) => emptied.has(folder))) ? [path] : []));
-	return { vault, gone: new Set(gone) };
+	return { vault, folders: emptied, gone: new Set(gone) };
 }

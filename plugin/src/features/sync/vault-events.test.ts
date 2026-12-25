@@ -1,3 +1,4 @@
+import type { DeletedBy } from '@oxidian/sync-client'
 import { expect, spyOn, test } from 'bun:test'
 import { Platform, TFile } from 'obsidian'
 import { PRIORITY_EVERY_MS } from './own-priority'
@@ -50,38 +51,67 @@ function obsidianPlugin() {
 	return { plugin, fire }
 }
 
-/** A vault file as Obsidian reports it in an event. */
-const fileOf = (path: string, size: number) => Object.assign(new TFile(), { path, stat: { size, mtime: 1, ctime: 1 } })
-
-test("a file's create event tells the engine its size as made; a change event doesn't", async () => {
+/** The controller, registered with this plugin, telling `engine` of the vault's events while `run` lasts. */
+async function listening(plugin: unknown, engineOf: (sync: InstanceType<typeof SyncController>) => Record<string, unknown>, run: () => Promise<void>): Promise<void> {
 	const hadWindow = 'window' in globalThis
 	// `register` sets its intervals on `window`, which Obsidian has and this runtime doesn't.
 	if (!hadWindow) (globalThis as { window?: unknown }).window = globalThis
 	try {
-		const { plugin, fire } = obsidianPlugin()
 		const sync = new SyncController(plugin as never)
 		sync.setupBackupPorts = () => ({ platform: 'linux', appData: '', storage: { getItem: () => null, removeItem: () => {} }, rm: async () => {} })
 		sync.start = async () => {}
 		sync.joinFromFile = async () => {}
 		sync.register()
-		const told: string[] = []
-		sync.engine = {
-			fileCreated: (path: string, size: number) => void told.push(`created ${path} ${size}`),
-			fileChanged: (path: string) => void told.push(`changed ${path}`)
-		} as never
+		sync.engine = engineOf(sync) as never
 		// Other features hear the same events (a save's editor binding, On-demand): only what reaches the engine counts.
 		;(sync as unknown as { bindings: { fileSaved(path: string): void } }).bindings.fileSaved = () => {}
-
-		fire('create', fileOf('Untitled.md', 0))
-		fire('create', fileOf('Drawing.md', 42))
-		fire('modify', fileOf('Untitled.md', 12))
-		expect(told).toEqual(['created Untitled.md 0', 'created Drawing.md 42', 'changed Untitled.md'])
+		await run()
 		// What `register` set going stops (left running, its timers land in a later file's hand-driven timers).
 		sync.engine = null
 		await sync.stop()
 	} finally {
 		if (!hadWindow) delete (globalThis as { window?: unknown }).window
 	}
+}
+
+/** A vault file as Obsidian reports it in an event. */
+const fileOf = (path: string, size: number) => Object.assign(new TFile(), { path, stat: { size, mtime: 1, ctime: 1 } })
+
+test("a file's create event tells the engine its size as made; a change event doesn't", async () => {
+	const { plugin, fire } = obsidianPlugin()
+	const told: string[] = []
+	const engine = () => ({
+		fileCreated: (path: string, size: number) => void told.push(`created ${path} ${size}`),
+		fileChanged: (path: string) => void told.push(`changed ${path}`)
+	})
+	await listening(plugin, engine, async () => {
+		fire('create', fileOf('Untitled.md', 0))
+		fire('create', fileOf('Drawing.md', 42))
+		fire('modify', fileOf('Untitled.md', 12))
+		expect(told).toEqual(['created Untitled.md 0', 'created Drawing.md 42', 'changed Untitled.md'])
+	})
+})
+
+test('as a delete is told of, it’s known whether Obsidian does it or another program, or that nobody can say', async () => {
+	const { plugin, fire } = obsidianPlugin()
+	const told: [string, DeletedBy | null][] = []
+	const engine = (sync: InstanceType<typeof SyncController>) => ({ fileDeleted: (path: string) => void told.push([path, sync.deletedBy(path)]) })
+	// An Obsidian without the calls that delete, as far as this plugin knows them.
+	await listening(plugin, engine, async () => fire('delete', fileOf('a.md', 1)))
+	expect(told.splice(0)).toEqual([['a.md', null]])
+
+	const deletes = async (path: string) => fire('delete', fileOf(path, 1))
+	const adapter = { ...plugin.app.vault.adapter, trashSystem: deletes, trashLocal: deletes, rmdir: deletes, remove: deletes }
+	const unload: (() => void)[] = []
+	const vault = { ...plugin.app.vault, adapter, delete: deletes, trash: deletes }
+	await listening({ ...plugin, register: (fn: () => void) => void unload.push(fn), app: { ...plugin.app, vault, fileManager: { trashFile: deletes } } }, engine, async () => {
+		await adapter.remove('b.md')
+		fire('delete', fileOf('c.md', 1))
+	})
+	expect(told).toEqual([['b.md', 'under way'], ['c.md', 'another']])
+	expect(adapter.remove).not.toBe(deletes)
+	unload.forEach((fn) => fn())
+	expect([adapter.remove, vault.delete]).toEqual([deletes, deletes])
 })
 
 test('on Windows alone, and only with sync on, a hidden Obsidian gets its ordinary priority back; the look ends with the plugin', async () => {

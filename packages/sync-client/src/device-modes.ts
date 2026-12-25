@@ -35,6 +35,17 @@ export function within(path: string, folder: string): boolean {
 	return p === f || p.startsWith(f + '/');
 }
 
+/** The nearest folder that all these files are in, or null when that is the vault itself. */
+export function folderOfAll(paths: readonly string[]): string | null {
+	let shared: string[] | null = null;
+	for (const path of paths) {
+		const folders = path.split('/').slice(0, -1);
+		const differs: number = (shared ?? folders).findIndex((name, i) => name !== folders[i]);
+		shared = differs < 0 ? (shared ?? folders) : folders.slice(0, differs);
+	}
+	return shared?.join('/') || null;
+}
+
 /** The setting that decides a path: its own, else its nearest folder's, else null (kept by default). */
 export function settingFor(path: string, settings: readonly DeviceModeSetting[]): DeviceModeSetting | null {
 	let best: DeviceModeSetting | null = null;

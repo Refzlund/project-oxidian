@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { foundAgain, maybeSame, movedUnseen, type UnseenMove } from './moved-unseen';
+import { foundAgain, maybeSame, movedUnseen, olderCopies, type UnseenMove } from './moved-unseen';
 
 interface File {
 	path: string;
@@ -29,6 +29,9 @@ function made(known: readonly File[], disk: readonly File[]): string[] {
 	}
 	return at.sort();
 }
+
+/** An older copy of files: these are from an hour before, of another size or not. */
+const olderIn = (files: readonly File[], to: string, older: readonly string[], more = 1): File[] => files.map((file) => ({ path: `${to}/${file.path}`, size: file.size + (older.includes(file.path) ? more : 0), mtime: file.mtime - (older.includes(file.path) ? 3_600_000 : 0) }));
 
 const DIARY = vault('Diary/1.md', 'Diary/2.md', 'Diary/2024/3.md', 'Diary/2024/4.png', 'Open/a.md', 'Open/b.md');
 
@@ -252,5 +255,41 @@ describe('what a file holds is asked where its name, its size and its time could
 		const known = Array.from({ length: 1_000 }, (_, i) => ({ path: `Old/${i}.md`, size: 10 + (i >> 1), mtime: 0 }));
 		const { reads } = await looked(known, renamed(known, folder('Old', 'New')));
 		expect(reads).toHaveLength(1_000);
+	});
+});
+
+describe('an older copy of a folder is there, and the folder isn’t', () => {
+	const files = vault('Big/1.md', 'Big/2.md', 'Big/3.md', 'Big/In/4.md', 'Big/In/index.md', 'Open/a.md');
+	const [big, open] = [files.slice(0, 5), files.slice(5)];
+
+	test('none of it is the folder, however many are the same in it', () => {
+		const copy = olderIn(big, 'Old', ['Big/2.md']);
+		expect([...olderCopies(big, copy)].sort()).toEqual(copy.map((e) => e.path).sort());
+		expect(found(files, [...open, ...copy])).toEqual({ inTurn: [], free: [] });
+	});
+
+	test('with older ones as long as those that are gone: once it’s known that they hold something else', async () => {
+		const disk = [...open, ...olderIn(big, 'Old', ['Big/2.md'], 0)];
+		const { same, not } = await foundAgain(files, disk, async (from) => from !== 'Big/2.md');
+		expect([[...not], movedUnseen(files, disk, same, not)]).toEqual([[['Big/2.md', 'Old/Big/2.md']], { inTurn: [], free: [] }]);
+	});
+
+	test('what is newer in it was written in since, and one from the same two seconds came through an archive', () => {
+		const moved = renamed(files, folder('Big', 'Large'));
+		for (const by of [-1_900, 5_000]) {
+			const disk = moved.map((e) => (e.path === 'Large/2.md' ? { ...e, size: e.size + 9, mtime: e.mtime + by } : e));
+			expect([by, found(files, disk)]).toEqual([by, { inTurn: ['Big > Large'], free: [] }]);
+		}
+	});
+
+	test('an older file with such a name in another folder says nothing of those that went elsewhere', () => {
+		const disk = [...renamed(files, folder('Big', 'Large')), { path: 'Site/index.md', size: 7, mtime: 5 }].map((e) => (e.path === 'Large/In/index.md' ? { ...e, mtime: e.mtime + 9_000, size: 3 } : e));
+		expect(found(files, disk)).toEqual({ inTurn: ['Big > Large'], free: [] });
+	});
+
+	test('in many folders with the same names, those of its own are looked at', () => {
+		const pages = vault(...Array.from({ length: 200 }, (_, i) => `Site/${i}/index.md`));
+		const copy = olderIn(pages, 'Old', pages.map((file) => file.path));
+		expect(olderCopies(pages, copy).size).toBe(200);
 	});
 });

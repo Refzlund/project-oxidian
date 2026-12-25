@@ -150,6 +150,13 @@ export interface SocketLike {
 	onerror: ((ev: unknown) => void) | null;
 }
 
+/**
+ * - 'here': deleted in the app that sync runs in, by the person, a plugin or sync itself;
+ * - 'under way': being deleted there right now, and maybe a whole folder of which the app has told only a part so far;
+ * - 'another': by another program.
+ */
+export type DeletedBy = 'here' | 'under way' | 'another';
+
 export interface Clock {
 	now(): number;
 	after(ms: number, fn: () => void): () => void;
@@ -291,6 +298,11 @@ export interface Ports {
 	 * them gone at once is a delete like any other, not a folder to fill again.
 	 */
 	deleteBrake?: DeleteBrake;
+	/**
+	 * Who deleted the file at a path, or is deleting it, asked when that's told of or it's found missing. None, or null: nobody knows, and it's
+	 * taken for the person's own delete.
+	 */
+	deletedBy?: (path: string) => DeletedBy | null;
 	/**
 	 * How often the log is read while the socket is down (default: always every `LIMITS.offlinePollMs`). `idleMs`: slowed
 	 * to, step by step, while the reads bring nothing and nothing is sent; the first that does goes back to `activeMs`.
