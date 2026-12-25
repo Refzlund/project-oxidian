@@ -72,9 +72,11 @@ beforeEach(() => {
 	const openNotes = () => [...open.keys()].map((path) => tree.get(path)!);
 	const openText = async (fileId: string) => open.get(tree.byFile(fileId)!.path)!;
 	const where = { told: () => told, placeOf: (rec: TreeRecord) => rec.path, isAsSynced: async (rec: TreeRecord) => !written.has(rec.path) };
-	mayBe = new MayBe({ store, tree, api, isMissing, ...where, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, now: () => now });
+	mayBe = new MayBe({ store, tree, api, isMissing, ...where, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, hashOf: async (path) => pieces(texts.get(path) ?? ''), now: () => now });
 });
 
+/** The hash of a file that is kept whole. */
+const pieces = (text: string) => `pieces of ${text}`;
 const know = (path: string, hash = path) => tree.set({ path, fileId: `id ${path}`, kind: 'blob', version: 1, hash, size: 100, mtime: 1 });
 const file = (hash: string, size = 100) => ({ hash, size });
 /** What is said of a new file that has what a known one held. */
@@ -317,6 +319,51 @@ describe('something else is in the place of a file that is there', () => {
 			expect(await ask(`Out/1${path.slice(4)}`, PLUM)).toEqual({ ...held(path), copyOf: [`id Else/b${path.slice(4)}`] });
 			for (const one of [path, `Else/b${path.slice(4)}`]) await tree.delete(one);
 		}
+	});
+
+	test('a file of another kind that holds what one did before an edit was made from it, for an hour, also after a start', async () => {
+		await there('In/a.md', PLUM);
+		await tree.set({ path: 'In/b.csv', fileId: 'id In/b.csv', kind: 'blob', version: 1, hash: pieces(OTHER), size: OTHER.length, mtime: 1 });
+		data.set('base:id In/b.csv', OTHER);
+		const inOthers = async () => [await ask('Out/a.txt', PLUM), await ask('Out/b.md', OTHER)];
+		const from = (path: string) => ({ mayBe: [`id ${path}`], alike: [`id ${path}`] });
+
+		// A line more in each, which the server has by now.
+		await mayBe.textReplaced(tree.get('In/a.md')!, `${PLUM}and more\n`);
+		await there('In/a.md', `${PLUM}and more\n`);
+		expect(await mayBe.replaces(tree.get('In/b.csv')!, 'new', `${OTHER}and more\n`)).toEqual({});
+		await know('In/b.csv', 'new');
+		expect(await inOthers()).toEqual([from('In/a.md'), from('In/b.csv')]);
+		// (One of its own kind is a copy like any other, and the server hears of nothing.)
+		expect([await ask('Out/a.md', PLUM), tells]).toEqual([{ mayBe: [] }, 0]);
+
+		const { ports } = mayBe as unknown as { ports: ConstructorParameters<typeof MayBe>[0] };
+		mayBe = new MayBe(ports);
+		expect(await inOthers()).toEqual([from('In/a.md'), from('In/b.csv')]);
+		now += 61 * 60_000;
+		expect(await inOthers()).toEqual([{ mayBe: [] }, { mayBe: [] }]);
+		await mayBe.missing([], []);
+		expect([...data.keys()].filter((key) => key.startsWith('earlier:'))).toEqual([]);
+	});
+
+	test('a note that is another one’s backup by its name: the server says what becomes of it, but not of one whose file is open', async () => {
+		for (const path of ['In/a.md', 'In/a.old.md', 'In/p.pdf', 'In/p.pdf.annotations.md', 'In/t.csv', 'In/t.csv.bak']) await there(path, path.endsWith('.md') ? PLUM : OTHER);
+		const next = async (path: string) => ({ rec: tree.get(path)!, is: { hash: await textHash(OTHER), size: OTHER.length, text: OTHER } });
+		const over = async (path: string) => {
+			const { rec, is } = await next(path);
+			return [(await mayBe.elsewhere(rec, is, true)).length, await mayBe.over(rec, is)];
+		};
+		closed = new Set(['id In/a.md', 'id In/p.pdf', 'id In/t.csv']);
+		for (const path of ['In/a.old.md', 'In/p.pdf.annotations.md']) expect([path, ...(await over(path))]).toEqual([path, 1, 'replace']);
+		// (Kept whole: the server sees it as that one comes.)
+		expect(await over('In/t.csv.bak')).toEqual([0, 'edit']);
+		// What Oxidian writes in the notes of a PDF as they're open live is theirs who have them open.
+		const [note, marked] = [await next('In/a.old.md'), await next('In/p.pdf.annotations.md')];
+		now += 61_000;
+		expect([await mayBe.elsewhere(note.rec, note.is), await mayBe.elsewhere(marked.rec, marked.is)]).toEqual([['id In/a.md'], []]);
+		closed = new Set();
+		now += 61_000;
+		expect(await over('In/a.old.md')).toEqual([0, 'edit']);
 	});
 
 	test('a canvas that nothing was written on yet held nothing', async () => {

@@ -825,6 +825,7 @@ export class Files {
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
 		this.sharing.changed(row.file_id, editorFor(reader, op), false, row.path);
 		if (heldFrom) this.sharing.leftClosed.moved(row, heldFrom, this.device);
+		if (this.mayBeClosed(reader, op.to)) this.sharing.leftClosed.named(row.file_id, { person: reader.person, device: this.device });
 		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
 		this.sharing.dropMoved(row.owner);

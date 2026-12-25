@@ -36,11 +36,11 @@ test('files that were moved where Oxidian didn’t see it are listed together, w
 	const { groups, rest } = heldGroups([moved('Open/a.md'), made('b.md'), moved('Open/c.png')])
 	expect(rest).toEqual([])
 	expect(groups.map((g) => [g.title, g.files.map((f) => f.path)])).toEqual([
-		['Moved or copied', ['Open/a.md', 'Open/c.png']],
+		['Moved, copied or backed up', ['Open/a.md', 'Open/c.png']],
 		['Made with “Claude”', ['b.md']]
 	])
-	expect(groups[0].why).toBe("These may be files that others couldn't see, moved or copied here, or they hold the same as some did. So others don't see them until you share them. To keep the folder they're in from others, mark it Private in the Sharing view.")
-	expect(describeHeld(moved('Open/a.md'))).toBe("This may be a file that others couldn't see, moved or copied here, or it holds the same as one did. So others don't see it until you share it.")
+	expect(groups[0].why).toBe("These may be files that others couldn't see, moved here, or copies or backups of some. So others don't see them until you share them. To keep the folder they're in from others, mark it Private in the Sharing view.")
+	expect(describeHeld(moved('Open/a.md'))).toBe("This may be a file that others couldn't see, moved here, or a copy or a backup of one. So others don't see it until you share it.")
 	expect(heldGroups([moved('Open/a.md')]).groups[0].why).toBe(describeHeld(moved('Open/a.md')))
 	expect([moved('Open/a.md'), moved('Open/c.png')].map(shareWarning)).toEqual([null, "It isn't a note, so others get it at once."])
 })

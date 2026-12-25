@@ -94,9 +94,9 @@ export type CommitOp =
 			/** Of one that is there: what it held is not in it any more, as something else was put in its place. A new file may hold it now. */
 			replaces?: true;
 			/**
-			 * Of a new file: those it may be, that are missing on this device or went lately. If one of them is closed to somebody, this one stays
-			 * so until its person shares it. Always there, empty when it's none of them: a device that looked says so. (Older servers don't know
-			 * any of these.)
+			 * Of a new file: those it may be, that are missing on this device or went lately, and those it's a copy of as another kind of file. If
+			 * one of them is closed to somebody, this one stays so until its person shares it. Always there, empty when it's none of them: a device
+			 * that looked says so. (Older servers don't know any of these.)
 			 */
 			mayBe?: FileId[];
 			/** Those of `mayBe` whose text it has, with changes made to it. That counts wherever it is now, unlike a name. */

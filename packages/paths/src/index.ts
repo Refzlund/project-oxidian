@@ -1,6 +1,7 @@
 import type { Scope } from '@oxidian/protocol';
 import { opensHiddenFolder } from './hidden-names';
 
+export { backedUp, isBackupOf, isCompanion, stemOf } from './backup-names';
 export { opensHiddenFolder } from './hidden-names';
 export { agentNameProblem, agentPathProblem, chosenHidden, foldPath, foldPathWidely, hiddenChoiceProblem, hiddenFromAgents, isSecretFile, nameProblem, secretIn, secretsIn, type AgentPathProblem, type HiddenChoiceProblem } from './agent-path';
 export { BUILT_IN_IGNORES, IGNORE_FILE, ignoredBy, parseIgnore, type IgnoreRule } from './ignore';

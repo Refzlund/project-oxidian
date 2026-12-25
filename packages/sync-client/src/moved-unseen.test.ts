@@ -143,6 +143,24 @@ describe('files that went by themselves', () => {
 	});
 });
 
+describe('what a program leaves as it writes a file anew', () => {
+	const known = vault('In/a.csv', 'In/b.md', 'In/stays.md');
+
+	test('its backup is another file, and the one written anew is the file that was there', () => {
+		const disk = [...renamed(known, (path) => (path === 'In/a.csv' ? 'In/a.csv.bak' : path)), { path: 'In/a.csv', size: 300, mtime: 9_000 }];
+		expect(found(known, disk)).toEqual({ inTurn: [], free: [] });
+		// Under another name it went, and something else has its place.
+		const other = [...renamed(known, (path) => (path === 'In/a.csv' ? 'In/kept.csv' : path)), { path: 'In/a.csv', size: 300, mtime: 9_000 }];
+		expect(found(known, other).free).toEqual(['In/a.csv > In/kept.csv (file)']);
+		// Nothing is in its place: it was given that name.
+		expect(found(known, renamed(known, (path) => (path === 'In/a.csv' ? 'In/a.csv.bak' : path))).free).toEqual(['In/a.csv > In/a.csv.bak (file)']);
+	});
+
+	test('a note is no other kind of file by another name, nor such a one a note', () => {
+		expect(found(known, renamed(known, (path) => (path === 'In/b.md' ? 'In/b.txt' : path === 'In/a.csv' ? 'In/a.csv.old.md' : path)))).toEqual({ inTurn: [], free: [] });
+	});
+});
+
 describe('what isn’t sure is left out', () => {
 	test('nothing moved: edits, deletes and new files', () => {
 		const disk = DIARY.filter((e) => e.path !== 'Diary/2.md').map((e) => (e.path === 'Diary/1.md' ? { ...e, size: 1 } : e));

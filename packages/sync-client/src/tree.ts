@@ -63,6 +63,8 @@ export function unchanged(rec: TreeRecord | undefined, stat: { mtime: number; si
 	return rec.seen === undefined || Math.abs(rec.mtime - rec.seen) >= RACY_MS;
 }
 
+const sizeKey = (size: number, isNote: boolean): string => `${isNote ? 'note' : 'file'} ${size}`;
+
 const P = 'tree:';
 const F = 'fid:';
 /** A file that was deleted here, with the path it had here last in place of the server's: what is looked for by its name had that one. Any other as it is. */
@@ -78,8 +80,8 @@ const L = 'left:';
 export class TreeStore {
 	private byPath = new Map<string, TreeRecord>();
 	private byId = new Map<string, string>();
-	/** The files (ids) of each name, and of each content: made when first asked for (`named`, `holding`), and kept up from then on. */
-	private lists: { names: Map<string, Set<string>>; contents: Map<string, Set<string>> } | null = null;
+	/** The files (ids) of each name, of each content and of each size: made when first asked for (`named`, `holding`, `isAnySized`), and kept up from then on. */
+	private lists: { names: Map<string, Set<string>>; contents: Map<string, Set<string>>; sizes: Map<string, Set<string>> } | null = null;
 	/**
 	 * The files that were deleted here, by their ids. By themselves, as another file's record may be at the path of one, and must take none of
 	 * these away: with it went the delete, and what says that a file is back. Work under way may write one down again as it was before.
@@ -150,6 +152,11 @@ export class TreeStore {
 		return this.these(this.listed().contents.get(hash));
 	}
 
+	/** Whether a note was so large as it was last synced, in bytes; or any other file. (Those that were deleted here, as in `named`.) */
+	isAnySized(size: number, isNote: boolean): boolean {
+		return this.listed().sizes.has(sizeKey(size, isNote));
+	}
+
 	private these(ids: Iterable<string> = []): TreeRecord[] {
 		return [...ids].flatMap((fileId) => {
 			const rec = this.byFile(fileId) ?? this.gone.get(fileId);
@@ -159,16 +166,21 @@ export class TreeStore {
 
 	private listed() {
 		if (this.lists) return this.lists;
-		this.lists = { names: new Map(), contents: new Map() };
+		this.lists = { names: new Map(), contents: new Map(), sizes: new Map() };
 		for (const rec of this.all()) this.list(rec, true);
 		return this.lists;
 	}
 
 	private list(rec: TreeRecord, isThere: boolean): void {
 		if (!this.lists) return;
-		const { names, contents } = this.lists;
+		const { names, contents, sizes } = this.lists;
 		const { path } = asItWent(rec);
-		for (const [ids, key] of [[names, foldPath(path.slice(path.lastIndexOf('/') + 1))], [contents, rec.placeholder?.hash || rec.hash]] as const) {
+		const keys = [
+			[names, foldPath(path.slice(path.lastIndexOf('/') + 1))],
+			[contents, rec.placeholder?.hash || rec.hash],
+			[sizes, sizeKey((rec.placeholder ?? rec).size, rec.kind === 'note')]
+		] as const;
+		for (const [ids, key] of keys) {
 			const same = ids.get(key) ?? new Set();
 			if (isThere) ids.set(key, same.add(rec.fileId));
 			else if (same.delete(rec.fileId) && !same.size) ids.delete(key);

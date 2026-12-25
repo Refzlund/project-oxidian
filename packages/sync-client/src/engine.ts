@@ -778,7 +778,8 @@ export class SyncEngine {
 				openNotes: () => notesAhead(this.ctx).flatMap((fileId) => this.tree.byFile(fileId) ?? this.tree.leftFile(fileId) ?? []),
 				openText: (fileId) => this.notes.text(fileId),
 				hasText: (path) => isText(classify(this.ctx, path), path),
-				textOf: async (path) => ((await ports.fs.stat(path))?.size ?? Infinity) <= BASE_TEXT_MAX ? ports.fs.readText(path) : null
+				textOf: async (path) => ((await ports.fs.stat(path))?.size ?? Infinity) <= BASE_TEXT_MAX ? ports.fs.readText(path) : null,
+				hashOf: async (path) => (await this.ctx.transfers.hashFile(path)).hash
 			}),
 			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),

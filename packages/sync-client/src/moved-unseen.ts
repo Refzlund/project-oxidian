@@ -1,3 +1,4 @@
+import { extensionOf, isBackupOf } from '@oxidian/paths';
 import { foldersOf, staysBehind } from './emptied';
 import { nameOf } from './missed-moves';
 import type { Entry } from './ports';
@@ -86,12 +87,16 @@ export function maybeSame(known: readonly Known[], entries: readonly Entry[], no
 		return files.filter((file) => file.size > 0 && !paths.has(file.path));
 	};
 	const [left, fresh] = [without(lost, sure.keys()), without(come, sure.values())];
-	const byTime = pairUp(left, fresh, sizeAndTime);
+	// (A note is no other kind of file under another name: the server doesn't take that as a move.)
+	const byTime = new Map([...pairUp(left, fresh, (file) => `${sizeAndTime(file)} ${extensionOf(file.path) === 'md'}`)].filter(([from, to]) => !(onDisk.has(from) && isLeftBeside(to, from))));
 	// (Something else at its old place says that it was edited there, not that it went.)
 	const places = own.map((file) => file.path);
 	const byName = pairUp(without(left, [...byTime.keys(), ...onDisk.keys()]), without(fresh, [...byTime.values(), ...places]), ({ path, size }) => `${size} ${nameOf(path)}`);
 	return new Map([...byTime, ...byName]);
 }
+
+/** Whether a file is the backup that a program left as it wrote another one anew: the one it wrote is the file that was there, edited. */
+const isLeftBeside = (path: string, of: string): boolean => path.slice(0, path.lastIndexOf('/') + 1) === of.slice(0, of.lastIndexOf('/') + 1) && isBackupOf(nameOf(path), nameOf(of));
 
 /** Pairs with the same name, size and time. An empty file is like every other empty one. */
 function surePairs(lost: readonly Known[], come: readonly Entry[], not: ReadonlyMap<string, string>): Map<string, string> {

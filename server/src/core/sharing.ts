@@ -183,6 +183,15 @@ export class Sharing implements EmbedAccessHost {
 		return row ? [...shut, ...this.people.others(owner).filter((person) => !shut.includes(person) && this.embedAccess.waitsForIts(row, person))] : shut;
 	}
 
+	/**
+	 * Whether an attachment that somebody is kept from now (`shutOut`) opens to them by itself, once the wait of a new note that shows it is over.
+	 * Not one that is held from them until its owner shares it.
+	 * @param unshown - what they count to have had of one that no note shows any more
+	 */
+	isAwaited(row: FileRow, person: string, unshown: Level): boolean {
+		return this.afterNotes(person, row, unshown) !== 'hidden' && !this.heldFrom(row.file_id).includes(person);
+	}
+
 	/** Whether anybody but its owner doesn't have a file now: they are kept from it, or wait for it. */
 	isLacked(row: FileRow): boolean {
 		const lacks = this.sql.all(
@@ -287,8 +296,8 @@ export class Sharing implements EmbedAccessHost {
 	 * What somebody gets of an attachment kept from them now, once the notes that embed it are over their waits; hidden when it
 	 * isn't those it waits for. A new note that embeds it is kept from them at first, and the picture with it.
 	 */
-	private afterNotes(person: string, row: FileRow): Level {
-		return this.isNote(row) ? 'hidden' : this.levelBy(person, row, 'hidden', (note) => this.hasOf(person, note).after);
+	private afterNotes(person: string, row: FileRow, had: Level = 'hidden'): Level {
+		return this.isNote(row) ? 'hidden' : this.levelBy(person, row, had, (note) => this.hasOf(person, note).after);
 	}
 
 	/**
