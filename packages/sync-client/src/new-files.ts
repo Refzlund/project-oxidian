@@ -38,7 +38,8 @@ interface Item {
  *   not one the server refused before, nor one that comes back (`mayComeBack`).
  */
 export function batchable(ctx: Ctx, e: Item): boolean {
-	if (ctx.tree.get(e.path) || ctx.adoptConfig || ctx.refused.has(e.path) || ctx.staging?.has(e.path) || ctx.madeEmpty.isBack(e.path)) return false;
+	// (Not at the name of one that was deleted here: that one goes first, or it's that one, back again.)
+	if (ctx.tree.concerns(e.path) || ctx.adoptConfig || ctx.refused.has(e.path) || ctx.staging?.has(e.path) || ctx.madeEmpty.isBack(e.path)) return false;
 	if (e.path.startsWith(ctx.configDir + '/')) return false;
 	const cls = classify(ctx, e.path);
 	if (cls === 'note' && !ctx.isExact(e.path)) return e.size <= LIMITS.segmentSplitAt;
@@ -115,7 +116,7 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 	for (const item of batch) {
 		// Recorded meanwhile (a read of the log between batches brought a file there), or in what turns out to be a Git
 		// repository: the one-by-one path decides.
-		if (ctx.tree.get(item.path) || (await inRepo(ctx, item.path, plain))) {
+		if (ctx.tree.concerns(item.path) || (await inRepo(ctx, item.path, plain))) {
 			left.push(item.path);
 			continue;
 		}

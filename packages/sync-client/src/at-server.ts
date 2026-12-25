@@ -108,7 +108,7 @@ async function readHere(ctx: Ctx, path: string, sha256: (path: string) => ByteHa
 	const stat = await ctx.fs.stat(path);
 	const rec = ctx.tree.get(path);
 	if (!stat) {
-		if (rec) return way.deletesPaused ? { state: 'refused', reason: 'deletes-paused' } : notThere(way);
+		if (rec ?? ctx.tree.leftAt(path)[0]) return way.deletesPaused ? { state: 'refused', reason: 'deletes-paused' } : notThere(way);
 		return way.keptOff ? { state: 'refused', reason: 'kept-off' } : null;
 	}
 	// Not read for nothing, over and over, while a large one is on its way.

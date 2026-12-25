@@ -122,6 +122,8 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 	const last = (await agreed(ctx, rec.fileId)) ?? '';
 	const texts = await ctx.notes.texts(rec.fileId);
 	const current = joinTexts(texts);
+	// Deleted here while it was read: that may be the text of another file, which has its name by now.
+	if (ctx.tree.leftFile(rec.fileId)) return ctx.again(path);
 	if (current === last) {
 		setSegmentsText(texts, text, 'disk');
 		await agree(ctx, path, rec.fileId, rec.version, text);
@@ -473,7 +475,8 @@ export interface WriteHow {
  * it does is read in and merged too, never written over.
  */
 export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
-	if (ctx.held.has(fileId)) return;
+	// (One deleted here isn't written: what is at its name is another file. What becomes of it is settled with its delete.)
+	if (ctx.held.has(fileId) || ctx.tree.leftFile(fileId)) return;
 	const at = ctx.tree.byFile(fileId)?.path;
 	if (at !== undefined && (await ctx.fs.stat(at)) && ctx.waitsForMove(at, fileId, () => writeNote(ctx, fileId, file, how))) return;
 	const letGo = ctx.letGo.get(fileId);

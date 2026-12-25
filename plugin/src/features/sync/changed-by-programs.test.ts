@@ -562,7 +562,7 @@ describe('an edit by another program in a note that is open in a tab goes on as 
 		const all = `from outside\n${PLAN}hers, not saved yet\nand typed on\n`
 		await until(() => view.getViewData() === all)
 		// (Live: nothing was saved, and the note was never let go of.)
-		await until(() => toldBen().includes('from outside'))
+		await until(() => ben.fs.text('Open/plan.md') === all)
 		expect(isLive('Open/plan.md')).toBe(true)
 		await view.save()
 		view.close()
@@ -613,7 +613,8 @@ describe('an edit by another program in a note that is open in a tab goes on as 
 	test('what is edited in the note’s properties, or in another view of it, is typing', async () => {
 		const view = await tab()
 		view.editor.cm.dispatch({ changes: { from: 0, insert: 'a property\n' }, userEvent: 'set' })
-		await until(() => toldBen().includes('a property'))
+		// (Nothing was saved: only typing gets there.)
+		await until(() => ben.fs.text('Open/plan.md')!.includes('a property'))
 		expect(isLive('Open/plan.md')).toBe(true)
 	})
 })
@@ -669,7 +670,7 @@ describe('in a view that shows a note as something else', () => {
 		fromHere()
 		put({ 'Open/plan.md': `${PLAN}from outside\n` })
 		await host.changedOnDisk()
-		await until(() => toldBen().includes('from outside'))
+		await until(() => ben.fs.text('Open/plan.md')!.includes('from outside'))
 		expect(isLive('Open/plan.md')).toBe(true)
 	})
 })

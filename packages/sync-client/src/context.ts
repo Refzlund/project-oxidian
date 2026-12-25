@@ -212,6 +212,9 @@ function overCap(ctx: Ctx, path: string): 'file' | 'vault' | null {
 	return conflictCopies(ctx) >= LIMITS.conflictsInVault ? 'vault' : null;
 }
 
+/** Whether the server has a file at `path` that this device knows, be it deleted here. */
+const inTree = (ctx: Ctx, path: string): boolean => !!(ctx.tree.get(path) ?? ctx.tree.left(path));
+
 /**
  * A free name for a conflict copy of `path`, counted towards the caps. Throws `ConflictCapError` past one.
  * @param whose - whose version the copy holds, as its name says: this device's, unless given
@@ -224,7 +227,7 @@ export async function conflictPath(ctx: Ctx, path: string, whose = ctx.label): P
 	ctx.conflictLog.push({ path, at: now });
 	await ctx.saveConflictLog();
 	let name = conflictName(path, whose, '', now);
-	for (let i = 2; (await ctx.fs.stat(name)) || ctx.tree.get(name); i++) {
+	for (let i = 2; (await ctx.fs.stat(name)) || inTree(ctx, name); i++) {
 		name = conflictName(path, `${whose} ${i}`, '', now);
 	}
 	ctx.madeEmpty.copied(path, name);
@@ -256,7 +259,7 @@ function numbered(path: string, n: number): string {
 export async function freePath(ctx: Ctx, path: string): Promise<string> {
 	for (let i = 2; ; i++) {
 		const name = numbered(path, i);
-		if (!(await ctx.fs.stat(name)) && !ctx.tree.get(name)) return name;
+		if (!(await ctx.fs.stat(name)) && !inTree(ctx, name)) return name;
 	}
 }
 

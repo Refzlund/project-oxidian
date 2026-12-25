@@ -4,7 +4,7 @@ import type { Api } from './api';
 import { textHash } from './context';
 import { alikeTexts, nameOf, neighbours, withoutDates } from './missed-moves';
 import type { LocalStore } from './ports';
-import type { TreeRecord, TreeStore } from './tree';
+import { asItWent, type TreeRecord, type TreeStore } from './tree';
 
 /** So much of missing files' texts is held against new ones, and so much is compared in one go (`MayBe.alike`), in characters. */
 const TEXTS_MOST = 4_000_000;
@@ -167,19 +167,25 @@ export class MayBe {
 		return [...ids].filter((fileId) => fileId !== but);
 	}
 
-	/** Missing files of its name, but for those this device has told as deleted: which of them were closed the server has written down. */
+	/** Missing files of its name, but for those this device has told as deleted, by that name: which of them were closed the server has written down. */
 	private async named(path: string): Promise<FileId[]> {
 		const name = nameKey(path);
 		const { tree } = this.ports;
-		const went = [...this.went.values()].flatMap(({ rec }) => (nameKey(rec.path) === name && tree.byFile(rec.fileId) ? [rec] : []));
+		const isTold = ({ fileId, path }: TreeRecord) => nameKey(path) === name && !tree.byFile(fileId) && !tree.leftFile(fileId);
+		const went = [...this.went.values()].flatMap(({ rec }) => (nameKey(asItWent(rec).path) === name && !isTold(rec) ? [rec] : []));
 		const recs = tree.named(name).filter((rec) => !this.there.has(rec.path));
 		// (Thousands of one name: which of them are at their place is only looked at of the closed ones.)
 		if (went.length + recs.length > LIMITS.mayBeMost) {
 			const unsure = [...went, ...recs].filter((rec) => !this.isOpen(rec.fileId));
 			if (unsure.length > LIMITS.mayBeMost) await this.closedOf(unsure.map((rec) => rec.fileId));
 		}
-		const [wentToo, there] = [went, recs].map((some) => some.filter((rec) => !this.isOpen(rec.fileId)));
+		const [wentToo, there] = [[...went, ...this.madeAt(path)], recs].map((some) => some.filter((rec) => !this.isOpen(rec.fileId)));
 		return this.withMissing(wentToo.map((rec) => rec.fileId), there);
+	}
+
+	/** The files that were deleted where a new one was made, which has had another name since (`DeletedHere.next`): the server knows of its last one only. */
+	private madeAt(path: string): TreeRecord[] {
+		return [...[...this.went.values()].map(({ rec }) => rec), ...this.ports.tree.allLeft()].filter((rec) => rec.deletedHere?.next?.includes(path));
 	}
 
 	private async withMissing(went: readonly FileId[], recs: readonly TreeRecord[]): Promise<FileId[]> {
@@ -250,13 +256,14 @@ export class MayBe {
 
 	/**
 	 * Missing files of its folder and kind, for one that a look at the whole vault found and that is like none: of what has no text to
-	 * compare that is all that tells. But not those that are elsewhere by their name or by what they held.
+	 * compare that is all that tells. But not those that are elsewhere by their name or by what they held, nor those that were told of as
+	 * deleted: a new one that was told of too is another one.
 	 */
 	private besides(path: string): FileId[] {
 		const [folder, kind] = [folderOf(path), extensionOf(path)];
 		if (!this.fresh.paths.has(path) || MEDIA.test(kind)) return [];
 		const isIt = ({ rec, text, unread, found }: Went) =>
-			rec.kind === 'blob' && text === undefined && !unread && !found && folderOf(rec.path) === folder && extensionOf(rec.path) === kind && !this.fresh.names.has(nameKey(rec.path));
+			rec.kind === 'blob' && !rec.deletedHere && text === undefined && !unread && !found && folderOf(rec.path) === folder && extensionOf(rec.path) === kind && !this.fresh.names.has(nameKey(rec.path));
 		return [...this.went.values()].flatMap((went) => (isIt(went) ? [went.rec.fileId] : []));
 	}
 

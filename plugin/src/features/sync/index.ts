@@ -120,7 +120,7 @@ export class SyncController {
 		// Its size as made: a note Obsidian makes empty ("New note") is held from others while it's typed.
 		plugin.registerEvent(app.vault.on('create', (file) => file instanceof TFile && this.engine?.fileCreated(file.path, file.stat.size)))
 		plugin.registerEvent(app.vault.on('modify', changed))
-		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path)))
+		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path, file.stat)))
 		plugin.registerEvent(
 			app.vault.on('rename', (file, old) => {
 				// Not sync's own renames reported back (each would be taken for the person's, and some undo and redo

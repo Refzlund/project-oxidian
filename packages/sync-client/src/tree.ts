@@ -27,6 +27,23 @@ export interface TreeRecord {
 	 * missing or empty there is sync's doing, never a person's.
 	 */
 	swap?: Swap;
+	/**
+	 * It was deleted here, and the server hasn't had that yet: another file may have its name by now. Set and taken off by `TreeStore.leave`
+	 * and `back` alone. `path` is where the server has it, and the rest says what was here before that: a stand-in's stays a stand-in's.
+	 */
+	deletedHere?: DeletedHere;
+}
+
+/** What is known of a file that was deleted here (`TreeRecord.deletedHere`). */
+export interface DeletedHere {
+	/** Where it was on the disk. */
+	place: string;
+	/** The names it was given here before that, of which the server may have had one all the same. */
+	names: readonly string[];
+	/** What the vault said of it when it was deleted, with what was written into it since it was last synced. */
+	was?: { size: number; mtime: number };
+	/** Where files are now that were made at its name since, and renamed before the server knew of them: it hears whose name they had. */
+	next?: readonly string[];
 }
 
 /**
@@ -48,13 +65,31 @@ export function unchanged(rec: TreeRecord | undefined, stat: { mtime: number; si
 
 const P = 'tree:';
 const F = 'fid:';
+/** A file that was deleted here, with the path it had here last in place of the server's: what is looked for by its name had that one. Any other as it is. */
+export const asItWent = (rec: TreeRecord): TreeRecord => (rec.deletedHere ? { ...rec, path: rec.deletedHere.place } : rec);
+/** Store key prefix: a file that was deleted here (`TreeRecord.deletedHere`), by its id. */
+const L = 'left:';
 
-/** The synced tree, by path and by file id. It's how a delete made while Oxidian was off is recognised. */
+/**
+ * The synced tree, by path and by file id. It's how a delete made while Oxidian was off is recognised.
+ * → KEY: a file that was deleted here (`TreeRecord.deletedHere`) isn't found by its path or its id: what is at that path is another file, and
+ *   whatever is done with that must never be done to the one that had the name. It's among `all`, and answers to `left` and `leftFile`.
+ */
 export class TreeStore {
 	private byPath = new Map<string, TreeRecord>();
 	private byId = new Map<string, string>();
-	/** The paths of each name, and of each content: made when first asked for (`named`, `holding`), and kept up from then on. */
+	/** The files (ids) of each name, and of each content: made when first asked for (`named`, `holding`), and kept up from then on. */
 	private lists: { names: Map<string, Set<string>>; contents: Map<string, Set<string>> } | null = null;
+	/**
+	 * The files that were deleted here, by their ids. By themselves, as another file's record may be at the path of one, and must take none of
+	 * these away: with it went the delete, and what says that a file is back. Work under way may write one down again as it was before.
+	 */
+	private readonly gone = new Map<string, TreeRecord>();
+	/** Their ids, in the order they were deleted in: by where each was, and by its name on the server in small letters. A folder may have thousands. */
+	private readonly goneAt = new Map<string, Set<string>>();
+	private readonly goneBy = new Map<string, Set<string>>();
+	/** Those of them (ids) that the store still has as a file like any other, at this path (`keepLeft`). */
+	private readonly unwritten = new Map<string, string>();
 
 	constructor(
 		private readonly store: LocalStore,
@@ -62,10 +97,29 @@ export class TreeStore {
 	) {}
 
 	async load(): Promise<void> {
+		const stored = new Set<string>();
 		for (const key of await this.store.keys(P)) {
 			const rec = await this.store.get<TreeRecord>(key);
-			if (rec) this.remember(rec);
+			if (!rec) continue;
+			stored.add(rec.fileId);
+			// (Known as deleted since before a stop that left no time to write that down.)
+			if (this.gone.has(rec.fileId)) this.unwritten.set(rec.fileId, rec.path);
+			else this.remember(rec);
 		}
+		// (Of one that has both, that was cut off: it was deleted, or its own look sees that it's back.)
+		for (const key of await this.store.keys(L)) {
+			const rec = await this.store.get<TreeRecord>(key);
+			if (!rec?.deletedHere) continue;
+			// (Written down as a file like any other after that, by an older version that doesn't know of these: it came down again.)
+			if ((this.byFile(rec.fileId)?.seen ?? 0) > (rec.seen ?? 0)) {
+				await this.store.delete(key);
+				continue;
+			}
+			stored.add(rec.fileId);
+			this.leave(rec, rec.deletedHere);
+		}
+		// (The store has started over since, for another folder: nothing is deleted for what was known before that.)
+		for (const fileId of [...this.gone.keys()]) if (!stored.has(fileId)) this.setGone(fileId, null);
 	}
 
 	get(path: string): TreeRecord | undefined {
@@ -77,48 +131,151 @@ export class TreeStore {
 		return path ? this.byPath.get(path) : undefined;
 	}
 
-	get size(): number {
-		return this.byPath.size;
+	/**
+	 * The file that was deleted here and that the server still has at `path`.
+	 * → KEY: by any spelling, as for the server `plan.md` and `Plan.md` are one name.
+	 */
+	left(path: string): TreeRecord | undefined {
+		const [fileId] = this.goneBy.get(path.toLowerCase()) ?? [];
+		return fileId === undefined ? undefined : this.gone.get(fileId);
 	}
 
-	/** The files of a name, by its folded spelling (`foldPath`). */
+	/** The files of a name, by its folded spelling (`foldPath`). Those that were deleted here too, as long as the server has them: `asItWent`. */
 	named(name: string): TreeRecord[] {
-		return this.at(this.listed().names.get(name));
+		return this.these(this.listed().names.get(name));
 	}
 
-	/** The files that hold this, as they were last synced; a stand-in, as the server has it. */
+	/** The files that hold this, as they were last synced; a stand-in, as the server has it. (Those that were deleted here, as in `named`.) */
 	holding(hash: string): TreeRecord[] {
-		return this.at(this.listed().contents.get(hash));
+		return this.these(this.listed().contents.get(hash));
 	}
 
-	private at(paths: Iterable<string> = []): TreeRecord[] {
-		return [...paths].flatMap((path) => this.byPath.get(path) ?? []);
+	private these(ids: Iterable<string> = []): TreeRecord[] {
+		return [...ids].flatMap((fileId) => {
+			const rec = this.byFile(fileId) ?? this.gone.get(fileId);
+			return rec ? asItWent(rec) : [];
+		});
 	}
 
 	private listed() {
 		if (this.lists) return this.lists;
 		this.lists = { names: new Map(), contents: new Map() };
-		for (const rec of this.byPath.values()) this.list(rec, true);
+		for (const rec of this.all()) this.list(rec, true);
 		return this.lists;
 	}
 
 	private list(rec: TreeRecord, isThere: boolean): void {
 		if (!this.lists) return;
 		const { names, contents } = this.lists;
-		for (const [paths, key] of [[names, foldPath(rec.path.slice(rec.path.lastIndexOf('/') + 1))], [contents, rec.placeholder?.hash || rec.hash]] as const) {
-			const same = paths.get(key) ?? new Set();
-			if (isThere) paths.set(key, same.add(rec.path));
-			else if (same.delete(rec.path) && !same.size) paths.delete(key);
+		const { path } = asItWent(rec);
+		for (const [ids, key] of [[names, foldPath(path.slice(path.lastIndexOf('/') + 1))], [contents, rec.placeholder?.hash || rec.hash]] as const) {
+			const same = ids.get(key) ?? new Set();
+			if (isThere) ids.set(key, same.add(rec.fileId));
+			else if (same.delete(rec.fileId) && !same.size) ids.delete(key);
 		}
 	}
 
+	/** The files that were deleted at `path` here, the last one first: of what is there again now, it may be one. */
+	leftAt(path: string): TreeRecord[] {
+		return [...(this.goneAt.get(path) ?? [])].map((fileId) => this.gone.get(fileId)!).reverse();
+	}
+
+	/** The file with this id, when it was deleted here and the server still has it. */
+	leftFile(fileId: string): TreeRecord | undefined {
+		return this.gone.get(fileId);
+	}
+
+	/** Whether `path` is the name of a known file, or was that of one deleted here: what is there now has to be looked at by itself. */
+	concerns(path: string): boolean {
+		return !!(this.get(path) ?? this.left(path)) || this.goneAt.has(path);
+	}
+
+	/** All of those. */
+	allLeft(): TreeRecord[] {
+		return [...this.gone.values()];
+	}
+
+	/**
+	 * @description The file was deleted here: at once, for whatever asks next. (A file that isn't known any more is nobody's.)
+	 * @param rec - its record, with the path the server has it at
+	 */
+	leave(rec: TreeRecord, deletedHere: DeletedHere): void {
+		const known = this.byFile(rec.fileId);
+		if (known) {
+			this.list(known, false);
+			this.byPath.delete(known.path);
+			this.byId.delete(rec.fileId);
+			this.unwritten.set(rec.fileId, known.path);
+		}
+		if (known || deletedHere === rec.deletedHere) this.setGone(rec.fileId, { ...rec, deletedHere });
+	}
+
+	/** The one place where a file gets into that list, changes in it, or leaves it (null). */
+	private setGone(fileId: string, rec: TreeRecord | null): void {
+		const was = this.gone.get(fileId);
+		const lists = [
+			[this.goneAt, was?.deletedHere!.place, rec?.deletedHere!.place],
+			[this.goneBy, was?.path.toLowerCase(), rec?.path.toLowerCase()]
+		] as const;
+		for (const [ids, before, now] of lists) {
+			if (before === now) continue;
+			if (before !== undefined && ids.get(before)!.delete(fileId) && !ids.get(before)!.size) ids.delete(before);
+			if (now !== undefined) ids.set(now, (ids.get(now) ?? new Set()).add(fileId));
+		}
+		if (was) this.list(was, false);
+		if (rec) this.list(rec, true);
+		if (rec) this.gone.set(fileId, rec);
+		else this.gone.delete(fileId);
+	}
+
+	/** Writes down that a file was deleted here, for the next start. Nothing for one that wasn't, or that the server has been told of. */
+	async keepLeft(fileId: string): Promise<void> {
+		const rec = this.gone.get(fileId);
+		if (!rec) return;
+		await this.store.set(L + fileId, rec);
+		await this.takeOut(fileId);
+	}
+
+	/**
+	 * It's here after all, or comes back: a file like any other again, at `path`.
+	 * @returns false: another file is known by that path, and it stays as it is
+	 */
+	async back(fileId: string, path = this.gone.get(fileId)?.path): Promise<boolean> {
+		const rec = this.gone.get(fileId);
+		if (!rec || path === undefined || this.byPath.has(path)) return false;
+		this.setGone(fileId, null);
+		this.unwritten.delete(fileId);
+		await this.set({ ...rec, path });
+		await this.store.delete(L + fileId);
+		return true;
+	}
+
+	/** Forgets a file that was deleted here: the server has been told, or keeps it. */
+	async forgetLeft(fileId: string): Promise<void> {
+		if (!this.gone.has(fileId)) return;
+		this.setGone(fileId, null);
+		await this.takeOut(fileId);
+		await this.store.delete(L + fileId);
+	}
+
+	get size(): number {
+		return this.byPath.size + this.gone.size;
+	}
+
+	/** Every file the server has, as far as is known here: also those that were deleted here. */
 	all(): TreeRecord[] {
-		return [...this.byPath.values()];
+		return [...this.byPath.values(), ...this.gone.values()];
 	}
 
 	/** @param sure - see `LocalStore.set` */
 	async set(record: TreeRecord, sure = false): Promise<void> {
-		const rec = { ...record, seen: this.now() };
+		const rec: TreeRecord = { ...record, seen: this.now() };
+		const deletedHere = this.gone.get(rec.fileId)?.deletedHere;
+		if (deletedHere) {
+			this.setGone(rec.fileId, { ...rec, deletedHere });
+			return this.keepLeft(rec.fileId);
+		}
+		delete rec.deletedHere;
 		const old = this.byId.get(rec.fileId);
 		if (old && old !== rec.path) await this.delete(old);
 		const prev = this.byPath.get(rec.path);
@@ -138,6 +295,16 @@ export class TreeStore {
 			await this.store.delete(F + rec.fileId);
 		}
 		await this.store.delete(P + path);
+	}
+
+	/** Takes what the store has of a file as one like any other out of it, now that it was deleted here. */
+	private async takeOut(fileId: string): Promise<void> {
+		const path = this.unwritten.get(fileId);
+		if (path === undefined) return;
+		this.unwritten.delete(fileId);
+		await this.store.delete(F + fileId);
+		// (Another file may have been written down there since.)
+		if (!this.byPath.has(path)) await this.store.delete(P + path);
 	}
 
 	private remember(rec: TreeRecord) {

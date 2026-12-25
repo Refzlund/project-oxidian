@@ -25,6 +25,8 @@ export interface MadeAgent {
 
 /** An agent's machine in a test world: a device whose vault holds only what it asks for. */
 export interface AgentDevice extends TestDevice {
+	/** What its machine is called. */
+	machine: string;
 	session: AgentSession;
 	/** The typed calls, as this machine. */
 	calls: AgentApi;
@@ -49,7 +51,7 @@ export async function joinAgent(world: World, made: MadeAgent, keep: string[] = 
 	const folders = [{ path: '', mode: 'skip' as const }, ...keep.map((path) => ({ path, mode: 'keep' as const }))];
 	const joined = await world.joined(made.agent.name, device, sessions, { ...options, joinChoices: { folders } });
 	await online(joined);
-	return Object.assign(joined, { session, calls: new AgentApi(joined.engine.api) });
+	return Object.assign(joined, { session, machine: machine.name, calls: new AgentApi(joined.engine.api) });
 }
 
 /** Commits as a device or machine, past its engine, which then hears of it from the log as the others do. */

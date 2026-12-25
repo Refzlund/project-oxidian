@@ -104,6 +104,7 @@ describe('he edits it offline, somebody deletes it, and he is back', () => {
 		await leaves(vault);
 		vault.laptop.fs.put('Plan.md', `one\n${HERS}\n`);
 		deletes(vault.basia, 'Plan.md');
+		await vault.basia.engine.syncNow();
 		await comesBack(vault, 'started again');
 		expect(all(vault, 'Plan.md')).toEqual(Array(3).fill(`one\n${HERS}\n`));
 	});
@@ -114,6 +115,7 @@ describe('he edits it offline, somebody deletes it, and he is back', () => {
 		saves(vault.laptop, 'Plan.md', 'one\nthree\n');
 		await vault.laptop.engine.idle();
 		deletes(vault.basia, 'Plan.md');
+		await vault.basia.engine.syncNow();
 		await comesBack(vault, 'connected again');
 		expect(all(vault, 'Plan.md')).toEqual(Array(3).fill('one\nthree\n'));
 	});
@@ -131,6 +133,8 @@ describe('he edits it offline, somebody deletes it, and he is back', () => {
 		for (const [path, text] of Object.entries(texts)) saves(vault.laptop, path, text);
 		await vault.laptop.engine.idle();
 		deletes(vault.basia, 'First.md', 'Last.md', 'Seen.md');
+		// (Else his words may get there first, and she deletes a note that has them.)
+		await vault.basia.engine.syncNow();
 		await comesBack(vault, 'connected again');
 		for (const [path, text] of Object.entries(texts)) expect([path, ...all(vault, path).map((is) => is === text)]).toEqual([path, true, true, true]);
 		expect(all(vault, 'Seen.md')).toEqual([undefined, undefined, undefined]);
@@ -204,6 +208,7 @@ describe('he edits it offline, somebody deletes it, and he is back', () => {
 		open.save();
 		open.type('one\nsaved\nand more\n');
 		deletes(vault.basia, 'Plan.md');
+		await vault.basia.engine.syncNow();
 		await comesBack(vault, 'connected again');
 		expect(all(vault, 'Plan.md')).toEqual(Array(3).fill('one\nsaved\nand more\n'));
 	});
@@ -215,6 +220,7 @@ describe('he edits it offline, somebody deletes it, and he is back', () => {
 		open.type('one, typed\ntwo\nthree\n');
 		saves(vault.laptop, 'Plan.md', 'one\ntwo\nthree, by a program\n');
 		deletes(vault.basia, 'Plan.md');
+		await vault.basia.engine.syncNow();
 		await comesBack(vault, 'connected again');
 		expect(all(vault, 'Plan.md')).toEqual(Array(3).fill('one, typed\ntwo\nthree, by a program\n'));
 	});
@@ -227,6 +233,7 @@ describe('he edits it offline, somebody deletes it, and he is back', () => {
 		await leaves(vault);
 		open.type(`one\n${HERS}\n`);
 		deletes(vault.basia, 'Plan.md');
+		await vault.basia.engine.syncNow();
 		await comesBack(vault, 'connected again');
 		expect(all(vault, 'Plan.md')).toEqual(Array(3).fill(`one\n${HERS}\n`));
 	});
@@ -438,6 +445,7 @@ describe('what the others had seen before they deleted it goes with it', () => {
 		await tab(vault.laptop, 'Open.md');
 		await leaves(vault);
 		deletes(vault.basia, 'Plan.md', 'Open.md');
+		await vault.basia.engine.syncNow();
 		await comesBack(vault, 'connected again');
 		for (const path of ['Plan.md', 'Open.md']) expect(all(vault, path)).toEqual([undefined, undefined, undefined]);
 		expect(vault.said.filter((line) => line.startsWith('stays'))).toEqual([]);

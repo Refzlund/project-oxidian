@@ -254,7 +254,8 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	const up = await ctx.transfers.upload(path, known);
 	const after = await ctx.fs.stat(path);
 	// Changed while uploading: look again rather than commit a half-old state.
-	if (!after || after.mtime !== before.mtime || after.size !== before.size) {
+	// (So too when it was deleted here meanwhile: what was read may be another file, which has its name by now.)
+	if (!after || after.mtime !== before.mtime || after.size !== before.size || (rec && ctx.tree.leftFile(rec.fileId))) {
 		ctx.again(path);
 		return;
 	}

@@ -162,11 +162,13 @@ test('who uses a workspace is its person’s alone to know: not an admin’s, an
 	await online(basia);
 	const hers = await makeAgent(basia, 'Hers', FOLDERS);
 	const machine = await joinAgent(world, hers);
-	await joinWorkspace(fetch, { server: world.server.url, vault: world.vault, key: hers.key }, { name: 'cloud', machine: machine.info.deviceId, chats: [{ id: 'private-chat', name: 'About Arthur' }] });
+	// (By its own name: it may sign in again by itself at any time.)
+	const { machine: name } = machine;
+	await joinWorkspace(fetch, { server: world.server.url, vault: world.vault, key: hers.key }, { name, machine: machine.info.deviceId, chats: [{ id: 'private-chat', name: 'About Arthur' }] });
 	await commitAs(world, machine, note('Site/hers.md'));
 
 	const [seen] = (await calls.list()).filter((a) => a.agentId === hers.agent.agentId);
-	expect(seen).toMatchObject({ name: 'Hers', folders: [], working: [], unseen: 0, machines: [{ name: 'cloud' }] });
+	expect(seen).toMatchObject({ name: 'Hers', folders: [], working: [], unseen: 0, machines: [{ name }] });
 	expect(JSON.stringify(seen)).not.toMatch(/private-chat|About Arthur|requestsToday|chats/);
 	const mine = (await new AgentApi(basia.engine.api).list())[0];
 	expect(mine.machines[0].chats).toEqual(['private-chat']);

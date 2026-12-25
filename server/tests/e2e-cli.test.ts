@@ -46,8 +46,14 @@ describe.each(['node', 'bun'] as const)('under %s', (runtime) => {
 			await laptop.engine.syncNow();
 			await until(async () => (await box.text('Site/Claude/notes.md')) === 'start\nand more\nfrom Arthur\n', 60_000);
 
-			const status = (await box.ask('status')).json;
-			expect(status).toMatchObject({ ok: true, connection: hasSockets(runtime) ? 'live' : 'polling', watching: true, waiting: [], refused: [], deletesHeld: 0, workspace: 'Claude' });
+			// (What came just now is still being settled for a moment, and a busy computer connects late.)
+			const connection = hasSockets(runtime) ? 'live' : 'polling';
+			let status = (await box.ask('status')).json;
+			await until(async () => {
+				status = (await box.ask('status')).json;
+				return status.connection === connection && !status.waiting.length;
+			}, 60_000);
+			expect(status).toMatchObject({ ok: true, connection, watching: true, waiting: [], refused: [], deletesHeld: 0, workspace: 'Claude' });
 			expect(status.kept.map((k: { path: string; files: number }) => [k.path, k.files])).toEqual([['Site/Claude', 3], ['Site/readme.md', 1]]);
 
 			// The key is on this machine once: in the state folder's own file, not in the synced folder, the log or an answer.

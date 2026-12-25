@@ -289,10 +289,13 @@ export class LeftClosed {
 		return last && asWas(last);
 	}
 
-	/** Another file has its place and holds just what it did, as after a build: it isn't gone, and one elsewhere with that content is a copy. */
-	private isBack({ fileId, path, hash }: Was): boolean {
+	/**
+	 * Another file has its place and holds just what it did, as after a build: it isn't gone, and one elsewhere with that content is a copy.
+	 * @param row - the new file that is asked about, which is no copy of itself
+	 */
+	private isBack({ fileId, path, hash }: Was, row: FileRow): boolean {
 		const [there] = this.sql.all<FileRow>("SELECT * FROM files WHERE path_key = ? AND deleted = 0 AND scope = 'vault'", pathKey(path, 'vault', ''));
-		return !!there && there.file_id !== fileId && this.contentOf(there).hash === hash;
+		return !!there && there.file_id !== fileId && there.file_id !== row.file_id && this.contentOf(there).hash === hash;
 	}
 
 	/** Those a file opens to by itself where it is, and `NEXT`. */
@@ -303,7 +306,7 @@ export class LeftClosed {
 	/** Those a content is closed to: kept from every file that had it, and from every other that has it now. */
 	private keptByAll(row: FileRow, same: readonly Was[], people: readonly string[]): string[] {
 		const kept = people.filter((person) => same.every((was) => this.isKept(was, person)));
-		if (!kept.length || same.every((was) => this.isBack(was))) return [];
+		if (!kept.length || same.every((was) => this.isBack(was, row))) return [];
 		const elsewhere = this.keptElsewhere(row, same[0]);
 		return kept.filter((person) => elsewhere.every((closed) => closed.includes(person)));
 	}

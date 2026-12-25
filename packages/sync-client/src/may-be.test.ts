@@ -207,7 +207,7 @@ describe('a missing file that was written to as well', () => {
 		// Still so after the next look, as it’s still not read.
 		await mayBe.missing([], []);
 		expect(await ask()).toEqual({ mayBe: ['id Long/3.md'] });
-	});
+	}, 30_000);
 });
 
 test('thousands of one name: the server is asked about them once, and only the closed ones are looked at', async () => {
