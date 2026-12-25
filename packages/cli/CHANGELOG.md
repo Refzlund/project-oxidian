@@ -1,5 +1,12 @@
 # @oxidian/cli
 
+## 0.5.6
+
+### Patch Changes
+
+- Updated dependencies [c9ccd40]
+  - @oxidian/sync-client@0.6.4
+
 ## 0.5.5
 
 ### Patch Changes

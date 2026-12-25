@@ -1,5 +1,14 @@
 # @oxidian/server
 
+## 0.11.5
+
+### Patch Changes
+
+- c9ccd40: Backups of Private notes now wait to be shared.
+- Updated dependencies [c9ccd40]
+  - @oxidian/sync-client@0.6.4
+  - @oxidian/cli@0.5.6
+
 ## 0.11.4
 
 ### Patch Changes

@@ -56,7 +56,7 @@
     },
     "packages/cli": {
       "name": "@oxidian/cli",
-      "version": "0.5.5",
+      "version": "0.5.6",
       "dependencies": {
         "@oxidian/access": "workspace:*",
         "@oxidian/content": "workspace:*",
@@ -133,7 +133,7 @@
     },
     "packages/sync-client": {
       "name": "@oxidian/sync-client",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "dependencies": {
         "@noble/curves": "^2.5.0",
         "@oxidian/content": "workspace:*",
@@ -147,7 +147,7 @@
     },
     "plugin": {
       "name": "@oxidian/plugin",
-      "version": "0.16.3",
+      "version": "0.16.4",
       "dependencies": {
         "@cantoo/fontkit": "2.0.12",
         "@cantoo/pdf-lib": "2.11.1",
@@ -211,7 +211,7 @@
     },
     "server": {
       "name": "@oxidian/server",
-      "version": "0.11.4",
+      "version": "0.11.5",
       "dependencies": {
         "@oxidian/access": "workspace:*",
         "@oxidian/calendar": "workspace:*",

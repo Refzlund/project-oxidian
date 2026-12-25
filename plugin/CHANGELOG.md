@@ -1,5 +1,13 @@
 # @oxidian/plugin
 
+## 0.16.4
+
+### Patch Changes
+
+- c9ccd40: Backups of Private notes now wait to be shared.
+- Updated dependencies [c9ccd40]
+  - @oxidian/sync-client@0.6.4
+
 ## 0.16.3
 
 ### Patch Changes
