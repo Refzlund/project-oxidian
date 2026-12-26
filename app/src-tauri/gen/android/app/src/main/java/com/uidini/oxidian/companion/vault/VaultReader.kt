@@ -43,7 +43,7 @@ class VaultReader(private val resolver: ContentResolver, private val tree: Uri, 
         val now = System.currentTimeMillis()
         synchronized(lock) { listings[folderId]?.takeIf { now - it.first < LISTING_MS }?.let { return it.second } }
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE)
-        val cursor = guarded { resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId), columns, null, null, null) }
+        val cursor = guarded { resolver.documents(DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId), columns) }
         // A folder that's gone answers no cursor (the provider logs it).
         val list = cursor?.use(::entries).orEmpty()
         synchronized(lock) { listings[folderId] = now to list }
@@ -71,13 +71,13 @@ class VaultReader(private val resolver: ContentResolver, private val tree: Uri, 
      * directly).
      * @throws VaultUnreadable when the permission is gone
      */
-    fun exists(): Boolean = guarded { resolver.query(uri(root), arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null) }?.use { it.moveToFirst() } ?: false
+    fun exists(): Boolean = guarded { resolver.documents(uri(root), arrayOf(Document.COLUMN_DOCUMENT_ID)) }?.use { it.moveToFirst() } ?: false
 
     /**
      * @description The vault folder's name as the storage shows it, or null when it can't be read.
      * @throws VaultUnreadable when the permission is gone
      */
-    fun name(): String? = guarded { resolver.query(uri(root), arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null) }?.use { if (it.moveToFirst()) it.getString(0) else null }
+    fun name(): String? = guarded { resolver.documents(uri(root), arrayOf(Document.COLUMN_DISPLAY_NAME)) }?.use { if (it.moveToFirst()) it.getString(0) else null }
 
     /**
      * @description A note's text and time, or null when the path isn't one the app reads (`vaultPathSegments`), the
@@ -126,6 +126,10 @@ class VaultReader(private val resolver: ContentResolver, private val tree: Uri, 
             } ?: return null
         } catch (e: FileNotFoundException) {
             // RECOVER: deleted (or moved by sync) since it was listed: the vault doesn't have it now.
+            forgetListings()
+            return null
+        } catch (e: IllegalArgumentException) {
+            // RECOVER: the same, in the words Android has for it inside a picked folder (DocumentTree.kt `documents`).
             forgetListings()
             return null
         } catch (e: IOException) {

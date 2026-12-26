@@ -132,7 +132,7 @@ object KnownVault {
     /** @description A folder's documents; null when the storage gave no listing, which an empty folder does give. */
     private fun list(context: Context, tree: Uri, id: String): List<VaultEntry>? {
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
-        val cursor = context.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null) ?: return null
+        val cursor = context.contentResolver.documents(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns) ?: return null
         return cursor.use {
             buildList {
                 while (it.moveToNext()) add(VaultEntry(it.getString(0), it.getString(1).orEmpty(), it.getString(2) == Document.MIME_TYPE_DIR, 0, 0))

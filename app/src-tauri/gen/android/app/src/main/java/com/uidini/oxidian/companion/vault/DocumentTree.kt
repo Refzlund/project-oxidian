@@ -1,6 +1,7 @@
 package com.uidini.oxidian.companion.vault
 
 import android.content.ContentResolver
+import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -21,6 +22,27 @@ import java.io.OutputStream
 	→ GOTCHA: `application/octet-stream` for files, because the provider keeps such a file's name as it is; with
 	  another type it may add that type's extension (`main.js.txt`).
 */
+
+/**
+ * @description Asks the storage about documents in a picked folder; null when they are gone.
+ * → GOTCHA: Android answers no cursor for the picked folder itself once it is deleted, but THROWS for anything deleted
+ *   inside it ("Failed to determine if … is child of …"). A deleted vault folder is the second when it was installed into
+ *   Documents: uncaught, it failed the app's whole status, and with it every screen.
+ * @throws SecurityException when the permission is gone
+ */
+internal fun ContentResolver.documents(uri: Uri, columns: Array<String>): Cursor? = try {
+    query(uri, columns, null, null, null)
+} catch (e: IllegalArgumentException) {
+    // RECOVER: the provider says the document isn't one of its own any more: read as gone.
+    null
+}
+
+/** @description Runs a storage call that needs the document, saying "gone" (see `documents`) as any failed read or write. */
+private inline fun <T> needing(block: () -> T): T = try {
+    block()
+} catch (e: IllegalArgumentException) {
+    throw IOException("The document isn't there any more.", e)
+}
 
 /** The picked folder's documents, by document id within the tree. */
 internal class DocumentTree(private val resolver: ContentResolver, private val tree: Uri) {
@@ -49,7 +71,7 @@ internal class DocumentTree(private val resolver: ContentResolver, private val t
             Document.COLUMN_SIZE,
             Document.COLUMN_LAST_MODIFIED,
         )
-        val cursor = resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null) ?: return emptyList()
+        val cursor = resolver.documents(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns) ?: return emptyList()
         return cursor.use {
             buildList {
                 while (it.moveToNext()) {
@@ -64,14 +86,9 @@ internal class DocumentTree(private val resolver: ContentResolver, private val t
     /** @description One document's listing as it is now, or null when it is gone. */
     fun stat(id: String): Child? {
         val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
-        return try {
-            resolver.query(uri(id), columns, null, null, null)?.use {
-                if (!it.moveToFirst()) null
-                else Child(id, it.getString(0).orEmpty(), it.getString(1) == Document.MIME_TYPE_DIR, if (it.isNull(2)) 0 else it.getLong(2), if (it.isNull(3)) 0 else it.getLong(3))
-            }
-        } catch (e: IllegalArgumentException) {
-            // RECOVER: the provider says a document that no longer exists isn't one of its own: read as gone.
-            null
+        return resolver.documents(uri(id), columns)?.use {
+            if (!it.moveToFirst()) null
+            else Child(id, it.getString(0).orEmpty(), it.getString(1) == Document.MIME_TYPE_DIR, if (it.isNull(2)) 0 else it.getLong(2), if (it.isNull(3)) 0 else it.getLong(3))
         }
     }
 
@@ -84,11 +101,11 @@ internal class DocumentTree(private val resolver: ContentResolver, private val t
 
     /** @description Makes a document of a type under a folder. */
     private fun create(parentId: String, mime: String, name: String): Uri =
-        DocumentsContract.createDocument(resolver, uri(parentId), mime, name) ?: throw IOException("The storage didn't make $name.")
+        needing { DocumentsContract.createDocument(resolver, uri(parentId), mime, name) } ?: throw IOException("The storage didn't make $name.")
 
     /** @description A document's name as stored, or null when it can't be read. */
     fun displayName(id: String): String? =
-        resolver.query(uri(id), arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        resolver.documents(uri(id), arrayOf(Document.COLUMN_DISPLAY_NAME))?.use { if (it.moveToFirst()) it.getString(0) else null }
 
     /**
      * @description Renames a document. The provider gives another name when `name` is taken (see the file note), so
@@ -97,7 +114,7 @@ internal class DocumentTree(private val resolver: ContentResolver, private val t
      * @throws IOException when the provider refuses
      */
     fun rename(id: String, name: String): Pair<String, String> {
-        val renamed = DocumentsContract.renameDocument(resolver, uri(id), name)
+        val renamed = needing { DocumentsContract.renameDocument(resolver, uri(id), name) }
         // A provider that keeps the id across a rename answers null.
         val newId = renamed?.let(DocumentsContract::getDocumentId) ?: id
         return newId to (displayName(newId) ?: throw IOException("The storage lost a file while renaming it."))
@@ -105,20 +122,20 @@ internal class DocumentTree(private val resolver: ContentResolver, private val t
 
     /** @description Opens a file for writing from the start (`append` false) or at its end. */
     fun write(id: String, append: Boolean = false): OutputStream =
-        resolver.openOutputStream(uri(id), if (append) "wa" else "wt") ?: throw IOException("No stream to write a file.")
+        needing { resolver.openOutputStream(uri(id), if (append) "wa" else "wt") } ?: throw IOException("No stream to write a file.")
 
     /**
      * @description Opens a file to read and write in place (`rw`), for a download that cuts a failed part off again
      * (`FileOutputStream(fd).channel.truncate`). The caller closes it.
      */
     fun openReadWrite(id: String): ParcelFileDescriptor =
-        resolver.openFileDescriptor(uri(id), "rw") ?: throw IOException("No file to write a download into.")
+        needing { resolver.openFileDescriptor(uri(id), "rw") } ?: throw IOException("No file to write a download into.")
 
     /** @description Opens a file for reading. */
-    fun read(id: String): InputStream = resolver.openInputStream(uri(id)) ?: throw IOException("No stream to read a file.")
+    fun read(id: String): InputStream = needing { resolver.openInputStream(uri(id)) } ?: throw IOException("No stream to read a file.")
 
     /** @description Deletes a document (a folder with everything in it). */
     fun delete(id: String) {
-        DocumentsContract.deleteDocument(resolver, uri(id))
+        needing { DocumentsContract.deleteDocument(resolver, uri(id)) }
     }
 }
