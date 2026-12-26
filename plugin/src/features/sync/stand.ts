@@ -16,6 +16,11 @@ export type SyncStand =
 	/** It hasn't joined a vault. `note`: why the vault it came with couldn't join by itself, as the person was told. */
 	| { kind: 'not-joined'; note: string | null }
 	| { kind: 'starting' }
+	/**
+	 * It may not start before the server has said whether this folder is the one this device joined with (join-file.ts,
+	 * `settlePairing`). `problem`: why it hasn't. It is asked again by itself.
+	 */
+	| { kind: 'waits'; problem: string }
 	/** Starting it failed (`problem`), and nothing has started it since. */
 	| { kind: 'not-started'; problem: string }
 	/** The server takes nothing from this device any more, and gives it nothing: see `OFF`. */
@@ -54,13 +59,15 @@ export const offText = (code: OffCode) => `Not syncing: ${OFF[code]}.`
  * @description Where sync stands on this device.
  * @param joined - it has joined a vault
  * @param note - see `SyncStand`
+ * @param waits - see `SyncStand`: why the server hasn't said whether it may start, or null
  * @param starting - sync is starting
  * @param problem - why it couldn't start, until something starts it
  * @param progress - the running engine's, or null when none runs
  */
-export function standOf(at: { joined: boolean; note: string | null; starting: boolean; problem: string | null; progress: SyncProgress | null }): SyncStand {
-	const { joined, note, starting, problem, progress } = at
+export function standOf(at: { joined: boolean; note: string | null; waits: string | null; starting: boolean; problem: string | null; progress: SyncProgress | null }): SyncStand {
+	const { joined, note, waits, starting, problem, progress } = at
 	if (!joined) return { kind: 'not-joined', note }
+	if (waits !== null) return { kind: 'waits', problem: waits }
 	if (starting) return { kind: 'starting' }
 	if (problem !== null) return { kind: 'not-started', problem }
 	if (!progress) return { kind: 'starting' }
@@ -86,6 +93,8 @@ export function standText(stand: SyncStand): string {
 			return `Off: this device hasn't joined a vault, so nothing is sent from it or comes to it.${stand.note ? ` ${stand.note}` : ''}`
 		case 'starting':
 			return 'Starting…'
+		case 'waits':
+			return `Waiting for your server (${stand.problem}). This folder came with a join link, and sync starts here as soon as the server has said whether that link was used. Until then nothing is sent from this device or comes to it. The server is asked again by itself.`
 		case 'not-started':
 			return `Off: sync couldn't start on this device (${stand.problem}), so nothing is sent from it or comes to it. It tries again when Obsidian next starts.`
 		case 'off':

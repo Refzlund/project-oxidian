@@ -24,6 +24,7 @@ test("where sync runs, only an admin's device installs it by itself; anyone else
 	const waits: [SyncStand, string][] = [
 		[{ kind: 'first', done: 312, total: 5400, more: false }, 'It comes through sync, which is still bringing the vault to this device for the first time (312 of 5,400 files).'],
 		[{ kind: 'unreachable', problem: "Couldn't reach the server." }, 'It comes through sync, but your server gives no answer now.'],
+		[{ kind: 'waits', problem: 'Failed to fetch' }, 'It comes through sync, but your server gives no answer now.'],
 		[{ kind: 'starting' }, 'It comes through sync, which is still starting.'],
 		...(['on', 'asks', 'incomplete'] as const).map((kind): [SyncStand, string] => [{ kind }, "It comes through sync once a device of one of your vault's admins has installed it."])
 	]

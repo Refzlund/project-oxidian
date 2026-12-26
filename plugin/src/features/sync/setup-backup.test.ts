@@ -175,13 +175,12 @@ test('a tidy-up that throws never stops sync from starting or the join file from
 		sync.setupBackupPorts = () => {
 			throw new TypeError('window.require is not a function')
 		}
-		sync.start = async () => void ran.push('start')
-		sync.joinFromFile = async () => void ran.push('join file')
+		sync.begin = async () => void ran.push('sync, or the join file')
 		const errors = spyOn(console, 'error').mockImplementation(() => {})
 		try {
 			sync.register()
 			await new Promise((done) => setTimeout(done, 20))
-			expect(ran).toEqual(['start', 'join file'])
+			expect(ran).toEqual(['sync, or the join file'])
 			expect(errors.mock.calls.some(([text]) => String(text).includes("setup's copy"))).toBe(true)
 		} finally {
 			errors.mockRestore()

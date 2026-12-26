@@ -75,10 +75,10 @@ test("an update that didn't go in reads as that, not as a check that failed, and
 	expect(updates(null, { kind: 'on' }, 'Downloading 0.17.0…').says).toBe('Downloading 0.17.0…')
 })
 
-test("sync that couldn't start isn't said to be starting: the Sync page says why, and offers to try again", () => {
+test("sync that couldn't start, or waits for the server's word, isn't said to be starting: the Sync page says why, and offers to try again", () => {
 	const status = (stand: SyncStand) =>
 		read(statusPage, {
-			sync: { stand, progress: null, whoAmI: async () => null, start: async () => {} },
+			sync: { stand, progress: null, whoAmI: async () => null, begin: async () => {} },
 			device: { deviceName: 'Phone', device: { server: 'https://s.dev', vault: 'v' } },
 			serverVersion: null,
 			busy: false,
@@ -87,5 +87,7 @@ test("sync that couldn't start isn't said to be starting: the Sync page says why
 	expect(status({ kind: 'starting' })).toEqual({ says: 'Starting…', buttons: [] })
 	const failed = status({ kind: 'not-started', problem: 'no database' })
 	expect(failed.says).toStartWith("Off: sync couldn't start on this device (no database), so nothing is sent from it or comes to it.")
-	expect(failed.buttons.map((b) => b.textContent)).toEqual(['Try again'])
+	const waits = status({ kind: 'waits', problem: 'Failed to fetch' })
+	expect(waits.says).toStartWith('Waiting for your server (Failed to fetch). This folder came with a join link')
+	for (const { buttons } of [failed, waits]) expect(buttons.map((b) => b.textContent)).toEqual(['Try again'])
 })

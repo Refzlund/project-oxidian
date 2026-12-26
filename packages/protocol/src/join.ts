@@ -58,6 +58,10 @@ export interface JoinTarget {
  *   only when that copy is `JOIN_CHOICES_PLUGIN` or newer; an older one ignores them (0.1.0, released before join
  *   files existed, doesn't read the file at all). The server's `/folders` answers `plugin-too-old` then, and the
  *   setup program writes no choices.
+ * → KEY: whoever writes this file must hand it a code that nothing has used. Where the plugin finds an earlier pairing for
+ *   the same vault (Obsidian on Android keeps it by the folder's path, also when the folder was deleted), it tells by the
+ *   code whose folder this is: one for a device that can still be used means set up anew, and the plugin lets go of that
+ *   pairing and joins with the file. A used or expired one reads as the leftover of that pairing's own join.
  * → GOTCHA: a bad optional field is IGNORED, never the whole file: the join itself still works, and what was
  *   ignored falls back to today's behaviour (the name is asked, a folder is kept, the quiet period is the default).
  *   A bad `folders` entry drops only that entry.

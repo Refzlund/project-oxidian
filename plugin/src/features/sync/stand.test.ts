@@ -18,7 +18,7 @@ const running: SyncProgress = {
 	incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: null },
 	conflictCap: null
 }
-const at = (over: Partial<Parameters<typeof standOf>[0]>) => standOf({ joined: true, note: null, starting: false, problem: null, progress: running, ...over })
+const at = (over: Partial<Parameters<typeof standOf>[0]>) => standOf({ joined: true, note: null, waits: null, starting: false, problem: null, progress: running, ...over })
 const runs = (over: Partial<SyncProgress>) => at({ progress: { ...running, ...over } })
 const refused = (refusal: SyncProgress['refusal'], pullFailed: string) => runs({ connected: false, state: 'offline', refusal, incomplete: { ...running.incomplete, pullFailed } })
 
@@ -27,6 +27,8 @@ test('each way sync can stand on a device is told apart, and nothing reads as if
 		[at({ joined: false, progress: null }), 'not-joined', false, /^Off: this device hasn't joined a vault, so nothing is sent from it or comes to it\.$/],
 		[at({ joined: false, progress: null, note: "This vault's join link has been used or has expired." }), 'not-joined', false, /nothing is sent .*This vault's join link has been used or has expired\.$/],
 		[at({ starting: true }), 'starting', true, /^Starting…$/],
+		[at({ waits: 'Failed to fetch', progress: null }), 'waits', true, /^Waiting for your server \(Failed to fetch\)\. This folder came with a join link.*Until then nothing is sent from this device or comes to it\. The server is asked again by itself\.$/],
+		[at({ joined: false, waits: 'Failed to fetch', progress: null }), 'not-joined', false, /^Off/],
 		[at({ problem: 'no database', progress: null }), 'not-started', false, /^Off: sync couldn't start on this device \(no database\)/],
 		[refused('revoked', 'x'), 'off', false, /^Not syncing: this device was removed from the vault\..*join with a new invite link\.$/],
 		[refused('outdated-client', 'x'), 'off', false, /^Not syncing: your server needs a newer Oxidian/],

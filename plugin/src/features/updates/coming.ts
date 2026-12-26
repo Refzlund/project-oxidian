@@ -25,6 +25,7 @@ export function comingText(stand: SyncStand, { auto, admin }: Whose): string {
 		case 'first':
 			return `It comes through sync, which is still bringing the vault to this device for the first time${firstCount(stand)}. ${now}`
 		case 'unreachable':
+		case 'waits':
 			return `It comes through sync, but your server gives no answer now. ${now}`
 		case 'starting':
 			return `It comes through sync, which is still starting. ${now}`

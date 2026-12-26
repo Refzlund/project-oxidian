@@ -59,8 +59,7 @@ async function listening(plugin: unknown, engineOf: (sync: InstanceType<typeof S
 	try {
 		const sync = new SyncController(plugin as never)
 		sync.setupBackupPorts = () => ({ platform: 'linux', appData: '', storage: { getItem: () => null, removeItem: () => {} }, rm: async () => {} })
-		sync.start = async () => {}
-		sync.joinFromFile = async () => {}
+		sync.begin = async () => {}
 		sync.register()
 		sync.engine = engineOf(sync) as never
 		// Other features hear the same events (a save's editor binding, On-demand): only what reaches the engine counts.
@@ -132,8 +131,7 @@ test('on Windows alone, and only with sync on, a hidden Obsidian gets its ordina
 		const endsWithPlugin: unknown[] = []
 		const sync = new SyncController({ ...plugin, registerInterval: (id: number) => (endsWithPlugin.push(id), clearInterval(id)) } as never)
 		sync.setupBackupPorts = () => ({ platform: 'linux', appData: '', storage: { getItem: () => null, removeItem: () => {} }, rm: async () => {} })
-		sync.start = async () => {}
-		sync.joinFromFile = async () => {}
+		sync.begin = async () => {}
 		sync.register()
 		if (paired) sync.engine = {} as never
 		let looks = 0

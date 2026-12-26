@@ -69,8 +69,8 @@
 	{/if}
 {:else}
 	<SettingItem name="Sync" description={standText(stand)}>
-		{#if stand.kind === 'not-started'}
-			<button disabled={busy} onclick={() => run(() => sync.start())}>Try again</button>
+		{#if stand.kind === 'not-started' || stand.kind === 'waits'}
+			<button disabled={busy} onclick={() => run(() => sync.begin())}>Try again</button>
 		{/if}
 	</SettingItem>
 {/if}

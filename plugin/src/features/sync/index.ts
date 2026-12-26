@@ -23,7 +23,7 @@ import { EditorBindings } from './editor-binding'
 import { ViewBindings } from './view-binding'
 import { askDisk, Asks } from './asked'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink } from './invite'
-import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
+import { askAgainMs, joinWith, runJoinFile, settlePairing, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { askAboutMissing, MissingQuestion } from './missing-notice'
 import { personNoticeText, startedOverText } from './notice-text'
 import { OwnDeletes } from './own-deletes'
@@ -198,12 +198,12 @@ export class SyncController {
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
 		// Back on the network, or back in front (a phone unlocked, a laptop woken): reconnect and catch up now, rather
 		// than at the end of the socket's backoff (up to 30 s) or at the next rescan.
-		plugin.registerDomEvent(window, 'online', () => this.engine?.nudge())
+		plugin.registerDomEvent(window, 'online', () => this.nudge())
 		// (The main window's document: the app is in front when it is.)
 		const doc = window.document
 		plugin.registerDomEvent(doc, 'visibilitychange', () => {
 			if (doc.visibilityState !== 'visible') return
-			this.engine?.nudge()
+			this.nudge()
 			// Back in front: the phone may have moved between Wi-Fi and mobile data, or crossed a border, meanwhile.
 			void this.networkMoved()
 		})
@@ -250,13 +250,8 @@ export class SyncController {
 			this.emit()
 		})
 		app.workspace.onLayoutReady(() => {
-			this.start().catch((e: unknown) => {
-				// REPORT: a feature boundary (startup runs this unawaited). Sync stays off until Obsidian next starts.
-				console.error('Oxidian: sync could not start', e)
-				new Notice(`Oxidian: sync could not start (${e instanceof Error ? e.message : String(e)}). It tries again when Obsidian next starts.`, 0)
-			})
-			// A ready vault's first start joins by itself; after layout so the settings and notices can open.
-			void this.joinFromFile()
+			// Sync with the pairing this device has, or a ready vault's join; after layout so the settings and notices can open.
+			this.begin().catch(this.notStarted)
 			// Setup's copy of Obsidian's localStorage goes once setup's own item reads back (see setup-backup.ts).
 			// Inside a promise and last, so nothing it throws can stop sync's start or the join above.
 			Promise.resolve()
@@ -327,6 +322,87 @@ export class SyncController {
 	/** A fresh server's "Open in Obsidian" link, waiting for the user to finish setting up in settings. */
 	pendingSetup: { server: string; code: string } | null = null
 
+	/** Startup, or a try to do it again, while one runs: a second beside it could start sync, or join, twice. */
+	private beginning: Promise<void> | null = null
+	/**
+	 * The pairing's sync may not start yet: only the server can say whether this folder is that pairing's
+	 * (`settlePairing`), and it didn't. `why`, how often it was asked, and the timer that asks again.
+	 */
+	private waits: { why: string; tries: number; again: number } | null = null
+	/** How often sync was stopped here: what began before the last time goes no further. */
+	private stops = 0
+
+	/**
+	 * What this folder needs when Obsidian has opened it: the sync of the pairing this device has, once it's sure that the
+	 * folder is that pairing's (`settlePairing`), or else a ready vault's own join. Called again: a try to do it again.
+	 * → KEY: the only way in which a pairing that was there before starts to sync. (`start` alone is for one made just now.)
+	 * @throws what `start` throws, and what looking at the join file does: `startProblem` says why from then on
+	 */
+	begin(): Promise<void> {
+		this.beginning ??= this.settleAndStart().finally(() => (this.beginning = null))
+		return this.beginning
+	}
+
+	private async settleAndStart(): Promise<void> {
+		if (this.engine) return
+		const { stops } = this
+		let why: string | null
+		try {
+			why = await settlePairing({ ...this.joinFilePorts(), letGo: () => this.letGo() })
+		} catch (e) {
+			this.startProblem = e instanceof Error ? e.message : String(e)
+			this.emit()
+			throw e
+		}
+		// (The updater may be writing Oxidian's files, which the start looks at: see `changeOwnCode`.)
+		while (this.replacing) await this.replacing
+		// Oxidian was switched off meanwhile, or this device unpaired.
+		if (this.stops !== stops) return
+		if (why !== null) return this.wait(why)
+
+		this.waitNoMore()
+		if (this.device) await this.start()
+		else await this.joinFromFile()
+	}
+
+	/** Sync waits for the server's word, and asks for it again by itself. */
+	private wait(why: string): void {
+		const tries = (this.waits?.tries ?? 0) + 1
+		this.waitNoMore()
+		this.waits = { why, tries, again: window.setTimeout(() => this.askAgain(), askAgainMs(tries)) }
+		this.emit()
+	}
+
+	private waitNoMore(): void {
+		if (this.waits) window.clearTimeout(this.waits.again)
+		this.waits = null
+	}
+
+	/** Asks the server now, where sync waits for its word. */
+	private askAgain(): void {
+		if (this.waits) this.begin().catch(this.notStarted)
+	}
+
+	/** The device is back online, or Obsidian back in front: the server is tried now, whatever waits for it. */
+	private nudge(): void {
+		this.engine?.nudge()
+		if (this.waits) this.waits.tries = 0
+		this.askAgain()
+	}
+
+	private readonly notStarted = (e: unknown): void => {
+		// REPORT: a feature boundary (startup runs this unawaited). Sync stays off until Obsidian next starts.
+		console.error('Oxidian: sync could not start', e)
+		new Notice(`Oxidian: sync could not start (${e instanceof Error ? e.message : String(e)}). It tries again when Obsidian next starts.`, 0)
+	}
+
+	/** Lets go of a pairing that an earlier folder at this one's path had (`settlePairing`). Its database is left as it is: nothing opens it again. */
+	private async letGo(): Promise<void> {
+		console.warn('Oxidian: this folder was set up again after this device joined, so it joins anew')
+		saveDevice(this.plugin.app, null)
+		await this.unmarkPaired()
+	}
+
 	/**
 	 * Starts syncing, when this device has joined a vault.
 	 * @param takeFrom - a database this device shared with another one (moving to its own): its choices and the
@@ -356,7 +432,7 @@ export class SyncController {
 
 	/** Whether sync runs on this device, and what it waits for. */
 	get stand(): SyncStand {
-		return standOf({ joined: !!this.device, note: this.joinNote, starting: this.starting, problem: this.startProblem, progress: this.progress })
+		return standOf({ joined: !!this.device, note: this.joinNote, waits: this.waits?.why ?? null, starting: this.starting, problem: this.startProblem, progress: this.progress })
 	}
 
 	private async startEngine(takeFrom?: string): Promise<void> {
@@ -496,7 +572,7 @@ export class SyncController {
 			await shared?.close()
 			// PROPAGATE, after dropping the engine: its timers and editors must not sync a half-started engine. Only
 			// this one: an unpair or a restart meanwhile may have replaced it.
-			if (this.engine === engine) await this.stop()
+			if (this.engine === engine) await this.stopEngine()
 			// A database from before pairings had their own, which another device of this person (another vault
 			// folder) took first: this pairing gets one of its own, and starts from the server (nothing is deleted).
 			if (e instanceof StoreOfAnotherDevice && !state.store) {
@@ -557,9 +633,20 @@ export class SyncController {
 			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
 	}
 
+	/**
+	 * Stops syncing, as Oxidian is switched off or about to be reloaded. A join that is just using its code is waited for: the pairing it brings is
+	 * kept then, for the next start to go on with (`paired`).
+	 */
 	async stop(): Promise<void> {
+		await this.stopEngine()
+		await this.joining
+	}
+
+	private async stopEngine(): Promise<void> {
 		// Another start may follow, in another instance of Oxidian too: this one's updater must not write beside its sync.
 		this.startProblem = null
+		this.stops++
+		this.waitNoMore()
 		// First, before anything is awaited: the plugin may be unloading (closed, or updating itself).
 		this.progressNotice.close()
 		this.question.over()
@@ -588,10 +675,11 @@ export class SyncController {
 		personName: string,
 		deviceName: string
 	): Promise<void> {
+		const { stops } = this
 		const keys = await generateKeys()
 		const device = await setupVault(fetch, server, vault, { ...auth, personName, deviceName }, keysFrom(keys))
 		this.pendingSetup = null
-		await this.paired({ device, keys, deviceName })
+		await this.paired({ device, keys, deviceName }, undefined, stops)
 	}
 
 	/**
@@ -601,7 +689,8 @@ export class SyncController {
 	async join(link: string, deviceName: string, personName?: string): Promise<void> {
 		const invite = parseInvite(link)
 		if (!invite) throw new Error('That is not an Oxidian invite link.')
-		await joinWith(
+		const { stops } = this
+		const joined = joinWith(
 			{
 				adapter: this.plugin.app.vault.adapter,
 				claim: async (inv, name, person) => {
@@ -612,44 +701,39 @@ export class SyncController {
 				paired: (state, joinedCodeHash) => {
 					this.pendingInvite = ''
 					this.pendingNames = {}
-					return this.paired(state, joinedCodeHash)
+					return this.paired(state, joinedCodeHash, stops)
 				}
 			},
 			invite,
 			deviceName,
 			personName
 		)
+		// RECOVER: whoever asked for the join is told; `stop` only waits for its end.
+		this.joining = joined.catch(() => {})
+		await joined.finally(() => (this.joining = null))
 		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
 		await this.remindRecoveryLink(this.engine)
 	}
 
-	// ── A ready vault's join file (see join-file.ts) ──
+	/** A join under way, from before its code is used until sync has started with the pairing. */
+	private joining: Promise<void> | null = null
 
-	private joiningFromFile = false
+	// ── A ready vault's join file (see join-file.ts) ──
 
 	/**
 	 * On startup: when this vault holds a join file and this device hasn't joined a vault yet, joins with it as an
 	 * `oxidian-invite` link would — by itself for a device code, or a new person whose name the setup program
-	 * asked; through the join form otherwise. Never blocks startup, and does nothing on a paired device (except
-	 * delete its own leftover join file).
+	 * asked; through the join form otherwise. Does nothing on a paired device. Never throws.
 	 */
-	async joinFromFile(): Promise<void> {
-		if (this.joiningFromFile) return
-		this.joiningFromFile = true
+	private async joinFromFile(): Promise<void> {
 		try {
-			await this.useJoinFile()
+			await runJoinFile(this.joinFilePorts())
 		} catch (e) {
 			// REPORT: a feature boundary (startup runs this unawaited). The file stays, so the next start tries again.
 			console.error('Oxidian: joining with the join file failed', e)
 			new Notice(`Oxidian couldn't use this vault's join file: ${e instanceof Error ? e.message : String(e)}`, 0)
-		} finally {
-			this.joiningFromFile = false
 		}
-	}
-
-	private async useJoinFile(): Promise<void> {
-		await runJoinFile(this.joinFilePorts())
 	}
 
 	/** After joining: deletes this vault's join file if it was for the vault just joined. */
@@ -837,7 +921,7 @@ export class SyncController {
 	 */
 	async unpair(): Promise<void> {
 		const state = this.device
-		await this.stop()
+		await this.stopEngine()
 		saveDevice(this.plugin.app, null)
 		await this.unmarkPaired()
 		if (state?.store)
@@ -897,15 +981,28 @@ export class SyncController {
 	/**
 	 * Runs `run`, which writes Oxidian's own files in this synced vault (its updater), while sync leaves them alone: see
 	 * `SyncEngine.changeOwnCode`.
-	 * → KEY: where sync couldn't start, `run` runs all the same. Nothing else writes there then, and a version whose sync
-	 *   can't start would otherwise be one no device ever gets out of.
+	 * → KEY: where sync couldn't start, or may not yet, `run` runs all the same. Nothing else writes there then, and a
+	 *   version whose sync can't start would otherwise be one no device ever gets out of. A start waits for it (`begin`).
 	 * @param asked - the person asked for it just now: it doesn't wait for a long sync to end
 	 * @throws what `run` throws, or that sync hasn't started yet (it starts with Oxidian: nothing may change the files it
 	 *   is about to look at)
 	 */
 	async changeOwnCode<T>(run: (coming: boolean) => Promise<T>, asked = false): Promise<T> {
 		if (this.engine) return this.engine.changeOwnCode(run, asked)
-		if (this.startProblem === null) throw new Error("Sync isn't running on this device yet.")
+		if (this.startProblem === null && !this.waits) throw new Error("Sync isn't running on this device yet.")
+		const done = this.changeWithoutSync(run)
+		// RECOVER: whoever asked for it is told what went wrong; a start only waits for its end.
+		const replacing = done.then(() => {}, () => {}).finally(() => {
+			if (this.replacing === replacing) this.replacing = null
+		})
+		this.replacing = replacing
+		return done
+	}
+
+	/** Oxidian's own files are being replaced while no sync runs here. */
+	private replacing: Promise<void> | null = null
+
+	private async changeWithoutSync<T>(run: (coming: boolean) => Promise<T>): Promise<T> {
 		const { adapter, configDir } = this.plugin.app.vault
 		// (The updater writes it last, whatever else changed.)
 		const manifest = `${configDir}/plugins/${this.plugin.manifest.id}/manifest.json`
@@ -1035,9 +1132,11 @@ export class SyncController {
 	 * @param joinedCodeHash - `seedCodeHash` of the join code the pairing was just claimed with (none for a vault set
 	 *   up here): kept in the pairing's own new database before the engine's first start, so the engine imports a
 	 *   file list the phone app wrote for that code (sync-client `JOINED_CODE_HASH`). Nothing else of the code is kept.
+	 * @param stops - `stops` as it was before the server was asked for the pairing. Oxidian may have been switched off
+	 *   meanwhile, and its next instance be at work in this folder: the pairing is kept then, and left to that one's start
 	 * @throws what saving the pairing, writing that database or starting throws
 	 */
-	private async paired(state: DeviceState, joinedCodeHash?: string): Promise<void> {
+	private async paired(state: DeviceState, joinedCodeHash?: string, stops = this.stops): Promise<void> {
 		this.pairedHere = true
 		this.joinNote = null
 		const pairing = newPairing(state)
@@ -1045,7 +1144,7 @@ export class SyncController {
 		// After the pairing is saved: a hash in a database no pairing names would be read by nothing. The database is
 		// new (named by the device the claim just made), so no earlier join's hash can be in it.
 		if (joinedCodeHash) await this.keepJoinedCode(storeOf(pairing), joinedCodeHash)
-		await this.start()
+		if (this.stops === stops) await this.start()
 	}
 
 	/** Writes the join code's hash into the engine's database `name`, closing it again before `start` opens it. */
