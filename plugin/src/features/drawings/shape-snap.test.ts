@@ -72,6 +72,15 @@ describe('open strokes', () => {
 
 	test('a dot is too small to be a shape', () => {
 		expect(recognizeShape(traced([[0, 0], [4, 2]]))).toBeNull()
+		// Handwriting: an "l", an "L" and a square letter are letters, at any zoom; as big again, they're shapes.
+		const letters: [number, number][][] = [[[0, 0], [2, 45]], [[0, 0], [0, 40], [28, 40]], [[0, 0], [40, 0], [40, 40], [0, 40], [0, 0]]]
+		for (const letter of letters) {
+			expect(recognizeShape(traced(letter))).toBeNull()
+			expect(recognizeShape(traced(letter), 0.5)).toBeNull()
+			expect(recognizeShape(traced(letter.map(([x, y]) => [x * 3, y * 3])))).not.toBeNull()
+			// A highlighter doesn't write: held over a short word, it straightens.
+			expect(recognizeShape(traced(letter), 1, false)).not.toBeNull()
+		}
 	})
 })
 

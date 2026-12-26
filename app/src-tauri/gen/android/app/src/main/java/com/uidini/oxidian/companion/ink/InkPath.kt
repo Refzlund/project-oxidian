@@ -15,7 +15,7 @@ import kotlin.math.sin
 	     A pen stroke's outline
 	──────────────────────────────
 	A faithful port of `inkPath` in packages/drawing/src/ink.ts and of the parts of perfect-freehand 1.2.3
-	(`getStroke`) it uses, so a day's handwriting on a widget has the same shape as in Obsidian and in the
+	(`getStrokeOutlinePoints`) it uses, so a day's handwriting on a widget has the same shape as in Obsidian and in the
 	app's writing screen.
 
 	→ KEY: port, don't improve. Every formula keeps the original's order of operations (even
@@ -92,8 +92,8 @@ private fun outline(line: List<DoubleArray>, size: Double, options: InkOptions):
     val thinning = if (options.widthBy.isNotEmpty()) 0.6 else 0.0
     val scale = max(1.0, OUTLINE_SIZE / size)
     val scaled = if (scale == 1.0) line else line.map { p -> DoubleArray(p.size) { if (it < 2) p[it] * scale else p[it] } }
-    val strokePoints = strokePoints(scaled, size * scale, options.complete)
-    val shape = outlinePoints(strokePoints, size * scale, thinning, 0.6, options.complete)
+    val strokePoints = strokePoints(scaled)
+    val shape = outlinePoints(strokePoints, size * scale, thinning, 0.2, options.complete)
     return if (scale == 1.0) shape else shape.map { doubleArrayOf(it[0] / scale, it[1] / scale) }
 }
 
@@ -245,7 +245,7 @@ private fun wobbled(line: List<DoubleArray>, seed: String, amount: Double, size:
     }
 }
 
-// ── perfect-freehand 1.2.3: getStrokePoints + getStrokeOutlinePoints ──
+// ── perfect-freehand 1.2.3: getStrokeOutlinePoints ──
 
 private const val FIXED_PI = PI + 0.0001
 private const val START_CAP_SEGMENTS = 13
@@ -253,8 +253,6 @@ private const val END_CAP_SEGMENTS = 29
 private const val CORNER_CAP_SEGMENTS = 13
 private const val END_NOISE_THRESHOLD = 3.0
 private const val MIN_RADIUS = 0.01
-private const val DEFAULT_FIRST_PRESSURE = 0.25
-private const val DEFAULT_PRESSURE = 0.5
 
 /** A point of a stroke after perfect-freehand's first pass. */
 private class StrokePoint(val point: DoubleArray, val pressure: Double, var vector: DoubleArray, val distance: Double, val runningLength: Double)
@@ -284,43 +282,20 @@ private fun rotAround(a: DoubleArray, c: DoubleArray, r: Double): DoubleArray {
     return doubleArrayOf(nx + c[0], ny + c[1])
 }
 
-/** `getStrokePoints` with streamline 0. */
-private fun strokePoints(input: List<DoubleArray>, size: Double, isComplete: Boolean): List<StrokePoint> {
-    if (input.isEmpty()) return emptyList()
-    // streamline 0: t = 0.15 + (1 - 0) * 0.85
-    val t = 0.15 + (1 - 0.0) * 0.85
-    var pts: List<DoubleArray> = input
-    if (pts.size == 2) {
-        val last = pts[1]
-        val base = pts.subList(0, 1).toMutableList()
-        for (i in 1 until 5) base.add(lrp(base[0], last, i / 4.0))
-        pts = base
-    }
-    if (pts.size == 1) {
-        val p = pts[0]
-        pts = listOf(p, add(p, doubleArrayOf(1.0, 1.0)) + p.drop(2))
-    }
-    fun pressureOf(p: DoubleArray, fallback: Double) = p.getOrNull(2)?.takeIf { it >= 0 } ?: fallback
-
+/** The line's points as the outliner takes them (`strokePoints` in ink.ts), already scaled. */
+private fun strokePoints(line: List<DoubleArray>): List<StrokePoint> {
     val out = ArrayList<StrokePoint>()
-    out.add(StrokePoint(doubleArrayOf(pts[0][0], pts[0][1]), pressureOf(pts[0], DEFAULT_FIRST_PRESSURE), doubleArrayOf(1.0, 1.0), 0.0, 0.0))
-    var reachedMinimum = false
     var runningLength = 0.0
-    var prev = out[0]
-    val maxIndex = pts.size - 1
-    for (i in 1 until pts.size) {
-        val point = if (isComplete && i == maxIndex) doubleArrayOf(pts[i][0], pts[i][1]) else lrp(prev.point, pts[i], t)
-        if (prev.point[0] == point[0] && prev.point[1] == point[1]) continue
-        val distance = dist(point, prev.point)
+    for (p in line) {
+        val point = doubleArrayOf(p[0], p[1])
+        val last = out.lastOrNull()
+        val distance = if (last != null) hypot(point[0] - last.point[0], point[1] - last.point[1]) else 0.0
+        if (last != null && distance == 0.0) continue
         runningLength += distance
-        if (i < maxIndex && !reachedMinimum) {
-            if (runningLength < size) continue
-            reachedMinimum = true
-        }
-        prev = StrokePoint(point, pressureOf(pts[i], DEFAULT_PRESSURE), uni(sub(prev.point, point)), distance, runningLength)
-        out.add(prev)
+        val vector = if (last != null) doubleArrayOf((last.point[0] - point[0]) / distance, (last.point[1] - point[1]) / distance) else doubleArrayOf(1.0, 1.0)
+        out.add(StrokePoint(point, p.width(), vector, distance, runningLength))
     }
-    out[0].vector = out.getOrNull(1)?.vector ?: doubleArrayOf(0.0, 0.0)
+    if (out.size > 1) out[0].vector = out[1].vector
     return out
 }
 

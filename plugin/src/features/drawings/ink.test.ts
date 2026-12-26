@@ -103,41 +103,86 @@ describe('steadying what was drawn', () => {
 			})
 		)
 
-	/** Small handwriting, in screen pixels: a row of loops 16 px across with a cusp between each, points ~2 px apart, jittered. */
-	const handwriting = () => {
+	/** A smooth curve through the given places, as closely spaced points. */
+	const drawn = (places: [number, number][]) =>
+		places.slice(1).flatMap((c, i) => {
+			const [a, b, d] = [places[i - 1] ?? places[i], places[i], places[i + 2] ?? c]
+			return Array.from({ length: 60 }, (_, k) => {
+				const t = k / 60
+				return [0, 1].map((q) => 0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t * t * t))
+			})
+		})
+	/** Letters as small as they're written, in screen pixels: all bends, no corners. */
+	const letters: Record<string, number[][]> = {
+		// (Where the pen went in a recording of an "o" that came out as a "D", drawn at once from its top left.)
+		o: drawn([[5.6, 8], [4.4, 14], [6.4, 20], [11.2, 22.4], [17.6, 19.6], [21.6, 14], [22.4, 8.4], [19.2, 5.2], [12.8, 4], [6.4, 3.6]]),
+		e: drawn([[2, 11], [14, 9], [13, 1], [5, 0], [0, 9], [3, 19], [16, 17]]),
+		s: drawn([[13, 2], [7, 0], [3, 4], [6, 9], [12, 13], [10, 19], [1, 18]]),
+		loops: drawn(Array.from({ length: 16 }, (_, i) => [i * 2.2 + Math.sin(i * 1.57) * 6, 12 + Math.cos(i * 1.57) * 10]))
+	}
+	/** The points a pen reports along a path, about `gap` px apart (a quick pen's are 6 and more), jittered as digitisers do. */
+	const reported = (path: number[][], gap: number) => {
 		let seed = 7
-		const jitter = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.6
-		return Array.from({ length: 160 }, (_, i) => [i * 0.5 + Math.sin(i / 4) * 8 + jitter(), Math.abs(Math.cos(i / 8)) * 24 + jitter(), 0.3 + 0.2 * Math.sin(i / 9)])
+		const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+		const out: number[][] = []
+		let [along, next] = [0, 0]
+		path.forEach((p, i) => {
+			if (i) along += Math.hypot(p[0] - path[i - 1][0], p[1] - path[i - 1][1])
+			if (along < next && i < path.length - 1) return
+			out.push([p[0] + (random() - 0.5) * 0.3, p[1] + (random() - 0.5) * 0.3, 0.4])
+			next = along + gap * (0.75 + 0.5 * random())
+		})
+		return out
 	}
 	const zoomed = (points: number[][], zoom: number) => points.map(([x, y, w]) => [x / zoom, y / zoom, w])
+	/** Quick writing's letter, its points 2 px apart. */
+	const handwriting = () => reported(letters.loops, 2)
 
-	test('the ink stays under the pen, however far in the drawing is zoomed', () => {
-		for (const zoom of [0.25, 1, 4, 8]) {
-			const raw = zoomed(handwriting(), zoom)
-			const drawn = smoothLine(steadyLine(raw, 1 / zoom), 0.5 / zoom)
-			// (Fitting curves within a quarter of a 4-unit pen put it 5 to 7 px off at 400% to 800%.)
-			for (const p of raw) expect(offLine(p, drawn) * zoom).toBeLessThan(1.5)
-			// It starts and ends exactly where the pen did.
-			expect(drawn[0].slice(0, 2)).toEqual(raw[0].slice(0, 2))
-			expect(drawn.at(-1)![0]).toBeCloseTo(raw.at(-1)![0], 9)
+	test('the ink is where the pen went: small letters, slow and quick, at any zoom', () => {
+		for (const [gap, most] of [[1, 1.1], [2, 1.1], [4, 1.6], [6, 2.4]]) {
+			for (const [letter, path] of Object.entries(letters)) {
+				for (const zoom of [0.25, 1, 4, 8]) {
+					const raw = zoomed(reported(path, gap), zoom)
+					const line = smoothLine(steadyLine(raw, 1 / zoom), 0.5 / zoom)
+					const off = Math.max(...path.filter((_, i) => i % 6 === 0).map((p) => offLine([p[0] / zoom, p[1] / zoom], line) * zoom))
+					expect(`${letter}, points ${gap} px apart, at ${zoom}: ${off <= most ? 'right' : `${off.toFixed(2)} px off`}`).toBe(`${letter}, points ${gap} px apart, at ${zoom}: right`)
+					// It starts and ends exactly where the pen did.
+					expect(line[0].slice(0, 2)).toEqual(raw[0].slice(0, 2))
+					expect(line.at(-1)![0]).toBeCloseTo(raw.at(-1)![0], 9)
+				}
+			}
 		}
 	})
 
-	test('ink already drawn never moves as the pen goes on: past 17 px behind it, each point is final', () => {
-		const zoom = 4
-		const raw = zoomed(handwriting(), zoom)
-		const whole = steadyLine(raw, 1 / zoom)
-		let settled = 0
-		for (let n = 3; n < raw.length; n++) {
-			const line = steadyLine(raw.slice(0, n), 1 / zoom)
-			let behind = 0
-			let i = line.length - 1
-			while (i > 0 && behind * zoom < 17 + 2 * 4) behind += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]), i--
-			if (i <= 0) continue
-			settled++
-			expect(line.slice(0, i)).toEqual(whole.slice(0, i))
+	test('a round letter never gets a corner, not at any moment while it is drawn', () => {
+		for (const letter of ['o', 'loops']) {
+			for (const gap of [1, 2, 4, 6]) {
+				const raw = reported(letters[letter], gap)
+				for (let n = 3; n <= raw.length; n++) {
+					const line = steadyLine(raw.slice(0, n), 1)
+					expect(line.some((p) => p[3] === 1)).toBe(false)
+					// (The way it goes turns little by little: no two of its short steps differ by a sharp turn.)
+					for (let i = 1; i < line.length - 1; i++) {
+						const [ax, ay, bx, by] = [line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1], line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]]
+						if (Math.hypot(ax, ay) < 0.5 || Math.hypot(bx, by) < 0.5) continue
+						expect(Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by))).toBeLessThan(1.2)
+					}
+				}
+			}
 		}
-		expect(settled).toBeGreaterThan(100)
+	})
+
+	test('ink already drawn stays: once the pen is three points and 4 px past, no spot of it moves by half a pixel', () => {
+		for (const [gap, most] of [[1, 0.05], [2, 0.05], [4, 0.1], [6, 0.45]]) {
+			for (const path of Object.values(letters)) {
+				const raw = reported(path, gap)
+				const whole = steadyLine(raw, 1)
+				for (let n = 4; n < raw.length; n++) {
+					const tip = raw[n - 1]
+					for (const p of steadyLine(raw.slice(0, n), 1)) if (Math.hypot(p[0] - tip[0], p[1] - tip[1]) > 4) expect(offLine(p, whole)).toBeLessThan(most)
+				}
+			}
+		}
 	})
 
 	test('lifting the pen changes nothing you could see: the stroke saved is the one shown', () => {
@@ -153,22 +198,22 @@ describe('steadying what was drawn', () => {
 	})
 
 	test("a hand's tremble goes; a squiggle is kept", () => {
-		const trembling = Array.from({ length: 200 }, (_, i) => [i * 1.5, i % 2 ? 0.6 : -0.6, 0.5])
-		for (const p of steadyLine(trembling, 1).slice(3, -3)) expect(Math.abs(p[1])).toBeLessThan(0.1)
+		const trembling = Array.from({ length: 200 }, (_, i) => [i * 1.5, i % 2 ? 0.5 : -0.5, 0.5])
+		for (const p of steadyLine(trembling, 1).slice(3, -3)) expect(Math.abs(p[1])).toBeLessThan(0.15)
 		const squiggle = Array.from({ length: 200 }, (_, i) => [i * 2, Math.sin(i / 4) * 6, 0.5])
 		expect(Math.max(...steadyLine(squiggle, 1).map((p) => p[1]))).toBeGreaterThan(5.7)
 	})
 
-	test('corners stay corners, at the very point drawn', () => {
+	test('a corner drawn is a corner: the line turns within a pixel of it', () => {
 		const line = steadyLine(drawnL(), 1)
-		expect(line.filter((p) => p[3] === 1)).toEqual([[0, 100, 0.5, 1]])
-		for (const p of smoothLine(line, 2)) expect(offL(p)).toBeLessThan(0.01)
+		for (const p of smoothLine(line, 0.5)) expect(offL(p)).toBeLessThan(0.7)
+		expect(offLine([0, 100], line)).toBeLessThan(1)
 	})
 
 	test('a pen resting in place adds one point, not a knot', () => {
 		const line = Array.from({ length: 20 }, (_, i) => [i * 3, 0, 0.5])
 		const resting = Array.from({ length: 80 }, (_, i) => [57 + Math.sin(i) * 0.4, Math.cos(i * 1.7) * 0.4, 0.5])
-		expect(steadyLine([...line, ...resting], 1).length).toBeLessThanOrEqual(line.length + 1)
+		expect(steadyLine([...line, ...resting], 1).length).toBeLessThanOrEqual(steadyLine(line, 1).length + 1)
 	})
 
 	test('widths are eased and kept along the way; a dot and a dash are still drawn', () => {

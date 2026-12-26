@@ -25,19 +25,29 @@ const degrees = (radians: number) => (radians * 180) / Math.PI
 const radians = (deg: number) => (deg * Math.PI) / 180
 
 /**
+ * The smallest stroke taken for a shape, corner to corner on screen in pixels (about 1.5 cm on a phone). Handwriting is
+ * smaller, and its letters are shapes: an "o" is an ellipse, an "l" a line. Someone writing slowly rests the pen at the
+ * end of one, and must get back the letter they wrote.
+ */
+const smallestShape = 80
+/** The same for a highlighter, which isn't written with: one held over a short word is meant to be straight. */
+const smallestMark = 16
+
+/**
  * The shape a stroke was meant to be, or null when it isn't clearly one (a squiggle stays a squiggle).
  *
  * @param raw - The stroke's points as drawn, in drawing units (x, y, width).
  * @param zoom - Screen pixels per drawing unit: how small is "too small to be a shape" is felt on screen.
+ * @param written - Whether the tool is one people write with, so a small stroke may be a letter.
  */
-export function recognizeShape(raw: readonly (readonly number[])[], zoom = 1): SnappedShape | null {
+export function recognizeShape(raw: readonly (readonly number[])[], zoom = 1, written = true): SnappedShape | null {
 	const pts: Point[] = []
 	for (const p of raw) if (!pts.length || pts[pts.length - 1].x !== p[0] || pts[pts.length - 1].y !== p[1]) pts.push({ x: p[0], y: p[1] })
 	if (pts.length < 4) return null
 	const xs = pts.map((p) => p.x)
 	const ys = pts.map((p) => p.y)
 	const size = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
-	if (size * zoom < 16) return null
+	if (size * zoom < (written ? smallestShape : smallestMark)) return null
 	const width = median(raw.map((p) => p[2] ?? 0.5))
 
 	const gap = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y)

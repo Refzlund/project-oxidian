@@ -2457,7 +2457,7 @@
 	/** The stroke being drawn, held still: it becomes the shape it looks like, if it looks like one. */
 	function snapHeldStroke() {
 		if (gesture?.kind !== 'stroke' || liveShape || liveStroke.length < 4) return
-		const shape = recognizeShape(liveStroke, camera.zoom)
+		const shape = recognizeShape(liveStroke, camera.zoom, tool !== 'highlighter')
 		if (!shape) return
 		const [x, y] = liveStroke[liveStroke.length - 1]
 		heldShape = { shape, from: { x, y } }
@@ -2492,7 +2492,7 @@
 		})
 	}
 
-	/** The stroke being drawn, as it will be saved: its shape, or its points steadied (`steadyLine`), with widths and corners. */
+	/** The stroke being drawn, as it will be saved: its shape, or its points steadied (`steadyLine`), with widths. */
 	function inkedLive(): InkPoint[] {
 		if (liveShape) return liveShape
 		const byPressure = style.widthBy.includes('pressure') && livePressure
