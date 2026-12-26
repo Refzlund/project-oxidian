@@ -5330,6 +5330,26 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	font-size: var(--font-ui-small);
 }
 
+/* The question about copies of Private notes that others see (`sync/sharing/open-copies.ts`): as many as fifty files in a notice. */
+.oxidian-open-copies {
+	max-height: 40vh;
+	margin: var(--size-4-2) 0;
+	overflow-y: auto;
+}
+.oxidian-open-copies > div {
+	margin-bottom: var(--size-4-2);
+}
+.oxidian-open-copies-path {
+	overflow-wrap: anywhere;
+	font-weight: var(--font-semibold);
+}
+.oxidian-open-copies-answers {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	margin-top: var(--size-4-1);
+}
+
 /* The Sharing view's modal: wide enough for the tree and its details side by side. */
 .modal.oxidian-sharing-modal {
 	width: min(960px, 94vw);

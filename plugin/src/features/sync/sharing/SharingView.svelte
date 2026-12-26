@@ -4,7 +4,7 @@
 	import { AGENT_MADE } from '../held'
 	import type { SharingModel } from './model.svelte'
 	import { isMarkedOpen, toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
-	import { ABOUT_PRIVATE, accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel } from './wording'
+	import { ABOUT_COPIES, ABOUT_PRIVATE, accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel } from './wording'
 	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, MODE_CHOICES } from './device-choice'
 
 	interface Props {
@@ -333,6 +333,7 @@
 					this device keeps.
 				</p>
 				<p class="oxidian-sharing-hint">{ABOUT_PRIVATE}</p>
+				<p class="oxidian-sharing-hint">{ABOUT_COPIES}</p>
 			{/if}
 		</aside>
 	</div>

@@ -432,6 +432,7 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
 	const now = await ctx.fs.stat(path);
 	// Nor is one fetched for a name it's being moved from: the look after the move brings it where it went.
+	if (!now && (await ctx.comesLater(path))) return;
 	if (!sameStat(now, seen.exists ? seen : null) || (!now && movesAlong(ctx, path))) return lookAgain(ctx, path);
 	if (ctx.staging?.wants(path)) return ctx.staging.stage(path, remote, seen);
 
@@ -456,6 +457,7 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 		// Told even if the file that replaces it failed to land: the person's own version is there now.
 		if (arrival.moved) keptBoth(ctx, path, arrival.moved);
 	}
+	if (arrival.comesLater) return;
 	if (arrival.same) return record(ctx, path, remote, arrival.same);
 	// (Nowhere after all: a stand-in it was about to replace stays one.)
 	const left = ctx.tree.get(path);
@@ -507,6 +509,8 @@ class Arrival {
 	gaveWay: string | null = null;
 	/** The file here holds what came down already (another sync tool brought it): nothing to write. */
 	same: DiskState | null = null;
+	/** Another program took the file here away meanwhile (`Ctx.comesLater`): nothing is written now. */
+	comesLater = false;
 	private readonly began: number;
 
 	constructor(
@@ -527,7 +531,7 @@ class Arrival {
 		if (!here) {
 			// Moved in the vault, with the move queued behind this: written here, it would stay beside the moved file,
 			// whose own look brings it down. Deleted: the server's version is the newer, and comes back (see `plan`).
-			if (movesAlong(ctx, path)) return null;
+			if ((this.comesLater = await ctx.comesLater(path)) || movesAlong(ctx, path)) return null;
 			const rec = ctx.tree.get(path);
 			if (rec && ctx.gone) await ctx.gone.comesBack([rec]);
 			return { path, over: null };

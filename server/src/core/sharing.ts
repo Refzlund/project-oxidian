@@ -882,8 +882,9 @@ export class Sharing implements EmbedAccessHost {
 	 * - `agent-made`: an access that was given files others can't see made it (agent-made.ts), and which;
 	 * - `was-closed`: somebody couldn't see it where it was before, and no device saw it move (left-closed.ts).
 	 * `embedded`: an attachment no note of the owner's embeds (sharing it then follows the rules alone).
+	 * `like`: the file of the owner's that a `was-closed` one may be a copy of. For the owner alone.
 	 */
-	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made' | 'was-closed'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean }[] {
+	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made' | 'was-closed'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean; like?: string }[] {
 		const makers = this.waitingMade(owner);
 		const wasClosed = this.leftClosed.waiting(owner);
 		const rows = this.sql.all<FileRow & { device_name: string | null; held_itself: number }>(
@@ -908,7 +909,8 @@ export class Sharing implements EmbedAccessHost {
 			reason: r.wait_device ? 'waiting' : makers.has(r.file_id) ? 'agent-made' : wasClosed.has(r.file_id) ? 'was-closed' : 'held',
 			agent: r.wait_device ? undefined : (makers.get(r.file_id) ?? undefined),
 			device: r.wait_device ? (r.device_name ?? 'a removed device') : null,
-			embedded: this.isNote(r) || this.embedders(r).length > 0
+			embedded: this.isNote(r) || this.embedders(r).length > 0,
+			like: (!r.wait_device && !makers.has(r.file_id) && wasClosed.get(r.file_id)) || undefined
 		}));
 	}
 

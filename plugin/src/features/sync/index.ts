@@ -27,6 +27,7 @@ import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetup
 import { askAboutMissing, MissingQuestion } from './missing-notice'
 import { personNoticeText, startedOverText } from './notice-text'
 import { OwnDeletes } from './own-deletes'
+import { OwnMakes } from './own-makes'
 import { TellHeld } from './tell-held'
 import { removePairedFile, writePairedFile } from './paired-file'
 import { peopleList, type PeopleList } from './people-rows'
@@ -76,6 +77,8 @@ export class SyncController {
 	private readonly question = new MissingQuestion()
 	/** Tells what is deleted in Obsidian from what other programs delete; null where that can't be told. */
 	private ownDeletes: OwnDeletes | null = null
+	/** Tells the files made in Obsidian from those of other programs; null where that can't be told. */
+	private ownMakes: OwnMakes | null = null
 	private store: (LocalStore & { close(): Promise<void> }) | null = null
 	private readonly listeners = new Set<() => void>()
 	/** The editors bound to their notes' Yjs documents (comments write through them: `writeUntracked`). */
@@ -127,6 +130,8 @@ export class SyncController {
 		plugin.registerEvent(app.vault.on('modify', changed))
 		this.ownDeletes = OwnDeletes.watch(app)
 		plugin.register(() => this.ownDeletes?.stop())
+		this.ownMakes = OwnMakes.watch(app)
+		plugin.register(() => this.ownMakes?.stop())
 		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path, file.stat)))
 		plugin.registerEvent(
 			app.vault.on('rename', (file, old) => {
@@ -259,6 +264,7 @@ export class SyncController {
 	/** What waits for this person to share it, told of in one line. */
 	private readonly tellHeld = new TellHeld({
 		held: async () => (await this.engine?.api.held()) ?? { files: [], folders: [] },
+		pathOf: (fileId) => this.engine?.pathOfFile(fileId) ?? null,
 		told: () => (this.plugin.app.loadLocalStorage(HELD_TOLD_KEY) as string[] | null) ?? [],
 		setTold: (keys) => this.plugin.app.saveLocalStorage(HELD_TOLD_KEY, keys.length ? keys : null),
 		notice: (text) => new Notice(text, 0),
@@ -348,6 +354,7 @@ export class SyncController {
 			transfers: Platform.isMobile ? LIMITS.transfersMobile : LIMITS.transfersDesktop,
 			ownCodeByUpdaterOnly: !Platform.isDesktopApp,
 			deletedBy: (path) => this.deletedBy(path),
+			madeBy: (path) => this.ownMakes?.by(path) ?? null,
 			// Timings of each file operation (vault event, commit sent and answered, push heard, entry applied), for
 			// finding where a slow one waited: in the developer console at its Verbose level.
 			trace: (event, fields) => console.debug(`Oxidian sync: ${event} ${new Date(fields.at).toISOString().slice(11, 23)}`, fields),

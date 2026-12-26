@@ -77,6 +77,10 @@ export function accessLines(node: FileNode, names: Names, now: number, skew = 0)
 /** What Private is about. True of every access, also one that isn't given Private files yet: its page says that. */
 export const ABOUT_PRIVATE = 'Private keeps a file from other people and their AIs. What your own AI gets, you choose in Settings → Oxidian → Sync → AI access.'
 
+/** What Private on a file covers, and a Private folder more than that. */
+export const ABOUT_COPIES =
+	'Private on a file covers only that file. If another program makes a copy with most of its text, that waits until you share it. A copy you make in Obsidian is shared like any new file. In a Private folder, all your files are Private.'
+
 /** The sentence for a locked toggle. */
 export const lockedText = (folder: string) => `Private, from folder ${folder}`
 

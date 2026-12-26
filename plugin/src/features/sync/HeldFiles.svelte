@@ -4,6 +4,7 @@
 	import type { MarkedFolder } from '@oxidian/protocol'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import type { SyncController } from './index'
+	import { likeText } from './notice-text'
 	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion } from './held'
 
 	interface Props {
@@ -69,6 +70,11 @@
 		await load()
 		busy = false
 	}
+	/** Which file it may be a copy of, where that's known. */
+	const likeWhat = (f: HeldFile): string => {
+		const path = f.like && sync.engine?.pathOfFile(f.like)
+		return path ? `${likeText(path)}.` : ''
+	}
 	const shareOne = (f: HeldFile) => {
 		const warning = shareWarning(f)
 		return share([f], warning && `${f.path}\n\n${warning}\n\nShare it now?`)
@@ -103,6 +109,6 @@
 		<SettingItem name={group.title} description={group.why}>
 			{#if group.files.length > 1}<button class="mod-cta" disabled={busy} onclick={() => share(group.files, shareAllQuestion(group.files))}>Share all {group.files.length}</button>{/if}
 		</SettingItem>
-		{#each group.files as f (f.fileId)}{@render row(f, '')}{/each}
+		{#each group.files as f (f.fileId)}{@render row(f, likeWhat(f))}{/each}
 	{/each}
 {/if}

@@ -157,6 +157,9 @@ export interface SocketLike {
  */
 export type DeletedBy = 'here' | 'under way' | 'another';
 
+/** Who made a file: 'here' is in the app that sync runs in, by the person, a plugin or sync itself; 'another': another program. */
+export type MadeBy = 'here' | 'another';
+
 export interface Clock {
 	now(): number;
 	after(ms: number, fn: () => void): () => void;
@@ -303,6 +306,11 @@ export interface Ports {
 	 * taken for the person's own delete.
 	 */
 	deletedBy?: (path: string) => DeletedBy | null;
+	/**
+	 * Who made the file at a path, gave it its name, or wrote in it, asked as that's told of. None, or null: nobody knows, and a copy that another
+	 * program makes of a file with a mark of its own is a copy like any other, also where it writes one over a file that is there.
+	 */
+	madeBy?: (path: string) => MadeBy | null;
 	/**
 	 * How often the log is read while the socket is down (default: always every `LIMITS.offlinePollMs`). `idleMs`: slowed
 	 * to, step by step, while the reads bring nothing and nothing is sent; the first that does goes back to `activeMs`.

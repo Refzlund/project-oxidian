@@ -25,6 +25,10 @@ export class TellingPc {
 	/** Nothing that the PC asks of the server gets there. */
 	cut = false;
 	private readonly by = new Map<string, DeletedBy>();
+	/** What was made in Obsidian here, or got its name there: by him, a plugin or sync. All else is another program's. */
+	private readonly made = new Set<string>();
+	/** Whether Obsidian tells apart who makes a file. */
+	knowsMakers = true;
 	private fetch!: Ports['fetch'];
 
 	async start(): Promise<void> {
@@ -45,6 +49,7 @@ export class TellingPc {
 			const write = calls[name].bind(fs);
 			calls[name] = async (path, ...more) => {
 				const had = fs.files.has(path);
+				this.made.add(path);
 				const wrote = await write(path, ...more);
 				if (wrote !== false && wrote !== null) this.told(typeof wrote === 'string' ? wrote : path, had);
 				return wrote;
@@ -73,12 +78,14 @@ export class TellingPc {
 		await meanwhile();
 		this.asked = [];
 		this.by.clear();
+		this.made.clear();
 		const { ports } = this.pc.engine as unknown as { ports: Ports };
 		this.pc.engine = new SyncEngine({
 			...ports,
 			fetch: ((url: string, init?: RequestInit) => (this.cut ? Promise.reject(new TypeError('no network')) : this.fetch(url, init))) as Ports['fetch'],
 			clock: this.clock(),
-			deletedBy: (path) => this.by.get(path) ?? 'another'
+			deletedBy: (path) => this.by.get(path) ?? 'another',
+			madeBy: (path) => (!this.knowsMakers ? null : this.made.has(path) ? 'here' : 'another')
 		});
 		this.pc.engine.on('paused', () => this.asked.push(this.pc.engine.progress.missing));
 		await online(this.pc);
@@ -116,11 +123,28 @@ export class TellingPc {
 		}
 	}
 
-	/** A person or a program makes a file on the PC, or writes it. */
-	make(path: string, text: string): void {
+	/** A program makes a file on the PC, or writes it; or, in Obsidian, he or a plugin does. */
+	make(path: string, text: string, isHere = false): void {
 		const had = this.pc.fs.files.has(path);
+		if (isHere) this.made.add(path);
+		else this.made.delete(path);
 		this.pc.fs.put(path, text);
 		this.told(path, had);
+	}
+
+	/** A program wrote a file that was there, and Obsidian tells of it. */
+	wrote(path: string): void {
+		this.made.delete(path);
+		this.told(path, true);
+	}
+
+	/** A person or a plugin gives a file another name in Obsidian. */
+	renames(from: string, to: string): void {
+		const { files } = this.pc.fs;
+		files.set(to, files.get(from)!);
+		files.delete(from);
+		this.made.add(to);
+		this.pc.engine.fileRenamed(from, to);
 	}
 
 	/** Another program gives a file on the PC another name, which Obsidian takes for a delete and a new file: it tells of this one first, or of neither. */

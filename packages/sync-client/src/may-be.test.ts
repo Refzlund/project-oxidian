@@ -23,6 +23,14 @@ let questions: string[][];
 let asks: number;
 /** What new tables hold. */
 let texts: Map<string, string | null>;
+/** The marks of this person, and how often the server was asked for them. */
+let marks: { kind: string; target: string; level: 'hidden' }[] | SyncError;
+let markAsks: number;
+/** The new files that another program made, or wrote last, and those that were made in this app. */
+let anothers: Set<string>;
+let ours: Set<string>;
+/** The sizes and times of files on the disk. */
+let stats: Map<string, { size: number; mtime: number }>;
 let answer: OverAnswer['over'] | SyncError;
 let mayBe: MayBe;
 /** What the notes hold that are open live, by path. */
@@ -44,7 +52,8 @@ beforeEach(() => {
 	isAgent = false;
 	closed = new Set();
 	[questions, asks] = [[], 0];
-	texts = new Map();
+	[marks, markAsks] = [[], 0];
+	[texts, stats, anothers, ours] = [new Map(), new Map(), new Set(), new Set()];
 	const api = {
 		get forAgent() {
 			return isAgent;
@@ -59,6 +68,11 @@ beforeEach(() => {
 			if (answer instanceof SyncError) throw answer;
 			replaced.push(...files);
 		},
+		pathSettings: async () => {
+			markAsks++;
+			if (marks instanceof SyncError) throw marks;
+			return marks;
+		},
 		closed: async (ids: string[]) => {
 			asks++;
 			if (closed instanceof SyncError) throw closed;
@@ -72,7 +86,7 @@ beforeEach(() => {
 	const openNotes = () => [...open.keys()].map((path) => tree.get(path)!);
 	const openText = async (fileId: string) => open.get(tree.byFile(fileId)!.path)!;
 	const where = { told: () => told, placeOf: (rec: TreeRecord) => rec.path, isAsSynced: async (rec: TreeRecord) => !written.has(rec.path) };
-	mayBe = new MayBe({ store, tree, api, isMissing, ...where, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, hashOf: async (path) => pieces(texts.get(path) ?? ''), now: () => now });
+	mayBe = new MayBe({ store, tree, api, isMissing, ...where, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, hashOf: async (path) => pieces(texts.get(path) ?? ''), statOf: async (path) => stats.get(path) ?? null, headOf: async (path) => texts.get(path)?.slice(0, 4) ?? null, madeBy: (path) => (ours.has(path) ? 'here' : anothers.has(path) ? 'another' : null), now: () => now });
 });
 
 /** The hash of a file that is kept whole. */
@@ -344,6 +358,306 @@ describe('something else is in the place of a file that is there', () => {
 		expect(await inOthers()).toEqual([{ mayBe: [] }, { mayBe: [] }]);
 		await mayBe.missing([], []);
 		expect([...data.keys()].filter((key) => key.startsWith('earlier:'))).toEqual([]);
+	});
+
+	test('an earlier version of a closed file that was written lately: one that was synced by its time, any other by its text, or its first bytes', async () => {
+		const old = `${PLUM}and what the neighbour said of it\n`;
+		await there('In/a.csv', old);
+		await tree.set({ path: 'In/x.xlsx', fileId: 'id In/x.xlsx', kind: 'blob', version: 1, hash: pieces('PK it'), size: 40, mtime: 1 });
+		closed = new Set(['id In/a.csv', 'id In/x.xlsx']);
+		const at = async (path: string, text: string, mtime: number) => {
+			stats.set(path, { size: text.length, mtime });
+			return (await ask(path, text)).alike;
+		};
+		const save = (path: string, text: string) => {
+			stats.set(path, { size: text.length, mtime: 100 });
+			write(path, text);
+			mayBe.writes(tree.get(path)!);
+		};
+		// Nothing was written in it: a copy.
+		stats.set('In/a.csv', { size: old.length, mtime: 1 });
+		expect(await at('Out/1.csv', old, 1)).toBeUndefined();
+		save('In/a.csv', `${old}one more\nand the last\n`);
+		save('In/x.xlsx', 'PK the next one, and long enough to say so');
+		const [table, book] = [['id In/a.csv'], ['id In/x.xlsx']];
+		expect(await at('Out/2.csv~1', old, 1)).toEqual(table);
+		// It has a time of its own: somebody copied it.
+		expect(await at('Out/2.csv', old, 50)).toBeUndefined();
+		// In between, and never synced.
+		expect(await at('Out/2.tmp', `${old}one more\n`, 50)).toEqual(table);
+		expect(await at('Out/old x.xlsx', 'PK the one in between, and long enough to say that', 50)).toEqual(book);
+		// Another name says nothing, unless it came with the save: told of within seconds of it, or found by the look that found it saved.
+		const another = 'PK the one in between, and long enough to say so';
+		expect(await at('In/7f3.tmp', another, 50)).toBeUndefined();
+		mayBe.isNew('Out/7f4.tmp');
+		expect(await at('Out/7f4.tmp', another, 50)).toEqual(book);
+		now += 5_000;
+		mayBe.isNew('In/7f5.tmp');
+		expect(await at('In/7f5.tmp', another, 50)).toBeUndefined();
+		await mayBe.missing([], ['In/7f6.tmp', 'Out/7f6.tmp'], [tree.get('In/x.xlsx')!]);
+		expect([await at('In/7f6.tmp', another, 50), await at('Out/7f6.tmp', another, 50)]).toEqual([book, undefined]);
+		// Made in this app, it's a copy like any other, whatever its name and its time.
+		for (const path of ['Out/x of mine.xlsx', 'Out/2.csv~2']) ours.add(path);
+		expect([await at('Out/x of mine.xlsx', another, 50), await at('Out/2.csv~2', old, 1)]).toEqual([undefined, undefined]);
+		// Newer than what is there now, older than what was there, something else, or somewhere else: another file.
+		expect(await at('Out/3.csv', `${old}one more, later\n`, 100)).toBeUndefined();
+		expect(await at('In/x 3.xlsx', 'PK the one made later, and long enough to say so', 101)).toBeUndefined();
+		expect(await at('In/x 4.xlsx', 'PK the one made long before, and long enough', 0)).toBeUndefined();
+		expect(await at('In/x 5.png', 'PNG in between, and long enough to say so', 50)).toBeUndefined();
+		expect(await at('Out/6.xlsx', 'PK the one in between elsewhere, and long enough', 50)).toBeUndefined();
+		expect(await at('Out/4.csv', 'of a quarter of an hour in the park, with two dogs\n', 50)).toBeUndefined();
+		// Nor of a file that is open, or was written long ago.
+		now += 61_000;
+		closed = new Set();
+		expect(await at('Out/2.csv~1', old, 1)).toBeUndefined();
+		closed = new Set(['id In/a.csv']);
+		now += 61 * 60_000;
+		expect(await at('Out/2.csv~1', old, 1)).toBeUndefined();
+	});
+
+	test('a copy that another program made of a file with a mark of its own; and what comes at the name that one had, whoever made it', async () => {
+		const notes = 'Monday: the plum is ripe, and nobody but me knows which tree it hangs on, behind the third house\n';
+		await there('In/a.md', notes);
+		await there('In/b.csv', 'call the bank\n');
+		await there('Shut/c.md', 'what is in a marked folder is taken out of it to be shared, as long as nobody says otherwise\n');
+		await tree.set({ path: 'In/x.xlsx', fileId: 'id In/x.xlsx', kind: 'blob', version: 1, hash: 'pieces', size: 40, mtime: 1 });
+		closed = new Set(['id In/a.md', 'id In/b.csv', 'id Shut/c.md', 'id In/x.xlsx']);
+		marks = [...['In/a.md', 'In/b.csv', 'In/x.xlsx'].map((path) => ({ kind: 'file', target: `id ${path}`, level: 'hidden' as const })), { kind: 'folder', target: 'Shut', level: 'hidden' }];
+		const made = async (path: string, text: string, by = 'another') => {
+			stats.set(path, { size: text.length, mtime: 500 });
+			if (by === 'another') anothers.add(path);
+			return (await ask(path, text)).alike;
+		};
+		const [a, b] = [['id In/a.md'], ['id In/b.csv']];
+		texts.set('In/x.xlsx', 'PK of the year, long enough');
+		stats.set('In/x.xlsx', { size: 27, mtime: 1 });
+		expect(await made('Out/1.md', notes)).toEqual(a);
+		expect(await made('Out/2.txt', `${notes}and one more line, for the neighbour\n`)).toEqual(a);
+		expect(await made('Out/3.md', notes.slice(0, 70))).toEqual(a);
+		expect(await made('Out/4.csv', 'call the bank\n')).toEqual(b);
+		expect(await made('Out/5.csv', 'call the bank\ntoday\n')).toEqual(b);
+		expect(await made('Out/of the year.xlsx', 'PK of the year, long enough')).toEqual(['id In/x.xlsx']);
+		// Fewer words than all of them, a file of its own, and one out of a folder.
+		expect(await made('Out/5b.csv', 'call the plumber today\n')).toBeUndefined();
+		expect(await made('Out/6.md', 'of a quarter of an hour in the park, with two dogs and a ball that nobody found again\n')).toBeUndefined();
+		expect(await made('Out/7.md', 'what is in a marked folder is taken out of it to be shared, as long as nobody says otherwise\n')).toBeUndefined();
+		// Made in this app, it's a copy like any other. For all of these the server was asked once.
+		expect(await made('Out/8.md', `${notes}and one more line\n`, 'here')).toBeUndefined();
+		expect(markAsks).toBe(1);
+
+		mayBe.renamed(tree.get('In/a.md')!, 'In/was a.md');
+		mayBe.renamed(tree.get('In/x.xlsx')!, 'In/was x.xlsx');
+		expect(await made('In/was a.md', `${notes}and one more line\n`, 'here')).toEqual(a);
+		expect(await made('In/was x.xlsx', 'PK of the next year, long enough', 'nobody knows')).toEqual(['id In/x.xlsx']);
+		// He puts one there himself: that both are workbooks says nothing.
+		ours.add('In/was x.xlsx');
+		expect(await made('In/was x.xlsx', 'PK of the next year, long enough', 'here')).toBeUndefined();
+		ours.clear();
+		expect(await made('In/was a.md', 'of a quarter of an hour in the park, with two dogs and a ball\n', 'here')).toBeUndefined();
+		now += 61 * 60_000;
+		expect(await made('In/was a.md', `${notes}and one more line\n`, 'here')).toBeUndefined();
+	});
+
+	test('what marked files have in common with open ones, or with each other, says nothing of one of them', async () => {
+		const page = (what: string) => `# Tag\n\n## Was habe ich heute gemacht\n${what}\n\n## Was war gut und was will ich behalten\n\n## Aufgaben für morgen und danach\n`;
+		const filled = (n: number) => page(Array.from({ length: 14 }, (_, i) => `wort${n * 100 + i}`).join(' '));
+		const marked = ['Tage/1.md', 'Tage/2.md', 'Tage/3.md', 'Andere/4.md'];
+		for (const [i, path] of marked.entries()) await there(path, filled(i + 1));
+		closed = new Set(marked.map((path) => `id ${path}`));
+		const mark = (paths: string[]) => (marks = paths.map((path) => ({ kind: 'file', target: `id ${path}`, level: 'hidden' as const })));
+		const made = async (path: string, text: string) => {
+			stats.set(path, { size: text.length, mtime: 500 });
+			anothers.add(path);
+			return (await ask(path, text)).alike;
+		};
+		// One alone says nothing yet of what it was made from.
+		mark(['Tage/1.md']);
+		expect(await made('Tage/5.md', filled(5))).toEqual(['id Tage/1.md']);
+		mark(marked);
+		now += 61_000;
+		expect(await made('Tage/6.md', filled(6))).toBeUndefined();
+		expect(await made('Tage/7.md', filled(1).replace('wort107', 'anders'))).toEqual(['id Tage/1.md']);
+		mark(['Andere/4.md']);
+		now += 61_000;
+		expect(await made('Andere/8.md', filled(8))).toEqual(['id Andere/4.md']);
+		await there('Andere/9.md', filled(9));
+		now += 61_000;
+		expect(await made('Andere/10.md', filled(10))).toBeUndefined();
+	});
+
+	describe('another program writes over a file that others may have', () => {
+		const notes = 'Monday: the plum is ripe, and nobody but me knows which tree it hangs on, behind the third house\n';
+		const other = 'of a quarter of an hour in the park, with two dogs and a ball that nobody found again\n';
+		const mark = (...paths: string[]) => {
+			closed = new Set(paths.map((path) => `id ${path}`));
+			marks = paths.map((path) => ({ kind: 'file', target: `id ${path}`, level: 'hidden' }));
+		};
+		/** Whether the server is asked about it, with and without a question to it before, and which files are named. */
+		const over = async (path: string, text: string, by: 'another' | 'here' = 'another') => {
+			const rec = tree.get(path)!;
+			[anothers, ours] = by === 'another' ? [new Set([path]), new Set()] : [new Set(), new Set([path])];
+			texts.set(path, text);
+			stats.set(path, { size: text.length, mtime: 50 });
+			mayBe.changed();
+			const is = path.endsWith('.md') ? { hash: await textHash(text), size: text.length, text } : { hash: pieces(text), size: text.length };
+			alikes.length = 0;
+			const found = [(await mayBe.elsewhere(rec, is)).length, (await mayBe.elsewhere(rec, is, true)).length];
+			await mayBe.over(rec, is);
+			return [...found, ...alikes.flat()];
+		};
+		const alikes: string[][] = [];
+		beforeEach(() => {
+			const { api } = (mayBe as unknown as { ports: { api: Record<string, unknown> } }).ports;
+			api.over = async (_: string, { alike }: { alike: string[] }) => (alikes.push(alike), 'replace');
+		});
+
+		test('a copy of a marked file, whole or changed, also over the one before; not what is written here', async () => {
+			for (const [path, text] of [['In/a.md', notes], ['Mirror/a.md', other], ['Mirror/b.csv', notes], ['Out/c.md', other]]) await there(path, text);
+			mark('In/a.md');
+			expect(await over('Mirror/a.md', notes)).toEqual([1, 1, 'id In/a.md']);
+			expect(await over('Mirror/b.csv', notes)).toEqual([1, 1, 'id In/a.md']);
+			expect(await over('Mirror/a.md', `# Kept on Friday\n\n${notes}`)).toEqual([1, 1, 'id In/a.md']);
+			expect(await over('Mirror/a.md', notes, 'here')).toEqual([0, 0]);
+			expect(await over('Out/c.md', `${other}and one more line, of quite another matter than that\n`)).toEqual([0, 0]);
+			// The next one over the one before, under a heading of its own: only what is new in it is asked about.
+			const head = '# Kept on Friday by the program that keeps all of these, one for each day of the week and one more for Sunday';
+			// (What the files of that folder had in common was asked for before it said this.)
+			anothers.add('Mirror/part.md');
+			expect((await ask('Mirror/part.md', notes.slice(0, 70))).alike).toEqual(['id In/a.md']);
+			await there('Mirror/a.md', `${head}\n\n${notes}`);
+			expect(await over('Mirror/a.md', `${head}\n\n${notes}and a line of the program about itself, of nothing that is in there\n`)).toEqual([0, 0]);
+			write('In/a.md', `${notes}and the key lies under the second stone from the left\n`);
+			stats.set('In/a.md', { size: 150, mtime: 40 });
+			mayBe.writes(tree.get('In/a.md')!);
+			expect(await over('Mirror/a.md', `${head}\n\n${notes}and the key lies under the second stone from the left\n`)).toEqual([1, 1, 'id In/a.md']);
+			// One that is marked itself, nobody sees.
+			mark('In/a.md', 'Mirror/a.md');
+			now += 61_000;
+			expect((await over('Mirror/a.md', notes)).slice(1)).toEqual([0]);
+		});
+
+		test('all that is in it is in the marked one too, and a program writes the same new lines in both: an edit, each time', async () => {
+			const rows = (from: number, to: number) => `date,what,amount\n${Array.from({ length: to - from }, (_, i) => `2026-12-${10 + ((from + i) % 18)},shop ${from + i},${((from + i) * 7919) % 9973}`).join('\n')}\n`;
+			await there('In/year.csv', rows(0, 200));
+			await there('Out/december.csv', rows(170, 200));
+			mark('In/year.csv');
+			for (const more of [3, 6]) {
+				write('In/year.csv', rows(0, 200 + more));
+				stats.set('In/year.csv', { size: 4_000 + more, mtime: 40 });
+				mayBe.writes(tree.get('In/year.csv')!);
+				expect(await over('Out/december.csv', rows(170, 200 + more))).toEqual([0, 0]);
+				await there('Out/december.csv', rows(170, 200 + more));
+			}
+			// Another part of it, in place of what was there.
+			expect(await over('Out/december.csv', rows(20, 60))).toEqual([1, 1, 'id In/year.csv']);
+		});
+
+		test('a program empties it for a moment, or leaves a title, and a marked one holds just that: an edit', async () => {
+			for (const [path, text] of [['In/board.canvas', '{}'], ['In/head.csv', 'date,amount\n'], ['In/title.md', '# Notes\n']]) await there(path, text);
+			for (const path of ['Out/b.canvas', 'Out/t.csv', 'Out/n.md']) await there(path, other);
+			mark('In/board.canvas', 'In/head.csv', 'In/title.md');
+			expect([await over('Out/b.canvas', '{}'), await over('Out/t.csv', 'date,amount\n'), await over('Out/n.md', '# Notes\n')]).toEqual([[0, 0], [0, 0], [0, 0]]);
+		});
+
+		test('nobody knows here what it held: it is a copy only if it’s just the same', async () => {
+			await there('In/run.md', notes);
+			for (const path of ['Out/run.log', 'Out/run 2.log']) await tree.set({ path, fileId: `id ${path}`, kind: 'blob', version: 1, hash: pieces('it'), size: 40, mtime: 1 });
+			mark('In/run.md');
+			stats.set('In/run.md', { size: notes.length, mtime: 1 });
+			expect(await over('Out/run.log', `${notes}and one more line of its own\n`)).toEqual([0, 0]);
+			expect(await over('Out/run 2.log', notes)).toEqual([1, 1, 'id In/run.md']);
+		});
+
+		test('two files that share much, and something new is written in both: each goes on as it is', async () => {
+			const [shared, more] = ['what everybody knows of the house and its garden, and of the street that it stands in\n', 'the gate is painted green by now, and the bell rings again\n'];
+			await there('Out/house.md', `${shared}${other}`);
+			await there('In/house.md', `${shared}${notes}${more}`);
+			mark('In/house.md');
+			expect(await over('Out/house.md', `${shared}${other}${more}`)).toEqual([0, 0]);
+		});
+
+		test('the version before of a closed file: its text by its time, and what has none over a copy of it', async () => {
+			for (const [path, text] of [['In/t.csv', notes], ['Keep/t.csv', other]]) await there(path, text);
+			for (const path of ['In/x.xlsx', 'Keep/x.xlsx', 'Out/x of others.xlsx', 'Out/list.xlsx']) await tree.set({ path, fileId: `id ${path}`, kind: 'blob', version: 1, hash: pieces(path.includes('others') ? 'PK theirs' : 'PK it'), size: 40, mtime: 1 });
+			// (Closed by their folder: a copy of one goes out, and only a version doesn't.)
+			closed = new Set(['id In/t.csv', 'id In/x.xlsx']);
+			for (const [path, text] of [['In/t.csv', `${notes}one more\nand the last\n`], ['In/x.xlsx', 'PK the last one, and long enough to say so']]) {
+				write(path, text);
+				stats.set(path, { size: text.length, mtime: 100 });
+				mayBe.writes(tree.get(path)!);
+			}
+			expect(await over('Keep/t.csv', `${notes}one more\n`)).toEqual([1, 1, 'id In/t.csv']);
+			expect(await over('Keep/x.xlsx', 'PK the one in between, and long enough to say so')).toEqual([1, 1, 'id In/x.xlsx']);
+			// Both were made empty, an hour ago; or saved at the same time as that one, with its name in its own.
+			expect(await over('Out/list.xlsx', 'PK the one of others, and long enough to say so')).toEqual([0, 0]);
+			expect(await over('Out/x of others.xlsx', 'PK the one of others, and long enough to say so')).toEqual([0, 0]);
+			// Nobody is kept from it any more.
+			closed = new Set();
+			now += 61_000;
+			expect((await over('Keep/x.xlsx', 'PK the one in between, and long enough to say so')).slice(1)).toEqual([0]);
+		});
+	});
+
+	describe('the marks, as the server says them', () => {
+		const notes = 'Monday: the plum is ripe, and nobody but me knows which tree it hangs on, behind the third house\n';
+		const third = 'the boat was sold in summer, and Eve has its oars in the cellar until somebody asks for them\n';
+		const of = (path: string) => ({ kind: 'file', target: `id ${path}`, level: 'hidden' as const });
+		const made = async (path: string, text = notes) => (anothers.add(path), (await ask(path, text)).alike);
+		beforeEach(async () => {
+			for (const [path, text] of [['In/a.md', notes], ['In/b.md', OTHER], ['In/c.md', third]]) await there(path, text);
+			marks = [];
+		});
+
+		test('one that is set on this device counts at once, and one that is taken off no more', async () => {
+			expect(await made('Out/1.md')).toBeUndefined();
+			[closed, marks] = [new Set(['id In/a.md']), [of('In/a.md')]];
+			mayBe.marksChanged();
+			now += 1_000;
+			expect(await made('Out/2.md')).toEqual(['id In/a.md']);
+			marks = [];
+			mayBe.marksChanged();
+			expect([await made('Out/3.md'), markAsks]).toEqual([undefined, 3]);
+		});
+
+		test('where that one answer fails, what is like none of them goes on, and those count that had one, or were written lately', async () => {
+			[closed, marks] = [new Set(['id In/a.md', 'id In/b.md', 'id In/c.md']), [of('In/a.md')]];
+			expect(await made('Out/1.md')).toEqual(['id In/a.md']);
+			now += 61_000;
+			marks = new SyncError('server-error');
+			mayBe.writes(tree.get('In/b.md')!);
+			expect(await made('Out/2.md', 'of quite another matter than any of these, and nobody here ever heard of it\n')).toBeUndefined();
+			expect([await made('Out/3.md'), await made('Out/4.md', `${OTHER}today\n`), await made('Out/5.md', `${third}today\n`), await made('Out/5b.md', third)]).toEqual([['id In/a.md'], ['id In/b.md'], undefined, ['id In/c.md']]);
+			// (It's asked again after a while, and not with every file.)
+			expect(markAsks).toBe(2);
+			now += 11_000;
+			expect([await made('Out/3b.md'), markAsks]).toEqual([['id In/a.md'], 3]);
+			// Without a connection it waits for one, as every new file does.
+			now += 11_000;
+			marks = new SyncError('network');
+			await expect(made('Out/6.md')).rejects.toThrow();
+		});
+
+		test('it never answered yet, and fails: a new file of a program waits for it, and one that was made here doesn’t', async () => {
+			[closed, marks] = [new Set(['id In/a.md']), new SyncError('server-error')];
+			for (const path of ['Out/1.md', 'Out/3.md']) await expect(made(path, `${notes}today\n`)).rejects.toThrow();
+			expect(markAsks).toBe(1);
+			now += 11_000;
+			marks = [of('In/a.md')];
+			expect(await made('Out/1.md', `${notes}today\n`)).toEqual(['id In/a.md']);
+			marks = new SyncError('server-error');
+			ours.add('Out/2.md');
+			expect((await ask('Out/2.md', notes)).alike).toBeUndefined();
+		});
+
+		test('an edit goes by the last ones that are known, also after a start', async () => {
+			[closed, marks] = [new Set(['id In/a.md']), [of('In/a.md')]];
+			expect(await made('Out/1.md')).toEqual(['id In/a.md']);
+			now += 61_000;
+			marks = new SyncError('network');
+			const again = new MayBe((mayBe as unknown as { ports: ConstructorParameters<typeof MayBe>[0] }).ports);
+			anothers.add('In/c.md');
+			expect(await again.elsewhere(tree.get('In/c.md')!, { hash: await textHash(notes), size: notes.length, text: notes })).toEqual(['id In/a.md']);
+		});
 	});
 
 	test('a note that is another one’s backup by its name: the server says what becomes of it, but not of one whose file is open', async () => {

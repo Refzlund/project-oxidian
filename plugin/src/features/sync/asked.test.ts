@@ -43,6 +43,8 @@ let askedOfAgents: AskedPath[][]
 /** Both asked for in one request. */
 let askedOfBoth: AskedPath[][]
 
+/** 100 names of files. */
+const HUNDRED = Array.from({ length: 100 }, (_, i) => `Work/${i}.md`)
 const synced = (hash = 'h'): AtServer => ({ state: 'synced', hash })
 
 beforeEach(async () => {
@@ -173,24 +175,48 @@ test('a question has everything looked at, once, and no refusal from before that
 	expect(looks).toBe(1)
 })
 
-test('a question that comes during a look gets one of its own', async () => {
+/** Another program writes a file, now by the test's clock. */
+async function written(path: string): Promise<void> {
+	const time = new Date(began + later)
+	await fs.writeFile(join(vault, path), path)
+	await fs.utimes(join(vault, path), time, time)
+}
+
+test('a question goes by a look that was only just had, but for one about a file that was written since', async () => {
 	let done!: () => void
 	held = new Promise((resolve) => (done = resolve))
+	await written('b.mp4')
 	await ask('q1', { paths: ['a.md'] })
 	await tick()
 	expect(looks).toBe(1)
-	await ask('q2', { paths: ['b.md'] })
+	await written('c.mp4')
+	for (const name of ['b', 'c']) await ask(name, { paths: [`${name}.mp4`] })
 	await tick()
-	at = () => ({ state: 'missing' })
+	at = () => ({ state: 'refused', reason: 'too-large' })
 	done()
 	await held
 	await tick()
-	expect((await answer('q1'))!.done).toBe(true)
-	expect((await answer('q2'))!.done).toBe(false)
+	expect([(await answer('q1'))!.done, (await answer('b'))!.done, (await answer('c'))!.done]).toEqual([true, true, false])
+	expect((await answer('c'))!.files).toEqual({ 'c.mp4': { state: 'waiting' } })
 	await tick(3000)
 	await tick()
+	expect([looks, (await answer('c'))!.done]).toEqual([2, true])
+
+	// The same half a minute later: that look is an old one by then.
+	await tick(30_000)
+	await ask('late', { paths: ['b.mp4'] })
+	await tick()
+	expect([looks, (await answer('late'))!.done]).toEqual([3, false])
+})
+
+test('what is not on the server yet gets a look of its own, however recent the last one is', async () => {
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	await Bun.sleep(1)
+	await ask('q2', { paths: ['new.md'] })
+	await tick()
+	await tick(3000)
 	expect(looks).toBe(2)
-	expect((await answer('q2'))!.done).toBe(true)
 })
 
 test('whoever asks all the time waits longer and longer, for looks and for the server', async () => {
@@ -208,7 +234,7 @@ test('whoever asks all the time waits longer and longer, for looks and for the s
 	expect(requests).toBeLessThan(110)
 	expect(requests).toBeGreaterThan(20)
 	// (600 turns on the real disk: on a busy computer they take longer than the usual 5 s.)
-}, 30_000)
+}, 120_000)
 
 test('an answer that is not the last is renewed, also while a large file is being read', async () => {
 	await ask('q1', { paths: ['film.mp4'] })
@@ -467,8 +493,8 @@ test('until all is settled nothing is said of AI accesses; with sync off neither
 	await tick()
 	await tick()
 	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { others: false, agents: true }, 'f.md': { state: 'missing', agents: false, agentsWhy: 'not-there' } } })
-	// (One request for both.)
-	expect([askedOfBoth.length, askedOfAgents.length, seen.length]).toEqual([1, 0, 0])
+	// (One request for both, after the one that asked whether somebody sees what had settled.)
+	expect([askedOfBoth.length, askedOfAgents.length, seen.length]).toEqual([1, 0, 1])
 
 	on = false
 	await ask('q2', { paths: ['a.md'], agents: true })
@@ -476,7 +502,7 @@ test('until all is settled nothing is said of AI accesses; with sync off neither
 	expect((await answer('q2'))!.files).toEqual({ 'a.md': { state: 'unknown', reason: 'sync-off' } })
 })
 
-test('whether others see it: only when asked, once all paths have settled, and in one go', async () => {
+test('whether others see it: only when asked, and that nobody does once all paths have settled, in one go', async () => {
 	at = (path) => (path === 'there.md' ? synced() : { state: 'waiting' })
 	await fs.mkdir(join(vault, 'Work'))
 	await ask('plain', { paths: ['there.md'] })
@@ -491,7 +517,7 @@ test('whether others see it: only when asked, once all paths have settled, and i
 		done: false,
 		files: { 'there.md': { state: 'synced', others: 'unknown' }, Work: { state: 'folder', others: 'unknown' } }
 	})
-	expect(seen).toEqual([])
+	expect(seen).toEqual([[{ path: 'there.md', folder: false }]])
 	at = (path) => (path === 'gone.md' ? { state: 'missing' } : { state: 'refused', reason: 'too-large' })
 	await tick()
 	await tick()
@@ -507,7 +533,7 @@ test('whether others see it: only when asked, once all paths have settled, and i
 			'../x': { state: 'refused', reason: 'bad-path', others: 'unknown' }
 		}
 	})
-	expect(seen).toEqual([
+	expect(seen.slice(1)).toEqual([
 		[
 			{ path: 'there.md', folder: false },
 			{ path: 'Work', folder: true },
@@ -515,6 +541,73 @@ test('whether others see it: only when asked, once all paths have settled, and i
 			{ path: 'gone.md', folder: false },
 			{ path: 'film.mp4', folder: false }
 		]
+	])
+})
+
+test('that somebody else sees a file is said as soon as that file is there, without a look, and holds', async () => {
+	others = ({ path }) => path !== 'mine.md'
+	let isThere = false
+	at = (path) => (path === 'film.mp4' && !isThere ? { state: 'waiting' } : synced())
+	await ask('all', { paths: ['a.md', 'b.md'], others: true })
+	await tick()
+	expect([looks, (await answer('all'))!]).toMatchObject([0, { done: true, files: { 'a.md': { others: true }, 'b.md': { others: true } } }])
+
+	let done!: () => void
+	held = new Promise((resolve) => (done = resolve))
+	await ask('q1', { paths: ['a.md', 'film.mp4', 'mine.md'], others: true })
+	for (let i = 0; i < 3; i++) {
+		await tick(5000)
+		expect((await answer('q1'))!).toMatchObject({ done: false, files: { 'a.md': { ...synced(), others: true }, 'film.mp4': { state: 'waiting', others: 'unknown' }, 'mine.md': { ...synced(), others: 'unknown' } } })
+	}
+	// (Asked about it once, not at each turn.)
+	expect(seen.slice(1).map((asked) => asked.map(({ path }) => path))).toEqual([['a.md', 'mine.md']])
+	others = () => false
+	isThere = true
+	done()
+	await held
+	await tick()
+	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { others: true }, 'film.mp4': { others: false }, 'mine.md': { others: false } } })
+	expect(looks).toBe(1)
+})
+
+test('while something of this device waits it is not known that nobody sees a file, and that is not the last word', async () => {
+	await fs.mkdir(join(vault, 'Journal'))
+	// (As the engine says it: only "nobody" is taken back.)
+	let waits = true
+	others = ({ path }) => path === 'open.md' || (waits ? 'unknown' : false)
+	at = () => synced()
+	await ask('q1', { paths: ['Journal/', 'mine.md', 'open.md'], others: true })
+	const from = later
+	while (later - from < 90_000) {
+		await tick(5000)
+		const said = (await answer('q1'))!
+		expect([said.done, said.files!['Journal/'].others, said.files!['mine.md'].others]).toEqual([false, 'unknown', 'unknown'])
+	}
+	// Another look at everything would say no more.
+	expect(looks).toBe(1)
+	waits = false
+	expect(await untilDone('q1')).toBeLessThan(25_000)
+	expect((await answer('q1'))!.files).toMatchObject({ 'Journal/': { others: false }, 'mine.md': { others: false }, 'open.md': { others: true } })
+	expect(looks).toBe(2)
+})
+
+test('many paths in one question cost no more than one', async () => {
+	const costs: number[][] = []
+	for (const paths of [HUNDRED.slice(0, 1), HUNDRED]) {
+		let requests = 0
+		const real = ports()
+		const engine = real.engine()!
+		asks = new Asks({ ...real, engine: () => ({ ...engine, atServer: (...asked) => (requests++, engine.atServer(...asked)) }) })
+		at = () => synced()
+		const before = [looks, seen.length]
+		await ask(`q${paths.length}`, { paths, others: true })
+		await untilDone(`q${paths.length}`)
+		costs.push([looks - before[0], requests, seen.length - before[1]])
+		await fs.rm(join(folder(), `q${paths.length}.ask.json`))
+	}
+	expect(costs).toEqual([
+		[1, 1, 2],
+		[1, 1, 2]
 	])
 })
 
@@ -594,9 +687,6 @@ test('who sees a folder is said right after a look at everything, and never afte
 	expect((await answer('q2'))!).toMatchObject({ done: true, files: { 'Work/': { state: 'unknown', reason: 'sync-off', others: 'unknown' } } })
 })
 
-/** 100 names of files. */
-const HUNDRED = Array.from({ length: 100 }, (_, i) => `Work/${i}.md`)
-
 test('100 files that are slow to read: one reading, one look, and no rest in between', async () => {
 	at = () => synced()
 	readTakes = () => 300
@@ -670,6 +760,6 @@ test('that nobody else sees it is never said on a look older than 20 seconds, ho
 	await ask('q1', { paths: HUNDRED, others: true })
 	expect(await untilDone('q1')).toBeLessThan(6000 + 30_000 + 6000 + 5000)
 	expect([reads.length, looks]).toEqual([100, 2])
-	expect(ages).not.toBeEmpty()
-	expect(Math.max(...ages)).toBeLessThanOrEqual(20_000)
+	// (The last time that the server was asked. Before that it was to say who does see them.)
+	expect(ages.at(-1)).toBeLessThanOrEqual(20_000)
 })

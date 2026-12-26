@@ -1,4 +1,4 @@
-import { ERROR_MESSAGES, isErrorCode, laneFolders, LIMITS, olderVersion, randomId, SyncError, type AgentsGet, type CommitOp, type CommitResult, type Claim, type ErrorCode, type FileMeta, type FoldersState, type Level, type LogEntry, type OthersSee, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
+import { ERROR_MESSAGES, isErrorCode, laneFolders, LIMITS, olderVersion, randomId, SyncError, type AgentsGet, type CommitOp, type CommitResult, type Claim, type ErrorCode, type FileId, type FileMeta, type FoldersState, type Level, type LogEntry, type OthersSee, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { mendWrites, ofAWrite, PART, waitsBeside } from './cut-short';
 import { clearOwnCopies, isOwnCode, ownCodeDir, OwnUpdates, runsOxidian } from './plugin-code';
 import { PluginStaging } from './plugin-staging';
@@ -11,6 +11,7 @@ import { Connection, type ConnectionHandlers } from './connection';
 import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, deleteRefused, freePath, mayDelete, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP, sendDelete } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { isContent, renamedAndGone } from './deleted-there';
+import { MadeHere } from './made-here';
 import { EDITED_NOTES, NoteDocs, PUT_OVER, type LiveNote, type LivePresence } from './live-notes';
 import { NoteMerges } from './note-merges';
 import { agentsGet, othersAndAgents, othersSee, type AskedPath } from './others-see';
@@ -35,6 +36,7 @@ import { putEmpty, replaceNote, settleSwap, standInOf, swapped, type StandsFor, 
 import { recordKeys, trackedPaths, TreeStore, unchanged, type DeletedHere, type TreeRecord } from './tree';
 import { LatelyGone, type Explained } from './lately-gone';
 import { alikeTexts, elsewhere, missedMoves, nameOf, sameNames } from './missed-moves';
+import { openCopies, type OpenCopiesFound } from './open-copies';
 import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { folderOfAll, modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
@@ -586,6 +588,8 @@ export class SyncEngine {
 	private unlooked = new Set<string>();
 	/** Server changes that failed to apply for a reason other than the network or limits, tried again each pass. */
 	private readonly retryRemote = new Map<string, string>();
+	/** Of those, the ones (ids) that were set aside while they were being applied (`Ctx.comesLater`): they aren't through with that. */
+	private readonly notThrough = new Set<string>();
 	/** What went missing on an agent's machine, for the new files that may be it (null: a person's device). */
 	private readonly gone: LatelyGone | null = null;
 	/** `FlushOptions.allowNew`, until its pass is over. */
@@ -797,6 +801,16 @@ export class SyncEngine {
 			deletesHeld: false,
 			counted: ports.deleteBrake || ports.ignored ? new Set() : null,
 			askedAbout: (path) => this.outOfSight(path) || this.comesAgain(path) || (!this.deletesGoing.has(path) && (!!this.askedStill(path) || !this.isCounted(this.tree.left(path) ?? this.tree.get(path)))),
+			comesLater: async (path, hasWords = false) => {
+				const rec = this.tree.get(path);
+				if (!rec || !this.isAway(rec.fileId)) return false;
+				if (hasWords) this.ctx.newWords.add(rec.fileId);
+				this.retryRemote.set(rec.fileId, path);
+				this.notThrough.add(rec.fileId);
+				await this.saveRetries();
+				return true;
+			},
+			newWords: new Set(),
 			goneAtClose: new Set(),
 			notTheirs: (path) => {
 				const rec = this.askedStill(path);
@@ -817,6 +831,7 @@ export class SyncEngine {
 			letGo: new Map(),
 			inQuestion: new Map(),
 			asPut: new Map(),
+			putBeside: new Set(),
 			merges: ports.merges ?? new NoteMerges(),
 			mayBe: new MayBe({
 				store: ports.store,
@@ -831,8 +846,11 @@ export class SyncEngine {
 				openNotes: () => notesAhead(this.ctx).flatMap((fileId) => this.tree.byFile(fileId) ?? this.tree.leftFile(fileId) ?? []),
 				openText: (fileId) => this.notes.text(fileId),
 				hasText: (path) => isText(classify(this.ctx, path), path),
-				textOf: async (path) => ((await ports.fs.stat(path))?.size ?? Infinity) <= BASE_TEXT_MAX ? ports.fs.readText(path) : null,
-				hashOf: async (path) => (await this.ctx.transfers.hashFile(path)).hash
+				textOf: (path) => this.textOnDisk(path),
+				hashOf: async (path) => (await this.ctx.transfers.hashFile(path)).hash,
+				statOf: (path) => ports.fs.stat(path).catch(() => null),
+				headOf: (path) => firstBytes(ports.fs, path).catch(() => null),
+				madeBy: (path, mtime) => ((mtime === undefined ? this.madeHere.has(path) : this.madeHere.isWrittenHere(path, mtime)) ? 'here' : (this.ports.madeBy?.(path) ?? null) && 'another')
 			}),
 			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),
@@ -842,6 +860,8 @@ export class SyncEngine {
 				if (this.api.forAgent && !this.isWanted(rec)) this.cameBack.set(rec.fileId, rec.path);
 			}
 		};
+		this.api.onMarked = () => this.ctx.mayBe.marksChanged();
+		this.madeHere = new MadeHere(ports.store, () => this.clock(), (path) => !!this.tree.get(path));
 		this.ctx.staging = new PluginStaging(this.ctx);
 		this.ctx.ownUpdates = new OwnUpdates(this.ctx, ports.ownCodeByUpdaterOnly ?? false);
 	}
@@ -872,6 +892,7 @@ export class SyncEngine {
 			await this.checkFolder();
 			await this.tree.load();
 			await this.ctx.madeEmpty.load();
+			await this.madeHere.load();
 			this.owedNow = await this.folderMoves();
 			this.leftWithGit.clear();
 			for (const key of await this.ports.store.keys(LEFT_WITH_GIT)) {
@@ -932,6 +953,7 @@ export class SyncEngine {
 				this.ctx.adoptPaths = new Set(atJoin);
 			}
 			this.progressOf.position = this.position;
+			for (const fileId of (await this.ports.store.get<string[]>('new-words')) ?? []) this.ctx.newWords.add(fileId);
 			for (const [fileId, key, copies] of (await this.ports.store.get<[string, string, true?][]>('retry-remote')) ?? []) {
 				this.retryRemote.set(fileId, key);
 				if (copies) this.copiesLeft.add(fileId);
@@ -1319,6 +1341,7 @@ export class SyncEngine {
 		// After the last catch-up: nothing the notes armed may fire once this engine is stopped (`NoteDocs.stop`).
 		await this.notes.stop();
 		await this.ctx.madeEmpty.settled();
+		await this.madeHere.settled();
 	}
 
 	/** Subscribes over the socket; the answer and later changes arrive as 'subscription' events. */
@@ -1335,6 +1358,34 @@ export class SyncEngine {
 		// (Files known to be missing, asked about or to come again, have a record here and nothing else.)
 		const missing = [...new Set([...this.heldDeletes, ...this.takingBack])].filter((fileId) => this.recordOf(fileId)).length;
 		return this.progressOf.snapshot(this.conn.connected, this.busy(), this.tree.size - missing - this.unseenFiles);
+	}
+
+	/** What a file on the disk says; null: it's too much, or nothing is there. */
+	private async textOnDisk(path: string): Promise<string | null> {
+		const { fs } = this.ports;
+		return ((await fs.stat(path))?.size ?? Infinity) <= BASE_TEXT_MAX ? fs.readText(path) : null;
+	}
+
+	/**
+	 * @description The person's own files that look like copies or backups of ones they marked Private, and that somebody sees who doesn't see those (open-copies.ts).
+	 *   They're for a question to the person: nothing is changed here. Not on the machine of an AI access.
+	 * @param left - those that the person has answered for
+	 */
+	async copiesOthersSee(left: readonly FileId[] = []): Promise<OpenCopiesFound> {
+		if (this.api.forAgent) return { copies: [], isMore: false };
+		const { entries } = await this.api.sharingTree();
+		return openCopies({
+			entries,
+			left,
+			here: (fileId) => {
+				const rec = this.tree.byFile(fileId);
+				return rec && !rec.placeholder ? { path: this.placeOf(rec), hash: rec.hash, size: rec.size } : null;
+			},
+			hasText: (path) => isText(classify(this.ctx, path), path),
+			// RECOVER: one that can't be read isn't named.
+			textOf: (path) => this.textOnDisk(path).catch(() => null),
+			headOf: (path) => firstBytes(this.ports.fs, path).catch(() => null)
+		});
 	}
 
 	/** One full pass: the server's changes, then the disk's. Resolves when everything queued is done. */
@@ -1900,6 +1951,9 @@ export class SyncEngine {
 			this.judged.delete(rec.fileId);
 			this.goneLately.delete(rec.fileId);
 			this.byAnother.cameBack(rec.fileId);
+			this.ctx.mayBe.writes(rec);
+			// (What is typed in a note that is open live goes its own way, and `mayTakeIn` asks about anything else.)
+			if (this.started && !this.ctx.held.has(rec.fileId)) this.madeHere.wrote(path, this.ports.madeBy?.(path) === 'here');
 			// (Missing at the next look, it went since.)
 			this.absentThen?.delete(rec.fileId);
 		}
@@ -1935,6 +1989,8 @@ export class SyncEngine {
 		// (As long as he is asked about it, it's an edit: nothing that the question names goes before the answer.)
 		if (gone && this.longGone(gone) && !this.heldDeletes.has(gone.fileId ?? '')) this.nameTaken(path, gone);
 		if (this.started) this.wasMade(path);
+		if (this.started) this.madeHere.made(path, this.ports.madeBy?.(path) === 'here');
+		if (this.started) this.ctx.mayBe.isNew(path);
 		if (this.started && size === 0 && (!this.tree.get(path) || this.movedAway(path)) && classify(this.ctx, path) === 'note') this.ctx.madeEmpty.add(path);
 		this.fileChanged(path);
 	}
@@ -1951,6 +2007,7 @@ export class SyncEngine {
 		if (rec) this.ctx.mayBe.leaves(rec);
 		// → NOTE: only while started, here and for renames: once stopped, the store may be closed.
 		if (this.started) this.ctx.madeEmpty.forget(path);
+		this.madeHere.made(path, false);
 		this.tellGone(path);
 		// (Never synced: there is nothing to delete.)
 		if (this.ctx.counted || !this.started || !rec) return this.vaultEvent(path);
@@ -1973,6 +2030,9 @@ export class SyncEngine {
 	private longGone({ at, by }: ToldGone): boolean {
 		return by !== 'another' && this.clock().now() - at >= SAVED_ANEW_MS;
 	}
+
+	/** The new files that were made in this app, and the known ones that were written here: not by another program, where `Ports.madeBy` knows that. */
+	private readonly madeHere: MadeHere;
 
 	/** Names that known files went missing from lately, and when: what is there next may be another file that this device knows (`tookNames`). */
 	private readonly namesLeft = new Map<string, number>();
@@ -2083,6 +2143,16 @@ export class SyncEngine {
 		if (fileId !== undefined && this.retryRemote.has(fileId)) this.queuePass();
 	}
 
+	/**
+	 * Whether another program took a file away only just now: it may be back in a moment, or was moved. Nothing from elsewhere is written to its place
+	 * until that is sure.
+	 * → KEY: also where it isn't found under another name. A program that saves by replacing the file would write over what came in between, and that had
+	 *   been sent already as what was here.
+	 */
+	private isAway(fileId: string): boolean {
+		return this.isUnderOther(fileId) || (this.toldGone.get(fileId)?.by === 'another' && this.mayComeBack({ fileId }));
+	}
+
 	/** Whether a missing file is under another name, and waits there: it may be back at its own in a moment, or was moved. */
 	private isUnderOther(fileId: string): boolean {
 		return this.nameWaits.size > 0 && [...this.nameWaits.values()].includes(fileId);
@@ -2132,7 +2202,7 @@ export class SyncEngine {
 	}
 
 	/** Whether a missing file may be there again any moment: it's still waited for, and it went only just now. */
-	private mayComeBack({ fileId }: TreeRecord): boolean {
+	private mayComeBack({ fileId }: Pick<TreeRecord, 'fileId'>): boolean {
 		const file = this.toldGone.get(fileId);
 		if (!file) return this.askWaits && this.heldDeletes.has(fileId);
 		return this.waveOf(file).waitsFor(fileId) && this.clock().now() - file.since < ANOTHER_QUIET_MS;
@@ -2699,6 +2769,12 @@ export class SyncEngine {
 					go.push(name);
 					continue;
 				}
+				// (Changed elsewhere meanwhile, it comes back with that.)
+				if (by === 'another' && !last && this.retryRemote.has(fileId)) {
+					this.waveOf(waiting).isSettled(fileId);
+					this.waitsNoMore(fileId);
+					continue;
+				}
 				this.judged.set(fileId, by);
 				if (!passing) few.push(rec);
 			}
@@ -2761,6 +2837,7 @@ export class SyncEngine {
 	private waitsNoMore(fileId: string): void {
 		this.toldGone.get(fileId)?.passing?.halt();
 		this.toldGone.delete(fileId);
+		if (this.retryRemote.has(fileId)) this.queuePass();
 		// (What is at another one's name, and seemed to be this one, is looked at again. Until then no pass takes it for an edit.)
 		for (const [path, other] of this.nameWaits) if (other === fileId) this.vaultEvent(path);
 	}
@@ -3162,6 +3239,7 @@ export class SyncEngine {
 	folderRenamed(from: string, to: string): void {
 		this.trace('local', { op: 'folder-renamed', path: from, to });
 		if (this.started) this.ctx.madeEmpty.moved(`${from}/`, `${to}/`);
+		if (this.started) this.madeHere.moved(`${from}/`, `${to}/`);
 		if (this.api.forAgent) return this.enqueueMove(`${from}/`, `${to}/`, () => this.moveFolderHere(from, to));
 		this.enqueueMove(`${from}/`, `${to}/`, async ({ key }) => {
 			// Earlier ones first, now that there may be a connection: what they moved is still known by its old name.
@@ -4413,10 +4491,13 @@ export class SyncEngine {
 		this.trace('local', { op: 'renamed', path: from, to });
 		// Typing a new note's name renames it: still the note made empty.
 		if (this.started) this.ctx.madeEmpty.moved(from, to);
+		if (this.started) this.madeHere.moved(from, to);
+		if (this.started) this.ctx.mayBe.isNew(to, from);
 		this.enqueueMove(from, to, async ({ onto, key }) => {
 			await this.gone?.moved(from, to);
 			await this.leftMoved(from, to);
 			const rec = this.tree.get(from);
+			if (rec) this.ctx.mayBe.renamed(rec, from);
 			if (onto !== undefined && this.tree.get(to)?.fileId === onto && !(await this.isGone(to))) await this.leaveOther(rec, to);
 			// Already moved with its folder (see folderRenamed), or back where the server has it: that move is written down after the other.
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) {
@@ -7262,6 +7343,8 @@ export class SyncEngine {
 	 */
 	async mayTakeIn(fileId: string, text: string, had?: string): Promise<boolean> {
 		const rec = this.tree.byFile(fileId);
+		// (A plugin may have written it, here in Obsidian. The view may ask before anything told of the change: `fileChanged`.)
+		if (rec) this.madeHere.wrote(this.placeOf(rec), this.ports.madeBy?.(this.placeOf(rec)) === 'here');
 		if (rec && this.ctx.held.has(fileId) && (await this.mayBeAnother(rec, text)) && this.ctx.held.has(fileId)) {
 			this.ctx.inQuestion.set(fileId, { text, had });
 			this.notes.letGo(fileId, PUT_OVER);
@@ -7881,7 +7964,11 @@ export class SyncEngine {
 		// (An agent's machine isn't told where a file it may no longer see was: it knows where it has it.)
 		const path = entry.action === 'hidden' ? entry.path || (this.tree.byFile(entry.fileId)?.path ?? '') : entry.file.path;
 		// → KEY: written to its old place, it would be back there, and what was moved a file of its own.
-		if (this.isUnderOther(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) return this.triedLater(entry, path);
+		// (Of this device's own move there's nothing to write: the file has that place here already. Set aside, it would count as changed elsewhere, and come back.)
+		if (this.isAway(entry.action === 'hidden' ? entry.fileId : entry.file.fileId) && !this.isMovedHere(entry)) {
+			if (entry.action !== 'hidden') count.applied(entry.file.fileId);
+			return this.triedLater(entry, path);
+		}
 		this.progressOf.current = path;
 		// A note this device has comes down only if the log's change isn't already here (its own upload
 		// is logged too, with nothing to tell it apart): it's counted once its sync says it changed it.
@@ -7891,10 +7978,11 @@ export class SyncEngine {
 			if (rec) await this.gone!.look(rec);
 			if (rec && entry.file.deleted) await this.gone!.taken(rec, false);
 			if (alone) await this.findMoved(entry.action === 'hidden' ? entry.fileId : entry.file.fileId, entry.action === 'hidden' || entry.file.deleted);
+			const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
+			this.notThrough.delete(fileId);
 			await this.apply(entry);
 			this.trace('applied', { seq: entry.seq, action: entry.action, path });
-			const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
-			if (this.retryRemote.delete(fileId)) {
+			if (!this.notThrough.has(fileId) && this.retryRemote.delete(fileId)) {
 				this.progressOf.failed.delete(path);
 				await this.saveRetries();
 			}
@@ -7930,6 +8018,12 @@ export class SyncEngine {
 		if (e instanceof ConflictCapError) this.conflictCapped(e);
 		this.progressOf.failed.set(path, entry.action === 'hidden' ? `Couldn't remove it from this device: ${why}` : why);
 		this.events.emit('error', { message: why, path });
+	}
+
+	/** Whether an entry only tells of a move that is done here, of a file that isn't found under another one's name. */
+	private isMovedHere(entry: LogEntry): boolean {
+		if (entry.action !== 'rename' || this.isUnderOther(entry.file.fileId)) return false;
+		return this.tree.byFile(entry.file.fileId)?.path === entry.file.path;
 	}
 
 	/** Each pass tries this entry again, also after a restart (`retryFailedRemote`). */
@@ -8062,6 +8156,8 @@ export class SyncEngine {
 	/** Each with whether a copy of it waits (`copiesLeft`), which is over with it. */
 	private async saveRetries(): Promise<void> {
 		for (const fileId of this.copiesLeft) if (!this.retryRemote.has(fileId)) this.copiesLeft.delete(fileId);
+		// (First, as a note that waits without that counts as one with nothing new.)
+		await this.ports.store.set('new-words', [...this.ctx.newWords].filter((fileId) => this.retryRemote.has(fileId)));
 		await this.ports.store.set('retry-remote', [...this.retryRemote].map(([fileId, key]) => (this.copiesLeft.has(fileId) ? [fileId, key, true] : [fileId, key])));
 	}
 
@@ -8070,7 +8166,7 @@ export class SyncEngine {
 		await this.movesFirst([...this.retryRemote.keys()].map((fileId) => ({ seq: 0, action: 'hidden', fileId, path: '' }) as LogEntry));
 		for (const [fileId, key] of [...this.retryRemote]) {
 			if (!this.started) return;
-			if (this.isUnderOther(fileId)) continue;
+			if (this.isAway(fileId)) continue;
 			if (key.startsWith('hidden:')) {
 				const path = key.slice('hidden:'.length);
 				try {
@@ -8094,7 +8190,9 @@ export class SyncEngine {
 			}
 			try {
 				if (file || this.copiesLeft.has(fileId)) await this.findMoved(fileId, !file || file.deleted);
+				this.notThrough.delete(fileId);
 				if (file) await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
+				if (this.notThrough.has(fileId)) continue;
 				this.retryRemote.delete(fileId);
 				await this.saveRetries();
 				this.progressOf.failed.delete(path);
@@ -9023,6 +9121,7 @@ export class SyncEngine {
 		try {
 			if (this.gone) await this.gone.heard();
 			await this.syncPath(path, skipUnchanged);
+			if (this.madeHere.has(path)) await this.lookedAtMadeHere(path);
 		} catch (err) {
 			if (err instanceof SyncError && err.code === 'forbidden') {
 				this.leaving.forbid(path);
@@ -9047,6 +9146,12 @@ export class SyncEngine {
 		return { code };
 	}
 
+	/** A file that was written here was looked at: as it's synced now, it says nothing more who wrote in it. */
+	private async lookedAtMadeHere(path: string): Promise<void> {
+		const [rec, stat] = [this.tree.get(path), await this.ports.fs.stat(path)];
+		if (rec && stat && unchanged(rec, stat)) this.madeHere.isSynced(path);
+	}
+
 	/**
 	 * The path synced: its failure is over. Unless a server change is set aside for it (a download or removal to
 	 * retry): that is still failing, and only its own retry clears it.
@@ -9063,6 +9168,12 @@ export class SyncEngine {
 		const state = this.progressOf.paused ? 'paused' : !connected ? 'offline' : this.queued || this.waitsForWave() ? 'syncing' : complete ? 'idle' : 'incomplete';
 		this.events.emit('status', { state, connected });
 	}
+}
+
+/** The first bytes of a file, by which most kinds are told apart. */
+async function firstBytes(fs: Ports['fs'], path: string): Promise<string> {
+	for await (const piece of fs.read(path)) if (piece.length) return [...piece.subarray(0, 8)].join(' ');
+	return '';
 }
 
 /**

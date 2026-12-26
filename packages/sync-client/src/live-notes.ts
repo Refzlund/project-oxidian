@@ -160,6 +160,13 @@ export class NoteDocs {
 	private edited = new Map<string, number>();
 	/** Each note's count as of which the server answered, over HTTP, that it has all that was written here (`isUnanswered`). */
 	private readonly answered = new Map<string, number>();
+	/** Each note's count as of which all that was written here went out: answered for, or into an open connection, for which there is no answer. */
+	private readonly wentOut = new Map<string, number>();
+	/**
+	 * Each note's count that the last session left, where nothing says that those words stayed here: whether they went out then isn't known any more.
+	 * → GOTCHA: also once a welcome has a lower count. That is told now and then only, so the server may have the words all the same.
+	 */
+	private readonly leftBefore = new Map<string, number>();
 	/**
 	 * Notes with words that the server turned down as it has no such note any more, until the log says what became of it.
 	 * → KEY: apart from `edited`, whose count goes on. What is new here waits on the server for that count, and mustn't wait for these: a
@@ -249,6 +256,7 @@ export class NoteDocs {
 		}
 		for (const id of (await this.store.get<string[]>(TURNED_DOWN)) ?? []) this.turned.add(id);
 		for (const id of (await this.store.get<string[]>(ONLY_HERE)) ?? []) this.onlyHere.add(id);
+		for (const [id, n] of this.edited) if (!this.turned.has(id)) this.leftBefore.set(id, n);
 		this.told = this.made;
 		this.retrySoon();
 	}
@@ -297,7 +305,10 @@ export class NoteDocs {
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
 			if (behind) {
-				if (n <= mark) this.edited.set(id, ++this.made);
+				if (n <= mark) {
+					this.edited.set(id, ++this.made);
+					for (const known of [this.leftBefore, this.wentOut]) if (known.get(id) === n) known.set(id, this.made);
+				}
 			} else if (n <= mark) {
 				this.edited.delete(id);
 				// (Written in again since, it may be waiting for that.)
@@ -373,8 +384,14 @@ export class NoteDocs {
 
 	/** The server has all of a note's edits. Its document waits for the list no more: it'd be behind its file (`write`). */
 	private sent(fileId: string): void {
+		this.allWentOut(fileId);
 		this.setOnlyHere(fileId, false);
 		if (this.dirty.delete(fileId)) this.keepWaiting(fileId);
+	}
+
+	private allWentOut(fileId: string): void {
+		const made = this.edited.get(fileId);
+		if (made !== undefined) this.wentOut.set(fileId, made);
 	}
 
 	/** What isn't in the store yet of a note's documents (none: of every note's), and of the two lists. */
@@ -525,6 +542,7 @@ export class NoteDocs {
 			// An older server: one frame per segment, as it reads them.
 			const frames = parts.length > 1 && !this.batches ? parts.map(([k, u]) => encodeFrame({ type: FRAME.update, file: k, payload: u })) : [frame];
 			if (frames.every((f) => this.conn.send(f))) {
+				this.allWentOut(fileId);
 				if (this.progress) for (const f of frames) this.progress.uploaded.bytes += f.length;
 				return;
 			}
@@ -1377,9 +1395,17 @@ export class NoteDocs {
 		this.keep(key, () => [...notes]);
 	}
 
-	/** Whether a note has words of this device's that surely never left it. */
+	/**
+	 * Whether a note has words of this device's that the server surely hasn't got: they never went out, or were turned down.
+	 * → NOTE: not those that went into an open connection, for which there is no answer: it nearly always has them (`isUnanswered`). Nor those
+	 *   that the last session left (`leftBefore`), nor those it answered for and turned down afterwards: the note was taken from this person.
+	 * → GOTCHA: not `notSent`. That's true of each note a tab has just let go of, also where nobody wrote in it.
+	 */
 	isOnlyHere(fileId: string): boolean {
-		return this.onlyHere.has(fileId);
+		const made = this.edited.get(fileId) ?? 0;
+		if (this.onlyHere.has(fileId)) return true;
+		if (made <= Math.max(this.answered.get(fileId) ?? 0, this.leftBefore.get(fileId) ?? 0)) return false;
+		return this.turned.has(fileId) || made > (this.wentOut.get(fileId) ?? 0);
 	}
 
 	/**
@@ -1427,6 +1453,8 @@ export class NoteDocs {
 		this.parked.delete(fileId);
 		this.layouts.delete(fileId);
 		this.answered.delete(fileId);
+		this.wentOut.delete(fileId);
+		this.leftBefore.delete(fileId);
 		this.setTurned(fileId, false);
 		this.setOnlyHere(fileId, false);
 		if (this.edited.delete(fileId)) this.saveEdited();

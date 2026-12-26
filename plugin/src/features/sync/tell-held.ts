@@ -18,6 +18,8 @@ const QUIET_MS = 5000
 
 export interface TellHeldPorts {
 	held(): Promise<{ files: HeldFile[]; folders: MarkedFolder[] }>
+	/** Where a file is on this device; null: it isn't. */
+	pathOf(fileId: string): string | null
 	/** What was in the list when it was last told of, on this device. */
 	told(): readonly string[]
 	setTold(keys: string[]): void
@@ -58,12 +60,13 @@ export class TellHeld {
 	private async tell(): Promise<void> {
 		const { files, folders } = await this.ports.held()
 		const moved = files.filter((file) => file.reason === 'was-closed')
-		const keys = new Map([...moved.map((file) => [`file ${file.fileId}`, file] as const), ...folders.map((folder) => [`folder ${folder.folder}`, folder] as const)])
 		const told = new Set(this.ports.told())
 		const isNew = (key: string) => !told.has(key)
-		const text = waitsText({ files: moved.filter((file) => isNew(`file ${file.fileId}`)).map((file) => file.path), folders: folders.filter((folder) => isNew(`folder ${folder.folder}`)), replaced: [...this.replaced] })
+		const news = moved.filter((file) => isNew(`file ${file.fileId}`))
+		const like = [...new Set(news.flatMap((file) => (file.like && this.ports.pathOf(file.like)) || []))]
+		const text = waitsText({ files: news.map((file) => file.path), like, folders: folders.filter((folder) => isNew(`folder ${folder.folder}`)), replaced: [...this.replaced] })
 		this.replaced.clear()
-		this.ports.setTold([...keys.keys()])
+		this.ports.setTold([...moved.map((file) => `file ${file.fileId}`), ...folders.map((folder) => `folder ${folder.folder}`)])
 		if (text) this.ports.notice(text)
 	}
 }

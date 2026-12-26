@@ -155,11 +155,13 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 		void pool.run([item.path], item.size, async () => {
 			let up: Uploaded;
 			let after: Awaited<ReturnType<typeof ctx.fs.stat>>;
+			let mayBe: Awaited<ReturnType<typeof ctx.mayBe.of>>;
 			// → GOTCHA: everything that can throw stays in here: this task's promise isn't awaited by anyone (the pool
 			//   runs it), so a failure outside would be an unhandled rejection, and the file neither sent nor handed back.
 			try {
 				up = await ctx.transfers.upload(item.path, known);
 				after = await ctx.fs.stat(item.path);
+				mayBe = await ctx.mayBe.of(item.path, up);
 			} catch (e) {
 				// Looked at again on its own, which reports what went wrong; past the server's limit, after the next pass.
 				if (e instanceof SyncError && e.code === 'rate-limited') limited ??= e;
@@ -167,7 +169,7 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 				return;
 			}
 			if (!after || after.mtime !== item.mtime || after.size !== up.size) return void left.push(item.path);
-			const op: CommitOp = { op: 'put', path: item.path, base: null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks, ...(await ctx.mayBe.of(item.path, up)) };
+			const op: CommitOp = { op: 'put', path: item.path, base: null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks, ...mayBe };
 			ready.push({ path: item.path, op, done: (r) => blobDone(ctx, item.path, up, after.mtime, r) });
 		});
 	}

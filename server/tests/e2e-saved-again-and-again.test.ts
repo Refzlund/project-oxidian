@@ -150,8 +150,7 @@ async function wrongAfter({ between, away, told, files, saves, keeps }: Row): Pr
 			...files.filter((path) => path.startsWith('Private/') && !own.has(now[path])).map((path) => `${path} has lost its setting`),
 			...files.filter((path) => r.laptop.fs.text(path) !== text(path, saves - 1)).map((path) => `${path} has another text`),
 			...files.filter((path) => !(versions[path] ?? []).every((version) => after[path].includes(version))).map((path) => `${path} has lost earlier versions`),
-			// (What it leaves under ever new names are files of their own, which this isn't about.)
-			...files.filter((path) => !path.startsWith('Open/') && !(keeps === 'as a new one' && path.startsWith('Private/')) && reached.includes(textOf(path).trim())).map((path) => `${path} reached Basia`),
+			...files.filter((path) => !path.startsWith('Open/') && reached.includes(textOf(path).trim())).map((path) => `${path} reached Basia`),
 			...(r.asked.length ? ['he was asked'] : []),
 			...(r.state === 'idle' ? [] : [r.state])
 		];

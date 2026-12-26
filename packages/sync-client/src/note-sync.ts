@@ -400,7 +400,8 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 	}
 	// Missing here: a scan says whether it was deleted, or the event that tells of it.
 	const missing = rec && !(await ctx.fs.stat(rec.path)) && ctx.tree.byFile(file.fileId);
-	let news = false;
+	// (Known as that until it's through: where one request fails, the next try fetches nothing new.)
+	let news = ctx.newWords.has(file.fileId);
 	// (An open note's text comes over the socket, a move over the log: of a socket that has died unnoticed, only the move does.)
 	if (!ctx.notes.isLive(file.fileId) || (rec && rec.version !== file.version)) {
 		try {
@@ -411,10 +412,13 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 				ctx.progress.notesChanged.add(file.fileId);
 			}
 		} catch (e) {
-			if (e instanceof SyncError && e.code === 'not-found') return;
+			if (e instanceof SyncError && e.code === 'not-found') return void ctx.newWords.delete(file.fileId);
 			throw e;
 		}
 	}
+	ctx.newWords.delete(file.fileId);
+	// (Only for what is new in it: else there's nothing to write, and what is missing goes on as it was.)
+	if (missing && news && (await ctx.comesLater(missing.path, true))) return;
 	// Nothing in it that wasn't on this disk before it went: it isn't put back, only for being told of. Changed elsewhere, it is.
 	// → KEY: with the version it had when it was here, unless this device's own move raised that, or it was at its new place already
 	//   (`landed`). Whatever else others did to it counts against the delete, which the server then refuses, and it comes back
@@ -438,7 +442,12 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 	//   was fetched. Written back, it would undo the deletion on every device: the look for the deletion would find a file.
 	//   A device reads its own move back like this, so deleting a note just after moving it met it.
 	//   Not one that was missing before (`missing`): it's put back, as others changed it, also at the second try, which has no news.
-	await writeNote(ctx, file.fileId, file, rec && !news && !missing ? { leaving: true } : {});
+	try {
+		await writeNote(ctx, file.fileId, file, rec && !news && !missing ? { leaving: true } : {});
+	} catch (e) {
+		if (missing && news) ctx.newWords.add(file.fileId);
+		throw e;
+	}
 }
 
 /** How `writeNote` treats what the disk holds. */
@@ -513,6 +522,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// Nor one whose file was moved in the vault, with the move queued behind this: written back here, it would stay
 	// next to the moved file. The move's own change, read back from the server's log, writes it where it went.
 	if (!stat && rec && ctx.movingFrom(path)) return null;
+	if (!stat && rec && (await ctx.comesLater(path, true))) return null;
 	const disk = stat ? await ctx.fs.readText(path) : null;
 	// Already the same text: no write, so a note that was only looked at keeps its modified time (and its place
 	// in "recently changed" lists). Closing an editor lands here for every note opened without editing.
@@ -525,7 +535,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// Nothing in the file that the document lacks: it's as last agreed or as the editor saved it, gives way, or (new to
 	// this device) holds a beginning of this text at most, as it does when Obsidian ended while it was first written.
 	const givesWay = disk === null || (!asked && (docWins || disk === editor || disk === base || own?.(disk) || (rec ? (await textHash(disk)) === rec.hash : current.startsWith(disk))));
-	if (!givesWay && rec && (await putOver(ctx, rec, { hash: await textHash(disk), size: disk.length }, base))) return null;
+	if (!givesWay && rec && (await putOver(ctx, rec, { hash: await textHash(disk), size: disk.length, text: disk }, base))) return null;
 	await ctx.gone?.others(path);
 	if (givesWay) {
 		if (disk === null && rec && ctx.gone) await ctx.gone.comesBack([rec]);

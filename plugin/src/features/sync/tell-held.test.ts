@@ -18,6 +18,7 @@ function device() {
 				if (isOffline) throw new Error('No connection.')
 				return { files: [...list.files], folders: [...list.folders] }
 			},
+			pathOf: (fileId) => (fileId.startsWith('gone') ? null : `In/${fileId}`),
 			told: () => told,
 			setTold: (keys) => void (told = keys),
 			notice: (text) => void said.push(text),
@@ -45,6 +46,14 @@ test('one line for all that came, once it’s quiet, and by what is in the list 
 	tell.soon()
 	await d.quiet()
 	expect(d.said).toEqual(['Sync: “Journal” is Private, as “Diary” was before. See Settings → Oxidian → Sync → Held back from others.'])
+})
+
+test('it says which file of theirs each looks like a copy of, once, and of none that isn’t here', async () => {
+	const d = device()
+	d.list.files = [{ ...file('Mirror/a.md'), like: 'a.md' }, { ...file('Mirror/a.csv'), like: 'a.md' }, { ...file('b.md'), like: 'gone.md' }]
+	d.make().soon()
+	await d.quiet()
+	expect(d.said).toEqual(['Sync: others don’t see Mirror/a.md, Mirror/a.csv, b.md until you share them. They look like copies of In/a.md. See Settings → Oxidian → Sync → Held back from others.'])
 })
 
 test('nothing in the list: nothing is said; nor of what was said before, on the next start either', async () => {

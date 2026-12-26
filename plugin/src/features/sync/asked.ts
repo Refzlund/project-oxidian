@@ -41,8 +41,10 @@ const RENEW_MS = 4_000
 const HALF_WRITTEN_MS = 3_000
 /** What isn't there yet is asked about again after a second, then two, and so on up to this. */
 const AGAIN_AT_MOST_MS = 15_000
-/** Who else sees a file is told only this soon after sync looked at everything: a folder may be moved outside Obsidian at any time. */
+/** That nobody else sees a file is told only this soon after sync looked at everything: a folder may be moved outside Obsidian at any time. */
 const LOOK_HOLDS_MS = 20_000
+/** A file's time may be this much before it was written, by the clock that looks go by. */
+const FILE_TIME_MS = 100
 
 /** What an answer file holds. */
 export interface Answer {
@@ -96,6 +98,12 @@ export interface AskPorts {
 	now(): number
 }
 
+/** One time that sync looked at everything for a question. */
+interface Look {
+	began: number
+	ended: number
+}
+
 /** A question being answered. */
 interface Asked {
 	/** Which file it was read from: a new one of the same name is another question. */
@@ -103,13 +111,16 @@ interface Asked {
 	paths: string[]
 	/** What is known of its paths so far. */
 	files: Map<string, FileAnswer>
-	/** Whether anybody else sees them, once all have settled; null: not asked. */
+	/** Whether anybody else sees them: that somebody does as soon as a file has settled, that nobody does once all have; null: not asked. */
 	others: Map<string, OthersSee> | null
+	/** The paths that the server was asked about for that already, before all had settled. */
+	sought: Set<string>
 	/** The server's word on which of them the person's AI accesses get, once all have settled; null: not asked. */
 	agents: Map<string, AgentsGet> | null
-	/** Sync has looked at everything since it was put: until then nothing found in a file's way counts, as it may be old. */
-	looked: boolean
-	lookedAt: number
+	/** The look at everything that it goes by; null: it waits for one. Until then nothing found in a file's way counts, as it may be old. */
+	look: Look | null
+	/** Something of this device waited when the server was asked last. */
+	waits: boolean
 	/** How often the server was asked for it since, and no sooner than when it's asked again. */
 	tries: number
 	next: number
@@ -153,6 +164,8 @@ export class Asks {
 	private running = false
 	/** Sync is looking at everything for a question. */
 	private looking = false
+	/** The last one, for any question. */
+	private lastLook: Look | null = null
 	/** Whole looks: a program that puts one question after the other gets some 110 an hour... */
 	private readonly looks = new Pace(2_000, 2)
 	/** ...and requests to the server: some 400 an hour. */
@@ -245,7 +258,7 @@ export class Asks {
 		const others = ask?.others ? new Map<string, OthersSee>() : null
 		const agents = ask?.agents ? new Map<string, AgentsGet>() : null
 		const says: Asked['says'] = ask ? { files: shown({ files, others, agents }) } : { error: 'bad-ask' }
-		this.asked.set(id, { from, paths, files, others, agents, looked: false, lookedAt: 0, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
+		this.asked.set(id, { from, paths, files, others, sought: new Set(), agents, look: null, waits: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
 	}
 
 	/**
@@ -256,15 +269,17 @@ export class Asks {
 		const { engine, now } = this.ports
 		const sync = engine()
 		if (!sync || this.looking || !this.looks.mayGo(now())) return
-		const waiting = [...this.asked.values()].filter((asked) => !asked.last && !asked.looked && asked.tries)
+		const waiting = [...this.asked.values()].filter((asked) => !asked.last && !asked.look && asked.tries)
 		if (!waiting.length) return
 
 		this.looking = true
-		this.looks.went(now())
+		const began = now()
+		this.looks.went(began)
 		sync
 			.flush({ waitMs: 0 })
 			.then(() => {
-				for (const asked of waiting) Object.assign(asked, { looked: true, lookedAt: now(), tries: 0, next: 0 })
+				this.lastLook = { began, ended: now() }
+				for (const asked of waiting) Object.assign(asked, { look: this.lastLook, tries: 0, next: 0 })
 			})
 			// They keep waiting, and the next look tries again.
 			.catch((e: unknown) => this.failed('having sync look', e))
@@ -275,20 +290,36 @@ export class Asks {
 		const { now } = this.ports
 		const open = asked.last ? [] : asked.paths.filter((path) => !isLast(asked.files.get(path)!))
 		if (!asked.last && now() >= asked.next && !this.rests(open) && this.requests.mayGo(now())) {
-			const { looked } = asked
-			for (const [path, found] of await this.find(open, looked)) asked.files.set(path, found)
-			const settled = [...asked.files.values()].every(isLast)
-			// (Another look, for who else sees them: with sync off there is none to wait for.)
-			const old = asked.others !== null && this.ports.engine() !== null && (!looked || now() - asked.lookedAt > LOOK_HOLDS_MS)
-			if (settled && old) asked.looked = false
-			const last = settled && !old
-			if (last && (asked.others || asked.agents)) await this.see(asked)
+			const { look } = asked
+			const found = await this.find(open)
+			const lookedMeanwhile = asked.look !== look
+			const by = look ?? (await this.recentLook(found))
+			for (const [path, is] of found) asked.files.set(path, by || isSure(path, is) ? is : { state: 'waiting' })
+			asked.look ??= by
+			const next = await this.see(asked)
+			if (next === 'look' && !lookedMeanwhile) asked.look = null
 			asked.says = { files: shown(asked) }
-			asked.last = last
+			asked.last = next === 'nothing'
 			// (Looked meanwhile: asked about at once.)
-			if (asked.looked === looked || old) asked.next = now() + Math.min(1000 * 2 ** asked.tries++, AGAIN_AT_MOST_MS)
+			if (!lookedMeanwhile) asked.next = now() + Math.min(1000 * 2 ** asked.tries++, AGAIN_AT_MOST_MS)
 		}
 		await this.write(id, asked)
+	}
+
+	/**
+	 * The last look, if it's a recent one and says all there is to say of a question that was put since: each of its files has settled by it, and none was
+	 * written after it.
+	 */
+	private async recentLook(found: ReadonlyMap<string, FileAnswer>): Promise<Look | null> {
+		const { disk, now } = this.ports
+		const look = this.lastLook
+		if (!look || now() - look.ended > LOOK_HOLDS_MS) return null
+		for (const [path, is] of found) {
+			if (!isLast(is)) return null
+			const file = isSure(path, is) ? null : await disk.stat(path)
+			if (file && file.mtime >= look.began - FILE_TIME_MS) return null
+		}
+		return look
 	}
 
 	/**
@@ -318,7 +349,7 @@ export class Asks {
 	}
 
 	/** What the answers for some paths are now. */
-	private async find(paths: string[], looked: boolean): Promise<Map<string, FileAnswer>> {
+	private async find(paths: string[]): Promise<Map<string, FileAnswer>> {
 		const { disk, engine, now, starting } = this.ports
 		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'refused', reason: 'bad-path' }]))
 		const inside = paths.filter((path) => isInside(path.replace(/\/$/, '')))
@@ -336,27 +367,68 @@ export class Asks {
 		}
 		if (!names.length) return files
 		this.requests.went(now())
-		for (const [path, found] of await sync.atServer(names, (path) => this.timed(path)))
-			files.set(path, looked || SURE_AT_ONCE.has(found.state) ? found : { state: 'waiting' })
+		for (const [path, found] of await sync.atServer(names, (path) => this.timed(path))) files.set(path, found)
 		return files
 	}
 
-	/** Finds whether anybody else sees what is at each path, or a new file there, and whether an AI access gets it, as was asked. What stays out of either can't be told. */
-	private async see({ files, others, agents }: Pick<Asked, 'files' | 'others' | 'agents'>): Promise<void> {
-		const { disk, engine, now } = this.ports
-		const asked: AskedPath[] = []
-		for (const [path, found] of files) {
-			if (found.state === 'refused' && found.reason === 'bad-path') continue
-			// (Through a link it lies somewhere else in the vault too, or outside it, where others may see it.)
-			if (await disk.isItself(path.replace(/\/$/, ''))) asked.push({ path, folder: found.state === 'folder' || path.endsWith('/') })
-		}
+	/**
+	 * @description Finds whether anybody else sees what is at each path, or a new file there, and whether an AI access gets it, as was asked. What stays out
+	 *   of either can't be told.
+	 * → KEY: that somebody sees a file is said as soon as that file has settled, whatever the others wait for. That nobody does is said at the end alone:
+	 *   all have settled, sync looked at everything just now, and nothing at all of this device waits.
+	 * @returns what the question waits for: `files`, those that haven't settled; `look`, one at everything; `device`, something here that is still to be
+	 *   sent, moved or decided; or `nothing`: this was the last word
+	 */
+	private async see(asked: Asked): Promise<'files' | 'look' | 'device' | 'nothing'> {
+		const { paths, files, others, agents, look, sought } = asked
+		const { engine, now } = this.ports
+		const settled = [...files.values()].every(isLast)
 		const sync = engine()
-		if (!asked.length || !sync) return
-		this.requests.went(now())
+		if (!sync || (!others && !agents)) return settled ? 'nothing' : 'files'
+
+		const isRecent = !!look && now() - look.ended <= LOOK_HOLDS_MS
+		const unseen = () => (others ? paths.filter((path) => others.get(path) !== true) : [])
+		// (Of any other the server knows only what the last look brought it: a folder may have been moved here since.)
+		const isSynced = (path: string) => files.get(path)!.state === 'synced'
+		const seeEarly = async (some: string[]) => {
+			for (const path of some) sought.add(path)
+			const says = await sync.othersSee(await this.itself(some, files))
+			for (const [path, seen] of says) if (seen === true && isSynced(path)) others!.set(path, true)
+			return [...says.values()].includes('unknown')
+		}
+
+		if (!settled || !isRecent) {
+			// (Another look says no more while something waits here: first it's asked whether that is over.)
+			const early = settled && asked.waits ? unseen() : unseen().filter((path) => isSynced(path) && !sought.has(path))
+			const waits = early.length > 0 && this.requests.mayGo(now()) && (await seeEarly(early))
+			if (!settled) return 'files'
+			if (unseen().length) return asked.waits && waits ? 'device' : 'look'
+		}
+
+		const rest = unseen()
+		const all = await this.itself(agents ? paths : rest, files)
+		if (!all.length) return 'nothing'
 		// (Asked for both, in one request.)
-		const both = others && agents ? await sync.othersAndAgents(asked) : { others: others ? await sync.othersSee(asked) : [], agents: agents ? await sync.agentsGet(asked) : [] }
-		for (const [path, seen] of both.others) others?.set(path, seen)
-		for (const [path, get] of both.agents) agents?.set(path, get)
+		const says = agents && rest.length ? await sync.othersAndAgents(all) : { others: rest.length ? await sync.othersSee(all) : [], agents: agents ? await sync.agentsGet(all) : [] }
+		const seen = new Map(says.others)
+		asked.waits = rest.some((path) => seen.get(path) === 'unknown')
+		for (const [path, is] of seen) if (is === true || !asked.waits) others!.set(path, is)
+		if (asked.waits) return 'device'
+		for (const [path, get] of says.agents) agents!.set(path, get)
+		return 'nothing'
+	}
+
+	/** Those of some paths that are the place they name, for the server to be asked about: that counts as a request. */
+	private async itself(paths: readonly string[], files: ReadonlyMap<string, FileAnswer>): Promise<AskedPath[]> {
+		const asked: AskedPath[] = []
+		for (const path of paths) {
+			const is = files.get(path)!
+			if (is.state === 'refused' && is.reason === 'bad-path') continue
+			// (Through a link it lies somewhere else in the vault too, or outside it, where others may see it.)
+			if (await this.ports.disk.isItself(path.replace(/\/$/, ''))) asked.push({ path, folder: is.state === 'folder' || path.endsWith('/') })
+		}
+		if (asked.length) this.requests.went(this.ports.now())
+		return asked
 	}
 
 	/** Writes what a question's answer says by now, unless the one there says the same and is recent enough, or was the last. */
@@ -384,7 +456,10 @@ export class Asks {
 }
 
 /** What holds without a look at everything: the server's own word, and that it can't be told. */
-const SURE_AT_ONCE: ReadonlySet<AtServer['state']> = new Set<AtServer['state']>(['synced', 'unknown'])
+const SURE_AT_ONCE: ReadonlySet<FileAnswer['state']> = new Set<FileAnswer['state']>(['synced', 'unknown', 'folder'])
+
+/** Whether an answer needs no look: also of a path that can only be a folder, or that is none in the vault. */
+const isSure = (path: string, is: FileAnswer): boolean => SURE_AT_ONCE.has(is.state) || path.endsWith('/') || (is.state === 'refused' && is.reason === 'bad-path')
 
 /** Whether nothing will change an answer by itself. */
 function isLast(answer: FileAnswer): boolean {
@@ -395,7 +470,7 @@ function isLast(answer: FileAnswer): boolean {
 }
 
 /**
- * An answer's files: with who else sees them only when that was asked, and `unknown` until it's settled; with whether an AI access gets
+ * An answer's files: with who else sees them only when that was asked, and `unknown` until it's known; with whether an AI access gets
  * them only when that was asked and is known.
  */
 function shown({ files, others, agents }: Pick<Asked, 'files' | 'others' | 'agents'>): NonNullable<Answer['files']> {

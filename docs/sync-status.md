@@ -17,9 +17,9 @@ Ask only if the vault has `.oxidian/paired.json`: it's there while this computer
 
 - `<name>` is 1 to 64 letters, digits, `_` or `-`. Take a new one for each question, or you may read the answer to the last one.
 - Paths start at the vault's folder, with `/` between, spelled exactly as on the disk. Name files: a folder only tells you who would see or get a file in it (below). A question holds up to 1,000 paths and 1 MB.
-- Ask once for many files, not once for each: who asks all the time is answered later and later.
+- Ask once for many files, not once for each: many paths in one question cost no more than one. Who asks all the time is answered later and later.
 
-If any of the files isn't on the server yet, Oxidian looks through the whole vault at once and sends what's new, as it does every minute. A file you change after asking needs a new question. So does one that isn't there after 10 minutes, such as a large film: questions are kept no longer.
+If any of the files isn't on the server yet, Oxidian looks through the whole vault at once and sends what's new, as it does every minute. If all of them have settled, a look for another question that's at most 20 seconds old will do, unless one of the files was written since. A file you change after asking needs a new question. So does one that isn't there after 10 minutes, such as a large film: questions are kept no longer.
 
 ## The answer
 
@@ -92,7 +92,7 @@ Before a program writes something personal into a folder, it can ask whether oth
 { "paths": ["Journal/", "Work/Report.md"], "others": true }
 ```
 
-Each file in the answer then has `others` beside its `state`. It never says who, nor how many. Oxidian looks through the whole vault first, so it takes a moment. Until `done` it's always `"unknown"`.
+Each file in the answer then has `others` beside its `state`. It never says who, nor how many. `true` comes as soon as that file has settled itself, whatever the other files of the question still wait for. `false` comes only with the last answer, once Oxidian has looked through the whole vault and nothing on this computer waits any more. Until then it's `"unknown"` with `done: false`, and may still change.
 
 | `others` | Meaning |
 | --- | --- |
@@ -105,7 +105,7 @@ Ask about a path where nothing is yet, and it's about a new file there. Ask abou
 `false` is only said when all of this holds:
 
 - The person marked the folder, or one above it, as Private. Or a sharing rule of theirs for everyone keeps all others out of whatever is in there, by the folder alone. A hidden folder at the top of the vault is their own anyway (further down, as in `Work/.scratch/`, it's shared like the rest). That holds for somebody who joins later, too. So with nobody else in the vault, a folder that isn't closed is `"unknown"`.
-- Nothing on this computer waits to be sent, moved or deleted, or for the person to decide something. While they write in a note, that is often not so for a moment: ask again later.
+- Nothing on this computer waits to be sent, moved or deleted, or for the person to decide something. While they write in a note, that is often not so for a moment, and the answer waits for it. If you can't, go by the `"unknown"`.
 - The path is spelled exactly as on the disk, with no link on the way there, and accents are joined with their letter, as Obsidian writes them (`normalize('NFC')`).
 - The folder syncs, and is kept on this device.
 

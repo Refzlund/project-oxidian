@@ -19,7 +19,8 @@ export async function putOver(ctx: Ctx, rec: TreeRecord, now: { hash: string; si
 	const { path, fileId } = rec;
 	const asked = ctx.inQuestion.get(fileId);
 	const is = asked ? { hash: await textHash(asked.text), size: asked.text.length, text: asked.text } : now;
-	const theirs = (await ctx.mayBe.elsewhere(rec, is, true)).length ? await ctx.api.file(fileId) : null;
+	const those = await ctx.mayBe.elsewhere(rec, is, true);
+	const theirs = those.length ? await ctx.api.file(fileId) : null;
 	// (Deleted by somebody meanwhile, there is nothing any more that this could be an edit of.)
 	const over = theirs?.deleted ? 'replace' : await ctx.mayBe.over(rec, is);
 	if (!theirs || over === 'edit') {
@@ -33,17 +34,20 @@ export async function putOver(ctx: Ctx, rec: TreeRecord, now: { hash: string; si
 		if (!gone.ok && gone.code !== 'not-found') throw new SyncError(gone.code);
 		ctx.events.emit('replaced', { path });
 	}
-	const free = stays ? await freePath(ctx, path) : null;
+	// (A program may write a copy over it at each save. One is beside it then, and what is in this one is there where it was copied from.)
+	const isThereToo = stays && !asked && ctx.putBeside.has(fileId) && (await ctx.mayBe.holdsJust(those, path));
+	const free = stays && !isThereToo ? await freePath(ctx, path) : null;
 	if (free) await ctx.fs.rename(path, free);
+	if (free) ctx.putBeside.add(fileId);
 
 	await ctx.tree.delete(path);
+	if (isThereToo) await ctx.fs.remove(path, false);
 	if (rec.kind === 'note') await ctx.notes.drop(fileId);
 	await ctx.store.delete(`${rec.kind === 'note' ? 'text' : 'base'}:${fileId}`);
 	ctx.inQuestion.delete(fileId);
-	if (free) {
-		await (theirs.kind === 'note' ? syncNoteRemote(ctx, theirs) : syncBlob(ctx, path, theirs));
-		ctx.events.emit('conflict', { path, copy: free });
-	}
+	if (stays) await (theirs.kind === 'note' ? syncNoteRemote(ctx, theirs) : syncBlob(ctx, path, theirs));
+	if (free) ctx.events.emit('conflict', { path, copy: free });
+	if (isThereToo) return true;
 	if (asked && now.hash !== is.hash) ctx.asPut.set(free ?? path, asked.text);
 	ctx.again(free ?? path);
 	return true;

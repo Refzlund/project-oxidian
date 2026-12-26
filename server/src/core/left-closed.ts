@@ -1055,9 +1055,13 @@ export class LeftClosed {
 		return this.waiting(person).size > 0 || this.marked(person).length > 0;
 	}
 
-	/** Of a person's files, those that wait here. */
-	waiting(owner: string): Set<string> {
-		return new Set(this.sql.all<{ file_id: string }>('SELECT c.file_id FROM came_closed c JOIN files f ON f.file_id = c.file_id WHERE f.owner = ?', owner).map((row) => row.file_id));
+	/** Of a person's files, those that wait here; and which file of theirs each may be a copy of, where that one is there. */
+	waiting(owner: string): Map<string, string | null> {
+		const rows = this.sql.all<{ file_id: string; was: string | null }>(
+			'SELECT c.file_id, w.file_id AS was FROM came_closed c JOIN files f ON f.file_id = c.file_id LEFT JOIN files w ON w.file_id = c.was AND w.owner = f.owner AND w.deleted = 0 AND w.file_id != c.file_id WHERE f.owner = ?',
+			owner
+		);
+		return new Map(rows.map((row) => [row.file_id, row.was]));
 	}
 
 	/** Who has something new in their list since this was last asked. */

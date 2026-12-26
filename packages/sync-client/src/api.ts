@@ -453,7 +453,10 @@ export class Api {
 
 	/** Marks one of the caller's files (by id) or folders (by path) Private, or clears the mark (`level` null). */
 	setPathSetting = (kind: PathSetting['kind'], target: string, level: 'hidden' | null) =>
-		this.authed<{ ok: true }>('sharing/settings', { method: 'POST', body: JSON.stringify({ kind, target, level }) });
+		this.authed<{ ok: true }>('sharing/settings', { method: 'POST', body: JSON.stringify({ kind, target, level }) }).finally(() => this.onMarked());
+
+	/** This device set a mark or took one off, or tried to. (engine.ts) */
+	onMarked: () => void = () => {};
 
 	/** The owner's "Share as it is now" for a file someone else's change held back. */
 	release = (fileId: string) => this.authed(`files/${fileId}/release`, { method: 'POST' });
@@ -504,6 +507,8 @@ export interface HeldFile {
 	device: string | null;
 	/** False for an attachment no note of its owner embeds: sharing it then follows the rules alone. */
 	embedded: boolean;
+	/** `was-closed`: the file of theirs that it may be a copy of (none from an older server, or where that one is gone). */
+	like?: FileId;
 }
 
 export interface FileVersion {

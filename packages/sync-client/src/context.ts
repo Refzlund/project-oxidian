@@ -5,7 +5,7 @@ import { codeCopyDir, UNSAVED, type OwnUpdates } from './plugin-code';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
-import { LIMITS, utf8, type Claim, type CommitResult, type FileMeta } from '@oxidian/protocol';
+import { LIMITS, utf8, type Claim, type CommitResult, type FileId, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
 import type { LatelyGone } from './lately-gone';
@@ -62,13 +62,24 @@ export interface Ctx {
 	 * counted with the others yet, which is done in a moment then (`SyncEngine.isCounted`).
 	 */
 	askedAbout(path: string): boolean;
+	/**
+	 * Whether another program took the file at a path away only just now: what was to be written there waits until it's sure what becomes of it
+	 * (`SyncEngine.isAway`). Asked right before that is written: a program that saves by replacing the file would write over it.
+	 * @param hasWords - a note waits so with words of others that came already (`newWords`)
+	 */
+	comesLater(path: string, hasWords?: boolean): Promise<boolean>;
+	/**
+	 * Notes (ids) that wait so, with words of others that came already.
+	 * → KEY: kept in the store with what waits. Once fetched, nothing else says that those are new, and after a restart the note would count as deleted here.
+	 */
+	readonly newWords: Set<string>;
 	/** Notes (ids) whose file was gone as an editor let go of them, since the last scan: deleted or moved with sync at work. */
 	readonly goneAtClose: Set<string>;
 	/** The server refused the delete of the file at a path, as this person may only read there. */
 	notTheirs(path: string): void;
 	/**
 	 * Whether an edit of a note made here may never have reached the server, so its text is kept when the note goes. On an agent's machine,
-	 * true once too often only keeps a copy. A person is told of that copy, so there it's one that surely never did (`NoteDocs.isOnlyHere`).
+	 * true once too often only keeps a copy. A person is told of that copy, so there it's one that surely didn't (`NoteDocs.isOnlyHere`).
 	 */
 	notTaken(fileId: string): boolean;
 	/** What went missing on an agent's machine: told before a file is put back there, or read in from the disk. Null on a person's. */
@@ -105,6 +116,8 @@ export interface Ctx {
 	 * up first, as by it the server knows which file it is, and what the file holds by now as an edit of it.
 	 */
 	asPut: Map<string, string>;
+	/** Somebody else's files that what a program put over them went beside, since this device started (`putOver`). */
+	putBeside: Set<FileId>;
 	/** Queues another look at a path, after the current step. */
 	again(path: string): void;
 	/**

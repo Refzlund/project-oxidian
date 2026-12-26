@@ -19,6 +19,7 @@ import { SharingModal, SHARING_SERVER } from './modal'
 import { addedNotice, sharedInPrivateBanner } from './wording'
 import { closedByPerson } from './closed-by-person'
 import { LookBack, lookBackBody, makePrivate, type LookBackPorts, type Offer } from './look-back'
+import { madePrivateText, OpenCopies, openCopiesBody, type CopiesAsked, type OpenCopiesPorts } from './open-copies'
 import { buildTree } from './tree'
 import { deviceChoice, menuChoices, resultNotice, skipConfirm } from './device-choice'
 import { confirmChoice } from '../../../shared/confirm-choice'
@@ -28,6 +29,8 @@ import type { DeviceMode } from '@oxidian/sync-client'
 const SEEN_KEY = 'oxidian-sharing-seen-v2'
 /** Set once this device's person was asked about Private folders with nothing in them (look-back.ts). */
 const LOOKED_BACK_KEY = 'oxidian-sharing-looked-back'
+/** What this device's person answered about copies of Private notes that others see (`CopiesAsked`, open-copies.ts). */
+const COPIES_KEY = 'oxidian-sharing-open-copies'
 /** How long after the last vault change the marks are looked at again. */
 const REFRESH_DELAY_MS = 4000
 /** How long the events of one folder rename take to arrive (the folder's and each file's). */
@@ -50,12 +53,16 @@ export class SharingFeature {
 	private folderMoves = new Map<string, string>()
 	private moveTimer: number | null = null
 	private readonly lookBack: LookBack
+	private readonly openCopies: OpenCopies
+	/** The question about Private folders with nothing in them stands on the screen. */
+	private isAskingOfFolders = false
 
 	constructor(
 		private readonly plugin: OxidianPlugin,
 		private readonly sync: SyncController
 	) {
 		this.lookBack = new LookBack(this.lookBackPorts())
+		this.openCopies = new OpenCopies(this.openCopiesPorts())
 	}
 
 	register(): void {
@@ -203,7 +210,10 @@ export class SharingFeature {
 		try {
 			this.settings = await engine.api.pathSettings()
 			// RECOVER: asked again at the next start, also of a server from before the question.
-			this.lookBack.look().catch((e: unknown) => console.debug('[Oxidian] Sharing: could not ask about Private folders with nothing in them', e))
+			const lookBack = this.lookBack.look().catch((e: unknown) => console.debug('[Oxidian] Sharing: could not ask about Private folders with nothing in them', e))
+			// (One question after the other: this one waits until that one is closed.)
+			// RECOVER: they're looked for again at the next start.
+			lookBack.then(() => (this.isAskingOfFolders ? undefined : this.openCopies.look())).catch((e: unknown) => console.debug('[Oxidian] Sharing: could not look for copies of Private notes', e))
 			if (!this.settings.some((s) => s.kind === 'folder')) {
 				this.apply(null, me)
 				return
@@ -213,6 +223,44 @@ export class SharingFeature {
 			this.apply(tree, me)
 		} catch (e) {
 			console.warn('[Oxidian] Sharing: could not look at Private folders', e)
+		}
+	}
+
+	/** What the question about copies of Private notes needs of Obsidian and the server. */
+	private openCopiesPorts(): OpenCopiesPorts {
+		const { app } = this.plugin
+		const engine = () => {
+			if (!this.sync.engine) throw new SyncError('network')
+			return this.sync.engine
+		}
+		const asked = () => (app.loadLocalStorage(COPIES_KEY) as CopiesAsked | null) ?? []
+		const setAsked = (now: CopiesAsked) => app.saveLocalStorage(COPIES_KEY, now)
+		return {
+			asked,
+			setAsked,
+			// (Without a marked file there is nothing to look for yet.)
+			isReady: () => this.settings.some((mark) => mark.kind === 'file') && this.sync.engine?.progress.state === 'idle',
+			find: (left) => engine().copiesOthersSee(left),
+			show: (copies, isMore) => {
+				const body = openCopiesBody(copies, isMore, {
+					makePrivate: async ({ fileId }) => void (await engine().api.setPathSetting('file', fileId, 'hidden').finally(() => this.refreshSoon(500))),
+					leave: ({ fileId }) => {
+						const left = asked()
+						if (left !== true) setAsked([...left, fileId])
+					},
+					failed: (message) => new Notice(message, 0),
+					done: (made) => {
+						notice.hide()
+						const text = madePrivateText(made)
+						if (text) new Notice(text)
+						// RECOVER: the others are looked for again at the next start.
+						this.openCopies.answered(isMore).catch((e: unknown) => console.debug('[Oxidian] Sharing: could not look for more copies of Private notes', e))
+					}
+				})
+				const content = document.createDocumentFragment()
+				content.appendChild(body)
+				const notice = new Notice(content, 0)
+			}
 		}
 	}
 
@@ -237,7 +285,12 @@ export class SharingFeature {
 			isHere: (folder) => app.vault.adapter.exists(folder),
 			show: (text) => {
 				const body = lookBackBody(text, { makePrivate: press, failed: (message) => new Notice(message, 0), openSharing: () => this.open(null) })
-				closedByPerson(new Notice(body, 0), setAsked)
+				this.isAskingOfFolders = true
+				closedByPerson(new Notice(body, 0), () => {
+					this.isAskingOfFolders = false
+					setAsked()
+					this.refreshSoon(500)
+				})
 			}
 		}
 	}

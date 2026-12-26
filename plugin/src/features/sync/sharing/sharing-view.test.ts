@@ -18,7 +18,7 @@ import type { DeviceMode } from '@oxidian/sync-client'
 import type { SharingPorts } from './model.svelte'
 import { Sayings } from './sayings'
 import { AGENT_MADE } from '../held'
-import { ABOUT_PRIVATE, notMarkedText, whyNotMarked } from './wording'
+import { ABOUT_COPIES, ABOUT_PRIVATE, notMarkedText, whyNotMarked } from './wording'
 
 // ── Svelte for the browser ──
 
@@ -501,6 +501,7 @@ describe('files an AI made', () => {
 		model.selected = null
 		flush()
 		expect(panel()).toContain(ABOUT_PRIVATE)
+		expect(panel()).toContain(ABOUT_COPIES)
 		model.reveal('Made.md')
 		flush()
 		expect(panel()).toContain(AGENT_MADE)

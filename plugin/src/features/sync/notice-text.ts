@@ -44,18 +44,23 @@ export function missingText({ files, folder }: Missing): string {
 	return `${which} ${files === 1 ? 'is' : 'are'} gone from this device.`
 }
 
+/** Which file one that waits is about. */
+export const likeText = (path: string) => `It looks like a copy of ${path}`
+
 /**
  * @description What the person reads of what is new in "Held back from others": files that wait for them, and folders that are Private under a
  *   new name (tell-held.ts).
+ * @param like - files of theirs that these may be copies of: somebody whose note went away for others has to see why
  * @param replaced - files of theirs that another was put over
  * @returns null when there is nothing to say
  */
-export function waitsText({ files, folders, replaced }: { files: readonly string[]; folders: readonly MarkedFolder[]; replaced: readonly string[] }): string | null {
+export function waitsText({ files, like, folders, replaced }: { files: readonly string[]; like: readonly string[]; folders: readonly MarkedFolder[]; replaced: readonly string[] }): string | null {
 	const some = (names: readonly string[]) => (names.length > 3 ? `${names.length.toLocaleString('en-US')} files` : names.join(', '))
 	const parts: string[] = []
 	if (folders.length === 1) parts.push(`“${folders[0].folder}” is Private, as “${folders[0].was}” was before.`)
 	if (folders.length > 1) parts.push(`${folders.length} folders are Private, as they were under the names they had before.`)
 	if (files.length) parts.push(`${parts.length ? 'Others' : 'others'} don’t see ${some(files)} until you share ${files.length === 1 ? 'it' : 'them'}.`)
+	if (files.length && like.length) parts.push(files.length === 1 ? `${likeText(like[0])}.` : `They look like copies of ${some(like)}.`)
 	if (!parts.length && !replaced.length) return null
 	if (replaced.length) parts.push(`The ${replaced.length === 1 ? 'file that was there before' : 'files that were there before'}, ${some(replaced)}, ${replaced.length === 1 ? 'is' : 'are'} under Recently deleted.`)
 	return `Sync: ${parts.join(' ')} See Settings → Oxidian → Sync → Held back from others.`
