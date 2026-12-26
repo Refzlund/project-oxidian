@@ -18,6 +18,7 @@ import { refreshLiveViews, type LiveHost, type LiveLink } from '../../shared/liv
 import { kindAndPlace } from '@oxidian/protocol'
 import { copyOffer, NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
+import { mergeAround, noteFilesOf, readFilled, saveViewFile } from '../../shared/save-over'
 import { sheetNotice } from '../sheets/sheet-notice'
 import { merge3 } from '@oxidian/content'
 import { renderProperties } from '../../shared/properties'
@@ -61,6 +62,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#onDisk = ''
 	/** Changes not yet saved to disk, or while bound live, not yet sent to the live document. */
 	#pending = false
+	/** The note's text as last agreed with the live document, once that is let go of. */
+	#agreed = ''
 	/** The drawing as last changed here, until it is written into `data` (a write that threw is made again). */
 	#unwritten: ParsedDrawing | null = null
 	/** Tells the person of a drawing that can't be saved for a while. */
@@ -74,6 +77,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#recovering = false
 	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
 	#diskText = ''
+	/** What the file holds after a save, as far as this view knows, where that isn't just what was to be saved (`writeData`). */
+	#inFile: string | null = null
 	/** Bound to the note's live document by sync, or null. */
 	#live: LiveLink | null = null
 	/** The last save or outside change under way; the next one waits for it (`#serial`). */
@@ -262,17 +267,25 @@ export class DrawingView extends TextFileView implements LiveHost {
 			if (this.#notSaved.unsent && this.data !== this.#onDisk) this.#tellLost()
 		}
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
-		const written = this.data
+		let written = this.data
 		// Bound live, text written straight into `data` (comments) goes to the live document too.
 		if (this.#live && written !== this.#onDisk) {
 			this.#pending = true
 			this.#live.changed()
 		}
+		this.#inFile = null
 		await super.save(clear)
+		written = this.#inFile ?? written
 		this.#diskText = written
 		if (this.#live) return
 		this.#onDisk = written
 		this.#pending = this.data !== written
+	}
+
+	/** Obsidian's own write of a save (`TextFileView.save`), so only from inside `#serial`: over what this view knows to be in the file, and nothing else. */
+	async writeData(file: TFile, text: string, before: string | null): Promise<void> {
+		await saveViewFile(this, noteFilesOf(this.plugin), file, text, before, () => this.#fileChanged(file))
+		this.#inFile = (this as unknown as { lastSavedData?: string | null }).lastSavedData ?? null
 	}
 
 	/**
@@ -433,6 +446,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	liveAttach(link: LiveLink | null): void {
+		if (this.#live && !link) this.#agreed = this.#onDisk
 		this.#live = link
 		if (!link) this.liveFailing(false)
 		this.#session.live = link
@@ -483,13 +497,43 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	async #outsideChange(file: TFile) {
 		if (this.file?.path !== file.path) return
-		const text = await this.app.vault.read(file)
+		const text = await this.#read(file)
+		const theirs = await this.#ofLast(file, text)
 		// The pane may have moved to another note while reading.
 		if (this.file?.path !== file.path) return
+		// (Or have been bound live: its text is the base then.)
+		if (this.#live) return this.#diskChange(file)
 		this.#writeData()
-		if (text === this.data || text === this.#onDisk) return
-		this.#takeIn(text)
+		if (text !== this.data && text !== this.#onDisk) this.#takeIn(theirs)
 		this.#nowOnDisk(text)
+		this.#onDisk = text
+		this.#pending = this.data !== text
+		if (this.#pending) this.requestSave()
+		if (theirs !== text) this.#saveAtOnce()
+	}
+
+	/** The file lacks what came since a program had read it: saved next, not two seconds later (see `SheetView.#saveAtOnce`). */
+	#saveAtOnce() {
+		// RECOVER: `#write` tells of what goes wrong, and the save that is asked for tries again.
+		void this.save().catch(() => this.requestSave())
+	}
+
+	/** What a file holds that changed on disk. */
+	#read(file: TFile): Promise<string> {
+		return readFilled(() => this.app.vault.read(file), this.#diskText)
+	}
+
+	/** What another program saved, as if it had read what the file held last (`NoteFiles.ofLast`). */
+	async #ofLast(file: TFile, now: string): Promise<string> {
+		const files = noteFilesOf(this.plugin)
+		if (!files || now === this.#diskText) return now
+		return files.ofLast(file.path, now, this.#diskText, (from, last, lastWins) =>
+			mergeAround(from, last, now, () => {
+				const [base, ...sides] = [from, ...(lastWins ? [last, now] : [now, last])].map((text) => readDrawingNote(text).drawing)
+				const { drawing } = mergeDrawings(base, sides[0], sides[1])
+				return (text) => writeDrawingNote(text, drawing)
+			})
+		)
 	}
 
 	/**
@@ -497,14 +541,26 @@ export class DrawingView extends TextFileView implements LiveHost {
 	 * arrived live since): ignored. A real edit from elsewhere (the properties sidebar, another app) is merged
 	 * against the disk's previous text and sent on, as a local change.
 	 */
-	async #diskChange(file: TFile) {
-		const text = await this.app.vault.read(file)
+	async #diskChange(file: TFile): Promise<void> {
+		const text = await this.#read(file)
 		// (Another file may have been put there, of which nothing goes to the others from here.)
-		if (text !== this.#diskText && (await this.#live?.mayTakeIn?.(text, this.#diskText)) === false) return this.#outsideChange(file)
-		const live = this.#live
-		if (!live || this.file?.path !== file.path) return
+		if (text !== this.#diskText && (await this.#live?.mayTakeIn?.(text, this.#diskText)) === false) {
+			// (What was made here is in the note, which was let go of, and doesn't go into that file as well. Only what the note lacks does.)
+			this.#writeData()
+			this.#onDisk = this.#agreed
+			this.#pending = this.data !== this.#agreed
+			return this.#outsideChange(file)
+		}
+		if (!this.#live || this.file?.path !== file.path) return
 		this.#writeData()
-		if (text === this.#diskText || text === this.data || text === this.#onDisk) return
+		if (text === this.#diskText) return
+		if (text === this.data || text === this.#onDisk) return this.#nowOnDisk(text)
+		const theirs = await this.#ofLast(file, text)
+		if (this.file?.path !== file.path) return
+		// (Let go of meanwhile: the file is the base again.)
+		const live = this.#live
+		if (!live) return this.#outsideChange(file)
+		this.#writeData()
 		const base = this.#diskText
 		if (live.readOnly) {
 			this.#nowOnDisk(text)
@@ -513,18 +569,16 @@ export class DrawingView extends TextFileView implements LiveHost {
 			new Notice(`Oxidian: you can only read ${file.basename}, so this change to it isn't kept.`)
 			return
 		}
-		const merged = merge3(base, this.data, text)
 		const ours = readDrawingNote(this.data).drawing
-		let data: string
-		if ('text' in merged) data = merged.text
-		else {
-			// Lines changed on both sides: the drawing merged shape by shape, the rest of the note as the disk has it.
-			const drawing = mergeDrawings(readDrawingNote(base).drawing, ours, readDrawingNote(text).drawing)
-			data = writeDrawingNote(text, drawing.drawing)
-		}
+		// Lines changed on both sides: the drawing merged shape by shape, the rest of the note line by line.
+		const data = mergeAround(base, this.data, theirs, () => {
+			const { drawing } = mergeDrawings(readDrawingNote(base).drawing, ours, readDrawingNote(theirs).drawing)
+			return (text) => writeDrawingNote(text, drawing)
+		})
 		const next = readDrawingNote(data).drawing
 		if (serializeDrawing(next) !== serializeDrawing(ours)) this.#session.drawing = next
 		this.data = data
+		if (theirs !== text) this.#saveAtOnce()
 		this.#nowOnDisk(text)
 		this.#pending = true
 		live.changed()

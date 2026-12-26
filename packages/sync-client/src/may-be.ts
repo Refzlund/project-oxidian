@@ -106,6 +106,8 @@ interface Is {
 	hash: string;
 	size: number;
 	text?: string;
+	/** Another program put just this there, and something may have been written in it since: the time that the file had by the disk then. */
+	putAt?: number;
 }
 
 /** What `MayBe` asks of its engine. */
@@ -131,6 +133,8 @@ export interface MayBePorts {
 	textOf(path: string): Promise<string | null>;
 	/** The hash that a file kept whole has with what is on the disk. */
 	hashOf(path: string): Promise<string>;
+	/** The hash that it would have with a text in it. */
+	hashOfText(text: string): Promise<string>;
 	/** Null: nothing is there, or it can't be looked at. */
 	statOf(path: string): Promise<{ size: number; mtime: number } | null>;
 	/**
@@ -391,6 +395,12 @@ export class MayBe {
 		return mostlySame(before, after) || stillHolds(before, after, KEPT_SHARE);
 	}
 
+	/** Whether what a file held is in it still, by its texts. */
+	isStillIn(path: string, before: string, now: string): boolean {
+		const [was, is] = [saidIn(path, before), saidIn(path, now)];
+		return mostlySame(was, is) || stillHolds(was, is, KEPT_SHARE);
+	}
+
 	/** Whether something else was put in the place of a file that is there, which nothing has looked at yet. */
 	private async isReplaced(rec: TreeRecord): Promise<boolean> {
 		const at = this.ports.placeOf(rec);
@@ -535,8 +545,8 @@ export class MayBe {
 		if (untold.size) await this.tell();
 	}
 
-	/** @param file - a new file's content: a note's by its text */
-	async of(path: string, file: { hash: string; size: number } | { text: string }): Promise<Word> {
+	/** @param file - a new file's content: a note's by its text. `putAt`: as in `Is` */
+	async of(path: string, file: ({ hash: string; size: number } | { text: string }) & { putAt?: number }): Promise<Word> {
 		if (this.ports.api.forAgent) return {};
 		const text = 'text' in file ? file.text : undefined;
 		const { hash, size } = 'text' in file ? { hash: await textHash(file.text), size: file.text.length } : file;
@@ -561,7 +571,7 @@ export class MayBe {
 		await this.noteTold();
 		const { sure, unsure } = await this.alike(path, size, text);
 		const other = await this.asOther(path, text === undefined ? size : bytesOf(text), text);
-		const versions = await this.copiesOf({ path, hash, size, text });
+		const versions = await this.copiesOf({ path, hash, size, text, putAt: file.putAt });
 		const alike = [...new Set([...versions, ...other, ...(sure.length && !(await this.isBackAt(path, size, sure, text)) ? sure : [])])].slice(0, LIMITS.mayBeMost);
 		const stays = await this.staying(versions);
 		const how = { ...(alike.length ? { alike } : {}), ...(stays.length ? { stays: stays.slice(0, LIMITS.mayBeMost) } : {}), ...word };
@@ -626,12 +636,24 @@ export class MayBe {
 
 		const held = isNote ? text : await this.ports.textOf(path);
 		if (held === null) return [];
-		const hash = isNote ? await this.ports.hashOf(path) : await textHash(held);
-		const ids = new Set(this.ports.tree.holding(hash).map((rec) => rec.fileId));
-		for (const { rec } of this.went.values()) if (holds(rec, hash)) ids.add(rec.fileId);
-		for (const known of [this.former, this.earlier]) for (const [fileId, since] of known.get(hash) ?? []) if (this.ports.now() - since < WENT_MS) ids.add(fileId);
+		const ids = new Set<FileId>();
+		for (const hash of isNote ? await this.wholeWith(path, held) : [await textHash(held)]) {
+			for (const { fileId } of this.ports.tree.holding(hash)) ids.add(fileId);
+			for (const { rec } of this.went.values()) if (holds(rec, hash)) ids.add(rec.fileId);
+			for (const known of [this.former, this.earlier]) for (const [fileId, since] of known.get(hash) ?? []) if (this.ports.now() - since < WENT_MS) ids.add(fileId);
+		}
 		for (const fileId of open) if ((await this.ports.openText(fileId)) === held) ids.add(fileId);
 		return [...ids];
+	}
+
+	/**
+	 * The hashes that a file kept whole may have with a text in it: with the mark that it may start with, and without, as the text doesn't say.
+	 * → KEY: of the text that is asked about, never of what is on the disk: something may have been written there since it was asked (`Ctx.inQuestion`).
+	 */
+	private async wholeWith(path: string, text: string): Promise<string[]> {
+		const hashes = [await this.ports.hashOfText(text), await this.ports.hashOfText(`\uFEFF${text}`)];
+		// (What is no text on the disk isn't the same any more once it was read as one.)
+		return text.includes('\uFFFD') ? [...hashes, await this.ports.hashOf(path)] : hashes;
 	}
 
 	/** The files that one on the disk is a copy of, or an earlier version, and that others aren't to see for it (`copyOfMarked`, `versionOf`). */
@@ -643,12 +665,12 @@ export class MayBe {
 	/**
 	 * @description The same for a known file that another program wrote over: whoever has it is to have nothing of those. The file goes on without them then, as
 	 *   the new one that it is (`putOver`).
-	 * → KEY: not what is written in it in this app, by the person or a plugin, whatever that is.
+	 * → KEY: not what is written in it in this app, by the person or a plugin, whatever that is. (Put there before that, it's still another program's: `putAt`.)
 	 */
 	private async copiedOver(rec: TreeRecord, is: Is, mayAsk: boolean): Promise<FileId[]> {
 		const path = this.ports.placeOf(rec);
-		const stat = await this.ports.statOf(path);
-		return this.ports.madeBy(path, stat?.mtime ?? 0) === 'another' ? this.copiesOf({ ...is, path, over: rec }, mayAsk) : [];
+		const isAnothers = is.putAt !== undefined || this.ports.madeBy(path, (await this.ports.statOf(path))?.mtime ?? 0) === 'another';
+		return isAnothers ? this.copiesOf({ ...is, path, over: rec }, mayAsk) : [];
 	}
 
 	/**
@@ -662,14 +684,15 @@ export class MayBe {
 	 *   are edits of files that nobody is kept from.
 	 */
 	private async versionOf(file: Copy, mayAsk: boolean): Promise<FileId[]> {
-		const { path, hash, size, over } = file;
-		if (!over && this.ports.madeBy(path) === 'here') return [];
+		const { path, hash, size, over, putAt } = file;
+		if (!over && putAt === undefined && this.ports.madeBy(path) === 'here') return [];
 		const edits = await this.known();
 		const now = this.ports.now();
 		const lately = [...this.written].flatMap(([fileId, at]) => (now - at < WENT_MS && fileId !== over?.fileId && !this.isOpen(fileId) ? [fileId] : []));
 		const closedOnes = (ids: FileId[]) => (over && ids.length ? this.mayBeClosed(ids, mayAsk) : ids);
-		const is = lately.length && size >= SIZE_SAYS_FROM ? await this.ports.statOf(path) : null;
-		if (!is) return [];
+		const stat = lately.length && size >= SIZE_SAYS_FROM ? await this.ports.statOf(path) : null;
+		if (!stat) return [];
+		const is = { size: stat.size, mtime: putAt ?? stat.mtime };
 
 		const isNear = (rec: TreeRecord) => folderOf(rec.path) === folderOf(path) || hasNameOf(nameKey(path), stemOf(nameKey(rec.path)));
 		const recs = (over ? lately : await this.closedOf(lately)).flatMap((fileId) => this.ports.tree.byFile(fileId) ?? []);
@@ -733,10 +756,10 @@ export class MayBe {
 	 * → KEY: only of files that are marked themselves. Out of a folder that is, a copy is a way to share it.
 	 */
 	private async copyOfMarked(file: Copy, mayAsk: boolean): Promise<FileId[]> {
-		const { path, hash, over } = file;
+		const { path, hash, over, putAt, text } = file;
 		const left = over ? undefined : this.leftNames.get(path);
 		const was = left && this.ports.now() - left.at < WENT_MS ? await this.closedOf([left.fileId]) : [];
-		const marked = over || this.ports.madeBy(path) === 'another' ? await this.withMark(hash, mayAsk) : [];
+		const marked = over || putAt !== undefined || this.ports.madeBy(path) === 'another' ? await this.withMark(hash, mayAsk) : [];
 		// (Nobody sees one that is marked itself.)
 		if (over && marked.includes(over.fileId)) return [];
 		const recs = [...new Set([...was, ...marked])].flatMap((fileId) => this.ports.tree.byFile(fileId) ?? []);
@@ -744,7 +767,7 @@ export class MayBe {
 
 		const all = await this.markedAre(recs);
 		// (A program may empty a file for a moment, or leave a title. Whatever else holds just that says nothing.)
-		const same = over && file.size < SIZE_SAYS_FROM ? [] : await this.holdingNow(all, path, hash);
+		const same = over && file.size < SIZE_SAYS_FROM ? [] : await this.holdingNow(all, path, hash, text);
 		if (same.length) return same;
 		// (Without a text its name says it, where it's the same kind of file: but not of one that this person or a plugin puts there.)
 		const found: FileId[] = [];
@@ -800,15 +823,22 @@ export class MayBe {
 		return [...new Set(like.filter(isIt).map(({ fileId }) => fileId))];
 	}
 
-	/** Those of some files that hold just what a new one does: as they were last synced, within the hour, or on the disk by now. */
-	private async holdingNow(files: readonly MarkedFile[], path: string, hash: string): Promise<FileId[]> {
+	/** Those of some files that hold just what a new one does: as they were last synced, within the hour, or on the disk by now. @param text - the new one's, if it has one */
+	private async holdingNow(files: readonly MarkedFile[], path: string, hash: string, text?: string): Promise<FileId[]> {
 		const edits = await this.known();
 		const now = this.ports.now();
-		const is = await this.ports.statOf(path);
+		const sizes = text === undefined ? [(await this.ports.statOf(path))?.size] : [bytesOf(text), bytesOf(text) + BOM];
+		let its: string[] | null = null;
+		const isThere = async ({ rec, is: { stat } }: MarkedFile) => {
+			if (!stat || rec.placeholder || !sizes.includes(stat.size)) return false;
+			its ??= text === undefined ? [await this.ports.hashOf(path)] : await this.wholeWith(path, text);
+			return its.includes(await this.ports.hashOf(this.ports.placeOf(rec)));
+		};
 		const same: FileId[] = [];
-		for (const { rec, is: marked } of files) {
-			const isHeld = holds(rec, hash) || edits.get(rec.fileId)?.some((was) => was.hash === hash && now - was.at < WENT_MS);
-			if (isHeld || (is && !rec.placeholder && marked.stat?.size === is.size && (await this.ports.hashOf(this.ports.placeOf(rec))) === (await this.ports.hashOf(path)))) same.push(rec.fileId);
+		for (const file of files) {
+			const { fileId } = file.rec;
+			const isHeld = holds(file.rec, hash) || edits.get(fileId)?.some((was) => was.hash === hash && now - was.at < WENT_MS);
+			if (isHeld || (await isThere(file))) same.push(fileId);
 		}
 		return same;
 	}

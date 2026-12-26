@@ -136,6 +136,26 @@ describe('she has it back from the deleted files', () => {
 		isNobodys();
 	});
 
+	test('an earlier text of it, which says something else: marked all the same, and the one that has its name isn’t', async () => {
+		await begin(['Plans/gift.md']);
+		const was = (await ids()).get('Plans/gift.md')!;
+		world.server.advance(60 * 60_000);
+		anna.fs.put('Plans/gift.md', 'by now there is quite another plan in here: a train, two tickets, and rain on Sunday\n');
+		await world.settle();
+		await away(['Plans/gift.md']);
+		anna.fs.put('Plans/gift.md', 'a list for the whole house, with nothing that would be a secret\n');
+		await world.settle();
+		const { versions } = await anna.engine.api.noteVersions(was);
+		const texts = await Promise.all(versions.map(async ({ n }) => (await anna.engine.api.noteVersion(was, n)).text));
+		expect(texts[0]).toContain('train');
+		const n = versions[texts.findIndex((text) => text.includes('plum'))].n;
+		const at = await anna.engine.restoreDeletedNote(was, n);
+		await world.settle();
+		expect([at === 'Plans/gift.md', anna.fs.text(at)?.includes('plum')]).toEqual([false, true]);
+		expect(await marked()).toEqual([at]);
+		isNobodys();
+	});
+
 	test('beside another one that has its name by now', async () => {
 		await begin(['Plans/gift.md']);
 		await away(['Plans/gift.md']);

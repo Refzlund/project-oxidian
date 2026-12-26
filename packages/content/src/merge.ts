@@ -388,6 +388,16 @@ export function rebaseLines(base: string, ours: string, theirs: string): { text:
 }
 
 /**
+ * As `rebaseLines`, and where both sides changed one line differently, theirs stays: only that of ours goes for it, and nothing else.
+ * @example rebaseOver('a\nb\nc\nd\n', 'a\nX\nc\nD\n', 'a\nY\nc\nd\n') // 'a\nY\nc\nD\n'
+ */
+export function rebaseOver(base: string, ours: string, theirs: string): string {
+	const clean = rebaseLines(base, ours, theirs);
+	const merged = 'text' in clean ? clean : rebase(base, ours, theirs, (from, a, b) => resolveClash(from, a, b) ?? b);
+	return 'text' in merged ? merged.text : theirs;
+}
+
+/**
  * As `rebaseLines`, and where both sides changed one line, word by word: only one word that both changed differently, or that one changed and the
  * other took out, is a conflict. Two additions at one place are the same one where theirs begins with ours: that side had more of it.
  * @example rebaseWords('- [ ] milk\n', '- [x] milk\n', '- [ ] milk and bread\n') // { text: '- [x] milk and bread\n' }

@@ -25,6 +25,7 @@ import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { ViewBindings } from './view-binding'
+import { ViewFiles } from './view-files'
 import { askDisk, Asks } from './asked'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink, type Invite } from './invite'
 import {
@@ -55,7 +56,7 @@ import { TellHeld, type ToldMade } from './tell-held'
 import { removePairedFile, writePairedFile } from './paired-file'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
-import { HistoryModal, NoteHistoryModal } from './history'
+import { HistoryModal, NoteHistoryModal, type DeletedNote } from './history'
 import { pluginCodeDir } from '@oxidian/paths'
 import { OwnPriority, PRIORITY_EVERY_MS, type ProcessPriority } from './own-priority'
 import { PluginSync } from './plugin-sync'
@@ -112,6 +113,8 @@ export class SyncController {
 	readonly bindings: EditorBindings
 	/** Spreadsheet and drawing views bound to their notes' live documents. */
 	readonly views: ViewBindings
+	/** What such views save their files through, live or not. */
+	readonly files: ViewFiles
 	private readonly status: SyncStatusBar
 	private offEngine: (() => void)[] = []
 	private pluginSync: PluginSync | null = null
@@ -132,7 +135,11 @@ export class SyncController {
 	) {
 		this.joinKeys = new JoinKeys((name) => this.databases.open(name))
 		const files = new ObsidianVaultFs(plugin.app, Platform.isDesktopApp)
-		this.bindings = new EditorBindings(plugin.app, () => this.engine, undefined, (path, expected, text) => files.replaceText(path, expected, text))
+		this.files = new ViewFiles(
+			() => this.engine,
+			(path, expected, text) => files.replaceText(path, expected, text)
+		)
+		this.bindings = new EditorBindings(plugin.app, () => this.engine, undefined, this.files.replaces)
 		this.views = new ViewBindings(plugin.app, () => this.engine)
 		this.status = new SyncStatusBar(plugin)
 	}
@@ -338,6 +345,11 @@ export class SyncController {
 		const { app } = this.plugin
 		const modal = this.engine?.kindOf(file.path) === 'note' ? new NoteHistoryModal(app, this, file) : new HistoryModal(app, this, file)
 		modal.open()
+	}
+
+	/** Shows the earlier texts of a note that was deleted. */
+	showDeletedHistory(note: DeletedNote): void {
+		new NoteHistoryModal(this.plugin.app, this, note).open()
 	}
 
 	/** An invite link opened from outside Obsidian, waiting for the user to confirm in settings. */

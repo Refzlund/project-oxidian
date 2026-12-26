@@ -290,6 +290,25 @@ test('a deleted note is listed under Recently deleted and comes back with its te
 	expect(phone.fs.text('Gone.md')).toBe('keep me\n');
 });
 
+test('of a deleted note, an earlier text can be read and comes back as it was asked for, beside what has its name by then', async () => {
+	laptop.fs.put('Twice.md', 'the first text\n');
+	await world.settle();
+	const id = await idOf(laptop, 'Twice.md');
+	world.server.advance(11 * MIN);
+	laptop.fs.put('Twice.md', 'the second text\n');
+	await world.settle();
+	await laptop.fs.remove('Twice.md', true);
+	await world.settle();
+	laptop.fs.put('Twice.md', 'another note\n');
+	await world.settle();
+	const { versions } = await laptop.engine.api.noteVersions(id);
+	const texts = await Promise.all(versions.map(async ({ n }) => (await laptop.engine.api.noteVersion(id, n)).text));
+	expect(texts).toEqual(['the second text\n', 'the first text\n']);
+	expect(await laptop.engine.restoreDeletedNote(id, versions[1].n)).toBe('Twice 2.md');
+	await world.settle();
+	for (const d of [laptop, phone]) expect([d.fs.text('Twice.md'), d.fs.text('Twice 2.md')]).toEqual(['another note\n', 'the first text\n']);
+});
+
 test('version numbers are never used again after the old ones expire', async () => {
 	laptop.fs.put('Count.md', 'a\n');
 	await world.settle();

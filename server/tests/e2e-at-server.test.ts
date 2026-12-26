@@ -381,7 +381,7 @@ test('a server from before the question, and an answer that is none', async () =
 
 // ── The server's own answer ──
 
-test('files/at: as the caller sees them, spelled as they are, and long notes in several goes', async () => {
+test('files/at: as the caller sees them, in any letter case, and long notes in several goes', async () => {
 	const basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
 	await online(basia);
 	await laptop.engine.api.setPathSetting('folder', 'Journal', 'hidden');
@@ -392,8 +392,8 @@ test('files/at: as the caller sees them, spelled as they are, and long notes in 
 	await laptop.engine.syncNow();
 	world.server.advance(31_000);
 	const paths = ['Journal/a.md', 'Work/a.md', 'work/A.md', '.scratch/a.json', 'Nothing.md'];
-	expect((await laptop.engine.api.filesAt(paths)).none).toEqual(['work/A.md', 'Nothing.md']);
-	expect(await basia.engine.api.filesAt(paths)).toEqual({ files: { 'Work/a.md': { kind: 'note', hash: sha256('mine') } }, none: ['Journal/a.md', 'work/A.md', '.scratch/a.json', 'Nothing.md'], later: [] });
+	expect((await laptop.engine.api.filesAt(paths)).none).toEqual(['Nothing.md']);
+	expect(await basia.engine.api.filesAt(paths)).toEqual({ files: { 'Work/a.md': { kind: 'note', hash: sha256('mine') }, 'work/A.md': { kind: 'note', hash: sha256('mine') } }, none: ['Journal/a.md', '.scratch/a.json', 'Nothing.md'], later: [] });
 
 	const longs = [1, 2, 3, 4].map((n) => `Long ${n}.md`);
 	const first = await laptop.engine.api.filesAt(longs);

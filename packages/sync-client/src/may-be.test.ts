@@ -86,7 +86,7 @@ beforeEach(() => {
 	const openNotes = () => [...open.keys()].map((path) => tree.get(path)!);
 	const openText = async (fileId: string) => open.get(tree.byFile(fileId)!.path)!;
 	const where = { told: () => told, placeOf: (rec: TreeRecord) => rec.path, isAsSynced: async (rec: TreeRecord) => !written.has(rec.path) };
-	mayBe = new MayBe({ store, tree, api, isMissing, ...where, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, hashOf: async (path) => pieces(texts.get(path) ?? ''), statOf: async (path) => stats.get(path) ?? null, headOf: async (path) => texts.get(path)?.slice(0, 4) ?? null, madeBy: (path) => (ours.has(path) ? 'here' : anothers.has(path) ? 'another' : null), now: () => now });
+	mayBe = new MayBe({ store, tree, api, isMissing, ...where, openNotes, openText, hasText, textOf: async (path) => texts.get(path) ?? null, hashOf: async (path) => pieces(texts.get(path) ?? ''), hashOfText: async (text) => pieces(text), statOf: async (path) => stats.get(path) ?? null, headOf: async (path) => texts.get(path)?.slice(0, 4) ?? null, madeBy: (path) => (ours.has(path) ? 'here' : anothers.has(path) ? 'another' : null), now: () => now });
 });
 
 /** The hash of a file that is kept whole. */

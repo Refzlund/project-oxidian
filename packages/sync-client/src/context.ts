@@ -1,4 +1,5 @@
 import { ofAWrite } from './cut-short';
+import type { AsPut } from './as-put';
 import type { MadeEmpty } from './made-empty';
 import type { MayBe } from './may-be';
 import { codeCopyDir, UNSAVED, type OwnUpdates } from './plugin-code';
@@ -108,20 +109,18 @@ export interface Ctx {
 	 */
 	letGo: Map<string, () => WriteHow>;
 	/**
-	 * Notes that were open live, by id, over whose file another program may have put another one: what it put there, and what the file
+	 * Notes that were open in a view, by id, over whose file another program may have put another one: what it put there, and what the file
 	 * held before. Nothing opens such a note live, nor takes the file into it, before the server said what becomes of it (`putOver`).
+	 * → KEY: the file may have something else in it by then, and be written here: which one was put there is told by this alone (`putAt`: the file's time then).
 	 */
-	inQuestion: Map<string, { text: string; had?: string }>;
+	inQuestion: Map<string, { text: string; had?: string; putAt?: number }>;
 	/**
 	 * What the file and the document of a note last had in common, by its id, as a view of it saved it or took it in. The store has that from before the
 	 * note was opened, and everything written since would be new to both. Until it's agreed again (`agree`).
 	 */
 	savedOpen: Map<string, string>;
-	/**
-	 * Files that were put over such a note and written in since, by path, until they went up: the text they were put there with. That goes
-	 * up first, as by it the server knows which file it is, and what the file holds by now as an edit of it.
-	 */
-	asPut: Map<string, string>;
+	/** Files that were put over one that was there, until they went up. */
+	asPut: AsPut;
 	/** Somebody else's files that what a program put over them went beside, since this device started (`putOver`). */
 	putBeside: Set<FileId>;
 	/** Queues another look at a path, after the current step. */

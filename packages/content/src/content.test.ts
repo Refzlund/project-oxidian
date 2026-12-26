@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { checkStructured, chunkStream, contentHash, createChunker, merge3, rebaseLines, rebaseWords, sha256 } from './index';
+import { checkStructured, chunkStream, contentHash, createChunker, merge3, rebaseLines, rebaseOver, rebaseWords, sha256 } from './index';
 
 const small = { min: 64, avg: 256, max: 1024 };
 
@@ -230,6 +230,13 @@ describe('rebaseLines (moving one side’s edits onto the other’s newer text)'
 		expect(rebaseLines('Note\n', `Note\n\n${section(T1)}`, 'Note\nMore\n')).toEqual({ text: `Note\nMore\n\n${section(T1)}` });
 		expect(rebaseLines('Note\n', 'Note\nMore\n', `Note\n\n${section(T1)}`)).toEqual({ text: `Note\nMore\n\n${section(T1)}` });
 	});
+});
+
+test('rebaseOver: as rebaseLines, and of a line that both changed theirs stays, with all else that ours changed', () => {
+	expect(rebaseOver('a\nb\nc\nd\n', 'a\nX\nc\nD\nnew\n', 'a\nY\nc\nd\n')).toBe('a\nY\nc\nD\nnew\n');
+	expect(rebaseOver('a\nb', 'a\nX', 'a\nY')).toBe('a\nY');
+	for (const [ours, theirs] of [['a\nB\nc\n', 'a\nb\nC\n'], ['a\nmine\nb\nc\n', 'a\ntheirs\nb\nc\n']])
+		expect<unknown>({ text: rebaseOver('a\nb\nc\n', ours, theirs) }).toEqual(rebaseLines('a\nb\nc\n', ours, theirs));
 });
 
 describe('rebaseWords (as rebaseLines, and word by word where both changed one line)', () => {

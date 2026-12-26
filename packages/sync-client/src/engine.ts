@@ -2,7 +2,7 @@ import { ERROR_MESSAGES, isErrorCode, laneFolders, LIMITS, olderVersion, randomI
 import { mendWrites, ofAWrite, PART, waitsBeside } from './cut-short';
 import { clearOwnCopies, isOwnCode, ownCodeDir, OwnUpdates, runsOxidian } from './plugin-code';
 import { PluginStaging } from './plugin-staging';
-import { conflictName, deviceFilesOf, isText, pluginCodeDir, syncs } from '@oxidian/paths';
+import { conflictName, deviceFilesOf, foldPath, isText, pluginCodeDir, syncs } from '@oxidian/paths';
 import { AgentApi } from './agent-api';
 import { atServer, type AtServer, type ByteHash } from './at-server';
 import { Api } from './api';
@@ -16,6 +16,7 @@ import { EDITED_NOTES, NoteDocs, PUT_OVER, type LiveNote, type LivePresence } fr
 import { NoteMerges } from './note-merges';
 import { agentsGet, othersAndAgents, othersSee, type AskedPath } from './others-see';
 import { lastRead, moveAside, notesAhead, readSaved, syncNoteLocal, syncNoteRemote, takeIntoOpen, writeNote } from './note-sync';
+import { AsPut } from './as-put';
 import { MadeEmpty } from './made-empty';
 import { movedBy, movedByAll, movedOnce, type Move } from './moved-by';
 import { sameStat } from './landing';
@@ -34,7 +35,7 @@ import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
 import { putEmpty, replaceNote, settleSwap, standInOf, swapped, type StandsFor, type Swap } from './swap';
 import { recordKeys, trackedPaths, TreeStore, unchanged, type DeletedHere, type TreeRecord } from './tree';
-import { HARDLY_MS, JustWritten, PLUGIN_MS } from './just-written';
+import { HARDLY_MS, JustWritten, PLUGIN_MS, type MergeRecords } from './just-written';
 import { LatelyGone, type Explained } from './lately-gone';
 import { MarkedAgain } from './marked-again';
 import { alikeTexts, elsewhere, missedMoves, nameOf, sameNames } from './missed-moves';
@@ -868,7 +869,7 @@ export class SyncEngine {
 			letGo: new Map(),
 			inQuestion: new Map(),
 			savedOpen: new Map(),
-			asPut: new Map(),
+			asPut: new AsPut(),
 			putBeside: new Set(),
 			merges: ports.merges ?? new NoteMerges(),
 			justWritten: new JustWritten(() => clock.now()),
@@ -891,6 +892,7 @@ export class SyncEngine {
 				hasText: (path) => isText(classify(this.ctx, path), path),
 				textOf: (path) => this.textOnDisk(path),
 				hashOf: async (path) => (await this.ctx.transfers.hashFile(path)).hash,
+				hashOfText: (text) => this.ctx.transfers.hashText(text),
 				statOf: (path) => ports.fs.stat(path).catch(() => null),
 				headOf: (path) => firstBytes(ports.fs, path).catch(() => null),
 				madeBy: (path, mtime) => ((mtime === undefined ? this.madeHere.has(path) : this.madeHere.isWrittenHere(path, mtime)) ? 'here' : (this.ports.madeBy?.(path) ?? null) && 'another')
@@ -946,6 +948,8 @@ export class SyncEngine {
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
 			// (Of another folder's store nothing is left: this folder came with the build that is in it.)
 			const isAnew = await this.checkFolder();
+			// (That file is there by now, on every device.)
+			this.ignoresCase = (await this.ports.fs.stat(FOLDER_ID_FILE.toUpperCase()).catch(() => null)) !== null;
 			await this.ctx.ownUpdates!.begin(this.newStore || isAnew);
 			await this.tree.load();
 			await this.ctx.madeEmpty.load();
@@ -2111,6 +2115,7 @@ export class SyncEngine {
 	// ── From the plugin ──
 
 	fileChanged(path: string): void {
+		path = this.spelledHere(path);
 		this.trace('local', { op: 'changed', path });
 		const rec = this.knownAt(path);
 		const waits = !!rec && this.toldGone.has(rec.fileId);
@@ -2152,6 +2157,7 @@ export class SyncEngine {
 	 * → NOTE: only while started: Obsidian reports every file as created while it opens the vault, before sync starts.
 	 */
 	fileCreated(path: string, size: number): void {
+		path = this.spelledHere(path);
 		const gone = this.told.get(path) ?? this.placeholdersGone.get(path);
 		// (As long as he is asked about it, it's an edit: nothing that the question names goes before the answer.)
 		if (gone && this.longGone(gone) && !this.heldDeletes.has(gone.fileId ?? '')) this.nameTaken(path, gone);
@@ -2159,12 +2165,16 @@ export class SyncEngine {
 		if (this.started) this.madeHere.made(path, this.ports.madeBy?.(path) === 'here');
 		if (this.started) this.ctx.mayBe.isNew(path);
 		// (Not one that another program made: nobody is about to type in it, and it may be about to put back a file that others couldn't see.)
-		if (this.started && size === 0 && this.ports.madeBy?.(path) !== 'another' && (!this.tree.get(path) || this.movedAway(path)) && classify(this.ctx, path) === 'note') this.ctx.madeEmpty.add(path);
+		if (this.started && size === 0 && this.ports.madeBy?.(path) !== 'another' && (!this.tree.get(path) || this.movedAway(path)) && classify(this.ctx, path) === 'note') {
+			this.ctx.madeEmpty.add(path);
+			this.ctx.asPut.forget(path);
+		}
 		this.fileChanged(path);
 	}
 
 	/** @param was - its size and time as the vault last had it, with what was written into it since: out of the trash again, it's known by them */
 	fileDeleted(path: string, was?: Pick<Stat, 'size' | 'mtime'>): void {
+		path = this.spelledHere(path);
 		this.trace('local', { op: 'deleted', path });
 		const rec = this.knownAt(path);
 		const by = this.ports.deletedBy?.(path) ?? null;
@@ -3407,6 +3417,7 @@ export class SyncEngine {
 	folderRenamed(from: string, to: string): void {
 		this.trace('local', { op: 'folder-renamed', path: from, to });
 		if (this.started) this.ctx.madeEmpty.moved(`${from}/`, `${to}/`);
+		this.ctx.asPut.moved(`${from}/`, `${to}/`);
 		if (this.started) this.madeHere.moved(`${from}/`, `${to}/`);
 		if (this.api.forAgent) return this.enqueueMove(`${from}/`, `${to}/`, () => this.moveFolderHere(from, to));
 		this.enqueueMove(`${from}/`, `${to}/`, async ({ key }) => {
@@ -4664,6 +4675,9 @@ export class SyncEngine {
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
+		from = this.spelledHere(from);
+		// (Its folder got other letters, and it's known by those already.)
+		if (from === to) return;
 		this.renamedInTurn(from, to, true);
 	}
 
@@ -4672,9 +4686,12 @@ export class SyncEngine {
 		this.trace('local', { op: 'renamed', path: from, to });
 		// Typing a new note's name renames it: still the note made empty.
 		if (this.started) this.ctx.madeEmpty.moved(from, to);
+		if (first) this.ctx.asPut.moved(from, to);
 		if (this.started) this.madeHere.moved(from, to);
 		if (this.started) this.ctx.mayBe.isNew(to, from);
 		this.enqueueMove(from, to, async ({ onto, key }) => {
+			// (Its record may have got its letters since.)
+			from = this.spelledHere(from);
 			await this.gone?.moved(from, to);
 			await this.leftMoved(from, to);
 			const rec = this.tree.get(from);
@@ -4943,6 +4960,64 @@ export class SyncEngine {
 		const there = this.tree.all().filter((r) => !this.tree.leftFile(r.fileId) && this.outOfSight(placeOf(r)) && !this.heldDeletes.has(r.fileId) && !this.isWanted(r));
 		this.unseenFiles = there.length;
 		return [...entries, ...there.map((r) => ({ path: placeOf(r), size: r.size, mtime: r.mtime }))];
+	}
+
+	/*
+		One file, two spellings. On Windows, macOS and Android `Plans/a.md` and `plans/a.md` are one file, as they are for the server.
+		A folder there keeps the letters it was made with, whoever renames a file in it.
+
+		→ KEY: a record has the letters of this disk, from the first scan after it came. What comes from elsewhere (the server's names, and Obsidian's, which has now
+		  the one and now the other) is put into them where it comes in. By other letters a file was taken for a new one: it clashed on the
+		  server with the one that it is, and the server's older text was put over what had just been written.
+	*/
+
+	/** This disk takes two names that differ in letter case alone for one file. */
+	private ignoresCase = false;
+
+	/** The file that is known by a name which differs from `path` in letter case alone. */
+	private spelledLike(path: string): TreeRecord | undefined {
+		const folded = foldPath(path);
+		return this.tree.named(folded.slice(folded.lastIndexOf('/') + 1)).find((r) => !r.deletedHere && foldPath(r.path) === folded);
+	}
+
+	/** The name by which the file at `path` is known here: `path` itself, but for the letter case. */
+	private spelledHere(path: string): string {
+		return !this.ignoresCase || this.tree.get(path) ? path : (this.spelledLike(path)?.path ?? path);
+	}
+
+	/**
+	 * What the server says of a file, with its folders in the letters they have here: it wasn't moved, and nothing of it is here either.
+	 * (Its own name goes along: that is renamed on any disk.)
+	 */
+	private inLettersHere(file: FileMeta): FileMeta {
+		const path = this.ignoresCase ? this.tree.byFile(file.fileId)?.path : undefined;
+		if (path === undefined || path === file.path || foldPath(path) !== foldPath(file.path)) return file;
+		return { ...file, path: path.slice(0, path.lastIndexOf('/') + 1) + nameOf(file.path) };
+	}
+
+	/**
+	 * @description Gives records the letters that the disk lists their files by: of what came down by others, and of what an older version left.
+	 * → KEY: only in a folder where something is known by those letters already. Where nothing is, somebody gave it new ones while nothing looked, and
+	 *   that goes to the server as a move (moved-unseen.ts). So does a file's own name.
+	 * → KEY: nor what is being moved: its move looks for it by the name that it was told of with. The next scan gives it its letters.
+	 */
+	private async respell(listed: readonly Entry[]): Promise<void> {
+		if (!this.ignoresCase) return;
+		const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
+		const others = listed.flatMap((e) => {
+			const rec = this.tree.get(e.path) ? undefined : this.spelledLike(e.path);
+			return rec && !rec.swap && !this.ctx.movingFrom(rec.path) && folderOf(rec.path) !== folderOf(e.path) ? [{ rec, folder: folderOf(e.path) }] : [];
+		});
+		if (!others.length) return;
+
+		/** The folders of a file that are spelled anew, by their new letters. */
+		const anew = ({ rec, folder }: (typeof others)[number]) => {
+			const [was, now] = [rec.path.split('/'), folder.split('/').slice(0, -1)];
+			return now.flatMap((part, i) => (part === was[i] ? [] : [`${now.slice(0, i + 1).join('/')}/`]));
+		};
+		const all = this.tree.all().filter((r) => !r.deletedHere);
+		const known = new Set([...new Set(others.flatMap(anew))].filter((folder) => all.some((r) => r.path.startsWith(folder))));
+		for (const other of others) if (anew(other).some((folder) => known.has(folder))) await this.tree.set({ ...other.rec, path: other.folder + nameOf(other.rec.path) });
 	}
 
 	/** What of the disk can't be seen now, for the status (`SyncProgress.unseen`). Not what wouldn't sync here anyway. */
@@ -5459,7 +5534,7 @@ export class SyncEngine {
 		const send = async (base: number) => (await this.api.commit([{ op: 'rename', fileId: rec.fileId, to, base, ...unseen({ unseen: isUnseen }) }]))[0];
 		let result = await send(rec.placeholder?.version ?? rec.version);
 		const newer = !result.ok && result.code === 'conflict' && rec.kind === 'blob' && !rec.placeholder ? result.current : undefined;
-		const behind = newer && !newer.deleted && newer.path === rec.path && !(isUnseen && newer.hash === rec.hash);
+		const behind = newer && !newer.deleted && foldPath(newer.path) === foldPath(rec.path) && !(isUnseen && newer.hash === rec.hash);
 		if (behind) result = await send(newer.version);
 		// The record as it is now (downloaded or re-recorded meanwhile, perhaps), moved.
 		const now = this.tree.byFile(rec.fileId) ?? rec;
@@ -5709,7 +5784,7 @@ export class SyncEngine {
 			let refused = await send(rec);
 			// (Written into elsewhere meanwhile, which says nothing against its move.)
 			const file = refused === 'conflict' && rec.placeholder ? await this.fileById(move.fileId) : null;
-			if (file && !file.deleted && file.path === move.from) {
+			if (file && !file.deleted && foldPath(file.path) === foldPath(move.from)) {
 				const now = { ...rec, placeholder: { version: file.version, hash: file.hash, size: file.size } };
 				await this.tree.set(now);
 				refused = await send(now);
@@ -6030,6 +6105,7 @@ export class SyncEngine {
 	 *   what it said before (and nothing, on a device synced before levels were kept).
 	 */
 	mayOnlyRead(path: string): boolean {
+		path = this.spelledHere(path);
 		const rec = this.tree.get(path);
 		return !!rec && this.readOnly.has(rec.fileId);
 	}
@@ -6041,6 +6117,7 @@ export class SyncEngine {
 	 *   see, leaves the level as it was, asked again on the next call.
 	 */
 	async checkLevel(path: string): Promise<void> {
+		path = this.spelledHere(path);
 		const rec = this.tree.get(path);
 		if (!rec || this.levelChecked.has(rec.fileId)) return;
 		this.levelChecked.add(rec.fileId);
@@ -6646,6 +6723,7 @@ export class SyncEngine {
 
 	/** Whether a path is a placeholder on this device, and the size of the file it stands for. */
 	placeholderOf(path: string): { size: number } | null {
+		path = this.spelledHere(path);
 		const rec = this.tree.get(path);
 		return rec?.placeholder ? { size: rec.placeholder.size } : null;
 	}
@@ -6657,6 +6735,7 @@ export class SyncEngine {
 	 * behind the queue (uploads, downloads) to know it.
 	 */
 	placeholderMayChange(path: string): boolean {
+		path = this.spelledHere(path);
 		return this.evictions > 0 || amongMoves(this.movesTo, path);
 	}
 
@@ -6701,6 +6780,7 @@ export class SyncEngine {
 	 * when it's next needed.
 	 */
 	markUsed(path: string): Promise<void> {
+		path = this.spelledHere(path);
 		return this.usingUsed(async () => {
 			const rec = this.tree.get(path);
 			if (!rec) return;
@@ -6717,6 +6797,7 @@ export class SyncEngine {
 	downloadNow(path: string): Promise<boolean> {
 		return new Promise((resolve) => {
 			this.enqueue(async () => {
+				path = this.spelledHere(path);
 				const known = this.tree.get(path);
 				try {
 					const rec = known?.swap ? await this.settled(known) : known;
@@ -7222,11 +7303,13 @@ export class SyncEngine {
 
 	/** The server's id for a synced file on this device, or null. */
 	fileIdOf(path: string): string | null {
+		path = this.spelledHere(path);
 		return this.movedAway(path) ? null : (this.tree.get(path)?.fileId ?? null);
 	}
 
 	/** Whether a synced file is a note (live text) or a file kept whole (a very large .md is one too). */
 	kindOf(path: string): 'note' | 'blob' | null {
+		path = this.spelledHere(path);
 		return this.tree.get(path)?.kind ?? null;
 	}
 
@@ -7296,14 +7379,15 @@ export class SyncEngine {
 	/**
 	 * Brings back a deleted note from its newest kept text: written at its old path (or beside it, if that's
 	 * taken) and synced as a new note. Resolves with the path it's at.
+	 * @param n - the number of an earlier text to bring back instead
 	 */
-	restoreDeletedNote(fileId: string): Promise<string> {
+	restoreDeletedNote(fileId: string, n?: number): Promise<string> {
 		return new Promise((resolve, reject) =>
 			this.enqueue(async () => {
 				try {
 					const { path: old, versions } = await this.api.noteVersions(fileId);
 					if (!versions.length) throw new SyncError('not-found');
-					const { text } = await this.api.noteVersion(fileId, versions[0].n);
+					const { text } = await this.api.noteVersion(fileId, n ?? versions[0].n);
 					let path = old;
 					if ((await this.ports.fs.stat(path)) || this.tree.get(path)) path = await freePath(this.ctx, path);
 					await this.ports.fs.writeText(path, text);
@@ -7490,6 +7574,7 @@ export class SyncEngine {
 	 */
 	async openPresence(path: string): Promise<LivePresence | null> {
 		await this.ready;
+		path = this.spelledHere(path);
 		const rec = this.tree.get(path);
 		if (!rec) return null;
 		return this.notes.openPresence(rec.fileId);
@@ -7508,11 +7593,13 @@ export class SyncEngine {
 	async openNote(path: string): Promise<LiveNote | null> {
 		// Only the tree must be loaded: waiting for the queue (uploads, the network) would hold up the editor.
 		await this.ready;
+		path = this.spelledHere(path);
 		if (!this.noticed) return null;
 		// Another file by now than the one known by the name: not synced yet, as any new note.
 		if (this.movedAway(path)) return null;
 		// A placeholder is downloaded first: opening is what "on demand" waits for.
 		if (this.tree.get(path)?.placeholder) await this.downloadNow(path);
+		path = this.spelledHere(path);
 		const rec = this.tree.get(path);
 		// (Being written, or freed, in this moment: the binding tries again. Nor one that is to come again: what is there is something else.)
 		if (!rec || rec.kind !== 'note' || rec.placeholder || this.unsettled(rec) || this.comesAgain(path)) return null;
@@ -7563,7 +7650,7 @@ export class SyncEngine {
 			});
 		};
 		live.close = (saved, own) => leave(true, saved, own);
-		live.release = (base?: string) => leave(false, () => base);
+		live.release = (base?: string, own?: (text: string) => boolean) => leave(false, () => base, own);
 
 		// → KEY: that waited for the server, up to seconds. What was saved into the file meanwhile (a mark drawn at once) is in
 		//   no document, and whoever gets the note takes the document for the truth: it would be taken out again, for everyone.
@@ -7592,8 +7679,9 @@ export class SyncEngine {
 		const rec = this.tree.byFile(fileId);
 		// (A plugin may have written it, here in Obsidian. The view may ask before anything told of the change: `fileChanged`.)
 		if (rec) this.madeHere.wrote(this.placeOf(rec), this.ports.madeBy?.(this.placeOf(rec)) === 'here');
-		if (rec && this.ctx.held.has(fileId) && (await this.mayBeAnother(rec, text)) && this.ctx.held.has(fileId)) {
-			this.ctx.inQuestion.set(fileId, { text, had });
+		const another = rec && this.ctx.held.has(fileId) ? await this.mayBeAnother(rec, text) : null;
+		if (another && this.ctx.held.has(fileId)) {
+			this.ctx.inQuestion.set(fileId, { text, had, ...another });
 			this.notes.letGo(fileId, PUT_OVER);
 		}
 		const isEdit = !this.ctx.inQuestion.has(fileId);
@@ -7622,15 +7710,51 @@ export class SyncEngine {
 		this.ctx.savedOpen.set(fileId, text);
 	}
 
-	/** Whether `text` is what another file held that is missing now. */
-	private async mayBeAnother(rec: TreeRecord, text: string): Promise<boolean> {
+	/** A view that takes in by itself what changes in its file (a sheet, a drawing) saved it, open live or not: it held `before`, and holds `text` now. */
+	viewSaved(fileId: string, before: string, text: string): void {
+		this.ctx.justWritten.wrote(fileId, before, text);
+	}
+
+	/**
+	 * What another program wrote into the file of such a view, as if it had read what that held last (`JustWritten.ofLast`). As it is, where another file may
+	 * have been put there (`isAnother`): that has read nothing of this one, and nothing of this one goes into it.
+	 * @param now - what the file holds
+	 * @param last - what it held, as the view last read or saved it
+	 */
+	async ofLast(fileId: string, now: string, last: string, merge: MergeRecords): Promise<string> {
+		// (Nor where the folder is another one by now: that file is somebody else's. Whoever stops sync for that was told of it.)
+		if (!(await this.ownFolder().then(() => true, () => false))) return now;
+		const rec = this.tree.byFile(fileId);
+		if (rec && (await this.isAnother(rec, now, last))) return now;
+		const older = await this.ctx.olderThan(rec?.path ?? '', fileId, now, last);
+		return this.ctx.justWritten.ofLast(fileId, { older, now, last }, merge);
+	}
+
+	/**
+	 * Whether another file may have been put over one that a view shows, open live or not.
+	 * → KEY: what the view then saves there, with what was made in it and not saved yet, is no file that is known. So what was put there counts, until the
+	 *   server has said what becomes of it (`Ctx.inQuestion`): taken for an edit of the one that was open, all of it would go to those who have that.
+	 */
+	private async isAnother(rec: TreeRecord, now: string, had: string): Promise<boolean> {
+		const { inQuestion } = this.ctx;
+		if (inQuestion.has(rec.fileId)) return true;
+		const another = await this.mayBeAnother(rec, now);
+		if (!another) return false;
+		inQuestion.set(rec.fileId, { text: now, had, ...another });
+		this.notes.letGo(rec.fileId, PUT_OVER);
+		return true;
+	}
+
+	/** Whether `text` is what another file held: since when it's there, for whoever asks once more (`Ctx.inQuestion`). Null: it's none that is known. */
+	private async mayBeAnother(rec: TreeRecord, text: string): Promise<{ putAt?: number } | null> {
 		this.ctx.mayBe.changed();
 		try {
-			return (await this.ctx.mayBe.elsewhere(rec, { hash: await textHash(text), size: text.length, text })).length > 0;
+			const putAt = (await this.ports.fs.stat(this.placeOf(rec)))?.mtime;
+			return (await this.ctx.mayBe.elsewhere(rec, { hash: await textHash(text), size: text.length, text })).length ? { putAt } : null;
 		} catch (e) {
 			// RECOVER: it may be, then. The file goes its own way, which asks again.
 			this.events.emit('error', { message: `Couldn't look at what changed: ${e instanceof Error ? e.message : String(e)}`, path: rec.path });
-			return true;
+			return {};
 		}
 	}
 
@@ -8626,7 +8750,8 @@ export class SyncEngine {
 			await this.ctx.staging!.follow(entry.fileId, null);
 			return this.lostAccess(entry.fileId);
 		}
-		const file = entry.file;
+		const file = this.inLettersHere(entry.file);
+		if (file !== entry.file) entry = { ...entry, file } as LogEntry;
 		const left = await this.stillLeft(file.fileId);
 		if (left) return this.toldOfLeft(left, file, entry.action === 'note');
 		await this.ctx.staging!.follow(file.fileId, file.deleted ? null : file);
@@ -8892,6 +9017,9 @@ export class SyncEngine {
 		const cls = classify(this.ctx, path);
 		// (Not looked at yet: the pass that comes first compares every file.)
 		if (!syncs(cls) || !this.noticed) return;
+		// (Its record may have got its letters since this look was asked for.)
+		const here = this.spelledHere(path);
+		if (here !== path) return this.syncPath(here, skipUnchanged);
 		let stand = this.tree.get(path);
 		if (await this.madeAnew(stand)) stand = undefined;
 		if (await this.inRepository(path)) return;
@@ -9073,7 +9201,9 @@ export class SyncEngine {
 		await this.settleSwaps();
 		const [before, last] = [this.lookedAt, this.lastLook];
 		this.lookedAt = this.clock().now();
-		const entries = await mendWrites(this.ctx, await this.listDisk());
+		const listed = await this.listDisk();
+		await this.respell(listed);
+		const entries = await mendWrites(this.ctx, listed);
 		this.progressOf.unseen = this.unseenParts();
 		await this.ctx.staging!.dropStale(entries);
 		await clearOwnCopies(this.ctx, entries);

@@ -313,7 +313,8 @@ export class Files {
 			const level = this.sharing.level(reader, row);
 			if (level === 'hidden') continue;
 			const file = this.meta(reader, row, level);
-			if (r.action === 'rename') entries.push({ seq: r.seq, action: 'rename', file, from: r.from_path ?? '' });
+			// Where it is now, as for an agent's machine: devices find what they have of it by its id.
+			if (r.action === 'rename') entries.push({ seq: r.seq, action: 'rename', file, from: '' });
 			else entries.push({ seq: r.seq, action: r.action as 'put' | 'note' | 'delete', file });
 		}
 		const more = rows.length === most;
@@ -599,12 +600,12 @@ export class Files {
 		return withOwner(row.path, `${name} ${row.file_id.slice(0, 6)}`);
 	}
 
-	/** The live file the reader sees at exactly `path` (its own spelling, its owner's name added after a clash), or null. */
+	/** The live file the reader sees at `path` (its owner's name added after a clash), in any letter case, or null: there is no second one that differs in that alone. */
 	seenAt(reader: Reader, path: string): FileRow | null {
 		const scope = scopeOf(classifyPath(path, { configDir: this.configDir }));
 		for (const key of this.clashKeys(path, scope, reader.person))
 			for (const row of this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', key))
-				if (this.sharing.level(reader, row) !== 'hidden' && this.shownPath(reader, row) === path) return row;
+				if (this.sharing.level(reader, row) !== 'hidden' && this.shownPath(reader, row).toLowerCase() === path.toLowerCase()) return row;
 		return null;
 	}
 
@@ -704,7 +705,9 @@ export class Files {
 			else this.sharing.changed(fileId, editorOf(reader), false, undefined, true);
 		} else {
 			const row = this.editable(reader, op.fileId, op.base ?? -1);
-			if (row.kind !== 'blob' || (row.path !== op.path && this.shownPath(reader, row) !== op.path)) throw new SyncError('bad-request');
+			// (In any letter case: each device names a folder as its own disk does.)
+			const isIt = (path: string) => path.toLowerCase() === op.path.toLowerCase();
+			if (row.kind !== 'blob' || (!isIt(row.path) && !isIt(this.shownPath(reader, row)))) throw new SyncError('bad-request');
 			// Another file was put over it: that one is a new file, and this one is gone (`files/over`, which an older device doesn't ask).
 			if (this.mayBeClosed(reader, row.path) && this.sharing.leftClosed.showsAnother(row, op, { person: reader.person, device: this.device })) {
 				if (row.owner !== reader.person) throw new SyncError('forbidden');

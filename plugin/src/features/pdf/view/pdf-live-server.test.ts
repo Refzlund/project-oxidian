@@ -24,8 +24,9 @@ import { pointOut } from './shared-space'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 const layouts: Arrangement[] = [arrange([letter, letter], 0, { mode: 'column' }, []), arrange([letter, letter], 90, { mode: 'spread', roomToWrite: 0.5 }, [])]
-const pdfPath = 'Papers/Paper.pdf'
-const notePath = 'Papers/Paper.pdf.annotations.md'
+/** The PDF of this round, and its companion note (`both`). */
+let pdfPath = ''
+let notePath = ''
 const source = { say: () => {}, fingerprint: async () => ({ sha256: 'abc', size: 100 }), pageCount: () => 2, texts: () => null }
 const box = (id: string, x: number): Annotation => ({ id, type: 'rectangle', page: 1, map: 0, x, y: 500, w: 60, h: 40 }) as Annotation
 const startText = writeCompanionNote(null, { ...emptyCompanion(), header: { ...emptyCompanion().header, sha256: 'abc', size: 100, pages: 2 }, annotations: [box('box', 100)] }, 'Paper.pdf')
@@ -110,6 +111,10 @@ const placeOf = (layout: Arrangement, el: DrawingElement) => pointOut(layout, { 
 
 /** Two devices with the PDF and its companion note open; the companion note synced first. */
 async function both(name: string) {
+	// → GOTCHA: a file of its own for each round. An earlier text put back within ten seconds counts as saved by a program that had read it before what
+	//   was drawn since, and that stays (`JustWritten`).
+	pdfPath = `Papers/${name}.pdf`
+	notePath = `${pdfPath}.annotations.md`
 	const text = startText.replace('```oxidian-pdf', `<!-- ${name} -->\n\`\`\`oxidian-pdf`)
 	laptop.fs.put(pdfPath, new Uint8Array([37, 80, 68, 70]))
 	laptop.fs.put(notePath, text)

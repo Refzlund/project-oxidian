@@ -161,7 +161,7 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 			try {
 				up = await ctx.transfers.upload(item.path, known);
 				after = await ctx.fs.stat(item.path);
-				mayBe = await ctx.mayBe.of(item.path, up);
+				mayBe = await ctx.asPut.wordOf(ctx, item.path, up);
 			} catch (e) {
 				// Looked at again on its own, which reports what went wrong; past the server's limit, after the next pass.
 				if (e instanceof SyncError && e.code === 'rate-limited') limited ??= e;
@@ -209,6 +209,7 @@ async function noteDone(ctx: Ctx, path: string, made: NewNote, result: CommitRes
 async function blobDone(ctx: Ctx, path: string, up: Uploaded, mtime: number, result: CommitResult): Promise<boolean> {
 	if (!result.ok) return false;
 	const now = await ctx.fs.stat(path);
+	ctx.asPut.forget(path);
 	ctx.leaving.went(path);
 	await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: now && now.mtime === mtime && now.size === up.size ? mtime : -1 });
 	if (now?.mtime !== mtime || now.size !== up.size) ctx.again(path);

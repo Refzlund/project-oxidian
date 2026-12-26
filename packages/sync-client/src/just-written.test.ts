@@ -165,6 +165,75 @@ test('a file that was empty as it was written, as a program was just saving it: 
 	expect(just.older('a', withLine(his), `${his}two `)?.text).toBe(his);
 });
 
+describe('in a sheet, whose cells are a record on each line', () => {
+	const cell = (at: string, input: string) => `{"sheet":"s1","cell":"${at}","input":"${input}"}\n`;
+	const sheet = (cells: string, values = cells.length) => `\`\`\`oxidian-sheet\n{"type":"oxidian-sheet","version":1}\n${cells}\`\`\`\n\n<!-- oxidian-sheet-values -->\n| | A | B |\n| 1 | made of ${values} |\n<!-- /oxidian-sheet-values -->\n`;
+	const first = cell('A1', 'one') + cell('B1', 'two');
+
+	for (const [what, came] of [
+		['one cell', first + cell('A2', '1')],
+		['several cells', first + cell('A2', '1') + cell('A3', '2') + cell('C3', 'some words')],
+		['every cell anew', cell('A1', 'eins') + cell('B1', 'zwei')]
+	] as const)
+		test(`${what} came since the program read it, and it adds one: a change of the older text`, () => {
+			const { just, last } = wrote(sheet(first), sheet(came));
+			expect(just.older('a', sheet(first + cell('E5', '1')), last)?.text).toBe(sheet(first));
+			// (Its table of values may be as it was, or made anew: that says nothing.)
+			expect(just.older('a', sheet(first + cell('E5', '1'), came.length), last)?.text).toBe(sheet(first));
+		});
+
+	test('the program had read what came, whatever it does with some of that', () => {
+		const came = first + cell('A2', 'one more') + cell('A3', 'two more') + cell('A4', 'three more');
+		const { just, last } = wrote(sheet(first), sheet(came));
+		for (const now of [came + cell('E5', '1'), first + cell('A2', 'one more') + cell('A3', '2'), came.replace('one more', '1')]) expect(just.older('a', sheet(now), last)).toBeNull();
+	});
+
+	test('as a change of the last text: with what came since, and of a cell that both changed the one that is meant', () => {
+		const { just, clock, last } = wrote(sheet(first), sheet(first + cell('A2', 'his')));
+		const now = sheet(first + cell('A2', 'its'));
+		const wins = () => {
+			let isLast = null as boolean | null;
+			just.ofLast('a', { older: just.older('a', now, last), now, last }, (from, other, lastWins) => {
+				expect([from, other]).toEqual([sheet(first), last]);
+				isLast = lastWins;
+				return other;
+			});
+			return isLast;
+		};
+		expect(wins()).toBe(true);
+		clock.now += HARDLY_MS;
+		expect(wins()).toBe(false);
+		expect(just.ofLast('b', { older: null, now, last }, () => 'not asked')).toBe(now);
+	});
+});
+
+describe('in a note whose records go into another one', () => {
+	const mark = (id: string, x = 1) => `{"id":"${id}","type":"stroke","at":{"x":${x},"y":2}}\n`;
+	const note = (head: string, marks: string) => `\`\`\`marks\n${head}\n${marks}\`\`\`\n`;
+	const [head, inAnotherOrder] = ['{"version":1,"map":0,"size":100}', '{"version":1,"size":100,"map":0}'];
+	const stay = mark('a1') + mark('a2');
+	const came = [note(head, stay), note(head, stay + mark('b1')), note(head, stay + mark('b1') + mark('b2')), note(head, stay + mark('b1') + mark('b2') + mark('b3'))];
+
+	test('those that came just now are taken out, and stay out, however the others are written then', () => {
+		const { just, clock, last } = wrote(...came);
+		expect(just.older('a', note(head, stay), last)).toBeNull();
+		clock.now += HARDLY_MS;
+		for (const now of [note(inAnotherOrder, stay), note(head, stay.replaceAll('{"x":1,"y":2}', '{"y":2,"x":1}')), note(head, mark('a2') + mark('a1'))]) expect(just.older('a', now, last)).toBeNull();
+	});
+
+	test('a program that changed another record hadn’t read them: they are put back', () => {
+		const { just, clock, last } = wrote(...came);
+		clock.now += HARDLY_MS;
+		// (The same numbers in other fields are another place.)
+		for (const now of [note(head.replace('100', '101'), stay), note(head, stay.replace('{"x":1,"y":2}', '{"x":2,"y":1}'))]) expect(just.older('a', now, last)?.text).toBe(came[0]);
+	});
+
+	test('a line that only looks like a record is what stands there', () => {
+		const [before, last] = [note(head, stay), note(head, `${stay}{"not" one}\n`)];
+		expect(wrote(before, last).just.older('a', note(head, stay + mark('c1')), last)?.text).toBe(before);
+	});
+});
+
 test('only the latest texts are kept, however much is written', () => {
 	const { just } = wrote();
 	const long = 'a line of a long text\n'.repeat(50_000);

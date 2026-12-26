@@ -20,6 +20,10 @@ import { textDiff } from '@oxidian/notes';
 	→ KEY: what was put back once isn't put back again, whoever takes it out: a program that does so at every change would never come to an end.
 	→ NOTE: a text that has less than half of the older one is no change of that, but another one. Saved by a program, it takes the place of all there
 	  was. Come since, there is nothing that a change of the older one could be put into.
+	→ KEY: a record's line (a sheet's cell, a drawing's shape: JSON) is one word, as every one of them has the same names in it: told apart word by word, a
+	  program that adds a cell seemed to have read any other. And a sheet's values are made of its cells by whoever saves it: they say nothing.
+	→ GOTCHA: a record is what it says, not how it's written: who saves it anew may put its fields in another order. Taken for another one, it made a save that
+	  only takes records out (a PDF's marks, on their way to a second note) one with a change of its own, and all of them were put back.
 	→ NOTE: only this device's own writes one after the other are gone back over. Something saved by another program in between ends them: that one
 	  had read what came before.
 */
@@ -39,9 +43,25 @@ const PUT_BACK = 1_000;
 
 /** (A date, a time, an address or a name with a hyphen is one. In many languages letters have signs on them.) */
 const WORD = /[\p{L}\p{M}\p{N}]+(?:[-'’.:/_@]+[\p{L}\p{M}\p{N}]+)*/gu;
-const wordsOf = (line: string): string[] => line.match(WORD) ?? [];
-/** Two in a row, one of which isn't only a number. */
-const pairsOf = (line: string): string[] => wordsOf(line).flatMap((word, i, all) => (i && /\p{L}/u.test(all[i - 1] + word) ? [`${all[i - 1]} ${word}`] : []));
+/** Whether a line is a record: one JSON object. (Such a word is told from any other by how it begins.) */
+const isRecord = (line: string) => line.startsWith('{"') && line.trimEnd().endsWith('}');
+const wordsOf = (line: string): string[] => (isRecord(line) ? [saidBy(line)] : (line.match(WORD) ?? []));
+/** What a record says: its JSON with the fields in one order, whatever order they were written in. */
+function saidBy(record: string): string {
+	const inOrder = (_: string, value: unknown) =>
+		value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
+	try {
+		return JSON.stringify(JSON.parse(record), inOrder);
+	} catch {
+		// RECOVER: it only looks like one. Then it's what stands there.
+		return record.trimEnd();
+	}
+}
+/** A sheet's values, as they are in its note. */
+const VALUES = '<!-- oxidian-sheet-values -->';
+const withoutValues = (text: string) => (text.includes(VALUES) ? text.replace(/<!-- oxidian-sheet-values -->[^]*?<!-- \/oxidian-sheet-values -->/, '') : text);
+/** Two in a row, one of which isn't only a number. Or a whole record: nobody writes the very same one by chance. */
+const pairsOf = (line: string): string[] => (isRecord(line) ? wordsOf(line) : wordsOf(line).flatMap((word, i, all) => (i && /\p{L}/u.test(all[i - 1] + word) ? [`${all[i - 1]} ${word}`] : [])));
 const inWord = (letter: string | undefined) => letter !== undefined && /\S/.test(letter);
 /** How many more of each word there are, or fewer. */
 type Words = Map<string, number>;
@@ -55,7 +75,7 @@ function count(words: Words, word: string, by: number): void {
 const lettersOf = (words: Words) => [...words].reduce((n, [word, m]) => n + Math.abs(m) * word.length, 0);
 
 /** The letters of all its words: of a long text, about as many as it usually is. */
-const lettersIn = (text: string) => (text.length > COMPARED / 4 ? text.length * 0.7 : wordsOf(text).reduce((n, word) => n + word.length, 0));
+const lettersIn = (text: string) => (text.length > COMPARED / 4 ? text.length * 0.7 : (text.match(WORD) ?? []).reduce((n, word) => n + word.length, 0));
 
 /** What was replaced in a text, and what it has more and fewer words of by that. */
 interface Change {
@@ -65,6 +85,21 @@ interface Change {
 	words: Words;
 }
 
+/** What of two texts is different, in whole words and whole records: two that begin alike are two. */
+function partsOf(from: string, to: string): string[] {
+	const diff = textDiff(from, to);
+	if (!diff) return [];
+	const more = to.length - from.length;
+	let [start, end] = [diff.at, diff.at + diff.remove];
+	while (start > 0 && inWord(from[start - 1])) start--;
+	while (inWord(from[end])) end++;
+	const lineAt = (text: string, at: number) => (at ? text.lastIndexOf('\n', at - 1) + 1 : 0);
+	const inRecord = (text: string, at: number) => text.startsWith('{"', lineAt(text, at));
+	if (inRecord(from, start) || inRecord(to, start)) start = lineAt(from, start);
+	if (inRecord(from, end) || inRecord(to, end + more)) while (end < from.length && from[end] !== '\n') end++;
+	return [from.slice(start, end), to.slice(start, end + more)];
+}
+
 /**
  * @param wordsIn - the words of a line, or whatever of it is counted
  * @returns null: they're the same, or too much is different to say what (`COMPARED`)
@@ -72,11 +107,7 @@ interface Change {
 function changeOf(from: string, to: string, wordsIn = wordsOf): Change | null {
 	const diff = textDiff(from, to);
 	if (!diff) return null;
-	let [start, end] = [diff.at, diff.at + diff.remove];
-	// (Whole words: two that begin alike are two.)
-	while (start > 0 && inWord(from[start - 1])) start--;
-	while (inWord(from[end])) end++;
-	const parts = [from.slice(start, end), to.slice(start, end + to.length - from.length)];
+	const parts = partsOf(withoutValues(from), withoutValues(to));
 
 	// Lines that both have say nothing, and are most of a long text.
 	const lines: Words = new Map();
@@ -106,6 +137,9 @@ export interface Older {
 }
 
 type Merged = { text: string } | { conflict: true };
+
+/** Merges what a program saved with the last text, from the one it had read. `lastWins`: of a record that both changed the last text's stays, else the program's. */
+export type MergeRecords = (from: string, last: string, lastWins: boolean) => string;
 
 /** What this device wrote into files until a moment ago, by the file's id (see the top of this file). */
 export class JustWritten {
@@ -196,7 +230,8 @@ export class JustWritten {
 		for (const { place, removed, inserted } of changes.slice(first).reverse()) text = text.slice(0, place) + removed + text.slice(place + inserted.length);
 		if (text === now) return null;
 		const hardly = isHardly(changes[first].at);
-		const isAnother = [came, more].some((words) => lettersOf(new Map([...words].filter(([, n]) => n < 0))) * 2 > lettersIn(text));
+		// (Of records any number may be changed at once, and each of them says by itself which one it is.)
+		const isAnother = [came, more].some((words) => lettersOf(new Map([...words].filter(([word, n]) => n < 0 && !isRecord(word)))) * 2 > lettersIn(text));
 		if ((!more.size && !hardly) || isAnother || this.hasPairs(text, last, now)) return null;
 		const words = [fileId, ...[...came].map(([word, n]) => `${n} ${word}`).sort()].join('\n');
 		return this.putBack.has(words) && file.mended?.now !== now ? null : { text, hardly, words };
@@ -230,6 +265,17 @@ export class JustWritten {
 		if (older.words) this.putBack.add(older.words);
 		if (this.putBack.size > PUT_BACK) this.putBack.delete(this.putBack.values().next().value!);
 		return merged;
+	}
+
+	/**
+	 * @description What a program saved, as if it had read the last text: for a view whose note is made of records (cells, shapes), and that takes in by itself
+	 *   what changes in its file.
+	 * @param merge - puts what the program changed in `from` into the last text
+	 */
+	ofLast(fileId: string, saved: { older: Older | null; now: string; last: string }, merge: MergeRecords): string {
+		const { older, now } = saved;
+		const merged = this.merge(fileId, saved, (from, last) => ({ text: older ? merge(from, last, older.hardly) : now }));
+		return 'text' in merged ? merged.text : now;
 	}
 
 	/** Lets go of what was written too long ago to matter, and of what is too much. */

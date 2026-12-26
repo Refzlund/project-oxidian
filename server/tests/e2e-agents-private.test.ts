@@ -280,6 +280,9 @@ test(
 		await write(agent, { 'Open/zsummary.md': 'zplan in short\n', 'Open/zcells.csv': 'z1,z2\n', 'Open/zshot.png': 'zpixels' });
 		// Later writes, its own and its person's, and a note of theirs that shows something else: none of it opens them.
 		await write(agent, { 'Open/zsummary.md': 'zplan in short\nzand more\n', 'Open/zcells.csv': 'z1,z2\nz3\n' });
+		// (Theirs goes on from what it wrote last. Written before that came, it's a change of the text before, at the same place: a copy beside it.)
+		await world.settle(2);
+		expect(laptop.fs.text('Open/zsummary.md')).toBe('zplan in short\nzand more\n');
 		await write(laptop, { 'Open/zsummary.md': 'zplan in short\nzand more\nzby hand\n', 'Open/other.png': 'x', 'Open/shows.md': '![[other.png]]\n' });
 		await world.settle(2);
 		const [, , later] = await others();

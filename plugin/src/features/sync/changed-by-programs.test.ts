@@ -22,6 +22,7 @@ const { EditorView } = await import('@codemirror/view')
 const { EditorState } = await import('@codemirror/state')
 const { EditorBindings } = await import('./editor-binding')
 const { ViewBindings } = await import('./view-binding')
+const { OwnSaves } = await import('./own-saves')
 
 /*
 	What another program puts into the file of a note that is open in a tab, through the real bindings, a real editor and the real server.
@@ -194,6 +195,16 @@ let hosts: LiveHost[]
 const savedHere = new Map<string, SavedHere>()
 /** What the disk does as a tab is about to save: a program may be at the file just then. */
 let onSave = () => {}
+/** Writes a tab's text into a file that still holds what is expected, as on a computer. */
+async function onComputer(path: string, expected: string, text: string): Promise<boolean> {
+	if (vault.writeMs) await Bun.sleep(vault.writeMs)
+	onSave()
+	const wrote = onDisk(pc, path) === expected
+	if (wrote) await pc.fs.writeText(path, text)
+	if (wrote) vault.changed(path)
+	return wrote
+}
+let replaces = onComputer
 
 const SECRET = 'plum, what is in the diary and nowhere else\nand more of that\n'
 const PLAN = 'the plan for all\nits second line\n'
@@ -208,6 +219,7 @@ async function begin(files: Record<string, string> = FILES) {
 	hosts = []
 	savedHere.clear()
 	onSave = () => {}
+	replaces = onComputer
 	;(pc.engine as unknown as { ports: Ports }).ports.savedHere = async (_path, text) => savedHere.get(text) ?? null
 	const app = {
 		workspace: {
@@ -215,14 +227,7 @@ async function begin(files: Record<string, string> = FILES) {
 			iterateAllLeaves: (fn: (leaf: unknown) => void) => [...vault.views, ...hosts].forEach((view) => fn({ view }))
 		}
 	} as unknown as App
-	bindings = new EditorBindings(app, () => pc.engine, { soonMs: 5, soonTries: 40, openMs: 20, openTries: 100 }, async (path, expected, text) => {
-		if (vault.writeMs) await Bun.sleep(vault.writeMs)
-		onSave()
-		const wrote = onDisk(pc, path) === expected
-		if (wrote) await pc.fs.writeText(path, text)
-		if (wrote) vault.changed(path)
-		return wrote
-	})
+	bindings = new EditorBindings(app, () => pc.engine, { soonMs: 5, soonTries: 40, openMs: 20, openTries: 100 }, (path, expected, text) => replaces(path, expected, text))
 	views = new ViewBindings(app, () => pc.engine)
 	vault = new Vault(pc)
 	;(app as { vault: unknown }).vault = vault
@@ -728,6 +733,47 @@ describe('another program saves a note that is open in a tab, while somebody typ
 		await allThere(view)
 	})
 
+	test('on a phone, where a tab saves by Obsidian’s own `process`: the program had read the note before what was saved last, and all of it stays', async () => {
+		const adapter = {
+			async process(path: string, change: (text: string) => string) {
+				await Bun.sleep(1)
+				const [now, next] = [onDisk(pc, path), change(onDisk(pc, path))]
+				if (next !== now) await pc.fs.writeText(path, next)
+				if (next !== now) vault.changed(path)
+				return next
+			},
+			write: async () => {}
+		}
+		const own = OwnSaves.watch({ vault: { adapter, modify: async () => {} }, workspace: { iterateAllLeaves() {} } } as unknown as App)!
+		;(pc.engine as unknown as { ports: Ports }).ports.savedHere = (path, text) => own.saved(path, text)
+		replaces = async (path, expected, text) => {
+			let same = false
+			await adapter.process(path, (now) => ((same = now === expected) ? text : now))
+			return same
+		}
+		const view = await tab()
+		view.type('typed first\n')
+		await view.save()
+		view.type('and then\n')
+		// (It writes its text before the tab was told of that.)
+		put({ [PATH]: withLine(PLAN) })
+		await view.save()
+		vault.changed(PATH)
+		await allThere(view, `its line\n${PLAN}typed first\nand then\n`)
+		own.stop()
+	})
+
+	test('somebody else writes on in the line that she has just saved, and her tab is closed: there is no copy of the note', async () => {
+		const view = await tab()
+		view.type('hers')
+		await view.save()
+		await typesThere(view, ' and his')
+		view.close()
+		await quiet()
+		for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, `${PLAN}hers and his`])
+		expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
+	})
+
 	test('the disk refuses the tab for a moment, as the program is just putting its file there', async () => {
 		const view = await tab()
 		await typesThere(view, 'his words, ')
@@ -822,6 +868,35 @@ describe('another program saves a note that is open in a tab, while somebody typ
 			await quiet()
 			for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, `its line\n${PLAN}hers\n`])
 		})
+
+	for (const how of ['is closed', 'goes to Reading view'])
+		for (const ms of [30, 160])
+			for (const adds of [false, true])
+				test(`it empties the file as the tab saves, and fills it ${ms} ms later with ${adds ? 'a line of its own as well' : 'the same text'}, and the tab ${how}: what was typed is there`, async () => {
+					const view = await tab()
+					view.type('hers\n')
+					put({ [PATH]: '' })
+					// (Emptied just now, by the time that the disk gives it: sync goes by that.)
+					pc.fs.files.get(PATH)!.mtime = Date.now()
+					vault.changed(PATH)
+					const filled = Bun.sleep(ms).then(() => {
+						put({ [PATH]: adds ? withLine(PLAN) : PLAN })
+						vault.changed(PATH)
+					})
+					const saved = view.save()
+					await Bun.sleep(2)
+					if (how === 'is closed') view.close()
+					else {
+						view.getMode = () => 'preview'
+						void bindings.refresh()
+					}
+					await Promise.all([saved, filled])
+					await quiet()
+					if (view.dirty && view.file) await view.save()
+					await quiet()
+					await quiet()
+					for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, `${adds ? 'its line\n' : ''}${PLAN}hers\n`])
+				})
 
 	test('it is a plugin that tidies the note as it hears of the save: it reads what was typed', async () => {
 		const view = await tab()

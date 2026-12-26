@@ -59,6 +59,21 @@ test('line breaks of the other kind and the mark at its start are the same text'
 	expect(await own.saved('a.md', 'one\ntwo\n')).toBe('in step')
 })
 
+test('a look that finds something else in the file, and changes nothing, saved nothing: what is there is still whoever’s it was', async () => {
+	// Another program writes into it, and sync would write only over what it knows, as on a phone.
+	files['a.md'] = 'its older text\n'
+	const swap = (now: string) => (now === 'one\n' ? 'hers\n' : now)
+	expect(await vault.adapter.process('a.md', swap)).toBe('its older text\n')
+	expect(await own.saved('a.md', 'its older text\n')).toBeNull()
+	// A plugin's own save is no better known by it.
+	await vault.modify({ path: 'a.md' }, 'a plugin\n')
+	await vault.adapter.process('a.md', swap)
+	expect(await own.saved('a.md', 'a plugin\n')).toBe('by a plugin')
+	files['a.md'] = 'one\n'
+	expect(await vault.adapter.process('a.md', swap)).toBe('hers\n')
+	expect(await own.saved('a.md', 'hers\n')).toBe('in step')
+})
+
 test('a view that saves what it shows knows it all; a plugin that calls that has read the file before', async () => {
 	views.push({ file: { path: 'a.md' }, lastSavedData: 'typed\n' })
 	await vault.modify({ path: 'a.md' }, 'typed\n')

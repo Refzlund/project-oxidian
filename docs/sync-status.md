@@ -81,7 +81,7 @@ There may be more reasons later. Go by the `state` for one you don't know.
 2. **No answer after 90 seconds** means it can't be told: Obsidian is closed, or its Oxidian is older than this. (Right after Obsidian was opened, the first answer can take up to a minute on a busy computer.) So does an answer that isn't `done` and whose `at` is over 15 seconds old: Obsidian was closed meanwhile.
 3. **Delete your question** when you're finished. Oxidian then removes the answer. Questions older than 10 minutes are removed with their answers.
 
-Spell a path exactly as on the disk, capitals too. Windows and macOS open `plan.md` when the file is `Plan.md`, but the answer stays `waiting`.
+Spell a path exactly as on the disk, capitals too. Windows and macOS open `plan.md` when the file is `Plan.md`, but the answer may stay `waiting`.
 
 If another program copies the vault's folder to other computers, hidden files included, Oxidian on those may answer too.
 

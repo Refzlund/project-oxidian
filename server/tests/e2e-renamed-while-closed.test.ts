@@ -22,7 +22,7 @@ describe('a Private folder', () => {
 			await world.settle();
 			const before = await ids();
 			await closed(() => rename(from, to));
-			await same(before, { ...under(DIARY, from, to), ...OPEN }, Object.keys(OPEN));
+			await same(before, { ...under(DIARY, from, to), ...OPEN }, Object.keys(OPEN), what === 'another spelling' ? { ...DIARY, ...OPEN } : undefined);
 			expect(await held()).toEqual({});
 			// What is written there later is closed as well.
 			put({ [`${to}/later.md`]: 'plum\n' }, phone);

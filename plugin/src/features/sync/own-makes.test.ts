@@ -66,6 +66,17 @@ test('what is made through any of the calls is made in Obsidian, by its new name
 	expect(own.by('a.md')).toBe('another')
 })
 
+test('a file that was only looked at, and not changed, was written by whoever did that', async () => {
+	const { app, adapter } = obsidian()
+	const own = OwnMakes.watch(app, () => 0)!
+	expect(await adapter.process('a.md', (text) => text)).toBe('was')
+	expect(own.by('a.md')).toBe('another')
+	await adapter.process('a.md', (text) => `${text} and is`)
+	expect(own.by('a.md')).toBe('here')
+	await adapter.process('a.md', (text) => text)
+	expect(own.by('a.md')).toBe('here')
+})
+
 test('what is written over in the seconds after that was written by another program, by the file’s own time', async () => {
 	const { app, adapter, times } = obsidian()
 	let now = 10_000

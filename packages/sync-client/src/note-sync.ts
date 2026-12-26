@@ -77,10 +77,11 @@ export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise
 	for (;;) {
 		const rec = ctx.tree.byFile(fileId);
 		// (Deleted, or moved: its own event sees to that.)
-		if (!rec || !(await ctx.fs.stat(rec.path))) return;
+		const stat = rec && (await ctx.fs.stat(rec.path));
+		if (!rec || !stat) return;
 		const disk = await textIn(ctx, rec.path, fileId);
 		if (disk === last) return;
-		if ((await ctx.mayBe.elsewhere(rec, { hash: await textHash(disk), size: disk.length, text: disk })).length) return void ctx.inQuestion.set(fileId, { text: disk, had: last });
+		if ((await ctx.mayBe.elsewhere(rec, { hash: await textHash(disk), size: disk.length, text: disk })).length) return void ctx.inQuestion.set(fileId, { text: disk, had: last, putAt: stat.mtime });
 		await ctx.mayBe.textReplaced(rec, disk, last);
 		const saved = await savedBy(ctx, rec.path, fileId, disk, last);
 		const texts = await ctx.notes.texts(fileId);
@@ -96,7 +97,7 @@ export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise
 export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): Promise<void> {
 	const stat = await ctx.fs.stat(path);
 	if (stat) return readIn(ctx, path, stat, byContent);
-	ctx.asPut.delete(path);
+	ctx.asPut.forget(path);
 	const rec = ctx.tree.get(path);
 	// Moved in the vault, with the move still queued behind this: a delete now would make the move a new note,
 	// without the note's id and history, nor any edit from elsewhere since. The move decides.
@@ -109,7 +110,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
  */
 async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Promise<void> {
 	const rec = ctx.tree.get(path);
-	if (!byContent && unchanged(rec, stat)) return;
+	if (!byContent && unchanged(rec, stat)) return void ctx.inQuestion.delete(rec!.fileId);
 	if (rec && ctx.letGo.has(rec.fileId)) return writeNote(ctx, rec.fileId);
 	if (await ctx.leaving.stillWaits(path, stat)) return;
 	const text = rec ? await textIn(ctx, path, rec.fileId) : await ctx.fs.readText(path);
@@ -119,6 +120,8 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 		return;
 	}
 	if (hash === rec.hash) {
+		// (What was there is back.)
+		ctx.inQuestion.delete(rec.fileId);
 		// → KEY: on an agent's machine a record with a time no file has says the document may be ahead (`keepHeld`, `agree`): with
 		//   the edit that was in the way taken back, the file is only as last agreed on, not as the note is now.
 		if (!ctx.api.forAgent || rec.mtime !== -1 || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
@@ -262,7 +265,6 @@ async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
 	const made = await newNote(ctx, path, text);
 	if (!made) return syncBlob(ctx, path, undefined);
 	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
-	ctx.asPut.delete(path);
 	if (!result.ok && result.code === 'bad-request' && (await exactAfterAll(ctx, path))) {
 		made.docs.forEach((d) => d.destroy());
 		return syncBlob(ctx, path, undefined);
@@ -294,8 +296,8 @@ export interface NewNote {
  * @returns null when the note can't be live (its frontmatter alone is over the cap): it syncs as a whole file
  */
 export async function newNote(ctx: Ctx, path: string, text: string): Promise<NewNote | null> {
-	const put = ctx.asPut.get(path);
-	text = put ?? text;
+	const now = text;
+	text = ctx.asPut.firstOf(ctx, path, now);
 	// A large note goes up already in segments; one whose frontmatter alone is over the cap syncs as a whole file.
 	const pieces = text.length > LIMITS.segmentSplitAt ? layoutText(text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap }) : [text];
 	if (!pieces) return null;
@@ -308,13 +310,13 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 	const stat = await ctx.fs.stat(path);
 	const mtime = stat?.mtime ?? 0;
 	// Obsidian made it empty: the server holds it while it's typed, whatever it holds now (see `MadeEmpty`).
-	const word = ctx.madeEmpty.has(path) ? { madeEmpty: true, ...(await ctx.mayBe.of(path, { text: '' })) } : await ctx.mayBe.of(path, { text });
+	const word = ctx.madeEmpty.has(path) ? { madeEmpty: true, ...(await ctx.mayBe.of(path, { text: '' })) } : await ctx.asPut.wordOf(ctx, path, { text });
 	const made = { ...word, ...ctx.madeEmpty.word(path) };
 	const op =
 		docs.length > 1
 			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))), ...made }
 			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime, ...made };
-	return { op, docs, text, read: put === undefined ? { size: stat?.size ?? 0, mtime } : { size: -1, mtime: -1 } };
+	return { op, docs, text, read: text === now ? { size: stat?.size ?? 0, mtime } : { size: -1, mtime: -1 } };
 }
 
 /**
@@ -325,6 +327,7 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result: CommitResult): Promise<void> {
 	const { docs, text } = made;
 	if (result.ok) {
+		ctx.asPut.forget(path);
 		ctx.madeEmpty.forget(path);
 		ctx.leaving.went(path);
 		ctx.progress.uploaded.files++;
@@ -349,6 +352,7 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 		// Someone else's file we can't see holds this path: ours moves to a free name.
 		const free = await freePath(ctx, path);
 		await ctx.fs.rename(path, free);
+		ctx.asPut.moved(path, free, true);
 		ctx.events.emit('conflict', { path, copy: free });
 		ctx.again(free);
 		return;

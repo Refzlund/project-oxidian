@@ -124,10 +124,13 @@ export const DIARY = { 'Diary/1.md': 'plum on Monday\n', 'Diary/2.csv': 'plum;an
 export const OPEN = { 'Open/a.md': 'for all\n', 'Open/b.csv': 'for;all\n' } as const;
 export const under = (files: Record<string, string>, from: string, to: string) => Object.fromEntries(Object.entries(files).map(([path, text]) => [path.startsWith(`${from}/`) ? to + path.slice(from.length) : path, text]));
 
-/** Everybody has what they should, no file is another one, and nothing was asked. */
-export async function same(before: Map<string, string>, expected: Record<string, string>, forBen: readonly string[]): Promise<void> {
+/**
+ * Everybody has what they should, no file is another one, and nothing was asked.
+ * @param onPhone - what the phone has, where its disk keeps the letters of a folder that was only spelled anew
+ */
+export async function same(before: Map<string, string>, expected: Record<string, string>, forBen: readonly string[], onPhone = expected): Promise<void> {
 	expect(texts(pc)).toEqual(expected);
-	expect(texts(phone)).toEqual(expected);
+	expect(texts(phone)).toEqual(onPhone);
 	expect(at(ben)).toEqual([...forBen].sort());
 	// Nor was he told anything of the others, neither what is in them nor what they are called.
 	const told = toldBen();

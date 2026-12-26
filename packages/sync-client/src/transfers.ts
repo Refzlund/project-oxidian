@@ -70,6 +70,17 @@ export class Transfers {
 		return { hash: await contentHash(chunks), size: chunks.reduce((n, c) => n + c.size, 0), chunks };
 	}
 
+	/** The hash that a file has with just this text in it, as `hashFile` would say. */
+	async hashText(text: string): Promise<string> {
+		const bytes = new TextEncoder().encode(text);
+		const whole = (async function* () {
+			yield bytes;
+		})();
+		const chunks: ChunkRef[] = [];
+		for await (const c of chunkStream(whole, this.chunking)) chunks.push({ hash: c.hash, size: c.size });
+		return contentHash(chunks);
+	}
+
 	/**
 	 * Streams a file up chunk by chunk, sending only chunks the server doesn't have. The file is read twice: once to
 	 * hash its chunks and ask which are missing in one request (`missingBatch` at a time), once to send those. A chunk

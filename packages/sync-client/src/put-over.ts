@@ -1,4 +1,5 @@
 import { fromBase64, SyncError, type FileMeta } from '@oxidian/protocol';
+import type { Put } from './as-put';
 import { syncBlob } from './blob-sync';
 import { freePath, textHash, type Ctx } from './context';
 import { syncNoteRemote } from './note-sync';
@@ -15,18 +16,35 @@ import type { TreeRecord } from './tree';
  * @param had - what the file of a note held before, where this device knows it better than by its record: it was open live
  * @returns false: it's an edit like any other. True: all is done, and what is there is looked at anew
  */
-export async function putOver(ctx: Ctx, rec: TreeRecord, now: { hash: string; size: number; text?: string }, had?: string): Promise<boolean> {
+export async function putOver(ctx: Ctx, rec: TreeRecord, now: Put, had?: string): Promise<boolean> {
+	const asked = ctx.inQuestion.get(rec.fileId);
+	const is: Put = asked ? { hash: await textHash(asked.text), size: asked.text.length, text: asked.text, putAt: asked.putAt } : { ...now };
+	try {
+		if (await settled(ctx, rec, is, asked, had)) return true;
+	} catch (e) {
+		ctx.asPut.takeBack(is);
+		throw e;
+	}
+	ctx.asPut.takeBack(is);
+	// (A view asked meanwhile, and may have saved something there before all of this was read. Once more is all: with a question there is no other one.)
+	if (!asked && ctx.inQuestion.has(rec.fileId)) return putOver(ctx, rec, now, had);
+	ctx.inQuestion.delete(rec.fileId);
+	return false;
+}
+
+/** `putOver`, of what was put there. */
+async function settled(ctx: Ctx, rec: TreeRecord, is: Put, asked: { had?: string } | undefined, had?: string): Promise<boolean> {
 	const { path, fileId } = rec;
-	const asked = ctx.inQuestion.get(fileId);
-	const is = asked ? { hash: await textHash(asked.text), size: asked.text.length, text: asked.text } : now;
 	const those = await ctx.mayBe.elsewhere(rec, is, true);
+	// (From here on, as it may be moved while the server is asked. And also where nothing was written in it yet: a view that shows it may save it before it
+	// goes up.)
+	if (those.length) ctx.asPut.set(path, is);
 	const theirs = those.length ? await ctx.api.file(fileId) : null;
 	// (Deleted by somebody meanwhile, there is nothing any more that this could be an edit of.)
 	const over = theirs?.deleted ? 'replace' : await ctx.mayBe.over(rec, is);
-	if (!theirs || over === 'edit') {
-		ctx.inQuestion.delete(fileId);
-		return false;
-	}
+	if (!theirs || over === 'edit') return false;
+	// (For whoever is told of it as it goes up: something may be written in it before that.)
+	is.putAt ??= (await ctx.fs.stat(path))?.mtime;
 	const stays = !theirs.deleted && (over === 'beside' || (await isNewer(ctx, rec, theirs, asked?.had ?? had)));
 
 	if (!stays && !theirs.deleted) {
@@ -37,8 +55,12 @@ export async function putOver(ctx: Ctx, rec: TreeRecord, now: { hash: string; si
 	// (A program may write a copy over it at each save. One is beside it then, and what is in this one is there where it was copied from.)
 	const isThereToo = stays && !asked && ctx.putBeside.has(fileId) && (await ctx.mayBe.holdsJust(those, path));
 	const free = stays && !isThereToo ? await freePath(ctx, path) : null;
-	if (free) await ctx.fs.rename(path, free);
-	if (free) ctx.putBeside.add(fileId);
+	if (free) {
+		await ctx.fs.rename(path, free);
+		ctx.asPut.moved(path, free, true);
+		ctx.putBeside.add(fileId);
+	}
+	if (isThereToo) ctx.asPut.takeBack(is);
 
 	await ctx.tree.delete(path);
 	if (isThereToo) await ctx.fs.remove(path, false);
@@ -48,7 +70,6 @@ export async function putOver(ctx: Ctx, rec: TreeRecord, now: { hash: string; si
 	if (stays) await (theirs.kind === 'note' ? syncNoteRemote(ctx, theirs) : syncBlob(ctx, path, theirs));
 	if (free) ctx.events.emit('conflict', { path, copy: free });
 	if (isThereToo) return true;
-	if (asked && now.hash !== is.hash) ctx.asPut.set(free ?? path, asked.text);
 	ctx.again(free ?? path);
 	return true;
 }

@@ -39,6 +39,19 @@ describe('rules', () => {
 		expect(tablet.fs.text('Plain.md')).toBe('for everyone\n');
 	});
 
+	test('the list of changes says of a move where the file is now, and devices move it by that', async () => {
+		arthur.fs.put('Trip/Packing.md', 'socks\n');
+		await world.settle();
+		await arthur.fs.rename('Trip/Packing.md', 'Lists/Packing.md');
+		await arthur.engine.fileRenamed('Trip/Packing.md', 'Lists/Packing.md');
+		await world.settle();
+		expect([basia, carl].map((d) => [d.fs.text('Lists/Packing.md'), has(d, 'Trip/Packing.md')])).toEqual([['socks\n', false], ['socks\n', false]]);
+		for (const d of [arthur, basia]) {
+			const moves = (await d.engine.api.changes(0)).entries.filter((e) => e.action === 'rename');
+			expect(moves).toMatchObject([{ file: { path: 'Lists/Packing.md' }, from: '' }]);
+		}
+	});
+
 	test('a rule hides #secret notes from Carl only, at once', async () => {
 		await arthur.engine.api.setRules([{ id: 'r1', filter: 'file.hasTag("secret")', who: [carl.info.personId], level: 'hidden' }]);
 		arthur.fs.put('Plans.md', '#secret\nthe plan is kiwi\n');

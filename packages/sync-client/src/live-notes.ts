@@ -82,8 +82,9 @@ export interface LiveNote {
 	 * the document is never written over the file, which may hold a save made meanwhile; it's merged in as any save.
 	 * `base`: from a bound editor, the text Obsidian last saved from it, merged against instead of the text agreed
 	 * before it opened (the document holds every change since, so an older save isn't taken for an edit).
+	 * `own`: whether a text is one that Obsidian is just saving from it, over `base`. All of that is in the document.
 	 */
-	release(base?: string): void;
+	release(base?: string, own?: (text: string) => boolean): void;
 }
 
 /**

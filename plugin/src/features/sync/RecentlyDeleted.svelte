@@ -46,7 +46,7 @@
 
 <SettingItem
 	name="Recently deleted"
-	description="Your deleted notes and files are kept for 30 days and can be brought back on every device."
+	description="Your deleted notes and files are kept for 30 days and can be brought back on every device. Restore takes the last text a note had; under Versions are its earlier ones."
 >
 	<button disabled={busy} onclick={load}>{files ? 'Refresh' : 'Show'}</button>
 </SettingItem>
@@ -56,6 +56,9 @@
 	{/if}
 	{#each files as f (f.fileId)}
 		<SettingItem name={f.path} description={`${formatBytes(f.size)} · deleted ${formatAgo(f.deleted, Date.now())}`}>
+			{#if f.kind === 'note'}
+				<button disabled={busy} onclick={() => sync.showDeletedHistory({ ...f, restored: () => void load() })}>Versions</button>
+			{/if}
 			<button disabled={busy} onclick={() => restore(f)}>Restore</button>
 		</SettingItem>
 	{/each}

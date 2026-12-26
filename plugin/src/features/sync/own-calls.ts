@@ -9,6 +9,9 @@ import { normalizePath } from 'obsidian'
 
 	→ GOTCHA: these calls are everybody's. Theirs is what is called, with what it was given, and what it returns or throws goes back to the
 	  caller. A promise is passed on by a `then` of its own, so one that fails with nobody listening is reported as it would have been.
+	→ KEY: a `process` whose change gives back the text that it got writes nothing (read in Obsidian 1.16.2), and returns that text all the same. So it was
+	  done to no file. Whoever looks at a file like that, to write in it only if it holds what is expected, would else be taken for the one who wrote
+	  what another program just did: on a phone sync does so at each save.
 */
 
 /** A call of Obsidian's: what it works on is one of its arguments, as a path or as a file or folder. */
@@ -51,6 +54,22 @@ const STUCK_MS = 600_000
 const pathOf = (what: unknown): string | null => {
 	const path = typeof what === 'string' ? what : (what as { path?: unknown } | null | undefined)?.path
 	return typeof path === 'string' ? normalizePath(path) : null
+}
+
+/**
+ * @description Listens to the change that a `process` makes, in what it was given.
+ * @returns says, once the call has returned, whether that changed anything
+ */
+function changes(args: unknown[]): () => boolean {
+	const [, change] = args
+	if (typeof change !== 'function') return () => true
+	let is = true
+	args[1] = function (this: unknown, text: unknown, ...more: unknown[]) {
+		const now: unknown = change.call(this, text, ...more)
+		is = now !== text
+		return now
+	}
+	return () => is
 }
 
 /** Listens to some of Obsidian's calls, from when it's made until `stop`. */
@@ -116,9 +135,10 @@ export class OwnCalls {
 			const end = heard(args[which])
 			const path = told && pathOf(args[which])
 			const returned = path ? tell(() => told(path, args)) : undefined
+			const isDone = name === 'process' ? changes(args) : () => true
 			const givesBack = (value: unknown) => {
-				if (returned) tell(() => returned(value))
-				end()
+				if (returned && isDone()) tell(() => returned(value))
+				end(isDone())
 				return value
 			}
 			let result: unknown
@@ -145,16 +165,17 @@ export class OwnCalls {
 		})
 	}
 
-	/** @returns what says that the call has returned */
-	private begin(what: unknown): () => void {
+	/** @returns what says that the call has returned, and whether anything was done by it */
+	private begin(what: unknown): (isDone?: boolean) => void {
 		const path = pathOf(what)
 		if (path === null) return () => {}
 		const since = this.now()
 		this.going.set(path, [...(this.going.get(path) ?? []), since])
-		return () => {
+		return (isDone = true) => {
 			const left = this.going.get(path)!
 			left.splice(left.indexOf(since), 1)
 			if (!left.length) this.going.delete(path)
+			if (!isDone) return
 			// (Set anew, it's the last of them: those that were done long ago come first, and are let go of.)
 			this.done.delete(path)
 			this.done.set(path, this.now())

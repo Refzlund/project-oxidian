@@ -63,6 +63,7 @@ export interface FileMeta {
 export type LogEntry =
 	| { seq: number; action: 'put'; file: FileMeta }
 	| { seq: number; action: 'note'; file: FileMeta }
+	/** `from`: always empty. A device finds what it has of the file by its id. */
 	| { seq: number; action: 'rename'; file: FileMeta; from: string }
 	| { seq: number; action: 'delete'; file: FileMeta }
 	/** The reader lost access: remove the file without the trash. */

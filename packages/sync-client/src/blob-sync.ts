@@ -69,6 +69,9 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 		}
 	}
 	const disk = await diskState(ctx, path, rec);
+	if (!disk.exists) ctx.asPut.forget(path);
+	// (What was there is back.)
+	if (rec && disk.exists && disk.hash === rec.hash) ctx.inQuestion.delete(rec.fileId);
 	// Missing, but not deleted: a write of ours was cut short, and the file it was to replace is still beside it.
 	if (rec && !disk.exists && (await putOldBack(ctx, path))) return syncBlob(ctx, path, remote, depth);
 	if (remote === undefined && rec && disk.exists && disk.hash !== rec.hash && !(await ctx.leaving.mayGo(path, disk, disk.hash))) return;
@@ -307,10 +310,11 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		size: up.size,
 		mtime: after.mtime,
 		chunks: up.chunks,
-		...(rec ? await ctx.mayBe.replaces(rec, up.hash, text) : { ...(await ctx.mayBe.of(path, up)), ...ctx.madeEmpty.word(path) })
+		...(rec ? await ctx.mayBe.replaces(rec, up.hash, text) : { ...(await ctx.asPut.wordOf(ctx, path, up)), ...ctx.madeEmpty.word(path) })
 	};
 	const [result] = await ctx.api.commit([op], rec ? undefined : ctx.notes.markerForCommit());
 	if (result.ok) {
+		ctx.asPut.forget(path);
 		// A new attachment is held from others until this device's next mark, which brings the embed typed with it.
 		if (!rec) ctx.notes.markAfterCommit();
 		await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: after.mtime });
@@ -330,6 +334,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		}
 		const free = await freePath(ctx, path);
 		await ctx.fs.rename(path, free);
+		ctx.asPut.moved(path, free, true);
 		ctx.events.emit('conflict', { path, copy: free });
 		ctx.again(free);
 		return;

@@ -5,6 +5,7 @@ import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import { changeBetween, joinTexts } from '@oxidian/notes'
 import { DELETED_THERE, PUT_OVER, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
+import { BOM, saveOver, type Replaces, type Saver, type Saving } from '../../shared/save-over'
 import { segmentsExtension, segmentSyncAnnotation } from './segment-sync'
 import { SEGMENT_CURSOR, segmentCursors } from './segment-cursors'
 
@@ -58,6 +59,8 @@ interface Binding {
 	view: MarkdownView
 	/** What Obsidian last saved from it, or loaded into it, as it was bound or as of the file's last change (see `fileSaved`). */
 	saved?: string
+	/** What its file held before the save that is under way: Obsidian has what it is about to write down as saved by then. */
+	under?: string
 	/** Yjs's undo, for a note in one segment; a note in several uses the editor's own. */
 	undo: Y.UndoManager | null
 	/** Stops watching the note's segments for a `\r` (see the class banner). */
@@ -78,25 +81,9 @@ interface Loading {
 	loadFileInternal?(file: TFile, clear: boolean): Promise<void>
 }
 
-/** Obsidian's own way of saving a view: `before` is what it last saved or loaded. (`savePromise`: such a save is under way.) */
-interface Saving {
-	writeData?(file: TFile, text: string, before: string | null): Promise<void>
-	savePromise?: Promise<void> | null
-	requestSave?(): void
-	lastSavedData?: string | null
-	data?: string | null
-}
-
-/** Writes a text into a file that still holds what is expected (`VaultFs.replaceText`). */
-export type Replaces = (path: string, expected: string, text: string) => Promise<boolean>
-
-/** How often a file is read again that changes while it's asked about (`toLoad`), and how often a view tries to save over one. */
+/** How often a file is read again that changes while it's asked about (`toLoad`). */
 const LOAD_TRIES = 5
-/** How long a file that is missing as a view saves it may be away: many programs take the old one away before they put the new one there. */
-const AWAY_MS = 200
 
-/** The mark that a file may start with. Obsidian leaves it out as it reads a note, and so it isn't in what a view has loaded. */
-const BOM = '\uFEFF'
 /** A note never bound (see the class banner): its text holds a `\r`, or starts with a BOM. */
 const unbindable = (text: string) => text.includes('\r') || text.startsWith(BOM)
 /** A file's text as an editor shows it, and as it goes into a bound note: many programs write all line breaks as `\r\n`. */
@@ -291,7 +278,7 @@ export class EditorBindings {
 	 */
 	fileSaved(path: string): void {
 		for (const binding of this.leaving) if (binding.view.file?.path !== binding.path) this.leaving.delete(binding)
-		for (const binding of [...this.bound.values(), ...this.leaving]) if (binding.path === path) binding.saved = lastSaved(binding.view, path) ?? binding.saved
+		for (const binding of [...this.bound.values(), ...this.leaving]) if (binding.path === path) binding.saved = lastSaved(binding.view, path) === undefined ? binding.saved : (binding.under ?? lastSaved(binding.view, path))
 		for (const { path: at, view } of this.bound.values()) if (at === path) this.lookAfterSaving(view, path)
 		if (this.unsaved.delete(path)) void this.refresh()
 	}
@@ -516,67 +503,45 @@ export class EditorBindings {
 		const saves = async (file: TFile, text: string, before: string | null): Promise<void> => {
 			const { path } = file
 			const bound = () => [...this.bound.values()].find((b) => b.view === view && b.path === path)
-			let mark = ''
-			for (let tries = 1; ; tries++) {
-				const binding = bound()
-				// (Let go of meanwhile: there is another file, whose text the view has by now.)
-				if (!binding && tries > 1) return saving.requestSave?.()
-				// (As Obsidian has it as it saves.)
-				saving.data = saving.lastSavedData = text
-				if (!binding || before === null || lastSaved(view, path) === undefined) break
-				// → KEY: first of all, with nothing waited for: it goes into Obsidian's file queue. A plugin that reads the note as it hears of the save, to tidy
-				//   it, stands behind it there. Before it, it would read the text without what was just typed, and save that.
-				const over = mark + before
-				const put = () => replaces(path, over, text).catch(() => null)
-				// (A file that is away may be back in a moment. It's waited for in this same try, for the tab may be closed by the next one.)
-				const wrote = (await put()) || ((await this.isThere(path)) ? await put() : null)
-				if (wrote === null) {
-					// → KEY: not at once in Obsidian's way, which writes over whatever is there by then: a program that puts a new file in the place of the old
-					//   one has both for a moment, and on a busy computer for longer.
-					// RECOVER: the disk goes on refusing. Obsidian tries, and tells the person what is wrong.
-					if (tries === LOAD_TRIES) break
-					saving.lastSavedData = binding.saved = before
-					await new Promise((done) => window.setTimeout(done, AWAY_MS / 10))
-					continue
-				}
-				if (wrote) return this.engine()?.savedLive(binding.live.fileId, asShown(before), text)
-
-				// Another program saved it since: that is taken in first, and then what both make of it is saved.
-				saving.lastSavedData = binding.saved = before
-				// (One that never stops: the next save goes on from here.)
-				if (tries === LOAD_TRIES) return saving.requestSave?.()
-				const there = await this.app.vault.adapter.read(path).catch(() => null)
-				mark = there?.startsWith(BOM) ? BOM : ''
-				// (It has that text, as it turns out.)
-				if (mark && there === mark + before) continue
-				// (Or another pane of the note did, which has the same document.)
-				if (there !== null && this.anotherPaneHas(binding, there)) saving.lastSavedData = binding.saved = there
-				else await load(file)
-				const now = lastSaved(view, path)
-				if (now === undefined || now === before) return saving.requestSave?.()
-				before = now
-				text = view.getViewData()
-				if (text === before) return
+			let binding = bound()
+			const saved = (before: string, text: string) => binding && this.engine()?.savedLive(binding.live.fileId, asShown(before), text)
+			const knows = (text: string) => {
+				saving.lastSavedData = binding!.saved = text
+				binding!.under = undefined
 			}
-			await write.call(view, file, text, before)
-			const binding = bound()
-			if (binding && before !== null) this.engine()?.savedLive(binding.live.fileId, asShown(before), text)
+			const saver: Saver = {
+				// (Let go of meanwhile: there is another file, whose text the view has by now.)
+				goesOn: () => !!(binding = bound()),
+				known: () => lastSaved(view, path),
+				// (As Obsidian has it as it saves.)
+				saving: (text, before) => {
+					saving.data = saving.lastSavedData = text
+					if (binding) binding.under = before
+				},
+				held: knows,
+				// (Or another pane of the note has taken it in, which has the same document.)
+				takeIn: async (there) => (there !== null && this.anotherPaneHas(binding!, there) ? knows(there) : load(file)),
+				text: () => view.getViewData(),
+				later: () => saving.requestSave?.(),
+				saved: (before, text) => {
+					// (Obsidian told of it before this: `fileSaved` still had what the file held before.)
+					if (binding) [binding.saved, binding.under] = [text, undefined]
+					saved(before, text)
+				}
+			}
+			const { adapter } = this.app.vault
+			const left = binding && before !== null ? await saveOver(saver, { path, adapter, replaces, read: () => adapter.read(path) }, text, before) : { text, before }
+			if (!left) return
+			if (binding) binding.under = undefined
+			await write.call(view, file, left.text, left.before)
+			binding = bound()
+			if (left.before !== null) saved(left.before, left.text)
 		}
 		saving.writeData = saves
 		return () => {
 			if (saving.writeData !== saves) return
 			if (own) saving.writeData = write
 			else delete saving.writeData
-		}
-	}
-
-	/** Whether a file is there, now or in a moment. */
-	private async isThere(path: string): Promise<boolean> {
-		const { adapter } = this.app.vault
-		for (let waited = 0; ; waited += AWAY_MS / 10) {
-			if (await adapter.exists(path)) return true
-			if (waited >= AWAY_MS) return false
-			await new Promise((done) => window.setTimeout(done, AWAY_MS / 10))
 		}
 	}
 
@@ -717,7 +682,12 @@ export class EditorBindings {
 		// → GOTCHA: only while the view still shows this note. A view cleared on unloading holds null (its editor
 		//   empty), and one switched to another note holds that note's text until the refresh; either way the agreed
 		//   text is the base, never the editor's.
-		binding.live.release(lastSaved(binding.view, binding.path))
+		// → GOTCHA: nor what it is just saving. That may not get into the file: another program's save is there by then, and against this one, what was
+		//   typed last would read as taken out.
+		const last = lastSaved(binding.view, binding.path)
+		const { under } = binding
+		if (last === undefined || under === undefined) binding.live.release(last)
+		else binding.live.release(under, (text) => text === last)
 	}
 
 	/** Writes comment edits that stay out of undo, through the note's Y.Text when it is bound in one segment. */
