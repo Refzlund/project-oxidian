@@ -1,5 +1,17 @@
 # @oxidian/server
 
+## 0.11.7
+
+### Patch Changes
+
+- d80d1d8: A copy that another program makes of a file you marked Private, with the same content or most of its text, now waits until you share it, and so does the version before that it leaves behind. What you copy in Obsidian goes out as before.
+- Updated dependencies [d80d1d8]
+- Updated dependencies [d80d1d8]
+- Updated dependencies [d80d1d8]
+- Updated dependencies [d80d1d8]
+  - @oxidian/sync-client@0.6.6
+  - @oxidian/cli@0.5.8
+
 ## 0.11.6
 
 ### Patch Changes

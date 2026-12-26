@@ -1,5 +1,20 @@
 # @oxidian/plugin
 
+## 0.16.6
+
+### Patch Changes
+
+- d80d1d8: Programs that ask Oxidian whether files are synced hear sooner whether somebody else sees them: that somebody does is said for each file as soon as it is on the server, also while others in the same question still wait. That nobody does is still said only when nothing on this computer waits, and until then the question stays open. And a question whose files are all settled goes by a look at the vault that was only just made for another one. See `docs/sync-status.md`.
+- d80d1d8: A copy that another program makes of a file you marked Private, with the same content or most of its text, now waits until you share it, and so does the version before that it leaves behind. What you copy in Obsidian goes out as before.
+- d80d1d8: When another program saves a file by taking it away and writing a new one, an edit that somebody else made of it no longer lands in between, where the program wrote over it. It waits until the new file is there, and both are kept. If no new file comes within ten seconds, the old one is back with that edit.
+- d80d1d8: Oxidian asks you about files that look like backups of notes you marked Private.
+- d80d1d8: If your access to a note ends just as you save it, what you wrote is kept on your device, in `.oxidian/unsaved/`, and Oxidian tells you where. Until now it could be lost when the save hadn't reached the server yet. Tables and other files were kept already.
+- Updated dependencies [d80d1d8]
+- Updated dependencies [d80d1d8]
+- Updated dependencies [d80d1d8]
+- Updated dependencies [d80d1d8]
+  - @oxidian/sync-client@0.6.6
+
 ## 0.16.5
 
 ### Patch Changes
