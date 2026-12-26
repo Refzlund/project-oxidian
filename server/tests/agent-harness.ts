@@ -62,7 +62,7 @@ export function olderServer(net: typeof fetch = fetch): typeof fetch {
 	return (async (url: string, init?: RequestInit) => {
 		if (/\/files\/new$/.test(url)) return Response.json({ error: 'not-found' }, { status: 404 });
 		const answer = await net(url, init);
-		if (!answer.ok || !/\/(changes\?since=\d+|snapshot)$/.test(url)) return answer;
+		if (!answer.ok || !/\/(changes\?[^/]*|snapshot)$/.test(url)) return answer;
 		const { newWaits: _, ...said } = (await answer.json()) as { newWaits?: true };
 		return Response.json(said);
 	}) as typeof fetch;

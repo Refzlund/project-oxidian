@@ -341,7 +341,7 @@ withBoth('of two that may both be a missing file, the one let go by its name is 
 const saying = (said: () => boolean): JoinOptions => ({
 	fetch: (async (url: string, init?: RequestInit) => {
 		const answer = await fetch(url, init);
-		return said() && answer.ok && /\/(changes\?since=\d+|snapshot)$/.test(url) ? Response.json({ ...((await answer.json()) as object), oneAudience: true }) : answer;
+		return said() && answer.ok && /\/(changes\?[^/]*|snapshot)$/.test(url) ? Response.json({ ...((await answer.json()) as object), oneAudience: true }) : answer;
 	}) as typeof fetch
 });
 
