@@ -1,5 +1,41 @@
 # @oxidian/plugin
 
+## 0.17.1
+
+### Patch Changes
+
+- 473720c: A vault folder that was set up anew where an earlier one was deleted is no longer taken for the earlier one, also when its join link was used or has expired, when Obsidian was closed in the middle of joining, or when it stayed open while the folder was replaced. Until now, files that were missing in it could be deleted for everyone in the vault, and when the new vault was another person's, private notes of one could reach the other.
+  
+  A vault folder that lost Oxidian's own file with its id may have lost notes the same way. Those come down again now. Until now they could be deleted for everyone. When Oxidian finds that the id is gone while Obsidian is open, it sends nothing until it has given the folder a new one and started over in it. It waits with that for as long as files in the folder still come or go, so a folder that is just being deleted isn't deleted for others too.
+  
+  When sync starts over in a folder and Obsidian is closed in the middle of that, the next start goes on with it. Until now, what hadn't been brought down yet could be deleted for everyone, and changes to a note that hadn't been sent could be lost.
+- 22d43c0: When a vault is installed again into a folder where an earlier one was deleted, that device now joins it as a new device and keeps what you chose to keep on it. Until now, Oxidian went on with what it still knew of the deleted folder, and your new choices were lost.
+  
+  Oxidian only starts to sync in a folder that it knows is this device's own. When it can't tell, nothing is sent and nothing comes down. A notice says why, and so does Settings → Oxidian → Sync:
+  
+  - The folder has a join link for somebody else, or one that no longer works. If the folder is the one you have been syncing, press "Go on as" with your name. To join as the other person, use the link in a new, empty folder, or install the vault again from the Oxidian phone app.
+  - The phone app is still installing a vault there. Once that is done, sync starts by itself if the vault is yours. If it is somebody else's, Oxidian may ask you first. If the install stops, the "Go on as" button appears after an hour.
+  - Your server can't be reached to ask about the join link. Oxidian asks again by itself. If that server is gone for good, press Unpair at the end of the page.
+  
+  When joining is cut short after your join link was used, the next start now finishes it. Until now the link was lost, and you needed a new one.
+  
+  When this device isn't in a vault any more, and its folder was last synced as somebody else than the join link in it is for, Oxidian asks before it joins. Until now, it joined by itself, and everything in the folder went to that person's devices too.
+  
+  When a join link no longer works, you can leave Obsidian open while you install the vault again: it joins when you come back to it.
+- 1ea1431: "Update now" in Settings → Oxidian → Updates no longer waits for sync to be done with everything. It works in the middle of a vault's first sync, also when the same update is already waiting there to be installed by itself. It works while your server gives no answer, and when another version that was on its way from your vault doesn't arrive. The older version in your vault isn't put back over it, even if this device hadn't heard of that one yet. While it works, the page says what it's doing, what you can do if it doesn't go on, and if the update couldn't be installed, why.
+  
+  When an older Oxidian on a phone updated itself in the middle of the vault's first sync, the new version now stays too. Until now, the older one from your vault was put back over it.
+  
+  An automatic update that waits for the first sync to end is no longer downloaded again each time Obsidian is opened.
+  
+  The page also says how an update gets to your device and what it waits for, also after a restart, and whether sync runs on this device at all. Where it doesn't, because the device was removed from the vault, say, the update isn't announced as coming through sync any more: with automatic updates on, the device then installs it by itself.
+  
+  Settings → Oxidian → Sync now says when a device was removed from the vault, when the server doesn't let it in, or when sync couldn't start, and what you can do. Until now it said that it was retrying, or starting.
+- Updated dependencies [473720c]
+- Updated dependencies [7f5298e]
+- Updated dependencies [1ea1431]
+  - @oxidian/sync-client@0.6.8
+
 ## 0.17.0
 
 ### Minor Changes

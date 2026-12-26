@@ -1,5 +1,27 @@
 # @oxidian/sync-client
 
+## 0.6.8
+
+### Patch Changes
+
+- 473720c: A vault folder that was set up anew where an earlier one was deleted is no longer taken for the earlier one, also when its join link was used or has expired, when Obsidian was closed in the middle of joining, or when it stayed open while the folder was replaced. Until now, files that were missing in it could be deleted for everyone in the vault, and when the new vault was another person's, private notes of one could reach the other.
+  
+  A vault folder that lost Oxidian's own file with its id may have lost notes the same way. Those come down again now. Until now they could be deleted for everyone. When Oxidian finds that the id is gone while Obsidian is open, it sends nothing until it has given the folder a new one and started over in it. It waits with that for as long as files in the folder still come or go, so a folder that is just being deleted isn't deleted for others too.
+  
+  When sync starts over in a folder and Obsidian is closed in the middle of that, the next start goes on with it. Until now, what hadn't been brought down yet could be deleted for everyone, and changes to a note that hadn't been sent could be lost.
+- 7f5298e: A vault's first sync on a phone goes on where it stopped, however briefly Obsidian is open each time. Until now it kept its place only after every 500 changes in the vault. When Obsidian was closed before that, the next start began the same 500 again: the rest of the vault never came, an update of Oxidian neither, and what was written on that phone wasn't sent.
+  
+  A server with this version helps phones with an older Oxidian too: on their first sync they keep their place after every 50 changes.
+- 1ea1431: "Update now" in Settings → Oxidian → Updates no longer waits for sync to be done with everything. It works in the middle of a vault's first sync, also when the same update is already waiting there to be installed by itself. It works while your server gives no answer, and when another version that was on its way from your vault doesn't arrive. The older version in your vault isn't put back over it, even if this device hadn't heard of that one yet. While it works, the page says what it's doing, what you can do if it doesn't go on, and if the update couldn't be installed, why.
+  
+  When an older Oxidian on a phone updated itself in the middle of the vault's first sync, the new version now stays too. Until now, the older one from your vault was put back over it.
+  
+  An automatic update that waits for the first sync to end is no longer downloaded again each time Obsidian is opened.
+  
+  The page also says how an update gets to your device and what it waits for, also after a restart, and whether sync runs on this device at all. Where it doesn't, because the device was removed from the vault, say, the update isn't announced as coming through sync any more: with automatic updates on, the device then installs it by itself.
+  
+  Settings → Oxidian → Sync now says when a device was removed from the vault, when the server doesn't let it in, or when sync couldn't start, and what you can do. Until now it said that it was retrying, or starting.
+
 ## 0.6.7
 
 ### Patch Changes

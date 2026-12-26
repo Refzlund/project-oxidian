@@ -1,5 +1,11 @@
 # @oxidian/app
 
+## 0.5.1
+
+### Patch Changes
+
+- 6862d98: When the app installs your vault, it marks the folder as new before it writes anything else there, so an Obsidian that is opened meanwhile never takes it for an earlier vault in the same place.
+
 ## 0.5.0
 
 ### Minor Changes
