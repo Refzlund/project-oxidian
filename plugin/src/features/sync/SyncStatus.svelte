@@ -4,7 +4,7 @@
 	import type { DeviceState } from './device-store'
 	import type { SyncController } from './index'
 	import { missingWords } from './notice-text'
-	import { standText, type SyncStand } from './stand'
+	import { goOnLabel, mayGoOn, standText, type SyncStand } from './stand'
 	import { describe } from './status-text'
 
 	interface Props {
@@ -69,8 +69,11 @@
 	{/if}
 {:else}
 	<SettingItem name="Sync" description={standText(stand)}>
-		{#if stand.kind === 'not-started' || stand.kind === 'waits'}
+		{#if stand.kind === 'not-started' || stand.kind === 'waits' || stand.kind === 'installing'}
 			<button disabled={busy} onclick={() => run(() => sync.begin())}>Try again</button>
+		{/if}
+		{#if mayGoOn(stand)}
+			<button disabled={busy} onclick={() => run(() => sync.goOn())}>{goOnLabel(stand)}</button>
 		{/if}
 	</SettingItem>
 {/if}

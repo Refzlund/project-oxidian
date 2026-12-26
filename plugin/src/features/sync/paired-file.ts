@@ -7,6 +7,8 @@
 	pairing (app VaultLink.kt), so it never reads another vault, or this one as someone else, for this one.
 
 	→ KEY: `.oxidian/` never syncs, so the file is this device's own; it says nothing on any other device.
+	→ KEY: it also says to the plugin whose folder this is, where the folder's id can't (`namesPairing`, asked by join-file.ts,
+	  `settlePairing`): whatever sets a vault up in a new folder writes none.
 	→ It is written at every start of sync when it differs, and removed when this device unpairs or is removed.
 	→ GOTCHA: a plugin switched off or deleted can't remove it. The app still checks each text it chose not to keep
 	  against the folder's file, but an event's text it reads from a folder that stopped syncing may be old.
@@ -43,6 +45,26 @@ export async function writePairedFile(adapter: PairedFileAdapter, device: Device
 	const folder = PAIRED_FILE.slice(0, PAIRED_FILE.lastIndexOf('/'))
 	if (!(await adapter.exists(folder))) await adapter.mkdir(folder)
 	await adapter.write(PAIRED_FILE, text)
+}
+
+/**
+ * @description Whether the folder's marker names the server, the vault and the person of this pairing (true), or others (false).
+ * @returns null where it names nobody: it is missing, or can't be understood
+ * @throws what the adapter throws
+ */
+export async function namesPairing(adapter: Pick<PairedFileAdapter, 'exists' | 'read'>, device: DeviceInfo): Promise<boolean | null> {
+	if (!(await adapter.exists(PAIRED_FILE))) return null
+	const text = await adapter.read(PAIRED_FILE)
+	let file: Partial<PairedFile> | null
+	try {
+		file = JSON.parse(text) as Partial<PairedFile> | null
+	} catch {
+		// RECOVER: half written, or by hand: it says nothing.
+		return null
+	}
+	if (!file?.server || !file.vault || !file.person) return null
+	const origin = (server: string) => server.replace(/\/+$/, '')
+	return origin(String(file.server)) === origin(device.server) && file.vault === device.vault && file.person === device.personId
 }
 
 /** @description Removes the marker, when there is one (this device no longer syncs the folder). */

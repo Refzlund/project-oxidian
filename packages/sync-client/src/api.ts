@@ -116,8 +116,8 @@ export async function claimInvite(
 	vault: string,
 	body: { code: string; personName?: string; deviceName: string; phone?: boolean },
 	keys: Keys
-): Promise<DeviceInfo & { vaultCode?: string }> {
-	const joined = await request<{ personId: string; deviceId: string; vaultCode?: string }>(fetcher, vaultUrl(server, vault, 'claim'), {
+): Promise<DeviceInfo & { personName?: string; vaultCode?: string }> {
+	const joined = await request<{ personId: string; deviceId: string; personName?: string; vaultCode?: string }>(fetcher, vaultUrl(server, vault, 'claim'), {
 		method: 'POST',
 		body: JSON.stringify({ ...body, publicKey: await keys.publicKey() })
 	});

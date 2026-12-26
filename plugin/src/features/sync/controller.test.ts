@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { JOINED_CODE_HASH, localStoreName, MARKS_ITS_UPDATES, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
-import { PAIRED_FILE, seedCodeHash } from '@oxidian/protocol'
+import { FOLDER_ID_FILE, folderIdIn, JOINED_CODE_HASH, localStoreName, MARKS_ITS_UPDATES, MemoryStore, STORE_FOLDER, SyncEngine, wasGiven, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
+import { JOIN_FILE, PAIRED_FILE, seedCodeHash } from '@oxidian/protocol'
 import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink } from './invite'
 import { MarkdownView } from 'obsidian'
@@ -51,6 +51,7 @@ function obsidian(files: Record<string, string> = {}) {
 				read: async (p: string) => disk.get(p) ?? Promise.reject(new Error('missing')),
 				write: async (p: string, text: string) => void disk.set(p, text),
 				mkdir: async () => {},
+				remove: async (p: string) => void disk.delete(p),
 				list: async () => ({ files: [...disk.keys()].filter((k) => !k.includes('/')), folders: [] })
 			}
 		},
@@ -105,7 +106,8 @@ describe("the controller and the engine's database", () => {
 		// It got as far as loading from the database it opened.
 		expect((failed as Error).message).toBe('stop here')
 		expect(loadDevice(env.app)?.store).toBe(localStoreName(device))
-		expect(opened).toEqual([localStoreName(device)])
+		// (Opened before, too, to record which folder it is for.)
+		expect(opened).toEqual([localStoreName(device), localStoreName(device)])
 		// The failed start dropped the engine.
 		expect(sync.engine).toBeNull()
 	})
@@ -135,6 +137,22 @@ describe("the controller and the engine's database", () => {
 		await sync.stop()
 		expect(((await quietly(update)) as Error).message).toBe("Sync isn't running on this device yet.")
 		expect(ran).toEqual([false, false])
+	})
+
+	test('switched off while a start waits for an update to be written, it starts nothing: its next instance may be at work', async () => {
+		const { sync, env, opened } = controller()
+		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
+		env.disk.set('.obsidian/plugins/project-oxidian/manifest.json', 'the old')
+		await quietly(() => sync.start())
+		let written = () => {}
+		const update = sync.changeOwnCode(() => new Promise<void>((resolve) => (written = resolve)))
+		const start = sync.start()
+		await sync.stop()
+		const before = opened.length
+		await Bun.sleep(5)
+		written()
+		expect(await quietly(() => Promise.all([update, start]))).toBeNull()
+		expect([sync.engine, opened.length]).toEqual([null, before])
 	})
 
 	test("a database that can't be opened doesn't keep the update that may mend it out", async () => {
@@ -192,6 +210,22 @@ describe("the controller and the engine's database", () => {
 		expect(old.removed).toEqual([])
 	})
 
+	test("unpairing leaves no way back by itself: a join file goes, whoever it is for, and the folder isn't the old pairing's any more should that be found again", async () => {
+		const env = obsidian({ [FOLDER_ID_FILE]: 'ThisFolder12345', [JOIN_FILE]: 'a link for somebody else', 'Notes/a.md': 'a note' })
+		const { sync } = withEnv(env, () => Object.assign(new StopAt(), { close: async () => {} }))
+		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC', store: localStoreName(device) })
+		await sync.unpair()
+		const id = folderIdIn(env.disk.get(FOLDER_ID_FILE)!)
+		expect([env.disk.has(JOIN_FILE), env.disk.has('Notes/a.md'), id === 'ThisFolder12345', wasGiven(id!)]).toEqual([false, true, false, true])
+
+		// A folder that can't be written is no reason to stay paired.
+		const locked = controller()
+		locked.env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
+		locked.env.app.vault.adapter.write = async () => Promise.reject(new Error('EROFS'))
+		expect(await quietly(() => locked.sync.unpair())).toBeNull()
+		expect(loadDevice(locked.env.app)).toBeNull()
+	})
+
 	test("a database listing another folder is started over, through the controller's own start", async () => {
 		const env = obsidian({ '.oxidian/folder-id': 'ThisFolder12345' })
 		const store = Object.assign(new StopAt(), { close: async () => {} })
@@ -219,7 +253,8 @@ describe('joining with a code', () => {
 			}
 		}
 		const db = Object.assign(new Watched(), { close: async () => {} })
-		const { sync, env, opened } = controller(() => db)
+		const joining = Object.assign(new MemoryStore(), { close: async () => {} })
+		const { sync, env, opened } = controller((name) => (name === 'oxidian-joining' ? joining : db))
 		const code = 'AbCd1234-_efGH'
 		const claims: string[] = []
 		const realFetch = globalThis.fetch
@@ -236,13 +271,51 @@ describe('joining with a code', () => {
 			globalThis.fetch = realFetch
 		}
 		expect(claims).toEqual([`${device.server}/api/vaults/${device.vault}/claim`])
-		expect(atFirstRead).toEqual([[JOINED_CODE_HASH]])
+		// (And which folder the pairing is for: from here on, that is what says so.)
+		expect(atFirstRead.map((keys) => keys.sort())).toEqual([[JOINED_CODE_HASH, STORE_FOLDER].sort()])
 		expect(await db.get(JOINED_CODE_HASH)).toBe(await seedCodeHash(code))
-		// Written into the pairing's own database, which `start` then opened.
-		expect(opened).toEqual([localStoreName(device), localStoreName(device)])
-		// The code itself is kept nowhere: not in the database, not with the pairing.
-		for (const key of await db.keys('')) expect(JSON.stringify(await db.get(key))).not.toContain(code)
+		expect(await db.get(STORE_FOLDER)).toBe(env.disk.get(FOLDER_ID_FILE)!)
+		// Written into the pairing's own database, which `start` then opened; before that, the keys were kept.
+		expect(opened).toEqual(['oxidian-joining', localStoreName(device), localStoreName(device)])
+		expect(await sync.joinKeys.unsettledFor(loadDevice(env.app)!.keys)).toBeGreaterThan(0)
+		// The code itself is kept nowhere: not in the databases, not with the pairing.
+		for (const kept of [db, joining]) expect(JSON.stringify([...kept.data])).not.toContain(code)
 		expect(JSON.stringify([...env.local.values()])).not.toContain(code)
+	})
+
+	test("a join by the vault's join file whose sync can't start is told as that, and the page says it too", async () => {
+		const env = obsidian({ [JOIN_FILE]: JSON.stringify({ server: 'https://s.example', vault: 'family', code: 'AbCd1234-_efGH', vaultName: 'Family' }) })
+		const { sync } = withEnv(env, () => Object.assign(new StopAt(), { close: async () => {} }))
+		const realFetch = globalThis.fetch
+		const answers: Record<string, object> = { info: { kind: 'device', by: 'Arthur', vaultName: 'Family', expires: 0 }, claim: { personId: 'p1', deviceId: 'd1' } }
+		globalThis.fetch = (async (url: string) => new Response(JSON.stringify(answers[url.split('/').at(-1)!]), { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+		try {
+			expect(await quietly(() => sync.begin())).toBeNull()
+		} finally {
+			globalThis.fetch = realFetch
+		}
+		expect(Reflect.get(sync, 'joinNote')).toContain("joined the vault \"Family\", but sync couldn't start (stop here)")
+		expect(sync.stand).toEqual({ kind: 'not-started', problem: 'stop here' })
+		expect(loadDevice(env.app)?.device.deviceId).toBe('d1')
+	})
+
+	test('a code that was another device’s is forgotten with its keys; one that wasn’t answered for keeps them, for the next try', async () => {
+		const answers = [() => Promise.reject(new TypeError('Failed to fetch')), async () => new Response('{"error":"invite-used"}', { status: 409, headers: { 'content-type': 'application/json' } })]
+		const joining = Object.assign(new MemoryStore(), { close: async () => {} })
+		const { sync, env } = controller((name) => (name === 'oxidian-joining' ? joining : Object.assign(new StopAt(), { close: async () => {} })))
+		const realFetch = globalThis.fetch
+		const asked: string[] = []
+		try {
+			for (const [i, answer] of answers.entries()) {
+				globalThis.fetch = (async (_url: string, init: RequestInit) => (asked.push((JSON.parse(String(init.body)) as { publicKey: string }).publicKey), answer())) as unknown as typeof fetch
+				expect(await quietly(() => sync.join(inviteLink(device.server, device.vault, 'AbCd1234-_efGH'), 'PC'))).toBeInstanceOf(Error)
+				expect([joining.data.size, loadDevice(env.app)]).toEqual([i === 0 ? 1 : 0, null])
+			}
+		} finally {
+			globalThis.fetch = realFetch
+		}
+		expect(asked).toHaveLength(2)
+		expect(asked[0]).toBe(asked[1])
 	})
 
 	test('a vault set up here (no join code) keeps no hash', async () => {

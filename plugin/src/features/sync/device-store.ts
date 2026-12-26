@@ -4,7 +4,8 @@ import type { SyncSettings } from '../../settings/settings'
 
 /** What only this device knows: its key pair and which vault it's paired with. Never in data.json, which syncs. */
 export interface DeviceState {
-	device: DeviceInfo
+	/** `personName`: whose device it is, as the server called them when it joined (absent from older servers, and the setup program's). */
+	device: DeviceInfo & { personName?: string }
 	keys: StoredKeys
 	deviceName: string
 	/** Joined an existing vault (not the device that set it up): its first sync takes the vault's settings. */
@@ -39,6 +40,9 @@ export function newPairing(state: DeviceState): DeviceState {
 export function storeOf(state: DeviceState): string {
 	return state.store ?? `oxidian-sync/${state.device.vault}/${state.device.personId}`
 }
+
+/** @description The name of the person this device syncs as, or null where it isn't known without asking the server. */
+export const personOf = ({ device }: DeviceState): string | null => device.personName || null
 
 const KEY = 'oxidian-sync-device'
 

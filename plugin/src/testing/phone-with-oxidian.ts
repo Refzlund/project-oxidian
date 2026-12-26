@@ -16,19 +16,28 @@ import { mock } from 'bun:test'
 import { MemoryStore, SyncEngine } from '@oxidian/sync-client'
 import { until } from '../../../server/tests/harness'
 import { loadDevice, storeOf, type DeviceState } from '../features/sync/device-store'
+import { JOIN_SETTLES_MS } from '../features/sync/join-keys'
 import { obsidianStandIns } from './obsidian-stand-ins'
 import { phoneAdapter, type PhoneDisk } from './phone-adapter'
 
 /** What Oxidian told the person in notices, newest last. */
 export const told: string[] = []
+/** The notices that stay on the screen until they're closed, and nothing has closed yet. */
+export const onScreen = new Set<string>()
 const onPhone = {
 	Platform: { isMobile: true, isMobileApp: true, isAndroidApp: true },
 	Notice: class {
-		constructor(message: string) {
+		constructor(
+			private readonly message: string,
+			duration?: number
+		) {
 			told.push(String(message))
+			if (duration === 0) onScreen.add(message)
 		}
 		setMessage() {}
-		hide() {}
+		hide() {
+			onScreen.delete(this.message)
+		}
 	}
 }
 await import('./no-sharing-view')
@@ -75,6 +84,8 @@ export class PhoneObsidian {
 	offline = false
 	/** Files that another program holds: they can't be deleted. */
 	readonly locked = new Set<string>();
+	/** How long a new pairing may still get lost, for the ones opened from now on (`JoinKeys`). */
+	static settlesMs = JOIN_SETTLES_MS;
 	/** Called before each request is sent; what it returns is waited for. */
 	beforeRequest: (request: string) => unknown = () => {}
 	readonly sync: InstanceType<typeof SyncController>
@@ -122,6 +133,7 @@ export class PhoneObsidian {
 			open: (name) => this.database(name),
 			remove: async (name) => void phone.databases.delete(name)
 		})
+		this.sync.joinKeys.settlesMs = PhoneObsidian.settlesMs
 		this.sync.register()
 		ready()
 	}
@@ -235,9 +247,10 @@ export class PhoneObsidian {
 			}
 			for (const end of this.ended) end()
 			// (Nor does it look at its folder again in a while: it would find the network of the one that is open by then.)
-			const inside = this.sync as unknown as { stops: number; waitNoMore(): void }
+			const inside = this.sync as unknown as { stops: number; release(): void; joinTimer: number | null }
 			inside.stops++
-			inside.waitNoMore()
+			inside.release()
+			if (inside.joinTimer !== null) window.clearTimeout(inside.joinTimer)
 		}
 		if (PhoneObsidian.open === this) PhoneObsidian.open = null
 	}

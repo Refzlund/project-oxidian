@@ -59,10 +59,13 @@ export interface JoinTarget {
  *   files existed, doesn't read the file at all). The server's `/folders` answers `plugin-too-old` then, and the
  *   setup program writes no choices.
  * → KEY: whoever writes this file must hand it a code that nothing has used, and give the folder an id of its own, new each
- *   time (`.oxidian/folder-id`, sync-client `folder-identity.ts`). The plugin may find an earlier pairing for the same vault
- *   (Obsidian on Android keeps it by the folder's path, also when the folder was deleted), and tells by the two whose folder
- *   this is (`settlePairing` in the plugin): with an id that pairing doesn't know and a device code that can still be used, it
- *   joins with the file. A used or expired code reads as the leftover of that pairing's own join.
+ *   time (`.oxidian/folder-id`, sync-client `folder-identity.ts`). The plugin may find an earlier pairing, of anybody's
+ *   (Obsidian on Android keeps it by the folder's path, also when the folder was deleted), and tells by the id whose folder
+ *   this is (`settlePairing` in the plugin): with one that pairing doesn't know it lets go of it, and joins with the file.
+ *   Without an id the person may have to be asked.
+ * → KEY: write the id before the first of the vault's own files, and this file last. Until it is there, an id that an earlier
+ *   pairing doesn't know, or a list of downloaded files (`SETUP_SEED_FILE`), keeps that one's sync from starting.
+ * → NOTE: the plugin leaves the file for some minutes after it has joined, and deletes it once the server has let it in.
  * → GOTCHA: a bad optional field is IGNORED, never the whole file: the join itself still works, and what was
  *   ignored falls back to today's behaviour (the name is asked, a folder is kept, the quiet period is the default).
  *   A bad `folders` entry drops only that entry.

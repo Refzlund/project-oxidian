@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { PAIRED_FILE } from '@oxidian/protocol'
-import { pairedFileText, removePairedFile, writePairedFile, type PairedFileAdapter } from './paired-file'
+import { namesPairing, pairedFileText, removePairedFile, writePairedFile, type PairedFileAdapter } from './paired-file'
 
 const device = { server: 'https://sync.example.com', vault: 'family', personId: 'p-basia', deviceId: 'd-phone' }
 
@@ -41,6 +41,14 @@ describe("the phone app's marker of this folder's pairing", () => {
 		// Another pairing in the same folder is written over.
 		await writePairedFile(f.adapter, { ...device, vault: 'work' })
 		expect(JSON.parse(f.files[PAIRED_FILE]!).vault).toBe('work')
+	})
+
+	test('says whose folder it is: this very server, vault and person, whatever device; anything else, or nothing that can be read, is nobody', async () => {
+		const says = (text: string | undefined, at = device) => namesPairing(folder(text === undefined ? {} : { [PAIRED_FILE]: text }).adapter, at)
+		expect(await says(pairedFileText(device))).toBe(true)
+		expect(await says(pairedFileText({ ...device, server: 'https://sync.example.com/', deviceId: 'd-other' }))).toBe(true)
+		for (const other of [{ server: 'https://other.example.com' }, { vault: 'work' }, { personId: 'p-arthur' }]) expect(await says(pairedFileText({ ...device, ...other }))).toBe(false)
+		for (const text of [undefined, '', '{"server":', 'null', '[]', '{}']) expect(await says(text)).toBeNull()
 	})
 
 	test('is removed when the device stops syncing the folder, and removing twice is fine', async () => {

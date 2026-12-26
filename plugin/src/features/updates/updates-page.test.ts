@@ -25,8 +25,8 @@ afterAll(() => {
 	statusPage.remove()
 })
 
-/** Each setting on the page by its name: what it says, and its buttons. */
-function read(component: CompiledComponent<Record<string, unknown>>, props: Record<string, unknown>) {
+/** Each setting on the page by its name: what it says, and its buttons, of which the one called `press` is pressed. */
+function read(component: CompiledComponent<Record<string, unknown>>, props: Record<string, unknown>, press?: string) {
 	const doc = window.document as unknown as Document
 	const target = doc.createElement('div')
 	doc.body.appendChild(target)
@@ -37,6 +37,7 @@ function read(component: CompiledComponent<Record<string, unknown>>, props: Reco
 			{ says: row.querySelector('.setting-item-description')?.textContent ?? null, buttons: [...row.querySelectorAll('button')] as HTMLButtonElement[] }
 		])
 	)
+	if (press) [...target.querySelectorAll('button')].find((button) => button.textContent === press)!.click()
 	unmount()
 	target.remove()
 	return rows
@@ -76,18 +77,33 @@ test("an update that didn't go in reads as that, not as a check that failed, and
 })
 
 test("sync that couldn't start, or waits for the server's word, isn't said to be starting: the Sync page says why, and offers to try again", () => {
-	const status = (stand: SyncStand) =>
-		read(statusPage, {
-			sync: { stand, progress: null, whoAmI: async () => null, begin: async () => {} },
-			device: { deviceName: 'Phone', device: { server: 'https://s.dev', vault: 'v' } },
-			serverVersion: null,
-			busy: false,
-			run: (action: () => Promise<void>) => action()
-		}).get('Sync')!
+	const pressed: string[] = []
+	const status = (stand: SyncStand, press?: string) =>
+		read(
+			statusPage,
+			{
+				sync: { stand, progress: null, whoAmI: async () => null, begin: async () => void pressed.push('begin'), goOn: async () => void pressed.push('goOn') },
+				device: { deviceName: 'Phone', device: { server: 'https://s.dev', vault: 'v' } },
+				serverVersion: null,
+				busy: false,
+				run: (action: () => Promise<void>) => action()
+			},
+			press
+		).get('Sync')!
 	expect(status({ kind: 'starting' })).toEqual({ says: 'Starting…', buttons: [] })
 	const failed = status({ kind: 'not-started', problem: 'no database' })
 	expect(failed.says).toStartWith("Off: sync couldn't start on this device (no database), so nothing is sent from it or comes to it.")
 	const waits = status({ kind: 'waits', problem: 'Failed to fetch' })
 	expect(waits.says).toStartWith('Waiting for your server (Failed to fetch). This folder came with a join link')
-	for (const { buttons } of [failed, waits]) expect(buttons.map((b) => b.textContent)).toEqual(['Try again'])
+	const install: SyncStand = { kind: 'installing', by: 'app', givenUp: false, you: 'Arthur' }
+	const installing = status(install, 'Try again')
+	for (const { buttons } of [failed, waits, installing]) expect(buttons.map((b) => b.textContent)).toEqual(['Try again'])
+
+	expect(status({ ...install, givenUp: true }).buttons.map((b) => b.textContent)).toEqual(['Try again', 'Go on as Arthur'])
+
+	// Where it asks whose the folder is, the one button says as whom it goes on.
+	const asks: SyncStand = { kind: 'whose', link: { is: 'usable', person: 'Basia', vault: null }, you: 'Arthur' }
+	const { says, buttons } = status(asks, 'Go on as Arthur')
+	expect(says).toStartWith('Not syncing: this folder has a join link for Basia, while this device syncs the vault as Arthur.')
+	expect([buttons.map((b) => b.textContent), pressed]).toEqual([['Go on as Arthur'], ['begin', 'goOn']])
 })

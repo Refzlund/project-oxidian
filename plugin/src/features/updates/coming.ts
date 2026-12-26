@@ -29,6 +29,8 @@ export function comingText(stand: SyncStand, { auto, admin }: Whose): string {
 			return `It comes through sync, but your server gives no answer now. ${now}`
 		case 'starting':
 			return `It comes through sync, which is still starting. ${now}`
+		case 'installing':
+			return `It comes through sync, which starts here once this vault is installed. ${now}`
 		default:
 			return `It comes through sync once a device of one of your vault's admins has installed it. ${now}`
 	}

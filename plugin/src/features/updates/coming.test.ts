@@ -9,6 +9,9 @@ test('where sync brings nothing, no update is said to come through it: this devi
 	const none: SyncStand[] = [
 		{ kind: 'not-joined', note: null },
 		{ kind: 'not-started', problem: 'no database' },
+		// (Until the person says whose the folder is, and they may leave it at that.)
+		{ kind: 'whose', link: { is: 'dead' }, you: 'Arthur' },
+		{ kind: 'installing', by: 'app', givenUp: true, you: 'Arthur' },
 		{ kind: 'off', code: 'revoked' },
 		{ kind: 'off', code: 'outdated-client' },
 		{ kind: 'off', code: 'unauthorized' }
@@ -26,6 +29,7 @@ test("where sync runs, only an admin's device installs it by itself; anyone else
 		[{ kind: 'unreachable', problem: "Couldn't reach the server." }, 'It comes through sync, but your server gives no answer now.'],
 		[{ kind: 'waits', problem: 'Failed to fetch' }, 'It comes through sync, but your server gives no answer now.'],
 		[{ kind: 'starting' }, 'It comes through sync, which is still starting.'],
+		[{ kind: 'installing', by: 'app', givenUp: false, you: 'Arthur' }, 'It comes through sync, which starts here once this vault is installed.'],
 		...(['on', 'asks', 'incomplete'] as const).map((kind): [SyncStand, string] => [{ kind }, "It comes through sync once a device of one of your vault's admins has installed it."])
 	]
 	for (const [stand, says] of waits) {
