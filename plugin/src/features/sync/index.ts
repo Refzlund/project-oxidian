@@ -686,8 +686,8 @@ export class SyncController {
 				saveDevice(this.plugin.app, newPairing(state))
 				return this.startNow(storeOf(state), folder)
 			}
-			// (It is waited for by nobody: it waits for this start's end itself.)
-			if (e instanceof FolderReplaced) return void this.folderChanged('other', engine)
+			// (It is waited for by nobody: it waits for this start's end itself. Stopped meanwhile, whoever stopped it decides what follows.)
+			if (e instanceof FolderReplaced) return this.stops === stops ? void this.folderChanged('other', engine) : undefined
 			throw e
 		}
 		await shared?.close()
