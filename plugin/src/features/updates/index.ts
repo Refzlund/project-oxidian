@@ -12,6 +12,8 @@ const LAST_CHECK = 'oxidian-last-update-check'
 const LAST_SEEN = 'oxidian-last-update-seen'
 /** How long an update's reload waits for sync to finish what it's on. */
 const STOP_MS = 10_000
+/** How long what the person asked for waits for sync before the page says what they can do. */
+const LONG_WAIT_MS = 30_000
 /** How often to look whether a check is due (a computer that slept through the 6 hours checks soon after waking). */
 const LOOK_EVERY_MS = 15 * 60_000
 
@@ -92,7 +94,7 @@ export class Updates {
 			return this.follow(who, this.runCheck(who))
 		}
 		under.who.asked = true
-		if (this.waiting) this.say(waitingText(this.waiting, true))
+		if (this.waiting) this.sayWaits(this.waiting)
 		this.plugin.sync?.hurryOwnCode()
 		// (Pressed just after that check left it at that: then one follows that is theirs from the start.)
 		return this.follow(under.who, under.result.then((result) => (result.kind === 'available' ? this.runCheck(under.who) : result)))
@@ -116,6 +118,15 @@ export class Updates {
 		this.notify()
 	}
 
+	/** Shows that `version`, which the person asked for, waits for sync, and after a while what there is to do. */
+	private sayWaits(version: string): void {
+		const text = waitingText(version, true)
+		this.say(text)
+		window.setTimeout(() => {
+			if (this.doing === text) this.say(waitingText(version, true, true))
+		}, LONG_WAIT_MS)
+	}
+
 	/**
 	 * A release is downloaded, and waits for its turn. That counts as a check, and is remembered now: on a phone Obsidian may be
 	 * closed long before a first sync is through, and each short visit would download the release again.
@@ -125,8 +136,17 @@ export class Updates {
 		app.saveLocalStorage(LAST_CHECK, String(Date.now()))
 		app.saveLocalStorage(LAST_SEEN, version)
 		this.waiting = version
-		if (!asked) this.last = { kind: 'available', version, reason: null }
-		this.say(waitingText(version, asked))
+		if (asked) return this.sayWaits(version)
+		this.last = { kind: 'available', version, reason: null }
+		this.say(waitingText(version, false))
+	}
+
+	/**
+	 * The files of an update are written from now on: no check counts as made until that is over. Obsidian may end in the middle of it, and
+	 * the next start is to look at once then: Oxidian's code here would be of the new version, and its manifest of the old one.
+	 */
+	private begins(): void {
+		this.plugin.app.saveLocalStorage(LAST_CHECK, null)
 	}
 
 	private async runCheck(who: Asker): Promise<CheckResult> {
@@ -231,7 +251,10 @@ export class Updates {
 				return installsByItself(sync.stand, (await sync.whoAmI().catch(() => null))?.admin ?? null)
 			},
 			serverProtocol: async () => (await this.plugin.sync?.serverHealth())?.protocol ?? null,
-			alone: (run, asked) => (this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(run, asked) : run(false)),
+			alone: (run, asked) => {
+				const turn = (coming: boolean) => (this.begins(), run(coming))
+				return this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(turn, asked) : turn(false)
+			},
 			waits: (version) => this.waits(version, who),
 			progress: (text) => {
 				this.waiting = null

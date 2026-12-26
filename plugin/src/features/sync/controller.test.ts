@@ -119,7 +119,7 @@ describe("the controller and the engine's database", () => {
 		await store.set(MARKS_ITS_UPDATES, {})
 		const ran: boolean[] = []
 		const manifest = '.obsidian/plugins/project-oxidian/manifest.json'
-		const update = (text = 'the new build') => sync.changeOwnCode(async (coming) => (ran.push(coming), void env.disk.set(manifest, text)))
+		const update = (text = 'the new build', asked = false) => sync.changeOwnCode(async (coming) => (ran.push(coming), void env.disk.set(manifest, text)), asked)
 		env.disk.set(manifest, 'the old')
 		expect(((await quietly(update)) as Error).message).toBe("Sync isn't running on this device yet.")
 		expect(ran).toEqual([])
@@ -132,6 +132,11 @@ describe("the controller and the engine's database", () => {
 		await update()
 		expect(ran).toEqual([false, false])
 		expect(await store.get(MARKS_ITS_UPDATES)).toBeUndefined()
+		// Only what the person asked for is kept as theirs, where sync would take the vault's (plugin-code.ts).
+		expect(await store.get('own-code-to-compare')).toBeUndefined()
+		await update('a build that is newer still', true)
+		expect(await store.get<boolean>('own-code-to-compare')).toBe(true)
+		ran.pop()
 
 		// Oxidian was switched off: its next instance may be syncing, so this one writes nothing any more.
 		await sync.stop()

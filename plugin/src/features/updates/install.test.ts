@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 import { phoneAdapter, type PhoneDisk } from '../../testing/phone-adapter'
+import { until } from '../../../../server/tests/harness'
 
 /*
 	The updater wired to Obsidian (`Updates`), on a phone: where it writes, whose turn it takes on a device that syncs,
@@ -33,11 +34,14 @@ mock.module('obsidian', () => ({
 const { Updates } = await import('./index')
 
 const DIR = '.obsidian/plugins/project-oxidian'
+/** What is due once the person has waited for a while. */
+const laters: (() => void)[] = []
 const before = (globalThis as { window?: unknown }).window
 beforeEach(() => {
 	notices.length = 0
 	downloads.length = 0
-	;(globalThis as { window?: unknown }).window = { setTimeout: globalThis.setTimeout }
+	laters.length = 0
+	;(globalThis as { window?: unknown }).window = { setTimeout: (run: () => void, ms: number) => (ms === 30_000 ? void laters.push(run) : globalThis.setTimeout(run, ms)) }
 })
 afterEach(() => {
 	;(globalThis as { window?: unknown }).window = before
@@ -211,6 +215,8 @@ test("the button overtakes an automatic check that waits for the end of a first 
 	expect(updates.doing).toBe("0.2.0 is downloaded, and goes in as soon as sync is done with the file it's on…")
 	expect(updates.check(true)).toBe(pressed)
 	expect(updates.check(false)).toBe(pressed)
+	// After a while of that, the page says what there is to do; no longer, once it goes on.
+	expect(laters).toHaveLength(1)
 	const done = { kind: 'installed', from: '0.1.0', to: '0.2.0' } as const
 	expect(await Promise.race([pressed, Bun.sleep(1_000).then(() => 'still waiting')])).toEqual(done)
 	expect(await automatic).toEqual(done)
@@ -219,6 +225,49 @@ test("the button overtakes an automatic check that waits for the end of a first 
 	expect(log.filter((what) => what === `replace ${DIR}/main.js` || what === 'start')).toEqual([`replace ${DIR}/main.js`, 'start'])
 	expect(downloads).toEqual(['main.js', 'manifest.json', 'styles.css'])
 	expect(notices).toEqual(['Project Oxidian updated to 0.2.0.'])
+})
+
+test("asked for, and sync's server never answers: after half a minute the page says what the person can do, and not a word more once it went on", async () => {
+	const { sync } = busySync()
+	let go = () => {}
+	const changeOwnCode = async (run: (coming: boolean) => Promise<unknown>) => {
+		await new Promise<void>((resolve) => (go = resolve))
+		return run(false)
+	}
+	const { updates } = phone({ sync: { ...sync, changeOwnCode } })
+	const pressed = updates.check(true)
+	await Bun.sleep(10)
+	const waits = "0.2.0 is downloaded, and goes in as soon as sync is done with the file it's on…"
+	expect([updates.doing, laters.length]).toEqual([waits, 1])
+	laters[0]()
+	expect(updates.doing).toBe(`${waits} If this doesn't go on, close and reopen Obsidian, and press Update now again.`)
+	go()
+	await pressed
+	laters[0]()
+	expect(updates.doing).toBe('')
+})
+
+test('closed while its files are written: the next start looks at once, and puts it right, whatever a check that only waited counted for', async () => {
+	const { sync } = busySync()
+	const first = phone({ sync: { ...sync, changeOwnCode: async (run: (coming: boolean) => Promise<unknown>) => run(false) } })
+	const { adapter } = (first.updates as unknown as { plugin: { app: { vault: { adapter: { stat(path: string): Promise<unknown> } } } } }).plugin.app.vault
+	const stat = adapter.stat.bind(adapter)
+	// (It ends as the manifest is to be written.)
+	adapter.stat = (path) => (path.includes('manifest.json') ? new Promise(() => {}) : stat(path))
+	void first.updates.checkIfDue()
+	await until(() => first.text('main.js') === MAIN)
+	expect(JSON.parse(first.text('manifest.json')).version).toBe('0.1.0')
+	downloads.length = 0
+
+	const next = phone({ sync: { ...sync, changeOwnCode: async (run: (coming: boolean) => Promise<unknown>) => run(false) } })
+	for (const [key, value] of first.local) next.local.set(key, value)
+	next.disk.clear()
+	for (const [path, file] of first.disk) next.disk.set(path, file)
+	await next.updates.checkIfDue()
+	expect(downloads).toHaveLength(3)
+	expect(Object.keys(release).map(next.text)).toEqual(Object.values(release))
+	// Done, that counts as a check again.
+	expect(next.updates.lastCheck).toBeGreaterThan(0)
 })
 
 test("short visits during a first sync, each closed before it is through: the release isn't downloaded at each of them, and the page still knows it", async () => {
@@ -282,7 +331,7 @@ test('pressed in the moment an automatic check has given way to a build on its w
 	await Bun.sleep(10)
 	const pressed = updates.check(true)
 	end()
-	expect(await automatic).toMatchObject({ kind: 'available', reason: 'Another version is on its way from your vault to this device; it goes in first.' })
+	expect(await automatic).toMatchObject({ kind: 'available', reason: 'Another version is on its way from your vault to this device; it goes in first. To have this one now, press Update now.' })
 	expect(await pressed).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
 	expect(turns).toEqual([false, true])
 	expect(text('main.js')).toBe(MAIN)
@@ -326,8 +375,9 @@ test('it starts as the new version only once the old one has stopped syncing, bu
 	await hangs.updates.check(true)
 	await Bun.sleep(5)
 	expect(hangs.log).not.toContain('start')
-	expect(waits.map(({ ms }) => ms)).toEqual([10_000])
-	waits[0].run()
+	// (The other wait is for sync before the update, and what the page then says of it.)
+	expect(waits.map(({ ms }) => ms)).toEqual([30_000, 10_000])
+	waits[1].run()
 	await Bun.sleep(5)
 	expect(hangs.log.at(-1)).toBe('start')
 })

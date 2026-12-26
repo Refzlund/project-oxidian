@@ -74,10 +74,14 @@ function inPlace(ports: UpdatePorts, there: string, asked: boolean): CheckResult
 	return { kind: 'available', version: there, reason: 'It is on this device already, and starts when Oxidian reloads.' }
 }
 
-/** @description What a release that is downloaded waits for, in words. `asked`: the person pressed the button. */
-export const waitingText = (version: string, asked: boolean): string =>
+/**
+ * @description What a release that is downloaded waits for, in words.
+ * @param asked - the person pressed the button
+ * @param isLong - and has waited for a while since: the server may never answer what sync asked of it
+ */
+export const waitingText = (version: string, asked: boolean, isLong = false): string =>
 	asked
-		? `${version} is downloaded, and goes in as soon as sync is done with the file it's on…`
+		? `${version} is downloaded, and goes in as soon as sync is done with the file it's on…${isLong ? " If this doesn't go on, close and reopen Obsidian, and press Update now again." : ''}`
 		: `${version} is downloaded, and goes in by itself once sync is done with everything it has to do. To have it on this device now, press Update now.`
 
 /**
@@ -127,7 +131,7 @@ export async function checkPlugin(ports: UpdatePorts, asked: () => boolean): Pro
 		const result = await ports.alone(async (coming): Promise<CheckResult> => {
 			ports.progress(`Putting ${release.version} in place…`)
 			// Installed over, it would only clash with this one, and win.
-			if (coming) return { kind: 'available', version: release.version, reason: 'Another version is on its way from your vault to this device; it goes in first.' }
+			if (coming) return { kind: 'available', version: release.version, reason: 'Another version is on its way from your vault to this device; it goes in first.' + (asked() ? '' : ' To have this one now, press Update now.') }
 			// The download and the wait for this turn take a while: another build may have gone in, or the folder may be gone.
 			const there = await ports.read('manifest.json')
 			if (there === null && (await ports.read('main.js')) === null) throw new Error('Oxidian was uninstalled before its update could go in.')
