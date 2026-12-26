@@ -69,6 +69,24 @@ beforeAll(async () => {
 afterAll(() => world.stop());
 
 describe('the folders a joiner can choose about', () => {
+	test('a vault that fails to list them says that, and never that the code was used', async () => {
+		const code = await arthur.engine.api.invite('person');
+		const at = core();
+		const { joinFolders } = at;
+		const quiet = console.error;
+		console.error = () => {};
+		at.joinFolders = () => {
+			throw new Error('disk I/O error');
+		};
+		try {
+			expect(await answer(code)).toEqual({ status: 500, body: { error: 'server-error' } } as never);
+		} finally {
+			at.joinFolders = joinFolders;
+			console.error = quiet;
+		}
+		expect((await answer(code)).status).toBe(200);
+	});
+
 	test("a new person's code: the shared top-level folders with their files and sizes, A to Z", async () => {
 		const res = await folders(await arthur.engine.api.invite('person'));
 		expect(res.status).toBe(200);

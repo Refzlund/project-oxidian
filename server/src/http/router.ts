@@ -689,7 +689,7 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		return reply.ok ? (reply.value as T) : null;
 	};
 	const peeked = vault ? await vault.call('peekInvite', [code]) : null;
-	// → KEY: 409 says for sure that the code can't be used: Oxidian deletes a vault's join file at that word. A vault that couldn't look it up says so.
+	// → KEY: 409 says for sure that the code can't be used: at that word the person is told to get a new link. A vault that couldn't look it up says that.
 	if (peeked && !peeked.ok && (what === 'info' || what === 'folders')) return fail('server-error');
 	const info = peeked?.ok ? (peeked.value as JoinInfo | null) : null;
 	if (what === 'info') return info ? json(info) : fail('invite-used');
