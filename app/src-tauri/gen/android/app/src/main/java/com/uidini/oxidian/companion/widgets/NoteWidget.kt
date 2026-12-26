@@ -49,6 +49,7 @@ import com.uidini.oxidian.companion.core.CalendarModel
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.Launches
 import com.uidini.oxidian.companion.core.str
+import com.uidini.oxidian.companion.vault.KnownVault
 import org.json.JSONObject
 
 /*
@@ -143,13 +144,15 @@ private fun NoteContent(preview: Boolean) {
         else -> Core.noteItem(fileId)
     }
     val title = (item?.str("path") ?: daily?.first)?.let(CalendarModel::noteName) ?: "Note"
+    // Obsidian would open an empty folder in the vault's place: the app shows the note instead.
+    val vaultGone = !preview && KnownVault.goneFrom(context) != null
 
     Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             val titleModifier = GlanceModifier.defaultWeight()
             Text(
                 text = if (fileId == null && daily == null) "Note" else title,
-                modifier = if (item != null && !preview) titleModifier.clickable(actionStartActivity(obsidianIntent(item.str("path").orEmpty()))) else titleModifier,
+                modifier = if (item != null && !preview) titleModifier.clickable(if (vaultGone && fileId != null) openApp(context, Launches.note(fileId)) else actionStartActivity(obsidianIntent(item.str("path").orEmpty()))) else titleModifier,
                 style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 16.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
             )
@@ -159,6 +162,7 @@ private fun NoteContent(preview: Boolean) {
         }
         when {
             !preview && Core.pairing() == null -> NotPaired(context)
+            daily != null && item == null && vaultGone -> Message("No daily note for today yet.", openApp(context, Launches.pickNote(widgetId)))
             daily != null && item == null -> Message("No daily note for today yet. Tap to make it in Obsidian.", actionStartActivity(obsidianDailyIntent()))
             fileId == null -> PickButton(openApp(context, Launches.pickNote(widgetId)))
             item == null -> Message("This note isn’t available", openApp(context, Launches.pickNote(widgetId)))

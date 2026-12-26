@@ -17,6 +17,7 @@ import com.uidini.oxidian.companion.mobiledata.NetworkState
 import com.uidini.oxidian.companion.mobiledata.installFitsMobileData
 import com.uidini.oxidian.companion.update.Updater
 import com.uidini.oxidian.companion.vault.EXTERNAL_STORAGE_AUTHORITY
+import com.uidini.oxidian.companion.vault.KnownVault
 import com.uidini.oxidian.companion.vault.install.InstallFlow
 import com.uidini.oxidian.companion.vault.install.InstallNotices
 import com.uidini.oxidian.companion.vault.install.InstallPhase
@@ -89,15 +90,17 @@ object OxidianGuard {
 
     /**
      * @description The vault folders on this phone the app can read: the linked one and the installed one, one each, by
-     * the tree that may write where there is one. The folder an install is writing now is left to the install.
+     * the tree that may write where there is one. The folder an install is writing now is left to the install, and one
+     * the vault isn't in any more is nobody's: Oxidian put there would be Oxidian in an empty folder.
      */
     private fun folders(context: Context): List<Guarded> {
         val grants = context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.associate { it.uri.toString() to it.isWritePermission }
         val install = InstallFlow.load()
         val linked = Core.vaultSetup().linked
+        val gone = KnownVault.gone(context)
         val all = listOfNotNull(
-            linked?.let { Triple(it.tree, it.root, it.location) },
-            install.folderId?.takeIf { install.phase == InstallPhase.DONE }?.let { id -> install.tree?.let { Triple(it, id, install.location ?: install.folder.orEmpty()) } },
+            linked?.takeUnless { gone.linked }?.let { Triple(it.tree, it.root, it.location) },
+            install.folderId?.takeIf { install.phase == InstallPhase.DONE && !gone.installed }?.let { id -> install.tree?.let { Triple(it, id, install.location ?: install.folder.orEmpty()) } },
         ).mapNotNull { (tree, root, location) -> grants[tree]?.let { Guarded(Uri.parse(tree), root, location, it) } }
         val underway = install.phase == InstallPhase.WAITING || install.phase == InstallPhase.RUNNING
         return all.filterNot { underway && it.root == install.folderId }.sortedByDescending { it.writable }.distinctBy { it.key }
@@ -209,7 +212,7 @@ object OxidianGuard {
         return careOf(
             asking = asking?.let { folder -> recordOf(state, folder.key)?.let { Asking(folder.location, folder.writable, it) } },
             repairedAt = state.str("repaired"),
-            vaultHere = Core.pairing() != null && (setup.installed != null || setup.linked != null),
+            vaultHere = Core.pairing() != null && (setup.installed != null || setup.linked != null) && KnownVault.goneFrom(context) == null,
             guarded = folders.any { it.writable },
             offerHidden = state.optBoolean("offerHidden"),
         ).toJson()
@@ -234,6 +237,13 @@ object OxidianGuard {
         Core.statusChanged()
     }
 
+    /** @description The person unlinked the vault: what was said and asked about it goes, so a new one starts afresh. */
+    fun vaultForgotten(context: Context) {
+        store(context).update(STATE) { state ->
+            for (key in listOf("folders", "repaired", "offerHidden")) state.remove(key)
+        }
+    }
+
     // ── Repair ──
 
     /** @description Where the folder picker opens for a repair; null when the app may write to the folder already. */
@@ -251,7 +261,7 @@ object OxidianGuard {
     suspend fun repairPicked(context: Context, tree: Uri): Asked {
         val asking = askingAbout(store(context).readJson(STATE) ?: JSONObject(), folders(context))
         if (asking != null && !sameFolder(tree.authority, DocumentsContract.getTreeDocumentId(tree), asking.tree.authority, asking.root)) {
-            throw CompanionException("other-folder", "That’s another folder. Pick ${asking.location}, the folder Obsidian opens as your vault.")
+            throw CompanionException("other-folder", "That’s another folder. Your vault is in ${asking.location}: pick that folder. To start over in a new one, unlink the vault first, in Settings → Vault and sync.")
         }
         Core.linkVault(tree, known = asking != null)
         return repair(context)

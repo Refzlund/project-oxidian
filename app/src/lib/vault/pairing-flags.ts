@@ -29,6 +29,12 @@ export function flagFor(flag: PairingFlag): string | null {
 	return localStorage.getItem(PAIRING_FLAGS[flag])
 }
 
+/** @description Clears a flag: what it was for is due again. */
+export function forgetFlag(flag: PairingFlag) {
+	if (typeof localStorage === 'undefined') return
+	localStorage.removeItem(PAIRING_FLAGS[flag])
+}
+
 /** @description Sets a flag for this pairing. */
 export function rememberFlag(flag: PairingFlag, pairing: Pairing) {
 	if (typeof localStorage === 'undefined') return

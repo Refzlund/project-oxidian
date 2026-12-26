@@ -4,6 +4,7 @@
 	installed or linked here (and the server can make the phone a code, or a join link left one), the card "Vault not on
 	your phone" with "Install your vault" (vault/install, the owner's flow) and an X that moves the offer into the menu;
 	or how far an install is. Nothing once the vault is installed: "Open Obsidian" is in the menu (VaultMenuRows).
+	A vault whose folder was deleted gets the card again, saying where it was.
 	Before all that, once per pairing on a phone without a screen lock: that links and installing need one
 	(lock-notice.ts).
 -->
@@ -12,7 +13,6 @@
 	import Button from '../components/Button.svelte'
 	import IconButton from '../components/IconButton.svelte'
 	import Row from '../components/Row.svelte'
-	import { notices } from '../notices.svelte'
 	import { app } from '../state.svelte'
 	import { install } from './install/install.svelte'
 	import { lockNoticeDue, lockNoticeSeen, rememberLockNotice } from './lock-notice'
@@ -23,6 +23,7 @@
 	let seenFor = $state(lockNoticeSeen())
 	const lockNotice = $derived(lockNoticeDue(app.status?.pairing ?? null, install.state?.screenLock ?? null, seenFor))
 	const phase = $derived(install.state?.phase ?? 'idle')
+	const gone = $derived(app.status?.vault.gone ?? null)
 
 	/** @description The screen-lock notice is said: it doesn't show again for this pairing. */
 	function lockNoticeDone() {
@@ -36,13 +37,6 @@
 	async function setLock() {
 		await install.setLock()
 		lockNoticeDone()
-	}
-
-	/** "Install your vault": the folder picker (on Documents), then the install screen with the folder picked. */
-	async function start() {
-		const picked = await install.pickFolder()
-		if (picked && install.state?.phase === 'confirm') return void goto('/vault/install')
-		if (install.error) notices.show(install.error, { tone: 'error' })
 	}
 </script>
 
@@ -62,10 +56,11 @@
 {:else if vaultMenu.card === 'offer'}
 	<div class="bar card install">
 		<div class="head">
-			<p class="title">Vault not on your phone</p>
-			<IconButton icon="close" label="Not now" onclick={() => vaultMenu.dismissOffer()} />
+			<p class="title">{gone ? 'Your vault isn’t on this phone any more' : 'Vault not on your phone'}</p>
+			<IconButton icon="close" label="Not now" onclick={() => void vaultMenu.dismissOffer()} />
 		</div>
-		<Button icon="folder" wide onclick={() => void start()} disabled={install.busy}>Install your vault</Button>
+		{#if gone}<p>It was in {gone}. That folder is gone, or has no vault in it.</p>{/if}
+		<Button icon="folder" wide onclick={() => void vaultMenu.install()} disabled={install.busy}>{gone ? 'Install it again' : 'Install your vault'}</Button>
 	</div>
 {/if}
 

@@ -13,6 +13,7 @@ import com.uidini.oxidian.calendar.readCalendarSettings
 import com.uidini.oxidian.companion.BuildConfig
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
+import com.uidini.oxidian.companion.vault.KnownVault
 import com.uidini.oxidian.companion.vault.Obsidian
 import com.uidini.oxidian.companion.vault.PhoneVault
 import com.uidini.oxidian.companion.vault.guard.OxidianGuard
@@ -569,7 +570,7 @@ object Core {
     }
 
     /** @description The contract's `VaultSetup`, read fresh (Obsidian may have been installed meanwhile). */
-    fun vaultJson(): JSONObject = vaultSetup().toJson(System.currentTimeMillis(), Obsidian.installed(appContext), PhoneVault.state(appContext))
+    fun vaultJson(): JSONObject = vaultSetup().toJson(System.currentTimeMillis(), Obsidian.installed(appContext), PhoneVault.state(appContext), KnownVault.gone(appContext))
 
     /**
      * @description Installs the phone's vault into a picked folder with the kept code, then forgets the code (it
@@ -624,6 +625,7 @@ object Core {
      */
     suspend fun recordInstalledVault(tree: Uri, written: VaultInstaller.Written, server: String, vault: String) {
         updateVault { it.installedAt(InstalledVault(written.folder, written.location, written.path, server, vault, System.currentTimeMillis())) }
+        KnownVault.forget()
         // Its texts are read from it once Oxidian there has joined and says so (VaultLink.kt): nothing changes before.
         // A folder already linked and in use stays: the new one may never join.
         val inUse = PhoneVault.state(appContext, fresh = true) == LinkState.LINKED
@@ -686,7 +688,7 @@ object Core {
             )
             else -> if (!known) throw CompanionException(
                 "not-synced",
-                "Oxidian hasn’t synced that folder as your vault yet. Pick the vault’s own folder (the one Obsidian opens). If it is, open it in Obsidian on this phone, let Oxidian join and update itself, then try again.",
+                "Your vault isn’t in that folder. Pick the vault’s own folder (the one Obsidian opens); if Oxidian there hasn’t synced yet, open it in Obsidian first. To put your vault in a new folder, pick an empty one.",
             )
         }
         if (!PhoneVault.keep(appContext, tree)) throw CompanionException("vault-read", "Android didn’t let the app keep reading that folder. Pick it again.")
@@ -698,15 +700,21 @@ object Core {
     }
 
     /**
-     * @description Stops reading note texts from the vault folder: gives back the permission, then fetches, which asks
-     * for the texts again as without a vault.
+     * @description Forgets the vault on this phone, installed or linked: gives back the permissions for its folder, then
+     * fetches, which asks for the note texts again as without a vault. The folder and what is in it stay as they are,
+     * and the vault can be installed again. An install that isn't finished goes on.
+     * → WHY both: a person who unlinks the vault is done with that folder. Only the link was forgotten before, so the
+     *   app went on opening the folder in Obsidian, after it was deleted too, and offered no new install.
      * @returns the new status
      */
     suspend fun unlinkVault(): JSONObject = withContext(Dispatchers.IO) {
-        val old = vaultSetup().linked
-        updateVault { it.linking(null) }
+        val linked = vaultSetup().linked?.tree
+        val installed = InstallFlow.forgetFinished(appContext)
+        updateVault { it.withoutVault() }
         PhoneVault.forget()
-        old?.let { PhoneVault.release(appContext, it.tree) }
+        KnownVault.forget()
+        for (tree in setOfNotNull(linked, installed)) PhoneVault.release(appContext, tree)
+        OxidianGuard.vaultForgotten(appContext)
         statusChanged()
         refreshNow()
         status()
@@ -720,6 +728,7 @@ object Core {
     private suspend fun linkFolder(folder: LinkedVault) {
         val old = vaultSetup().linked
         updateVault { it.linking(folder) }
+        KnownVault.forget()
         if (old != null && old.tree != folder.tree) PhoneVault.release(appContext, old.tree)
         PhoneVault.forget()
         if (PhoneVault.state(appContext, fresh = true) == LinkState.LINKED) {

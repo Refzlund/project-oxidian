@@ -16,6 +16,7 @@
 	  update    a newer release is on GitHub (the free APK's updater offers it)
 	  join      a join link was redeemed: a code for the phone's vault is kept (Install the vault…)
 	  vault     the phone's vault is installed (Open Obsidian)
+	  gone      the vault was installed, and its folder was deleted since
 	  obsidian  Obsidian is installed on the phone
 	  linked    the vault on the phone is linked: events come without their texts, read with `noteText`
 	  metered   the phone's network is metered (Install your vault offers Wi-Fi or mobile data; Mobile data says so)
@@ -239,15 +240,20 @@ function status(): Status {
 }
 
 /** The contract's `VaultSetup`, decided as Kotlin's `VaultSetup.state` does. */
+/** `gone` until the vault is unlinked or installed again. */
+let goneForgotten = false
+
 function vaultSetup(): VaultSetup {
 	const { pending, installed, obsidian } = state.vault
 	const live = pending !== null && Date.now() < pending.expires
+	const gone = switches.has('gone') && installed !== null && !goneForgotten
 	return {
-		state: live ? 'ready' : installed ? 'installed' : pending ? 'expired' : 'none',
+		state: live ? 'ready' : installed && !gone ? 'installed' : pending ? 'expired' : 'none',
 		vaultName: pending?.vaultName ?? null,
 		by: pending?.by ?? null,
 		expires: pending?.expires ?? null,
-		installed: installed ? { ...installed } : null,
+		installed: installed && !gone ? { ...installed } : null,
+		gone: gone ? installed.location : null,
 		obsidian,
 		link: state.vault.link ? { ...state.vault.link } : null
 	}
@@ -557,6 +563,7 @@ function runMockInstall() {
 	step(3_600, () => (mockInstall = { ...mockInstall, steps: { ...mockInstall.steps, files: 'done', link: 'active' } }))
 	step(4_000, () => {
 		mockInstall = { ...mockInstall, phase: 'done', steps: { ...mockInstall.steps, link: 'done' } }
+		goneForgotten = true
 		state.vault = { ...state.vault, pending: null, installed: { folder: mockInstall.vaultName, location: mockInstall.location ?? mockInstall.vaultName, path: `/storage/emulated/0/${mockInstall.location}` } }
 		save()
 		emit('status', status())
@@ -641,6 +648,11 @@ const handlers: Handlers = {
 	},
 	// The browser has no folder picker to stand in for: the installed vault's folder (or Documents/Family) is "picked".
 	linkVault: () => {
+		// Nothing installed: `emptyfolder` picks an empty folder, for the vault to be installed in.
+		if (switches.has('emptyfolder') && !vaultSetup().installed) {
+			handlers.installPickFolder({})
+			return { state: 'install', vault: vaultSetup() }
+		}
 		const folder = state.vault.installed?.folder ?? 'Family'
 		state.vault.link = { state: 'linked', folder, location: state.vault.installed?.location ?? `Documents/${folder}` }
 		care = { ...care, offer: false }
@@ -649,6 +661,9 @@ const handlers: Handlers = {
 	},
 	unlinkVault: () => {
 		state.vault.link = null
+		state.vault.installed = null
+		goneForgotten = true
+		if (mockInstall.phase === 'done') mockInstall = idleInstall()
 		save()
 		return status()
 	},

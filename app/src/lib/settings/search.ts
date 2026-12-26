@@ -79,6 +79,7 @@ export const SEARCH_ENTRIES: readonly SearchEntry[] = [
 	{ label: 'Paired vault', page: 'vault', group: 'Paired vault', words: 'device phone server pairing obsidian' },
 	{ label: 'Last synced', page: 'vault', group: 'Paired vault', words: 'sync now refresh push google delayed updates' },
 	{ label: 'Use the vault on this phone', page: 'vault', group: 'Obsidian on this phone', words: 'obsidian mobile folder duplicates copies storage space link read notes' },
+	{ label: 'Unlink the vault on this phone', page: 'vault', group: 'Obsidian on this phone', words: 'obsidian remove forget folder delete start over install again' },
 	{ label: 'Mobile data', page: 'vault', group: 'Mobile data', words: 'cellular roaming abroad travel travelling wifi wi-fi data limit size hour attachments' },
 	{ label: 'Unpair this phone', page: 'vault', words: 'disconnect remove forget sign out' },
 	{ label: 'Check for updates', page: 'about', group: 'Updates', words: 'version update install new release', directOnly: true },

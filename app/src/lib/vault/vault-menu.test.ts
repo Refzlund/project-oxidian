@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { type HomeVault, homeCard, menuDot, menuOffersInstall, menuOffersOpen } from './vault-menu'
 
-const fresh: HomeVault = { paired: true, installed: false, offerable: true, underway: false, dismissed: false, dotSeen: false }
+const fresh: HomeVault = { paired: true, installed: false, gone: false, offerable: true, underway: false, dismissed: false, dotSeen: false }
 
 test('the start screen offers the install until it is dismissed, then the menu does, with a dot until opened', () => {
 	expect(homeCard(fresh)).toBe('offer')
@@ -32,6 +32,17 @@ test('installed: Open Obsidian is in the menu only, and nothing of the vault is 
 	expect(menuOffersInstall(installed)).toBe(false)
 	expect(menuDot(installed)).toBe(false)
 	expect(menuOffersOpen(fresh)).toBe(false)
+})
+
+test('a vault whose folder was deleted is offered again on the start screen, dismissed before or not, and isn’t opened', () => {
+	const gone = { ...fresh, gone: true, dismissed: true }
+	expect(homeCard(gone)).toBe('offer')
+	expect(menuOffersOpen(gone)).toBe(false)
+	// Once is enough: the card is there, so the menu has no row and no dot for it.
+	expect(menuOffersInstall(gone)).toBe(false)
+	expect(menuDot(gone)).toBe(false)
+	expect(homeCard({ ...gone, underway: true })).toBe('installing')
+	expect(homeCard({ ...gone, offerable: false })).toBeNull()
 })
 
 test('nothing is offered unpaired, or where the vault can’t be installed from the phone', () => {

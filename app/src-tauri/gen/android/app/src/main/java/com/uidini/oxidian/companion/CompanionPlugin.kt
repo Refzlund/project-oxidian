@@ -45,6 +45,7 @@ import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
 import com.uidini.oxidian.companion.update.FlavorUpdates
 import com.uidini.oxidian.companion.vault.EXTERNAL_STORAGE_AUTHORITY
+import com.uidini.oxidian.companion.vault.KnownVault
 import com.uidini.oxidian.companion.vault.Obsidian
 import com.uidini.oxidian.companion.vault.guard.Asked
 import com.uidini.oxidian.companion.vault.guard.OxidianGuard
@@ -227,6 +228,7 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun openVault(invoke: Invoke) = run(invoke) {
         val obsidian = Obsidian.launchIntent(activity) ?: throw CompanionException("no-obsidian", "Obsidian isn’t installed on this phone.")
+        KnownVault.requireHere(activity)
         val path = Core.vaultSetup().installed?.path
         if (path == null) {
             start(obsidian, "Obsidian isn’t installed on this phone.")
@@ -260,8 +262,9 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
 
     /**
      * @description Asks for the vault's folder with Android's folder picker (starting at the installed vault, else in
-     * Documents), then reads note texts from it (`Core.linkVault`); resolves `{state: 'linked', vault}`, or
-     * `{state: 'cancelled', vault}` when no folder was picked.
+     * Documents), then reads note texts from it (`Core.linkVault`); resolves `{state: 'linked', vault}`,
+     * `{state: 'cancelled', vault}` when no folder was picked, or `{state: 'install', vault}` for an empty folder: the
+     * vault is to be installed there, and the install screen asks before anything is written.
      */
     @Command
     fun linkVault(invoke: Invoke) = pickVaultFolder(invoke, OxidianGuard.vaultFolderUri(), "linkFolderPicked")
@@ -292,6 +295,12 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         val tree = result.data?.data
         if (result.resultCode != Activity.RESULT_OK || tree == null) {
             invoke.ok(JSONObject().put("state", "cancelled").put("vault", Core.vaultJson()))
+            return@run
+        }
+        if (Core.pairing() != null && InstallFlow.emptyPicked(activity, tree)) {
+            InstallFlow.folderPicked(activity, tree)
+            invoke.ok(JSONObject().put("state", "install").put("vault", Core.vaultJson()))
+            InstallFlow.prepare(activity)
             return@run
         }
         invoke.ok(JSONObject().put("state", "linked").put("vault", Core.linkVault(tree)))
@@ -333,7 +342,7 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(Core.status())
     }
 
-    /** @description Stops reading note texts from the vault folder; resolves with the new status. */
+    /** @description Forgets the vault on this phone (its folder stays as it is); resolves with the new status. */
     @Command
     fun unlinkVault(invoke: Invoke) = run(invoke) { invoke.ok(Core.unlinkVault()) }
 
@@ -522,18 +531,21 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
 
     /**
      * @description Opens Obsidian after the install: the first time Obsidian itself (it doesn't know the vault until
-     * the person opens the folder, as the guide shows), afterwards the vault (`obsidian://open?vault=`).
+     * the person opens the folder, as the guide shows), afterwards the vault: by its path where that is known, as another
+     * vault may have the same name (an old folder of it, say).
      */
     @Command
     fun installOpenObsidian(invoke: Invoke) = run(invoke) {
         val obsidian = Obsidian.launchIntent(activity) ?: throw CompanionException("no-obsidian", "Obsidian isn’t installed on this phone.")
+        KnownVault.requireHere(activity)
         val state = InstallFlow.load()
         val name = state.folder ?: Core.vaultSetup().installed?.folder
+        val path = state.path ?: Core.vaultSetup().installed?.path
         if (!state.guideSeen || name == null) {
             InstallFlow.guideSeen(activity)
             start(obsidian, "Obsidian isn’t installed on this phone.")
         } else {
-            open(Uri.parse("obsidian://open?vault=${Uri.encode(name)}"), "Obsidian isn’t installed on this phone.")
+            open(path?.let(Obsidian::openPath) ?: Uri.parse("obsidian://open?vault=${Uri.encode(name)}"), "Obsidian isn’t installed on this phone.")
         }
         invoke.resolve()
     }
@@ -725,6 +737,7 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun openInObsidian(invoke: Invoke) = run(invoke) {
         val path = invoke.text("path")
+        KnownVault.requireHere(activity)
         val vault = Core.pairing()?.vaultName
         val url = StringBuilder("obsidian://open?")
         if (vault != null) url.append("vault=").append(Uri.encode(vault)).append('&')

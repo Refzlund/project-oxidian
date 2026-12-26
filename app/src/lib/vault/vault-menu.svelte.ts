@@ -8,7 +8,7 @@ import { call, failureText } from '../native'
 import { notices } from '../notices.svelte'
 import { app } from '../state.svelte'
 import { install } from './install/install.svelte'
-import { flagFor, pairingKey, rememberFlag } from './pairing-flags'
+import { flagFor, forgetFlag, pairingKey, rememberFlag } from './pairing-flags'
 import { type HomeVault, homeCard, menuDot, menuOffersInstall, menuOffersOpen } from './vault-menu'
 
 /** The start screen's vault card and the menu's vault rows. */
@@ -29,7 +29,8 @@ class VaultMenu {
 		return {
 			paired: pairing !== null,
 			installed: status?.state === 'installed',
-			offerable: !status?.link && !(install.state?.serverReady === false && status?.state !== 'ready'),
+			gone: Boolean(status?.gone),
+			offerable: (!status?.link || Boolean(status.gone)) && !(install.state?.serverReady === false && status?.state !== 'ready'),
 			underway: phase !== 'idle' && phase !== 'done',
 			dismissed: key !== null && flagFor('installOffer') === key,
 			dotSeen: key !== null && flagFor('menuDot') === key,
@@ -41,12 +42,43 @@ class VaultMenu {
 	readonly offersOpen = $derived(menuOffersOpen(this.vault))
 	readonly dot = $derived(menuDot(this.vault))
 
-	/** @description The card's X: the install is offered from the menu from now on, for this pairing. */
-	dismissOffer() {
+	/**
+	 * @description The card's X: the install is offered from the menu from now on, for this pairing. A vault that is gone
+	 * is forgotten with it, or its card would come back.
+	 */
+	async dismissOffer() {
 		const pairing = app.status?.pairing
 		if (!pairing) return
+		if (this.vault.gone && !(await this.unlink())) return
 		rememberFlag('installOffer', pairing)
 		this.flagsChanged++
+	}
+
+	/**
+	 * @description The app forgets the vault on this phone; its folder stays. The start screen offers the install again.
+	 * @returns whether it did
+	 */
+	async unlink(): Promise<boolean> {
+		try {
+			app.status = await call('unlinkVault', {})
+		} catch (error) {
+			// REPORT: said in a notice; the vault stays linked.
+			console.error('[oxidian-companion] unlinking the vault on this phone failed', error)
+			notices.show(failureText(error), { tone: 'error' })
+			return false
+		}
+		forgetFlag('installOffer')
+		forgetFlag('menuDot')
+		this.flagsChanged++
+		await Promise.all([app.reload(false), install.reload()])
+		return true
+	}
+
+	/** @description "Install your vault": the folder picker (on Documents), then the install screen with the folder picked. */
+	async install() {
+		const picked = await install.pickFolder()
+		if (picked && install.state?.phase === 'confirm') return void goto('/vault/install')
+		if (install.error) notices.show(install.error, { tone: 'error' })
 	}
 
 	/** @description The menu was opened: its dot, if it showed, has been seen. */
@@ -68,6 +100,8 @@ class VaultMenu {
 			// REPORT: shown plainly; the vault screen says how to open it by hand.
 			console.error('[oxidian-companion] opening Obsidian failed', error)
 			notices.show(failureText(error), { tone: 'error' })
+			// Its folder may turn out to be gone: the menu and the start screen then offer the install instead.
+			await Promise.all([app.reload(false), install.reload()])
 		}
 	}
 }

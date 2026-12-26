@@ -18,6 +18,7 @@ import com.uidini.oxidian.companion.core.vaultFolderName
 import com.uidini.oxidian.companion.mobiledata.MobileData
 import com.uidini.oxidian.companion.mobiledata.installFitsMobileData
 import com.uidini.oxidian.companion.vault.DocumentTree
+import com.uidini.oxidian.companion.vault.KnownVault
 import com.uidini.oxidian.companion.vault.Obsidian
 import com.uidini.oxidian.companion.vault.folderLocation
 import com.uidini.oxidian.companion.vault.freeFolderName
@@ -89,6 +90,8 @@ object InstallFlow {
      * where the phone is (the Store's copy, read without vault I/O; roaming's abroad).
      */
     fun json(context: Context, state: InstallState = load()): JSONObject {
+        // Finished, but its vault isn't there any more: the screens offer to install again, from the start.
+        if (state.phase == InstallPhase.DONE && KnownVault.gone(context).installed) return json(context, InstallState(keep = state.keep, quietDays = state.quietDays))
         val roaming = MobileData.network(context)?.roaming == true
         val fits = installFitsMobileData(MobileData.stored().limitsFor(roaming), state.estimate, state.estimateFiles)
         return state.toJson(Obsidian.installed(context), metered(context), Core.pairing()?.vaultName ?: "Vault", StepUpKey.support(), fits)
@@ -131,6 +134,7 @@ object InstallFlow {
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val base = vaultFolderName(pairing.vaultName ?: "Vault")
         val before = load()
+        val oldGone = KnownVault.gone(context, fresh = true).installed
         val sameInstall = before.server == serverOrigin(pairing.server) && before.vault == pairing.vaultId
         // The vault folder an earlier run of this install made or used: picking it (or its folder) again goes on with it.
         val earlierId = before.folderId.takeIf { sameInstall && before.phase != InstallPhase.DONE }
@@ -164,13 +168,36 @@ object InstallFlow {
                 keep = if (sameInstall) it.keep else emptyList(),
                 quietDays = it.quietDays.takeIf { _ -> sameInstall },
                 codeMadeAt = it.codeMadeAt.takeIf { _ -> sameInstall },
-                guideSeen = it.guideSeen,
+                // Obsidian has never opened a new folder: the guide to that is due again.
+                guideSeen = goesOn && it.guideSeen,
             )
         }
         // The folder picked before gives back its write permission, unless it holds the phone's installed or linked vault,
         // whose own files (`.oxidian/network.json`) the app keeps writing.
-        if (before.tree != null && before.tree != tree.toString() && !holdsPhoneVault(before)) releaseWrite(context, before.tree)
+        KnownVault.forget()
+        if (before.tree != null && before.tree != tree.toString() && (oldGone || !holdsPhoneVault(before))) releaseWrite(context, before.tree)
         return json(context, state)
+    }
+
+    /**
+     * @description Whether a folder picked as the vault is an empty one, for the vault to be put in: the person made it
+     * in the folder picker, meaning to start there.
+     * @throws CompanionException `empty-folder` when the vault is in another folder on this phone; `vault-read`
+     */
+    fun emptyPicked(context: Context, tree: Uri): Boolean {
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        val empty = try {
+            !isVolumeRoot(rootId) && DocumentTree(context.contentResolver, tree).children(rootId).isEmpty()
+        } catch (e: SecurityException) {
+            throw CompanionException("vault-read", "The app can’t read that folder. Pick the vault’s folder again.", e)
+        }
+        if (!empty) return false
+        val setup = Core.vaultSetup()
+        val there = setup.installed?.location ?: setup.linked?.location
+        if (there != null && KnownVault.goneFrom(context, fresh = true) == null) {
+            throw CompanionException("empty-folder", "That folder is empty. Your vault is in $there: pick that folder. To start over in a new one, unlink the vault first.")
+        }
+        return true
     }
 
     /** Where the vault goes in a picked folder: its name, its folder when it is there already, and where that is. */
@@ -266,6 +293,21 @@ object InstallFlow {
 
     /** @description Whether an install's folder holds the phone's vault: the install finished there, or it is the linked one. */
     private fun holdsPhoneVault(state: InstallState): Boolean = state.phase == InstallPhase.DONE || Core.vaultSetup().linked?.tree == state.tree
+
+    /**
+     * @description The vault a finished install made is forgotten (the person unlinked it): so is the install, but for
+     * what the person chose to keep, which is about the vault and not the folder.
+     * @returns the tree it was in, whose permissions the caller gives back; null when no install is finished
+     */
+    fun forgetFinished(context: Context): String? {
+        var tree: String? = null
+        update(context) { state ->
+            if (state.phase != InstallPhase.DONE) return@update state
+            tree = state.tree
+            InstallState(server = state.server, vault = state.vault, keep = state.keep, quietDays = state.quietDays)
+        }
+        return tree
+    }
 
     /** @description Gives back the permission to write a folder the install no longer needs (reading it may still be the link's). */
     fun releaseWrite(context: Context, tree: String) {

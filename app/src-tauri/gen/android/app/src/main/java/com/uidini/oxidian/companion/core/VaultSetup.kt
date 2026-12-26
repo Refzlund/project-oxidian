@@ -1,5 +1,6 @@
 package com.uidini.oxidian.companion.core
 
+import com.uidini.oxidian.companion.vault.VaultGone
 import org.json.JSONObject
 
 /*
@@ -169,6 +170,9 @@ data class VaultSetup(
     /** @description Without the code (the person hid the expired notice). */
     fun withoutCode(): VaultSetup = copy(pending = null)
 
+    /** @description After unlinking: no vault is known on this phone, installed or linked. A kept code stays. */
+    fun withoutVault(): VaultSetup = copy(installed = null, linked = null)
+
     /** @description What survives forgetting the pairing: only where the vault is (see the file note). */
     fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed, linked = null)
 
@@ -177,8 +181,15 @@ data class VaultSetup(
      * @param now - ms since epoch, for the state
      * @param obsidian - whether Obsidian is installed on this phone
      * @param link - whether the linked folder can be read now; null when none is linked
+     * @param gone - the folders the vault isn't in any more: the vault then doesn't count as installed, and can be
+     *   installed again. The record stays, as the folder may come back (from a file manager's trash, say)
      */
-    fun toJson(now: Long, obsidian: Boolean, link: LinkState? = null): JSONObject = JSONObject()
+    fun toJson(now: Long, obsidian: Boolean, link: LinkState? = null, gone: VaultGone = VaultGone()): JSONObject {
+        val shown = if (gone.installed) copy(installed = null) else this
+        return shown.json(now, obsidian, if (gone.linked) LinkState.LOST else link).put("gone", gone.from(installed, linked) ?: JSONObject.NULL)
+    }
+
+    private fun json(now: Long, obsidian: Boolean, link: LinkState?): JSONObject = JSONObject()
         .put("state", state(now))
         .put("vaultName", pending?.vaultName ?: JSONObject.NULL)
         .put("by", pending?.by ?: JSONObject.NULL)

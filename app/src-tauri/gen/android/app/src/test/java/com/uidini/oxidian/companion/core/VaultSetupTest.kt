@@ -1,5 +1,6 @@
 package com.uidini.oxidian.companion.core
 
+import com.uidini.oxidian.companion.vault.VaultGone
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +56,35 @@ class VaultSetupTest {
         assertNull(setup.afterForget().linked)
         assertEquals(installed, setup.afterForget().installed)
         assertNull(setup.linking(null).linked)
+    }
+
+    /** The person deleted the vault's folder: nothing is installed any more, and it says where the vault was. */
+    @Test
+    fun aVaultGoneFromItsFolderIsNotInstalled() {
+        val setup = VaultSetup(installed = installed)
+        val gone = setup.toJson(now, true, gone = VaultGone(installed = true))
+        assertEquals("none", gone.getString("state"))
+        assertTrue(gone.isNull("installed"))
+        assertEquals("Documents/Family", gone.getString("gone"))
+        // A code from a join link still counts.
+        assertEquals("ready", setup.keeping(pending).toJson(now, true, gone = VaultGone(installed = true)).getString("state"))
+        val here = setup.toJson(now, true)
+        assertEquals("installed", here.getString("state"))
+        assertTrue(here.isNull("gone"))
+
+        // The linked folder too: it can't be read, whatever the last look at it said.
+        val linked = LinkedVault("content://x", "primary:Documents/Family", "Family", "Documents/Family", now)
+        val both = setup.linking(linked).toJson(now, true, LinkState.LINKED, VaultGone(installed = true, linked = true))
+        assertEquals("lost", both.getJSONObject("link").getString("state"))
+        assertEquals("Documents/Family", both.getString("gone"))
+    }
+
+    @Test
+    fun unlinkingForgetsTheVaultWhollyButKeepsACode() {
+        val linked = LinkedVault("content://x", "primary:Documents/Family", "Family", "Documents/Family", now)
+        val left = VaultSetup(pending, installed, linked).withoutVault()
+        assertEquals(VaultSetup(pending = pending), left)
+        assertEquals("none", VaultSetup(installed = installed, linked = linked).withoutVault().state(now))
     }
 
     @Test

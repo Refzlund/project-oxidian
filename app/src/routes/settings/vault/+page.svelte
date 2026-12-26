@@ -1,6 +1,7 @@
 <!--
 	Settings · Vault and sync: the vault this phone is paired with and when it last synced (tap to sync now), the
-	vault on this phone the app reads note texts from (Use the vault on this phone, Stop), Mobile data (a subpage: how
+	vault on this phone, which the app opens and reads note texts from (Use the vault on this phone; Unlink, which asks
+	first; Install again once its folder is gone), Mobile data (a subpage: how
 	much syncs on mobile data, at home and abroad), once an offer to let the app look after Oxidian in that vault, Links (a subpage: join links and pairing another phone), and Unpair,
 	which asks first.
 -->
@@ -20,10 +21,16 @@
 	import SettingsPage from '#lib/settings/ui/SettingsPage.svelte'
 	import StatusRow from '#lib/settings/ui/StatusRow.svelte'
 	import { app } from '#lib/state.svelte.ts'
+	import { install } from '#lib/vault/install/install.svelte.ts'
+	import { vaultMenu } from '#lib/vault/vault-menu.svelte.ts'
 
 	const status = $derived(app.status)
 	const link = $derived(status?.vault.link ?? null)
+	const installed = $derived(status?.vault.installed ?? null)
+	/** Where the vault was, when its folder is gone. */
+	const gone = $derived(status?.vault.gone ?? null)
 	let confirmUnpair = $state(false)
+	let confirmUnlink = $state(false)
 	let linking = $state(false)
 
 	/** "Today 12:31", or Never. */
@@ -53,7 +60,7 @@
 
 	/**
 	 * @description Asks for the vault's folder on this phone, then reads note texts from it. Says why not when the
-	 * folder isn't this vault (or can't be read).
+	 * folder isn't this vault (or can't be read). An empty folder is for the vault to be installed in: on to that.
 	 * @param done - what to say once it is linked
 	 */
 	async function useVault(done = 'Notes are read from the vault on this phone') {
@@ -61,6 +68,10 @@
 		try {
 			const result = await call('linkVault', {})
 			if (result.state === 'linked') notices.show(done)
+			if (result.state === 'install') {
+				await install.reload()
+				await goto('/vault/install')
+			}
 		} catch (error) {
 			// REPORT: the native side's words (another vault, not synced yet, can't be read); nothing changed.
 			console.error('[oxidian-companion] linking the vault on this phone failed', error)
@@ -82,16 +93,10 @@
 		}
 	}
 
-	/** @description Stops reading note texts from the vault folder: the phone fetches and keeps them again. */
-	async function stopUsingVault() {
-		try {
-			app.status = await call('unlinkVault', {})
-			await app.reload(false)
-		} catch (error) {
-			// REPORT: said in a notice; the folder stays linked.
-			console.error('[oxidian-companion] unlinking the vault on this phone failed', error)
-			notices.show(failureText(error), { tone: 'error' })
-		}
+	/** @description The app forgets the vault on this phone (its folder stays); it can be installed again from here on. */
+	async function unlink() {
+		confirmUnlink = false
+		if (await vaultMenu.unlink()) notices.show('The vault on this phone is unlinked')
 	}
 
 	/**
@@ -131,12 +136,20 @@
 
 		<SettingsGroup
 			title="Obsidian on this phone"
-			footer={link ? null : 'When the vault is also in Obsidian on this phone, the app can read notes from its folder instead of keeping its own copies. Changes still go through the server.'}
+			footer={link || installed || gone ? null : 'When the vault is also in Obsidian on this phone, the app can read notes from its folder instead of keeping its own copies. Changes still go through the server.'}
 		>
-			{#if link}
+			{#if gone}
+				<SettingRow icon="folder" label="Your vault isn’t on this phone any more" detail="It was in {gone}. That folder is gone, or has no vault in it." tone="warning" />
+				<SettingRow icon="folder" label="Install your vault again" detail="Pick a folder for it" onclick={install.busy ? undefined : () => void vaultMenu.install()} />
+				<SettingRow label="Forget the old folder" onclick={() => void unlink()} />
+			{:else if link}
 				{@const line = vaultLinkLine(link)}
 				<SettingRow icon="folder" label={link.folder} detail={line.text} tone={line.tone} onclick={link.state === 'lost' ? () => void useVault() : undefined} />
-				<SettingRow label="Stop reading notes from this folder" onclick={() => void stopUsingVault()} />
+				<SettingRow label="Unlink the vault on this phone" onclick={() => (confirmUnlink = true)} />
+			{:else if installed}
+				<SettingRow icon="folder" label={installed.folder} detail="{installed.location} · notes come from the server" />
+				<SettingRow label={linking ? 'Choosing the folder…' : 'Read notes from this folder'} detail="Pick the vault’s folder once" onclick={linking ? undefined : () => void useVault()} />
+				<SettingRow label="Unlink the vault on this phone" onclick={() => (confirmUnlink = true)} />
 			{:else}
 				<SettingRow icon="folder" label={linking ? 'Choosing the folder…' : 'Use the vault on this phone'} detail="Pick the vault’s folder once" onclick={linking ? undefined : () => void useVault()} />
 			{/if}
@@ -167,6 +180,17 @@
 		</SettingsGroup>
 	{/if}
 </SettingsPage>
+
+<Sheet open={confirmUnlink} title="Unlink the vault on this phone?" onclose={() => (confirmUnlink = false)}>
+	<p class="message">
+		The app forgets the folder {installed?.location ?? link?.location}: it no longer opens it in Obsidian, reads notes from it or looks after Oxidian in it. The folder and
+		everything in it stay on your phone. You can install your vault again, in a new folder.
+	</p>
+	{#snippet actions()}
+		<Button variant="text" onclick={() => (confirmUnlink = false)}>Cancel</Button>
+		<Button onclick={() => void unlink()}>Unlink</Button>
+	{/snippet}
+</Sheet>
 
 <Sheet open={confirmUnpair} title="Unpair this phone?" onclose={() => (confirmUnpair = false)}>
 	<p class="message">The phone forgets the vault and its notes. Reminders and widgets stop until you pair again.</p>

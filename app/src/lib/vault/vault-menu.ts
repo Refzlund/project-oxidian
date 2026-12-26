@@ -10,6 +10,7 @@
 	  • An install going on keeps its progress card on the start screen: that is status, not a shortcut.
 	  • Installed: "Open Obsidian" is in the menu only (the owner: whoever wants it closer adds Obsidian to the home
 	    screen); the start screen shows nothing of the vault.
+	  • Gone (the person deleted its folder): the card offers the install again, dismissed before or not.
 */
 
 /** What is known of the phone's vault, for the start screen and the menu. */
@@ -18,8 +19,10 @@ export interface HomeVault {
 	paired: boolean
 	/** The vault is installed on this phone. */
 	installed: boolean
+	/** The vault was on this phone, and its folder is gone or empty now. */
+	gone: boolean
 	/**
-	 * Installing can be offered: no vault folder linked already, and not a server too old to make the phone's codes
+	 * Installing can be offered: no vault folder linked already (but one that is gone), and not a server too old to make the phone's codes
 	 * without a join link's code to use instead.
 	 */
 	offerable: boolean
@@ -35,12 +38,12 @@ export interface HomeVault {
 export function homeCard(vault: HomeVault): 'installing' | 'offer' | null {
 	if (!vault.paired || vault.installed) return null
 	if (vault.underway) return 'installing'
-	return vault.offerable && !vault.dismissed ? 'offer' : null
+	return vault.offerable && (!vault.dismissed || vault.gone) ? 'offer' : null
 }
 
-/** @description Whether the menu offers "Install your vault": the card was dismissed, and it can still be installed. */
+/** @description Whether the menu offers "Install your vault": the card was dismissed and doesn't show, and it can still be installed. */
 export function menuOffersInstall(vault: HomeVault): boolean {
-	return vault.paired && !vault.installed && vault.offerable && vault.dismissed
+	return vault.paired && !vault.installed && vault.offerable && vault.dismissed && !vault.gone
 }
 
 /** @description Whether the menu offers "Open Obsidian": the vault is installed. */

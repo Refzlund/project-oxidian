@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.vault.DocumentTree
+import com.uidini.oxidian.companion.vault.KnownVault
 import com.uidini.oxidian.companion.vault.install.InstallFlow
 import com.uidini.oxidian.companion.vault.install.InstallPhase
 import java.io.IOException
@@ -40,14 +41,15 @@ data class VaultFolder(
 internal object VaultFiles {
     /**
      * @description The vault folders the app may write now: the install's (once done) and the linked one's, each kept
-     * only while a persisted write grant covers its tree, the same folder once.
+     * only while a persisted write grant covers its tree and the vault is still in it, the same folder once.
      */
     fun writable(context: Context): List<VaultFolder> {
         val install = InstallFlow.load()
         val linked = Core.vaultSetup().linked
+        val gone = KnownVault.gone(context)
         val candidates = listOfNotNull(
-            install.tree?.takeIf { install.phase == InstallPhase.DONE }?.let { tree -> install.folderId?.let { VaultFolder(Uri.parse(tree), it) } },
-            linked?.let { VaultFolder(Uri.parse(it.tree), it.root) },
+            install.tree?.takeIf { install.phase == InstallPhase.DONE && !gone.installed }?.let { tree -> install.folderId?.let { VaultFolder(Uri.parse(tree), it) } },
+            linked?.takeUnless { gone.linked }?.let { VaultFolder(Uri.parse(it.tree), it.root) },
         )
         val grants = context.contentResolver.persistedUriPermissions.filter { it.isWritePermission }.map { it.uri }.toSet()
         return candidates.filter { it.tree in grants }.distinctBy { it.key }

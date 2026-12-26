@@ -99,8 +99,14 @@ export interface VaultSetup {
 	vaultName: string | null
 	by: string | null
 	expires: number | null
-	/** Where the vault was installed: its folder (its name in Obsidian), where that is in words, and its path when known. */
+	/** Where the vault was installed: its folder (its name in Obsidian), where that is in words, and its path when known. Null too once it is `gone`. */
 	installed: { folder: string; location: string; path: string | null } | null
+	/**
+	 * Where the vault was, in words, when it isn't in any folder the app knows any more: the person deleted or moved the
+	 * folder, and Obsidian may have made an empty one in its place. It can be installed again then. Null otherwise; absent
+	 * from an older app.
+	 */
+	gone?: string | null
 	/** Obsidian is installed on this phone. */
 	obsidian: boolean
 	/** The vault folder on this phone note texts are read from (Settings → Vault and sync); null when none is linked. Absent from an older app. */
@@ -601,7 +607,7 @@ export interface NativeMethods {
 	 * (a new folder named after the vault, never over one with anything in it). `cancelled` when no folder was picked.
 	 */
 	installVault: { args: Record<string, never>; result: { state: 'installed' | 'cancelled'; vault: VaultSetup } }
-	/** Opens the installed vault in Obsidian (at its path when known, else Obsidian's start); rejects when Obsidian is missing. */
+	/** Opens the installed vault in Obsidian (at its path when known, else Obsidian's start); rejects when Obsidian is missing, or `vault-gone`. */
 	openVault: { args: Record<string, never>; result: null }
 	/** Where "Install your vault" is. */
 	installState: { args: Record<string, never>; result: InstallState }
@@ -663,10 +669,15 @@ export interface NativeMethods {
 	/**
 	 * Asks for the vault's folder on this phone with Android's folder picker, then reads note texts from it. Rejects
 	 * `other-vault` (another vault, or this one synced as someone else), `not-synced` (Oxidian there hasn't joined, or
-	 * is too old to say), `vault-read` (it can't be read); `cancelled` when no folder was picked.
+	 * is too old to say), `vault-read` (it can't be read), `empty-folder` (empty, while the vault is in another);
+	 * `cancelled` when no folder was picked. `install`: an empty folder, and no vault on this phone: the vault is to be
+	 * installed there, which the install screen (`InstallState` `confirm`) asks.
 	 */
-	linkVault: { args: Record<string, never>; result: { state: 'linked' | 'cancelled'; vault: VaultSetup } }
-	/** Stops reading note texts from the vault folder (texts come from the server again). */
+	linkVault: { args: Record<string, never>; result: { state: 'linked' | 'cancelled' | 'install'; vault: VaultSetup } }
+	/**
+	 * Forgets the vault on this phone, installed or linked: it isn't opened, read or looked after any more, and can be
+	 * installed again. Its folder stays as it is.
+	 */
 	unlinkVault: { args: Record<string, never>; result: Status }
 	/**
 	 * "Repair" on the card about Oxidian: puts its files back (the app's good copy, else the latest release) and switches
