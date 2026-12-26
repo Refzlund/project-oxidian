@@ -1709,6 +1709,7 @@ export class VaultCore {
 		// An agent's machine leaves its workspace; it can join again with the key.
 		if (reader.agent) this.people.agents.leave(p.device);
 		else this.people.revokeDevice(reader, p.device, p.device);
+		this.firstReads.forgetRemoved();
 		this.subs.dropDevices({ device: p.device });
 		this.kick((c) => c.principal.device === p.device);
 	}
@@ -1914,6 +1915,7 @@ export class VaultCore {
 
 	revokeDevice(p: Principal, deviceId: string): void {
 		this.people.revokeDevice(this.people.authorize(p), deviceId, p.device);
+		this.firstReads.forgetRemoved();
 		this.subs.dropDevices({ device: deviceId });
 		this.kick((c) => c.principal.device === deviceId);
 	}
@@ -1923,6 +1925,7 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		this.sql.tx(() => {
 			this.exactNoMore(this.people.remove(reader, personId));
+			this.firstReads.forgetRemoved();
 			this.subs.dropDevices({ person: personId });
 			const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE owner = ? AND deleted = 0', personId);
 			// What their notes embed of the admin's own is left as it is, also for whoever is invited next.

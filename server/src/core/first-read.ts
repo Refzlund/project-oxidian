@@ -12,8 +12,9 @@ import type { Sql } from './sql';
 
 	→ NOTE: only until then. After it, a page as long as ever is worth more: files that swapped names within it are moved
 	  together, and in two pages they would be in each other's way.
-	→ NOTE: a device from before this was kept counts as not through until it next reads to the end, which costs it a few
-	  requests once.
+	→ NOTE: a device that was there before this was kept counts as not through until it next reads to the end. So each of them
+	  gets short pages once, however long ago it joined: a few requests more, and files that swapped names while it was away may
+	  come to it in two pages.
 */
 
 /** The entries one page of a first read holds, for a device that doesn't say how many it wants. */
@@ -42,5 +43,11 @@ export class FirstReads {
 		if (!this.underWay(deviceId)) return;
 		this.sql.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', THROUGH + deviceId, '');
 		this.through.add(deviceId);
+	}
+
+	/** Devices were just removed from the vault: nothing is kept of them here. They never read the log again, and no other gets their id. */
+	forgetRemoved(): void {
+		this.sql.run('DELETE FROM meta WHERE key IN (SELECT ? || device_id FROM devices WHERE revoked = 1)', THROUGH);
+		this.through.clear();
 	}
 }
