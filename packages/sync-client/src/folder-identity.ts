@@ -20,15 +20,41 @@
 	→ KEY: a folder that has an id which the store never recorded is another one, however many of the files are there. The
 	  phone app writes one into each folder it sets up, and what it finds at that path may be the store of a plugin from
 	  before folder ids: half of the files were enough then to have the others deleted for everyone.
-	→ GOTCHA: so the store records an id before the folder gets it (`SyncEngine.checkFolder`). The other way round, a start
-	  cut short in between would leave a store that doesn't know its own folder.
+	→ GOTCHA: which of the two gets a new id first decides what a start cut short in between leaves (`SyncEngine.checkFolder`).
+	  A list that is kept: the store, or the next start takes the folder for another one. A list that is started over: the
+	  folder, before the first record goes. Without an id there, the next start would judge by what is left of the list, which
+	  is ever more of what the folder has: it was adopted then, and the rest deleted for everyone.
 */
+
+import { randomId } from '@oxidian/protocol';
 
 /** The folder's own id: a line of text, never synced (`.oxidian/` is this device's alone). */
 export const FOLDER_ID_FILE = '.oxidian/folder-id';
 
 /** A folder id as written: `randomId`'s alphabet, long enough not to repeat. */
-export const FOLDER_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const FOLDER_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** Store key: the id of the folder whose file list the store holds. */
+export const STORE_FOLDER = 'store-folder';
+
+/** @description The id in the text of a folder's `FOLDER_ID_FILE`, or null when it isn't a usable one. */
+export function folderIdIn(text: string): string | null {
+	const id = text.trim();
+	return FOLDER_ID.test(id) ? id : null;
+}
+
+/** How an id begins that a folder was given because it had none, and the store didn't know of one either: see `newFolderId`. */
+const GIVEN = 'given-';
+
+/**
+ * @description An id for a folder that has none.
+ * @param given - nothing says whether the folder is new: neither it nor the store found with it had an id. The id says so
+ *   from then on (`wasGiven`), as having one would otherwise mean that the folder is another one than the store's
+ */
+export const newFolderId = (given = false): string => (given ? GIVEN : '') + randomId(16);
+
+/** @description Whether an id is one that says nothing of whether its folder is new (`newFolderId`). */
+export const wasGiven = (id: string): boolean => id.startsWith(GIVEN);
 
 /**
  * What to do with a store for this folder:

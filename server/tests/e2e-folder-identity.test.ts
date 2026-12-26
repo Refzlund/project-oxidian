@@ -33,6 +33,13 @@ async function newDevice(name: string) {
 	return { keys, device, store: new MemoryStore() };
 }
 
+/** A store that lists its keys by name, as IndexedDB does: what is deleted in a loop goes in that order. */
+class ByName extends MemoryStore {
+	override async keys(prefix: string): Promise<string[]> {
+		return (await super.keys(prefix)).sort();
+	}
+}
+
 /** An engine for `device` on `fs` and `store`, with what it reported. */
 function engineFor(d: { keys: ReturnType<typeof keysFrom>; device: DeviceInfo; store: MemoryStore }, fs: MemoryFs) {
 	const engine = new SyncEngine({ fs, store: d.store, keys: d.keys, device: d.device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' } });
@@ -166,6 +173,47 @@ describe("a store is its folder's", () => {
 		expect(fs.text('Notes/Note 1.md')).toBe('Notes/Note 1.md\n');
 		await upgraded.engine.stop();
 	});
+
+	test('a start over that is cut short, after any one record, goes on at the next start: nothing is deleted', async () => {
+		const d = await newDevice('Cleo');
+		const whole = new MemoryFs(undefined, true);
+		const first = engineFor(d, whole);
+		await first.engine.start();
+		await settle(first.engine);
+		await first.engine.stop();
+		await d.store.delete('store-folder');
+
+		// Set up again in the same place, by an app that gives a folder no id, with two notes of the six.
+		const here = NOTES.slice(0, 2);
+		for (let after = 0, cut = true; cut; after++) {
+			const fs = new MemoryFs(undefined, true);
+			for (const path of here) fs.files.set(path, whole.files.get(path)!);
+			const store = Object.assign(new ByName(), { data: structuredClone(d.store.data) });
+			const dying = new Proxy(store, {
+				get: (on, key) => {
+					const value = Reflect.get(on, key) as unknown;
+					if (typeof value !== 'function') return value;
+					return (...args: unknown[]) => {
+						if (key === 'delete' && left-- === 0) throw new Error('cut short');
+						return (value as (...a: unknown[]) => unknown).apply(on, args);
+					};
+				}
+			});
+			let left = after;
+			const began = engineFor({ ...d, store: dying }, fs);
+			cut = await began.engine.start().then(
+				() => false,
+				(e: Error) => e.message === 'cut short'
+			);
+			await began.engine.stop();
+			const next = engineFor({ ...d, store }, fs);
+			await next.engine.start();
+			await settle(next.engine);
+			expect({ after, here: NOTES.filter((path) => fs.files.has(path)) }).toEqual({ after, here: NOTES });
+			expect({ after, live: (await liveOnServer()).filter((path) => NOTES.includes(path)).sort() }).toEqual({ after, live: NOTES });
+			await next.engine.stop();
+		}
+	}, 60_000);
 
 	test("every listed file gone at once (the folder emptied) is never a deletion, whatever the brake says", async () => {
 		const d = await newDevice('Lou');
@@ -330,7 +378,7 @@ describe('starting over keeps what the folder proves', () => {
 	 * A device that edited a note offline (read in and agreed here, never sent), then started over for another folder;
 	 * `again` is edited into the note after the start over, before its first sync. Returns what both sides hold.
 	 */
-	async function resetWithUnsentEdit(name: string, again?: string) {
+	async function resetWithUnsentEdit(name: string, again?: string, cutShort = false) {
 		const path = `Notes/${name}.md`;
 		laptop.fs.put(path, 'one\ntwo\nthree\n');
 		await laptop.engine.syncNow();
@@ -373,6 +421,7 @@ describe('starting over keeps what the folder proves', () => {
 		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
 
 		fs.put(FOLDER_ID_FILE, `Other${name}Folder1234`);
+		if (cutShort) await startCutShort(d.store, make);
 		net.offline = false;
 		let release = () => {};
 		if (again) net.held = new Promise((resolve) => (release = resolve));
@@ -395,6 +444,24 @@ describe('starting over keeps what the folder proves', () => {
 			copies
 		};
 	}
+
+	/** A start over that ends once it has deleted a few of the store's keys, which go by name (IndexedDB), and none of the files' records. */
+	async function startCutShort(store: MemoryStore, make: () => SyncEngine): Promise<void> {
+		const [keys, remove] = [store.keys.bind(store), store.delete.bind(store)];
+		store.keys = async (prefix) => (await keys(prefix)).sort();
+		store.delete = async (key) => {
+			if (key.startsWith('fid:')) throw new Error('cut short');
+			await remove(key);
+		};
+		await expect(make().start()).rejects.toThrow('cut short');
+		Object.assign(store, { keys, delete: remove });
+	}
+
+	test('nor when that start over was cut short', async () => {
+		const { path, here, server } = await resetWithUnsentEdit('Ulf', undefined, true);
+		for (const side of [here, server]) expect(side).toContain('EDIT1');
+		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
+	});
 
 	test('an edit not sent before a start over is never lost: kept as a copy beside the server\'s text', async () => {
 		const { path, here, server, copies } = await resetWithUnsentEdit('Ann');

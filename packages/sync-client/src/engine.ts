@@ -39,7 +39,7 @@ import { LatelyGone, type Explained } from './lately-gone';
 import { MarkedAgain } from './marked-again';
 import { alikeTexts, elsewhere, missedMoves, nameOf, sameNames } from './missed-moves';
 import { openCopies, type OpenCopiesFound } from './open-copies';
-import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
+import { FOLDER_ID_FILE, folderIdIn, folderVerdict, newFolderId, presence, STORE_FOLDER } from './folder-identity';
 import { folderOfAll, modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
 import { foldersOf, foldersThatCount, leftOut, mayBeEmptied, spread, staysBehind, takenAway, type Found } from './emptied';
@@ -151,8 +151,6 @@ const LEFT_WITH_GIT = 'left-with-git:';
 const JOIN_CHOICES_FOR = 'join-choices-applied';
 /** Store key: the device this store is (a store is one device's; see `StoreOfAnotherDevice`). */
 const STORE_DEVICE = 'store-device';
-/** Store key: the id of the folder whose file list the store holds (see `folder-identity.ts`). */
-const STORE_FOLDER = 'store-folder';
 /**
  * Store key: set while a first read of the whole log is under way, so one a restart cut short still counts its
  * downloads from the server's list of files (see `SyncProgress.pull`). Cleared once the read reaches the end.
@@ -1225,8 +1223,9 @@ export class SyncEngine {
 
 	/**
 	 * Before anything is loaded: whether the store's file list is this folder's (`folder-identity.ts`). When it isn't,
-	 * the folder's state is forgotten (nothing deleted anywhere), and the folder fills from the server. Then the store
-	 * records this folder's id, and a folder without one gets it: in that order (see `folder-identity.ts`).
+	 * the folder's state is forgotten (nothing deleted anywhere), and the folder fills from the server. A folder without an
+	 * id gets one, and the store records it.
+	 * → GOTCHA: a start may be cut short at any step of this. `folder-identity.ts` says why the order is what it is.
 	 */
 	private async checkFolder(): Promise<void> {
 		const { store, fs } = this.ports;
@@ -1241,16 +1240,20 @@ export class SyncEngine {
 				this.ctx.configDir
 			)
 		);
-		if (verdict === 'other-folder' || verdict === 'not-here') {
+		const startsOver = verdict === 'other-folder' || verdict === 'not-here';
+		// Adopted with a recorded id the folder lost: the folder gets that id back.
+		const id = here ?? (verdict === 'adopt' ? known : null) ?? newFolderId();
+		if (startsOver) {
+			if (!here) await fs.writeText(FOLDER_ID_FILE, id);
 			const { keys, proven } = await this.provenState(store);
 			for (const key of KEPT_FOR_ANOTHER_FOLDER) keys.add(key);
-			for (const key of await store.keys('')) if (!keys.has(key)) await store.delete(key);
+			// (Last, what says which notes hold an edit not sent: without it, the next start would take such a note's record for proven.)
+			for (const key of await store.keys('')) if (!keys.has(key) && key !== EDITED_NOTES) await store.delete(key);
+			await store.delete(EDITED_NOTES);
 			this.events.emit('folder-reset', { reason: verdict, files: tracked.length, kept: proven });
 		}
-		// Adopted with a recorded id the folder lost: the folder gets that id back.
-		const id = here ?? (verdict === 'adopt' ? known : null) ?? randomId(16);
 		if (known !== id) await store.set(STORE_FOLDER, id);
-		if (!here) await fs.writeText(FOLDER_ID_FILE, id);
+		if (!here && !startsOver) await fs.writeText(FOLDER_ID_FILE, id);
 	}
 
 	/**
@@ -1311,8 +1314,7 @@ export class SyncEngine {
 	/** This folder's id (`FOLDER_ID_FILE`), or null when it has none, or not a usable one. */
 	private async folderIdHere(): Promise<string | null> {
 		if (!(await this.ports.fs.stat(FOLDER_ID_FILE))) return null;
-		const text = (await this.ports.fs.readText(FOLDER_ID_FILE)).trim();
-		return FOLDER_ID.test(text) ? text : null;
+		return folderIdIn(await this.ports.fs.readText(FOLDER_ID_FILE));
 	}
 
 	/**
