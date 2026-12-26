@@ -1226,7 +1226,7 @@ export class SyncEngine {
 	/**
 	 * Before anything is loaded: whether the store's file list is this folder's (`folder-identity.ts`). When it isn't,
 	 * the folder's state is forgotten (nothing deleted anywhere), and the folder fills from the server. Then the store
-	 * records this folder's id, writing one into the folder first if it has none.
+	 * records this folder's id, and a folder without one gets it: in that order (see `folder-identity.ts`).
 	 */
 	private async checkFolder(): Promise<void> {
 		const { store, fs } = this.ports;
@@ -1249,8 +1249,8 @@ export class SyncEngine {
 		}
 		// Adopted with a recorded id the folder lost: the folder gets that id back.
 		const id = here ?? (verdict === 'adopt' ? known : null) ?? randomId(16);
-		if (!here) await fs.writeText(FOLDER_ID_FILE, id);
 		if (known !== id) await store.set(STORE_FOLDER, id);
+		if (!here) await fs.writeText(FOLDER_ID_FILE, id);
 	}
 
 	/**

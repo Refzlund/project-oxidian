@@ -13,10 +13,15 @@
 	only the files the disk proves (same path, same content as recorded, placeholders included) and this device's
 	own choices, forgets the rest without deleting anything, and fills the folder from the server.
 
-	→ KEY: when the store's list has no folder id to go by (a device from before folder ids, or a folder whose
-	  `FOLDER_ID_FILE` was lost), the folder is adopted (the id written, nothing forgotten) only when it plausibly
-	  is the listed one: at least half of the listed files outside the config folder are there. Below half, it
-	  starts over. The config folder doesn't count: a ready vault brings Oxidian's own files back with it.
+	→ KEY: when the folder has no id to go by (it is from before folder ids, or its `FOLDER_ID_FILE` was lost), it is
+	  adopted (the id written, nothing forgotten) only when it plausibly is the listed one: at least half of the listed
+	  files outside the config folder are there. Below half, it starts over. The config folder doesn't count: a ready
+	  vault brings Oxidian's own files back with it.
+	→ KEY: a folder that has an id which the store never recorded is another one, however many of the files are there. The
+	  phone app writes one into each folder it sets up, and what it finds at that path may be the store of a plugin from
+	  before folder ids: half of the files were enough then to have the others deleted for everyone.
+	→ GOTCHA: so the store records an id before the folder gets it (`SyncEngine.checkFolder`). The other way round, a start
+	  cut short in between would leave a store that doesn't know its own folder.
 */
 
 /** The folder's own id: a line of text, never synced (`.oxidian/` is this device's alone). */
@@ -29,7 +34,7 @@ export const FOLDER_ID = /^[A-Za-z0-9_-]{8,64}$/;
  * What to do with a store for this folder:
  * - 'ours': its list (if any) is this folder's; record the folder's id;
  * - 'adopt': no folder id to go by, but its list matches this folder: record the id, keep everything;
- * - 'other-folder': its list is of a folder with another id: start over;
+ * - 'other-folder': this folder has an id, and the list is of one with another id, or none: start over;
  * - 'not-here': no folder id to go by, and below half of its files are here: start over.
  */
 export type FolderVerdict = 'ours' | 'adopt' | 'other-folder' | 'not-here';
@@ -55,7 +60,7 @@ export function presence(tracked: readonly string[], onDisk: readonly string[], 
  * @param known - the folder id the store recorded, or null (a store from before folder ids, or a new one)
  * @param here - this folder's id, or null when it has none (new, or lost)
  * @param present - how many of the listed files (`of`, outside the config folder) this folder holds (`found`);
- *   asked only when there is no pair of ids to compare, since it lists the whole folder
+ *   asked only when the folder has no id, since it lists the whole folder
  */
 export async function folderVerdict(
 	tracked: number,
@@ -64,7 +69,7 @@ export async function folderVerdict(
 	present: () => Promise<{ found: number; of: number }>
 ): Promise<FolderVerdict> {
 	if (tracked === 0) return 'ours';
-	if (known && here) return known === here ? 'ours' : 'other-folder';
+	if (here) return known === here ? 'ours' : 'other-folder';
 	const { found, of } = await present();
 	return found > 0 && found * 2 >= of ? 'adopt' : 'not-here';
 }

@@ -111,6 +111,24 @@ describe("a store is its folder's", () => {
 		await d.store.delete('store-device');
 		const tracked = (await d.store.keys('tree:')).length;
 
+		// Its first start is cut short around the moment the folder gets its id: that is no other folder at the next one.
+		for (const written of [false, true]) {
+			const cut = Object.assign(new MemoryFs(undefined, true), { files: new Map(fs.files) });
+			const store = Object.assign(new MemoryStore(), { data: structuredClone(d.store.data) });
+			const writeText = cut.writeText.bind(cut);
+			cut.writeText = async (path, text) => {
+				if (written) await writeText(path, text);
+				throw new Error(`cut short at ${path}`);
+			};
+			await expect(engineFor({ ...d, store }, cut).engine.start()).rejects.toThrow(`cut short at ${FOLDER_ID_FILE}`);
+			cut.writeText = writeText;
+			const again = engineFor({ ...d, store }, cut);
+			await again.engine.start();
+			expect(again.resets).toEqual([]);
+			expect(cut.text(FOLDER_ID_FILE)).toBe(await store.get<string>('store-folder'));
+			await again.engine.stop();
+		}
+
 		const upgraded = engineFor(d, fs);
 		await upgraded.engine.start();
 		expect(upgraded.resets).toEqual([]);

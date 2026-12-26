@@ -209,6 +209,20 @@ describe('a vault set up again where one was deleted, the old pairing and databa
 		expect(await notJoined(phone)).toEqual([])
 	})
 
+	test('its code expired before Obsidian was opened: in a folder that the phone app marked as new, nothing is deleted, and what is missing comes down', async () => {
+		const code = await deviceCode()
+		const phone = setUpAgain(code)
+		put(phone, FOLDER_ID_FILE, 'NewFolder1234')
+		await laptop.engine.api.cancelInvite(code)
+		const obsidian = open(phone)
+		await until(() => files(phone).length === ALL.length || obsidian.sync.progress?.state === 'idle', 20_000)
+		await obsidian.synced()
+		expect(await lost(phone)).toEqual([])
+		expect(files(phone)).toEqual(ALL)
+		// (With the old pairing. What the person chose in the join file is lost with its code.)
+		expect(pairingOf(phone)!.device.deviceId).toBe(oldDevice())
+	})
+
 	test('Obsidian ends right after any one of its steps: nothing is ever deleted, and the next start goes on', async () => {
 		// The steps up to the first of its own sync's (which has tests of its own), and a few of that.
 		const whole = open(setUpAgain(await deviceCode()))
