@@ -1,5 +1,24 @@
 # @oxidian/cli
 
+## 0.5.9
+
+### Patch Changes
+
+- 48f6d6b: `oxidian status --json` says as `closedToOthers` whether every folder that an access with Private files may write in is closed to everybody else. The server is asked each time, and it holds for that moment: you may open a folder at any time. It's left out when that isn't known, as with an older server.
+- 48f6d6b: An AI on a machine of its own can delete or rename a note that it copied into a folder of exact files before. Until now the copy was taken for the note, moved there, which isn't possible, and the note stayed in the vault.
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+  - @oxidian/sync-client@0.6.7
+  - @oxidian/protocol@0.7.4
+  - @oxidian/access@0.1.15
+  - @oxidian/content@0.1.15
+  - @oxidian/paths@0.1.15
+
 ## 0.5.8
 
 ### Patch Changes

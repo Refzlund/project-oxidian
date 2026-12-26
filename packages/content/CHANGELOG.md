@@ -1,5 +1,13 @@
 # @oxidian/content
 
+## 0.1.15
+
+### Patch Changes
+
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+  - @oxidian/protocol@0.7.4
+
 ## 0.1.14
 
 ### Patch Changes

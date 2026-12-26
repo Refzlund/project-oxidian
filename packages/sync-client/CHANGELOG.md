@@ -1,5 +1,26 @@
 # @oxidian/sync-client
 
+## 0.6.7
+
+### Patch Changes
+
+- 48f6d6b: `oxidian status --json` says as `closedToOthers` whether every folder that an access with Private files may write in is closed to everybody else. The server is asked each time, and it holds for that moment: you may open a folder at any time. It's left out when that isn't known, as with an older server.
+- 48f6d6b: A file that an AI or its person moves to where a new file was a moment ago stays the file it is, with its history, also when another file much like it is deleted right after.
+- 48f6d6b: A file that an AI sent with `oxidian flush --allow-new` stays in your vault. Until now it could be taken out again when a file like it was deleted within the next two minutes.
+- 48f6d6b: An AI on a machine of its own can delete or rename a note that it copied into a folder of exact files before. Until now the copy was taken for the note, moved there, which isn't possible, and the note stayed in the vault.
+- 48f6d6b: A file that you marked Private by itself is marked so again when you restore it from the deleted files, and when it comes back under its name with the same text or much the same, for as long as the old one is still among the deleted files.
+- 48f6d6b: When an AI on a machine of its own changes a file and renames it in the same step, your vault no longer ends up with neither of the two. If its access has your Private files, the new file goes to your vault right away, and waits there until you share it wherever others would see it. If not, it goes right away when everyone who will see it there sees the old one too. Otherwise it waits on that machine as before, but now the old file stays in your vault until it's settled: `oxidian status` and `oxidian flush` say so, with the command that does it. The program on those machines has to be the new one for this.
+- 48f6d6b: When you or somebody else types in a note while another program changes that note's file, both stay in it: the words that were typed, and what the program wrote. Words, lines and now and then a whole note used to go. The same is true of tables, and of notes that are open in a tab. Only where both change the same word, what the program wrote lies beside the note as a copy. Two cases are left. In a sheet or table that is open in its own tab, a few cells can still go when a program saves its file in the same moment. And a program that takes some seconds between reading the note and saving it, while you type without a pause, can still cost a few words.
+  
+  Something that was written a moment ago may come back once when another program takes it out. Taken out again, it's gone.
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+  - @oxidian/protocol@0.7.4
+  - @oxidian/content@0.1.15
+  - @oxidian/metadata@0.1.15
+  - @oxidian/notes@0.1.15
+  - @oxidian/paths@0.1.15
+
 ## 0.6.6
 
 ### Patch Changes

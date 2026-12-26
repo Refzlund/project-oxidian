@@ -1,5 +1,34 @@
 # @oxidian/server
 
+## 0.11.8
+
+### Patch Changes
+
+- 48f6d6b: `oxidian status --json` says as `closedToOthers` whether every folder that an access with Private files may write in is closed to everybody else. The server is asked each time, and it holds for that moment: you may open a folder at any time. It's left out when that isn't known, as with an older server.
+- 48f6d6b: When you open a folder that was Private as a whole, what an AI with your Private files made in it waits until you share it, if it may hold something that stays closed: from a file you marked by itself, say, or from another Private folder. You find it under "Held back from others". A file of its own that already waited for you when it was put into such a folder waits again, too. If the AI was only ever given files that are open by then, what it made opens with the folder. For what it made before this update in a folder that you had marked Private, that can't be told, so it waits too.
+- 48f6d6b: A note that an AI writes itself and marks Private no longer counts as one you gave it. Until now, everything new it made after that waited for you to share it, also when none of your own files were Private.
+- 48f6d6b: A file that you marked Private by itself is marked so again when you restore it from the deleted files, and when it comes back under its name with the same text or much the same, for as long as the old one is still among the deleted files.
+- 48f6d6b: When an AI on a machine of its own changes a file and renames it in the same step, your vault no longer ends up with neither of the two. If its access has your Private files, the new file goes to your vault right away, and waits there until you share it wherever others would see it. If not, it goes right away when everyone who will see it there sees the old one too. Otherwise it waits on that machine as before, but now the old file stays in your vault until it's settled: `oxidian status` and `oxidian flush` say so, with the command that does it. The program on those machines has to be the new one for this.
+- 48f6d6b: Oxidian tells you when new files that an AI with your Private files made begin to wait for you: which access made them, how many there are, and where to share them. It says so once, and for the same access not again within a day, unless you had shared all of them in between. Nobody else is told.
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+  - @oxidian/cli@0.5.9
+  - @oxidian/sync-client@0.6.7
+  - @oxidian/protocol@0.7.4
+  - @oxidian/access@0.1.15
+  - @oxidian/content@0.1.15
+  - @oxidian/filters@0.1.15
+  - @oxidian/metadata@0.1.15
+  - @oxidian/notes@0.1.15
+  - @oxidian/paths@0.1.15
+  - @oxidian/calendar@0.1.15
+  - @oxidian/drawing@0.2.12
+
 ## 0.11.7
 
 ### Patch Changes

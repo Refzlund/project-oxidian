@@ -1,5 +1,12 @@
 # @oxidian/app
 
+## 0.4.13
+
+### Patch Changes
+
+- @oxidian/calendar@0.1.15
+  - @oxidian/drawing@0.2.12
+
 ## 0.4.12
 
 ### Patch Changes

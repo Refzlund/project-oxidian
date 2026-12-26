@@ -1,5 +1,35 @@
 # @oxidian/plugin
 
+## 0.16.7
+
+### Patch Changes
+
+- 48f6d6b: Programs on this computer that often ask Oxidian whether files are synced no longer wait longer and longer for it: at most some three seconds for each question to the server, and ten for a look at the whole vault. Who asks without a rest still waits longer.
+  
+  An answer says `looked: true` once all is said but for what else on this computer waits, so nobody needs to wait for that. And the last answer says for each file whether others see it at that moment. See `docs/sync-status.md`.
+- 48f6d6b: A file that you marked Private by itself is marked so again when you restore it from the deleted files, and when it comes back under its name with the same text or much the same, for as long as the old one is still among the deleted files.
+- 48f6d6b: Oxidian tells you when new files that an AI with your Private files made begin to wait for you: which access made them, how many there are, and where to share them. It says so once, and for the same access not again within a day, unless you had shared all of them in between. Nobody else is told.
+- 48f6d6b: When you or somebody else types in a note while another program changes that note's file, both stay in it: the words that were typed, and what the program wrote. Words, lines and now and then a whole note used to go. The same is true of tables, and of notes that are open in a tab. Only where both change the same word, what the program wrote lies beside the note as a copy. Two cases are left. In a sheet or table that is open in its own tab, a few cells can still go when a program saves its file in the same moment. And a program that takes some seconds between reading the note and saving it, while you type without a pause, can still cost a few words.
+  
+  Something that was written a moment ago may come back once when another program takes it out. Taken out again, it's gone.
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+- Updated dependencies [48f6d6b]
+  - @oxidian/sync-client@0.6.7
+  - @oxidian/protocol@0.7.4
+  - @oxidian/access@0.1.15
+  - @oxidian/content@0.1.15
+  - @oxidian/filters@0.1.15
+  - @oxidian/metadata@0.1.15
+  - @oxidian/notes@0.1.15
+  - @oxidian/paths@0.1.15
+  - @oxidian/calendar@0.1.15
+  - @oxidian/drawing@0.2.12
+
 ## 0.16.6
 
 ### Patch Changes
