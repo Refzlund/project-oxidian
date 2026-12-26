@@ -49,6 +49,19 @@ class VaultSetupTest {
         assertEquals(installed.folder, VaultSetup(installed = installed, linked = linked).nameInObsidian(VaultGone(), "Paired"))
         assertEquals("Notes", VaultSetup(linked = linked).nameInObsidian(VaultGone(), "Paired"))
         assertEquals("Notes", VaultSetup(installed = installed, linked = linked).nameInObsidian(VaultGone(installed = true), "Paired"))
+        // Unlinked, its folder is still what Obsidian has open.
+        assertEquals("Notes", VaultSetup(linked = linked).withoutVault().nameInObsidian(VaultGone(), "Paired"))
+    }
+
+    /** An install to the old folder's place: until it is done, no vault counts as installed. */
+    @Test
+    fun aNewInstallDropsOnlyTheFoldersTheVaultIsGoneFrom() {
+        val linked = LinkedVault("content://com.android.externalstorage.documents/tree/primary%3ANotes", "primary:Notes", "Notes", "Notes", now)
+        val both = VaultSetup(pending, installed, linked)
+        assertEquals(both, both.withoutGone(VaultGone()))
+        assertEquals(VaultSetup(pending, null, linked, installed), both.withoutGone(VaultGone(installed = true)))
+        assertEquals(VaultSetup(pending, installed, null), both.withoutGone(VaultGone(linked = true)))
+        assertEquals("none", VaultSetup(installed = installed, linked = linked).withoutGone(VaultGone(installed = true, linked = true)).state(now))
     }
 
     /** Obsidian keeps knowing the unlinked folder, so the app remembers which it was until it has another. */

@@ -112,6 +112,9 @@ object InstallFlow {
     /** @description The pairing an install is for, or a refusal saying the phone must be paired first. */
     private fun pairing(): Pairing = Core.pairing() ?: throw CompanionException("not-paired", "Pair the app with your vault first.")
 
+    /** @description Whether an install is running, or waiting for its network. */
+    fun installing(): Boolean = busy(load())
+
     /** @description Whether an install is running or waiting, so the folder can't change under it. */
     private fun busy(state: InstallState): Boolean = state.phase == InstallPhase.WAITING || state.phase == InstallPhase.RUNNING
 
@@ -121,7 +124,8 @@ object InstallFlow {
      * @param tree - ACTION_OPEN_DOCUMENT_TREE's answer
      * @returns the contract's `InstallState`
      * @throws CompanionException `busy` (an install is running), `not-paired`, `vault-write` (the folder can't be
-     *   kept or read), `no-room` (every free name taken)
+     *   kept or read), `no-room` (every free name taken), `is-vault` (the folder is an Obsidian vault already: a vault
+     *   isn't put inside another)
      */
     fun folderPicked(context: Context, tree: Uri): JSONObject {
         if (busy(load())) throw CompanionException("busy", "Your vault is already being installed.")
@@ -139,6 +143,9 @@ object InstallFlow {
         // The vault folder an earlier run of this install made or used: picking it (or its folder) again goes on with it.
         val earlierId = before.folderId.takeIf { sameInstall && before.phase != InstallPhase.DONE }
         val choice = try {
+            if (rootId != earlierId && DocumentTree(context.contentResolver, tree).children(rootId).any { it.isFolder && it.name == ".obsidian" }) {
+                throw CompanionException("is-vault", "That folder is an Obsidian vault already, and yours can’t go inside it. Pick a new, empty folder, or the folder that one is in.")
+            }
             chooseFolder(DocumentTree(context.contentResolver, tree), tree, rootId, base, earlierId)
         } catch (e: SecurityException) {
             throw CompanionException("vault-write", "The app may not write into that folder. Pick another one, in Documents say.", e)
@@ -309,6 +316,20 @@ object InstallFlow {
         return tree
     }
 
+    /**
+     * @description Lets go of a folder picked but not installed into (the vault turned out to be on the phone already),
+     * keeping what the person chose to keep. A finished, waiting or running install stays.
+     */
+    fun setAside(context: Context) {
+        var tree: String? = null
+        update(context) { state ->
+            if (state.phase != InstallPhase.CONFIRM && state.phase != InstallPhase.FAILED) return@update state
+            tree = state.tree
+            InstallState(server = state.server, vault = state.vault, keep = state.keep, quietDays = state.quietDays)
+        }
+        tree?.takeIf { it != Core.vaultSetup().linked?.tree }?.let { releaseWrite(context, it) }
+    }
+
     /** @description Gives back the permission to write a folder the install no longer needs (reading it may still be the link's). */
     fun releaseWrite(context: Context, tree: String) {
         try {
@@ -388,6 +409,7 @@ object InstallFlow {
             throw CompanionException("no-folder", "Choose where to put the vault first.")
         }
         if (stepUp != null) makeCode(context, stepUp, sizeIt = true)
+        Core.dropGoneVault(before.tree)
         val state = update(context) { it.copy(phase = InstallPhase.WAITING, network = if (mobile) NetworkChoice.MOBILE else NetworkChoice.WIFI, error = null) }
         if (!InstallJobs.schedule(context, state)) {
             update(context) { it.copy(phase = InstallPhase.FAILED, error = "Android didn’t let the app start the install. Try again.") }

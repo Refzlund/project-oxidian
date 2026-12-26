@@ -3,12 +3,21 @@ package com.uidini.oxidian.companion.vault
 import com.uidini.oxidian.companion.core.InstalledVault
 import com.uidini.oxidian.companion.core.LinkedVault
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Test
 
 /** Whether the vault is still in the folder the app knows (`presenceOf`, `holdsMark`, `VaultGone`). */
 class VaultPresenceTest {
+    /** The plugin reads a folder's id by this rule (sync-client `FOLDER_ID`); one it can't read would be no id at all. */
+    @Test
+    fun anInstalledFolderGetsAnIdOfItsOwnThatThePluginReads() {
+        val ids = List(50) { String(newFolderId(), Charsets.UTF_8) }
+        assertEquals(50, ids.toSet().size)
+        assertTrue(ids.all { Regex("[A-Za-z0-9_-]{8,64}").matches(it) })
+    }
+
     @Test
     fun aDeletedFolderAndOneObsidianMadeAnewHoldNoVault() {
         assertEquals(Presence.GONE, presenceOf(storage = true, folder = false) { fail("a folder that is gone isn't looked into"); null })

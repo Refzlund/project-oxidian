@@ -185,6 +185,8 @@ object VaultInstaller {
                     }
                 }
             }
+            val (idFolder, idName) = FOLDER_ID_FILE.split('/')
+            folders[idFolder]?.let { parent -> docs.write(DocumentsContract.getDocumentId(docs.createFile(parent, idName))).use { it.write(newFolderId()) } }
         } catch (e: Exception) {
             // PROPAGATE, after removing what this install wrote: a half-written vault would join with a broken plugin.
             for (id in written.asReversed()) {

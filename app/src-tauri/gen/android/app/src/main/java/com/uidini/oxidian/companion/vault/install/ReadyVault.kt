@@ -3,9 +3,11 @@ package com.uidini.oxidian.companion.vault.install
 import android.content.Context
 import com.uidini.oxidian.companion.core.CompanionException
 import com.uidini.oxidian.companion.core.JoinLink
+import com.uidini.oxidian.companion.vault.FOLDER_ID_FILE
 import com.uidini.oxidian.companion.vault.MAX_VAULT_BYTES
 import com.uidini.oxidian.companion.vault.VaultInstaller
 import com.uidini.oxidian.companion.vault.VaultZipException
+import com.uidini.oxidian.companion.vault.newFolderId
 import com.uidini.oxidian.companion.vault.readyVaultPlan
 import java.io.File
 import java.io.IOException
@@ -49,7 +51,8 @@ fun joinFileBytes(server: String, vault: String, code: String, vaultName: String
 /** Writing the ready vault. */
 internal object ReadyVault {
     /**
-     * @description Downloads the ready vault for a code and writes its files, but the join file, into the vault folder.
+     * @description Downloads the ready vault for a code and writes its files, but the join file, into the vault folder,
+     * with an id of its own (`FOLDER_ID_FILE`).
      * @throws CompanionException `vault-missing` (the vault has no synced copy of Oxidian yet), `offline`,
      *   `server-error` or `vault-corrupt` (an unsafe or oversized download)
      * @throws IOException or SecurityException when the folder can't be written
@@ -81,6 +84,7 @@ internal object ReadyVault {
                     if (left < 0) throw CompanionException("vault-corrupt", "The vault’s files are bigger than a new vault can be, so they weren’t kept.")
                     index.placeNew(path, bytes)
                 }
+                index.placeNew(FOLDER_ID_FILE, newFolderId())
             }
         } finally {
             download.delete()

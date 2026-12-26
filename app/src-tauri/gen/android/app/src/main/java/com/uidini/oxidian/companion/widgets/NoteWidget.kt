@@ -146,7 +146,7 @@ private fun NoteContent(preview: Boolean) {
     }
     val title = (item?.str("path") ?: daily?.first)?.let(CalendarModel::noteName) ?: "Note"
     // Obsidian would open an empty folder in the vault's place: the app shows the note instead.
-    val vaultGone = !preview && KnownVault.missingFrom(context) != null
+    val vaultGone = !preview && KnownVault.openProblem(context) != null
 
     Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {

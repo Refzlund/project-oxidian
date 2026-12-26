@@ -19,6 +19,12 @@
 
 	const s = $derived(install.state)
 	const started = $derived(s !== null && (s.phase === 'waiting' || s.phase === 'running' || s.phase === 'done' || s.phase === 'failed'))
+	/** Another folder for the vault; back to the start screen when the vault turned out to be in it already. */
+	async function pick() {
+		await install.pickFolder()
+		if (install.state?.found) await goto('/')
+	}
+
 	/** The guide shows when "Open Obsidian" is tapped the first time. */
 	let guide = $state(false)
 
@@ -65,7 +71,7 @@
 		<section>
 			<h2>Vault not on your phone</h2>
 			<p>The app puts your vault in a folder on this phone, with Oxidian and your files in it, ready for Obsidian. <strong>Documents</strong> is a good place.</p>
-			<Button icon="folder" wide onclick={() => void install.pickFolder()} disabled={install.busy}>Install your vault</Button>
+			<Button icon="folder" wide onclick={() => void pick()} disabled={install.busy}>Install your vault</Button>
 		</section>
 	{:else if !started}
 		<section>
@@ -108,7 +114,7 @@
 				{:else}
 					<Button icon="refresh" wide onclick={retry} disabled={install.busy}>Try again</Button>
 				{/if}
-				<Button variant="text" onclick={() => void install.pickFolder()} disabled={install.busy}>Choose another folder</Button>
+				<Button variant="text" onclick={() => void pick()} disabled={install.busy}>Choose another folder</Button>
 			</section>
 		{:else if s.phase === 'done'}
 			<section>
@@ -129,7 +135,7 @@
 </main>
 
 {#snippet change()}
-	<Button variant="text" onclick={() => void install.pickFolder()} disabled={install.busy}>Change</Button>
+	<Button variant="text" onclick={() => void pick()} disabled={install.busy}>Change</Button>
 {/snippet}
 
 <style>

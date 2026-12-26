@@ -141,6 +141,7 @@
 			{#if gone}
 				<SettingRow icon="folder" label="Your vault isn’t on this phone any more" detail="It was in {gone}. That folder is gone, or has no vault in it." tone="warning" />
 				<SettingRow icon="folder" label="Install your vault again" detail="Pick a folder for it" onclick={install.busy ? undefined : () => void vaultMenu.install()} />
+				<SettingRow icon="folder" label={linking ? 'Choosing the folder…' : 'I moved it'} detail="Pick the vault’s folder where it is now" onclick={linking ? undefined : () => void useVault()} />
 				<SettingRow label="Forget the old folder" onclick={() => void unlink()} />
 			{:else if link}
 				{@const line = vaultLinkLine(link)}
@@ -183,8 +184,8 @@
 
 <Sheet open={confirmUnlink} title="Unlink the vault on this phone?" onclose={() => (confirmUnlink = false)}>
 	<p class="message">
-		The app forgets the folder {installed?.location ?? link?.location}: it no longer opens it in Obsidian, reads notes from it or looks after Oxidian in it. The folder and
-		everything in it stay on your phone. You can install your vault again, in a new folder.
+		The app forgets the folder {installed?.location ?? link?.location}: “Open Obsidian” leaves the menu, and the app no longer reads notes from the folder or looks after Oxidian in
+		it. The folder and everything in it stay on your phone. You can install your vault again, in a new folder.
 	</p>
 	{#snippet actions()}
 		<Button variant="text" onclick={() => (confirmUnlink = false)}>Cancel</Button>

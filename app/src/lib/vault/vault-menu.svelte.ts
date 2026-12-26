@@ -88,7 +88,7 @@ class VaultMenu {
 	/** @description "Install your vault": the folder picker (on Documents), then the install screen with the folder picked. */
 	async install() {
 		const picked = await install.pickFolder()
-		if (picked && install.state?.phase === 'confirm') return void goto('/vault/install')
+		if (picked && !install.state?.found && install.state?.phase === 'confirm') return void goto('/vault/install')
 		if (install.error) notices.show(install.error, { tone: 'error' })
 	}
 

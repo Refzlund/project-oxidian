@@ -24,17 +24,24 @@ import java.io.File
 object KnownVault {
     private const val TAG = "OxidianCompanion"
 
-    /** How long a look is reused: the status is asked for many times in a row. */
-    private const val LOOK_MS = 5_000L
+    /**
+     * How long a look is reused: the status is asked for many times in a row. Coming back to the app looks again, as does
+     * whatever is about to open or write the vault.
+     */
+    private const val LOOK_MS = 30_000L
 
     private class Look(val gone: VaultGone, val at: Long)
 
-    @Volatile
+    private val lock = Any()
     private var last: Look? = null
 
-    /** @description Forgets the last look (a folder was linked, installed or unlinked). */
-    fun forget() {
+    /** Which look counts: `forget` moves it on, so a look under way then keeps nothing. */
+    private var round = 0
+
+    /** @description Forgets the last look (a folder was linked, installed or unlinked, or may have been deleted). */
+    fun forget() = synchronized(lock) {
         last = null
+        round++
     }
 
     /**
@@ -43,7 +50,10 @@ object KnownVault {
      */
     fun gone(context: Context, fresh: Boolean = false): VaultGone {
         val now = System.currentTimeMillis()
-        last?.takeIf { !fresh && now - it.at in 0 until LOOK_MS }?.let { return it.gone }
+        val mine = synchronized(lock) {
+            last?.takeIf { !fresh && now - it.at in 0 until LOOK_MS }?.let { return it.gone }
+            round
+        }
         val setup = Core.vaultSetup()
         val install = InstallFlow.load().takeIf { it.phase == InstallPhase.DONE }
         val installed = setup.installed?.let { vault ->
@@ -52,8 +62,12 @@ object KnownVault {
                 ?: setup.linked?.takeIf { it.location == vault.location }?.let { it.tree to it.root }
             look(context, tree, vault.path)
         }
-        val linked = setup.linked?.let { look(context, it.tree to it.root, primaryStoragePath(Uri.parse(it.tree).authority, it.root)) }
-        return VaultGone(installed == Presence.GONE, linked == Presence.GONE).also { last = Look(it, now) }
+        // One folder, looked at once.
+        val linked = if (installed != null && setup.linked?.location == setup.installed.location) installed
+        else setup.linked?.let { look(context, it.tree to it.root, primaryStoragePath(Uri.parse(it.tree).authority, it.root)) }
+        val gone = VaultGone(installed == Presence.GONE, linked == Presence.GONE)
+        synchronized(lock) { if (round == mine) last = Look(gone, now) }
+        return gone
     }
 
     /** @description Where the vault was when it is in none of the known folders any more; null otherwise. */
@@ -63,34 +77,37 @@ object KnownVault {
     }
 
     /**
-     * @description Where the vault was when a link to it would only open an empty vault in Obsidian: it is gone from the
-     * folders the app knows, or it knows none any more and the one unlinked last is gone. Null otherwise.
+     * @description Why the vault mustn't be opened in Obsidian now; null when it may. Either it is gone, so Obsidian would
+     * open an empty vault where it was (from the folders the app knows, or from the one unlinked last when it knows none),
+     * or it is being installed and would open half there.
      */
-    fun missingFrom(context: Context, fresh: Boolean = false): String? {
-        goneFrom(context, fresh)?.let { return it }
+    fun openProblem(context: Context, fresh: Boolean = false): CompanionException? {
         val setup = Core.vaultSetup()
-        val forgotten = setup.forgotten?.takeIf { setup.installed == null && setup.linked == null } ?: return null
-        return forgotten.location.takeIf { look(context, null, forgotten.path) == Presence.GONE }
+        val known = setup.installed != null || setup.linked != null
+        if (!known && InstallFlow.installing()) return CompanionException("installing", "Your vault is still being installed. You can open it once that’s done.")
+        val where = if (known) goneFrom(context, fresh) else setup.forgotten?.let { place -> place.location.takeIf { look(context, null, place.path) == Presence.GONE } }
+        where ?: return null
+        return CompanionException("vault-gone", "Your vault isn’t in $where any more. If you moved it, choose its folder in Settings → Vault and sync. Otherwise you can install it again there.")
     }
 
     /** @description The vault's name in Obsidian on this phone, for a link to it; null when not even the pairing says. */
     fun nameInObsidian(context: Context): String? = Core.vaultSetup().nameInObsidian(gone(context), Core.pairing()?.vaultName)
 
     /**
-     * @description Checked right before the vault is opened in Obsidian, which would open an empty vault where it was.
-     * @throws CompanionException `vault-gone`
+     * @description Checked right before the vault is opened in Obsidian.
+     * @throws CompanionException `vault-gone` or `installing` (`openProblem`)
      */
     fun requireHere(context: Context) {
-        val where = missingFrom(context, fresh = true) ?: return
+        val problem = openProblem(context, fresh = true) ?: return
         Core.statusChanged()
-        throw CompanionException("vault-gone", "Your vault isn’t in $where any more. You can install it again from the app’s start screen or menu.")
+        throw problem
     }
 
     /** @description Looks into one folder: with its permission, else by its path. Never throws. */
     private fun look(context: Context, tree: Pair<String, String>?, path: String?): Presence = try {
         val granted = tree?.takeIf { (t, _) -> context.contentResolver.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() == t } }
         when {
-            granted != null -> throughTree(context, Uri.parse(granted.first), granted.second)
+            granted != null -> throughTree(context, Uri.parse(granted.first), granted.second, path)
             path != null -> byPath(path)
             else -> Presence.UNKNOWN
         }
@@ -100,11 +117,16 @@ object KnownVault {
         Presence.UNKNOWN
     }
 
-    /** @description Looks through the folder's permission. Only Android's own storage: another app's may just be offline. */
-    private fun throughTree(context: Context, tree: Uri, root: String): Presence {
+    /**
+     * @description Looks through the folder's permission. Only Android's own storage: another app's may just be offline.
+     * → GOTCHA: a storage that fails to answer and a folder that is gone read the same through a permission (no answer).
+     *   Where the phone lets the app see the path, that decides; without it, no answer counts as gone.
+     */
+    private fun throughTree(context: Context, tree: Uri, root: String, path: String?): Presence {
         if (tree.authority != EXTERNAL_STORAGE_AUTHORITY) return Presence.UNKNOWN
         val docs = DocumentTree(context.contentResolver, tree)
-        return presenceOf(volumeThere(context, root), docs.stat(root)?.isFolder ?: false) { holdsMark(root) { list(context, tree, it) } }
+        val folder = docs.stat(root)?.isFolder ?: (path != null && seesPath(path) && File(path).isDirectory).let { there -> if (there) null else false }
+        return presenceOf(volumeThere(context, root), folder) { holdsMark(root) { list(context, tree, it) } }
     }
 
     /** @description A folder's documents; null when the storage gave no listing, which an empty folder does give. */
@@ -124,9 +146,7 @@ object KnownVault {
      *   (Samsung's Secure Folder) has its storage elsewhere: neither says anything about the vault.
      */
     private fun byPath(path: String): Presence {
-        val root = Environment.getExternalStorageDirectory()
-        val sees = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && path.startsWith("${root.path}/") && root.exists()
-        if (!sees) return Presence.UNKNOWN
+        if (!seesPath(path)) return Presence.UNKNOWN
         return presenceOf(Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED, File(path).isDirectory) {
             when {
                 VAULT_MARKS.any { File(path, it).exists() } -> true
@@ -135,6 +155,12 @@ object KnownVault {
                 else -> false
             }
         }
+    }
+
+    /** @description Whether this phone lets the app see if something is at a path (see `byPath`). */
+    private fun seesPath(path: String): Boolean {
+        val root = Environment.getExternalStorageDirectory()
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && path.startsWith("${root.path}/") && root.exists()
     }
 
     /** The folder Oxidian keeps its own files of a vault in. */

@@ -12,6 +12,8 @@
 	  module can't start an install without it.
 */
 
+import { app } from '../../state.svelte'
+import { notices } from '../../notices.svelte'
 import { call, failureText, listen } from '../../native'
 import type { InstallState } from '../../native/contract'
 import { confirmIdentity, installAsks, startInstall, type IdentityNext } from '../identity'
@@ -84,11 +86,17 @@ class InstallScreen {
 		}
 	}
 
-	/** @description Opens the folder picker (on Documents); resolves with the folder picked, or as it was. */
+	/**
+	 * @description Opens the folder picker (on Documents); resolves with the folder picked, or as it was. A folder the
+	 * vault is in already isn't installed into: the app uses it from there, which a notice says.
+	 */
 	pickFolder(): Promise<boolean> {
 		return this.act('picking the vault folder', async () => {
 			this.state = await call('installPickFolder', {})
 			this.nameError = null
+			if (!this.state.found) return
+			notices.show(`Your vault is already in ${this.state.found}. The app uses it from there now.`)
+			await app.reload(false)
 		})
 	}
 

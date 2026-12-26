@@ -694,10 +694,50 @@ object Core {
         }
         if (!PhoneVault.keep(appContext, tree)) throw CompanionException("vault-read", "Android didn’t let the app keep reading that folder. Pick it again.")
         val folder = name ?: root.substringAfterLast(':').substringAfterLast('/').ifEmpty { "Vault" }
-        linkFolder(LinkedVault(tree.toString(), root, folder, folderLocation(tree.authority, root, folder), System.currentTimeMillis()))
+        val location = folderLocation(tree.authority, root, folder)
+        // Picked because the vault was moved or renamed: this is where it is installed now.
+        val moved = vaultSetup().installed?.takeIf { KnownVault.gone(appContext, fresh = true).installed }
+        linkFolder(LinkedVault(tree.toString(), root, folder, location, System.currentTimeMillis()))
+        if (moved != null) {
+            InstallFlow.forgetFinished(appContext)?.let { old -> if (old != tree.toString()) PhoneVault.release(appContext, old) }
+            updateVault { it.installedAt(moved.copy(folder = folder, location = location, path = primaryStoragePath(tree.authority, root))) }
+            KnownVault.forget()
+        }
         // Asked again without texts, and the texts the vault holds dropped (offline, `linkFolder` dropped what it could).
         refreshNow()
         vaultJson()
+    }
+
+    /**
+     * @description A new install starts: the folders the vault is gone from are forgotten, or the new vault would count as
+     * the old one while it is only half there (it may well go to the same place).
+     * @param tree - the folder the install writes to, whose permission stays
+     */
+    fun dropGoneVault(tree: String) {
+        val gone = KnownVault.gone(appContext, fresh = true)
+        if (!gone.installed && !gone.linked) return
+        val link = vaultSetup().linked?.tree?.takeIf { gone.linked }
+        updateVault { it.withoutGone(gone) }
+        PhoneVault.forget()
+        KnownVault.forget()
+        if (link != null && link != tree) PhoneVault.release(appContext, link)
+        OxidianGuard.vaultForgotten(appContext)
+        statusChanged()
+    }
+
+    /**
+     * @description Whether a picked folder is this phone's vault already: Oxidian in it says it syncs this vault as this
+     * person. A folder that can't be read is not.
+     */
+    fun holdsThisVault(tree: Uri): Boolean {
+        val pairing = pairing() ?: return false
+        return try {
+            markerVerdict(VaultReader(appContext.contentResolver, tree, DocumentsContract.getTreeDocumentId(tree)).marker(), pairing) == LinkState.LINKED
+        } catch (e: VaultUnreadable) {
+            // RECOVER: what picked it says so itself when it can't be used.
+            Log.w(TAG, "[oxidian-companion] couldn't look whether the picked folder holds the vault", e)
+            false
+        }
     }
 
     /**

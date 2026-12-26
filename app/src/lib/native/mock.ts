@@ -239,10 +239,10 @@ function status(): Status {
 	}
 }
 
-/** The contract's `VaultSetup`, decided as Kotlin's `VaultSetup.state` does. */
 /** `gone` until the vault is unlinked or installed again. */
 let goneForgotten = false
 
+/** The contract's `VaultSetup`, decided as Kotlin's `VaultSetup.state` does. */
 function vaultSetup(): VaultSetup {
 	const { pending, installed, obsidian } = state.vault
 	const live = pending !== null && Date.now() < pending.expires

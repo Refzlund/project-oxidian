@@ -99,6 +99,8 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         val now = System.currentTimeMillis()
         val fetch = now - lastResumeFetch >= 60_000
         if (fetch) lastResumeFetch = now
+        // The vault's folder may have been deleted or moved meanwhile.
+        KnownVault.forget()
         // Apart from the fetch, which may wait on the network.
         scope.launch { OxidianGuard.check(activity) }
         scope.launch {
@@ -422,6 +424,14 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         val tree = result.data?.data
         if (result.resultCode != Activity.RESULT_OK || tree == null) {
             invoke.ok(InstallFlow.json(activity))
+            return@run
+        }
+        // Their vault is in there (they moved it, or never lost it): it is used from there rather than installed again.
+        if (!InstallFlow.installing() && Core.holdsThisVault(tree)) {
+            Core.linkVault(tree)
+            InstallFlow.setAside(activity)
+            OxidianGuard.check(activity)
+            invoke.ok(InstallFlow.json(activity).put("found", Core.vaultSetup().linked?.location))
             return@run
         }
         invoke.ok(InstallFlow.folderPicked(activity, tree))

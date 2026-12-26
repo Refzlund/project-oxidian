@@ -32,8 +32,16 @@ enum class Presence {
     UNKNOWN,
 }
 
-/** The file the plugin keeps a synced folder's id in. */
-private const val FOLDER_ID_FILE = ".oxidian/folder-id"
+/**
+ * The file a synced folder's own id is in (sync-client `folder-identity.ts`): the plugin writes one, and so does an install.
+ * → WHY an install does: Obsidian knows a vault by its folder's path, so a vault installed again where an old one was gets
+ *   the old one's list of files. The id says it is another folder; without it, files not downloaded here could be taken
+ *   for deleted, on the server too.
+ */
+const val FOLDER_ID_FILE = ".oxidian/folder-id"
+
+/** @description A new folder's id, as its file's bytes: letters, digits and dashes, as the plugin reads it. */
+fun newFolderId(): ByteArray = java.util.UUID.randomUUID().toString().toByteArray(Charsets.UTF_8)
 
 /** Oxidian's own folder in a vault: it stays when its files go missing (vault/guard/), so that is no lost vault. */
 const val OXIDIAN_FOLDER = ".obsidian/plugins/$OXIDIAN_ID"

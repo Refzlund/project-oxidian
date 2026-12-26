@@ -224,6 +224,8 @@ export interface InstallState {
 	quietDays: number | null
 	/** A code for the vault is kept (made for "Choose what to keep"): Install needs no second "Confirm it's you". */
 	codeReady: boolean
+	/** Only in `installPickFolder`'s answer: the vault is in the picked folder already (where, in words), and the app uses it from there now. */
+	found?: string
 	/** "Confirm it's you" passed within the last 5 minutes: Install starts without asking again. */
 	checkFresh: boolean
 }
@@ -613,7 +615,8 @@ export interface NativeMethods {
 	installState: { args: Record<string, never>; result: InstallState }
 	/**
 	 * Asks for the folder to put the vault in (the picker opens on Documents) and names the vault folder in it; the size
-	 * follows as `install` events. Resolves with the state as it was when the picker was closed without a folder.
+	 * follows as `install` events. Resolves with the state as it was when the picker was closed without a folder, or with
+	 * `found` when the vault is in that folder already. Rejects `is-vault` for another Obsidian vault's folder.
 	 */
 	installPickFolder: { args: Record<string, never>; result: InstallState }
 	/**

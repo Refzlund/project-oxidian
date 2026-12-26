@@ -166,6 +166,13 @@ data class VaultSetup(
     /** @description After installing: the code is inside the vault now, so it's dropped here. */
     fun installedAt(vault: InstalledVault): VaultSetup = copy(pending = null, installed = vault, forgotten = null)
 
+    /**
+     * @description Without the folders the vault is gone from (a new install starts, or it was found in another).
+     * @param gone - which those are
+     */
+    fun withoutGone(gone: VaultGone): VaultSetup =
+        copy(installed = installed?.takeIf { !gone.installed }, linked = linked?.takeIf { !gone.linked }, forgotten = installed?.takeIf { gone.installed } ?: forgotten)
+
     /** @description With note texts read from this folder (or none, `null`). */
     fun linking(folder: LinkedVault?): VaultSetup = copy(linked = folder, forgotten = forgotten.takeIf { folder == null })
 
@@ -185,10 +192,10 @@ data class VaultSetup(
     /**
      * @description The vault's name in Obsidian on this phone, which is its folder's.
      * @param gone - the folders it isn't in any more
-     * @param paired - the vault's name as the pairing has it, when no folder is known here
+     * @param paired - the vault's name as the pairing has it, when no folder was ever known here
      */
     fun nameInObsidian(gone: VaultGone, paired: String?): String? =
-        installed?.takeIf { !gone.installed }?.folder ?: linked?.takeIf { !gone.linked }?.folder ?: paired
+        installed?.takeIf { !gone.installed }?.folder ?: linked?.takeIf { !gone.linked }?.folder ?: forgotten?.folder ?: paired
 
     /** @description What survives forgetting the pairing: only where the vault is (see the file note). */
     fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed, linked = null)

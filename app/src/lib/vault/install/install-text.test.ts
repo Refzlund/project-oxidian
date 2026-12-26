@@ -54,11 +54,12 @@ test('the done screen says what Oxidian still brings', () => {
 
 test('the guide names the vault’s own folder', () => {
 	const steps = guideSteps('Documents/Family')
-	expect(steps).toHaveLength(5)
-	expect(steps[0]).toContain('Manage vaults')
-	expect(steps[1]).toContain('Use my existing vault')
-	expect(steps[3]).toBe('Pick Documents/Family.')
-	expect(steps[4]).toContain('Trust author and enable plugins')
+	expect(steps).toHaveLength(4)
+	expect(steps[2]).toBe('Pick Documents/Family.')
+	expect(steps[0]).toContain('Use my existing vault')
+	// An old vault, opened first, has another way there: Obsidian's vault list, whose button this is.
+	expect(steps[0]).toContain('“Manage vaults”, then “Open folder as vault”')
+	expect(steps[3]).toContain('Trust author and enable plugins')
 })
 
 test('the vault folder’s path follows its name as it is typed', () => {
