@@ -675,7 +675,7 @@ const html = (body: string, status = 200) => new Response(body, { status, header
  * @description Serves a join link: the page, its JSON (`info`, for the companion app; `folders`, for the setup
  *   program's "what this device keeps" step, every depth with `?nested=1`), the ready vault, or the Windows setup
  *   program. Every answer for an unusable code is the page saying the link no longer works (the JSON ones: 409
- *   `invite-used`).
+ *   `invite-used`, and 500 where the vault couldn't look it up).
  * @param what - '' for the page, 'info', 'folders', 'vault.zip' or 'setup.exe'
  */
 async function joinRoute(request: Request, platform: Platform, vaultId: string, code: string, what: string): Promise<Response> {
@@ -688,7 +688,10 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		const reply = await vault!.call(name, args);
 		return reply.ok ? (reply.value as T) : null;
 	};
-	const info = vault ? await ask<JoinInfo>('peekInvite', code) : null;
+	const peeked = vault ? await vault.call('peekInvite', [code]) : null;
+	// → KEY: 409 says for sure that the code can't be used: Oxidian deletes a vault's join file at that word. A vault that couldn't look it up says so.
+	if (peeked && !peeked.ok && (what === 'info' || what === 'folders')) return fail('server-error');
+	const info = peeked?.ok ? (peeked.value as JoinInfo | null) : null;
 	if (what === 'info') return info ? json(info) : fail('invite-used');
 	if (what === 'folders') {
 		if (!info) return fail('invite-used');
@@ -703,8 +706,8 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		// Opt-in too (`JoinFilesListing`): only a setup program that offers a mode per file asks for the files.
 		const withFiles = params.get('files') === '1';
 		const reply = await vault!.call('joinFolders', [code, nested, withFiles]);
-		if (!reply.ok && reply.code === 'forbidden') return fail('forbidden');
-		const folders = reply.ok ? (reply.value as (JoinFolders | JoinNestedFolders) & JoinFilesListing | null) : null;
+		if (!reply.ok) return fail(reply.code === 'forbidden' ? 'forbidden' : 'server-error');
+		const folders = reply.value as ((JoinFolders | JoinNestedFolders) & JoinFilesListing) | null;
 		if (!folders) return fail('invite-used');
 		// Folder names are the vault's: never kept by a cache between the setup program and the server.
 		const answer = json(folders);

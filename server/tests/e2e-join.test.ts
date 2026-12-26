@@ -172,6 +172,27 @@ describe('the join page', () => {
 		expect((await fetch(`${world.server.url}/join/nope/${code}/info`)).status).toBe(409);
 	});
 
+	test('a vault that fails to look a code up says that, and never that the code was used', async () => {
+		const code = await arthur.engine.api.invite('device', false, undefined, { personId: basia.info.personId });
+		const core = world.server.core(world.vault);
+		const { peekInvite } = core;
+		const quiet = console.error;
+		console.error = () => {};
+		core.peekInvite = () => {
+			throw new Error('disk I/O error');
+		};
+		try {
+			for (const what of ['info', 'folders']) {
+				const answer = await page(code, what);
+				expect([answer.status, await answer.json()]).toEqual([500, { error: 'server-error' }]);
+			}
+		} finally {
+			core.peekInvite = peekInvite;
+			console.error = quiet;
+		}
+		expect((await page(code, 'info')).status).toBe(200);
+	});
+
 	test('the ready vault holds Oxidian as the vault has it, switched on, and the join file', async () => {
 		const code = await arthur.engine.api.invite('device', false, undefined, { personId: basia.info.personId, vaultName: 'Family: Home' });
 		const res = await page(code, 'vault.zip');
