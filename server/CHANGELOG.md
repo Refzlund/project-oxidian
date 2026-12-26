@@ -1,5 +1,32 @@
 # @oxidian/server
 
+## 0.11.10
+
+### Patch Changes
+
+- ae99d48: A note no longer goes back to an older text when its folder has other capitals in the vault than on the disk.
+  
+  - On Windows, macOS and Android, `Plans` and `plans` are one folder. Where the vault knew it by one name and the disk by the other, Oxidian could take a note in it for a new one after a program had written it. The newest text then ended up in a conflict copy, and the older one was put back.
+  - A note that got new capitals in its name and was written into while Obsidian was closed no longer gives a conflict copy either.
+  - Two computers whose folders differ in capitals alone no longer tell each other to rename them again and again. Each keeps its own.
+  - A program that asks whether such a file is on the server now gets the right answer. It used to stay "waiting".
+- ae99d48: The list of changes a device asks for says of each file where it is now.
+- Updated dependencies [ae99d48]
+- Updated dependencies [ae99d48]
+- Updated dependencies [ae99d48]
+- Updated dependencies [ae99d48]
+  - @oxidian/sync-client@0.6.9
+  - @oxidian/content@0.1.16
+  - @oxidian/protocol@0.7.5
+  - @oxidian/cli@0.5.11
+  - @oxidian/notes@0.1.16
+  - @oxidian/access@0.1.16
+  - @oxidian/filters@0.1.16
+  - @oxidian/metadata@0.1.16
+  - @oxidian/paths@0.1.16
+  - @oxidian/calendar@0.1.16
+  - @oxidian/drawing@0.2.13
+
 ## 0.11.9
 
 ### Patch Changes

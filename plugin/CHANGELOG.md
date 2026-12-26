@@ -1,5 +1,36 @@
 # @oxidian/plugin
 
+## 0.17.2
+
+### Patch Changes
+
+- ae99d48: A note no longer goes back to an older text when its folder has other capitals in the vault than on the disk.
+  
+  - On Windows, macOS and Android, `Plans` and `plans` are one folder. Where the vault knew it by one name and the disk by the other, Oxidian could take a note in it for a new one after a program had written it. The newest text then ended up in a conflict copy, and the older one was put back.
+  - A note that got new capitals in its name and was written into while Obsidian was closed no longer gives a conflict copy either.
+  - Two computers whose folders differ in capitals alone no longer tell each other to rename them again and again. Each keeps its own.
+  - A program that asks whether such a file is on the server now gets the right answer. It used to stay "waiting".
+- ae99d48: When a spreadsheet or a drawing is open in its own tab and another program saves its file while you or somebody else works in it, everything stays: the cells that were typed, the shapes that were drawn, and what the program wrote. A few cells in a row used to go now and then, for everyone. It's the same without a sync server. Only where both change the same cell, one of the two is kept.
+  
+  The file of a spreadsheet or a drawing is no longer empty for a moment as it's saved on a computer, so a program that reads it just then finds all of it.
+  
+  One case is left. Cells that a program took out by saving an older text are put back some milliseconds later. When it changes the file again before that, they are gone for good: a script that fills a sheet in a quick loop can take out everything that was typed in that moment, not just a cell or two.
+- ae99d48: Settings → Oxidian → Sync → Recently deleted has a button "Versions" on each deleted note. It shows the earlier texts that are kept for 30 days, and copies or restores the one you want. Until now only the last text came back. The history of a note that is there has a button to copy a text, too.
+- Updated dependencies [ae99d48]
+- Updated dependencies [ae99d48]
+- Updated dependencies [ae99d48]
+- Updated dependencies [ae99d48]
+  - @oxidian/sync-client@0.6.9
+  - @oxidian/content@0.1.16
+  - @oxidian/protocol@0.7.5
+  - @oxidian/notes@0.1.16
+  - @oxidian/access@0.1.16
+  - @oxidian/filters@0.1.16
+  - @oxidian/metadata@0.1.16
+  - @oxidian/paths@0.1.16
+  - @oxidian/calendar@0.1.16
+  - @oxidian/drawing@0.2.13
+
 ## 0.17.1
 
 ### Patch Changes

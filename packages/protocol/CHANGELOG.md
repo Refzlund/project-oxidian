@@ -1,5 +1,11 @@
 # @oxidian/protocol
 
+## 0.7.5
+
+### Patch Changes
+
+- ae99d48: The list of changes a device asks for says of each file where it is now.
+
 ## 0.7.4
 
 ### Patch Changes
