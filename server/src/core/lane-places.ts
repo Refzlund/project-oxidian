@@ -41,7 +41,7 @@ interface Known extends Pair {
 }
 
 /** A path standing for more places than this is kept from every access: which they all are isn't worked out. */
-const PLACES_MAX = 200;
+export const PLACES_MAX = 200;
 
 const at = (folder: string, rest: string): string => [folder, rest].filter(Boolean).join('/');
 

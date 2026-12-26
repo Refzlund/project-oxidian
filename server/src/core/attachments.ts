@@ -79,7 +79,7 @@ export interface Asking {
 }
 
 /** The tables that hold rows about one file each, by its id. */
-export const BY_FILE: ReadonlySet<string> = new Set(['files', 'access', 'embed_access', 'kept_closed', 'agent_files', 'embeds']);
+export const BY_FILE: ReadonlySet<string> = new Set(['files', 'access', 'embed_access', 'kept_closed', 'made_closed', 'agent_files', 'embeds']);
 /** The others that access to an attachment goes by. */
 export const FOR_ALL: ReadonlySet<string> = new Set(['people', 'rules', 'path_settings', 'meta']);
 /** Those that only what others keep here goes by too: what is Private to agents (agent-privacy.ts). */

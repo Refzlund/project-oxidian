@@ -1,7 +1,7 @@
-import { checkStructured, merge3 } from '@oxidian/content';
+import { checkStructured, merge3, rebaseLines } from '@oxidian/content';
 import { adminOnly, isText, pluginCodeDir } from '@oxidian/paths';
 import { olderVersion, SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, sendDelete, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, sendDelete, whileEmpty, type Ctx } from './context';
 import { lostToAWrite, putOldBack } from './cut-short';
 import { isContent, mayComeBack } from './deleted-there';
 import { sameStat } from './landing';
@@ -58,6 +58,7 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 	// read whole to hash (a large video, at every pass). Nothing is known from the server here (`remote` undefined).
 	// (Oxidian's own code is small enough to hash, and may turn out to stay here: asked further down.)
 	const own = isOwnCode(ctx, path);
+	if (rec && rec.size > 0) await whileEmpty(ctx, path);
 	if (remote === undefined) {
 		const stat = await ctx.fs.stat(path);
 		if (stat && stillStays(ctx, path, rec, stat)) return;
@@ -226,6 +227,42 @@ async function execute(
 }
 
 /**
+ * @description Another program wrote a text file whole, from what it had read before somebody else's change came into it (`JustWritten`): that change is
+ *   put into it again. Where both changed the same lines, the program's text lies beside it.
+ * → NOTE: not in the settings folder, whose files Obsidian writes from what it holds itself.
+ * @returns whether the file was written: it's looked at anew then
+ */
+async function putBackIn(ctx: Ctx, path: string, rec: TreeRecord): Promise<boolean> {
+	if (path.startsWith(`${ctx.configDir}/`) || !keepsBase(ctx, path, rec.size)) return false;
+	const base = await ctx.store.get<string>(`base:${rec.fileId}`);
+	if (base === undefined || !(await ctx.fs.stat(path))) return false;
+	const text = await ctx.fs.readText(path);
+	// (Merged a moment ago and not sent yet, it held more than the base says: see `conflict`.)
+	const last = (rec.mtime === -1 && ctx.justWritten.heldBy(rec.fileId)) || base;
+	const older = await ctx.olderThan(path, rec.fileId, text, last);
+	if (!older) return false;
+
+	const merged = ctx.justWritten.merge(rec.fileId, { older, now: text, last }, (from, other, keepsBoth) => {
+		if (keepsBoth === undefined) return { text };
+		const lines = (keepsBoth ? rebaseLines : merge3)(from, text, other);
+		return 'text' in lines && checkStructured(path, lines.text) ? lines : { conflict: true };
+	});
+	const both = 'text' in merged ? merged.text : null;
+	if (both === text) return false;
+	if (both === null) {
+		mayConflict(ctx, path);
+		const copy = await conflictPath(ctx, path);
+		await ctx.fs.writeText(copy, text);
+		ctx.events.emit('conflict', { path, copy });
+		ctx.again(copy);
+	}
+	// (Saved again since: the next look finds that.)
+	if (await ctx.fs.replaceText(path, text, both ?? last)) ctx.justWritten.wrote(rec.fileId, text, both ?? last);
+	await lookAgain(ctx, path);
+	return true;
+}
+
+/**
  * Uploads the file at `path` and commits it. `disk`: what the plan read of it, whose chunk hashes (if it was read)
  * stand for the first of the upload's two reads (see `Transfers.upload`).
  */
@@ -249,6 +286,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	if (refused && refused === (read?.hash ?? (await ctx.transfers.hashFile(path)).hash)) return ctx.leaving.forbid(path);
 	// Asked for the content about to be read below: a clash can bring other content here than the look began with.
 	if (!(await ctx.leaving.mayGo(path, before, read?.hash))) return;
+	if (rec && (await putBackIn(ctx, path, rec))) return;
 	const known = read?.chunks ? { hashes: new Set(read.chunks), missing: await ctx.transfers.missing(read.chunks) } : undefined;
 	// Read with the upload, not after the commit: a save made here meanwhile isn't what was sent (see `keepBase`).
 	const text = keepsBase(ctx, path, before.size) ? await ctx.fs.readText(path) : null;
@@ -447,7 +485,7 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 		if (at) ctx.progress.downloaded.files++;
 		if (at === path) {
 			if (arrival.gaveWay) tellReplaced(ctx, path, arrival.gaveWay);
-			return await arrived(ctx, path, remote);
+			return await arrived(ctx, path, remote, arrival.moved);
 		}
 		if (at) return await keptBeside(ctx, path, at, remote);
 	} catch (e) {
@@ -473,15 +511,30 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
  */
 const movesAlong = (ctx: Ctx, path: string): boolean => !!ctx.tree.get(path) && ctx.movingFrom(path);
 
-/** The server's version is in place at `path`. */
-async function arrived(ctx: Ctx, path: string, remote: FileMeta): Promise<void> {
-	const stat = (await ctx.fs.stat(path))!;
-	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: stat.mtime });
+/**
+ * The server's version is in place at `path`.
+ * @param moved - the conflict copy that the file here was moved to for it
+ */
+async function arrived(ctx: Ctx, path: string, remote: FileMeta, moved: string | null = null): Promise<void> {
+	const base = () => ctx.store.get<string>(`base:${remote.fileId}`);
+	const aside = moved && (await ctx.fs.stat(moved));
+	const [stat, before] = [(await ctx.fs.stat(path))!, aside && keepsBase(ctx, path, aside.size) ? await ctx.fs.readText(moved) : await base()];
+	// → KEY: a program may have saved the file right after this came, with what it had read before, and that may be just as long. So a text that was here
+	//   already is read for what it holds: taken for what came, it would go up later as if nothing had been taken out.
+	const isIt = before === undefined || !keepsBase(ctx, path, remote.size) || (await ctx.transfers.hashFile(path)).hash === remote.hash;
+	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: isIt ? stat.mtime : -1 });
 	if (ctx.gone) {
 		await ctx.gone.came(path);
 		await ctx.gone.others(path);
 	}
 	await keepBase(ctx, path, remote.fileId);
+	let after = await base();
+	if (after === undefined && before !== undefined && keepsBase(ctx, path, remote.size)) {
+		// So that it can be told, what came is asked for once more. (RECOVER: it can't be had now. Then nothing is known of what both had, as ever.)
+		after = await ctx.transfers.text(remote).catch(() => undefined);
+		if (after !== undefined) await ctx.store.set(`base:${remote.fileId}`, after);
+	}
+	if (after !== undefined) ctx.justWritten.wrote(remote.fileId, before, after);
 	ctx.events.emit('remote-file', { path, deleted: false });
 }
 
@@ -660,6 +713,8 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 		if (base !== undefined) {
 			// → KEY: ours is read last: theirs takes a request, and a save made here during it would be written over.
 			const theirs = await ctx.transfers.text(remote);
+			await whileEmpty(ctx, path);
+			if (await putBackIn(ctx, path, rec)) return;
 			const ours = (await ctx.fs.stat(path)) ? await ctx.fs.readText(path) : null;
 			const merged = ours === null ? null : merge3(base, ours, theirs);
 			if (merged && 'text' in merged && checkStructured(path, merged.text)) {
@@ -667,6 +722,7 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 				if (!(await ctx.fs.replaceText(path, ours!, merged.text))) return lookAgain(ctx, path);
 				await ctx.gone?.others(path);
 				await ctx.tree.set({ ...rec, version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
+				ctx.justWritten.wrote(rec.fileId, ours!, merged.text);
 				await ctx.store.set(`base:${rec.fileId}`, theirs);
 				if (merged.text !== theirs) await upload(ctx, path, ctx.tree.get(path), depth);
 				else await syncBlob(ctx, path, remote, depth + 1);

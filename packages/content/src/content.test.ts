@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { checkStructured, chunkStream, contentHash, createChunker, merge3, rebaseLines, sha256 } from './index';
+import { checkStructured, chunkStream, contentHash, createChunker, merge3, rebaseLines, rebaseWords, sha256 } from './index';
 
 const small = { min: 64, avg: 256, max: 1024 };
 
@@ -229,6 +229,48 @@ describe('rebaseLines (moving one side’s edits onto the other’s newer text)'
 		// Note text inserted at the same place as a comment section: the text first, whichever side wrote which.
 		expect(rebaseLines('Note\n', `Note\n\n${section(T1)}`, 'Note\nMore\n')).toEqual({ text: `Note\nMore\n\n${section(T1)}` });
 		expect(rebaseLines('Note\n', 'Note\nMore\n', `Note\n\n${section(T1)}`)).toEqual({ text: `Note\nMore\n\n${section(T1)}` });
+	});
+});
+
+describe('rebaseWords (as rebaseLines, and word by word where both changed one line)', () => {
+	test('two changes in one line both stay', () => {
+		expect(rebaseWords('- [ ] milk\n- [ ] eggs\n', '- [x] milk\n- [ ] eggs\n', '- [ ] milk and bread\n- [ ] eggs\n')).toEqual({ text: '- [x] milk and bread\n- [ ] eggs\n' });
+		expect(rebaseWords('the plan for all\n', 'the plan for its own\n', 'the plan for all and hers\n')).toEqual({ text: 'the plan for its own and hers\n' });
+	});
+
+	test('one word changed differently on both sides, or taken out on one, is a clash', () => {
+		expect(rebaseWords('the plan for all\n', 'the plan for us\n', 'the plan for them\n')).toEqual({ conflict: true });
+		expect(rebaseWords('a\nthe plan for all\n', 'a\n', 'a\nthe big plan for all\n')).toEqual({ conflict: true });
+		// (A sign on a letter is a part of its word.)
+		expect(rebaseWords('यह किताब है\n', 'यह कीताब है\n', 'यह किताबें है\n')).toEqual({ conflict: true });
+	});
+
+	test('an addition that one side has more of by now is there once', () => {
+		for (const [base, ours, theirs, both] of [
+			['a\n', 'a\none two ', 'a\none two three ', 'a\none two three '],
+			['a\n', 'a\none\ntwo ', 'a\none\ntwo three\nfour ', 'a\none\ntwo three\nfour '],
+			['a b\n', 'a c b\n', 'a c d b\n', 'a c d b\n'],
+			['a\n', 'a\n- ', 'a\n- its own\n', 'a\n- its own\n- ']
+		])
+			expect(rebaseWords(base, ours, theirs)).toEqual({ text: both });
+	});
+
+	test('a line that only begins with what somebody else has begun to type stays whole, beside it', () => {
+		for (const [typed, line] of [['T', 'Task: call Bob'], ['call', 'call Bob'], ['milk', 'bread']]) {
+			expect(rebaseWords('a\n', `a\n${line}\n`, `a\n${typed}`)).toEqual({ text: `a\n${line}\n${typed}` });
+			expect(rebaseWords('a\n', `a\n${line}\n`, `a\n${typed}\n`)).toEqual({ text: `a\n${typed}\n${line}\n` });
+			for (const base of ['a', 'a\n']) expect(rebaseWords(base, `a\n${line}`, `a\n${typed}`)).toEqual({ text: `a\n${typed}\n${line}` });
+			expect(rebaseWords('a', `a\n${line}\n`, `a\n${typed}`)).toMatchObject({ text: expect.stringMatching(new RegExp(`^a\n(${line}\n${typed}|${typed}\n${line})\n?$`)) });
+		}
+	});
+
+	test('where whole lines will do, as rebaseLines', () => {
+		for (const [base, ours, theirs] of [
+			['a\nb', 'a\nb\nc', 'a\nb\nd'],
+			['a\nhers', 'a\nhers\ncaptured\n', 'a\nhers and more\n'],
+			['a\nb\nc\n', 'a\nB\nc\n', 'a\nb\nC\n']
+		])
+			expect(rebaseWords(base, ours, theirs)).toEqual(rebaseLines(base, ours, theirs));
 	});
 });
 

@@ -184,7 +184,7 @@ export async function agentRoutes(r: VaultRequest, p: Principal): Promise<Respon
 		const agent = (await call('agentCreate', p, req, await hashOf(secret))) as Agent;
 		return withKey(agent, secret);
 	}
-	if (get && rest === 'agents/me') return json(await call('agentSelf', p));
+	if (get && rest === 'agents/me') return json(await call('agentSelf', p, r.url.searchParams.has('closed')));
 	const one = /^agents\/([A-Za-z0-9_-]{8,32})(?:\/(key|end|changes|use|log|seen|allow-deletes))?$/.exec(rest);
 	if (one) {
 		const [, id, what] = one;

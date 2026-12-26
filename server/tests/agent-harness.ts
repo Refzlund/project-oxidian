@@ -54,6 +54,20 @@ export async function joinAgent(world: World, made: MadeAgent, keep: string[] = 
 	return Object.assign(joined, { session, machine: machine.name, calls: new AgentApi(joined.engine.api) });
 }
 
+/**
+ * A server from before it kept from others what an access with Private files makes and said so (`AgentAudience.newWaits`), and before it
+ * could be asked about a new file (`files/new`): its machine alone holds back what may be a missing file.
+ */
+export function olderServer(net: typeof fetch = fetch): typeof fetch {
+	return (async (url: string, init?: RequestInit) => {
+		if (/\/files\/new$/.test(url)) return Response.json({ error: 'not-found' }, { status: 404 });
+		const answer = await net(url, init);
+		if (!answer.ok || !/\/(changes\?since=\d+|snapshot)$/.test(url)) return answer;
+		const { newWaits: _, ...said } = (await answer.json()) as { newWaits?: true };
+		return Response.json(said);
+	}) as typeof fetch;
+}
+
 /** Commits as a device or machine, past its engine, which then hears of it from the log as the others do. */
 export async function commitAs(world: World, d: TestDevice, ...ops: CommitOp[]): Promise<CommitResult[]> {
 	return (await rawAs(world, d, 'POST', 'commit', { ops })).body.results;

@@ -195,6 +195,7 @@ function keepCommentsAround(base: string[], commented: string[], changed: string
 }
 
 const endsLine = (text: string) => text === '' || text.endsWith('\n');
+const hasLineEnd = (lines: readonly string[]) => !!lines.at(-1)?.endsWith('\n');
 const withLineEnd = (text: string) => (endsLine(text) ? text : `${text}\n`);
 
 /**
@@ -304,22 +305,27 @@ function applyRuns(base: readonly string[], from: number, to: number, runs: read
 
 /**
  * @description What a stretch where both sides changed the base becomes, or null when it's a real clash: the same
- *   change on both sides is taken once; two different insertions at one place are both kept (theirs first, comment
- *   lines last, as `keepBothInsertions`); comment lines beside the other side's change are kept around it.
+ *   change on both sides is taken once; two different insertions at one place are both kept (theirs first, or the one
+ *   without a line ending last, as the other would go on in its line; comment lines last, as `keepBothInsertions`); comment lines beside the other side's change are kept around it.
  */
 function resolveClash(base: string[], ours: string[], theirs: string[]): string[] | null {
 	if (same(ours, theirs)) return ours;
-	if (base.length === 0) return keepBothInsertions(ours, theirs) ?? [...theirs, ...ours];
+	if (base.length === 0) return keepBothInsertions(ours, theirs) ?? (hasLineEnd(ours) && !hasLineEnd(theirs) ? [...ours, ...theirs] : [...theirs, ...ours]);
 	return keepCommentsAround(base, ours, theirs) ?? keepCommentsAround(base, theirs, ours) ?? keepBothCommentChanges(base, ours, theirs);
 }
 
-/** `rebaseLines` over whole lines: the merged text, or null on a clash (or texts too different to diff cheaply). */
-function rebaseRuns(base: string, ours: string, theirs: string): string | null {
-	const o = splitLines(base);
-	const a = splitLines(ours);
-	const b = splitLines(theirs);
-	const ma = matchLines(o, a);
-	const mb = matchLines(o, b);
+/** How a stretch that both sides changed is resolved, piece by piece; null: it's a clash. */
+type Resolves = (base: string[], ours: string[], theirs: string[]) => string[] | null;
+/** So many words of one stretch may be different for it to be compared word by word. */
+const WORD_EDITS = 400;
+
+/** `rebaseLines` over whole lines, or other pieces: the merged text, or null on a clash (or texts too different to diff cheaply). */
+function rebaseRuns(base: string, ours: string, theirs: string, resolve: Resolves = resolveClash, split = splitLines, maxEdits?: number): string | null {
+	const o = split(base);
+	const a = split(ours);
+	const b = split(theirs);
+	const ma = matchLines(o, a, maxEdits);
+	const mb = matchLines(o, b, maxEdits);
 	if (!ma || !mb) return null;
 	const mine = runsOf(o, a, ma);
 	const others = runsOf(o, b, mb);
@@ -358,7 +364,7 @@ function rebaseRuns(base: string, ours: string, theirs: string): string | null {
 			else break;
 			stretch.to = Math.max(stretch.to, ours[ours.length - 1].to, theirsRuns[theirsRuns.length - 1].to);
 		}
-		const lines = resolveClash(o.slice(stretch.from, stretch.to), applyRuns(o, stretch.from, stretch.to, ours), applyRuns(o, stretch.from, stretch.to, theirsRuns));
+		const lines = resolve(o.slice(stretch.from, stretch.to), applyRuns(o, stretch.from, stretch.to, ours), applyRuns(o, stretch.from, stretch.to, theirsRuns));
 		if (!lines) return null;
 		put(stretch.from, stretch.to, lines);
 	}
@@ -378,14 +384,54 @@ function rebaseRuns(base: string, ours: string, theirs: string): string | null {
  * @example rebaseLines('a\nb\nc\n', 'a\nB\nc\n', 'a\nb\nC\n') // { text: 'a\nB\nC\n' }, where merge3 clashes
  */
 export function rebaseLines(base: string, ours: string, theirs: string): { text: string } | { conflict: true } {
+	return rebase(base, ours, theirs, resolveClash);
+}
+
+/**
+ * As `rebaseLines`, and where both sides changed one line, word by word: only one word that both changed differently, or that one changed and the
+ * other took out, is a conflict. Two additions at one place are the same one where theirs begins with ours: that side had more of it.
+ * @example rebaseWords('- [ ] milk\n', '- [x] milk\n', '- [ ] milk and bread\n') // { text: '- [x] milk and bread\n' }
+ */
+export function rebaseWords(base: string, ours: string, theirs: string): { text: string } | { conflict: true } {
+	// (The very end that ours was added at, and theirs went on from: no line of it has an ending yet.)
+	if (ours.startsWith(base) && /[\p{L}\p{N}]/u.test(ours.slice(base.length)) && theirs.startsWith(ours)) return { text: theirs };
+
+	const byWords: Resolves = (from, a, b) => {
+		const lines = resolveOnce(from, a, b);
+		if (lines) return lines;
+		const text = rebaseRuns(from.join(''), a.join(''), b.join(''), resolveOnce, splitWords, WORD_EDITS);
+		return text === null ? null : splitLines(text);
+	};
+	const byLines = rebase(base, ours, theirs, resolveOnce);
+	return 'text' in byLines ? byLines : rebase(base, ours, theirs, byWords);
+}
+
+/**
+ * `resolveClash`, and of two additions theirs, where it begins with ours: it's what ours is a part of. (Not of a mere "- ": that is any line's beginning.)
+ * → GOTCHA: not the other way round. Theirs may be the first letter of what somebody only begins to type, which ours begins with by chance: their words
+ *   would go on inside that line.
+ */
+const resolveOnce: Resolves = (base, ours, theirs) => {
+	const [a, b] = [ours.join(''), theirs.join('')];
+	return !base.length && /[\p{L}\p{N}]/u.test(a) && b.startsWith(a) ? theirs : resolveClash(base, ours, theirs);
+};
+
+/** Words, and each thing between them by itself. */
+const splitWords = (text: string): string[] => text.match(/[\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]/gu) ?? [];
+
+function rebase(base: string, ours: string, theirs: string, resolve: Resolves): { text: string } | { conflict: true } {
 	if (ours === theirs) return { text: ours };
 	if (base === ours) return { text: theirs };
 	if (base === theirs) return { text: ours };
 
-	const merged = rebaseRuns(base, ours, theirs);
-	if (merged !== null) return { text: merged };
-
-	const unended = [base, ours, theirs].some((text) => !endsLine(text));
-	const ended = unended ? rebaseRuns(withLineEnd(base), withLineEnd(ours), withLineEnd(theirs)) : null;
-	return ended === null ? { conflict: true } : { text: endedLike(ended, base, ours, theirs) };
+	const asTheyAre = () => rebaseRuns(base, ours, theirs, resolve);
+	const withEnds = () => {
+		if ([base, ours, theirs].every(endsLine)) return null;
+		const ended = rebaseRuns(withLineEnd(base), withLineEnd(ours), withLineEnd(theirs), resolve);
+		return ended === null ? null : endedLike(ended, base, ours, theirs);
+	};
+	// (Neither side's last line has an ending: one of two that were added there would go on in the other.)
+	const isOpen = !endsLine(ours) && !endsLine(theirs);
+	const text = isOpen ? (withEnds() ?? asTheyAre()) : (asTheyAre() ?? withEnds());
+	return text === null ? { conflict: true } : { text };
 }

@@ -230,11 +230,27 @@ test('whoever asks all the time waits longer and longer, for looks and for the s
 		await fs.utimes(join(folder(), `q${i}.ask.json`), now, now)
 		await tick()
 	}
-	expect(looks).toBeLessThan(30)
-	expect(requests).toBeLessThan(110)
+	expect(looks).toBeLessThan(40)
+	expect(requests).toBeLessThan(170)
 	expect(requests).toBeGreaterThan(20)
 	// (600 turns on the real disk: on a busy computer they take longer than the usual 5 s.)
 }, 120_000)
+
+test('whoever asks often, but not all the time, has each answer within a few seconds', async () => {
+	at = () => synced()
+	const waited: number[] = []
+	for (let i = 0; i < 60; i++) {
+		await ask(`q${i}`, { paths: ['a.md'] })
+		let seconds = 0
+		while (!(await answer(`q${i}`))?.done && seconds < 30) {
+			await tick()
+			seconds++
+		}
+		waited.push(seconds)
+		await tick(Math.max(1, 5 - seconds) * 1000)
+	}
+	expect(Math.max(...waited)).toBeLessThanOrEqual(5)
+}, 60_000)
 
 test('an answer that is not the last is renewed, also while a large file is being read', async () => {
 	await ask('q1', { paths: ['film.mp4'] })
@@ -544,7 +560,7 @@ test('whether others see it: only when asked, and that nobody does once all path
 	])
 })
 
-test('that somebody else sees a file is said as soon as that file is there, without a look, and holds', async () => {
+test('that somebody else sees a file is said as soon as that file is there, without a look, and once more with the last word', async () => {
 	others = ({ path }) => path !== 'mine.md'
 	let isThere = false
 	at = (path) => (path === 'film.mp4' && !isThere ? { state: 'waiting' } : synced())
@@ -566,7 +582,7 @@ test('that somebody else sees a file is said as soon as that file is there, with
 	done()
 	await held
 	await tick()
-	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { others: true }, 'film.mp4': { others: false }, 'mine.md': { others: false } } })
+	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { others: false }, 'film.mp4': { others: false }, 'mine.md': { others: false } } })
 	expect(looks).toBe(1)
 })
 
@@ -583,12 +599,39 @@ test('while something of this device waits it is not known that nobody sees a fi
 		const said = (await answer('q1'))!
 		expect([said.done, said.files!['Journal/'].others, said.files!['mine.md'].others]).toEqual([false, 'unknown', 'unknown'])
 	}
+	// All is said but for what waits; and what somebody saw is asked about each time.
+	expect((await answer('q1'))!).toMatchObject({ looked: true, files: { 'open.md': { others: true } } })
+	others = () => 'unknown'
+	await tick(16_000)
+	expect((await answer('q1'))!.files!['open.md'].others).toBe('unknown')
+	others = ({ path }) => path === 'open.md' || (waits ? 'unknown' : false)
 	// Another look at everything would say no more.
 	expect(looks).toBe(1)
 	waits = false
 	expect(await untilDone('q1')).toBeLessThan(25_000)
 	expect((await answer('q1'))!.files).toMatchObject({ 'Journal/': { others: false }, 'mine.md': { others: false }, 'open.md': { others: true } })
+	expect((await answer('q1'))!.looked).toBeUndefined()
 	expect(looks).toBe(2)
+})
+
+test('while something waits, that somebody sees a folder stands as long as the server says it; and nothing said before is the last word once sync is off', async () => {
+	await fs.mkdir(join(vault, 'Open'))
+	at = (path) => (path === 'film.mp4' ? { state: 'waiting' } : synced())
+	others = ({ path }) => path !== 'mine.md' || 'unknown'
+	await ask('q1', { paths: ['Open/', 'a.md', 'mine.md'], others: true })
+	await ask('q2', { paths: ['a.md', 'film.mp4'], others: true })
+	const said: unknown[] = []
+	for (let i = 0; i < 18; i++) {
+		await tick(5000)
+		const { looked, files } = (await answer('q1'))!
+		if (looked) said.push(files!['Open/'].others)
+	}
+	expect(said.length).toBeGreaterThan(10)
+	expect(new Set(said)).toEqual(new Set([true]))
+	expect((await answer('q2'))!.files!['a.md'].others).toBe(true)
+	on = false
+	await untilDone('q2')
+	expect((await answer('q2'))!.files!['a.md'].others).toBe('unknown')
 })
 
 test('many paths in one question cost no more than one', async () => {

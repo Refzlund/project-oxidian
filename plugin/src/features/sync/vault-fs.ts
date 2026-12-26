@@ -2,8 +2,11 @@ import type { App, DataAdapter, FileSystemAdapter } from 'obsidian'
 import { opensHiddenFolder } from '@oxidian/paths'
 import { LANDING_TRIES, PART, sameStat, type Entry, type Landing, type Stat, type Unseen, type VaultFs } from '@oxidian/sync-client'
 import { replaceFile, SMALL_FILE, type ReplacingDisk } from './replace-file'
+import { swapText, type TextDisk } from './swap-text'
 
 const PIECE = 4 * 1024 * 1024
+/** How often a note's file is opened that can't be right now, some milliseconds apart. */
+const OPEN_TRIES = 5
 
 /**
  * What both of Obsidian's vault adapters have inside, though its API doesn't declare it (as read from the desktop's
@@ -248,9 +251,10 @@ export class ObsidianVaultFs implements VaultFs {
 	}
 
 	/**
-	 * → KEY: `process` reads and writes in one step of Obsidian's file queue (1.15.1, desktop and phone), so nothing
-	 *   that writes through Obsidian (an editor, another plugin) comes in between.
-	 * → GOTCHA: another program can, in the moment between that read and that write, and so can anything between the look
+	 * → KEY: in one step of Obsidian's file queue, so nothing that writes through Obsidian (an editor, another plugin) comes in between: on a
+	 *   computer below the adapter (`swapText`), so that hardly anything of another program's does either, and nobody finds the file empty;
+	 *   elsewhere, and where that can't be, by `process`, which reads, empties and writes it (1.15.1, desktop and phone).
+	 * → GOTCHA: another program can, in the moment between `process`'s read and its write, and so can anything between the look
 	 *   for a file that must not be there and its making: what it wrote then is still lost.
 	 */
 	async replaceText(path: string, expected: string | null, text: string): Promise<boolean> {
@@ -260,6 +264,9 @@ export class ObsidianVaultFs implements VaultFs {
 			await this.writeText(path, text)
 			return true
 		}
+		// (Nothing is waited for elsewhere, not even this: a plugin that reads the file next is to stand behind it in the queue.)
+		const swapped = this.desktop ? await this.swapBelow(path, expected, text) : null
+		if (swapped !== null) return swapped
 		let same = false
 		const swap = (now: string) => ((same = now === expected) ? text : now)
 		const file = this.app.vault.getFileByPath(path)
@@ -273,6 +280,23 @@ export class ObsidianVaultFs implements VaultFs {
 			throw e
 		}
 		return same
+	}
+
+	/** `replaceText` on a computer, by `swapText`. Null: that can't be done with this file, or by this Obsidian, and nothing was. */
+	private async swapBelow(path: string, expected: string, text: string): Promise<boolean | null> {
+		const below = this.desktop ? this.belowAdapter() : null
+		const disk = below && nodeDisk()
+		if (!disk) return null
+		// (Another program may have the file for a moment, to put a new one in its place: Obsidian's own way could write over that one.)
+		for (let tries = 1; ; tries++) {
+			const swapped = await below.queue(async () => {
+				const swapped = swapText(disk, this.onComputer(path), expected, text)
+				if (swapped) await this.tellVault(below.look, [path])
+				return swapped
+			})
+			if (swapped !== null || tries === OPEN_TRIES) return swapped
+			await new Promise((done) => setTimeout(done, tries * 5))
+		}
 	}
 
 	async rename(from: string, to: string): Promise<void> {
@@ -407,7 +431,11 @@ export class ObsidianVaultFs implements VaultFs {
 	}
 }
 
-const nodeFs = () => (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs').promises
+const node = () => (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs')
+const nodeFs = () => node().promises
+
+/** Node's file system, for what is to be done with nothing in between. */
+const nodeDisk = (): TextDisk | null => (typeof node().openSync === 'function' ? node() : null)
 
 /** What the disk said, for a person to read. */
 const whyNot = (e: unknown): string => (e instanceof Error ? e.message : String(e))

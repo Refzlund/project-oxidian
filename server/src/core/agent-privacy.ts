@@ -313,7 +313,9 @@ export class AgentPrivacy {
 
 	/** The attachments of `owner` that any of these notes' embeds may mean, for `telling`. */
 	picturesIn(owner: string, noteIds: readonly string[]): string[] {
-		return this.picturesFor(owner, noteIds.flatMap((id) => this.embedsIn(id)));
+		if (noteIds.length <= ONE_BY_ONE) return this.picturesFor(owner, noteIds.flatMap((id) => this.embedsIn(id)));
+		const notes = new Set(noteIds);
+		return this.picturesFor(owner, this.sql.all<{ note_id: string; target: string }>('SELECT note_id, target FROM embeds').flatMap((e) => (notes.has(e.note_id) ? [e.target] : [])));
 	}
 
 	/** The files a note's new facts can make Private or open, for `telling`. */
@@ -335,7 +337,7 @@ export class AgentPrivacy {
 	}
 
 	/** Whether only Private notes embedded a picture when the last of them let go of it (`private_pictures`). */
-	private wasPrivate(fileId: string): boolean {
+	wasPrivate(fileId: string): boolean {
 		return this.sql.all('SELECT 1 FROM private_pictures WHERE file_id = ?', fileId).length > 0;
 	}
 
@@ -711,6 +713,8 @@ export class AgentPrivacy {
 	}
 }
 
+/** Of more notes than this at once, what they embed is read in one go. */
+const ONE_BY_ONE = 50;
 /** Files an agent gets at once are told each by a log entry; past this many, its machines compare instead. */
 const TOLD_ONE_BY_ONE = 20;
 

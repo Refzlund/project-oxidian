@@ -53,6 +53,8 @@ export class OutgoingGate {
 	private readonly held = new Map<string, Omit<HeldFileHere, 'path'>>();
 	/** Paths waiting when the scan under way began: they're asked about before they're read (`stillWaits`). */
 	private waitedBefore = new Set<string>();
+	/** Paths the server had said no to when the scan under way began (`forbid`). */
+	private forbiddenBefore = new Set<string>();
 	/** Content that may go and hasn't yet, by path. */
 	private readonly passed = new Map<string, Stat>();
 	private readonly told = new Map<string, Told>();
@@ -134,6 +136,17 @@ export class OutgoingGate {
 		return true;
 	}
 
+	/**
+	 * Whether a new file stays here whatever it may be (`last`): its content is refused, or the server lets nothing go there. Asked anew, as
+	 * a scan begins by forgetting what was held.
+	 */
+	async staysAnyway(path: string, stat: Stat): Promise<boolean> {
+		if (this.held.get(path)?.kind === 'forbidden' || this.forbiddenBefore.has(path) || this.claimOn(path)) return true;
+		const answer = !this.ask || sameStat(this.passed.get(path) ?? null, stat) ? 'send' : await this.ask(path, stat);
+		if (answer === 'send') this.passed.set(path, stat);
+		return typeof answer === 'object';
+	}
+
 	/** The content at `path` is on the server: nothing of it is held, and the next content is asked about anew. */
 	went(path: string): void {
 		this.held.delete(path);
@@ -159,7 +172,8 @@ export class OutgoingGate {
 	 * @param onDisk - every path in the vault: what was remembered about a file that's gone goes too
 	 */
 	begin(onDisk: ReadonlySet<string>): void {
-		this.waitedBefore = new Set([...this.held].filter(([, h]) => h.kind === 'wait').map(([path]) => path));
+		this.waitedBefore = new Set(this.waiting());
+		this.forbiddenBefore = new Set([...this.held].filter(([, h]) => h.kind === 'forbidden').map(([path]) => path));
 		this.held.clear();
 		this.passed.clear();
 		for (const path of this.told.keys()) if (!onDisk.has(path)) this.told.delete(path);

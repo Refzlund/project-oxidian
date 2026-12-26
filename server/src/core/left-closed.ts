@@ -20,6 +20,9 @@ import { textHash } from './text-hash';
 	- By its content: the files that went (`left_closed`), and those its device says are missing there (`CommitOp.mayBe`). Where there are
 	  any, only these count. Somebody was kept from it if they were kept from all of them, and can read that content in no other file.
 	- Else by its name, for an hour and on the same device, or by its device's word: somebody waits if they were kept from one of them.
+	- At its very place, for as long as deleted files are kept, if the one that went from there has a Private mark of its own (`markedThere`): its
+	  person marked just this file, and has it among the deleted ones still. Not once a file that was open went from there after it. Nor a new
+	  note that the app made empty: every one is "Untitled" at first, and nothing of the old one is in it.
 	- Else it goes along with its folder (`alongside`), if that seems to be a closed one's new name by the files that wait there.
 	- By its name or its folder, though, only if the last file that went from its very place was closed too (`lastAt`): a build writes its
 	  files anew, open ones as well. Not so where its device says that it has the text of a closed one, changed (`CommitOp.alike`). And not
@@ -157,6 +160,8 @@ export class LeftClosed {
 	/** Which notes have the same facts, and which file went last from a place: each read once for a commit, as that is a look at all of them. */
 	private byFacts: Map<string | null, string[]> | null = null;
 	private places: Map<string, LeftRow> | null = null;
+	/** When a file that was open went last from each place (`markedThere`). */
+	private openPlaces: Map<string, number> | null = null;
 	/** Whether the person whose commit this is has anything closed (`closes`). */
 	private knownToClose: boolean | null = null;
 	/** The people who have something new in their list since `takeNews`. */
@@ -187,7 +192,7 @@ export class LeftClosed {
 		const name = nameKey(row.path);
 		const left = this.writeDown(row, by, kept, { hash, size }, name, row.path_key);
 		this.places?.set(row.path_key, left);
-		if (!kept.length) return;
+		if (!kept.length) return void this.openPlaces?.set(row.path_key, left.at);
 		// Those told of before it, that wait already: with this one gone, their folder may be the old one as a whole.
 		const told = this.sql.all<{ path: string }>(
 			'SELECT f.path FROM came_from c JOIN files f ON f.file_id = c.file_id WHERE c.person = ? AND c.hash = ? AND c.name_key = ? AND c.file_id != ? AND f.deleted = 0 LIMIT ?',
@@ -263,11 +268,12 @@ export class LeftClosed {
 	 * @description A person's device is making this file right now, and nobody has it yet: whoever may not get it before its owner shares
 	 *   it waits (`waits`).
 	 * @param isEmpty - there is nothing in it, so far
+	 * @param isNew - its app made it empty, for somebody to write in
 	 */
-	arrives(row: FileRow, by: By, isEmpty: boolean, word: Word): void {
+	arrives(row: FileRow, by: By, isEmpty: boolean, word: Word, isNew = false): void {
 		if (row.scope !== 'vault') return;
 		for (const file of this.backupsOf(row)) if (file.owner === row.owner && this.isUnseen(file)) this.backups.add(file.file_id);
-		const judged = this.back(row, word?.was) ?? this.judge(row, by, word, isEmpty);
+		const judged = this.back(row, word?.was) ?? this.judge(row, by, word, isEmpty, isNew);
 		// (A device that doesn't say what is missing there may have told of the new files first, thousands of them.)
 		this.write(row, judged, by, word === undefined);
 	}
@@ -300,11 +306,16 @@ export class LeftClosed {
 	/**
 	 * @description Whether a file that nobody has yet may be one that was closed, and to whom.
 	 */
-	private judge(row: FileRow, by: By, word?: Word, isEmpty = false): Judged {
+	private judge(row: FileRow, by: By, word?: Word, isEmpty = false, isNew = false): Judged {
 		const opens = this.opensTo(row);
 		const nobody: Judged = { waits: [], ...(isEmpty ? { hash: '' } : {}) };
 		if (!opens.length) return nobody;
-		const judged = isEmpty ? nobody : this.judgeByContent(row, by, opens, word);
+		let judged = isEmpty ? nobody : this.judgeByContent(row, by, opens, word);
+		if (!judged.waits.length && !judged.is) {
+			const there = isNew ? undefined : this.markedThere(row);
+			const waits = there ? opens.filter((person) => this.isKept(there, person)) : [];
+			if (waits.length) judged = { ...judged, waits, was: there!.fileId };
+		}
 		const closed = this.closedBeside(row, row.owner, true);
 		const waits = opens.filter((person) => closed.some((was) => this.isKept(was, person)));
 		if (!waits.length) return judged;
@@ -424,6 +435,21 @@ export class LeftClosed {
 		}
 		const last = this.places.get(row.path_key);
 		return last && asWas(last);
+	}
+
+	/**
+	 * The file that went from the very place of a new one with a Private mark of its own, whichever of its person's devices deleted it, and however
+	 * long ago, as long as it's kept. A few rows are read for it, and all that went only once there is one.
+	 */
+	private markedThere(row: FileRow): Was | undefined {
+		const left = this.sql.all<LeftRow>("SELECT file_id, path, hash, kept, words, at FROM left_closed INDEXED BY left_closed_path WHERE person = ? AND path_key = ? AND kept != '[]' ORDER BY at DESC LIMIT ?", row.owner, row.path_key, MOST);
+		if (!left.length) return undefined;
+		const marked = new Set(this.sharing.pathSettings(row.owner).flatMap(({ kind, target, level }) => (kind === 'file' && level === 'hidden' ? [target] : [])));
+		const went = left.find(({ file_id }) => marked.has(file_id) && getFile(this.sql, file_id)?.deleted);
+		if (!went) return undefined;
+		// (Read once for all that comes in with it: no index has them.)
+		this.openPlaces ??= new Map(this.sql.all<{ path_key: string; at: number }>("SELECT path_key, MAX(at) AS at FROM left_closed WHERE person = ? AND kept = '[]' GROUP BY path_key", row.owner).map((open) => [open.path_key, open.at]));
+		return (this.openPlaces.get(row.path_key) ?? 0) > went.at ? undefined : asWas(went);
 	}
 
 	/**
@@ -765,7 +791,7 @@ export class LeftClosed {
 
 	private forgetCommit(): void {
 		for (const kept of [this.left, this.come, this.backups, this.emptied, this.renamed, this.along, this.notes]) kept.clear();
-		this.knownToClose = this.byFacts = this.places = null;
+		this.knownToClose = this.byFacts = this.places = this.openPlaces = null;
 		this.hasCome = false;
 	}
 

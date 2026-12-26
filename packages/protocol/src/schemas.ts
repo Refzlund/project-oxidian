@@ -240,6 +240,10 @@ export type ReplacedRequest = v.InferOutput<typeof ReplacedRequest>;
 export const ClosedRequest = v.object({ fileIds: v.pipe(v.array(id), v.maxLength(LIMITS.closedMost)) });
 export type ClosedRequest = v.InferOutput<typeof ClosedRequest>;
 
+/** Which of these files a new one at `path` could show to somebody (`NewFileAnswer`). `hash`: of what the machine knows of each. */
+export const NewFileRequest = v.object({ path, files: v.pipe(v.array(v.object({ fileId: id, hash })), v.minLength(1), v.maxLength(LIMITS.closedMost)) });
+export type NewFileRequest = v.InferOutput<typeof NewFileRequest>;
+
 export const PathSettingRequest = v.object({
 	kind: v.picklist(['file', 'folder']),
 	target: v.union([id, path]),

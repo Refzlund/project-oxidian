@@ -9,7 +9,7 @@ async function vault(files: Record<string, string>) {
 	const clock = { now: 1_000_000 };
 	const [fs, store] = [new MemoryFs(), new MemoryStore()];
 	const tree = new TreeStore(store, () => clock.now);
-	const gone = new LatelyGone({ store, fs, tree, now: () => clock.now, hashOf: async () => '', textOf: async () => null, oneAudience: () => false, hears: () => true, waits: () => false });
+	const gone = new LatelyGone({ store, fs, tree, now: () => clock.now, hashOf: async () => '', textOf: async () => null, oneAudience: () => false, newWaits: () => false, shows: async (_path, files) => files.map(({ fileId }) => fileId), staysAnyway: async () => false, hears: () => true, waits: () => false });
 	for (const [path, text] of Object.entries(files)) {
 		await store.set(`text:${path}`, text);
 		await tree.set({ path, fileId: path, kind: 'note', version: 1, hash: await textHash(text), size: text.length, mtime: 1 });

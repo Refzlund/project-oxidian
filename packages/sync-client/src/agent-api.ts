@@ -14,6 +14,7 @@ import type {
 	AgentEditRequest,
 	AgentLogEntry,
 	AgentSelf,
+	AgentSelfNow,
 	AgentSession,
 	AgentTool,
 	AgentToolAnswers,
@@ -126,6 +127,8 @@ export class AgentApi {
 	// ── The workspace itself (an agent's machine) ──
 
 	me = () => this.api.call<AgentSelf>('agents/me');
+	/** The same, with whether what it writes now is closed to everybody else. */
+	closed = (signal?: AbortSignal) => this.api.call<AgentSelfNow>('agents/me?closed', { signal }).then((self) => self.closedToOthers);
 	tool = <T extends AgentTool>(tool: T, args: AgentToolInput<T>) => this.api.call<AgentToolAnswers[T]>(`agent-tools/${tool}`, post(args));
 
 	// ── Folders ──

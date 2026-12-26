@@ -196,6 +196,12 @@ export type Trace = (event: TraceEvent, fields: { at: number } & Record<string, 
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+/**
+ * How a text was saved in this app. `in step`: with reading the file, or by a view that shows it, so whoever saved it knew all that was in the file.
+ * `by a plugin`: one that had read the file before, most likely some ms ago.
+ */
+export type SavedHere = 'in step' | 'by a plugin';
+
 export interface Ports {
 	fs: VaultFs;
 	store: LocalStore;
@@ -311,6 +317,11 @@ export interface Ports {
 	 * program makes of a file with a mark of its own is a copy like any other, also where it writes one over a file that is there.
 	 */
 	madeBy?: (path: string) => MadeBy | null;
+	/**
+	 * How the text that a file holds was saved in this app. None, or null: not in it, or nobody knows, and it may be a change of what the file held a
+	 * moment before.
+	 */
+	savedHere?: (path: string, text: string) => Promise<SavedHere | null>;
 	/**
 	 * How often the log is read while the socket is down (default: always every `LIMITS.offlinePollMs`). `idleMs`: slowed
 	 * to, step by step, while the reads bring nothing and nothing is sent; the first that does goes back to `activeMs`.

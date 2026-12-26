@@ -8,6 +8,7 @@ import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } 
 import { LIMITS, utf8, type Claim, type CommitResult, type FileId, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
+import type { JustWritten, Older } from './just-written';
 import type { LatelyGone } from './lately-gone';
 import type { NoteDocs } from './live-notes';
 import { sameStat } from './landing';
@@ -112,6 +113,11 @@ export interface Ctx {
 	 */
 	inQuestion: Map<string, { text: string; had?: string }>;
 	/**
+	 * What the file and the document of a note last had in common, by its id, as a view of it saved it or took it in. The store has that from before the
+	 * note was opened, and everything written since would be new to both. Until it's agreed again (`agree`).
+	 */
+	savedOpen: Map<string, string>;
+	/**
 	 * Files that were put over such a note and written in since, by path, until they went up: the text they were put there with. That goes
 	 * up first, as by it the server knows which file it is, and what the file holds by now as an edit of it.
 	 */
@@ -153,6 +159,10 @@ export interface Ctx {
 	ownCodeThere?: Promise<Map<string, FileMeta>> | null;
 	/** How a note no editor holds is merged when it changed on the disk and in its document at once. */
 	merges: NoteMerges;
+	/** What this device just wrote into files, which another program that saves one now may not have read. */
+	justWritten: JustWritten;
+	/** The older text that what a file holds now is a change of, by how it was saved (`JustWritten.older`, `Ports.savedHere`). */
+	olderThan(path: string, fileId: string, now: string, last: string): Promise<Older | null>;
 	/** New notes Obsidian made empty, until their first upload (it says so: see `MadeEmpty`). */
 	madeEmpty: MadeEmpty;
 	/** The files missing here, for new ones that may be one of them. */
@@ -374,6 +384,22 @@ export function deleteRefused(ctx: Ctx, path: string, result: Extract<CommitResu
 		ctx.leaving.forbid(path, NOT_DELETED);
 	}
 	reportRefused(ctx, path, result);
+}
+
+/** For so long a file that was just found empty may still be one that a program is saving. */
+const EMPTY_FOR_MS = 500;
+
+/**
+ * @description Many programs save by emptying a file and then filling it. Waits while one that had something in it is empty, unless it has been so for
+ *   a while. (On an agent's machine `OutgoingGate` waits for that.)
+ * → KEY: taken as empty in that moment, all of it was taken out, with what others were writing in it.
+ */
+export async function whileEmpty(ctx: Pick<Ctx, 'api' | 'fs' | 'clock'>, path: string): Promise<void> {
+	while (!ctx.api.forAgent) {
+		const stat = await ctx.fs.stat(path);
+		if (!stat || stat.size > 0 || Math.abs(ctx.clock.now() - stat.mtime) > EMPTY_FOR_MS) return;
+		await new Promise<void>((done) => void ctx.clock.after(EMPTY_FOR_MS / 20, done));
+	}
 }
 
 /** Text files keep their last agreed text, so the next clash can be merged line by line. */

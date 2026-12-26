@@ -3,7 +3,7 @@ import { applyChange, joinTexts, textOf, Y } from '@oxidian/notes';
 import { toBase64 } from '@oxidian/protocol';
 import { NoteHistory } from '../src/core/note-history';
 import type { Sql } from '../src/core/sql';
-import { online, until, World, type TestDevice } from './harness';
+import { online, readSince, until, World, type TestDevice } from './harness';
 
 /**
  * Note version history: the text from before each stretch of editing is kept (at most one per ten minutes) for
@@ -249,6 +249,7 @@ test("another device's edit seconds after mine is still remembered if the server
 	await laptop.engine.syncNow();
 	await until(() => laptop.fs.text(path) === 'v1\nlaptop line\nphone sentence\n');
 	world.server.advance(3 * MIN);
+	readSince(laptop);
 	laptop.fs.put(path, 'v1\nlaptop line\n');
 	await world.settle();
 	await until(() => core().segments.text(id) === 'v1\nlaptop line\n');

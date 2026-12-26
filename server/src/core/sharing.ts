@@ -9,7 +9,7 @@ import { nameOf, type Attachment, type Attachments } from './attachments';
 import { EmbedAccess, type EmbedAccessHost, type NowAndSoon } from './embed-access';
 import type { Files } from './files';
 import { KeptClosed } from './kept-closed';
-import { LanePlaces } from './lane-places';
+import { LanePlaces, PLACES_MAX } from './lane-places';
 import { NEXT, type LeftClosed } from './left-closed';
 import type { People } from './people';
 import { inFolder } from './folder-state';
@@ -183,6 +183,23 @@ export class Sharing implements EmbedAccessHost {
 		return row ? [...shut, ...this.people.others(owner).filter((person) => !shut.includes(person) && this.embedAccess.waitsForIts(row, person))] : shut;
 	}
 
+	/** All of somebody's files that others are kept from (`shutOut`), or that are held from them: in one go, for who asks of each. */
+	shutFiles(owner: string): ReadonlySet<string> {
+		return new Set(
+			this.sql
+				.all<{ file_id: string }>(
+					`SELECT DISTINCT f.file_id FROM files f JOIN people p ON p.removed = 0 AND p.person_id != f.owner
+					 LEFT JOIN access a ON a.file_id = f.file_id AND a.person_id = p.person_id
+					 LEFT JOIN embed_access e ON e.file_id = f.file_id AND e.person_id = p.person_id
+					 WHERE f.owner = ? AND f.deleted = 0 AND f.scope = 'vault' AND (a.held = 1
+					   OR (COALESCE(a.level, 'hidden') = 'hidden' AND COALESCE(a.pending, 'hidden') = 'hidden')
+					   OR (COALESCE(e.level, 'edit') = 'hidden' AND COALESCE(e.pending, 'hidden') = 'hidden'))`,
+					owner
+				)
+				.map((row) => row.file_id)
+		);
+	}
+
 	/**
 	 * Whether an attachment that somebody is kept from now (`shutOut`) opens to them by itself, once the wait of a new note that shows it is over.
 	 * Not one that is held from them until its owner shares it.
@@ -240,15 +257,31 @@ export class Sharing implements EmbedAccessHost {
 	 * called or says of itself: a rule for all that is there, not one that asks for a tag or a name.
 	 */
 	private keepsAll(owner: string, folder: string): boolean {
-		return this.rules(owner).some(
-			(rule) => !rule.from && rule.level === 'hidden' && rule.who === 'everyone' && !ofNewFiles(rule.ast, { under: folder, without: [] }, 'any').no
-		);
+		return this.rules(owner).some((rule) => closesAll(rule, folder));
 	}
 
 	/** Whether a folder is closed to everybody, also to who joins later, with whatever its person puts in it: by a mark of theirs on it or on one above it, or a rule. */
 	isClosedFolder(person: string, folder: string): boolean {
 		const inside = `${folder.toLowerCase()}/`;
 		return this.pathSettings(person).some((s) => s.kind === 'folder' && s.level === 'hidden' && inside.startsWith(`${s.target.toLowerCase()}/`)) || this.keepsAll(person, folder);
+	}
+
+	/**
+	 * The folders that close a file to everybody, each as a whole (`isClosedFolder`), when by its place and its own words nothing else keeps
+	 * anybody from it: with those open, it is. Null: something else does, or no folder closes it.
+	 */
+	closingFolders(row: FileRow): string[] | null {
+		const marks = this.settingsCovering(row);
+		const facts = factsOf(row);
+		if ('error' in facts || marks.some((mark) => mark.kind !== 'folder' || mark.level !== 'hidden')) return null;
+		const folder = row.path.slice(0, Math.max(0, row.path.lastIndexOf('/')));
+		const from = handedFrom(row);
+		const rules = this.rules(row.owner).filter((rule) => !rule.from || from.includes(rule.from));
+		const others = rules.filter((rule) => !closesAll(rule, folder));
+		const file = { path: row.path, owner: row.owner, scope: row.scope, facts };
+		if ([NEWCOMER, ...this.others(row.owner)].some((person) => accessFor(person, file, others, null) === 'hidden')) return null;
+		const closing = [...marks.map((mark) => mark.target), ...(others.length < rules.length ? [folder] : [])];
+		return closing.length ? closing : null;
 	}
 
 	/**
@@ -285,6 +318,54 @@ export class Sharing implements EmbedAccessHost {
 			return says.every((s) => s.new === 'seen') || says.every((s) => s.level !== 'edit' || s.new === 'kept');
 		});
 		return alike && !this.agentPrivacy.isAwaited(agent);
+	}
+
+	/**
+	 * Whether whatever an agent with its person's Private files writes now is closed to everybody else (`AgentSelfNow.closedToOthers`): all it
+	 * may write in is, as a whole. What closes a folder covers its person's own files, so not while there is one of somebody else's in it.
+	 * → KEY: only one its person sees: of any other the agent would be told by this that it's there.
+	 */
+	closedToOthers({ person, agent }: Reader): boolean {
+		const written = agent?.folders.filter((folder) => folder.level === 'edit') ?? [];
+		if (!written.length || !written.every(({ path }) => path !== '' && this.isClosedFolder(person, path))) return false;
+		return !written.some(({ path }) => this.othersFilesIn(person, path).some((row) => agentSees(row.path, agent!) === 'edit' && this.level({ person, admin: false }, row) !== 'hidden'));
+	}
+
+	/**
+	 * @description Of some files, those that a new one an agent makes at `path` could show to somebody, holding what they do
+	 *   (`NewFileAnswer`). Everybody, whoever is invited next included, has to have the file, just as the agent's machine knows it, or be
+	 *   kept from the new one by the same rules that keep them from the file. One that the agent deleted counts as it was then.
+	 * → KEY: not whoever is kept from the new one by another rule or a mark: its owner may open that folder and not the other. And in a lane
+	 *   it goes by where it would come in the base as well: it's merged there with nobody asked.
+	 * → KEY: in doubt it's shown: another text by now, a file the agent has no business to ask of, or one that somebody only waits for. So
+	 *   is one that somebody else deleted: it's not to come back by this.
+	 * @param files - `hash`: of what the machine last knew each to hold
+	 */
+	shownBy(reader: Reader, path: string, files: readonly { fileId: string; hash: string }[]): string[] {
+		const { person, agent } = reader;
+		// (Where it waits for its person anyway, it shows nobody anything.)
+		if (agent && this.agentMade.waits(agent)) return [];
+		const places = [path, ...this.lanes.places(path)];
+		const everybody = [NEWCOMER, ...this.people.others(person)];
+		const isKeptAsWell = (who: string, row: FileRow) => {
+			const by = row.owner === person ? this.keepers(person, who, row.path) : [];
+			return by.length > 0 && places.length <= PLACES_MAX && places.every((place) => ((there) => by.every((id) => there.includes(id)))(this.keepers(person, who, place)));
+		};
+		const isHadByAll = ({ fileId, hash }: { fileId: string; hash: string }) => {
+			const row = getFile(this.sql, fileId);
+			if (!agent || !row || row.scope !== 'vault' || (row.deleted && !this.people.agents.tookAway(agent.agentId, fileId)) || this.level(reader, row) === 'hidden' || this.leftClosed.contentOf(row).hash !== hash) return false;
+			// (Of a picture that no note shows, whoever comes later gets neither.)
+			return everybody.every((who) => (who === NEWCOMER ? this.opensTo(row) && !this.heldBack(fileId) : this.level({ person: who, admin: false }, row) !== 'hidden') || isKeptAsWell(who, row));
+		};
+		return files.filter((file) => !isHadByAll(file)).map(({ fileId }) => fileId);
+	}
+
+	/** The rules of `owner` that keep somebody from every file of theirs in the folder of a path, whatever it's called or says of itself. */
+	private keepers(owner: string, person: string, path: string): string[] {
+		const place = { in: path.slice(0, Math.max(0, path.lastIndexOf('/'))) };
+		return this.rules(owner)
+			.filter((rule) => !rule.from && rule.level === 'hidden' && (rule.who === 'everyone' || rule.who.includes(person)) && !ofNewFiles(rule.ast, place, 'any').no)
+			.map((rule) => rule.id);
 	}
 
 	/** What a file says a person may do with it, whatever waits or is held of it. `notes`: what they have of the notes that embed it. */
@@ -379,8 +460,7 @@ export class Sharing implements EmbedAccessHost {
 			});
 			this.cache.delete(owner);
 			const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault'", owner);
-			for (const row of rows) this.recompute(row.file_id, owner);
-			this.agentMade.closes(() => rows.map((row) => row.file_id));
+			this.agentMade.many(rows, () => rows.forEach((row) => this.recompute(row.file_id, owner)));
 		});
 	}
 
@@ -426,8 +506,7 @@ export class Sharing implements EmbedAccessHost {
 			this.settingCache.delete(owner);
 			const rows = kind === 'file' ? [getFile(this.sql, resolved)!] : this.ownFilesIn(owner, resolved);
 			// (What a Private mark opens, agents wait for by kept-closed.ts.)
-			this.withoutAgentsWaiting(() => rows.forEach((row) => this.recompute(row.file_id, owner)));
-			this.agentMade.closes(() => rows.map((row) => row.file_id));
+			this.agentMade.many(rows, () => this.withoutAgentsWaiting(() => rows.forEach((row) => this.recompute(row.file_id, owner))));
 		});
 	}
 
@@ -539,6 +618,12 @@ export class Sharing implements EmbedAccessHost {
 		return this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ? LIMIT ?", owner, prefix, end, limit);
 	}
 
+	/** The live files of others anywhere under a folder. */
+	private othersFilesIn(person: string, folder: string): FileRow[] {
+		const prefix = pathKey(folder, 'vault', '') + '/';
+		return this.sql.all<FileRow>("SELECT * FROM files WHERE owner != ? AND deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ?", person, prefix, prefix.slice(0, -1) + '0');
+	}
+
 	// ── Working access out ──
 
 	/**
@@ -548,7 +633,10 @@ export class Sharing implements EmbedAccessHost {
 	changed(fileId: string, editor: Editor, created = false, was?: string, making = false): string[] {
 		const tightened = this.recompute(fileId, editor, created, was, making);
 		// (Nobody has a new one yet.)
-		if (!created) this.agentMade.closes(() => [fileId]);
+		if (!created) {
+			if (was !== undefined) this.agentMade.movedOn(fileId, was);
+			this.agentMade.closes(() => [fileId]);
+		}
 		return tightened;
 	}
 
@@ -576,6 +664,8 @@ export class Sharing implements EmbedAccessHost {
 		// → GOTCHA: pushing `loosen_at` alone (below) left `created` behind: the next edit found the hold over and
 		//   didn't restart it, and the note went out mid-typing.
 		else if (editor !== null && editor === row.owner) this.typed(row, editor);
+		// (Before what is held of it is looked at.)
+		if (!created) this.agentMade.opens(row);
 		// What someone else once opened up stays closed on the file itself (kept-closed.ts), whoever's change this is: the
 		// system's own too, as when the wait of an agent's new note that embeds this picture ends (`tick`).
 		const keptClosed = this.keptItself(fileId);
@@ -738,6 +828,7 @@ export class Sharing implements EmbedAccessHost {
 				stay.forEach((file) => this.waitForShare(file, this.agentPrivacy.saysPrivate(file, '') ? WAITS : { ...WAITS, says: null }));
 				this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id LIKE ?', fileId, AGENT_EDITOR + '%');
 				for (const file of [row, ...along]) {
+					this.agentMade.decided(file.file_id);
 					this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', file.file_id);
 					this.embedAccess.release(file);
 					this.keptClosed.set(file.file_id, null);
@@ -1279,6 +1370,9 @@ export class Sharing implements EmbedAccessHost {
 		);
 	}
 }
+
+/** Whether a rule of somebody's own keeps everyone, also who joins later, from all of theirs in a folder and below it (`Sharing.keepsAll`). */
+const closesAll = (rule: CompiledRule & { from?: string }, folder: string): boolean => !rule.from && rule.level === 'hidden' && rule.who === 'everyone' && !ofNewFiles(rule.ast, { under: folder, without: [] }, 'any').no;
 
 /** Whether a person is kept from a file, and not just for a wait that ends by itself (`Sharing.shutOut`). */
 export const isShut = ({ level, pending }: Pick<AccessRow, 'level' | 'pending'>): boolean => level === 'hidden' && (pending ?? 'hidden') === 'hidden';

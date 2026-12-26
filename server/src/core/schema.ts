@@ -453,7 +453,24 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	// 47: who sent a chunk in the last day, a person or an agent, and when (`chunks.sent`: JSON, ms by `editorOf`), null for nobody
 	// known, as from before this (`Files.missing`). `agent_chunks` is written no more, and stays for a server that is rolled back: an
 	// agent then sends once more what it had under way.
-	(sql) => addColumn(sql, 'chunks', 'sent', 'TEXT')
+	(sql) => addColumn(sql, 'chunks', 'sent', 'TEXT'),
+	// 48: files an access made while nobody would get them (`AgentMade.opens`): whether they wait for its person is decided once somebody
+	// would. `opened`: when that was, for one that opens with its folder and that nobody has yet. Those that are there, in a folder that is
+	// marked Private: nothing says any more what they were made of, so they're to wait.
+	(sql) => {
+		sql.run('CREATE TABLE IF NOT EXISTS made_closed (file_id TEXT PRIMARY KEY, opened INTEGER) WITHOUT ROWID');
+		for (const { owner, target } of sql.all<{ owner: string; target: string }>("SELECT owner, target FROM path_settings WHERE kind = 'folder' AND level = 'hidden'")) {
+			const key = pathKey(target, 'vault', '');
+			sql.run(
+				`INSERT OR IGNORE INTO made_closed (file_id) SELECT f.file_id FROM files f JOIN agent_files m ON m.file_id = f.file_id AND m.made = 1
+				 WHERE f.owner = ? AND f.scope = 'vault' AND f.deleted = 0 AND f.path_key >= ? AND f.path_key < ?
+				   AND EXISTS (SELECT 1 FROM meta WHERE key = 'closed-given:' || m.agent_id) AND NOT EXISTS (SELECT 1 FROM kept_closed k WHERE k.file_id = f.file_id)`,
+				owner,
+				`${key}/`,
+				`${key}0`
+			);
+		}
+	}
 ];
 
 /**

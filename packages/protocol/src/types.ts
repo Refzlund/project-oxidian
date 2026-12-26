@@ -77,6 +77,11 @@ export interface AgentAudience {
 	 *   somebody, a file that gets it opens, and so does a new one that has it.
 	 */
 	oneAudience?: true;
+	/**
+	 * What the workspace makes new waits until its person shares it, wherever anybody else would get it (`Agent.includePrivate`): its machine
+	 * needn't hold a new file back for what may be in it. Absent: that isn't so, or an older server.
+	 */
+	newWaits?: true;
 }
 
 export type CommitOp =
@@ -271,6 +276,14 @@ export interface ClosedAnswer {
 	takesBack?: true;
 	/** So are copies in lanes, whose original somebody is kept from or not: a new file that may be one of those (`CommitOp.mayBe`) is tied to it. As above. */
 	copies?: true;
+}
+
+/**
+ * `POST files/new`, asked by an agent's machine: of the files that a new one may be or hold a part of, those that somebody would get to see
+ * by it who doesn't have them, or of which that can't be told. An older server: 404.
+ */
+export interface NewFileAnswer {
+	shows: FileId[];
 }
 
 /** A folder that is Private since it was found under another name, or its files were (`GET held`). */

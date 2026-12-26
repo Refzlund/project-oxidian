@@ -361,6 +361,8 @@ export class Files {
 			page.entries.push({ seq: r.seq, action, file: this.meta(reader, row, level) });
 		}
 		page.next = page.more ? rows[rows.length - 1].seq : Math.max(since, this.head());
+		// (Asked last: what is given to it with these counts.)
+		if (this.sharing.agentMade.waits(agent)) page.newWaits = true;
 		return page;
 	}
 
@@ -409,7 +411,7 @@ export class Files {
 			.reading(() => rows.map((row) => ({ row, level: this.sharing.level(reader, row) })))
 			.filter((x) => x.level !== 'hidden')
 			.map((x) => this.meta(reader, x.row, x.level));
-		return { files, head, ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}) };
+		return { files, head, ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}), ...(reader.agent && this.sharing.agentMade.waits(reader.agent) ? { newWaits: true } : {}) };
 	}
 
 	/** Called for every change logged (what subscriptions watch). */
@@ -742,9 +744,9 @@ export class Files {
 	}
 
 	/** A person's device made a file: it may be one that went (left-closed.ts). Not one the server makes itself, nor an access's (agent-made.ts). */
-	private arrives(reader: Reader, fileId: string, isEmpty: boolean, { path, mayBe, alike, stays, mayBeMore, was }: Extract<CommitOp, { op: 'put' | 'note' }>): void {
+	private arrives(reader: Reader, fileId: string, isEmpty: boolean, { path, mayBe, alike, stays, mayBeMore, was }: Extract<CommitOp, { op: 'put' | 'note' }>, isNew = false): void {
 		if (!this.mayBeClosed(reader, path)) return;
-		this.sharing.leftClosed.arrives(getFile(this.sql, fileId)!, { person: reader.person, device: this.device }, isEmpty, mayBe && { ids: mayBe, alike, stays, more: !!mayBeMore, was });
+		this.sharing.leftClosed.arrives(getFile(this.sql, fileId)!, { person: reader.person, device: this.device }, isEmpty, mayBe && { ids: mayBe, alike, stays, more: !!mayBeMore, was }, isNew);
 	}
 
 	/** Whether left-closed.ts is asked of a file: one of a person's device, and none of the plugins, themes and settings that all devices share. */
@@ -776,7 +778,7 @@ export class Files {
 		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
 		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
 		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf });
-		this.arrives(reader, fileId, facts.empty || !!op.madeEmpty, op);
+		this.arrives(reader, fileId, facts.empty || !!op.madeEmpty, op, !!op.madeEmpty);
 		this.sharing.changed(fileId, editorOf(reader), true);
 		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
 		this.afterWrite(reader, getFile(this.sql, fileId)!, 'note', true, op);
@@ -799,6 +801,20 @@ export class Files {
 		this.sharing.dropMoved(row.owner);
 		this.afterWrite(reader, row, 'delete', false);
 		return { ok: true, fileId: row.file_id, version: row.version + 1 };
+	}
+
+	/**
+	 * An access moves a file to where it just took one away that its person had marked Private: it goes on as that one, and so does the mark. (Its machine
+	 * found out only then that the new file it had sent is an older one with an edit.)
+	 */
+	private keepsMark(row: FileRow, key: string, agentId: string): void {
+		const marked = this.sql.all<{ file_id: string }>(
+			"SELECT f.file_id FROM files f JOIN path_settings s ON s.kind = 'file' AND s.target = f.file_id AND s.owner = f.owner AND s.level = 'hidden' WHERE f.deleted = 1 AND f.owner = ? AND f.path_key = ?",
+			row.owner,
+			key
+		);
+		// (Of one it made itself: those are all that it takes back.)
+		if (marked.some(({ file_id }) => this.agents.made(agentId, file_id) && this.agents.tookAway(agentId, file_id))) this.sharing.setPathSetting(row.owner, 'file', row.file_id, 'hidden');
 	}
 
 	private rename(reader: Reader, op: Extract<CommitOp, { op: 'rename' }>): CommitResult {
@@ -826,6 +842,7 @@ export class Files {
 		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
 		// is told it left the place they knew, never the new one.
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
+		if (reader.agent) this.keepsMark(row, key, reader.agent.agentId);
 		this.sharing.changed(row.file_id, editorFor(reader, op), false, row.path);
 		if (heldFrom) this.sharing.leftClosed.moved(row, heldFrom, this.device);
 		if (this.mayBeClosed(reader, op.to)) this.sharing.leftClosed.named(row.file_id, { person: reader.person, device: this.device });

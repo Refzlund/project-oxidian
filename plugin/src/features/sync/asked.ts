@@ -53,6 +53,8 @@ export interface Answer {
 	at: number
 	/** Nothing more comes: this is the last answer to the question. */
 	done: boolean
+	/** Of one that isn't the last: all is said but for what something else on this device waits for. */
+	looked?: true
 	/** Each path as it was asked. */
 	files?: Record<string, FileAnswer & { others?: OthersSee } & AgentsSay>
 	/** The question can't be read, or asks for too much. */
@@ -121,11 +123,13 @@ interface Asked {
 	look: Look | null
 	/** Something of this device waited when the server was asked last. */
 	waits: boolean
+	/** `Answer.looked`: sync looked at everything for it, and the server was asked about each path since. */
+	looked: boolean
 	/** How often the server was asked for it since, and no sooner than when it's asked again. */
 	tries: number
 	next: number
 	/** What its answer says, and nothing more will come. */
-	says: Pick<Answer, 'files' | 'error'>
+	says: Pick<Answer, 'files' | 'looked' | 'error'>
 	last: boolean
 	/** What was written last, as text without its time, and when. */
 	written: string
@@ -134,7 +138,8 @@ interface Asked {
 
 /**
  * Keeps something that costs the server from being done all the time because a program asks all the time: the more often it
- * was done in the last ten minutes, the longer the next one waits.
+ * was done in the last ten minutes, the longer the next one waits. Up to an upper end, as a program may ask often for good reason; but who goes on all
+ * the time waits longer again.
  */
 class Pace {
 	private times: number[] = []
@@ -142,15 +147,24 @@ class Pace {
 	/**
 	 * @param each - how much longer the next one waits for each of them
 	 * @param free - so many come at once
+	 * @param most - none waits longer than this...
+	 * @param often - ...until there were so many
 	 */
 	constructor(
 		private readonly each: number,
-		private readonly free: number
+		private readonly free: number,
+		private readonly most: number,
+		private readonly often: number
 	) {}
 
 	mayGo(now: number): boolean {
 		this.times = this.times.filter((at) => now - at < 10 * 60_000)
-		return this.times.length < this.free || now - this.times[this.times.length - 1] >= this.each * (this.times.length - this.free + 1)
+		return this.times.length < this.free || now - this.times[this.times.length - 1] >= this.wait(this.times.length)
+	}
+
+	/** How long the next one waits after so many. */
+	private wait(times: number): number {
+		return Math.min(this.most, this.each * (times - this.free + 1)) + this.each * Math.max(0, times - this.often)
 	}
 
 	went(now: number): void {
@@ -166,10 +180,10 @@ export class Asks {
 	private looking = false
 	/** The last one, for any question. */
 	private lastLook: Look | null = null
-	/** Whole looks: a program that puts one question after the other gets some 110 an hour... */
-	private readonly looks = new Pace(2_000, 2)
-	/** ...and requests to the server: some 400 an hour. */
-	private readonly requests = new Pace(250, 20)
+	/** Whole looks: a program that puts one question after the other gets some 160 an hour... */
+	private readonly looks = new Pace(2_000, 2, 10_000, 20)
+	/** ...and requests to the server: some 750 an hour, where 100,000 requests a day are free. */
+	private readonly requests = new Pace(250, 20, 3_000, 120)
 	/** By path: when a file was last read for a question, and how long that took (`rests`). */
 	private readonly reads = new Map<string, { at: number; took: number }>()
 	/** Answers are written one after the other: never an older one over a newer. */
@@ -258,7 +272,7 @@ export class Asks {
 		const others = ask?.others ? new Map<string, OthersSee>() : null
 		const agents = ask?.agents ? new Map<string, AgentsGet>() : null
 		const says: Asked['says'] = ask ? { files: shown({ files, others, agents }) } : { error: 'bad-ask' }
-		this.asked.set(id, { from, paths, files, others, sought: new Set(), agents, look: null, waits: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
+		this.asked.set(id, { from, paths, files, others, sought: new Set(), agents, look: null, waits: false, looked: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
 	}
 
 	/**
@@ -298,8 +312,9 @@ export class Asks {
 			asked.look ??= by
 			const next = await this.see(asked)
 			if (next === 'look' && !lookedMeanwhile) asked.look = null
-			asked.says = { files: shown(asked) }
+			asked.looked ||= next === 'device'
 			asked.last = next === 'nothing'
+			asked.says = { ...(asked.looked && !asked.last ? { looked: true } : {}), files: shown(asked) }
 			// (Looked meanwhile: asked about at once.)
 			if (!lookedMeanwhile) asked.next = now() + Math.min(1000 * 2 ** asked.tries++, AGAIN_AT_MOST_MS)
 		}
@@ -376,6 +391,7 @@ export class Asks {
 	 *   of either can't be told.
 	 * → KEY: that somebody sees a file is said as soon as that file has settled, whatever the others wait for. That nobody does is said at the end alone:
 	 *   all have settled, sync looked at everything just now, and nothing at all of this device waits.
+	 * → KEY: with the last word, and as often as it's asked for, each path is asked about again: what was said before may have changed.
 	 * @returns what the question waits for: `files`, those that haven't settled; `look`, one at everything; `device`, something here that is still to be
 	 *   sent, moved or decided; or `nothing`: this was the last word
 	 */
@@ -384,36 +400,54 @@ export class Asks {
 		const { engine, now } = this.ports
 		const settled = [...files.values()].every(isLast)
 		const sync = engine()
+		// (Nobody can be asked any more: what was said before doesn't stand as the last word.)
+		if (!sync) others?.clear()
 		if (!sync || (!others && !agents)) return settled ? 'nothing' : 'files'
 
 		const isRecent = !!look && now() - look.ended <= LOOK_HOLDS_MS
 		const unseen = () => (others ? paths.filter((path) => others.get(path) !== true) : [])
+		/** Those that somebody sees by the server's word of just now. */
+		const fresh = new Set<string>()
 		// (Of any other the server knows only what the last look brought it: a folder may have been moved here since.)
 		const isSynced = (path: string) => files.get(path)!.state === 'synced'
 		const seeEarly = async (some: string[]) => {
 			for (const path of some) sought.add(path)
 			const says = await sync.othersSee(await this.itself(some, files))
-			for (const [path, seen] of says) if (seen === true && isSynced(path)) others!.set(path, true)
+			for (const path of some) {
+				// (A folder never settles: that somebody sees it was said after a look, and is only confirmed here.)
+				const isSeen = says.get(path) === true && (isSynced(path) || others!.get(path) === true)
+				others!.set(path, isSeen || 'unknown')
+				if (isSeen) fresh.add(path)
+			}
 			return [...says.values()].includes('unknown')
 		}
 
 		if (!settled || !isRecent) {
 			// (Another look says no more while something waits here: first it's asked whether that is over.)
-			const early = settled && asked.waits ? unseen() : unseen().filter((path) => isSynced(path) && !sought.has(path))
+			const early = settled && asked.waits ? (others ? paths : []) : unseen().filter((path) => isSynced(path) && !sought.has(path))
 			const waits = early.length > 0 && this.requests.mayGo(now()) && (await seeEarly(early))
 			if (!settled) return 'files'
 			if (unseen().length) return asked.waits && waits ? 'device' : 'look'
 		}
 
-		const rest = unseen()
+		const rest = others ? paths.filter((path) => !fresh.has(path)) : []
 		const all = await this.itself(agents ? paths : rest, files)
-		if (!all.length) return 'nothing'
+		if (!all.length) {
+			// (None is the place it names any more.)
+			for (const path of rest) others!.set(path, 'unknown')
+			return 'nothing'
+		}
 		// (Asked for both, in one request.)
 		const says = agents && rest.length ? await sync.othersAndAgents(all) : { others: rest.length ? await sync.othersSee(all) : [], agents: agents ? await sync.agentsGet(all) : [] }
 		const seen = new Map(says.others)
-		asked.waits = rest.some((path) => seen.get(path) === 'unknown')
-		for (const [path, is] of seen) if (is === true || !asked.waits) others!.set(path, is)
+		asked.waits = isRecent && rest.some((path) => seen.get(path) === 'unknown')
+		for (const path of rest) {
+			const is = seen.get(path) ?? 'unknown'
+			others!.set(path, is === false && (asked.waits || !isRecent) ? 'unknown' : is)
+		}
 		if (asked.waits) return 'device'
+		// (Somebody saw it before, and nobody may by now: that is said after a look alone.)
+		if (!isRecent && unseen().length) return 'look'
 		for (const [path, get] of says.agents) agents!.set(path, get)
 		return 'nothing'
 	}

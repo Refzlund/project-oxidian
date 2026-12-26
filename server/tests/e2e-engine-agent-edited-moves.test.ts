@@ -1,16 +1,31 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { changesBetween, type Look } from '../../packages/cli/src/looks';
-import { joinAgent, makeAgent, sentTo, type AgentDevice, type MadeAgent } from './agent-harness';
+import { joinAgent, makeAgent, olderServer, sentTo, type AgentDevice, type MadeAgent } from './agent-harness';
 import { offline, online, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
  * A file changed and moved in one step on an agent's machine (`sed -i … a.md && mv a.md b.md`) reaches the engine as the program tells
  * it: a file gone and a new one, of another name, size and time. Where the text says so it's the same file. Where that is in doubt the
  * new one stays there, named, as it may hold what not everyone may read. Nothing else waits for it.
+ * With today's server the new one goes up all the same where the access has Private files, and waits there for its person: every test here
+ * runs with it, too, and says where the two differ (`isHeldThere`).
  */
 let world: World;
-afterEach(() => world.stop());
+let isToday = false;
+afterEach(() => {
+	isToday = false;
+	return world.stop();
+});
+
+/** With a server that says nothing of what it does itself, where only the machine sees to what may open; and with today's. */
+function withBoth(name: string, run: () => Promise<unknown>, limit?: number): void {
+	for (const server of ['an older server', 'today’s server'])
+		test(`${name} (with ${server})`, async () => {
+			isToday = server.startsWith('today');
+			await run();
+		}, limit);
+}
 
 const FOLDERS = [
 	{ path: 'Read', level: 'read' as const },
@@ -35,7 +50,8 @@ interface Place {
 }
 
 /** An owner's vault with these files beside a few open ones, one more person, and an agent's machine that keeps all of it. */
-async function place(files: Record<string, string>, more: (laptop: TestDevice) => Promise<unknown> = async () => {}, options: JoinOptions = {}, includePrivate = true): Promise<Place> {
+async function place(files: Record<string, string>, more: (laptop: TestDevice) => Promise<unknown> = async () => {}, given: JoinOptions = {}, includePrivate = true): Promise<Place> {
+	const options = isToday ? given : { ...given, fetch: olderServer(given.fetch as typeof fetch | undefined) };
 	world = new World();
 	const laptop = await world.setup('Ada');
 	await online(laptop);
@@ -110,10 +126,29 @@ const flushed = async ({ agent }: Place) => {
 	return { stopped, waiting: waiting.map((f) => f.path), refused: refused.map((f) => f.path) };
 };
 const CLEAN = { stopped: null, waiting: [], refused: [] };
+
+/**
+ * With today's server: nothing waits here. What was made is in the vault as new files, and everybody but their person waits for those; what
+ * they may be is as it was, but for what was deleted or changed into them.
+ */
+async function isHeldThere(at: Place, before: Record<string, string>, made: string[], gone: string[] = [], mayWait: string[] = []): Promise<void> {
+	expect(await flushed(at)).toEqual(CLEAN);
+	const after = await ids(at.laptop);
+	expect(after).toEqual({ ...Object.fromEntries(Object.entries(before).filter(([path]) => !gone.includes(path))), ...Object.fromEntries(made.map((path) => [path, expect.any(String)])) });
+	for (const path of made) expect(Object.values(before)).not.toContain(after[path]);
+	await isKeptThere(at, made, mayWait);
+}
+/** @param mayWait - those that wait or not, by which of two things came first */
+async function isKeptThere(at: Place, made: string[], mayWait: string[] = []): Promise<void> {
+	// (A note that says Private itself is closed by that, and nobody has to share it.)
+	const waits = made.filter((path) => !path.endsWith('.md') || !at.agent.fs.text(path)?.startsWith(PRIVATE));
+	expect((await at.laptop.engine.api.heldFiles()).map((f) => f.path).filter((path) => !mayWait.includes(path)).sort()).toEqual(waits.sort());
+	expect(await leaked(at)).toBe(false);
+}
 const WAYS = { 'while the program runs': does, 'while it doesn’t': restarts };
 
 for (const [when, act] of Object.entries(WAYS)) {
-	test(`changed and moved in one step ${when}, a file stays the file it was, and as closed`, async () => {
+	withBoth(`changed and moved in one step ${when}, a file stays the file it was, and as closed`, async () => {
 		const at = await place({ 'Work/letter.md': LETTER, 'Work/plan.md': LETTER.replace(PRIVATE, '').replaceAll('zebra', 'garden'), 'Work/data.csv': 'name,age\nanna,41\nbo,39\ncarl,12\ndora,7\n' });
 		const before = await ids(at.laptop);
 		await act(at, async (sh) => {
@@ -133,7 +168,7 @@ for (const [when, act] of Object.entries(WAYS)) {
 		expect([at.basia.fs.text('Work/garden.md')?.endsWith('And a line more.\n'), at.basia.fs.text('Work/people.txt')?.includes('anna,42')]).toEqual([true, true]);
 	}, 30_000);
 
-	test(`a Private note changed and made another kind of file ${when} stays on the machine, is named, and nobody gets it`, async () => {
+	withBoth(`a Private note changed and made another kind of file ${when} stays on the machine, is named, and nobody gets it`, async () => {
 		const at = await place({ 'Work/b.md': ZEBRA });
 		const before = await ids(at.laptop);
 		await act(at, async (sh) => {
@@ -141,6 +176,7 @@ for (const [when, act] of Object.entries(WAYS)) {
 			await sh.mv('Work/b.md', 'Work/plan.txt');
 			sh.write('Work/new.md', '# Shopping\n\nBread, and something for the evening.\n');
 		});
+		if (isToday) return isHeldThere(at, before, ['Work/new.md', 'Work/plan.txt'], ['Work/b.md']);
 		for (let i = 0; i < 2; i++) expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/plan.txt'] });
 		const [{ why }] = (await at.agent.engine.flush()).waiting;
 		expect(why).toContain('"Work/b.md"');
@@ -165,7 +201,7 @@ for (const [when, act] of Object.entries(WAYS)) {
 		expect(await leaked(at)).toBe(false);
 	}, 30_000);
 
-	test(`two Private notes changed and moved at once ${when} aren’t swapped`, async () => {
+	withBoth(`two Private notes changed and moved at once ${when} aren’t swapped`, async () => {
 		const other = `${PRIVATE}# The zebra trip\n\nThe train leaves at six from the west station, and the tickets are in the blue tin on the shelf.\n`;
 		const at = await place({ 'Work/letter.md': LETTER, 'Work/trip.md': other });
 		const before = await ids(at.laptop);
@@ -182,7 +218,7 @@ for (const [when, act] of Object.entries(WAYS)) {
 	}, 30_000);
 }
 
-test('a folder moved with every file in it changed is a move of each, not deletes that the brake asks about', async () => {
+withBoth('a folder moved with every file in it changed is a move of each, not deletes that the brake asks about', async () => {
 	const page = (i: number) => `# Chapter ${i}\n\n${['The harbour', 'A winter', 'Old maps', 'The clerk', 'Salt and iron', 'Letters home', 'The bridge', 'A quiet year'][i]} was the first thing Marta wrote about in book ${i}, and the last one she kept.\n`;
 	const pages = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`Work/draft/${i}.md`, page(i)]));
 	const at = await place(pages);
@@ -200,13 +236,15 @@ test('a folder moved with every file in it changed is a move of each, not delete
 }, 30_000);
 
 for (const between of ['the next look', 'a restart'] as const) {
-	test(`gone first, and the changed file elsewhere only after its delete went up and ${between}: it waits`, async () => {
+	withBoth(`gone first, and the changed file elsewhere only after its delete went up and ${between}: it waits`, async () => {
 		const at = await place({ 'Work/letter.md': LETTER });
+		const before = await ids(at.laptop);
 		await does(at, (sh) => sh.rm('Work/letter.md'));
 		await at.agent.engine.syncNow();
 		expect(Object.keys(await ids(at.laptop))).not.toContain('Work/letter.md');
 		if (between === 'a restart') await restarts(at);
 		await does(at, (sh) => sh.write('Work/again.md', LETTER.replace(PRIVATE, '').replace('Tuesday', 'Friday')));
+		if (isToday) return isHeldThere(at, before, ['Work/again.md'], ['Work/letter.md']);
 		expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/again.md'] });
 		// (It can't be put back where it was.)
 		expect((await at.agent.engine.flush()).waiting[0].why).not.toContain('move it back');
@@ -218,7 +256,7 @@ for (const between of ['the next look', 'a restart'] as const) {
 		expect(await leaked(at)).toBe(false);
 	}, 30_000);
 
-	test(`the changed file elsewhere first, and gone from its place only by ${between}: it’s that file, moved`, async () => {
+	withBoth(`the changed file elsewhere first, and gone from its place only by ${between}: it’s that file, moved`, async () => {
 		const at = await place({ 'Work/letter.md': LETTER });
 		const before = await ids(at.laptop);
 		const changed = LETTER.replace(PRIVATE, '').replace('Tuesday', 'Friday');
@@ -233,7 +271,7 @@ for (const between of ['the next look', 'a restart'] as const) {
 	}, 30_000);
 }
 
-test('one made of two, and parts of one, wait and keep the deletes waiting; so they do once the old ones were asked for again', async () => {
+withBoth('one made of two, and parts of one, wait and keep the deletes waiting; so they do once the old ones were asked for again', async () => {
 	const other = LETTER.replace(PRIVATE, '').replace(/^#.*\n/m, '# Another\n').replaceAll(/\b(\w+)a(\w*)\b/g, '$1o$2');
 	const at = await place({ 'Work/letter.md': LETTER, 'Work/other.md': PRIVATE + other });
 	const before = await ids(at.laptop);
@@ -245,6 +283,7 @@ test('one made of two, and parts of one, wait and keep the deletes waiting; so t
 		sh.rm('Work/other.md');
 	});
 	expect(meeting).toContain('Tuesday');
+	if (isToday) return isHeldThere(at, before, ['Work/both.md', 'Work/money.md'], ['Work/letter.md', 'Work/other.md']);
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/both.md', 'Work/money.md'] });
 	expect(await ids(at.laptop)).toEqual(before);
 	expect((await at.agent.engine.unsent()).missing).toHaveLength(2);
@@ -261,7 +300,7 @@ test('one made of two, and parts of one, wait and keep the deletes waiting; so t
 	expect(await ids(at.laptop)).toEqual({ ...before, 'Work/both.md': expect.any(String), 'Work/money.md': expect.any(String) });
 }, 30_000);
 
-test('let go by whoever works there, by its name, it goes up as a new file, and then the delete goes', async () => {
+withBoth('let go by whoever works there, by its name, it goes up as a new file, and then the delete goes', async () => {
 	const at = await place({ 'Work/b.md': `${PRIVATE}the garden list and what is left to buy for it\n`, 'Work/c.md': `${PRIVATE}${LETTER}` });
 	const before = await ids(at.laptop);
 	await does(at, async (sh) => {
@@ -270,6 +309,7 @@ test('let go by whoever works there, by its name, it goes up as a new file, and 
 		sh.add('Work/c.md', 'one more line\n');
 		await sh.mv('Work/c.md', 'Work/other.txt');
 	});
+	if (isToday) return isHeldThere(at, before, ['Work/other.txt', 'Work/plan.txt'], ['Work/b.md', 'Work/c.md']);
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/other.txt', 'Work/plan.txt'] });
 	for (const allowNew of [['Work'], ['plan.txt'], []]) expect((await at.agent.engine.flush({ allowNew })).waiting).toHaveLength(2);
 	expect((await at.agent.engine.flush({ allowNew: ['Work/plan.txt'] })).waiting.map((f) => f.path)).toEqual(['Work/other.txt']);
@@ -280,13 +320,14 @@ test('let go by whoever works there, by its name, it goes up as a new file, and 
 	expect(Object.keys(after)).not.toContain('Work/b.md');
 }, 30_000);
 
-test('of two that may both be a missing file, the one let go by its name is a new file for good, and the other one is that file', async () => {
+withBoth('of two that may both be a missing file, the one let go by its name is a new file for good, and the other one is that file', async () => {
 	const at = await place({ 'Work/letter.md': LETTER });
 	const before = await ids(at.laptop);
 	await does(at, (sh) => {
 		sh.rm('Work/letter.md');
 		for (const name of ['x', 'y']) sh.write(`Work/${name}.md`, `${LETTER}${name}\n`);
 	});
+	if (isToday) return isHeldThere(at, before, ['Work/x.md', 'Work/y.md'], ['Work/letter.md']);
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/x.md', 'Work/y.md'] });
 	await at.agent.engine.flush({ allowNew: ['Work/x.md'] });
 	for (let i = 0; i < 2; i++) expect(await flushed(at)).toEqual(CLEAN);
@@ -304,7 +345,7 @@ const saying = (said: () => boolean): JoinOptions => ({
 	}) as typeof fetch
 });
 
-test('where the server says that nothing here can open by being taken for a new file, nothing waits, and a moved file is that one all the same', async () => {
+withBoth('where the server says that nothing here can open by being taken for a new file, nothing waits, and a moved file is that one all the same', async () => {
 	const at = await place({ 'Work/notes.md': LETTER, 'Work/plan.md': LETTER.replaceAll(/\b(\w+)a(\w*)\b/g, '$1o$2'), 'Work/old.md': `${LETTER}${'And more of it, on and on. '.repeat(9)}`, 'Work/Own/chart 1.png': '\u0000PNG one' }, undefined, saying(() => true));
 	const before = await ids(at.laptop);
 	await does(at, async (sh) => {
@@ -354,7 +395,7 @@ const MADE_OF: Record<string, (sh: Shell) => Promise<void> | void> = {
 };
 for (const [how, act] of Object.entries(MADE_OF))
 	for (const goes of ['made Private', 'deleted'] as const)
-		test(`a file ${goes} by its owner stays away whatever the server says of the others: ${how} here before that was known`, async () => {
+		withBoth(`a file ${goes} by its owner stays away whatever the server says of the others: ${how} here before that was known`, async () => {
 			const at = await place({ 'Work/letter.md': LETTER.replace(PRIVATE, '') }, undefined, saying(() => true), false);
 			await restarts(at, async (sh) => {
 				await act(sh);
@@ -377,7 +418,7 @@ for (const [how, act] of Object.entries(MADE_OF))
 const INSTEAD = { 'a word on where it went': 'Moved to out.md\n', 'a page of its own': '# Index\n\nEverything else is one folder up, in the order in which it came.\n', nothing: '', 'its heading alone': `${PRIVATE}# The zebra letter\n` };
 for (const [when, act] of Object.entries(WAYS))
 	for (const [what, instead] of Object.entries(INSTEAD))
-		test(`moved away ${when}, with ${what} written in its place in the same step, a file is still that one`, async () => {
+		withBoth(`moved away ${when}, with ${what} written in its place in the same step, a file is still that one`, async () => {
 			const at = await place({ 'Work/Own/letter.md': LETTER, 'Work/Own/list.csv': 'zebra,1\nhorse,2\ncow,3\n', 'Work/Own/cow.png': '\u0000PNG a zebra' });
 			const before = await ids(at.laptop);
 			await act(at, async (sh) => {
@@ -388,13 +429,17 @@ for (const [when, act] of Object.entries(WAYS))
 				await sh.mv('Work/Own/cow.png', 'Work/cow.png');
 				sh.write('Work/Own/cow.png', '\u0000PNG another one');
 			});
+			if (isToday) {
+				await isHeldThere(at, before, ['Work/cow.png', 'Work/list.txt', 'Work/out.md']);
+				return expect(await textOf(at.laptop, 'Work/Own/letter.md')).toBe(instead);
+			}
 			expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/cow.png', 'Work/list.txt', 'Work/out.md'] });
 			expect(await leaked(at)).toBe(false);
 			expect(await ids(at.laptop)).toEqual(before);
 			expect(await textOf(at.laptop, 'Work/Own/letter.md')).toBe(instead);
 		}, 30_000);
 
-test('moved away with another text in its place, as its owner writes to it too, a file is still that one', async () => {
+withBoth('moved away with another text in its place, as its owner writes to it too, a file is still that one', async () => {
 	const at = await place({ 'Work/Own/letter.md': LETTER });
 	const sh = shell(at);
 	await sh.mv('Work/Own/letter.md', 'Work/out.md');
@@ -402,11 +447,16 @@ test('moved away with another text in its place, as its owner writes to it too, 
 	at.laptop.fs.put('Work/Own/letter.md', `${LETTER}Water the garden.\n`);
 	await at.laptop.engine.syncNow();
 	await until(() => !!at.agent.fs.text('Work/Own/letter.md')?.includes('garden') || [...at.agent.fs.files.keys()].some((path) => path.includes('(conflict')));
+	if (isToday) {
+		expect(await flushed(at)).toEqual(CLEAN);
+		expect(Object.keys(await ids(at.laptop))).toContain('Work/out.md');
+		return expect(await leaked(at)).toBe(false);
+	}
 	expect((await flushed(at)).waiting).toContain('Work/out.md');
 	expect(await leaked(at)).toBe(false);
 }, 30_000);
 
-test('told of what was written in its place first, a file moved away is still that one', async () => {
+withBoth('told of what was written in its place first, a file moved away is still that one', async () => {
 	const at = await place({ 'Work/Own/letter.md': LETTER });
 	const before = await ids(at.laptop);
 	const sh = shell(at);
@@ -416,12 +466,13 @@ test('told of what was written in its place first, a file moved away is still th
 	await at.agent.engine.idle();
 	at.agent.engine.fileChanged('Work/out.md');
 	await at.agent.engine.idle();
+	if (isToday) return isHeldThere(at, before, ['Work/out.md']);
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/out.md'] });
 	expect(await leaked(at)).toBe(false);
 	expect(await ids(at.laptop)).toEqual(before);
 }, 30_000);
 
-test('files written to where they are hold nothing back but what was in them', async () => {
+withBoth('files written to where they are hold nothing back but what was in them', async () => {
 	const at = await place({ 'Work/letter.md': LETTER, 'Work/Own/cow.png': '\u0000PNG a zebra' });
 	await does(at, (sh) => {
 		// Most of it is there still, or it's another picture.
@@ -439,13 +490,20 @@ test('files written to where they are hold nothing back but what was in them', a
 }, 30_000);
 
 for (const [then, act, options] of [['sent as a new one', () => {}, { allowNew: ['Work/money.md'] }], ['thrown away', (at: Place) => void at.agent.fs.files.delete('Work/money.md'), {}]] as const)
-	test(`with names given, a file that isn’t named and that a new file may be is held too, also once that one is ${then}`, async () => {
+	withBoth(`with names given, a file that isn’t named and that a new file may be is held too, also once that one is ${then}`, async () => {
 		const at = await place({ 'Work/letter.md': LETTER, 'Work/bread.md': 'the bread is what this one is about\n' });
 		const { 'Work/bread.md': _, ...rest } = await ids(at.laptop);
 		await does(at, (sh) => {
 			sh.write('Work/money.md', `My own words, a good deal more than what I took: ${'so it goes on and on '.repeat(12)}\n\n${LETTER.split('\n').at(-2)}\n`);
 			for (const path of ['Work/letter.md', 'Work/bread.md']) sh.rm(path);
 		});
+		if (isToday) {
+			// What wasn't named stays all the same, until it's allowed.
+			expect(await at.agent.engine.flush({ allowDelete: ['Work/bread.md'] })).toMatchObject({ stopped: 'delete-brake', waiting: [] });
+			expect(await ids(at.laptop)).toEqual({ ...rest, 'Work/money.md': expect.any(String) });
+			expect((await at.agent.engine.unsent()).missing).toEqual(['Work/letter.md']);
+			return isKeptThere(at, ['Work/money.md']);
+		}
 		expect(await at.agent.engine.flush({ allowDelete: ['Work/bread.md'] })).toMatchObject({ done: false, waiting: [{ path: 'Work/money.md' }] });
 		expect(await ids(at.laptop)).toEqual(rest);
 		act(at);
@@ -458,7 +516,7 @@ for (const [then, act, options] of [['sent as a new one', () => {}, { allowNew: 
 		expect(Object.keys(await ids(at.laptop))).not.toContain('Work/letter.md');
 	}, 30_000);
 
-test('a file named for deleting holds back no other that was changed and moved in the same step', async () => {
+withBoth('a file named for deleting holds back no other that was changed and moved in the same step', async () => {
 	const at = await place({ 'Work/letter.md': LETTER });
 	const { 'Work/letter.md': letter, 'Work/one.md': _, ...rest } = await ids(at.laptop);
 	at.agent.fs.put('Work/post.md', LETTER.replace('Tuesday', 'Friday'));
@@ -468,7 +526,7 @@ test('a file named for deleting holds back no other that was changed and moved i
 	expect(await leaked(at)).toBe(false);
 }, 30_000);
 
-test('changed and moved while many are missing, a file is the one it was only when the deletes are allowed at once, all or each by its name', async () => {
+withBoth('changed and moved while many are missing, a file is the one it was only when the deletes are allowed at once, all or each by its name', async () => {
 	const many = Array.from({ length: 8 }, (_, i) => `Work/old/${i}.md`);
 	for (const [allowed, options] of Object.entries({ none: {}, all: { allowDeletes: true }, named: { allowDelete: ['Work/letter.md', ...many] }, 'but for one': { allowDelete: ['Work/letter.md', ...many.slice(1)] } })) {
 		const at = await place({ 'Work/letter.md': LETTER, ...Object.fromEntries(many.map((path, i) => [path, `number ${i}, and nothing else is in it\n`])) });
@@ -481,15 +539,18 @@ test('changed and moved while many are missing, a file is the one it was only wh
 		if (allowed === 'all' || allowed === 'named') {
 			expect([allowed, report.done, await ids(at.laptop)]).toEqual([allowed, true, { ...left([]), 'Work/post.md': letter }]);
 		} else {
-			expect([allowed, report.stopped, await ids(at.laptop)]).toEqual([allowed, 'delete-brake', { ...left(allowed === 'none' ? many : [many[0]]), 'Work/letter.md': letter }]);
-			expect(report.waiting.map((f) => f.path)).toEqual(['Work/post.md']);
+			// (With today's server it's in the vault beside the old one meanwhile.)
+			const isThere = isToday ? { 'Work/post.md': expect.any(String) } : {};
+			expect([allowed, report.stopped, await ids(at.laptop)]).toEqual([allowed, 'delete-brake', { ...left(allowed === 'none' ? many : [many[0]]), 'Work/letter.md': letter, ...isThere }]);
+			expect(report.waiting.map((f) => f.path)).toEqual(isToday ? [] : ['Work/post.md']);
+			if (isToday) await isKeptThere(at, ['Work/post.md']);
 		}
 		expect(await leaked(at)).toBe(false);
 		await world.stop();
 	}
 }, 60_000);
 
-test('one named for deleting among many that are missing isn’t deleted while a new file may be it', async () => {
+withBoth('one named for deleting among many that are missing isn’t deleted while a new file may be it', async () => {
 	const many = Array.from({ length: 8 }, (_, i) => `Work/old/${i}.md`);
 	const at = await place({ 'Work/letter.md': LETTER, ...Object.fromEntries(many.map((path, i) => [path, `the ${['bread', 'lamp', 'tiles', 'fence', 'paint', 'piano', 'garden', 'cellar'][i]} is what this one is about\n`])) });
 	const before = await ids(at.laptop);
@@ -497,6 +558,12 @@ test('one named for deleting among many that are missing isn’t deleted while a
 		sh.write('Work/money.md', `My own words, a good deal more than what I took: ${'so it goes on and on '.repeat(12)}\n\n${LETTER.split('\n').at(-2)}\n`);
 		for (const path of ['Work/letter.md', ...many]) sh.rm(path);
 	});
+	if (isToday) {
+		expect(await at.agent.engine.flush({ allowDelete: ['Work/letter.md', many[0]] })).toMatchObject({ stopped: 'delete-brake', waiting: [] });
+		const { [many[0]]: _, 'Work/letter.md': _named, ...others } = before;
+		expect(await ids(at.laptop)).toEqual({ ...others, 'Work/money.md': expect.any(String) });
+		return isKeptThere(at, ['Work/money.md']);
+	}
 	expect(await at.agent.engine.flush({ allowDelete: ['Work/letter.md', many[0]] })).toMatchObject({ done: false, stopped: 'delete-brake', waiting: [{ path: 'Work/money.md' }] });
 	const { [many[0]]: _, ...rest } = before;
 	expect(await ids(at.laptop)).toEqual(rest);
@@ -504,7 +571,7 @@ test('one named for deleting among many that are missing isn’t deleted while a
 	expect(await leaked(at)).toBe(false);
 }, 30_000);
 
-test('many files deleted and many new ones in one step cost as much as they are, not as many as they are times each other', async () => {
+withBoth('many files deleted and many new ones in one step cost as much as they are, not as many as they are times each other', async () => {
 	const many = 150;
 	const page = (n: number) => `# Page ${n}\n\n${Array.from({ length: 200 }, (_, i) => `w${((n + 1) * 7919 * (i + 1)) % 20011}`).join(' ')}\n`;
 	const at = await place(Object.fromEntries(Array.from({ length: many }, (_, i) => [`Work/out/${i}.md`, page(i)])));
@@ -527,7 +594,7 @@ test('many files deleted and many new ones in one step cost as much as they are,
 	expect(read).toBeLessThan(many * 20);
 }, 60_000);
 
-test('parts of a file that went up a moment before it was deleted come out of the vault again, and wait', async () => {
+withBoth('parts of a file that went up a moment before it was deleted come out of the vault again, and wait', async () => {
 	const at = await place({ 'Work/letter.md': LETTER });
 	const before = await ids(at.laptop);
 	const lines = LETTER.replace(PRIVATE, '').split('\n');
@@ -539,6 +606,7 @@ test('parts of a file that went up a moment before it was deleted come out of th
 	expect(await flushed(at)).toEqual(CLEAN);
 	expect(Object.keys(await ids(at.laptop))).toEqual(expect.arrayContaining(['Work/1.md', 'Work/2.md', 'Work/3.md']));
 	await does(at, (sh) => sh.rm('Work/letter.md'));
+	if (isToday) return isHeldThere(at, before, ['Work/1.md', 'Work/2.md', 'Work/3.md'], ['Work/letter.md']);
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/1.md', 'Work/2.md'] });
 	expect(await ids(at.laptop)).toEqual({ ...before, 'Work/3.md': expect.any(String) });
 	expect(await leaked(at)).toBe(false);
@@ -574,10 +642,22 @@ for (const [how, comesBack] of Object.entries(COMES_BACK)) {
 		await at.laptop.engine.syncNow();
 	};
 
-	test(`a file changed and moved here comes down again where it was, ${how}: the new one waits all the same`, async () => {
+	withBoth(`a file changed and moved here comes down again where it was, ${how}: the new one waits all the same`, async () => {
 		const at = await place({ 'Work/letter.md': LETTER, 'Work/other.md': ZEBRA });
 		const before = await ids(at.laptop);
-		await comesBack(at, async (sh) => (sh.add('Work/letter.md', 'one more line\n'), await sh.mv('Work/letter.md', 'Work/letter.txt')), change(at));
+		const act = async (sh: Shell) => (sh.add('Work/letter.md', 'one more line\n'), await sh.mv('Work/letter.md', 'Work/letter.txt'));
+		if (isToday && how.endsWith('later')) {
+			// (The old one is gone by then, as the vault has the new one.)
+			await does(at, act);
+			return isHeldThere(at, before, ['Work/letter.txt'], ['Work/letter.md']);
+		}
+		await comesBack(at, act, change(at));
+		if (isToday) {
+			await isHeldThere(at, before, ['Work/letter.txt']);
+			expect([at.agent.fs.text('Work/letter.md'), at.agent.fs.text('Work/letter.txt')]).toEqual([`${LETTER}Water the garden.\n`, `${LETTER}one more line\n`]);
+			await restarts(at, async (sh) => (sh.add('Work/letter.md', 'and one more\n'), await sh.mv('Work/letter.md', 'Work/later.csv')));
+			return isHeldThere(at, before, ['Work/later.csv', 'Work/letter.txt'], ['Work/letter.md']);
+		}
 		for (let i = 0; i < 3; i++) expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/letter.txt'] });
 		expect(at.agent.fs.text('Work/letter.md')).toBe(`${LETTER}Water the garden.\n`);
 		expect(at.agent.fs.text('Work/letter.txt')).toBe(`${LETTER}one more line\n`);
@@ -589,10 +669,11 @@ for (const [how, comesBack] of Object.entries(COMES_BACK)) {
 		expect(await ids(at.laptop)).toEqual(before);
 	}, 40_000);
 
-	test(`changed and moved to another name, ${asked ? 'it waits' : 'it stays that file, with both changes'}, ${how}`, async () => {
+	withBoth(`changed and moved to another name, ${asked ? 'it waits' : 'it stays that file, with both changes'}, ${how}`, async () => {
 		const at = await place({ 'Work/letter.md': LETTER, 'Work/other.md': ZEBRA });
 		const before = await ids(at.laptop);
 		await comesBack(at, async (sh) => (sh.write('Work/letter.md', LETTER.replace('Tuesday', 'Friday')), await sh.mv('Work/letter.md', 'Work/note.md')), change(at));
+		if (isToday && asked) return isHeldThere(at, before, ['Work/note.md']);
 		const { 'Work/letter.md': letter, ...others } = before;
 		expect(await flushed(at)).toEqual({ ...CLEAN, waiting: asked ? ['Work/note.md'] : [] });
 		expect(await ids(at.laptop)).toEqual(asked ? before : { ...others, 'Work/note.md': letter });
@@ -601,7 +682,7 @@ for (const [how, comesBack] of Object.entries(COMES_BACK)) {
 	}, 40_000);
 }
 
-test('a file that came down again with its owner’s change, and is deleted then, isn’t taken for the one made of what it was before', async () => {
+withBoth('a file that came down again with its owner’s change, and is deleted then, isn’t taken for the one made of what it was before', async () => {
 	const at = await place({ 'Work/letter.md': LETTER });
 	const before = await ids(at.laptop);
 	const sh = shell(at);
@@ -614,6 +695,8 @@ test('a file that came down again with its owner’s change, and is deleted then
 	await at.laptop.engine.syncNow();
 	await until(() => !!at.agent.fs.text('Work/letter.md')?.includes('garden'));
 	await does(at, ({ rm }) => rm('Work/letter.md'));
+	// (Deleted by whoever works there, it's under Recently deleted, with its owner's change.)
+	if (isToday) return isHeldThere(at, before, ['Work/note.md'], ['Work/letter.md']);
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/note.md'] });
 	expect(await ids(at.laptop)).toEqual(before);
 	expect(await textOf(at.laptop, 'Work/letter.md')).toContain('garden');
@@ -628,7 +711,7 @@ test('a file that came down again with its owner’s change, and is deleted then
 	expect(await leaked(at)).toBe(false);
 }, 40_000);
 
-test('moved out of a folder that this machine then no longer keeps, a file is still that one, before anything looked too', async () => {
+withBoth('moved out of a folder that this machine then no longer keeps, a file is still that one, before anything looked too', async () => {
 	const at = await place({ 'Work/Own/list.md': ZEBRA, 'Work/Own/plan.md': LETTER.replace(PRIVATE, '') });
 	const before = await ids(at.laptop);
 	const sh = shell(at);
@@ -636,19 +719,26 @@ test('moved out of a folder that this machine then no longer keeps, a file is st
 	sh.add('Work/Own/plan.md', 'one more line\n');
 	await sh.mv('Work/Own/plan.md', 'Work/plan.txt');
 	await at.agent.engine.setDeviceMode('Work/Own', 'skip');
+	if (isToday) return isHeldThere(at, before, ['Work/list.md', 'Work/plan.txt']);
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/list.md', 'Work/plan.txt'] });
 	expect(await leaked(at)).toBe(false);
 	expect(await ids(at.laptop)).toEqual(before);
 }, 30_000);
 
-test('a new file that holds a part of one that moved waits under the name it gets when the vault has another at its path', async () => {
+withBoth('a new file that holds a part of one that moved waits under the name it gets when the vault has another at its path', async () => {
 	const at = await place({ 'Work/letter.md': LETTER });
+	const before = await ids(at.laptop);
 	const mine = 'Bread, cheese, two lamps for the hall, and a card for Ines, whose birthday is on the ninth. ';
 	await does(at, async (sh) => {
 		sh.write('Work/both.md', `${mine.repeat(3)}\n${LETTER.split('\n').slice(7).join('\n')}`);
 		sh.add('Work/letter.md', 'one more line\n');
 		await sh.mv('Work/letter.md', 'Work/moved.md');
 	});
+	if (isToday) {
+		expect(await flushed(at)).toEqual(CLEAN);
+		expect(await ids(at.laptop)).toMatchObject({ 'Work/moved.md': before['Work/letter.md'], 'Work/both.md': expect.any(String) });
+		return isKeptThere(at, ['Work/both.md']);
+	}
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/both.md'] });
 	expect(Object.keys(await ids(at.laptop))).toContain('Work/moved.md');
 	at.laptop.fs.put('Work/both.md', 'Hers.\n');
@@ -660,7 +750,7 @@ test('a new file that holds a part of one that moved waits under the name it get
 }, 40_000);
 
 for (const [how, instead] of [['', null], [', with another text in its place', 'Moved.\n']] as const)
-	test(`moved here${how} while the answer to its last change is on its way, which brings its owner’s, a note is still that one`, async () => {
+	withBoth(`moved here${how} while the answer to its last change is on its way, which brings its owner’s, a note is still that one`, async () => {
 		let meanwhile: (() => Promise<void>) | null = null;
 		const at = await place({ 'Work/letter.md': LETTER, 'Work/list.md': ZEBRA }, undefined, {
 			fetch: (async (url: string, init?: RequestInit) => {
@@ -688,14 +778,20 @@ for (const [how, instead] of [['', null], [', with another text in its place', '
 		// (Which is looked at first, the move or the answer, isn't given: a move seen first is made, and nothing waits.)
 		const after = await ids(at.laptop);
 		const moved = !instead && after['Work/note.md'] === before['Work/letter.md'];
-		if (!moved) expect(waiting).toContain('Work/note.md');
 		const { 'Work/letter.md': letter, ...others } = before;
+		if (isToday && !moved) {
+			// (The two texts may clash: then there is a copy beside it.)
+			const copies = Object.keys(after).filter((path) => path.includes('(conflict '));
+			// (So does the letter, once the new text in its place took the line that made it Private: it stays as closed as it was.)
+			return isHeldThere(at, before, ['Work/note.md', ...copies], [], instead ? ['Work/letter.md'] : []);
+		}
+		if (!moved) expect(waiting).toContain('Work/note.md');
 		expect(after).toEqual(moved ? { ...others, 'Work/note.md': letter } : before);
 		if (!instead) expect(await textOf(at.laptop, moved ? 'Work/note.md' : 'Work/letter.md')).toContain('garden');
 		expect(await leaked(at)).toBe(false);
 	}, 40_000);
 
-test('a file whose delete the vault refuses, as it changed there, is back here: a new one with its text waits all the same', async () => {
+withBoth('a file whose delete the vault refuses, as it changed there, is back here: a new one with its text waits all the same', async () => {
 	let meanwhile: (() => Promise<void>) | null = null;
 	const net = (async (url: string, init?: RequestInit) => {
 		if (meanwhile && url.endsWith('/commit') && String(init?.body).includes('"delete"')) {
@@ -722,12 +818,14 @@ test('a file whose delete the vault refuses, as it changed there, is back here: 
 		await at.agent.engine.syncNow();
 		expect(meanwhile).toBeNull();
 		expect(at.agent.fs.text(moved)).toBe(text);
-		expect((await flushed(at)).waiting).toContain(to);
+		if (isToday) expect([(await flushed(at)).waiting, Object.keys(await ids(at.laptop))]).toEqual([[], expect.arrayContaining([moved, to])]);
+		else expect((await flushed(at)).waiting).toContain(to);
 	}
+	if (isToday) return isKeptThere(at, ['Work/letter.txt', 'Work/list.txt']);
 	expect(await leaked(at)).toBe(false);
 }, 40_000);
 
-test('where two changes to one file clash, the copy that is made here waits, unless nothing can open by it', async () => {
+withBoth('where two changes to one file clash, the copy that is made here waits, unless nothing can open by it', async () => {
 	let said = false;
 	const open = 'a list for the garden: seeds, soil, a spade\n';
 	const at = await place({ 'Work/letter.md': 'the list\nwith the usual things on it\n', 'Work/list.md': open, 'Work/empty.md': '', 'Work/names.csv': 'horse,1\n', 'Work/cow.png': '\u0000PNG a cow' }, undefined, saying(() => said));
@@ -751,6 +849,7 @@ test('where two changes to one file clash, the copy that is made here waits, unl
 	const { waiting } = await at.agent.engine.flush();
 	const copies = [...at.agent.fs.files.keys()].filter((path) => path.includes('(conflict ')).sort();
 	expect(copies).toHaveLength(5);
+	if (isToday) return isHeldThere(at, before, copies);
 	expect(waiting.map((f) => f.path)).toEqual(copies);
 	expect(waiting.find((f) => f.path.includes('letter'))!.why).toContain('It\'s a copy of "Work/letter.md"');
 	for (const { why } of waiting) expect(why).not.toMatch(/private|hidden|closed|not everyone|allowed/i);
@@ -771,9 +870,10 @@ test('where two changes to one file clash, the copy that is made here waits, unl
 	expect(Object.keys(await ids(at.laptop)).filter((path) => !(path in before))).toEqual(others);
 }, 40_000);
 
-test('what can’t be compared with a missing file of its kind waits: unreadable, too long, or no text', async () => {
+withBoth('what can’t be compared with a missing file of its kind waits: unreadable, too long, or no text', async () => {
 	const at = await place({ 'Work/letter.md': LETTER, 'Work/Own/cow.png': '\u0000PNG a cow' });
 	const { fs } = at.agent;
+	const before = await ids(at.laptop);
 	const read = fs.readText.bind(fs);
 	fs.readText = (path) => (path === 'Work/locked.md' ? Promise.reject(new Error('EBUSY: resource busy or locked')) : read(path));
 	await does(at, (sh) => {
@@ -786,6 +886,17 @@ test('what can’t be compared with a missing file of its kind waits: unreadable
 		sh.write('Work/horse.jpg', '\u0000JPG another one');
 		sh.write('Work/notes.md', '# Notes\n\nNothing about any of that here.\n');
 	});
+	if (isToday) {
+		// (What can't be read can't be sent either.)
+		await at.agent.engine.flush({ waitMs: 0 });
+		// Read at last, it's that letter.
+		fs.readText = read;
+		expect(await flushed(at)).toEqual(CLEAN);
+		const { 'Work/letter.md': letter, 'Work/Own/cow.png': _, ...others } = before;
+		const made = ['Work/horse.jpg', 'Work/horse.png', 'Work/long.txt', 'Work/notes.md'];
+		expect(await ids(at.laptop)).toEqual({ ...others, 'Work/locked.md': letter, ...Object.fromEntries(made.map((path) => [path, expect.any(String)])) });
+		return isKeptThere(at, made);
+	}
 	expect(await flushed(at)).toEqual({ ...CLEAN, waiting: ['Work/horse.png', 'Work/locked.md', 'Work/long.txt'] });
 	expect(Object.keys(await ids(at.laptop))).toEqual(expect.arrayContaining(['Work/horse.jpg', 'Work/notes.md']));
 	// Read at last, it's that letter, which is deleted by then.
@@ -796,7 +907,7 @@ test('what can’t be compared with a missing file of its kind waits: unreadable
 	expect(await leaked(at)).toBe(false);
 }, 30_000);
 
-test('in a folder kept exactly the texts are compared too, though this machine keeps none of them', async () => {
+withBoth('in a folder kept exactly the texts are compared too, though this machine keeps none of them', async () => {
 	const code = (name: string) => `export function ${name}(rows: Row[]): number {\n\treturn rows.filter((row) => row.kind === '${name}').length;\n}\n`;
 	const at = await place({ 'Work/app/zebra.ts': `// zebra: the owner's own\n${code('zebra')}${code('horse')}`, 'Work/app/old.ts': code('donkey') }, (laptop) => laptop.engine.api.call('folders/exact', { method: 'POST', body: JSON.stringify({ path: 'Work/app', on: true }) }));
 	const before = await ids(at.laptop);
@@ -813,7 +924,7 @@ test('in a folder kept exactly the texts are compared too, though this machine k
 	expect(Object.keys(after)).not.toContain('Work/app/old.ts');
 }, 30_000);
 
-test('a copy made while the original is there, and stays, goes up like any new file', async () => {
+withBoth('a copy made while the original is there, and stays, goes up like any new file', async () => {
 	const at = await place({ 'Work/plan.md': LETTER.replace(PRIVATE, '') });
 	await does(at, (sh) => {
 		sh.rm('Work/one.md');

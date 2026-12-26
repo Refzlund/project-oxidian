@@ -292,6 +292,15 @@ export interface AgentSelf extends Partial<AgentHidden> {
 	expires: number;
 }
 
+/** The answer to `GET agents/me?closed`. */
+export interface AgentSelfNow extends AgentSelf {
+	/**
+	 * With `includePrivate`: whether whatever it writes now, in a new file or in one that is there, is closed to everybody else, whoever is
+	 * invited next included. Its person may open a folder at any time. Absent: it has no Private files, or an older server.
+	 */
+	closedToOthers?: boolean;
+}
+
 /**
  * `expires` of a workspace without an end: a moment nobody waits for, rather than null.
  * → KEY: plugins up to 0.10 and programs up to 0.4 read `expires` as a number, count down to it and turn it into a date: to

@@ -780,6 +780,11 @@ export class Agents {
 		return this.sql.all('SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ?', agentId, fileId).length > 0;
 	}
 
+	/** Whether it was a workspace itself that deleted a file. */
+	tookAway(agentId: string, fileId: string): boolean {
+		return this.sql.all("SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ? AND action = 'deleted'", agentId, fileId).length > 0;
+	}
+
 	/** Whether a workspace made a file itself. */
 	made(agentId: string, fileId: string): boolean {
 		return this.sql.all('SELECT 1 FROM agent_files WHERE agent_id = ? AND file_id = ? AND made = 1', agentId, fileId).length > 0;

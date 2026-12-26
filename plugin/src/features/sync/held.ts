@@ -8,8 +8,8 @@ export const AGENT_MADE = "Others don't see this file yet. An AI that has your P
 /** Why files wait that were moved, or got another name, where Oxidian didn't see it, or that may have been. */
 const wasClosed = (n: number): string =>
 	n === 1
-		? "This may be a file that others couldn't see, moved here, or a copy or a backup of one. So others don't see it until you share it."
-		: "These may be files that others couldn't see, moved here, or copies or backups of some. So others don't see them until you share them. To keep the folder they're in from others, mark it Private in the Sharing view."
+		? "This may be a file that others couldn't see, moved or put back here, or a copy or a backup of one. So others don't see it until you share it."
+		: "These may be files that others couldn't see, moved or put back here, or copies or backups of some. So others don't see them until you share them. To keep the folder they're in from others, mark it Private in the Sharing view."
 
 /** Over folders that are Private under a new name. */
 export const foldersText = (n: number): string => `Oxidian didn't see ${n === 1 ? 'this folder get its name. It is Private, as it was' : 'these folders get their names. They are Private, as they were'} under the one before, with all that you put in ${n === 1 ? 'it' : 'them'}.`

@@ -219,7 +219,7 @@ async function lands(agent: AgentDevice, folder: string): Promise<string[]> {
 }
 
 test(
-	'where all it may write in is Private as a whole, by a mark above it or by a rule, its machine sends each new file at once; elsewhere it asks first',
+	'its machine sends each new file at once: where all it may write in is Private as a whole, by a mark above it or by a rule, and elsewhere, where the file waits for its person',
 	async () => {
 		// By nothing but a mark, two folders above the access's own. (Mine has one too, from the start, and no rule is anywhere.)
 		await laptop.engine.api.setPathSetting('folder', 'Top', 'hidden');
@@ -233,11 +233,13 @@ test(
 		expect([await lands(ruled, 'Ruled/Project'), await landed('Ruled/Project')]).toEqual([[], true]);
 		await laptop.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Named")', who: [guest.info.personId], level: 'hidden' }]);
 		const named = await agentOf(laptop, 'Named', EDIT('Named'), { includePrivate: true });
-		expect(await lands(named, 'Named')).toEqual(['Named/landed.json']);
+		expect([await lands(named, 'Named'), named.engine.api.oneAudience, await landed('Named')]).toEqual([[], false, true]);
+		expect(await held()).toContainEqual(['Named/landed.json', 'agent-made', 'Named']);
 
-		// One more folder, that others see: it asks first, in the Private one too.
+		// One more folder, that others see: in the Private one there is nothing to share all the same.
 		const mixed = await agentOf(laptop, 'Mixed', EDIT('Top/Else', OPEN), { includePrivate: true });
-		expect(await lands(mixed, 'Top/Else')).toEqual(['Top/Else/landed.json']);
+		expect([await lands(mixed, 'Top/Else'), mixed.engine.api.oneAudience, await landed('Top/Else')]).toEqual([[], false, true]);
+		expect((await held()).filter(([path]) => path!.startsWith('Top/'))).toEqual([]);
 
 		// The mark is taken off, and the machine hasn't heard: what it makes next waits all the same.
 		await laptop.engine.api.setPathSetting('folder', 'Top', null);
@@ -627,6 +629,57 @@ test(
 	},
 	LONG
 );
+
+const OWN = '---\nPrivate: true\n---\nwords of its own\n';
+test(
+	'a note an access writes itself and says is Private isn’t something it was given: what it makes next is as open as ever',
+	async () => {
+		const [agent, access] = await made(laptop, 'Claude', EDIT(OPEN), { includePrivate: true });
+		await write(agent, { 'Open/own.md': OWN, 'Open/later.md': 'open at first\n' });
+		// Also one that it only makes Private afterwards, and writes on in; and each time its machine asks what there is.
+		await write(agent, { 'Open/later.md': OWN, 'Open/own.md': `${OWN}and more\n` });
+		for (let i = 0; i < 2; i++) await Promise.all([agent.engine.api.snapshot(), agent.engine.api.changes(0), agent.engine.syncNow()]);
+		expect([noted(access), (await agent.engine.api.snapshot()).newWaits]).toEqual([false, undefined]);
+		await write(agent, { 'Open/next.md': 'as open as any\n' });
+		await world.settle(2);
+		expect([guest.fs.text('Open/next.md'), await held()]).toEqual(['as open as any\n', []]);
+		expect((await sees(guest)).filter((path) => /own|later/.test(path))).toEqual([]);
+	},
+	LONG
+);
+
+for (const [what, act] of Object.entries<(agent: AgentDevice) => Promise<unknown>>({
+	'its person’s own, that it only makes Private': (agent) => write(agent, { 'Open/trip.md': `---\nPrivate: true\n---\n${agent.fs.text('Open/trip.md')}` }),
+	'its own, in which its person wrote since': async (agent) => {
+		await write(agent, { 'Open/own.md': OWN });
+		await write(laptop, { 'Open/own.md': `${OWN}and words of theirs\n` });
+		// It writes over that with nothing asked in between.
+		await write(agent, { 'Open/own.md': OWN });
+	},
+	'its own, in a folder that is closed by its name': async (agent) => {
+		await laptop.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Open/Quiet")', who: [guest.info.personId], level: 'hidden' }]);
+		await write(agent, { 'Open/Quiet/own.md': OWN });
+	},
+	'another access’s': async (agent) => {
+		const other = await agentOf(laptop, 'Other', EDIT(OPEN), { includePrivate: true });
+		await write(other, { 'Open/own.md': OWN });
+		await agent.engine.syncNow();
+	}
+}))
+	test(
+		`a Private note that isn’t its own work alone counts as given to it: ${what}`,
+		async () => {
+			const [agent, access] = await made(laptop, 'Claude', EDIT(OPEN), { includePrivate: true });
+			await agent.engine.syncNow();
+			expect(noted(access)).toBe(false);
+			await act(agent);
+			expect(noted(access)).toBe(true);
+			await write(agent, { 'Open/zafter.md': 'zmade after\n' });
+			expect((await sees(guest)).filter((path) => path.includes('zafter'))).toEqual([]);
+			expect(await held()).toContainEqual(['Open/zafter.md', 'agent-made', 'Claude']);
+		},
+		LONG
+	);
 
 test(
 	'a file an access has already counts from the moment it’s closed, however that is, also while its machine is away',

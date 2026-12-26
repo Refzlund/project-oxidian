@@ -1,4 +1,5 @@
 import type { MarkedFolder, PersonNotice } from '@oxidian/protocol'
+import { listed } from './agents/wording'
 
 /**
  * @description What a person's devices show when something happened that they should know of: another device joined
@@ -64,6 +65,19 @@ export function waitsText({ files, like, folders, replaced }: { files: readonly 
 	if (!parts.length && !replaced.length) return null
 	if (replaced.length) parts.push(`The ${replaced.length === 1 ? 'file that was there before' : 'files that were there before'}, ${some(replaced)}, ${replaced.length === 1 ? 'is' : 'are'} under Recently deleted.`)
 	return `Sync: ${parts.join(' ')} See Settings → Oxidian → Sync → Held back from others.`
+}
+
+/**
+ * @description What the person reads when files that AI accesses of theirs made begin to wait for them (tell-held.ts).
+ * @param made - by access: its name (null: it isn't known any more), and how many of its files wait
+ * @returns null when there is nothing to say
+ */
+export function madeText(made: readonly { name: string | null; files: number }[]): string | null {
+	if (!made.length) return null
+	const parts = made.map(({ name, files }, i) => `${files.toLocaleString('en-US')}${i ? '' : ` file${files === 1 ? '' : 's'}`} that ${name === null ? 'an AI' : `“${name}”`} made`)
+	const isOne = made.length === 1 && made[0].files === 1
+	const it = isOne ? 'it' : 'them'
+	return `Sync: ${listed(parts)} wait${isOne ? 's' : ''} for you. Others don’t see ${it} until you share ${it}. See Settings → Oxidian → Sync → Held back from others.`
 }
 
 /**

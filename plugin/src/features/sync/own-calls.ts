@@ -5,7 +5,7 @@ import { normalizePath } from 'obsidian'
 	   What is done through Obsidian
 	──────────────────────────────
 	Obsidian tells of what happens to a file, and not whether that was done in it or by another program. Whatever the person, a plugin or sync
-	does goes through its calls. They are listened to here, for what each works on (own-deletes.ts, own-makes.ts).
+	does goes through its calls. They are listened to here, for what each works on (own-deletes.ts, own-makes.ts, own-saves.ts).
 
 	→ GOTCHA: these calls are everybody's. Theirs is what is called, with what it was given, and what it returns or throws goes back to the
 	  caller. A promise is passed on by a `then` of its own, so one that fails with nobody listening is reported as it would have been.
@@ -22,6 +22,22 @@ export interface CallsOf {
 	at?: number
 	/** An Obsidian may lack them. */
 	mayLack?: true
+	/**
+	 * Told of each call as it begins: the path, and all that it was given. What it returns is told what the call returned. An error of either is
+	 * Oxidian's own, and the call goes on.
+	 */
+	told?: (path: string, args: unknown[]) => ((value: unknown) => void) | void
+}
+
+/** Tells what listens, and never fails: the call is somebody else's, and what they save has to be saved. */
+function tell<T>(listener: () => T): T | undefined {
+	try {
+		return listener()
+	} catch (e) {
+		// REPORT: what was to be known of this call isn't.
+		console.error("Oxidian: couldn't take note of a call of Obsidian's", e)
+		return undefined
+	}
 }
 
 /**
@@ -52,7 +68,7 @@ export class OwnCalls {
 	static listenTo(calls: readonly CallsOf[], now: () => number): OwnCalls | null {
 		const own = new OwnCalls(now)
 		try {
-			for (const { on, names, at = 0, mayLack } of calls) for (const name of names) if (!mayLack || typeof (on as Record<string, unknown>)[name] === 'function') own.listen(on as Record<string, unknown>, name, at)
+			for (const { on, names, at = 0, mayLack, told } of calls) for (const name of names) if (!mayLack || typeof (on as Record<string, unknown>)[name] === 'function') own.listen(on as Record<string, unknown>, name, at, told)
 			return own
 		} catch {
 			// RECOVER: as before there was this. The person can do nothing about it, and nothing they had is missing.
@@ -90,7 +106,7 @@ export class OwnCalls {
 		}
 	}
 
-	private listen(on: Record<string, unknown>, name: string, which: number): void {
+	private listen(on: Record<string, unknown>, name: string, which: number, told?: CallsOf['told']): void {
 		const theirs = on[name]
 		if (typeof theirs !== 'function') throw new Error(`no ${name}`)
 		const [call, heard] = [theirs as Call, (what: unknown) => this.begin(what)]
@@ -98,6 +114,13 @@ export class OwnCalls {
 		const ours: Call = function (this: unknown, ...args) {
 			if (stopped()) return call.apply(this, args)
 			const end = heard(args[which])
+			const path = told && pathOf(args[which])
+			const returned = path ? tell(() => told(path, args)) : undefined
+			const givesBack = (value: unknown) => {
+				if (returned) tell(() => returned(value))
+				end()
+				return value
+			}
 			let result: unknown
 			try {
 				result = call.apply(this, args)
@@ -105,20 +128,11 @@ export class OwnCalls {
 				end()
 				throw e
 			}
-			if (!(result instanceof Promise)) {
+			if (!(result instanceof Promise)) return givesBack(result)
+			return result.then(givesBack, (e: unknown) => {
 				end()
-				return result
-			}
-			return result.then(
-				(value: unknown) => {
-					end()
-					return value
-				},
-				(e: unknown) => {
-					end()
-					throw e
-				}
-			)
+				throw e
+			})
 		}
 		const before = Object.getOwnPropertyDescriptor(on, name)
 		on[name] = ours

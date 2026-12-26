@@ -1,5 +1,5 @@
 export { createChunker, DEFAULT_CHUNKING, type Chunker, type ChunkerOptions } from './chunker';
 export { sha256, contentHash, hashChunk, type HashedChunk } from './hash';
-export { merge3, matchLines, rebaseLines, splitLines } from './merge';
+export { merge3, matchLines, rebaseLines, rebaseWords, splitLines } from './merge';
 export { checkStructured } from './structured';
 export { chunkStream } from './stream';

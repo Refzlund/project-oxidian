@@ -1,4 +1,4 @@
-import { merge3 } from '@oxidian/content';
+import { merge3, rebaseWords } from '@oxidian/content';
 
 /*
 	──────────────────────────────
@@ -73,6 +73,15 @@ export class NoteMerges {
 		}
 		const merged = merge3(base, disk, doc);
 		return 'text' in merged ? { text: merged.text } : { conflict: true };
+	}
+
+	/**
+	 * As `merge`, and what both wrote at one place, or in one line, stays as well: only one word that both changed differently is a clash. (Not of a note
+	 * that a feature merges: that has a structure, which this knows nothing of.)
+	 */
+	mergeBoth(path: string, base: string, disk: string, doc: string): { text: string } | { conflict: true } {
+		const merged = this.merge(path, base, disk, doc);
+		return 'text' in merged || this.registered.some((one) => this.owns(one, path)) ? merged : rebaseWords(base, disk, doc);
 	}
 
 	/** Whether a registration owns a path; one whose `owns` throws is logged and owns nothing, so the next is asked. */

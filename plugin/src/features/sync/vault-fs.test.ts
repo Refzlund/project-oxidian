@@ -332,6 +332,14 @@ describe('ObsidianVaultFs', () => {
 			})
 		}
 
+		test('it stands in the file queue at once: a plugin that reads the note as it hears of the save reads the new text', async () => {
+			const { app, vault, calls } = fakeApp({ 'a.md': 'read' })
+			vault.known = true
+			const replaced = new ObsidianVaultFs(app, false).replaceText('a.md', 'read', 'new')
+			expect(calls).toContain('vault.process a.md')
+			await replaced
+		})
+
 		test('saved since: it stays as it was saved', async () => {
 			const { app, store } = fakeApp({ 'a.md': 'her save' })
 			expect(await new ObsidianVaultFs(app, false).replaceText('a.md', 'read', 'new')).toBe(false)
@@ -663,8 +671,11 @@ describe('a file written over an older one', () => {
 })
 
 describe('on the desktop, a file written over an older one', () => {
-	/** Obsidian's desktop adapter over a real folder, as far as `replace` looks. `node`: functions of Node's `fs.promises` to put in place of its own. */
-	async function desktop(node: (own: typeof import('node:fs').promises) => object = () => ({})) {
+	/**
+	 * Obsidian's desktop adapter over a real folder, as far as `replace` looks. `node`: functions of Node's `fs.promises` to put in place of its own;
+	 * `atOnce`: of those that wait for nothing.
+	 */
+	async function desktop(node: (own: typeof import('node:fs').promises) => object = () => ({}), atOnce: (own: typeof import('node:fs')) => object = () => ({})) {
 		const fsp = await import('node:fs/promises')
 		const { tmpdir } = await import('node:os')
 		const { join } = await import('node:path')
@@ -705,6 +716,15 @@ describe('on the desktop, a file written over an older one', () => {
 			// As the desktop's adapter has it: Node's fs, whose `rename` takes a callback.
 			fs: { rename: () => steps.push('callback rename') },
 			exists,
+			// (As Obsidian's 1.16.2: `writeFile` empties the file, and fills it a moment later.)
+			process: (path: string, change: (text: string) => string) =>
+				queue(async () => {
+					steps.push('process')
+					const now = await promises.readFile(full(path), 'utf8')
+					const text = change(now)
+					if (text !== now) await promises.writeFile(full(path), text, 'utf8')
+					return text
+				}),
 			writeBinary: (path: string, bytes: ArrayBuffer) => fsp.writeFile(full(path), new Uint8Array(bytes)),
 			copy: (from: string, to: string) => (steps.push('copy'), fsp.copyFile(full(from), full(to))),
 			remove: (path: string) => (steps.push(`remove ${path}`), promises.unlink(full(path))),
@@ -715,9 +735,9 @@ describe('on the desktop, a file written over an older one', () => {
 			}
 		}
 		const before = (globalThis as { window?: unknown }).window
-		;(globalThis as { window?: unknown }).window = { require: (name: string) => ({ fs: { promises } })[name] }
+		;(globalThis as { window?: unknown }).window = { require: (name: string) => ({ fs: { ...require('node:fs'), ...atOnce(require('node:fs')), promises } })[name] }
 		return {
-			fs: new ObsidianVaultFs({ vault: { adapter } } as never, true),
+			fs: new ObsidianVaultFs({ vault: { adapter, getFileByPath: () => null } } as never, true),
 			adapter,
 			steps,
 			full,
@@ -729,6 +749,181 @@ describe('on the desktop, a file written over an older one', () => {
 			}
 		}
 	}
+
+	describe("a note's text is written into it", () => {
+		const [OLD, LONGER, SHORTER] = ['# Plan\n\nwhat it says\n', '# Plan\n\nwhat it says\nand what he wrote: æ, 🍎\n', '# Plan\n']
+		/** Each of Node's functions, with `before` run ahead of it. */
+		const watched = (before: (name: string) => void) => (own: typeof import('node:fs')) =>
+			Object.fromEntries(
+				(['openSync', 'readFileSync', 'writeSync', 'ftruncateSync', 'fstatSync', 'statSync', 'closeSync'] as const).map((name) => [
+					name,
+					(...asked: unknown[]) => {
+						before(name)
+						return (own[name] as (...asked: unknown[]) => unknown)(...asked)
+					}
+				])
+			)
+
+		test('at once, in the queue: a plugin that reads the note as it hears of the save reads the new text', async () => {
+			const { readFileSync, writeFileSync } = await import('node:fs')
+			const { fs, adapter, full, done } = await desktop()
+			try {
+				writeFileSync(full('a.md'), OLD)
+				const replaced = fs.replaceText('a.md', OLD, LONGER)
+				let read = ''
+				await adapter.process('a.md', (text) => (read = text))
+				expect([await replaced, read, readFileSync(full('a.md'), 'utf8')]).toEqual([true, LONGER, LONGER])
+			} finally {
+				await done()
+			}
+		})
+
+		for (const [what, text] of [['a longer one', LONGER], ['a shorter one', SHORTER]] as const)
+			test(`${what}: whoever reads it meanwhile never finds it empty, nor any of the new text missing`, async () => {
+				const { readFileSync, writeFileSync } = await import('node:fs')
+				const seen: string[] = []
+				let look = () => {}
+				const { fs, full, names, steps, done } = await desktop(undefined, watched(() => look()))
+				try {
+					writeFileSync(full('a.md'), OLD)
+					look = () => void seen.push(readFileSync(full('a.md'), 'utf8'))
+					// (And at every turn of the window's other work.)
+					const timer = setInterval(look, 0)
+					expect(await fs.replaceText('a.md', OLD, text)).toBe(true)
+					clearInterval(timer)
+					expect(readFileSync(full('a.md'), 'utf8')).toBe(text)
+					expect(seen.length).toBeGreaterThan(3)
+					expect(seen.filter((was) => was !== OLD && !was.startsWith(text))).toEqual([])
+					expect([await names(), steps]).toEqual([['a.md'], []])
+				} finally {
+					await done()
+				}
+			})
+
+		test('the file is taken away just as it was written, and the new one isn’t there yet: it is said', async () => {
+			const { unlinkSync, writeFileSync } = await import('node:fs')
+			let gone = () => {}
+			const { fs, full, done } = await desktop(undefined, watched((name) => name === 'statSync' && gone()))
+			try {
+				writeFileSync(full('a.md'), OLD)
+				gone = () => (unlinkSync(full('a.md')), (gone = () => {}))
+				expect(await fs.replaceText('a.md', OLD, LONGER)).toBe(false)
+			} finally {
+				await done()
+			}
+		})
+
+		test('a disk that gives every file the number 0: what is there says whether it’s still that one', async () => {
+			const { readFileSync, unlinkSync, writeFileSync } = await import('node:fs')
+			let replaced = () => {}
+			const { fs, full, done } = await desktop(undefined, (own) => ({ ...watched(() => {})(own), fstatSync: () => (replaced(), { ino: 0n }), statSync: () => ({ ino: 0n }) }))
+			try {
+				writeFileSync(full('a.md'), OLD)
+				expect(await fs.replaceText('a.md', OLD, LONGER)).toBe(true)
+				replaced = () => {
+					replaced = () => {}
+					unlinkSync(full('a.md'))
+					writeFileSync(full('a.md'), 'a new file\n')
+				}
+				expect(await fs.replaceText('a.md', LONGER, SHORTER)).toBe(false)
+				expect(readFileSync(full('a.md'), 'utf8')).toBe('a new file\n')
+			} finally {
+				await done()
+			}
+		})
+
+		test('another program puts a new file in its place, at any moment: that one stays, and it is said unless it came last', async () => {
+			const { readFileSync, renameSync, unlinkSync, writeFileSync } = await import('node:fs')
+			const said: [string, boolean][] = []
+			for (let moment = 0; ; moment++) {
+				let [n, at, watching] = [0, null as string | null, false]
+				let save = () => {}
+				const { fs, full, done } = await desktop(undefined, watched((name) => {
+					if (!watching || n++ !== moment) return
+					at = name
+					save()
+				}))
+				try {
+					writeFileSync(full('a.md'), OLD)
+					writeFileSync(full('its own.tmp'), `${OLD}and what it wrote\n`)
+					// (Windows lets nobody put one over a file that is open; that program is told so then.)
+					save = () => (unlinkSync(full('a.md')), renameSync(full('its own.tmp'), full('a.md')))
+					watching = true
+					const wrote = await fs.replaceText('a.md', OLD, LONGER)
+					watching = false
+					if (at === null) break
+					said.push([at, wrote])
+					expect([at, readFileSync(full('a.md'), 'utf8')]).toEqual([at, `${OLD}and what it wrote\n`])
+				} finally {
+					await done()
+				}
+			}
+			expect(said.map(([at]) => at)).toEqual(['openSync', 'readFileSync', 'writeSync', 'fstatSync', 'statSync', 'closeSync'])
+			expect(said.filter(([, wrote]) => wrote)).toEqual([['closeSync', true]])
+		})
+
+		test('saved since: it stays as it was saved. Gone: it stays gone', async () => {
+			const { existsSync, readFileSync, writeFileSync } = await import('node:fs')
+			const { fs, full, done } = await desktop()
+			try {
+				writeFileSync(full('a.md'), 'her save')
+				expect([await fs.replaceText('a.md', OLD, LONGER), await fs.replaceText('b.md', OLD, LONGER)]).toEqual([false, false])
+				expect([readFileSync(full('a.md'), 'utf8'), existsSync(full('b.md'))]).toEqual(['her save', false])
+			} finally {
+				await done()
+			}
+		})
+
+		test('the disk is full half way: it holds what it did, and that is told', async () => {
+			const { readFileSync, writeFileSync } = await import('node:fs')
+			let full = true
+			const { fs, full: at, done } = await desktop(undefined, (own) => ({
+				writeSync(file: number, bytes: Uint8Array, from: number, length: number, to: number) {
+					if (!full) return own.writeSync(file, bytes, from, length, to)
+					if (from) throw ((full = false), Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }))
+					return own.writeSync(file, bytes, from, length - 4, to)
+				}
+			}))
+			try {
+				writeFileSync(at('a.md'), OLD)
+				await expect(fs.replaceText('a.md', OLD, LONGER)).rejects.toThrow('ENOSPC')
+				expect(readFileSync(at('a.md'), 'utf8')).toBe(OLD)
+			} finally {
+				await done()
+			}
+		})
+
+		test('one that can’t be opened for a moment, as a program puts a new one in its place, is written in one step all the same', async () => {
+			const { readFileSync, writeFileSync } = await import('node:fs')
+			let refused = 0
+			const { fs, full, steps, done } = await desktop(undefined, watched((name) => {
+				if (name === 'openSync' && ++refused < 3) throw Object.assign(new Error('EBUSY: resource busy or locked, open'), { code: 'EBUSY' })
+			}))
+			try {
+				writeFileSync(full('a.md'), OLD)
+				expect(await fs.replaceText('a.md', OLD, LONGER)).toBe(true)
+				expect([readFileSync(full('a.md'), 'utf8'), steps]).toEqual([LONGER, []])
+			} finally {
+				await done()
+			}
+		})
+
+		test("one that can't be opened so is written in Obsidian's own way", async () => {
+			const { readFileSync, writeFileSync } = await import('node:fs')
+			const { fs, full, steps, done } = await desktop(undefined, () => ({
+				openSync() {
+					throw Object.assign(new Error('EBUSY: resource busy or locked, open'), { code: 'EBUSY' })
+				}
+			}))
+			try {
+				writeFileSync(full('a.md'), OLD)
+				expect(await fs.replaceText('a.md', OLD, LONGER)).toBe(true)
+				expect([readFileSync(full('a.md'), 'utf8'), steps]).toEqual([LONGER, ['process']])
+			} finally {
+				await done()
+			}
+		})
+	})
 
 	test("a file that can't be seen now, its drive taken out or the whole vault with it, isn't told as gone", async () => {
 		const { fs, full, done } = await desktop()

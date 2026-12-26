@@ -73,6 +73,7 @@ export async function replaceNote(ctx: Ctx, rec: TreeRecord, version: number, ex
 	try {
 		const written = await ctx.fs.replaceText(path, expected, text);
 		if (!written) await ctx.tree.set(rec);
+		else if (expected !== null) ctx.justWritten.wrote(rec.fileId, expected, text);
 		return written;
 	} catch (e) {
 		await afterFailing(ctx, path);
@@ -103,6 +104,7 @@ export async function swapped(ctx: Ctx, { path, fileId, kind, placeholder }: Pic
 	}
 	// A note's agreed text is its placeholder: an edit made to it merges against this when the note comes down.
 	if (kind === 'note') await ctx.store.set(`text:${fileId}`, text);
+	ctx.savedOpen.delete(fileId);
 	const now = await ctx.fs.stat(path);
 	await ctx.tree.set({ path, fileId, kind, ...to, size: now?.size ?? 0, mtime: now?.mtime ?? 0 });
 }

@@ -189,6 +189,13 @@ export function randomBytes(n: number, seed: number): Uint8Array {
 	return out;
 }
 
+/** A while passes on a device since it last wrote into its files: whatever another program saves there now, it has read since (`JustWritten`). */
+export function readSince(d: TestDevice, ms = 60_000): void {
+	const { justWritten } = (d.engine as unknown as { ctx: { justWritten: { now: () => number } } }).ctx;
+	const { now } = justWritten;
+	justWritten.now = () => now() + ms;
+}
+
 /** Every visible file of a device, path → text (or byte length for binaries). */
 export function snapshot(fs: MemoryFs): Record<string, string> {
 	const out: Record<string, string> = {};

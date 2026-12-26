@@ -39,6 +39,8 @@ const RECORD = 'tree:';
 const SYNCED_TEXTS = ['text:', 'base:'];
 /** How long the server gets to say which version it is: a nicety, never worth waiting for. */
 const VERSION_MS = 5_000;
+/** How long it gets to say whether what is written here is closed to others: past that it isn't said. */
+const CLOSED_MS = 4_000;
 /** Conflicts remembered for the next `flush` or `status`. */
 const CONFLICTS_MAX = 200;
 
@@ -501,7 +503,7 @@ export class Machine {
 		// Everything kept is how a device begins, and so is no setting of its own.
 		const whole = modeFor('', modes) === 'skip' ? [] : [''];
 		const kept = [...new Set([...whole, ...modes.filter((s) => s.mode !== 'skip').map((s) => s.path)])].map((path) => ({ path, ...this.engine.onDevice(path) })).sort((a, b) => a.path.localeCompare(b.path));
-		const [version, claims] = await Promise.all([this.serverVersion(), this.claims()]);
+		const [version, claims, closed] = await Promise.all([this.serverVersion(), this.claims(), this.closedToOthers()]);
 		return {
 			ok: true,
 			folder,
@@ -513,6 +515,7 @@ export class Machine {
 			folders: self.folders,
 			...givenHidden(self),
 			includePrivate: self.includePrivate,
+			...closed,
 			...(await this.told(unsent)),
 			leftOut: this.leftOut(),
 			conflicts: this.conflicts,
@@ -524,6 +527,16 @@ export class Machine {
 			version: this.options.version,
 			...(version !== null && version !== this.options.version ? { newer: version } : {})
 		};
+	}
+
+	/** Whether what it writes is closed to everybody else, as the server says now: its person may have opened a folder since anything was heard. */
+	private async closedToOthers(): Promise<Pick<StatusJson, 'closedToOthers'>> {
+		if (!this.state.self.includePrivate) return {};
+		const signal = AbortSignal.timeout(CLOSED_MS);
+		const late = new Promise<undefined>((done) => signal.addEventListener('abort', () => done(undefined)));
+		// RECOVER: out of reach, or too slow: it isn't known, and not said.
+		const closedToOthers = await Promise.race([this.calls.closed(signal).catch(() => undefined), late]);
+		return closedToOthers === undefined ? {} : { closedToOthers };
 	}
 
 	/** What isn't on the server, with what the engine can't know: links, names, changes in a folder left out, and how a file comes back. */

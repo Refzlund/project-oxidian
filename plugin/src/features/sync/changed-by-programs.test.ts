@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { MarkdownView, type App, type TFile } from 'obsidian'
 import { changeBetween } from '@oxidian/notes'
-import { until, type TestDevice } from '../../../../server/tests/harness'
+import type { Ports, SavedHere } from '@oxidian/sync-client'
+import { readSince, until, type TestDevice } from '../../../../server/tests/harness'
 import { ben, cut, fromHere, held, hide, move, pc, phone, put, start, stop, texts, toldBen, world } from '../../../../server/tests/renaming'
 import type { LiveHost, LiveLink } from '../../shared/live-view'
 
@@ -39,6 +40,9 @@ function patched(before: string, mine: string, text: string): string {
 	return text.slice(0, at) + typed.insert + text.slice(at + typed.remove)
 }
 
+/** What a file holds as it's on the disk, with the mark that it may start with (the test device's own reading leaves that out). */
+const onDisk = ({ fs }: TestDevice, path: string) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(fs.files.get(path)?.bytes)
+
 /** Obsidian's vault over a test device's files, telling its views and sync of changes as Obsidian and `SyncFeature` do. */
 class Vault {
 	private readonly files = new Map<string, TFile & { saving?: boolean }>()
@@ -58,7 +62,7 @@ class Vault {
 			views.fileRenamed(from, to)
 		}
 	}
-	readonly adapter = { read: (path: string) => this.device.fs.readText(path) }
+	readonly adapter = { read: async (path: string) => onDisk(this.device, path), exists: async (path: string) => this.device.fs.files.has(path) }
 	file(path: string): TFile {
 		const file = this.files.get(path) ?? ({ path } as TFile)
 		this.files.set(path, file)
@@ -128,11 +132,20 @@ class NoteView extends (MarkdownView as unknown as new () => object) {
 		while (this.savePromise !== null) await this.savePromise.catch(() => {})
 		const text = this.getViewData()
 		if (!this.file || this.onDisk === text || this.onDisk === null) return
+		const before = this.onDisk
 		this.data = this.onDisk = text
-		this.savePromise = this.app.vault.modify(this.file, text)
-		await this.savePromise
-		this.savePromise = null
+		this.savePromise = this.writeData(this.file, text, before)
+		try {
+			await this.savePromise
+		} finally {
+			this.savePromise = null
+		}
 	}
+	async writeData(file: TFile, text: string, _before: string) {
+		await this.app.vault.modify(file, text)
+	}
+	/** (In truth two seconds after what was typed first since the last one.) */
+	requestSave = () => void (this.dirty = true)
 	onModify(file: TFile) {
 		if (this.savePromise === null && file === this.file) void (this.loadFileInternal ?? this.load).call(this, file, false)
 	}
@@ -177,6 +190,10 @@ let bindings: InstanceType<typeof EditorBindings>
 let views: InstanceType<typeof ViewBindings>
 /** Views that show a note as something other than text. */
 let hosts: LiveHost[]
+/** What was saved in this Obsidian, and how (`Ports.savedHere`). */
+const savedHere = new Map<string, SavedHere>()
+/** What the disk does as a tab is about to save: a program may be at the file just then. */
+let onSave = () => {}
 
 const SECRET = 'plum, what is in the diary and nowhere else\nand more of that\n'
 const PLAN = 'the plan for all\nits second line\n'
@@ -189,13 +206,23 @@ async function begin(files: Record<string, string> = FILES) {
 	put(files)
 	await world.settle()
 	hosts = []
+	savedHere.clear()
+	onSave = () => {}
+	;(pc.engine as unknown as { ports: Ports }).ports.savedHere = async (_path, text) => savedHere.get(text) ?? null
 	const app = {
 		workspace: {
 			getLeavesOfType: () => vault.views.map((view) => ({ view })),
 			iterateAllLeaves: (fn: (leaf: unknown) => void) => [...vault.views, ...hosts].forEach((view) => fn({ view }))
 		}
 	} as unknown as App
-	bindings = new EditorBindings(app, () => pc.engine, { soonMs: 5, soonTries: 40, openMs: 20, openTries: 100 })
+	bindings = new EditorBindings(app, () => pc.engine, { soonMs: 5, soonTries: 40, openMs: 20, openTries: 100 }, async (path, expected, text) => {
+		if (vault.writeMs) await Bun.sleep(vault.writeMs)
+		onSave()
+		const wrote = onDisk(pc, path) === expected
+		if (wrote) await pc.fs.writeText(path, text)
+		if (wrote) vault.changed(path)
+		return wrote
+	})
 	views = new ViewBindings(app, () => pc.engine)
 	vault = new Vault(pc)
 	;(app as { vault: unknown }).vault = vault
@@ -587,11 +614,59 @@ describe('an edit by another program in a note that is open in a tab goes on as 
 		await until(() => isLive('Open/plan.md'))
 	})
 
-	test('an older text of it put back', async () => {
+	for (const ms of [0, 15, 40, 100])
+		test(`the note is let go of as it can't be looked at, after much was typed and saved, and its file is away for ${ms} ms just then: every word is there once`, async () => {
+			const view = await tab()
+			const live = (await ben.engine.openNote('Open/plan.md'))!
+			const words: string[] = []
+			const types = () => live.text.insert(live.text.length, `${words[words.push(`<${words.length}>`) - 1]} `)
+			for (let i = 0; i < 5; i++) {
+				types()
+				await until(() => view.getViewData().includes(words.at(-1)!))
+				await view.save()
+			}
+			readSince(pc)
+			const { mayBe } = (pc.engine as unknown as { ctx: { mayBe: { elsewhere(...of: unknown[]): Promise<string[]> } } }).ctx
+			const { elsewhere } = mayBe
+			let asked = 0
+			mayBe.elsewhere = async (...of) => {
+				if (asked++) return elsewhere.apply(mayBe, of)
+				const text = pc.fs.text('Open/plan.md')!
+				if (ms) pc.fs.files.delete('Open/plan.md')
+				if (ms) setTimeout(() => (put({ 'Open/plan.md': text }), vault.changed('Open/plan.md')), ms)
+				throw new Error('the disk is busy')
+			}
+			// (And one that is in the note already, and not in its file.)
+			types()
+			await until(() => view.getViewData().includes(words.at(-1)!))
+			put({ 'Open/plan.md': 'its line\n' + pc.fs.text('Open/plan.md')! })
+			vault.changed('Open/plan.md')
+			for (let i = 0; i < 4; i++) {
+				await Bun.sleep(ms / 2)
+				types()
+			}
+			await quiet()
+			await until(async () => {
+				// (Let go of, it shows what sync writes into the file as well.)
+				if (!isLive('Open/plan.md')) vault.changed('Open/plan.md')
+				await Bun.sleep(10)
+				await view.save()
+				return isLive('Open/plan.md')
+			})
+			await view.save()
+			live.release()
+			await quiet()
+			expect(asked).toBeGreaterThan(0)
+			for (const text of [pc.fs.text('Open/plan.md'), ben.fs.text('Open/plan.md')]) expect(times(text, ['its line', ...words])).toEqual(Array(11).fill(1))
+			expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
+		})
+
+	test('an older text of it put back, a while after what was typed was saved', async () => {
 		const view = await tab()
 		view.type('typed\n')
 		await view.save()
 		await quiet()
+		readSince(pc)
 		put({ 'Open/plan.md': PLAN })
 		vault.changed('Open/plan.md')
 		await until(() => view.getViewData() === PLAN)
@@ -619,11 +694,355 @@ describe('an edit by another program in a note that is open in a tab goes on as 
 	})
 })
 
-test('sync stopped: the tab loads its file as Obsidian does', async () => {
+describe('another program saves a note that is open in a tab, while somebody types in it', () => {
+	const PATH = 'Open/plan.md'
+	/** What the program makes of the text it read. */
+	const withLine = (text: string) => `its line\n${text}`
+	const ALL = `its line\n${PLAN}his words, hers\n`
+	/** All of it is everywhere, once, with no copy beside it. */
+	async function allThere(view: NoteView, all = ALL) {
+		await view.save()
+		await quiet()
+		await view.save()
+		view.close()
+		await quiet()
+		for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, all])
+		expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
+	}
+	/** Ben types on his device, and the tab shows it. */
+	async function typesThere(view: NoteView, text: string) {
+		const live = (await ben.engine.openNote(PATH))!
+		const end = live.segments().at(-1)!
+		end.insert(end.length, text)
+		await until(() => view.getViewData().endsWith(text))
+		live.release()
+	}
+
+	test('the tab saves before Obsidian has told it of that', async () => {
+		const view = await tab()
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		put({ [PATH]: withLine(PLAN) })
+		await view.save()
+		vault.changed(PATH)
+		await allThere(view)
+	})
+
+	test('the disk refuses the tab for a moment, as the program is just putting its file there', async () => {
+		const view = await tab()
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		let refused = 0
+		onSave = () => {
+			if (refused++ < 2) throw new Error('EPERM: operation not permitted')
+			if (refused === 3) put({ [PATH]: withLine(PLAN) })
+		}
+		await view.save()
+		vault.changed(PATH)
+		await allThere(view)
+	})
+
+	for (const isClosed of [true, false])
+		test(`the disk refuses the tab, and ${isClosed ? 'it is closed' : 'it lets go of the note'} before it can save: what was typed is there`, async () => {
+			const view = await tab()
+			await typesThere(view, 'his words, ')
+			view.type('hers\n')
+			onSave = () => {
+				onSave = () => {}
+				if (isClosed) view.close()
+				else bindings.unbindAll()
+				throw new Error('EPERM: operation not permitted')
+			}
+			await view.save()
+			await quiet()
+			if (!isClosed) await view.save()
+			await quiet()
+			for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, `${PLAN}his words, hers\n`])
+		})
+
+	test('and is slow with it: the file is away for longer than a moment', async () => {
+		const view = await tab()
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		pc.fs.files.delete(PATH)
+		setTimeout(() => put({ [PATH]: withLine(PLAN) }), 350)
+		await view.save()
+		vault.changed(PATH)
+		await allThere(view)
+	})
+
+	test('it comes while the tab is saving: Obsidian tells the tab nothing of it', async () => {
+		const view = await tab()
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		vault.writeMs = 30
+		const saved = view.save()
+		await Bun.sleep(5)
+		put({ [PATH]: withLine(PLAN) })
+		vault.changed(PATH)
+		await saved
+		vault.writeMs = 1
+		// (She types no more: nothing else makes the tab save.)
+		await until(() => ben.fs.text(PATH) === ALL)
+		await allThere(view)
+	})
+
+	test('right after the tab has saved, before that save is over', async () => {
+		const view = await tab()
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		const { changed } = vault
+		vault.changed = (path) => {
+			vault.changed = changed
+			put({ [PATH]: withLine(pc.fs.text(PATH)!) })
+			vault.changed(path)
+		}
+		await view.save()
+		await until(() => view.getViewData() === ALL)
+		await allThere(view)
+	})
+
+	for (const how of ['is closed', 'goes to Reading view'])
+		test(`the file is away for a moment as the tab saves, and the tab ${how}: what was typed and what the program wrote are there`, async () => {
+			const view = await tab()
+			view.type('hers\n')
+			pc.fs.files.delete(PATH)
+			setTimeout(() => (put({ [PATH]: withLine(PLAN) }), vault.changed(PATH)), 120)
+			const saved = view.save()
+			await Bun.sleep(2)
+			if (how === 'is closed') view.close()
+			else {
+				view.getMode = () => 'preview'
+				void bindings.refresh()
+			}
+			await saved
+			await quiet()
+			if (view.dirty && view.file) await view.save()
+			await quiet()
+			await quiet()
+			for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, `its line\n${PLAN}hers\n`])
+		})
+
+	test('it is a plugin that tidies the note as it hears of the save: it reads what was typed', async () => {
+		const view = await tab()
+		view.type('hers\n')
+		vault.writeMs = 0
+		const saved = view.save()
+		// (It hears of Ctrl+S right after Obsidian has.)
+		const read = pc.fs.text(PATH)!
+		expect(read).toBe(`${PLAN}hers\n`)
+		put({ [PATH]: withLine(read) })
+		vault.changed(PATH)
+		await saved
+		await allThere(view, `its line\n${PLAN}hers\n`)
+	})
+
+	test('it had read the text before the tab last saved', async () => {
+		const view = await tab()
+		const read = pc.fs.text(PATH)!
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		await view.save()
+		put({ [PATH]: withLine(read) })
+		vault.changed(PATH)
+		await until(() => view.getViewData() === ALL)
+		expect(isLive(PATH)).toBe(true)
+		await allThere(view)
+	})
+
+	for (const [how, as] of [
+		['with the mark at its start that some programs write', (text: string) => `\uFEFF${text}`],
+		['with line breaks of the other kind', (text: string) => text.replaceAll('\n', '\r\n')]
+	] as const)
+		test(`it writes the text ${how}: the tab goes on saving, and it's the note's text as ever`, async () => {
+			const view = await tab()
+			await typesThere(view, 'his words, ')
+			view.type('hers')
+			put({ [PATH]: as(withLine(PLAN)) })
+			vault.changed(PATH)
+			await until(() => view.getViewData().startsWith('its line\n'))
+			view.type('\n')
+			await view.save()
+			expect(pc.fs.text(PATH)).toBe(ALL)
+			// (And once more, as it had read the text before that.)
+			put({ [PATH]: as(`another\n${withLine(PLAN)}`) })
+			await view.save()
+			vault.changed(PATH)
+			await until(() => view.getViewData().startsWith('another\n'))
+			await allThere(view, `another\n${ALL}`)
+		})
+
+	test('the tab is closed just then', async () => {
+		const view = await tab()
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		put({ [PATH]: withLine(PLAN) })
+		await view.save()
+		view.close()
+		vault.changed(PATH)
+		await quiet()
+		for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, ALL])
+	})
+
+	test('the tab is closed just as that is taken in', async () => {
+		const view = await tab()
+		await typesThere(view, 'his words, ')
+		view.type('hers\n')
+		const { engine } = pc
+		const takeIn = engine.takeIn.bind(engine)
+		engine.takeIn = async (...of) => {
+			view.close()
+			await Bun.sleep(5)
+			return takeIn(...of)
+		}
+		put({ [PATH]: withLine(PLAN) })
+		vault.changed(PATH)
+		await quiet()
+		for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, ALL])
+	})
+
+	for (const [what, before, typed, its, all] of [
+		['adds a line at the end, where she is typing', PLAN, `${PLAN}hers `, `${PLAN}captured\n`, [`${PLAN}hers \ncaptured\n`, `${PLAN}captured\nhers `]],
+		['adds a line below the one she is in', `${PLAN}hers`, `${PLAN}hers and more\n`, `${PLAN}hers\ncaptured\n`, [`${PLAN}hers and more\ncaptured\n`]],
+		['ticks the task that she is writing on', '- [ ] milk\n- [ ] eggs\n', '- [ ] milk and bread\n- [ ] eggs\n', '- [x] milk\n- [ ] eggs\n', ['- [x] milk and bread\n- [ ] eggs\n']],
+		['changes another word of her line', PLAN, PLAN.replace('for all', 'for all and hers'), PLAN.replace('the plan', 'its plan'), [PLAN.replace('the plan for all', 'its plan for all and hers')]]
+	] as const)
+		test(`it ${what}: both stay`, async () => {
+			put({ [PATH]: before })
+			await world.settle()
+			readSince(pc)
+			const view = await tab()
+			view.set(typed)
+			put({ [PATH]: its })
+			vault.changed(PATH)
+			await quiet()
+			await view.save()
+			await quiet()
+			view.close()
+			await quiet()
+			for (const d of [pc, ben]) expect(all as readonly string[]).toContain(d.fs.text(PATH)!)
+			expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
+		})
+
+	for (const [what, typed, change] of [
+		['a link gets the name of its note', '[[Untitled]]\n', (text: string) => text.replace('Untitled', 'Garden')],
+		['a command is replaced by what it says', '<% tp.date.now() %>\n', (text: string) => text.replace('<% tp.date.now() %>', '2026-12-26')],
+		['a box is unticked again', '- [x] milk\n', (text: string) => text.replace('[x]', '[ ]')],
+		['a line is moved to the top', '- paint the shed\n', (text: string) => `- paint the shed\n${text.replace('- paint the shed\n', '')}`],
+		['it is taken out again', 'hers\n', (text: string) => text.replace('hers\n', '')]
+	] as const)
+		for (const [isLeft, isPlugin] of [[false, true], [true, true], [false, false], [true, false]])
+			test(`she saves something, and ${isPlugin ? 'right after it a plugin' : 'some seconds later another program'} changes just that${isLeft ? ', with the tab left by then' : ''}: ${what}`, async () => {
+				const view = await tab()
+				view.type(typed)
+				await view.save()
+				if (isLeft) view.close()
+				if (isLeft) await quiet()
+				// (Obsidian's own `process`: the text is read and written in one step.)
+				const text = change(pc.fs.text(PATH)!)
+				if (isPlugin) savedHere.set(text, 'in step')
+				else readSince(pc, 3_000)
+				put({ [PATH]: text })
+				vault.changed(PATH)
+				await quiet()
+				if (!isLeft) await view.save()
+				if (!isLeft) view.close()
+				await quiet()
+				for (const d of [pc, ben]) expect(d.fs.text(PATH)).toBe(text)
+				expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
+			})
+
+	for (const [what, typed, change] of [
+		['its command is replaced by what it says', '<% tp.date.now() %>\n', (text: string) => text.replace('<% tp.date.now() %>', '2026-12-26')],
+		['a line is taken out', 'hers\n', (text: string) => text.replace('hers\n', '')]
+	] as const)
+		for (const ms of [150, 300, 800])
+			for (const isLeft of [false, true])
+				test(`she saves something, and ${ms} ms later a plugin has read the note and saves it${isLeft ? ', with the tab left by then' : ''}: ${what}`, async () => {
+					const view = await tab()
+					view.type(typed)
+					await view.save()
+					if (isLeft) view.close()
+					if (isLeft) await quiet()
+					readSince(pc, ms)
+					const text = change(pc.fs.text(PATH)!)
+					savedHere.set(text, 'by a plugin')
+					put({ [PATH]: text })
+					vault.changed(PATH)
+					await quiet()
+					if (!isLeft) await view.save()
+					if (!isLeft) view.close()
+					await quiet()
+					for (const d of [pc, ben]) expect(d.fs.text(PATH)).toBe(text)
+					expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
+				})
+
+	test('the same word: the note has what was typed, and what the program wrote lies beside it', async () => {
+		const view = await tab()
+		view.set(PLAN.replace('for all', 'for hers'))
+		put({ [PATH]: PLAN.replace('for all', 'for its own') })
+		vault.changed(PATH)
+		await until(() => pc.events.some(({ type }) => type === 'conflict'))
+		await view.save()
+		view.close()
+		await quiet()
+		const { copy } = pc.events.find(({ type }) => type === 'conflict')!.value as { copy: string }
+		for (const d of [pc, ben]) expect([d.fs.text(PATH), d.fs.text(copy)]).toEqual([PLAN.replace('for all', 'for hers'), PLAN.replace('for all', 'for its own')])
+	})
+
+	test('again and again, with every save of the tab and every word somewhere in between', async () => {
+		const view = await tab()
+		const live = (await ben.engine.openNote(PATH))!
+		const words: string[] = []
+		let on = true
+		const says = async (who: string, ms: number, each: (word: string) => unknown) => {
+			for (let n = 0; on; n++) {
+				words.push(`${who}-${n}`)
+				await each(`${who}-${n}`)
+				await Bun.sleep(ms + ((n * 7) % 11))
+			}
+		}
+		const goes = [
+			says('his', 13, (word) => {
+				const end = live.segments().at(-1)!
+				end.insert(end.length, `${word}${Number(word.slice(4)) % 6 ? ' ' : '\n'}`)
+			}),
+			says('its', 31, async (word) => {
+				const read = pc.fs.text(PATH)!
+				await Bun.sleep(Number(word.slice(4)) % 9)
+				const there = pc.fs.text(PATH)!.match(/(his|hers)-\S+/g)?.at(-1) ?? ''
+				put({ [PATH]: `${word}\n${read}` })
+				// (Obsidian hears of it a little later.)
+				setTimeout(() => vault.changed(PATH), 4)
+				// (What it hadn't read is put back once. It reads the file again when that is in it.)
+				await until(() => !on || [word, there].every((one) => pc.fs.text(PATH)!.includes(one)))
+			}),
+			(async () => {
+				for (let n = 0; on; n++) {
+					await Bun.sleep(17 + ((n * 5) % 13))
+					await view.save()
+				}
+			})()
+		]
+		await Bun.sleep(2_500)
+		on = false
+		await Promise.all(goes)
+		await view.save()
+		live.release()
+		await quiet()
+		view.close()
+		await quiet()
+		const lost = (d: TestDevice) => [...d.fs.files.keys()].filter((path) => path.startsWith('Open/plan')).map((path) => d.fs.text(path)!.split(/\s+/)).reduce((left, there) => left.filter((word) => !there.includes(word)), words)
+		expect(words.length).toBeGreaterThan(100)
+		for (const d of [pc, ben]) expect([d.name, lost(d)]).toEqual([d.name, []])
+	}, 20_000)
+})
+
+test('sync stopped: the tab loads its file and saves it as Obsidian does', async () => {
 	const view = await tab()
-	expect(Object.hasOwn(view, 'loadFileInternal')).toBe(true)
+	expect(['loadFileInternal', 'writeData'].map((name) => Object.hasOwn(view, name))).toEqual([true, true])
 	bindings.unbindAll()
-	expect(Object.hasOwn(view, 'loadFileInternal')).toBe(false)
+	expect(['loadFileInternal', 'writeData'].map((name) => Object.hasOwn(view, name))).toEqual([false, false])
 })
 
 describe('in a view that shows a note as something else', () => {

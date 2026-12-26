@@ -221,10 +221,9 @@ test(
 		await rename(box.at('Locked/seen moving.md'), box.at('Shared/seen moving.md'));
 		await box.put('Shared/gallery.md', 'look: ![[secret.png]]\n');
 		await box.put('Shared/public.md', 'for everyone\nand from the agent\n');
-		// The new note holds a line of one that was rewritten here just now, so it waits until the agent says that it's meant; nothing else does.
-		const held = await box.ask('flush');
-		expect([held.code, held.json.waiting.map((w: { path: string }) => w.path)]).toEqual([5, ['Shared/gallery.md']]);
-		expect((await box.ask('flush', '--allow-new', 'Shared/gallery.md')).code).toBe(0);
+		// The new note holds a line of one that was rewritten here just now. It goes up all the same, as it waits for its person there.
+		const sent = await box.ask('flush');
+		expect([sent.code, sent.json.waiting]).toEqual([0, []]);
 		// …and with nothing running that could see it was a move.
 		await box.run(['stop']);
 		await rename(box.at('Locked/moved while away.md'), box.at('Shared/moved while away.md'));

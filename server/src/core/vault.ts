@@ -50,6 +50,7 @@ import {
 	type AgentEditRequest,
 	type AgentLogEntry,
 	type AgentSelf,
+	type AgentSelfNow,
 	type AgentTool,
 	type AgentUse,
 	type AgentToolArgs,
@@ -955,6 +956,11 @@ export class VaultCore {
 		return fileIds.filter((fileId) => closed.has(fileId) || isCopy(fileId));
 	}
 
+	/** Which of some files a new one of an agent's could show to somebody (`NewFileAnswer`). */
+	newFile(p: Principal, path: string, files: { fileId: string; hash: string }[]): string[] {
+		return this.sharing.shownBy(this.people.authorize(p), path, files);
+	}
+
 	/** The owner's "Share as it is now" for a file someone else's change held back. */
 	release(p: Principal, fileId: string): void {
 		this.sharing.release(fileId, this.people.authorize(p).person);
@@ -1109,6 +1115,8 @@ export class VaultCore {
 	 * closed at once, and their machines told. Called when each request is done (rpc.ts, `message`, `tick`).
 	 */
 	tellRescoped(): void {
+		// (Never whoever else is here, nor the access: only its person can do something about it.)
+		for (const person of this.sharing.agentMade.takeNews()) this.nudge('held', person);
 		const told = this.agentPrivacy.tellTurned();
 		if (this.files.writeRescopes()) this.enforceOpen();
 		else if (!told) return;
@@ -1198,9 +1206,12 @@ export class VaultCore {
 		this.people.agents.saveCalls();
 	}
 
-	agentSelf(p: Principal): AgentSelf {
-		if (!this.people.authorize(p).agent) throw new SyncError('forbidden');
-		return this.people.agents.selfOf(p.device);
+	/** @param closed - whether what it writes now is closed to everybody else is asked too */
+	agentSelf(p: Principal, closed = false): AgentSelfNow {
+		const reader = this.people.authorize(p);
+		if (!reader.agent) throw new SyncError('forbidden');
+		const self = this.people.agents.selfOf(p.device);
+		return closed && reader.agent.includePrivate ? { ...self, closedToOthers: this.sharing.closedToOthers(reader) } : self;
 	}
 
 	/** One agent tool, as far as the vault alone can take it (agent-files.ts). For full devices too: a person's own use. */
@@ -2291,7 +2302,7 @@ export class VaultCore {
 			// Connected while an agent works: told when it stops, as the devices that saw it start are.
 			if (!reader.agent) this.watchWork(reader.person);
 			// Something came into their list while none of their devices was there to hear of it. (Each tells of the same once.)
-			if (!reader.agent && this.sharing.leftClosed.hasList(reader.person)) conn.send(JSON.stringify({ t: 'changed', what: 'held' } satisfies ServerMessage));
+			if (!reader.agent && (this.sharing.leftClosed.hasList(reader.person) || this.sharing.agentMade.hasWaiting(reader.person))) conn.send(JSON.stringify({ t: 'changed', what: 'held' } satisfies ServerMessage));
 			return;
 		}
 		if (msg.t === 'close') {

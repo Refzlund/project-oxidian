@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { HeldFile } from '@oxidian/sync-client'
 import type { MarkedFolder } from '@oxidian/protocol'
-import { TellHeld } from './tell-held'
+import { TellHeld, type ToldMade } from './tell-held'
 
 const file = (path: string, reason: HeldFile['reason'] = 'was-closed'): HeldFile => ({ fileId: path, path, reason, device: null, embedded: true })
 
@@ -10,6 +10,8 @@ function device() {
 	const list = { files: [] as HeldFile[], folders: [] as MarkedFolder[] }
 	const said: string[] = []
 	let told: readonly string[] = []
+	let toldMade: ToldMade = {}
+	let now = 0
 	let due: (() => void) | null = null
 	let isOffline = false
 	const make = () =>
@@ -21,6 +23,9 @@ function device() {
 			pathOf: (fileId) => (fileId.startsWith('gone') ? null : `In/${fileId}`),
 			told: () => told,
 			setTold: (keys) => void (told = keys),
+			toldMade: () => toldMade,
+			setToldMade: (all) => void (toldMade = all),
+			now: () => now,
 			notice: (text) => void said.push(text),
 			after: (_ms, run) => {
 				due = run
@@ -32,8 +37,59 @@ function device() {
 		due = null
 		await Bun.sleep(0)
 	}
-	return { list, said, make, quiet, offline: (is: boolean) => void (isOffline = is) }
+	/** The list is this now, and Oxidian (started anew) hears that something came into it. */
+	const tell = async (...files: HeldFile[]) => {
+		list.files = files
+		make().soon()
+		await quiet()
+	}
+	return { list, said, make, quiet, tell, offline: (is: boolean) => void (isOffline = is), wait: (ms: number) => void (now += ms) }
 }
+
+/** A new file that waits as an AI access made it. */
+const made = (path: string, name: string | null = 'Claude'): HeldFile => ({ ...file(path, 'agent-made'), ...(name === null ? {} : { agent: { agentId: name, name } }) })
+const HOUR = 3_600_000
+const SEE = 'See Settings → Oxidian → Sync → Held back from others.'
+
+test('the first files an AI access made that wait are told of once, with the access and how many; more of them only after a day', async () => {
+	const d = device()
+	await d.tell(made('a.md'), made('b.md'), made('c.md'))
+	const said = `Sync: 3 files that “Claude” made wait for you. Others don’t see them until you share them. ${SEE}`
+	expect(d.said).toEqual([said])
+	// More of them, some shared meanwhile: it isn't said again.
+	await d.tell(made('b.md'), made('c.md'), made('d.md'))
+	await d.tell(made('d.md'), made('e.md'))
+	expect(d.said).toHaveLength(1)
+	d.wait(25 * HOUR)
+	await d.tell(made('d.md'), made('e.md'), made('f.md'))
+	expect(d.said).toEqual([said, said])
+	// Nothing new came since: nobody is told of the same again, however long it waits.
+	d.wait(100 * HOUR)
+	await d.tell(made('d.md'), made('f.md'))
+	expect(d.said).toHaveLength(2)
+})
+
+test('once all of an access’s files were shared, the next one is told of at once; what came within a day is said after it', async () => {
+	const d = device()
+	await d.tell(made('a.md'))
+	await d.tell(made('b.md'))
+	const said = `Sync: 1 file that “Claude” made waits for you. Others don’t see it until you share it. ${SEE}`
+	expect(d.said).toEqual([said, said])
+	await d.tell(made('b.md'), made('c.md'))
+	expect(d.said).toHaveLength(2)
+	d.wait(25 * HOUR)
+	await d.tell(made('b.md'), made('c.md'))
+	expect(d.said).toHaveLength(3)
+})
+
+test('each access is told of by itself, all that are new in one line, and beside files that were moved', async () => {
+	const d = device()
+	const first = [made('a.md'), made('b.md'), made('c.csv', 'Codex'), made('d.csv', null)]
+	await d.tell(...first)
+	expect(d.said).toEqual([`Sync: 2 files that “Claude” made, 1 that “Codex” made and 1 that an AI made wait for you. Others don’t see them until you share them. ${SEE}`])
+	await d.tell(...first, made('e.md'), made('f.md', 'Third'), file('moved.md'))
+	expect(d.said.slice(1)).toEqual([`Sync: others don’t see moved.md until you share it. ${SEE}`, `Sync: 1 file that “Third” made waits for you. Others don’t see it until you share it. ${SEE}`])
+})
 
 test('one line for all that came, once it’s quiet, and by what is in the list then', async () => {
 	const d = device()

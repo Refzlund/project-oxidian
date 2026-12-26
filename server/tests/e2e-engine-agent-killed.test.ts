@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { MemoryFs, MemoryStore, type SocketLike } from '@oxidian/sync-client';
-import { joinAgent, makeAgent, sentTo, type AgentDevice } from './agent-harness';
+import { joinAgent, makeAgent, olderServer, sentTo, type AgentDevice } from './agent-harness';
 import { offline, online, snapshot, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -42,8 +42,11 @@ interface Remains {
 	data: Map<string, unknown>;
 }
 
-/** @param closed - what closes the note: its folder, or a mark of its own in a folder that is open to others */
-async function vault(closed: 'folder' | 'file' = 'folder', options: JoinOptions = {}): Promise<{ ada: TestDevice; basia: TestDevice; join: (from?: Remains) => Promise<AgentDevice> }> {
+/**
+ * @param closed - what closes the note: its folder, or a mark of its own in a folder that is open to others
+ * @param options - how its machine is joined. Otherwise with a server that leaves it to the machine what may go up as a new file
+ */
+async function vault(closed: 'folder' | 'file' = 'folder', options: JoinOptions = { fetch: olderServer() }): Promise<{ ada: TestDevice; basia: TestDevice; join: (from?: Remains) => Promise<AgentDevice> }> {
 	world = new World();
 	const ada = await world.setup('Ada');
 	await online(ada);
@@ -147,6 +150,19 @@ for (const [how, then] of Object.entries(THEN)) {
 			}, 40_000);
 }
 
+// (What is new then waits for its owner at the server, so nothing has to wait here.)
+for (const [how, then] of Object.entries(THEN))
+	test(`killed just before another text in the note was written, then ${how}: with a server that says what it keeps, nothing waits here, and nobody else gets it`, async () => {
+		const { ada, basia, join } = await vault('folder', {});
+		const { disk, data } = await killedWriting(ada, join, 'before', CHANGES['another text in the note']);
+		await then(disk, NOTE);
+		const { waiting, stopped } = await settled(ada, basia, await join({ files: disk.files, data }));
+		expect({ waiting, stopped }).toEqual({ waiting: [], stopped: null });
+		const at = [...disk.files.keys()].find((path) => path.startsWith('Work/Open/'))!;
+		await ada.engine.syncNow();
+		expect([...ada.fs.files.keys()].some((path) => path === at || path.startsWith(`${at.replace(/\.\w+$/, '')} (conflict`))).toBe(true);
+	}, 40_000);
+
 /** What whoever works there made of the note, where it is, while the program was off. */
 const WROTE: Record<string, (text: string) => string> = {
 	'a line added': (text) => `a line of my own\n${text}`,
@@ -186,7 +202,7 @@ for (const [how, write] of Object.entries(WROTE))
 const FAILS: Record<string, number> = { 'the first try fails': 1, 'three tries fail': 3, 'the first try is cut short as the program is killed': 0 };
 for (const [how, tries] of Object.entries(FAILS))
 	test(`deleted there just after its owner changed it, a note is put back, also when ${how}`, async () => {
-		const { ada, basia, join } = await vault('folder', { socket: noSocket });
+		const { ada, basia, join } = await vault('folder', { socket: noSocket, fetch: olderServer() });
 		const before = await ids(ada);
 		let agent = await join();
 		await agent.engine.syncNow();

@@ -621,7 +621,7 @@ describe('files marked Private', () => {
 
 	test('a new access has them from the start, and it is said before and after, with what still stays out', async () => {
 		await openAgents()
-		for (const said of [INCLUDED, 'The computer the AI works on then holds them, and the company that runs the AI gets what a chat reads.', 'they see, also when it copies from a Private one', "Other people still don't see them", 'A new file it makes in a shared folder may first wait for you to share it', STAYS_OUT]) expect(text()).toContain(said)
+		for (const said of [INCLUDED, 'The computer the AI works on then holds them, and the company that runs the AI gets what a chat reads.', 'they see, also when it copies from a Private one', "Other people still don't see them", 'From then on, new files it makes in a shared folder wait for you to share them', STAYS_OUT]) expect(text()).toContain(said)
 		await press('Choose folders…')
 		expect(text()).toContain(INCLUDED)
 		expect(text()).toContain(STAYS_OUT)

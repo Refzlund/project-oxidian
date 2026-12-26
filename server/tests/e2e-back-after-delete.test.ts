@@ -226,11 +226,11 @@ describe('the server is from before a file could come back: nothing does by itse
 				olderServer(vault, isAsked);
 				await comesBack(vault, how);
 				isBeside(vault, path, { [`.oxidian/unsaved/${path}`]: PATHS[path][1] });
-				// (And that's all: the same name is any new file again.)
+				// (And that's all. Another of that name waits, for the one that he marked is among the deleted ones still.)
 				vault.net.answer = null;
 				saves(vault.laptop, path, 'for all');
 				await world.settle(4);
-				expect(all(vault, path)).toEqual(Array(3).fill('for all'));
+				expect(all(vault, path)).toEqual(['for all', 'for all', undefined]);
 			});
 
 	test('one that all have: what he wrote is kept beside too, and what he only had open, or it had answered for, goes', async () => {
@@ -404,7 +404,7 @@ describe('a file that is Private by a mark on it alone, as nothing in it and in 
 	});
 
 	for (const [path, how] of [['Diary.md', 'once it is back, he deletes it himself'], ['Board.canvas', 'once it is back, he deletes it himself'], ['Diary.md', 'it went, as his phone had seen all of it, from his open tab too']] as const)
-		test(`${path}: ${how}, and makes one of that name: that is any new file`, async () => {
+		test(`${path}: ${how}, and makes one of that name hours later: it waits, for the one that he marked is among the deleted ones still`, async () => {
 			let vault: Vault;
 			if (how.startsWith('once')) {
 				vault = await goneThere(path);
@@ -432,7 +432,8 @@ describe('a file that is Private by a mark on it alone, as nothing in it and in 
 			await world.settle(4);
 			expect(sent.join()).toContain(path);
 			expect(sent.join()).not.toContain('"was"');
-			expect(basia.fs.text(path)).toBe(laptop.fs.text(path)!);
+			expect((await laptop.engine.api.heldFiles()).map((held) => held.path)).toEqual([path]);
+			expect(basia.fs.text(path)).toBeUndefined();
 		});
 
 	test('and once more, before he shared it: what only waited for him, by no mark, waits again', async () => {

@@ -96,7 +96,7 @@ export const ABOUT =
 
 /** What it means that an access has files its person marked Private. */
 const PRIVATE_MEANS =
-	"The computer the AI works on then holds them, and the company that runs the AI gets what a chat reads. Other people still don't see them. But what the AI writes into a file others can already see, they see, also when it copies from a Private one. A new file it makes in a shared folder may first wait for you to share it: see “Held back from others” in the sync settings."
+	"The computer the AI works on then holds them, and the company that runs the AI gets what a chat reads. Other people still don't see them. But what the AI writes into a file others can already see, they see, also when it copies from a Private one. From then on, new files it makes in a shared folder wait for you to share them: see “Held back from others” in the sync settings."
 /** Said wherever such an access is given or shown. (Oxidian's pages once advised to mark a note with passwords Private to keep it from an AI.) */
 const PRIVATE_TOO = `files you marked Private, with any passwords or other secrets in them. ${PRIVATE_MEANS}`
 /**

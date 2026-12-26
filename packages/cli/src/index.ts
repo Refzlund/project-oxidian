@@ -118,6 +118,12 @@ export interface StatusJson {
 	hidden?: string[];
 	hiddenExact?: boolean;
 	includePrivate: boolean;
+	/**
+	 * With `includePrivate`: whether every folder it may write in is closed to everybody else, whoever is invited next included, and no file of
+	 * somebody else's is in one. The server is asked for it each time, and it's true of that moment: its person may open a folder at any time.
+	 * Absent: not known.
+	 */
+	closedToOthers?: boolean;
 	/** Files not on the server yet, and why. Empty: everything here is. */
 	waiting: PathWhy[];
 	/** Files that are never sent as they are (a login in them, a name the vault can't hold), and why. */

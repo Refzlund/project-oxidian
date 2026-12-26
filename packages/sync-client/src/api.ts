@@ -21,6 +21,8 @@ import {
 	type OthersSeeAnswer,
 	type MarkedFolder,
 	type ClosedAnswer,
+	type NewFileAnswer,
+	type NewFileRequest,
 	type OverAnswer,
 	type OverRequest,
 	type ReplacedRequest,
@@ -363,6 +365,9 @@ export class Api {
 	/** Those of some files, `LIMITS.closedMost` at most, that somebody is kept from (`ClosedAnswer`). */
 	closed = (fileIds: FileId[]) => this.authed<ClosedAnswer>('files/closed', { method: 'POST', body: JSON.stringify({ fileIds }) }).then((r) => r.closed);
 
+	/** Of some files, `LIMITS.closedMost` at most, those that a new one at `path` could show to somebody (`NewFileAnswer`). */
+	newFile = (path: string, files: NewFileRequest['files']) => this.authed<NewFileAnswer>('files/new', { method: 'POST', body: JSON.stringify({ path, files }) }).then((r) => r.shows);
+
 	/** Makes the caller's recovery link (cancelling the one before); its code is only ever returned here. */
 	createRecovery = () => this.authed<{ code: string; created: number }>('recovery', { method: 'POST', body: '{}' });
 	/** When the caller's unused recovery link was made, or null. */
@@ -380,8 +385,8 @@ export class Api {
 	/** Where `commit` reports each request sent and answered (`Ports.trace`); the engine sets it. */
 	trace: (event: 'send' | 'ack', fields: Record<string, unknown>) => void = () => {};
 
-	/** Hears of something new that waits for this person, or was marked Private for them (`held`); the engine sets it. */
-	waiting: () => void = () => {};
+	/** Hears of something new that waits for this person, or was marked Private for them (`held`), and with which commit; the engine sets it. */
+	waiting: (ops: readonly CommitOp[], results: readonly CommitResult[]) => void = () => {};
 
 	/** `marker`: this device's live note edits made so far (new files wait on the server until it has them). */
 	commit = async (ops: CommitOp[], marker?: number): Promise<CommitResult[]> => {
@@ -391,7 +396,7 @@ export class Api {
 		const body = marker !== undefined ? { ops, marker, markAfter: true } : { ops };
 		const { results } = await this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(body) });
 		this.trace('ack', { ops: ops.length, ok: results.filter((r) => r.ok).length, first: opLabel(ops[0]) });
-		if (results.some((result) => result.ok && result.waits)) this.waiting();
+		if (results.some((result) => result.ok && result.waits)) this.waiting(ops, results);
 		return results;
 	};
 
@@ -405,9 +410,12 @@ export class Api {
 
 	/** What the last of those two said (`AgentAudience.oneAudience`): while it's true, no file is here that could open by being taken for a new one. */
 	oneAudience = false;
+	/** And of what is made here (`AgentAudience.newWaits`). */
+	newWaits = false;
 
 	private listed<T extends AgentAudience>(list: T): T {
 		this.oneAudience = list.oneAudience === true;
+		this.newWaits = list.newWaits === true;
 		return list;
 	}
 

@@ -139,6 +139,11 @@ export class KeptClosed {
 		}
 	}
 
+	/** The files of which something is kept. */
+	files(): string[] {
+		return [...this.all().keys()];
+	}
+
 	/** The files whose owner's own wait is over. */
 	due(now: number): string[] {
 		return [...this.all()].filter(([, kept]) => kept.until !== null && kept.until <= now).map(([fileId]) => fileId);

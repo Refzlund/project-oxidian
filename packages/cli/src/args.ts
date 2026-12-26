@@ -57,7 +57,7 @@ export const COMMANDS: Record<string, Command> = {
 	},
 	add: { args: '<folder or file>…', takes: [1, MANY], about: 'Downloads folders or files, and keeps them in step from now on. `.` is everything you may see.' },
 	drop: { args: '<folder or file>…', takes: [1, MANY], about: 'Removes them from this machine and stops keeping them. Never deletes anything in the vault.' },
-	status: { args: '', takes: [0, 0], about: 'Says what this machine keeps, what isn\'t on the server yet and why, and which folders you may use.' },
+	status: { args: '', takes: [0, 0], about: 'Says what this machine keeps, what isn\'t on the server yet and why, and which folders you may use. If you\'re given Private files, `--json` also says as `closedToOthers` whether every folder you may write in is closed to everybody else. That holds for the moment it\'s said: ask again before you rely on it, and take it for no when it isn\'t there.' },
 	flush: {
 		args: '',
 		takes: [0, MANY],

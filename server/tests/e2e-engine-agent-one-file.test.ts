@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { AgentApi, type EngineEvents, type SocketLike } from '@oxidian/sync-client';
-import { joinAgent, makeAgent, sentTo, type AgentDevice, type MadeAgent } from './agent-harness';
+import { joinAgent, makeAgent, olderServer, sentTo, type AgentDevice, type MadeAgent } from './agent-harness';
 import { offline, online, snapshot, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -375,7 +375,8 @@ async function stuckCopy(closed = true): Promise<Stuck> {
 	const rename = first.fs.rename.bind(first.fs);
 	first.fs.rename = (from, to) => (to.startsWith('.oxidian/unsaved/') ? Promise.reject(new Error(`EACCES: permission denied, rename '${from}'`)) : rename(from, to));
 	let now: Net | undefined;
-	const asked = ((url: string, init?: RequestInit) => (now && url.includes(fileId) ? Promise.resolve().then(() => now?.(url) ?? fetch(url, init)) : fetch(url, init))) as typeof fetch;
+	// (And a server that leaves it to the machine what may go up as a new file.)
+	const asked = olderServer(((url: string, init?: RequestInit) => (now && url.includes(fileId) ? Promise.resolve().then(() => now?.(url) ?? fetch(url, init)) : fetch(url, init))) as typeof fetch);
 	const stuck: Stuck = {
 		laptop,
 		agent: await restarted(first, made, { fetch: asked }),

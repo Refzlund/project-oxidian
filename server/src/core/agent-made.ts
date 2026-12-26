@@ -1,5 +1,6 @@
+import type { AgentScope } from '@oxidian/access';
 import { foldPath } from '@oxidian/paths';
-import { LIMITS } from '@oxidian/protocol';
+import { EMPTY_FACTS, LIMITS } from '@oxidian/protocol';
 import { AGENT_EDITOR, type Reader } from './access';
 import type { AgentPrivacy } from './agent-privacy';
 import type { AgentReader } from './agents';
@@ -18,21 +19,40 @@ import type { Sql } from './sql';
 
 	- a file it makes where anybody would see it waits until its person shares it, from its first commit on, the way kept-closed.ts and
 	  `access` hold what an agent would open (`keep`);
+	- one it makes where nobody would, as in a folder that is closed as a whole, waits like that from when somebody would: its person opened
+	  the folder, say (`opens`). There, the closed file it's made of may be one that stays closed;
 	- a folder that is closed as a whole is so at its new name too, when an access renames it (`moved`).
 
 	→ KEY: "was given" is written down before the first such file goes out (`gives`), whichever way it goes: all of them ask
 	  `Sharing.level`. A file it has already counts from when it's closed (`closes`), and one it makes itself in a closed place from when
-	  it's made (`keep`). It holds for good, also when its person takes Private files from the access again: its machines may still have
+	  it's made (`keep`). Not one of its own that only its own words close (`isClosedOut`): nobody gave it that. It holds for good, also when its person takes Private files from the access again: its machines may still have
 	  what they made of them and haven't sent. An access that was never given one makes files as open as its person's own.
 	→ KEY: so an access that wasn't gets a new file only when its first hold is over, as other people do: its owner may close it yet, and
 	  nothing would tell of what was made of it by then.
-	→ KEY: where a file is closed to everybody by its place, nothing is kept of it: there is nothing to share.
+	→ KEY: where a file is closed to everybody by its place, nothing is kept of it: there is nothing to share. Only that it was made there
+	  is written down (`made_closed`).
+	→ KEY: it opens with its folder where that surely shows nothing else: every closed file that the accesses which wrote in it were ever
+	  given was closed by folders alone, and all of those are open by now (`Given`). What isn't known of an access counts as closed. And
+	  its person may close one of them again while everybody still waits for the folder: then it's asked once more (`note`).
+	→ NOTE: that goes by files, not by their texts: what was taken out of a file, or a file that was deleted, before its folder was opened
+	  isn't looked for in what is made there.
 	→ NOTE: what an access writes into a file that others see already, they see. A lane's copy of a file goes by that file
-	  (`Lanes.guard`), and isn't kept here (`copying`), but for one that is a moment old when the access is first given a closed file (`note`).
+	  (`Lanes.guard`), and isn't kept here (`copying`), but for one that is a moment old when the access is first given a closed file (`note`),
+	  and where nobody would get either: then it goes by that file once somebody would (`opens`).
 */
 
-/** `meta`: the accesses that were given a file somebody can't see, by `closed-given:<agentId>`. */
+/** `meta`: the accesses that were given a file somebody can't see, by `closed-given:<agentId>`; and what those were: `ANY`, or the folders (JSON). */
 const GIVEN = 'closed-given:';
+const ANY = '1';
+/**
+ * What closed files an access was given: only such that nothing but these folders closed, each as a whole (in lower case); or `any`: also
+ * others, or it isn't known.
+ */
+type Given = ReadonlySet<string> | 'any';
+/** With more folders than this it counts as `any`: they're asked about one by one. */
+const MOST_FOLDERS = 100;
+/** Of more files than this at once, who is kept from them is read in one go. */
+const MANY_FILES = 50;
 
 /**
  * What `kept_closed` has of a file that waits here: nobody gets it, and no access without Private files that hadn't a hand in it.
@@ -49,18 +69,30 @@ const CONFLICT = /^(.*) \(conflict\b[^/]*?(?:\)(\.[^./]+)?)?$/;
 /** So many names are kept at most (`AgentMade.hadName`), as an object of Cloudflare's has little memory: past that the log is read again. */
 const MOST_NAMES = 20_000;
 
+/** A file as if it said nothing of itself: closed by where it is and what it's called alone, if at all. */
+const NO_FACTS = JSON.stringify(EMPTY_FACTS);
+const silent = (row: FileRow): FileRow => ({ ...row, facts: NO_FACTS });
+
 /** What accesses make of files that somebody can't see. */
 export class AgentMade {
-	/** The accesses that were given one; null: not read yet. */
-	private given: Set<string> | null = null;
-	/** Whether every access with Private files was given one; null: not read since that changed. (Never which weren't, with their folders: those are renamed.) */
+	/** The accesses that were given one, and what; null: not read yet. */
+	private given: Map<string, Given> | null = null;
+	/** Whether every access with Private files was given `any`; null: not read since that changed. (Never which weren't, with their folders: those are renamed.) */
 	private allGiven: boolean | null = null;
+	/** Whose each of those is, as asked for (`isOf`). */
+	private readonly persons = new Map<string, string | null>();
+	/** `made_closed`: since when somebody would get each of these files (null: nobody would); null: not read yet. In memory, as every change to a file asks. */
+	private madeClosed: Map<string, number | null> | null = null;
+	/** What is looked at once all of many files are through (`many`); null: each at once. */
+	private later: Set<string> | null = null;
 	/** The files that had a name once: by the lines of the log up to `seq` (`hadName`). */
 	private names: { byKey: Map<string, Set<string>>; seq: number } | null = null;
 	/** The server is making a copy that goes by its original. */
 	private copies = false;
 	/** Somebody only asks what an access gets. */
 	private asks = false;
+	/** The people for whom a file began to wait since `takeNews`. */
+	private readonly news = new Set<string>();
 
 	constructor(
 		private readonly sql: Sql,
@@ -72,7 +104,24 @@ export class AgentMade {
 	forget(): void {
 		this.given = null;
 		this.allGiven = null;
+		this.persons.clear();
+		this.madeClosed = null;
 		this.names = null;
+		this.news.clear();
+	}
+
+	/** Whose accesses made files that wait for them now, since this was last asked: they're told that there is something to share. */
+	takeNews(): string[] {
+		// (Somebody alone in the vault has nobody to share with. Once there is, the next start says it: `hasWaiting`.)
+		const people = [...this.news].filter((person) => this.sharing.people.others(person).length > 0);
+		this.news.clear();
+		return people;
+	}
+
+	/** A file waits from here on for its person to share it, whoever would have it by now. */
+	private startsWaiting(row: FileRow): void {
+		this.sharing.waitForShare(row);
+		this.news.add(row.owner);
 	}
 
 	// ── What it's given ──
@@ -83,15 +132,87 @@ export class AgentMade {
 	 * @param given - a row, or a few columns of one (the rest is then read here)
 	 */
 	gives(given: Pick<FileRow, 'file_id'>, person: string, agentId: string): boolean {
-		if (this.wasGiven(agentId)) return true;
+		const had = this.givenTo(agentId);
+		if (had === 'any') return true;
 		const row = 'facts' in given ? (given as FileRow) : getFile(this.sql, given.file_id);
-		if (!row) return false;
-		const waits = this.agentPrivacy.waitsToBeSeen(row, person, agentId);
+		if (!row) return !!had;
+		const waits = !had && this.agentPrivacy.waitsToBeSeen(row, person, agentId);
 		if (!this.isClosed(row, agentId, waits)) return !waits;
-		// Its own work may only wait: for the note a picture is in, or for the rest of its frontmatter. It's closed where its place or its
-		// own words close it.
-		if (!this.asks && !(this.agentPrivacy.isOwnWork(row, agentId) && this.whoGets(row).every(Boolean))) this.note(agentId);
+		// (By folders it's known of already: most files, and nothing more is asked of those.)
+		const by = this.closers(row, person);
+		if (this.asks || (had && by?.every((folder) => had.has(folder.toLowerCase())))) return true;
+		// Its own work may only wait: for the note a picture is in, or for the rest of its frontmatter. And whatever it says itself, the access
+		// wrote that.
+		const isOwn = this.agentPrivacy.isOwnWork(row, agentId);
+		if (isOwn && !this.isClosedOut(row)) return true;
+		if (!had || !this.isOpening(row)) this.note(agentId, isOwn ? this.closers(silent(row), person) : by);
 		return true;
+	}
+
+	/** Whether a file is open by now, and whoever hasn't got it only waits for it: were it closed again until then, that is noted by itself (`closes`). */
+	private isOpening(row: FileRow): boolean {
+		const { sharing } = this;
+		if (!this.whoGets(row).every(Boolean) || sharing.keptClosed.of(row.file_id)) return false;
+		// (A picture waits for the note that shows it, and that may not be worked out yet.)
+		if (sharing.shutOut(row).some((person) => row.kind === 'note' || !sharing.isAwaited(row, person, 'hidden'))) return false;
+		return this.isForNewcomers(row);
+	}
+
+	/** Whether the notes that show a picture leave it to whoever is invited next. */
+	private isForNewcomers(row: FileRow): boolean {
+		return row.kind === 'note' || !this.sharing.embedAccess.naming(row).all.length || this.sharing.newcomerGets(row) !== 'hidden';
+	}
+
+	/**
+	 * What is to be known of a file to tell that nothing is to note of it, without asking what each access has of it: the folders that alone
+	 * close it (in lower case), also were it to say nothing of itself; none when it's open to everybody, or about to be. Null: something else
+	 * may close it, or it waits.
+	 * @param shut - the files somebody is kept from (`Sharing.shutFiles`), when that was read for many
+	 */
+	private byFolders(row: FileRow, shut: ReadonlySet<string> | null): string[] | null {
+		const { sharing } = this;
+		const isKept = !!sharing.keptClosed.of(row.file_id);
+		if (isKept && !this.isWaiting(row.file_id)) return null;
+		if (this.whoGets(row).every(Boolean)) {
+			if (isKept) return null;
+			const isShut = shut ? shut.has(row.file_id) : sharing.shutOut(row).length > 0 || sharing.heldFrom(row.file_id).length > 0;
+			return isShut || !this.isForNewcomers(row) ? null : [];
+		}
+		const by = this.closers(row, row.owner);
+		const alone = by && (row.facts === NO_FACTS ? by : this.closers(silent(row), row.owner));
+		return by && alone && [...new Set([...by, ...alone].map((folder) => folder.toLowerCase()))];
+	}
+
+	/** Whether that is so of an access that was given only files which folders alone close: it has nothing of others by this one. */
+	private isKnown(row: FileRow, by: readonly string[] | null, agentId: string): boolean {
+		const had = this.givenTo(agentId);
+		if (!by || !had || had === 'any') return false;
+		return !by.length || (this.isOf(agentId, row.owner) && by.every((folder) => had.has(folder)));
+	}
+
+	/** Whether an access is somebody's. */
+	private isOf(agentId: string, person: string): boolean {
+		if (!this.persons.has(agentId)) this.persons.set(agentId, this.sql.all<{ person_id: string }>('SELECT person_id FROM agents WHERE agent_id = ?', agentId)[0]?.person_id ?? null);
+		return this.persons.get(agentId) === person;
+	}
+
+	/** The folders that alone close a file (`Sharing.closingFolders`), those of the notes that show a picture included; null: something else does, or may. */
+	private closers(row: FileRow, person: string): string[] | null {
+		const { sharing, agentPrivacy } = this;
+		// (One that waits as an access made it is no more than that.)
+		if (row.owner !== person || (sharing.keptClosed.of(row.file_id) && !this.isWaiting(row.file_id))) return null;
+		const by = sharing.closingFolders(row);
+		if (!by || row.kind === 'note') return by;
+		if (agentPrivacy.wasPrivate(row.file_id)) return null;
+		for (const { file_id } of sharing.embedAccess.naming(row).all) {
+			const note = getFile(this.sql, file_id);
+			if (!note || note.kind !== 'note') return null;
+			if (this.whoGets(note).every(Boolean) && !sharing.keptClosed.of(file_id)) continue;
+			const its = this.closers(note, person);
+			if (!its) return null;
+			by.push(...its);
+		}
+		return by;
 	}
 
 	/**
@@ -100,43 +221,135 @@ export class AgentMade {
 	 * → KEY: asked wherever a file may be closed: it was changed, or its place (`Sharing.changed`), somebody lost it or joined without it,
 	 *   or a note lets go of it or a file comes to its name (`AgentPrivacy.telling`). Never while attachments are worked out again, as one
 	 *   may be passed over there (attachments.ts).
+	 * → KEY: a folder or a rule comes by every file there is, and nobody is answered meanwhile. So what folders alone close is told from the
+	 *   file by itself (`byFolders`), and only what is left is asked about access by access.
+	 * @param files - their ids, or their rows as they were read for this change
 	 */
-	closes(fileIds: () => readonly string[]): void {
+	closes(files: () => readonly (string | FileRow)[]): void {
 		if (!this.watches()) return;
+		if (this.later) return files().forEach((file) => this.later!.add(typeof file === 'string' ? file : file.file_id));
 		let waiting = this.notGiven();
-		const look = (id: string) => {
-			const file = getFile(this.sql, id);
-			if (!file || file.deleted) return [];
-			for (const reader of waiting) this.sharing.level(reader, file);
-			waiting = waiting.filter(({ agent }) => !this.wasGiven(agent.agentId));
-			return waiting.length ? this.agentPrivacy.picturesIn(file.owner, [id]) : [];
+		const isDone = () => !waiting.length && !this.isByFolders();
+		const all = new Map(files().map((file): [string, FileRow | null] => (typeof file === 'string' ? [file, null] : [file.file_id, file])));
+		const shut = new Map<string, ReadonlySet<string>>();
+		const shutOf = (owner: string) => shut.get(owner) ?? shut.set(owner, this.sharing.shutFiles(owner)).get(owner)!;
+		const look = (id: string, row = getFile(this.sql, id)) => {
+			if (isDone() || !row || row.deleted) return;
+			const by = this.isByFolders() ? this.byFolders(row, all.size > MANY_FILES && this.sharing.embedAccess.finished() ? shutOf(row.owner) : null) : null;
+			const nothingBy = new Set([...this.allThatWereGiven().keys()].filter((agentId) => this.isKnown(row, by, agentId) || this.isOwnWaiting(row, agentId)));
+			const asked = waiting.filter(({ agent }) => !nothingBy.has(agent.agentId));
+			const file = asked.length ? getFile(this.sql, id)! : row;
+			for (const reader of asked) this.sharing.level(reader, file);
+			if (asked.length) waiting = waiting.filter(({ agent }) => this.givenTo(agent.agentId) !== 'any');
+			this.hadAt(file, file.path, nothingBy);
 		};
-		for (const id of new Set(fileIds())) {
-			if (!waiting.length) return;
-			look(id).forEach(look);
+		const owners = new Map<string, string[]>();
+		for (const [id, given] of all) {
+			const row = given ?? getFile(this.sql, id);
+			look(id, row);
+			if (isDone()) return;
+			if (row && !row.deleted) owners.get(row.owner)?.push(id) ?? owners.set(row.owner, [id]);
+		}
+		for (const [owner, ids] of owners) for (const id of this.agentPrivacy.picturesIn(owner, ids)) if (!all.has(id)) look(id);
+	}
+
+	/** Works out many files at once: what that closes (`closes`) is looked at when all of them are through, each once. */
+	many(files: readonly FileRow[], work: () => void): void {
+		const later = (this.later ??= new Set());
+		try {
+			work();
+		} finally {
+			this.later = null;
+		}
+		files.forEach((file) => later.delete(file.file_id));
+		this.closes(() => [...files, ...later]);
+	}
+
+	/** Whether all that closes a file is that it waits, as this access made it. */
+	private isOwnWaiting(row: FileRow, agentId: string): boolean {
+		return this.wasGiven(agentId) && this.isWaiting(row.file_id) && !this.isClosedOut(row) && this.agentPrivacy.isOwnWork(row, agentId);
+	}
+
+	/** A file is at another place now (`hadAt`). */
+	movedOn(fileId: string, was: string): void {
+		const row = this.isByFolders() ? getFile(this.sql, fileId) : null;
+		if (row && !row.deleted) this.hadAt(row, was);
+	}
+
+	/**
+	 * Something may close a file by now that didn't where these accesses were given it, in a folder that was closed as a whole: then it counts,
+	 * also when they wouldn't get it any more. They have ended, say, or have other folders, and what they made of it is still there.
+	 * @param nothingBy - the accesses of which it's known that there is nothing to note
+	 */
+	private hadAt(row: FileRow, path: string, nothingBy?: ReadonlySet<string>): void {
+		const at = path.toLowerCase();
+		const had = [...this.allThatWereGiven()].filter(([agentId, given]) => given !== 'any' && [...given].some((folder) => at.startsWith(`${folder}/`)) && !nothingBy?.has(agentId));
+		if (!had.length) return;
+		const { sharing } = this;
+		if (this.whoGets(row).every(Boolean) && !sharing.keptClosed.of(row.file_id)?.level && !sharing.heldFrom(row.file_id).length) return;
+		for (const [agentId] of had) {
+			// (What it wrote itself nobody gave it: `gives`.)
+			const isOwn = this.agentPrivacy.isOwnWork(row, agentId);
+			// (Somebody else's folders are theirs to open.)
+			if (!isOwn || this.isClosedOut(row)) this.note(agentId, this.isOf(agentId, row.owner) ? this.closers(isOwn ? silent(row) : row, row.owner) : null);
 		}
 	}
 
-	/** Whether an access with Private files wasn't given a closed one yet: then there is something to note. */
+	/** Whether there is an access that was only given files which folders alone close. */
+	private isByFolders(): boolean {
+		return [...this.allThatWereGiven().values()].some((given) => given !== 'any');
+	}
+
+	/** Whether there is something to note: an access with Private files wasn't given `any` yet, or one was that only had files closed by folders. */
 	watches(): boolean {
-		this.allGiven ??= !this.notGiven().length;
+		this.allGiven ??= !this.notGiven().length && !this.isByFolders();
 		return !this.allGiven;
 	}
 
 	private notGiven(): AgentReader[] {
-		return this.sharing.people.agents.notEnded().filter(({ agent }) => agent.includePrivate && !this.wasGiven(agent.agentId));
+		return this.sharing.people.agents.notEnded().filter(({ agent }) => agent.includePrivate && this.givenTo(agent.agentId) !== 'any');
+	}
+
+	/**
+	 * Whether whatever an access makes waits for its person's share, where anybody would get it (`keep`). Its machine is told so
+	 * (`AgentAudience.newWaits`). Not one that has no Private files any more: what it had is taken from its machines, and copies with it.
+	 */
+	waits({ agentId, includePrivate }: Pick<AgentScope, 'agentId' | 'includePrivate'>): boolean {
+		return includePrivate && this.wasGiven(agentId);
 	}
 
 	private wasGiven(agentId: string): boolean {
-		this.given ??= new Set(this.sql.all<{ key: string }>('SELECT key FROM meta WHERE key >= ? AND key < ?', GIVEN, `${GIVEN.slice(0, -1)};`).map(({ key }) => key.slice(GIVEN.length)));
-		return this.given.has(agentId);
+		return this.givenTo(agentId) !== undefined;
 	}
 
-	private note(agentId: string): void {
-		if (this.wasGiven(agentId)) return;
-		this.sql.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', GIVEN + agentId, '1');
-		this.given!.add(agentId);
+	private givenTo(agentId: string): Given | undefined {
+		return this.allThatWereGiven().get(agentId);
+	}
+
+	private allThatWereGiven(): Map<string, Given> {
+		this.given ??= new Map(
+			this.sql
+				.all<{ key: string; value: string }>('SELECT key, value FROM meta WHERE key >= ? AND key < ?', GIVEN, `${GIVEN.slice(0, -1)};`)
+				.map(({ key, value }) => [key.slice(GIVEN.length), value === ANY ? 'any' : new Set(JSON.parse(value) as string[])])
+		);
+		return this.given;
+	}
+
+	/** @param by - the folders that alone close what it was given; null: something else does, or may */
+	private note(agentId: string, by: readonly string[] | null): void {
+		const had = this.givenTo(agentId);
+		const all = new Set([...(had === 'any' ? [] : (had ?? [])), ...(by ?? []).map((folder) => folder.toLowerCase())]);
+		const now: Given = had === 'any' || !by || all.size > MOST_FOLDERS ? 'any' : all;
+		if (had === 'any' || (had && now !== 'any' && now.size === had.size)) return;
+		this.sql.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', GIVEN + agentId, now === 'any' ? ANY : JSON.stringify([...now]));
+		this.allThatWereGiven().set(agentId, now);
 		this.allGiven = null;
+		// What it made in a folder that is just being opened may be made of this.
+		const lately = this.sharing.now() - LIMITS.loosenQuietMs;
+		for (const [fileId, opened] of [...this.allMadeClosed()]) {
+			if (opened !== null && opened > lately && this.sharing.people.agents.touched(agentId, fileId)) this.sharing.recompute(fileId, AGENT_EDITOR + agentId);
+		}
+		if (had) return;
 		// What it made a moment ago, and nobody has yet, it may still be writing.
 		const making = this.sql.all<FileRow>(
 			`SELECT f.* FROM agent_files m CROSS JOIN files f ON f.file_id = m.file_id
@@ -146,7 +359,7 @@ export class AgentMade {
 			this.sharing.now()
 		);
 		for (const row of making.filter((file) => this.whoGets(file).some(Boolean))) {
-			this.sharing.waitForShare(row);
+			this.startsWaiting(row);
 			this.sharing.recompute(row.file_id, AGENT_EDITOR + agentId);
 		}
 	}
@@ -188,6 +401,14 @@ export class AgentMade {
 		return [undefined, ...this.sharing.others(row.owner)].map((person) => this.sharing.opensTo(row, person));
 	}
 
+	/**
+	 * Whether a file an access made is closed to somebody by where it is or what it's called, and not only by what the access wrote in it.
+	 * (What others wrote in it since is theirs: then it isn't its own work, `AgentPrivacy.isOwnWork`.)
+	 */
+	private isClosedOut(row: FileRow): boolean {
+		return !this.whoGets(row).every(Boolean) && !this.whoGets(silent(row)).every(Boolean);
+	}
+
 	// ── What it makes ──
 
 	/** Makes copies that are kept from whoever their originals are kept from (`Lanes.guard`): they don't wait for anybody. */
@@ -200,12 +421,75 @@ export class AgentMade {
 		}
 	}
 
-	/** An access is making this file right now, and nobody has it yet: it waits for its person to share it, where anybody would get it. */
+	/**
+	 * An access is making this file right now, and nobody has it yet: it waits for its person to share it, where anybody would get it. Where
+	 * nobody would, it's written down that it was made there (`opens`).
+	 */
 	keep(row: FileRow, agentId: string): void {
-		const gets = this.whoGets(row);
-		if (this.wasGiven(agentId)) {
-			if (!this.copies && gets.some(Boolean)) this.sharing.keptClosed.set(row.file_id, WAITS);
-		} else if (!gets.every(Boolean) && this.sharing.people.agents.notEnded().some(({ agent }) => agent.agentId === agentId && agent.includePrivate)) this.note(agentId);
+		const had = this.wasGiven(agentId);
+		if (this.isClosedOut(row) && this.sharing.people.agents.notEnded().some(({ agent }) => agent.agentId === agentId && agent.includePrivate)) this.note(agentId, this.closers(silent(row), row.owner));
+		if (!this.wasGiven(agentId)) return;
+		if (!this.whoGets(row).some(Boolean)) this.madeThere(row.file_id);
+		else if (had && !this.copies) {
+			this.sharing.keptClosed.set(row.file_id, WAITS);
+			this.news.add(row.owner);
+		}
+	}
+
+	/** It's written down that an access made this file, and that it lies where nobody gets it. */
+	private madeThere(fileId: string): void {
+		if (this.allMadeClosed().has(fileId)) return;
+		this.sql.run('INSERT OR IGNORE INTO made_closed (file_id) VALUES (?)', fileId);
+		this.allMadeClosed().set(fileId, null);
+	}
+
+	private allMadeClosed(): Map<string, number | null> {
+		this.madeClosed ??= new Map(this.sql.all<{ file_id: string; opened: number | null }>('SELECT file_id, opened FROM made_closed').map((row) => [row.file_id, row.opened]));
+		return this.madeClosed;
+	}
+
+	/**
+	 * A file's place, its words or its person's rules changed. One that an access made where nobody got it, and that somebody would get now,
+	 * waits from here on for its person to share it, unless it surely holds nothing of what is still closed.
+	 */
+	opens(row: FileRow): void {
+		// Closed to everybody by its place, a file waits for nothing any more (`goesOnWaiting`): so it's one that was made where nobody gets it.
+		// (Asked by the accesses that were given something: no index of `agent_files` goes by the file alone.)
+		const isMade = () => [...this.allThatWereGiven().keys()].some((agentId) => this.sharing.people.agents.made(agentId, row.file_id));
+		if (this.isWaiting(row.file_id) && !this.allMadeClosed().has(row.file_id) && !this.whoGets(row).some(Boolean) && isMade()) this.madeThere(row.file_id);
+		const since = this.allMadeClosed().get(row.file_id);
+		if (since === undefined) return;
+		const now = this.sharing.now();
+		// (Everybody had it by then who gets it: it's a file like any other, also in a folder that is closed again.)
+		if (since !== null && since + LIMITS.loosenQuietMs <= now) return this.decided(row.file_id);
+		const opened = this.whoGets(row).some(Boolean) ? (since ?? now) : null;
+		if (opened !== null && this.mayHoldClosed(row)) {
+			this.decided(row.file_id);
+			this.startsWaiting(row);
+		} else if (opened !== since) {
+			this.sql.run('UPDATE made_closed SET opened = ? WHERE file_id = ?', opened, row.file_id);
+			this.allMadeClosed().set(row.file_id, opened);
+		}
+	}
+
+	/** Whether a file that an access made may hold something of one that is still closed: a lane's copy when its original is, any other by what the accesses that wrote in it were given. */
+	private mayHoldClosed(row: FileRow): boolean {
+		const { people, lanes, keptClosed } = this.sharing;
+		const copied = lanes.copyOf(row.file_id)?.base_file_id;
+		if (copied) {
+			const original = getFile(this.sql, copied);
+			return !original || !!original.deleted || !this.whoGets(original).every(Boolean) || !!keptClosed.of(copied);
+		}
+		return [...this.allThatWereGiven()].some(([agentId, given]) => this.isStillClosed(given, row.owner) && people.agents.touched(agentId, row.file_id));
+	}
+
+	private isStillClosed(given: Given, person: string): boolean {
+		return given === 'any' || [...given].some((folder) => this.sharing.isClosedFolder(person, folder));
+	}
+
+	/** Whether a file that was made where nobody got it waits is decided, or its person shares it: it's as any other from here on. */
+	decided(fileId: string): void {
+		if (this.allMadeClosed().delete(fileId)) this.sql.run('DELETE FROM made_closed WHERE file_id = ?', fileId);
 	}
 
 	/**
@@ -254,6 +538,16 @@ export class AgentMade {
 	}
 
 	// ── What waits ──
+
+	/** Whether anything that an access of somebody's made waits for them (`Sharing.waitingMade`): asked each time a device of theirs connects. */
+	hasWaiting(person: string): boolean {
+		const accesses = [...this.allThatWereGiven().keys()];
+		if (!accesses.length || !this.sharing.people.others(person).length) return false;
+		return this.sharing.keptClosed.files().some((fileId) => {
+			const row = this.isWaiting(fileId) ? getFile(this.sql, fileId) : null;
+			return !!row && !row.deleted && row.owner === person && !this.sharing.settingsCovering(row).length && accesses.some((agentId) => this.sharing.people.agents.made(agentId, fileId));
+		});
+	}
 
 	isWaiting(fileId: string): boolean {
 		const kept = this.sharing.keptClosed.of(fileId);

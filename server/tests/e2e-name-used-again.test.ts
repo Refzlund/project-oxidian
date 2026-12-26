@@ -136,6 +136,11 @@ async function opened(): Promise<void> {
 }
 
 const listed = async () => (await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted && !f.path.startsWith('Other/') && !f.path.startsWith('.'));
+/** The files with a setting of their own, by name. */
+async function ofItsOwn(): Promise<string[]> {
+	const has = new Set((await laptop.engine.api.pathSettings()).flatMap((s) => (s.kind === 'file' ? [s.target] : [])));
+	return (await listed()).flatMap((f) => (has.has(f.fileId) ? [f.path] : [])).sort();
+}
 /** Every file of the server's, by the id it had when that was asked for first ('new' for one made since). */
 async function known(): Promise<() => Promise<Record<string, string>>> {
 	const was = new Map((await listed()).map((f) => [f.fileId, f.path]));
@@ -1065,7 +1070,7 @@ describe('something at the name of a deleted file', () => {
 
 	for (const ext of ['md', 'csv'])
 		for (const ended of [false, true])
-			test(`(${ext}) one with a setting of its own is deleted, and something made where it was: that waits to be shared, and the same text is the same file${ended ? ', also when Obsidian was closed meanwhile' : ''}`, async () => {
+			test(`(${ext}) one with a setting of its own is deleted, and something made where it was: that waits to be shared, one that is much the same is marked again, and the same text is the same file${ended ? ', also when Obsidian was closed meanwhile' : ''}`, async () => {
 				const text = 'line one\nline two\nline three\n';
 				const at = (folder: string, name: string) => `${folder}/${name}.${ext}`;
 				const own = ['Recovered', 'Recovered older', 'Slow save', 'Another text', 'Passed', 'Renamed', 'S', 'Both'].map((folder) => at(folder, `Mine, ${folder}`));
@@ -1127,7 +1132,10 @@ describe('something at the name of a deleted file', () => {
 				const made = [own[1], own[3], own[4], own[6], renamed, renamed2, copy, at('Next', 'Mine, by its next name')];
 				// (Of the ones that went together, the one that was made again while they were still counted was saved.)
 				expect(ids).toEqual({ ...Object.fromEntries(made.map((path) => [path, 'new'])), [own[0]]: own[0], [own[2]]: own[2], [own[7]]: own[7], [moved]: at('Passed', 'Draft'), [at('Plain', 'Plan')]: 'new' });
-				expect((await laptop.engine.api.heldFiles()).map((f) => f.path).sort()).toEqual([...made].sort());
+				// (An older one of it, at the name it had when it went, has that setting again: marked-again.ts.)
+				const again = [own[1], own[4], own[6], renamed];
+				expect((await laptop.engine.api.heldFiles()).map((f) => f.path).sort()).toEqual(made.filter((path) => !again.includes(path)).sort());
+				expect((await ofItsOwn()).filter((path) => made.includes(path))).toEqual([...again].sort());
 				expect([laptop.fs.text(own[7]), laptop.fs.text(copy)]).toEqual([`${own[7]}\n${text}written on the laptop\n`, 'line one, written anew\n']);
 				expect(has()).toEqual(had.map((paths) => (paths.length ? [...made, own[0], own[2], own[7]].sort() : [])));
 				expect([0, 1, 2, 3, 4].map((n) => laptop.fs.text(own[n]))).toEqual([`${own[0]}\n${text}`, older(own[1]), `${own[2]}\n${text}and saved\n`, 'something else\n', older(own[4])]);
@@ -1155,7 +1163,7 @@ describe('something at the name of a deleted file', () => {
 		}, 30_000);
 
 	for (const ext of ['md', 'csv'])
-		test(`(${ext}) one with a setting of its own is deleted with a connection, and made again, with the same text too: it waits to be shared`, async () => {
+		test(`(${ext}) one with a setting of its own is deleted with a connection, and made again: with the same text it is marked again, and with another it waits to be shared`, async () => {
 			const text = 'line one\nline two, long enough to be told from others\n';
 			const own = ['The same', 'Another'].map((name) => `${name}.${ext}`);
 			await start({ ...Object.fromEntries(own.map((path) => [path, `${path}\n${text}`])), 'Open.md': 'open\n' });
@@ -1168,7 +1176,8 @@ describe('something at the name of a deleted file', () => {
 			make(own[1], 'another text\n');
 			await phone.engine.idle();
 			await world.settle(3);
-			expect((await laptop.engine.api.heldFiles()).map((f) => f.path).sort()).toEqual([...own].sort());
+			expect((await laptop.engine.api.heldFiles()).map((f) => f.path)).toEqual([own[1]]);
+			expect(await ofItsOwn()).toEqual([own[0]]);
 			expect(texts(basia)).toEqual({ 'Open.md': 'open\n' });
 		}, 30_000);
 
