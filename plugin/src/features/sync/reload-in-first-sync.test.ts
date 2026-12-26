@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
+import { SyncEngine } from '@oxidian/sync-client'
 import { online, randomBytes, until, World, type TestDevice } from '../../../../server/tests/harness'
 import { copyOf, engines, newPhone, pairingOf, PhoneObsidian, type Phone } from '../../testing/phone-with-oxidian'
 
@@ -134,6 +135,25 @@ for (const waits of [false, true])
 		}
 		expect(faults).toEqual([])
 	})
+
+test('until sync has started, the pages say that it is starting, and nothing of how far it is', async () => {
+	await vault()
+	const said: string[] = []
+	const { start } = SyncEngine.prototype
+	SyncEngine.prototype.start = function () {
+		said.push(obsidian.sync.stand.kind)
+		return start.call(this)
+	}
+	const obsidian = open(copyOf(joined))
+	try {
+		await until(() => !!obsidian.sync.engine?.connected, 20_000)
+	} finally {
+		SyncEngine.prototype.start = start
+	}
+	expect(said).toEqual(['starting'])
+	await until(() => obsidian.sync.stand.kind !== 'starting')
+	expect(['first', 'on']).toContain(obsidian.sync.stand.kind)
+})
 
 /** Requests of a first sync, by what they are for. */
 const REQUESTS: [string, RegExp, number][] = [

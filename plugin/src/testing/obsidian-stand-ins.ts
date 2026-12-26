@@ -71,6 +71,7 @@ export const obsidianStandIns: Readonly<Record<string, unknown>> = Object.freeze
 	renderMath: (source: string, display: boolean) =>
 		(globalThis as { createSpan?: (options: { cls: string[]; text: string }) => HTMLElement }).createSpan?.({ cls: ['math', display ? 'math-block' : 'math-inline'], text: source }),
 	Platform: {},
+	apiVersion: '1.15.1',
 	requestUrl: async () => ({ status: 404, json: null, text: '' }),
 	requireApiVersion: () => false,
 	Scope: Inert,

@@ -4,7 +4,7 @@ import { olderVersion } from '@oxidian/protocol'
 import { reloadOxidian } from '../sync/self-update'
 import { ObsidianVaultFs } from '../sync/vault-fs'
 import { comingText, installsByItself } from './coming'
-import { checkDue, checkPlugin, latestServer, type CheckResult, type UpdatePorts } from './updater'
+import { checkDue, checkPlugin, latestServer, waitingText, type CheckResult, type UpdatePorts } from './updater'
 import { updateServer, WORKFLOW_SOURCE, type ServerUpdateResult } from './server-updater'
 
 const LAST_CHECK = 'oxidian-last-update-check'
@@ -14,6 +14,11 @@ const LAST_SEEN = 'oxidian-last-update-seen'
 const STOP_MS = 10_000
 /** How often to look whether a check is due (a computer that slept through the 6 hours checks soon after waking). */
 const LOOK_EVERY_MS = 15 * 60_000
+
+/** Whom a check is for: the person asked for it (`asked`), from the start or in the middle of it, or nobody yet. */
+interface Asker {
+	asked: boolean
+}
 
 /**
  * Keeps Project Oxidian up to date from its public releases: every 6 hours (when "Update Oxidian automatically"
@@ -51,13 +56,14 @@ export class Updates {
 
 	/** What a check or an update under way is doing now, in a few words. */
 	doing = ''
-	/** This device's person is an admin of the vault; null: the server hasn't said yet. */
-	private admin: boolean | null = null
 
-	/** How the newer version a check found (`last`) gets to this device, as sync stands now, and that it can be had at once. */
-	coming(): string {
+	/**
+	 * How the newer version a check found (`last`) gets to this device, as sync stands now, and that it can be had at once.
+	 * @param admin - whether this device's person is an admin of the vault; null: the server hasn't said yet
+	 */
+	coming(admin: boolean | null): string {
 		const { settings, sync } = this.plugin
-		return comingText(sync?.stand ?? { kind: 'not-joined', note: null }, { auto: settings.data.updates.auto, admin: this.admin })
+		return comingText(sync?.stand ?? { kind: 'not-joined', note: null }, { auto: settings.data.updates.auto, admin })
 	}
 
 	private notify(): void {
@@ -65,32 +71,68 @@ export class Updates {
 	}
 
 	/** The check under way, if any. */
-	private checking: { asked: boolean; result: Promise<CheckResult> } | null = null
+	private checking: { who: Asker; result: Promise<CheckResult> } | null = null
+	/** The release that is downloaded and waits for its turn, if one does. */
+	private waiting: string | null = null
 
 	/**
 	 * @description Checks for a newer release of Oxidian. One check at a time: asked again meanwhile, it answers with the
 	 *   one under way. An install waits for its turn behind sync, for minutes on a phone's first sync, and the checks
-	 *   asked for in that time would each install the release again, and reload Oxidian each. The person's own request
-	 *   isn't answered by an automatic check, which may leave the update to others: it follows that one.
+	 *   asked for in that time would each install the release again, and reload Oxidian each.
+	 * → KEY: the person's own request makes the check under way theirs, wherever that one is: what it leaves to others when nobody
+	 *   asks, it installs, and what waits for the end of sync has its turn at once. Were theirs to wait for that one instead,
+	 *   an admin's phone in a first sync would be as stuck as without the button.
 	 * @param asked - the person pressed the button (see `checkPlugin`)
 	 */
 	check(asked: boolean): Promise<CheckResult> {
 		const under = this.checking
-		if (under && (under.asked || !asked)) return under.result
-		const run = async () => {
-			const before = await under?.result
-			return before?.kind === 'installed' ? before : this.runCheck(asked)
+		if (under && (under.who.asked || !asked)) return under.result
+		if (!under) {
+			const who = { asked }
+			return this.follow(who, this.runCheck(who))
 		}
-		const checking = { asked, result: run().finally(() => {
-			if (this.checking === checking) this.checking = null
-		}) }
+		under.who.asked = true
+		if (this.waiting) this.say(waitingText(this.waiting, true))
+		this.plugin.sync?.hurryOwnCode()
+		// (Pressed just after that check left it at that: then one follows that is theirs from the start.)
+		return this.follow(under.who, under.result.then((result) => (result.kind === 'available' ? this.runCheck(under.who) : result)))
+	}
+
+	/** The check under way is this one from now on, until it has its `result`. */
+	private follow(who: Asker, result: Promise<CheckResult>): Promise<CheckResult> {
+		const checking = {
+			who,
+			result: result.finally(() => {
+				if (this.checking === checking) this.checking = null
+			})
+		}
 		this.checking = checking
 		return checking.result
 	}
 
-	private async runCheck(asked: boolean): Promise<CheckResult> {
+	/** Shows what a check or an update is doing now. */
+	private say(text: string): void {
+		this.doing = text
+		this.notify()
+	}
+
+	/**
+	 * A release is downloaded, and waits for its turn. That counts as a check, and is remembered now: on a phone Obsidian may be
+	 * closed long before a first sync is through, and each short visit would download the release again.
+	 */
+	private waits(version: string, { asked }: Asker): void {
 		const { app } = this.plugin
-		const result = await checkPlugin(this.ports(), asked)
+		app.saveLocalStorage(LAST_CHECK, String(Date.now()))
+		app.saveLocalStorage(LAST_SEEN, version)
+		this.waiting = version
+		if (!asked) this.last = { kind: 'available', version, reason: null }
+		this.say(waitingText(version, asked))
+	}
+
+	private async runCheck(who: Asker): Promise<CheckResult> {
+		const { app } = this.plugin
+		const result = await checkPlugin(this.ports(who), () => who.asked)
+		this.waiting = null
 		app.saveLocalStorage(LAST_CHECK, String(Date.now()))
 		const newer = result.kind === 'available' && result.reason === null ? result.version : result.kind === 'failed' ? result.version : undefined
 		// (A check that failed says nothing of what the one before found.)
@@ -99,13 +141,13 @@ export class Updates {
 		this.doing = ''
 		if (result.kind === 'installed') new Notice(`Project Oxidian updated to ${result.to}.`)
 		// (The page says it too. But the person may have closed it: on a phone an update can take a while.)
-		if (asked && result.kind === 'failed' && result.version) new Notice(`Project Oxidian couldn't be updated to ${result.version}: ${result.message}`)
+		if (who.asked && result.kind === 'failed' && result.version) new Notice(`Project Oxidian couldn't be updated to ${result.version}: ${result.message}`)
 		this.notify()
 		return result
 	}
 
 	latestServer(): Promise<string> {
-		return latestServer(this.ports())
+		return latestServer({ getJson })
 	}
 
 	/** The server's "Check for updates": what it's doing while it runs, then how it went. */
@@ -173,12 +215,12 @@ export class Updates {
 		return result
 	}
 
-	private ports(): UpdatePorts {
+	private ports(who: Asker): UpdatePorts {
 		const { app, manifest } = this.plugin
 		const dir = manifest.dir ?? `${app.vault.configDir}/plugins/${manifest.id}`
 		const files = new ObsidianVaultFs(app, Platform.isDesktopApp)
 		return {
-			getJson: async (url) => (await requestUrl({ url, headers: { accept: 'application/vnd.github+json' } })).json,
+			getJson,
 			getText: async (url) => (await requestUrl({ url })).text,
 			id: manifest.id,
 			version: manifest.version,
@@ -186,14 +228,14 @@ export class Updates {
 			installsByItself: async () => {
 				const sync = this.plugin.sync
 				if (!sync?.device) return true
-				this.admin = (await sync.whoAmI().catch(() => null))?.admin ?? null
-				return installsByItself(sync.stand, this.admin)
+				return installsByItself(sync.stand, (await sync.whoAmI().catch(() => null))?.admin ?? null)
 			},
 			serverProtocol: async () => (await this.plugin.sync?.serverHealth())?.protocol ?? null,
 			alone: (run, asked) => (this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(run, asked) : run(false)),
+			waits: (version) => this.waits(version, who),
 			progress: (text) => {
-				this.doing = text
-				this.notify()
+				this.waiting = null
+				this.say(text)
 			},
 			read: async (file) => ((await app.vault.adapter.exists(`${dir}/${file}`)) ? app.vault.adapter.read(`${dir}/${file}`) : null),
 			write: async (file, text) => void (await files.write(`${dir}/${file}`, inPieces(new TextEncoder().encode(text)))),
@@ -214,6 +256,8 @@ export class Updates {
 		reloadOxidian(this.plugin)
 	}
 }
+
+const getJson = async (url: string): Promise<unknown> => (await requestUrl({ url, headers: { accept: 'application/vnd.github+json' } })).json
 
 /** Bytes a few megabytes at a time: a phone passes each piece to its file system as text. */
 async function* inPieces(bytes: Uint8Array, size = 4 * 1024 * 1024): AsyncGenerator<Uint8Array> {

@@ -24,7 +24,15 @@ import { phoneAdapter, type PhoneDisk } from './phone-adapter'
 export const told: string[] = []
 /** The notices that stay on the screen until they're closed, and nothing has closed yet. */
 export const onScreen = new Set<string>()
+
+/** Oxidian's newest release on GitHub, its files by their names. */
+export const published: { version: string; files: Record<string, string> } = { version: '0.0.0', files: {} }
+
 const onPhone = {
+	requestUrl: async ({ url }: { url: string }) =>
+		url.startsWith('https://api.github.com/')
+			? { json: { tag_name: published.version, assets: Object.keys(published.files).map((name) => ({ name, browser_download_url: `https://dl/${name}` })) } }
+			: { text: published.files[url.slice('https://dl/'.length)] },
 	Platform: { isMobile: true, isMobileApp: true, isAndroidApp: true },
 	Notice: class {
 		constructor(
@@ -89,6 +97,8 @@ export class PhoneObsidian {
 	/** Called before each request is sent; what it returns is waited for. */
 	beforeRequest: (request: string) => unknown = () => {}
 	readonly sync: InstanceType<typeof SyncController>
+	/** What Obsidian gives Oxidian, for the parts of it beside sync. */
+	readonly plugin: { app: object; manifest: { id: string; version: string }; settings: object; registerInterval(timer: number): void }
 	private readonly onWindow = new Map<string, () => void>()
 	private readonly timers: number[] = []
 	private readonly ended: (() => unknown)[] = []
@@ -129,6 +139,7 @@ export class PhoneObsidian {
 			register: (end: () => unknown) => void this.ended.push(end),
 			registerDomEvent: (_on: unknown, type: string, run: () => void) => void this.onWindow.set(type, run)
 		}
+		this.plugin = plugin
 		this.sync = new SyncController(plugin as never, {
 			open: (name) => this.database(name),
 			remove: async (name) => void phone.databases.delete(name)

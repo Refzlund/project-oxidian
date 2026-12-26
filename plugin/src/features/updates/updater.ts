@@ -29,9 +29,11 @@ export interface UpdatePorts {
 	 * Runs `run`, which writes the plugin's own files, while nothing else does: on a device that syncs, sync puts new
 	 * builds in the same folder (see `SyncEngine.changeOwnCode`).
 	 * @param run - `coming`: a build from the vault is on its way to this device and goes in next
-	 * @param asked - the person asked for the update: it doesn't wait for all that sync has to do
+	 * @param asked - the person asked for the update, so far: it doesn't wait for all that sync has to do
 	 */
 	alone<T>(run: (coming: boolean) => Promise<T>, asked: boolean): Promise<T>
+	/** The release `version` is downloaded and fits, and waits for its turn (`alone`): by itself that may take as long as a first sync does. */
+	waits(version: string): void
 	/** One of the plugin's own files as it is on the disk, or null when there is none. */
 	read(file: string): Promise<string | null>
 	/** Replaces one of the plugin's own files: the old one stays until the new one is whole (see `ObsidianVaultFs`). */
@@ -72,14 +74,21 @@ function inPlace(ports: UpdatePorts, there: string, asked: boolean): CheckResult
 	return { kind: 'available', version: there, reason: 'It is on this device already, and starts when Oxidian reloads.' }
 }
 
+/** @description What a release that is downloaded waits for, in words. `asked`: the person pressed the button. */
+export const waitingText = (version: string, asked: boolean): string =>
+	asked
+		? `${version} is downloaded, and goes in as soon as sync is done with the file it's on…`
+		: `${version} is downloaded, and goes in by itself once sync is done with everything it has to do. To have it on this device now, press Update now.`
+
 /**
  * Checks for a newer plugin and installs it: every file is downloaded and checked first (the manifest must name this
  * plugin and the release's version, and suit this Obsidian and the sync server), then put in place (`installFiles`),
  * and the plugin reloads. Nothing is written unless all of it arrived.
- * @param asked - the person pressed the button. Anyone may, admin or not: it goes in at once, on this device. By itself
- *   (false) a device leaves it to the admins' devices, and to a build already on its way from the vault.
+ * @param asked - whether the person pressed the button. Anyone may, admin or not: it goes in at once, on this device. By itself
+ *   (false) a device leaves it to the admins' devices, and to a build already on its way from the vault. Looked at anew
+ *   wherever it decides something: they may press it while a check that began by itself is under way.
  */
-export async function checkPlugin(ports: UpdatePorts, asked: boolean): Promise<CheckResult> {
+export async function checkPlugin(ports: UpdatePorts, asked: () => boolean): Promise<CheckResult> {
 	let version: string | undefined
 	try {
 		ports.progress('Looking for a newer version…')
@@ -88,12 +97,12 @@ export async function checkPlugin(ports: UpdatePorts, asked: boolean): Promise<C
 		const manifestThere = await ports.read('manifest.json')
 		const here = (manifestThere && manifestVersion(manifestThere)) || ports.version
 		if (!olderVersion(here, release.version)) {
-			const result = inPlace(ports, here, asked)
+			const result = inPlace(ports, here, asked())
 			if (result.kind === 'installed') ports.reload()
 			return result
 		}
 		version = release.version
-		if (!asked && !(await ports.installsByItself())) return { kind: 'available', version, reason: null }
+		if (!asked() && !(await ports.installsByItself()) && !asked()) return { kind: 'available', version, reason: null }
 		ports.progress(`Downloading ${version}…`)
 		const files: Record<string, string> = {}
 		for (const name of FILES) {
@@ -114,7 +123,7 @@ export async function checkPlugin(ports: UpdatePorts, asked: boolean): Promise<C
 			return { kind: 'available', version: release.version, reason: "It can't sync with your server as it is now; update the server first." }
 		}
 		if (!files['main.js'] || files['main.js'].length < 100) throw new Error("The release's main.js is empty.")
-		ports.progress(`${version} is downloaded, and goes in as soon as sync is done with the file it's on…`)
+		ports.waits(version)
 		const result = await ports.alone(async (coming): Promise<CheckResult> => {
 			ports.progress(`Putting ${release.version} in place…`)
 			// Installed over, it would only clash with this one, and win.
@@ -123,10 +132,10 @@ export async function checkPlugin(ports: UpdatePorts, asked: boolean): Promise<C
 			const there = await ports.read('manifest.json')
 			if (there === null && (await ports.read('main.js')) === null) throw new Error('Oxidian was uninstalled before its update could go in.')
 			const here = there === null ? null : manifestVersion(there)
-			if (here && !olderVersion(here, release.version)) return inPlace(ports, here, asked)
+			if (here && !olderVersion(here, release.version)) return inPlace(ports, here, asked())
 			await installFiles(ports, files)
 			return { kind: 'installed', from: ports.version, to: release.version }
-		}, asked)
+		}, asked())
 		// → GOTCHA: only once its turn is over. By then sync knows these files are the updater's; the new code starts a new
 		//   sync at once, which on a phone would otherwise find a change nobody made and put the vault's version back.
 		if (result.kind === 'installed') ports.reload()

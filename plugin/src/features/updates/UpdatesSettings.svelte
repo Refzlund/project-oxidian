@@ -34,7 +34,8 @@
 	let checking = $state(false)
 	let server = $state<{ version: string; autoUpdate: boolean; latest: string | null; repo?: string } | null>(null)
 	let serverBusy = $state(false)
-	let admin = $state(false)
+	/** This device's person is an admin of the vault; null: the server hasn't said. */
+	let admin = $state<boolean | null>(null)
 
 	const status = $derived.by(() => {
 		void tick
@@ -44,7 +45,7 @@
 		if (!r) return `Version ${version}.${when}`
 		if (r.kind === 'current') return `Version ${version} is the newest.${when}`
 		if (r.kind === 'installed') return `Updated from ${r.from} to ${r.to}; reloading.`
-		if (r.kind === 'available') return `Version ${r.version} is available (you have ${version}). ${r.reason ?? updates.coming()}`
+		if (r.kind === 'available') return `Version ${r.version} is available (you have ${version}). ${r.reason ?? updates.coming(admin)}`
 		if (r.version) return `Couldn't update to ${r.version} (you have ${version}): ${r.message}${when}`
 		return `Couldn't check: ${r.message}${when}`
 	})
@@ -71,7 +72,7 @@
 			updates.latestServer().catch(() => null),
 			sync.whoAmI().catch(() => null)
 		])
-		admin = !!me?.admin
+		admin = me?.admin ?? null
 		server = health ? { version: health.version, autoUpdate: health.autoUpdate, latest, ...(health.repo ? { repo: health.repo } : {}) } : null
 	}
 

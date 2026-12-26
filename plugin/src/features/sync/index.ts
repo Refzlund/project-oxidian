@@ -1168,7 +1168,7 @@ export class SyncController {
 	async changeOwnCode<T>(run: (coming: boolean) => Promise<T>, asked = false): Promise<T> {
 		if (this.engine) return this.engine.changeOwnCode(run, asked)
 		if (this.startProblem === null && !this.held) throw new Error("Sync isn't running on this device yet.")
-		const done = this.changeWithoutSync(run)
+		const done = this.changeWithoutSync(run, asked)
 		// RECOVER: whoever asked for it is told what went wrong; a start only waits for its end.
 		const replacing = done.then(() => {}, () => {}).finally(() => {
 			if (this.replacing === replacing) this.replacing = null
@@ -1177,30 +1177,36 @@ export class SyncController {
 		return done
 	}
 
+	/** The person asks for what waits for its turn in `changeOwnCode` by itself: it needn't wait for a long sync to end any more. */
+	hurryOwnCode(): void {
+		this.engine?.hurryOwnCode()
+	}
+
 	/** Oxidian's own files are being replaced while no sync runs here. */
 	private replacing: Promise<void> | null = null
 
-	private async changeWithoutSync<T>(run: (coming: boolean) => Promise<T>): Promise<T> {
+	private async changeWithoutSync<T>(run: (coming: boolean) => Promise<T>, asked: boolean): Promise<T> {
 		const { adapter, configDir } = this.plugin.app.vault
 		// (The updater writes it last, whatever else changed.)
 		const manifest = `${configDir}/plugins/${this.plugin.manifest.id}/manifest.json`
 		const before = await adapter.stat(manifest)
 		const result = await run(false)
-		if (!sameStat(await adapter.stat(manifest), before)) await this.ownCodeReplaced()
+		if (!sameStat(await adapter.stat(manifest), before)) await this.ownCodeReplaced(asked)
 		return result
 	}
 
 	/**
 	 * Tells the next start's sync that Oxidian's files here are another build than it knows of (`ownCodeReplaced`): on a
 	 * phone it would otherwise put the vault's older build back over them. Never throws.
+	 * @param asked - the person asked for it: also a device that is only joining keeps it then
 	 */
-	private async ownCodeReplaced(): Promise<void> {
+	private async ownCodeReplaced(asked: boolean): Promise<void> {
 		const state = this.device
 		if (!state) return
 		try {
 			const store = this.databases.open(storeOf(state))
 			try {
-				await ownCodeReplaced(store, this.plugin.app.vault.configDir)
+				await ownCodeReplaced(store, this.plugin.app.vault.configDir, asked)
 			} finally {
 				await store.close()
 			}

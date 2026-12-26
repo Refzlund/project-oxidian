@@ -59,7 +59,7 @@ function updates(last: CheckResult | null, stand: SyncStand, doing = '') {
 test('an update left to the admins: the page says how it gets here as sync stands now, and whether sync runs at all', () => {
 	const found: CheckResult = { kind: 'available', version: '0.17.0', reason: null }
 	expect(updates(found, { kind: 'first', done: 312, total: 5400, more: false })).toEqual({
-		says: 'Version 0.17.0 is available (you have 0.16.0). It comes through sync, which is still bringing the vault to this device for the first time (312 of 5,400 files). To have it on this device now, press Update now.',
+		says: "Version 0.17.0 is available (you have 0.16.0). It comes through sync once a device of one of your vault's admins has installed it, and sync is still bringing the vault to this device for the first time (312 of 5,400 files). To have it on this device now, press Update now.",
 		button: 'Update now',
 		sync: 'On, and still bringing the vault to this device for the first time (312 of 5,400 files). It goes on where it stopped whenever Obsidian is open. What you change here may wait until then.'
 	})
