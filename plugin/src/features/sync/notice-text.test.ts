@@ -71,7 +71,7 @@ test('files that wait to be shared: why, and where', () => {
 
 test('starting over says nothing was deleted, and why, in plain words', () => {
 	expect(startedOverText({ reason: 'other-folder', files: 9, kept: 1 })).toBe(
-		"Sync: this folder isn't the one this device last synced. Nothing was deleted; the vault's files come down to this device again."
+		"Sync: this folder isn't known to be the one this device last synced. Nothing was deleted; the vault's files come down to this device again."
 	)
 	expect(startedOverText({ reason: 'emptied', files: 9, kept: 0 })).toContain("all of the vault's notes and files (9) were gone from this folder")
 })

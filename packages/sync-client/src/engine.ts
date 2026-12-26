@@ -39,7 +39,7 @@ import { LatelyGone, type Explained } from './lately-gone';
 import { MarkedAgain } from './marked-again';
 import { alikeTexts, elsewhere, missedMoves, nameOf, sameNames } from './missed-moves';
 import { openCopies, type OpenCopiesFound } from './open-copies';
-import { FOLDER_ID_FILE, folderIdIn, folderVerdict, newFolderId, presence, STORE_FOLDER } from './folder-identity';
+import { FOLDER_ID_FILE, folderIdIn, folderVerdict, newFolderId, presence, STORE_DEVICE, STORE_FOLDER } from './folder-identity';
 import { folderOfAll, modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
 import { foldersOf, foldersThatCount, leftOut, mayBeEmptied, spread, staysBehind, takenAway, type Found } from './emptied';
@@ -149,8 +149,6 @@ const READ_ONLY = 'ro:';
 const LEFT_WITH_GIT = 'left-with-git:';
 /** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
 const JOIN_CHOICES_FOR = 'join-choices-applied';
-/** Store key: the device this store is (a store is one device's; see `StoreOfAnotherDevice`). */
-const STORE_DEVICE = 'store-device';
 /**
  * Store key: set while a first read of the whole log is under way, so one a restart cut short still counts its
  * downloads from the server's list of files (see `SyncProgress.pull`). Cleared once the read reaches the end.
@@ -1240,20 +1238,31 @@ export class SyncEngine {
 				this.ctx.configDir
 			)
 		);
-		const startsOver = verdict === 'other-folder' || verdict === 'not-here';
-		// Adopted with a recorded id the folder lost: the folder gets that id back.
-		const id = here ?? (verdict === 'adopt' ? known : null) ?? newFolderId();
+		// A store that has a place in the log and lists nothing: it may have lost its list. Read on from there, what came before would never
+		// come. (Where the ids say that it is this folder's, it is taken at its word: a vault may well be empty.)
+		const lostList = !tracked.length && !(here && known === here) && (await store.get<number>('position')) !== undefined;
+		const startsOver = verdict === 'other-folder' || verdict === 'not-here' || lostList;
+		const id = here ?? newFolderId();
+		if (!here) await fs.writeText(FOLDER_ID_FILE, id);
 		if (startsOver) {
-			if (!here) await fs.writeText(FOLDER_ID_FILE, id);
 			const { keys, proven } = await this.provenState(store);
 			for (const key of KEPT_FOR_ANOTHER_FOLDER) keys.add(key);
-			// (Last, what says which notes hold an edit not sent: without it, the next start would take such a note's record for proven.)
-			for (const key of await store.keys('')) if (!keys.has(key) && key !== EDITED_NOTES) await store.delete(key);
+			// → KEY: in this order, whatever order the store lists them in, as a start may be cut short after any one:
+			//   - the place in the log first. A list with nothing in it any more is taken for this folder's: read on from the old place, what
+			//     came before that would never come;
+			//   - the records after everything else: as long as one is left, the next start starts over too, and clears the rest;
+			//   - last, what says which notes hold an edit not sent. Without it, such a note's record would be taken for proven.
+			const [listed] = recordKeys({ path: '', fileId: '' });
+			const rest = (await store.keys('')).filter((key) => !keys.has(key) && key !== EDITED_NOTES && key !== 'position');
+			if (!lostList) await store.delete('position');
+			for (const key of rest) if (!key.startsWith(listed)) await store.delete(key);
+			for (const key of rest) if (key.startsWith(listed)) await store.delete(key);
 			await store.delete(EDITED_NOTES);
-			this.events.emit('folder-reset', { reason: verdict, files: tracked.length, kept: proven });
+			// (With no record left to say so, only the place says that this isn't through.)
+			if (lostList) await store.delete('position');
+			if (verdict === 'other-folder' || verdict === 'not-here') this.events.emit('folder-reset', { reason: verdict, files: tracked.length, kept: proven });
 		}
 		if (known !== id) await store.set(STORE_FOLDER, id);
-		if (!here && !startsOver) await fs.writeText(FOLDER_ID_FILE, id);
 	}
 
 	/**

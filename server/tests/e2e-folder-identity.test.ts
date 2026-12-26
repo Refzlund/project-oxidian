@@ -33,10 +33,12 @@ async function newDevice(name: string) {
 	return { keys, device, store: new MemoryStore() };
 }
 
-/** A store that lists its keys by name, as IndexedDB does: what is deleted in a loop goes in that order. */
-class ByName extends MemoryStore {
+/** A store that lists its keys by name, as IndexedDB does, or in the opposite order: nothing may hang on which it is. */
+class Sorted extends MemoryStore {
+	backwards = false;
 	override async keys(prefix: string): Promise<string[]> {
-		return (await super.keys(prefix)).sort();
+		const keys = (await super.keys(prefix)).sort();
+		return this.backwards ? keys.reverse() : keys;
 	}
 }
 
@@ -91,9 +93,8 @@ describe("a store is its folder's", () => {
 		await again.engine.start();
 		await settle(again.engine);
 
-		// A new folder has no id: too few of the listed files are there to be this list's folder. Only Oxidian's
-		// settings file is proven; the rest comes down again.
-		expect(again.resets).toEqual([{ reason: 'not-here', files: tracked, kept: 1 }]);
+		// A new folder has no id, so it isn't this list's. Only Oxidian's settings file is proven; the rest comes down again.
+		expect(again.resets).toEqual([{ reason: 'other-folder', files: tracked, kept: 1 }]);
 		// This device's own choices are the pairing's, not the folder's: they stay.
 		expect(again.engine.deviceModes()).toEqual([{ path: 'Archive', mode: 'demand' }]);
 		expect(again.engine.demandDays()).toBe(30);
@@ -118,7 +119,8 @@ describe("a store is its folder's", () => {
 		await d.store.delete('store-device');
 		const tracked = (await d.store.keys('tree:')).length;
 
-		// Its first start is cut short around the moment the folder gets its id: that is no other folder at the next one.
+		// Its first start is cut short around the moment the folder gets its id. With the id there, the next one can't tell it from another
+		// folder, and starts over: all is proven, and kept.
 		for (const written of [false, true]) {
 			const cut = Object.assign(new MemoryFs(undefined, true), { files: new Map(fs.files) });
 			const store = Object.assign(new MemoryStore(), { data: structuredClone(d.store.data) });
@@ -131,7 +133,7 @@ describe("a store is its folder's", () => {
 			cut.writeText = writeText;
 			const again = engineFor({ ...d, store }, cut);
 			await again.engine.start();
-			expect(again.resets).toEqual([]);
+			expect(again.resets).toEqual(written ? [{ reason: 'other-folder', files: tracked, kept: tracked }] : []);
 			expect(cut.text(FOLDER_ID_FILE)).toBe(await store.get<string>('store-folder'));
 			await again.engine.stop();
 		}
@@ -174,8 +176,14 @@ describe("a store is its folder's", () => {
 		await upgraded.engine.stop();
 	});
 
-	test('a start over that is cut short, after any one record, goes on at the next start: nothing is deleted', async () => {
-		const d = await newDevice('Cleo');
+	test.each([
+		['two notes of the six', NOTES.slice(0, 2), false],
+		['two notes of the six, the store listing backwards', NOTES.slice(0, 2), true],
+		// (Nothing is left of the list then, which reads like a new device's.)
+		['none of them', [], false],
+		['none of them, the store listing backwards', [], true]
+	])('a start over that is cut short, after any one record, goes on at the next start, and nothing is deleted: the folder has %s', async (_which, here, backwards) => {
+		const d = await newDevice(`Cleo ${here.length}${backwards ? ' backwards' : ''}`);
 		const whole = new MemoryFs(undefined, true);
 		const first = engineFor(d, whole);
 		await first.engine.start();
@@ -183,12 +191,11 @@ describe("a store is its folder's", () => {
 		await first.engine.stop();
 		await d.store.delete('store-folder');
 
-		// Set up again in the same place, by an app that gives a folder no id, with two notes of the six.
-		const here = NOTES.slice(0, 2);
+		// Set up again in the same place, by an app that gives a folder no id.
 		for (let after = 0, cut = true; cut; after++) {
 			const fs = new MemoryFs(undefined, true);
 			for (const path of here) fs.files.set(path, whole.files.get(path)!);
-			const store = Object.assign(new ByName(), { data: structuredClone(d.store.data) });
+			const store = Object.assign(new Sorted(), { data: structuredClone(d.store.data), backwards });
 			const dying = new Proxy(store, {
 				get: (on, key) => {
 					const value = Reflect.get(on, key) as unknown;
@@ -287,22 +294,86 @@ describe('starting over keeps what the folder proves', () => {
 		return { d, fs };
 	}
 
-	test('a healthy folder that lost its id is adopted back: placeholders stay, no conflict copies, the id restored', async () => {
-		const { d, fs } = await onDemandDevice('Quinn');
+	// What took the id may have taken more: each of those would be deleted for everyone, if the list were taken for this folder's.
+	test.each([
+		['nothing else', []],
+		['two of its notes', NOTES.slice(0, 2)]
+	])('a folder that lost its id, and %s: nothing is deleted, placeholders stay, no conflict copies, and what is missing comes back', async (_what, lost) => {
+		const { d, fs } = await onDemandDevice(`Quinn ${lost.length}`);
 		const id = fs.text(FOLDER_ID_FILE);
-		fs.files.delete(FOLDER_ID_FILE);
+		for (const path of [FOLDER_ID_FILE, ...lost]) fs.files.delete(path);
+		const tracked = (await d.store.keys('tree:')).length;
 
 		const again = engineFor(d, fs);
 		await again.engine.start();
 		await settle(again.engine);
-		expect(again.resets).toEqual([]);
-		expect(fs.text(FOLDER_ID_FILE)).toBe(id);
+		expect(again.resets).toEqual([{ reason: 'other-folder', files: tracked, kept: tracked - lost.length }]);
+		expect(fs.text(FOLDER_ID_FILE)).not.toBe(id);
+		expect(fs.text(FOLDER_ID_FILE)).toBe(await d.store.get<string>('store-folder'));
+		expect(NOTES.filter((path) => fs.text(path) !== laptop.fs.text(path))).toEqual([]);
+		expect(await liveOnServer()).toEqual(expect.arrayContaining(NOTES));
 		expect(again.engine.placeholderOf('Library/cover.png')).not.toBeNull();
 		expect(fs.text('Library/Book.md')).toBe(BOOK_HEAD);
 		expect(again.engine.deviceModes()).toEqual([{ path: 'Library', mode: 'demand' }]);
 		expect(await conflicts()).toEqual([]);
 		await again.engine.stop();
 	});
+
+	/**
+	 * What a store may lose while the folder is as it was, by its keys: a phone clears all of it, a damaged database may lose any part. And
+	 * whether the folder still has its id.
+	 * → NOTE: with the list or part of it left, and neither with an id, they read like those from before ids: the plugin gives the folder one then.
+	 */
+	const LOSSES: [string, (key: string, i: number) => boolean, boolean[]][] = [
+		['everything', () => true, [true, false]],
+		['which folder it is for', (key) => key === 'store-folder', [true]],
+		['that, and its whole list', (key) => key === 'store-folder' || /^(tree|fid):/.test(key), [true, false]],
+		['that, and every other record', (key, i) => key === 'store-folder' || (/^(tree|fid):/.test(key) && i % 2 === 0), [true]],
+		['that, and its place in the log', (key) => key === 'store-folder' || key === 'position', [true]],
+		['that, and whose it is', (key) => key === 'store-folder' || key === 'store-device', [true]],
+		['all but its place in the log', (key) => key !== 'position', [true, false]],
+		['every other record, and the folder its id', (key, i) => /^(tree|fid):/.test(key) && i % 2 === 0, [false]]
+	];
+	test.each(LOSSES)('a store that lost %s: nothing is deleted, no conflict copies, and what is missing in the folder comes', async (_what, isLost, folders) => {
+		const d = await newDevice('Vic');
+		const fs = new MemoryFs(undefined, true);
+		const first = engineFor(d, fs);
+		await first.engine.start();
+		await settle(first.engine);
+		await first.engine.stop();
+		// (Two notes were taken out of the folder meanwhile.)
+		for (const hasId of folders) {
+			const folder = Object.assign(new MemoryFs(undefined, true), { files: new Map(fs.files) });
+			for (const path of [...NOTES.slice(0, 2), ...(hasId ? [] : [FOLDER_ID_FILE])]) folder.files.delete(path);
+			const kept = [...d.store.data.keys()].sort().filter((key, i) => !isLost(key, i));
+			// Cut short at each of its deletes too: what a start over leaves undone, the next one does.
+			for (const after of [Infinity, 0, 1, 3]) {
+				const here = Object.assign(new MemoryFs(undefined, true), { files: new Map(folder.files) });
+				const store = Object.assign(new MemoryStore(), { data: new Map(kept.map((key) => [key, structuredClone(d.store.data.get(key))])) });
+				const remove = store.delete.bind(store);
+				let left = after;
+				store.delete = async (key) => {
+					if (left-- === 0) throw new Error('cut short');
+					return remove(key);
+				};
+				if (after !== Infinity) {
+					const cut = engineFor({ ...d, store }, here);
+					// RECOVER: with less to delete than that, it wasn't cut short at all.
+					await cut.engine.start().catch((e: Error) => expect(e.message).toBe('cut short'));
+					await cut.engine.stop();
+				}
+				left = Infinity;
+				const again = engineFor({ ...d, store }, here);
+				await again.engine.start();
+				await settle(again.engine);
+				const at = { hasId, after };
+				expect({ ...at, differ: NOTES.filter((path) => here.text(path) !== laptop.fs.text(path)) }).toEqual({ ...at, differ: [] });
+				expect({ ...at, live: (await liveOnServer()).filter((path) => NOTES.includes(path)).sort() }).toEqual({ ...at, live: NOTES });
+				expect({ ...at, copies: await conflicts() }).toEqual({ ...at, copies: [] });
+				await again.engine.stop();
+			}
+		}
+	}, 60_000);
 
 	test('another folder with the same files (a different id): every proven record is kept, no conflict copies', async () => {
 		const { d, fs } = await onDemandDevice('Rae');

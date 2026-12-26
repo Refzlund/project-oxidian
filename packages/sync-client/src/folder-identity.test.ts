@@ -12,14 +12,15 @@ describe("telling whether a store's list is this folder's", () => {
 		expect(await folderVerdict(5, 'SameFolder1', 'OtherFolder', never)).toBe('other-folder');
 		// A store from before ids, and a folder that was given one since: however many of the files are there.
 		expect(await folderVerdict(5, null, 'NewFolder12', never)).toBe('other-folder');
+		// And a folder that lost the id the store recorded: what took that may have taken more.
+		expect(await folderVerdict(5, 'Recorded123', null, never)).toBe('other-folder');
 	});
 
-	test('of a folder with no id (lost, or from before ids): adopted at half the listed files, else started over', async () => {
+	test('where both are from before ids: adopted at half the listed files, else started over', async () => {
 		const found = (n: number, of = 10) => async () => ({ found: n, of });
-		expect(await folderVerdict(10, 'Recorded123', null, found(5))).toBe('adopt');
 		expect(await folderVerdict(10, null, null, found(10))).toBe('adopt');
+		expect(await folderVerdict(10, null, null, found(5))).toBe('adopt');
 		expect(await folderVerdict(10, null, null, found(4))).toBe('not-here');
-		expect(await folderVerdict(10, 'Recorded123', null, found(0))).toBe('not-here');
 	});
 
 	test("the config folder doesn't count: a ready vault brings Oxidian's own files back", () => {

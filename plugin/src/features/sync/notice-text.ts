@@ -88,6 +88,6 @@ export function startedOverText(reset: { reason: 'other-folder' | 'not-here' | '
 	const why =
 		reset.reason === 'emptied'
 			? `all of the vault's notes and files (${reset.files}) were gone from this folder`
-			: "this folder isn't the one this device last synced"
+			: "this folder isn't known to be the one this device last synced"
 	return `Sync: ${why}. Nothing was deleted; the vault's files come down to this device again.`
 }
