@@ -142,7 +142,7 @@ export function leftNotes(state: Pick<InstallState, 'olderServer' | 'oldPlugin' 
  */
 export function guideSteps(location: string): string[] {
 	return [
-		'“Use my existing vault”, then “On this device” (“Local folder” in an older Obsidian), and tap its button. If Obsidian opens another vault instead: tap that vault’s name at the top of the left side panel, “Manage vaults”, then “Open folder as vault”.',
+		'“Use my existing vault”, then “On this device” (“Local folder” in an older Obsidian), and tap its button. If Obsidian opens another vault instead: open the left side panel, tap that vault’s name, “Manage vaults”, then “Open folder as vault” or “Use my existing vault”.',
 		'Allow storage access (“All files access”).',
 		`Pick ${location}.`,
 		'“Trust author and enable plugins”, then close the settings it opens.'
