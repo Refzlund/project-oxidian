@@ -631,7 +631,7 @@ const handlers: Handlers = {
 	},
 	openVault: () => {
 		if (!state.vault.obsidian) throw new Error('Obsidian isn’t installed on this phone.')
-		console.info(`[oxidian-companion mock] would open obsidian://open?path=${encodeURIComponent(state.vault.installed?.path ?? '')}`)
+		console.info(`[oxidian-companion mock] would open obsidian://open?vault=${encodeURIComponent(state.vault.installed?.folder ?? '')}`)
 		return null
 	},
 	getObsidian: () => {

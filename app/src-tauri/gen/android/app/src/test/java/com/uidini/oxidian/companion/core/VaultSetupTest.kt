@@ -41,6 +41,29 @@ class VaultSetupTest {
         assertEquals("installed", again.state(pending.expires + 1))
     }
 
+    /** Obsidian on Android opens a vault by its folder's name on this phone, whatever the vault is called elsewhere. */
+    @Test
+    fun theVaultsNameInObsidianIsItsFoldersNameHere() {
+        val linked = LinkedVault("content://com.android.externalstorage.documents/tree/primary%3ANotes", "primary:Notes", "Notes", "Notes", now)
+        assertEquals("Paired", VaultSetup().nameInObsidian(VaultGone(), "Paired"))
+        assertEquals(installed.folder, VaultSetup(installed = installed, linked = linked).nameInObsidian(VaultGone(), "Paired"))
+        assertEquals("Notes", VaultSetup(linked = linked).nameInObsidian(VaultGone(), "Paired"))
+        assertEquals("Notes", VaultSetup(installed = installed, linked = linked).nameInObsidian(VaultGone(installed = true), "Paired"))
+    }
+
+    /** Obsidian keeps knowing the unlinked folder, so the app remembers which it was until it has another. */
+    @Test
+    fun theUnlinkedFolderIsRememberedUntilAnotherIsInstalledOrLinked() {
+        val linked = LinkedVault("content://com.android.externalstorage.documents/tree/primary%3ANotes", "primary:Notes", "Notes", "Notes", now)
+        val unlinked = VaultSetup(installed = installed).withoutVault()
+        assertEquals(installed, unlinked.forgotten)
+        assertEquals(unlinked, VaultSetup.fromStored(JSONObject(unlinked.toStored().toString())))
+        assertEquals(installed, unlinked.withoutVault().forgotten)
+        assertNull(unlinked.installedAt(installed).forgotten)
+        assertNull(unlinked.linking(linked).forgotten)
+        assertEquals("/storage/emulated/0/Notes", VaultSetup(linked = linked).withoutVault("/storage/emulated/0/Notes").forgotten?.path)
+    }
+
     @Test
     fun forgettingThePairingDropsTheCodeButKeepsWhereTheVaultIs() {
         assertEquals(VaultSetup(), VaultSetup(pending = pending).afterForget())
@@ -83,7 +106,7 @@ class VaultSetupTest {
     fun unlinkingForgetsTheVaultWhollyButKeepsACode() {
         val linked = LinkedVault("content://x", "primary:Documents/Family", "Family", "Documents/Family", now)
         val left = VaultSetup(pending, installed, linked).withoutVault()
-        assertEquals(VaultSetup(pending = pending), left)
+        assertEquals(VaultSetup(pending = pending, forgotten = installed), left)
         assertEquals("none", VaultSetup(installed = installed, linked = linked).withoutVault().state(now))
     }
 

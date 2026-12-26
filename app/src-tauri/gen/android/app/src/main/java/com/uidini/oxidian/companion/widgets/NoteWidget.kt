@@ -50,6 +50,7 @@ import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.Launches
 import com.uidini.oxidian.companion.core.str
 import com.uidini.oxidian.companion.vault.KnownVault
+import com.uidini.oxidian.companion.vault.Obsidian
 import org.json.JSONObject
 
 /*
@@ -145,14 +146,14 @@ private fun NoteContent(preview: Boolean) {
     }
     val title = (item?.str("path") ?: daily?.first)?.let(CalendarModel::noteName) ?: "Note"
     // Obsidian would open an empty folder in the vault's place: the app shows the note instead.
-    val vaultGone = !preview && KnownVault.goneFrom(context) != null
+    val vaultGone = !preview && KnownVault.missingFrom(context) != null
 
     Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             val titleModifier = GlanceModifier.defaultWeight()
             Text(
                 text = if (fileId == null && daily == null) "Note" else title,
-                modifier = if (item != null && !preview) titleModifier.clickable(if (vaultGone && fileId != null) openApp(context, Launches.note(fileId)) else actionStartActivity(obsidianIntent(item.str("path").orEmpty()))) else titleModifier,
+                modifier = if (item != null && !preview) titleModifier.clickable(if (vaultGone && fileId != null) openApp(context, Launches.note(fileId)) else actionStartActivity(inObsidian(Obsidian.open(KnownVault.nameInObsidian(context), item.str("path").orEmpty())))) else titleModifier,
                 style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 16.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
             )
@@ -163,7 +164,7 @@ private fun NoteContent(preview: Boolean) {
         when {
             !preview && Core.pairing() == null -> NotPaired(context)
             daily != null && item == null && vaultGone -> Message("No daily note for today yet.", openApp(context, Launches.pickNote(widgetId)))
-            daily != null && item == null -> Message("No daily note for today yet. Tap to make it in Obsidian.", actionStartActivity(obsidianDailyIntent()))
+            daily != null && item == null -> Message("No daily note for today yet. Tap to make it in Obsidian.", actionStartActivity(inObsidian(Obsidian.daily(KnownVault.nameInObsidian(context)))))
             fileId == null -> PickButton(openApp(context, Launches.pickNote(widgetId)))
             item == null -> Message("This note isn’t available", openApp(context, Launches.pickNote(widgetId)))
             else -> NoteBody(item, fileId)
@@ -171,21 +172,8 @@ private fun NoteContent(preview: Boolean) {
     }
 }
 
-/** @description The `obsidian://open` intent for a note in the paired vault. */
-private fun obsidianIntent(path: String): Intent {
-    val vault = Core.pairing()?.vaultName
-    val url = StringBuilder("obsidian://open?")
-    if (vault != null) url.append("vault=").append(Uri.encode(vault)).append('&')
-    url.append("file=").append(Uri.encode(path))
-    return Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-}
-
-/** @description `obsidian://daily`: Obsidian opens today's daily note in the paired vault, making it if needed. */
-private fun obsidianDailyIntent(): Intent {
-    val vault = Core.pairing()?.vaultName
-    val url = "obsidian://daily" + (vault?.let { "?vault=" + Uri.encode(it) } ?: "")
-    return Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-}
+/** @description The tap that opens one of Obsidian's own links (Obsidian.kt). */
+private fun inObsidian(link: Uri): Intent = Intent(Intent.ACTION_VIEW, link).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
 /** @description The empty widget's one clear action: a button that opens the note picker. */
 @Composable

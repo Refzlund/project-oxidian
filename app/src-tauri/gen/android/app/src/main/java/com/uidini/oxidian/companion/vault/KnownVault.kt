@@ -63,14 +63,27 @@ object KnownVault {
     }
 
     /**
-     * @description Checked right before the vault is opened in Obsidian, which would make a folder that is gone again,
-     * as an empty vault.
+     * @description Where the vault was when a link to it would only open an empty vault in Obsidian: it is gone from the
+     * folders the app knows, or it knows none any more and the one unlinked last is gone. Null otherwise.
+     */
+    fun missingFrom(context: Context, fresh: Boolean = false): String? {
+        goneFrom(context, fresh)?.let { return it }
+        val setup = Core.vaultSetup()
+        val forgotten = setup.forgotten?.takeIf { setup.installed == null && setup.linked == null } ?: return null
+        return forgotten.location.takeIf { look(context, null, forgotten.path) == Presence.GONE }
+    }
+
+    /** @description The vault's name in Obsidian on this phone, for a link to it; null when not even the pairing says. */
+    fun nameInObsidian(context: Context): String? = Core.vaultSetup().nameInObsidian(gone(context), Core.pairing()?.vaultName)
+
+    /**
+     * @description Checked right before the vault is opened in Obsidian, which would open an empty vault where it was.
      * @throws CompanionException `vault-gone`
      */
     fun requireHere(context: Context) {
-        val where = goneFrom(context, fresh = true) ?: return
+        val where = missingFrom(context, fresh = true) ?: return
         Core.statusChanged()
-        throw CompanionException("vault-gone", "Your vault isn’t in $where any more. Install it again from the app’s start screen, or unlink it in Settings → Vault and sync.")
+        throw CompanionException("vault-gone", "Your vault isn’t in $where any more. You can install it again from the app’s start screen or menu.")
     }
 
     /** @description Looks into one folder: with its permission, else by its path. Never throws. */

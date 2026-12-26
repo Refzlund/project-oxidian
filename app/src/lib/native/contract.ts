@@ -607,7 +607,7 @@ export interface NativeMethods {
 	 * (a new folder named after the vault, never over one with anything in it). `cancelled` when no folder was picked.
 	 */
 	installVault: { args: Record<string, never>; result: { state: 'installed' | 'cancelled'; vault: VaultSetup } }
-	/** Opens the installed vault in Obsidian (at its path when known, else Obsidian's start); rejects when Obsidian is missing, or `vault-gone`. */
+	/** Opens the installed vault in Obsidian (by its folder's name); rejects when Obsidian is missing, or `vault-gone`. */
 	openVault: { args: Record<string, never>; result: null }
 	/** Where "Install your vault" is. */
 	installState: { args: Record<string, never>; result: InstallState }
@@ -746,7 +746,7 @@ export interface NativeMethods {
 		}
 		result: Status
 	}
-	/** Opens a note in Obsidian through `obsidian://open`. */
+	/** Opens a note in Obsidian through `obsidian://open`; rejects with `vault-gone` when the vault's folder is gone. */
 	openInObsidian: { args: { path: string }; result: null }
 	/** Opens a map app at the coordinates (or searches the address). */
 	openMaps: { args: { address: string; coordinates: string | null }; result: null }

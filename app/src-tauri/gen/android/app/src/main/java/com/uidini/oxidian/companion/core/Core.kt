@@ -22,6 +22,7 @@ import com.uidini.oxidian.companion.vault.VaultReader
 import com.uidini.oxidian.companion.vault.VaultUnreadable
 import com.uidini.oxidian.companion.vault.folderLocation
 import com.uidini.oxidian.companion.vault.install.InstallFlow
+import com.uidini.oxidian.companion.vault.primaryStoragePath
 import com.uidini.oxidian.companion.widgets.DailyNote
 import com.uidini.oxidian.companion.widgets.Widgets
 import com.uidini.oxidian.companion.work.Background
@@ -708,12 +709,13 @@ object Core {
      * @returns the new status
      */
     suspend fun unlinkVault(): JSONObject = withContext(Dispatchers.IO) {
-        val linked = vaultSetup().linked?.tree
+        val link = vaultSetup().linked
         val installed = InstallFlow.forgetFinished(appContext)
-        updateVault { it.withoutVault() }
+        val linkedPath = link?.let { primaryStoragePath(Uri.parse(it.tree).authority, it.root) }
+        updateVault { it.withoutVault(linkedPath) }
         PhoneVault.forget()
         KnownVault.forget()
-        for (tree in setOfNotNull(linked, installed)) PhoneVault.release(appContext, tree)
+        for (tree in setOfNotNull(link?.tree, installed)) PhoneVault.release(appContext, tree)
         OxidianGuard.vaultForgotten(appContext)
         statusChanged()
         refreshNow()

@@ -135,11 +135,13 @@ export function leftNotes(state: Pick<InstallState, 'olderServer' | 'oldPlugin' 
 }
 
 /**
- * @description The short guide to Obsidian's own one-time taps, shown before Obsidian first opens (the owner's words).
+ * @description The short guide to Obsidian's own one-time taps, shown before Obsidian first opens (the owner's words), and the way
+ * there when Obsidian opens an old vault first (it always opens the one it had open last, also an emptied one).
  * @param location - where the vault folder is (`Documents/Family`)
  */
 export function guideSteps(location: string): string[] {
 	return [
+		'If Obsidian opens another vault: tap that vault’s name at the top of the left side panel, then “Manage vaults”.',
 		'“Use my existing vault”, then choose “Local folder” and tap its button.',
 		'Allow storage access (“All files access”).',
 		`Pick ${location}.`,

@@ -146,6 +146,11 @@ data class VaultSetup(
     val installed: InstalledVault? = null,
     /** The vault folder note texts are read from (VaultLink.kt); null when none is linked. */
     val linked: LinkedVault? = null,
+    /**
+     * The folder the person unlinked last, until another is installed or linked: Obsidian still knows it, and a link to
+     * it would open an empty vault there once it is deleted (vault/KnownVault.kt).
+     */
+    val forgotten: InstalledVault? = null,
 ) {
     /** @description `ready`, `installed`, `expired` or `none` (see the class note). */
     fun state(now: Long): String = when {
@@ -159,10 +164,10 @@ data class VaultSetup(
     fun keeping(code: PendingVault): VaultSetup = copy(pending = code)
 
     /** @description After installing: the code is inside the vault now, so it's dropped here. */
-    fun installedAt(vault: InstalledVault): VaultSetup = copy(pending = null, installed = vault)
+    fun installedAt(vault: InstalledVault): VaultSetup = copy(pending = null, installed = vault, forgotten = null)
 
     /** @description With note texts read from this folder (or none, `null`). */
-    fun linking(folder: LinkedVault?): VaultSetup = copy(linked = folder)
+    fun linking(folder: LinkedVault?): VaultSetup = copy(linked = folder, forgotten = forgotten.takeIf { folder == null })
 
     /** @description The code can't be used any more (the server said so): shown as expired from now on. */
     fun codeSpent(now: Long): VaultSetup = copy(pending = pending?.copy(expires = minOf(pending.expires, now)))
@@ -170,8 +175,20 @@ data class VaultSetup(
     /** @description Without the code (the person hid the expired notice). */
     fun withoutCode(): VaultSetup = copy(pending = null)
 
-    /** @description After unlinking: no vault is known on this phone, installed or linked. A kept code stays. */
-    fun withoutVault(): VaultSetup = copy(installed = null, linked = null)
+    /**
+     * @description After unlinking: no vault is known on this phone, installed or linked. A kept code stays.
+     * @param linkedPath - the linked folder's path, when it was only linked and that is known
+     */
+    fun withoutVault(linkedPath: String? = null): VaultSetup =
+        copy(installed = null, linked = null, forgotten = installed ?: linked?.let { InstalledVault(it.folder, it.location, linkedPath, "", "", it.at) } ?: forgotten)
+
+    /**
+     * @description The vault's name in Obsidian on this phone, which is its folder's.
+     * @param gone - the folders it isn't in any more
+     * @param paired - the vault's name as the pairing has it, when no folder is known here
+     */
+    fun nameInObsidian(gone: VaultGone, paired: String?): String? =
+        installed?.takeIf { !gone.installed }?.folder ?: linked?.takeIf { !gone.linked }?.folder ?: paired
 
     /** @description What survives forgetting the pairing: only where the vault is (see the file note). */
     fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed, linked = null)
@@ -204,11 +221,13 @@ data class VaultSetup(
             JSONObject().put("server", it.server).put("vault", it.vault).put("vaultName", it.vaultName).put("by", it.by)
                 .put("expires", it.expires).put("code", it.sealedCode)
         } ?: JSONObject.NULL)
-        .put("installed", installed?.let {
-            JSONObject().put("folder", it.folder).put("location", it.location).put("path", it.path ?: JSONObject.NULL)
-                .put("server", it.server).put("vault", it.vault).put("at", it.at)
-        } ?: JSONObject.NULL)
+        .put("installed", installed?.let(::storedPlace) ?: JSONObject.NULL)
         .put("linked", linked?.toStored() ?: JSONObject.NULL)
+        .put("forgotten", forgotten?.let(::storedPlace) ?: JSONObject.NULL)
+
+    private fun storedPlace(place: InstalledVault): JSONObject = JSONObject()
+        .put("folder", place.folder).put("location", place.location).put("path", place.path ?: JSONObject.NULL)
+        .put("server", place.server).put("vault", place.vault).put("at", place.at)
 
     companion object {
         /** @description Reads the local file; an incomplete part reads as absent. */
@@ -224,17 +243,20 @@ data class VaultSetup(
                     sealedCode = p.optJSONObject("code") ?: return@let null,
                 )
             }
-            val installed = json.optJSONObject("installed")?.let { i ->
-                InstalledVault(
-                    folder = i.str("folder") ?: return@let null,
-                    location = i.str("location") ?: i.str("folder") ?: return@let null,
-                    path = i.str("path"),
-                    server = i.str("server").orEmpty(),
-                    vault = i.str("vault").orEmpty(),
-                    at = i.long("at") ?: 0L,
-                )
-            }
-            return VaultSetup(pending, installed, LinkedVault.fromStored(json.optJSONObject("linked")))
+            return VaultSetup(pending, place(json.optJSONObject("installed")), LinkedVault.fromStored(json.optJSONObject("linked")), place(json.optJSONObject("forgotten")))
+        }
+
+        /** @description A stored folder; null when absent or incomplete. */
+        private fun place(json: JSONObject?): InstalledVault? {
+            val folder = json?.str("folder") ?: return null
+            return InstalledVault(
+                folder = folder,
+                location = json.str("location") ?: folder,
+                path = json.str("path"),
+                server = json.str("server").orEmpty(),
+                vault = json.str("vault").orEmpty(),
+                at = json.long("at") ?: 0L,
+            )
         }
     }
 }

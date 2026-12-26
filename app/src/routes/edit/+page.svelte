@@ -30,7 +30,7 @@
 	import { EventEditor } from '#lib/editor/editor.svelte.ts'
 	import PauseSheet from '#lib/editor/PauseSheet.svelte'
 	import ZoneSheet from '#lib/editor/ZoneSheet.svelte'
-	import { call } from '#lib/native/index.ts'
+	import { vaultMenu } from '#lib/vault/vault-menu.svelte.ts'
 	import { noteTextOf } from '#lib/note/note-text.svelte.ts'
 	import { plainPreview } from '#lib/note/render.ts'
 	import { app } from '#lib/state.svelte.ts'
@@ -236,7 +236,7 @@
 
 			<div class="divider"></div>
 			{#if entry}
-				<Row icon="notes" label={noteText || 'Notes'} placeholder={!noteText} detail="Notes are edited in Obsidian" onclick={() => void call('openInObsidian', { path: entry.item.path })} />
+				<Row icon="notes" label={noteText || 'Notes'} placeholder={!noteText} detail="Notes are edited in Obsidian" onclick={() => void vaultMenu.openNote(entry.item.path)} />
 			{:else}
 				<label class="notes">
 					<span class="visually-hidden">Notes</span>

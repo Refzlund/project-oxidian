@@ -74,6 +74,17 @@ class VaultMenu {
 		return true
 	}
 
+	/** @description "Open in Obsidian": a note, by its path in the vault; said in a notice when that can't be. */
+	async openNote(path: string) {
+		try {
+			await call('openInObsidian', { path })
+		} catch (error) {
+			// REPORT: said in a notice (Obsidian isn't installed, or the vault's folder is gone).
+			console.error('[oxidian-companion] opening the note in Obsidian failed', error)
+			notices.show(failureText(error), { tone: 'error' })
+		}
+	}
+
 	/** @description "Install your vault": the folder picker (on Documents), then the install screen with the folder picked. */
 	async install() {
 		const picked = await install.pickFolder()

@@ -12,6 +12,7 @@
 	import { noteNameOf } from '#lib/calendar/entries.ts'
 	import { call } from '#lib/native/index.ts'
 	import { commandErrorText, notices } from '#lib/notices.svelte.ts'
+	import { vaultMenu } from '#lib/vault/vault-menu.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
 	import { goto } from '$app/navigation'
 
@@ -55,10 +56,10 @@
 
 <TopBar onback={() => (history.length > 1 ? history.back() : void goto('/'))}>
 	{#snippet center()}
-		{#if note}<button type="button" class="title" onclick={() => void call('openInObsidian', { path: note.path })}>{noteNameOf(note.path)}</button>{/if}
+		{#if note}<button type="button" class="title" onclick={() => void vaultMenu.openNote(note.path)}>{noteNameOf(note.path)}</button>{/if}
 	{/snippet}
 	{#snippet actions()}
-		{#if note}<IconButton icon="open" label="Open in Obsidian" onclick={() => void call('openInObsidian', { path: note.path })} />{/if}
+		{#if note}<IconButton icon="open" label="Open in Obsidian" onclick={() => void vaultMenu.openNote(note.path)} />{/if}
 	{/snippet}
 </TopBar>
 

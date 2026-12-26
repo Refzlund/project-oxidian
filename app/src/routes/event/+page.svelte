@@ -28,6 +28,7 @@
 	import { parseCoordinates } from '#lib/geo/places.ts'
 	import { call } from '#lib/native/index.ts'
 	import { notices } from '#lib/notices.svelte.ts'
+	import { vaultMenu } from '#lib/vault/vault-menu.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
 
 	const id = $derived(page.url.searchParams.get('id') ?? '')
@@ -80,7 +81,7 @@
 	}
 
 	async function openInObsidian() {
-		if (entry) await call('openInObsidian', { path: entry.item.path })
+		if (entry) await vaultMenu.openNote(entry.item.path)
 	}
 
 	async function remove(scope: EditScope) {
@@ -172,7 +173,7 @@
 				<Button variant="outline" icon="split" onclick={() => void split()}>Make this one its own note</Button>
 			{/if}
 			<Button variant="outline" icon="pen" onclick={() => void goto(`/write?day=${occ?.start ?? event.start}`)}>Write on this day</Button>
-			<Button variant="outline" icon="open" onclick={() => void openInObsidian().catch((e) => notices.show(String(e), { tone: 'error' }))}>Open in Obsidian</Button>
+			<Button variant="outline" icon="open" onclick={() => void openInObsidian()}>Open in Obsidian</Button>
 		</div>
 	</main>
 {/if}

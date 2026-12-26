@@ -21,12 +21,20 @@ object Obsidian {
     fun launchIntent(context: Context): Intent? = context.packageManager.getLaunchIntentForPackage(PACKAGE)
 
     /**
-     * @description `obsidian://open?path=…`: Obsidian opens the vault holding that path.
-     * → NOTE: whether it opens a vault folder it has never seen is not known (Docs/Easy setup (design).md), so
-     *   the screen always also says how to open the folder by hand.
-     * @param path - the vault folder's absolute path
+     * @description `obsidian://open?vault=…&file=…`: Obsidian opens the vault, and a note in it.
+     * → KEY: always by the vault's name (its folder's), never by `path=`: Obsidian on Android only looks at the name
+     *   (read in its 1.15.1). Given a path, no name, or one it doesn't know, it opens the vault it had open last, which
+     *   can be an old one whose folder was deleted.
+     * @param vault - the vault's name; null leaves the choice to Obsidian
+     * @param file - a note's path in the vault; null opens just the vault
      */
-    fun openPath(path: String): Uri = Uri.parse("obsidian://open?path=${Uri.encode(path)}")
+    fun open(vault: String?, file: String? = null): Uri {
+        val query = listOfNotNull(vault?.let { "vault=${Uri.encode(it)}" }, file?.let { "file=${Uri.encode(it)}" })
+        return Uri.parse("obsidian://open?" + query.joinToString("&"))
+    }
+
+    /** @description `obsidian://daily`: Obsidian opens today's daily note in the vault, making it if needed. */
+    fun daily(vault: String?): Uri = Uri.parse("obsidian://daily" + (vault?.let { "?vault=${Uri.encode(it)}" } ?: ""))
 
     /** Obsidian on Google Play, in the Play app. */
     val storeApp: Uri get() = Uri.parse("market://details?id=$PACKAGE")
