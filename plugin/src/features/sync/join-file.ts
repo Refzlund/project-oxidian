@@ -42,7 +42,7 @@ import {
 	type JoinInfo,
 	type JoinTarget
 } from '@oxidian/protocol'
-import { FOLDER_ID_FILE, folderIdIn, newFolderId, wasGiven, type Ports, type StoredKeys } from '@oxidian/sync-client'
+import { FOLDER_ID_FILE, folderIdIn, newFolderId, wasGiven, type FolderChange, type Ports, type StoredKeys } from '@oxidian/sync-client'
 import { loadDevice, personOf, type DeviceState } from './device-store'
 import { inviteLink, type Invite } from './invite'
 import { namesPairing, writePairedFile } from './paired-file'
@@ -277,11 +277,12 @@ const GIVEN_UP_MS = 60 * 60_000
 
 /**
  * What came of it (`settlePairing`):
- * - 'start': the pairing this device has now may start; or it has none (any more), and joins with the file as any new one;
+ * - 'start': the pairing this device has now may start, in the folder that has the id `folder` (null: none); or it has none (any more), and joins
+ *   with the file as any new one;
  * - 'wait': only the server can say more, and `why` it didn't. To be asked again;
  * - 'hold': nothing starts. To be looked at again, as an install may end meanwhile.
  */
-export type Settled = { go: 'start' } | { go: 'wait'; why: string } | { go: 'hold'; at: Whose | Installing }
+export type Settled = { go: 'start'; folder?: string | null } | { go: 'wait'; why: string } | { go: 'hold'; at: Whose | Installing }
 
 /**
  * @description Before a pairing's sync starts: whether the pairing found on this device is this folder's.
@@ -313,7 +314,7 @@ export async function settlePairing(ports: SettlePorts, answerMs = ANSWER_MS): P
 	if (!pairing) return { go: 'start' }
 	const here = await folderIdHere(adapter)
 	const known = await ports.known(pairing)
-	if (here && here === known.id) return { go: 'start' }
+	if (here && here === known.id) return { go: 'start', folder: here }
 
 	const found = await joinFileHere(adapter)
 	if (!found) return withoutJoinFile(ports, pairing, known, here)
@@ -369,10 +370,9 @@ async function withoutJoinFile({ adapter }: SettlePorts, pairing: DeviceState, k
 	const isNamed = await namesPairing(adapter, pairing.device)
 	if (isNamed) {
 		// It had an id for as long as it has said so: without one, more than that may be gone from it. Given another, sync starts over.
-		await ownFolderId(adapter)
-		return { go: 'start' }
+		return { go: 'start', folder: await ownFolderId(adapter) }
 	}
-	if (isNamed === null && !here && !known.id) return { go: 'start' }
+	if (isNamed === null && !here && !known.id) return { go: 'start', folder: null }
 	return { go: 'hold', at: { kind: 'whose', link: { is: 'none' }, you } }
 }
 
@@ -442,11 +442,25 @@ async function joinFileHere(adapter: Pick<DataAdapter, 'exists' | 'read'>): Prom
  * @description The person says that the folder is the one this device synced (`Whose`, `Installing`): its sync may start here. The folder gets an
  *   id first, when it has none. The database doesn't know it, so sync starts over in the folder, which deletes nothing,
  *   whatever is missing in it.
+ * @returns the folder's id
  * @throws what giving the folder an id throws
  */
-export async function goOnHere({ adapter }: Pick<SettlePorts, 'adapter'>): Promise<void> {
-	await ownFolderId(adapter)
+export async function goOnHere({ adapter }: Pick<SettlePorts, 'adapter'>): Promise<string> {
+	const folder = await ownFolderId(adapter)
 	await dropJoinFile(adapter)
+	return folder
+}
+
+/** How long nothing in a folder may change before it gets an id again (`markAgain`). */
+const QUIET_MS = 2_500
+
+/** What `markAgain` needs to know of the folder. */
+export interface Unmarked {
+	/** The folder as it is now (`SyncEngine.idless`). */
+	look: () => Promise<{ is: Exclude<FolderChange, 'other'>; paths: string[] }>
+	/** Whether it may get an id now. */
+	mayMark: () => boolean
+	quietMs?: number
 }
 
 /**
@@ -454,15 +468,31 @@ export async function goOnHere({ adapter }: Pick<SettlePorts, 'adapter'>): Promi
  *   `FolderChange`, 'bare'). It gets another one, and says again whom it is synced as: `settlePairing` starts the pairing then, and sync starts
  *   over in the folder, which deletes nothing. Not where anything has come into it since that says that somebody sets a vault up there: whose
  *   that is, `settlePairing` finds out.
+ * → KEY: only once nothing in it changes any more, however long that takes. A folder that is being deleted loses its files one by one, and the id
+ *   may be the first of them. With another one by then, each that goes after it would be a file deleted in a vault that is all right, and go
+ *   for everyone.
  * → KEY: the id first. With `PAIRED_FILE` alone, a folder that gets somebody else's id a moment later would pass for this pairing's.
- * @throws what reading or writing the folder throws
+ * @throws what listing, reading or writing the folder throws
  */
-export async function markAgain(ports: SettlePorts): Promise<void> {
+export async function markAgain(ports: SettlePorts, { look, mayMark, quietMs = QUIET_MS }: Unmarked): Promise<void> {
 	const { adapter } = ports
 	const pairing = loadDevice(ports.app)
 	if (!pairing) return
-	const isTaken = async () => (await adapter.exists(JOIN_FILE)) || !!(await installUnderWay(adapter, pairing, await ports.known(pairing)))
-	if ((await isTaken()) || (await folderIdHere(adapter))) return
+	const known = await ports.known(pairing)
+	const isTaken = async () => (await adapter.exists(JOIN_FILE)) || !!(await installUnderWay(adapter, pairing, known))
+
+	for (let before: string | null = null; ; ) {
+		if (ports.isOver() || (await isTaken()) || (await folderIdHere(adapter))) return
+		// (While it may not, nothing is known of what goes on there: from the start, then.)
+		const at = mayMark() ? await look() : null
+		if (at?.is === 'unlike') return
+		const now = at && at.paths.sort().join('\n')
+		if (now !== null && now === before && mayMark()) break
+		before = now
+		await new Promise((resolve) => setTimeout(resolve, quietMs))
+	}
+
+	if (ports.isOver() || (await isTaken()) || (await folderIdHere(adapter))) return
 	const id = await renewFolderId(adapter)
 	// (Somebody may have come just then.)
 	if ((await isTaken()) || (await folderIdHere(adapter)) !== id) return

@@ -250,7 +250,10 @@ describe('whether the pairing found here is this folder’s', () => {
 	async function settled(opts: Parameters<typeof world>[0], over: (ports: SettlePorts) => Partial<SettlePorts> = () => ({})) {
 		const { ports, files, did } = world({ paired: here, ...opts })
 		const before = new Map(files)
-		const at = await settlePairing({ ...ports, ...over(ports) }, 30)
+		const its = { ...ports, ...over(ports) }
+		const { folder, ...at } = (await settlePairing(its, 30)) as Settled & { folder?: string | null }
+		// (A pairing starts only in the very folder that was judged.)
+		if (at.go === 'start' && loadDevice(its.app) && !its.isOver()) expect(folder).toBe(folderIdIn(files.get(FOLDER_ID_FILE) ?? ''))
 		// It decides. What is in the folder is never changed by that, but for an id where the folder said itself whose it is.
 		const given = files.get(FOLDER_ID_FILE)
 		if (opts.syncedAs !== undefined && given !== before.get(FOLDER_ID_FILE)) {
@@ -324,6 +327,8 @@ describe('whether the pairing found here is this folder’s', () => {
 		const pending = (deviceId: string) => JSON.stringify({ ...here, deviceId })
 
 		const marker = (over: object = {}) => pairedFileText({ ...here, personId: 'p', deviceId: 'd', ...over })
+		/** A folder in which nothing changes. */
+		const asItIs = { look: async () => ({ is: 'bare' as const, paths: ['a.md'] }), mayMark: () => true, quietMs: 1 }
 		const isIdless = ({ folderId }: { folderId?: string }) => !folderId || folderId === '?'
 
 		test('a folder that isn’t known for the pairing’s own, and says so of nobody or of somebody else, starts nothing: the person is asked', async () => {
@@ -356,10 +361,32 @@ describe('whether the pairing found here is this folder’s', () => {
 
 		test('once it has lost what says so while sync ran in it, it gets an id and says so again: the pairing starts there, and starts over', async () => {
 			const { ports, files, did } = world({ paired: here, joinFile, recorded: OLD })
-			await markAgain(ports)
-			expect([files.get(PAIRED_FILE), wasGiven(files.get(FOLDER_ID_FILE)!), did.fetched]).toEqual([marker(), true, []])
-			expect(await settlePairing(ports, 30)).toEqual({ go: 'start' })
+			await markAgain(ports, asItIs)
+			const id = files.get(FOLDER_ID_FILE)!
+			expect([files.get(PAIRED_FILE), wasGiven(id), did.fetched]).toEqual([marker(), true, []])
+			expect(await settlePairing(ports, 30)).toEqual({ go: 'start', folder: id })
 			expect(loadDevice(ports.app)!.device.deviceId).toBe('d')
+		})
+
+		test('but only once the folder has been the same for a while, by its files and not by how many, and not before it may; and not where it is another’s by then', async () => {
+			const { ports, files } = world({ paired: here, joinFile, recorded: OLD })
+			const was: string[][] = [['a', 'b', 'c'], ['b', 'c'], ['b', 'd'], ['d', 'b'], ['b', 'd']]
+			let [looks, asked] = [0, 0]
+			await markAgain(ports, {
+				look: async () => {
+					expect(files.has(FOLDER_ID_FILE)).toBe(false)
+					return { is: 'bare', paths: was[looks++] }
+				},
+				// (Not just after the fourth look, which is like the one before.)
+				mayMark: () => ++asked !== 5,
+				quietMs: 1
+			})
+			expect([looks, files.has(FOLDER_ID_FILE), files.get(PAIRED_FILE)]).toEqual([5, true, marker()])
+
+			const strange = world({ paired: here, joinFile, recorded: OLD })
+			let at = 0
+			await markAgain(strange.ports, { ...asItIs, look: async () => (at++ ? { is: 'unlike', paths: ['hers'] } : { is: 'bare', paths: [] }) })
+			expect([at, [...strange.files.keys()]]).toEqual([2, []])
 		})
 
 		test('but not where somebody has come into it since, also in that very moment: with a join file, an id, or an install that isn’t through', async () => {
@@ -373,7 +400,7 @@ describe('whether the pairing found here is this folder’s', () => {
 							await write(at, data)
 							if (at === FOLDER_ID_FILE) files.set(path, text)
 						}
-					await markAgain(ports)
+					await markAgain(ports, asItIs)
 					expect([path, late, files.has(PAIRED_FILE)]).toEqual([path, late, false])
 					expect(files.get(FOLDER_ID_FILE) === undefined || files.get(FOLDER_ID_FILE) === NEW || late).toBe(true)
 					expect((await settlePairing(ports, 30)).go === 'start' && loadDevice(ports.app) !== null).toBe(false)

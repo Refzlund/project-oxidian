@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { claimInvite, FOLDER_ID_FILE, generateKeys, keysFrom, STORE_DEVICE, STORE_FOLDER } from '@oxidian/sync-client'
+import { claimInvite, FOLDER_ID_FILE, generateKeys, keysFrom, STORE_DEVICE, STORE_FOLDER, SyncEngine } from '@oxidian/sync-client'
 import { JOIN_FILE, PAIRED_FILE, seedCodeHash, SETUP_SEED_FILE } from '@oxidian/protocol'
 import { online, until, World, type TestDevice } from '../../../../server/tests/harness'
 import { copyOf, databaseOf, engines, folderCopied, newPhone, onScreen, pairingOf, PhoneObsidian, realFetch, told, type Phone } from '../../testing/phone-with-oxidian'
@@ -719,12 +719,13 @@ describe('a vault folder that changes while Obsidian stays open', () => {
 			phone.disk.clear()
 			if (seen !== null) {
 				PhoneObsidian.inFront = seen
+				const { engine } = obsidian.sync
 				await looksAtAll(obsidian)
 				if (seen) await until(() => marked(phone) !== null && !!obsidian.sync.engine, 20_000)
 				else {
 					// (From behind, nothing is written into it: whoever emptied it may be about to put a vault there.)
 					await Bun.sleep(300)
-					expect([...phone.disk.keys()]).toEqual([])
+					expect([[...phone.disk.keys()], obsidian.sync.engine === engine]).toEqual([[], true])
 				}
 			}
 			installed(phone, who, await deviceCode(who), { left })
@@ -867,6 +868,149 @@ describe('a vault folder that changes while Obsidian stays open', () => {
 		expect([obsidian.sync.stand, obsidian.sync.engine, commits(obsidian.requests)]).toEqual([{ kind: 'whose', link: { is: 'none' }, you: 'Arthur' }, null, before])
 		expect([visible(phone.disk.keys()), marked(phone)]).toEqual([['Basia/letters.md', 'Basia/plans.md', NOTES[0]], null])
 		expect(await atLaptops()).toEqual([])
+	})
+
+	test.each([40, 100, 200])('deleted file by file, its id first, one each %i ms: nothing of that goes for anybody else, and once it is over it is filled again', async (every) => {
+		const phone = copyOf(phones.Basia)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		const files = [...phone.disk.keys()].sort((a, b) => Number(b.startsWith('.oxidian/')) - Number(a.startsWith('.oxidian/')) || a.localeCompare(b))
+		for (const path of files) {
+			phone.disk.delete(path)
+			obsidian.sync.engine?.fileDeleted(path)
+			if (path === FOLDER_ID_FILE) obsidian.tell('visibilitychange')
+			if (!path.startsWith('.oxidian/')) await Bun.sleep(every)
+		}
+		expect(await atLaptops()).toEqual([])
+		await until(() => !!obsidian.sync.engine && marked(phone) !== null, 20_000)
+		await obsidian.synced()
+		expect([...(await atLaptops()), ...(await notOnPhone(phone, 'Basia'))]).toEqual([])
+		expect([obsidian.sync.stand, engines.most]).toEqual([{ kind: 'on' }, 1])
+	})
+
+	test.each([
+		['just before sync looks at it', false],
+		['just as sync has started there', true]
+	])('replaced %s, by somebody else’s, with a join file or without: it is never taken for this pairing’s', async (_when, isAfter) => {
+		const { start } = SyncEngine.prototype
+		try {
+			for (const withFile of [true, false]) {
+				const phone = copyOf(phones.Arthur)
+				const code = await deviceCode('Basia')
+				let isDone = false
+				const replace = () => {
+					isDone = true
+					installed(phone, 'Basia', code)
+					if (!withFile) phone.disk.delete(JOIN_FILE)
+				}
+				SyncEngine.prototype.start = async function () {
+					if (!isDone && !isAfter) replace()
+					await start.call(this)
+					if (!isDone) replace()
+				}
+				const obsidian = open(phone)
+				await until(() => isDone, 20_000)
+				await until(() => (withFile ? isJoined(phone) : obsidian.sync.stand.kind === 'whose'), 20_000)
+				if (withFile) await obsidian.synced()
+				expect(withFile ? await notJoined(phone, 'Basia') : [...(await atLaptops()), marked(phone)]).toEqual(withFile ? [] : [null])
+				expect(engines.most).toBe(1)
+				await closeAll()
+				told.length = 0
+			}
+		} finally {
+			SyncEngine.prototype.start = start
+		}
+	})
+
+	test('replaced as sync looks through a folder that has no id yet, as old plugins left it: that one’s id isn’t written over', async () => {
+		const phone = await asBeforeIds(copyOf(phones.Arthur))
+		phone.disk.delete(PAIRED_FILE)
+		const code = await deviceCode('Basia')
+		const obsidian = open(phone)
+		const { adapter } = (obsidian.plugin.app as { vault: { adapter: { list(dir: string): Promise<unknown> } } }).vault
+		const { list } = adapter
+		adapter.list = async (dir) => {
+			adapter.list = list
+			const listed = await list(dir)
+			installed(phone, 'Basia', code)
+			return listed
+		}
+		await until(() => obsidian.sync.stand.kind === 'whose', 20_000)
+		expect([textOf(phone, FOLDER_ID_FILE), marked(phone), obsidian.sync.engine]).toEqual([NEW_ID, null, null])
+		expect([await atLaptops(), pairingOf(phone)!.device.deviceId]).toEqual([[], oldDevice('Arthur')])
+	})
+
+	test('Oxidian switched off while its sync is still ending for that: it begins nothing any more, as its next instance is at work by then', async () => {
+		for (const how of ['another folder', 'no id'] as const) {
+			const phone = copyOf(phones.Basia)
+			const obsidian = open(phone)
+			await obsidian.synced()
+			const engine = obsidian.sync.engine!
+			const { stop } = engine
+			engine.stop = async () => {
+				await stop.call(engine)
+				await Bun.sleep(300)
+			}
+			if (how === 'no id') for (const path of [FOLDER_ID_FILE, PAIRED_FILE]) phone.disk.delete(path)
+			else installed(phone, 'Basia', await deviceCode('Basia'))
+			const inner = obsidian.sync as unknown as { stops: number }
+			const before = inner.stops
+			void looksAtAll(obsidian)
+			await until(() => inner.stops > before, 20_000)
+			await obsidian.unload()
+			const [steps, files] = [obsidian.steps.length, [...phone.disk.keys()]]
+			await Bun.sleep(how === 'no id' ? 3_500 : 1_000)
+			expect([how, obsidian.sync.engine, engines.atWork.size, obsidian.steps.length - steps]).toEqual([how, null, 0, 0])
+			expect([[...phone.disk.keys()], pairingOf(phone)?.device.deviceId]).toEqual([files, oldDevice('Basia')])
+			await closeAll()
+		}
+	})
+
+	test.each(['its new id can’t be written', 'what is there can’t be read'])('where %s: the page says that sync is off, why, and that it is tried again, which it is', async (what) => {
+		const phone = copyOf(phones.Basia)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		const isRead = what.includes('read')
+		const engine = obsidian.sync.engine!
+		const { stop } = engine
+		engine.stop = async () => {
+			await stop.call(engine)
+			await Bun.sleep(300)
+		}
+		const inner = obsidian.sync as unknown as { stops: number }
+		const before = inner.stops
+		if (isRead) installed(phone, 'Basia', await deviceCode('Basia'))
+		else {
+			for (const path of [FOLDER_ID_FILE, PAIRED_FILE]) phone.disk.delete(path)
+			obsidian.locked.add(`write ${FOLDER_ID_FILE}`)
+		}
+		void looksAtAll(obsidian)
+		await until(() => inner.stops > before, 20_000)
+		if (isRead) obsidian.unreadable.add(FOLDER_ID_FILE)
+		await until(() => obsidian.sync.stand.kind === 'not-started', 20_000)
+		expect(obsidian.sync.stand).toEqual({ kind: 'not-started', problem: 'EBUSY: resource busy or locked', isTriedAgain: true })
+		expect(told.filter((words) => words.startsWith('Oxidian:'))).toEqual(['Oxidian: sync could not start (EBUSY: resource busy or locked). It tries again by itself.'])
+		obsidian.locked.clear()
+		obsidian.unreadable.clear()
+		await until(() => !!obsidian.sync.engine && (!isRead || isJoined(phone)), 30_000)
+		await obsidian.synced()
+		expect([...(await atLaptops()), ...(await notOnPhone(phone, 'Basia'))]).toEqual([])
+		expect([obsidian.sync.stand, engines.most]).toEqual([{ kind: 'on' }, 1])
+	})
+
+	test('as the person comes back to it, the folder is looked at before anything is asked of the server', async () => {
+		const phone = copyOf(phones.Arthur)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		installed(phone, 'Basia', await deviceCode('Basia'))
+		const before = obsidian.requests.length
+		obsidian.tell('visibilitychange')
+		await until(() => questions(obsidian.requests) > 0, 20_000)
+		// (It may have joined by now.)
+		expect(obsidian.requests.slice(before)[0]).toEndWith('/info')
+		await until(() => isJoined(phone), 20_000)
+		await obsidian.synced()
+		expect(await notJoined(phone, 'Basia')).toEqual([])
 	})
 
 	test('its id taken away again and again: sync doesn’t start over for ever. The person is asked, and goes on', async () => {

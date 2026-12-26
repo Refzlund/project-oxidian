@@ -1,6 +1,7 @@
 import { Notice, Platform, TFile, TFolder, type FileSystemAdapter, type TAbstractFile } from 'obsidian'
 import {
 	claimInvite,
+	FolderReplaced,
 	generateKeys,
 	JOINED_CODE_HASH,
 	keysFrom,
@@ -62,7 +63,7 @@ import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type 
 import type { NoteText } from './rules'
 import { bigDownload, describe } from './status-text'
 import { SyncProgressNotice, SyncStatusBar } from './status'
-import { heldNotice, mayGoOn, standOf, type Held, type SyncStand } from './stand'
+import { heldNotice, mayGoOn, standOf, triedAgain, type Held, type SyncStand } from './stand'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { registerAgents, type AgentsFeature } from './agents/register'
@@ -394,7 +395,7 @@ export class SyncController {
 		if (settled.go === 'hold') return this.hold(settled.at)
 
 		this.release()
-		if (this.device) return this.start()
+		if (this.device) return this.start(undefined, settled.folder)
 		await this.joinFromFile()
 		// (The Oxidian that was here before a reload was in the middle of the same join, and left its pairing to this one.)
 		if (this.stops === stops && this.device && !this.engine && this.startProblem === null) await this.settleAndStart()
@@ -471,39 +472,41 @@ export class SyncController {
 		await this.beginning?.catch(() => {})
 		if (!this.held || !mayGoOn(this.held.why)) return
 		const { stops } = this
-		await goOnHere(this.settlePorts())
-		if (this.stops === stops && !this.engine) await this.start()
+		const folder = await goOnHere(this.settlePorts())
+		if (this.stops === stops && !this.engine) await this.start(undefined, folder)
 	}
 
-	private readonly notStarted = (e: unknown): void => {
-		// REPORT: a feature boundary (startup runs this unawaited). Sync stays off until Obsidian next starts.
+	private readonly notStarted = (e: unknown, isTriedAgain = false): void => {
+		// REPORT: a feature boundary (startup runs this unawaited). Unless it is tried again, sync stays off until Obsidian next starts.
 		console.error('Oxidian: sync could not start', e)
-		new Notice(`Oxidian: sync could not start (${e instanceof Error ? e.message : String(e)}). It tries again when Obsidian next starts.`, 0)
+		new Notice(`Oxidian: sync could not start (${e instanceof Error ? e.message : String(e)}). It tries again ${triedAgain(isTriedAgain)}.`, 0)
 	}
 
 	/**
 	 * Starts syncing, when this device has joined a vault.
 	 * @param takeFrom - a database this device shared with another one (moving to its own): its choices and the
 	 *   records this folder proves are taken from it (`Ports.adoptFrom`); it is only read
+	 * @param folder - the id of the folder that this was settled for (`Ports.folder`). In another one it doesn't start, and all is settled anew
 	 * @throws what starting the engine throws; the engine is stopped and dropped first, so nothing syncs half-started
 	 */
-	start(takeFrom?: string): Promise<void> {
-		const started = this.startNow(takeFrom)
+	start(takeFrom?: string, folder?: string | null): Promise<void> {
+		const started = this.startNow(takeFrom, folder)
 		// RECOVER: whoever asked for it is told; `beginAgain` only waits for its end.
 		this.startEnd = started.catch(() => {})
 		return started
 	}
 
 	/** `start` itself, also for the start that follows within one. */
-	private async startNow(takeFrom?: string): Promise<void> {
+	private async startNow(takeFrom?: string, folder?: string | null): Promise<void> {
 		const { stops } = this
 		this.startProblem = null
+		this.startsAgain = false
 		this.release()
 		this.starting = true
 		try {
 			// (The updater may be writing Oxidian's files, which the start looks at: see `changeOwnCode`.)
 			while (this.replacing) await this.replacing
-			if (this.stops === stops) await this.startEngine(takeFrom)
+			if (this.stops === stops) await this.startEngine(takeFrom, folder)
 		} catch (e) {
 			this.startProblem = e instanceof Error ? e.message : String(e)
 			throw e
@@ -515,6 +518,8 @@ export class SyncController {
 
 	/** Why sync couldn't start on this device, when nothing has started it since: only an update of Oxidian may help. */
 	startProblem: string | null = null
+	/** And it is tried again by itself (`beginAgain`). */
+	private startsAgain = false
 	/** Sync is starting: nothing it says of itself yet means anything. */
 	starting = false
 	/** Why the vault this device came with couldn't join by itself, as the person was told (its join file, see join-file.ts). */
@@ -522,10 +527,10 @@ export class SyncController {
 
 	/** Whether sync runs on this device, and what it waits for. */
 	get stand(): SyncStand {
-		return standOf({ joined: !!this.device, note: this.joinNote, held: this.held?.why ?? null, starting: this.starting, problem: this.startProblem, progress: this.progress })
+		return standOf({ joined: !!this.device, note: this.joinNote, held: this.held?.why ?? null, starting: this.starting, problem: this.startProblem, isTriedAgain: this.startsAgain, progress: this.progress })
 	}
 
-	private async startEngine(takeFrom?: string): Promise<void> {
+	private async startEngine(takeFrom?: string, folder?: string | null): Promise<void> {
 		const state = this.device
 		if (!state || this.engine) return
 		const { app } = this.plugin
@@ -547,10 +552,8 @@ export class SyncController {
 			folderChanged: (change) => {
 				// (Being stopped already: the next start finds out.)
 				if (this.stops !== stops) return false
-				// → KEY: on a phone, only once Obsidian is in front again. Whoever emptied the folder is in another app, and may be just about to
-				//   install a vault there: given an id by now, the folder would pass for this pairing's.
-				if (change === 'bare' && Platform.isMobile && window.document.visibilityState !== 'visible') return false
-				void this.folderChanged(change)
+				if (change === 'bare' && !mayMark()) return false
+				void this.folderChanged(change, engine)
 				return true
 			},
 			deletedBy: (path) => this.deletedBy(path),
@@ -569,7 +572,8 @@ export class SyncController {
 						}
 					}
 				: {}),
-			...(shared ? { adoptFrom: shared } : {})
+			...(shared ? { adoptFrom: shared } : {}),
+			...(folder === undefined ? {} : { folder })
 		})
 		this.engine = engine
 		const pluginSync = new PluginSync(app, this.plugin.manifest.id, () => engine.progress.state === 'syncing', {
@@ -680,8 +684,10 @@ export class SyncController {
 			if (e instanceof StoreOfAnotherDevice && !state.store) {
 				console.warn(`Oxidian: this vault's sync database is another device's (${e.owner}); this device gets its own.`)
 				saveDevice(this.plugin.app, newPairing(state))
-				return this.startNow(storeOf(state))
+				return this.startNow(storeOf(state), folder)
 			}
+			// (It is waited for by nobody: it waits for this start's end itself.)
+			if (e instanceof FolderReplaced) return void this.folderChanged('other', engine)
 			throw e
 		}
 		await shared?.close()
@@ -747,12 +753,13 @@ export class SyncController {
 	 * → KEY: an id that was only lost is given back first, with what says whose the folder is: otherwise a vault that is all right would be held.
 	 *   Sync starts over there. What went missing along with the id comes back, and is deleted for nobody.
 	 */
-	private async folderChanged(change: FolderChange): Promise<void> {
+	private async folderChanged(change: FolderChange, engine: SyncEngine): Promise<void> {
 		console.warn('Oxidian: the vault folder changed while sync ran:', change)
+		// (Where something takes it away again and again, the person is asked. Nothing goes round in circles.)
+		const isMarked = change === 'bare' && this.marked++ < MARKED_MOST
 		try {
 			await this.beginAgain(async () => {
-				// (Where something takes it away again and again, the person is asked. Nothing goes round in circles.)
-				if (change === 'bare' && this.marked++ < MARKED_MOST) await markAgain(this.settlePorts())
+				if (isMarked) await markAgain(this.settlePorts(), { look: () => engine.idless(), mayMark })
 			})
 		} catch (e) {
 			this.notStarted(e)
@@ -760,29 +767,50 @@ export class SyncController {
 	}
 
 	/**
-	 * Ends the sync that runs, and begins from the start.
-	 * @param first - what is done in between, with nothing at work in the folder
-	 * @throws what `first` and `begin` throw
+	 * Ends the sync that runs, and begins from the start. What fails of that is told once, and tried again by itself: it ran until just now, and on a
+	 * phone Obsidian stays open for days.
+	 * @param first - what is done in between, with nothing at work in the folder. Done again with each try
+	 * @throws what ending it throws
 	 */
 	private async beginAgain(first: () => Promise<void>): Promise<void> {
-		await this.stopEngine()
+		const stopped = this.stopEngine()
+		// → KEY: before that is waited for, which takes as long as the server does. Oxidian switched off meanwhile begins nothing any more: its next
+		//   instance is at work in this folder by then.
 		const { stops } = this
+		await stopped
 		// (The start that the engine came of may be in its last steps: `begin` would do nothing beside it.)
 		await this.beginning?.catch(() => {})
 		await this.joining
 		await this.startEnd
-		if (this.stops !== stops) return
-		await first()
-		if (this.stops === stops) await this.begin()
+		for (let tries = 1; this.stops === stops && !this.engine; tries++) {
+			try {
+				await first()
+				if (this.stops === stops) await this.begin()
+				return
+			} catch (e) {
+				if (this.stops !== stops) return console.error('Oxidian: sync could not start, and was switched off since', e)
+				if (tries === 1) this.notStarted(e, true)
+				this.startProblem ??= e instanceof Error ? e.message : String(e)
+				this.startsAgain = true
+				this.emit()
+				await new Promise((resolve) => window.setTimeout(resolve, askAgainMs(tries)))
+			}
+		}
 	}
 
 	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */
 	private pairedHere = false
 
-	/** Tells a phone app on this device which vault this folder syncs, as whom (paired-file.ts). Never throws. */
+	/**
+	 * Tells a phone app on this device which vault this folder syncs, as whom (paired-file.ts). Never throws.
+	 * → KEY: only in the folder that sync started in. Another one may have been put here meanwhile, and would pass for this pairing's from then on.
+	 */
 	private async markPaired(state: DeviceState): Promise<void> {
+		const { adapter } = this.plugin.app.vault
+		const { store } = this
 		try {
-			await writePairedFile(this.plugin.app.vault.adapter, state.device)
+			const here = await folderIdHere(adapter)
+			if (here && here === (await store?.get<string>(STORE_FOLDER))) await writePairedFile(adapter, state.device)
 		} catch (e) {
 			// REPORT: sync goes on; a phone app here just keeps reading this vault's notes from the server.
 			console.error("Oxidian: couldn't write this folder's pairing for the phone app", e)
@@ -830,6 +858,7 @@ export class SyncController {
 	private stopEngine(): Promise<void> {
 		// Another start may follow, in another instance of Oxidian too: this one's updater must not write beside its sync.
 		this.startProblem = null
+		this.startsAgain = false
 		this.stops++
 		return this.dropEngine()
 	}
@@ -1386,22 +1415,24 @@ export class SyncController {
 		const pairing = newPairing(state)
 		// Before the pairing is saved, so that it's never found without them. Cut short in between, the next try with the code makes the same
 		// device (`JoinKeys`), whose database has the same name.
-		await this.prepareDatabase(storeOf(pairing), joinedCodeHash)
+		const folder = await this.prepareDatabase(storeOf(pairing), joinedCodeHash)
 		saveDevice(this.plugin.app, pairing)
-		if (this.stops === stops) await this.start()
+		if (this.stops === stops) await this.start(undefined, folder)
 	}
 
 	/**
 	 * Writes into a new pairing's database `name` which folder it is for, and the join code's hash. It is closed again before `start` opens it.
 	 * → KEY: this is what says from now on that the folder is the pairing's own (`settlePairing`).
+	 * @returns the folder's id
 	 */
-	private async prepareDatabase(name: string, joinedCodeHash?: string): Promise<void> {
+	private async prepareDatabase(name: string, joinedCodeHash?: string): Promise<string> {
 		const folder = await ownFolderId(this.plugin.app.vault.adapter)
 		const store = this.databases.open(name)
 		try {
 			// (One that has recorded a folder may list its files already: the engine judges by that.)
 			if (!(await store.get<string>(STORE_FOLDER))) await store.set(STORE_FOLDER, folder)
 			if (joinedCodeHash) await store.set(JOINED_CODE_HASH, joinedCodeHash)
+			return folder
 		} finally {
 			await store.close()
 		}
@@ -1475,6 +1506,13 @@ export class SyncController {
 
 /** Whether what keeps sync from starting may pass while nobody does anything, so that it's looked at every now and then: not where a join link asks for the person's word. */
 const mayPass = (why: Held): boolean => why.kind !== 'whose' || why.link.is === 'none'
+
+/**
+ * Whether a folder that lost its id may be given another now.
+ * → KEY: on a phone, only once Obsidian is in front again. Whoever emptied the folder is in another app, and may be just about to install a vault
+ *   there: with an id by then, the folder would pass for this pairing's.
+ */
+const mayMark = (): boolean => !Platform.isMobile || window.document.visibilityState === 'visible'
 
 /** How often a folder is given its id again before the person is asked (`folderChanged`). */
 const MARKED_MOST = 3

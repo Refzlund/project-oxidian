@@ -235,6 +235,11 @@ export interface Ports {
 	 * @returns false: nothing can be done about it now. It's looked at again, and told of again
 	 */
 	folderChanged?: (change: FolderChange) => boolean;
+	/**
+	 * The id that the folder had as it was settled that this store syncs there (null: none). It may be another folder by the time `start` looks:
+	 * that throws `FolderReplaced` then, before anything is changed. None: whatever folder is there.
+	 */
+	folder?: string | null;
 	/** This device joined an existing vault: on its first complete sync the vault's settings win (see `Ctx.adoptConfig`). */
 	adoptConfig?: boolean;
 	/**

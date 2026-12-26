@@ -39,7 +39,7 @@ import { LatelyGone, type Explained } from './lately-gone';
 import { MarkedAgain } from './marked-again';
 import { alikeTexts, elsewhere, missedMoves, nameOf, sameNames } from './missed-moves';
 import { openCopies, type OpenCopiesFound } from './open-copies';
-import { changedOnlyIn, changeOf, FOLDER_ID_FILE, folderIdIn, folderVerdict, newFolderId, presence, STORE_DEVICE, STORE_FOLDER } from './folder-identity';
+import { changedOnlyIn, changeOf, FOLDER_ID_FILE, folderIdIn, folderVerdict, newFolderId, presence, STORE_DEVICE, STORE_FOLDER, type FolderChange } from './folder-identity';
 import { folderOfAll, modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
 import { foldersOf, foldersThatCount, leftOut, mayBeEmptied, spread, staysBehind, takenAway, type Found } from './emptied';
@@ -229,6 +229,12 @@ const TAKEN_FROM_A_SHARED_STORE = [DEVICE_MODES, DEMAND_DAYS];
 export class StoreOfAnotherDevice extends Error {
 	constructor(readonly owner: string) {
 		super('This sync database belongs to another device.');
+	}
+}
+/** `start`: this isn't the folder any more for which it was settled that sync may start (`Ports.folder`). Nothing was changed. */
+export class FolderReplaced extends Error {
+	constructor() {
+		super("The vault's folder was replaced as sync was starting.");
 	}
 }
 const DAY_MS = 86_400_000;
@@ -1257,8 +1263,9 @@ export class SyncEngine {
 	 * @returns whether it started over
 	 */
 	private async checkFolder(): Promise<boolean> {
-		const { store, fs } = this.ports;
+		const { store, fs, folder } = this.ports;
 		const here = await this.folderIdHere();
+		if (folder !== undefined && here !== folder) throw new FolderReplaced();
 		const known = (await store.get<string>(STORE_FOLDER)) ?? null;
 		const tracked = await trackedPaths(store);
 		const verdict = await folderVerdict(tracked.length, known, here, async () =>
@@ -1274,7 +1281,11 @@ export class SyncEngine {
 		const lostList = !tracked.length && !(here && known === here) && (await store.get<number>('position')) !== undefined;
 		const startsOver = verdict === 'other-folder' || verdict === 'not-here' || lostList;
 		const id = here ?? newFolderId();
-		if (!here) await fs.writeText(FOLDER_ID_FILE, id);
+		if (!here) {
+			// (All of it was looked at since: a vault may just be being set up here, which has written its own.)
+			if (folder !== undefined && (await this.folderIdHere())) throw new FolderReplaced();
+			await fs.writeText(FOLDER_ID_FILE, id);
+		}
 		if (startsOver) {
 			const { keys, proven } = await this.provenState(store);
 			for (const key of KEPT_FOR_ANOTHER_FOLDER) keys.add(key);
@@ -1332,10 +1343,19 @@ export class SyncEngine {
 			here = await this.folderIdHere();
 		}
 		if (here === this.folderId) return;
-		const tracked = this.tree.all().map(this.places());
-		const change = here !== null ? 'other' : changeOf(tracked, (await this.listDisk()).map((e) => e.path), this.ctx.configDir, ownCodeDir(this.ctx));
-		this.folderLeft = folderChanged(change);
+		this.folderLeft = folderChanged(here !== null ? 'other' : (await this.idless()).is);
 		refuse();
+	}
+
+	/**
+	 * @description The folder that has lost its id, as it is now. Also once this engine is stopped: whoever is to give it another one looks at it
+	 *   until nothing in it changes any more.
+	 * @returns `is`: see `FolderChange`; `paths`: of every file in it
+	 * @throws when it can't be listed
+	 */
+	async idless(): Promise<{ is: Exclude<FolderChange, 'other'>; paths: string[] }> {
+		const paths = (await this.listDisk()).map((e) => e.path);
+		return { is: changeOf(this.tree.all().map(this.places()), paths, this.ctx.configDir, ownCodeDir(this.ctx)), paths };
 	}
 
 	/**

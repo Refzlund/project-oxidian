@@ -29,8 +29,8 @@ export type SyncStand =
 	| Whose
 	/** A vault is still being put in this folder. It is looked at again by itself. (Given up, it asks the person too.) */
 	| Installing
-	/** Starting it failed (`problem`), and nothing has started it since. */
-	| { kind: 'not-started'; problem: string }
+	/** Starting it failed (`problem`), and nothing has started it since. `isTriedAgain`: it is tried again by itself. */
+	| { kind: 'not-started'; problem: string; isTriedAgain?: true }
 	/** The server takes nothing from this device any more, and gives it nothing: see `OFF`. */
 	| { kind: 'off'; code: OffCode }
 	/** The server gives no answer now. It is asked again by itself. */
@@ -73,14 +73,15 @@ export const offText = (code: OffCode) => `Not syncing: ${OFF[code]}.`
  * @param held - why it may not start yet (`settlePairing`), or null
  * @param starting - sync is starting
  * @param problem - why it couldn't start, until something starts it
+ * @param isTriedAgain - that is tried again by itself
  * @param progress - the running engine's, or null when none runs
  */
-export function standOf(at: { joined: boolean; note: string | null; held: Held | null; starting: boolean; problem: string | null; progress: SyncProgress | null }): SyncStand {
+export function standOf(at: { joined: boolean; note: string | null; held: Held | null; starting: boolean; problem: string | null; isTriedAgain?: boolean; progress: SyncProgress | null }): SyncStand {
 	const { joined, note, held, starting, problem, progress } = at
 	if (!joined) return { kind: 'not-joined', note }
 	if (held) return held
 	if (starting) return { kind: 'starting' }
-	if (problem !== null) return { kind: 'not-started', problem }
+	if (problem !== null) return { kind: 'not-started', problem, ...(at.isTriedAgain ? { isTriedAgain: true } : {}) }
 	if (!progress) return { kind: 'starting' }
 
 	const code = offCode(progress)
@@ -100,6 +101,9 @@ export const INSTEAD = 'use the link in a new, empty folder, or, if the Oxidian 
 /** @description For whom a join link is that this device doesn't use by itself, and what to do with it: a sentence and a half, for after "Oxidian:". */
 export const elsewhereText = ({ person, vault }: { person: string; vault: string | null }): string =>
 	`the join link in this folder is for ${person}${vault ? `, in the vault "${vault}"` : ''}. To join with it, ${INSTEAD}.`
+
+/** @description When a start that failed is tried again, for after "It tries again". */
+export const triedAgain = (byItself = false): string => (byItself ? 'by itself' : 'when Obsidian next starts')
 
 /** @description What the button reads that lets this device's sync start in a folder that isn't known to be its own. */
 export const goOnLabel = ({ you }: Pick<Whose, 'you'>): string => (you ? `Go on as ${you}` : 'Go on as before')
@@ -152,7 +156,7 @@ export function standText(stand: SyncStand): string {
 		case 'installing':
 			return installingText(stand)
 		case 'not-started':
-			return `Off: sync couldn't start on this device (${stand.problem}), so nothing is sent from it or comes to it. It tries again when Obsidian next starts.`
+			return `Off: sync couldn't start on this device (${stand.problem}), so nothing is sent from it or comes to it. It tries again ${triedAgain(stand.isTriedAgain)}.`
 		case 'off':
 			return offText(stand.code)
 		case 'unreachable':
