@@ -224,7 +224,7 @@ for (const [what, to] of [
 	['moved into a folder', 'Edges/Folder/Probe moved.md']
 ] as const) {
 	test(`a new note ${what} during its hold: typing after still starts the hold again`, async () => {
-		const from = `Edges/Probe ${what}.md`;
+		const from = `Edges/Probe to be ${what}.md`;
 		await arthur.engine.api.setNoteHold(5_000);
 		try {
 			// The reviewer's probe: a 5 s hold, the rename at 3 s, typing at 6 s and 7 s; still held at 8.5 s.
