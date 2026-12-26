@@ -13,7 +13,7 @@
 
 	→ KEY: it never runs on a device that is already paired, and leaves a file for another vault alone there. One for
 	  the very vault the device has joined is the leftover of its own join, and goes; unless its code can still be
-	  used: then the pairing is an earlier folder's (`settlePairing`), and is let go of first.
+	  used: then the pairing may be an earlier folder's (`settlePairing`), and the device joins anew.
 	→ GOTCHA: a failed join keeps the file, so the next start (or the form in settings) can try again; only a
 	  code the server says is used up or expired is reported as such, and the file stays for the person to see.
 
@@ -24,7 +24,7 @@
 
 import type { App, DataAdapter } from 'obsidian'
 import { JOIN_FILE, joinFileChoices, joinTarget, parseSetupPending, seedCodeHash, SETUP_PENDING_FILE, SyncError, type JoinFile, type JoinInfo, type JoinTarget } from '@oxidian/protocol'
-import type { DeviceInfo, Ports, StoredKeys } from '@oxidian/sync-client'
+import { FOLDER_ID_FILE, folderIdIn, newFolderId, wasGiven, type DeviceInfo, type Ports, type StoredKeys } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink, type Invite } from './invite'
 
@@ -82,14 +82,30 @@ export type JoinCheck =
 	/** No answer the plugin understands (offline, or an older server): nothing is known. */
 	| { state: 'unknown'; reason: string }
 
+/** How long the server may take to say whether a code can still be used, before that counts as no answer. */
+const ANSWER_MS = 15_000
+
 /** The one call `checkJoinCode` makes; `fetch`, or a stand-in in tests. */
 export type InfoFetch = (url: string) => Promise<Response>
 
 /**
  * @description Asks the vault's server about a join code (`GET <server>/join/<vault>/<code>/info`). Reading it never
- *   uses the code up; only the device's POST to `claim` does. Never throws: a network failure is `unknown`.
+ *   uses the code up; only the device's POST to `claim` does. Never throws: a network failure is `unknown`, and so is
+ *   no answer within `answerMs`.
  */
-export async function checkJoinCode(fetcher: InfoFetch, target: Invite): Promise<JoinCheck> {
+export async function checkJoinCode(fetcher: InfoFetch, target: Invite, answerMs = ANSWER_MS): Promise<JoinCheck> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const none = new Promise<JoinCheck>((resolve) => {
+		timer = setTimeout(() => resolve({ state: 'unknown', reason: 'the server gave no answer' }), answerMs)
+	})
+	try {
+		return await Promise.race([askAboutCode(fetcher, target), none])
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
+async function askAboutCode(fetcher: InfoFetch, target: Invite): Promise<JoinCheck> {
 	let res: Response
 	try {
 		res = await fetcher(`${target.server}/join/${encodeURIComponent(target.vault)}/${encodeURIComponent(target.code)}/info`)
@@ -97,7 +113,8 @@ export async function checkJoinCode(fetcher: InfoFetch, target: Invite): Promise
 		// RECOVER: no answer at all; the caller falls back to the join form, and the file stays for the next start.
 		return { state: 'unknown', reason: e instanceof Error ? e.message : String(e) }
 	}
-	// The server answers every unusable code (used, expired, unknown, or a kind a join page refuses) with 409.
+	// The server answers every unusable code (used, expired, unknown, or a kind a join page refuses) with 409, and with
+	// that nothing else: one that can't look answers 5xx.
 	if (res.status === 409) return { state: 'unusable' }
 	if (!res.ok) return { state: 'unknown', reason: `the server answered ${res.status}` }
 	const info = (await res.json().catch(() => null)) as Partial<JoinInfo> | null
@@ -181,19 +198,32 @@ export interface JoinFilePorts {
 	ask: (link: string, message: string, names: Pick<JoinFile, 'personName' | 'deviceName'>) => void
 	/** Tells the person something; `sticky` stays until dismissed. */
 	notify: (message: string, sticky?: boolean) => void
+	/**
+	 * Oxidian was switched off since these steps began, or this device unpaired. Looked at after every wait: Oxidian's next instance may be at
+	 * work in this folder by then, and nothing may be used up, deleted or started beside it.
+	 */
+	isOver: () => boolean
 }
 
 /** This device's server and vault, or null when it hasn't joined one. */
 const pairedVault = (ports: Pick<JoinFilePorts, 'app'>) => loadDevice(ports.app)?.device ?? null
 
-/** How long the server may take to say whether a code can still be used, before that counts as no answer. */
-const ANSWER_MS = 15_000
-
 /** What `settlePairing` may do. */
-export interface SettlePorts extends Pick<JoinFilePorts, 'app' | 'adapter' | 'fetch'> {
-	/** Forgets this device's pairing, as the first and only step that counts: its database stays as it is. */
+export interface SettlePorts extends JoinFilePorts {
+	adapter: Pick<DataAdapter, 'exists' | 'read' | 'write' | 'remove'>
+	/** The folder id that this pairing's sync database recorded (sync-client `STORE_FOLDER`), or null. */
+	recordedFolder: (pairing: DeviceState) => Promise<string | null>
+	/** Forgets this device's pairing. Its database stays as it is. */
 	letGo: () => Promise<void>
 }
+
+/**
+ * What came of it (`settlePairing`):
+ * - 'start': whatever pairing this device has now may start;
+ * - 'joined': this device has joined anew just now, and its sync was started (what kept it from starting was said);
+ * - 'wait': sync may not start yet: `why` nobody knows whose folder this is, or why joining anew failed. To be tried again.
+ */
+export type Settled = { go: 'start' | 'joined' } | { go: 'wait'; why: string }
 
 /**
  * @description Before a pairing's sync starts: whether the pairing found on this device is this folder's at all.
@@ -202,43 +232,100 @@ export interface SettlePorts extends Pick<JoinFilePorts, 'app' | 'adapter' | 'fe
  *   earlier one was deleted therefore finds that one's, and its sync would take every file the new folder doesn't
  *   keep for one that the person deleted, for everybody.
  *
- * → KEY: a code works once, so a join file whose code can still be used was never used by the pairing found here: the
- *   folder was set up after it. That pairing is let go of, and this device joins with the file, as any new one does.
- * → KEY: nothing else is known to be safe. Without the server's word the pairing's sync may not start.
+ *   1. The folder has the id that the pairing's database recorded: it is this pairing's. A join file in it is a leftover,
+ *      or somebody dropped it there, whoever it is for.
+ *   2. A folder with no id gets one, before anything else is done or asked. From then on, however this ends (used code,
+ *      lost answer, Obsidian closed in the middle), the pairing's sync takes the folder for another one: it starts over,
+ *      which deletes nothing.
+ *   3. The server says whether the code can still be used. A code works once, so then the pairing found here never used
+ *      it: the folder was set up after it, and this device joins anew with the file, as any new one does. A used or
+ *      expired code says nothing, and the pairing goes on.
+ *
+ * → KEY: never by itself as somebody else, unless an id says that the folder is new: what is in it may be the private
+ *   notes of the person who is paired here, and would go to the other one's devices.
+ * → KEY: the new pairing takes the old one's place in one step, once the code is used. As long as joining fails, for want
+ *   of the network say, this device has the pairing it had, and it's tried again.
  * → NOTE: a code for a new person leaves the pairing alone: joining with it would make this person a second one.
- * → NOTE: letting go comes first, and joining after it (`runJoinFile`, a start of its own if Obsidian ends in between).
- *   The other way round, a code used up beside the old pairing would read as that pairing's own leftover.
- * @returns why sync must wait (the server doesn't say), or null: whatever pairing this device has now is this folder's
- * @throws what reading or deleting the file, or letting go, throws: nothing is known then, and no sync may start
+ * @throws what reading the disk or the database throws, and giving the folder an id: nothing is known then, and no sync
+ *   may start
  */
-export async function settlePairing(ports: SettlePorts, answerMs = ANSWER_MS): Promise<string | null> {
+export async function settlePairing(ports: SettlePorts, answerMs = ANSWER_MS): Promise<Settled> {
 	const { adapter } = ports
 	const pairing = loadDevice(ports.app)
-	if (!pairing || !(await adapter.exists(JOIN_FILE))) return null
-	const file = readJoinFile(await adapter.read(JOIN_FILE))
-	if (!file || planJoinFile(pairing.device, file) !== 'this-vault') return null
+	if (!pairing || !(await adapter.exists(JOIN_FILE))) return { go: 'start' }
 
-	const check = await answered(checkJoinCode(ports.fetch, file), answerMs)
-	// Unpaired by hand, or joined anew, while the server was being asked.
-	if (loadDevice(ports.app)?.device.deviceId !== pairing.device.deviceId) return null
-	if (check.state === 'unknown') return check.reason
-	if (check.state === 'usable' && check.info.kind === 'device') await ports.letGo()
-	else await adapter.remove(JOIN_FILE)
-	return null
+	const recorded = await ports.recordedFolder(pairing)
+	const here = (await adapter.exists(FOLDER_ID_FILE)) ? folderIdIn(await adapter.read(FOLDER_ID_FILE)) : null
+	if (here && here === recorded) {
+		await tidyJoinFile(ports)
+		return { go: 'start' }
+	}
+	const file = await joinFileHere(adapter)
+	if (!file || planJoinFile(pairing.device, file) !== 'this-vault') return { go: 'start' }
+
+	/** Nothing says whether this folder is new. */
+	const isUnsure = !recorded && (!here || wasGiven(here))
+	if (!here) await adapter.write(FOLDER_ID_FILE, newFolderId(isUnsure))
+
+	const check = await checkJoinCode(ports.fetch, file, answerMs)
+	// (Or unpaired by hand, or joined anew, while the server was being asked.)
+	if (ports.isOver() || !isPairedAs(ports, pairing)) return { go: 'start' }
+	if (check.state === 'unknown') return { go: 'wait', why: check.reason }
+	if (check.state === 'usable' && check.info.kind === 'device') {
+		if (!isUnsure || check.info.personId === pairing.device.personId) return joinAnew(ports, file, pairing)
+		ports.notify(notYoursMessage(check.info.personName), true)
+	}
+	await tidyJoinFile(ports)
+	return { go: 'start' }
 }
 
-/** @description The server's word on a code, or that there is none after `ms`. */
-async function answered(check: Promise<JoinCheck>, ms: number): Promise<JoinCheck> {
-	let timer: ReturnType<typeof setTimeout> | undefined
-	const none = new Promise<JoinCheck>((resolve) => {
-		timer = setTimeout(() => resolve({ state: 'unknown', reason: 'the server gave no answer' }), ms)
-	})
+/** Whether this device's pairing is still that one. */
+const isPairedAs = (ports: Pick<JoinFilePorts, 'app'>, { device }: DeviceState) => pairedVault(ports)?.deviceId === device.deviceId
+
+/** The folder's join file as `readJoinFile` reads it; null too when it was taken away just now. @throws when it can't be read */
+async function joinFileHere(adapter: Pick<DataAdapter, 'exists' | 'read'>): Promise<JoinFile | null> {
 	try {
-		return await Promise.race([check, none])
-	} finally {
-		clearTimeout(timer)
+		return readJoinFile(await adapter.read(JOIN_FILE))
+	} catch (e) {
+		if (!(await adapter.exists(JOIN_FILE))) return null
+		throw e
 	}
 }
+
+/** Joins with a device code from the join file, in place of the pairing found here (`settlePairing`). */
+async function joinAnew(ports: SettlePorts, file: JoinFile, pairing: DeviceState): Promise<Settled> {
+	// Two sync tools mustn't run at once: the person finishes in settings, as on any new device (`afterCheck`).
+	if (ports.yaosEnabled()) {
+		await ports.letGo()
+		return { go: 'start' }
+	}
+	const deviceName = file.deviceName ?? ports.deviceName()
+	try {
+		await ports.join(inviteLink(file.server, file.vault, file.code), deviceName)
+	} catch (e) {
+		const why = e instanceof Error ? e.message : String(e)
+		if (!isPairedAs(ports, pairing)) {
+			console.error('Oxidian: joined with the join file, but sync could not start', e)
+			ports.notify(joinedNotStartedMessage(deviceName, why, file.vaultName), true)
+			return { go: 'joined' }
+		}
+		// RECOVER: tried again, from the first step on. (A code that was used up meanwhile, by this very try too, is found out then.)
+		console.error('Oxidian: joining with the join file failed', e)
+		return { go: 'wait', why }
+	}
+	ports.notify(joinedMessage(deviceName, file.vaultName))
+	return { go: 'joined' }
+}
+
+/** @description What the person reads when the join file is for another person than the one this device syncs the vault as, and wasn't used. */
+export function notYoursMessage(personName?: string): string {
+	const who = personName ?? 'somebody else'
+	return `Oxidian: the join link that came with this folder is for ${who}. This device goes on syncing the vault as before, and the link was not used. To join as ${who}, press Unpair at the end of Settings → Oxidian → Sync, then open the link again.`
+}
+
+/** @description What the person reads when this device has joined, by itself or as the new person `personName`. */
+const joinedMessage = (deviceName: string, vaultName?: string, personName?: string): string =>
+	`${personName ? `Welcome, ${personName}! This` : 'Oxidian: this'} device ("${deviceName}") joined the vault${vaultName ? ` "${vaultName}"` : ''}. Sync is starting.`
 
 /** @description How long to wait before the server is asked again, after `tries` times without an answer: 2 s, 4 s and so on, up to a minute. */
 export const askAgainMs = (tries: number): number => Math.min(2 ** tries * 1000, 60_000)
@@ -250,7 +337,7 @@ export const askAgainMs = (tries: number): number => Math.min(2 ** tries * 1000,
  *   deleted only by a successful join (`ports.join` ends in `tidyJoinFile`); every failure leaves it.
  * @throws what reading the file throws (the caller is a boundary that reports it)
  */
-export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
+export async function runJoinFile(ports: JoinFilePorts, answerMs = ANSWER_MS): Promise<void> {
 	const { adapter } = ports
 	if (!(await adapter.exists(JOIN_FILE))) return setupPendingNotice(ports)
 	const file = readJoinFile(await adapter.read(JOIN_FILE))
@@ -261,9 +348,9 @@ export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
 		return
 	}
 
-	const action = afterCheck(await checkJoinCode(ports.fetch, file), ports.yaosEnabled(), file.personName)
-	// Joined by hand while the server was being asked: nothing left to do.
-	if (pairedVault(ports)) return
+	const action = afterCheck(await checkJoinCode(ports.fetch, file, answerMs), ports.yaosEnabled(), file.personName)
+	// (Or joined by hand while the server was being asked: nothing left to do.)
+	if (ports.isOver() || pairedVault(ports)) return
 	const link = inviteLink(file.server, file.vault, file.code)
 	const names = { personName: file.personName, deviceName: file.deviceName }
 	if (action.do === 'unusable') return ports.notify(unusableJoinMessage(), true)
@@ -285,8 +372,7 @@ export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
 		console.error('Oxidian: joining with the join file failed', e)
 		return ports.ask(link, `Oxidian couldn't join this vault by itself (${why}). Press Join in Oxidian's settings → Sync to try again.`, names)
 	}
-	const welcome = action.personName ? `Welcome, ${action.personName}! This` : 'Oxidian: this'
-	ports.notify(`${welcome} device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
+	ports.notify(joinedMessage(deviceName, file.vaultName, action.personName))
 }
 
 /**
@@ -380,8 +466,9 @@ export async function joinChoicesFor(ports: { adapter: Pick<DataAdapter, 'exists
 }
 
 /**
- * @description After any join (the form's, or the join file's own): deletes the join file if it was for the vault
- *   this device has just joined. Never throws: the join itself worked, and the next start deletes a leftover.
+ * @description Deletes the join file if it is for the vault that this device has joined: after any join (the form's, or
+ *   the join file's own), and where nothing is left to do with it (`settlePairing`). Never throws: one that another program
+ *   holds, say, keeps sync from nothing, and the next start tries again.
  */
 export async function tidyJoinFile(ports: Pick<JoinFilePorts, 'app' | 'adapter'>): Promise<void> {
 	const { adapter } = ports
@@ -390,7 +477,7 @@ export async function tidyJoinFile(ports: Pick<JoinFilePorts, 'app' | 'adapter'>
 		const file = readJoinFile(await adapter.read(JOIN_FILE))
 		if (planJoinFile(pairedVault(ports), file) === 'this-vault') await adapter.remove(JOIN_FILE)
 	} catch (e) {
-		// RECOVER: the join itself worked; the next start deletes the leftover file instead.
-		console.error('Oxidian: could not delete the join file after joining', e)
+		// REPORT: the next start deletes the leftover file instead.
+		console.error('Oxidian: could not delete the join file', e)
 	}
 }

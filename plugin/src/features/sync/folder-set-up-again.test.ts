@@ -4,6 +4,7 @@ import { JOIN_FILE, PAIRED_FILE } from '@oxidian/protocol'
 import { online, until, World, type TestDevice } from '../../../../server/tests/harness'
 import { copyOf, databaseOf, engines, newPhone, pairingOf, PhoneObsidian, realFetch, told, type Phone } from '../../testing/phone-with-oxidian'
 import { storeOf } from './device-store'
+import { standText } from './stand'
 
 /*
 	A phone whose vault folder was deleted and set up again at the same path, against the real server. Obsidian on Android keeps
@@ -81,7 +82,9 @@ beforeAll(async () => {
 })
 afterEach(async () => {
 	for (const obsidian of opened.splice(0)) await obsidian.close()
-	expect(engines.atWork.size).toBe(0)
+	const left = engines.atWork.size
+	engines.atWork.clear()
+	expect(left).toBe(0)
 	engines.most = 0
 	told.length = 0
 	// Whatever a test did, the vault is as it was for the next one.
@@ -169,7 +172,8 @@ describe('a vault set up again where one was deleted, the old pairing and databa
 		expect(obsidian.sync.engine).toBeNull()
 		expect(pairingOf(phone)!.device.deviceId).toBe(oldDevice())
 		expect(phone.disk.has(JOIN_FILE)).toBe(true)
-		// Nothing but the question went out.
+		// The folder has an id by now, and nothing but the question went out.
+		expect(phone.disk.has(FOLDER_ID_FILE)).toBe(true)
 		expect(obsidian.requests.length).toBe(asksAboutCode(obsidian.requests))
 		expect(await obsidian.sync.changeOwnCode(async () => 'updated', true)).toBe('updated')
 		// It asks again by itself, too.
@@ -181,15 +185,14 @@ describe('a vault set up again where one was deleted, the old pairing and databa
 		const update = obsidian.sync.changeOwnCode(() => new Promise<void>((resolve) => (written = resolve)), true)
 		obsidian.offline = false
 		for (const event of ['online', 'visibilitychange', 'online']) obsidian.tell(event)
-		await until(() => pairingOf(phone) === null)
+		await until(() => joinedAnew(phone), 20_000)
 		await Bun.sleep(100)
-		expect(claims(obsidian.requests)).toBe(0)
-		expect(phone.disk.has(PAIRED_FILE)).toBe(false)
+		expect(obsidian.sync.engine === null).toBe(true)
 		written()
 		await update
-		await until(() => joinedAnew(phone), 20_000)
 		await obsidian.synced()
 		expect(await notJoined(phone)).toEqual([])
+		expect(textOf(phone, PAIRED_FILE)).toContain(basia)
 		expect(engines.most).toBe(1)
 		expect(claims(obsidian.requests)).toBe(1)
 	})
@@ -209,18 +212,67 @@ describe('a vault set up again where one was deleted, the old pairing and databa
 		expect(await notJoined(phone)).toEqual([])
 	})
 
-	test('its code expired before Obsidian was opened: in a folder that the phone app marked as new, nothing is deleted, and what is missing comes down', async () => {
+	test('the server can be asked, but joining fails, or is never answered: the pairing it had stays, the page says what it waits for, and it tries again by itself', async () => {
+		for (const fails of [() => Promise.reject(new TypeError('Failed to fetch')), () => new Promise(() => {})]) {
+			const phone = setUpAgain(await deviceCode())
+			const obsidian = open(phone)
+			obsidian.sync.claimMs = 300
+			let [asked, failed] = [0, 0]
+			obsidian.beforeRequest = (request) => {
+				// (Or a second question about the code, were there one.)
+				if ((request.endsWith('/claim') && !failed) || (request.endsWith('/info') && ++asked === 2 && !failed)) return failed++, fails()
+			}
+			await until(() => failed > 0, 20_000)
+			await until(() => obsidian.sync.stand.kind === 'waits')
+			expect(standText(obsidian.sync.stand)).toStartWith("Waiting for your server (Couldn't reach")
+			expect(pairingOf(phone)!.device.deviceId).toBe(oldDevice())
+			await until(() => joinedAnew(phone), 20_000)
+			await obsidian.synced()
+			expect(await notJoined(phone)).toEqual([])
+			await opened.pop()!.close()
+		}
+	})
+
+	test.each([
+		['the phone app marked as new', 'NewFolder1234'],
+		['came without an id', null]
+	])('its code expired before Obsidian was opened: in a folder that %s, nothing is deleted, and what is missing comes down', async (_which, folderId) => {
 		const code = await deviceCode()
 		const phone = setUpAgain(code)
-		put(phone, FOLDER_ID_FILE, 'NewFolder1234')
+		if (folderId) put(phone, FOLDER_ID_FILE, folderId)
 		await laptop.engine.api.cancelInvite(code)
 		const obsidian = open(phone)
 		await until(() => files(phone).length === ALL.length || obsidian.sync.progress?.state === 'idle', 20_000)
+		await obsidian.synced()
+		// (The old pairing's deletes, were there any, wait for a moment of quiet.)
+		await Bun.sleep(1_000)
 		await obsidian.synced()
 		expect(await lost(phone)).toEqual([])
 		expect(files(phone)).toEqual(ALL)
 		// (With the old pairing. What the person chose in the join file is lost with its code.)
 		expect(pairingOf(phone)!.device.deviceId).toBe(oldDevice())
+	})
+
+	test('Obsidian ends once the code is used, and the new pairing never got to the disk: with the old one again, nothing is deleted', async () => {
+		const whole = open(setUpAgain(await deviceCode()))
+		await whole.synced()
+		const used = whole.steps.findIndex((step) => step.startsWith('asked POST') && step.endsWith('/claim')) + 1
+		await opened.pop()!.close()
+		expect(used).toBeGreaterThan(0)
+		for (const after of [0, 1, 2, 4, 8, 16, 32].map((n) => used + n)) {
+			const phone = setUpAgain(await deviceCode())
+			const had = structuredClone(phone.local)
+			const killed = open(phone, after)
+			await until(() => killed.dead, 20_000)
+			await opened.pop()!.close()
+			phone.local = had
+			const next = open(phone)
+			await next.synced()
+			await Bun.sleep(1_000)
+			await next.synced()
+			expect({ after: killed.steps.at(-1), lost: await lost(phone), here: files(phone) }).toEqual({ after: killed.steps.at(-1), lost: [], here: ALL })
+			await opened.pop()!.close()
+		}
 	})
 
 	test('Obsidian ends right after any one of its steps: nothing is ever deleted, and the next start goes on', async () => {
@@ -233,6 +285,7 @@ describe('a vault set up again where one was deleted, the old pairing and databa
 		await opened.pop()!.close()
 		const tidied = steps.findIndex((step) => step === `remove ${JOIN_FILE}`)
 		expect(tidied).toBeGreaterThan(3)
+		expect(steps[0]).toBe(`write ${FOLDER_ID_FILE}`)
 		const faults: string[] = []
 		for (let after = 1; after <= Math.min(tidied + 4, steps.length); after++) {
 			const at = `ended after step ${after}, "${steps[after - 1]}"`
@@ -243,16 +296,13 @@ describe('a vault set up again where one was deleted, the old pairing and databa
 			faults.push(...(await lost(phone)).map((fault) => `${at}: ${fault}`))
 
 			const next = open(phone)
-			// Its code was used, and the answer never got here: nothing can join by itself then, and it says so.
-			const codeLost = !pairingOf(phone) && killed.steps.some((step) => step.startsWith('asked POST'))
-			if (codeLost) {
-				await until(() => next.sync.stand.kind === 'not-joined' && told.some((words) => words.includes('has been used')), 20_000)
-				faults.push(...(await lost(phone)).map((fault) => `${at}, opened again: ${fault}`))
-			} else {
-				await until(() => !!next.sync.engine, 20_000)
-				await next.synced()
-				faults.push(...(await notJoined(phone)).map((fault) => `${at}, opened again: ${fault}`))
-			}
+			await until(() => !!next.sync.engine, 20_000)
+			await next.synced()
+			// Its code was used, and the answer never got here: it goes on as the device it was, with the whole vault.
+			const codeLost = !joinedAnew(phone) && killed.steps.some((step) => step.startsWith('asked POST'))
+			const wrong = codeLost ? await lost(phone) : await notJoined(phone)
+			if (codeLost && files(phone).length !== ALL.length) wrong.push('not all is here')
+			faults.push(...wrong.map((fault) => `${at}, opened again: ${fault}`))
 			await opened.pop()!.close()
 			told.length = 0
 		}
@@ -293,20 +343,30 @@ describe('a vault set up again where one was deleted, the old pairing and databa
 				reloaded = open(phone)
 			}
 			await until(() => !!reloaded, 20_000)
-			await until(() => pairingOf(phone) !== null && joinedAnew(phone), 20_000)
+			await until(() => joinedAnew(phone), 20_000)
 			await Bun.sleep(200)
-			expect(first.sync.engine).toBeNull()
+			expect(first.sync.engine === null).toBe(true)
 			expect(engines.most).toBeLessThanOrEqual(1)
 			expect(await lost(phone)).toEqual([])
 			for (const obsidian of opened.splice(0)) await obsidian.close()
 
+			// (The second one may have gone on as the old device, before the first one's join was through.)
 			const next = open(phone)
-			await until(() => !!next.sync.engine, 20_000)
 			await next.synced()
-			expect(await notJoined(phone)).toEqual([])
+			expect(await lost(phone)).toEqual([])
+			expect(pairingOf(phone)!.deviceName).toBe('New phone')
 			await opened.pop()!.close()
 		}
 	})
+})
+
+test('a vault on a phone that has never joined one: when its server can’t be reached, the page goes on saying why nothing syncs', async () => {
+	const phone = newPhone()
+	put(phone, JOIN_FILE, joinFile(await deviceCode()))
+	const obsidian = open(phone)
+	obsidian.offline = true
+	await until(() => told.length > 0)
+	expect(standText(obsidian.sync.stand)).toContain("Oxidian couldn't reach this vault's server")
 })
 
 describe('a pairing that is this folder’s', () => {
@@ -344,6 +404,80 @@ describe('a pairing that is this folder’s', () => {
 			expect(pairingOf(phone)!.device.deviceId).toBe(oldDevice())
 			expect(files(phone)).toEqual(ALL)
 			expect(claims(obsidian.requests)).toBe(0)
+			await opened.pop()!.close()
+		}
+	})
+
+	/** A folder as today's Oxidian leaves it: folder and database know each other. */
+	const live = async (phone: Phone) => {
+		put(phone, FOLDER_ID_FILE, 'LiveFolder1234')
+		await databaseOf(phone).set('store-folder', 'LiveFolder1234')
+		return phone
+	}
+
+	test('where folder and database know each other, a leftover goes without a word from the server, offline too; one that is locked keeps sync from nothing', async () => {
+		for (const isLocked of [false, true]) {
+			const phone = await live(copyOf(before))
+			put(phone, JOIN_FILE, joinFile(await usedCode()))
+			const obsidian = open(phone)
+			if (isLocked) obsidian.locked.add(JOIN_FILE)
+			obsidian.offline = true
+			await until(() => !!obsidian.sync.engine)
+			obsidian.offline = false
+			await obsidian.synced()
+			expect(asksAboutCode(obsidian.requests)).toBe(0)
+			expect(phone.disk.has(JOIN_FILE)).toBe(isLocked)
+			expect(files(phone)).toEqual(ALL)
+			await opened.pop()!.close()
+		}
+	})
+
+	test('a used code in a file that is locked keeps sync from nothing either, where they do not', async () => {
+		const phone = copyOf(before)
+		put(phone, JOIN_FILE, joinFile(await usedCode()))
+		const obsidian = open(phone)
+		obsidian.locked.add(JOIN_FILE)
+		await until(() => !!obsidian.sync.engine)
+		await obsidian.synced()
+		expect(files(phone)).toEqual(ALL)
+	})
+
+	test('a join file for another person’s device, dropped into it, never makes it that one’s: a private note stays with its owner', async () => {
+		const celina = newPhone()
+		const first = open(celina)
+		const invite = new URLSearchParams({ server: world.server.url, vault: world.vault, code: await laptop.engine.api.invite('person') })
+		await first.sync.join(`obsidian://oxidian-invite?${invite}`, "Celina's phone", 'Celina')
+		put(celina, 'Diary.md', '---\nprivate: true\n---\nonly for Celina\n')
+		await first.synced()
+		await opened.pop()!.close()
+		const hers = pairingOf(celina)!.device
+		const [diary] = [...databaseOf(celina).data.keys()].filter((key) => key === 'tree:Diary.md')
+		expect(diary).toBeDefined()
+
+		// As it is today; as a plugin from before folder ids left it; and that one, first opened offline.
+		for (const which of ['live', 'old', 'old, offline first']) {
+			const phone = copyOf(celina)
+			if (which !== 'live') {
+				await databaseOf(phone).delete('store-folder')
+				phone.disk.delete(FOLDER_ID_FILE)
+			}
+			put(phone, JOIN_FILE, joinFile(await laptop.engine.api.invite('device'), { files: [], folders: [] }))
+			if (which === 'old, offline first') {
+				const cut = open(phone)
+				cut.offline = true
+				await until(() => cut.sync.stand.kind === 'waits')
+				await opened.pop()!.close()
+			}
+			const obsidian = open(phone)
+			await until(() => !!obsidian.sync.engine, 20_000)
+			await obsidian.synced()
+			await world.settle(2)
+			await obsidian.synced()
+			expect({ which, device: pairingOf(phone)!.device, laptop: [...laptop.fs.files.keys()].filter((path) => path.includes('Diary')) }).toEqual({ which, device: hers, laptop: [] })
+			expect(phone.disk.has(JOIN_FILE)).toBe(false)
+			expect(textOf(phone, 'Diary.md')).toContain('only for Celina')
+			expect(told.some((words) => words.includes('is for Arthur'))).toBe(which !== 'live')
+			told.length = 0
 			await opened.pop()!.close()
 		}
 	})

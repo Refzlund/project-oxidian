@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { JOIN_CHOICES_PLUGIN, JOIN_FILE, olderVersion, seedCodeHash, SETUP_PENDING_FILE, SETUP_SYNC_PLUGIN, SyncError, type JoinInfo } from '@oxidian/protocol'
 import manifest from '../../../manifest.json'
-import type { DeviceState } from './device-store'
+import { FOLDER_ID_FILE, folderIdIn, wasGiven } from '@oxidian/sync-client'
+import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink } from './invite'
 import {
 	afterCheck,
@@ -12,6 +13,7 @@ import {
 	joinedNotStartedMessage,
 	joinFormNames,
 	joinWith,
+	notYoursMessage,
 	planJoinFile,
 	readJoinFile,
 	runJoinFile,
@@ -22,11 +24,11 @@ import {
 	unusableJoinMessage,
 	welcomesSetupPairing,
 	type InfoFetch,
-	type JoinFilePorts
+	type SettlePorts
 } from './join-file'
 
 const file = { server: 'https://sync.example.com', vault: 'family', code: 'AbCd1234_x', vaultName: 'Family' }
-const info = (kind: JoinInfo['kind']): JoinInfo => ({ kind, by: 'Arthur', vaultName: 'Family', expires: 0, ...(kind === 'device' ? { personName: 'Basia' } : {}) })
+const info = (kind: JoinInfo['kind'], personId = 'p'): JoinInfo => ({ kind, by: 'Arthur', vaultName: 'Family', expires: 0, ...(kind === 'device' ? { personName: 'Basia', personId } : {}) })
 
 describe('reading the join file', () => {
 	test('reads what the join page writes', () => {
@@ -116,6 +118,9 @@ function world(opts: {
 	joinFile?: string | null
 	/** The setup program's pending marker (absent: none). */
 	pending?: string
+	/** The folder's id (absent: none), and the one that the pairing's database recorded. */
+	folderId?: string
+	recorded?: string
 	paired?: { server: string; vault: string } | null
 	answer?: Response
 	joinFails?: unknown
@@ -126,6 +131,7 @@ function world(opts: {
 	const files = new Map<string, string>()
 	if (opts.joinFile !== null) files.set(JOIN_FILE, opts.joinFile ?? JSON.stringify(file))
 	if (opts.pending !== undefined) files.set(SETUP_PENDING_FILE, opts.pending)
+	if (opts.folderId !== undefined) files.set(FOLDER_ID_FILE, opts.folderId)
 	let stored: unknown = opts.paired
 		? { device: { ...opts.paired, personId: 'p', deviceId: 'd' }, keys: { publicKey: 'k' }, deviceName: 'Old laptop' }
 		: null
@@ -134,16 +140,20 @@ function world(opts: {
 	const askedNames: unknown[] = []
 	/** Whether each notice stays until dismissed. */
 	const sticky: boolean[] = []
-	const ports: JoinFilePorts = {
+	const ports: SettlePorts = {
 		app: { loadLocalStorage: () => stored },
 		adapter: {
 			exists: async (p) => files.has(p),
 			read: async (p) => files.get(p) ?? Promise.reject(new Error('missing')),
+			write: async (p, text) => void files.set(p, text),
 			remove: async (p) => {
 				did.removed.push(p)
 				files.delete(p)
 			}
 		},
+		isOver: () => false,
+		recordedFolder: async () => opts.recorded ?? null,
+		letGo: async () => void (stored = null),
 		fetch: async (url) => {
 			did.fetched.push(url)
 			return opts.answer ?? new Response(JSON.stringify(info('device')))
@@ -218,23 +228,65 @@ describe("the first start of the setup program's pairing", () => {
 
 describe('whether the pairing found here is this folder’s', () => {
 	const here = { server: file.server, vault: file.vault }
-	/** What came of it: why sync waits, whether the pairing and the file are still there, and whether the server was asked. */
-	async function settled(opts: Parameters<typeof world>[0], over: (ports: JoinFilePorts) => Partial<JoinFilePorts> = () => ({})) {
-		const { ports, files, did } = world(opts)
-		let gone = false
-		const app = { loadLocalStorage: (key: string) => (gone ? null : ports.app.loadLocalStorage(key)) as unknown }
-		const waits = await settlePairing({ ...ports, app, ...over(ports), letGo: async () => void (gone = true) }, 30)
-		return { waits, paired: app.loadLocalStorage('') !== null, file: files.has(JOIN_FILE), asked: did.fetched.length }
+	const usable = (kind: JoinInfo['kind'], personId?: string) => new Response(JSON.stringify(info(kind, personId)))
+	const used = () => new Response('{"error":"invite-used"}', { status: 409 })
+	/** What came of it, and what is there then: which device's pairing, the join file, the folder's id, and what was done. */
+	async function settled(opts: Parameters<typeof world>[0], over: (ports: SettlePorts) => Partial<SettlePorts> = () => ({})) {
+		const { ports, files, did } = world({ paired: here, ...opts })
+		const quiet = console.error
+		const errors: string[] = []
+		console.error = (text: string) => void errors.push(text)
+		try {
+			const { go, ...rest } = await settlePairing({ ...ports, ...over(ports) }, 30)
+			return { go, ...rest, device: loadDevice(ports.app)?.device.deviceId ?? null, file: files.has(JOIN_FILE), id: folderIdIn(files.get(FOLDER_ID_FILE) ?? ''), did, errors }
+		} finally {
+			console.error = quiet
+		}
 	}
-	const usable = (kind: JoinInfo['kind']) => new Response(JSON.stringify(info(kind)))
 
-	test('a code for a device that can still be used was never this pairing’s: it is let go of, and the file is kept to join with', async () => {
-		expect(await settled({ paired: here, answer: usable('device') })).toEqual({ waits: null, paired: false, file: true, asked: 1 })
+	test('a folder whose id the database recorded is its own: a join file in it goes, whoever it is for, and nobody is asked', async () => {
+		const own = await settled({ folderId: 'SameFolder12\n', recorded: 'SameFolder12', answer: usable('device', 'someone-else') })
+		expect(own).toMatchObject({ go: 'start', device: 'd', file: false, did: { fetched: [], joined: [], told: [] } })
+		// (One for another vault isn't its business.)
+		expect(await settled({ paired: { ...here, vault: 'work' }, folderId: 'SameFolder12', recorded: 'SameFolder12' })).toMatchObject({ go: 'start', device: 'd', file: true, did: { fetched: [] } })
+	})
+
+	test('a folder with no id gets one before the server is asked, so its files are not taken for the old ones whatever comes after', async () => {
+		for (const recorded of [undefined, 'OldFolder12']) {
+			const { ports, files } = world({ paired: here, recorded })
+			let id: string | null = null
+			await settlePairing({
+				...ports,
+				fetch: async () => {
+					id = folderIdIn(files.get(FOLDER_ID_FILE) ?? '')
+					throw new TypeError('Failed to fetch')
+				}
+			})
+			expect(id).not.toBeNull()
+			expect(id!).toBe(folderIdIn(files.get(FOLDER_ID_FILE)!)!)
+			// It goes on saying that nothing was known of the folder, if nothing was.
+			expect(wasGiven(id!)).toBe(!recorded)
+		}
+		// One that it has stays, and one that can't be used counts as none.
+		expect((await settled({ folderId: 'NewFolder12', answer: used() })).id).toBe('NewFolder12')
+		expect((await settled({ folderId: '?', answer: used() })).id).not.toBeNull()
+	})
+
+	test('a code for a device that can still be used was never used by this pairing: the device joins anew with the file', async () => {
+		for (const ids of [{}, { folderId: 'NewFolder12' }, { recorded: 'OldFolder12' }, { folderId: 'NewFolder12', recorded: 'OldFolder12' }])
+			expect(await settled({ ...ids, answer: usable('device') })).toMatchObject({ go: 'joined', device: 'new', file: false })
+	})
+
+	test('for another person only where an id says that the folder is new; else the pairing stays, the file goes, and the person is told', async () => {
+		const answer = () => usable('device', 'someone-else')
+		for (const ids of [{ folderId: 'NewFolder12' }, { recorded: 'OldFolder12' }, { folderId: 'given-NewFolder12', recorded: 'OldFolder12' }]) expect(await settled({ ...ids, answer: answer() })).toMatchObject({ go: 'joined', device: 'new' })
+		// (The second: Oxidian gave it that id at an earlier try, and nothing had been known.)
+		for (const ids of [{}, { folderId: 'given-NewFolder12' }])
+			expect(await settled({ ...ids, answer: answer() })).toMatchObject({ go: 'start', device: 'd', file: false, did: { joined: [], told: [notYoursMessage('Basia')] } })
 	})
 
 	test('a code that was used, or is for a new person, leaves the pairing, and the leftover file goes', async () => {
-		for (const answer of [new Response('{"error":"invite-used"}', { status: 409 }), usable('person')])
-			expect(await settled({ paired: here, answer })).toEqual({ waits: null, paired: true, file: false, asked: 1 })
+		for (const answer of [used(), usable('person')]) expect(await settled({ folderId: 'NewFolder12', answer })).toMatchObject({ go: 'start', device: 'd', file: false, did: { joined: [], told: [] } })
 	})
 
 	test('without a word from the server nothing is touched, and sync waits', async () => {
@@ -244,33 +296,63 @@ describe('whether the pairing found here is this folder’s', () => {
 			[async () => new Response(null, { status: 404 }), 'the server answered 404'],
 			[() => new Promise<Response>(() => {}), 'the server gave no answer']
 		] as const
-		for (const [fetch, waits] of says) expect(await settled({ paired: here }, () => ({ fetch }))).toMatchObject({ waits, paired: true, file: true })
+		for (const [fetch, why] of says) expect(await settled({}, () => ({ fetch }))).toMatchObject({ go: 'wait', why, device: 'd', file: true })
+	})
+
+	test('as long as joining fails, the pairing it had stays, and it is tried again; joined but not started, it is told and left at that', async () => {
+		expect(await settled({ joinFails: new SyncError('network', 0) })).toMatchObject({ go: 'wait', why: new SyncError('network', 0).message, device: 'd', file: true, did: { told: [] } })
+		expect(await settled({ pairedThenFails: new Error('disk full') })).toMatchObject({ go: 'joined', device: 'new', did: { told: [joinedNotStartedMessage('New laptop', 'disk full', 'Family')] } })
+	})
+
+	test('with YAOS on it never joins by itself: the pairing is let go of, and the person finishes in settings as on any new device', async () => {
+		expect(await settled({ yaos: true })).toMatchObject({ go: 'start', device: null, file: true, did: { joined: [] } })
 	})
 
 	test('one that was unpaired, or joined anew, while the server was asked is left alone, and so is the file', async () => {
-		for (const answer of [usable('device'), new Response(null, { status: 409 })])
+		for (const answer of [usable('device'), used()])
 			for (const now of [null, { device: { ...here, personId: 'p', deviceId: 'new' }, keys: { publicKey: 'k' }, deviceName: 'Phone' }]) {
-				const { ports, files } = world({ paired: here })
 				let asked = false
-				const waits = await settlePairing({
-					...ports,
+				const left = await settled({}, (ports) => ({
 					app: { loadLocalStorage: (key: string) => (asked ? now : ports.app.loadLocalStorage(key)) as unknown },
-					fetch: async () => ((asked = true), answer.clone()),
-					letGo: () => Promise.reject(new Error('let go of'))
-				})
-				expect([waits, files.has(JOIN_FILE)]).toEqual([null, true])
+					fetch: async () => ((asked = true), answer.clone())
+				}))
+				expect(left).toMatchObject({ go: 'start', file: true, did: { joined: [] } })
 			}
 	})
 
-	test('no server is asked without a pairing, without a join file, or with one for another vault or that can’t be read', async () => {
-		expect(await settled({})).toEqual({ waits: null, paired: false, file: true, asked: 0 })
-		expect(await settled({ paired: here, joinFile: null })).toEqual({ waits: null, paired: true, file: false, asked: 0 })
-		expect(await settled({ paired: { ...here, vault: 'work' } })).toEqual({ waits: null, paired: true, file: true, asked: 0 })
-		expect(await settled({ paired: here, joinFile: 'not json' })).toEqual({ waits: null, paired: true, file: true, asked: 0 })
+	test('Oxidian switched off while the server was asked does nothing more: its next instance may be at work', async () => {
+		for (const opts of [{ answer: usable('device') }, { answer: used() }, { yaos: true }]) {
+			let asked = false
+			const left = await settled(opts, (ports) => ({ isOver: () => asked, fetch: async (url) => ((asked = true), ports.fetch(url)) }))
+			expect(left).toMatchObject({ device: 'd', file: true, did: { joined: [], removed: [], told: [] } })
+		}
+		const { ports, did } = world({})
+		let asked = false
+		await runJoinFile({ ...ports, isOver: () => asked, fetch: async (url) => ((asked = true), ports.fetch(url)) })
+		expect(did).toMatchObject({ joined: [], asked: [], told: [] })
 	})
 
-	test('a file that can’t be read from the disk is no answer: that is thrown, and nothing is let go of', async () => {
-		await expect(settled({ paired: here }, (ports) => ({ adapter: { ...ports.adapter, read: async () => Promise.reject(new Error('disk')) } }))).rejects.toThrow('disk')
+	test('no server is asked without a pairing, without a join file, or with one for another vault or that can’t be understood', async () => {
+		for (const [opts, isThere] of [[{ paired: null }, true], [{ joinFile: null }, false], [{ paired: { ...here, vault: 'work' } }, true], [{ joinFile: 'not json' }, true]] as const)
+			expect(await settled(opts)).toMatchObject({ go: 'start', file: isThere, id: null, did: { fetched: [] } })
+	})
+
+	test('a join file that can’t be deleted keeps sync from nothing, and is reported; nor does one that is gone meanwhile', async () => {
+		const locked = (ports: SettlePorts) => ({ adapter: { ...ports.adapter, remove: async () => Promise.reject(new Error('EBUSY')) } })
+		for (const opts of [{ folderId: 'SameFolder12', recorded: 'SameFolder12' }, { answer: used() }]) {
+			const left = await settled(opts, locked)
+			expect(left).toMatchObject({ go: 'start', device: 'd', file: true })
+			expect(left.errors).toHaveLength(1)
+		}
+		const gone = (ports: SettlePorts) => {
+			let looked = false
+			return { adapter: { ...ports.adapter, exists: async (path: string) => (path === JOIN_FILE ? !looked && (looked = true) : ports.adapter.exists(path)), read: async () => Promise.reject(new Error('ENOENT')) } }
+		}
+		expect(await settled({}, gone)).toMatchObject({ go: 'start', device: 'd', did: { fetched: [] } })
+	})
+
+	test('a join file that can’t be read from the disk says nothing of whose folder it is: that is thrown', async () => {
+		await expect(settled({}, (ports) => ({ adapter: { ...ports.adapter, read: async () => Promise.reject(new Error('disk')) } }))).rejects.toThrow('disk')
 	})
 
 	test('it is asked again after two seconds, then ever later, up to a minute', () => {
@@ -326,6 +408,13 @@ describe('the join file at startup, through the steps the plugin runs', () => {
 		await runJoinFile(raced.ports)
 		expect(raced.did.told).toEqual([unusableJoinMessage('Arthur')])
 		expect(raced.files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('a server that gives no answer is one that can’t be reached: the form opens, and says so', async () => {
+		const { ports, files, did } = world({})
+		await runJoinFile({ ...ports, fetch: () => new Promise(() => {}) }, 30)
+		expect(did.asked).toEqual([askJoinMessage('unknown', 'Family')])
+		expect(files.has(JOIN_FILE)).toBe(true)
 	})
 
 	test('any other failure opens the form to retry, and keeps the file', async () => {

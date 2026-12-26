@@ -73,6 +73,8 @@ export class PhoneObsidian {
 	dead = false
 	/** No request gets anywhere. */
 	offline = false
+	/** Files that another program holds: they can't be deleted. */
+	readonly locked = new Set<string>();
 	/** Called before each request is sent; what it returns is waited for. */
 	beforeRequest: (request: string) => unknown = () => {}
 	readonly sync: InstanceType<typeof SyncController>
@@ -133,6 +135,7 @@ export class PhoneObsidian {
 	/** One change to the disk, before it happens. (It's the next one that never does.) */
 	private async step(what: string): Promise<void> {
 		if (this.dead) return new Promise(() => {})
+		if (this.locked.has(what.replace(/^remove /, ''))) throw new Error('EBUSY: resource busy or locked')
 		this.count(what)
 	}
 
@@ -160,7 +163,9 @@ export class PhoneObsidian {
 		const request = `${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`
 		at.requests.push(request)
 		if (at.offline) throw new TypeError('Failed to fetch')
-		await at.beforeRequest(request)
+		const signal = init?.signal
+		const ended = new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason as Error)))
+		await Promise.race([at.beforeRequest(request), ended])
 		const answer = await realFetch(url as string, init)
 		if (at.dead) return new Promise(() => {})
 		if (!request.startsWith('GET')) at.count(`asked ${request}`)
@@ -229,6 +234,10 @@ export class PhoneObsidian {
 				engines.atWork.delete(engine)
 			}
 			for (const end of this.ended) end()
+			// (Nor does it look at its folder again in a while: it would find the network of the one that is open by then.)
+			const inside = this.sync as unknown as { stops: number; waitNoMore(): void }
+			inside.stops++
+			inside.waitNoMore()
 		}
 		if (PhoneObsidian.open === this) PhoneObsidian.open = null
 	}
