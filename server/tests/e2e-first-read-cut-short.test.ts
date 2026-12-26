@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { join } from 'node:path';
-import { realClock, type Clock } from '@oxidian/sync-client';
+import { generateKeys, keysFrom, MemoryStore, realClock, SyncEngine, type Clock, type Ports } from '@oxidian/sync-client';
 import type { LogEntry } from '@oxidian/protocol';
 import { FIRST_READ_PAGE } from '../src/core/first-read';
-import { online, until, World, type TestDevice } from './harness';
+import { joinAgent, makeAgent } from './agent-harness';
+import { offline, online, until, World, type TestDevice } from './harness';
 import { pairingOf, startFrom, stateOf, type DeviceState, type Pairing } from './kill-at-every-step';
-import { build, code, install, notJust } from './plugin-builds';
+import { build, code, install, notJust, oldBuild } from './plugin-builds';
+import { PRIVATE } from './updated-vault';
 
 /**
  * A phone's first sync where Obsidian is never open long enough for a page of the server's log (500 files, a request or
@@ -114,6 +116,114 @@ test('stopped in the middle of a page, it stops there, and the same engine start
 	expect(notes).toBeLessThan(asked + NOTES - here + 5);
 });
 
+/** How many of the vault's notes are there. */
+const notesIn = (fs: { files: Map<string, unknown> }) => [...fs.files.keys()].filter((path) => path.startsWith('Notes/')).length;
+
+test("closed between a plugin's last file and its going in: it goes in first at the next start, not after the rest of the page", async () => {
+	const world = new World();
+	stops.push(() => world.stop());
+	const laptop = await world.setup('Arthur');
+	await online(laptop);
+	install(laptop, '0.9.0');
+	await laptop.engine.syncNow();
+	for (let i = 0; i < NOTES; i++) laptop.fs.put(`Notes/${i}.md`, `note ${i}\n`);
+	await world.settle();
+	/** A store that never answers once the plugin's files are about to go in: that is where Obsidian is closed. */
+	class ClosedThere extends MemoryStore {
+		isClosed = false;
+		override async set(key: string, value: unknown): Promise<void> {
+			this.isClosed ||= key === 'placing-plugins';
+			return this.isClosed ? new Promise<void>(() => {}) : super.set(key, value);
+		}
+	}
+	const store = new ClosedThere();
+	const phone = await world.join(await laptop.engine.api.invite('person'), 'Basia', "Basia's phone", 'Basia', { store, clock: fast() });
+	void phone.engine.start();
+	await until(() => store.isClosed);
+	const state = stateOf(phone);
+	expect(state.data.get('staged-plugins')).toHaveLength(3);
+	expect(state.data.get('position')).toBeGreaterThan(0);
+	expect([code(phone.fs)['main.js'], notesIn(phone.fs)]).toEqual([undefined, 0]);
+
+	const next = startFrom(state, pairingOf(phone));
+	let had = -1;
+	next.engine.on('self-updated', () => (had = notesIn(next.fs)));
+	await next.done();
+	await next.engine.stop();
+	expect(had).toBe(0);
+	expect(notJust(next.fs, '0.9.0')).toEqual([]);
+	expect(notesIn(next.fs)).toBe(NOTES);
+});
+
+test("an engine that ends late, beside the one a reload started, doesn't put that one's place in the log back", async () => {
+	const { world, laptop } = await vault();
+	let notes = 0;
+	let answer!: () => void;
+	const late = new Promise<void>((resolve) => (answer = resolve));
+	const phone = await world.join(await laptop.engine.api.invite('person'), 'Basia', "Basia's phone", 'Basia', {
+		clock: fast(),
+		fetch: (async (url: string, init?: RequestInit) => {
+			if (/\/notes\/[^/?]+\?/.test(String(url)) && ++notes === 40) await late;
+			return fetch(url, init);
+		}) as typeof fetch
+	});
+	await phone.engine.start();
+	await until(() => notes >= 40);
+	const stopped = phone.engine.stop();
+	const { ports } = phone.engine as unknown as { ports: Ports };
+	const next = new SyncEngine({ ...ports, fetch });
+	stops.push(() => next.stop());
+	await next.start();
+	await until(() => next.connected);
+	await next.syncNow();
+	expect(notesIn(phone.fs)).toBe(NOTES);
+	const place = phone.store.data.get('position') as number;
+	answer();
+	await stopped;
+	expect(phone.store.data.get('position')).toBe(place);
+});
+
+test("an agent's machine, killed in the middle of a page that also says it may see something no more: that isn't lost, and the file goes", async () => {
+	const world = new World();
+	stops.push(() => world.stop());
+	const ada = await world.setup('Ada');
+	await online(ada);
+	ada.fs.put('Work/plan.md', 'the plan\n');
+	await world.settle();
+	const machine = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work']);
+	await world.settle();
+	expect(machine.fs.text('Work/plan.md')).toBe('the plan\n');
+	await offline(machine);
+	ada.fs.put('Work/plan.md', `${PRIVATE}the plan\n`);
+	await world.settle();
+	for (let i = 0; i < 60; i++) ada.fs.put(`Work/${i}.md`, `${i}\n`);
+	await world.settle();
+
+	let applied = 0;
+	const cut = startFrom(stateOf(machine), pairingOf(machine), {
+		ports: {
+			clock: fast(),
+			trace: (event) => void (event === 'applied' && applied++),
+			fetch: (async (url: string, init?: RequestInit) => (applied >= 20 ? new Promise<Response>(() => {}) : fetch(url, init))) as typeof fetch
+		}
+	});
+	void cut.engine.start();
+	await until(() => applied >= 20);
+	await Bun.sleep(20);
+	const state = stateOf(cut);
+	cut.kill();
+	const has = (files: Map<string, unknown>) => [...files.keys()].filter((path) => /^Work\/\d+\.md$/.test(path)).length;
+	expect(has(state.files)).toBeLessThan(60);
+	expect(state.files.has('Work/plan.md')).toBe(true);
+
+	const next = startFrom(state, pairingOf(machine));
+	await next.done();
+	await next.engine.syncNow();
+	await next.engine.stop();
+	expect(next.fs.text('Work/plan.md')).toBeUndefined();
+	expect(has(next.fs.files)).toBe(60);
+});
+
 describe('a plugin that keeps its place only between pages', () => {
 	/** A page of the log as such a plugin asks for it. */
 	const page = async (d: TestDevice, since: number, query = '') =>
@@ -171,5 +281,34 @@ describe('a plugin that keeps its place only between pages', () => {
 		for (let i = 0; i < NOTES; i++) expect(fs.text(`Notes/${String(i).padStart(3, '0')}.md`)).toBe(`note ${i}\n`);
 		await world.settle();
 		expect(laptop.fs.text('Notes/from the phone.md')).toBe('typed there\n');
+	});
+
+	/** An admin's phone as 0.3.1 left it: its own store in the middle of a first sync, in which its updater then put 0.17.0 in place. */
+	test.skipIf(!OLD)("0.3.1's updater put 0.17.0 in place in the middle of its first sync, on an admin's phone: it stays there, and goes to the vault", async () => {
+		const client = (await import(join(OLD!, 'packages/sync-client/src/index.ts'))) as Record<string, any>;
+		const { world, laptop } = await vault();
+		install(laptop, oldBuild('0.3.1'));
+		await world.settle();
+		const raw = await generateKeys();
+		const device = await client.claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('device'), deviceName: 'Phone' }, client.keysFrom(raw));
+		const fs = new client.MemoryFs();
+		const store = new client.MemoryStore();
+		install({ fs }, oldBuild('0.3.1'));
+		const { net, isCut } = cutAfter(70);
+		const engine = new client.SyncEngine({ fs, store, keys: client.keysFrom(raw), device, fetch: net, socket: (url: string) => new WebSocket(url), presence: { name: 'Phone', color: '#0a0' }, adoptConfig: true, build: '0.3.1' });
+		await engine.start();
+		await isCut;
+		await Bun.sleep(20);
+		engine.started = false;
+		engine.conn.stop();
+		install({ fs }, '0.17.0');
+		const run = startFrom({ files: new Map(fs.files), data: structuredClone(store.data) }, { info: device, keys: keysFrom(raw) }, { ports: { ownCodeByUpdaterOnly: true, adoptConfig: true } });
+		await run.done();
+		await run.engine.syncNow();
+		await run.engine.stop();
+		expect(notJust(run.fs, '0.17.0')).toEqual([]);
+		expect(notesIn(run.fs)).toBe(NOTES);
+		await world.settle();
+		expect(notJust(laptop.fs, '0.17.0')).toEqual([]);
 	});
 });

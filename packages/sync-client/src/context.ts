@@ -157,6 +157,11 @@ export interface Ctx {
 	ownUpdates?: OwnUpdates;
 	/** Oxidian's own code as the server had it when this pass first asked (see `ownCodeOnServer`). */
 	ownCodeThere?: Promise<Map<string, FileMeta>> | null;
+	/**
+	 * The answer of a request, or a failure as soon as the engine stops: a reload waits for the engine's end, and a new one starts then on the same
+	 * store, where nothing that this one learns later may be written.
+	 */
+	whileStarted<T>(answer: Promise<T>): Promise<T>;
 	/** How a note no editor holds is merged when it changed on the disk and in its document at once. */
 	merges: NoteMerges;
 	/** What this device just wrote into files, which another program that saves one now may not have read. */

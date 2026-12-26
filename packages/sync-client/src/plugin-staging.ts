@@ -2,7 +2,7 @@ import { pluginCodeDir } from '@oxidian/paths';
 import { manifestProtocol, PROTOCOL_VERSION, type FileMeta } from '@oxidian/protocol';
 import type { Ctx } from './context';
 import type { DiskState } from './planner';
-import { isOwnCode, keepCopy, manifestVersion, MARKS_ITS_UPDATES, ownCodeDir, tellReplaced } from './plugin-code';
+import { isOwnCode, keepCopy, manifestVersion, MARKS_ITS_UPDATES, ownCodeDir, tellReplaced, TO_COMPARE } from './plugin-code';
 import type { Entry, Landing, LocalStore, Stat } from './ports';
 
 /**
@@ -314,12 +314,13 @@ export class PluginStaging {
 
 		this.placing.add(dir);
 		await this.savePlacing();
-		// (Also when it then can't be put in place: it stays staged, and goes in over whatever is there by then.)
 		const main = todo.find((path) => path === `${this.ownDir}/main.js`);
-		if (main) await this.ctx.ownUpdates?.placing(await this.ctx.fs.readText(STAGING + main));
+		const notPlaced = main && (await this.ctx.ownUpdates?.placing(await this.ctx.fs.readText(STAGING + main)));
 		const failed = await this.write(todo);
 		this.placing.delete(dir);
 		if (failed) {
+			// (It stays staged, and goes in over whatever is there by then.)
+			if (notPlaced) await notPlaced();
 			await this.savePlacing();
 			if (this.hold(dir)) this.tell(dir, [failed], 'write');
 			return;
@@ -486,13 +487,15 @@ export class PluginStaging {
  * @description Oxidian's own files were just replaced on this device while its engine wasn't running: what the store says
  *   of them is about the build before. The next start then decides anew whose build it is (`OwnUpdates.settle`), and puts
  *   nothing over it that was staged for the old one: with only some of an update's files here, that would mix two builds.
+ * @param asked - the person had it put here: it stays when it is newer than the vault's, on a device that is only joining too
  */
-export async function ownCodeReplaced(store: LocalStore, configDir: string): Promise<void> {
+export async function ownCodeReplaced(store: LocalStore, configDir: string, asked = false): Promise<void> {
 	const others = (path: string) => !isOwnCode({ configDir }, path);
 	const files = Object.entries((await store.get<Record<string, Staged>>(STAGED_FILES)) ?? {});
 	await store.set(STAGED_FILES, Object.fromEntries(files.filter(([path]) => others(path))));
 	await store.set(STORE_KEY, ((await store.get<string[]>(STORE_KEY)) ?? []).filter(others));
 	await store.set(PLACING, ((await store.get<string[]>(PLACING)) ?? []).filter((dir) => dir !== ownCodeDir({ configDir })));
+	if (asked) await store.set(TO_COMPARE, true);
 	await store.delete(MARKS_ITS_UPDATES);
 }
 

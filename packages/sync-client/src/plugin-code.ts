@@ -31,6 +31,18 @@ export const UNSAVED = '.oxidian/unsaved/';
  */
 export const MARKS_ITS_UPDATES = 'own-code-written';
 
+/**
+ * Store key: the person had a build put here, and whether it is newer than the vault's isn't found out yet (`OwnUpdates.settle`). Set before
+ * its first file is written, so Obsidian closed at any moment leaves it.
+ */
+export const TO_COMPARE = 'own-code-to-compare';
+
+/**
+ * Store key: this store began under an Oxidian that marks its updates (`MARKS_ITS_UPDATES`). Without it, one from before that ran on this
+ * device already, and the build that is here now came after that one.
+ */
+const BEGAN_MARKING = 'own-code-from-start';
+
 /** Store key, by path: the copies `keepCopy` made of that file, oldest first (`Kept`). */
 const KEPT = 'kept-copies:';
 /** How many copies are kept of one file: a plugin's code can be megabytes, and the same clash can come at every update. */
@@ -142,7 +154,7 @@ export function ownCodeOnServer(ctx: Ctx): Promise<Map<string, FileMeta>> {
 			throw e;
 		}
 	);
-	return ctx.ownCodeThere;
+	return ctx.whileStarted(ctx.ownCodeThere);
 }
 
 /** @description A manifest's `version` field, or null when the text isn't JSON or has no string version. */
@@ -186,29 +198,52 @@ export class OwnUpdates {
 
 	/**
 	 * @description Runs `run`, and marks the files of Oxidian's own code it changed as its updater's. Nothing is marked when it throws.
+	 * @param asked - the person asked for it: what it wrote is compared with the vault's build by the next `settle`
 	 * @returns what `run` returned, and whether it changed any of them
 	 */
-	async during<T>(run: () => Promise<T>): Promise<{ result: T; changed: boolean }> {
-		const before = await this.stats();
-		const result = await run();
+	async during<T>(run: () => Promise<T>, asked: boolean): Promise<{ result: T; changed: boolean }> {
+		const { store } = this.ctx;
+		const owed = !asked || (await store.get<boolean>(TO_COMPARE));
+		if (!owed) await store.set(TO_COMPARE, true);
 		const changed: string[] = [];
-		for (const [path, now] of await this.stats()) {
-			const was = before.get(path);
-			if (was?.mtime !== now.mtime || was.size !== now.size) changed.push(path);
+		try {
+			const before = await this.stats();
+			const result = await run();
+			for (const [path, now] of await this.stats()) {
+				const was = before.get(path);
+				if (was?.mtime !== now.mtime || was.size !== now.size) changed.push(path);
+			}
+			if (changed.length) await store.set(MARKS_ITS_UPDATES, { ...(await this.marks()), ...(await this.mark(changed)) });
+			return { result, changed: changed.length > 0 };
+		} finally {
+			if (!owed && !changed.length) await store.delete(TO_COMPARE);
 		}
-		if (changed.length) await this.ctx.store.set(MARKS_ITS_UPDATES, { ...(await this.marks()), ...(await this.mark(changed)) });
-		return { result, changed: changed.length > 0 };
+	}
+
+	/** To be called as the store is loaded. @param isNew - no engine has used it before */
+	async begin(isNew: boolean): Promise<void> {
+		if (isNew) await this.ctx.store.set(BEGAN_MARKING, true);
 	}
 
 	/**
-	 * @description Decides whose the build is that this phone starts with, when none before it marked its updates
-	 *   (`firstStart`). To be called once a start, before anything is done about Oxidian's own code; on all but the first,
-	 *   it is one look at the store.
-	 * @throws what asking the server throws, or reading this device's files: nothing is decided then
+	 * @description Decides whose the build is that is here: on a phone, when none before it marked its updates
+	 *   (`firstStart`); and one that the person had put here (`overVaults`). To be called before anything is done about
+	 *   Oxidian's own code; most times it is one look at the store, or two.
+	 * @param letGo - lets go of the vault's build that was on its way here: the one that is here stays
+	 * → KEY: done before it's written down that this is decided. Obsidian closed in between, what was staged would go in at the
+	 *   next start, over the build that was to stay.
+	 * @throws what asking the server throws, or reading this device's files: it's still to be decided then
 	 */
-	async settle(): Promise<void> {
-		if (!this.markedOnly || (await this.marks()) !== undefined) return;
-		await this.ctx.store.set(MARKS_ITS_UPDATES, await this.firstStart());
+	async settle(letGo: () => Promise<void>): Promise<void> {
+		const { store } = this.ctx;
+		if (this.markedOnly && (await this.marks()) === undefined) {
+			const marks = await this.firstStart();
+			if (Object.keys(marks).length) await letGo();
+			await store.set(MARKS_ITS_UPDATES, marks);
+		}
+		if (!(await store.get<boolean>(TO_COMPARE))) return;
+		if (await this.overVaults()) await letGo();
+		await store.delete(TO_COMPARE);
 	}
 
 	/**
@@ -222,21 +257,28 @@ export class OwnUpdates {
 		const { ctx } = this;
 		const changed = await this.changed();
 		// A device that joins takes the vault's, as it does for all of its settings. Not where it has a record of the file:
-		// the phone app fetched that one from the vault before the first sync, so its own updater changed it since.
-		const joining = ctx.adoptConfig && [...changed.keys()].some((path) => !ctx.tree.get(path));
+		// the phone app fetched that one from the vault before the first sync, so its own updater changed it since. Nor where an
+		// older Oxidian began that first sync: the build that is here now was put in its place, by that one's updater. Given way
+		// to, the older one would come back, and fetch this one again (0.3.1 and 0.17.0 on an admin's phone, 2026-12-26).
+		const joining = ctx.adoptConfig && !!(await ctx.store.get<boolean>(BEGAN_MARKING)) && [...changed.keys()].some((path) => !ctx.tree.get(path));
 		return joining ? {} : this.asVaultsChange(changed);
 	}
 
 	/**
-	 * @description The person just had a build put here while the vault's isn't known to this device, or is held up on its way
-	 *   to it. When it is newer than the vault's, it counts as a change of that one from now on, not as a clash with it: it stays,
-	 *   and an admin's goes to the vault. Without this, a first sync that comes to the vault's build later would put that back.
-	 * @throws what asking the server throws, or reading this device's files: the build stays as it is then
+	 * @description The person had a build put here, and the vault's may be one that this device doesn't know of yet, or that is
+	 *   held up on its way to it. When it is newer than the vault's, it counts as a change of that one from now on, not as a
+	 *   clash with it: it stays, and an admin's goes to the vault. Without this, the vault's would be put back over it as soon
+	 *   as sync comes to it.
+	 * @returns whether it is the newer
+	 * @throws what asking the server throws, or reading this device's files
 	 */
-	async overVaults(): Promise<void> {
+	private async overVaults(): Promise<boolean> {
+		// (What was asked for earlier in this pass may be older than the vault's build is by now.)
 		this.ctx.ownCodeThere = null;
 		const marks = await this.asVaultsChange(await this.changed());
-		if (Object.keys(marks).length) await this.ctx.store.set(MARKS_ITS_UPDATES, { ...(await this.marks()), ...marks });
+		if (!Object.keys(marks).length) return false;
+		await this.ctx.store.set(MARKS_ITS_UPDATES, { ...(await this.marks()), ...marks });
+		return true;
 	}
 
 	/** Oxidian's code files here that aren't what this device last had of the vault's, with what they hold (their hash). */
@@ -260,7 +302,8 @@ export class OwnUpdates {
 		const vault = await ownCodeOnServer(ctx);
 		const theirs = vault.get(manifest);
 		if (!theirs || !(await ctx.fs.stat(manifest))) return {};
-		const [here, there] = [manifestVersion(await ctx.fs.readText(manifest)), manifestVersion(await ctx.transfers.text(theirs))];
+		const there = manifestVersion(await ctx.whileStarted(ctx.transfers.text(theirs)));
+		const here = manifestVersion(await ctx.fs.readText(manifest));
 		if (!here || !there || !olderVersion(there, here)) return {};
 
 		// Recorded as a change of the vault's version, whichever this device had last: sent as one, it isn't a clash.
@@ -277,9 +320,14 @@ export class OwnUpdates {
 	/**
 	 * @description Sync is about to put a build of Oxidian in place whose `main.js` is `main`. Once one that doesn't mark
 	 *   its updates runs, nothing on this device does: the next build that does starts anew (`firstStart`).
+	 * @returns to be called when it couldn't be put in place: nothing has changed then
 	 */
-	async placing(main: string): Promise<void> {
-		if (!main.includes(MARKS_ITS_UPDATES)) await this.ctx.store.delete(MARKS_ITS_UPDATES);
+	async placing(main: string): Promise<() => Promise<void>> {
+		const { store } = this.ctx;
+		const marks = await this.marks();
+		if (main.includes(MARKS_ITS_UPDATES) || !marks) return async () => {};
+		await store.delete(MARKS_ITS_UPDATES);
+		return () => store.set(MARKS_ITS_UPDATES, marks);
 	}
 
 	/** The files at `paths`, as they are now, written over what this device has recorded of them. */

@@ -414,3 +414,70 @@ test("asked once: a copy put back later gives way, however new, and costs no loo
 	expect(code(run.fs)).toEqual(old('0.7.0'));
 	await vaultHas(old('0.7.0'));
 });
+
+describe("the first sync was begun by a build that marks nothing, and its updater put the release there in the middle of it", () => {
+	/** The admin's phone at that moment: as the build before left its store and its disk, with the release over that. */
+	async function cutShort(staged: boolean): Promise<{ state: DeviceState; pairing: Pairing }> {
+		world.adoptConfig = true;
+		// (Named at the log's start already: then its files are down, and wait for the last of them.)
+		if (staged) install(owner, old('0.7.8'));
+		await owner.engine.syncNow();
+		for (let i = 0; i < 100; i++) owner.fs.put(`Notes/${i}.md`, `note ${i}\n`);
+		await world.settle();
+		install(owner, old('0.7.9'));
+		await world.settle();
+		const fs = new MemoryFs();
+		// (The very build the vault has needn't come down.)
+		install({ fs }, old(staged ? '0.7.7' : '0.7.9'));
+		const phone = await world.join(await owner.engine.api.invite('device'), 'Arthur', 'Phone', undefined, {
+			fs,
+			fetch: (async (url: string, init?: RequestInit) => (/\/notes\//.test(String(url)) && (await Bun.sleep(3)), fetch(url, init))) as typeof fetch
+		});
+		await online(phone);
+		await until(() => [...fs.files.keys()].filter((path) => path.startsWith('Notes/')).length > 20);
+		const state = stateOf(phone);
+		await offline(phone);
+		// (What today's build writes there, and that one didn't.)
+		for (const key of ['own-code-from-start', MARKS_ITS_UPDATES]) state.data.delete(key);
+		expect(((state.data.get('staged-plugins') as string[] | undefined) ?? []).length > 0).toBe(staged);
+		return { state: restore(state, release), pairing: pairingOf(phone) };
+	}
+
+	for (const staged of [false, true])
+		test(`it stays, and goes to the vault${staged ? ", also where the vault's build before it was staged already" : ''}`, async () => {
+			const { state, pairing } = await cutShort(staged);
+			const run = startFrom(state, pairing, { ports: { ...phoneOnly.ports, adoptConfig: true } });
+			await run.done();
+			await run.engine.syncNow();
+			await run.engine.stop();
+			expect(notJust(run.fs, release)).toEqual([]);
+			await owner.engine.syncNow();
+			expect(notJust(owner.fs, release)).toEqual([]);
+		});
+});
+
+test("a phone that is only joining, updated by its updater without sync (which couldn't start): it stays when the person asked for it, and gives way to the vault's as any setting does when they didn't", async () => {
+	world.adoptConfig = true;
+	const vaults = long(build('0.8.1'));
+	install(owner, vaults);
+	// (New files are held from others for a while: a phone that joined before that is over would find no build in the vault.)
+	await world.settle();
+	for (const asked of [false, true]) {
+		const phone = await world.join(await owner.engine.api.invite('person'), 'Basia', 'Phone', 'Basia', phoneOnly.ports);
+		install(phone, vaults);
+		// Loaded once, and closed before it read anything.
+		const first = startFrom(stateOf(phone), pairingOf(phone), { ports: { ...phoneOnly.ports, adoptConfig: true, fetch: (() => new Promise(() => {})) as unknown as typeof fetch } });
+		void first.engine.start();
+		await until(() => first.store.data.has('own-code-from-start') && first.store.data.has('config-at-join'));
+		first.kill();
+		const state = restore(stateOf(first), release);
+		const store = new MemoryStore();
+		for (const [key, value] of state.data) store.data.set(key, value);
+		await ownCodeReplaced(store, '.obsidian', asked);
+		const run = startFrom({ files: state.files, data: store.data }, pairingOf(phone), { ports: { ...phoneOnly.ports, adoptConfig: true } });
+		await run.done();
+		await run.engine.syncNow();
+		await run.engine.stop();
+		expect({ asked, faults: notJust(run.fs, asked ? release : vaults) }).toEqual({ asked, faults: [] });
+	}
+});

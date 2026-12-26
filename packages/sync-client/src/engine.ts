@@ -606,8 +606,8 @@ export class SyncEngine {
 	private codeOpen = false;
 	/** This start found plugin code staged: a read cut short within a page may have ended among it, so it is looked at on the first page. */
 	private codeLeft = false;
-	/** What the person asked to be done with Oxidian's own code (`changeOwnCode`), waiting for the next moment nothing is being written. */
-	private readonly codeTurns: (() => Promise<void>)[] = [];
+	/** Who waits for a turn to change Oxidian's own code (`changeOwnCode`). */
+	private readonly codeTurns = new Set<CodeTurn>();
 	/** Wakes the engine when the hour's mobile data makes room again (null: not armed). */
 	private hourTimer: (() => void) | null = null;
 	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
@@ -886,6 +886,7 @@ export class SyncEngine {
 			again: (path) => this.again.add(path),
 			movingFrom: (path) => amongMoves(this.movesFrom, path),
 			waitsForMove: (path, key, then) => this.waitsForMove(path, key, then),
+			whileStarted: (answer) => this.whileStarted(answer),
 			cameBack: (rec) => {
 				if (this.api.forAgent && !this.isWanted(rec)) this.cameBack.set(rec.fileId, rec.path);
 			}
@@ -919,7 +920,9 @@ export class SyncEngine {
 		this.ready = (async () => {
 			await this.claimStore();
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
-			await this.checkFolder();
+			// (Of another folder's store nothing is left: this folder came with the build that is in it.)
+			const isAnew = await this.checkFolder();
+			await this.ctx.ownUpdates!.begin(this.newStore || isAnew);
 			await this.tree.load();
 			await this.ctx.madeEmpty.load();
 			await this.madeHere.load();
@@ -1224,8 +1227,9 @@ export class SyncEngine {
 	 * the folder's state is forgotten (nothing deleted anywhere), and the folder fills from the server. A folder without an
 	 * id gets one, and the store records it.
 	 * → GOTCHA: a start may be cut short at any step of this. `folder-identity.ts` says why the order is what it is.
+	 * @returns whether it started over
 	 */
-	private async checkFolder(): Promise<void> {
+	private async checkFolder(): Promise<boolean> {
 		const { store, fs } = this.ports;
 		const here = await this.folderIdHere();
 		const known = (await store.get<string>(STORE_FOLDER)) ?? null;
@@ -1263,6 +1267,7 @@ export class SyncEngine {
 			if (verdict === 'other-folder' || verdict === 'not-here') this.events.emit('folder-reset', { reason: verdict, files: tracked.length, kept: proven });
 		}
 		if (known !== id) await store.set(STORE_FOLDER, id);
+		return startsOver;
 	}
 
 	/**
@@ -1357,6 +1362,7 @@ export class SyncEngine {
 	async stop(): Promise<void> {
 		if (this.started && this.toldGone.size) this.queueTask(() => this.judgeGone({ last: true }));
 		this.started = false;
+		for (const giveUp of [...this.untilStopped]) giveUp();
 		this.cancelPoll();
 		this.hourTimer?.();
 		this.hourTimer = null;
@@ -1389,6 +1395,23 @@ export class SyncEngine {
 		await this.notes.stop();
 		await this.ctx.madeEmpty.settled();
 		await this.madeHere.settled();
+	}
+
+	/** Ends each wait of `whileStarted`. */
+	private readonly untilStopped = new Set<() => void>();
+
+	/**
+	 * What `answer` brings, unless this engine is stopped first (`Ctx.whileStarted`): a stop doesn't wait for that request, and whatever
+	 * would follow on its answer doesn't happen.
+	 * @throws what `answer` throws; a `network` SyncError once the engine is stopped
+	 */
+	private whileStarted<T>(answer: Promise<T>): Promise<T> {
+		return new Promise<T>((resolve, reject) => {
+			const giveUp = () => reject(new SyncError('network'));
+			this.untilStopped.add(giveUp);
+			void answer.then(resolve, reject).finally(() => this.untilStopped.delete(giveUp));
+			if (!this.started) giveUp();
+		});
 	}
 
 	/** Subscribes over the socket; the answer and later changes arrive as 'subscription' events. */
@@ -5836,6 +5859,8 @@ export class SyncEngine {
 	 *   does it wait for a build of the vault's that is on its way here: that may be held up for good (its content lost on the
 	 *   server, no Wi-Fi, this device removed). What it wrote then counts as a change of the build the vault has, when it is
 	 *   newer by number (`OwnUpdates.overVaults`), so nothing older is put back over it; else the vault's still comes.
+	 * → KEY: that is found out before sync next does anything about these files (`settleOwnCode`), and not here: the server may
+	 *   give no answer now, and Oxidian is about to be reloaded, which waits for this engine's end.
 	 * @param run - `coming`: another build is on its way here from the vault and hasn't gone in yet, so whatever `run`
 	 *   wrote would only be replaced by it (never when `asked`)
 	 * @param asked - the person asked for it, just now
@@ -5845,7 +5870,8 @@ export class SyncEngine {
 	 */
 	changeOwnCode<T>(run: (coming: boolean) => Promise<T>, asked = false): Promise<T> {
 		return new Promise((resolve, reject) => {
-			const turn = async () => {
+			const take = async () => {
+				const { asked } = turn;
 				try {
 					await this.ready;
 					if (!this.started) throw new Error('Sync stopped on this device before Oxidian could be updated.');
@@ -5853,39 +5879,41 @@ export class SyncEngine {
 					const known = this.tree.all().map((rec) => rec.path).filter((path) => isOwnCode(this.ctx, path));
 					const goesIn = asked || this.onlyReads(known);
 					const onItsWay = this.ctx.staging!.coming(dir) || this.waitingUnder(dir, (p) => pluginCodeDir(p, this.ctx.configDir) !== null);
-					const { result, changed } = await this.ctx.ownUpdates!.during(() => run(onItsWay && !goesIn));
+					const { result, changed } = await this.ctx.ownUpdates!.during(() => run(onItsWay && !goesIn), asked);
 					if (goesIn && changed) await this.lookAgainAtOwnCode(dir);
-					// (Known in full and nothing on its way: what it wrote is a change of the vault's build already.)
-					const unknown = !['main.js', 'manifest.json'].every((name) => known.includes(`${dir}/${name}`));
-					if (asked && changed && (onItsWay || unknown)) await this.overVaultsCode();
+					// (Also with a build known in full, and none on its way: a newer one may be in the log, not read yet.)
+					if (asked && changed) this.ownCodeSettled = false;
 					resolve(result);
 				} catch (e) {
 					reject(e);
 				}
 			};
-			if (asked) this.codeTurns.push(turn);
-			this.enqueue(asked ? () => this.takeCodeTurns() : turn);
+			const turn: CodeTurn = { asked, take };
+			this.codeTurns.add(turn);
+			this.enqueue(async () => {
+				if (this.codeTurns.delete(turn)) await take();
+			});
 		});
+	}
+
+	/** The person asks for what waits for its turn by itself (`changeOwnCode`): it has it as soon as if they had asked from the start. */
+	hurryOwnCode(): void {
+		for (const turn of this.codeTurns) turn.asked = true;
+	}
+
+	/** Whether the person waits for a turn: a moment is due when nothing else is being written. */
+	private get codeAsked(): boolean {
+		return [...this.codeTurns].some((turn) => turn.asked);
 	}
 
 	/** Has what the person asked for done (`changeOwnCode`): to be called where nothing else is being written. Never throws. */
 	private async takeCodeTurns(): Promise<void> {
-		for (let turn = this.codeTurns.shift(); turn; turn = this.codeTurns.shift()) await turn();
-	}
-
-	/** Records the build just put here as a change of the one the vault has now (`OwnUpdates.overVaults`). Never throws. */
-	private async overVaultsCode(): Promise<void> {
-		try {
-			await this.ctx.ownUpdates!.overVaults();
-		} catch (e) {
-			// REPORT: the build is in place all the same. The vault's may take its place when that comes.
-			this.events.emit('error', { message: `Couldn't compare Oxidian's update with the vault's: ${e instanceof Error ? e.message : String(e)}` });
-		}
+		for (const turn of this.codeTurns) if (turn.asked && this.codeTurns.delete(turn)) await turn.take();
 	}
 
 	/**
-	 * Lets go of the vault's build of Oxidian that was on its way into `dir`, staged or waiting for Wi-Fi, now that the
-	 * updater put another there: each of its files is looked at again, against that one.
+	 * Lets go of the vault's build of Oxidian that was on its way into `dir`, staged or waiting for Wi-Fi, now that another is
+	 * there which the updater put there: each of its files is looked at again, against that one.
 	 */
 	private async lookAgainAtOwnCode(dir: string): Promise<void> {
 		const waiting = [...this.wifiPaths].filter(([, path]) => isOwnCode(this.ctx, path));
@@ -6933,6 +6961,9 @@ export class SyncEngine {
 		}
 		await this.counting(count, async () => {
 			for (const fileId of listed) {
+				await this.takeCodeTurns();
+				// (Not to be waited for: a new Oxidian starts right after, on the same files.)
+				if (!this.started) return;
 				const rec = this.tree.byFile(fileId);
 				if (!rec?.placeholder) {
 					count.applied(fileId);
@@ -6959,7 +6990,8 @@ export class SyncEngine {
 				else done.push(this.tree.byFile(fileId)!.path);
 			}
 		});
-		await this.ports.store.set(TO_DOWNLOAD, left);
+		// (Stopped, the list stays as it is: the engine started next goes on with it, and passes over what is here by then.)
+		if (this.started) await this.ports.store.set(TO_DOWNLOAD, left);
 		return done;
 	}
 
@@ -7788,17 +7820,24 @@ export class SyncEngine {
 		return !!(await this.ports.store.get<boolean>(READING_ALL));
 	}
 
-	/** Whether `settleOwnCode` is done on this start. */
+	/** Whether `settleOwnCode` is done on this start, and since the person last had a build put here. */
 	private ownCodeSettled = false;
+	private settlingOwnCode: Promise<void> | null = null;
 
 	/**
-	 * Decides whose the build is that this device starts with (`OwnUpdates.settle`): before the log is read, so before
-	 * anything it says of Oxidian's own code is acted on.
+	 * Decides whose the build of Oxidian is that is here (`OwnUpdates.settle`): before the log is read, and before anything it says
+	 * of Oxidian's own code is acted on, or a change of that is sent.
+	 * @throws when the server gives no answer: it's still to be decided then, and what waited for it is tried again
 	 */
 	private async settleOwnCode(): Promise<void> {
 		if (this.ownCodeSettled) return;
+		this.settlingOwnCode ??= this.decideOwnCode().finally(() => (this.settlingOwnCode = null));
+		await this.settlingOwnCode;
+	}
+
+	private async decideOwnCode(): Promise<void> {
 		try {
-			await this.ctx.ownUpdates!.settle();
+			await this.ctx.ownUpdates!.settle(() => this.lookAgainAtOwnCode(ownCodeDir(this.ctx)));
 		} catch (e) {
 			// PROPAGATE: the server gives no answer, so its log can't be read now either.
 			if (transient(e)) throw e;
@@ -7886,6 +7925,8 @@ export class SyncEngine {
 
 	/** The log is read up to and including the entry `seq`, also after a restart: what came before it isn't read again. */
 	private async readTo(seq: number): Promise<void> {
+		// (Stopped, this engine may be ending beside a new one that got further: a reload waits for nobody.)
+		if (!this.started && ((await this.ports.store.get<number>('position')) ?? 0) > seq) return;
 		this.position = seq;
 		this.progressOf.position = seq;
 		await this.ports.store.set('position', seq);
@@ -8085,7 +8126,7 @@ export class SyncEngine {
 		// → GOTCHA: a page is applied whole even if the engine stops meanwhile, unless `through` keeps the place within it: the
 		//   position moves past all of it once it's done, so an entry skipped here would never be read again.
 		for (const [i, entry] of entries.entries()) {
-			if (this.codeTurns.length) {
+			if (this.codeAsked) {
 				await pool.idle();
 				await this.takeCodeTurns();
 			}
@@ -8165,6 +8206,8 @@ export class SyncEngine {
 	private async applyEntry(entry: LogEntry, count: PullCount, alone = false): Promise<void> {
 		// (An agent's machine isn't told where a file it may no longer see was: it knows where it has it.)
 		const path = entry.action === 'hidden' ? entry.path || (this.tree.byFile(entry.fileId)?.path ?? '') : entry.file.path;
+		// (The person may have had a build put here since this read began.)
+		if (isOwnCode(this.ctx, path)) await this.settleOwnCode();
 		// → KEY: written to its old place, it would be back there, and what was moved a file of its own.
 		// (Of this device's own move there's nothing to write: the file has that place here already. Set aside, it would count as changed elsewhere, and come back.)
 		if (this.isAway(entry.action === 'hidden' ? entry.fileId : entry.file.fileId) && !this.isMovedHere(entry)) {
@@ -9253,7 +9296,7 @@ export class SyncEngine {
 		if (fresh.length < 2) return { sent: new Set(), limited: null };
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		const { left, limited } = await uploadNewFiles(this.ctx, fresh, pool, {
-			wanted: () => this.pullWanted || this.codeTurns.length > 0,
+			wanted: () => this.pullWanted || this.codeAsked,
 			run: async () => {
 				await this.takeCodeTurns();
 				await this.pullBetween();
@@ -9286,7 +9329,7 @@ export class SyncEngine {
 		for (const file of files) {
 			await pool.vacancy();
 			if (stop || !this.started) break;
-			if (this.codeTurns.length) {
+			if (this.codeAsked) {
 				await pool.idle();
 				await this.takeCodeTurns();
 			}
@@ -9331,6 +9374,7 @@ export class SyncEngine {
 		let problem: string | null = null;
 		try {
 			if (this.gone) await this.gone.heard();
+			if (isOwnCode(this.ctx, path)) await this.settleOwnCode();
 			await this.syncPath(path, skipUnchanged);
 			if (this.madeHere.has(path)) await this.lookedAtMadeHere(path);
 		} catch (err) {
@@ -9394,6 +9438,14 @@ async function firstBytes(fs: Ports['fs'], path: string): Promise<string> {
 function transient(e: unknown): boolean {
 	if (!(e instanceof SyncError)) return false;
 	return e.code === 'network' || e.code === 'rate-limited' || e.code === 'server-error' || e.code === 'unauthorized' || e.code === 'agent-ended';
+}
+
+/** Somebody waits to change Oxidian's own code (`SyncEngine.changeOwnCode`). */
+interface CodeTurn {
+	/** The person asked for it: it has its turn between two files, not once sync is through with everything. */
+	asked: boolean;
+	/** Has it done. Never throws. */
+	take(): Promise<void>;
 }
 
 /** A file a page moved out of the way for a moment (`stageCrossingMoves`): its id, where it was, where it is. */
