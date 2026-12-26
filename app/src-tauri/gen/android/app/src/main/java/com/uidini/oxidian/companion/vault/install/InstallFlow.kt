@@ -11,12 +11,15 @@ import com.uidini.oxidian.companion.core.ApiError
 import com.uidini.oxidian.companion.core.CompanionException
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.IdentityCheck
+import com.uidini.oxidian.companion.core.LinkState
 import com.uidini.oxidian.companion.core.Pairing
 import com.uidini.oxidian.companion.core.StepUpKey
 import com.uidini.oxidian.companion.core.serverOrigin
 import com.uidini.oxidian.companion.core.vaultFolderName
 import com.uidini.oxidian.companion.mobiledata.MobileData
 import com.uidini.oxidian.companion.mobiledata.installFitsMobileData
+import com.uidini.oxidian.companion.vault.VaultInstaller
+import com.uidini.oxidian.companion.vault.PhoneVault
 import com.uidini.oxidian.companion.vault.DocumentTree
 import com.uidini.oxidian.companion.vault.KnownVault
 import com.uidini.oxidian.companion.vault.Obsidian
@@ -92,11 +95,31 @@ object InstallFlow {
     fun json(context: Context, state: InstallState = load()): JSONObject {
         // Finished, but its vault isn't there any more: the screens offer to install again, from the start.
         if (state.phase == InstallPhase.DONE && KnownVault.gone(context).installed) return json(context, InstallState(keep = state.keep, quietDays = state.quietDays))
+        if (state.guideSeen && !guideDone(context, state)) return json(context, state.copy(guideSeen = false))
         val roaming = MobileData.network(context)?.roaming == true
         val fits = installFitsMobileData(MobileData.stored().limitsFor(roaming), state.estimate, state.estimateFiles)
         return state.toJson(Obsidian.installed(context), metered(context), Core.pairing()?.vaultName ?: "Vault", StepUpKey.support(), fits)
             .put("screenLock", IdentityCheck.hasLock(context))
             .put("nameWarning", inPlaceNameWarning(state.folder, state.inPlace) ?: JSONObject.NULL)
+    }
+
+    /**
+     * @description Whether the guide to opening the vault in Obsidian did its job: it was shown, and Oxidian has started
+     * there since. Until then Obsidian may not know the folder, and asked for the vault by name would open another one.
+     * A folder the app can't look into counts as opened once the guide was shown.
+     */
+    fun guideDone(context: Context, state: InstallState): Boolean {
+        if (!state.guideSeen) return false
+        if (state.phase != InstallPhase.DONE || PhoneVault.state(context) != LinkState.WAITING) return true
+        return PhoneVault.state(context, fresh = true) != LinkState.WAITING
+    }
+
+    /**
+     * @description Whether a vault folder is only half filled: an install into it is under way, or stopped before its end.
+     */
+    fun halfThere(): Boolean {
+        val state = load()
+        return busy(state) || (state.phase == InstallPhase.CONFIRM || state.phase == InstallPhase.FAILED) && (state.folderDone || state.folderId != null)
     }
 
     /**
@@ -130,6 +153,12 @@ object InstallFlow {
     fun folderPicked(context: Context, tree: Uri): JSONObject {
         if (busy(load())) throw CompanionException("busy", "Your vault is already being installed.")
         val pairing = pairing()
+        val before = load()
+        val sameInstall = before.server == serverOrigin(pairing.server) && before.vault == pairing.vaultId
+        // The vault folder an earlier run of this install made or used: picking it (or its folder) again goes on with it.
+        val earlierId = before.folderId.takeIf { sameInstall && before.phase != InstallPhase.DONE }
+        // Before the permission is kept: the picker's own is enough to look.
+        if (DocumentsContract.getTreeDocumentId(tree) != earlierId) refuseVault(context, tree)
         try {
             context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         } catch (e: SecurityException) {
@@ -137,15 +166,8 @@ object InstallFlow {
         }
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val base = vaultFolderName(pairing.vaultName ?: "Vault")
-        val before = load()
         val oldGone = KnownVault.gone(context, fresh = true).installed
-        val sameInstall = before.server == serverOrigin(pairing.server) && before.vault == pairing.vaultId
-        // The vault folder an earlier run of this install made or used: picking it (or its folder) again goes on with it.
-        val earlierId = before.folderId.takeIf { sameInstall && before.phase != InstallPhase.DONE }
         val choice = try {
-            if (rootId != earlierId && DocumentTree(context.contentResolver, tree).children(rootId).any { it.isFolder && it.name == ".obsidian" }) {
-                throw CompanionException("is-vault", "That folder is an Obsidian vault already, and yours can’t go inside it. Pick a new, empty folder, or the folder that one is in.")
-            }
             chooseFolder(DocumentTree(context.contentResolver, tree), tree, rootId, base, earlierId)
         } catch (e: SecurityException) {
             throw CompanionException("vault-write", "The app may not write into that folder. Pick another one, in Documents say.", e)
@@ -184,6 +206,23 @@ object InstallFlow {
         KnownVault.forget()
         if (before.tree != null && before.tree != tree.toString() && (oldGone || !holdsPhoneVault(before))) releaseWrite(context, before.tree)
         return json(context, state)
+    }
+
+    /**
+     * @description Refuses a folder that is an Obsidian vault, or is inside one: a vault in a vault would be synced as part
+     * of the outer one, all over again.
+     * @throws CompanionException `is-vault` or `vault-write`
+     */
+    private fun refuseVault(context: Context, tree: Uri) {
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        val itself = try {
+            DocumentTree(context.contentResolver, tree).children(rootId).any { it.isFolder && it.name == ".obsidian" }
+        } catch (e: SecurityException) {
+            throw CompanionException("vault-write", "The app may not write into that folder. Pick another one, in Documents say.", e)
+        }
+        if (itself || KnownVault.insideVault(primaryStoragePath(tree.authority, rootId))) {
+            throw CompanionException("is-vault", "That folder is in an Obsidian vault already, and yours can’t go inside it. Pick a new, empty folder outside it.")
+        }
     }
 
     /**
@@ -317,6 +356,26 @@ object InstallFlow {
     }
 
     /**
+     * @description The installed vault was found in another folder (the person moved it): the finished install is there
+     * now, and the guide to opening it in Obsidian is due again, as Obsidian only knows the old folder.
+     * @param written - where it is
+     * @returns the tree it was in before, whose permissions the caller gives back; null when there was none
+     */
+    fun moved(context: Context, tree: Uri, written: VaultInstaller.Written, server: String, vault: String): String? {
+        var old: String? = null
+        update(context) { state ->
+            if (busy(state)) return@update state
+            old = state.tree
+            InstallState(
+                phase = InstallPhase.DONE, tree = tree.toString(), folder = written.folder, folderId = written.folderId, inPlace = true,
+                location = written.location, path = written.path, server = server, vault = vault, keep = state.keep, quietDays = state.quietDays,
+                folderDone = true, filesDone = true, linkDone = true,
+            )
+        }
+        return old
+    }
+
+    /**
      * @description Lets go of a folder picked but not installed into (the vault turned out to be on the phone already),
      * keeping what the person chose to keep. A finished, waiting or running install stays.
      */
@@ -327,7 +386,7 @@ object InstallFlow {
             tree = state.tree
             InstallState(server = state.server, vault = state.vault, keep = state.keep, quietDays = state.quietDays)
         }
-        tree?.takeIf { it != Core.vaultSetup().linked?.tree }?.let { releaseWrite(context, it) }
+        tree?.takeIf { it != Core.vaultSetup().linked?.tree }?.let { PhoneVault.release(context, it) }
     }
 
     /** @description Gives back the permission to write a folder the install no longer needs (reading it may still be the link's). */

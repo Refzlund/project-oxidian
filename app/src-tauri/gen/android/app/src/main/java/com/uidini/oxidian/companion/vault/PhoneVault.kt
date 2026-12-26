@@ -28,6 +28,7 @@ import com.uidini.oxidian.companion.core.pathsWithText
 import com.uidini.oxidian.companion.core.storedText
 import com.uidini.oxidian.companion.core.str
 import com.uidini.oxidian.companion.vault.install.InstallFlow
+import com.uidini.oxidian.companion.vault.install.InstallPhase
 import com.uidini.oxidian.companion.work.Background
 import org.json.JSONArray
 import org.json.JSONObject
@@ -161,10 +162,13 @@ object PhoneVault {
 
     /**
      * @description Gives back the permission to read a tree (unlinked, or replaced by another), and to write it unless
-     * the install still holds that folder (its writing is the install's, InstallFlow.kt).
+     * the install still holds that folder (its writing is the install's, InstallFlow.kt). An install that isn't finished
+     * keeps both: it can't go on without them.
      */
     fun release(context: Context, tree: String) {
-        if (InstallFlow.load().tree != tree) {
+        val install = InstallFlow.load()
+        if (install.tree == tree && install.phase != InstallPhase.DONE && install.phase != InstallPhase.IDLE) return
+        if (install.tree != tree) {
             try {
                 context.contentResolver.releasePersistableUriPermission(Uri.parse(tree), Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             } catch (e: SecurityException) {

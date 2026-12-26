@@ -26,6 +26,9 @@ internal class VaultIndex(private val docs: DocumentTree, private val rootId: St
 
     private val entries = ConcurrentHashMap<String, Entry>()
 
+    /** @description Whether the vault folder itself is still there. */
+    fun folderThere(): Boolean = docs.stat(rootId) != null
+
     /** Part files (`*.oxidian-part`) an earlier run left, found by `load`. */
     val leftoverParts = mutableListOf<String>()
 

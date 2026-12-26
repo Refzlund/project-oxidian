@@ -89,6 +89,26 @@ fun holdsMark(root: String, listing: (String) -> List<VaultEntry>?): Boolean? {
     return if (unread) null else false
 }
 
+/** Why the vault mustn't be opened in Obsidian now: the contract's code, and the words for the screen. */
+data class OpenRefusal(val code: String, val words: String)
+
+/**
+ * @description Decides whether the vault may be opened in Obsidian.
+ * @param known - the app knows a folder of the vault (installed or linked)
+ * @param goneFrom - where the vault was, when it is in none of the known folders any more; asked only when one is known
+ * @param halfThere - an install into its folder is under way, or stopped before its end
+ * @param forgottenGone - where the folder unlinked last was, when that is gone; asked only when none is known
+ */
+fun openRefusal(known: Boolean, goneFrom: () -> String?, halfThere: Boolean, forgottenGone: () -> String?): OpenRefusal? {
+    if (!known && halfThere) return OpenRefusal("installing", "Your vault isn’t fully installed yet. You can open it once the install is done.")
+    val where = (if (known) goneFrom() else forgottenGone()) ?: return null
+    return OpenRefusal("vault-gone", "Your vault isn’t in $where any more. If you moved it, choose its folder in Settings → Vault and sync. Otherwise you can install it again there.")
+}
+
+/** @description Every folder a path is in, up to (not with) the storage's root: `/s/A/B/C` in `/s` is in `/s/A/B` and `/s/A`. */
+fun foldersAround(path: String, root: String): List<String> =
+    generateSequence(path.substringBeforeLast('/')) { it.substringBeforeLast('/') }.takeWhile { it.length > root.length && it.startsWith("$root/") }.toList()
+
 /** Which of the folders the app knows the vault is gone from. */
 data class VaultGone(val installed: Boolean = false, val linked: Boolean = false) {
     /**

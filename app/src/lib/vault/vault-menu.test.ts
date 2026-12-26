@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { type HomeVault, homeCard, menuDot, menuOffersInstall, menuOffersOpen } from './vault-menu'
+import { canInstall, type HomeVault, homeCard, menuDot, menuOffersInstall, menuOffersOpen } from './vault-menu'
 
 const fresh: HomeVault = { paired: true, installed: false, gone: false, offerable: true, underway: false, dismissed: false, dotSeen: false }
 
@@ -43,6 +43,16 @@ test('a vault whose folder was deleted is offered again on the start screen, dis
 	expect(menuDot(gone)).toBe(false)
 	expect(homeCard({ ...gone, underway: true })).toBe('installing')
 	expect(homeCard({ ...gone, offerable: false })).toBeNull()
+})
+
+test('a vault read from a folder isn’t installed again, unless that folder is gone', () => {
+	const link = { state: 'linked' as const, folder: 'Family', location: 'Documents/Family' }
+	expect(canInstall(null, null)).toBe(true)
+	expect(canInstall({ state: 'none', link, gone: null }, null)).toBe(false)
+	expect(canInstall({ state: 'none', link: { ...link, state: 'lost' }, gone: 'Documents/Family' }, null)).toBe(true)
+	// A server too old to make codes: only a join link's own code installs.
+	expect(canInstall({ state: 'none', link: null, gone: null }, false)).toBe(false)
+	expect(canInstall({ state: 'ready', link: null, gone: null }, false)).toBe(true)
 })
 
 test('nothing is offered unpaired, or where the vault can’t be installed from the phone', () => {

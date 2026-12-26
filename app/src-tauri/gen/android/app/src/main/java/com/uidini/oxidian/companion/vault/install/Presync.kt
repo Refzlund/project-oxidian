@@ -1,6 +1,7 @@
 package com.uidini.oxidian.companion.vault.install
 
 import android.util.Log
+import com.uidini.oxidian.companion.core.CompanionException
 import com.uidini.oxidian.companion.core.ApiError
 import com.uidini.oxidian.companion.vault.DocumentTree
 import org.json.JSONArray
@@ -734,8 +735,13 @@ internal class Presync(
         }
     }
 
-    /** @description Gives a file up to the plugin, saying why in the log (never its address: no code in it here). */
+    /**
+     * @description Gives a file up to the plugin, saying why in the log (never its address: no code in it here).
+     * @throws CompanionException `vault-write` when the whole vault folder is gone: every other file would only be
+     *   downloaded for nothing, on mobile data maybe
+     */
     private fun giveUp(meta: FileMeta, why: String): Outcome {
+        if (!index.folderThere()) throw CompanionException("vault-write", "The vault’s folder was deleted while your vault was being installed. Choose a folder and install it again.")
         // REPORT: the plugin fetches this file itself; the count reaches the done screen.
         Log.w(TAG, "[oxidian-companion] left ${meta.fileId} to Oxidian: $why")
         return Outcome.GAVE_UP

@@ -60,7 +60,7 @@ class VaultSetupTest {
         val both = VaultSetup(pending, installed, linked)
         assertEquals(both, both.withoutGone(VaultGone()))
         assertEquals(VaultSetup(pending, null, linked, installed), both.withoutGone(VaultGone(installed = true)))
-        assertEquals(VaultSetup(pending, installed, null), both.withoutGone(VaultGone(linked = true)))
+        assertEquals(VaultSetup(pending, installed, null, installed.copy(folder = "Notes", location = "Notes", path = "/s/Notes", server = "", vault = "", at = now)), both.withoutGone(VaultGone(linked = true), "/s/Notes"))
         assertEquals("none", VaultSetup(installed = installed, linked = linked).withoutGone(VaultGone(installed = true, linked = true)).state(now))
     }
 
@@ -72,6 +72,8 @@ class VaultSetupTest {
         assertEquals(installed, unlinked.forgotten)
         assertEquals(unlinked, VaultSetup.fromStored(JSONObject(unlinked.toStored().toString())))
         assertEquals(installed, unlinked.withoutVault().forgotten)
+        // Unpairing and pairing again doesn't make Obsidian forget it.
+        assertEquals(installed, unlinked.afterForget().forgotten)
         assertNull(unlinked.installedAt(installed).forgotten)
         assertNull(unlinked.linking(linked).forgotten)
         assertEquals("/storage/emulated/0/Notes", VaultSetup(linked = linked).withoutVault("/storage/emulated/0/Notes").forgotten?.path)

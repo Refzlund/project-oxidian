@@ -13,6 +13,8 @@
 	  • Gone (the person deleted its folder): the card offers the install again, dismissed before or not.
 */
 
+import type { VaultSetup } from '../native/contract'
+
 /** What is known of the phone's vault, for the start screen and the menu. */
 export interface HomeVault {
 	/** The app is paired. */
@@ -32,6 +34,16 @@ export interface HomeVault {
 	dismissed: boolean
 	/** The menu was opened while its dot showed, for this pairing. */
 	dotSeen: boolean
+}
+
+/**
+ * @description Whether installing can be offered (`HomeVault.offerable`).
+ * @param vault - the phone's vault as the app knows it
+ * @param serverReady - the server can make this phone's codes; null: not known yet
+ */
+export function canInstall(vault: Pick<VaultSetup, 'link' | 'gone' | 'state'> | null, serverReady: boolean | null): boolean {
+	const elsewhere = Boolean(vault?.link) && !vault?.gone
+	return !elsewhere && !(serverReady === false && vault?.state !== 'ready')
 }
 
 /** @description The start screen's vault card: the install going on, the offer, or nothing. */

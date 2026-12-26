@@ -169,9 +169,13 @@ data class VaultSetup(
     /**
      * @description Without the folders the vault is gone from (a new install starts, or it was found in another).
      * @param gone - which those are
+     * @param linkedPath - the linked folder's path, when known
      */
-    fun withoutGone(gone: VaultGone): VaultSetup =
-        copy(installed = installed?.takeIf { !gone.installed }, linked = linked?.takeIf { !gone.linked }, forgotten = installed?.takeIf { gone.installed } ?: forgotten)
+    fun withoutGone(gone: VaultGone, linkedPath: String? = null): VaultSetup = copy(
+        installed = installed?.takeIf { !gone.installed },
+        linked = linked?.takeIf { !gone.linked },
+        forgotten = installed?.takeIf { gone.installed } ?: linked?.takeIf { gone.linked }?.asPlace(linkedPath) ?: forgotten,
+    )
 
     /** @description With note texts read from this folder (or none, `null`). */
     fun linking(folder: LinkedVault?): VaultSetup = copy(linked = folder, forgotten = forgotten.takeIf { folder == null })
@@ -187,7 +191,9 @@ data class VaultSetup(
      * @param linkedPath - the linked folder's path, when it was only linked and that is known
      */
     fun withoutVault(linkedPath: String? = null): VaultSetup =
-        copy(installed = null, linked = null, forgotten = installed ?: linked?.let { InstalledVault(it.folder, it.location, linkedPath, "", "", it.at) } ?: forgotten)
+        copy(installed = null, linked = null, forgotten = installed ?: linked?.asPlace(linkedPath) ?: forgotten)
+
+    private fun LinkedVault.asPlace(path: String?): InstalledVault = InstalledVault(folder, location, path, "", "", at)
 
     /**
      * @description The vault's name in Obsidian on this phone, which is its folder's.
@@ -198,7 +204,7 @@ data class VaultSetup(
         installed?.takeIf { !gone.installed }?.folder ?: linked?.takeIf { !gone.linked }?.folder ?: forgotten?.folder ?: paired
 
     /** @description What survives forgetting the pairing: only where the vault is (see the file note). */
-    fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed, linked = null)
+    fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed, linked = null, forgotten = forgotten)
 
     /**
      * @description The contract's `VaultSetup`. The code itself is never in it.

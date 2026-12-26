@@ -58,13 +58,15 @@ object KnownVault {
         val install = InstallFlow.load().takeIf { it.phase == InstallPhase.DONE }
         val installed = setup.installed?.let { vault ->
             // The permission for the installed folder is the install's, or the link's when that is the same folder.
-            val tree = install?.takeIf { it.path == vault.path && it.location == vault.location }?.let { state -> state.tree?.let { t -> state.folderId?.let { t to it } } }
-                ?: setup.linked?.takeIf { it.location == vault.location }?.let { it.tree to it.root }
-            look(context, tree, vault.path)
+            val trees = listOfNotNull(
+                install?.takeIf { it.path == vault.path && it.location == vault.location }?.let { state -> state.tree?.let { t -> state.folderId?.let { t to it } } },
+                setup.linked?.takeIf { it.location == vault.location }?.let { it.tree to it.root },
+            )
+            look(context, trees, vault.path)
         }
         // One folder, looked at once.
         val linked = if (installed != null && setup.linked?.location == setup.installed.location) installed
-        else setup.linked?.let { look(context, it.tree to it.root, primaryStoragePath(Uri.parse(it.tree).authority, it.root)) }
+        else setup.linked?.let { look(context, listOf(it.tree to it.root), primaryStoragePath(Uri.parse(it.tree).authority, it.root)) }
         val gone = VaultGone(installed == Presence.GONE, linked == Presence.GONE)
         synchronized(lock) { if (round == mine) last = Look(gone, now) }
         return gone
@@ -83,11 +85,19 @@ object KnownVault {
      */
     fun openProblem(context: Context, fresh: Boolean = false): CompanionException? {
         val setup = Core.vaultSetup()
-        val known = setup.installed != null || setup.linked != null
-        if (!known && InstallFlow.installing()) return CompanionException("installing", "Your vault is still being installed. You can open it once that’s done.")
-        val where = if (known) goneFrom(context, fresh) else setup.forgotten?.let { place -> place.location.takeIf { look(context, null, place.path) == Presence.GONE } }
-        where ?: return null
-        return CompanionException("vault-gone", "Your vault isn’t in $where any more. If you moved it, choose its folder in Settings → Vault and sync. Otherwise you can install it again there.")
+        val refusal = openRefusal(
+            known = setup.installed != null || setup.linked != null,
+            goneFrom = { goneFrom(context, fresh) },
+            halfThere = InstallFlow.halfThere(),
+            forgottenGone = { setup.forgotten?.let { place -> place.location.takeIf { look(context, emptyList(), place.path) == Presence.GONE } } },
+        )
+        return refusal?.let { CompanionException(it.code, it.words) }
+    }
+
+    /** @description Whether a path is somewhere inside an Obsidian vault; false where the phone doesn't let the app see. */
+    fun insideVault(path: String?): Boolean {
+        if (path == null || !seesPath(path)) return false
+        return foldersAround(path, Environment.getExternalStorageDirectory().path).any { File(it, ".obsidian").exists() }
     }
 
     /** @description The vault's name in Obsidian on this phone, for a link to it; null when not even the pairing says. */
@@ -103,9 +113,12 @@ object KnownVault {
         throw problem
     }
 
-    /** @description Looks into one folder: with its permission, else by its path. Never throws. */
-    private fun look(context: Context, tree: Pair<String, String>?, path: String?): Presence = try {
-        val granted = tree?.takeIf { (t, _) -> context.contentResolver.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() == t } }
+    /**
+     * @description Looks into one folder: with a permission for it, else by its path. Never throws.
+     * @param trees - the trees it is in and its id in each; the first the app may still read is used
+     */
+    private fun look(context: Context, trees: List<Pair<String, String>>, path: String?): Presence = try {
+        val granted = trees.firstOrNull { (t, _) -> context.contentResolver.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() == t } }
         when {
             granted != null -> throughTree(context, Uri.parse(granted.first), granted.second, path)
             path != null -> byPath(path)

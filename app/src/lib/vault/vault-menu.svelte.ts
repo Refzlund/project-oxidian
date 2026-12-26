@@ -9,7 +9,7 @@ import { notices } from '../notices.svelte'
 import { app } from '../state.svelte'
 import { install } from './install/install.svelte'
 import { flagFor, forgetFlag, pairingKey, rememberFlag } from './pairing-flags'
-import { type HomeVault, homeCard, menuDot, menuOffersInstall, menuOffersOpen } from './vault-menu'
+import { canInstall, type HomeVault, homeCard, menuDot, menuOffersInstall, menuOffersOpen } from './vault-menu'
 
 /** The start screen's vault card and the menu's vault rows. */
 class VaultMenu {
@@ -30,7 +30,7 @@ class VaultMenu {
 			paired: pairing !== null,
 			installed: status?.state === 'installed',
 			gone: Boolean(status?.gone),
-			offerable: (!status?.link || Boolean(status.gone)) && !(install.state?.serverReady === false && status?.state !== 'ready'),
+			offerable: canInstall(status, install.state?.serverReady ?? null),
 			underway: phase !== 'idle' && phase !== 'done',
 			dismissed: key !== null && flagFor('installOffer') === key,
 			dotSeen: key !== null && flagFor('menuDot') === key,

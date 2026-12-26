@@ -3,6 +3,7 @@ package com.uidini.oxidian.companion.vault
 import com.uidini.oxidian.companion.core.InstalledVault
 import com.uidini.oxidian.companion.core.LinkedVault
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Assert.fail
@@ -10,6 +11,27 @@ import org.junit.Test
 
 /** Whether the vault is still in the folder the app knows (`presenceOf`, `holdsMark`, `VaultGone`). */
 class VaultPresenceTest {
+    /** Obsidian opens an empty vault where one was deleted, and half a one while it is being installed: neither is opened. */
+    @Test
+    fun theVaultIsOpenedOnlyWhereItReallyIs() {
+        val not = { null }
+        val gone = { "Documents/Family" }
+        assertNull(openRefusal(known = true, goneFrom = not, halfThere = false, forgottenGone = gone))
+        assertNull(openRefusal(known = false, goneFrom = gone, halfThere = false, forgottenGone = not))
+        assertEquals("vault-gone", openRefusal(known = true, goneFrom = gone, halfThere = false, forgottenGone = not)?.code)
+        assertEquals("vault-gone", openRefusal(known = false, goneFrom = not, halfThere = false, forgottenGone = gone)?.code)
+        assertEquals("installing", openRefusal(known = false, goneFrom = not, halfThere = true, forgottenGone = not)?.code)
+        // Another vault picked meanwhile doesn't close the one that is there.
+        assertNull(openRefusal(known = true, goneFrom = not, halfThere = true, forgottenGone = not))
+    }
+
+    @Test
+    fun aFolderIsLookedAtInEveryFolderAroundIt() {
+        assertEquals(listOf("/s/0/Documents/Him", "/s/0/Documents"), foldersAround("/s/0/Documents/Him/New", "/s/0"))
+        assertEquals(emptyList<String>(), foldersAround("/s/0/Documents", "/s/0"))
+        assertEquals(emptyList<String>(), foldersAround("/elsewhere/A/B", "/s/0"))
+    }
+
     /** The plugin reads a folder's id by this rule (sync-client `FOLDER_ID`); one it can't read would be no id at all. */
     @Test
     fun anInstalledFolderGetsAnIdOfItsOwnThatThePluginReads() {

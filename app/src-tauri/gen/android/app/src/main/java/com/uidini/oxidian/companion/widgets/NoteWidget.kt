@@ -2,8 +2,6 @@ package com.uidini.oxidian.companion.widgets
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,8 +47,6 @@ import com.uidini.oxidian.companion.core.CalendarModel
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.Launches
 import com.uidini.oxidian.companion.core.str
-import com.uidini.oxidian.companion.vault.KnownVault
-import com.uidini.oxidian.companion.vault.Obsidian
 import org.json.JSONObject
 
 /*
@@ -145,15 +141,13 @@ private fun NoteContent(preview: Boolean) {
         else -> Core.noteItem(fileId)
     }
     val title = (item?.str("path") ?: daily?.first)?.let(CalendarModel::noteName) ?: "Note"
-    // Obsidian would open an empty folder in the vault's place: the app shows the note instead.
-    val vaultGone = !preview && KnownVault.openProblem(context) != null
 
     Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             val titleModifier = GlanceModifier.defaultWeight()
             Text(
                 text = if (fileId == null && daily == null) "Note" else title,
-                modifier = if (item != null && !preview) titleModifier.clickable(if (vaultGone && fileId != null) openApp(context, Launches.note(fileId)) else actionStartActivity(inObsidian(Obsidian.open(KnownVault.nameInObsidian(context), item.str("path").orEmpty())))) else titleModifier,
+                modifier = if (item != null && !preview) titleModifier.clickable(actionStartActivity(OpenVaultActivity.note(context, item.str("path").orEmpty(), fileId))) else titleModifier,
                 style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 16.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
             )
@@ -163,17 +157,13 @@ private fun NoteContent(preview: Boolean) {
         }
         when {
             !preview && Core.pairing() == null -> NotPaired(context)
-            daily != null && item == null && vaultGone -> Message("No daily note for today yet.", openApp(context, Launches.pickNote(widgetId)))
-            daily != null && item == null -> Message("No daily note for today yet. Tap to make it in Obsidian.", actionStartActivity(inObsidian(Obsidian.daily(KnownVault.nameInObsidian(context)))))
+            daily != null && item == null -> Message("No daily note for today yet. Tap to make it in Obsidian.", actionStartActivity(OpenVaultActivity.daily(context)))
             fileId == null -> PickButton(openApp(context, Launches.pickNote(widgetId)))
             item == null -> Message("This note isn’t available", openApp(context, Launches.pickNote(widgetId)))
             else -> NoteBody(item, fileId)
         }
     }
 }
-
-/** @description The tap that opens one of Obsidian's own links (Obsidian.kt). */
-private fun inObsidian(link: Uri): Intent = Intent(Intent.ACTION_VIEW, link).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
 /** @description The empty widget's one clear action: a button that opens the note picker. */
 @Composable

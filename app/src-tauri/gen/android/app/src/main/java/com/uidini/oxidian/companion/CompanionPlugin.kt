@@ -429,7 +429,6 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         // Their vault is in there (they moved it, or never lost it): it is used from there rather than installed again.
         if (!InstallFlow.installing() && Core.holdsThisVault(tree)) {
             Core.linkVault(tree)
-            InstallFlow.setAside(activity)
             OxidianGuard.check(activity)
             invoke.ok(InstallFlow.json(activity).put("found", Core.vaultSetup().linked?.location))
             return@run
@@ -549,7 +548,7 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         val obsidian = Obsidian.launchIntent(activity) ?: throw CompanionException("no-obsidian", "Obsidian isn’t installed on this phone.")
         val state = InstallFlow.load()
         val name = state.folder ?: Core.vaultSetup().installed?.folder
-        if (!state.guideSeen || name == null) {
+        if (!InstallFlow.guideDone(activity, state) || name == null) {
             InstallFlow.guideSeen(activity)
             start(obsidian, "Obsidian isn’t installed on this phone.")
         } else {

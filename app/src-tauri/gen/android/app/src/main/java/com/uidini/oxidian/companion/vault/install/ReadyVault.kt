@@ -48,6 +48,17 @@ fun joinFileBytes(server: String, vault: String, code: String, vaultName: String
     return fields.joinToString(",\n\t", prefix = "{\n\t", postfix = "\n}").toByteArray(Charsets.UTF_8)
 }
 
+/** One file of the ready vault as the install writes it: where, and its name in the zip (null: the folder's own id, made here). */
+data class ReadyFile(val path: String, val entry: String?)
+
+/**
+ * @description What of the ready vault is written, in order: everything but the join file (see the file note), then the
+ * folder's own id, without which the plugin could take a new folder for an old one at the same path (`FOLDER_ID_FILE`).
+ * @param files - the zip's files: their path in the vault, and their entry's name
+ */
+fun readyFiles(files: List<Pair<String, String>>): List<ReadyFile> =
+    files.filterNot { (path, _) -> path.equals(JOIN_FILE, ignoreCase = true) }.map { (path, entry) -> ReadyFile(path, entry) } + ReadyFile(FOLDER_ID_FILE, null)
+
 /** Writing the ready vault. */
 internal object ReadyVault {
     /**
@@ -74,9 +85,11 @@ internal object ReadyVault {
                     throw CompanionException("vault-corrupt", e.message ?: "The vault’s download is damaged.", e)
                 }
                 var left = MAX_VAULT_BYTES
-                for ((segments, name) in plan.files) {
-                    val path = segments.joinToString("/")
-                    if (path.equals(JOIN_FILE, ignoreCase = true)) continue
+                for ((path, name) in readyFiles(plan.files.map { (segments, name) -> segments.joinToString("/") to name })) {
+                    if (name == null) {
+                        index.placeNew(path, newFolderId())
+                        continue
+                    }
                     val entry = it.getEntry(name) ?: throw CompanionException("vault-corrupt", "The vault’s download is damaged. Try again.")
                     // Read with the ready vault's own limit: a zip entry can unpack to far more than it downloads as.
                     val bytes = it.getInputStream(entry).use { input -> readUpTo(input, (left + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) }
@@ -84,7 +97,6 @@ internal object ReadyVault {
                     if (left < 0) throw CompanionException("vault-corrupt", "The vault’s files are bigger than a new vault can be, so they weren’t kept.")
                     index.placeNew(path, bytes)
                 }
-                index.placeNew(FOLDER_ID_FILE, newFolderId())
             }
         } finally {
             download.delete()

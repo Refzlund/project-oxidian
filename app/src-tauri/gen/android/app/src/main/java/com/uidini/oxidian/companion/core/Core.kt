@@ -699,10 +699,12 @@ object Core {
         val moved = vaultSetup().installed?.takeIf { KnownVault.gone(appContext, fresh = true).installed }
         linkFolder(LinkedVault(tree.toString(), root, folder, location, System.currentTimeMillis()))
         if (moved != null) {
-            InstallFlow.forgetFinished(appContext)?.let { old -> if (old != tree.toString()) PhoneVault.release(appContext, old) }
-            updateVault { it.installedAt(moved.copy(folder = folder, location = location, path = primaryStoragePath(tree.authority, root))) }
+            val path = primaryStoragePath(tree.authority, root)
+            updateVault { it.installedAt(moved.copy(folder = folder, location = location, path = path)) }
             KnownVault.forget()
-        }
+            val old = InstallFlow.moved(appContext, tree, VaultInstaller.Written(folder, root, location, path), serverOrigin(pairing.server) ?: moved.server, pairing.vaultId)
+            if (old != null && old != tree.toString()) PhoneVault.release(appContext, old)
+        } else InstallFlow.setAside(appContext)
         // Asked again without texts, and the texts the vault holds dropped (offline, `linkFolder` dropped what it could).
         refreshNow()
         vaultJson()
@@ -717,7 +719,7 @@ object Core {
         val gone = KnownVault.gone(appContext, fresh = true)
         if (!gone.installed && !gone.linked) return
         val link = vaultSetup().linked?.tree?.takeIf { gone.linked }
-        updateVault { it.withoutGone(gone) }
+        updateVault { it.withoutGone(gone, pathOf(it.linked)) }
         PhoneVault.forget()
         KnownVault.forget()
         if (link != null && link != tree) PhoneVault.release(appContext, link)
@@ -751,16 +753,19 @@ object Core {
     suspend fun unlinkVault(): JSONObject = withContext(Dispatchers.IO) {
         val link = vaultSetup().linked
         val installed = InstallFlow.forgetFinished(appContext)
-        val linkedPath = link?.let { primaryStoragePath(Uri.parse(it.tree).authority, it.root) }
-        updateVault { it.withoutVault(linkedPath) }
+        updateVault { it.withoutVault(pathOf(link)) }
         PhoneVault.forget()
         KnownVault.forget()
         for (tree in setOfNotNull(link?.tree, installed)) PhoneVault.release(appContext, tree)
         OxidianGuard.vaultForgotten(appContext)
         statusChanged()
-        refreshNow()
+        // In the background: the screen shouldn't wait for the network to say it is done.
+        Background.refreshSoon(appContext, expedited = true)
         status()
     }
+
+    /** @description A linked folder's path on the phone's own storage; null elsewhere. */
+    private fun pathOf(link: LinkedVault?): String? = link?.let { primaryStoragePath(Uri.parse(it.tree).authority, it.root) }
 
     /**
      * @description Records the folder note texts are read from (replacing, and giving back the permission of, any

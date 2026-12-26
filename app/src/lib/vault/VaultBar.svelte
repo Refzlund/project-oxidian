@@ -57,7 +57,7 @@
 	<div class="bar card install">
 		<div class="head">
 			<p class="title">{gone ? 'Your vault isn’t on this phone any more' : 'Vault not on your phone'}</p>
-			<IconButton icon="close" label="Not now" onclick={() => void vaultMenu.dismissOffer()} />
+			<IconButton icon="close" label={gone ? 'Forget the old folder' : 'Not now'} onclick={() => void vaultMenu.dismissOffer()} />
 		</div>
 		{#if gone}<p>It was in {gone}. That folder is gone, or has no vault in it.</p>{/if}
 		<Button icon="folder" wide onclick={() => void vaultMenu.install()} disabled={install.busy}>{gone ? 'Install it again' : 'Install your vault'}</Button>
