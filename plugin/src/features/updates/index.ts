@@ -1,11 +1,17 @@
 import { apiVersion, Notice, Platform, requestUrl } from 'obsidian'
 import type OxidianPlugin from '../../main'
+import { olderVersion } from '@oxidian/protocol'
 import { reloadOxidian } from '../sync/self-update'
 import { ObsidianVaultFs } from '../sync/vault-fs'
+import { comingText, installsByItself } from './coming'
 import { checkDue, checkPlugin, latestServer, type CheckResult, type UpdatePorts } from './updater'
 import { updateServer, WORKFLOW_SOURCE, type ServerUpdateResult } from './server-updater'
 
 const LAST_CHECK = 'oxidian-last-update-check'
+/** The newer version the last check found and left to others, so the page still says so after a restart. */
+const LAST_SEEN = 'oxidian-last-update-seen'
+/** How long an update's reload waits for sync to finish what it's on. */
+const STOP_MS = 10_000
 /** How often to look whether a check is due (a computer that slept through the 6 hours checks soon after waking). */
 const LOOK_EVERY_MS = 15 * 60_000
 
@@ -22,6 +28,9 @@ export class Updates {
 	constructor(private readonly plugin: OxidianPlugin) {}
 
 	register(): void {
+		const { app, manifest } = this.plugin
+		const seen: unknown = app.loadLocalStorage(LAST_SEEN)
+		if (typeof seen === 'string' && olderVersion(manifest.version, seen)) this.last = { kind: 'available', version: seen, reason: null }
 		this.plugin.app.workspace.onLayoutReady(() => void this.checkIfDue())
 		this.plugin.registerInterval(window.setInterval(() => void this.checkIfDue(), LOOK_EVERY_MS))
 	}
@@ -38,6 +47,21 @@ export class Updates {
 	async checkIfDue(): Promise<void> {
 		if (!checkDue(this.plugin.settings.data.updates.auto, this.lastCheck, Date.now())) return
 		await this.check(false)
+	}
+
+	/** What a check or an update under way is doing now, in a few words. */
+	doing = ''
+	/** This device's person is an admin of the vault; null: the server hasn't said yet. */
+	private admin: boolean | null = null
+
+	/** How the newer version a check found (`last`) gets to this device, as sync stands now, and that it can be had at once. */
+	coming(): string {
+		const { settings, sync } = this.plugin
+		return comingText(sync?.stand ?? { kind: 'not-joined', note: null }, { auto: settings.data.updates.auto, admin: this.admin })
+	}
+
+	private notify(): void {
+		for (const fn of this.listeners) fn()
 	}
 
 	/** The check under way, if any. */
@@ -65,11 +89,18 @@ export class Updates {
 	}
 
 	private async runCheck(asked: boolean): Promise<CheckResult> {
+		const { app } = this.plugin
 		const result = await checkPlugin(this.ports(), asked)
-		this.plugin.app.saveLocalStorage(LAST_CHECK, String(Date.now()))
+		app.saveLocalStorage(LAST_CHECK, String(Date.now()))
+		const newer = result.kind === 'available' && result.reason === null ? result.version : result.kind === 'failed' ? result.version : undefined
+		// (A check that failed says nothing of what the one before found.)
+		if (newer || result.kind !== 'failed') app.saveLocalStorage(LAST_SEEN, newer ?? null)
 		this.last = result
+		this.doing = ''
 		if (result.kind === 'installed') new Notice(`Project Oxidian updated to ${result.to}.`)
-		for (const fn of this.listeners) fn()
+		// (The page says it too. But the person may have closed it: on a phone an update can take a while.)
+		if (asked && result.kind === 'failed' && result.version) new Notice(`Project Oxidian couldn't be updated to ${result.version}: ${result.message}`)
+		this.notify()
 		return result
 	}
 
@@ -90,9 +121,7 @@ export class Updates {
 
 	private async runServerUpdate(): Promise<ServerUpdateResult> {
 		const { app, settings } = this.plugin
-		const notify = () => {
-			for (const fn of this.listeners) fn()
-		}
+		const notify = () => this.notify()
 		this.serverResult = null
 		const result = await updateServer({
 			health: async () => (await this.plugin.sync?.serverHealth()) ?? null,
@@ -156,20 +185,33 @@ export class Updates {
 			appVersion: apiVersion,
 			installsByItself: async () => {
 				const sync = this.plugin.sync
-				if (!sync?.device) return { ok: true }
-				// Nobody can be asked who this person is, and sync can't bring the update either.
-				if (sync.startFailed && !sync.engine) return { ok: true }
-				const me = await sync.whoAmI().catch(() => null)
-				if (me?.admin) return { ok: true }
-				if (!me) return { ok: false, reason: 'Waiting to reach your sync server, to know whether this device installs updates.' }
-				return { ok: false, reason: "Your vault's admins' devices install it for everyone. To have it on this device now, press Update now." }
+				if (!sync?.device) return true
+				this.admin = (await sync.whoAmI().catch(() => null))?.admin ?? null
+				return installsByItself(sync.stand, this.admin)
 			},
 			serverProtocol: async () => (await this.plugin.sync?.serverHealth())?.protocol ?? null,
-			alone: (run) => (this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(run) : run(false)),
+			alone: (run, asked) => (this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(run, asked) : run(false)),
+			progress: (text) => {
+				this.doing = text
+				this.notify()
+			},
 			read: async (file) => ((await app.vault.adapter.exists(`${dir}/${file}`)) ? app.vault.adapter.read(`${dir}/${file}`) : null),
 			write: async (file, text) => void (await files.write(`${dir}/${file}`, inPieces(new TextEncoder().encode(text)))),
-			reload: () => reloadOxidian(this.plugin)
+			reload: () => void this.reload()
 		}
+	}
+
+	/**
+	 * Reloads Oxidian into its new files, once the old version has stopped syncing: the two never sync the same folder at once. Not
+	 * waited for longer than `STOP_MS`: what it's on may take as long as the network does.
+	 */
+	private async reload(): Promise<void> {
+		const stopped = this.plugin.sync?.stop().catch((e: unknown) => {
+			// REPORT: the reload stops it anyway.
+			console.error("Oxidian: sync didn't stop cleanly before the update's reload", e)
+		})
+		await Promise.race([stopped, new Promise((resolve) => window.setTimeout(resolve, STOP_MS))])
+		reloadOxidian(this.plugin)
 	}
 }
 

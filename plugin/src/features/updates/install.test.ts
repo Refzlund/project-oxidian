@@ -56,10 +56,18 @@ function phone({ starts = async () => true, sync = null }: { starts?: () => Prom
 		disablePlugin: async () => void log.push('stop'),
 		enablePlugin: async () => (log.push('start'), starts())
 	}
-	Object.assign(app, { plugins, saveLocalStorage: () => {} })
-	const updates = new Updates({ app, manifest: { id: 'project-oxidian', version: '0.1.0', dir: DIR }, sync } as never)
+	const local = new Map<string, unknown>()
+	Object.assign(app, {
+		plugins,
+		loadLocalStorage: (key: string) => local.get(key) ?? null,
+		saveLocalStorage: (key: string, value: unknown) => void (value === null ? local.delete(key) : local.set(key, value))
+	})
+	// (A device that syncs, unless the test's says otherwise.)
+	const syncs = sync && { stand: { kind: 'on' }, stop: async () => void log.push('sync stops'), ...sync }
+	const settings = { data: { updates: { auto: true } } }
+	const updates = new Updates({ app, manifest: { id: 'project-oxidian', version: '0.1.0', dir: DIR }, sync: syncs, settings, registerInterval: () => {} } as never)
 	const text = (name: string) => new TextDecoder().decode(disk.get(`${DIR}/${name}`)?.bytes)
-	return { updates, log, disk, text, known: () => plugins.manifests['project-oxidian'].version }
+	return { updates, log, disk, text, local, settings, known: () => plugins.manifests['project-oxidian'].version }
 }
 
 test('a release takes the place of each old file, the manifest last, then Oxidian starts as the new version, from its manifest read again', async () => {
@@ -145,18 +153,24 @@ test("on a device that syncs, it writes only in the turn sync gives it", async (
 	expect(seen).toEqual([true])
 	expect(log.some((what) => what === `replace ${DIR}/main.js`)).toBe(true)
 
-	// Sync couldn't start: nobody can say whether this person is an admin, and the update may be what mends it.
-	const stuck = phone({ sync: { ...sync, startFailed: true, whoAmI: async () => null } })
-	expect((await stuck.updates.check(false)).kind).toBe('installed')
+	// Sync can bring nothing here, and nobody can say whether this person is an admin: no other device installs it for this one.
+	for (const stand of [{ kind: 'not-started', problem: 'no database' }, { kind: 'off', code: 'revoked' }]) {
+		const stuck = phone({ sync: { ...sync, stand, whoAmI: async () => null } })
+		expect((await stuck.updates.check(false)).kind).toBe('installed')
+	}
 
-	// (Not once sync runs after all: then the server says who may.)
-	const runs = phone({ sync: { ...sync, startFailed: true, engine: {}, whoAmI: async () => null } })
-	expect((await runs.updates.check(false)).kind).toBe('available')
+	// (Not where sync runs, or its server only gives no answer now: then the server says who may.)
+	for (const stand of [{ kind: 'on' }, { kind: 'unreachable', problem: '' }]) {
+		const runs = phone({ sync: { ...sync, stand, whoAmI: async () => null } })
+		expect((await runs.updates.check(false)).kind).toBe('available')
+	}
 
 	// Sync refuses it a turn (it isn't running yet): nothing is written, and the reason is told.
 	const refused = phone({ sync: { ...sync, changeOwnCode: async () => Promise.reject(new Error("Sync isn't running on this device yet.")) } })
-	expect(await refused.updates.check(true)).toEqual({ kind: 'failed', message: "Sync isn't running on this device yet." })
+	notices.length = 0
+	expect(await refused.updates.check(true)).toEqual({ kind: 'failed', message: "Sync isn't running on this device yet.", version: '0.2.0' })
 	expect(refused.log).toEqual([])
+	expect(notices).toEqual(["Project Oxidian couldn't be updated to 0.2.0: Sync isn't running on this device yet."])
 })
 
 test("the button updates the device of someone who isn't an admin, also while an automatic check is leaving it to the admins", async () => {
@@ -181,4 +195,42 @@ test("the button updates the device of someone who isn't an admin, also while an
 	expect(text('main.js')).toBe('old code')
 	expect(await asked).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
 	expect(text('main.js')).toBe(MAIN)
+})
+
+test('it starts as the new version only once the old one has stopped syncing, but not after waiting for that for ever', async () => {
+	const sync = { device: { device: {} }, serverHealth: async () => ({ protocol: 1 }), changeOwnCode: async (run: (coming: boolean) => Promise<unknown>) => run(false) }
+	const { updates, log } = phone({ sync })
+	await updates.check(true)
+	await Bun.sleep(5)
+	expect(log.slice(-4)).toEqual(['sync stops', 'read the manifest again', 'stop', 'start'])
+
+	// What sync is on never ends: the reload comes when it has waited long enough.
+	const waits: { ms: number; run: () => void }[] = []
+	;(globalThis as unknown as { window: object }).window = { setTimeout: (run: () => void, ms: number) => (ms ? void waits.push({ ms, run }) : void globalThis.setTimeout(run, 0)) }
+	const hangs = phone({ sync: { ...sync, stop: () => new Promise(() => {}) } })
+	await hangs.updates.check(true)
+	await Bun.sleep(5)
+	expect(hangs.log).not.toContain('start')
+	expect(waits.map(({ ms }) => ms)).toEqual([10_000])
+	waits[0].run()
+	await Bun.sleep(5)
+	expect(hangs.log.at(-1)).toBe('start')
+})
+
+test('an update found and left to the admins is still told of after a restart, until this device has it', async () => {
+	;(globalThis as unknown as { window: object }).window = { setTimeout: globalThis.setTimeout, setInterval: () => 0 }
+	const sync = { device: { device: {} }, whoAmI: async () => ({ name: 'Basia', admin: false }), serverHealth: async () => ({ protocol: 1 }), changeOwnCode: async (run: (coming: boolean) => Promise<unknown>) => run(false) }
+	const first = phone({ sync })
+	await first.updates.check(false)
+	const restarted = (local: Map<string, unknown>) => {
+		const next = phone({ sync })
+		for (const [key, value] of local) next.local.set(key, value)
+		;(next.updates as unknown as { plugin: { app: { workspace: object } } }).plugin.app.workspace = { onLayoutReady: () => {} }
+		next.updates.register()
+		return next
+	}
+	const again = restarted(first.local)
+	expect(again.updates.last).toEqual({ kind: 'available', version: '0.2.0', reason: null })
+	await again.updates.check(true)
+	expect(restarted(again.local).updates.last).toBeNull()
 })

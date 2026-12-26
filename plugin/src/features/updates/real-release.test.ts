@@ -25,12 +25,13 @@ test.skipIf(!!process.env.OXIDIAN_OFFLINE)('updates from the real latest release
 		id: 'project-oxidian',
 		version: '0.0.9',
 		appVersion: '1.15.1',
-		installsByItself: async () => ({ ok: true }),
+		installsByItself: async () => true,
 		serverProtocol: async () => null,
 		alone: (run) => run(false),
 		read: async (file) => ((await Bun.file(join(dir, file)).exists()) ? Bun.file(join(dir, file)).text() : null),
 		write: (file, text) => Bun.write(join(dir, file), text).then(() => {}),
-		reload: () => void (reloaded = true)
+		reload: () => void (reloaded = true),
+		progress: () => {}
 	}
 	try {
 		// The build it updates from: with no files there, Oxidian was uninstalled and nothing is written.

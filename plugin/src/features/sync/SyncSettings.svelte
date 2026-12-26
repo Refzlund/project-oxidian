@@ -7,6 +7,7 @@
 	import type { SyncController } from './index'
 	import { parseSetupLink } from './invite'
 	import { joinFormNames } from './join-file'
+	import { standText } from './stand'
 	import RulesEditor from './RulesEditor.svelte'
 	import SyncStatus from './SyncStatus.svelte'
 	import HeldFiles from './HeldFiles.svelte'
@@ -32,6 +33,10 @@
 	const device = $derived.by(() => {
 		void tick
 		return sync.device
+	})
+	const stand = $derived.by(() => {
+		void tick
+		return sync.stand
 	})
 
 	/** What the agents list works through: the same one for as long as sync runs, null without it. */
@@ -231,6 +236,7 @@
 		<button class="mod-warning" disabled={busy} onclick={() => run(() => sync.unpair())}>Unpair</button>
 	</SettingItem>
 {:else}
+	<SettingItem name="Sync" description={standText(stand)} />
 	<SettingItem
 		name="Your own sync server"
 		description="Oxidian syncs through a small server on your own Cloudflare account. Deploying it takes a couple of minutes, and the free plan covers a personal vault. Cloudflare's R2 storage must be switched on in your account, and Cloudflare may ask for a card for it."

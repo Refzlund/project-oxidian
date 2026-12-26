@@ -6,6 +6,7 @@
 	import Toggle from '../../ui/Toggle.svelte'
 	import type { SettingsStore } from '../../settings/settings-store.svelte'
 	import type { SyncController } from '../sync'
+	import { standText } from '../sync/stand'
 	import { formatAgo } from '../sync/status-text'
 	import type { Updates } from './index'
 	import { PLUGIN_REPO } from './updater'
@@ -23,6 +24,11 @@
 
 	let tick = $state(0)
 	$effect(() => updates.onChange(() => tick++))
+	// How an update gets here follows from how sync stands: looked at once a second while this page is open.
+	$effect(() => {
+		const timer = window.setInterval(() => tick++, 1000)
+		return () => window.clearInterval(timer)
+	})
 	let busy = $state(false)
 	/** The plugin's own check, or its update, is under way. */
 	let checking = $state(false)
@@ -32,20 +38,30 @@
 
 	const status = $derived.by(() => {
 		void tick
+		if (updates.doing) return updates.doing
 		const r = updates.last
 		const when = updates.lastCheck ? ` Last checked ${formatAgo(updates.lastCheck, Date.now())}.` : ''
 		if (!r) return `Version ${version}.${when}`
 		if (r.kind === 'current') return `Version ${version} is the newest.${when}`
 		if (r.kind === 'installed') return `Updated from ${r.from} to ${r.to}; reloading.`
-		if (r.kind === 'available') return `Version ${r.version} is available (you have ${version}). ${r.reason}`
+		if (r.kind === 'available') return `Version ${r.version} is available (you have ${version}). ${r.reason ?? updates.coming()}`
+		if (r.version) return `Couldn't update to ${r.version} (you have ${version}): ${r.message}${when}`
 		return `Couldn't check: ${r.message}${when}`
+	})
+
+	/** Whether sync runs here at all: an update may be waited for that can only come through it. */
+	const syncStatus = $derived.by(() => {
+		void tick
+		return sync ? standText(sync.stand) : null
 	})
 
 	/** The button installs what it finds, so once an update is known it says so. */
 	const pluginButton = $derived.by(() => {
 		void tick
 		if (checking) return 'Updating…'
-		return updates.last?.kind === 'available' ? 'Update now' : 'Check now'
+		const r = updates.last
+		if (r?.kind === 'failed' && r.version) return 'Try again'
+		return r?.kind === 'available' ? 'Update now' : 'Check now'
 	})
 
 	async function loadServer() {
@@ -146,6 +162,9 @@
 <SettingItem name="Check for updates" description={status}>
 	<button disabled={busy} onclick={checkNow}>{pluginButton}</button>
 </SettingItem>
+{#if syncStatus}
+	<SettingItem name="Sync on this device" description={syncStatus} />
+{/if}
 {#if sync?.device}
 	<SettingItem name="Update the server automatically" description={serverText}>
 		{#if server && admin}

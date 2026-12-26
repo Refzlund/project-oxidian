@@ -41,6 +41,7 @@ import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type 
 import type { NoteText } from './rules'
 import { bigDownload, describe } from './status-text'
 import { SyncProgressNotice, SyncStatusBar } from './status'
+import { standOf, type SyncStand } from './stand'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { registerAgents, type AgentsFeature } from './agents/register'
@@ -294,7 +295,7 @@ export class SyncController {
 		const asks = new Asks({
 			disk: askDisk(node<typeof import('node:fs')>('fs').promises, base),
 			engine: () => this.engine,
-			starting: () => !!this.device && !this.startFailed,
+			starting: () => !!this.device && this.startProblem === null,
 			sha256: () => {
 				const hash = createHash('sha256')
 				return { update: (bytes) => hash.update(bytes), digest: () => hash.digest('hex') }
@@ -333,17 +334,30 @@ export class SyncController {
 	 * @throws what starting the engine throws; the engine is stopped and dropped first, so nothing syncs half-started
 	 */
 	async start(takeFrom?: string): Promise<void> {
-		this.startFailed = false
+		this.startProblem = null
+		this.starting = true
 		try {
 			await this.startEngine(takeFrom)
 		} catch (e) {
-			this.startFailed = true
+			this.startProblem = e instanceof Error ? e.message : String(e)
 			throw e
+		} finally {
+			this.starting = false
+			this.emit()
 		}
 	}
 
-	/** Sync couldn't start on this device, and nothing has started it since: only an update of Oxidian may help. */
-	startFailed = false
+	/** Why sync couldn't start on this device, when nothing has started it since: only an update of Oxidian may help. */
+	startProblem: string | null = null
+	/** Sync is starting: nothing it says of itself yet means anything. */
+	starting = false
+	/** Why the vault this device came with couldn't join by itself, as the person was told (its join file, see join-file.ts). */
+	private joinNote: string | null = null
+
+	/** Whether sync runs on this device, and what it waits for. */
+	get stand(): SyncStand {
+		return standOf({ joined: !!this.device, note: this.joinNote, starting: this.starting, problem: this.startProblem, progress: this.progress })
+	}
 
 	private async startEngine(takeFrom?: string): Promise<void> {
 		const state = this.device
@@ -545,7 +559,7 @@ export class SyncController {
 
 	async stop(): Promise<void> {
 		// Another start may follow, in another instance of Oxidian too: this one's updater must not write beside its sync.
-		this.startFailed = false
+		this.startProblem = null
 		// First, before anything is awaited: the plugin may be unloading (closed, or updating itself).
 		this.progressNotice.close()
 		this.question.over()
@@ -657,7 +671,12 @@ export class SyncController {
 			deviceName: () => this.defaultDeviceName(),
 			join: (link, deviceName, personName) => this.join(link, deviceName, personName),
 			ask: (link, message, names) => this.askToJoin(link, message, names),
-			notify: (message, sticky) => void new Notice(message, sticky ? 0 : undefined)
+			notify: (message, sticky) => {
+				// (What stays on the screen is what went wrong: settings go on saying it once it's closed.)
+				if (sticky) this.joinNote = message
+				new Notice(message, sticky ? 0 : undefined)
+				this.emit()
+			}
 		}
 	}
 
@@ -880,12 +899,13 @@ export class SyncController {
 	 * `SyncEngine.changeOwnCode`.
 	 * → KEY: where sync couldn't start, `run` runs all the same. Nothing else writes there then, and a version whose sync
 	 *   can't start would otherwise be one no device ever gets out of.
+	 * @param asked - the person asked for it just now: it doesn't wait for a long sync to end
 	 * @throws what `run` throws, or that sync hasn't started yet (it starts with Oxidian: nothing may change the files it
 	 *   is about to look at)
 	 */
-	async changeOwnCode<T>(run: (coming: boolean) => Promise<T>): Promise<T> {
-		if (this.engine) return this.engine.changeOwnCode(run)
-		if (!this.startFailed) throw new Error("Sync isn't running on this device yet.")
+	async changeOwnCode<T>(run: (coming: boolean) => Promise<T>, asked = false): Promise<T> {
+		if (this.engine) return this.engine.changeOwnCode(run, asked)
+		if (this.startProblem === null) throw new Error("Sync isn't running on this device yet.")
 		const { adapter, configDir } = this.plugin.app.vault
 		// (The updater writes it last, whatever else changed.)
 		const manifest = `${configDir}/plugins/${this.plugin.manifest.id}/manifest.json`
@@ -1019,6 +1039,7 @@ export class SyncController {
 	 */
 	private async paired(state: DeviceState, joinedCodeHash?: string): Promise<void> {
 		this.pairedHere = true
+		this.joinNote = null
 		const pairing = newPairing(state)
 		saveDevice(this.plugin.app, pairing)
 		// After the pairing is saved: a hash in a database no pairing names would be read by nothing. The database is

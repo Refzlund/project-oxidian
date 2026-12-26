@@ -25,7 +25,8 @@ function ports(over: Partial<UpdatePorts> & { release?: Record<string, unknown>;
 		id: 'project-oxidian',
 		version: '0.1.0',
 		appVersion: '1.15.1',
-		installsByItself: async () => ({ ok: true }),
+		installsByItself: async () => true,
+		progress: () => {},
 		serverProtocol: async () => null,
 		alone: (run) => run(false),
 		read: async (file) => disk.get(file) ?? null,
@@ -58,8 +59,8 @@ test('the same or an older version changes nothing', async () => {
 })
 
 test("by itself, the device of someone who isn't an admin only says an update exists; asked, it installs it at once", async () => {
-	const member = ports({ installsByItself: async () => ({ ok: false, reason: "Your vault's admins install it." }) })
-	expect(await checkPlugin(member.p, false)).toEqual({ kind: 'available', version: '0.2.0', reason: "Your vault's admins install it." })
+	const member = ports({ installsByItself: async () => false })
+	expect(await checkPlugin(member.p, false)).toEqual({ kind: 'available', version: '0.2.0', reason: null })
 	expect(member.written).toEqual([])
 	expect(await checkPlugin(member.p, true)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
 	expect([member.written.length, member.reloads()]).toEqual([3, 1])
@@ -94,7 +95,7 @@ test("nothing is written when the release isn't right: another plugin, a mismatc
 		expect(reloads()).toBe(0)
 	}
 	const missing = ports({ release: { tag_name: '0.2.0', assets: [{ name: 'manifest.json', browser_download_url: 'https://dl/manifest.json' }] } })
-	expect(await checkPlugin(missing.p, true)).toEqual({ kind: 'failed', message: 'The release lacks main.js.' })
+	expect(await checkPlugin(missing.p, true)).toEqual({ kind: 'failed', message: 'The release lacks main.js.', version: '0.2.0' })
 	expect(missing.written).toEqual([])
 })
 
@@ -110,7 +111,7 @@ test("a file that doesn't arrive on the disk whole, or can't be written, puts th
 				await write(file, text.slice(0, 2))
 				if (how === 'throws') throw new Error('No space left on device.')
 			}
-			expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: how === 'throws' ? 'No space left on device.' : `${bad} could not be written whole.` })
+			expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: how === 'throws' ? 'No space left on device.' : `${bad} could not be written whole.`, version: '0.2.0' })
 			expect(Object.fromEntries(disk)).toEqual(OLD)
 			expect(reloads()).toBe(0)
 		}
@@ -120,7 +121,7 @@ test("a file that doesn't arrive on the disk whole, or can't be written, puts th
 test("the old files that can't be put back are said along with what went wrong first", async () => {
 	const { p } = ports()
 	p.write = async () => Promise.reject(new Error('No space left on device.'))
-	expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: 'No space left on device. The old files could not all be put back either: No space left on device.' })
+	expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: 'No space left on device. The old files could not all be put back either: No space left on device.', version: '0.2.0' })
 })
 
 test('stopped after any of its writes, it leaves code that loads: the manifest goes last', async () => {
@@ -184,7 +185,7 @@ test("a build went in from the vault while it waited for its turn: the release g
 test('uninstalled while it downloaded: its folder is not written back', async () => {
 	const { p, written, disk, reloads } = ports()
 	p.alone = (run) => (disk.clear(), run(false))
-	expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: 'Oxidian was uninstalled before its update could go in.' })
+	expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: 'Oxidian was uninstalled before its update could go in.', version: '0.2.0' })
 	expect([written, reloads()]).toEqual([[], 0])
 })
 
@@ -204,9 +205,29 @@ test('a release needing a newer Obsidian waits', async () => {
 	expect(written).toEqual([])
 })
 
-test('a network failure is reported, not thrown', async () => {
+test('a network failure is reported, not thrown, and says whether it was the check or the update that failed', async () => {
 	const { p } = ports({ getJson: async () => Promise.reject(new Error('offline')) })
 	expect(await checkPlugin(p, true)).toEqual({ kind: 'failed', message: 'offline' })
+	const later = ports({ getText: async () => Promise.reject(new Error('offline')) })
+	expect(await checkPlugin(later.p, true)).toEqual({ kind: 'failed', message: 'offline', version: '0.2.0' })
+})
+
+test("it says what it is doing, and whether the person asked goes along to whoever gives it its turn", async () => {
+	for (const asked of [true, false]) {
+		const said: string[] = []
+		const { p } = ports({
+			progress: (text) => void said.push(text),
+			alone: (run, by) => (said.push(`its turn, asked: ${by}`), run(false))
+		})
+		expect((await checkPlugin(p, asked)).kind).toBe('installed')
+		expect(said).toEqual([
+			'Looking for a newer version…',
+			'Downloading 0.2.0…',
+			"0.2.0 is downloaded, and goes in as soon as sync is done with the file it's on…",
+			`its turn, asked: ${asked}`,
+			'Putting 0.2.0 in place…'
+		])
+	}
 })
 
 test('the newest server, and when a check is due', async () => {

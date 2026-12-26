@@ -150,3 +150,22 @@ test('missing files that were asked to come back: said as that, with how many ar
 		'1 file from the folder "Work" is gone from this device. Bring it back, or delete it for everyone. Until you choose, it isn\'t deleted on the server. Everything else keeps syncing.'
 	)
 })
+
+test("a device the server lets in no more isn't said to retry: it says that nothing syncs, and what to do", () => {
+	const none = { failed: 0, notTried: 0, sample: [], pullFailed: 'x' }
+	const removed = at({ connected: false, state: 'offline', refusal: 'revoked', incomplete: none, lastSynced: 1 })
+	expect(removed.connection).toBe('Not connected to oxidian-sync.me.workers.dev.')
+	expect(removed.activity).toStartWith('Not syncing: this device was removed from the vault. Its files stay here.')
+	expect(removed.short).toBe('Not syncing: this device was removed from the vault')
+	// Also while it asks about missing files: no answer to that goes anywhere.
+	expect(at({ connected: false, state: 'paused', refusal: 'revoked', incomplete: none }).activity).toBe(removed.activity)
+
+	const clock = at({ connected: false, state: 'offline', refusal: 'unauthorized', incomplete: none })
+	expect(clock.activity).toContain('date and time')
+	expect(clock.short).toBe('Not syncing: see Oxidian settings')
+	// Out of reach only: it does retry.
+	const away = at({ connected: false, state: 'offline', refusal: 'network', incomplete: none })
+	expect([away.connection, away.activity]).toEqual(['Not connected to oxidian-sync.me.workers.dev. Retrying; changes are kept on this device until then.', 'Offline. Not synced yet.'])
+	const full = at({ connected: false, state: 'offline', refusal: 'rate-limited', incomplete: { ...none, pullFailed: 'The server is over its request limit.' } })
+	expect(full.activity).toBe('Offline. Not synced yet. The server is over its request limit.')
+})

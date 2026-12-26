@@ -4,6 +4,7 @@
 	import type { DeviceState } from './device-store'
 	import type { SyncController } from './index'
 	import { missingWords } from './notice-text'
+	import { standText, type SyncStand } from './stand'
 	import { describe } from './status-text'
 
 	interface Props {
@@ -17,6 +18,7 @@
 	let { sync, device, serverVersion, busy, run }: Props = $props()
 
 	let progress = $state<SyncProgress | null>(null)
+	let stand = $state<SyncStand>({ kind: 'starting' })
 	let now = $state(Date.now())
 	let me = $state<{ name: string; admin: boolean } | null>(null)
 
@@ -24,6 +26,7 @@
 	$effect(() => {
 		const update = () => {
 			progress = sync.progress
+			stand = sync.stand
 			now = Date.now()
 		}
 		update()
@@ -38,7 +41,7 @@
 </script>
 
 <SettingItem name="Status" heading />
-{#if text && progress}
+{#if text && progress && stand.kind !== 'starting'}
 	<SettingItem name="Connection" description={text.connection}>
 		<button disabled={busy} onclick={() => run(() => sync.engine?.syncNow() ?? Promise.resolve())}>Sync now</button>
 	</SettingItem>
@@ -65,7 +68,11 @@
 		<SettingItem name="Last problem" description={text.problem} />
 	{/if}
 {:else}
-	<SettingItem name="Sync" description="Starting…" />
+	<SettingItem name="Sync" description={standText(stand)}>
+		{#if stand.kind === 'not-started'}
+			<button disabled={busy} onclick={() => run(() => sync.start())}>Try again</button>
+		{/if}
+	</SettingItem>
 {/if}
 
 <SettingItem name="This device" heading />

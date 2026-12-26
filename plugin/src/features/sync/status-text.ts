@@ -1,5 +1,6 @@
 import type { SyncProgress } from '@oxidian/sync-client'
 import { missingText, missingWords } from './notice-text'
+import { offCode, offText } from './stand'
 
 const count = (n: number) => n.toLocaleString('en-US')
 
@@ -78,7 +79,8 @@ function unseenText(parts: NonNullable<SyncProgress['unseen']>): string {
 /** Everything the settings and the status bar say about sync, from one progress snapshot. */
 export function describe(p: SyncProgress, server: string, now: number): StatusText {
 	const host = server.replace(/^https?:\/\//, '').replace(/\/$/, '')
-	const connection = p.connected ? `Connected to ${host}` : `Not connected to ${host}. Retrying; changes are kept on this device until then.`
+	const off = offCode(p)
+	const connection = p.connected ? `Connected to ${host}` : `Not connected to ${host}.${off ? '' : ' Retrying; changes are kept on this device until then.'}`
 	const behind = p.log.head - p.log.position
 	const holds = (p.unseen ?? []).filter(({ files }) => files > 0)
 	const empty = (p.unseen ?? []).filter(({ files }) => files === 0)
@@ -86,7 +88,11 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 	let fraction: number | null = null
 	let short: string
 	let beside: string | null = null
-	if (p.state === 'paused') {
+	if (off) {
+		// Whatever else it knows: none of it moves on.
+		activity = offText(off)
+		short = off === 'revoked' ? 'Not syncing: this device was removed from the vault' : 'Not syncing: see Oxidian settings'
+	} else if (p.state === 'paused') {
 		const missing = p.missing ? missingText(p.missing) : 'Many files are gone from this device.'
 		const { back, them, until } = missingWords(p.missing?.files ?? 0)
 		activity = `${missing} ${back}, or delete ${them} for everyone. ${until} Everything else keeps syncing.`
@@ -136,13 +142,15 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		short = `Sync incomplete: ${parts.join(', ')}`
 	} else if (p.state === 'offline') {
 		activity = p.lastSynced ? `Offline. Last in sync ${formatAgo(p.lastSynced, now)}.` : 'Offline. Not synced yet.'
+		// The server was reached, and says why it doesn't go on.
+		if (p.refusal === 'rate-limited' || p.refusal === 'server-error') activity += ` ${p.incomplete.pullFailed}`
 		short = 'Offline: changes are kept and sent when back online'
 	} else {
 		activity = p.lastSynced ? `Up to date (checked ${formatAgo(p.lastSynced, now)})` : 'Up to date'
 		if (empty.length) activity += `, but for what this device can't look at: ${unseenText(empty)}`
 		short = 'Synced'
 	}
-	if (p.current) activity += ` · ${p.current}`
+	if (p.current && !off) activity += ` · ${p.current}`
 	const transferred = `Sent ${count(p.uploaded.files)} file${p.uploaded.files === 1 ? '' : 's'} (${formatBytes(p.uploaded.bytes)}) · received ${count(p.downloaded.files)} (${formatBytes(p.downloaded.bytes)})`
 	const synced = `${count(p.synced)} file${p.synced === 1 ? '' : 's'} on this device in sync with the server`
 	const problem = p.lastError ? `${p.lastError.path ? `${p.lastError.path}: ` : ''}${p.lastError.message} (${formatAgo(p.lastError.at, now)})` : null

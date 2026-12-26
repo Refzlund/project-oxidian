@@ -123,7 +123,7 @@ describe("the controller and the engine's database", () => {
 		expect(ran).toEqual([])
 
 		expect(((await quietly(() => sync.start())) as Error).message).toBe('stop here')
-		expect(sync.startFailed).toBe(true)
+		expect(sync.stand).toEqual({ kind: 'not-started', problem: 'stop here' })
 		// It found nothing to install: what sync knows still holds.
 		await update('the old')
 		expect(await store.get(MARKS_ITS_UPDATES)).toEqual({})
