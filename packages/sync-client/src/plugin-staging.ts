@@ -129,6 +129,11 @@ export class PluginStaging {
 		return this.staged.has(path);
 	}
 
+	/** Whether anything waits in staging to go in. */
+	get any(): boolean {
+		return this.staged.size > 0;
+	}
+
 	/** Whether the server's `remote` is what waits in staging for `path`. */
 	holds(path: string, remote: FileMeta): boolean {
 		return this.staged.get(path)?.remote.hash === remote.hash;

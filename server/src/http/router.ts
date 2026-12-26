@@ -344,7 +344,9 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'GET' && rest === 'changes') {
 		const since = Number(url.searchParams.get('since') ?? 0);
 		if (!Number.isInteger(since) || since < 0) return fail('bad-request');
-		return json(await call('changes', p, since));
+		const most = url.searchParams.get('most');
+		if (most !== null && !/^[1-9]\d{0,5}$/.test(most)) return fail('bad-request');
+		return json(await call('changes', p, since, ...(most === null ? [] : [Number(most)])));
 	}
 	if (method === 'GET' && rest === 'snapshot') return json(await call('snapshot', p));
 	if (method === 'GET' && rest === 'invites/preview') return json(await call('invitePreview', p));

@@ -1,3 +1,4 @@
+import type { ErrorCode } from '@oxidian/protocol';
 import type { Unseen } from './ports';
 
 /** What the engine is doing and has done, for a status display. A plain snapshot: safe to keep or compare. */
@@ -57,6 +58,10 @@ export interface SyncProgress {
 	 * the last pass over this device's files ended early (the vault's folder can't be listed, say): none of them is taken for deleted.
 	 */
 	incomplete: { failed: number; notTried: number; sample: { path: string; message: string }[]; pullFailed: string | null; lookFailed?: string };
+	/** The server's reason why the last read of its changes failed (`incomplete.pullFailed` in words). Left out: it gave none. */
+	refusal?: ErrorCode;
+	/** This device hasn't read all of the server's changes even once: its first sync isn't through. Nothing made here goes up before. */
+	first?: true;
 	/**
 	 * The parts of this device's vault that the last look couldn't see, and how many of the synced files here lie in each. Those files are
 	 * neither compared nor taken for deleted, and while there are any, nothing claims to be in sync. Left out: it saw everything.
@@ -143,6 +148,10 @@ export class Progress {
 	notTried = 0;
 	/** Why the last read of the server's changes failed, until one succeeds. */
 	pullFailed: string | null = null;
+	/** `SyncProgress.refusal`. */
+	pullCode: ErrorCode | null = null;
+	/** `SyncProgress.first`. */
+	first = false;
 	/** Why the last pass ended early for another reason than the server's, until one doesn't. */
 	lookFailed: string | null = null;
 	/** See `SyncProgress.unseen`. */
@@ -176,6 +185,8 @@ export class Progress {
 				pullFailed: this.pullFailed,
 				...(this.lookFailed === null ? {} : { lookFailed: this.lookFailed })
 			},
+			...(this.pullCode ? { refusal: this.pullCode } : {}),
+			...(this.first ? { first: true as const } : {}),
 			...(this.unseen.length ? { unseen: this.unseen.map((part) => ({ ...part })) } : {}),
 			conflictCap: this.conflictCap && { ...this.conflictCap, paths: [...this.conflictCap.paths] },
 			...(this.paused && this.missing ? { missing: { ...this.missing } } : {}),

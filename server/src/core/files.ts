@@ -293,13 +293,14 @@ export class Files {
 		});
 	}
 
-	changes(reader: Reader, since: number): LogPage {
+	/** @param most - entries of the log the page is made of, at most (an agent's: always `LIMITS.changesPage`) */
+	changes(reader: Reader, since: number, most: number = LIMITS.changesPage): LogPage {
 		if (reader.agent) return this.agentChanges(reader, reader.agent, since);
 		const rows = this.sql.all<LogRow>(
 			'SELECT seq, file_id, action, path, from_path, person FROM log WHERE seq > ? AND (person IS NULL OR person = ?) ORDER BY seq LIMIT ?',
 			since,
 			reader.person,
-			LIMITS.changesPage
+			most
 		);
 		const entries: LogEntry[] = [];
 		for (const r of rows) {
@@ -315,7 +316,7 @@ export class Files {
 			if (r.action === 'rename') entries.push({ seq: r.seq, action: 'rename', file, from: r.from_path ?? '' });
 			else entries.push({ seq: r.seq, action: r.action as 'put' | 'note' | 'delete', file });
 		}
-		const more = rows.length === LIMITS.changesPage;
+		const more = rows.length === most;
 		return { entries, next: more ? rows[rows.length - 1].seq : Math.max(since, this.head()), more };
 	}
 

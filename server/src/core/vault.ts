@@ -91,6 +91,7 @@ import { MESSAGE_SHARE, type MachineInfo, type Over } from './agents';
 import type { VaultHost } from './vault-host';
 import { CleanUp, VERSION_KEEP_MS } from './clean-up';
 import { Files } from './files';
+import { FIRST_READ_PAGE, FirstReads } from './first-read';
 import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
 import { FactsReread, type NoteReread } from './facts-reread';
@@ -241,6 +242,7 @@ function isPrivateRow(row: FileRow): boolean {
 
 export class VaultCore {
 	readonly people: People;
+	private readonly firstReads: FirstReads;
 	readonly files: Files;
 	readonly cleanUp: CleanUp;
 	readonly notes: NoteHost;
@@ -295,6 +297,7 @@ export class VaultCore {
 		this.sql = sql;
 		this.configDir = options.configDir ?? '.obsidian';
 		this.people = new People(sql, now);
+		this.firstReads = new FirstReads(sql);
 		this.files = new Files(sql, this.configDir, now, this.people.agents, this.meter);
 		this.cleanUp = new CleanUp(sql, now, this.meter);
 		this.notes = new NoteHost(sql);
@@ -2015,8 +2018,17 @@ export class VaultCore {
 		return results;
 	}
 
-	changes(p: Principal, since: number): LogPage {
-		return this.files.changes(this.people.authorize(p), since);
+	/**
+	 * @description The log from `since` on, a page at a time.
+	 * @param most - the longest page the caller wants (at most `LIMITS.changesPage`). Absent, from a plugin that keeps its place
+	 *   only between pages: short ones until it has read the log to its end once (first-read.ts)
+	 */
+	changes(p: Principal, since: number, most?: number): LogPage {
+		const reader = this.people.authorize(p);
+		if (reader.agent) return this.files.changes(reader, since);
+		const page = this.files.changes(reader, since, Math.min(most ?? (this.firstReads.underWay(p.device) ? FIRST_READ_PAGE : Infinity), LIMITS.changesPage));
+		if (!page.more) this.firstReads.done(p.device);
+		return page;
 	}
 
 	snapshot(p: Principal): ReturnType<Files['snapshot']> {

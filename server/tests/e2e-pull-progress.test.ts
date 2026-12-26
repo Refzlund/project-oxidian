@@ -276,8 +276,8 @@ test('a catch-up longer than a page grows its total page by page, and says more 
 }, 120_000);
 
 test('a first sync a restart cut short counts what is left from the server list again, less files set aside', async () => {
-	// Four pages of log: closed once the first is read (the second goes on to its end), more than a page is
-	// left for the restart, which then can't count it from its first page alone.
+	// Four pages of log: closed once two are read, more than a page is left for the restart, which then can't count it from
+	// its first page alone. (Not sooner: the log names the file set aside twice, and what is left mustn't name it again.)
 	for (let i = 0; i < EXTRA; i++) laptop.fs.put(`Extra/${i}.png`, randomBytes(150, 7000 + i));
 	await sent();
 	const all = COUNTED + NEW + LATE + BATCH + EXTRA;
@@ -288,7 +288,7 @@ test('a first sync a restart cut short counts what is left from the server list 
 	const before = await watch(tablet, async () => {
 		await online(tablet);
 		const end = Date.now() + 60_000;
-		while (tablet.engine.progress.log.position === 0 && Date.now() < end) await Bun.sleep(1);
+		while (tablet.engine.progress.log.position < 2 * LIMITS.changesPage && Date.now() < end) await Bun.sleep(1);
 		await offline(tablet);
 	});
 	expect(tablet.engine.progress.log.position).toBeGreaterThan(0);

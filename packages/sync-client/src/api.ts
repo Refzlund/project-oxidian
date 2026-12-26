@@ -2,6 +2,7 @@ import { Y } from '@oxidian/notes';
 import {
 	fromBase64,
 	isErrorCode,
+	LIMITS,
 	PROTOCOL_VERSION,
 	sessionChallenge,
 	SyncError,
@@ -403,8 +404,11 @@ export class Api {
 	/**
 	 * `rescope`: only to an agent's machine, whose workspace may see other files now: it drops those it has that the
 	 * snapshot no longer lists (as when access is lost), and gets the ones it keeps that are new there.
+	 * `most`: long pages from the start, as this client keeps its place within one (`SyncEngine.placeKept`). A device that
+	 * doesn't ask gets short ones on its first read; servers from before that don't know the word.
 	 */
-	changes = async (since: number) => this.listed(await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true } & AgentAudience>(`changes?since=${since}`));
+	changes = async (since: number) =>
+		this.listed(await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true } & AgentAudience>(`changes?since=${since}&most=${LIMITS.changesPage}`));
 
 	snapshot = async () => this.listed(await this.authed<{ files: FileMeta[]; head: number } & AgentAudience>('snapshot'));
 

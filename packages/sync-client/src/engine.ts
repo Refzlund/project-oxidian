@@ -164,6 +164,8 @@ const READING_ALL = 'reading-whole-log';
  * goes); after, it's a device reading back its own uploads, which needs no list to count them.
  */
 const READ_THROUGH = 'log-read-through';
+/** How often, at most, the place in the log is kept while a page of it is applied (`placeKept`). */
+const PLACE_EVERY_MS = 1_000;
 /** Store key: the vault's exact folders as last heard (`FoldersState.exact`), so they're known before the server answers. */
 const EXACT_FOLDERS = 'exact-folders';
 /**
@@ -606,6 +608,10 @@ export class SyncEngine {
 	private wifiPaths = new Map<string, string>();
 	/** The page of the log read last ended among a plugin's code files: more of them may follow on the next one. */
 	private codeOpen = false;
+	/** This start found plugin code staged: a read cut short within a page may have ended among it, so it is looked at on the first page. */
+	private codeLeft = false;
+	/** What the person asked to be done with Oxidian's own code (`changeOwnCode`), waiting for the next moment nothing is being written. */
+	private readonly codeTurns: (() => Promise<void>)[] = [];
 	/** Wakes the engine when the hour's mobile data makes room again (null: not armed). */
 	private hourTimer: (() => void) | null = null;
 	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
@@ -970,6 +976,8 @@ export class SyncEngine {
 			await this.settleSwaps();
 			this.rememberWifiPaths(await this.waitingRemote());
 			await this.ctx.staging!.resume();
+			this.codeLeft = this.ctx.staging!.any;
+			this.progressOf.first = !(await this.ports.store.get<boolean>(READ_THROUGH));
 			this.ctx.adoptConfig = !!this.ports.adoptConfig && !(await this.ports.store.get<boolean>('config-settled'));
 			if (this.ctx.adoptConfig) {
 				// What this device had when it joined, recorded once (a restart part-way keeps the same list).
@@ -5812,29 +5820,56 @@ export class SyncEngine {
 	 *   (see `Ports.ownCodeByUpdaterOnly`). It waits for what sync is doing now.
 	 *   Of someone who may only read Oxidian's code in the vault, it stays on this device while it is the newer
 	 *   (`keepsOwnBuild`): a build still on its way here is then let go of, and looked at again against the new one.
+	 * → KEY: `asked` for by the person, it is no dead end. It has its turn between two files of what sync is doing: a first
+	 *   sync is one long read, which on a phone may take many starts, and each would end before the update had its turn. Nor
+	 *   does it wait for a build of the vault's that is on its way here: that may be held up for good (its content lost on the
+	 *   server, no Wi-Fi, this device removed). What it wrote then counts as a change of the build the vault has, when it is
+	 *   newer by number (`OwnUpdates.overVaults`), so nothing older is put back over it; else the vault's still comes.
 	 * @param run - `coming`: another build is on its way here from the vault and hasn't gone in yet, so whatever `run`
-	 *   wrote would only be replaced by it
+	 *   wrote would only be replaced by it (never when `asked`)
+	 * @param asked - the person asked for it, just now
 	 * @returns what `run` returns
 	 * @throws what `run` throws, or loading the engine; and when sync stopped before its turn came: Oxidian may have been
 	 *   uninstalled meanwhile, and nothing may be written back into its folder
 	 */
-	changeOwnCode<T>(run: (coming: boolean) => Promise<T>): Promise<T> {
+	changeOwnCode<T>(run: (coming: boolean) => Promise<T>, asked = false): Promise<T> {
 		return new Promise((resolve, reject) => {
-			this.enqueue(async () => {
+			const turn = async () => {
 				try {
 					await this.ready;
 					if (!this.started) throw new Error('Sync stopped on this device before Oxidian could be updated.');
 					const dir = ownCodeDir(this.ctx);
-					const staysHere = this.onlyReads(this.tree.all().map((rec) => rec.path).filter((path) => isOwnCode(this.ctx, path)));
-					const coming = !staysHere && (this.ctx.staging!.coming(dir) || this.waitingUnder(dir, (p) => pluginCodeDir(p, this.ctx.configDir) !== null));
-					const { result, changed } = await this.ctx.ownUpdates!.during(() => run(coming));
-					if (staysHere && changed) await this.lookAgainAtOwnCode(dir);
+					const known = this.tree.all().map((rec) => rec.path).filter((path) => isOwnCode(this.ctx, path));
+					const goesIn = asked || this.onlyReads(known);
+					const onItsWay = this.ctx.staging!.coming(dir) || this.waitingUnder(dir, (p) => pluginCodeDir(p, this.ctx.configDir) !== null);
+					const { result, changed } = await this.ctx.ownUpdates!.during(() => run(onItsWay && !goesIn));
+					if (goesIn && changed) await this.lookAgainAtOwnCode(dir);
+					// (Known in full and nothing on its way: what it wrote is a change of the vault's build already.)
+					const unknown = !['main.js', 'manifest.json'].every((name) => known.includes(`${dir}/${name}`));
+					if (asked && changed && (onItsWay || unknown)) await this.overVaultsCode();
 					resolve(result);
 				} catch (e) {
 					reject(e);
 				}
-			});
+			};
+			if (asked) this.codeTurns.push(turn);
+			this.enqueue(asked ? () => this.takeCodeTurns() : turn);
 		});
+	}
+
+	/** Has what the person asked for done (`changeOwnCode`): to be called where nothing else is being written. Never throws. */
+	private async takeCodeTurns(): Promise<void> {
+		for (let turn = this.codeTurns.shift(); turn; turn = this.codeTurns.shift()) await turn();
+	}
+
+	/** Records the build just put here as a change of the one the vault has now (`OwnUpdates.overVaults`). Never throws. */
+	private async overVaultsCode(): Promise<void> {
+		try {
+			await this.ctx.ownUpdates!.overVaults();
+		} catch (e) {
+			// REPORT: the build is in place all the same. The vault's may take its place when that comes.
+			this.events.emit('error', { message: `Couldn't compare Oxidian's update with the vault's: ${e instanceof Error ? e.message : String(e)}` });
+		}
 	}
 
 	/**
@@ -7773,7 +7808,8 @@ export class SyncEngine {
 	private async readLog(count: PullCount, noticed: boolean): Promise<void> {
 		// This read takes in everything logged so far, whatever asked for it.
 		this.pullWanted = false;
-		this.codeOpen = false;
+		this.codeOpen = this.codeLeft;
+		this.codeLeft = false;
 		try {
 			await this.settleOwnCode();
 			await this.resendFolderMoves();
@@ -7801,12 +7837,11 @@ export class SyncEngine {
 				// (Read again: what it said of them was from before they moved.)
 				if (await this.movesFirst(page.entries)) continue;
 				if (!noticed || this.toldGone.size) await this.noticeBefore(page.entries.flatMap((e) => (e.action === 'hidden' || e.file.deleted ? [] : [e.file])));
-				await this.applyPage(page.entries, count);
+				// (Stopped within it: the place kept is where the next start goes on.)
+				if (!(await this.applyPage(page.entries, count))) return;
 				if (page.rescope) await this.ports.store.set(RESCOPE, true);
 				await this.saveIgnoredChanges();
-				this.position = page.next;
-				this.progressOf.position = page.next;
-				await this.ports.store.set('position', this.position);
+				await this.readTo(page.next);
 				if (!page.more) break;
 			}
 			if (this.api.forAgent && (await this.ports.store.get<boolean>(RESCOPE))) {
@@ -7826,13 +7861,23 @@ export class SyncEngine {
 			if ((await this.listed(TO_DOWNLOAD)).length) await this.downloadPending();
 			if (await this.ports.store.get<boolean>(READING_ALL)) await this.ports.store.delete(READING_ALL);
 			if (!(await this.ports.store.get<boolean>(READ_THROUGH))) await this.ports.store.set(READ_THROUGH, true);
+			this.progressOf.first = false;
 			this.progressOf.pullFailed = null;
+			this.progressOf.pullCode = null;
 			await this.placeStagedPlugins();
 		} catch (e) {
 			this.progressOf.pullFailed = e instanceof Error ? e.message : String(e);
+			this.progressOf.pullCode = e instanceof SyncError ? e.code : null;
 			if (transient(e)) this.logReachable = false;
 			throw e;
 		}
+	}
+
+	/** The log is read up to and including the entry `seq`, also after a restart: what came before it isn't read again. */
+	private async readTo(seq: number): Promise<void> {
+		this.position = seq;
+		this.progressOf.position = seq;
+		await this.ports.store.set('position', seq);
 	}
 
 	/**
@@ -7932,15 +7977,17 @@ export class SyncEngine {
 	 * rename, a delete, lost access, or any entry whose file is now at another path than this device has it) is a
 	 * barrier: everything before it finishes, it runs alone, then the rest go on. So no file is written at a path
 	 * another entry is still moving it from or to, and a folder's files never race its moves.
+	 * → KEY: the place in the log moves on within the page too (`placeKept`).
+	 * @returns whether all of it was: false when the engine stopped meanwhile
 	 * @throws the first failure worth retrying the whole read for (`transient`): the rest of the page isn't started,
-	 *   what was started finishes, and the position stays where it was, so the page is read again
+	 *   what was started finishes, and the log is read again from there
 	 */
-	private async applyPage(entries: LogEntry[], count: PullCount): Promise<void> {
+	private async applyPage(entries: LogEntry[], count: PullCount): Promise<boolean> {
 		const staged: Staged[] = [];
 		try {
 			// Inside the try: a failure part-way through staging puts back what it had moved aside.
 			await this.stageCrossingMoves(entries, staged);
-			await this.applyEntries(entries, count);
+			return await this.applyEntries(entries, count, this.placeKept());
 		} finally {
 			await this.unstage(staged);
 		}
@@ -8005,17 +8052,37 @@ export class SyncEngine {
 	 * → NOTE: it used to wait for the end of the whole log, up to 500 files a page and any number of pages: minutes on a
 	 *   phone that hadn't synced for a while, which is often longer than Obsidian stays open there. A device's plugin
 	 *   update is one commit, so its files follow each other in the log (over a page's end at worst: `codeOpen`).
+	 * @param through - told, as they are done, up to which entry all of them are; `last`: nothing more is done after it
+	 * @returns whether all of them were given their turn: false when the engine stopped meanwhile, which only happens with `through`
 	 */
-	private async applyEntries(entries: LogEntry[], count: PullCount): Promise<void> {
+	private async applyEntries(entries: LogEntry[], count: PullCount, through?: (entry: LogEntry, last?: true) => Promise<void>): Promise<boolean> {
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		let stopped: unknown = null;
 		this.missingNow = null;
 		const isCode = (entry: LogEntry) => pluginCodeDir(entry.action === 'hidden' ? entry.path : entry.file.path, this.ctx.configDir) !== null;
 		const lastCode = entries.map(isCode).lastIndexOf(true);
 		let toPlace = this.codeOpen || lastCode >= 0;
-		// → GOTCHA: a page is applied whole even if the engine stops meanwhile: the position moves past all of it once
-		//   it's done, so an entry skipped here would never be read again.
+		const done = new Set<number>();
+		let reached = 0;
+		const isDone = async (i: number) => {
+			done.add(i);
+			const from = reached;
+			while (done.delete(reached)) reached++;
+			if (through && reached > from) await through(entries[reached - 1]);
+		};
+		let whole = true;
+		// → GOTCHA: a page is applied whole even if the engine stops meanwhile, unless `through` keeps the place within it: the
+		//   position moves past all of it once it's done, so an entry skipped here would never be read again.
 		for (const [i, entry] of entries.entries()) {
+			if (this.codeTurns.length) {
+				await pool.idle();
+				await this.takeCodeTurns();
+			}
+			// (Not to be waited for: a new Oxidian starts right after, on the same files.)
+			if (through && !this.started) {
+				whole = false;
+				break;
+			}
 			if (toPlace && i > lastCode) {
 				await pool.idle();
 				// Before it: a file of theirs that failed for want of the network is read again, with this page.
@@ -8031,6 +8098,7 @@ export class SyncEngine {
 			const run = async (alone = false) => {
 				try {
 					await this.applyEntry(entry, count, alone);
+					await isDone(i);
 				} catch (e) {
 					stopped ??= e;
 				}
@@ -8048,7 +8116,28 @@ export class SyncEngine {
 		}
 		await pool.idle();
 		this.codeOpen = toPlace;
+		if (through && reached && (!whole || stopped !== null)) await through(entries[reached - 1], true);
 		if (stopped !== null) throw stopped;
+		return whole;
+	}
+
+	/**
+	 * Keeps the place in the log while a page is applied, at most once in `PLACE_EVERY_MS`: up to where everything is done.
+	 * → WHY: a page can hold 500 files, a request or more for each: minutes on a phone. Obsidian isn't always open for as long
+	 *   there, and what was kept only at the end of a page began it anew at every start: a first sync that never got past its
+	 *   first page, and as nothing is sent before the log is read, nothing of that phone's went anywhere (2026-12-26).
+	 * → NOTE: not on an agent's machine, where a page also says what no single entry does (`rescope`).
+	 */
+	private placeKept(): ((entry: LogEntry, last?: true) => Promise<void>) | undefined {
+		if (this.api.forAgent) return undefined;
+		let at = this.clock().now();
+		return async ({ seq }, last) => {
+			const now = this.clock().now();
+			if (now - at < PLACE_EVERY_MS && !last) return;
+			at = now;
+			// RECOVER: kept at the end of the page as well. A store that takes nothing says so there.
+			await this.readTo(seq).catch(() => {});
+		};
 	}
 
 	/** Whether applying `entry` moves or removes a file on this device (`here`: where it is now), not just writes it. */
@@ -9153,8 +9242,11 @@ export class SyncEngine {
 		if (fresh.length < 2) return { sent: new Set(), limited: null };
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		const { left, limited } = await uploadNewFiles(this.ctx, fresh, pool, {
-			wanted: () => this.pullWanted,
-			run: () => this.pullBetween(),
+			wanted: () => this.pullWanted || this.codeTurns.length > 0,
+			run: async () => {
+				await this.takeCodeTurns();
+				await this.pullBetween();
+			},
 			going: () => this.started,
 			// One handed back is counted when `look` gets to it.
 			done: progress
@@ -9183,6 +9275,10 @@ export class SyncEngine {
 		for (const file of files) {
 			await pool.vacancy();
 			if (stop || !this.started) break;
+			if (this.codeTurns.length) {
+				await pool.idle();
+				await this.takeCodeTurns();
+			}
 			if (this.pullWanted) {
 				await pool.idle();
 				await this.pullBetween();

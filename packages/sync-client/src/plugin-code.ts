@@ -220,15 +220,42 @@ export class OwnUpdates {
 	 */
 	private async firstStart(): Promise<Record<string, Written>> {
 		const { ctx } = this;
-		const changed = new Map<string, string>();
-		for (const path of (await this.stats()).keys()) {
-			const { hash } = await ctx.transfers.hashFile(path);
-			if (hash !== ctx.tree.get(path)?.hash) changed.set(path, hash);
-		}
+		const changed = await this.changed();
 		// A device that joins takes the vault's, as it does for all of its settings. Not where it has a record of the file:
 		// the phone app fetched that one from the vault before the first sync, so its own updater changed it since.
 		const joining = ctx.adoptConfig && [...changed.keys()].some((path) => !ctx.tree.get(path));
-		if (!changed.size || joining) return {};
+		return joining ? {} : this.asVaultsChange(changed);
+	}
+
+	/**
+	 * @description The person just had a build put here while the vault's isn't known to this device, or is held up on its way
+	 *   to it. When it is newer than the vault's, it counts as a change of that one from now on, not as a clash with it: it stays,
+	 *   and an admin's goes to the vault. Without this, a first sync that comes to the vault's build later would put that back.
+	 * @throws what asking the server throws, or reading this device's files: the build stays as it is then
+	 */
+	async overVaults(): Promise<void> {
+		this.ctx.ownCodeThere = null;
+		const marks = await this.asVaultsChange(await this.changed());
+		if (Object.keys(marks).length) await this.ctx.store.set(MARKS_ITS_UPDATES, { ...(await this.marks()), ...marks });
+	}
+
+	/** Oxidian's code files here that aren't what this device last had of the vault's, with what they hold (their hash). */
+	private async changed(): Promise<Map<string, string>> {
+		const changed = new Map<string, string>();
+		for (const path of (await this.stats()).keys()) {
+			const { hash } = await this.ctx.transfers.hashFile(path);
+			if (hash !== this.ctx.tree.get(path)?.hash) changed.set(path, hash);
+		}
+		return changed;
+	}
+
+	/**
+	 * Records the files `changed` here (`changed()`) as a change of the version the vault has now, when the build here is the newer by
+	 * number. Returns their marks: none when it isn't, or when that can't be told.
+	 */
+	private async asVaultsChange(changed: ReadonlyMap<string, string>): Promise<Record<string, Written>> {
+		const { ctx } = this;
+		if (!changed.size) return {};
 		const manifest = `${ownCodeDir(ctx)}/manifest.json`;
 		const vault = await ownCodeOnServer(ctx);
 		const theirs = vault.get(manifest);
